@@ -761,6 +761,111 @@ func (q *Queries) TaskProgressAuthorizedHead(ctx context.Context, arg TaskProgre
 	return column_1, err
 }
 
+const taskPublishingStatusCancelReceipts = `-- name: TaskPublishingStatusCancelReceipts :many
+WITH receipts AS MATERIALIZED (
+ SELECT a.at, a.value FROM audit_log a
+ WHERE a.project_id=$1::text
+   AND a.publishing_target=lower('publishing:' || $4::text)
+   AND a.publishing_number=$9::text
+   AND a.field='cancel_merge_request' AND a.at>=$10::timestamptz
+)
+SELECT a.at, a.value FROM receipts a
+WHERE a.value->>'projectId'=$1::text
+  AND a.value->>'action'='cancel_merge_request' AND coalesce(a.value->>'error','')=''
+  AND upper(a.value->>'state')='OPEN'
+  AND a.value->>'provider'=$2::text
+  AND lower(a.value->>'host')=lower($3::text)
+  AND lower(a.value->>'repo')=lower($4::text)
+  AND a.value->>'branch'=$5::text
+  AND coalesce(a.value->>'baseBranch','')=$6::text
+  AND a.value->>'headSha'=$7::text
+  AND (
+    EXISTS (
+      SELECT FROM (
+        SELECT e.project_id, e.task_id, e.session_id, e.kind, e.tombstoned_at
+        FROM execution e WHERE e.id=a.value->>'sourceExecutionId'
+        OFFSET 0
+      ) e LEFT JOIN session s ON s.id=e.session_id AND s.project_id=e.project_id
+      WHERE e.project_id=$1::text AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+        AND coalesce(e.task_id,s.task_id)=$8::text
+    )
+    OR (nullif(a.value->>'sourceExecutionId','') IS NULL AND EXISTS (
+      -- An owner can cancel by change number or branch without naming a source execution.
+      -- Require its coordinator-owned command and retain the already bound task in the display.
+      SELECT FROM (
+        SELECT c.execution_id, c.host_id, c.project_id, c.kind, c.payload
+        FROM command c WHERE c.id=a.value->>'commandId'
+        OFFSET 0
+      ) c
+      WHERE c.execution_id=a.value->>'executionId' AND c.host_id=a.value->>'hostId'
+        AND c.project_id=$1::text AND c.kind='publishing'
+        AND c.payload->'payload'->>'action'='cancel_merge_request'
+        AND c.payload->'payload'->>'requestId'=a.value->>'requestId'
+        AND c.payload->'payload'->>'projectId'=$1::text
+        AND c.payload->'payload'->>'provider'=$2::text
+        AND lower(c.payload->'payload'->>'host')=lower($3::text)
+        AND lower(c.payload->'payload'->>'repo')=lower($4::text)
+        AND c.payload->'payload'->>'baseBranch'=$6::text
+        AND nullif(c.payload->'payload'->>'sourceExecutionId','') IS NULL
+        AND coalesce(nullif(c.payload->'payload'->>'branch',''),$5::text)=$5::text
+        AND coalesce(c.payload->'payload'->>'number',$9::text)=$9::text
+        AND coalesce(c.payload->'payload'->>'expectedHeadSha',$7::text)=$7::text
+        AND (c.payload->'payload'->>'branch'=$5::text
+             OR c.payload->'payload'->>'number'=$9::text)
+    ))
+  )
+`
+
+type TaskPublishingStatusCancelReceiptsParams struct {
+	ProjectID    string
+	Provider     string
+	Host         string
+	Repo         string
+	Branch       string
+	BaseBranch   string
+	Head         string
+	TaskID       string
+	ChangeNumber string
+	AfterAt      pgtype.Timestamptz
+}
+
+type TaskPublishingStatusCancelReceiptsRow struct {
+	At    time.Time
+	Value []byte
+}
+
+// Probe the indexed request identity before inspecting receipt JSON or source ownership.
+func (q *Queries) TaskPublishingStatusCancelReceipts(ctx context.Context, arg TaskPublishingStatusCancelReceiptsParams) ([]TaskPublishingStatusCancelReceiptsRow, error) {
+	rows, err := q.db.Query(ctx, taskPublishingStatusCancelReceipts,
+		arg.ProjectID,
+		arg.Provider,
+		arg.Host,
+		arg.Repo,
+		arg.Branch,
+		arg.BaseBranch,
+		arg.Head,
+		arg.TaskID,
+		arg.ChangeNumber,
+		arg.AfterAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskPublishingStatusCancelReceiptsRow
+	for rows.Next() {
+		var i TaskPublishingStatusCancelReceiptsRow
+		if err := rows.Scan(&i.At, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskRetryReply = `-- name: TaskRetryReply :one
 SELECT (payload->'fallback'->'reply')::text AS reply FROM audit_log
 WHERE target = $1::text AND field = 'retry' AND payload->'fallback'->>'requestId' = $2::text

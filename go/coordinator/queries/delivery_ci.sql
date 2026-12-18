@@ -441,3 +441,52 @@ SELECT EXISTS (
     )
   )
 )::boolean;
+
+-- name: TaskPublishingStatusReceipts :many
+-- Use the same indexed per-source probe as DeliveryCompletionReceipt. The digest selects
+-- candidates and the original source ID and project still have to match.
+WITH task_scope AS MATERIALIZED (
+ SELECT id, project_id FROM task
+ WHERE id=sqlc.arg(task_id)::text AND project_id=ANY(sqlc.arg(project_ids)::text[])
+),
+-- Keep direct task ownership. Only executions without it can inherit an attached session's task.
+-- Resolve both indexed cohorts before filtering execution kinds.
+task_executions AS MATERIALIZED (
+ SELECT source.id, source.project_id, source.kind, source.tombstoned_at
+ FROM task_scope t
+ JOIN execution source ON source.task_id=t.id AND source.project_id=t.project_id
+ UNION ALL
+ SELECT source.id, source.project_id, source.kind, source.tombstoned_at
+ FROM task_scope t
+ JOIN session s ON s.task_id=t.id AND s.project_id=t.project_id AND s.tombstoned_at IS NULL
+ CROSS JOIN LATERAL (
+  SELECT e.id, e.project_id, e.kind, e.tombstoned_at, e.task_id
+  FROM execution e
+  WHERE e.session_id=s.id AND e.project_id=t.project_id
+  -- Keep the index probe tied to a session before filtering unbound executions.
+  OFFSET 0
+ ) source
+ WHERE source.task_id IS NULL
+), receipts AS MATERIALIZED (
+ SELECT a.at, a.value, a.field, a.target, a.project_id, a.publishing_target, a.publishing_number
+ FROM task_executions source
+ CROSS JOIN LATERAL (
+  SELECT a.at, a.value, a.field, a.target, a.project_id, a.publishing_target, a.publishing_number
+  FROM audit_log a
+  WHERE a.publishing_receipt_source_key=md5(source.id) AND a.project_id=source.project_id
+    AND a.target LIKE 'publishing:%'
+    AND a.field IN ('publish_draft','republish_draft','status','mark_ready','request_merge','record_code_review')
+  OFFSET 0
+ ) a
+ WHERE source.kind='agent_run' AND source.tombstoned_at IS NULL
+   AND a.value->>'sourceExecutionId'=source.id AND a.value->>'projectId'=source.project_id
+   AND coalesce(a.value->>'error','')='' AND upper(a.value->>'state') IN ('OPEN','MERGED')
+)
+SELECT a.at, a.value, a.field,
+ EXISTS (SELECT FROM audit_log m
+  WHERE m.project_id=a.project_id AND m.publishing_target=a.publishing_target AND m.publishing_number=a.publishing_number
+    AND m.target=a.target AND m.field='publish_draft_time_unknown' AND m.value=a.value)::boolean AS time_unknown,
+ EXISTS (SELECT FROM audit_log m
+  WHERE m.project_id=a.project_id AND m.publishing_target=a.publishing_target AND m.publishing_number=a.publishing_number
+    AND m.target=a.target AND m.field='publish_draft_superseded' AND m.value=a.value)::boolean AS superseded
+FROM receipts a;

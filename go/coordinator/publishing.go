@@ -626,23 +626,10 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 	var baseSources []string
 	base := deliveryReplyWithSources(last, func(p string) bool { return allowed[p] }, &baseSources)
 
-	pubMu.Lock()
-	recs := make([]contract.PublishingRecord, 0, len(pubRecords))
-	observed := make(map[string]time.Time, len(pubRecords))
-	for _, rec := range pubRecords {
-		if !allowed[rec.ProjectId] {
-			continue
-		}
-		if deref(r.RepoId) != "" && deref(rec.RepoId) != *r.RepoId && !strings.EqualFold(rec.Repo, *r.RepoId) {
-			continue
-		}
-		if branchFilter != "" && deref(rec.Branch) != branchFilter {
-			continue
-		}
-		recs = append(recs, rec.PublishingRecord)
-		observed[publishingRecordKey(rec.ProjectId, rec.PublishingRecord)] = rec.observedAt
+	recs, observed, retainedSources, err := publishingStatusRecords(q, r, allowed, last)
+	if err != nil {
+		return base, nil, nil, err
 	}
-	pubMu.Unlock()
 
 	items := make([]contract.DeliveryItem, 0, len(base.Items)+len(recs))
 	rowSources := make([]string, 0, len(base.Items))
@@ -830,7 +817,8 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 	// A project-forge record names its source execution: that links a pull request whose branch names no session.
 	srcByKey, srcs := map[string]string{}, []string{}
 	for _, rec := range recs {
-		if src := deref(rec.SourceExecutionId); src != "" {
+		src := firstString(deref(rec.SourceExecutionId), retainedSources[publishingRecordKey(rec.ProjectId, rec)])
+		if src != "" {
 			srcByKey[pubItemKey(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number)] = src
 			srcs = append(srcs, src)
 		}
@@ -1111,9 +1099,9 @@ func observedPublishingCheck(state string) (contract.ThreadDeliveryStage, bool) 
 	}
 }
 
-// publishingReceiptSuperseded fences restoration when another same-identity observation is later or its ordering
-// cannot be established. A zero since means the original receipt has no usable source time.
-func publishingReceiptSuperseded(q *Request, rec contract.PublishingRecord, value []byte, since time.Time) (bool, error) {
+// publishingReceiptSupersededInHistory checks durable fences using source observation time.
+// An untimed receipt cannot establish ordering against contrary durable evidence.
+func publishingReceiptSupersededInHistory(q *Request, rec contract.PublishingRecord, value []byte, since time.Time) (bool, error) {
 	var at pgtype.Timestamptz
 	if !since.IsZero() {
 		at = pgtype.Timestamptz{Time: since, Valid: true}
@@ -1180,6 +1168,13 @@ func publishingReceiptSuperseded(q *Request, rec contract.PublishingRecord, valu
 		if !observed.Before(since) {
 			return true, nil
 		}
+	}
+	return false, nil
+}
+
+func publishingReceiptSuperseded(q *Request, rec contract.PublishingRecord, value []byte, since time.Time) (bool, error) {
+	if newer, err := publishingReceiptSupersededInHistory(q, rec, value, since); err != nil || newer {
+		return newer, err
 	}
 	deliveryMu.Lock()
 	last := deliveryLast

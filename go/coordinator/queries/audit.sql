@@ -254,3 +254,58 @@ SELECT EXISTS (
    AND r.closed_at IS NOT NULL AND r.deleted_at IS NULL
    AND (sqlc.narg(since)::timestamptz IS NULL OR r.closed_at::timestamptz >= sqlc.narg(since)::timestamptz)
 )::boolean;
+
+-- name: TaskPublishingStatusCancelReceipts :many
+-- Probe the indexed request identity before inspecting receipt JSON or source ownership.
+WITH receipts AS MATERIALIZED (
+ SELECT a.at, a.value FROM audit_log a
+ WHERE a.project_id=sqlc.arg(project_id)::text
+   AND a.publishing_target=lower('publishing:' || sqlc.arg(repo)::text)
+   AND a.publishing_number=sqlc.arg(change_number)::text
+   AND a.field='cancel_merge_request' AND a.at>=sqlc.arg(after_at)::timestamptz
+)
+SELECT a.at, a.value FROM receipts a
+WHERE a.value->>'projectId'=sqlc.arg(project_id)::text
+  AND a.value->>'action'='cancel_merge_request' AND coalesce(a.value->>'error','')=''
+  AND upper(a.value->>'state')='OPEN'
+  AND a.value->>'provider'=sqlc.arg(provider)::text
+  AND lower(a.value->>'host')=lower(sqlc.arg(host)::text)
+  AND lower(a.value->>'repo')=lower(sqlc.arg(repo)::text)
+  AND a.value->>'branch'=sqlc.arg(branch)::text
+  AND coalesce(a.value->>'baseBranch','')=sqlc.arg(base_branch)::text
+  AND a.value->>'headSha'=sqlc.arg(head)::text
+  AND (
+    EXISTS (
+      SELECT FROM (
+        SELECT e.project_id, e.task_id, e.session_id, e.kind, e.tombstoned_at
+        FROM execution e WHERE e.id=a.value->>'sourceExecutionId'
+        OFFSET 0
+      ) e LEFT JOIN session s ON s.id=e.session_id AND s.project_id=e.project_id
+      WHERE e.project_id=sqlc.arg(project_id)::text AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+        AND coalesce(e.task_id,s.task_id)=sqlc.arg(task_id)::text
+    )
+    OR (nullif(a.value->>'sourceExecutionId','') IS NULL AND EXISTS (
+      -- An owner can cancel by change number or branch without naming a source execution.
+      -- Require its coordinator-owned command and retain the already bound task in the display.
+      SELECT FROM (
+        SELECT c.execution_id, c.host_id, c.project_id, c.kind, c.payload
+        FROM command c WHERE c.id=a.value->>'commandId'
+        OFFSET 0
+      ) c
+      WHERE c.execution_id=a.value->>'executionId' AND c.host_id=a.value->>'hostId'
+        AND c.project_id=sqlc.arg(project_id)::text AND c.kind='publishing'
+        AND c.payload->'payload'->>'action'='cancel_merge_request'
+        AND c.payload->'payload'->>'requestId'=a.value->>'requestId'
+        AND c.payload->'payload'->>'projectId'=sqlc.arg(project_id)::text
+        AND c.payload->'payload'->>'provider'=sqlc.arg(provider)::text
+        AND lower(c.payload->'payload'->>'host')=lower(sqlc.arg(host)::text)
+        AND lower(c.payload->'payload'->>'repo')=lower(sqlc.arg(repo)::text)
+        AND c.payload->'payload'->>'baseBranch'=sqlc.arg(base_branch)::text
+        AND nullif(c.payload->'payload'->>'sourceExecutionId','') IS NULL
+        AND coalesce(nullif(c.payload->'payload'->>'branch',''),sqlc.arg(branch)::text)=sqlc.arg(branch)::text
+        AND coalesce(c.payload->'payload'->>'number',sqlc.arg(change_number)::text)=sqlc.arg(change_number)::text
+        AND coalesce(c.payload->'payload'->>'expectedHeadSha',sqlc.arg(head)::text)=sqlc.arg(head)::text
+        AND (c.payload->'payload'->>'branch'=sqlc.arg(branch)::text
+             OR c.payload->'payload'->>'number'=sqlc.arg(change_number)::text)
+    ))
+  );
