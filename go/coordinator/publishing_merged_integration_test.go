@@ -427,10 +427,10 @@ func TestPublishingLinkedOnlyChangesInvalidateOwnProject(t *testing.T) {
 	opened := state("opened", old.Add(time.Second))
 	merged := state("merged", old.Add(2*time.Second))
 	repeated := state("merged", old.Add(3*time.Second))
-	if changed := deliveryChangedProjects(opened, merged); len(changed) != 1 || !changed["fleet"] {
+	if changed, _ := deliveryChangedProjects(opened, merged); len(changed) != 1 || !changed["fleet"] {
 		t.Errorf("linked-only merge must invalidate only fleet: %v", changed)
 	}
-	if changed := deliveryChangedProjects(merged, repeated); len(changed) != 0 {
+	if changed, _ := deliveryChangedProjects(merged, repeated); len(changed) != 0 {
 		t.Errorf("new read times on an equivalent result must not invalidate: %v", changed)
 	}
 }

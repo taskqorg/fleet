@@ -41,6 +41,11 @@ type deliveryState struct {
 	samples     []contract.DeliverySample
 }
 
+type deliveryNotificationRetry struct {
+	baseline deliveryState
+	projects map[string]bool
+}
+
 type deliveryRepo struct {
 	projects       []string
 	items          []contract.DeliveryItem
@@ -91,11 +96,13 @@ type deliveryMergedPR struct {
 }
 
 var (
-	deliveryKeylessAt time.Time // when keyless repositories were last read: they keep FLEET_DELIVERY_KEYLESS_MS apart
-	deliveryMu        sync.Mutex
-	deliveryLast      = deliveryState{source: contract.DeliverySourceNone}
-	queueBranch       = regexp.MustCompile(`^gh-readonly-queue/[^/]+/pr-(\d+)-`)
-	githubRemote      = regexp.MustCompile(`github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?/?$`)
+	deliveryKeylessAt           time.Time // when keyless repositories were last read: they keep FLEET_DELIVERY_KEYLESS_MS apart
+	deliveryMu                  sync.Mutex
+	deliveryPublishMu           sync.Mutex // serializes projection comparison and installation
+	deliveryLast                = deliveryState{source: contract.DeliverySourceNone}
+	deliveryPendingNotification *deliveryNotificationRetry // under deliveryMu
+	queueBranch                 = regexp.MustCompile(`^gh-readonly-queue/[^/]+/pr-(\d+)-`)
+	githubRemote                = regexp.MustCompile(`github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?/?$`)
 )
 
 func init() {
@@ -743,35 +750,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 	if failed == len(targets) && len(targets) > 0 && prev.refreshedAt != nil {
 		next.refreshedAt = prev.refreshedAt // nothing new was read: the age shows how old the items are
 	}
-	deliveryMu.Lock()
-	previousPublished := deliveryLast
-	protectNewerDeliverySources(&next, previousPublished)
-	deliveryLast = next
-	deliveryMu.Unlock()
-	// Watchers learn of a change through the change stream: one small delivery_state row per project whose rows changed,
-	// so a pass that changes nothing writes nothing (fleet_change maps the row to the change kind delivery).
-	changed := deliveryChangedProjects(previousPublished, next)
-	if len(changed) > 0 {
-		notifyCtx, notify := deliverySpan(ctx, "change-notification")
-		err := a.store.Write(notifyCtx, nil, []string{GLOBAL}, func(q *Request) error {
-			for id := range changed {
-				if err := q.db().DeliveryStatePut(q.ctx(), db.DeliveryStatePutParams{ID: "delivery-state:" + id, ProjectID: id, RefreshedAt: next.refreshedAt}); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		notify.End(err)
-		if err != nil {
-			log.Printf("delivery state: %v", err)
-		}
-	}
-	// Store observations before changing Problems. An answer sees the new
-	// fence even while withdrawal is pending, without coupling snapshot writes
-	// to a successful task or Problem transition.
-	snapshotCtx, snapshot := deliverySpan(ctx, "snapshot")
-	err = a.store.Write(snapshotCtx, nil, []string{GLOBAL}, func(q *Request) error { return deliverySave(q, next) })
-	snapshot.End(err)
+	// Persist the observation even when an optional delivery-state notification
+	// fails. Problems, authority and GC use the committed observations below.
+	err = publishDeliveryProjection(ctx, a, &next)
 	if err != nil {
 		log.Printf("delivery snapshot: %v", err)
 	} else if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -1324,8 +1305,95 @@ func deliveryKeylessDue(now, last time.Time) bool {
 	return now.Sub(last) >= envMs("FLEET_DELIVERY_KEYLESS_MS", 6*60*1000)
 }
 
-func deliveryChangedProjects(prev, next deliveryState) map[string]bool {
-	changed := map[string]bool{}
+// Advance the observed state independently of the optional event. Serialize
+// commits so a later pass cannot overwrite an unacknowledged comparison.
+func publishDeliveryProjection(ctx context.Context, a *App, next *deliveryState) error {
+	deliveryPublishMu.Lock()
+	defer deliveryPublishMu.Unlock()
+	deliveryMu.Lock()
+	previous := deliveryLast
+	baseline := previous
+	retry := deliveryPendingNotification
+	if retry != nil {
+		baseline = retry.baseline
+	}
+	protectNewerDeliverySources(next, previous)
+	// Event consumers must be able to read the new display as soon as a marker commits.
+	deliveryLast = *next
+	deliveryMu.Unlock()
+
+	changed, warm := deliveryChangedProjects(baseline, *next)
+	if retry != nil {
+		for project := range retry.projects {
+			changed[project] = true
+		}
+	}
+	cold, coldErr := a.coldLinkedPublishingChanges(ctx, baseline, *next, changed, warm)
+	for id := range cold {
+		changed[id] = true
+	}
+
+	failed := &deliveryNotificationRetry{baseline: baseline, projects: changed}
+	var markerErr error
+	var pending *deliveryNotificationRetry
+	snapshotCtx, snapshot := deliverySpan(ctx, "snapshot")
+	err := a.store.Write(snapshotCtx, nil, []string{GLOBAL}, func(q *Request) error {
+		// Store.Write may retry the whole transaction.
+		markerErr, pending = nil, nil
+		if coldErr == nil && len(changed) > 0 {
+			_, notify := deliverySpan(q.ctx(), "change-notification")
+			markerErr = withSavepoint(q, func(sub *Request) error {
+				return saveDeliveryMarkers(sub, next.refreshedAt, changed, cold, retry != nil)
+			})
+			notify.End(markerErr)
+		}
+		if coldErr != nil || markerErr != nil {
+			pending = failed
+		}
+		return deliverySaveWithNotificationRetry(q, *next, pending)
+	})
+	if markerErr != nil && err != nil {
+		// A failed connection can leave the transaction unusable even after a
+		// rollback to the savepoint. Try the primary snapshot on its own.
+		pending = failed
+		err = a.store.Write(snapshotCtx, nil, []string{GLOBAL}, func(q *Request) error {
+			return deliverySaveWithNotificationRetry(q, *next, pending)
+		})
+	}
+	snapshot.End(err)
+	if coldErr != nil {
+		log.Printf("delivery cold linked publishing change: %v", coldErr)
+	}
+	if markerErr != nil {
+		log.Printf("delivery state: %v", markerErr)
+	}
+	if err != nil {
+		// Even a failed primary write must not consume the notification comparison.
+		pending = failed
+	}
+	deliveryMu.Lock()
+	deliveryPendingNotification = pending
+	deliveryMu.Unlock()
+	return err
+}
+
+func saveDeliveryMarkers(q *Request, refreshedAt *string, changed, cold map[string]bool, retrying bool) error {
+	// A cold change or a retry may settle in the same second as a prior marker.
+	preciseAt := time.Now().UTC().Format(time.RFC3339Nano)
+	for id := range changed {
+		at := refreshedAt
+		if cold[id] || retrying {
+			at = &preciseAt
+		}
+		if err := q.db().DeliveryStatePut(q.ctx(), db.DeliveryStatePutParams{ID: "delivery-state:" + id, ProjectID: id, RefreshedAt: at}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func deliveryChangedProjects(prev, next deliveryState) (changed, warm map[string]bool) {
+	changed = map[string]bool{}
 	same := func(p, r *deliveryRepo) bool {
 		return p.problem == r.problem && p.landing == r.landing && string(jsonBytes(p.items)) == string(jsonBytes(r.items))
 	}
@@ -1344,13 +1412,15 @@ func deliveryChangedProjects(prev, next deliveryState) map[string]bool {
 		}
 	}
 	pubMu.Lock()
+	warm = make(map[string]bool, len(pubRecords))
 	for _, receipt := range pubRecords {
+		warm[publishingRecordKey(receipt.ProjectId, receipt.PublishingRecord)] = true
 		if !changed[receipt.ProjectId] && publishingStatusObservationChanged(prev, next, receipt) {
 			changed[receipt.ProjectId] = true
 		}
 	}
 	pubMu.Unlock()
-	return changed
+	return changed, warm
 }
 
 // protectNewerDeliverySources runs under deliveryMu. An older overlapping read

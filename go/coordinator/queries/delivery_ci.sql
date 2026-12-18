@@ -490,3 +490,76 @@ SELECT a.at, a.value, a.field,
   WHERE m.project_id=a.project_id AND m.publishing_target=a.publishing_target AND m.publishing_number=a.publishing_number
     AND m.target=a.target AND m.field='publish_draft_superseded' AND m.value=a.value)::boolean AS superseded
 FROM receipts a;
+
+-- name: ColdLinkedPublishingReceiptSeeds :many
+-- Keep the project, repository and request number in the index probe. Resolve a
+-- live task through the exact source execution only after selecting that identity.
+-- A new cancellation can move the observation threshold for an older queue
+-- receipt. Use the cutoff to qualify whole identities before selecting seeds.
+WITH candidates AS MATERIALIZED (
+ SELECT (k.value->>'project_id')::text AS project_id, (k.value->>'forge_host')::text AS forge_host,
+        (k.value->>'repo')::text AS repo, (k.value->>'number')::text AS number,
+        (k.value->>'after_at')::timestamptz AS after_at
+ FROM jsonb_array_elements(sqlc.arg(identities)::jsonb) AS k(value)
+), possibly_changed AS MATERIALIZED (
+ SELECT k.* FROM candidates k
+ WHERE k.after_at='0001-01-01T00:00:00Z'::timestamptz OR EXISTS (
+  SELECT FROM audit_log a
+  WHERE a.project_id=k.project_id AND a.publishing_target=lower('publishing:' || k.repo)
+    AND a.publishing_number=k.number AND a.at>=k.after_at
+    AND a.field IN ('publish_draft','republish_draft','status','mark_ready','request_merge','record_code_review','cancel_merge_request')
+    AND a.value->>'provider'='gitlab' AND lower(a.value->>'host')=k.forge_host
+ )
+), receipts AS MATERIALIZED (
+ SELECT k.project_id, a.at, a.value, a.field, a.target, a.publishing_target, a.publishing_number,
+        nullif(a.value->>'sourceExecutionId','') AS source_id
+ FROM possibly_changed k
+ CROSS JOIN LATERAL (
+  SELECT a.at, a.value, a.field, a.target, a.publishing_target, a.publishing_number
+  FROM audit_log a
+  WHERE a.project_id=k.project_id AND a.publishing_target=lower('publishing:' || k.repo)
+    AND a.publishing_number=k.number
+    AND a.field IN ('publish_draft','republish_draft','status','mark_ready','request_merge','record_code_review')
+  OFFSET 0
+ ) a
+ WHERE a.value->>'projectId'=k.project_id AND a.value->>'provider'='gitlab'
+   AND lower(a.value->>'host')=k.forge_host AND lower(a.value->>'repo')=k.repo
+   AND coalesce(a.value->>'error','')='' AND upper(a.value->>'state') IN ('OPEN','MERGED')
+), receipt_sources AS MATERIALIZED (
+ SELECT DISTINCT a.project_id, a.source_id FROM receipts a WHERE a.source_id IS NOT NULL
+), source_bindings AS MATERIALIZED (
+ SELECT a.project_id, a.source_id, coalesce(e.task_id,s.task_id)::text AS task_id
+ FROM receipt_sources a
+ CROSS JOIN LATERAL (
+  SELECT e.project_id, e.task_id, e.session_id, e.kind, e.tombstoned_at
+  FROM execution e WHERE e.id=a.source_id OFFSET 0
+ ) e
+ LEFT JOIN LATERAL (
+  SELECT s.project_id, s.task_id, s.tombstoned_at
+  FROM session s WHERE s.id=e.session_id AND e.task_id IS NULL OFFSET 0
+ ) s ON s.project_id=e.project_id AND s.tombstoned_at IS NULL
+ WHERE e.project_id=a.project_id AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+), source_tasks AS MATERIALIZED (
+ SELECT a.project_id, a.source_id, t.id AS task_id
+ FROM source_bindings a
+ CROSS JOIN LATERAL (
+  SELECT t.id, t.project_id, t.tombstoned_at
+  FROM task t WHERE t.id=a.task_id OFFSET 0
+ ) t
+ WHERE t.project_id=a.project_id AND t.tombstoned_at IS NULL
+), source_task_lookup AS MATERIALIZED (
+ -- The execution primary key identifies a single binding. Preserve its project
+ -- and check it again when looking up a receipt, without joining every pair.
+ SELECT jsonb_object_agg(source_id, jsonb_build_array(project_id,task_id)) AS paths
+ FROM source_tasks
+)
+SELECT a.at, a.value, a.field, (lookup.path->>1)::text AS task_id,
+ EXISTS (SELECT FROM audit_log m
+  WHERE m.project_id=a.project_id AND m.publishing_target=a.publishing_target AND m.publishing_number=a.publishing_number
+    AND m.target=a.target AND m.field='publish_draft_time_unknown' AND m.value=a.value)::boolean AS time_unknown,
+ EXISTS (SELECT FROM audit_log m
+  WHERE m.project_id=a.project_id AND m.publishing_target=a.publishing_target AND m.publishing_number=a.publishing_number
+    AND m.target=a.target AND m.field='publish_draft_superseded' AND m.value=a.value)::boolean AS superseded
+FROM receipts a CROSS JOIN source_task_lookup m
+CROSS JOIN LATERAL (SELECT m.paths->a.source_id AS path OFFSET 0) lookup
+WHERE lookup.path->>0=a.project_id;
