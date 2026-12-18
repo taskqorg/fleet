@@ -62,10 +62,11 @@ const deliveryRecoveryTurnLimit = 8
 var deliveryFailureVolatile = regexp.MustCompile(`\b[0-9a-f]{7,64}\b|[0-9]+`)
 
 type deliveryRecoveryAdmission struct {
-	Change      string               `json:"change"`
-	Fingerprint string               `json:"fingerprint"`
-	Rung        deliveryRecoveryRung `json:"rung"`
-	ExecutionID string               `json:"executionId"`
+	Change                string               `json:"change"`
+	Fingerprint           string               `json:"fingerprint"`
+	Rung                  deliveryRecoveryRung `json:"rung"`
+	ExecutionID           string               `json:"executionId"`
+	GitLabPipelineOutcome string               `json:"gitLabPipelineOutcome,omitempty"`
 	// The lost (unknown:abandoned) run this turn continues, and whether its host had stopped polling.
 	LostWriter      string `json:"lostWriter,omitempty"`
 	LostHostOffline bool   `json:"lostHostOffline,omitempty"`
@@ -144,23 +145,25 @@ func (t deliveryRecoveryTarget) key() string {
 }
 
 type deliveryRecoveryObservation struct {
-	head, url, mergeState string
-	baseBranch            string
-	base                  baseStateObservation
-	draft, rebase         bool
-	managedDraft          bool
-	closed, merged        bool
-	branchPresent         bool
-	branchErr             error
-	running, queued       bool
-	check, firstLine      string
-	checkURL              string
-	failedJob             deliveryFailedCIJob
-	logExcerpt            string
-	logGap                string
-	cancelledChecks       []deliveryCancelledCheck
-	cancelledRun          ghRun
-	readAt, closedAt      time.Time
+	head, url, mergeState  string
+	baseBranch             string
+	base                   baseStateObservation
+	draft, rebase          bool
+	managedDraft           bool
+	closed, merged         bool
+	branchPresent          bool
+	branchErr              error
+	running, queued        bool
+	check, firstLine       string
+	checkURL               string
+	failedJob              deliveryFailedCIJob
+	failedGitLabPipeline   int64
+	canceledGitLabPipeline int64
+	logExcerpt             string
+	logGap                 string
+	cancelledChecks        []deliveryCancelledCheck
+	cancelledRun           ghRun
+	readAt, closedAt       time.Time
 }
 
 type deliveryCancelledCheck struct {
@@ -209,9 +212,19 @@ func (o deliveryRecoveryObservation) failedCheckEvidence() string {
 	return "Failed required check " + o.check + ". Details: " + o.checkURL
 }
 
+func gitLabFailedCIRecoveryFingerprint(head string, run int64) string {
+	return sha256hex(jsonBytes([]any{deliveryCheckFailed, head, run}))
+}
+
 func (o deliveryRecoveryObservation) fingerprint(code deliveryRecoveryCode) string {
 	switch code {
 	case deliveryCheckFailed:
+		if o.failedGitLabPipeline > 0 {
+			return gitLabFailedCIRecoveryFingerprint(o.head, o.failedGitLabPipeline)
+		}
+		if o.canceledGitLabPipeline > 0 {
+			return sha256hex(jsonBytes([]any{code, o.head, o.canceledGitLabPipeline, "gitlab-canceled"}))
+		}
 		if o.failedJob.id > 0 && o.failedJob.run > 0 {
 			return sha256hex(jsonBytes([]any{code, o.head, o.failedJob.run}))
 		}
@@ -711,6 +724,24 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return problem(deliveryAuthority, "A project operator must restore the published branch's repository, target or publishing grant")
 	}
 	key, fingerprint := target.key(), o.fingerprint(work.code)
+	if work.code == deliveryCheckFailed && (o.failedGitLabPipeline > 0 || o.canceledGitLabPipeline > 0) {
+		legacyFingerprint := ""
+		if o.canceledGitLabPipeline > 0 {
+			// Older managed rows did not record the pipeline outcome. Honor
+			// their identity to avoid repeating an already admitted turn.
+			legacyFingerprint = gitLabFailedCIRecoveryFingerprint(o.head, o.canceledGitLabPipeline)
+		}
+		admitted, err := q.db().GitLabFailedCIRecoveryAdmitted(q.ctx(), db.GitLabFailedCIRecoveryAdmittedParams{
+			TaskTarget: "task:" + id, ProjectID: deref(t.ProjectID), Change: key, Fingerprint: fingerprint,
+			LegacyFingerprint: legacyFingerprint,
+		})
+		if err != nil {
+			return err
+		}
+		if admitted {
+			return skip("failed-ci-run-already-admitted")
+		}
+	}
 	var previous deliveryRecoveryAdmission
 	raw, err := q.db().DeliveryRecoveryLast(q.ctx(), db.DeliveryRecoveryLastParams{TaskTarget: "task:" + id, Change: key, Fingerprint: fingerprint})
 	if err == nil {
@@ -806,6 +837,14 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			continue
 		}
 		admission := deliveryRecoveryAdmission{Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID}
+		if work.code == deliveryCheckFailed {
+			switch {
+			case o.failedGitLabPipeline > 0:
+				admission.GitLabPipelineOutcome = "failed"
+			case o.canceledGitLabPipeline > 0:
+				admission.GitLabPipelineOutcome = "canceled"
+			}
+		}
 		if lostWriter {
 			admission.LostWriter, admission.LostHostOffline = latest.ID, lostHostOffline
 		}

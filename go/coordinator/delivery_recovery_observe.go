@@ -511,7 +511,7 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	case p.Status == "success":
 		o.queued = mr.MergeWhenPipelineSucceeds && mr.DetailedMergeStatus == "mergeable"
 	case p.Status == "failed" || p.Status == "canceled":
-		return observeGitLabRecoveryFailedPipeline(ctx, read, o, p)
+		return observeGitLabRecoveryFailedPipeline(ctx, read, o, p, w.Head)
 	}
 	return o, nil
 }
@@ -524,7 +524,7 @@ func gitLabRecoveryPipelineInFlight(status string) bool {
 	return false
 }
 
-func observeGitLabRecoveryFailedPipeline(ctx context.Context, read gitLabDeliveryRead, o deliveryRecoveryObservation, p *glMRPipeline) (deliveryRecoveryObservation, error) {
+func observeGitLabRecoveryFailedPipeline(ctx context.Context, read gitLabDeliveryRead, o deliveryRecoveryObservation, p *glMRPipeline, publishedHead string) (deliveryRecoveryObservation, error) {
 	type job struct {
 		ID            int64
 		Name          string
@@ -534,11 +534,19 @@ func observeGitLabRecoveryFailedPipeline(ctx context.Context, read gitLabDeliver
 		FailureReason string `json:"failure_reason"`
 	}
 	var jobs []job
-	if err := readGitLabDelivery(ctx, read, "pipeline_jobs", map[string]string{"pipeline_id": strconv.FormatInt(p.ID, 10)}, &jobs); err != nil {
-		return o, err
+	jobErr := readGitLabDelivery(ctx, read, "pipeline_jobs", map[string]string{"pipeline_id": strconv.FormatInt(p.ID, 10)}, &jobs)
+	if jobErr != nil && (p.Status != "failed" || o.head != publishedHead) {
+		return o, jobErr
+	}
+	o.check, o.firstLine, o.checkURL = "GitLab pipeline", p.Status, o.url
+	if p.Status == "failed" {
+		o.failedGitLabPipeline = p.ID
+	}
+	if jobErr != nil {
+		// The MR proved the failed pipeline on the published head. Discard any partial job data.
+		return o, nil
 	}
 	slices.SortFunc(jobs, func(a, b job) int { return strings.Compare(a.Name, b.Name) })
-	o.check, o.firstLine, o.checkURL = "GitLab pipeline", p.Status, o.url
 	for _, job := range jobs {
 		if job.ID <= 0 || job.AllowFailure || job.Status != "failed" && job.Status != "canceled" {
 			continue
@@ -546,6 +554,9 @@ func observeGitLabRecoveryFailedPipeline(ctx context.Context, read gitLabDeliver
 		o.check, o.checkURL = job.Name, firstString(job.URL, o.url)
 		if job.Status == "failed" {
 			o.failedJob = deliveryFailedCIJob{id: job.ID, run: p.ID}
+			if p.Status == "canceled" {
+				o.canceledGitLabPipeline = p.ID
+			}
 		}
 		o.firstLine = firstString(job.FailureReason, job.Status)
 		break

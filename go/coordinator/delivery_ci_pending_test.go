@@ -64,16 +64,38 @@ func TestCodingWorkerEndsRunWhileCIPending(t *testing.T) {
 func TestManagedCIResultContinuation(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	for _, tc := range []struct {
-		name, provider, host, result string
+		name, provider, host, result, first string
 	}{
-		{"github failure", "github", "github.com", "failure"},
-		{"gitlab failure", "gitlab", "gitlab.example.com", "failure"},
-		{"github green", "github", "github.com", "success"},
-		{"gitlab green", "gitlab", "gitlab.example.com", "success"},
+		{"github failure", "github", "github.com", "failure", ""},
+		{"gitlab failure", "gitlab", "gitlab.example.com", "failure", ""},
+		{"github green", "github", "github.com", "success", ""},
+		{"gitlab green", "gitlab", "gitlab.example.com", "success", ""},
+		{"gitlab managed first", "gitlab", "gitlab.example.com", "failure", "managed"},
+		{"gitlab lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
+		{"gitlab mixed case lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
+		{"gitlab mixed case managed first", "gitlab", "gitlab.example.com", "failure", "managed"},
+		{"gitlab empty jobs lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
+		{"gitlab empty jobs managed first", "gitlab", "gitlab.example.com", "failure", "managed"},
+		{"gitlab malformed jobs managed first", "gitlab", "gitlab.example.com", "failure", "managed"},
+		{"gitlab malformed jobs lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
+		{"gitlab jobs timeout managed first", "gitlab", "gitlab.example.com", "failure", "managed"},
+		{"gitlab jobs timeout lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
+		{"gitlab jobs denied managed first", "gitlab", "gitlab.example.com", "failure", "managed"},
+		{"gitlab jobs denied lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
+		{"gitlab jobs denied ready receipt", "gitlab", "gitlab.example.com", "failure", ""},
+		{"gitlab mr denied", "gitlab", "gitlab.example.com", "failure", ""},
+		{"gitlab mismatched pipeline head", "gitlab", "gitlab.example.com", "failure", ""},
+		{"gitlab mismatched published head with jobs denied", "gitlab", "gitlab.example.com", "failure", ""},
+		{"gitlab cancelled job lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
+		{"github refused lifecycle", "github", "github.com", "failure", "refused"},
+		{"github proof-only draft fallback", "github", "github.com", "failure", "draft-fallback"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project := "invented-ci-" + strings.ReplaceAll(tc.name, " ", "-")
 			ref := contract.RepoRef{Provider: tc.provider, Host: tc.host, Slug: "invented/" + project}
+			if strings.Contains(tc.name, "mixed case") {
+				ref.Slug = "Invented/" + project
+			}
 			base := "https://" + ref.Host + "/" + ref.Slug
 			e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
 				"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
@@ -86,7 +108,7 @@ func TestManagedCIResultContinuation(t *testing.T) {
 			lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1", id, project, awaitingDeliveryProof)
 			lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"access":"write","branch":true,"agentConfig":{"id":"coding-worker"}}' WHERE id=$1`, sid, project)
 			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
-			const pipelineID = 12
+			pipelineID := int64(12)
 			jobID := int64(7)
 			head, branch := strings.Repeat("a", 40), "fleet/"+sid
 			change, jobURL := base+"/pull/42", base+"/actions/runs/12/job/7"
@@ -107,11 +129,17 @@ func TestManagedCIResultContinuation(t *testing.T) {
 				if err := audit(q, "publishing:"+ref.Slug, "publish_draft", nil, record, auditExtra{ProjectID: &project}); err != nil {
 					return err
 				}
+				if tc.first != "" {
+					return nil // the forge can observe readiness before the publishing receipt catches up
+				}
 				record.IsDraft = false
 				return audit(q, "publishing:"+ref.Slug, "mark_ready", nil, record, auditExtra{ProjectID: &project})
 			})
 
 			const excerpt = "error: invented regression [REDACTED]"
+			jobDetailsUnavailable := strings.Contains(tc.name, "malformed jobs") ||
+				strings.Contains(tc.name, "jobs timeout") || strings.Contains(tc.name, "jobs denied")
+			refusedGitLab := strings.Contains(tc.name, "mr denied") || strings.Contains(tc.name, "mismatched")
 			status, reads := "pending", 0
 			read := func(ctx context.Context, pid, tool string, args map[string]string) ([]byte, error) {
 				if pid != project {
@@ -132,10 +160,13 @@ func TestManagedCIResultContinuation(t *testing.T) {
 				case "delivery_check_runs":
 					check := deliveryGitHubCheck{ID: 15, Head: head, Name: "unit", Status: "in_progress", Conclusion: status, DetailsURL: jobURL, URL: jobURL}
 					check.App.Slug = "github-actions"
+					optionalURL := base + "/actions/runs/13/job/90"
+					optional := deliveryGitHubCheck{ID: 90, Head: head, Name: "optional", Status: "completed", Conclusion: "failure", DetailsURL: optionalURL, URL: optionalURL}
+					optional.App.Slug = "github-actions"
 					if status != "pending" {
 						check.Status = "completed"
 					}
-					return jsonBytes(doc{"total_count": 1, "check_runs": []deliveryGitHubCheck{check}}), nil
+					return jsonBytes(doc{"total_count": 2, "check_runs": []deliveryGitHubCheck{check, optional}}), nil
 				case "delivery_check_annotations":
 					return []byte("[]"), nil
 				case "delivery_merge_queue_entry":
@@ -146,10 +177,43 @@ func TestManagedCIResultContinuation(t *testing.T) {
 					if status == "failure" {
 						pipelineStatus = "failed"
 					}
-					return jsonBytes(glMR{IID: 42, SHA: head, State: "opened", SourceProjectID: 1, TargetProjectID: 1,
-						SourceBranch: branch, TargetBranch: "main", DetailedMergeStatus: "mergeable", WebURL: change,
-						HeadPipeline: &glMRPipeline{ID: pipelineID, SHA: head, Status: pipelineStatus}}), nil
+					mrHead, pipelineHead, mergeStatus := head, head, "mergeable"
+					if pipelineStatus == "failed" {
+						switch {
+						case strings.Contains(tc.name, "mr denied"):
+							return nil, &HTTPError{Code: 403, Msg: "forbidden"}
+						case strings.Contains(tc.name, "mismatched pipeline head"):
+							pipelineHead, mergeStatus = strings.Repeat("b", 40), "ci_still_running"
+						case strings.Contains(tc.name, "mismatched published head"):
+							mrHead = strings.Repeat("b", 40)
+							pipelineHead = mrHead
+						}
+					}
+					return jsonBytes(glMR{IID: 42, SHA: mrHead, State: "opened", SourceProjectID: 1, TargetProjectID: 1,
+						SourceBranch: branch, TargetBranch: "main", DetailedMergeStatus: mergeStatus, WebURL: change,
+						HeadPipeline: &glMRPipeline{ID: pipelineID, SHA: pipelineHead, Status: pipelineStatus}}), nil
 				case "pipeline_jobs":
+					if args["pipeline_id"] != strconv.FormatInt(pipelineID, 10) {
+						t.Fatalf("wrong GitLab pipeline: %v", args)
+					}
+					if refusedGitLab && !strings.Contains(tc.name, "mismatched published head") {
+						t.Fatalf("unproved GitLab pipeline attempted job discovery")
+					}
+					switch {
+					case strings.Contains(tc.name, "malformed jobs"):
+						return []byte(`[{"id":7,"name":"bad-partial-result","status":"failed"},{"id":"invalid"}]`), nil
+					case strings.Contains(tc.name, "jobs timeout"):
+						return nil, context.DeadlineExceeded
+					case strings.Contains(tc.name, "jobs denied"):
+						return nil, &HTTPError{Code: 403, Msg: "forbidden"}
+					}
+					if strings.Contains(tc.name, "empty jobs") {
+						return jsonBytes([]doc{}), nil
+					}
+					if strings.Contains(tc.name, "cancelled job") {
+						return jsonBytes([]doc{{"id": jobID, "name": "a-cancelled", "status": "canceled"},
+							{"id": jobID + 1, "name": "unit", "status": "failed", "web_url": jobURL}}), nil
+					}
 					return jsonBytes([]doc{{"id": jobID, "name": "unit", "status": "failed", "web_url": jobURL}}), nil
 				case "delivery_job_excerpt":
 					reads++
@@ -204,13 +268,126 @@ func TestManagedCIResultContinuation(t *testing.T) {
 				HeadSHA: head, Stage: string(contract.DeliveryStagePrFailed)}
 			lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3,$4)`,
 				id, project, jsonBytes(deliverySnapPR{deliveryMergedPR: failed}), deliveryCheckKey(id, "", failed))
-			write(func(q *Request) error { return wakeTask(q, id) })
-			runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+			wake := func() {
+				write(func(q *Request) error { return wakeTask(q, id) })
+				runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+			}
+			if refusedGitLab {
+				wake()
+				poll()
+				if count, _, _ := admitted(); count != 0 || reads != 0 {
+					t.Fatalf("unproved GitLab failure: got %d turns and %d log reads", count, reads)
+				}
+				return
+			}
+			if tc.first == "draft-fallback" {
+				// No provider run ID or ready receipt exists. The original fallback remains available.
+				wake()
+				if count, _, _ := admitted(); count != 1 {
+					t.Fatalf("draft fallback admitted %d writer turns, want one", count)
+				}
+				return
+			}
+			if tc.first != "" {
+				key := deliveryBlocker{Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug}.repositoryKey()
+				deliveryMu.Lock()
+				previous := deliveryLast
+				deliveryMu.Unlock()
+				t.Cleanup(func() {
+					deliveryMu.Lock()
+					deliveryLast = previous
+					deliveryMu.Unlock()
+				})
+				setFacts := func() {
+					revision := deliveryRevision{Branch: branch, Head: head, Pipeline: &glMRPipeline{ID: pipelineID, SHA: head, Status: "failed"}}
+					evidence := deliveryEvidence{Changes: map[int64]deliveryRevision{42: revision}}
+					deliveryMu.Lock()
+					deliveryLast = deliveryState{repos: map[string]*deliveryRepo{key: {projects: []string{project}, ci: evidence}}}
+					deliveryMu.Unlock()
+				}
+				setFacts()
+				finishRun := func(want int) {
+					t.Helper()
+					count, _, _ := admitted()
+					if count != want {
+						t.Fatalf("admitted %d writer turns, want %d", count, want)
+					}
+					lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now()
+						WHERE session_id=$1 AND id<>$2 AND state<>'succeeded'`, sid, run)
+					lifecycleSQL(t, e, `UPDATE queued_message SET state='delivered'
+						WHERE session_id=$1 AND execution_id IS NOT NULL`, sid)
+					lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, id, awaitingDeliveryProof)
+				}
+				switch tc.first {
+				case "refused":
+					lifecycleSQL(t, e, `UPDATE session SET archived_at=now() WHERE id=$1`, sid)
+					wake()
+					finishRun(0)
+					lifecycleSQL(t, e, `UPDATE session SET archived_at=NULL WHERE id=$1`, sid)
+					poll()
+					finishRun(1)
+				case "lifecycle":
+					wake()
+					finishRun(1)
+					poll()
+					finishRun(1)
+				case "managed":
+					poll()
+					finishRun(1)
+					if jobDetailsUnavailable {
+						_, _, input := admitted()
+						if reads != 0 || !strings.Contains(input, "Failed required check GitLab pipeline") ||
+							!strings.Contains(input, "Failed-job log excerpt unavailable") || strings.Contains(input, "bad-partial-result") {
+							t.Fatalf("admitted without verified job detail: reads=%d input=%q", reads, input)
+						}
+					}
+					var storedChange string
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'change' FROM audit_log
+						WHERE target='task:'||$1 AND field='delivery-recovery-admission'`, id).Scan(&storedChange); err != nil ||
+						storedChange != ref.Provider+":"+ref.Host+"/"+ref.Slug+"#42" {
+						t.Fatalf("historical managed spelling was changed: %q, %v", storedChange, err)
+					}
+					wake()
+					finishRun(1)
+				}
+				pipelineID++
+				if ref.Provider == "github" {
+					jobURL = base + "/actions/runs/" + strconv.FormatInt(pipelineID, 10) + "/job/7"
+				}
+				setFacts()
+				poll()
+				finishRun(2)
+				if tc.first == "managed" {
+					// A reused workflow ID on a distinct head cannot refer to the old admission.
+					head = strings.Repeat("b", 40)
+					failed.HeadSHA = head
+					lifecycleSQL(t, e, `UPDATE task_delivery_result SET proof=$2, verification_key=$3 WHERE task_id=$1`,
+						id, jsonBytes(deliverySnapPR{deliveryMergedPR: failed}), deliveryCheckKey(id, "", failed))
+					write(func(q *Request) error {
+						record := contract.PublishingHostRecord{ProjectId: &project, SourceExecutionId: &run,
+							Number: 42, State: "OPEN", Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug,
+							HeadSha: head, Branch: branch, BaseBranch: ptr("main"), Url: change}
+						return audit(q, "publishing:"+ref.Slug, "republish_draft", nil, record, auditExtra{ProjectID: &project})
+					})
+					setFacts()
+					poll()
+					finishRun(3)
+				}
+				return
+			}
+			wake()
 			if count, _, _ := admitted(); count != 0 {
 				t.Fatalf("generic lifecycle wake started %d turns before the scoped CI read", count)
 			}
 			poll()
 			count, eid, input := admitted()
+			if jobDetailsUnavailable {
+				if count != 1 || reads != 0 || !strings.Contains(input, "Failed required check GitLab pipeline") ||
+					!strings.Contains(input, "Failed-job log excerpt unavailable") {
+					t.Fatalf("managed ready receipt admitted %d writer turns, read %d jobs, input=%q", count, reads, input)
+				}
+				return
+			}
 			if count != 1 || reads != 1 || !strings.Contains(input, branch) || !strings.Contains(input, head) ||
 				!strings.Contains(input, "Failed required check unit") || !strings.Contains(input, jobURL) ||
 				!strings.Contains(input, "Failed-job log excerpt") || !strings.Contains(input, excerpt) {
