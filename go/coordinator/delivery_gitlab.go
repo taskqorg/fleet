@@ -278,6 +278,7 @@ func scopedRetainedDelivery(q *Request, row db.TaskDeliveryResult) (deliveryMerg
 
 func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host, repo string,
 	linked, blockers []int64, merged []deliveryMergedPR, changes map[int64]deliveryRevision, observedHeads map[int64]linkedHead,
+	needProjectStatus bool,
 ) []deliveryMergedPR {
 	seen := map[int64]bool{}
 	for _, mr := range merged {
@@ -287,7 +288,8 @@ func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host
 	var closed []deliveryMergedPR
 	for _, id := range linked {
 		revision, open := changes[id]
-		if seen[id] || open && (!slices.Contains(blockers, id) || revision.Closed || revision.Pipeline != nil) {
+		known := seen[id] || open && (!slices.Contains(blockers, id) || revision.Closed || revision.Pipeline != nil)
+		if known && !needProjectStatus {
 			continue
 		}
 		var mr glMR
@@ -301,7 +303,17 @@ func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host
 			continue
 		}
 		if observedHeads != nil && (mr.State == "merged" || mr.State == "opened" || mr.State == "closed") {
-			observedHeads[id] = linkedHead{Head: mr.SHA, State: mr.State, StartedAt: startedAt, ReadAt: readAt}
+			observation := linkedHead{Head: mr.SHA, State: mr.State, StartedAt: startedAt, ReadAt: readAt}
+			if mr.State == "merged" {
+				observation.MergedAt = deliveryTimestamp(deref(mr.MergedAt))
+			}
+			observedHeads[id] = observation
+		}
+		// The repository lists or an earlier linked project can settle
+		// repository-wide work without furnishing this project's status.
+		// Preserve the scoped observation and leave reconciled work alone.
+		if known {
+			continue
 		}
 		switch mr.State {
 		case "merged":

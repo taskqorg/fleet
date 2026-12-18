@@ -136,6 +136,11 @@ func deliveryStatus(q *Request, r *contract.DeliveryStatusRequest) (contract.Del
 // repository, when the caller may see its project. An item or sample names the repository's first project; when the
 // caller may not see that one (no access, outside the focus, ignored), it names the first listing project the caller sees.
 func deliveryReply(last deliveryState, may func(project string) bool) contract.DeliveryStatusReply {
+	return deliveryReplyWithSources(last, may, nil)
+}
+
+// Source projects, when requested, follow the item order before any visibility relabeling.
+func deliveryReplyWithSources(last deliveryState, may func(project string) bool, sources *[]string) contract.DeliveryStatusReply {
 	shown := func(r *deliveryRepo) (string, bool) {
 		if r == nil {
 			return "", false
@@ -151,6 +156,9 @@ func deliveryReply(last deliveryState, may func(project string) bool) contract.D
 	for _, r := range last.repos {
 		if p, ok := shown(r); ok {
 			for _, it := range r.items {
+				if sources != nil {
+					*sources = append(*sources, it.ProjectId)
+				}
 				if !may(it.ProjectId) {
 					it.ProjectId = p
 				}
@@ -545,7 +553,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 					return gitlabRead(ctx, a, project, t.host, t.owner, scope.connection, tool, args)
 				}
 				linkedHeads := map[int64]linkedHead{}
-				extra := readLinkedGitLabRequests(pollCtx, read, t.host, t.slug, scope.linked, scope.blockers, r.delivered, r.ci.Changes, linkedHeads)
+				extra := readLinkedGitLabRequests(pollCtx, read, t.host, t.slug, scope.linked, scope.blockers, r.delivered, r.ci.Changes, linkedHeads, project != r.ci.ReadProject)
 				if r.ci.LinkedHeads == nil {
 					r.ci.LinkedHeads = map[string]linkedHead{}
 				}
@@ -736,30 +744,13 @@ func deliveryPass(ctx context.Context, a *App) error {
 		next.refreshedAt = prev.refreshedAt // nothing new was read: the age shows how old the items are
 	}
 	deliveryMu.Lock()
-	protectNewerDeliverySources(&next, deliveryLast)
+	previousPublished := deliveryLast
+	protectNewerDeliverySources(&next, previousPublished)
 	deliveryLast = next
 	deliveryMu.Unlock()
-	repos = next.repos
 	// Watchers learn of a change through the change stream: one small delivery_state row per project whose rows changed,
 	// so a pass that changes nothing writes nothing (fleet_change maps the row to the change kind delivery).
-	changed := map[string]bool{}
-	same := func(p, r *deliveryRepo) bool {
-		return p.problem == r.problem && p.landing == r.landing && string(jsonBytes(p.items)) == string(jsonBytes(r.items))
-	}
-	for key, r := range repos {
-		if p := prev.repos[key]; p == nil || !same(p, r) {
-			for _, id := range r.projects {
-				changed[id] = true
-			}
-		}
-	}
-	for key, p := range prev.repos { // a repository no longer read (grant revoked, removed from the project): its rows go
-		if repos[key] == nil {
-			for _, id := range p.projects {
-				changed[id] = true
-			}
-		}
-	}
+	changed := deliveryChangedProjects(previousPublished, next)
 	if len(changed) > 0 {
 		notifyCtx, notify := deliverySpan(ctx, "change-notification")
 		err := a.store.Write(notifyCtx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -1331,6 +1322,35 @@ func deliverySamples(ctx context.Context, a *App, counts map[string]map[string]i
 // default) since their last read. envMs already returns a duration.
 func deliveryKeylessDue(now, last time.Time) bool {
 	return now.Sub(last) >= envMs("FLEET_DELIVERY_KEYLESS_MS", 6*60*1000)
+}
+
+func deliveryChangedProjects(prev, next deliveryState) map[string]bool {
+	changed := map[string]bool{}
+	same := func(p, r *deliveryRepo) bool {
+		return p.problem == r.problem && p.landing == r.landing && string(jsonBytes(p.items)) == string(jsonBytes(r.items))
+	}
+	for key, r := range next.repos {
+		if p := prev.repos[key]; p == nil || !same(p, r) {
+			for _, id := range r.projects {
+				changed[id] = true
+			}
+		}
+	}
+	for key, p := range prev.repos { // a repository no longer read (grant revoked, removed from the project): its rows go
+		if next.repos[key] == nil {
+			for _, id := range p.projects {
+				changed[id] = true
+			}
+		}
+	}
+	pubMu.Lock()
+	for _, receipt := range pubRecords {
+		if !changed[receipt.ProjectId] && publishingStatusObservationChanged(prev, next, receipt) {
+			changed[receipt.ProjectId] = true
+		}
+	}
+	pubMu.Unlock()
+	return changed
 }
 
 // protectNewerDeliverySources runs under deliveryMu. An older overlapping read

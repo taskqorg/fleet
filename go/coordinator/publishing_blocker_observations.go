@@ -27,6 +27,7 @@ type linkedHead struct {
 	StartedAt time.Time `json:"startedAt,omitzero"`
 	Head      string    `json:"head"`
 	State     string    `json:"state"`
+	MergedAt  string    `json:"mergedAt,omitempty"`
 	ReadAt    time.Time `json:"readAt"`
 }
 type deliveryEvidence struct {
@@ -38,6 +39,7 @@ type deliveryEvidence struct {
 	ClosedListReadAt  time.Time                  `json:"closedListReadAt,omitzero"`
 	ReadProject       string                     `json:"readProject,omitempty"`    // the project the lists were read for
 	OpenHeads         map[int64]string           `json:"openHeads,omitempty"`      // request number to head, from the open list
+	MergedTimes       map[int64]string           `json:"mergedTimes,omitempty"`    // provider merge times from the same closed list
 	MergedHeads       map[int64]string           `json:"mergedHeads,omitempty"`    // the same, merged requests from the closed list
 	ClosedUnmerged    map[int64]string           `json:"closedUnmerged,omitempty"` // closed without merge, from the closed list
 	OpenListStartedAt time.Time                  `json:"openListStartedAt,omitzero"`
@@ -62,8 +64,10 @@ func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 		if p.MergedAt != nil && *p.MergedAt != "" {
 			if e.MergedHeads == nil {
 				e.MergedHeads = map[int64]string{}
+				e.MergedTimes = map[int64]string{}
 			}
 			e.MergedHeads[p.Number] = p.Head.SHA
+			e.MergedTimes[p.Number] = deliveryTimestamp(*p.MergedAt)
 		} else {
 			if e.ClosedUnmerged == nil {
 				e.ClosedUnmerged = map[int64]string{}
@@ -99,9 +103,12 @@ func gitLabDeliveryFacts(g glRepo, readAt time.Time) deliveryEvidence {
 	// The configured mrs_open read returns up to 30 entries; a full page is incomplete.
 	e := deliveryEvidence{ReadAt: readAt, OpenListReadAt: g.openReadAt, ClosedListReadAt: g.mergedReadAt, OpenListComplete: g.open != nil && len(g.open) < 30,
 		Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.merged))}
-	e.OpenHeads, e.MergedHeads = make(map[int64]string, len(g.open)), make(map[int64]string, len(g.merged))
+	e.OpenHeads = make(map[int64]string, len(g.open))
+	e.MergedHeads = make(map[int64]string, len(g.merged))
+	e.MergedTimes = make(map[int64]string, len(g.merged))
 	for _, m := range g.merged {
 		e.MergedHeads[m.IID] = m.SHA
+		e.MergedTimes[m.IID] = deliveryTimestamp(deref(m.MergedAt))
 		e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, Closed: true}
 	}
 	for _, m := range g.open {
