@@ -562,11 +562,8 @@ type Request struct {
 	avoidHost            string    // task_retry: the host the next run skips (a start-request property, never stored on the task)
 	reviewReplanTask     string    // coordinator-owned writer continuation after an applied replan
 	reviewReplanParent   *string   // replan admission and its stopped writer, when one exists
-
-	githubCIRecovery *githubCIProof // verified required check for this recovery admission transaction
-
-	hubFleet   *hubFleetCall
-	hubProject string // outside agent hub single-project RLS boundary (refreshRequestAccess)
+	hubFleet             *hubFleetCall
+	hubProject           string // outside agent hub single-project RLS boundary (refreshRequestAccess)
 	// wakeTerminal: the board checks of queued messages (id -> terminal), read before the promoting transaction took
 	// its locks (dispatch.promote); nil checks inside the transaction (boardWakeTerminal).
 	wakeTerminal map[string]bool

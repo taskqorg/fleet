@@ -69,7 +69,6 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 		mergeable = strconv.FormatBool(*pr.Mergeable)
 	}
 	o.baseBranch = firstString(pr.Base.Ref, w.BaseBranch)
-	o.githubBaseSHA = pr.Base.SHA
 	o.base = forgeBaseState("github", mergeable, pr.MergeState, false, o.head, o.readAt)
 	recordDeliveryBaseObservation(deref(w.ProjectID), target.ref.Provider, target.ref.Host, target.ref.Slug, pr.Number, w.Branch, o.baseBranch, o.base)
 	o.draft = pr.Draft
@@ -555,6 +554,9 @@ func observeGitLabRecoveryFailedPipeline(ctx context.Context, read gitLabDeliver
 		o.check, o.checkURL = job.Name, firstString(job.URL, o.url)
 		if job.Status == "failed" {
 			o.failedJob = deliveryFailedCIJob{id: job.ID, run: p.ID}
+			if p.Status == "canceled" {
+				o.canceledGitLabPipeline = p.ID
+			}
 		}
 		o.firstLine = firstString(job.FailureReason, job.Status)
 		break

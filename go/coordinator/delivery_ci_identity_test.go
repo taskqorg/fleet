@@ -44,7 +44,7 @@ func TestGenericGitHubFailureDoesNotGuessRun(t *testing.T) {
 				repo: {projects: []string{project}, ci: deliveryEvidence{Changes: tc.revisions, Runs: []ghRun{failed, newer}}},
 			}}
 			deliveryMu.Unlock()
-			if key, run := failedDeliveryRun(change, project); key != "" || run != 0 {
+			if key, run := failedGitLabDeliveryPipeline(change, project); key != "" || run != 0 {
 				t.Fatalf("assigned a precise CI identity from unbound evidence: %q run=%d", key, run)
 			}
 		})
@@ -83,7 +83,7 @@ func TestGenericGitLabFailureUsesOnlyObservedMRPipeline(t *testing.T) {
 			deliveryLast = deliveryState{repos: map[string]*deliveryRepo{key: {projects: []string{project}, problem: tc.problem,
 				ci: deliveryEvidence{Changes: map[int64]deliveryRevision{42: tc.selected, 43: sibling}}}}}
 			deliveryMu.Unlock()
-			gotKey, run := failedDeliveryRun(change, project)
+			gotKey, run := failedGitLabDeliveryPipeline(change, project)
 			wantKey := ""
 			if tc.want != 0 {
 				wantKey = key + "#42"
