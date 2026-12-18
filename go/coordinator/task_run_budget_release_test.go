@@ -317,3 +317,22 @@ func TestTaskRunBudgetReleasesSupersededUnhandedRuns(t *testing.T) {
 		t.Fatalf("earlier run-budget audit changed: %d %v", reached, err)
 	}
 }
+
+// The indexable lineage predicate retains JSON containment semantics, including non-string values.
+func TestTaskRunBudgetLineagePredicateMatchesContainment(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	var bad int
+	err := e.ownerStore.pool.QueryRow(e.ctx, `WITH samples(data, id) AS (VALUES
+ ('{}'::jsonb, '1'::text), ('{"hostFaultOf":"1"}'::jsonb, '1'),
+ ('{"hostFaultOf":1}'::jsonb, '1'), ('{"hostFaultOf":null}'::jsonb, '1'),
+ ('{"nativeResumeOf":"1"}'::jsonb, '1'), ('{"nativeResumeOf":1}'::jsonb, '1'),
+ ('{"hostFaultOf":["1"]}'::jsonb, '1'))
+ SELECT count(*) FROM samples WHERE
+ (data @> jsonb_build_object('hostFaultOf', id) OR data @> jsonb_build_object('nativeResumeOf', id))
+ IS DISTINCT FROM
+ ((data ? 'hostFaultOf' AND data->>'hostFaultOf'=id AND data @> jsonb_build_object('hostFaultOf',id)) OR
+  (data ? 'nativeResumeOf' AND data->>'nativeResumeOf'=id AND data @> jsonb_build_object('nativeResumeOf',id)))`).Scan(&bad)
+	if err != nil || bad != 0 {
+		t.Fatalf("lineage predicate: %d mismatches, %v", bad, err)
+	}
+}
