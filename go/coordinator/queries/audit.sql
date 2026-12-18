@@ -255,57 +255,115 @@ SELECT EXISTS (
    AND (sqlc.narg(since)::timestamptz IS NULL OR r.closed_at::timestamptz >= sqlc.narg(since)::timestamptz)
 )::boolean;
 
--- name: TaskPublishingStatusCancelReceipts :many
--- Probe the indexed request identity before inspecting receipt JSON or source ownership.
-WITH receipts AS MATERIALIZED (
- SELECT a.at, a.value FROM audit_log a
- WHERE a.project_id=sqlc.arg(project_id)::text
-   AND a.publishing_target=lower('publishing:' || sqlc.arg(repo)::text)
-   AND a.publishing_number=sqlc.arg(change_number)::text
-   AND a.field='cancel_merge_request' AND a.at>=sqlc.arg(after_at)::timestamptz
+-- name: RetainedPublishingDisplayHistory :many
+-- A single history read for the selected task receipts. Probe the audit identity
+-- before inspecting JSON or cancellation authority.
+WITH candidates AS MATERIALIZED (
+ SELECT i::integer AS candidate, k->>'project_id' AS project_id, k->>'provider' AS provider,
+        k->>'host' AS host, k->>'repo' AS repo, k->>'number' AS number,
+        k->>'branch' AS branch, k->>'base_branch' AS base_branch, k->>'head' AS head,
+        k->>'task_id' AS task_id, (k->>'since')::timestamptz AS since,
+        (k->>'cancel_since')::timestamptz AS cancel_since
+ FROM jsonb_array_elements(sqlc.arg(bindings)::jsonb) WITH ORDINALITY AS b(k,i)
+), project_numbers AS MATERIALIZED (
+ SELECT project_id, jsonb_object_agg(number, true) AS numbers
+ FROM candidates WHERE number IS NOT NULL GROUP BY project_id
+), retirements AS MATERIALIZED (
+ SELECT p.project_id, r.provider, r.forge_host, r.repo, r.request_number, r.closed_at
+ FROM project_numbers p CROSS JOIN LATERAL (
+  SELECT r.provider, r.forge_host, r.repo, r.request_number, r.closed_at
+  FROM forge_retirement r
+  WHERE r.project_id=p.project_id AND r.closed_at IS NOT NULL AND r.deleted_at IS NULL
+    AND p.numbers ? r.request_number::text
+  OFFSET 0
+ ) r
 )
-SELECT a.at, a.value FROM receipts a
-WHERE a.value->>'projectId'=sqlc.arg(project_id)::text
-  AND a.value->>'action'='cancel_merge_request' AND coalesce(a.value->>'error','')=''
-  AND upper(a.value->>'state')='OPEN'
-  AND a.value->>'provider'=sqlc.arg(provider)::text
-  AND lower(a.value->>'host')=lower(sqlc.arg(host)::text)
-  AND lower(a.value->>'repo')=lower(sqlc.arg(repo)::text)
-  AND a.value->>'branch'=sqlc.arg(branch)::text
-  AND coalesce(a.value->>'baseBranch','')=sqlc.arg(base_branch)::text
-  AND a.value->>'headSha'=sqlc.arg(head)::text
-  AND (
-    EXISTS (
-      SELECT FROM (
-        SELECT e.project_id, e.task_id, e.session_id, e.kind, e.tombstoned_at
-        FROM execution e WHERE e.id=a.value->>'sourceExecutionId'
-        OFFSET 0
-      ) e LEFT JOIN session s ON s.id=e.session_id AND s.project_id=e.project_id
-      WHERE e.project_id=sqlc.arg(project_id)::text AND e.kind='agent_run' AND e.tombstoned_at IS NULL
-        AND coalesce(e.task_id,s.task_id)=sqlc.arg(task_id)::text
+SELECT k.candidate, 'retirement'::text AS field, max(r.closed_at::timestamptz)::timestamptz AS at,
+       '{}'::jsonb AS value, false AS time_unknown
+FROM candidates k JOIN retirements r ON r.project_id=k.project_id AND lower(r.provider)=lower(k.provider)
+ AND lower(r.forge_host)=lower(k.host) AND lower(r.repo)=lower(k.repo) AND r.request_number::text=k.number
+WHERE k.since IS NULL OR r.closed_at::timestamptz>=k.since
+GROUP BY k.candidate
+UNION ALL
+SELECT k.candidate, a.field, a.at, a.value, a.time_unknown
+FROM candidates k CROSS JOIN LATERAL (
+ SELECT DISTINCT ON (a.value) 'publication'::text AS field, a.at, a.value, EXISTS (
+   SELECT FROM audit_log m
+   WHERE m.project_id=a.project_id AND m.publishing_target=a.publishing_target AND m.publishing_number=a.publishing_number
+     AND m.target=a.target AND m.field='publish_draft_time_unknown' AND m.value=a.value
+ )::boolean AS time_unknown
+ FROM audit_log a
+ WHERE a.project_id=k.project_id AND a.publishing_target=lower('publishing:' || k.repo)
+   AND a.publishing_number=k.number AND a.field IN ('publish_draft','publish_draft_superseded','republish_draft')
+   AND a.value->>'error' IS NULL
+   AND lower(a.value->>'provider')=lower(k.provider)
+   AND lower(a.value->>'host')=lower(k.host) AND lower(a.value->>'repo')=lower(k.repo)
+   AND a.value->>'headSha'<>k.head
+ -- The first commit is the upper bound of an untimed publication observation.
+ ORDER BY a.value,a.at
+) a
+UNION ALL
+SELECT k.candidate, a.field, a.at, a.value, false
+FROM candidates k CROSS JOIN LATERAL (
+ SELECT a.field, a.at, a.value
+ FROM audit_log a
+ WHERE a.project_id=k.project_id AND a.publishing_target=lower('publishing:' || k.repo)
+   AND a.publishing_number=k.number AND a.field='close_pr'
+   AND a.value->>'error' IS NULL AND upper(a.value->>'state')='CLOSED'
+   AND lower(a.value->>'provider')=lower(k.provider)
+   AND lower(a.value->>'host')=lower(k.host) AND lower(a.value->>'repo')=lower(k.repo)
+ OFFSET 0
+) a
+UNION ALL
+SELECT k.candidate, 'cancel_merge_request', a.at, a.value, false
+FROM candidates k CROSS JOIN LATERAL (
+ SELECT a.at, a.value FROM audit_log a
+ WHERE k.cancel_since IS NOT NULL AND a.project_id=k.project_id
+   AND a.publishing_target=lower('publishing:' || k.repo) AND a.publishing_number=k.number
+   AND a.field='cancel_merge_request' AND a.at>=k.cancel_since
+   AND a.value->>'projectId'=k.project_id
+    AND a.value->>'action'='cancel_merge_request' AND coalesce(a.value->>'error','')=''
+    AND upper(a.value->>'state')='OPEN'
+    AND a.value->>'provider'=k.provider
+    AND lower(a.value->>'host')=lower(k.host)
+    AND lower(a.value->>'repo')=lower(k.repo)
+    AND a.value->>'branch'=k.branch
+    AND coalesce(a.value->>'baseBranch','')=k.base_branch
+    AND a.value->>'headSha'=k.head
+    AND (
+      EXISTS (
+        SELECT FROM (
+          SELECT e.project_id, e.task_id, e.session_id, e.kind, e.tombstoned_at
+          FROM execution e WHERE e.id=a.value->>'sourceExecutionId'
+          OFFSET 0
+        ) e LEFT JOIN session s ON s.id=e.session_id AND s.project_id=e.project_id
+        WHERE e.project_id=k.project_id AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+          AND coalesce(e.task_id,s.task_id)=k.task_id
+      )
+      OR (nullif(a.value->>'sourceExecutionId','') IS NULL AND EXISTS (
+        -- An owner can cancel by change number or branch without naming a source execution.
+        -- Require its coordinator-owned command and retain the already bound task in the display.
+        SELECT FROM (
+          SELECT c.execution_id, c.host_id, c.project_id, c.kind, c.payload
+          FROM command c WHERE c.id=a.value->>'commandId'
+          OFFSET 0
+        ) c
+        WHERE c.execution_id=a.value->>'executionId' AND c.host_id=a.value->>'hostId'
+          AND c.project_id=k.project_id AND c.kind='publishing'
+          AND c.payload->'payload'->>'action'='cancel_merge_request'
+          AND c.payload->'payload'->>'requestId'=a.value->>'requestId'
+          AND c.payload->'payload'->>'projectId'=k.project_id
+          AND c.payload->'payload'->>'provider'=k.provider
+          AND lower(c.payload->'payload'->>'host')=lower(k.host)
+          AND lower(c.payload->'payload'->>'repo')=lower(k.repo)
+          AND c.payload->'payload'->>'baseBranch'=k.base_branch
+          AND nullif(c.payload->'payload'->>'sourceExecutionId','') IS NULL
+          AND coalesce(nullif(c.payload->'payload'->>'branch',''),k.branch)=k.branch
+          AND coalesce(c.payload->'payload'->>'number',k.number)=k.number
+          AND coalesce(c.payload->'payload'->>'expectedHeadSha',k.head)=k.head
+          AND (c.payload->'payload'->>'branch'=k.branch
+               OR c.payload->'payload'->>'number'=k.number)
+      ))
     )
-    OR (nullif(a.value->>'sourceExecutionId','') IS NULL AND EXISTS (
-      -- An owner can cancel by change number or branch without naming a source execution.
-      -- Require its coordinator-owned command and retain the already bound task in the display.
-      SELECT FROM (
-        SELECT c.execution_id, c.host_id, c.project_id, c.kind, c.payload
-        FROM command c WHERE c.id=a.value->>'commandId'
-        OFFSET 0
-      ) c
-      WHERE c.execution_id=a.value->>'executionId' AND c.host_id=a.value->>'hostId'
-        AND c.project_id=sqlc.arg(project_id)::text AND c.kind='publishing'
-        AND c.payload->'payload'->>'action'='cancel_merge_request'
-        AND c.payload->'payload'->>'requestId'=a.value->>'requestId'
-        AND c.payload->'payload'->>'projectId'=sqlc.arg(project_id)::text
-        AND c.payload->'payload'->>'provider'=sqlc.arg(provider)::text
-        AND lower(c.payload->'payload'->>'host')=lower(sqlc.arg(host)::text)
-        AND lower(c.payload->'payload'->>'repo')=lower(sqlc.arg(repo)::text)
-        AND c.payload->'payload'->>'baseBranch'=sqlc.arg(base_branch)::text
-        AND nullif(c.payload->'payload'->>'sourceExecutionId','') IS NULL
-        AND coalesce(nullif(c.payload->'payload'->>'branch',''),sqlc.arg(branch)::text)=sqlc.arg(branch)::text
-        AND coalesce(c.payload->'payload'->>'number',sqlc.arg(change_number)::text)=sqlc.arg(change_number)::text
-        AND coalesce(c.payload->'payload'->>'expectedHeadSha',sqlc.arg(head)::text)=sqlc.arg(head)::text
-        AND (c.payload->'payload'->>'branch'=sqlc.arg(branch)::text
-             OR c.payload->'payload'->>'number'=sqlc.arg(change_number)::text)
-    ))
-  );
+ OFFSET 0
+) a;

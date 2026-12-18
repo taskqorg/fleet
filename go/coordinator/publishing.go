@@ -633,8 +633,6 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 
 	items := make([]contract.DeliveryItem, 0, len(base.Items)+len(recs))
 	rowSources := make([]string, 0, len(base.Items))
-	indicesByKey := map[string][]int{}
-	duplicateRows := map[int]bool{}
 	for i, it := range base.Items {
 		if !allowed[it.ProjectId] {
 			continue
@@ -647,10 +645,57 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 				continue
 			}
 		}
-		key := pubItemKey(it.ProjectId, deref(it.Provider), deref(it.Host), it.Repo, it.Number)
-		indicesByKey[key] = append(indicesByKey[key], len(items))
 		items = append(items, it)
 		rowSources = append(rowSources, baseSources[i])
+	}
+	items = overlayPublishingRecords(last, items, rowSources, recs, observed)
+	if err := linkDeliveryItems(q, items); err != nil {
+		return base, nil, nil, err
+	}
+	// A project-forge record names its source execution: that links a pull request whose branch names no session.
+	srcByKey, srcs := map[string]string{}, []string{}
+	for _, rec := range recs {
+		src := firstString(deref(rec.SourceExecutionId), retainedSources[publishingRecordKey(rec.ProjectId, rec)])
+		if src != "" {
+			srcByKey[pubItemKey(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number)] = src
+			srcs = append(srcs, src)
+		}
+	}
+	bySource, err := sourceTasks(q, srcs)
+	if err != nil {
+		return base, nil, nil, err
+	}
+	for i, it := range items {
+		if st, ok := bySource[srcByKey[pubItemKey(it.ProjectId, deref(it.Provider), deref(it.Host), it.Repo, it.Number)]]; ok && it.TaskId == nil {
+			items[i].TaskId = ptr(st[1])
+			if st[0] != "" {
+				items[i].SessionId = ptr(st[0])
+			}
+		}
+	}
+	if task := deref(r.TaskId); task != "" {
+		kept := map[string]bool{}
+		items = slices.DeleteFunc(items, func(it contract.DeliveryItem) bool {
+			mine := deref(it.TaskId) == task
+			if mine {
+				kept[pubItemKey(it.ProjectId, deref(it.Provider), deref(it.Host), it.Repo, it.Number)] = true
+			}
+			return !mine
+		})
+		recs = slices.DeleteFunc(recs, func(rec contract.PublishingRecord) bool {
+			return !kept[pubItemKey(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number)]
+		})
+	}
+	return base, items, recs, nil
+}
+
+// Overlay retained and warm records on Delivery items before attaching task links.
+func overlayPublishingRecords(last deliveryState, items []contract.DeliveryItem, rowSources []string, recs []contract.PublishingRecord, observed map[string]time.Time) []contract.DeliveryItem {
+	indicesByKey := map[string][]int{}
+	duplicateRows := map[int]bool{}
+	for i, it := range items {
+		key := pubItemKey(it.ProjectId, deref(it.Provider), deref(it.Host), it.Repo, it.Number)
+		indicesByKey[key] = append(indicesByKey[key], i)
 	}
 	for _, rec := range recs {
 		key := pubItemKey(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number)
@@ -810,45 +855,7 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 			visible = append(visible, item)
 		}
 	}
-	items = visible
-	if err := linkDeliveryItems(q, items); err != nil {
-		return base, nil, nil, err
-	}
-	// A project-forge record names its source execution: that links a pull request whose branch names no session.
-	srcByKey, srcs := map[string]string{}, []string{}
-	for _, rec := range recs {
-		src := firstString(deref(rec.SourceExecutionId), retainedSources[publishingRecordKey(rec.ProjectId, rec)])
-		if src != "" {
-			srcByKey[pubItemKey(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number)] = src
-			srcs = append(srcs, src)
-		}
-	}
-	bySource, err := sourceTasks(q, srcs)
-	if err != nil {
-		return base, nil, nil, err
-	}
-	for i, it := range items {
-		if st, ok := bySource[srcByKey[pubItemKey(it.ProjectId, deref(it.Provider), deref(it.Host), it.Repo, it.Number)]]; ok && it.TaskId == nil {
-			items[i].TaskId = ptr(st[1])
-			if st[0] != "" {
-				items[i].SessionId = ptr(st[0])
-			}
-		}
-	}
-	if task := deref(r.TaskId); task != "" {
-		kept := map[string]bool{}
-		items = slices.DeleteFunc(items, func(it contract.DeliveryItem) bool {
-			mine := deref(it.TaskId) == task
-			if mine {
-				kept[pubItemKey(it.ProjectId, deref(it.Provider), deref(it.Host), it.Repo, it.Number)] = true
-			}
-			return !mine
-		})
-		recs = slices.DeleteFunc(recs, func(rec contract.PublishingRecord) bool {
-			return !kept[pubItemKey(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number)]
-		})
-	}
-	return base, items, recs, nil
+	return visible
 }
 
 func publishingMergedStageRank(stage contract.DeliveryStage) int {
@@ -895,14 +902,24 @@ func publishingStatusObservationChanged(prev, next deliveryState, cached cachedP
 	}
 	before := observedPublishing(prev, rec, cached.observedAt)
 	after := observedPublishing(next, rec, cached.observedAt)
-	return before.head != after.head || before.state != after.state || before.mergedAt != after.mergedAt
+	return !samePublishingObservation(before, after)
+}
+
+func samePublishingObservation(a, b publishingObservation) bool {
+	return a.head == b.head && a.state == b.state && a.mergedAt == b.mergedAt
 }
 
 // observedPublishing chooses the latest successful, project-scoped observation of this request. A read that
 // started before the receipt may have captured the earlier state, even if it finished after the receipt.
 func observedPublishing(last deliveryState, rec contract.PublishingRecord, recordedAt time.Time) publishingObservation {
-	repo := last.repos[publishingRepositoryKey(rec)]
-	if repo == nil || repo.problem != "" || recordedAt.IsZero() || !validCommitSHA(deref(rec.HeadSha)) {
+	if !validCommitSHA(deref(rec.HeadSha)) {
+		return publishingObservation{}
+	}
+	return publishingObservationAt(last.repos[publishingRepositoryKey(rec)], rec.ProjectId, rec.Number, recordedAt)
+}
+
+func publishingObservationAt(repo *deliveryRepo, project string, number int64, recordedAt time.Time) publishingObservation {
+	if repo == nil || repo.problem != "" || recordedAt.IsZero() {
 		return publishingObservation{}
 	}
 	var observation publishingObservation
@@ -914,18 +931,18 @@ func observedPublishing(last deliveryState, rec contract.PublishingRecord, recor
 		observation, latestStart = publishingObservation{head: head, state: state, mergedAt: mergedAt, at: readAt}, startedAt
 	}
 	ci := repo.ci
-	if ci.ReadProject == rec.ProjectId {
-		if head, ok := ci.OpenHeads[rec.Number]; ok {
+	if ci.ReadProject == project {
+		if head, ok := ci.OpenHeads[number]; ok {
 			consider(head, "opened", "", ci.OpenListStartedAt, ci.OpenListReadAt)
 		}
-		if head, ok := ci.MergedHeads[rec.Number]; ok {
-			consider(head, "merged", ci.MergedTimes[rec.Number], ci.ClosedListStartedAt, ci.ClosedListReadAt)
+		if head, ok := ci.MergedHeads[number]; ok {
+			consider(head, "merged", ci.MergedTimes[number], ci.ClosedListStartedAt, ci.ClosedListReadAt)
 		}
-		if _, ok := ci.ClosedUnmerged[rec.Number]; ok {
+		if _, ok := ci.ClosedUnmerged[number]; ok {
 			consider("", "closed", "", ci.ClosedListStartedAt, ci.ClosedListReadAt)
 		}
 	}
-	key := fmt.Sprintf("%s|%d", rec.ProjectId, rec.Number)
+	key := fmt.Sprintf("%s|%d", project, number)
 	if linked, ok := ci.LinkedHeads[key]; ok {
 		switch linked.State {
 		case "opened", "merged":
@@ -934,7 +951,7 @@ func observedPublishing(last deliveryState, rec contract.PublishingRecord, recor
 			consider("", "closed", "", linked.StartedAt, linked.ReadAt)
 		}
 	}
-	if closure, ok := ci.LinkedClosed[key]; ok && closure.Project == rec.ProjectId {
+	if closure, ok := ci.LinkedClosed[key]; ok && closure.Project == project {
 		consider("", "closed", "", closure.StartedAt, closure.ReadAt)
 	}
 	if !validCommitSHA(observation.head) {

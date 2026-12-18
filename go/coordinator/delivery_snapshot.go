@@ -18,10 +18,12 @@ import (
 // and Changes answer the last known pull requests (with their age, refreshedAt) instead of none until its first pass.
 
 type deliverySnapshot struct {
-	RefreshedAt *string                     `json:"refreshedAt"`
-	Source      contract.DeliverySource     `json:"source"`
-	Repos       map[string]deliverySnapRepo `json:"repos"`
-	Samples     []contract.DeliverySample   `json:"samples"`
+	RefreshedAt          *string                     `json:"refreshedAt"`
+	Source               contract.DeliverySource     `json:"source"`
+	Repos                map[string]deliverySnapRepo `json:"repos"`
+	Samples              []contract.DeliverySample   `json:"samples"`
+	NotificationBaseline *deliverySnapshot           `json:"notificationBaseline,omitempty"`
+	NotificationProjects map[string]bool             `json:"notificationProjects,omitempty"`
 }
 
 type deliverySnapRepo struct {
@@ -109,12 +111,22 @@ func deliveryRestore(ctx context.Context, a *App) {
 	deliveryMu.Lock()
 	if deliveryLast.source == contract.DeliverySourceNone {
 		deliveryLast = s.state()
+		deliveryPendingNotification = nil
+		if s.NotificationBaseline != nil {
+			deliveryPendingNotification = &deliveryNotificationRetry{
+				baseline: s.NotificationBaseline.state(), projects: s.NotificationProjects,
+			}
+		}
 	}
 	deliveryMu.Unlock()
 }
 
 // deliverySave: the pass stores its state after every pass.
 func deliverySave(q *Request, s deliveryState) error {
+	return deliverySaveWithNotificationRetry(q, s, nil)
+}
+
+func deliverySaveWithNotificationRetry(q *Request, s deliveryState, pending *deliveryNotificationRetry) error {
 	var before deliverySnapshot
 	raw, err := q.db().DeliverySnapshotGet(q.ctx())
 	if err == nil {
@@ -131,7 +143,18 @@ func deliverySave(q *Request, s deliveryState) error {
 			return err
 		}
 	}
-	if err := q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(snapshotOf(s))); err != nil {
+	next := snapshotOf(s)
+	if pending != nil {
+		baseline := snapshotOf(pending.baseline)
+		baseline.Samples = nil
+		for key, repo := range baseline.Repos {
+			repo.Delivered, repo.GitLabInstalls = nil, nil
+			baseline.Repos[key] = repo
+		}
+		next.NotificationBaseline = &baseline
+		next.NotificationProjects = pending.projects
+	}
+	if err := q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(next)); err != nil {
 		return err
 	}
 	var merges []sessionMergeEvidence

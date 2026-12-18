@@ -54,64 +54,40 @@ func addRetainedTaskPublishingRecords(q *Request, task string, projects []string
 		return err
 	}
 
-	type candidate struct {
-		cachedPublishingRecord
-		value []byte
-		at    time.Time
-	}
-	latest := make(map[string]candidate)
+	latest := make(map[string]retainedPublishingEntry)
 	for _, row := range rows {
-		var body contract.PublishingHostRecord
-		if json.Unmarshal(row.Value, &body) != nil || body.Number <= 0 || !validCommitSHA(body.HeadSha) {
+		entry, ok := decodeRetainedPublishingEntry(row.Value, row.Field, row.At, row.TimeUnknown, row.Superseded)
+		if !ok || !entry.eligible(last) {
 			continue
 		}
-		observedAt, stageAt := retainedPublishingTimes(body.Result, row)
-		rec := publishingRecordToContract(&body, stageAt.UTC().Format(time.RFC3339))
-		// A later replay can mark an admitted receipt superseded. Keep it only as
-		// a link to a newer verified provider head. First-seen historical receipts
-		// have no ordinary audit row and never reach this path.
-		if row.Superseded && observedPublishing(last, rec, observedAt).head == "" {
-			continue
-		}
-		key := publishingRecordKey(rec.ProjectId, rec)
+		key := publishingRecordKey(entry.ProjectId, entry.PublishingRecord)
 		if warm, exists := records[key]; exists && (deref(warm.SourceExecutionId) != "" ||
 			warm.AutoMergeEnabled == nil || *warm.AutoMergeEnabled || warm.observedAt.IsZero()) {
 			continue
 		}
-		if prior, known := latest[key]; known && (observedAt.Before(prior.observedAt) ||
-			observedAt.Equal(prior.observedAt) && !row.At.After(prior.at)) {
-			continue
-		}
-		latest[key] = candidate{
-			cachedPublishingRecord: cachedPublishingRecord{PublishingRecord: rec, observedAt: observedAt},
-			at:                     row.At,
-			value:                  row.Value,
+		if prior, known := latest[key]; !known || entry.laterThan(prior) {
+			latest[key] = entry
 		}
 	}
+	keys := make([]string, 0, len(latest))
+	bindings := make([]retainedPublishingBinding, 0, len(latest))
 	for key, entry := range latest {
-		superseded, err := publishingReceiptSupersededInHistory(q, entry.PublishingRecord, entry.value, entry.observedAt)
-		if err != nil {
-			return err
-		}
-		if superseded {
+		keys = append(keys, key)
+		bindings = append(bindings, retainedPublishingBinding{task: task, entry: entry, cachedAt: records[key].observedAt})
+	}
+	effective, err := effectiveRetainedPublishingRecords(q, bindings)
+	if err != nil {
+		return err
+	}
+	for i, record := range effective {
+		if record == nil {
 			continue
 		}
-		record := entry.cachedPublishingRecord
-		warm, hasWarm := records[key]
-		if (hasWarm || isTrue(record.AutoMergeEnabled)) && deref(record.Branch) != "" {
-			since := record.observedAt
-			if since.IsZero() {
-				since = entry.at
-			}
-			record, err = retainedTaskMergeCancellation(q, task, record, since, warm.observedAt)
-			if err != nil {
-				return err
-			}
-		}
-		if hasWarm {
+		key, entry := keys[i], bindings[i].entry
+		if warm, hasWarm := records[key]; hasWarm {
 			// A cache entry lacking the source can borrow the task link only
 			// from its own verified cancellation. Leave the record itself intact.
-			if deref(record.SourceExecutionId) == "" && sameTaskPublishingCancellation(warm, record) {
+			if deref(record.SourceExecutionId) == "" && sameTaskPublishingCancellation(warm, *record) {
 				retainedSources[key] = deref(entry.SourceExecutionId)
 			}
 			continue
@@ -119,22 +95,22 @@ func addRetainedTaskPublishingRecords(q *Request, task string, projects []string
 		if deref(record.SourceExecutionId) == "" {
 			retainedSources[key] = deref(entry.SourceExecutionId)
 		}
-		records[key] = record
+		records[key] = *record
 	}
 	return nil
 }
 
-func retainedPublishingTimes(result json.RawMessage, row db.TaskPublishingStatusReceiptsRow) (observedAt, stageAt time.Time) {
-	observedAt, stageAt = publishingObservationTime(result), row.At
-	if row.Field == "publish_draft" {
-		if row.TimeUnknown || observedAt.After(row.At) {
+func retainedPublishingTimes(result json.RawMessage, field string, at time.Time, timeUnknown bool) (observedAt, stageAt time.Time) {
+	observedAt, stageAt = publishingObservationTime(result), at
+	if field == "publish_draft" {
+		if timeUnknown || observedAt.After(at) {
 			return time.Time{}, stageAt
 		}
 		if !observedAt.IsZero() {
 			stageAt = observedAt
 		}
-	} else if observedAt.After(row.At) {
-		observedAt = row.At
+	} else if observedAt.After(at) {
+		observedAt = at
 	}
 	return observedAt, stageAt
 }
@@ -145,33 +121,131 @@ func sameTaskPublishingCancellation(warm, retained cachedPublishingRecord) bool 
 		deref(warm.HeadSha) == deref(retained.HeadSha)
 }
 
-// A confirmed cancellation of the selected queued head can clear the cold
-// display or supply the warm display's task link. A warm link needs its own receipt.
-func retainedTaskMergeCancellation(q *Request, task string, queued cachedPublishingRecord, since, cachedAt time.Time) (cachedPublishingRecord, error) {
-	rows, err := q.db().TaskPublishingStatusCancelReceipts(q.ctx(), db.TaskPublishingStatusCancelReceiptsParams{
-		ProjectID: queued.ProjectId, Repo: queued.Repo, ChangeNumber: strconv.FormatInt(queued.Number, 10),
-		AfterAt: tsOf(&since), Provider: string(queued.Provider), Host: queued.Host, Branch: deref(queued.Branch),
-		BaseBranch: deref(queued.BaseBranch), Head: deref(queued.HeadSha), TaskID: task,
-	})
+type retainedPublishingEntry struct {
+	cachedPublishingRecord
+	at         time.Time
+	superseded bool
+}
+
+func decodeRetainedPublishingEntry(value []byte, field string, at time.Time, timeUnknown, superseded bool) (retainedPublishingEntry, bool) {
+	var body contract.PublishingHostRecord
+	if json.Unmarshal(value, &body) != nil || body.Number <= 0 || !validCommitSHA(body.HeadSha) {
+		return retainedPublishingEntry{}, false
+	}
+	observedAt, stageAt := retainedPublishingTimes(body.Result, field, at, timeUnknown)
+	rec := publishingRecordToContract(&body, stageAt.UTC().Format(time.RFC3339))
+	return retainedPublishingEntry{
+		cachedPublishingRecord: cachedPublishingRecord{PublishingRecord: rec, observedAt: observedAt},
+		at:                     at, superseded: superseded,
+	}, true
+}
+
+// A superseded replay may still link a task to a newer verified provider head.
+func (e retainedPublishingEntry) eligible(last deliveryState) bool {
+	return !e.superseded || observedPublishing(last, e.PublishingRecord, e.observedAt).head != ""
+}
+
+func (e retainedPublishingEntry) laterThan(prior retainedPublishingEntry) bool {
+	return e.observedAt.After(prior.observedAt) || e.observedAt.Equal(prior.observedAt) && e.at.After(prior.at)
+}
+
+type retainedPublishingBinding struct {
+	task     string
+	entry    retainedPublishingEntry
+	cachedAt time.Time
+}
+
+type retainedPublishingHistoryKey struct {
+	ProjectID   string     `json:"project_id"`
+	Provider    string     `json:"provider"`
+	Host        string     `json:"host"`
+	Repo        string     `json:"repo"`
+	Number      string     `json:"number"`
+	Branch      string     `json:"branch"`
+	BaseBranch  string     `json:"base_branch"`
+	Head        string     `json:"head"`
+	TaskID      string     `json:"task_id"`
+	Since       *time.Time `json:"since"`
+	CancelSince *time.Time `json:"cancel_since"`
+}
+
+func effectiveRetainedPublishingRecords(q *Request, bindings []retainedPublishingBinding) ([]*cachedPublishingRecord, error) {
+	if len(bindings) == 0 {
+		return nil, nil
+	}
+	keys := make([]retainedPublishingHistoryKey, len(bindings))
+	effective := make([]*cachedPublishingRecord, len(bindings))
+	for i, binding := range bindings {
+		e := binding.entry
+		k := retainedPublishingHistoryKey{
+			ProjectID: e.ProjectId, Provider: string(e.Provider), Host: e.Host, Repo: e.Repo,
+			Number: strconv.FormatInt(e.Number, 10), Branch: deref(e.Branch), BaseBranch: deref(e.BaseBranch),
+			Head: deref(e.HeadSha), TaskID: binding.task,
+		}
+		if !e.observedAt.IsZero() {
+			k.Since = &e.observedAt
+		}
+		if (!binding.cachedAt.IsZero() || isTrue(e.AutoMergeEnabled)) && k.Branch != "" {
+			k.CancelSince = k.Since
+			if k.CancelSince == nil {
+				k.CancelSince = &e.at
+			}
+		}
+		keys[i], effective[i] = k, &e.cachedPublishingRecord
+	}
+	rows, err := q.db().RetainedPublishingDisplayHistory(q.ctx(), jsonBytes(keys))
 	if err != nil {
-		return queued, err
+		return nil, err
 	}
-	latest := queued
 	for _, row := range rows {
-		var body contract.PublishingHostRecord
-		if json.Unmarshal(row.Value, &body) != nil {
+		i := int(row.Candidate) - 1
+		if effective[i] == nil {
 			continue
 		}
-		observedAt := publishingObservationTime(body.Result)
-		if !observedAt.After(since) || !observedAt.After(latest.observedAt) || observedAt.After(row.At) ||
-			!cachedAt.IsZero() && !observedAt.Equal(cachedAt) {
+		e := bindings[i].entry
+		if row.Field != "cancel_merge_request" {
+			if retainedPublicationFenced(e.observedAt, row.Field, row.Value, row.At.Time, row.TimeUnknown) {
+				effective[i] = nil
+			}
 			continue
 		}
-		rec := publishingRecordToContract(&body, row.At.UTC().Format(time.RFC3339))
-		if rec.AutoMergeEnabled == nil || *rec.AutoMergeEnabled {
-			continue
+		cancelled, ok := retainedPublishingCancellation(row.Value, row.At.Time, *keys[i].CancelSince, effective[i].observedAt, bindings[i].cachedAt)
+		if ok {
+			effective[i] = &cancelled
 		}
-		latest = cachedPublishingRecord{PublishingRecord: rec, observedAt: observedAt}
 	}
-	return latest, nil
+	return effective, nil
+}
+
+func retainedPublicationFenced(since time.Time, field string, value []byte, at time.Time, timeUnknown bool) bool {
+	if field == "retirement" || since.IsZero() {
+		return true
+	}
+	var body contract.PublishingHostRecord
+	if json.Unmarshal(value, &body) != nil {
+		return true
+	}
+	observedAt := publishingObservationTime(body.Result)
+	if timeUnknown || observedAt.After(at) || observedAt.IsZero() {
+		observedAt = at
+	}
+	return !observedAt.Before(since)
+}
+
+// Accept a cancellation only for its selected queued head, with its own source time.
+func retainedPublishingCancellation(value []byte, at, since, latest, cachedAt time.Time) (cachedPublishingRecord, bool) {
+	var body contract.PublishingHostRecord
+	if json.Unmarshal(value, &body) != nil {
+		return cachedPublishingRecord{}, false
+	}
+	observedAt := publishingObservationTime(body.Result)
+	if !observedAt.After(since) || !observedAt.After(latest) || observedAt.After(at) ||
+		!cachedAt.IsZero() && !observedAt.Equal(cachedAt) {
+		return cachedPublishingRecord{}, false
+	}
+	rec := publishingRecordToContract(&body, at.UTC().Format(time.RFC3339))
+	if rec.AutoMergeEnabled == nil || *rec.AutoMergeEnabled {
+		return cachedPublishingRecord{}, false
+	}
+	return cachedPublishingRecord{PublishingRecord: rec, observedAt: observedAt}, true
 }
