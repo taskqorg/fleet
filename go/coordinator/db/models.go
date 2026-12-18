@@ -1314,6 +1314,36 @@ type ExperimentNote struct {
 	TombstonedAt *time.Time
 }
 
+type ExternalHandoff struct {
+	TaskID           string
+	ProjectID        string
+	ExecutionID      string
+	Provider         string
+	Host             string
+	Repository       string
+	PullNumber       int64
+	Branch           string
+	HeadSha          string
+	ObservedAt       time.Time
+	Generation       int64
+	Active           bool
+	UpdatedAt        time.Time
+	RefreshAttempt   int64
+	RefreshInvalid   bool
+	RefreshCompleted int64
+}
+
+type ExternalHandoffRequest struct {
+	ProjectID  string
+	RequestID  string
+	TaskID     string
+	PayloadSha string
+	Generation int64
+	Actor      string
+	CreatedAt  time.Time
+	Principal  *string
+}
+
 type ForgeRetirement struct {
 	ID                   string
 	ProjectID            string

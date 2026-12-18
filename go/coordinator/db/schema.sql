@@ -874,6 +874,34 @@ CREATE TABLE experiment_note (
   "seq" bigint NOT NULL,
   "tombstoned_at" timestamp with time zone
 );
+CREATE TABLE external_handoff (
+  "task_id" text NOT NULL,
+  "project_id" text NOT NULL,
+  "execution_id" text NOT NULL,
+  "provider" text NOT NULL,
+  "host" text NOT NULL,
+  "repository" text NOT NULL,
+  "pull_number" bigint NOT NULL,
+  "branch" text NOT NULL,
+  "head_sha" text NOT NULL,
+  "observed_at" timestamp with time zone NOT NULL,
+  "generation" bigint NOT NULL,
+  "active" boolean NOT NULL,
+  "updated_at" timestamp with time zone NOT NULL,
+  "refresh_attempt" bigint NOT NULL,
+  "refresh_invalid" boolean NOT NULL,
+  "refresh_completed" bigint NOT NULL
+);
+CREATE TABLE external_handoff_request (
+  "project_id" text NOT NULL,
+  "request_id" text NOT NULL,
+  "task_id" text NOT NULL,
+  "payload_sha" text NOT NULL,
+  "generation" bigint NOT NULL,
+  "actor" text NOT NULL,
+  "created_at" timestamp with time zone NOT NULL,
+  "principal" text
+);
 CREATE TABLE forge_retirement (
   "id" text NOT NULL,
   "project_id" text NOT NULL,

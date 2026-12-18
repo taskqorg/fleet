@@ -132,6 +132,26 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if current, err := blockedStallCurrent(q, p, d); err != nil || !current {
 		return "", err
 	}
+	// Keep the technical Problem in duty while a verified external takeover covers its exact execution.
+	// Never use that fact to suppress an owner-only decision or the first incomplete diagnosis.
+	if e.TaskID != "" && e.ExecutionID != "" && e.OwnerOnlyReason == ownerOnlyNone &&
+		(e.Kind == recoveryExhaustedStall || e.Kind == "blocked" && e.Blocker == "incomplete") {
+		covered, err := externalHandoffCoversStall(q, t, e.ExecutionID, time.Now().UTC())
+		if err != nil {
+			return "", err
+		}
+		if covered && e.Kind == "blocked" {
+			covered, err = q.db().ExternalHandoffPriorIncompleteDiagnosis(q.ctx(), db.ExternalHandoffPriorIncompleteDiagnosisParams{
+				ProjectID: deref(t.ProjectID), TaskID: t.ID, ExecutionID: e.ExecutionID,
+			})
+			if err != nil {
+				return "", err
+			}
+		}
+		if covered {
+			return "", nil
+		}
+	}
 	if e.TaskID != "" && e.OwnerOnlyReason == ownerOnlyNone && prerequisiteWorkStall(d.Key.Kind) {
 		// An open bot-addressed question already routes the task's prerequisite
 		// (never for a confirmed owner-only blocker, which keeps its owner card).

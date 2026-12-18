@@ -411,6 +411,32 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 	if w.Disposition != nil || w.NextAttemptAt.After(now) || w.Revision != c.Guard[0] {
 		return errKitSkip
 	}
+	if refresh, ok := c.Result.(stallRefreshCallResult); ok && refresh.err != nil {
+		if w.TaskID != nil {
+			q.handoffRefreshFailed = map[string]bool{*w.TaskID: true}
+		}
+		log.Printf("task wake handoff refresh for %s: %v", c.Key, refresh.err)
+	}
+	// Give a stale external handoff one fresh provider observation outside this transaction.
+	// On any failure the second pass applies the ordinary fail-closed stall decision.
+	if w.Kind == "task" && w.TaskID != nil && c.Result == nil {
+		task, e := taskLoad(q, *w.TaskID)
+		if e != nil && !errors.Is(e, errNotFound) {
+			return e
+		}
+		if e == nil && task.ProjectID != nil {
+			h, e := q.db().ExternalHandoffGet(q.ctx(), db.ExternalHandoffGetParams{ProjectID: *task.ProjectID, TaskID: *w.TaskID})
+			if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+				return e
+			}
+			if e == nil && h.Active && !h.ObservedAt.After(now) && now.Sub(h.ObservedAt) >= 45*time.Second {
+				id := *w.TaskID
+				app := q.app
+				c.Call = func(ctx context.Context) any { return stallRefreshCallResult{err: refreshStallHandoff(ctx, app, id)} }
+				return nil
+			}
+		}
+	}
 	if int(w.Attempts) >= kitFailingAttempts() && w.TaskID != nil {
 		t, err := taskLoad(q, *w.TaskID)
 		if err != nil && !errors.Is(err, errNotFound) {
