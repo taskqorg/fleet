@@ -487,7 +487,8 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		SystemActor: t.SystemActor, Data: data})
 	if err == nil && !inserted && site {
 		// The hub's record came first: this line's key accounting runs once, when it marks that record.
-		n, err := q.db().HubSiteCallGatewayLine(q.ctx(), id)
+		outcome, _ := siteOutcomeSplit(data)
+		n, err := q.db().HubSiteCallGatewayLine(q.ctx(), db.HubSiteCallGatewayLineParams{Outcome: outcome, State: db.ExecutionState(state), ID: id})
 		if err != nil || n == 0 {
 			return true, err
 		}
@@ -520,6 +521,21 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// siteOutcomeSplit: a site_call record's outcome fields (outcome, status, error code and classes) and the rest, so the
+// shared row of a call takes a known outcome from whichever record has it (HubSiteCallMerge, HubSiteCallGatewayLine).
+func siteOutcomeSplit(data callData) (outcome, rest []byte) {
+	all := map[string]json.RawMessage{}
+	_ = json.Unmarshal(jsonBytes(data), &all)
+	picked := map[string]json.RawMessage{}
+	for _, k := range []string{"outcome", "status", "errorCode", "errorClass", "callFailureClasses"} {
+		if v, ok := all[k]; ok {
+			picked[k] = v
+			delete(all, k)
+		}
+	}
+	return jsonBytes(picked), jsonBytes(all)
 }
 
 // siteLineActor: the person a site_call spool line names (its detail ends "actor: <email>").

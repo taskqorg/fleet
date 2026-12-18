@@ -101,12 +101,23 @@ LIMIT @row_limit;
 
 -- name: HubSiteCallMerge :execrows
 -- The hub's record of a site_call whose gateway spool line was ingested first (one execution per call id): the hub's
--- fields (person, agent connection, MCP session, grant detail) replace the gateway's on the shared row.
-UPDATE execution SET data = data || @data::jsonb, directed_by = @directed_by::text, system_actor = NULL,
- parent_execution_id = NULL
+-- fields (person, agent connection, MCP session, grant detail) replace the gateway's on the shared row. The outcome
+-- (state, outcome, status, error) changes only for a known one: a hub that lost the answer (unknown) keeps the gateway's.
+UPDATE execution SET
+ data = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown'
+  THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || @outcome::jsonb ELSE data END || @data::jsonb,
+ state = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown' THEN @state::execution_state ELSE state END,
+ problem = CASE WHEN @outcome::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END,
+ directed_by = @directed_by::text, system_actor = NULL, parent_execution_id = NULL
 WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' = 'site_call';
 
 -- name: HubSiteCallGatewayLine :execrows
--- The gateway's spool line of a site_call the hub recorded first: marked once, so its key accounting runs once.
-UPDATE execution SET data = data || '{"gatewayLine": true}'::jsonb
+-- The gateway's spool line of a site_call the hub recorded first, marked once so its key accounting runs once. A known
+-- gateway outcome replaces the hub's (the hub may have lost the answer: unknown); an unknown one keeps the hub's.
+UPDATE execution SET
+ data = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown'
+  THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || @outcome::jsonb ELSE data END
+  || '{"gatewayLine": true}'::jsonb,
+ state = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown' THEN @state::execution_state ELSE state END,
+ problem = CASE WHEN @outcome::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END
 WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' = 'site_call' AND NOT data ? 'gatewayLine';

@@ -906,7 +906,9 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 	if err == nil && !inserted && tool == siteCallTool && out.callID != "" {
 		// The gateway's line came first: the hub's record takes over that one row.
 		var n int64
-		if n, err = q.db().HubSiteCallMerge(q.ctx(), db.HubSiteCallMergeParams{Data: jsonBytes(data), DirectedBy: auth.person.Email, ID: id}); err == nil && n != 1 {
+		outcome, rest := siteOutcomeSplit(data)
+		if n, err = q.db().HubSiteCallMerge(q.ctx(), db.HubSiteCallMergeParams{Outcome: outcome, Data: rest, State: db.ExecutionState(state),
+			DirectedBy: auth.person.Email, ID: id}); err == nil && n != 1 {
 			err = fmt.Errorf("site_call %s: the shared record is missing", id)
 		}
 		return err

@@ -42,6 +42,7 @@ func TestAgentHubSiteGrant(t *testing.T) {
 
 	var sent []siteCallArgs
 	forcedCall := "" // a call id the stub gateway answers with (the spool-first order below)
+	lostAnswer := false // the hub loses the gateway's answer: unknown, no status
 	oldOpen := siteOpen
 	t.Cleanup(func() { siteOpen = oldOpen })
 	siteOpen = func(_ context.Context, _ *App, conn, pid string) (siteCall, func(), error) {
@@ -60,6 +61,9 @@ func TestAgentHubSiteGrant(t *testing.T) {
 			id := "write-" + nonce
 			if forcedCall != "" {
 				id = forcedCall
+			}
+			if lostAnswer {
+				return contract.CallLine{CallId: id, Outcome: contract.CallOutcomeUnknown, ErrorCode: new("gateway-unavailable")}
 			}
 			return contract.CallLine{CallId: id, Outcome: contract.CallOutcomeOk, Status: 200,
 				Output: json.RawMessage(`{"posts":[{"id":1,"text":"reply-not-recorded"}]}`)}
@@ -294,6 +298,9 @@ func TestAgentHubSiteGrant(t *testing.T) {
 				Connection: target, Outcome: contract.CallOutcomeError, Status: 429, ErrorCode: new("rate-limited"), StartedAt: nowMs(),
 				KeyFingerprint: &key.Fingerprint, KeyProblem: &contract.CallKeyProblem{Key: key.Fingerprint, Status: 429, Message: "Fixture site quota"},
 				Detail: new("operation: socialPosts; POST /api/admin/social/posts; actor: " + email)}
+			if strings.HasPrefix(id, "write-confirmed") {
+				l.Outcome, l.Status, l.ErrorCode, l.KeyProblem = contract.CallOutcomeOk, 200, nil, nil
+			}
 			if _, err := f.Write(append(jsonBytes(l), '\n')); err != nil {
 				t.Fatal(err)
 			}
@@ -350,6 +357,42 @@ func TestAgentHubSiteGrant(t *testing.T) {
 			t.Fatalf("after a retry, call %s: %d executions, author %q", id, n, author)
 		}
 	}
+
+	// A lost answer: the gateway confirmed the operation, the hub saw unknown. In either import order, and after a
+	// repeated import, the one record keeps the gateway's result with a consistent state, outcome, status and error.
+	confirmed := func(id string) {
+		t.Helper()
+		var n int
+		var state, outcome, status string
+		var hasError, hasProblem bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), max(state::text), max(data->>'outcome'), max(data->>'status'),
+			bool_or(data->>'errorCode' IS NOT NULL OR data ? 'errorClass'), bool_or(problem IS NOT NULL)
+			FROM execution WHERE kind = 'tool_run' AND id = 'call:' || $1`, id).Scan(&n, &state, &outcome, &status, &hasError, &hasProblem); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 || state != "succeeded" || outcome != "ok" || status != "200" || hasError || hasProblem {
+			t.Fatalf("lost-answer call %s: %d records, state %s, outcome %s, status %s, error %v, problem %v", id, n, state, outcome, status, hasError, hasProblem)
+		}
+		if _, author, conn := executions(id); author != email || conn != "site-agent" {
+			t.Fatalf("lost-answer call %s: author %q, agent connection %q", id, author, conn)
+		}
+	}
+	lostAnswer = true
+	forcedCall = "write-confirmed-hub-first-000000000"
+	call(person, "site-agent", "socialPosts", false)
+	ingest(forcedCall)
+	confirmed(forcedCall)
+	forcedCall = "write-confirmed-spool-first-0000000"
+	ingest(forcedCall)
+	call(person, "site-agent", "socialPosts", false)
+	confirmed(forcedCall)
+	lostAnswer, forcedCall = false, ""
+	delete(e.app.connSpool, spoolPath)
+	if _, err := connIngestPass(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	confirmed("write-confirmed-hub-first-000000000")
+	confirmed("write-confirmed-spool-first-0000000")
 
 	// An expired grant serves nothing.
 	lifecycleSQL(t, e, `UPDATE access_grant SET expires_at = now() - interval '1 minute' WHERE id = $1`, grant.Id)
