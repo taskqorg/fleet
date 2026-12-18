@@ -381,7 +381,7 @@ func taskProgressReviewAdmission(q *Request, s *agentSession, t db.Task) (*taskP
 	}
 	kind, evidence := "review", ""
 	if isSingleRunReviewSession(q, s, project) {
-		if missingReceipt {
+		if missingReceipt || deref(publishedBy.ProjectID) != project {
 			return nil, nil
 		}
 		if !strings.EqualFold(s.ReviewHead, head) || s.CreatedBySessionID != author {
@@ -437,12 +437,8 @@ func taskProgressReviewAdmission(q *Request, s *agentSession, t db.Task) (*taskP
 		return nil, err
 	}
 	binding := progressBindingFor(t.ID, project, author, pr)
-	expected := q.retainedProgressReview
-	if q.budgetReview != nil && q.budgetReview.Progress != nil {
-		expected = q.budgetReview.Progress
-	}
-	if expected != nil && binding != *expected {
-		return nil, fail(409, retainedProgressChange)
+	if q.budgetReview != nil && q.budgetReview.Progress != nil && binding != *q.budgetReview.Progress {
+		return nil, fail(409, "The retained review request no longer matches the published change")
 	}
 	if !progressFreshOpenDelivery(project, pr, time.Now()) {
 		if kind == "review" {

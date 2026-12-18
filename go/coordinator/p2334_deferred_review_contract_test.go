@@ -32,7 +32,15 @@ func TestP2334RetainedReviewDirectRetry(t *testing.T) {
 	})
 }
 
-func testP2334DeferredReview(t *testing.T, replacePR, observeReplacement, retryDirectly bool) {
+func TestP2350RetainedReviewDirectRetryEligibility(t *testing.T) {
+	for _, condition := range []string{"dependency", "schedule", "pause", "hold", "closed", "budget raised", "budget off", "personal approval", "progress exhausted", "stale observation"} {
+		t.Run(condition, func(t *testing.T) {
+			testP2334DeferredReview(t, false, false, true, condition)
+		})
+	}
+}
+
+func testP2334DeferredReview(t *testing.T, replacePR, observeReplacement, retryDirectly bool, block ...string) {
 	t.Helper()
 	e, taskID, writer, session, headers := budgetReviewFixture(t, testOwnerEmail)
 	const host = "sr-start-host"
@@ -130,15 +138,63 @@ func testP2334DeferredReview(t *testing.T, replacePR, observeReplacement, retryD
 		}
 		wantDisposition, wantRuns = "progress reconsideration blocked: eligibility changed", 0
 	}
+	if len(block) > 0 {
+		wantDisposition, wantRuns = "progress reconsideration blocked: eligibility changed", 0
+		switch block[0] {
+		case "dependency":
+			dep := newID()
+			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES ($1,$2,'Incomplete prerequisite','queued')`, dep, fleetReviewProject)
+			lifecycleSQL(t, e, `INSERT INTO task_dependency(task_id,depends_on_task_id,kind) VALUES ($1,$2,'blocks')`, taskID, dep)
+			wantDisposition = "progress reconsideration blocked: dependency"
+		case "schedule":
+			lifecycleSQL(t, e, `UPDATE task SET not_before=now()+interval '1 day' WHERE id=$1`, taskID)
+			wantDisposition = "progress reconsideration blocked: task unavailable"
+		case "pause", "hold", "closed":
+			switch block[0] {
+			case "pause":
+				lifecycleSQL(t, e, `UPDATE task SET state='paused' WHERE id=$1`, taskID)
+			case "hold":
+				lifecycleSQL(t, e, `UPDATE task SET held_by=$2 WHERE id=$1`, taskID, testOwnerEmail)
+			case "closed":
+				lifecycleSQL(t, e, `UPDATE task SET state='completed' WHERE id=$1`, taskID)
+			}
+			wantDisposition = "progress reconsideration blocked: task unavailable"
+		case "budget raised", "budget off":
+			var project projectWriteResult
+			budget := 2
+			if block[0] == "budget off" {
+				budget = 0
+			}
+			content := doc{"settings": doc{"id": fleetReviewProject, "name": "Fleet", "contextFiles": []string{"rules.md"}, "execution": doc{"forge": true, "profiles": []string{"coding-worker"}}, "roles": doc{"worker": "coding-worker", "reviewer": codexReviewProfile, "pm": "pm"}, "environments": []doc{{"hostId": host, "checkoutPath": "/tmp/invented"}}, "repos": []doc{{"id": "main", "forge": "gitlab", "remote": "https://gitlab.ufobe.com/gradus/cyprusbz-next.git", "defaultBranch": "main"}}, "taskRunBudget": budget}, "contextFiles": []doc{{"path": "rules.md", "text": "Invented fixture."}}}
+			e.opInto(t, "project_update", doc{"projectId": fleetReviewProject, "requestId": "budget-change", "baseRevision": 1, "content": content}, e.ownerHeaders(), &project)
+		case "personal approval":
+			qid := newID()
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,task_id,addressed_to,options,data) VALUES ($1,'operator_decision',$2,$3,$4,$5,$6,'{"escalation":"authority"}')`, qid, "Approve exactly "+head+".", fleetReviewProject, taskID, testOwnerEmail, jsonBytes([]string{singleRunReviewAnswer, "Keep paused"}))
+			e.opInto(t, "question_answer", doc{"questionId": qid, "answer": singleRunReviewAnswer}, e.ownerHeaders(), &contract.QuestionAnswerReply{})
+		case "progress exhausted":
+			for range 4 {
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,at,actor,target,field,value,project_id) VALUES ($1,now(),'system','task:'||$2,'run-budget-progress',$3::jsonb,$4)`, newID(), taskID, jsonBytes(doc{"head": newID(), "kind": "writer"}), fleetReviewProject)
+			}
+		case "stale observation":
+			deliveryMu.Lock()
+			deliveryLast.repos["p2334"].ci.OpenListStartedAt = now.Add(-reviewLiveMaxAge - time.Second)
+			deliveryMu.Unlock()
+			wantDisposition = "progress observation pending"
+		}
+	}
 	if retryDirectly {
 		code, reply := requestReview()
-		var receipts int
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM agent_tool_receipt WHERE id=$2 AND execution_id=$3),(SELECT count(*) FROM execution WHERE review_task_id=$1 AND kind='agent_run'),(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='run-budget-progress')`, taskID, receipt, writer).Scan(&receipts, &runs, &spends); err != nil {
+		var receipts, approvals int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM agent_tool_receipt WHERE id=$2 AND execution_id=$3),(SELECT count(*) FROM execution WHERE review_task_id=$1 AND kind='agent_run'),(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='run-budget-progress'),(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='run-budget-single-run')`, taskID, receipt, writer).Scan(&receipts, &runs, &spends, &approvals); err != nil {
 			t.Fatal(err)
 		}
-		if replacePR {
-			if code != 409 || receipts != 0 || runs != 0 || spends != 0 {
-				t.Fatalf("retry on replacement publication: status=%d receipts=%d reviews=%d spends=%d reply=%v", code, receipts, runs, spends, reply)
+		if wantRuns == 0 {
+			expectedSpends := 0
+			if len(block) > 0 && block[0] == "progress exhausted" {
+				expectedSpends = 4
+			}
+			if code != 409 || receipts != 0 || runs != 0 || spends != expectedSpends || approvals != 0 {
+				t.Fatalf("blocked retry: status=%d receipts=%d reviews=%d progress=%d approvals=%d reply=%v", code, receipts, runs, spends, approvals, reply)
 			}
 		} else {
 			if code != 200 || receipts != 1 || runs != 1 || spends != 1 {
@@ -168,8 +224,12 @@ func testP2334DeferredReview(t *testing.T, replacePR, observeReplacement, retryD
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, wakeID).Scan(&disposition); err != nil || disposition != wantDisposition {
 		t.Fatalf("reconsideration %q, want %q: %v", disposition, wantDisposition, err)
 	}
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM execution WHERE review_task_id=$1 AND kind='agent_run'),(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='run-budget-progress')`, taskID).Scan(&runs, &spends); err != nil || runs != wantRuns || spends != wantRuns {
-		t.Fatalf("reconsideration reviews=%d spends=%d, want %d each: %v", runs, spends, wantRuns, err)
+	wantSpends := wantRuns
+	if len(block) > 0 && block[0] == "progress exhausted" {
+		wantSpends = 4
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM execution WHERE review_task_id=$1 AND kind='agent_run'),(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='run-budget-progress')`, taskID).Scan(&runs, &spends); err != nil || runs != wantRuns || spends != wantSpends {
+		t.Fatalf("reconsideration reviews=%d spends=%d, want %d/%d: %v", runs, spends, wantRuns, wantSpends, err)
 	}
 }
 
