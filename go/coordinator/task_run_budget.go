@@ -230,14 +230,14 @@ func taskRunBudgetAdmission(q *Request, s *agentSession, t db.Task, automatic bo
 		}
 		var approval *singleRunApproval
 		var err error
-		if q.budgetReview == nil || !q.budgetReview.Progress {
+		if q.budgetReview == nil || q.budgetReview.Progress == nil {
 			approval, err = findSingleRunApproval(q, s, t, automatic)
 		}
 		if err != nil {
 			return nil, err
 		}
 		if approval == nil {
-			if q.budgetReview != nil && !q.budgetReview.Progress {
+			if q.budgetReview != nil && q.budgetReview.Progress == nil {
 				return nil, fail(409, taskRunBudgetMessage(gate))
 			}
 			progress, err := taskProgressReviewAdmission(q, s, t)
@@ -267,6 +267,11 @@ type taskProgressAdmission struct {
 	ExecutionID string `json:"executionId,omitempty"`
 	Count       int64  `json:"count"`
 	Budget      int64  `json:"budget"`
+	binding     progressObservationPending
+}
+
+func (p *taskProgressAdmission) matchesReview(binding progressObservationPending) bool {
+	return p != nil && p.Kind == "review" && p.binding == binding
 }
 
 // taskProgressInput preserves the original message and names the milestone that admitted this turn.
@@ -431,13 +436,17 @@ func taskProgressReviewAdmission(q *Request, s *agentSession, t db.Task) (*taskP
 	if err != nil || n != 0 {
 		return nil, err
 	}
+	binding := progressObservationPending{TaskID: t.ID, Project: project, Provider: pr.Provider, Host: pr.Host, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Head: head, Writer: author}
+	if q.budgetReview != nil && q.budgetReview.Progress != nil && binding != *q.budgetReview.Progress {
+		return nil, fail(409, "The retained review request no longer matches the published change")
+	}
 	if !progressFreshOpenDelivery(project, pr, time.Now()) {
 		if kind == "review" {
-			return nil, &progressObservationPending{TaskID: t.ID, Project: project, Provider: pr.Provider, Host: pr.Host, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Head: head, Writer: author}
+			return nil, &binding
 		}
 		return nil, nil
 	}
-	return &taskProgressAdmission{Kind: kind, Head: head, Evidence: evidence}, nil
+	return &taskProgressAdmission{Kind: kind, Head: head, Evidence: evidence, binding: binding}, nil
 }
 
 const (

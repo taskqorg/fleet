@@ -59,7 +59,7 @@ func retainProgressReconsideration(q *Request, p progressObservationPending) err
 	reviewer := agentSession{ProjectID: p.Project, ReviewTaskID: p.TaskID, ReviewHead: p.Head, Role: "reviewer", CreatedBySessionID: p.Writer}
 	progress, err := taskProgressReviewAdmission(q, &reviewer, task)
 	var still *progressObservationPending
-	freshNow := err == nil && progress != nil && progress.Kind == "review" && strings.EqualFold(progress.Head, p.Head)
+	freshNow := err == nil && progress.matchesReview(p)
 	if !freshNow && !errors.As(err, &still) {
 		if err != nil {
 			return err
@@ -256,6 +256,9 @@ func evaluateProgressReconsideration(q *Request, w db.TaskWake) (string, error) 
 	budget, err := taskRunBudgetAdmission(q, &s, task, false)
 	var pending *progressObservationPending
 	if errors.As(err, &pending) {
+		if *pending != p.Binding {
+			return "progress reconsideration blocked: eligibility changed", nil
+		}
 		return "progress observation pending", nil
 	}
 	if err != nil {
@@ -265,12 +268,12 @@ func evaluateProgressReconsideration(q *Request, w db.TaskWake) (string, error) 
 		}
 		return "", err
 	}
-	if budget == nil || budget.progress == nil || budget.progress.Kind != "review" || !strings.EqualFold(budget.progress.Head, p.Binding.Head) {
+	if budget == nil || !budget.progress.matchesReview(p.Binding) {
 		return "progress reconsideration blocked: eligibility changed", nil
 	}
 	// Resume the authenticated request only after revalidating its current principal
 	// and the exact source-backed head. This is progress admission, not approval.
-	q.budgetReview = &budgetReviewContinuation{budgetReviewRequest: p.Request, TaskID: task.ID, Progress: true}
+	q.budgetReview = &budgetReviewContinuation{budgetReviewRequest: p.Request, TaskID: task.ID, Progress: &p.Binding}
 	q.body = p.Request.Body
 	reply, err := sessionStart(q, &req)
 	if err != nil {

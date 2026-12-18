@@ -9,8 +9,21 @@ import (
 
 // A fresh poll may schedule reconsideration of an already authenticated review
 // request. It may not itself create a review, spend progress, or invent approval.
-// This is a contract regression: the current implementation is expected to fail.
 func TestP2334DeferredReviewFreshPollSchedulesOnce(t *testing.T) {
+	testP2334DeferredReview(t, false, false)
+}
+
+func TestP2334DeferredReplacementPRKeepsSameBranchAndHead(t *testing.T) {
+	t.Run("replacement has fresh observation", func(t *testing.T) {
+		testP2334DeferredReview(t, true, true)
+	})
+	t.Run("replacement still awaits observation", func(t *testing.T) {
+		testP2334DeferredReview(t, true, false)
+	})
+}
+
+func testP2334DeferredReview(t *testing.T, replacePR, observeReplacement bool) {
+	t.Helper()
 	e, taskID, writer, session, headers := budgetReviewFixture(t, testOwnerEmail)
 	const host = "sr-start-host"
 	const head = "71bf09e8a1b2c3d4e5f60718293a4b5c6d7e8f90"
@@ -72,17 +85,47 @@ func TestP2334DeferredReviewFreshPollSchedulesOnce(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id,revision FROM task_wake WHERE task_id=$1 AND id LIKE 'progress-review:%' AND disposition IS NULL`, taskID).Scan(&wakeID, &revision); err != nil {
 		t.Fatal(err)
 	}
+	wantDisposition, wantRuns := "progress review admitted", 1
+	if replacePR {
+		// The original MR already armed the wake. A later publication reuses its branch and commit.
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,at,actor,target,field,value,project_id) VALUES ('replacement-publication',now(),'system','publishing:gradus/cyprusbz-next','publish_draft',$1::jsonb,$2)`, jsonBytes(doc{"provider": "gitlab", "host": "gitlab.ufobe.com", "repo": repo, "number": 418, "branch": branch, "baseBranch": "main", "headSha": head, "state": "OPEN", "outcome": "completed", "sourceExecutionId": writer}), fleetReviewProject)
+		if observeReplacement {
+			deliveryMu.Lock()
+			current := deliveryLast.repos["p2334"]
+			current.items[0].Number = 418
+			current.ci.OpenListStartedAt = time.Now().UTC()
+			deliveryMu.Unlock()
+		}
+		// A refusal captured before the replacement also cannot park a new wake for the old MR.
+		const lateRequest = "p2334-replacement-during-retention"
+		oldBinding := progressObservationPending{TaskID: taskID, Project: fleetReviewProject, Provider: "gitlab", Host: "gitlab.ufobe.com", Repo: repo, Number: 417, Branch: branch, Head: head, Writer: session}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			person, err := resolvePersonLive(q, testOwnerEmail)
+			if err != nil {
+				return err
+			}
+			q.person, q.host, q.agent, q.agentRunProject = person, &authHost{}, "execution:"+writer, fleetReviewProject
+			q.body = jsonBytes(doc{"projectId": fleetReviewProject, "callerSessionId": session, "callerExecutionId": writer, "role": "reviewer", "requestId": lateRequest, "reviewHeadSha": head, "reviewBranch": branch})
+			return retainProgressReconsideration(q, oldBinding)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='run-budget-progress-pending' AND value->'request'->'body'->>'requestId'=$2`, taskID, lateRequest).Scan(&requests); err != nil || requests != 0 {
+			t.Errorf("original MR retained after replacement: requests=%d err=%v", requests, err)
+		}
+		wantDisposition, wantRuns = "progress reconsideration blocked: eligibility changed", 0
+	}
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		return applyTaskWake(q, time.Now().Add(time.Second), &kitClaim{Key: wakeID, Guard: []any{revision}})
 	}); err != nil {
 		t.Fatal(err)
 	}
 	var disposition string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, wakeID).Scan(&disposition); err != nil || disposition != "progress review admitted" {
-		t.Fatalf("reconsideration %q: %v", disposition, err)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, wakeID).Scan(&disposition); err != nil || disposition != wantDisposition {
+		t.Fatalf("reconsideration %q, want %q: %v", disposition, wantDisposition, err)
 	}
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM execution WHERE review_task_id=$1 AND kind='agent_run'),(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='run-budget-progress')`, taskID).Scan(&runs, &spends); err != nil || runs != 1 || spends != 1 {
-		t.Fatalf("reconsideration did not admit one review: reviews=%d spends=%d err=%v", runs, spends, err)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM execution WHERE review_task_id=$1 AND kind='agent_run'),(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='run-budget-progress')`, taskID).Scan(&runs, &spends); err != nil || runs != wantRuns || spends != wantRuns {
+		t.Fatalf("reconsideration reviews=%d spends=%d, want %d each: %v", runs, spends, wantRuns, err)
 	}
 }
 
