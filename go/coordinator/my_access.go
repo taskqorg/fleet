@@ -226,7 +226,7 @@ func accessGrantCallTouch(q *Request, tool string, out hubToolOutcome, person st
 		return nil
 	}
 	return q.db().AccessGrantCallTouch(q.ctx(), db.AccessGrantCallTouchParams{GrantID: id, Person: person, ProjectID: *out.projectID,
-		At: time.UnixMilli(at), Outcome: state})
+		At: time.UnixMilli(at), Outcome: state, CallID: out.callID})
 }
 
 // accessScopeText: a grant's scope in words for the access table: the site target and its operations, the YouTrack

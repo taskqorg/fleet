@@ -10,6 +10,7 @@ CREATE TABLE access_grant_call (
  project_id text NOT NULL,
  at timestamptz NOT NULL,
  outcome text NOT NULL,
+ call_id text NOT NULL DEFAULT '',
  PRIMARY KEY (grant_id, person)
 );
 -- The access table reads one project's rows (AccessGrantCalls).

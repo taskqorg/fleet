@@ -409,6 +409,7 @@ type AccessGrantCall struct {
 	ProjectID string
 	At        time.Time
 	Outcome   string
+	CallID    string
 }
 
 type AccessServer struct {

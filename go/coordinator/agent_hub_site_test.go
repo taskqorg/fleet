@@ -419,12 +419,14 @@ func TestAgentHubSiteGrant(t *testing.T) {
 	if got := lastOutcome(); got != "succeeded" {
 		t.Fatalf("repeated import: last call outcome %q", got)
 	}
-	// An older call imported late never replaces a newer call's outcome; its own detail still settles.
+	// Calls A and B end in the same millisecond; B (failed) is the last call. A's confirmed answer imported late settles
+	// A's own detail and never B's outcome.
 	lostAnswer, forcedCall = true, "write-confirmed-late-00000000000000"
 	call(person, "site-agent", "socialPosts", false)
 	lostAnswer, forcedCall = false, ""
-	time.Sleep(5 * time.Millisecond)
 	call(person, "site-agent", "notInCatalog", false)
+	lifecycleSQL(t, e, `UPDATE access_grant_call SET at = (SELECT ended_at FROM execution WHERE id = 'call:write-confirmed-late-00000000000000')
+		WHERE grant_id = $1 AND person = $2`, grant.Id, email)
 	ingest("write-confirmed-late-00000000000000")
 	confirmed("write-confirmed-late-00000000000000")
 	if got := lastOutcome(); got != "failed" {

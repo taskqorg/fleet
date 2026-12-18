@@ -29,7 +29,8 @@ CREATE TABLE access_grant_call (
   "person" text NOT NULL,
   "project_id" text NOT NULL,
   "at" timestamp with time zone NOT NULL,
-  "outcome" text NOT NULL
+  "outcome" text NOT NULL,
+  "call_id" text NOT NULL
 );
 CREATE TABLE access_server (
   "id" text NOT NULL,

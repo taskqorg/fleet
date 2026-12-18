@@ -912,7 +912,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 			err = fmt.Errorf("site_call %s: the shared record is missing", id)
 		}
 		if err == nil {
-			err = siteCallSettle(q, id, new(time.UnixMilli(endedAtMs)))
+			err = siteCallSettle(q, id)
 		}
 		return err
 	}

@@ -117,31 +117,31 @@ func (q *Queries) AccessGrantByRequest(ctx context.Context, arg AccessGrantByReq
 }
 
 const accessGrantCallSettle = `-- name: AccessGrantCallSettle :exec
-UPDATE access_grant_call SET outcome = $1 WHERE grant_id = $2 AND person = $3 AND at = $4
+UPDATE access_grant_call SET outcome = $1 WHERE grant_id = $2 AND person = $3 AND call_id = $4 AND call_id <> ''
 `
 
 type AccessGrantCallSettleParams struct {
 	Outcome string
 	GrantID string
 	Person  string
-	At      time.Time
+	CallID  string
 }
 
-// The final outcome of the one call touched at at; a newer call (another at) keeps its own.
+// The final outcome of the call call_id when it is still the last call; any other call keeps its own.
 func (q *Queries) AccessGrantCallSettle(ctx context.Context, arg AccessGrantCallSettleParams) error {
 	_, err := q.db.Exec(ctx, accessGrantCallSettle,
 		arg.Outcome,
 		arg.GrantID,
 		arg.Person,
-		arg.At,
+		arg.CallID,
 	)
 	return err
 }
 
 const accessGrantCallTouch = `-- name: AccessGrantCallTouch :exec
-INSERT INTO access_grant_call (grant_id, person, project_id, at, outcome)
-VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (grant_id, person) DO UPDATE SET at = excluded.at, outcome = excluded.outcome
+INSERT INTO access_grant_call (grant_id, person, project_id, at, outcome, call_id)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (grant_id, person) DO UPDATE SET at = excluded.at, outcome = excluded.outcome, call_id = excluded.call_id
 WHERE access_grant_call.at <= excluded.at
 `
 
@@ -151,6 +151,7 @@ type AccessGrantCallTouchParams struct {
 	ProjectID string
 	At        time.Time
 	Outcome   string
+	CallID    string
 }
 
 // A person's last outside-agent call on a grant (the access table's last call).
@@ -161,6 +162,7 @@ func (q *Queries) AccessGrantCallTouch(ctx context.Context, arg AccessGrantCallT
 		arg.ProjectID,
 		arg.At,
 		arg.Outcome,
+		arg.CallID,
 	)
 	return err
 }

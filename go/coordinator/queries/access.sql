@@ -108,14 +108,14 @@ ORDER BY (state = 'ready') DESC, created_at, id;
 
 -- name: AccessGrantCallTouch :exec
 -- A person's last outside-agent call on a grant (the access table's last call).
-INSERT INTO access_grant_call (grant_id, person, project_id, at, outcome)
-VALUES (@grant_id, @person, @project_id, @at, @outcome)
-ON CONFLICT (grant_id, person) DO UPDATE SET at = excluded.at, outcome = excluded.outcome
+INSERT INTO access_grant_call (grant_id, person, project_id, at, outcome, call_id)
+VALUES (@grant_id, @person, @project_id, @at, @outcome, @call_id)
+ON CONFLICT (grant_id, person) DO UPDATE SET at = excluded.at, outcome = excluded.outcome, call_id = excluded.call_id
 WHERE access_grant_call.at <= excluded.at;
 
 -- name: AccessGrantCalls :many
 SELECT grant_id, person, at, outcome FROM access_grant_call WHERE (@project_id::text = '' OR project_id = @project_id::text);
 
 -- name: AccessGrantCallSettle :exec
--- The final outcome of the one call touched at at; a newer call (another at) keeps its own.
-UPDATE access_grant_call SET outcome = @outcome WHERE grant_id = @grant_id AND person = @person AND at = @at;
+-- The final outcome of the call call_id when it is still the last call; any other call keeps its own.
+UPDATE access_grant_call SET outcome = @outcome WHERE grant_id = @grant_id AND person = @person AND call_id = @call_id AND call_id <> '';
