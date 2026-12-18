@@ -569,6 +569,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		return out, err
 	}
 	out.Table = []contract.AccessTableRow{}
+	hubServed := map[string]map[string]bool{}
 	for _, r := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(r))
 		var view contract.AccessGrantRead
@@ -582,6 +583,17 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 			}
 			if accessGrantLive(g) {
 				for _, person := range full.Effective {
+					// A YouTrack or site grant's row shows effective access: only people the hub serves it to now
+					// (target usable, project access kept, a write grant not served to a viewer), as my_access reads it.
+					if g.Kind == "youtrack" || g.Kind == "site" {
+						servedTo, err := accessHubServed(q, hubServed, person.Email)
+						if err != nil {
+							return out, err
+						}
+						if !servedTo[g.ID] {
+							continue
+						}
+					}
 					out.Table = append(out.Table, accessTableRow(g, person.Email, calls))
 				}
 				if len(g.People)+len(g.Groups) == 0 && grantUsesProjectAudience(g) {

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"fleet/contract"
@@ -27,6 +28,8 @@ const (
 )
 
 var (
+	// siteSetHeaders: every header site_call or send sets on a site request, canonical.
+	siteSetHeaders    = []string{"Accept", "Content-Type", siteActorHeader, siteCallIDHeader, siteLevelHeader}
 	siteOperationName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,99}$`)
 	siteActorEmail    = regexp.MustCompile(`^[^\s@<>"]{1,200}@[A-Za-z0-9.-]{1,200}$`)
 	sitePathParam     = regexp.MustCompile(`\{([A-Za-z][A-Za-z0-9_]{0,63})\}`)
@@ -129,8 +132,10 @@ func (g *gateway) callSite(ctx context.Context, q *request, args map[string]json
 	if policy == nil || policy.ValidatePolicy() != nil {
 		return refusal(503, "error", "http-policy-unavailable", "the connection has no valid HTTP policy")
 	}
-	if h := strings.ToLower(deref(policy.Header)); h == strings.ToLower(siteActorHeader) || h == strings.ToLower(siteCallIDHeader) {
-		return refusal(503, "error", "http-policy-unavailable", "the connection's credential header is a Fleet site header")
+	// The credential header must not be one set on the request after it (send applies these headers last), or the
+	// credential would be replaced or would replace a Fleet header.
+	if h := http.CanonicalHeaderKey(deref(policy.Header)); slices.Contains(siteSetHeaders, h) {
+		return refusal(503, "error", "http-policy-unavailable", "the connection's credential header "+h+" is a header site_call sets")
 	}
 	for name := range args {
 		switch name {

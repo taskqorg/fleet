@@ -241,6 +241,33 @@ func accessScopeText(g accessGrant) string {
 	return text
 }
 
+// accessHubServed: the YouTrack and site grant ids the agent hub serves the person with email now
+// (agentHubAllowedProjects), cached per person in cache.
+func accessHubServed(q *Request, cache map[string]map[string]bool, email string) (map[string]bool, error) {
+	if served, ok := cache[email]; ok {
+		return served, nil
+	}
+	served := map[string]bool{}
+	p, err := resolveAccessTx(q.ctx(), q.tx, email)
+	if err != nil {
+		return nil, err
+	}
+	projects, err := agentHubAllowedProjects(q, p)
+	if err != nil {
+		return nil, err
+	}
+	for _, project := range projects {
+		for _, grant := range project.Youtrack {
+			served[grant.ID] = true
+		}
+		for _, grant := range project.Sites {
+			served[grant.ID] = true
+		}
+	}
+	cache[email] = served
+	return served, nil
+}
+
 // accessGrantLive: a grant that serves now: ready and not past its expiry.
 func accessGrantLive(g accessGrant) bool {
 	return g.State == "ready" && (g.ExpiresAt == nil || g.ExpiresAt.After(time.Now()))

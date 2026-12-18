@@ -23,13 +23,14 @@ func TestSiteCallGateway(t *testing.T) {
 	const connectionName = "cs-site"
 	const actor = "simon@trial.test"
 	const coordinatorToken = "coordinator-site-token"
-	var operations atomic.Int64
+	var operations, catalogs atomic.Int64
 	var seen struct{ actor, callID, auth, query, body, path, level string }
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+key {
-			t.Error("site request lacked the connection's credential")
+		if r.Header.Get("Authorization") != "Bearer "+key && r.Header.Get("X-Site-Key") != key || r.Header.Get("Accept") != "application/json" {
+			t.Error("site request lacked the connection's credential or the JSON Accept")
 		}
 		if r.URL.Path == "/api/admin/catalog" {
+			catalogs.Add(1)
 			io.WriteString(w, `{"operations":[
 				{"name":"trafficGa4","method":"GET","path":"/api/admin/traffic/{site}","access":"read","ownerOnly":false},
 				{"name":"socialUpdate","method":"POST","path":"/api/admin/social/{id}","access":"write","ownerOnly":false},
@@ -166,5 +167,26 @@ func TestSiteCallGateway(t *testing.T) {
 	}
 	if operations.Load() != 3 {
 		t.Fatalf("operation requests = %d, want 3", operations.Load())
+	}
+
+	// Header auth: the credential rides in the policy's header. A credential header that site_call also sets (Accept,
+	// X-Fleet-Grant-Level, any case) is refused before any request, so neither value replaces the other.
+	cfg.Allow = []contract.ProjectHTTPRule{{Method: "GET", Path: "/api/admin/**"}}
+	cfg.Auth, cfg.Header = "header", new("X-Site-Key")
+	f.write(s)
+	g.refresh(true)
+	line = call(coordinatorToken, "", `{"operation":"trafficGa4","actor":"`+actor+`","level":"read","params":{"site":"cyprus"}}`)
+	if line.Outcome != contract.CallOutcomeOk || seen.auth != "" || seen.level != "read" || seen.actor != actor {
+		t.Fatalf("header-auth site call: %+v, %+v", line, seen)
+	}
+	for _, header := range []string{"Accept", "x-fleet-grant-level"} {
+		cfg.Header = new(header)
+		f.write(s)
+		g.refresh(true)
+		before, beforeCatalogs := operations.Load(), catalogs.Load()
+		refused(call(coordinatorToken, "", `{"operation":"trafficGa4","actor":"`+actor+`","level":"read","params":{"site":"cyprus"}}`), 503, "http-policy-unavailable")
+		if operations.Load() != before || catalogs.Load() != beforeCatalogs {
+			t.Fatalf("credential header %s collided and still sent a request", header)
+		}
 	}
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -182,6 +184,91 @@ func TestAgentHubSiteGrant(t *testing.T) {
 		return r.Person == email && r.GrantId == grant.Id && r.LastCallAt != nil && deref(r.LastCallOutcome) == "succeeded"
 	}) || slices.ContainsFunc(all.Table, func(r contract.AccessTableRow) bool { return r.Person == other }) {
 		t.Fatalf("Owner access table: %+v", all.Table)
+	}
+
+	// The owner's table shows effective access, as the hub serves it: a revoked target, lost project access or a viewer
+	// role on this write grant drops the person's row; restoring access brings it back.
+	ownerRow := func() bool {
+		t.Helper()
+		var all contract.AccessGrantsReply
+		e.opInto(t, "access_grants", doc{"projectId": project}, owner, &all)
+		return slices.ContainsFunc(all.Table, func(r contract.AccessTableRow) bool { return r.Person == email && r.GrantId == grant.Id })
+	}
+	setPerson := func(role string, projects []string) {
+		t.Helper()
+		var people contract.PeopleListReply
+		e.opInto(t, "people_list", doc{"manage": true}, owner, &people)
+		version := ""
+		for _, row := range people.Roster {
+			if row.Email == email {
+				version = row.Version
+			}
+		}
+		e.opInto(t, "people_update", doc{"email": email, "baseVersion": version, "name": "Fixture " + email, "roles": []string{role}, "projects": projects}, owner, &doc{})
+	}
+	for _, c := range []struct {
+		name          string
+		lose, restore func()
+	}{
+		{"revoked target", func() {
+			e.opInto(t, "connections_set_access", doc{"connection": target, "access": doc{"projects": []string{}}}, owner, &doc{})
+		}, func() {
+			e.opInto(t, "connections_set_access", doc{"connection": target, "access": doc{"projects": []string{project}}}, owner, &doc{})
+		}},
+		{"lost project access", func() { setPerson("operator", []string{}) }, func() { setPerson("operator", []string{project}) }},
+		{"viewer on a write grant", func() { setPerson("viewer", []string{project}) }, func() { setPerson("operator", []string{project}) }},
+	} {
+		if !ownerRow() {
+			t.Fatalf("%s: the row was missing before", c.name)
+		}
+		c.lose()
+		if ownerRow() {
+			t.Fatalf("%s: the owner's access table still lists %s", c.name, email)
+		}
+		c.restore()
+	}
+	if !ownerRow() {
+		t.Fatal("restored access lost the row")
+	}
+
+	// One execution per call: the gateway's spool line for the hub's call is parsed and correlated with the hub's
+	// tool_run by call id; it adds no second execution but keeps the key accounting (a key problem is raised).
+	var detail string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'detail' FROM execution WHERE kind = 'tool_run' AND project_id = $1
+		AND data->>'tool' = 'site_call' AND state = 'succeeded' ORDER BY started_at DESC LIMIT 1`, project).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	callID := strings.Split(strings.SplitAfter(detail, "call: ")[1], ";")[0]
+	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
+	var key connKey
+	e.opInto(t, "connections_key_add", doc{"connection": target, "value": "invented-site-key"}, owner, &key)
+	lifecycleSQL(t, e, `INSERT INTO run_token(id, project_id, payload) VALUES ('run-token:invented-site-coordinator', $1, '{"systemActor":"coordinator"}')`, project)
+	dir := t.TempDir()
+	t.Setenv("FLEET_GATEWAY_DIR", dir)
+	spoolDir := filepath.Join(dir, "state", "spool")
+	if err := os.MkdirAll(spoolDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token := "invented-site-coordinator"
+	spoolLine := contract.CallLine{CallId: callID, TokenSha256: &token, ExecutionId: ptr(project + "-read:fixture"), Tool: siteCallTool,
+		Connection: target, Outcome: contract.CallOutcomeError, Status: 429, ErrorCode: new("rate-limited"), StartedAt: nowMs(),
+		KeyFingerprint: &key.Fingerprint, KeyProblem: &contract.CallKeyProblem{Key: key.Fingerprint, Status: 429, Message: "Fixture site quota"},
+		Detail: new("operation: socialPosts; POST /api/admin/social/posts; actor: " + email)}
+	if err := os.WriteFile(filepath.Join(spoolDir, "9999-01-01.jsonl"), append(jsonBytes(spoolLine), '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := connIngestPass(e.ctx, e.app); err != nil || added != 1 {
+		t.Fatalf("spool ingest: added %d, %v", added, err)
+	}
+	var executions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE kind = 'tool_run' AND data->>'tool' = 'site_call'
+		AND (id = 'call:' || $1 OR data->>'detail' LIKE '%call: ' || $1 || ';%')`, callID).Scan(&executions); err != nil || executions != 1 {
+		t.Fatalf("executions for call %s = %d, %v; want the hub's one", callID, executions, err)
+	}
+	var problem contract.ProblemGetReply
+	e.opInto(t, "problem_get", doc{"cause": activeKeyProblemCause(key.Fingerprint)}, owner, &problem)
+	if problem.Problem.State != "open" {
+		t.Fatalf("the spool line's key accounting was lost: %+v", problem.Problem)
 	}
 
 	// An expired grant serves nothing.

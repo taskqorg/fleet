@@ -405,6 +405,11 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		}
 		return true, connObserveKey(q, l)
 	}
+	// site_call is served only to the agent hub, whose dispatch already wrote the call's one tool_run (person, grant,
+	// operation, status, call id). The gateway line keeps its own journal and key accounting but adds no execution.
+	if l.Tool == siteCallTool && deref(t.SystemActor) == "coordinator" {
+		return true, connObserveKey(q, l)
+	}
 	id := "call:" + l.CallId
 	state := "failed"
 	if l.Outcome == contract.CallOutcomeOk {

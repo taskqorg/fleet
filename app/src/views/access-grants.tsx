@@ -66,7 +66,6 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 /** A grant's resource: kind, what it covers (a database's every table, a tables count, a paths count) and its server. */
 export function grantResource(g: AccessGrant): string {
   if (g.kind === 'youtrack') return resourceKind(g.kind) + ' · ' + g.scope.youtrackProject;
-  if (g.kind === 'site') return resourceKind(g.kind) + ' · ' + g.scope.target + ' · ' + plural(g.scope.operations?.length ?? 0, 'operation');
   const t = g.scope.tables ?? [], p = g.scope.paths ?? [];
   const what = g.kind !== 'files' ? (t.length === 1 && t[0] === '*' ? g.scope.database ?? 'every table' : plural(t.length, 'table')) : plural(p.length, 'path');
   return `${resourceKind(g.kind)} · ${what} · ${g.server}`;
@@ -264,7 +263,7 @@ export function ProjectAccess(props: { projectId: string; data?: string }) {
         <ReflowTable label="Project access" head={['Resource', 'State', 'Access', 'Audience']}
           cols="minmax(8rem, 1fr) auto auto minmax(6rem, 0.8fr)">
           <For each={ids()}>{id => <Show when={byId().get(id)}>{grant =>
-            <ReflowRow name={resourceKind(grant().kind) + ' · ' + (grant().scope.youtrackProject ?? grant().scope.target ?? grant().scope.database ?? grant().server)} selected={open() === id} revealBlock="nearest" onOpen={() => toggle(id)}
+            <ReflowRow name={resourceKind(grant().kind) + ' · ' + (grant().scope.youtrackProject ?? grant().scope.database ?? grant().server)} selected={open() === id} revealBlock="nearest" onOpen={() => toggle(id)}
               cells={[
                 { part: 'state', el: <StateBadge family="accessGrant" state={grant().state} /> },
                 { part: 'meta', el: accessLevelLabel(grant().level) },
