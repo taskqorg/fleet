@@ -881,21 +881,24 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
   AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-  AND ($1::boolean OR NOT (e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
+  AND ($1::boolean OR NOT (CASE WHEN e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
     AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
     AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
     AND NOT (e.data ? 'hostOfflineLost')
     AND NOT (e.data ? 'hostFaultOf') AND NOT (e.data ? 'nativeResumeOf') AND NOT (e.data ? 'resumeReplacedBy')
-    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
     AND (
       (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
          AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
       OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))))
-  AND (NOT (e.data ? 'nativeLaunchRejected') OR ($2::boolean
-    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)))
+         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
+    THEN NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+    ELSE false END))
+  AND (CASE WHEN NOT (e.data ? 'nativeLaunchRejected') THEN true
+    WHEN $2::boolean
+    THEN NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)
+    ELSE false END)
 `
 
 type TaskAgentRunCountParams struct {
@@ -941,19 +944,20 @@ WHERE e.kind = 'agent_run'
   AND NOT (e.data ? 'resumeReplacedBy')
   AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
   AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-  AND NOT (e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
+  AND NOT (CASE WHEN e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
     AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
     AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
     AND NOT (e.data ? 'hostOfflineLost')
     AND NOT (e.data ? 'hostFaultOf') AND NOT (e.data ? 'nativeResumeOf') AND NOT (e.data ? 'resumeReplacedBy')
-    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
     AND (
       (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
          AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
       OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped'))))))
+         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
+    THEN NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+    ELSE false END)
   AND NOT (e.data ? 'nativeLaunchRejected')
 GROUP BY 1, 3
 ORDER BY 1, 3
