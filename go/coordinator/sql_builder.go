@@ -1566,6 +1566,9 @@ func (r objectRef) match(param string) string {
 	if r.array {
 		m = r.sql() + " && " + param
 	}
+	if r.predicate != "" {
+		m = "(" + m + " AND (" + r.predicate + "))"
+	}
 	return m
 }
 

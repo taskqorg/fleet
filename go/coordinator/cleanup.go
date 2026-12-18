@@ -40,11 +40,12 @@ const (
 )
 
 // objectRef: table.column names an object of kind. expr is the SQL over the row when it is not the column itself (a
-// JSON path, a polymorphic scope); array: the column is a text[] of ids.
+// JSON path, a polymorphic scope). predicate restricts the matching rows after the reference lookup.
+// array means the column is a text[] of ids.
 type objectRef struct {
 	table, column, kind string
 	mode                refMode
-	expr                string
+	expr, predicate     string
 	array               bool
 }
 
@@ -153,8 +154,8 @@ var referenceMap = []objectRef{
 	// A confirmed receipt is execution-owned evidence. Unresolved store effects keep the execution for reconciliation.
 	{table: "required_reservation_intent", column: "artifact_id", mode: refNone},
 	{table: "required_reservation_intent", column: "project_id", mode: refNone},
-	{table: "required_reservation_intent", column: "execution_id", kind: "execution", mode: refOwn, expr: "(CASE WHEN state = 'confirmed' AND NOT initiating THEN execution_id END)"},
-	{table: "required_reservation_intent", column: "execution_id", kind: "execution", mode: refKeep, expr: "(CASE WHEN state <> 'confirmed' OR initiating THEN execution_id END)"},
+	{table: "required_reservation_intent", column: "execution_id", kind: "execution", mode: refOwn, predicate: "state = 'confirmed' AND NOT initiating"},
+	{table: "required_reservation_intent", column: "execution_id", kind: "execution", mode: refKeep, predicate: "state <> 'confirmed' OR initiating"},
 
 	{table: "artifact_rule_confirmation", column: "project_id", kind: "project", mode: refOwn},
 	{table: "budget", column: "id", mode: refNone},
