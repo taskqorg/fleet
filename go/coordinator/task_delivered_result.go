@@ -22,14 +22,15 @@ type deliveredTaskResult struct {
 }
 
 type acceptanceBasis struct {
-	delivery  *deliveryMergedPR
-	policy    string
-	liveCheck string
-	resultID  string
-	gap       bool // the close records a verification gap: requirement rows stay open
-	gapDetail string
-	named     []string                           // requirement rows a person's acceptance names
-	observed  []contract.TaskRequirementEvidence // what the gap check observed (check key, execution), kept on the open rows
+	delivery    *deliveryMergedPR
+	policy      string
+	liveCheck   string
+	executionID string
+	resultID    string
+	gap         bool // the close records a verification gap: requirement rows stay open
+	gapDetail   string
+	named       []string                           // requirement rows a person's acceptance names
+	observed    []contract.TaskRequirementEvidence // what the gap check observed (check key, execution), kept on the open rows
 }
 
 func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
@@ -239,6 +240,7 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 			return empty, fail(400, "Unknown requirement row "+id)
 		}
 	}
+	basis.executionID = selected.id
 	basis.named = r.RequirementIds
 	if err := acceptTaskResult(q, t.ID, q.person.Email, ids, basis); err != nil {
 		return empty, err

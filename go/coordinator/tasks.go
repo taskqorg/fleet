@@ -1813,6 +1813,7 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 	if err != nil {
 		return "", err
 	}
+	basis.executionID = deref(ask.ExecutionID)
 	if err := acceptTaskResult(q, t.ID, "fleet", ids, basis); err != nil {
 		return "", err
 	}
@@ -2354,6 +2355,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 				if err != nil {
 					return nil, err
 				}
+				basis.executionID = deref(cur.ExecutionID)
 				basis.failedCheck(q, data.FailedCheckExecutionID, cur.Text)
 				if err := acceptTaskResult(q, t, by, data.ArtifactIds, basis); err != nil {
 					return nil, err
@@ -2398,6 +2400,16 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 }
 
 func acceptTaskResult(q *Request, id, by string, artifacts []string, basis acceptanceBasis) error {
+	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+		return err
+	}
+	pending, err := q.db().ReservationPendingTask(q.ctx(), db.ReservationPendingTaskParams{TaskID: &id, ExecutionID: basis.executionID})
+	if err != nil {
+		return err
+	}
+	if pending {
+		return fail(409, "Required artifact reservation is unresolved")
+	}
 	if err := experimentRefusal(q, id, nil); err != nil {
 		return err
 	}

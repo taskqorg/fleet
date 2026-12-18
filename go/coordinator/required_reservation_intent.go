@@ -39,6 +39,48 @@ func registerRequiredReservationIntent(q *Request, in requiredReservationIntent)
 	if err != nil {
 		return false, err
 	}
+	// A task-bound new reservation and task acceptance share the task lock.
+	// Recheck binding under the execution lock before trusting that fence.
+	taskID, err := q.db().ReservationExecutionTask(q.ctx(), in.ExecutionID)
+	if err != nil {
+		return false, err
+	}
+	if taskID != nil {
+		if err := q.db().TaskLifecycleLock(q.ctx(), *taskID); err != nil {
+			return false, err
+		}
+		current, err := q.db().ReservationExecutionTaskLock(q.ctx(), in.ExecutionID)
+		if err != nil {
+			return false, err
+		}
+		if current == nil || *current != *taskID {
+			return false, fail(409, "Execution task binding changed")
+		}
+		accepted, err := q.db().ReservationTaskAccepted(q.ctx(), *taskID)
+		if err != nil {
+			return false, err
+		}
+		if accepted {
+			same, err := q.db().RequiredReservationIntentSame(q.ctx(), db.RequiredReservationIntentSameParams{ArtifactID: in.ArtifactID, ExecutionID: in.ExecutionID, ProjectID: in.ProjectID, Identity: identity})
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && (same == nil || !*same) {
+				return false, fail(409, "Task has already accepted its result")
+			}
+			if err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+	} else {
+		// Keep a taskless registration serialized with a concurrent attribution.
+		// If attribution won before the row lock, retry under task-before-execution order.
+		current, err := q.db().ReservationExecutionTaskLock(q.ctx(), in.ExecutionID)
+		if err != nil {
+			return false, err
+		}
+		if current != nil {
+			return false, fail(409, "Execution task binding changed; retry reservation")
+		}
+	}
 	n, err := q.db().RequiredReservationIntentPut(q.ctx(), db.RequiredReservationIntentPutParams{ArtifactID: in.ArtifactID, ExecutionID: in.ExecutionID, ProjectID: in.ProjectID, Identity: identity})
 	if err != nil {
 		return false, err
@@ -86,16 +128,14 @@ func claimReservationInitiation(ctx context.Context, a *App, id string, fresh bo
 			return err
 		}
 		if n != 1 {
-			var project, execution string
-			var overdue bool
-			err := q.tx.QueryRow(q.ctx(), `SELECT project_id,execution_id,initiating AND coalesce(initiation_started_at,created_at) <= now()-interval '30 minutes' FROM required_reservation_intent WHERE artifact_id=$1 FOR UPDATE`, id).Scan(&project, &execution, &overdue)
+			status, err := q.db().ReservationClaimStatusLock(q.ctx(), id)
 			if err != nil {
 				return err
 			}
-			if !overdue {
+			if !status.Overdue {
 				return fail(503, "Reservation initiation is already in progress")
 			}
-			if err := problemRaise(q, "artifact-reservation", Problem{Cause: "problem:artifact-reservation:" + id, ProjectID: project, Text: "Artifact reservation outcome is unknown after 30 minutes. Inspect the original store request and retained upload evidence before reconciliation. Do not start another upload without proof.", Data: map[string]string{"artifactId": id, "executionId": execution}}); err != nil {
+			if err := problemRaise(q, "artifact-reservation", Problem{Cause: "problem:artifact-reservation:" + id, ProjectID: status.ProjectID, Text: "Artifact reservation outcome is unknown after 30 minutes. Inspect the original store request and retained upload evidence before reconciliation. Do not start another upload without proof.", Data: map[string]string{"artifactId": id, "executionId": status.ExecutionID}}); err != nil {
 				return err
 			}
 			unresolved = true

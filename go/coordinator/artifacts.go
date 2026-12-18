@@ -1930,18 +1930,51 @@ func artifactDeclare(q *Request, b *contract.ArtifactDeclareRequest) (any, error
 	if err != nil {
 		return nil, err
 	}
-	err = artWrite(ctx, a, func(d *db.Queries) error {
-		if err := d.ArtDeclareRequired(ctx, db.ArtDeclareRequiredParams{ExecutionID: b.ExecutionId, Name: file}); err != nil {
+	err = a.store.Write(ctx, nil, []string{GLOBAL}, func(w *Request) error {
+		// A declaration can turn an existing optional intent into a required one.
+		// Serialize task-bound promotion with acceptance, and fence concurrent late attribution.
+		run, err := executionMaybe(w, b.ExecutionId)
+		if err != nil {
 			return err
 		}
-		if err := d.ArtMarkRequired(ctx, db.ArtMarkRequiredParams{ExecutionID: &b.ExecutionId, Name: file}); err != nil {
+		if run == nil {
+			return fail(404, "Execution unavailable")
+		}
+		if run.TaskID != "" {
+			if err := w.db().TaskLifecycleLock(w.ctx(), run.TaskID); err != nil {
+				return err
+			}
+			task, err := taskLoad(w, run.TaskID)
+			if err != nil {
+				return err
+			}
+			if task.AcceptedAt != nil {
+				return fail(409, "Cannot declare a required artifact after task acceptance")
+			}
+		} else {
+			if _, err := w.db().ExecutionLockKind(w.ctx(), b.ExecutionId); err != nil {
+				return err
+			}
+			current, err := executionMaybe(w, b.ExecutionId)
+			if err != nil {
+				return err
+			}
+			if current == nil || current.TaskID != "" {
+				return fail(409, "Execution attribution changed; retry declaration")
+			}
+		}
+		if err := w.db().ArtDeclareRequired(w.ctx(), db.ArtDeclareRequiredParams{ExecutionID: b.ExecutionId, Name: file}); err != nil {
 			return err
 		}
-		return d.RequiredReservationIntentPromote(ctx, db.RequiredReservationIntentPromoteParams{ExecutionID: b.ExecutionId, Name: file})
+		if err := w.db().ArtMarkRequired(w.ctx(), db.ArtMarkRequiredParams{ExecutionID: &b.ExecutionId, Name: file}); err != nil {
+			return err
+		}
+		return w.db().RequiredReservationIntentPromote(w.ctx(), db.RequiredReservationIntentPromoteParams{ExecutionID: b.ExecutionId, Name: file})
 	})
 	if err != nil {
 		return nil, err
 	}
+
 	return contract.OkReply{Ok: true}, nil
 }
 

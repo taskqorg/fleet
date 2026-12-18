@@ -527,7 +527,7 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 	if err := questionsWithdraw(q, legacy); err != nil {
 		return false, err
 	}
-	if err := acceptTaskResult(q, t.ID, "fleet", selected.artifacts, acceptanceBasis{policy: "project automatic acceptance"}); err != nil {
+	if err := acceptTaskResult(q, t.ID, "fleet", selected.artifacts, acceptanceBasis{executionID: selected.id, policy: "project automatic acceptance"}); err != nil {
 		return false, err
 	}
 	return true, audit(q, t.ID, "result_auto_accepted", nil, selected.id, auditExtra{ProjectID: t.ProjectID})
@@ -2366,6 +2366,7 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 		if err != nil {
 			return false, err
 		}
+		basis.executionID = selected.id
 		if err := acceptTaskResult(q, taskID, deliveryActor, selected.artifacts, basis); err != nil {
 			return false, err
 		}

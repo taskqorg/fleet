@@ -664,6 +664,29 @@ func writeExecutionRecord(q *Request, e rawObject, settleIdle, restoreReceipt bo
 		}
 	}
 	if !inserted {
+		// A late NULL-to-task attribution must serialize with task acceptance.
+		// Existing task bindings remain immutable in ExecutionUpdate.
+		if task != "" {
+			before, err := executionMaybe(q, id)
+			if err != nil {
+				return err
+			}
+			if before != nil && before.TaskID == "" {
+				if err := q.db().TaskLifecycleLock(q.ctx(), task); err != nil {
+					return err
+				}
+				t, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				if deref(t.ProjectID) != project {
+					return fail(409, "Execution task belongs to another project")
+				}
+				if t.AcceptedAt != nil {
+					return fail(409, "Execution cannot attach after task acceptance")
+				}
+			}
+		}
 		writeObservation := observation
 		if restoreReceipt {
 			writeObservation = previous.Observation // the checked transition confirms the receipt

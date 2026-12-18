@@ -31,3 +31,35 @@ WHERE artifact_id=sqlc.arg(artifact_id) AND state='pending' AND initiating;
 -- name: RequiredReservationIntentPromote :exec
 UPDATE required_reservation_intent SET identity=jsonb_set(identity,'{required}','true'::jsonb)
 WHERE execution_id=sqlc.arg(execution_id) AND identity->>'name'=sqlc.arg(name)::text AND identity->>'role'<>'blocked-diagnostic';
+
+-- name: ReservationExecutionTask :one
+SELECT task_id FROM execution WHERE id=$1;
+
+-- name: ReservationExecutionTaskLock :one
+SELECT task_id FROM execution WHERE id=$1 FOR UPDATE;
+
+-- name: ReservationTaskAccepted :one
+SELECT (accepted_at IS NOT NULL)::boolean AS accepted FROM task WHERE id=$1;
+
+-- name: ReservationClaimStatusLock :one
+SELECT project_id,execution_id,(initiating AND coalesce(initiation_started_at,created_at) <= now()-interval '30 minutes')::boolean AS overdue FROM required_reservation_intent WHERE artifact_id=$1 FOR UPDATE;
+
+-- name: ReservationPendingTask :one
+SELECT EXISTS(SELECT 1 FROM required_reservation_intent i JOIN execution e ON e.id=i.execution_id WHERE e.task_id=sqlc.arg(task_id) AND e.id=sqlc.arg(execution_id)::text AND i.identity->>'required'='true' AND (i.state<>'confirmed' OR i.initiating)) AS pending;
+
+-- name: ReservationStallEnd :one
+SELECT coalesce(initiation_started_at,created_at)::timestamptz AS started_at,artifact_id FROM required_reservation_intent WHERE state='pending' AND initiating AND coalesce(initiation_started_at,created_at)<=now()-interval '30 minutes' ORDER BY coalesce(initiation_started_at,created_at) DESC,artifact_id DESC LIMIT 1;
+
+-- name: ReservationStallPage :many
+SELECT i.artifact_id,coalesce(i.initiation_started_at,i.created_at)::timestamptz AS started_at FROM required_reservation_intent i
+WHERE i.state='pending' AND i.initiating AND coalesce(i.initiation_started_at,i.created_at)<=now()-interval '30 minutes'
+AND (coalesce(i.initiation_started_at,i.created_at),i.artifact_id)>(sqlc.arg(start_at)::timestamptz,sqlc.arg(start_id)::text)
+AND (coalesce(i.initiation_started_at,i.created_at),i.artifact_id)<=(sqlc.arg(end_at)::timestamptz,sqlc.arg(end_id)::text)
+AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:artifact-reservation:'||i.artifact_id AND p.tombstoned_at IS NULL AND (p.state='open' OR p.opened_at>=coalesce(i.initiation_started_at,i.created_at)))
+ORDER BY coalesce(i.initiation_started_at,i.created_at),i.artifact_id LIMIT 64;
+
+-- name: ReservationStallLock :one
+SELECT i.project_id,i.execution_id FROM required_reservation_intent i WHERE i.artifact_id=$1 AND i.state='pending' AND i.initiating AND coalesce(i.initiation_started_at,i.created_at)<=now()-interval '30 minutes' FOR UPDATE;
+
+-- name: ReservationStallProblemExists :one
+SELECT EXISTS(SELECT 1 FROM problem p JOIN required_reservation_intent i ON i.artifact_id=$1 WHERE p.cause='problem:artifact-reservation:'||i.artifact_id AND p.tombstoned_at IS NULL AND (p.state='open' OR p.opened_at>=coalesce(i.initiation_started_at,i.created_at))) AS present;

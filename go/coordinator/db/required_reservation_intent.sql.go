@@ -7,6 +7,8 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const requiredReservationIntentClaim = `-- name: RequiredReservationIntentClaim :execrows
@@ -125,4 +127,159 @@ func (q *Queries) RequiredReservationIntentSame(ctx context.Context, arg Require
 	var column_1 *bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const reservationClaimStatusLock = `-- name: ReservationClaimStatusLock :one
+SELECT project_id,execution_id,(initiating AND coalesce(initiation_started_at,created_at) <= now()-interval '30 minutes')::boolean AS overdue FROM required_reservation_intent WHERE artifact_id=$1 FOR UPDATE
+`
+
+type ReservationClaimStatusLockRow struct {
+	ProjectID   string
+	ExecutionID string
+	Overdue     bool
+}
+
+func (q *Queries) ReservationClaimStatusLock(ctx context.Context, artifactID string) (ReservationClaimStatusLockRow, error) {
+	row := q.db.QueryRow(ctx, reservationClaimStatusLock, artifactID)
+	var i ReservationClaimStatusLockRow
+	err := row.Scan(&i.ProjectID, &i.ExecutionID, &i.Overdue)
+	return i, err
+}
+
+const reservationExecutionTask = `-- name: ReservationExecutionTask :one
+SELECT task_id FROM execution WHERE id=$1
+`
+
+func (q *Queries) ReservationExecutionTask(ctx context.Context, id string) (*string, error) {
+	row := q.db.QueryRow(ctx, reservationExecutionTask, id)
+	var task_id *string
+	err := row.Scan(&task_id)
+	return task_id, err
+}
+
+const reservationExecutionTaskLock = `-- name: ReservationExecutionTaskLock :one
+SELECT task_id FROM execution WHERE id=$1 FOR UPDATE
+`
+
+func (q *Queries) ReservationExecutionTaskLock(ctx context.Context, id string) (*string, error) {
+	row := q.db.QueryRow(ctx, reservationExecutionTaskLock, id)
+	var task_id *string
+	err := row.Scan(&task_id)
+	return task_id, err
+}
+
+const reservationPendingTask = `-- name: ReservationPendingTask :one
+SELECT EXISTS(SELECT 1 FROM required_reservation_intent i JOIN execution e ON e.id=i.execution_id WHERE e.task_id=$1 AND e.id=$2::text AND i.identity->>'required'='true' AND (i.state<>'confirmed' OR i.initiating)) AS pending
+`
+
+type ReservationPendingTaskParams struct {
+	TaskID      *string
+	ExecutionID string
+}
+
+func (q *Queries) ReservationPendingTask(ctx context.Context, arg ReservationPendingTaskParams) (bool, error) {
+	row := q.db.QueryRow(ctx, reservationPendingTask, arg.TaskID, arg.ExecutionID)
+	var pending bool
+	err := row.Scan(&pending)
+	return pending, err
+}
+
+const reservationStallEnd = `-- name: ReservationStallEnd :one
+SELECT coalesce(initiation_started_at,created_at)::timestamptz AS started_at,artifact_id FROM required_reservation_intent WHERE state='pending' AND initiating AND coalesce(initiation_started_at,created_at)<=now()-interval '30 minutes' ORDER BY coalesce(initiation_started_at,created_at) DESC,artifact_id DESC LIMIT 1
+`
+
+type ReservationStallEndRow struct {
+	StartedAt  pgtype.Timestamptz
+	ArtifactID string
+}
+
+func (q *Queries) ReservationStallEnd(ctx context.Context) (ReservationStallEndRow, error) {
+	row := q.db.QueryRow(ctx, reservationStallEnd)
+	var i ReservationStallEndRow
+	err := row.Scan(&i.StartedAt, &i.ArtifactID)
+	return i, err
+}
+
+const reservationStallLock = `-- name: ReservationStallLock :one
+SELECT i.project_id,i.execution_id FROM required_reservation_intent i WHERE i.artifact_id=$1 AND i.state='pending' AND i.initiating AND coalesce(i.initiation_started_at,i.created_at)<=now()-interval '30 minutes' FOR UPDATE
+`
+
+type ReservationStallLockRow struct {
+	ProjectID   string
+	ExecutionID string
+}
+
+func (q *Queries) ReservationStallLock(ctx context.Context, artifactID string) (ReservationStallLockRow, error) {
+	row := q.db.QueryRow(ctx, reservationStallLock, artifactID)
+	var i ReservationStallLockRow
+	err := row.Scan(&i.ProjectID, &i.ExecutionID)
+	return i, err
+}
+
+const reservationStallPage = `-- name: ReservationStallPage :many
+SELECT i.artifact_id,coalesce(i.initiation_started_at,i.created_at)::timestamptz AS started_at FROM required_reservation_intent i
+WHERE i.state='pending' AND i.initiating AND coalesce(i.initiation_started_at,i.created_at)<=now()-interval '30 minutes'
+AND (coalesce(i.initiation_started_at,i.created_at),i.artifact_id)>($1::timestamptz,$2::text)
+AND (coalesce(i.initiation_started_at,i.created_at),i.artifact_id)<=($3::timestamptz,$4::text)
+AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:artifact-reservation:'||i.artifact_id AND p.tombstoned_at IS NULL AND (p.state='open' OR p.opened_at>=coalesce(i.initiation_started_at,i.created_at)))
+ORDER BY coalesce(i.initiation_started_at,i.created_at),i.artifact_id LIMIT 64
+`
+
+type ReservationStallPageParams struct {
+	StartAt pgtype.Timestamptz
+	StartID string
+	EndAt   pgtype.Timestamptz
+	EndID   string
+}
+
+type ReservationStallPageRow struct {
+	ArtifactID string
+	StartedAt  pgtype.Timestamptz
+}
+
+func (q *Queries) ReservationStallPage(ctx context.Context, arg ReservationStallPageParams) ([]ReservationStallPageRow, error) {
+	rows, err := q.db.Query(ctx, reservationStallPage,
+		arg.StartAt,
+		arg.StartID,
+		arg.EndAt,
+		arg.EndID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReservationStallPageRow
+	for rows.Next() {
+		var i ReservationStallPageRow
+		if err := rows.Scan(&i.ArtifactID, &i.StartedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reservationStallProblemExists = `-- name: ReservationStallProblemExists :one
+SELECT EXISTS(SELECT 1 FROM problem p JOIN required_reservation_intent i ON i.artifact_id=$1 WHERE p.cause='problem:artifact-reservation:'||i.artifact_id AND p.tombstoned_at IS NULL AND (p.state='open' OR p.opened_at>=coalesce(i.initiation_started_at,i.created_at))) AS present
+`
+
+func (q *Queries) ReservationStallProblemExists(ctx context.Context, artifactID string) (bool, error) {
+	row := q.db.QueryRow(ctx, reservationStallProblemExists, artifactID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
+}
+
+const reservationTaskAccepted = `-- name: ReservationTaskAccepted :one
+SELECT (accepted_at IS NOT NULL)::boolean AS accepted FROM task WHERE id=$1
+`
+
+func (q *Queries) ReservationTaskAccepted(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, reservationTaskAccepted, id)
+	var accepted bool
+	err := row.Scan(&accepted)
+	return accepted, err
 }
