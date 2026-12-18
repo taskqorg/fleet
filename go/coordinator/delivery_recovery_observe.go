@@ -505,15 +505,23 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if p == nil || p.ID <= 0 || p.SHA != mr.SHA {
 		return o, nil
 	}
-	switch p.Status {
-	case "created", "waiting_for_resource", "preparing", "pending", "running", "scheduled":
+	switch {
+	case gitLabRecoveryPipelineInFlight(p.Status):
 		o.running = true
-	case "success":
+	case p.Status == "success":
 		o.queued = mr.MergeWhenPipelineSucceeds && mr.DetailedMergeStatus == "mergeable"
-	case "failed", "canceled":
+	case p.Status == "failed" || p.Status == "canceled":
 		return observeGitLabRecoveryFailedPipeline(ctx, read, o, p)
 	}
 	return o, nil
+}
+
+func gitLabRecoveryPipelineInFlight(status string) bool {
+	switch status {
+	case "created", "waiting_for_resource", "preparing", "pending", "running", "scheduled":
+		return true
+	}
+	return false
 }
 
 func observeGitLabRecoveryFailedPipeline(ctx context.Context, read gitLabDeliveryRead, o deliveryRecoveryObservation, p *glMRPipeline) (deliveryRecoveryObservation, error) {

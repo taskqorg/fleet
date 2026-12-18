@@ -466,7 +466,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 	results, errs := parallel(len(targets), 3, func(i int) (collection, error) {
 		key := targets[i]
 		t := byKey[key]
-		var replyAt, openReadAt time.Time
+		var replyAt, openReadAt, openStartedAt time.Time
 		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
 		retain := func(err error) (collection, error) {
 			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error(), checkedAt: time.Now().UTC()}
@@ -493,6 +493,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				var body []byte
 				readCtx := pollCtx
 				if r.tool == "mrs_open" {
+					readCtx = context.WithValue(readCtx, forgeStartedAtKey{}, &openStartedAt)
 					readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &replyAt)
 				}
 				if body, err = gitlabRead(readCtx, a, t.projects[0], t.host, t.owner, t.repoConn, r.tool, map[string]string{"project_id": projParam}); err == nil {
@@ -516,6 +517,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 			observedAt := time.Now().UTC()
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
 			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, observedAt), checkedAt: observedAt}
+			r.ci.OpenListStartedAt = openStartedAt
 			for _, mr := range gl.open {
 				r.gcOpen = append(r.gcOpen, publishingGCObserveGitLab(contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, mr, gl))
 			}
@@ -571,6 +573,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 			var body []byte
 			readCtx := pollCtx
 			if r.tool == "pulls_open" {
+				readCtx = context.WithValue(readCtx, forgeStartedAtKey{}, &openStartedAt)
 				readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &replyAt)
 			}
 			// The read is made for the first project listing the repository (its token's access check).
@@ -652,6 +655,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 		}
 		facts := githubDeliveryFacts(g, observedAt)
 		facts.OpenListReadAt = openReadAt
+		facts.OpenListStartedAt = openStartedAt
 		r := &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt}
 		if strings.EqualFold(name, githubPublicRepo) {
 			r.releaseCovered = observeFleetReleaseCoverage(pollCtx, a, t.projects, g)

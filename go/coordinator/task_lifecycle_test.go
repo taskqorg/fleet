@@ -2654,6 +2654,7 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 	for _, tc := range []struct {
 		name                                             string
 		legacyCard, inferred, report, ci, active, openPR bool
+		legacyCI                                         bool
 		closedMR                                         bool
 		removedRetainedRepo                              bool
 		failedOpenPoll                                   bool
@@ -2665,6 +2666,7 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 		{name: "legacy orphan with settled wake and no primary", inferred: true, wantStall: true},
 		{name: "expired lease with eligible result", report: true, wantOffers: 1},
 		{name: "active CI keeps custody", ci: true},
+		{name: "CI without source observation follows bot ladder", ci: true, legacyCI: true, wantStall: true},
 		{name: "active execution keeps custody", active: true},
 		{name: "idle open PR after older retained failed PR", openPR: true, wantStall: true},
 		{name: "idle open PR with retained active CI from removed repo", openPR: true, removedRetainedRepo: true, wantStall: true},
@@ -2733,7 +2735,10 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 				if tc.ci {
 					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
 					pr.Delivered, pr.Stage = false, "pr_ci"
-					return retainTaskDelivery(q, task, pr)
+					if tc.legacyCI {
+						return retainTaskDelivery(q, task, pr)
+					}
+					return retainTaskDelivery(q, task, pr, now)
 				}
 				if tc.openPR {
 					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
@@ -5827,6 +5832,282 @@ func TestResumedAwaitingRecoveryGetsRunOrProblem(t *testing.T) {
 				return a.Action == "retry" && a.Status == want && (want == "eligible" || strings.Contains(deref(a.Reason), "receipt"))
 			}) {
 				t.Fatalf("resumed task's Problem offers no retry: disposition=%q recovery=%s", disposition, jsonBytes(got.Recovery))
+			}
+		})
+	}
+}
+
+// A later exact-head merge request must fence a stale failure snapshot.
+func TestP3980NewerPublicationFencesOldFailure(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const gitlabHost = "gitlab.example.com"
+	project := installedRecoveryTestProject(t, e, doc{"remote": "https://" + gitlabHost + "/" + githubPublicRepo + ".git", "forge": "gitlab"})
+	e.opInto(t, "project_create", doc{"id": "p3980-other", "requestId": "p3980-other", "content": doc{
+		"settings":     doc{"id": "p3980-other", "name": "p3980-other", "contextFiles": []string{"rules.md"}, "repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
+	}}, e.ownerHeaders(), &doc{})
+	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
+	t.Setenv("FLEET_GATEWAY_DIR", t.TempDir())
+	var ignored doc
+	e.opInto(t, "connections_create", doc{"name": "github", "provider": "github"}, e.ownerHeaders(), &ignored)
+	e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &ignored)
+	e.opInto(t, "connections_key_add", doc{"connection": "github", "value": "invented-token"}, e.ownerHeaders(), &ignored)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var branch, head string
+		pubMu.Lock()
+		for _, v := range pubRecords {
+			if v.ProjectId == project && v.Number == 42 {
+				branch, head = deref(v.Branch), deref(v.HeadSha)
+			}
+		}
+		pubMu.Unlock()
+		w.Header().Set("X-Fleet-Call-Id", "p3980-combined")
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/delivery_check_runs"):
+			fmt.Fprintf(w, `{"total_count":2,"check_runs":[{"id":1,"name":"go","head_sha":"%s","status":"in_progress"},{"id":2,"name":"app","head_sha":"%s","status":"in_progress"}]}`, head, head)
+		case strings.HasSuffix(r.URL.Path, "/workflow_runs_sha"):
+			fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
+		default:
+			fmt.Fprintf(w, `{"number":42,"state":"open","head":{"sha":"%s","ref":"%s","repo":{"full_name":"taskqorg/fleet"}},"base":{"ref":"main","repo":{"full_name":"taskqorg/fleet"}}}`, head, branch)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("FLEET_GATEWAY_URL", server.URL)
+	newhead := strings.Repeat("c", 40)
+	for _, tc := range []struct {
+		name        string
+		number      int64
+		otherBranch bool
+		gitlab      bool // F1: same repository path and number on another forge
+		otherProj   bool // the newer record belongs to another project
+		blocker     bool // F2: another linked change in flight sorts before the retained one
+		age         time.Duration
+		stage       contract.DeliveryStage
+		expired     bool // F4: the recovery lease has expired
+		live        bool // the recovery lease is still running
+		replaced    bool // A previously retained pending receipt outlives its observation.
+		wantProblem int
+		wantRuns    int // a recovery run started for an actual failure
+		wantReason  string
+	}{
+		{name: "new head is pending", number: 42, age: -time.Second, stage: contract.DeliveryStageMqWait},
+		{name: "different PR", number: 43, age: -time.Second, stage: contract.DeliveryStageMqWait, wantProblem: 1},
+		{name: "different branch", number: 42, otherBranch: true, age: -time.Second, stage: contract.DeliveryStageMqWait, wantProblem: 1},
+		{name: "other forge same path", number: 42, gitlab: true, age: -time.Second, stage: contract.DeliveryStageMqWait, wantProblem: 1},
+		{name: "other project", number: 42, otherProj: true, age: -time.Second, stage: contract.DeliveryStageMqWait, wantRuns: 2},
+		{name: "new head failed", number: 42, age: -time.Second, stage: contract.DeliveryStagePrFailed, wantRuns: 2},
+		{name: "retained pending with expired lease", number: 42, age: -time.Second, stage: contract.DeliveryStageMqWait, replaced: true},
+		{name: "retained pending with live lease", number: 42, age: -time.Second, stage: contract.DeliveryStageMqWait, replaced: true, live: true},
+		{name: "earlier linked change in flight", number: 42, blocker: true, age: -time.Second, stage: contract.DeliveryStageMqWait},
+		{name: "stale observation with live lease", number: 42, age: -48 * time.Hour, stage: contract.DeliveryStageMqWait, live: true, wantProblem: 1, wantReason: "delivery observation stale"},
+		{name: "stale observation with expired lease", number: 42, age: -48 * time.Hour, stage: contract.DeliveryStageMqWait, expired: true, wantReason: "recovery lease exhausted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "succeeded")
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting delivery proof (project delivery observer)' WHERE id=$1`, id, project)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,ended_at=$3 WHERE id=$1`, run, project, now.Add(-time.Minute))
+			if tc.expired {
+				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns) VALUES($1,$2,$3,0)`, id, project, now.Add(-time.Minute))
+			}
+			if tc.replaced && !tc.live {
+				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns) VALUES($1,$2,$3,0)`, id, project, now.Add(deliveryProofStallLimit))
+			}
+			if tc.live {
+				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns) VALUES($1,$2,$3,0)`, id, project, now.Add(2*deliveryProofStallLimit))
+			}
+			old := installedRecoveryTestPR(sid, now.Add(-time.Hour))
+			old.Delivered = false
+			old.Stage = "pr_failed"
+			old.MergedAt = ""
+			old.MergeSHA = ""
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				if tc.replaced {
+					next := old
+					next.HeadSHA, next.Stage = newhead, string(tc.stage)
+					return retainTaskDelivery(q, task, next, now)
+				}
+				return retainTaskDelivery(q, task, old)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.age < 0 {
+				// The failure was retained before the newer head was observed.
+				lifecycleSQL(t, e, `UPDATE task_delivery_result SET stage_since=$2 WHERE task_id=$1`, id, now.Add(tc.age-time.Hour))
+			}
+			branch := old.Branch
+			oldhead := old.HeadSHA
+			polled := now.Add(-time.Minute)
+			if tc.age < 0 {
+				polled = now.Add(tc.age - time.Minute) // the forge poll has stopped too
+			}
+			deliveryMu.Lock()
+			savedDelivery := deliveryLast
+			deliveryLast = deliveryState{repos: map[string]*deliveryRepo{githubPublicRepo: {projects: []string{project}, ci: deliveryEvidence{OpenListReadAt: polled, ReadAt: polled}, items: []contract.DeliveryItem{{Repo: githubPublicRepo, Number: 42, Branch: &branch, HeadSha: &oldhead, Stage: contract.DeliveryStagePrFailed}}}}}
+			deliveryMu.Unlock()
+			targetBranch := branch
+			if tc.otherBranch {
+				targetBranch = "fleet/other"
+			}
+			rec := contract.PublishingRecord{ProjectId: project, Provider: contract.PublishingProviderGithub, Repo: githubPublicRepo, Host: "github.com", Number: tc.number, Branch: &targetBranch, BaseBranch: ptr("main"), HeadSha: &newhead, State: ptr("OPEN"), Stage: string(tc.stage), SourceExecutionId: &run}
+			if tc.gitlab {
+				rec.Provider, rec.Host = contract.PublishingProviderGitlab, gitlabHost
+			}
+			if tc.otherProj {
+				rec.ProjectId = "p3980-other"
+			}
+			records := map[string]cachedPublishingRecord{"p3980": {PublishingRecord: rec, observedAt: now.Add(tc.age)}}
+			if tc.blocker {
+				otherBranch, otherHead := "fleet/linked", strings.Repeat("d", 40)
+				records["p3980-41"] = cachedPublishingRecord{PublishingRecord: contract.PublishingRecord{ProjectId: project, Repo: githubPublicRepo, Host: "github.com", Number: 41, Branch: &otherBranch, HeadSha: &otherHead, State: ptr("OPEN"), Stage: string(contract.DeliveryStageMqWait), SourceExecutionId: &run}, observedAt: now.Add(time.Second)}
+			}
+			pubMu.Lock()
+			savedPub := pubRecords
+			pubRecords = records
+			pubMu.Unlock()
+			t.Cleanup(func() {
+				deliveryMu.Lock()
+				deliveryLast = savedDelivery
+				deliveryMu.Unlock()
+				pubMu.Lock()
+				pubRecords = savedPub
+				pubMu.Unlock()
+			})
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+id, now.Add(time.Second))
+			var n int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, "delivery")).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n != tc.wantProblem {
+				var reason string
+				_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, "delivery")).Scan(&reason)
+				t.Fatalf("delivery problems = %d, want %d: %s", n, tc.wantProblem, reason)
+			}
+			if tc.wantRuns != 0 {
+				var runs int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE task_id=$1`, id).Scan(&runs); err != nil || runs != tc.wantRuns {
+					t.Fatalf("runs = %d, want %d: %v", runs, tc.wantRuns, err)
+				}
+			}
+			if tc.name == "stale observation with live lease" {
+				var reason string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, "delivery")).Scan(&reason); err != nil || !strings.Contains(reason, "status is unknown") {
+					t.Fatalf("stale reason = %q: %v", reason, err)
+				}
+			}
+			if tc.wantReason != "" {
+				var disposition string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, "task:"+id).Scan(&disposition); err != nil || disposition != tc.wantReason {
+					t.Fatalf("disposition = %q, want %q: %v", disposition, tc.wantReason, err)
+				}
+			}
+			if tc.replaced {
+				// A retained pending proof still goes through lease settlement when its observation goes stale.
+				at := now.Add(deliveryProofStallLimit + time.Minute)
+				runLifecycleWake(t, e, "task:"+id, at)
+				want := "recovery lease exhausted"
+				if tc.live {
+					want = "delivery observation stale"
+					var reason string
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, "delivery")).Scan(&reason); err != nil || !strings.Contains(reason, "status is unknown") {
+						t.Fatalf("stale pending reason = %q: %v", reason, err)
+					}
+				}
+				var disposition string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, "task:"+id).Scan(&disposition); err != nil || disposition != want {
+					t.Fatalf("pending stall disposition = %q, want %q: %v", disposition, want, err)
+				}
+			}
+			if tc.name == "new head is pending" {
+				// No fresh observations arrive for two days. The stale pending observation suppresses nothing: the
+				// recovery lease inferred from the last run has expired, so the wake settles it first (F4).
+				runLifecycleWake(t, e, "task:"+id, now.Add(48*time.Hour))
+				var disposition string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, "task:"+id).Scan(&disposition); err != nil || disposition != "recovery lease exhausted" {
+					t.Fatalf("48h disposition = %q: %v", disposition, err)
+				}
+			}
+		})
+	}
+}
+
+func TestP3980NewerActiveSameDeliveryFences(t *testing.T) {
+	at := time.Now()
+	old := deliveryMergedPR{Repo: "taskqorg/fleet", Number: 42, Branch: "fleet/writer", HeadSHA: strings.Repeat("a", 40)}
+	good := selectedDeliveryChange{repo: old.Repo, number: old.Number, branch: old.Branch, head: strings.Repeat("b", 40), stage: contract.DeliveryStageMqWait, observedAt: at.Add(time.Second)}
+	cases := []struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{{"newer pending", good, true}}
+	x := good
+	x.branch = "fleet/other"
+	cases = append(cases, struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{"other branch", x, false})
+	x = good
+	x.number = 43
+	cases = append(cases, struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{"other PR", x, false})
+	x = good
+	x.observedAt = at.Add(-time.Second)
+	cases = append(cases, struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{"old observation", x, false})
+	x = good
+	x.stage = contract.DeliveryStagePrFailed
+	cases = append(cases, struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{"new head failed", x, false})
+	x = good
+	x.head = old.HeadSHA
+	cases = append(cases, struct {
+		name   string
+		change selectedDeliveryChange
+		want   bool
+	}{"same head", x, false})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := newerActiveSameDelivery(tc.change, old, at); got != tc.want {
+				t.Fatalf("got %t want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestP3980DeliveryObservationAge(t *testing.T) {
+	at := time.Now()
+	for _, tc := range []struct {
+		name          string
+		now, observed time.Time
+		want          bool
+	}{
+		{"just observed", at, at, true}, {"within limit", at.Add(deliveryProofStallLimit - time.Nanosecond), at, true},
+		{"at limit", at.Add(deliveryProofStallLimit), at, false}, {"48 hours", at.Add(48 * time.Hour), at, false},
+		{"future", at, at.Add(time.Second), false}, {"missing", at, time.Time{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := deliveryObservationFresh(tc.now, tc.observed); got != tc.want {
+				t.Fatalf("got %t want %t", got, tc.want)
 			}
 		})
 	}

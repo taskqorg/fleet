@@ -940,6 +940,51 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		retainedFailed := retainedStage == contract.DeliveryStagePrFailed || retainedStage == contract.DeliveryStageMqFailed
 		retainedActiveOutsideScope := !lease.IsZero() && deliveryInFlight(retainedStage) &&
 			!deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr)
+		if retainedFailed && !reply && !pr.Delivered && !pr.RollbackConfirmed && deref(proof.ProjectID) == deref(t.ProjectID) {
+			candidate, found, err := recoveryPendingCandidate(q, t, proof, pr, now)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			if !found && q.reviewReplanWake != nil {
+				if _, ok := q.reviewReplanWake.Result.(recoveryHeadResult); ok {
+					if !lease.IsZero() {
+						return settleExpiredRecovery(q, now, lease, t, latest, "The competing delivery changed during head verification.")
+					}
+					return "delivery head unknown", time.Time{}, deliveredTaskDecision(q, t, e, "The competing delivery changed during head verification. Inspect its current status before continuing.")
+				}
+			}
+			if found {
+				if !deliveryObservationFresh(now, candidate.ObservedAt) {
+					if !lease.IsZero() {
+						return settleExpiredRecovery(q, now, lease, t, latest, "The newer delivery observation is stale; its current status is unknown.")
+					}
+					return "delivery observation stale", time.Time{}, deliveredTaskDecision(q, t, e, "The newer delivery observation is stale; its current status is unknown. Inspect the current linked change before continuing.")
+				}
+				claim := q.reviewReplanWake
+				if claim == nil {
+					return "delivery observation unconfirmed", now.Add(time.Minute), nil
+				}
+				if result, ok := claim.Result.(recoveryHeadResult); ok {
+					granted, err := recoveryObservationToolsGranted(q, candidate, result.UsedTools)
+					if err != nil {
+						return "", time.Time{}, err
+					}
+					if result.Binding != candidate || !granted || !result.Matches || result.Started.IsZero() || time.Now().UTC().Before(result.Started) || time.Since(result.Started) > time.Minute {
+						if !lease.IsZero() {
+							return settleExpiredRecovery(q, now, lease, t, latest, "Current delivery head could not be confirmed.")
+						}
+						return "delivery head unknown", time.Time{}, deliveredTaskDecision(q, t, e, "The current delivery head could not be confirmed. Inspect the current linked change before continuing.")
+					}
+					if err := problemClose(q, taskRecoveryCause(t.ID, "delivery")); err != nil {
+						return "", time.Time{}, err
+					}
+					return "delivery in progress", now.Add(time.Minute), nil
+				}
+				app := q.app
+				claim.Call = func(ctx context.Context) any { return confirmRecoveryHead(ctx, app, candidate) }
+				return "", time.Time{}, nil
+			}
+		}
 		if !lease.IsZero() && deref(proof.ProjectID) == deref(t.ProjectID) &&
 			!pr.Delivered && !pr.RollbackConfirmed &&
 			(retainedActiveOutsideScope || openRecoveryDeliveryStage(retainedStage)) {
@@ -951,6 +996,15 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			case deliveryInFlight(stage):
 				if !deliveryInFlight(retainedStage) || retainedActiveOutsideScope {
 					return "delivery in progress", now.Add(time.Minute), nil
+				}
+				if deliveryHeadInFlight(retainedStage) {
+					fresh, err := currentHeadObservationFresh(q, t, proof, pr, now)
+					if err != nil {
+						return "", time.Time{}, err
+					}
+					if !fresh {
+						return settleExpiredRecovery(q, now, lease, t, latest, "The delivery observation is stale; its current status is unknown.")
+					}
 				}
 			case stage == contract.DeliveryStagePrOpen || !retainedFailed && openRecoveryDeliveryStage(retainedStage) || retainedActiveOutsideScope:
 				if reply {
@@ -2636,4 +2690,13 @@ func rescheduleTaskRecovery(q *Request, t db.Task, notBefore *time.Time) error {
 	}
 	return audit(q, "task:"+t.ID, "recovery_rescheduled", nil, map[string]string{"generation": strconv.Itoa(int(r.Generation)),
 		"notBefore": notBefore.UTC().Format(time.RFC3339), "deadline": deadline.UTC().Format(time.RFC3339)}, auditExtra{ProjectID: t.ProjectID})
+}
+
+// New head activity only suppresses a stale failure for the same observed change.
+func newerActiveSameDelivery(current selectedDeliveryChange, old deliveryMergedPR, retainedAt time.Time) bool {
+	return current.number == old.Number && strings.EqualFold(current.repo, old.Repo) && current.branch == old.Branch && validCommitSHA(current.head) && current.head != old.HeadSHA && deliveryInFlight(current.stage) && current.observedAt.After(retainedAt)
+}
+
+func deliveryObservationFresh(now, observed time.Time) bool {
+	return !observed.IsZero() && !now.Before(observed) && now.Before(observed.Add(deliveryProofStallLimit))
 }
