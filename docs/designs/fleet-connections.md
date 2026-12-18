@@ -68,6 +68,9 @@ connection row and published in the gateway snapshot. For example:
   The snapshot keeps retired fingerprints for redacting cached keys. The gateway skips retired keys when loading or
   selecting a key. It checks the same keys before passing through a valid `Retry-After` header. Enroll trusted APIs and
   grant routes that honor the declared methods and paths. The gateway never replays writes.
+- `site_call` serves [site grants](fleet-project-access.md#outside-agent-site-operations): a coordinator-only tool
+  (`coordinatorRequires: http_request`) that runs one operation of the site's catalog (`GET /api/admin/catalog`) with
+  `X-Fleet-Actor` and `X-Fleet-Call-Id`. Runs and personal tokens do not see it; its credential is the connection's key.
 
 ### Anthropic operations
 

@@ -120,6 +120,7 @@ func (v *AccessCounts) Validate() error {
 type AccessGrantAskReply = AccessGrantView
 
 type AccessGrantAskRequest struct {
+	ExpiresAt *int64       `json:"expiresAt,omitempty"`
 	Groups    []string     `json:"groups,omitempty"`
 	Kind      AccessKind   `json:"kind"`
 	Level     AccessLevel  `json:"level"`
@@ -347,6 +348,7 @@ type AccessGrantsReply struct {
 	Connectors []ConnectorGrantView `json:"connectors,omitempty"`
 	Grants     []AccessGrantRead    `json:"grants"`
 	Servers    []AccessServerRead   `json:"servers"`
+	Table      []AccessTableRow     `json:"table,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -369,6 +371,11 @@ func (v *AccessGrantsReply) Validate() error {
 	}
 	for i := range v.Servers {
 		if err := Check(&v.Servers[i], "servers"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Table {
+		if err := Check(&v.Table[i], "table"); err != nil {
 			return err
 		}
 	}
@@ -506,10 +513,11 @@ const (
 	AccessKindPostgres AccessKind = "postgres"
 	AccessKindFiles    AccessKind = "files"
 	AccessKindYoutrack AccessKind = "youtrack"
+	AccessKindSite     AccessKind = "site"
 )
 
 // AccessKindValues lists every AccessKind in schema order.
-var AccessKindValues = []AccessKind{AccessKindMysql, AccessKindPostgres, AccessKindFiles, AccessKindYoutrack}
+var AccessKindValues = []AccessKind{AccessKindMysql, AccessKindPostgres, AccessKindFiles, AccessKindYoutrack, AccessKindSite}
 
 // Valid: v is one of the schema's values.
 func (v AccessKind) Valid() bool {
@@ -663,16 +671,18 @@ func (v *AccessOnboardRequest) Validate() error {
 	return nil
 }
 
-// AccessScope: mysql and postgres: database and tables; files: absolute paths on the server.
+// AccessScope: mysql and postgres: database and tables; files: absolute paths on the server; site: target and operations.
 type AccessScope struct {
 	ActorSettings   []string           `json:"actorSettings,omitempty"`
 	Columns         []AccessColumnRule `json:"columns,omitempty"`
 	Database        *string            `json:"database,omitempty"`
 	DenyFunctions   []string           `json:"denyFunctions,omitempty"`
 	Exclude         []string           `json:"exclude,omitempty"`
+	Operations      []string           `json:"operations,omitempty"`
 	Paths           []string           `json:"paths,omitempty"`
 	ReadOnly        []string           `json:"readOnly,omitempty"`
 	Tables          []string           `json:"tables,omitempty"`
+	Target          *string            `json:"target,omitempty"`
 	YoutrackProject *string            `json:"youtrackProject,omitempty"`
 }
 
@@ -807,6 +817,28 @@ func (v *AccessStatusReply) Validate() error {
 }
 
 type AccessStatusRequest = map[string]json.RawMessage
+
+type AccessTableRow struct {
+	GrantId         string      `json:"grantId"`
+	Kind            AccessKind  `json:"kind"`
+	LastCallAt      *int64      `json:"lastCallAt,omitempty"`
+	LastCallOutcome *string     `json:"lastCallOutcome,omitempty"`
+	Level           AccessLevel `json:"level"`
+	Person          string      `json:"person"`
+	ProjectId       string      `json:"projectId"`
+	Scope           string      `json:"scope"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccessTableRow) Validate() error {
+	if err := Check(&v.Kind, "kind"); err != nil {
+		return err
+	}
+	if err := Check(&v.Level, "level"); err != nil {
+		return err
+	}
+	return nil
+}
 
 type AccountConnectReply = AccountInspection
 
@@ -2919,7 +2951,7 @@ func (v *TransportInspectRequest) Validate() error {
 func init() {
 	for n, o := range map[string]Operation{
 		"access_check":                {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Checks one access item now, read-only, never starting a login: a connection with one cheap provider call (its reply's reason on failure), a subscription by re-inspecting each host login, or just the optional hostId. id: an access_status item id. The reply is the item as access_status shows it after the check.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"hostId\":{\"$comment\":\"Optional exact subscription binding host.\",\"type\":\"string\"},\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
-		"access_grant_ask":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Asks for access to one resource of a project on an access server (docs/designs/fleet-project-access.md): projectId, requestId (the same id reads the grant), server, kind (mysql: scope {database, tables}; files: scope {paths}), level (read; write only when the work needs it), reason. Creates an approval card for the owner that states the exact recipe; once approved Fleet provisions it and probes that read works and, for read, that write fails. Read the state with access_grants; the grant is usable when it is ready. For kind youtrack, omit server and name people or groups. Use read, comment or write. If multiple YouTrack projects are bound, set scope.youtrackProject to the bound project key.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"groups\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"kind\":{\"enum\":[\"mysql\",\"postgres\",\"files\",\"youtrack\"],\"type\":\"string\"},\"level\":{\"enum\":[\"read\",\"comment\",\"write\"],\"type\":\"string\"},\"people\":{\"$comment\":\"Roster emails of the people whose outside agents may use the grant. Empty: a read grant serves everyone on the project roster as before; a write grant serves nobody.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"scope\":{\"$comment\":\"mysql and postgres: database and tables; files: absolute paths on the server.\",\"additionalProperties\":false,\"properties\":{\"actorSettings\":{\"$comment\":\"postgres write: custom settings (name.part) the gateway sets to the Fleet person's email in each write transaction, for the application's own actor fields; fleet.actor is always set.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"columns\":{\"$comment\":\"postgres with tables [\\\"*\\\"]: tables limited by column: SELECT on every column but hide, UPDATE (write only) on exactly update, no INSERT or DELETE.\",\"items\":{\"additionalProperties\":false,\"properties\":{\"hide\":{\"$comment\":\"Columns the grant may not read.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"table\":{\"type\":\"string\"},\"update\":{\"$comment\":\"Columns a write grant may UPDATE.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"table\"],\"type\":\"object\"},\"type\":\"array\"},\"database\":{\"type\":\"string\"},\"denyFunctions\":{\"$comment\":\"postgres write: function names sql_execute refuses, on top of Fleet's fixed list (set_config, server file, session and dynamic SQL functions).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"exclude\":{\"$comment\":\"postgres with tables [\\\"*\\\"]: tables left out of the grant (no access at all).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"paths\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"readOnly\":{\"$comment\":\"postgres write with tables [\\\"*\\\"]: tables the grant may only read (SELECT).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"tables\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"youtrackProject\":{\"description\":\"YouTrack project key from an existing Fleet project binding.\",\"type\":\"string\"}},\"type\":\"object\"},\"server\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"kind\",\"level\",\"reason\"],\"type\":\"object\"}")},
+		"access_grant_ask":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Asks for access to one resource of a project on an access server (docs/designs/fleet-project-access.md): projectId, requestId (the same id reads the grant), server, kind (mysql: scope {database, tables}; files: scope {paths}), level (read; write only when the work needs it), reason. Creates an approval card for the owner that states the exact recipe; once approved Fleet provisions it and probes that read works and, for read, that write fails. Read the state with access_grants; the grant is usable when it is ready. For kind youtrack, omit server and name people or groups. Use read, comment or write. If multiple YouTrack projects are bound, set scope.youtrackProject to the bound project key.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"expiresAt\":{\"$comment\":\"Unix ms; the grant serves nothing after it. Shown on the approval card. Empty: no expiry.\",\"type\":\"integer\"},\"groups\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"kind\":{\"enum\":[\"mysql\",\"postgres\",\"files\",\"youtrack\",\"site\"],\"type\":\"string\"},\"level\":{\"enum\":[\"read\",\"comment\",\"write\"],\"type\":\"string\"},\"people\":{\"$comment\":\"Roster emails of the people whose outside agents may use the grant. Empty: a read grant serves everyone on the project roster as before; a write grant serves nobody.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"scope\":{\"$comment\":\"mysql and postgres: database and tables; files: absolute paths on the server; site: target and operations.\",\"additionalProperties\":false,\"properties\":{\"actorSettings\":{\"$comment\":\"postgres write: custom settings (name.part) the gateway sets to the Fleet person's email in each write transaction, for the application's own actor fields; fleet.actor is always set.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"columns\":{\"$comment\":\"postgres with tables [\\\"*\\\"]: tables limited by column: SELECT on every column but hide, UPDATE (write only) on exactly update, no INSERT or DELETE.\",\"items\":{\"additionalProperties\":false,\"properties\":{\"hide\":{\"$comment\":\"Columns the grant may not read.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"table\":{\"type\":\"string\"},\"update\":{\"$comment\":\"Columns a write grant may UPDATE.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"table\"],\"type\":\"object\"},\"type\":\"array\"},\"database\":{\"type\":\"string\"},\"denyFunctions\":{\"$comment\":\"postgres write: function names sql_execute refuses, on top of Fleet's fixed list (set_config, server file, session and dynamic SQL functions).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"exclude\":{\"$comment\":\"postgres with tables [\\\"*\\\"]: tables left out of the grant (no access at all).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"operations\":{\"$comment\":\"site: operation names of the site catalog the grant allows.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"paths\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"readOnly\":{\"$comment\":\"postgres write with tables [\\\"*\\\"]: tables the grant may only read (SELECT).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"tables\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"target\":{\"$comment\":\"site: the project-http connection that holds the site credential on PDS18.\",\"type\":\"string\"},\"youtrackProject\":{\"description\":\"YouTrack project key from an existing Fleet project binding.\",\"type\":\"string\"}},\"type\":\"object\"},\"server\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"kind\",\"level\",\"reason\"],\"type\":\"object\"}")},
 		"access_grant_check":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Probes a ready or failed grant again (grant: its id): read must work, write must fail for a read grant. The probe runs in the background; read the result with access_grants.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"grant\":{\"type\":\"string\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},
 		"access_grant_people":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Changes a resource grant audience (add/remove roster emails, addGroups/removeGroups group IDs). Only the listed people's outside agents see and use a write grant; a server read grant with nobody listed serves everyone on the project roster. A YouTrack grant with nobody listed serves nobody. Each change is recorded in the grant's history and reaches the hub on the next call.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"add\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"addGroups\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"grant\":{\"type\":\"string\"},\"remove\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"removeGroups\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},
 		"access_grant_revoke":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Revokes a grant (grant: its id): an asked grant is withdrawn with its card; a provisioned one has its database user, OS user and keys removed on the server and on PDS18, then is revoked. YouTrack grants revoke immediately.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"grant\":{\"type\":\"string\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},

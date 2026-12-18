@@ -2229,6 +2229,7 @@ type MyAccessReply struct {
 	Connectors []ConnectorGrantView `json:"connectors,omitempty"`
 	Person     GroupPerson          `json:"person"`
 	Projects   []MyAccessProject    `json:"projects"`
+	Table      []AccessTableRow     `json:"table,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2246,6 +2247,11 @@ func (v *MyAccessReply) Validate() error {
 	}
 	for i := range v.Projects {
 		if err := Check(&v.Projects[i], "projects"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Table {
+		if err := Check(&v.Table[i], "table"); err != nil {
 			return err
 		}
 	}

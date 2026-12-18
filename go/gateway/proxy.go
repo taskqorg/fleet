@@ -775,6 +775,9 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 			return refusal(400, "error", "bad-request", "a private chat, message ID and valid photo caption are required")
 		}
 	}
+	if q.c.Provider == contract.ProjectHTTPProvider && q.tool == "site_call" {
+		return g.callSite(r.Context(), q, args)
+	}
 	if q.c.Provider == contract.ProjectHTTPProvider {
 		return g.callProjectHTTP(r.Context(), q, args)
 	}

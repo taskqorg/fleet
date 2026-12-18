@@ -2,6 +2,8 @@ package main
 
 import (
 	"slices"
+	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -88,8 +90,8 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 	}
 	outside := outsideProjects != nil
 	offered := map[string][]string{}
-	youtrack := map[string]bool{}
-	if !outside && slices.ContainsFunc(rows, func(row db.AccessGrantListRow) bool { return row.Kind == "youtrack" }) {
+	served := map[string]bool{} // the YouTrack and site grants the hub serves (agentHubAllowedProjects)
+	if !outside && slices.ContainsFunc(rows, func(row db.AccessGrantListRow) bool { return row.Kind == "youtrack" || row.Kind == "site" }) {
 		outsideProjects, err = agentHubAllowedProjects(q, p)
 		if err != nil {
 			return out, err
@@ -99,21 +101,32 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 	for _, project := range outsideProjects {
 		offered[project.ID] = project.readable()
 		for _, grant := range project.Youtrack {
-			youtrack[grant.ID] = true
+			served[grant.ID] = true
+		}
+		for _, grant := range project.Sites {
+			served[grant.ID] = true
 		}
 	}
 	grants := map[string][]contract.MyAccessGrant{}
+	calls, err := accessTableCalls(q, project)
+	if err != nil {
+		return out, err
+	}
+	out.Table = []contract.AccessTableRow{}
 	for _, row := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(row))
 		if g.State != "ready" || g.ExpiresAt != nil && g.ExpiresAt.UnixMilli() <= nowMs() {
 			continue
 		}
 		connection := g.connection()
-		if g.Kind == "youtrack" {
-			if !youtrack[g.ID] {
+		if g.Kind == "youtrack" || g.Kind == "site" {
+			if !served[g.ID] {
 				continue
 			}
 			connection = new(youtrackConnection)
+			if g.Kind == "site" {
+				connection = g.Scope.Target
+			}
 		} else if outside && !slices.Contains(offered[g.ProjectID], deref(connection)) {
 			continue
 		}
@@ -121,6 +134,7 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 		if source.Project || hasNamedSource(source) {
 			grants[g.ProjectID] = append(grants[g.ProjectID], contract.MyAccessGrant{Id: g.ID, Kind: contract.AccessKind(g.Kind),
 				Level: contract.AccessLevel(g.Level), Scope: g.Scope, Source: source, Connection: connection})
+			out.Table = append(out.Table, accessTableRow(g, p.Email, calls))
 		}
 	}
 	for _, h := range heads {
@@ -185,3 +199,72 @@ func connectorAudiences(q *Request, p *Person, project string, manage bool) ([]c
 	}
 	return out, nil
 }
+
+// accessGrantCallTouch keeps the person's last call on the grant an outside-agent hub call used (access_grant_call):
+// the access table's last call. A database call names its connection, whose serving grant it used; a call refused
+// before it resolved a grant records none.
+func accessGrantCallTouch(q *Request, tool string, out hubToolOutcome, person string, at int64, state string) error {
+	id := out.grantID
+	if id == "" && (tool == "sql_schema" || tool == "sql_query" || tool == "sql_execute") && out.connection != "" && out.connection != "agent-hub" {
+		g, err := accessGrantServing(q, out.connection)
+		if err != nil || g == nil {
+			return err
+		}
+		id = g.ID
+	}
+	if id == "" || out.projectID == nil {
+		return nil
+	}
+	return q.db().AccessGrantCallTouch(q.ctx(), db.AccessGrantCallTouchParams{GrantID: id, Person: person, ProjectID: *out.projectID,
+		At: time.UnixMilli(at), Outcome: state})
+}
+
+// accessScopeText: a grant's scope in words for the access table: the site target and its operations, the YouTrack
+// project, the paths, or the database and its tables.
+func accessScopeText(g accessGrant) string {
+	s := g.Scope
+	switch g.Kind {
+	case "site":
+		return deref(s.Target) + ": " + strings.Join(s.Operations, ", ")
+	case "youtrack":
+		return "YouTrack " + deref(s.YoutrackProject)
+	case "files":
+		return strings.Join(s.Paths, ", ")
+	}
+	text := deref(s.Database) + ": " + strings.Join(s.Tables, ", ")
+	if len(s.Tables) == 1 && s.Tables[0] == "*" {
+		text = deref(s.Database) + ": every table"
+		if len(s.Exclude) > 0 {
+			text += " except " + strings.Join(s.Exclude, ", ")
+		}
+	}
+	return text
+}
+
+// accessGrantLive: a grant that serves now: ready and not past its expiry.
+func accessGrantLive(g accessGrant) bool {
+	return g.State == "ready" && (g.ExpiresAt == nil || g.ExpiresAt.After(time.Now()))
+}
+
+// accessTableCalls: the last call of each person on each grant of project (every project when empty).
+func accessTableCalls(q *Request, project string) (map[[2]string]db.AccessGrantCallsRow, error) {
+	rows, err := q.db().AccessGrantCalls(q.ctx(), project)
+	out := map[[2]string]db.AccessGrantCallsRow{}
+	for _, r := range rows {
+		out[[2]string{r.GrantID, r.Person}] = r
+	}
+	return out, err
+}
+
+// accessTableRow: one row of the access table: person, project, kind, level, scope and the person's last call.
+func accessTableRow(g accessGrant, person string, calls map[[2]string]db.AccessGrantCallsRow) contract.AccessTableRow {
+	row := contract.AccessTableRow{Person: person, ProjectId: g.ProjectID, GrantId: g.ID, Kind: contract.AccessKind(g.Kind),
+		Level: contract.AccessLevel(g.Level), Scope: accessScopeText(g)}
+	if c, ok := calls[[2]string{g.ID, person}]; ok {
+		row.LastCallAt, row.LastCallOutcome = new(c.At.UnixMilli()), new(c.Outcome)
+	}
+	return row
+}
+
+// accessProjectRoster: the access table's person for a read grant that names nobody: everyone on the project roster.
+const accessProjectRoster = "project roster"

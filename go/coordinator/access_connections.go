@@ -262,7 +262,7 @@ func grantAudienceAllows(g accessGrant, p *Person) bool {
 }
 
 func grantUsesProjectAudience(g accessGrant) bool {
-	return g.Kind != "youtrack" && (g.Level == "read" || g.Kind == "files")
+	return g.Kind != "youtrack" && g.Kind != "site" && (g.Level == "read" || g.Kind == "files")
 }
 
 // accessSQLWrite: c serves a database write grant. Those reach only the outside agent hub's tokens of the grant's

@@ -273,6 +273,7 @@ func (a *App) dispatchHubYoutrackTool(ctx context.Context, auth *hubAuthContext,
 	if grant.RemoteID == "" {
 		return out, fail(403, "No active YouTrack grant allows this action")
 	}
+	out.grantID = grant.ID
 	call, release, err := youtrackOpen(ctx, a, proj.ID)
 	if err != nil {
 		return out, err

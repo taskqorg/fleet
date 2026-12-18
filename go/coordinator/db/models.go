@@ -403,6 +403,14 @@ type AccessGrant struct {
 	DeletedAt  *time.Time
 }
 
+type AccessGrantCall struct {
+	GrantID   string
+	Person    string
+	ProjectID string
+	At        time.Time
+	Outcome   string
+}
+
 type AccessServer struct {
 	ID         string
 	Address    string

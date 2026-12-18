@@ -1,0 +1,197 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"fleet/contract"
+	"fleet/mcpserve"
+)
+
+// A site grant (docs/designs/fleet-project-access.md#outside-agent-site-operations) is offered only to the people it names
+// while it is ready and unexpired; site_call refuses an operation outside the grant, a person outside it and an expired
+// grant before the gateway, and records each call with the person, operation, status and ids, never params or replies.
+func TestAgentHubSiteGrant(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.appStore.app = e.app
+	owner := e.ownerHeaders()
+	const email = "outside-site@trial.test"
+	const other = "outside-other@trial.test"
+	const project = "site-outside"
+	const target = "site-outside-http"
+
+	e.opInto(t, "project_create", doc{"requestId": project, "id": project,
+		"content": doc{"settings": doc{"id": project, "name": "Site fixture", "contextFiles": []string{}}, "contextFiles": []doc{}}}, owner, &doc{})
+	for _, p := range []string{email, other} {
+		e.opInto(t, "people_update", doc{"email": p, "baseVersion": "", "name": "Fixture " + p, "roles": []string{"operator"}, "projects": []string{project}}, owner, &doc{})
+	}
+	e.opInto(t, "connections_create", doc{"name": target, "provider": contract.ProjectHTTPProvider,
+		"http": doc{"baseUrl": "https://site.example.test", "auth": "bearer", "allow": []doc{{"method": "GET", "path": "/api/admin/**"}}}}, owner, &doc{})
+	e.opInto(t, "connections_set_access", doc{"connection": target, "access": doc{"projects": []string{project}}}, owner, &doc{})
+
+	var sent []siteCallArgs
+	oldOpen := siteOpen
+	t.Cleanup(func() { siteOpen = oldOpen })
+	siteOpen = func(_ context.Context, _ *App, conn, pid string) (siteCall, func(), error) {
+		if conn != target || pid != project {
+			t.Fatalf("Opened site %s for %s", conn, pid)
+		}
+		return func(_ context.Context, args siteCallArgs, nonce string) contract.CallLine {
+			if len(nonce) != 32 {
+				t.Fatalf("nonce %q", nonce)
+			}
+			sent = append(sent, args)
+			if args.Operation == "notInCatalog" {
+				return contract.CallLine{CallId: "write-unknown", Outcome: contract.CallOutcomeError, Status: 403, ErrorCode: new("site-operation-unknown"),
+					Output: json.RawMessage(`{"error":"site-operation-unknown","reason":"the site catalog has no operation notInCatalog"}`)}
+			}
+			return contract.CallLine{CallId: "write-" + nonce, Outcome: contract.CallOutcomeOk, Status: 200,
+				Output: json.RawMessage(`{"posts":[{"id":1,"text":"reply-not-recorded"}]}`)}
+		}, func() {}, nil
+	}
+
+	person, err := e.app.resolveAccess(e.ctx, email)
+	if err != nil || person == nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	outsider, err := e.app.resolveAccess(e.ctx, other)
+	if err != nil || outsider == nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	offered := func(p *Person) bool {
+		t.Helper()
+		list, err := e.app.agentHubToolsList(e.ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(list, func(tool mcpserve.Tool) bool { return tool.Name == siteCallTool })
+	}
+
+	// The ask checks its scope and its target; the grant names people.
+	for _, bad := range []doc{
+		{"scope": doc{"target": target, "operations": []string{}}},
+		{"scope": doc{"target": target, "operations": []string{"bad op"}}},
+		{"scope": doc{"target": "missing-http", "operations": []string{"socialPosts"}}},
+		{"scope": doc{"target": target, "operations": []string{"socialPosts"}, "database": "app"}},
+		{"scope": doc{"target": target, "operations": []string{"socialPosts"}}, "people": []string{}},
+		{"scope": doc{"target": target, "operations": []string{"socialPosts"}}, "server": "pds9"},
+		{"scope": doc{"target": target, "operations": []string{"socialPosts"}}, "expiresAt": time.Now().Add(-time.Hour).UnixMilli()},
+	} {
+		ask := doc{"projectId": project, "requestId": "bad", "kind": "site", "level": "write", "people": []string{email}, "reason": "Fixture"}
+		for k, v := range bad {
+			ask[k] = v
+		}
+		if status, _ := e.callJSON(t, "POST", "/api/ops/access_grant_ask", ask, owner); status != 400 {
+			t.Fatalf("ask %v = %d, want 400", bad, status)
+		}
+	}
+	var grant contract.AccessGrantView
+	e.opInto(t, "access_grant_ask", doc{"projectId": project, "requestId": "site-write", "kind": "site", "level": "write",
+		"scope": doc{"target": target, "operations": []string{"socialPosts", "notInCatalog"}}, "people": []string{email},
+		"expiresAt": time.Now().Add(time.Hour).UnixMilli(), "reason": "Simon posts through his agent"}, owner, &grant)
+	if grant.State != "asked" || grant.Server != "" || deref(grant.Connection) != target || grant.ExpiresAt == nil ||
+		!slices.ContainsFunc(grant.Recipe, func(line string) bool { return strings.Contains(line, "X-Fleet-Actor") }) {
+		t.Fatalf("Asked site grant: %+v", grant)
+	}
+	if offered(person) {
+		t.Fatal("An asked site grant was offered")
+	}
+	e.opInto(t, "question_answer", doc{"questionId": *grant.QuestionId, "answer": approvalYes}, owner, &doc{})
+	if !offered(person) || offered(outsider) {
+		t.Fatal("site_call must be offered to the named person only")
+	}
+
+	lifecycleSQL(t, e, `INSERT INTO oauth_client (client_id, client_name, redirect_uris)
+		VALUES ('site-client', 'fixture', ARRAY['http://localhost/callback']);
+		INSERT INTO agent_connection (id, person_email, label, client_id, client_claim, run_token_id)
+		VALUES ('site-agent', 'outside-site@trial.test', 'fixture', 'site-client', 'fixture', 'fixture-token'),
+		       ('site-other', 'outside-other@trial.test', 'fixture', 'site-client', 'fixture', 'fixture-token-2')`)
+	call := func(p *Person, conn, operation string, succeeds bool) string {
+		t.Helper()
+		raw := jsonBytes(doc{"projectId": project, "operation": operation, "params": doc{"caption": "param-not-recorded"}})
+		result, rpcErr := e.app.agentHubToolCall(e.ctx, nil, &hubAuthContext{person: p, connID: conn}, "mcp-site", siteCallTool, raw)
+		if rpcErr != nil || result.IsError == succeeds {
+			t.Fatalf("%s: %+v, %v", operation, result, rpcErr)
+		}
+		return result.Content[0].Text
+	}
+	errorCode := func(directedBy, operation string) string {
+		t.Helper()
+		var code string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'errorCode', '') FROM execution
+			WHERE kind = 'tool_run' AND directed_by = $1 AND data->>'tool' = 'site_call' AND data->>'detail' LIKE '%operation: ' || $2 || '%'
+			ORDER BY started_at DESC LIMIT 1`, directedBy, operation).Scan(&code); err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+
+	// Refusals before the gateway: an operation outside the grant, a person outside it.
+	call(person, "site-agent", "trafficGa4", false)
+	call(outsider, "site-other", "socialPosts", false)
+	if len(sent) != 0 {
+		t.Fatalf("Refused calls reached the gateway: %+v", sent)
+	}
+	if errorCode(email, "trafficGa4") != "site-operation-not-granted" || errorCode(other, "socialPosts") != "no-site-grant" {
+		t.Fatal("Refusals were not recorded with their codes")
+	}
+	// The gateway's catalog refusal reaches the agent with its reason.
+	if reply := call(person, "site-agent", "notInCatalog", false); !strings.Contains(reply, "site-operation-unknown") {
+		t.Fatalf("Unknown operation reply: %s", reply)
+	}
+	if reply := call(person, "site-agent", "socialPosts", true); !strings.Contains(reply, "posts") {
+		t.Fatalf("Granted operation reply: %s", reply)
+	}
+	last := sent[len(sent)-1]
+	if last.Actor != email || last.Level != "write" || last.Operation != "socialPosts" || !strings.Contains(string(last.Params), "caption") {
+		t.Fatalf("Gateway args: %+v", last)
+	}
+
+	// The audit record: person, agent connection, operation, status and ids; no params, no reply.
+	var history json.RawMessage
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM execution WHERE kind = 'tool_run' AND project_id = $1 AND directed_by = $2
+		AND state = 'succeeded' AND data->>'tool' = 'site_call'`, project, email).Scan(&history); err != nil {
+		t.Fatal(err)
+	}
+	var record callData
+	if json.Unmarshal(history, &record) != nil || deref(record.AgentConnectionID) != "site-agent" || record.Connection != target || record.Status != 200 {
+		t.Fatalf("Site call record: %s", history)
+	}
+	want := "grant: " + grant.Id + "; target: " + target + "; operation: socialPosts; call: write-"
+	if !strings.HasPrefix(deref(record.Detail), want) || !strings.HasSuffix(deref(record.Detail), "; status: 200") {
+		t.Fatalf("Site call detail %q, want prefix %q", deref(record.Detail), want)
+	}
+	if strings.Contains(string(history), "param-not-recorded") || strings.Contains(string(history), "reply-not-recorded") {
+		t.Fatalf("The record kept a body: %s", history)
+	}
+
+	// One access table row per person and grant with the last call, in my_access and in the owner's access_grants.
+	var own contract.MyAccessReply
+	e.opInto(t, "my_access", doc{"projectId": project}, map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": email}, &own)
+	if len(own.Table) != 1 || own.Table[0].GrantId != grant.Id || own.Table[0].Kind != "site" || own.Table[0].LastCallAt == nil ||
+		own.Table[0].Scope != target+": socialPosts, notInCatalog" {
+		t.Fatalf("my_access table: %+v", own.Table)
+	}
+	var all contract.AccessGrantsReply
+	e.opInto(t, "access_grants", doc{"projectId": project}, owner, &all)
+	if !slices.ContainsFunc(all.Table, func(r contract.AccessTableRow) bool {
+		return r.Person == email && r.GrantId == grant.Id && r.LastCallAt != nil && deref(r.LastCallOutcome) == "succeeded"
+	}) || slices.ContainsFunc(all.Table, func(r contract.AccessTableRow) bool { return r.Person == other }) {
+		t.Fatalf("Owner access table: %+v", all.Table)
+	}
+
+	// An expired grant serves nothing.
+	lifecycleSQL(t, e, `UPDATE access_grant SET expires_at = now() - interval '1 minute' WHERE id = $1`, grant.Id)
+	if offered(person) {
+		t.Fatal("An expired site grant was offered")
+	}
+	before := len(sent)
+	call(person, "site-agent", "socialPosts", false)
+	if len(sent) != before || errorCode(email, "socialPosts") != "no-site-grant" {
+		t.Fatal("An expired site grant reached the gateway")
+	}
+}

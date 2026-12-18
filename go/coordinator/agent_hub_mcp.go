@@ -697,6 +697,7 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 		)
 	}
 	tools = append(tools, listHubYoutrackTools(projects)...)
+	tools = append(tools, listHubSiteTool(projects)...)
 	return append(tools, hubFleetTools(p, allIDs)...), nil
 }
 
@@ -716,6 +717,7 @@ type hubToolOutcome struct {
 	result         any
 	noTruncate     bool
 	detail         *string // the audit text of a write (sql_execute)
+	grantID        string  // the access grant the call used: its person's last call (access_grant_call)
 }
 
 func hubGatewayOutcome(line contract.CallLine, token string, project *string) hubToolOutcome {
@@ -767,7 +769,7 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		}
 	}
 	auditCtx := ctx
-	if tool == "sql_execute" || strings.HasPrefix(tool, "youtrack_") {
+	if tool == "sql_execute" || tool == siteCallTool || strings.HasPrefix(tool, "youtrack_") {
 		// Keep history even if the caller disconnects after dispatch.
 		auditCtx = context.WithoutCancel(ctx)
 	}
@@ -826,6 +828,8 @@ func hubToolClass(tool string, fleet bool) string {
 		return "bugsink"
 	case "youtrack_issues_search", "youtrack_issue_get", "youtrack_issue_comments", "youtrack_comment_add", "youtrack_issue_create", "youtrack_issue_update":
 		return "youtrack"
+	case siteCallTool:
+		return "site"
 	}
 	if fleet {
 		return "fleet-op"
@@ -881,6 +885,9 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		data.ErrorClass = contract.RecordedCallErrorClass(deref(out.errorCode), out.failureClasses)
 	}
 	if err := q.db().AgentConnectionTouch(q.ctx(), auth.connID); err != nil {
+		return err
+	}
+	if err := accessGrantCallTouch(q, tool, out, auth.person.Email, endedAtMs, state); err != nil {
 		return err
 	}
 	inserted, err := insertExecution(q, callExecution{
@@ -992,6 +999,9 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 
 	case "youtrack_issues_search", "youtrack_issue_get", "youtrack_issue_comments", "youtrack_comment_add", "youtrack_issue_create", "youtrack_issue_update":
 		return a.dispatchHubYoutrackTool(ctx, auth, strings.TrimPrefix(tool, "youtrack_"), rawArgs)
+
+	case siteCallTool:
+		return a.dispatchHubSiteCall(ctx, auth, rawArgs)
 
 	default:
 		for _, read := range hubSummaryReads {

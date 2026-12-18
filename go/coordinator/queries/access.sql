@@ -19,8 +19,8 @@ UPDATE access_server SET payload = jsonb_set(payload, '{checked}', @checked::jso
 WHERE id = @id;
 
 -- name: AccessGrantInsert :exec
-INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, payload)
-VALUES (@id, @project_id, NULLIF(@server_id::text, ''), @kind, @level, 'asked', @request_id, @asked_by, @question_id, @payload);
+INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, payload, expires_at)
+VALUES (@id, @project_id, NULLIF(@server_id::text, ''), @kind, @level, 'asked', @request_id, @asked_by, @question_id, @payload, sqlc.narg(expires_at));
 
 -- name: AccessGrantByRequest :one
 SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
@@ -105,3 +105,13 @@ SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, 
 FROM access_grant WHERE deleted_at IS NULL
  AND kind <> 'youtrack' AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
 ORDER BY (state = 'ready') DESC, created_at, id;
+
+-- name: AccessGrantCallTouch :exec
+-- A person's last outside-agent call on a grant (the access table's last call).
+INSERT INTO access_grant_call (grant_id, person, project_id, at, outcome)
+VALUES (@grant_id, @person, @project_id, @at, @outcome)
+ON CONFLICT (grant_id, person) DO UPDATE SET at = excluded.at, outcome = excluded.outcome
+WHERE access_grant_call.at <= excluded.at;
+
+-- name: AccessGrantCalls :many
+SELECT grant_id, person, at, outcome FROM access_grant_call WHERE (@project_id::text = '' OR project_id = @project_id::text);

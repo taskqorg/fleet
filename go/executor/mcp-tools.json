@@ -394,7 +394,7 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "Ask the owner for access to one resource of this project on an access server: a MySQL or PostgreSQL database's tables (kind mysql or postgres, scope {database, tables}; postgres may exclude tables from [\"*\"]) or folders (kind files, scope {paths}), level read (write only when the work needs it). The owner gets an approval card with the exact recipe; after Approve Fleet provisions it, probes that reading works and writing is refused, and opens a connection whose tools you get on your next turn. Read the state with access_grants by requestId. For kind youtrack, omit server and name people or groups. The level is read, comment or write. When several YouTrack projects are bound, set scope.youtrackProject to the bound project key. Reuse requestId on retry. Ask only for what the task needs.",
+    "description": "Ask the owner for access to one resource of this project on an access server: a MySQL or PostgreSQL database's tables (kind mysql or postgres, scope {database, tables}; postgres may exclude tables from [\"*\"]) or folders (kind files, scope {paths}), level read (write only when the work needs it). The owner gets an approval card with the exact recipe; after Approve Fleet provisions it, probes that reading works and writing is refused, and opens a connection whose tools you get on your next turn. Read the state with access_grants by requestId. For kind youtrack or site, omit server and name people or groups. The level is read, comment or write. When several YouTrack projects are bound, set scope.youtrackProject to the bound project key. Reuse requestId on retry. Ask only for what the task needs.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -420,7 +420,8 @@
             "mysql",
             "postgres",
             "files",
-            "youtrack"
+            "youtrack",
+            "site"
           ]
         },
         "level": {
@@ -438,6 +439,17 @@
             "youtrackProject": {
               "type": "string",
               "description": "Bound YouTrack project key, when a project has multiple bindings."
+            },
+            "target": {
+              "type": "string",
+              "description": "site: the project-http connection that holds the site credential."
+            },
+            "operations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "site: operation names of the site's catalog."
             },
             "database": {
               "type": "string"
@@ -506,7 +518,11 @@
               }
             }
           },
-          "description": "mysql: database and tables (or [\"*\"]); postgres: the same, plus exclude (tables left out of [\"*\"]); for a postgres write grant on [\"*\"] also readOnly (SELECT only), columns ({table, update, hide}), actorSettings (settings set to the writer's email) and denyFunctions; files: absolute folder paths on the server."
+          "description": "mysql: database and tables (or [\"*\"]); postgres: the same, plus exclude (tables left out of [\"*\"]); for a postgres write grant on [\"*\"] also readOnly (SELECT only), columns ({table, update, hide}), actorSettings (settings set to the writer's email) and denyFunctions; files: absolute folder paths on the server; site: target (a project-http connection of this project) and operations (catalog operation names)."
+        },
+        "expiresAt": {
+          "type": "integer",
+          "description": "Optional Unix ms after which the grant serves nothing; shown on the approval card."
         },
         "groups": {
           "type": "array",

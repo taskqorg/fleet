@@ -183,7 +183,10 @@ func argumentsFit(name string, args M) error {
 		}
 	}
 	required := schema.Required
-	if name == "access_grant_ask" && args["kind"] != "youtrack" {
+	if name == "access_grant_ask" && args["kind"] == "site" {
+		// A site grant names its target and operations in its scope and has no server.
+		required = append(slices.Clone(required), "scope")
+	} else if name == "access_grant_ask" && args["kind"] != "youtrack" {
 		// Server grants need an explicit scope. YouTrack derives it from the binding.
 		required = append(slices.Clone(required), "server", "scope")
 	}

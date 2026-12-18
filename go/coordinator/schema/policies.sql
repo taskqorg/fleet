@@ -9,6 +9,11 @@ CREATE POLICY live ON access_grant AS RESTRICTIVE FOR SELECT TO public USING ((f
 DROP POLICY IF EXISTS project_scope ON access_grant;
 CREATE POLICY project_scope ON access_grant FOR ALL TO public USING (fleet_visible(project_id));
 
+-- access_grant_call
+ALTER TABLE access_grant_call ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON access_grant_call;
+CREATE POLICY project_scope ON access_grant_call FOR ALL TO public USING (fleet_visible(project_id));
+
 -- account_catalogue
 ALTER TABLE account_catalogue ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON account_catalogue;
