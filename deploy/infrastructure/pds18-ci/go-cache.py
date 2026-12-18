@@ -16,6 +16,8 @@ CACHE = Path("/srv/ci-cache/go-build")
 STATE = Path("/var/lib/fleet-ci-cache")
 READY = Path("/etc/fleet-ci-cache/ready")
 GIB = 1024**3
+PRUNE_GRACE_SECONDS = 15 * 60
+PRUNE_RETRY_SECONDS = 5
 
 
 def check_mount():
@@ -35,12 +37,22 @@ def check_available():
 
 
 @contextmanager
-def cache_lock(exclusive):
-    # Serialize lock acquisition so waiting cleanup fences new shared readers.
+def cache_lock(exclusive, *, blocking=True):
+    # Priority cleanup holds the entry gate while it waits for active readers.
+    flags = 0 if blocking else fcntl.LOCK_NB
+    mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
     with (STATE / "entry.lock").open("rb") as entry, (STATE / "cache.lock").open("rb") as lock:
-        fcntl.flock(entry, fcntl.LOCK_EX)
-        fcntl.flock(lock, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-        fcntl.flock(entry, fcntl.LOCK_UN)
+        try:
+            fcntl.flock(entry, fcntl.LOCK_EX | flags)
+            try:
+                fcntl.flock(lock, mode | flags)
+            finally:
+                fcntl.flock(entry, fcntl.LOCK_UN)
+        except BlockingIOError:
+            if blocking:
+                raise
+            yield None
+            return
         check_available()
         if exclusive and any((STATE / "leases").iterdir()):
             raise RuntimeError("PDS18 Go cache has an interrupted command lease. See Guest disk space.")
@@ -100,8 +112,44 @@ def evict(used):
             break
 
 
+@contextmanager
+def prune_lock(progress_path):
+    check_available()
+    start = time.monotonic()
+    deadline = start + PRUNE_GRACE_SECONDS
+    waiting = False
+    while True:
+        if free_bytes() < 25 * GIB:
+            reason = "less than 25 GiB free"
+            break
+        if progress_path.read_bytes() != b"0":
+            reason = "unfinished prune"
+            break
+        if time.monotonic() >= deadline:
+            reason = "ordinary wait limit reached"
+            break
+        with cache_lock(exclusive=True, blocking=False) as lock:
+            if lock is not None:
+                if waiting:
+                    print(f"PDS18 Go cache prune acquired lock after {time.monotonic() - start:.1f}s", flush=True)
+                yield
+                return
+        if not waiting:
+            print("PDS18 Go cache prune waiting without holding the entry gate", flush=True)
+            waiting = True
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(PRUNE_RETRY_SECONDS, remaining))
+
+    print(f"PDS18 Go cache prune waiting with priority: {reason}", flush=True)
+    with cache_lock(exclusive=True):
+        print(f"PDS18 Go cache prune acquired priority lock after {time.monotonic() - start:.1f}s", flush=True)
+        yield
+
+
 def prune():
-    with cache_lock(exclusive=True), (STATE / "prune.state").open("r+b", buffering=0) as progress:
+    progress_path = STATE / "prune.state"
+    with prune_lock(progress_path), progress_path.open("r+b", buffering=0) as progress:
         pending = progress.read(1)
         used = cache_bytes()
         if used <= 40 * GIB and pending == b"0":
