@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -357,12 +358,21 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 	t.Run("reopen closed change verifies forge reopen outside tx and never repeats", func(t *testing.T) {
 		var reopenCalls int
 		var reopenErr error
-		e.app.closedChangeReopen = func(_ context.Context, _ string, cc closedChangeDecision) error {
+		entered, release := make(chan struct{}), make(chan struct{})
+		var releaseOnce, enterOnce sync.Once
+		var reopenArg string
+		ctx, cancel := context.WithCancel(e.ctx)
+		t.Cleanup(func() { cancel(); releaseOnce.Do(func() { close(release) }) })
+		e.app.closedChangeReopen = func(ctx context.Context, _ string, cc closedChangeDecision) error {
 			reopenCalls++
-			if cc.Number != "42" {
-				t.Fatalf("unexpected reopen number %q", cc.Number)
+			reopenArg = cc.Number
+			enterOnce.Do(func() { close(entered) })
+			select {
+			case <-release:
+				return reopenErr
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-			return reopenErr
 		}
 		t.Cleanup(func() { e.app.closedChangeReopen = nil })
 
@@ -404,8 +414,105 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("after reopen answer: q=%s p=%s reopenState=%q", qState, pState, reopenState)
 		}
 
-		// The delivery pass executes and verifies the forge reopen outside any DB tx, then admits the continuation turn.
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		// Keep the remote reopen blocked while a different task takes GLOBAL.
+		other, otherSession, otherRun := newID(), newID(), newID()
+		lifecycleTask(t, e, other, otherSession, otherRun, "succeeded")
+		finished := make(chan struct{})
+		readEntered, readRelease := make(chan struct{}), make(chan struct{})
+		var readEnterOnce, readReleaseOnce sync.Once
+		started := false
+		t.Cleanup(func() {
+			cancel()
+			readReleaseOnce.Do(func() { close(readRelease) })
+			releaseOnce.Do(func() { close(release) })
+			if started {
+				select {
+				case <-finished:
+				case <-time.After(5 * time.Second):
+					t.Error("pass cleanup timed out")
+				}
+			}
+		})
+		blockingRead := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			if projectID != project {
+				return nil, errors.New("unexpected project")
+			}
+			switch tool {
+			case "pull_get":
+				if args["number"] != "42" {
+					return nil, errors.New("unexpected pull number")
+				}
+				readEnterOnce.Do(func() { close(readEntered) })
+				select {
+				case <-readRelease:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				pr := ghPull{Number: 42, State: "closed", URL: "https://github.com/" + ref.Slug + "/pull/42"}
+				pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = strings.Repeat("a", 40), "fleet/"+sid, ref.Slug, "main"
+				if at, ok := ctx.Value(forgeReadAtKey{}).(*time.Time); ok {
+					*at = time.Now()
+				}
+				return jsonBytes(pr), nil
+			case "delivery_required_branch":
+				return jsonBytes(doc{"name": "fleet/" + sid}), nil
+			default:
+				return nil, errors.New("unexpected forge tool")
+			}
+		}
+		started = true
+		go func() {
+			defer close(finished)
+			deliveryCIWorkerPass(ctx, e.app, ref, []string{project}, nil, blockingRead)
+		}()
+		touch := func(stage string) {
+			t.Helper()
+			writer := make(chan error, 1)
+			wctx, stop := context.WithTimeout(ctx, 3*time.Second)
+			defer stop()
+			go func() {
+				writer <- e.appStore.Write(wctx, nil, []string{GLOBAL}, func(q *Request) error {
+					var got string
+					return q.tx.QueryRow(q.ctx(), `UPDATE task SET updated_at=now() WHERE id=$1 RETURNING id`, other).Scan(&got)
+				})
+			}()
+			select {
+			case err := <-writer:
+				if err != nil {
+					t.Fatalf("%s: %v", stage, err)
+				}
+			case <-wctx.Done():
+				cancel()
+				select {
+				case <-writer:
+				case <-time.After(5 * time.Second):
+					t.Error("writer cleanup timed out")
+				}
+				t.Fatalf("%s: %v", stage, wctx.Err())
+			}
+		}
+		select {
+		case <-readEntered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("pull_get not reached")
+		}
+		touch("forge read")
+		readReleaseOnce.Do(func() { close(readRelease) })
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("remote reopen not reached")
+		}
+		touch("remote reopen")
+		releaseOnce.Do(func() { close(release) })
+		select {
+		case <-finished:
+		case <-time.After(10 * time.Second):
+			t.Fatal("delivery pass did not finish")
+		}
+		if reopenArg != "42" {
+			t.Fatalf("unexpected reopen number %q", reopenArg)
+		}
 		if reopenCalls != 1 {
 			t.Fatalf("reopenCalls = %d, want 1", reopenCalls)
 		}
