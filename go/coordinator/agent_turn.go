@@ -197,7 +197,7 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		DeliveryID string `json:"deliveryId"`
 	}](execution)
 	turnTaskID := firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)
-	if err := taskAllowsSessionTurn(q, s, turnTaskID); err != nil {
+	if err := taskAllowsSessionTurn(q, s, turnTaskID, true); err != nil {
 		return none, err
 	}
 	if s.ProjectID == "" && s.DirectorAccessRevokedAt != nil {
@@ -857,7 +857,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			return none, fail(409, changedComposerTarget)
 		}
 	}
-	if err := taskAllowsSessionTurn(q, &s, firstString(s.DeliveryID, s.TaskID)); err != nil {
+	if err := taskAllowsSessionTurn(q, &s, firstString(s.DeliveryID, s.TaskID), false); err != nil {
 		return none, err
 	}
 	// A repeated request answered above without checking its files again; a new one checks them now.
@@ -995,7 +995,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			return agentSubmitted{execution: &e}, nil
 		case errors.Is(err, errBotAutomationsPaused) && addressedBotRequest(triggerID, requestID, wake):
 			queueReason = err.Error()
-		case errors.Is(err, errSessionTransitionPermission), errors.Is(err, errTaskMessagePermission):
+		case errors.Is(err, errSessionTransitionPermission), errors.Is(err, errTaskMessagePermission), errors.Is(err, errPausedTaskTurn):
 			queueReason = err.Error()
 		default:
 			return none, err
@@ -1415,6 +1415,9 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 			if pgCode(err) != "" {
 				return err
+			}
+			if errors.Is(err, errPausedTaskTurn) || !isBotHome && m.Error == err.Error() {
+				continue
 			}
 			// Only the oldest wake takes the failure: the others stay queued and a later pass tries them.
 			m.Error = err.Error()

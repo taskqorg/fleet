@@ -187,6 +187,10 @@ func takeBackStaleStart(q *Request, e *dispatchExecution) (bool, error) {
 	if err != nil || deref(s.PipelineRunID) != "" {
 		return false, err
 	}
+	return takeBackUnhandedPlacement(q, e, &s, "project definition changed")
+}
+
+func takeBackUnhandedPlacement(q *Request, e *dispatchExecution, s *dispatchSession, reason string) (bool, error) {
 	if never, err := startNeverHandedOut(q, e.ID); err != nil || !never {
 		return false, err
 	}
@@ -214,14 +218,13 @@ func takeBackStaleStart(q *Request, e *dispatchExecution) (bool, error) {
 		}
 	}
 	if sessionChanged {
-		if err := dispatchSessionPut(q, &s); err != nil {
+		if err := dispatchSessionPut(q, s); err != nil {
 			return false, err
 		}
 	}
 	e.WorkspaceSnapshot = nil
 	var placed resolvedAccount
 	_ = json.Unmarshal(e.EffectiveAccount, &placed)
-	const reason = "project definition changed"
 	return true, requeueStart(q, e, placed, reason, "replaced before hand-out: "+reason)
 }
 

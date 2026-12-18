@@ -809,7 +809,10 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		}
 	}
 	if s.StallKind == handoffStall && attemptRecovery {
-		retried, refusal, err := settleHandoffExpiry(q, s)
+		retried, refusal, err := settleHandoffExpiry(q, s, now)
+		if errors.Is(err, errHandoffPlacementChanged) {
+			return nil
+		}
 		if err != nil || retried {
 			return err
 		}

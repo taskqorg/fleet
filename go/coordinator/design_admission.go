@@ -99,9 +99,18 @@ var errDesignImpactReduced = fail(409, "Task was reclassified and no longer need
 
 var errTaskWaitingReviewReplan = &HTTPError{Code: 409, Msg: "The task is waiting for its review replan"}
 
-func taskAllowsSessionTurn(q *Request, s *agentSession, task string) error {
-	if err := taskAllowsWork(q, task); err != nil || task == "" {
+var errPausedTaskTurn = fail(409, "The task is paused")
+
+func taskAllowsSessionTurn(q *Request, s *agentSession, task string, starting bool) error {
+	if task == "" {
+		return nil
+	}
+	state, err := q.db().TaskStateForShare(q.ctx(), task)
+	if err := taskStateAllowsWork(state, err); err != nil {
 		return err
+	}
+	if starting && state == db.TaskStatePaused {
+		return errPausedTaskTurn
 	}
 	if s.Access != "read" && q.reviewReplanTask != task {
 		t, err := taskLoad(q, task)

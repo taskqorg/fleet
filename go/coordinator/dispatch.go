@@ -976,6 +976,7 @@ type dispatchAgentProfile struct {
 type dispatchExecution struct {
 	CreatedAt             int64                `json:"createdAt,omitempty"`
 	HandoffPlacedAt       int64                `json:"handoffPlacedAt,omitempty"`
+	PausedBeforeHandoff   bool                 `json:"pausedBeforeHandoff,omitempty"`
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
 	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
@@ -2318,6 +2319,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		if held, err := dispatchBotTurn(q, &e); err != nil || held {
+			return err
+		}
+		if blocked, err := q.db().TaskStartPauseBlocked(q.ctx(), id); err != nil || blocked {
 			return err
 		}
 		if allowed, _, err := taskAutomaticStartAllowed(q, id); err != nil || !allowed {

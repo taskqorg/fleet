@@ -71,7 +71,9 @@ func executionUnhandedStarts(q *Request, ids []string) ([]db.ExecutionUnhandedSt
 // handoff limit and, once the cancellation is confirmed, retries the task once
 // per session. It answers whether a retry was admitted and the refusal that
 // the stall carries to its next actor otherwise.
-func settleHandoffExpiry(q *Request, s db.TaskStallSignalsRow) (bool, string, error) {
+var errHandoffPlacementChanged = errors.New("handoff placement changed before expiry settlement")
+
+func settleHandoffExpiry(q *Request, s db.TaskStallSignalsRow, now time.Time) (bool, string, error) {
 	run, err := executionMaybe(q, s.ExecutionID)
 	if err != nil || run == nil {
 		return false, "", err
@@ -81,6 +83,25 @@ func settleHandoffExpiry(q *Request, s db.TaskStallSignalsRow) (bool, string, er
 		if err := kitLock(q, "session:"+run.SessionID); err != nil {
 			return false, "", err
 		}
+	}
+	// The pass's earlier signal may refer to a placement taken back on Pause, or to a different
+	// placement of the same execution. Validate the exact clock under the locks shared by dispatch and poll.
+	if err := lockExecutionTask(q, run.ID); err != nil {
+		return false, "", err
+	}
+	if err := q.db().DispExecLock(q.ctx(), run.ID); err != nil {
+		return false, "", err
+	}
+	current, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &s.TaskID))
+	if err != nil {
+		return false, "", err
+	}
+	if len(current) == 0 || current[0].StallKind != handoffStall ||
+		current[0].ExecutionID != s.ExecutionID || !current[0].Since.Time.Equal(s.Since.Time) {
+		return false, "", errHandoffPlacementChanged
+	}
+	if run, err = executionMaybe(q, s.ExecutionID); err != nil || run == nil {
+		return false, "", err
 	}
 	if !run.terminal() {
 		if run.State != "preparing" || isTrue(run.StopRequested) {
