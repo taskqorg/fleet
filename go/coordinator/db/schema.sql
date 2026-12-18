@@ -1400,6 +1400,16 @@ CREATE TABLE reconciliation (
   "payload" jsonb NOT NULL,
   "seq" bigint NOT NULL
 );
+CREATE TABLE required_reservation_intent (
+  "artifact_id" text NOT NULL,
+  "execution_id" text NOT NULL,
+  "project_id" text NOT NULL,
+  "identity" jsonb NOT NULL,
+  "state" text NOT NULL,
+  "initiating" boolean NOT NULL,
+  "created_at" timestamp with time zone NOT NULL,
+  "initiation_started_at" timestamp with time zone
+);
 CREATE TABLE resource_build (
   "project_id" text NOT NULL,
   "generation" uuid NOT NULL,

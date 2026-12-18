@@ -399,3 +399,6 @@ WHERE a.role = 'diagnostic' AND a.state = 'stored' AND a.tombstoned_at IS NULL
 SELECT id FROM artifact WHERE project_id = 'fleet' AND scope = 'prod' AND role = 'original' AND state = 'stored'
   AND deleted_at IS NULL AND content_hash = @content_hash AND name = @name
 ORDER BY seq DESC LIMIT 1;
+
+-- name: ArtExecutionRequiredLock :one
+SELECT coalesce(data->'requiredArtifacts','[]'::jsonb)::jsonb AS required_artifacts FROM execution WHERE id=$1 FOR UPDATE;

@@ -172,7 +172,7 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 	}); err != nil {
 		return errors.Join(err, auditStaleLifecycleDecisions(ctx, a))
 	}
-	failed := auditStaleLifecycleDecisions(ctx, a)
+	failed := errors.Join(auditStaleLifecycleDecisions(ctx, a), auditReservationStalls(ctx, a))
 	if len(budgetReviewReplies) > 0 {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			ids, err := q.db().TaskWakeRestoreBudgetReviewReplies(q.ctx(), budgetReviewReplies)

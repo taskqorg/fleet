@@ -547,6 +547,11 @@ ALTER TABLE reconciliation ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON reconciliation;
 CREATE POLICY project_scope ON reconciliation FOR ALL TO public USING (fleet_visible(NULL::text));
 
+-- required_reservation_intent
+ALTER TABLE required_reservation_intent ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS project_scope ON required_reservation_intent;
+CREATE POLICY project_scope ON required_reservation_intent FOR ALL TO public USING (fleet_visible(project_id)) WITH CHECK (fleet_visible(project_id));
+
 -- resource_build
 ALTER TABLE resource_build ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS project_scope ON resource_build;

@@ -465,6 +465,17 @@ func (q *Queries) ArtExecution(ctx context.Context, id string) (ArtExecutionRow,
 	return i, err
 }
 
+const artExecutionRequiredLock = `-- name: ArtExecutionRequiredLock :one
+SELECT coalesce(data->'requiredArtifacts','[]'::jsonb)::jsonb AS required_artifacts FROM execution WHERE id=$1 FOR UPDATE
+`
+
+func (q *Queries) ArtExecutionRequiredLock(ctx context.Context, id string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, artExecutionRequiredLock, id)
+	var required_artifacts []byte
+	err := row.Scan(&required_artifacts)
+	return required_artifacts, err
+}
+
 const artFailUnstored = `-- name: ArtFailUnstored :exec
 UPDATE artifact SET state='failed',last_error= $1
 WHERE id= $2 AND state='pending' AND NOT EXISTS (SELECT 1 FROM artifact_copy WHERE artifact_id= $2 AND state='verified')

@@ -619,7 +619,7 @@ func isMissingKey(err error) bool {
 
 // reopenPendingCopy preserves an existing multipart session or verification
 // until the store answers for that reservation.
-func reopenPendingCopy(ctx context.Context, a *App, id, executionID, hostID string) (*contract.ArtifactReserveReply, error) {
+func reopenPendingCopy(ctx context.Context, a *App, request *Request, id, executionID, hostID string, intentProtected bool) (*contract.ArtifactReserveReply, error) {
 	c, err := copyOf(ctx, a, id, "")
 	if err != nil {
 		return nil, err
@@ -715,6 +715,11 @@ func reopenPendingCopy(ctx context.Context, a *App, id, executionID, hostID stri
 	if err != nil {
 		return nil, err
 	}
+	if intentProtected {
+		if err := claimReservationInitiation(ctx, a, id, false, c); err != nil {
+			return nil, err
+		}
+	}
 	upload, err := t.CreateMultipartUpload(target.Bucket, staging, x.MediaType)
 	if err != nil {
 		return nil, err
@@ -759,16 +764,40 @@ func reopenPendingCopy(ctx context.Context, a *App, id, executionID, hostID stri
 			return err
 		}
 		if tc == nil {
-			return artifactCopyInsertPending(tctx, qd, db.ArtCopyInsertPendingParams{ArtifactID: id, StoreID: target.ID, ProjectID: x.ProjectID, UploadID: &upload, StagingKey: &staging, LeaseMs: leaseMS})
-		}
-		if tc.State != "failed" && tc.State != "deleted" {
-			if err := artifactCopyTransition(tctx, qd, id, target.ID, artifactCopyEvent{To: "failed", Why: ptr("upload session replaced"), RetryWindowMs: retryWindowMS}); err != nil {
+			if err := artifactCopyInsertPending(tctx, qd, db.ArtCopyInsertPendingParams{ArtifactID: id, StoreID: target.ID, ProjectID: x.ProjectID, UploadID: &upload, StagingKey: &staging, LeaseMs: leaseMS}); err != nil {
+				return err
+			}
+		} else {
+			if tc.State != "failed" && tc.State != "deleted" {
+				if err := artifactCopyTransition(tctx, qd, id, target.ID, artifactCopyEvent{To: "failed", Why: ptr("upload session replaced"), RetryWindowMs: retryWindowMS}); err != nil {
+					return err
+				}
+			}
+			if err := artifactCopyStart(tctx, qd, db.DispCopyStartParams{ArtifactID: id, StoreID: target.ID, ProjectID: x.ProjectID, UploadID: &upload, StagingKey: &staging}); err != nil {
 				return err
 			}
 		}
-		return artifactCopyStart(tctx, qd, db.DispCopyStartParams{ArtifactID: id, StoreID: target.ID, ProjectID: x.ProjectID, UploadID: &upload, StagingKey: &staging})
+		if intentProtected {
+			n, err := qd.RequiredReservationIntentRelease(tctx, id)
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return fmt.Errorf("reservation initiation claim missing")
+			}
+			closeRequest := *request
+			closeRequest.tx = tx
+			if err := problemClose(&closeRequest, "problem:artifact-reservation:"+id); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
-		_ = t.AbortMultipartUpload(target.Bucket, staging, upload)
+		// A protected commit result can be unknown; do not destroy a session
+		// whose metadata may already have committed. Its claim stays held.
+		if !intentProtected {
+			_ = t.AbortMultipartUpload(target.Bucket, staging, upload)
+		}
 		return nil, err
 	}
 	ps := int64(partSize)
@@ -820,9 +849,45 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		if diagnostic != (old.Role == contract.BlockedDiagnosticRole) {
 			return nil, fail(409, "Artifact id already reserved with a different role")
 		}
+		// Existing artifacts predating this prototype have no receipt and keep
+		// their legacy retry behavior. New receipts fence same-ID identity.
+		project := deref(owned.ProjectID)
+		media := b.MediaType
+		if media == "" || len(media) >= 200 {
+			media = "application/octet-stream"
+		}
+		role := deref(b.Role)
+		if diagnostic {
+			role = contract.BlockedDiagnosticRole
+		} else if diagnosticFile(b.Name) || publishingPack(b.Name, media) {
+			role = "diagnostic"
+		} else if role != "thumbnail" && role != "poster" {
+			role = "original"
+		}
+		scope := "prod"
+		if owned.Experiment != nil {
+			scope = "lab"
+		}
+		oldRequired := isTrue(b.Required) || contains(declaredRequired(owned), b.Name)
+		if diagnostic {
+			oldRequired = false
+		}
+		identity := requiredReservationIntent{ArtifactID: id, ExecutionID: owned.ID, ProjectID: project, Name: b.Name,
+			Hash: b.Sha256, Size: b.Size, MediaType: media, Scope: scope, Role: role,
+			Required: oldRequired, DerivedFrom: deref(b.DerivedFrom), PreviousArtifactID: deref(b.PreviousArtifactId)}
+		var found, same bool
+		if err := a.store.Read(ctx, nil, func(r *Request) (err error) {
+			found, same, err = matchRequiredReservationIntent(r, identity)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		if found && !same {
+			return nil, fail(409, "Artifact reservation identity changed")
+		}
 		ps := int64(partSize)
 		if old.State == "pending" {
-			if rep, err := reopenPendingCopy(ctx, a, id, b.ExecutionId, q.hostID()); err != nil || rep != nil {
+			if rep, err := reopenPendingCopy(ctx, a, q, id, b.ExecutionId, q.hostID(), found); err != nil || rep != nil {
 				if rep != nil {
 					rep.Sha256, rep.Size = &old.ContentHash, &old.Size
 				}
@@ -893,8 +958,46 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	case role != "thumbnail" && role != "poster":
 		role = "original"
 	}
+	if size == 0 && hash != emptySHA256 {
+		return nil, fail(400, "Empty file with a non-empty hash")
+	}
+	// Scratch prototype: a generated ID belongs to this request alone. Without
+	// a client key, a retry is another unresolved intent, not an assumed match.
+	// Legacy in-flight calls remain uncovered; this is not an acceptance fence.
+	if e.ProjectID != nil {
+		if q.tx != nil {
+			return nil, fmt.Errorf("reservation intent needs a committed transaction before store I/O")
+		}
+		intent := requiredReservationIntent{ArtifactID: id, ExecutionID: e.ID, ProjectID: *e.ProjectID,
+			Name: file, Hash: hash, Size: size, MediaType: media, Scope: scope, Role: role, Required: required,
+			DerivedFrom: deref(b.DerivedFrom), PreviousArtifactID: deref(b.PreviousArtifactId)}
+		if err := a.store.Write(ctx, nil, nil, func(w *Request) error {
+			_, err := registerRequiredReservationIntent(w, intent)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
 	insert := func(tx pgx.Tx, state string) error {
 		d := db.New(tx)
+		// Serialize declaration with the final row insertion, after storage I/O.
+		// A declaration can arrive while the upload reservation is in flight.
+		raw, err := d.ArtExecutionRequiredLock(ctx, e.ID)
+		if err != nil {
+			return err
+		}
+		var names []string
+		if err := json.Unmarshal(raw, &names); err != nil {
+			return err
+		}
+		if !diagnostic && contains(names, file) {
+			required = true
+			if e.ProjectID != nil {
+				if err := d.RequiredReservationIntentPromote(ctx, db.RequiredReservationIntentPromoteParams{ExecutionID: e.ID, Name: file}); err != nil {
+					return err
+				}
+			}
+		}
 		if diagnostic {
 			if err := lockBlockedDiagnostic(ctx, tx, e.ID, q.hostID(), *b.CommandId); err != nil {
 				return err
@@ -910,8 +1013,18 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		return nil, err
 	}
 	at := target
-	if size == 0 && hash != emptySHA256 {
-		return nil, fail(400, "Empty file with a non-empty hash")
+	intentProtected := e.ProjectID != nil
+	// Credential/configuration errors before a store request do not claim the
+	// initiation, so an identical retry can proceed after correction.
+	if intentProtected && !same {
+		if _, err := tunnel(target); err != nil {
+			return nil, err
+		}
+	}
+	if intentProtected {
+		if err := claimReservationInitiation(ctx, a, id, true, nil); err != nil {
+			return nil, err
+		}
 	}
 	gone := false
 	if same || size == 0 {
@@ -962,6 +1075,20 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			if err := artifactCopyInsertVerified(ctx, d, id, at.ID, e.ProjectID); err != nil {
 				return err
 			}
+			if intentProtected {
+				n, err := d.RequiredReservationIntentConfirm(ctx, db.RequiredReservationIntentConfirmParams{ArtifactID: id, OwnClaim: true})
+				if err != nil {
+					return err
+				}
+				if n != 1 {
+					return fmt.Errorf("required reservation intent missing during confirmation")
+				}
+				closeRequest := *q
+				closeRequest.tx = tx
+				if err := problemClose(&closeRequest, "problem:artifact-reservation:"+id); err != nil {
+					return err
+				}
+			}
 			if diagnostic {
 				return refreshRunEditDiagnostic(ctx, d, e.ID)
 			}
@@ -996,8 +1123,26 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		if err := insert(tx, "pending"); err != nil {
 			return err
 		}
-		return artifactCopyInsertPending(ctx, db.New(tx), db.ArtCopyInsertPendingParams{ArtifactID: id, StoreID: target.ID, ProjectID: e.ProjectID, UploadID: &upload,
-			StagingKey: &staging, LeaseMs: leaseMS})
+		qd := db.New(tx)
+		if err := artifactCopyInsertPending(ctx, qd, db.ArtCopyInsertPendingParams{ArtifactID: id, StoreID: target.ID, ProjectID: e.ProjectID, UploadID: &upload,
+			StagingKey: &staging, LeaseMs: leaseMS}); err != nil {
+			return err
+		}
+		if intentProtected {
+			n, err := qd.RequiredReservationIntentRelease(ctx, id)
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return fmt.Errorf("reservation initiation claim missing")
+			}
+			closeRequest := *q
+			closeRequest.tx = tx
+			if err := problemClose(&closeRequest, "problem:artifact-reservation:"+id); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		var refusal *codedError
@@ -1499,6 +1644,11 @@ func copyVerified(ctx context.Context, tx pgx.Tx, x *Artifact, s *StoreRow) erro
 	if err := d.ArtStoredNow(ctx, x.ID); err != nil {
 		return err
 	}
+	// A historical artifact may have no intent. When it does, confirm only an
+	// exact matching required original after its copy and stored state commit.
+	if _, err := d.RequiredReservationIntentConfirm(ctx, db.RequiredReservationIntentConfirmParams{ArtifactID: x.ID, OwnClaim: false}); err != nil {
+		return err
+	}
 	if diagnostic {
 		if err := refreshRunEditDiagnostic(ctx, d, *x.ExecutionID); err != nil {
 			return err
@@ -1784,7 +1934,10 @@ func artifactDeclare(q *Request, b *contract.ArtifactDeclareRequest) (any, error
 		if err := d.ArtDeclareRequired(ctx, db.ArtDeclareRequiredParams{ExecutionID: b.ExecutionId, Name: file}); err != nil {
 			return err
 		}
-		return d.ArtMarkRequired(ctx, db.ArtMarkRequiredParams{ExecutionID: &b.ExecutionId, Name: file})
+		if err := d.ArtMarkRequired(ctx, db.ArtMarkRequiredParams{ExecutionID: &b.ExecutionId, Name: file}); err != nil {
+			return err
+		}
+		return d.RequiredReservationIntentPromote(ctx, db.RequiredReservationIntentPromoteParams{ExecutionID: b.ExecutionId, Name: file})
 	})
 	if err != nil {
 		return nil, err
