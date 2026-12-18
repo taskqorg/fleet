@@ -93,7 +93,8 @@ func (e *executor) run(c M) error {
 			l.stopped = true
 			if l.worker != nil {
 				if workerStop(l.worker.sock, cid) == nil ||
-					l.worker.scoped && stopWorkerScope(e.baseCtx(), l.worker.dir) == nil {
+					l.worker.scoped && stopWorkerScope(e.baseCtx(), l.worker.dir) == nil ||
+					!l.worker.scoped && workerStoppedOnDisk(l.worker.dir, l.commandID()) {
 					result = "accepted"
 				} else {
 					l.cleanupUnknown = true
