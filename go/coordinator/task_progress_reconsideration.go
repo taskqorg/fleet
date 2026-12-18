@@ -89,17 +89,17 @@ func retainProgressReconsideration(q *Request, p progressObservationPending) err
 	if err != nil {
 		return err
 	}
-	if err := q.db().TaskProgressReconsiderationInsert(q.ctx(), db.TaskProgressReconsiderationInsertParams{ID: key, TaskID: p.TaskID, ProjectID: p.Project, AuditID: id}); err != nil {
+	if err := kitParkProgressReconsideration(q, key, p.TaskID, p.Project, id); err != nil {
 		return err
 	}
 	// The parked request also has one durable bounded timeout. It never admits work.
-	if err := exec(q, `INSERT INTO task_wake(id,kind,source_id,project_id,next_attempt_at) VALUES($1,'task',$2,$3,$4) ON CONFLICT (id) DO NOTHING`, "progress-timeout:"+key, key, p.Project, time.Now().Add(deliveryProofStallLimit)); err != nil {
+	if err := kitScheduleProgressTimeout(q, key, p.Project, time.Now().Add(deliveryProofStallLimit)); err != nil {
 		return err
 	}
 	// A fresh poll may have completed between the refused savepoint and this
 	// retention. Do not lose that edge while holding the admission lock.
 	if freshNow {
-		n, err := q.db().TaskProgressReconsiderationArm(q.ctx(), key)
+		n, err := kitArmProgressReconsideration(q, key)
 		if err != nil {
 			return err
 		}
@@ -153,7 +153,7 @@ func armProgressReconsiderations(q *Request, t db.Task, pr deliveryMergedPR, at 
 		if !at.After(a.At) || b.Provider != provider || !strings.EqualFold(b.Host, ref.Hostname()) || !strings.EqualFold(b.Repo, pr.Repo) || b.Number != pr.Number {
 			continue
 		}
-		n, err := q.db().TaskProgressReconsiderationArm(q.ctx(), w.ID)
+		n, err := kitArmProgressReconsideration(q, w.ID)
 		if err != nil {
 			return err
 		}
@@ -200,7 +200,7 @@ func armProgressReconsiderationsFromCompleteLists(q *Request, repos map[string]*
 				if !repo.ci.OpenListStartedAt.After(a.At) || p.Binding.Provider != provider || !strings.EqualFold(p.Binding.Host, host) || !strings.EqualFold(p.Binding.Repo, slug) {
 					continue
 				}
-				n, err := q.db().TaskProgressReconsiderationArm(q.ctx(), w.ID)
+				n, err := kitArmProgressReconsideration(q, w.ID)
 				if err != nil {
 					return err
 				}

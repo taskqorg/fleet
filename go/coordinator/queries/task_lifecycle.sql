@@ -1544,3 +1544,8 @@ WHERE w.project_id=sqlc.arg(project_id)::text AND w.kind='task' AND w.dispositio
  AND lower(a.value->'binding'->>'Host')=lower(sqlc.arg(host)::text)
  AND lower(a.value->'binding'->>'Repo')=lower(sqlc.arg(repo)::text)
 ORDER BY w.id LIMIT 64;
+
+-- name: TaskProgressReconsiderationTimeoutInsert :exec
+INSERT INTO task_wake(id,kind,source_id,project_id,next_attempt_at)
+VALUES(sqlc.arg(id)::text,'task',sqlc.arg(source_id)::text,sqlc.arg(project_id)::text,sqlc.arg(next_attempt_at)::timestamptz)
+ON CONFLICT (id) DO NOTHING;

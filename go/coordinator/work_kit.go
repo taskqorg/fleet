@@ -19,8 +19,10 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // kitClaim: one due item as its queue's selection saw it.
@@ -1069,4 +1071,15 @@ func workStalled(a *App) (contract.Finding, bool) {
 	f := contract.Finding{Rule: "work-stalled", Subject: "work kit", Value: float64(stalled), Cause: "problem:work:stalled", Exemplars: []string{}}
 	text(&f, strings.Join(parts, " "))
 	return f, true
+}
+
+// Progress reconsideration uses the work kit for every wake mutation.
+func kitParkProgressReconsideration(q *Request, id, taskID, projectID, auditID string) error {
+	return q.db().TaskProgressReconsiderationInsert(q.ctx(), db.TaskProgressReconsiderationInsertParams{ID: id, TaskID: taskID, ProjectID: projectID, AuditID: auditID})
+}
+func kitScheduleProgressTimeout(q *Request, key, projectID string, at time.Time) error {
+	return q.db().TaskProgressReconsiderationTimeoutInsert(q.ctx(), db.TaskProgressReconsiderationTimeoutInsertParams{ID: "progress-timeout:" + key, SourceID: key, ProjectID: projectID, NextAttemptAt: pgtype.Timestamptz{Time: at, Valid: true}})
+}
+func kitArmProgressReconsideration(q *Request, id string) (int64, error) {
+	return q.db().TaskProgressReconsiderationArm(q.ctx(), id)
 }

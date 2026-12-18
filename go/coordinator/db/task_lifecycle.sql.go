@@ -2572,6 +2572,29 @@ func (q *Queries) TaskProgressReconsiderationRepoPending(ctx context.Context, ar
 	return items, nil
 }
 
+const taskProgressReconsiderationTimeoutInsert = `-- name: TaskProgressReconsiderationTimeoutInsert :exec
+INSERT INTO task_wake(id,kind,source_id,project_id,next_attempt_at)
+VALUES($1::text,'task',$2::text,$3::text,$4::timestamptz)
+ON CONFLICT (id) DO NOTHING
+`
+
+type TaskProgressReconsiderationTimeoutInsertParams struct {
+	ID            string
+	SourceID      string
+	ProjectID     string
+	NextAttemptAt pgtype.Timestamptz
+}
+
+func (q *Queries) TaskProgressReconsiderationTimeoutInsert(ctx context.Context, arg TaskProgressReconsiderationTimeoutInsertParams) error {
+	_, err := q.db.Exec(ctx, taskProgressReconsiderationTimeoutInsert,
+		arg.ID,
+		arg.SourceID,
+		arg.ProjectID,
+		arg.NextAttemptAt,
+	)
+	return err
+}
+
 const taskProgressReviewResult = `-- name: TaskProgressReviewResult :many
 SELECT w.execution_id FROM review_result_work w
 JOIN execution e ON e.id = w.execution_id
