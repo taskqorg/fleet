@@ -11,6 +11,7 @@ Use the workflow that matches the invocation's tools and authority. Apply the re
 
 1. Use the granted file-reading and search tools to inspect the supplied task, staged inputs and changes, relevant contracts, and retained check results. Use the literal input directory from Fleet launch context when reviewing staged materials.
 2. For whole-branch delivery review, inspect the caller-supplied diff, exact head, base, task text (including any narrowed scope written into it), and check evidence. State which inputs or results are missing and which claims remain unverified. For a delivery review, your checkout starts at the writer's pushed head (the writer names it with `session_start` `reviewHeadSha`): confirm `git rev-parse HEAD` is that head and review `origin/<base>...HEAD` there on round 1 (on later rounds, check only the open numbered findings from earlier rounds plus the diff since the last reviewed head). A reviewer without a shell (only file-reading and search tools) cannot run `git diff`: it reads the changed files the writer listed, in its checkout, which is at the head. On later rounds, a reviewer without a shell also inspects the caller-supplied delta patch (`git diff <prev_head>..HEAD`) to see which lines changed since the last reviewed head. If the checkout is at another commit, say so and do not give `Pass`.
+   - Check the head against the [contracts](#contracts-the-reviewer-checks): task acceptance items, repository instructions (`AGENTS.md`, `fleet.md`, cited specq pages) and current open blocking findings from the latest report.
    - **Round 1**: perform a full review of `origin/<base>...HEAD` within the stated or narrowed task scope. Report a numbered findings list using [Findings and verdict](#findings-and-verdict).
    - **Later rounds (round 2+)**: check only open numbered findings from earlier rounds plus the diff since the last reviewed head (`<prev_head>..HEAD`). Only unfixed blocking findings from earlier rounds and blocking defects introduced by that diff can fail the round. Keep unrelated parts of the branch and wider scope outside the review.
    - Start the report with a `head_sha: <40-character head SHA>` line, then a `## Verdict` section whose first line is `Pass` or `Fail: <reason>`. Fleet sets the `code-review` check only from a report in this form that names the exact head and passes. For a staged implementation review, inspect the supplied files against the task and report the scope you could verify.
@@ -60,6 +61,21 @@ A round fails only for a `code` finding that meets the defect definition, cites 
 - `medium` (default): full diff review on both axes below, edge cases, contract adherence, error/retry paths, and targeted test coverage.
 - `thorough`: deep cross-module audit of invariants, concurrency, security boundaries, failure/recovery paths, and documentation contracts.
 
+## Contracts the reviewer checks
+
+Check these three sources within the task scope. Classify findings and determine the verdict under [Findings and verdict](#findings-and-verdict); a departure alone does not override those rules. Use the same sources before handoff and in the reviewer request.
+
+1. The task's acceptance items (numbered items in `expectedOutcome` and any agreement round linked there).
+2. The repository instructions: `AGENTS.md`, `fleet.md`, and the specq pages they cite at the pinned commit.
+3. Current open blocking findings from the latest review report, with their numbers and clauses.
+
+Before publishing a change or handing it to review:
+
+- Make a proportionate checklist of applicable acceptance items, repository rules, and current open blocking findings. Mark non-applicable items; use tests, unchanged source or concrete process evidence as appropriate. Do not resurrect findings absent from the latest report.
+- Use supplied review reports and accessible retained evidence. If artifacts, pagination, grants or history are unavailable, record the missing evidence and authority as unknown; do not claim a complete history.
+- Fix in-scope blocking code defects and record non-blocking remarks under [Findings and verdict](#findings-and-verdict). Put the checklist in the PR description when authorized; otherwise retain it in the delivery summary or a task artifact and pass it to the reviewer with current open findings.
+- When a turn ends on a blocker without publication or a PR, report the blocker promptly through the normal `worker_done` path; no PR description is required.
+
 ## Publishing worker workflow
 
 Review `origin/<base>...HEAD` inside the managed worktree as a self-check, then get an independent review of the exact head. Only the independent reviewer's stored artifact sets the `code-review` check through `project-publishing` `record_code_review`.
@@ -69,7 +85,7 @@ Review `origin/<base>...HEAD` inside the managed worktree as a self-check, then 
    - Verify clean status (`git status --short`), exact head (`git rev-parse HEAD`), merge base (`git merge-base origin/<base> HEAD`), whitespace/conflict hygiene (`git diff --check origin/<base>...HEAD`), and commit list (`git log --oneline origin/<base>..HEAD`).
    - Inspect `git diff --stat origin/<base>...HEAD` and read all changed files and relevant callers/contracts in full context.
 
-2. **Evaluate both review axes**
+2. **Evaluate both review axes** (and complete the [contracts checklist](#contracts-the-reviewer-checks))
    - **Task fit and acceptance**: judge against the scope stated in the task text, including any narrowed scope written there. Apply [Findings and verdict](#findings-and-verdict).
    - **Implementation quality and rules**: correctness, shallow single-purpose functions without duplicated logic, security/secret/path boundaries preserved, error handling and retry safety, UI/design rules when UI changed, and project verification checks run and passing on the exact reviewed commit.
 
