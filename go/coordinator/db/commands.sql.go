@@ -362,6 +362,52 @@ func (q *Queries) CommandsWithStrandedStartReceipt(ctx context.Context, commandI
 	return items, nil
 }
 
+const legacyMergeAdmissionCommandIDs = `-- name: LegacyMergeAdmissionCommandIDs :many
+SELECT id FROM command
+WHERE project_id = $1::text AND kind = 'publishing'
+  AND payload->'payload'->>'action' = 'request_merge'
+  AND md5(payload->'payload'->>'requestId') = md5($2::text)
+  AND payload->'payload'->>'requestId' = $2::text
+  AND id <> $3::text
+UNION ALL
+SELECT id FROM command
+WHERE session_id = ANY($4::text[]) AND kind IN ('start', 'input')
+  AND id <> $3::text
+`
+
+type LegacyMergeAdmissionCommandIDsParams struct {
+	ProjectID  string
+	RequestID  string
+	CurrentID  string
+	SessionIds []string
+}
+
+// Old admissions can only be identified by recomputing the hash with a retained command ID.
+func (q *Queries) LegacyMergeAdmissionCommandIDs(ctx context.Context, arg LegacyMergeAdmissionCommandIDsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, legacyMergeAdmissionCommandIDs,
+		arg.ProjectID,
+		arg.RequestID,
+		arg.CurrentID,
+		arg.SessionIds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const nativeSpawnFirstFailure = `-- name: NativeSpawnFirstFailure :one
 SELECT coalesce((
   SELECT id FROM execution

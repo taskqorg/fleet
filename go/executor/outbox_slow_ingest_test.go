@@ -142,6 +142,31 @@ func TestBundledCloseFallsBackOnLegacyReceiptDecoder(t *testing.T) {
 	}
 }
 
+func TestLegacyCloseFailureRecordsAttemptOnStampedBody(t *testing.T) {
+	resetRetryRows(t)
+	db := journal(t)
+	defer db.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == contract.RouteReceipts.Path {
+			w.WriteHeader(400)
+			io.WriteString(w, `{"message":"Invalid body"}`)
+			return
+		}
+		http.Error(w, "temporary failure", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	closed := newHostEvent("fixture-start", 4, "process.closed", contract.ProcessClosed{StdoutClosed: true, ReceiptJournalPosition: new(int64)})
+	receipt := contract.Receipt{HostId: "fixture-host", ExecutionId: "fixture", CommandId: "fixture-start", Status: contract.ReceiptStatusCompleted, ProcessClosed: &closed}
+	if err := queueTo(db, contract.RouteReceipts, receipt); err != nil {
+		t.Fatal(err)
+	}
+	_ = flush(db, server.URL, "invented-token", receipt.HostId)
+	var attempts, position int
+	if err := db.QueryRow(`SELECT attempts, json_extract(body,'$.processClosed.data.receiptJournalPosition') FROM outbox WHERE route=?`, contract.RouteReceipts.Path).Scan(&attempts, &position); err != nil || attempts != 1 || position <= 0 {
+		t.Fatalf("attempts=%d position=%d err=%v", attempts, position, err)
+	}
+}
+
 func TestProjectOperationsRecordsSuccessfulDeliveryLatency(t *testing.T) {
 	const delay = 100 * time.Millisecond
 	var spans []*obs.Span

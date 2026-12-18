@@ -152,6 +152,12 @@ WHERE target = @target::text AND project_id = @project_id::text
   AND field IN ('merge_admitted', 'merge_refused')
 ORDER BY seq DESC LIMIT 1;
 
+-- name: AuditAnyMergeAdmission :one
+SELECT EXISTS(
+  SELECT 1 FROM audit_log WHERE target = ANY(@targets::text[]) AND project_id = @project_id::text
+    AND field IN ('merge_admitted', 'merge_refused')
+)::boolean;
+
 -- name: AuditTriggerAuthor :one
 -- Read the author of this trigger revision from its retained settings record.
 SELECT coalesce(on_behalf_of, actor)::text AS author, (on_behalf_of IS NOT NULL)::boolean AS delegated

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
 
 func resetRetryRows(t *testing.T) {
@@ -349,5 +351,146 @@ func TestUnreachableSpanLaneLeavesWorkAvailable(t *testing.T) {
 	}
 	if count(db, "outbox") != 0 || count(db, "outbox_failed") != 0 || spanOutboxDropped.Load()-before != 1 {
 		t.Fatal("permanently rejected span payload was retained or not counted")
+	}
+}
+
+func TestMergePreflightReplacementRetryState(t *testing.T) {
+	for _, mode := range []string{"pending backoff", "aged server failure", "late success", "late failure"} {
+		t.Run(mode, func(t *testing.T) {
+			resetRetryRows(t)
+			db := journal(t)
+			defer db.Close()
+			const prefix = "pub:fixture:merge-scope:retry"
+			const oldKey, newKey = prefix + ":old", prefix + ":new"
+			route := contract.RoutePublishingRecord.Path
+			queuePreflight := func(key, execution string) {
+				t.Helper()
+				body := enc(M{"agentToolKey": key, "action": contract.ForgeMergeScopeCheck, "executionId": execution})
+				if err := journalOnce(db, key, body, route, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rowID := func() int64 {
+				t.Helper()
+				var id int64
+				if err := db.QueryRow("SELECT rowid FROM outbox").Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			queuePreflight(oldKey, "old-execution")
+			before := rowID()
+			replace := func() {
+				t.Helper()
+				if err := dropMergeScopeAcks(db, prefix, contract.PublishingHostRecord{CommandId: new("fixture")}); err != nil {
+					t.Fatal(err)
+				}
+				queuePreflight(newKey, "new-execution")
+				if fresh := rowID(); fresh != before {
+					t.Fatalf("fixture did not reuse row id: %d != %d", fresh, before)
+				}
+			}
+
+			late := strings.HasPrefix(mode, "late ")
+			started, release := make(chan struct{}), make(chan struct{})
+			var unblock sync.Once
+			newAttempts := make(chan struct{}, 4)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(body), newKey) {
+					newAttempts <- struct{}{}
+				} else if late {
+					close(started)
+					<-release
+					if mode == "late success" {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"ok":true,"mergeScopeChecked":true}`))
+						return
+					}
+				}
+				http.Error(w, "fixture local server failure", http.StatusInternalServerError)
+			}))
+			defer srv.Close()
+			defer unblock.Do(func() { close(release) })
+			flushOnce := func() error { return flush(db, srv.URL, "invented-token", "fixture-host") }
+
+			if late {
+				wait, err := startFlush(db, srv.URL, "invented-token", "fixture-host")
+				if err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					t.Fatal("old send did not reach the coordinator fixture")
+				}
+				replace()
+				if err := flushOnce(); err == nil || len(newAttempts) != 1 {
+					t.Fatalf("replacement did not enter its own retry: %v, attempts=%d", err, len(newAttempts))
+				}
+				holdMu.Lock()
+				for key, h := range holds {
+					if strings.HasPrefix(key, "row ") {
+						h.nextAt = nowMs() + 64_000
+					}
+				}
+				holdMu.Unlock()
+				unblock.Do(func() { close(release) })
+				if err := wait(); err != nil {
+					t.Fatalf("late settlement failed: %v", err)
+				}
+				if err := flushOnce(); err != nil || len(newAttempts) != 1 {
+					t.Fatalf("late settlement cleared replacement backoff: %v, attempts=%d", err, len(newAttempts))
+				}
+			} else {
+				if err := flushOnce(); err == nil {
+					t.Fatal("initial server error did not start a retry")
+				}
+				holdMu.Lock()
+				var old *hold
+				for key, h := range holds {
+					if strings.HasPrefix(key, "row ") {
+						old = h
+						break
+					}
+				}
+				if old != nil {
+					if mode == "aged server failure" {
+						old.firstAt, old.nextAt = nowMs()-serverFailLimit-1000, 0
+					} else {
+						old.nextAt = nowMs() + 64_000
+					}
+				}
+				holdMu.Unlock()
+				if old == nil {
+					t.Fatal("old preflight has no local retry state")
+				}
+				replace()
+				if err := flushOnce(); err == nil || len(newAttempts) != 1 {
+					t.Fatalf("replacement did not get its first retryable send: %v, attempts=%d", err, len(newAttempts))
+				}
+			}
+
+			var attempts int
+			var replied bool
+			if err := db.QueryRow("SELECT attempts FROM outbox WHERE rowid=?", before).Scan(&attempts); err != nil ||
+				attempts != 1 || count(db, "outbox_failed") != 0 {
+				t.Fatalf("new preflight was lost or prematurely exhausted: attempts=%d, err=%v", attempts, err)
+			}
+			if err := db.QueryRow("SELECT response IS NOT NULL FROM delegation_requests WHERE id=?", newKey).Scan(&replied); err != nil || replied {
+				t.Fatalf("new preflight got an unrelated terminal response: %v, err=%v", replied, err)
+			}
+			holdMu.Lock()
+			var rowHolds int
+			for key := range holds {
+				if strings.HasPrefix(key, "row ") {
+					rowHolds++
+				}
+			}
+			holdMu.Unlock()
+			if rowHolds != 1 {
+				t.Fatalf("expected only the replacement's hold, got %d", rowHolds)
+			}
+		})
 	}
 }

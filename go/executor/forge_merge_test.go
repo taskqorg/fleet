@@ -163,7 +163,7 @@ esac
 	}{
 		{name: "admitted", checked: true},
 		{name: "held", checked: true, problemCode: "P-1", wantError: "merge is waiting for P-1"},
-		{name: "unconfirmed", wantError: "Fleet merge permission preflight unavailable"},
+		{name: "unconfirmed", wantError: "coordinator answered mergeScopeChecked:false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetRetryRows(t)
@@ -339,6 +339,20 @@ esac
 				if err == nil || !strings.Contains(err.Error(), "merge is waiting for P-1") {
 					t.Fatalf("dispatched host job did not stop at the permission hold: %v", err)
 				}
+				for name, reply := range map[string]contract.PublishingHostRecordReply{
+					"ok:false":                  {Ok: false, MergeScopeChecked: new(true)},
+					"omitted mergeScopeChecked": {Ok: true},
+					"mergeScopeChecked:false":   {Ok: true, MergeScopeChecked: new(false)},
+				} {
+					reply := reply
+					ctx.checkMergePermission = func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
+						return reply, nil
+					}
+					_, err := executePublishingAction(ctx, "request_merge", publishingArgs{ExpectedHeadSha: new(strings.Repeat("a", 40))})
+					if err == nil || !strings.Contains(err.Error(), "preflight unavailable") || !strings.Contains(err.Error(), name) {
+						t.Fatalf("%s reply did not stop with its cause: %v", name, err)
+					}
+				}
 				ctx.checkMergePermission = func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
 					return contract.PublishingHostRecordReply{Ok: true, MergeScopeChecked: new(true)}, nil
 				}
@@ -390,4 +404,579 @@ esac
 		}
 	})
 
+}
+
+// A merge preflight whose acknowledgment has not settled must stop before the provider call and name the cause;
+// a retry of the same request and head waits on the journalled row, so one admission reaches the provider once.
+func TestMergePreflightTimeoutThenReconciledRetry(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("FLEET_FORGE_CONFIG_DIR", dir)
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	mergeLog := filepath.Join(dir, "merge.log")
+	glab := `#!/bin/sh
+case "$*" in
+  *"/labels?include_ancestor_groups=false&search=merge-queue") echo '[]' ;;
+  *"/merge_requests/7/merge"*)
+    echo merge >> ` + mergeLog + `
+    case "$*" in
+      *"--method PUT"*"sha=` + head + `") echo '{"iid":7,"state":"merged"}' ;;
+      *) exit 2 ;;
+    esac ;;
+  *"/merge_requests/7")
+    echo '{"iid":7,"state":"opened","web_url":"https://gitlab.example.test/invented/project/-/merge_requests/7","target_branch":"main","source_branch":"fleet/invented","sha":"` + head + `","head_pipeline":{"status":"success","sha":"` + head + `"}}' ;;
+  *"/statuses")
+    echo '[{"name":"code-review","status":"success","sha":"` + head + `"}]' ;;
+  *) exit 2 ;;
+esac
+`
+	for name, body := range map[string]string{"glab": glab, "config.yml": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	merges := func() int {
+		b, _ := os.ReadFile(mergeLog)
+		return strings.Count(string(b), "merge")
+	}
+	resetRetryRows(t)
+	db := journal(t)
+	defer db.Close()
+	ctx := forgeContext{
+		Provider: "gitlab", Host: "gitlab.example.test", Repo: "invented/project",
+		Repositories: "gitlab.example.test/invented/project",
+		Base:         "main", Branch: "fleet/invented", Number: 7, AutoMerge: true, MergeMethod: "squash",
+		HostId: "fixture-host", ProjectId: "fixture-project", CommandId: "fixture-command", ExecutionId: "fixture-execution",
+		Store: dir, Home: dir, CredentialHome: dir, Journal: filepath.Join(journalDir(db), "journal.sqlite"),
+		SkipWorktreeHead: true, ReportPublishing: true,
+	}
+	args := publishingArgs{ExpectedHeadSha: new(head), RequestId: new("invented-request")}
+	prev := mergeScopeAckWaitSeconds
+	defer func() { mergeScopeAckWaitSeconds = prev }()
+
+	mergeScopeAckWaitSeconds = 1
+	if _, err := executePublishingAction(ctx, "request_merge", args); err == nil ||
+		!strings.Contains(err.Error(), "Fleet merge permission preflight unavailable") ||
+		!strings.Contains(err.Error(), "no coordinator acknowledgment within 1s") {
+		t.Fatalf("an unsettled acknowledgment did not stop with its cause: %v", err)
+	}
+	if n := merges(); n != 0 {
+		t.Fatalf("provider merge ran without an acknowledgment: %d", n)
+	}
+	if n := count(db, "outbox"); n != 1 {
+		t.Fatalf("first attempt journalled %d rows", n)
+	}
+
+	mergeScopeAckWaitSeconds = 20
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(contract.PublishingHostRecordReply{Ok: true, MergeScopeChecked: new(true)})
+	}))
+	defer srv.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := executePublishingAction(ctx, "request_merge", args)
+		done <- err
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if n := count(db, "outbox"); n != 1 {
+		t.Fatalf("retry queued a second acknowledgment: %d rows", n)
+	}
+	if err := flush(db, srv.URL, "invented-token", ctx.HostId); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("reconciled retry did not merge: %v", err)
+	}
+	if n := merges(); n != 1 {
+		t.Fatalf("provider merge ran %d times", n)
+	}
+
+	// An answered acknowledgment is spent: the next call asks again and the coordinator's duplicate-admission refusal holds.
+	if err := flush(db, srv.URL, "invented-token", ctx.HostId); err != nil { // the first call's own receipt
+		t.Fatal(err)
+	}
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"message":"Merge request was already admitted"}`, http.StatusConflict)
+	})
+	mergeScopeAckWaitSeconds = 20
+	again := make(chan error, 1)
+	go func() {
+		_, err := executePublishingAction(ctx, "request_merge", args)
+		again <- err
+	}()
+	for i := 0; i < 400 && count(db, "outbox") == 0; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := count(db, "outbox"); n != 1 {
+		t.Fatalf("an answered acknowledgment was reused instead of asked again: %d rows", n)
+	}
+	if err := flush(db, srv.URL, "invented-token", ctx.HostId); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-again; err == nil || !strings.Contains(err.Error(), "coordinator answered with an error") {
+		t.Fatalf("a refused repeat admission did not stop with its cause: %v", err)
+	}
+	if n := merges(); n != 1 {
+		t.Fatalf("provider merge ran again after a refused admission: %d", n)
+	}
+	// An acknowledgment completed only after the deadline cannot admit a provider mutation.
+	mergeScopeAckWaitSeconds = 1
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(1200 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(contract.PublishingHostRecordReply{Ok: true, MergeScopeChecked: new(true)})
+	})
+	late := make(chan error, 1)
+	go func() { _, err := executePublishingAction(ctx, "request_merge", args); late <- err }()
+	for i := 0; i < 400 && count(db, "outbox") == 0; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := flush(db, srv.URL, "invented-token", ctx.HostId); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-late; err == nil || !strings.Contains(err.Error(), "no coordinator acknowledgment within 1s") {
+		t.Fatalf("late admission did not time out: %v", err)
+	}
+	if n := merges(); n != 1 {
+		t.Fatalf("late admission called provider: %d", n)
+	}
+	// A positive stored final read observed after the deadline is never admission.
+	previousClock := mergeScopeNow
+	defer func() { mergeScopeNow = previousClock }()
+	baseTime, calls := time.Now(), 0
+	mergeScopeNow = func() time.Time {
+		calls++
+		if calls == 1 {
+			return baseTime
+		}
+		return baseTime.Add(2 * time.Second)
+	}
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(contract.PublishingHostRecordReply{Ok: true, MergeScopeChecked: new(true)})
+	})
+	result := make(chan error, 1)
+	go func() { _, err := executePublishingAction(ctx, "request_merge", args); result <- err }()
+	for i := 0; i < 400 && count(db, "outbox") == 0; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := flush(db, srv.URL, "invented-token", ctx.HostId); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "response arrived after deadline") {
+		t.Fatalf("late positive reply accepted: %v", err)
+	}
+	if n := merges(); n != 1 {
+		t.Fatalf("late positive reply mutated provider: %d", n)
+	}
+	mergeScopeNow = previousClock
+	t.Run("lost committed acknowledgement", func(t *testing.T) {
+		const requestID = "invented-lost-ack"
+		lostArgs := publishingArgs{ExpectedHeadSha: new(head), RequestId: new(requestID)}
+		received := make(chan contract.PublishingHostRecord, 2)
+		gate := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var record contract.PublishingHostRecord
+			if err := json.NewDecoder(r.Body).Decode(&record); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if len(received) == 0 {
+				received <- record
+				// Model the coordinator's already-committed admission by
+				// closing the client connection without a receipt.
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					conn.Close()
+				}
+				return
+			}
+			received <- record
+			http.Error(w, `{"message":"Merge request was already admitted. Inspect exact-head status before retry"}`, http.StatusConflict)
+		}))
+		defer gate.Close()
+		attempt := func(seconds int, lost bool) error {
+			t.Helper()
+			currentBody := func() string {
+				var body string
+				if err := db.QueryRow("SELECT COALESCE((SELECT body FROM outbox ORDER BY rowid DESC LIMIT 1), '')").Scan(&body); err != nil {
+					t.Fatal(err)
+				}
+				return body
+			}
+			previous := currentBody()
+			mergeScopeAckWaitSeconds = seconds
+			finished := make(chan error, 1)
+			go func() {
+				_, err := executePublishingAction(ctx, "request_merge", lostArgs)
+				finished <- err
+			}()
+			deadline := time.Now().Add(time.Duration(seconds) * time.Second)
+			for body := currentBody(); body == "" || body == previous; body = currentBody() {
+				if time.Now().After(deadline) {
+					t.Fatal("merge preflight was not journalled")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			flushErr := flush(db, gate.URL, "invented-token", ctx.HostId)
+			mergeErr := <-finished
+			if lost && (flushErr == nil || !strings.HasSuffix(flushErr.Error(), ": EOF")) || !lost && flushErr != nil {
+				t.Fatalf("outbox delivery returned %v, lost reply = %v", flushErr, lost)
+			}
+			return mergeErr
+		}
+		before := merges()
+		if err := attempt(1, true); err == nil || !strings.Contains(err.Error(), "project-delivery-unconfirmed") ||
+			!strings.Contains(err.Error(), "no coordinator acknowledgment") {
+			t.Fatalf("lost reply did not leave a merge unconfirmed: %v", err)
+		}
+		var staleRow outboxRow
+		if err := scanOutbox(db, func(r outboxRow) { staleRow = r }); err != nil || staleRow.n == 0 {
+			t.Fatalf("cannot read the unconfirmed preflight: %+v, %v", staleRow, err)
+		}
+		for deadline := time.Now().Add(3 * time.Second); stoppedUntil(db) || retryWaiting(staleRow.retryKey()); {
+			if time.Now().After(deadline) {
+				t.Fatal("coordinator backoff did not expire")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if err := attempt(5, false); err == nil || !strings.Contains(err.Error(), "project-delivery-unconfirmed") ||
+			!strings.Contains(err.Error(), "Inspect exact-head status before retry") {
+			t.Fatalf("duplicate admission did not require readback: %v", err)
+		}
+		if len(received) != 2 {
+			t.Fatalf("received %d preflights, want two", len(received))
+		}
+		first, replay := <-received, <-received
+		if str0(first.Action) != contract.ForgeMergeScopeCheck || str0(replay.Action) != contract.ForgeMergeScopeCheck ||
+			str0(first.CommandId) != ctx.CommandId || str0(replay.CommandId) != ctx.CommandId ||
+			str0(first.RequestId) != requestID || str0(replay.RequestId) != requestID ||
+			first.HeadSha != head || replay.HeadSha != head {
+			t.Fatalf("preflights did not keep command, request, and exact head: %+v, %+v", first, replay)
+		}
+		status, err := executePublishingAction(ctx, "status", publishingArgs{ExpectedHeadSha: new(head)})
+		if err != nil || status["state"] != "OPEN" || status["headMatchesExpected"] != true {
+			t.Fatalf("exact-head readback = %+v, %v; want open and matching", status, err)
+		}
+		if n := merges(); n != before {
+			t.Fatalf("lost-ack attempt, replay or readback invoked merge: before=%d after=%d", before, n)
+		}
+		t.Log("lost reply and same-command replay stayed unconfirmed; status read OPEN at the expected head with zero merge calls")
+		if err := flush(db, srv.URL, "invented-token", ctx.HostId); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestMergePreflightLateSenderKeepsReplacementRow(t *testing.T) {
+	resetRetryRows(t)
+	db := journal(t)
+	defer db.Close()
+	oldBody := `{"agentToolKey":"old","action":"merge_scope_check"}`
+	newBody := `{"agentToolKey":"new","action":"merge_scope_check"}`
+	if _, err := db.Exec("INSERT INTO outbox(route,body) VALUES(?,?)", contract.RoutePublishingRecord.Path, oldBody); err != nil {
+		t.Fatal(err)
+	}
+	var oldID int64
+	if err := db.QueryRow("SELECT rowid FROM outbox").Scan(&oldID); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(contract.PublishingHostRecordReply{Ok: true, MergeScopeChecked: new(true)})
+	}))
+	defer srv.Close()
+	done := make(chan error, 1)
+	go func() { done <- flush(db, srv.URL, "invented-token", "fixture-host") }()
+	<-started
+	if _, err := db.Exec("DELETE FROM outbox WHERE rowid=?", oldID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO outbox(route,body) VALUES(?,?)", contract.RoutePublishingRecord.Path, newBody); err != nil {
+		t.Fatal(err)
+	}
+	var newID int64
+	if err := db.QueryRow("SELECT rowid FROM outbox").Scan(&newID); err != nil {
+		t.Fatal(err)
+	}
+	if newID != oldID {
+		t.Fatalf("fixture did not reuse rowid: %d != %d", newID, oldID)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var actual string
+	if err := db.QueryRow("SELECT body FROM outbox WHERE rowid=?", newID).Scan(&actual); err != nil || actual != newBody {
+		t.Fatalf("replacement lost: %q %v", actual, err)
+	}
+}
+
+func TestMergePreflightDeadlineIsStrict(t *testing.T) {
+	deadline := time.Now()
+	if !mergeScopeInTime(deadline.Add(-time.Nanosecond), deadline) || mergeScopeInTime(deadline, deadline) || mergeScopeInTime(deadline.Add(time.Nanosecond), deadline) {
+		t.Fatal("admission deadline must be exclusive")
+	}
+}
+
+func TestMergePreflightLateFailureKeepsReplacementRetryState(t *testing.T) {
+	resetRetryRows(t)
+	db := journal(t)
+	defer db.Close()
+	oldBody := `{"agentToolKey":"old","action":"merge_scope_check"}`
+	newBody := `{"agentToolKey":"new","action":"merge_scope_check"}`
+	if _, err := db.Exec("INSERT INTO outbox(route,body) VALUES(?,?)", contract.RoutePublishingRecord.Path, oldBody); err != nil {
+		t.Fatal(err)
+	}
+	var oldID int64
+	if err := db.QueryRow("SELECT rowid FROM outbox").Scan(&oldID); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		http.Error(w, "old request failed", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	done := make(chan error, 1)
+	go func() { done <- flush(db, srv.URL, "invented-token", "fixture-host") }()
+	<-started
+	if _, err := db.Exec("DELETE FROM outbox WHERE rowid=?", oldID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO outbox(route,body) VALUES(?,?)", contract.RoutePublishingRecord.Path, newBody); err != nil {
+		t.Fatal(err)
+	}
+	var newID int64
+	if err := db.QueryRow("SELECT rowid FROM outbox").Scan(&newID); err != nil || newID != oldID {
+		t.Fatalf("fixture rowid: %d %v", newID, err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("old failure broke flush: %v", err)
+	}
+	var actual string
+	var attempts int
+	if err := db.QueryRow("SELECT body,attempts FROM outbox WHERE rowid=?", newID).Scan(&actual, &attempts); err != nil || actual != newBody || attempts != 0 {
+		t.Fatalf("replacement corrupted: %q attempts=%d err=%v", actual, attempts, err)
+	}
+}
+
+// The old preflight can leave after the scan while its lane is still waiting to
+// load bodies. A replacement with the same SQLite rowid belongs to a new scan.
+func TestMergePreflightReplacementBeforeBodyLoad(t *testing.T) {
+	for _, tc := range []struct{ name, route string }{
+		{"different endpoint", contract.RouteReceipts.Path},
+		{"same endpoint different execution", contract.RoutePublishingRecord.Path},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetRetryRows(t)
+			db := journal(t)
+			defer db.Close()
+			const prefix = "pub:fixture:merge-scope:test"
+			const old = `{"agentToolKey":"pub:fixture:merge-scope:test:old","executionId":"old-execution","action":"merge_scope_check"}`
+			const replacement = `{"agentToolKey":"pub:fixture:merge-scope:test:new","executionId":"different-execution","action":"merge_scope_check"}`
+			if err := journalOnce(db, prefix+":old", old, contract.RoutePublishingRecord.Path, ""); err != nil {
+				t.Fatal(err)
+			}
+			var claimed []outboxRow
+			if err := scanOutbox(db, func(row outboxRow) { claimed = append(claimed, row) }); err != nil {
+				t.Fatal(err)
+			}
+			if len(claimed) != 1 {
+				t.Fatalf("claimed %d rows, want one", len(claimed))
+			}
+			if err := dropMergeScopeAcks(db, prefix, contract.PublishingHostRecord{CommandId: new("fixture")}); err != nil {
+				t.Fatal(err)
+			}
+			if err := journalOnce(db, prefix+":new", replacement, tc.route, ""); err != nil {
+				t.Fatal(err)
+			}
+			var id int64
+			if err := db.QueryRow("SELECT rowid FROM outbox").Scan(&id); err != nil || id != claimed[0].n {
+				t.Fatalf("replacement did not reuse claimed rowid: %d, %v", id, err)
+			}
+			sent := make(chan string, 2)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sent <- r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			}))
+			defer srv.Close()
+			pass := outboxPass{db: db, url: srv.URL, token: "invented-token", host: "fixture-host", routes: map[string]bool{}}
+			if err := pass.lane(claimed); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case path := <-sent:
+				t.Fatalf("stale lane sent the replacement via %q instead of yielding", path)
+			default:
+			}
+			if err := flush(db, srv.URL, "invented-token", "fixture-host"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case path := <-sent:
+				if path != tc.route {
+					t.Fatalf("fresh lane sent to %q, want %q", path, tc.route)
+				}
+			default:
+				t.Fatal("fresh lane did not send the replacement")
+			}
+			if n := count(db, "outbox"); n != 0 {
+				t.Fatalf("replacement remained in outbox after acknowledgement: %d", n)
+			}
+		})
+	}
+}
+
+func TestMergePreflightCleanupKeepsEnqueuePaired(t *testing.T) {
+	const prefix = "pub:fixture:merge-scope:paired"
+	const oldKey, replacementKey = prefix + ":old", prefix + ":new"
+	const old = `{"agentToolKey":"pub:fixture:merge-scope:paired:old","action":"merge_scope_check"}`
+	const replacement = `{"agentToolKey":"pub:fixture:merge-scope:paired:new","action":"merge_scope_check"}`
+	for _, mode := range []string{"at delete boundary", "parallel journal writer"} {
+		t.Run(mode, func(t *testing.T) {
+			db := journal(t)
+			defer db.Close()
+			route := contract.RoutePublishingRecord.Path
+			if err := journalOnce(db, oldKey, old, route, ""); err != nil {
+				t.Fatal(err)
+			}
+
+			if mode == "at delete boundary" {
+				// Model an enqueue between the old cleanup's outbox and delegation
+				// writes, without depending on which SQLite connection wins a lock.
+				if _, err := db.Exec(`CREATE TRIGGER enqueue_during_cleanup AFTER DELETE ON outbox
+					WHEN json_extract(OLD.body,'$.agentToolKey') = 'pub:fixture:merge-scope:paired:old' BEGIN
+						INSERT INTO delegation_requests(id,body) VALUES(
+							'pub:fixture:merge-scope:paired:new','{"agentToolKey":"pub:fixture:merge-scope:paired:new","action":"merge_scope_check"}');
+						INSERT INTO outbox(route,body) VALUES(
+							OLD.route,'{"agentToolKey":"pub:fixture:merge-scope:paired:new","action":"merge_scope_check"}');
+					END`); err != nil {
+					t.Fatal(err)
+				}
+				if err := dropMergeScopeAcks(db, prefix, contract.PublishingHostRecord{CommandId: new("fixture")}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writer, err := openJournal(filepath.Join(journalDir(db), "journal.sqlite"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer writer.Close()
+				start := make(chan struct{})
+				done := make(chan error, 2)
+				go func() {
+					<-start
+					done <- dropMergeScopeAcks(db, prefix, contract.PublishingHostRecord{CommandId: new("fixture")})
+				}()
+				go func() { <-start; done <- journalOnce(writer, replacementKey, replacement, route, "") }()
+				close(start)
+				for range 2 {
+					if err := <-done; err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var requests, queued int
+			if err := db.QueryRow(`SELECT
+				(SELECT count(*) FROM delegation_requests WHERE id=?),
+				(SELECT count(*) FROM outbox WHERE route=? AND body=?)`, replacementKey, route, replacement).Scan(&requests, &queued); err != nil {
+				t.Fatal(err)
+			}
+			if requests != queued || mode == "at delete boundary" && queued != 1 {
+				t.Fatalf("new preflight orphaned: %d reply destinations, %d pending deliveries", requests, queued)
+			}
+			if err := db.QueryRow(`SELECT
+				(SELECT count(*) FROM delegation_requests WHERE id=?),
+				(SELECT count(*) FROM outbox WHERE route=? AND body=?)`, oldKey, route, old).Scan(&requests, &queued); err != nil {
+				t.Fatal(err)
+			}
+			if requests != 0 || queued != 0 {
+				t.Fatalf("earlier preflight retained: %d reply destinations, %d pending deliveries", requests, queued)
+			}
+		})
+	}
+}
+
+func TestMergePreflightCleansQueuedLegacyAcknowledgment(t *testing.T) {
+	db := journal(t)
+	defer db.Close()
+
+	ctx := forgeContext{
+		HostId: "fixture-host", CommandId: "fixture-command", ProjectId: "fixture-project", ExecutionId: "fixture-execution",
+		Journal: filepath.Join(journalDir(db), "journal.sqlite"),
+	}
+	ref := contract.RepoRef{Provider: "gitlab", Host: "gitlab.example.test", Slug: "invented/repo"}
+	pr := pubView{Number: 7, HeadRefName: "fleet/invented", BaseRefName: "main", HeadRefOid: strings.Repeat("a", 40)}
+	record := contract.PublishingHostRecord{
+		HostId: ctx.HostId, CommandId: &ctx.CommandId, ProjectId: &ctx.ProjectId, ExecutionId: &ctx.ExecutionId,
+		Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, Kind: "merge_request", Branch: pr.HeadRefName,
+		BaseBranch: &pr.BaseRefName, HeadSha: pr.HeadRefOid, Number: pr.Number, RequestId: new("invented-request"),
+		Action: new(contract.ForgeMergeScopeCheck), Result: json.RawMessage(`{"observedAt":"2026-12-18T00:00:00Z"}`),
+	}
+	route := contract.RoutePublishingRecord.Path
+	insert := func(rec contract.PublishingHostRecord, route string) (string, string) {
+		t.Helper()
+		key := "pub:" + str0(rec.CommandId) + ":" + newID()
+		rec.AgentToolKey = &key
+		body := enc(rec)
+		if err := journalOnce(db, key, body, route, ""); err != nil {
+			t.Fatal(err)
+		}
+		return key, body
+	}
+	oldKey, oldBody := insert(record, route)
+	sameRepo := record
+	sameRepo.Repo = "INVENTED/REPO"
+	oldCasedKey, oldCasedBody := insert(sameRepo, route)
+	controls := []struct {
+		name, route string
+		edit        func(*contract.PublishingHostRecord)
+	}{
+		{"different command", route, func(r *contract.PublishingHostRecord) { r.CommandId = new("fixture-command-other") }},
+		{"different action", route, func(r *contract.PublishingHostRecord) { r.Action = new("record_code_review") }},
+		{"different request", route, func(r *contract.PublishingHostRecord) { r.RequestId = new("other-request") }},
+		{"different exact head", route, func(r *contract.PublishingHostRecord) { r.HeadSha = strings.Repeat("b", 40) }},
+		{"different change number", route, func(r *contract.PublishingHostRecord) { r.Number++ }},
+		{"different base", route, func(r *contract.PublishingHostRecord) { r.BaseBranch = new("stable") }},
+		{"different repository", route, func(r *contract.PublishingHostRecord) { r.Repo = "invented/other" }},
+		{"different route", contract.RouteReceipts.Path, func(*contract.PublishingHostRecord) {}},
+	}
+	type queued struct{ name, key, route, body string }
+	var survivors []queued
+	for _, control := range controls {
+		rec := record
+		control.edit(&rec)
+		key, body := insert(rec, control.route)
+		survivors = append(survivors, queued{control.name, key, control.route, body})
+	}
+	previousWait := mergeScopeAckWaitSeconds
+	mergeScopeAckWaitSeconds = 0
+	defer func() { mergeScopeAckWaitSeconds = previousWait }()
+	if _, cause := journalPublishingAck(ctx, ref, gitlabAdapter{}, contract.ForgeMergeScopeCheck, pr, *record.RequestId, nil, nil); !strings.Contains(cause, "no coordinator acknowledgment") {
+		t.Fatalf("replacement could not queue: %s", cause)
+	}
+	check := func(row queued, want int) {
+		t.Helper()
+		var replies, deliveries int
+		if err := db.QueryRow(`SELECT (SELECT count(*) FROM delegation_requests WHERE id=?),
+			(SELECT count(*) FROM outbox WHERE route=? AND body=?)`, row.key, row.route, row.body).Scan(&replies, &deliveries); err != nil ||
+			replies != want || deliveries != want {
+			t.Fatalf("%s: acknowledgments=%d deliveries=%d, want %d each: %v", row.name, replies, deliveries, want, err)
+		}
+	}
+	check(queued{"abandoned pre-upgrade request", oldKey, route, oldBody}, 0)
+	check(queued{"same repository identity", oldCasedKey, route, oldCasedBody}, 0)
+	for _, row := range survivors {
+		check(row, 1)
+	}
+	if n := count(db, "outbox"); n != len(survivors)+1 {
+		t.Fatalf("pending deliveries = %d, want controls and one current preflight", n)
+	}
 }
