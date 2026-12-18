@@ -690,11 +690,15 @@ func (q *Queries) DispLatestReconciliation(ctx context.Context) ([]byte, error) 
 }
 
 const dispLockExecutionTask = `-- name: DispLockExecutionTask :exec
-SELECT 1 FROM task WHERE id=(SELECT coalesce(e.task_id,s.task_id) FROM execution e LEFT JOIN session s ON s.id=e.session_id WHERE e.id=$1)
+SELECT 1 FROM task WHERE id=(SELECT coalesce(e.task_id,
+ CASE WHEN nullif(e.data->>'pipelineRunId','') IS NULL THEN coalesce(e.review_task_id,nullif(s.payload->>'deliveryId','')) END,
+ s.task_id)
+ FROM execution e LEFT JOIN session s ON s.id=e.session_id WHERE e.id=$1)
 FOR NO KEY UPDATE
 `
 
-// Execution writers lock the task before the execution.
+// Execution writers lock the task before the execution. Review attribution of a native pipeline step
+// is not an ordinary task-start binding. The pipeline owns the primary-task gate for its prepared command.
 func (q *Queries) DispLockExecutionTask(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, dispLockExecutionTask, id)
 	return err
@@ -960,6 +964,42 @@ func (q *Queries) DispMarkObservation(ctx context.Context, arg DispMarkObservati
 	return task_id, err
 }
 
+const dispMarkPausedStarts = `-- name: DispMarkPausedStarts :exec
+WITH linked AS (
+ SELECT id FROM execution WHERE task_id=$1::text AND state='preparing' AND host_id IS NOT NULL
+ UNION
+ SELECT id FROM execution WHERE task_id IS NULL AND review_task_id=$1::text
+   AND state='preparing' AND host_id IS NOT NULL
+ UNION
+ SELECT e.id FROM session s JOIN execution e ON e.session_id=s.id
+ WHERE s.task_id=$1::text AND e.task_id IS NULL AND e.review_task_id IS NULL
+   AND e.state='preparing' AND e.host_id IS NOT NULL AND nullif(s.payload->>'deliveryId','') IS NULL
+ UNION
+ -- Legacy placements without a typed task binding: inspect only placed preparing rows.
+ SELECT e.id FROM execution e JOIN session s ON s.id=e.session_id
+ WHERE e.task_id IS NULL AND e.review_task_id IS NULL AND e.state='preparing' AND e.host_id IS NOT NULL
+   AND nullif(s.payload->>'deliveryId','')=$1::text
+)
+UPDATE execution e SET data=e.data||'{"pausedBeforeHandoff":true}'::jsonb
+FROM linked
+WHERE e.id=linked.id AND e.kind='agent_run' AND e.state='preparing' AND e.host_id IS NOT NULL
+  -- A native pipeline command owns the separate Prepared ledger (preparePipelineCommand).
+  AND nullif(e.data->>'pipelineRunId','') IS NULL
+  AND e.tombstoned_at IS NULL AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
+  AND e.data->>'pausedBeforeHandoff' IS DISTINCT FROM 'true'
+  AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.host_id=e.host_id
+              AND c.kind='start' AND c.status='pending' AND c.handed_out IS FALSE)
+  AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind IN ('start','script')
+                  AND (c.handed_out IS DISTINCT FROM false OR c.status NOT IN ('pending','stopped')))
+`
+
+// The caller holds the task lock. Keep the fence even if the task resumes before dispatch can take back the start.
+// Commands can be projectless. Only write executions bound to this exact task with proven unhanded start history.
+func (q *Queries) DispMarkPausedStarts(ctx context.Context, taskID string) error {
+	_, err := q.db.Exec(ctx, dispMarkPausedStarts, taskID)
+	return err
+}
+
 const dispMemoryEstimates = `-- name: DispMemoryEstimates :many
 SELECT coalesce(project_id, '')::text AS project_id,
        percentile_disc($1::float8) WITHIN GROUP (ORDER BY peak_memory_bytes)::bigint AS peak_bytes,
@@ -1099,7 +1139,11 @@ func (q *Queries) DispOrphanStep(ctx context.Context, id string) (bool, error) {
 const dispPendingSessions = `-- name: DispPendingSessions :many
 
 SELECT DISTINCT sid::text FROM (
- SELECT session_id AS sid FROM queued_message WHERE state='queued'
+ SELECT m.session_id AS sid FROM queued_message m
+ LEFT JOIN session s ON s.id=m.session_id
+ LEFT JOIN task t ON t.id=coalesce(nullif(s.payload->>'deliveryId',''),s.task_id)
+ WHERE m.state='queued' AND (t.state IS DISTINCT FROM 'paused'
+  OR m.sent_by IS NOT DISTINCT FROM 'Fleet' OR coalesce(m.source,'') NOT IN ('','agent','web','telegram'))
  UNION ALL
  SELECT session_id AS sid FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' AND session_id IS NOT NULL
 ) x WHERE coalesce(sid,'')<>''
@@ -1883,4 +1927,26 @@ func (q *Queries) HostsDraining(ctx context.Context, secs float64) ([]HostsDrain
 		return nil, err
 	}
 	return items, nil
+}
+
+const taskStartPauseBlocked = `-- name: TaskStartPauseBlocked :one
+WITH bound AS MATERIALIZED (
+ SELECT t.id FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ JOIN task t ON t.id=coalesce(e.task_id,e.review_task_id,
+                              nullif(s.payload->>'deliveryId',''),s.task_id)
+ WHERE e.id=$1::text AND e.kind='agent_run'
+   AND nullif(e.data->>'pipelineRunId','') IS NULL
+)
+SELECT (EXISTS (SELECT 1 FROM bound) AND NOT EXISTS (
+ SELECT 1 FROM task t JOIN bound b ON b.id=t.id WHERE t.state<>'paused'
+ FOR SHARE OF t SKIP LOCKED))::boolean
+`
+
+// Ordinary starts lock the task before the execution; a concurrent task writer defers the start.
+// Native pipeline steps use their own primary-task check and command ledger.
+func (q *Queries) TaskStartPauseBlocked(ctx context.Context, executionID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskStartPauseBlocked, executionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

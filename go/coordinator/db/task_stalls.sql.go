@@ -496,6 +496,7 @@ WITH signals AS (
     -- run with no event past the silent limit is a silent stall. A live run no longer hides its task.
     SELECT ax.id,
       CASE WHEN ax.state='preparing' AND ax.host_id IS NOT NULL AND placed.at IS NOT NULL AND last_ev.at IS NULL
+             AND ax.data->>'pausedBeforeHandoff' IS DISTINCT FROM 'true'
              AND GREATEST(placed.at, $3::timestamptz) <= $2::timestamptz - make_interval(secs => $4::float8) THEN 'handoff'
            WHEN ax.state='cancelled' AND ax.observation='confirmed' AND ax.data->>'automaticStop'='handoff-limit'
              AND last_ev.at IS NULL THEN 'handoff'
@@ -518,7 +519,7 @@ WITH signals AS (
       CASE WHEN ax.data->>'handoffPlacedAt' ~ '^[0-9]{1,15}$'
         THEN to_timestamp((ax.data->>'handoffPlacedAt')::float8 / 1000) END,
       LEAST(c.updated_at, $3::timestamptz)) AS at, c.handed_out FROM command c
-      WHERE c.execution_id=ax.id AND c.kind='start' AND c.host_id IS NOT NULL ORDER BY c.seq LIMIT 1) placed ON true
+      WHERE c.execution_id=ax.id AND c.kind='start' AND c.host_id IS NOT NULL ORDER BY c.seq DESC LIMIT 1) placed ON true
     LEFT JOIN LATERAL (SELECT ev.updated_at AS at FROM event ev
       WHERE ev.execution_id=ax.id ORDER BY ev.seq DESC LIMIT 1) last_ev ON true
     WHERE ax.task_id=t.id AND ax.kind='agent_run' AND ax.tombstoned_at IS NULL

@@ -61,18 +61,52 @@ func (a *App) refusedBinding(q *Request, e *dispatchExecution, k *dispatchContex
 	return "", nil
 }
 
-// replaceUnhandedStart takes the placed run back to the queue when the project changed or its subscription is no longer
-// usable, and the start was never handed out. It reports whether the run is queued again; the caller places it in the same transaction.
+// replaceUnhandedStart takes back a start that was never handed out when its task paused, project changed or subscription
+// became unusable. A pause commits the resource release before a normal queued pass can place the same execution again.
+// For the existing project and subscription replacements, it reports whether the caller should place it inline.
 func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (bool, error) {
+	e, err := executionGetAs[dispatchExecution](q, id)
+	if err != nil {
+		return false, err
+	}
+	// Taking back a paused start can restore session handoff and workspace state.
+	// Do not wait for a session writer under DISPATCH.
+	if e.SessionID != "" {
+		busy, err := trySessionLock(q, e.SessionID)
+		if err != nil || busy {
+			return false, err
+		}
+	}
 	if err := lockExecutionTask(q, id); err != nil { // the task row first, then the execution row: stop's order
 		return false, err
 	}
 	if err := q.db().DispExecLock(q.ctx(), id); err != nil { // a stop or a hand-out in flight wins the row first
 		return false, err
 	}
-	e, err := executionGetAs[dispatchExecution](q, id)
+	e, err = executionGetAs[dispatchExecution](q, id)
 	if err != nil {
 		return false, err
+	}
+	if e.HostID != nil && e.State == "preparing" && !isTrue(e.StopRequested) && deref(e.PipelineRunID) == "" {
+		paused := e.PausedBeforeHandoff
+		if !paused {
+			// Existing paused tasks can have an old placement without a fence.
+			paused, err = q.db().TaskStartPauseBlocked(q.ctx(), id)
+			if err != nil {
+				return false, err
+			}
+		}
+		if paused {
+			s, err := dispatchSessionByID(q, e.SessionID)
+			if err != nil {
+				return false, err
+			}
+			back, err := takeBackUnhandedPlacement(q, &e, &s, "task paused before hand-out")
+			if back && err == nil {
+				wakeDispatchAfter(q)
+			}
+			return false, err
+		}
 	}
 	// A start no host has taken goes back to the queue when the project changed (start_project.go, T-FLT-1132).
 	if back, err := takeBackStaleStart(q, &e); err != nil || back {
@@ -117,6 +151,7 @@ func requeueStart(q *Request, e *dispatchExecution, placed resolvedAccount, reas
 		e.rest["loanProbedModels"] = json.RawMessage("true")
 	}
 	e.HostID, e.EffectiveAccount, e.HandoffPlacedAt = nil, nil, 0
+	e.PausedBeforeHandoff = false
 	delete(e.rest, "effectiveAccount")
 	if err := executionPut(q, e); err != nil {
 		return err

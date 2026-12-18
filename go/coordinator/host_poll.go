@@ -971,6 +971,7 @@ func (p *preparedCommands) keep(host string, entries map[string]pollPreparedEntr
 
 // pollExecutionView: the fields of a command's execution the poll reads.
 type pollExecutionView struct {
+	PausedBeforeHandoff bool            `json:"pausedBeforeHandoff"`
 	CheckoutPreparation bool            `json:"checkoutPreparation"`
 	AutomaticStop       string          `json:"automaticStop"`
 	ReviewReplan        bool            `json:"reviewReplan"`
@@ -1128,6 +1129,11 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	}
 	var automaticDeadline time.Time
 	if cv.Kind == "start" {
+		if !isTrue(cv.HandedOut) {
+			if blocked, err := wq.db().TaskStartPauseBlocked(wq.ctx(), cv.ExecutionID); err != nil || blocked {
+				return nil, err
+			}
+		}
 		allowed, deadline, err := taskAutomaticStartAllowed(wq, cv.ExecutionID)
 		if err != nil || !allowed {
 			return nil, err
@@ -1173,6 +1179,9 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		return nil, err
 	}
 	ev := agentView[pollExecutionView](e)
+	if cv.Kind == "start" && !isTrue(cv.HandedOut) && ev.PausedBeforeHandoff {
+		return nil, nil // Pause followed by Resume still requires a new placement.
+	}
 	if missingCapability != "" {
 		return nil, setStartHandoutWait(wq, cv, handoffStall, "The host lacks executor capability "+missingCapability+".")
 	}

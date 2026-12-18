@@ -403,6 +403,16 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if changed != 1 {
 		return "", fail(409, "Task state changed concurrently")
 	}
+	if trigger == "pause" || trigger == "hold" || trigger == "resume" || trigger == "release" {
+		// The task update and first handout serialize on the task row. Fence the old placement now;
+		// dispatch restores session state under its normal session-before-task lock order.
+		// Resume/Release also fence a placement held by a pause predating this code.
+		if err := unscopedNoVal(q, func() error {
+			return q.db().DispMarkPausedStarts(q.ctx(), id)
+		}); err != nil {
+			return "", err
+		}
+	}
 	if trigger == "operator_fail" {
 		if err := recordTaskFailure(q, t, reason); err != nil {
 			return "", err
@@ -464,6 +474,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		wakeDispatchAfter(q)
 		err = wakeTask(q, id)
 	case "pause", "hold":
+		wakeDispatchAfter(q)
 		err = wakeTask(q, id)
 	}
 	return to, err
