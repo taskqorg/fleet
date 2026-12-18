@@ -1409,6 +1409,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 		return out, nil
 	}
+	if err := bindProgressReviewRetry(q, r); err != nil {
+		return none, err
+	}
 	// A preset (presets.go) gives the role or profile, access, branch and starter; explicit fields win over it.
 	var pre *preset
 	if id := deref(r.Preset); id != "" {

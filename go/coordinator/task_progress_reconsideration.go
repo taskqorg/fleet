@@ -30,6 +30,46 @@ type progressReconsideration struct {
 	Binding progressObservationPending `json:"binding"`
 }
 
+func progressReviewWakeID(project, caller, requestID string) string {
+	return "progress-review:" + frameHash([]any{project, caller, requestID})
+}
+
+func progressBindingFor(taskID, project, writer string, pr db.TaskLatestPublishedPRRow) progressObservationPending {
+	return progressObservationPending{TaskID: taskID, Project: project, Provider: pr.Provider, Host: pr.Host, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Head: strings.ToLower(pr.HeadSha), Writer: writer}
+}
+
+// A managed retry after a budget refusal has no committed tool receipt. It must
+// keep the identity of the retained request even though it starts in the API.
+func bindProgressReviewRetry(q *Request, r *contract.SessionStartRequest) error {
+	caller := deref(r.CallerExecutionId)
+	if q.host == nil || q.person == nil || q.agentRunProject == "" || caller == "" || q.agent != "execution:"+caller {
+		return nil
+	}
+	w, err := q.db().TaskWakeGet(q.ctx(), progressReviewWakeID(q.agentRunProject, caller, deref(r.RequestId)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	p, _, err := progressReconsiderationRecord(q, w)
+	if err != nil {
+		return err
+	}
+	if string(jsonNorm(p.Request.Body)) != string(jsonNorm(q.body)) || p.Request.Director != q.person.Email {
+		return fail(409, "Review request identity changed")
+	}
+	status, err := checkRetainedProgressReview(q, p, r)
+	if err != nil {
+		return err
+	}
+	if status != "" {
+		return fail(409, status)
+	}
+	bindRetainedProgressReview(q, p)
+	return nil
+}
+
 // retainProgressReconsideration is called after an authenticated managed
 // session_start failed only because the eligible exact review lacked a fresh
 // observation. Its parked task wake cannot run until a later poll arms it.
@@ -59,7 +99,7 @@ func retainProgressReconsideration(q *Request, p progressObservationPending) err
 	reviewer := agentSession{ProjectID: p.Project, ReviewTaskID: p.TaskID, ReviewHead: p.Head, Role: "reviewer", CreatedBySessionID: p.Writer}
 	progress, err := taskProgressReviewAdmission(q, &reviewer, task)
 	var still *progressObservationPending
-	freshNow := err == nil && progress != nil && progress.Kind == "review" && strings.EqualFold(progress.Head, p.Head)
+	freshNow := err == nil && progress.matchesReview(p)
 	if !freshNow && !errors.As(err, &still) {
 		if err != nil {
 			return err
@@ -69,7 +109,7 @@ func retainProgressReconsideration(q *Request, p progressObservationPending) err
 	if !freshNow && *still != p {
 		return nil
 	}
-	key := "progress-review:" + frameHash([]any{p.Project, deref(request.CallerExecutionId), deref(request.RequestId)})
+	key := progressReviewWakeID(p.Project, deref(request.CallerExecutionId), deref(request.RequestId))
 	existing, err := q.db().TaskWakeGet(q.ctx(), key)
 	if err == nil {
 		old, err := q.db().TaskProgressReconsiderationAudit(q.ctx(), deref(existing.CursorID))
@@ -226,6 +266,37 @@ func evaluateProgressReconsideration(q *Request, w db.TaskWake) (string, error) 
 		}
 		return "", err
 	}
+	var req contract.SessionStartRequest
+	if json.Unmarshal(p.Request.Body, &req) != nil {
+		return "progress reconsideration blocked: invalid request", nil
+	}
+	if status, err := checkRetainedProgressReview(q, p, &req); status != "" {
+		return status, nil
+	} else if err != nil {
+		return "", err
+	}
+	bindRetainedProgressReview(q, p)
+	q.body = p.Request.Body
+	reply, err := sessionStart(q, &req)
+	if err != nil {
+		return "", err
+	}
+	executionID, _ := jsonText(reply.ExecutionId)
+	if executionID == "" {
+		return "", fail(409, "The retained progress request did not admit a reviewer")
+	}
+	if err := audit(q, "task:"+p.Binding.TaskID, "run-budget-progress-reconsidered", nil, struct{ Wake, Head, Execution string }{w.ID, p.Binding.Head, executionID}, auditExtra{ProjectID: &p.Binding.Project, Reason: "Original authenticated review request resumed after fresh observation"}); err != nil {
+		return "", err
+	}
+	if err := problemClose(q, progressObservationCause(p.Binding.TaskID, w.ID)); err != nil {
+		return "", err
+	}
+	return "progress review admitted", nil
+}
+
+// A retained review must qualify for progress before either entry point can start it.
+// A personal approval still follows its own reply wake.
+func checkRetainedProgressReview(q *Request, p progressReconsideration, req *contract.SessionStartRequest) (string, error) {
 	if err := q.db().TaskLifecycleLock(q.ctx(), p.Binding.TaskID); err != nil {
 		return "", err
 	}
@@ -241,14 +312,10 @@ func evaluateProgressReconsideration(q *Request, w db.TaskWake) (string, error) 
 	} else if blocked {
 		return "progress reconsideration blocked: dependency", nil
 	}
-	var req contract.SessionStartRequest
-	if json.Unmarshal(p.Request.Body, &req) != nil {
-		return "progress reconsideration blocked: invalid request", nil
-	}
-	if err := checkBudgetReviewRequester(q, task, p.Request, &req); err != nil {
+	if err := checkBudgetReviewRequester(q, task, p.Request, req); err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code < 500 {
-			return "progress reconsideration blocked: requester authority changed", nil
+			return "progress reconsideration blocked: requester authority changed", err
 		}
 		return "", err
 	}
@@ -256,6 +323,9 @@ func evaluateProgressReconsideration(q *Request, w db.TaskWake) (string, error) 
 	budget, err := taskRunBudgetAdmission(q, &s, task, false)
 	var pending *progressObservationPending
 	if errors.As(err, &pending) {
+		if *pending != p.Binding {
+			return "progress reconsideration blocked: eligibility changed", nil
+		}
 		return "progress observation pending", nil
 	}
 	if err != nil {
@@ -265,28 +335,14 @@ func evaluateProgressReconsideration(q *Request, w db.TaskWake) (string, error) 
 		}
 		return "", err
 	}
-	if budget == nil || budget.progress == nil || budget.progress.Kind != "review" || !strings.EqualFold(budget.progress.Head, p.Binding.Head) {
+	if budget == nil || !budget.progress.matchesReview(p.Binding) {
 		return "progress reconsideration blocked: eligibility changed", nil
 	}
-	// Resume the authenticated request only after revalidating its current principal
-	// and the exact source-backed head. This is progress admission, not approval.
-	q.budgetReview = &budgetReviewContinuation{budgetReviewRequest: p.Request, TaskID: task.ID, Progress: true}
-	q.body = p.Request.Body
-	reply, err := sessionStart(q, &req)
-	if err != nil {
-		return "", err
-	}
-	executionID, _ := jsonText(reply.ExecutionId)
-	if executionID == "" {
-		return "", fail(409, "The retained progress request did not admit a reviewer")
-	}
-	if err := audit(q, "task:"+task.ID, "run-budget-progress-reconsidered", nil, struct{ Wake, Head, Execution string }{w.ID, p.Binding.Head, executionID}, auditExtra{ProjectID: task.ProjectID, Reason: "Original authenticated review request resumed after fresh observation"}); err != nil {
-		return "", err
-	}
-	if err := problemClose(q, progressObservationCause(task.ID, w.ID)); err != nil {
-		return "", err
-	}
-	return "progress review admitted", nil
+	return "", nil
+}
+
+func bindRetainedProgressReview(q *Request, p progressReconsideration) {
+	q.budgetReview = &budgetReviewContinuation{budgetReviewRequest: p.Request, TaskID: p.Binding.TaskID, Progress: &p.Binding}
 }
 
 // A timeout escalates an unverified source to operations and leaves the
