@@ -156,3 +156,15 @@ func abandonedAgentRun(kind db.ExecutionKind, state db.ExecutionState, observati
 	return kind == db.ExecutionKindAgentRun && state == db.ExecutionStateFailed &&
 		observation == db.ObservationUnconfirmed && deref(problem) == "unknown:abandoned"
 }
+
+// executionSiteCallMerge: the hub's record of a site_call joins the row the gateway's spool line wrote first; a known
+// outcome sets the row's state (agent_hub_mcp.go, docs/designs/fleet-project-access.md#outside-agent-site-operations).
+func executionSiteCallMerge(q *Request, p db.HubSiteCallMergeParams) (int64, error) {
+	return q.db().HubSiteCallMerge(q.ctx(), p)
+}
+
+// executionSiteCallGatewayLine: the gateway's spool line joins the site_call row the hub wrote first; a known outcome
+// sets the row's state (connection_ingest.go).
+func executionSiteCallGatewayLine(q *Request, p db.HubSiteCallGatewayLineParams) (int64, error) {
+	return q.db().HubSiteCallGatewayLine(q.ctx(), p)
+}

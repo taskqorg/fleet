@@ -489,7 +489,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	if err == nil && !inserted && site {
 		// The hub's record came first: this line's key accounting runs once, when it marks that record.
 		outcome, _ := siteOutcomeSplit(data)
-		n, err := q.db().HubSiteCallGatewayLine(q.ctx(), db.HubSiteCallGatewayLineParams{Outcome: outcome, State: db.ExecutionState(state), ID: id})
+		n, err := executionSiteCallGatewayLine(q, db.HubSiteCallGatewayLineParams{Outcome: outcome, State: db.ExecutionState(state), ID: id})
 		if err != nil || n == 0 {
 			return true, err
 		}
