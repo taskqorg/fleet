@@ -1,0 +1,1 @@
+ALTER TABLE required_reservation_intent ADD COLUMN initiation_started_at timestamptz;

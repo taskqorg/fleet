@@ -1,0 +1,172 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"fleet/coordinator/db"
+)
+
+// requiredReservationIntent is a prototype receipt for all project-bound
+// reservation roles. It is not an acceptance proof or an upload completion.
+type requiredReservationIntent struct {
+	ArtifactID         string `json:"artifactId"`
+	ExecutionID        string `json:"executionId"`
+	ProjectID          string `json:"projectId"`
+	Name               string `json:"name"`
+	Hash               string `json:"hash"`
+	Size               int64  `json:"size"`
+	MediaType          string `json:"mediaType"`
+	Scope              string `json:"scope"`
+	Role               string `json:"role"`
+	Required           bool   `json:"required"`
+	DerivedFrom        string `json:"derivedFrom,omitempty"`
+	PreviousArtifactID string `json:"previousArtifactId,omitempty"`
+}
+
+// registerRequiredReservationIntent stores an immutable idempotent receipt in
+// the caller's transaction. Caller must authorize the host and execution and
+// commit before any network call; this helper does not do either.
+func registerRequiredReservationIntent(q *Request, in requiredReservationIntent) (bool, error) {
+	if in.ArtifactID == "" || in.ExecutionID == "" || in.ProjectID == "" || in.Name == "" || in.Hash == "" || in.Size < 0 || in.MediaType == "" || in.Scope == "" || in.Role == "" {
+		return false, fmt.Errorf("invalid required reservation intent")
+	}
+	identity, err := json.Marshal(in)
+	if err != nil {
+		return false, err
+	}
+	// A task-bound new reservation and task acceptance share the task lock.
+	// Recheck binding under the execution lock before trusting that fence.
+	taskID, err := q.db().ReservationExecutionTask(q.ctx(), in.ExecutionID)
+	if err != nil {
+		return false, err
+	}
+	if taskID != nil {
+		if err := q.db().TaskLifecycleLock(q.ctx(), *taskID); err != nil {
+			return false, err
+		}
+		current, err := q.db().ReservationExecutionTaskLock(q.ctx(), in.ExecutionID)
+		if err != nil {
+			return false, err
+		}
+		if current == nil || *current != *taskID {
+			return false, fail(409, "Execution task binding changed")
+		}
+		accepted, err := q.db().ReservationTaskAccepted(q.ctx(), *taskID)
+		if err != nil {
+			return false, err
+		}
+		if accepted {
+			same, err := q.db().RequiredReservationIntentSame(q.ctx(), db.RequiredReservationIntentSameParams{ArtifactID: in.ArtifactID, ExecutionID: in.ExecutionID, ProjectID: in.ProjectID, Identity: identity})
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && (same == nil || !*same) {
+				return false, fail(409, "Task has already accepted its result")
+			}
+			if err != nil {
+				return false, err
+			}
+			return false, nil
+		}
+	} else {
+		// Keep a taskless registration serialized with a concurrent attribution.
+		// If attribution won before the row lock, retry under task-before-execution order.
+		current, err := q.db().ReservationExecutionTaskLock(q.ctx(), in.ExecutionID)
+		if err != nil {
+			return false, err
+		}
+		if current != nil {
+			return false, fail(409, "Execution task binding changed; retry reservation")
+		}
+	}
+	n, err := q.db().RequiredReservationIntentPut(q.ctx(), db.RequiredReservationIntentPutParams{ArtifactID: in.ArtifactID, ExecutionID: in.ExecutionID, ProjectID: in.ProjectID, Identity: identity})
+	if err != nil {
+		return false, err
+	}
+	if n == 1 {
+		return true, nil
+	}
+	same, err := q.db().RequiredReservationIntentSame(q.ctx(), db.RequiredReservationIntentSameParams{ArtifactID: in.ArtifactID, ExecutionID: in.ExecutionID, ProjectID: in.ProjectID, Identity: identity})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("reservation intent unavailable")
+	}
+	if err != nil {
+		return false, err
+	}
+	if same == nil || !*same {
+		return false, fail(409, "Artifact reservation identity changed")
+	}
+	return false, nil
+}
+
+// matchRequiredReservationIntent checks an existing receipt without creating one.
+// Missing receipts are legacy and remain outside the prototype's guarantee.
+func matchRequiredReservationIntent(q *Request, in requiredReservationIntent) (bool, bool, error) {
+	identity, err := json.Marshal(in)
+	if err != nil {
+		return false, false, err
+	}
+	same, err := q.db().RequiredReservationIntentSame(q.ctx(), db.RequiredReservationIntentSameParams{ArtifactID: in.ArtifactID, ExecutionID: in.ExecutionID, ProjectID: in.ProjectID, Identity: identity})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return true, same != nil && *same, nil
+}
+
+// claimReservationInitiation is held durably until the matching artifact or
+// copy is committed. An unknown network outcome deliberately retains it.
+func claimReservationInitiation(ctx context.Context, a *App, id string, fresh bool, expected *copyRow) error {
+	var unresolved bool
+	err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+		n, err := q.db().RequiredReservationIntentClaim(q.ctx(), id)
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			status, err := q.db().ReservationClaimStatusLock(q.ctx(), id)
+			if err != nil {
+				return err
+			}
+			if !status.Overdue {
+				return fail(503, "Reservation initiation is already in progress")
+			}
+			if err := problemRaise(q, "artifact-reservation", Problem{Cause: "problem:artifact-reservation:" + id, ProjectID: status.ProjectID, Text: "Artifact reservation outcome is unknown after 30 minutes. Inspect the original store request and retained upload evidence before reconciliation. Do not start another upload without proof.", Data: map[string]string{"artifactId": id, "executionId": status.ExecutionID}}); err != nil {
+				return err
+			}
+			unresolved = true
+			return nil
+		}
+		// A contender may have read the old state before a preceding claimant
+		// committed. Re-read after acquiring the claim and roll it back if stale.
+		if fresh {
+			_, err := q.db().ArtReservation(q.ctx(), id)
+			if err == nil {
+				return fail(503, "Reservation appeared; retry the existing reservation")
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		} else {
+			current, err := copyOf(q.ctx(), a, id, "")
+			if err != nil {
+				return err
+			}
+			if !expected.sameReservation(current) {
+				return fail(503, "Reservation changed; retry the existing reservation")
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if unresolved {
+		return fail(409, "Reservation outcome unknown; inspect its artifact-reservation Problem before reconciliation")
+	}
+	return nil
+}

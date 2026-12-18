@@ -1887,6 +1887,17 @@ type Reconciliation struct {
 	Seq     int64
 }
 
+type RequiredReservationIntent struct {
+	ArtifactID          string
+	ExecutionID         string
+	ProjectID           string
+	Identity            []byte
+	State               string
+	Initiating          bool
+	CreatedAt           time.Time
+	InitiationStartedAt *time.Time
+}
+
 type ResourceBuild struct {
 	ProjectID        string
 	Generation       pgtype.UUID

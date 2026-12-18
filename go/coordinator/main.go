@@ -91,6 +91,11 @@ type App struct {
 	fenceTaskPublishing func(context.Context, string) error
 
 	// Each cursor belongs to its single-flight pass.
+	reservationScanMu          sync.Mutex
+	reservationScanAt          time.Time
+	reservationScanID          string
+	reservationScanEndAt       time.Time
+	reservationScanEndID       string
 	staleDecisionCursor        passCursor
 	staleDeliveryProblemCursor passCursor
 	archiveCursor              passCursor

@@ -180,7 +180,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 			return err
 		}
 		return acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
-			policy: "stored report with a recorded gap: " + plan.detail, gap: true, gapDetail: plan.detail,
+			executionID: plan.result.id, policy: "stored report with a recorded gap: " + plan.detail, gap: true, gapDetail: plan.detail,
 			observed: gapObserved(q, plan),
 		})
 	}
@@ -191,7 +191,7 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 			return err
 		}
 		if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
-			delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", gap: true,
+			executionID: plan.result.id, delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap", gap: true,
 			gapDetail: plan.detail, observed: gapObserved(q, plan),
 		}); err != nil {
 			return err
