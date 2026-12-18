@@ -40,11 +40,12 @@ const (
 )
 
 // objectRef: table.column names an object of kind. expr is the SQL over the row when it is not the column itself (a
-// JSON path, a polymorphic scope); array: the column is a text[] of ids.
+// JSON path, a polymorphic scope). predicate restricts the matching rows after the reference lookup.
+// array means the column is a text[] of ids.
 type objectRef struct {
 	table, column, kind string
 	mode                refMode
-	expr                string
+	expr, predicate     string
 	array               bool
 }
 
@@ -150,6 +151,12 @@ var referenceMap = []objectRef{
 	{table: "artifact_copy", column: "artifact_id", kind: "artifact", mode: refOwn},
 	{table: "artifact_copy", column: "project_id", kind: "project", mode: refOwn},
 	{table: "artifact_copy", column: "upload_id", mode: refNone},
+	// A confirmed receipt is execution-owned evidence. Unresolved store effects keep the execution for reconciliation.
+	{table: "required_reservation_intent", column: "artifact_id", mode: refNone},
+	{table: "required_reservation_intent", column: "project_id", mode: refNone},
+	{table: "required_reservation_intent", column: "execution_id", kind: "execution", mode: refOwn, predicate: "state = 'confirmed' AND NOT initiating"},
+	{table: "required_reservation_intent", column: "execution_id", kind: "execution", mode: refKeep, predicate: "state <> 'confirmed' OR initiating"},
+
 	{table: "artifact_rule_confirmation", column: "project_id", kind: "project", mode: refOwn},
 	{table: "budget", column: "id", mode: refNone},
 	{table: "budget", column: "scope_id", kind: "project", mode: refOwn, expr: "(CASE WHEN scope='project' THEN scope_id END)"},
@@ -404,7 +411,7 @@ var purgeOrder = append([]string{"bot_task", "trigger_log", "trigger", "bot", "b
 	"agent_tool_receipt", "closed_delta_identity", "resource_valuation", "resource_contribution", "problem_dismissal", "bugsink_waiting_alert", "agent_gap",
 	"transport_conflict", "upload", "project_recommendation", "watch", "run_token", "account_inspection", "account_check", "account_catalogue",
 	"connection_key", "api_connection", "managed_account", "host_observation", "host", "person_setting", "message", "event",
-	"queued_message", "command", "handoff", "session_fork", "session_transition", "worker_done", "telegram_turn", "telegram_work", "session", "execution",
+	"queued_message", "command", "handoff", "session_fork", "session_transition", "worker_done", "telegram_turn", "telegram_work", "session", "required_reservation_intent", "execution",
 	"resource_work", "resource_work_scope", "task_dependency", "task_derived", "task", "entity_code", "experiment", "budget",
 	"project_write_request", "purged_hash", "artifact_rule_confirmation", "resource_project_summary", "resource_metric",
 	"resource_extreme", "resource_tool", "resource_cost", "resource_price_ref", "resource_build", "resource_repair_scope"}, deliveryTables...)
