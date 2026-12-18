@@ -711,10 +711,42 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 		return err
 	}
 
+	// Probe only decision kinds covered by external handoffs, concurrently with the
+	// same bounded provider concurrency as task wakes. Neither path holds GLOBAL.
+	candidates := map[string]bool{}
+	for _, signal := range signals {
+		if signal.TaskID != "" && (signal.StallKind == recoveryExhaustedStall || signal.StallKind == "blocked" && signal.Blocker == "incomplete") {
+			candidates[signal.TaskID] = true
+		}
+	}
+	for _, p := range open {
+		var evidence workStallEvidence
+		if p.TaskID != "" && lenientDecode(p.Data, &evidence) == nil && evidence.OwnerOnlyReason == ownerOnlyNone &&
+			(evidence.Kind == recoveryExhaustedStall || evidence.Kind == "blocked" && evidence.Blocker == "incomplete") {
+			candidates[p.TaskID] = true
+		}
+	}
+	ids := make([]string, 0, len(candidates))
+	for id := range candidates {
+		ids = append(ids, id)
+	}
+	_, refreshErrors := parallel(len(ids), cap(stallHandoffProviderSlots), func(i int) (struct{}, error) {
+		return struct{}{}, refreshStallHandoff(ctx, a, ids[i])
+	})
+	// A failed refresh can leave an older observation apparently fresh. Treat
+	// it as unavailable for that task during this pass, and preserve the error.
+	failedTasks := make(map[string]bool)
+	var failed error
+	for i, err := range refreshErrors {
+		if err != nil {
+			failedTasks[ids[i]] = true
+			failed = errors.Join(failed, fmt.Errorf("refresh handoff for task %s: %w", ids[i], err))
+		}
+	}
+
 	lock := []string{GLOBAL, DISPATCH}
 	active := make(map[string]string, len(signals))
 	ageBudget := limitPassCap
-	var failed error
 	for _, s := range signals {
 		if !s.Since.Valid {
 			continue
@@ -722,6 +754,7 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 		active[s.TaskID] = s.StallKind
 		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
 			q.limitBudget = &ageBudget
+			q.handoffRefreshFailed = failedTasks
 			return recordTaskStallSignal(q, s.TaskID, now, true)
 		}))
 	}
@@ -734,6 +767,7 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	for _, p := range open {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
 			q.limitBudget = &budget
+			q.handoffRefreshFailed = failedTasks
 			kind := active[p.TaskID]
 			return advanceWorkStall(q, now, p, kind != "" && kind == p.StallKind, system)
 		}))

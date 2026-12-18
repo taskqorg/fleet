@@ -6112,3 +6112,41 @@ func TestP3980DeliveryObservationAge(t *testing.T) {
 		})
 	}
 }
+
+// An owner answer alone does not establish a verified active external handoff.
+func TestExpiredRecoveryDoesNotInferHandoffFromOldAnswer(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		name, answer string
+	}{{"handoff", "Finish outside Fleet"}, {"other answer", "Cancel"}, {"no answer", ""}} {
+		id := newID()
+		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by)
+			VALUES($1,$1,$2,'waiting','awaiting result',$3)`, id, project, testOwnerEmail)
+		if tc.answer != "" {
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,asked_by,asked_at,text,data,options,state,answer,answered_by,answered_at,addressed_to,updated_at,class)
+				VALUES($1,'operator_decision',$2,$3,'fleet',now(),'Invented run budget decision','{"escalation":"authority"}','["Finish outside Fleet","Cancel"]','answered',$4,$5,now(),$5,now(),'owner_decision')`,
+				newID(), project, id, tc.answer, testOwnerEmail)
+		}
+		var reason string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			task, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			reason, _, err = settleExpiredRecovery(q, now, now.Add(-time.Minute), task, db.TaskAcceptanceExecutionRow{}, "Invented lease expiry")
+			return err
+		}); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var open int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1`,
+			taskRecoveryCause(id, recoveryExhaustedStall)).Scan(&open); err != nil {
+			t.Fatal(err)
+		}
+		if reason == "handed off outside Fleet" || open != 1 {
+			t.Fatalf("%s: reason %q, open recovery_exhausted Problems %d (a genuine recovery choice must still route)", tc.name, reason, open)
+		}
+	}
+}
