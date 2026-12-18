@@ -103,6 +103,7 @@ type workerControlResp struct {
 }
 
 type workerExit struct {
+	CommandID           string                             `json:"commandId,omitempty"`
 	WorktreeObservation *contract.WorktreeObservation      `json:"worktreeObservation,omitempty"`
 	Status              string                             `json:"status"`
 	QuotaRejected       bool                               `json:"quotaRejected,omitempty"`
@@ -1185,6 +1186,7 @@ func runWorker(args []string) error {
 	}
 	l.seq++
 	ex := workerExit{
+		CommandID:           spec.CommandId,
 		Status:              status,
 		QuotaRejected:       quotaStopped,
 		ExitCode:            code,
@@ -1427,6 +1429,16 @@ func workerStop(sock, cid string) error {
 		return err
 	}
 	return nil
+}
+
+// A detached worker can commit its exit before its stop control reply reaches
+// the executor. Keep that stop open for normal exit settlement only with
+// positive proof from this worker; an unconfirmed exit cannot prove a stop.
+func workerStoppedOnDisk(workerDir, commandID string) bool {
+	exit, found, err := readWorkerExit(workerDir)
+	return err == nil && found && commandID != "" && exit.CommandID == commandID &&
+		exit.Status == "stopped" && exit.Stopped &&
+		!exit.CleanupUnknown && !exit.ProcessesUnresolved && !exit.TimedOut && !exit.QuotaRejected
 }
 
 func workerSteer(sock, cid, text string) bool {
@@ -1745,7 +1757,10 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 		if l.trial != nil {
 			removeTrial(l.trial[0], l.trial[1])
 		}
-		return true, e.finishClosed(l.command, "failed", l.native, ex.Seq, closed, ex.failureReason())
+		if err := e.finishClosed(l.command, "failed", l.native, ex.Seq, closed, ex.failureReason()); err != nil {
+			return false, err
+		}
+		return e.finishWorkerStops(execution, l)
 	}
 	e.workerDiagnostics(dir, execution, l.command, ex.Seq+1)
 	if personalAgentRun(l.command) {
@@ -1786,7 +1801,7 @@ func (e *executor) finishWorkerStops(execution string, l *live) (bool, error) {
 	}
 	rs.Close()
 	st := "stopped"
-	if l.cleanupUnknown {
+	if l.cleanupUnknown || (l.workerExit != nil && l.workerExit.ProcessesUnresolved) {
 		st = "unknown"
 	}
 	for _, b := range bodies {

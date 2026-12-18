@@ -82,6 +82,8 @@ Host moves start fresh with the retained handoff. Check native identity against 
 
 The executor drains native turn output and closes owned processes before reporting the outcome. A final native result on a plain-stdout harness (Claude) states the harness outcome and starts the shutdown grace. A leader that exits by itself keeps its own exit status. A leader still alive when the grace ends is ended by the executor with its owned processes, and the run then reports the outcome its result stated: completed after a success result, failed after an error result. The outcome is unknown only when that teardown or the stream drain is unconfirmed.
 
+An unscoped detached worker can finish before its stop reply arrives. When a stop reply fails, the executor uses that worker's recorded exit when it identifies the original launch command and confirms a stop and complete cleanup. The stop receipt then settles with the run. A missing or unconfirmed exit leaves the failed stop reply unknown.
+
 | Leader after the final result | Teardown | Reported outcome |
 |---|---|---|
 | Exits by itself | none | its own exit status |
