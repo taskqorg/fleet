@@ -981,6 +981,7 @@ type dispatchExecution struct {
 	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
 	ID                    string               `json:"id"`
 	TaskID                *string              `json:"taskId,omitempty"`
+	SiteTargetID          string               `json:"siteTargetId,omitempty"` // frozen at queue time (runSiteTarget)
 	SessionID             string               `json:"sessionId,omitempty"`
 	ParentExecutionID     *string              `json:"parentExecutionId,omitempty"`
 	HostID                *string              `json:"hostId,omitempty"`
@@ -1189,7 +1190,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
-			startRepo, siteTargetID, sessionRole = liveSess.StartRepo, liveSess.SiteTargetID, deref(liveSess.Role)
+			startRepo, siteTargetID, sessionRole = liveSess.StartRepo, firstString(e.SiteTargetID, liveSess.SiteTargetID), deref(liveSess.Role)
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.

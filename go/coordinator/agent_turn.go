@@ -291,6 +291,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), AvoidHost: agentOpt(q.avoidHost), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
 			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
 		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshReviewContext: freshReviewContext}
+	e.SiteTargetID, e.SiteTargetFromTask = runSiteTarget(q, *s)
 	if s.ReviewPending && s.ProjectID != "" && s.Access == "read" && s.Branch != nil && !*s.Branch {
 		e.Dispatch.Reviewer = s.ReviewChoice
 		if !hasProfile {
@@ -333,6 +334,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			}
 		}
 		e.ProjectSnapshot = snapRaw
+		freezeRunSiteBinding(q, &e, *s)
 		version := agentView[struct {
 			Revision   json.RawMessage `json:"revision"`
 			ContentSha json.RawMessage `json:"contentSha"`

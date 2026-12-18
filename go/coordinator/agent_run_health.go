@@ -445,6 +445,12 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 		e["state"], e["error"] = jsonBytes("failed"), jsonBytes(missingCapabilityText(missing))
 		return recordExecutionProblem(q, id, missingCapabilityText(missing))
 	}
+	// A run whose site binding stopped being granted while it ran could not finish its live-data work: name that.
+	if reason := runSiteAccessBlocked(q, id); reason != "" {
+		e["runHealth"] = jsonBytes(h)
+		e["state"], e["error"] = jsonBytes("failed"), jsonBytes(siteAccessBlockedText(reason))
+		return recordExecutionProblem(q, id, siteAccessBlockedText(reason))
+	}
 	h.Work.NothingDelivered = new(true)
 	e["runHealth"] = jsonBytes(h)
 	e["state"], e["error"] = jsonBytes("failed"), jsonBytes("Nothing delivered")
@@ -464,7 +470,7 @@ func runMissingCapability(q *Request, id string) string {
 		return ""
 	}
 	s, err := sessionMaybe(q, e.SessionID)
-	if err != nil || s == nil || s.SiteTargetID == "" {
+	if err != nil || s == nil || firstString(e.SiteTargetID, s.SiteTargetID) == "" {
 		return ""
 	}
 	profile, ok := profileOf(e.AgentConfig)

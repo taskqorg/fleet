@@ -204,12 +204,35 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 	if e.Dispatch != nil && deref(e.Dispatch.Access) == "write" && s.Access == "write" {
 		access = "write"
 	}
-	target, reason := selectSiteTarget(project.Config, project.Roles, label, s.Role, profile.ID, access, s.SiteTargetID)
+	frozen := frozenSiteProject(q, e.ProjectSnapshot)
+	targetID := e.SiteTargetID
+	var old *contract.AgentSiteTarget
+	if e.SiteBinding != nil {
+		old = e.SiteBinding.Target
+		if old != nil {
+			targetID = old.Id
+		} else if targetID == "" {
+			return nil, s.Role, "run_has_no_site_target"
+		}
+	} else {
+		// Older runs retain their recorded selection or resolve it against their start snapshot.
+		targetID = firstString(targetID, s.SiteTargetID)
+		var reason string
+		old, reason = selectSiteTarget(frozen.Config, frozen.Roles, label, s.Role, profile.ID, access, targetID)
+		if targetID == "" {
+			if old == nil {
+				return nil, s.Role, reason
+			}
+			targetID = old.Id
+		}
+	}
+	target, reason := selectRequestedSiteTarget(project.Config, project.Roles, label, s.Role, profile.ID, access, targetID)
 	if target == nil {
 		return nil, s.Role, reason
 	}
-	frozen := frozenSiteProject(q, e.ProjectSnapshot)
-	old := frozen.target(target.Id)
+	if captureTarget(label, *target) && (e.SiteTargetFromTask || s.SiteTargetID != target.Id) {
+		return nil, s.Role, "scope_not_eligible"
+	}
 	if old == nil || !sameSiteTarget(*old, *target) || !slices.Contains(old.Roles, s.Role) ||
 		rawText(frozen.Roles[s.Role]) != profile.ID || !frozen.profileEligible(profile.ID) {
 		return nil, s.Role, "run_binding_changed"
@@ -218,6 +241,14 @@ func siteTargetForRun(q *Request, label string, project siteAccessProject, e age
 		return nil, s.Role, "host_not_eligible"
 	}
 	return target, s.Role, ""
+}
+
+// A new run holds one grant generation. A valid replacement is still a different grant.
+func siteGrantForRun(e agentExecution, grant siteGrantStatus) siteGrantStatus {
+	if grant.reason == "" && e.SiteBinding != nil && grant.generation != e.SiteBinding.Generation {
+		return siteGrantStatus{reason: "grant_changed"}
+	}
+	return grant
 }
 
 // Managed requests are made by the trusted executor. Empty project lists the host's check targets.
@@ -256,6 +287,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 			return nil
 		}
 		var target *contract.AgentSiteTarget
+		var execution *agentExecution
 		if r.ExecutionId == nil && r.Generation == nil {
 			target = p.target(deref(r.TargetId))
 		} else if r.ExecutionId != nil {
@@ -263,6 +295,7 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 			if err != nil || deref(e.HostID) != q.hostID() {
 				return nil
 			}
+			execution = &e
 			target, _, _ = siteTargetForRun(q, r.ProjectId, p, e)
 			if target != nil && r.TargetId != nil && *r.TargetId != target.Id {
 				target = nil
@@ -273,6 +306,9 @@ func managedSiteAccess(q *Request, r *contract.BrowserAccessRequest) (contract.B
 		}
 		at := nowMs()
 		grant := readSiteAccessGrant(secretDir(), r.ProjectId, *target, p.Roles, at)
+		if execution != nil {
+			grant = siteGrantForRun(*execution, grant)
+		}
 		if grant.reason != "" {
 			return nil
 		}
