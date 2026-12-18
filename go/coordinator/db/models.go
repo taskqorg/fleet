@@ -646,18 +646,21 @@ type ArtifactVerifyWork struct {
 }
 
 type AuditLog struct {
-	ID         string
-	Target     string
-	Field      string
-	Previous   []byte
-	Value      []byte
-	Actor      string
-	OnBehalfOf *string
-	Holder     *string
-	ProjectID  *string
-	At         time.Time
-	Payload    []byte
-	Seq        int64
+	ID                   string
+	Target               string
+	Field                string
+	Previous             []byte
+	Value                []byte
+	Actor                string
+	OnBehalfOf           *string
+	Holder               *string
+	ProjectID            *string
+	At                   time.Time
+	Payload              []byte
+	Seq                  int64
+	PublishingTarget     *string
+	PublishingNumber     *string
+	PublishingCommandKey *string
 }
 
 type BoardMessage struct {

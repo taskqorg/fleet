@@ -27,6 +27,58 @@ func resetRetryRows(t *testing.T) {
 	t.Cleanup(func() { clear(); heldOnly.Store(false) })
 }
 
+func TestRequeueTimedOutPublishingReceiptOnly(t *testing.T) {
+	t.Setenv("FLEET_REPLAY_PUBLISHING_RECEIPTS", "1")
+	db := journal(t)
+	rows := []struct {
+		body   string
+		status int
+		reason string
+	}{
+		{`{"action":"publish_draft","commandId":"relay-1","result":{"number":42}}`, 0, "Set aside outbox row 1. Failed before completion: delivery timed out. Outcome unknown."},
+		{`{"action":"publish_draft","commandId":"relay-3"}`, 0, "Set aside outbox row 5. Consecutive delivery timeouts 3. Outcome unknown."},
+		{`{"action":"publish_draft","commandId":"relay-4"}`, 504, "Set aside outbox row 6. Consecutive delivery timeouts 3. Outcome unknown."},
+		{`{"action":"status","commandId":"status-1"}`, 0, "Set aside outbox row 2. Failed before completion: delivery timed out. Outcome unknown."},
+		{`{"action":"publish_draft"}`, 0, "Set aside outbox row 3. Failed before completion: delivery timed out. Outcome unknown."},
+		{`{"action":"publish_draft","commandId":"relay-2"}`, 403, "refused"},
+	}
+	for _, r := range rows {
+		if _, err := db.Exec(`INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,0)`, "/api/hosts/publishing/record", r.body, r.status, r.reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := requeueUnauthorized(db); err != nil {
+		t.Fatal(err)
+	}
+	if count(db, "outbox") != 3 || count(db, "outbox_failed") != 3 {
+		t.Fatalf("unexpected replay selection")
+	}
+	var body string
+	if err := db.QueryRow(`SELECT body FROM outbox ORDER BY rowid LIMIT 1`).Scan(&body); err != nil || body != rows[0].body {
+		t.Fatalf("body changed: %q %v", body, err)
+	}
+	if err := requeueUnauthorized(db); err != nil {
+		t.Fatal(err)
+	}
+	if count(db, "outbox") != 3 {
+		t.Fatal("requeued twice")
+	}
+}
+
+func TestPublishingReceiptReplayDefaultsOff(t *testing.T) {
+	t.Setenv("FLEET_REPLAY_PUBLISHING_RECEIPTS", "")
+	db := journal(t)
+	if _, err := db.Exec(`INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,0)`, "/api/hosts/publishing/record", `{"action":"publish_draft","commandId":"relay"}`, 0, "Set aside outbox row 1. Failed before completion: delivery timed out. Outcome unknown."); err != nil {
+		t.Fatal(err)
+	}
+	if err := requeueUnauthorized(db); err != nil {
+		t.Fatal(err)
+	}
+	if count(db, "outbox") != 0 || count(db, "outbox_failed") != 1 {
+		t.Fatal("replay must stay off until coordinator is ready")
+	}
+}
+
 func shortDelivery(t *testing.T) {
 	t.Helper()
 	old := deliveryClient

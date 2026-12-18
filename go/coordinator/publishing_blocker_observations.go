@@ -18,14 +18,34 @@ import (
 
 // Retain the relevant facts from the existing bounded delivery reads. A
 // missing target is stale only after a complete open-list read.
+type linkedClosure struct {
+	StartedAt time.Time `json:"startedAt,omitzero"`
+	ReadAt    time.Time `json:"readAt"`
+	Project   string    `json:"project"`
+}
+type linkedHead struct {
+	StartedAt time.Time `json:"startedAt,omitzero"`
+	Head      string    `json:"head"`
+	State     string    `json:"state"`
+	ReadAt    time.Time `json:"readAt"`
+}
 type deliveryEvidence struct {
+	LinkedHeads       map[string]linkedHead      `json:"linkedHeads,omitempty"`
+	LinkedClosed      map[string]linkedClosure   `json:"linkedClosed,omitempty"`
 	Changes           map[int64]deliveryRevision `json:"changes,omitempty"`
 	ReadAt            time.Time                  `json:"readAt,omitzero"`
 	OpenListReadAt    time.Time                  `json:"openListReadAt,omitzero"`
+	ClosedListReadAt  time.Time                  `json:"closedListReadAt,omitzero"`
+	ReadProject       string                     `json:"readProject,omitempty"`    // the project the lists were read for
+	OpenHeads         map[int64]string           `json:"openHeads,omitempty"`      // request number to head, from the open list
+	MergedHeads       map[int64]string           `json:"mergedHeads,omitempty"`    // the same, merged requests from the closed list
+	ClosedUnmerged    map[int64]string           `json:"closedUnmerged,omitempty"` // closed without merge, from the closed list
 	OpenListStartedAt time.Time                  `json:"openListStartedAt,omitzero"`
 	OpenListComplete  bool                       `json:"openListComplete,omitempty"`
 	QueuedGroups      []int64                    `json:"queuedGroups,omitempty"`
 	Runs              []ghRun                    `json:"runs,omitempty"`
+
+	ClosedListStartedAt time.Time `json:"closedListStartedAt,omitzero"`
 }
 
 type deliveryRevision struct {
@@ -39,9 +59,22 @@ type deliveryRevision struct {
 func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 	e := deliveryEvidence{ReadAt: readAt, Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
 	for _, p := range g.closed {
+		if p.MergedAt != nil && *p.MergedAt != "" {
+			if e.MergedHeads == nil {
+				e.MergedHeads = map[int64]string{}
+			}
+			e.MergedHeads[p.Number] = p.Head.SHA
+		} else {
+			if e.ClosedUnmerged == nil {
+				e.ClosedUnmerged = map[int64]string{}
+			}
+			e.ClosedUnmerged[p.Number] = p.Head.SHA
+		}
 		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Base: p.Base.Ref, Head: p.Head.SHA, Closed: true}
 	}
+	e.OpenHeads = make(map[int64]string, len(g.open))
 	for _, p := range g.open {
+		e.OpenHeads[p.Number] = p.Head.SHA
 		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Base: p.Base.Ref, Head: p.Head.SHA}
 	}
 	for _, r := range g.runs {
@@ -64,12 +97,15 @@ func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 
 func gitLabDeliveryFacts(g glRepo, readAt time.Time) deliveryEvidence {
 	// The configured mrs_open read returns up to 30 entries; a full page is incomplete.
-	e := deliveryEvidence{ReadAt: readAt, OpenListReadAt: g.openReadAt, OpenListComplete: g.open != nil && len(g.open) < 30,
+	e := deliveryEvidence{ReadAt: readAt, OpenListReadAt: g.openReadAt, ClosedListReadAt: g.mergedReadAt, OpenListComplete: g.open != nil && len(g.open) < 30,
 		Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.merged))}
+	e.OpenHeads, e.MergedHeads = make(map[int64]string, len(g.open)), make(map[int64]string, len(g.merged))
 	for _, m := range g.merged {
+		e.MergedHeads[m.IID] = m.SHA
 		e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, Closed: true}
 	}
 	for _, m := range g.open {
+		e.OpenHeads[m.IID] = m.SHA
 		e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, Pipeline: m.HeadPipeline}
 	}
 	return e

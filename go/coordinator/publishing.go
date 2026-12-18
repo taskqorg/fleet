@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -914,6 +915,120 @@ func observedPublishingCheck(state string) (contract.ThreadDeliveryStage, bool) 
 	}
 }
 
+// publishingReceiptSuperseded fences restoration when another same-identity observation is later or its ordering
+// cannot be established. A zero since means the original receipt has no usable source time.
+func publishingReceiptSuperseded(q *Request, rec contract.PublishingRecord, value []byte, since time.Time) (bool, error) {
+	var at pgtype.Timestamptz
+	if !since.IsZero() {
+		at = pgtype.Timestamptz{Time: since, Valid: true}
+	}
+	newer, err := q.db().AuditPublicationSuperseded(q.ctx(), db.AuditPublicationSupersededParams{
+		ProjectID: rec.ProjectId, Provider: string(rec.Provider), Host: rec.Host,
+		Repo: rec.Repo, Number: rec.Number, Since: at,
+	})
+	if err != nil || newer {
+		return newer, err
+	}
+	closes, err := q.db().AuditClosePublications(q.ctx(), db.AuditClosePublicationsParams{
+		ProjectID: rec.ProjectId, Target: "publishing:" + rec.Repo, Provider: string(rec.Provider), Host: rec.Host, Repo: rec.Repo, Number: rec.Number,
+	})
+	if err != nil {
+		return false, err
+	}
+	for _, close := range closes {
+		var result contract.PublishingHostRecord
+		if json.Unmarshal(close.Value, &result) != nil {
+			return true, nil
+		}
+		observed := publishingObservationTime(result.Result)
+		if observed.After(close.At) {
+			observed = time.Time{}
+		}
+		if since.IsZero() {
+			return true, nil
+		}
+		if observed.IsZero() {
+			observed = close.At
+		}
+		if !observed.Before(since) {
+			return true, nil
+		}
+	}
+	publications, err := q.db().AuditOtherPublications(q.ctx(), db.AuditOtherPublicationsParams{
+		ProjectID: rec.ProjectId, Target: "publishing:" + rec.Repo, Provider: string(rec.Provider), Host: rec.Host,
+		Repo: rec.Repo, Number: rec.Number, Value: value,
+	})
+	if err != nil {
+		return false, err
+	}
+	for _, publication := range publications {
+		var other contract.PublishingHostRecord
+		if json.Unmarshal(publication.Value, &other) != nil {
+			return true, nil
+		}
+		observed := publishingObservationTime(other.Result)
+		if publication.TimeUnknown || observed.After(publication.At) {
+			observed = time.Time{}
+		}
+		// Missing source times cannot establish ordering. Refuse to make the old head current.
+		if since.IsZero() {
+			return true, nil
+		}
+		if observed.IsZero() {
+			// Its audit commit is an upper bound on the source event, not its event time.
+			if !publication.At.Before(since) {
+				return true, nil
+			}
+			continue
+		}
+		if !observed.Before(since) {
+			return true, nil
+		}
+	}
+	deliveryMu.Lock()
+	last := deliveryLast
+	deliveryMu.Unlock()
+	repo := last.repos[deliveryBlocker{Provider: string(rec.Provider), Host: strings.ToLower(rec.Host), Repo: rec.Repo}.repositoryKey()]
+	if repo == nil {
+		return false, nil
+	}
+	var head string
+	var closed bool
+	var latest time.Time
+	consider := func(observedHead string, observedClosed bool, startedAt, readAt time.Time) {
+		orderAt := readAt
+		if !since.IsZero() {
+			// An overlapping read may have captured the state before this publication.
+			if !startedAt.After(since) || readAt.Before(startedAt) {
+				return
+			}
+			orderAt = startedAt
+		}
+		if !orderAt.IsZero() && !orderAt.Before(latest) {
+			head, closed, latest = observedHead, observedClosed, orderAt
+		}
+	}
+	if repo.ci.ReadProject == rec.ProjectId {
+		if h, ok := repo.ci.OpenHeads[rec.Number]; ok {
+			consider(h, false, repo.ci.OpenListStartedAt, repo.ci.OpenListReadAt)
+		}
+		if h, ok := repo.ci.MergedHeads[rec.Number]; ok {
+			consider(h, false, repo.ci.ClosedListStartedAt, repo.ci.ClosedListReadAt)
+		}
+		if _, ok := repo.ci.ClosedUnmerged[rec.Number]; ok {
+			consider("", true, repo.ci.ClosedListStartedAt, repo.ci.ClosedListReadAt)
+		}
+	}
+	key := fmt.Sprintf("%s|%d", rec.ProjectId, rec.Number)
+	if linked, ok := repo.ci.LinkedHeads[key]; ok {
+		consider(linked.Head, linked.State == "closed", linked.StartedAt, linked.ReadAt)
+	}
+	if closure, ok := repo.ci.LinkedClosed[key]; ok {
+		consider("", true, closure.StartedAt, closure.ReadAt)
+	}
+	return closed || validCommitSHA(head) && head != deref(rec.HeadSha), nil
+}
+
 func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
 	var none contract.PublishingHostRecordReply
 	if b.HostId != q.hostID() {
@@ -926,14 +1041,64 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 	now := receivedAt.Format(time.RFC3339)
 	rec := publishingRecordToContract(b, now)
 	observationTime := publishingObservationTime(b.Result)
-	if observationTime.After(receivedAt) {
+	futureObservation := observationTime.After(receivedAt)
+	if futureObservation {
 		observationTime = receivedAt
+		if action == "publish_draft" {
+			observationTime = time.Time{}
+		}
+	} else if !observationTime.IsZero() && action == "publish_draft" {
+		rec.Since = observationTime.UTC().Format(time.RFC3339)
 	}
 	outcome := "completed"
 	if deref(b.Error) != "" {
 		outcome = "failed"
 	}
 	var problem, queuePolicy string
+	publishDerived := func(replay, superseded bool) {
+		facts := publishingFacts(*b)
+		hasBase := publishingHasBaseFields(*b, facts)
+		baseObs := baseStateFromPublishingRecord(*b, facts, observationTime)
+		pubMu.Lock()
+		if outcome == "completed" && rec.Number > 0 && !superseded {
+			key := publishingRecordKey(rec.ProjectId, rec)
+			if action != projectpublisher.ClosePR {
+				old, exists := pubRecords[key]
+				if replay && exists && old.Since != "" && deref(old.HeadSha) == deref(rec.HeadSha) && old.Stage == rec.Stage {
+					rec.Since = old.Since
+				}
+				if !(observationTime.IsZero() && replay && exists) && (old.observedAt.IsZero() || !observationTime.Before(old.observedAt)) {
+					if !hasBase && old.base.Class != "" && old.base.Head == b.HeadSha {
+						baseObs = old.base
+					}
+					pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: observationTime, base: baseObs}
+				}
+			} else if cached := pubRecords[key]; deref(cached.HeadSha) == b.HeadSha {
+				// The audit retains the close receipt. Delivery's open list comes from the forge.
+				delete(pubRecords, key)
+			}
+		}
+		if cmdID != "" {
+			pubCmdOutcomes[cmdID] = publishingCmdOutcome{
+				reported: true,
+				outcome:  outcome,
+				errMsg:   contract.MergePermissionProblemDetail(deref(b.Error), problem),
+				result:   b.Result,
+			}
+		}
+		if action != projectpublisher.ClosePR && outcome == "completed" && b.RequestId != nil && *b.RequestId != "" && len(b.Result) > 0 {
+			pubIdempotent[publishingIdempotencyKey(rec.ProjectId, action, *b.RequestId)] = b.Result
+		}
+		pubMu.Unlock()
+		if outcome == "completed" && action != projectpublisher.ClosePR && rec.Number > 0 && hasBase && !superseded {
+			if replay && observationTime.IsZero() {
+				restoreDeliveryBaseIfAbsent(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number, deref(rec.Branch), firstString(deref(rec.BaseBranch), "main"), baseObs)
+			} else {
+				recordDeliveryBaseObservation(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number, deref(rec.Branch), firstString(deref(rec.BaseBranch), "main"), baseObs)
+			}
+		}
+		publishingWakeCommand(cmdID)
+	}
 	err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(wq *Request) error {
 		if !hostHolderAllowsProject(wq, wq.host.Holder, rec.ProjectId) {
 			return fail(403, "Publishing host project rejected")
@@ -982,6 +1147,78 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		if source := deref(b.SourceExecutionId); source != "" && source != sourceID {
 			return fail(403, "Publishing record source execution rejected")
 		}
+		// A timed-out host delivery may have committed even though its reply was lost.
+		// Only the identical record for the same publishing command is idempotent.
+		// A native publish_draft receipt travels under the agent's start command, so the command kind does not decide.
+		superseded := false
+		if cmdID != "" && action == "publish_draft" {
+			value := auditValue(b)
+			committed, err := wq.db().AuditPublishingReceiptAt(wq.ctx(), db.AuditPublishingReceiptAtParams{
+				ProjectID: rec.ProjectId, Target: "publishing:" + b.Repo, Value: value,
+			})
+			if err != nil {
+				return err
+			}
+			if committed.Valid && !observationTime.IsZero() && observationTime.After(committed.Time) {
+				// A receipt stored by an older coordinator can still reveal a future host clock.
+				futureObservation, observationTime = true, time.Time{}
+			}
+			if committed.Valid && outcome == "completed" {
+				timeUnknown, err := wq.db().AuditPublishingReceiptTimeUnknown(wq.ctx(), db.AuditPublishingReceiptTimeUnknownParams{
+					ProjectID: rec.ProjectId, Target: "publishing:" + b.Repo, Value: value,
+				})
+				if err != nil {
+					return err
+				}
+				if timeUnknown {
+					observationTime = time.Time{}
+				}
+			}
+			if futureObservation && outcome == "completed" {
+				timeUnknown, err := wq.db().AuditPublishingReceiptTimeUnknown(wq.ctx(), db.AuditPublishingReceiptTimeUnknownParams{
+					ProjectID: rec.ProjectId, Target: "publishing:" + b.Repo, Value: value,
+				})
+				if err != nil {
+					return err
+				}
+				if !timeUnknown {
+					if err := audit(wq, "publishing:"+b.Repo, "publish_draft_time_unknown", nil, b, auditExtra{ProjectID: b.ProjectId, Holder: wq.host.Holder}); err != nil {
+						return err
+					}
+				}
+			}
+			wasSuperseded := false
+			if outcome == "completed" {
+				if committed.Valid {
+					superseded, err = wq.db().AuditPublishingReceiptWasSuperseded(wq.ctx(), db.AuditPublishingReceiptWasSupersededParams{
+						ProjectID: rec.ProjectId, Target: "publishing:" + b.Repo, Value: value,
+					})
+					if err != nil {
+						return err
+					}
+					wasSuperseded = superseded
+				}
+				if !superseded {
+					if superseded, err = publishingReceiptSuperseded(wq, rec, value, observationTime); err != nil {
+						return err
+					}
+				}
+			}
+			if committed.Valid {
+				if !observationTime.IsZero() {
+					rec.Since = observationTime.UTC().Format(time.RFC3339)
+				} else {
+					rec.Since = committed.Time.UTC().Format(time.RFC3339)
+				}
+				if superseded && !wasSuperseded {
+					if err := audit(wq, "publishing:"+b.Repo, "publish_draft_superseded", nil, b, auditExtra{ProjectID: b.ProjectId, Holder: wq.host.Holder}); err != nil {
+						return err
+					}
+				}
+				afterCommit(wq, func() { publishDerived(true, superseded) })
+				return nil
+			}
+		}
 		if execID != "" {
 			execution, err := wq.db().ExecutionByID(wq.ctx(), execID)
 			if err != nil {
@@ -1018,12 +1255,16 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				return err
 			}
 		}
-		if mayObserve {
+		if mayObserve && !superseded && !(action == "publish_draft" && observationTime.IsZero()) {
 			if err := observePublishingBlockers(wq, b); err != nil {
 				return err
 			}
 		}
-		if err := audit(wq, "publishing:"+b.Repo, action, nil, b, auditExtra{
+		auditAction := action
+		if action == "publish_draft" && superseded {
+			auditAction = "publish_draft_superseded"
+		}
+		if err := audit(wq, "publishing:"+b.Repo, auditAction, nil, b, auditExtra{
 			ProjectID: b.ProjectId,
 			Holder:    wq.host.Holder,
 		}); err != nil {
@@ -1056,43 +1297,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				return err
 			}
 		}
-		afterCommit(wq, func() {
-			facts := publishingFacts(*b)
-			hasBase := publishingHasBaseFields(*b, facts)
-			baseObs := baseStateFromPublishingRecord(*b, facts, observationTime)
-			pubMu.Lock()
-			if outcome == "completed" && rec.Number > 0 {
-				key := publishingRecordKey(rec.ProjectId, rec)
-				if action != projectpublisher.ClosePR {
-					old := pubRecords[key]
-					if old.observedAt.IsZero() || !observationTime.Before(old.observedAt) {
-						if !hasBase && old.base.Class != "" && old.base.Head == b.HeadSha {
-							baseObs = old.base
-						}
-						pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: observationTime, base: baseObs}
-					}
-				} else if cached := pubRecords[key]; deref(cached.HeadSha) == b.HeadSha {
-					// The audit retains the close receipt. Delivery's open list comes from the forge.
-					delete(pubRecords, key)
-				}
-			}
-			if cmdID != "" {
-				pubCmdOutcomes[cmdID] = publishingCmdOutcome{
-					reported: true,
-					outcome:  outcome,
-					errMsg:   contract.MergePermissionProblemDetail(deref(b.Error), problem),
-					result:   b.Result,
-				}
-			}
-			if action != projectpublisher.ClosePR && outcome == "completed" && b.RequestId != nil && *b.RequestId != "" && len(b.Result) > 0 {
-				pubIdempotent[publishingIdempotencyKey(rec.ProjectId, action, *b.RequestId)] = b.Result
-			}
-			pubMu.Unlock()
-			if outcome == "completed" && action != projectpublisher.ClosePR && rec.Number > 0 && hasBase {
-				recordDeliveryBaseObservation(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number, deref(rec.Branch), firstString(deref(rec.BaseBranch), "main"), baseObs)
-			}
-			publishingWakeCommand(cmdID)
-		})
+		afterCommit(wq, func() { publishDerived(action == "publish_draft" && observationTime.IsZero(), superseded) })
 		return nil
 	})
 	if err != nil {

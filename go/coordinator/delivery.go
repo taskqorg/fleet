@@ -16,6 +16,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/url"
 	"regexp"
@@ -55,6 +56,8 @@ type deliveryRepo struct {
 
 // deliveryMergedPR records a merged pull request snapshot and whether its delivery/deployment has completed.
 type deliveryMergedPR struct {
+	linkedStartedAt   time.Time
+	linkedReadAt      time.Time
 	Repo              string                  `json:"repo"`
 	Number            int64                   `json:"number"`
 	Title             string                  `json:"title"`
@@ -466,7 +469,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 	results, errs := parallel(len(targets), 3, func(i int) (collection, error) {
 		key := targets[i]
 		t := byKey[key]
-		var replyAt, openReadAt, openStartedAt time.Time
+		var replyAt, openReadAt, openStartedAt, closedReplyAt, closedReadAt, closedStartedAt time.Time
 		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
 		retain := func(err error) (collection, error) {
 			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error(), checkedAt: time.Now().UTC()}
@@ -495,10 +498,15 @@ func deliveryPass(ctx context.Context, a *App) error {
 				if r.tool == "mrs_open" {
 					readCtx = context.WithValue(readCtx, forgeStartedAtKey{}, &openStartedAt)
 					readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &replyAt)
+				} else if r.tool == "mrs_merged" {
+					readCtx = context.WithValue(readCtx, forgeStartedAtKey{}, &closedStartedAt)
+					readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &closedReplyAt)
 				}
 				if body, err = gitlabRead(readCtx, a, t.projects[0], t.host, t.owner, t.repoConn, r.tool, map[string]string{"project_id": projParam}); err == nil {
 					if r.tool == "mrs_open" {
 						gl.openReadAt = replyAt
+					} else if r.tool == "mrs_merged" {
+						gl.mergedReadAt = closedReplyAt
 					}
 					err = json.Unmarshal(body, r.into)
 				}
@@ -518,6 +526,8 @@ func deliveryPass(ctx context.Context, a *App) error {
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
 			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, observedAt), checkedAt: observedAt}
 			r.ci.OpenListStartedAt = openStartedAt
+			r.ci.ClosedListStartedAt = closedStartedAt
+			r.ci.ReadProject = t.projects[0]
 			for _, mr := range gl.open {
 				r.gcOpen = append(r.gcOpen, publishingGCObserveGitLab(contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, mr, gl))
 			}
@@ -534,8 +544,26 @@ func deliveryPass(ctx context.Context, a *App) error {
 					args["project_id"] = projParam
 					return gitlabRead(ctx, a, project, t.host, t.owner, scope.connection, tool, args)
 				}
-				extra := readLinkedGitLabRequests(pollCtx, read, t.host, t.slug, scope.linked, scope.blockers, r.delivered, r.ci.Changes)
+				linkedHeads := map[int64]linkedHead{}
+				extra := readLinkedGitLabRequests(pollCtx, read, t.host, t.slug, scope.linked, scope.blockers, r.delivered, r.ci.Changes, linkedHeads)
+				if r.ci.LinkedHeads == nil {
+					r.ci.LinkedHeads = map[string]linkedHead{}
+				}
+				for id, observation := range linkedHeads {
+					r.ci.LinkedHeads[fmt.Sprintf("%s|%d", project, id)] = observation
+				}
 				r.delivered = append(r.delivered, extra...)
+				for _, pr := range extra {
+					if pr.Stage == "closed" { // a linked request read as closed after the open list: closed without merge
+						if r.ci.ClosedUnmerged == nil {
+							r.ci.ClosedUnmerged = map[int64]string{}
+						}
+						if r.ci.LinkedClosed == nil {
+							r.ci.LinkedClosed = map[string]linkedClosure{}
+						}
+						r.ci.LinkedClosed[fmt.Sprintf("%s|%d", project, pr.Number)] = linkedClosure{StartedAt: pr.linkedStartedAt, ReadAt: pr.linkedReadAt, Project: project}
+					}
+				}
 				if err := markGitLabRebasedPatches(pollCtx, read, t.host, t.slug, scope.published, r.delivered); err != nil {
 					log.Printf("delivery %s rebased merge patch for %s: %v", t.slug, project, err)
 				}
@@ -575,11 +603,16 @@ func deliveryPass(ctx context.Context, a *App) error {
 			if r.tool == "pulls_open" {
 				readCtx = context.WithValue(readCtx, forgeStartedAtKey{}, &openStartedAt)
 				readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &replyAt)
+			} else if r.tool == "pulls_closed" {
+				readCtx = context.WithValue(readCtx, forgeStartedAtKey{}, &closedStartedAt)
+				readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &closedReplyAt)
 			}
 			// The read is made for the first project listing the repository (its token's access check).
 			if body, _, err = githubRead(readCtx, a, t.projects[0], r.tool, map[string]string{"owner": t.owner, "repo": t.repo}); err == nil {
 				if r.tool == "pulls_open" {
 					openReadAt = replyAt
+				} else if r.tool == "pulls_closed" {
+					closedReadAt = closedReplyAt
 				}
 				err = json.Unmarshal(body, r.into)
 			}
@@ -656,6 +689,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 		facts := githubDeliveryFacts(g, observedAt)
 		facts.OpenListReadAt = openReadAt
 		facts.OpenListStartedAt = openStartedAt
+		facts.ClosedListReadAt = closedReadAt
+		facts.ClosedListStartedAt = closedStartedAt
+		facts.ReadProject = t.projects[0]
 		r := &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt}
 		if strings.EqualFold(name, githubPublicRepo) {
 			r.releaseCovered = observeFleetReleaseCoverage(pollCtx, a, t.projects, g)
@@ -1105,7 +1141,7 @@ type glRelease struct {
 }
 type glRepo struct {
 	open, merged             []glMR
-	openReadAt               time.Time
+	openReadAt, mergedReadAt time.Time
 	running, pending, failed []glPipeline
 	releases                 []glRelease
 }

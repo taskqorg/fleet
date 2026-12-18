@@ -39,7 +39,14 @@ func requeueUnauthorized(db *sql.DB) error {
 	// An event batch refused for its size (400 "Invalid JSON body" before the coordinator said 413) goes again: it is cut
 	// to the cap when sent (shrinkEvents).
 	oversize := `route='/api/hosts/events' AND (status=413 OR status=400 AND reason LIKE '%Invalid JSON body%' AND length(CAST(body AS BLOB))>` + fmt.Sprint(maxRequestBytes) + `)`
-	if _, err := tx.Exec(`INSERT INTO outbox(route,body) SELECT route,body FROM outbox_failed WHERE status=401 OR ` + oversize + ` ORDER BY rowid; DELETE FROM outbox_failed WHERE status=401 OR ` + oversize + `;`); err != nil {
+	// A publishing result set aside after a timeout is an immutable host receipt,
+	// not a request to push again. The coordinator deduplicates this exact body.
+	publishTimeout := `route='/api/hosts/publishing/record' AND status IN (0,504) AND reason LIKE 'Set aside outbox row %' AND (reason LIKE '%delivery timed out%' OR reason LIKE '%Consecutive delivery timeouts%') AND json_valid(body) AND json_extract(body,'$.action')='publish_draft' AND coalesce(json_extract(body,'$.commandId'),'')<>''`
+	condition := `status=401 OR ` + oversize
+	if os.Getenv("FLEET_REPLAY_PUBLISHING_RECEIPTS") == "1" {
+		condition += ` OR (` + publishTimeout + `)`
+	}
+	if _, err := tx.Exec(`INSERT INTO outbox(route,body) SELECT route,body FROM outbox_failed WHERE ` + condition + ` ORDER BY rowid; DELETE FROM outbox_failed WHERE ` + condition + `;`); err != nil {
 		return err
 	}
 	return tx.Commit()

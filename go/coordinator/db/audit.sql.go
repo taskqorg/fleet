@@ -14,7 +14,7 @@ import (
 
 const auditAppPackResult = `-- name: AuditAppPackResult :one
 SELECT value FROM audit_log
-WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'republish_draft') AND project_id = 'fleet'
+WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft') AND project_id = 'fleet'
   AND value->>'commandId' = $1::text AND value->>'hostId' = 'pds18-native'
 ORDER BY seq DESC LIMIT 1
 `
@@ -46,6 +46,55 @@ func (q *Queries) AuditBranchHeadPublished(ctx context.Context, arg AuditBranchH
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const auditClosePublications = `-- name: AuditClosePublications :many
+SELECT a.value, a.at FROM audit_log a
+WHERE a.project_id = $1::text AND a.publishing_target = lower($2::text)
+ AND a.value->>'error' IS NULL AND a.field='close_pr' AND upper(a.value->>'state')='CLOSED'
+ AND a.publishing_number=($3::bigint)::text AND lower(a.value->>'provider')=lower($4::text)
+ AND lower(a.value->>'host')=lower($5::text) AND lower(a.value->>'repo')=lower($6::text)
+`
+
+type AuditClosePublicationsParams struct {
+	ProjectID string
+	Target    string
+	Number    int64
+	Provider  string
+	Host      string
+	Repo      string
+}
+
+type AuditClosePublicationsRow struct {
+	Value []byte
+	At    time.Time
+}
+
+func (q *Queries) AuditClosePublications(ctx context.Context, arg AuditClosePublicationsParams) ([]AuditClosePublicationsRow, error) {
+	rows, err := q.db.Query(ctx, auditClosePublications,
+		arg.ProjectID,
+		arg.Target,
+		arg.Number,
+		arg.Provider,
+		arg.Host,
+		arg.Repo,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditClosePublicationsRow
+	for rows.Next() {
+		var i AuditClosePublicationsRow
+		if err := rows.Scan(&i.Value, &i.At); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const auditDraftHeadAuthorized = `-- name: AuditDraftHeadAuthorized :one
@@ -348,6 +397,162 @@ func (q *Queries) AuditOfKind(ctx context.Context, kind string) ([]AuditOfKindRo
 		return nil, err
 	}
 	return items, nil
+}
+
+const auditOtherPublications = `-- name: AuditOtherPublications :many
+SELECT DISTINCT ON (a.value) a.value, a.at, EXISTS(SELECT 1 FROM audit_log m WHERE m.project_id=a.project_id AND m.publishing_target=a.publishing_target
+ AND m.publishing_number=a.publishing_number AND m.target=a.target
+ AND m.field='publish_draft_time_unknown' AND m.value=a.value)::boolean AS time_unknown FROM audit_log a
+WHERE a.project_id = $1::text AND a.publishing_target = lower($2::text)
+ AND a.field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft') AND a.value->>'error' IS NULL
+ AND a.publishing_number=($3::bigint)::text
+ AND lower(a.value->>'provider')=lower($4::text)
+ AND lower(a.value->>'host')=lower($5::text) AND lower(a.value->>'repo')=lower($6::text)
+ AND a.value <> $7::jsonb AND a.value->>'headSha' <> $7::jsonb->>'headSha' ORDER BY a.value, a.at
+`
+
+type AuditOtherPublicationsParams struct {
+	ProjectID string
+	Target    string
+	Number    int64
+	Provider  string
+	Host      string
+	Repo      string
+	Value     []byte
+}
+
+type AuditOtherPublicationsRow struct {
+	Value       []byte
+	At          time.Time
+	TimeUnknown bool
+}
+
+// A record's arrival time is not its forge observation time. Return source evidence for ordering in Go.
+func (q *Queries) AuditOtherPublications(ctx context.Context, arg AuditOtherPublicationsParams) ([]AuditOtherPublicationsRow, error) {
+	rows, err := q.db.Query(ctx, auditOtherPublications,
+		arg.ProjectID,
+		arg.Target,
+		arg.Number,
+		arg.Provider,
+		arg.Host,
+		arg.Repo,
+		arg.Value,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditOtherPublicationsRow
+	for rows.Next() {
+		var i AuditOtherPublicationsRow
+		if err := rows.Scan(&i.Value, &i.At, &i.TimeUnknown); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const auditPublicationSuperseded = `-- name: AuditPublicationSuperseded :one
+SELECT EXISTS (
+ SELECT 1 FROM forge_retirement r
+ WHERE r.project_id = $1::text AND lower(r.provider) = lower($2::text) AND lower(r.forge_host) = lower($3::text)
+   AND lower(r.repo) = lower($4::text) AND r.request_number = $5::bigint
+   AND r.closed_at IS NOT NULL AND r.deleted_at IS NULL
+   AND ($6::timestamptz IS NULL OR r.closed_at::timestamptz >= $6::timestamptz)
+)::boolean
+`
+
+type AuditPublicationSupersededParams struct {
+	ProjectID string
+	Provider  string
+	Host      string
+	Repo      string
+	Number    int64
+	Since     pgtype.Timestamptz
+}
+
+// A durably closed retirement has its own closure time.
+func (q *Queries) AuditPublicationSuperseded(ctx context.Context, arg AuditPublicationSupersededParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditPublicationSuperseded,
+		arg.ProjectID,
+		arg.Provider,
+		arg.Host,
+		arg.Repo,
+		arg.Number,
+		arg.Since,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const auditPublishingReceiptAt = `-- name: AuditPublishingReceiptAt :one
+WITH matching_receipt AS NOT MATERIALIZED (
+  SELECT at, publishing_command_key FROM audit_log
+  WHERE project_id = $2::text AND target = $3::text
+    AND field IN ('publish_draft', 'publish_draft_superseded') AND value = $1::jsonb
+)
+SELECT (CASE WHEN jsonb_typeof($1::jsonb->'commandId') = 'string' THEN
+    (SELECT min(at) FROM matching_receipt WHERE publishing_command_key = md5($1::jsonb->>'commandId'))
+  ELSE (SELECT min(at) FROM matching_receipt)
+  END)::timestamptz AS at
+`
+
+type AuditPublishingReceiptAtParams struct {
+	Value     []byte
+	ProjectID string
+	Target    string
+}
+
+// Find the first commit of an identical host receipt. Choose the index path separately so prepared generic plans
+// can use the command key. Non-string command IDs use the original lookup because equal JSON numbers can render differently.
+func (q *Queries) AuditPublishingReceiptAt(ctx context.Context, arg AuditPublishingReceiptAtParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, auditPublishingReceiptAt, arg.Value, arg.ProjectID, arg.Target)
+	var at pgtype.Timestamptz
+	err := row.Scan(&at)
+	return at, err
+}
+
+const auditPublishingReceiptTimeUnknown = `-- name: AuditPublishingReceiptTimeUnknown :one
+SELECT EXISTS(SELECT 1 FROM audit_log WHERE project_id = $1::text
+ AND target = $2::text AND field = 'publish_draft_time_unknown' AND value = $3::jsonb)::boolean
+`
+
+type AuditPublishingReceiptTimeUnknownParams struct {
+	ProjectID string
+	Target    string
+	Value     []byte
+}
+
+// An observation rejected as future on first receipt remains unknown on every replay.
+func (q *Queries) AuditPublishingReceiptTimeUnknown(ctx context.Context, arg AuditPublishingReceiptTimeUnknownParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditPublishingReceiptTimeUnknown, arg.ProjectID, arg.Target, arg.Value)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const auditPublishingReceiptWasSuperseded = `-- name: AuditPublishingReceiptWasSuperseded :one
+SELECT EXISTS(SELECT 1 FROM audit_log WHERE project_id = $1::text
+ AND target = $2::text AND field = 'publish_draft_superseded' AND value = $3::jsonb)::boolean
+`
+
+type AuditPublishingReceiptWasSupersededParams struct {
+	ProjectID string
+	Target    string
+	Value     []byte
+}
+
+// This durable disposition prevents a replay from reviving an old head after Delivery cache loss.
+func (q *Queries) AuditPublishingReceiptWasSuperseded(ctx context.Context, arg AuditPublishingReceiptWasSupersededParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditPublishingReceiptWasSuperseded, arg.ProjectID, arg.Target, arg.Value)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const auditRecords = `-- name: AuditRecords :many

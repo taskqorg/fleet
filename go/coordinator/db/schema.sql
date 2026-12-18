@@ -259,7 +259,10 @@ CREATE TABLE audit_log (
   "project_id" text,
   "at" timestamp with time zone NOT NULL,
   "payload" jsonb NOT NULL,
-  "seq" bigint NOT NULL
+  "seq" bigint NOT NULL,
+  "publishing_target" text,
+  "publishing_number" text,
+  "publishing_command_key" text
 );
 CREATE TABLE board_message (
   "id" text NOT NULL,

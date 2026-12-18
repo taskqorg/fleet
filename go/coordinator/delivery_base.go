@@ -96,6 +96,19 @@ func recordDeliveryBaseObservation(projectID, provider, host, repo string, numbe
 	deliveryBaseObs[key] = cachedBaseObservation{obs: obs, baseBranch: baseBranch, branch: branch, number: number}
 }
 
+// A replay without an observation time cannot establish that it is newer.
+func restoreDeliveryBaseIfAbsent(projectID, provider, host, repo string, number int64, branch, baseBranch string, obs baseStateObservation) {
+	if projectID == "" || repo == "" || number <= 0 || obs.Head == "" {
+		return
+	}
+	key := deliveryBaseKey(projectID, provider, host, repo, number)
+	deliveryBaseMu.Lock()
+	defer deliveryBaseMu.Unlock()
+	if _, exists := deliveryBaseObs[key]; !exists {
+		deliveryBaseObs[key] = cachedBaseObservation{obs: obs, baseBranch: baseBranch, branch: branch, number: number}
+	}
+}
+
 func lookupDeliveryBaseObservation(projectID, provider, host, repo string, number int64, head string) (cachedBaseObservation, bool) {
 	if projectID == "" || repo == "" || number <= 0 {
 		return cachedBaseObservation{}, false

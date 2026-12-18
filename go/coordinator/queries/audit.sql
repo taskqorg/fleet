@@ -39,7 +39,7 @@ FROM audit_log WHERE target = ANY(@targets::text[]) ORDER BY target, seq DESC;
 
 -- name: AuditAppPackResult :one
 SELECT value FROM audit_log
-WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'republish_draft') AND project_id = 'fleet'
+WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft') AND project_id = 'fleet'
   AND value->>'commandId' = @command_id::text AND value->>'hostId' = 'pds18-native'
 ORDER BY seq DESC LIMIT 1;
 
@@ -196,3 +196,55 @@ SELECT (EXISTS (
    AND lower(c.payload->'payload'->>'repo')=lower(sqlc.arg(repo)::text)
    AND c.payload->'payload'->>'number'=sqlc.arg(number)::text
 ))::boolean;
+
+-- name: AuditPublishingReceiptAt :one
+-- Find the first commit of an identical host receipt. Choose the index path separately so prepared generic plans
+-- can use the command key. Non-string command IDs use the original lookup because equal JSON numbers can render differently.
+WITH matching_receipt AS NOT MATERIALIZED (
+  SELECT at, publishing_command_key FROM audit_log
+  WHERE project_id = @project_id::text AND target = @target::text
+    AND field IN ('publish_draft', 'publish_draft_superseded') AND value = @value::jsonb
+)
+SELECT (CASE WHEN jsonb_typeof(@value::jsonb->'commandId') = 'string' THEN
+    (SELECT min(at) FROM matching_receipt WHERE publishing_command_key = md5(@value::jsonb->>'commandId'))
+  ELSE (SELECT min(at) FROM matching_receipt)
+  END)::timestamptz AS at;
+
+-- name: AuditPublishingReceiptWasSuperseded :one
+-- This durable disposition prevents a replay from reviving an old head after Delivery cache loss.
+SELECT EXISTS(SELECT 1 FROM audit_log WHERE project_id = @project_id::text
+ AND target = @target::text AND field = 'publish_draft_superseded' AND value = @value::jsonb)::boolean;
+
+-- name: AuditPublishingReceiptTimeUnknown :one
+-- An observation rejected as future on first receipt remains unknown on every replay.
+SELECT EXISTS(SELECT 1 FROM audit_log WHERE project_id = @project_id::text
+ AND target = @target::text AND field = 'publish_draft_time_unknown' AND value = @value::jsonb)::boolean;
+
+-- name: AuditOtherPublications :many
+-- A record's arrival time is not its forge observation time. Return source evidence for ordering in Go.
+SELECT DISTINCT ON (a.value) a.value, a.at, EXISTS(SELECT 1 FROM audit_log m WHERE m.project_id=a.project_id AND m.publishing_target=a.publishing_target
+ AND m.publishing_number=a.publishing_number AND m.target=a.target
+ AND m.field='publish_draft_time_unknown' AND m.value=a.value)::boolean AS time_unknown FROM audit_log a
+WHERE a.project_id = @project_id::text AND a.publishing_target = lower(@target::text)
+ AND a.field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft') AND a.value->>'error' IS NULL
+ AND a.publishing_number=(@number::bigint)::text
+ AND lower(a.value->>'provider')=lower(@provider::text)
+ AND lower(a.value->>'host')=lower(@host::text) AND lower(a.value->>'repo')=lower(@repo::text)
+ AND a.value <> @value::jsonb AND a.value->>'headSha' <> @value::jsonb->>'headSha' ORDER BY a.value, a.at;
+
+-- name: AuditClosePublications :many
+SELECT a.value, a.at FROM audit_log a
+WHERE a.project_id = @project_id::text AND a.publishing_target = lower(@target::text)
+ AND a.value->>'error' IS NULL AND a.field='close_pr' AND upper(a.value->>'state')='CLOSED'
+ AND a.publishing_number=(@number::bigint)::text AND lower(a.value->>'provider')=lower(@provider::text)
+ AND lower(a.value->>'host')=lower(@host::text) AND lower(a.value->>'repo')=lower(@repo::text);
+
+-- name: AuditPublicationSuperseded :one
+-- A durably closed retirement has its own closure time.
+SELECT EXISTS (
+ SELECT 1 FROM forge_retirement r
+ WHERE r.project_id = @project_id::text AND lower(r.provider) = lower(@provider::text) AND lower(r.forge_host) = lower(@host::text)
+   AND lower(r.repo) = lower(@repo::text) AND r.request_number = @number::bigint
+   AND r.closed_at IS NOT NULL AND r.deleted_at IS NULL
+   AND (sqlc.narg(since)::timestamptz IS NULL OR r.closed_at::timestamptz >= sqlc.narg(since)::timestamptz)
+)::boolean;
