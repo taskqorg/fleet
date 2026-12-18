@@ -188,17 +188,30 @@ func TestGitLabInstalledTaskReconciliation(t *testing.T) {
 // so the retained task stage does not stay at the last open-list sample (T-CBZ-175: pr_ci on a replan-closed MR).
 func TestReadLinkedGitLabRequestsReportsClosedRequests(t *testing.T) {
 	head := strings.Repeat("a", 40)
-	read := func(_ context.Context, tool string, args map[string]string) ([]byte, error) {
+	startedAt := time.Date(2026, 12, 14, 22, 0, 0, 0, time.UTC)
+	readAt := startedAt.Add(time.Second)
+	read := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
 		if tool != "delivery_mr" || args["mr_iid"] != "219" {
 			t.Fatalf("unexpected read %s %v", tool, args)
 		}
+		started, hasStart := ctx.Value(forgeStartedAtKey{}).(*time.Time)
+		completed, hasCompletion := ctx.Value(forgeReadAtKey{}).(*time.Time)
+		if !hasStart || !hasCompletion {
+			t.Fatal("linked request does not carry its read interval")
+		}
+		*started, *completed = startedAt, readAt
 		return jsonBytes(glMR{IID: 219, State: "closed", SHA: head, SourceBranch: "fleet/session",
 			WebURL: "https://gitlab.example.com/group/repo/-/merge_requests/219", ClosedAt: "2026-12-14T21:13:49.418Z"}), nil
 	}
-	got := readLinkedGitLabRequests(t.Context(), read, "gitlab.example.com", "group/repo", []int64{219}, nil, nil, map[int64]deliveryRevision{})
+	observed := map[int64]linkedHead{}
+	got := readLinkedGitLabRequests(t.Context(), read, "gitlab.example.com", "group/repo", []int64{219}, nil, nil, map[int64]deliveryRevision{}, observed)
 	if len(got) != 1 || got[0].Stage != "closed" || got[0].Number != 219 || got[0].HeadSHA != head ||
-		got[0].Branch != "fleet/session" || got[0].ClosedAt != "2026-12-14T21:13:49.418Z" {
+		got[0].Branch != "fleet/session" || got[0].ClosedAt != "2026-12-14T21:13:49.418Z" ||
+		!got[0].linkedStartedAt.Equal(startedAt) || !got[0].linkedReadAt.Equal(readAt) {
 		t.Fatalf("closed linked request = %+v, want one closed observation", got)
+	}
+	if want := (linkedHead{Head: head, State: "closed", StartedAt: startedAt, ReadAt: readAt}); observed[219] != want {
+		t.Fatalf("linked head = %+v, want %+v", observed[219], want)
 	}
 }
 
@@ -371,6 +384,24 @@ func TestGitLabRebasedMergeReachesInstallation(t *testing.T) {
 			}
 			if problemCount() != 0 {
 				t.Fatal("a rebased merge with the reviewed patch raised a merged-content Problem")
+			}
+		})
+	}
+}
+
+func TestLinkedGitLabReadsRetainHeadAndSourceTime(t *testing.T) {
+	for _, state := range []string{"opened", "merged", "closed"} {
+		t.Run(state, func(t *testing.T) {
+			at := time.Now().UTC()
+			heads := map[int64]linkedHead{}
+			head := strings.Repeat("b", 40)
+			read := func(ctx context.Context, _ string, _ map[string]string) ([]byte, error) {
+				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = at
+				return jsonBytes(glMR{IID: 219, State: state, SHA: head, SourceBranch: "fleet/x", WebURL: "https://gitlab.example.com/group/repo/-/merge_requests/219"}), nil
+			}
+			readLinkedGitLabRequests(t.Context(), read, "gitlab.example.com", "group/repo", []int64{219}, nil, nil, map[int64]deliveryRevision{}, heads)
+			if got := heads[219]; got.Head != head || got.State != state || !got.ReadAt.Equal(at) {
+				t.Fatalf("lost source observation: %+v", got)
 			}
 		})
 	}

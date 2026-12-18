@@ -1222,3 +1222,772 @@ func TestPublishingReceiptCheckActivity(t *testing.T) {
 		})
 	}
 }
+
+func TestPublishingReceiptReplayRequiresIdenticalPublication(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	r := contract.PublishingHostRecord{HostId: "pds18-native", CommandId: ptr("relay"), Action: ptr("publish_draft"), ProjectId: ptr("fleet"), Repo: "taskqorg/fleet", HeadSha: strings.Repeat("a", 40)}
+	check := func(q *Request, v contract.PublishingHostRecord) (bool, error) {
+		at, err := q.db().AuditPublishingReceiptAt(q.ctx(), db.AuditPublishingReceiptAtParams{ProjectID: "fleet", Target: "publishing:taskqorg/fleet", Value: auditValue(&v)})
+		return at.Valid, err
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if err := audit(q, "publishing:taskqorg/fleet", "status", nil, &r, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		if ok, err := check(q, r); err != nil || ok {
+			t.Fatalf("status is not a publication: %v %v", ok, err)
+		}
+		if err := audit(q, "publishing:taskqorg/fleet", "publish_draft", nil, &r, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		if ok, err := check(q, r); err != nil || !ok {
+			t.Fatalf("identical receipt missing: %v %v", ok, err)
+		}
+		changed := r
+		changed.HeadSha = strings.Repeat("b", 40)
+		if ok, err := check(q, changed); err != nil || ok {
+			t.Fatalf("different receipt matched: %v %v", ok, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The first host response may time out after commit. A replay of its original
+// body must leave one audit row and admit the existing review predicate.
+func TestPublishingReceiptLostResponseReplayAndAdmission(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "receipt-host"
+	e.registerHost(t, host)
+	task, sid, run, relay, command := newID(), newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "running")
+	for _, p := range []struct{ table, id string }{{"task", task}, {"session", sid}, {"execution", run}} {
+		lifecycleSQL(t, e, "UPDATE "+p.table+" SET project_id='fleet' WHERE id=$1", p.id)
+	}
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,project_id,directed_by,data) VALUES($1,'host_job','succeeded',$2,'fleet',$3,'{}')`, relay, host, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload) VALUES($1,$2,$3,'fleet','publishing','completed',$4)`, command, relay, host, jsonBytes(doc{"payload": contract.PublishingCommandPayload{Action: "publish_draft", SourceExecutionId: &run}}))
+	branch, head := "fleet/"+sid, strings.Repeat("a", 40)
+	r := contract.PublishingHostRecord{HostId: host, CommandId: &command, ExecutionId: &relay, SourceExecutionId: &run, Action: ptr("publish_draft"), RequestId: ptr("replay-test"), ProjectId: ptr("fleet"), Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 42, Branch: branch, HeadSha: head, State: "OPEN", Mergeable: ptr("MERGEABLE"), Result: json.RawMessage(`{"number":42}`)}
+	q := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+	// A lost response for a confirmed refusal must not duplicate its audit.
+	failedCommand := newID()
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload) VALUES($1,$2,$3,'fleet','publishing','failed',$4)`, failedCommand, relay, host, jsonBytes(doc{"payload": contract.PublishingCommandPayload{Action: "publish_draft", SourceExecutionId: &run}}))
+	refusal := r
+	refusal.CommandId, refusal.Error = &failedCommand, ptr("provider refused")
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			pubMu.Lock()
+			delete(pubCmdOutcomes, failedCommand)
+			pubMu.Unlock()
+		}
+		if _, err := publishingRecordRoute(q, &refusal); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pubMu.Lock()
+	failedOutcome, hasFailedOutcome := pubCmdOutcomes[failedCommand]
+	pubMu.Unlock()
+	if !hasFailedOutcome || failedOutcome.outcome != "failed" || failedOutcome.errMsg != "provider refused" {
+		t.Fatal("refusal replay lost the original failed command outcome")
+	}
+	var refusedCount int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='publishing:taskqorg/fleet' AND field='publish_draft' AND value->>'commandId'=$1`, failedCommand).Scan(&refusedCount); err != nil || refusedCount != 1 {
+		t.Fatalf("refusal replay wrote %d audits: %v", refusedCount, err)
+	}
+	committed := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, err := publishingRecordRoute(q, &r)
+		committed <- err
+		time.Sleep(200 * time.Millisecond) // commit succeeds, the host loses the response
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	client := &http.Client{Timeout: 100 * time.Millisecond}
+	if response, err := client.Post(server.URL, "application/json", strings.NewReader("{}")); err == nil {
+		response.Body.Close()
+		t.Fatal("expected response timeout")
+	}
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	delete(pubRecords, publishingRecordKey("fleet", publishingRecordToContract(&r, "")))
+	delete(pubCmdOutcomes, command)
+	delete(pubIdempotent, publishingIdempotencyKey("fleet", "publish_draft", "replay-test"))
+	pubMu.Unlock()
+	wake, cleanup := publishingRegisterWaiter(command)
+	defer cleanup()
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-wake:
+	default:
+		t.Fatal("replay failed to notify the waiter")
+	}
+	pubMu.Lock()
+	_, hasRecord := pubRecords[publishingRecordKey("fleet", publishingRecordToContract(&r, ""))]
+	result, hasResult := pubCmdOutcomes[command]
+	_, hasIdempotent := pubIdempotent[publishingIdempotencyKey("fleet", "publish_draft", "replay-test")]
+	pubMu.Unlock()
+	if !hasRecord || !hasResult || !result.reported || !hasIdempotent {
+		t.Fatal("replay did not restore derived publication state")
+	}
+	key := publishingRecordKey("fleet", publishingRecordToContract(&r, ""))
+	newer := publishingRecordToContract(&r, "")
+	newer.HeadSha = ptr(strings.Repeat("b", 40))
+	pubMu.Lock()
+	pubRecords[key] = cachedPublishingRecord{PublishingRecord: newer, observedAt: time.Now().UTC()}
+	pubMu.Unlock()
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	preserved := deref(pubRecords[key].HeadSha)
+	pubMu.Unlock()
+	if preserved != strings.Repeat("b", 40) {
+		t.Fatal("replay replaced a newer observed head")
+	}
+	secondCommand := newID()
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload) VALUES($1,$2,$3,'fleet','publishing','completed',$4)`, secondCommand, relay, host, jsonBytes(doc{"payload": contract.PublishingCommandPayload{Action: "publish_draft", SourceExecutionId: &run}}))
+	second := r
+	second.CommandId, second.RequestId = &secondCommand, ptr("new-publish")
+	second.HeadSha, second.Mergeable = strings.Repeat("c", 40), ptr("CONFLICTING")
+	second.Result = jsonBytes(doc{"number": 42, "observedAt": time.Now().UTC().Format(time.RFC3339Nano)})
+	pubMu.Lock()
+	delete(pubRecords, key)
+	pubMu.Unlock()
+	if _, err := publishingRecordRoute(q, &second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	preserved = deref(pubRecords[key].HeadSha)
+	pubMu.Unlock()
+	if preserved != second.HeadSha {
+		t.Fatal("legacy replay replaced a newer unknown-time head")
+	}
+	base, ok := lookupDeliveryBaseObservation("fleet", "github", "github.com", "taskqorg/fleet", 42, "")
+	if !ok || base.obs.Head != second.HeadSha {
+		t.Fatal("legacy replay replaced newer unknown-time base advice")
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		other := r
+		other.Number, other.State = 43, "CLOSED"
+		if err := audit(q, "publishing:taskqorg/fleet", "close_pr", nil, &other, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		refused := r
+		refused.State, refused.Error = "CLOSED", ptr("refused")
+		if err := audit(q, "publishing:taskqorg/fleet", "close_pr", nil, &refused, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		unrelated := r
+		unrelated.Number = 44
+		closed, err := publishingReceiptSuperseded(q, publishingRecordToContract(&unrelated, ""), auditValue(&unrelated), time.Time{})
+		if err == nil && closed {
+			t.Fatal("another request or refused close fenced replay")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	closeID, closeRequest := newID(), "close-replay-test"
+	closePayload := contract.PublishingCommandPayload{Action: projectpublisher.ClosePR, SourceExecutionId: &run, ProjectId: "fleet", Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: ptr(int64(42)), Branch: &branch, ExpectedHeadSha: &second.HeadSha, RequestId: closeRequest}
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload) VALUES($1,$2,$3,'fleet','publishing','completed',$4)`, closeID, relay, host, jsonBytes(doc{"payload": closePayload}))
+	closeRecord := second
+	closeRecord.CommandId, closeRecord.Action, closeRecord.RequestId, closeRecord.State = &closeID, ptr(projectpublisher.ClosePR), &closeRequest, "CLOSED"
+	if _, err := publishingRecordRoute(q, &closeRecord); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	delete(pubRecords, key)
+	delete(pubCmdOutcomes, command)
+	pubMu.Unlock() // process restart
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	_, reopened := pubRecords[key]
+	replayResult := pubCmdOutcomes[command]
+	pubMu.Unlock()
+	if reopened || !replayResult.reported {
+		t.Fatal("old replay reopened a durably closed request or lost its command result")
+	}
+	var n int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='publishing:taskqorg/fleet' AND field='publish_draft' AND value->>'commandId'=$1`, command).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("got %d audits: %v", n, err)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		ok, err := q.db().AuditBranchHeadPublished(q.ctx(), db.AuditBranchHeadPublishedParams{ProjectID: "fleet", Branch: branch, HeadSha: head})
+		if err == nil && !ok {
+			t.Fatal("the review predicate rejected the confirmed publication")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A native publish_draft receipt travels under the agent's start command; an untimed replay must not write a second audit,
+// replace a head Delivery already shows, or revive a request whose retirement closed before the receipt committed.
+func TestPublishingReceiptReplayNativeCommandDeliveryAndRetirementFence(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "receipt-native"
+	e.registerHost(t, host)
+	task, sid, run, command := newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "running")
+	for _, p := range []struct{ table, id string }{{"task", task}, {"session", sid}, {"execution", run}} {
+		lifecycleSQL(t, e, "UPDATE "+p.table+" SET project_id='fleet' WHERE id=$1", p.id)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, run, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload) VALUES($1,$2,$3,'fleet','start','completed','{}')`, command, run, host)
+	branch, head, other := "fleet/"+sid, strings.Repeat("a", 40), strings.Repeat("b", 40)
+	r := contract.PublishingHostRecord{HostId: host, CommandId: &command, ExecutionId: &run, Action: ptr("publish_draft"), RequestId: ptr("native-replay"), ProjectId: ptr("fleet"), Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 77, Branch: branch, HeadSha: head, State: "OPEN", Result: json.RawMessage(`{"number":77}`)}
+	q := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+	key := publishingRecordKey("fleet", publishingRecordToContract(&r, ""))
+	for i := 0; i < 2; i++ {
+		if _, err := publishingRecordRoute(q, &r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='publishing:taskqorg/fleet' AND field='publish_draft' AND value->>'commandId'=$1`, command).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("native command replay wrote %d audits: %v", n, err)
+	}
+	// Delivery lists another head; after a restart the replay must not overlay the old head.
+	pubMu.Lock()
+	delete(pubRecords, key)
+	pubMu.Unlock()
+	deliveryMu.Lock()
+	saved := deliveryLast
+	item := contract.DeliveryItem{ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 77, Stage: contract.DeliveryStagePrOpen, HeadSha: &other}
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{(deliveryBlocker{Provider: "github", Host: "github.com", Repo: item.Repo}).repositoryKey(): {projects: []string{"fleet"}, items: []contract.DeliveryItem{item}, ci: deliveryEvidence{ReadProject: "fleet", OpenListReadAt: time.Now().UTC(), OpenHeads: map[int64]string{77: other}}}}}
+	deliveryMu.Unlock()
+	t.Cleanup(func() { deliveryMu.Lock(); deliveryLast = saved; deliveryMu.Unlock() })
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	_, overlaid := pubRecords[key]
+	pubMu.Unlock()
+	if overlaid {
+		t.Fatal("replay overlaid an older head on Delivery's newer snapshot")
+	}
+	// The Delivery snapshot was in memory only. Its fence must survive a later restart.
+	deliveryMu.Lock()
+	deliveryLast = saved
+	deliveryMu.Unlock()
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	_, revivedAfterRestart := pubRecords[key]
+	pubMu.Unlock()
+	if revivedAfterRestart {
+		t.Fatal("replay revived a fenced head after the Delivery snapshot was lost")
+	}
+	// A retirement closed before the original receipt ever committed fences a first-seen replay.
+	lifecycleSQL(t, e, `DELETE FROM audit_log WHERE target='publishing:taskqorg/fleet' AND field IN ('publish_draft','publish_draft_superseded') AND value->>'commandId'=$1`, command)
+	deliveryMu.Lock()
+	deliveryLast = saved
+	deliveryMu.Unlock()
+	lifecycleSQL(t, e, `INSERT INTO forge_retirement(id,project_id,request_id,provider,forge_host,repo,repo_id,provider_repository_id,request_number,source_ref,base_ref,branch_prefix,expected_head_sha,directed_by,state,closed_at,closed_by) VALUES($1,'fleet','ret-1','github','github.com','taskqorg/fleet','r',1,77,$2,'main','fleet/',$3,'x','done',now()::text,'fleet')`, newID(), branch, head)
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	_, revived := pubRecords[key]
+	pubMu.Unlock()
+	if revived {
+		t.Fatal("replay revived a request whose retirement closed")
+	}
+}
+
+// A reopened request takes a fresh publication; a different forge's snapshot never suppresses a receipt; an untimed
+// first-seen receipt does not replace Delivery's newer head.
+func TestPublishingReceiptFreshAfterCloseAndForgeIdentity(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "receipt-fresh"
+	e.registerHost(t, host)
+	task, sid, run, command := newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "running")
+	for _, p := range []struct{ table, id string }{{"task", task}, {"session", sid}, {"execution", run}} {
+		lifecycleSQL(t, e, "UPDATE "+p.table+" SET project_id='fleet' WHERE id=$1", p.id)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, run, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload) VALUES($1,$2,$3,'fleet','start','completed','{}')`, command, run, host)
+	branch, head, other := "fleet/"+sid, strings.Repeat("a", 40), strings.Repeat("b", 40)
+	r := contract.PublishingHostRecord{HostId: host, CommandId: &command, ExecutionId: &run, Action: ptr("publish_draft"), RequestId: ptr("fresh"), ProjectId: ptr("fleet"), Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 88, Branch: branch, HeadSha: head, State: "OPEN", Result: jsonBytes(doc{"number": 88, "observedAt": time.Now().UTC().Format(time.RFC3339Nano)})}
+	q := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+	key := publishingRecordKey("fleet", publishingRecordToContract(&r, ""))
+	lifecycleSQL(t, e, `INSERT INTO forge_retirement(id,project_id,request_id,provider,forge_host,repo,repo_id,provider_repository_id,request_number,source_ref,base_ref,branch_prefix,expected_head_sha,directed_by,state,closed_at,closed_by) VALUES($1,'fleet','ret-2','github','github.com','taskqorg/fleet','r',1,88,$2,'main','fleet/',$3,'x','done','2020-01-01T00:00:00Z','fleet')`, newID(), branch, head)
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	_, ok := pubRecords[key]
+	delete(pubRecords, key)
+	pubMu.Unlock()
+	if !ok {
+		t.Fatal("an older close suppressed a fresh publication")
+	}
+	// Untimed first-seen receipt: Delivery lists the same request at another head on the same forge, then on another forge.
+	r.Result, r.RequestId = json.RawMessage(`{"number":88}`), ptr("untimed")
+	provider, forge := "github", "github.com"
+	otherForge := "git.example.com"
+	deliveryMu.Lock()
+	saved := deliveryLast
+	t.Cleanup(func() { deliveryMu.Lock(); deliveryLast = saved; deliveryMu.Unlock() })
+	set := func(h string) {
+		item := contract.DeliveryItem{ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 88, Stage: contract.DeliveryStagePrOpen, HeadSha: &other, Provider: &provider, Host: &h}
+		deliveryMu.Lock()
+		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{(deliveryBlocker{Provider: provider, Host: h, Repo: item.Repo}).repositoryKey(): {projects: []string{"fleet"}, items: []contract.DeliveryItem{item}, ci: deliveryEvidence{ReadProject: "fleet", OpenListReadAt: time.Now().UTC(), OpenHeads: map[int64]string{88: other}}}}}
+		deliveryMu.Unlock()
+	}
+	deliveryMu.Unlock()
+	set(forge)
+	lifecycleSQL(t, e, `DELETE FROM forge_retirement WHERE request_id='ret-2'`)
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	_, overlaid := pubRecords[key]
+	pubMu.Unlock()
+	if overlaid {
+		t.Fatal("untimed first-seen receipt overlaid Delivery's newer head")
+	}
+	set(otherForge)
+	r.RequestId = ptr("untimed-2")
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	_, restored := pubRecords[key]
+	pubMu.Unlock()
+	if !restored {
+		t.Fatal("another forge's snapshot suppressed the receipt")
+	}
+}
+
+// Newer evidence is ordered against the receipt: a Delivery snapshot taken before it, or a publication that committed
+// before it, does not supersede it; a later publication of the same forge identity does.
+func TestPublishingReceiptSupersededOrdering(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	r := contract.PublishingHostRecord{HostId: "h", ProjectId: ptr("fleet"), Action: ptr("publish_draft"), Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 90, Branch: "fleet/x", HeadSha: strings.Repeat("a", 40), State: "OPEN"}
+	later := r
+	later.HeadSha = strings.Repeat("b", 40)
+	otherPR, otherForge := r, r
+	otherPR.Number, otherForge.Host = 91, "git.example.com"
+	refused := r
+	refused.HeadSha, refused.Error = strings.Repeat("c", 40), ptr("refused")
+	rec := publishingRecordToContract(&r, "")
+	other := strings.Repeat("d", 40)
+	provider, host := "github", "github.com"
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryLast = deliveryState{refreshedAt: ptr("2020-01-01T00:00:00Z"), repos: map[string]*deliveryRepo{(deliveryBlocker{Provider: provider, Host: host, Repo: "taskqorg/fleet"}).repositoryKey(): {projects: []string{"fleet"}, items: []contract.DeliveryItem{{ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 90, Stage: contract.DeliveryStagePrOpen, HeadSha: &other, Provider: &provider, Host: &host}}, ci: deliveryEvidence{ReadProject: "fleet", OpenListReadAt: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), OpenHeads: map[int64]string{90: other}}}}}
+	deliveryMu.Unlock()
+	t.Cleanup(func() { deliveryMu.Lock(); deliveryLast = saved; deliveryMu.Unlock() })
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		check := func(want bool, since time.Time, why string) {
+			got, err := publishingReceiptSuperseded(q, rec, auditValue(&r), since)
+			if err != nil || got != want {
+				t.Fatalf("%s: got %v %v", why, got, err)
+			}
+		}
+		receipt := func(v *contract.PublishingHostRecord, field string) {
+			if err := audit(q, "publishing:taskqorg/fleet", field, nil, v, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(true, time.Time{}, "untimed receipt against another Delivery head")
+		check(false, time.Now().UTC(), "snapshot older than the receipt")
+		receipt(&otherPR, "publish_draft")
+		receipt(&otherForge, "publish_draft")
+		receipt(&refused, "publish_draft")
+		deliveryMu.Lock()
+		deliveryLast = deliveryState{}
+		deliveryMu.Unlock()
+		check(false, time.Now().Add(-time.Hour).UTC(), "other PR, other forge and refusal")
+		later.Result = jsonBytes(doc{"observedAt": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)})
+		receipt(&later, "republish_draft")
+		check(false, time.Now().Add(-time.Second).UTC(), "publication observed before original despite later audit arrival")
+		check(true, time.Now().Add(-time.Hour).UTC(), "later publication")
+		check(false, time.Now().Add(time.Hour).UTC(), "publication before the receipt")
+		check(true, time.Now().Add(-time.Hour).UTC(), "later publication fences a first-seen receipt")
+		future := later
+		future.HeadSha = strings.Repeat("e", 40)
+		future.Result = jsonBytes(doc{"observedAt": "2999-01-01T00:00:00Z"})
+		receipt(&future, "publish_draft")
+		receipt(&future, "publish_draft_time_unknown")
+		check(false, time.Now().Add(time.Hour).UTC(), "rejected future time does not fence a proven newer publication")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A receipt first delivered after a newer publication must never become authorizing evidence,
+// even after its first replay and a coordinator restart.
+func TestPublishingFirstReceiptAfterNewerPublicationRemainsHistorical(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "receipt-late"
+	e.registerHost(t, host)
+	task, sid, run, cmd := newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "running")
+	for _, p := range []struct{ table, id string }{{"task", task}, {"session", sid}, {"execution", run}} {
+		lifecycleSQL(t, e, "UPDATE "+p.table+" SET project_id='fleet' WHERE id=$1", p.id)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, run, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload) VALUES($1,$2,$3,'fleet','start','completed','{}')`, cmd, run, host)
+	branch, head := "fleet/"+sid, strings.Repeat("a", 40)
+	old := contract.PublishingHostRecord{HostId: host, CommandId: &cmd, ExecutionId: &run, Action: ptr("publish_draft"), RequestId: ptr("late"), ProjectId: ptr("fleet"), Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 101, Branch: branch, HeadSha: head, State: "OPEN", Result: jsonBytes(doc{"number": 101, "observedAt": time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)})}
+	newer := old
+	newer.HeadSha, newer.RequestId, newer.CommandId = strings.Repeat("b", 40), ptr("newer"), ptr(newID())
+	newer.Result = jsonBytes(doc{"number": 101, "observedAt": time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano)})
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return audit(q, "publishing:taskqorg/fleet", "publish_draft_superseded", nil, &newer, auditExtra{ProjectID: ptr("fleet")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+	key := publishingRecordKey("fleet", publishingRecordToContract(&old, ""))
+	for i := 0; i < 3; i++ {
+		pubMu.Lock()
+		delete(pubRecords, key)
+		delete(pubCmdOutcomes, cmd)
+		pubMu.Unlock()
+		if _, err := publishingRecordRoute(q, &old); err != nil {
+			t.Fatal(err)
+		}
+		pubMu.Lock()
+		_, restored := pubRecords[key]
+		outcome := pubCmdOutcomes[cmd]
+		pubMu.Unlock()
+		if restored || !outcome.reported {
+			t.Fatal("historical replay became current or lost command result")
+		}
+	}
+	var ordinary, historical int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE field='publish_draft'), count(*) FILTER (WHERE field='publish_draft_superseded') FROM audit_log WHERE target='publishing:taskqorg/fleet' AND value->>'commandId'=$1`, cmd).Scan(&ordinary, &historical); err != nil || ordinary != 0 || historical != 1 {
+		t.Fatalf("audit ordinary=%d historical=%d err=%v", ordinary, historical, err)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		ok, err := q.db().AuditBranchHeadPublished(q.ctx(), db.AuditBranchHeadPublishedParams{ProjectID: "fleet", Branch: branch, HeadSha: head})
+		if err == nil && ok {
+			t.Error("historical first receipt authorized old head")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublishingReceiptOverlappingOpenReadRemainsCurrent(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "receipt-overlap"
+	const number = 106
+	e.registerHost(t, host)
+	task, sid, run, cmd := newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "running")
+	lifecycleSQL(t, e, `UPDATE task SET project_id='fleet' WHERE id=$1`, task)
+	lifecycleSQL(t, e, `UPDATE session SET project_id='fleet' WHERE id=$1`, sid)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id='fleet',host_id=$2 WHERE id=$1`, run, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload)
+		VALUES($1,$2,$3,'fleet','start','completed','{}')`, cmd, run, host)
+	at := time.Now().UTC().Add(-time.Minute)
+	previous, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	rec := contract.PublishingHostRecord{
+		HostId: host, CommandId: &cmd, ExecutionId: &run, Action: ptr("publish_draft"), RequestId: ptr("overlap"),
+		ProjectId: ptr("fleet"), Provider: "github", Host: "github.com", Repo: "taskqorg/fleet",
+		Number: number, Branch: "fleet/" + sid, HeadSha: head, State: "OPEN",
+		Result: jsonBytes(doc{"number": number, "observedAt": at.Format(time.RFC3339Nano)}),
+	}
+	key := (deliveryBlocker{Provider: "github", Host: "github.com", Repo: rec.Repo}).repositoryKey()
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{key: {ci: deliveryEvidence{
+		ReadProject: "fleet", OpenHeads: map[int64]string{number: previous},
+		OpenListStartedAt: at.Add(-time.Second), OpenListReadAt: at.Add(time.Second),
+	}}}}
+	deliveryMu.Unlock()
+	t.Cleanup(func() { deliveryMu.Lock(); deliveryLast = saved; deliveryMu.Unlock() })
+
+	q := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+	for range 2 {
+		if _, err := publishingRecordRoute(q, &rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ordinary, historical int
+	err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE field='publish_draft'),
+	    count(*) FILTER (WHERE field='publish_draft_superseded') FROM audit_log
+	    WHERE target='publishing:taskqorg/fleet' AND value->>'commandId'=$1`, cmd).Scan(&ordinary, &historical)
+	if err != nil || ordinary != 1 || historical != 0 {
+		t.Fatalf("overlapping old response discarded current receipt: ordinary=%d historical=%d err=%v", ordinary, historical, err)
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		ok, err := q.db().AuditBranchHeadPublished(q.ctx(), db.AuditBranchHeadPublishedParams{
+			ProjectID: "fleet", Branch: rec.Branch, HeadSha: head,
+		})
+		if err == nil && !ok {
+			t.Error("current receipt did not retain its publishing authority")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublishingReceiptFenceUsesEachSourceTimeAndProject(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	oldTime := time.Now().UTC().Add(-2 * time.Minute)
+	before, after := oldTime.Add(-time.Second), oldTime.Add(time.Second)
+	latest := after.Add(time.Second)
+	r := contract.PublishingHostRecord{HostId: "h", ProjectId: ptr("fleet"), Provider: "gitlab", Host: "git.example.com", Repo: "org/repo", Number: 102, Branch: "fleet/x", HeadSha: strings.Repeat("a", 40), State: "OPEN"}
+	other := strings.Repeat("b", 40)
+	tests := []struct {
+		name     string
+		evidence deliveryEvidence
+		want     bool
+	}{
+		{"open read before original", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{102: other}, OpenListStartedAt: before, OpenListReadAt: before}, false},
+		{"open read after original", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{102: other}, OpenListStartedAt: after, OpenListReadAt: after}, true},
+		{"open read at original cannot establish ordering", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{102: other}, OpenListStartedAt: oldTime, OpenListReadAt: after}, false},
+		{"closed list before original", deliveryEvidence{ReadProject: "fleet", ClosedUnmerged: map[int64]string{102: other}, ClosedListStartedAt: before, ClosedListReadAt: before}, false},
+		{"closed list after original", deliveryEvidence{ReadProject: "fleet", ClosedUnmerged: map[int64]string{102: other}, ClosedListStartedAt: after, ClosedListReadAt: after}, true},
+		{"merged list before original", deliveryEvidence{ReadProject: "fleet", MergedHeads: map[int64]string{102: other}, ClosedListStartedAt: before, ClosedListReadAt: before}, false},
+		{"merged list after original", deliveryEvidence{ReadProject: "fleet", MergedHeads: map[int64]string{102: other}, ClosedListStartedAt: after, ClosedListReadAt: after}, true},
+		{"later open list missing request cannot erase merged observation", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{}, OpenListStartedAt: after, OpenListReadAt: after.Add(time.Second), MergedHeads: map[int64]string{102: other}, ClosedListStartedAt: after, ClosedListReadAt: after}, true},
+		{"another project's list", deliveryEvidence{ReadProject: "other", OpenHeads: map[int64]string{102: other}, OpenListStartedAt: after, OpenListReadAt: after}, false},
+		{"linked open later different head", deliveryEvidence{ReadProject: "other", LinkedHeads: map[string]linkedHead{"fleet|102": {State: "opened", Head: other, StartedAt: after, ReadAt: after}}}, true},
+		{"linked open older different head", deliveryEvidence{ReadProject: "other", LinkedHeads: map[string]linkedHead{"fleet|102": {State: "opened", Head: other, StartedAt: before, ReadAt: before}}}, false},
+		{"linked merged later different head", deliveryEvidence{ReadProject: "other", LinkedHeads: map[string]linkedHead{"fleet|102": {State: "merged", Head: other, StartedAt: after, ReadAt: after}}}, true},
+		{"linked other project", deliveryEvidence{ReadProject: "other", LinkedHeads: map[string]linkedHead{"other|102": {State: "opened", Head: other, StartedAt: after, ReadAt: after}}}, false},
+		{"linked reopen newer than closed list", deliveryEvidence{ReadProject: "fleet", ClosedUnmerged: map[int64]string{102: other}, ClosedListStartedAt: before, ClosedListReadAt: before, LinkedHeads: map[string]linkedHead{"fleet|102": {State: "opened", Head: r.HeadSha, StartedAt: after, ReadAt: after}}}, false},
+		{"linked closure for actual project", deliveryEvidence{ReadProject: "other", LinkedClosed: map[string]linkedClosure{"fleet|102": {Project: "fleet", StartedAt: after, ReadAt: after}}}, true},
+		{"linked closure for another project", deliveryEvidence{ReadProject: "other", LinkedClosed: map[string]linkedClosure{"other|102": {Project: "other", StartedAt: after, ReadAt: after}}}, false},
+		{"linked closure superseded by later open", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{102: r.HeadSha}, OpenListStartedAt: after, OpenListReadAt: after, LinkedClosed: map[string]linkedClosure{"fleet|102": {Project: "fleet", StartedAt: before, ReadAt: before}}}, false},
+		{"open read overlaps original", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{102: other}, OpenListStartedAt: before, OpenListReadAt: latest}, false},
+		{"open read without a start", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{102: other}, OpenListReadAt: latest}, false},
+		{"open read without a completed response", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{102: other}, OpenListStartedAt: after}, false},
+		{"closed list overlaps original", deliveryEvidence{ReadProject: "fleet", ClosedUnmerged: map[int64]string{102: other}, ClosedListStartedAt: before, ClosedListReadAt: latest}, false},
+		{"merged list overlaps original", deliveryEvidence{ReadProject: "fleet", MergedHeads: map[int64]string{102: other}, ClosedListStartedAt: before, ClosedListReadAt: latest}, false},
+		{"linked open overlaps original", deliveryEvidence{LinkedHeads: map[string]linkedHead{"fleet|102": {State: "opened", Head: other, StartedAt: before, ReadAt: latest}}}, false},
+		{"linked closed overlaps original", deliveryEvidence{LinkedHeads: map[string]linkedHead{"fleet|102": {State: "closed", Head: other, StartedAt: before, ReadAt: latest}}}, false},
+		{"linked closure overlaps original", deliveryEvidence{LinkedClosed: map[string]linkedClosure{"fleet|102": {Project: "fleet", StartedAt: before, ReadAt: latest}}}, false},
+		{"latest completion cannot hide later request", deliveryEvidence{ReadProject: "fleet", ClosedUnmerged: map[int64]string{102: other}, ClosedListStartedAt: latest, ClosedListReadAt: latest, LinkedHeads: map[string]linkedHead{"fleet|102": {State: "opened", Head: r.HeadSha, StartedAt: after, ReadAt: latest.Add(time.Second)}}}, true},
+	}
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryMu.Unlock()
+	t.Cleanup(func() { deliveryMu.Lock(); deliveryLast = saved; deliveryMu.Unlock() })
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			key := (deliveryBlocker{Provider: "gitlab", Host: "git.example.com", Repo: "org/repo"}).repositoryKey()
+			deliveryMu.Lock()
+			deliveryLast = deliveryState{repos: map[string]*deliveryRepo{key: {ci: tc.evidence, problem: "retained after failed refresh"}}}
+			deliveryMu.Unlock()
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				got, err := publishingReceiptSuperseded(q, publishingRecordToContract(&r, ""), auditValue(&r), oldTime)
+				if err == nil && got != tc.want {
+					t.Errorf("got %v want %v", got, tc.want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPublishingUntimedFirstReceiptPreservesCachedObservations(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "receipt-untimed-first"
+	e.registerHost(t, host)
+	task, sid, run, cmd := newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "running")
+	for _, p := range []struct{ table, id string }{{"task", task}, {"session", sid}, {"execution", run}} {
+		lifecycleSQL(t, e, "UPDATE "+p.table+" SET project_id='fleet' WHERE id=$1", p.id)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, run, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload) VALUES($1,$2,$3,'fleet','start','completed','{}')`, cmd, run, host)
+	oldHead, newerHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	r := contract.PublishingHostRecord{HostId: host, CommandId: &cmd, ExecutionId: &run, Action: ptr("publish_draft"), RequestId: ptr("untimed-first"), ProjectId: ptr("fleet"), Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 103, Branch: "fleet/" + sid, HeadSha: oldHead, State: "OPEN", Mergeable: ptr("MERGEABLE"), Result: json.RawMessage(`{"number":103}`)}
+	rec := publishingRecordToContract(&r, "")
+	key := publishingRecordKey("fleet", rec)
+	newer := rec
+	newer.HeadSha = &newerHead
+	pubMu.Lock()
+	pubRecords[key] = cachedPublishingRecord{PublishingRecord: newer}
+	pubMu.Unlock()
+	baseKey := deliveryBaseKey("fleet", "github", "github.com", "taskqorg/fleet", 103)
+	deliveryBaseMu.Lock()
+	deliveryBaseObs[baseKey] = cachedBaseObservation{obs: baseStateObservation{Head: newerHead}}
+	deliveryBaseMu.Unlock()
+	t.Cleanup(func() {
+		pubMu.Lock()
+		delete(pubRecords, key)
+		pubMu.Unlock()
+		deliveryBaseMu.Lock()
+		delete(deliveryBaseObs, baseKey)
+		deliveryBaseMu.Unlock()
+	})
+	q := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	cached := pubRecords[key]
+	pubMu.Unlock()
+	if deref(cached.HeadSha) != newerHead {
+		t.Fatal("untimed first receipt replaced existing publishing cache")
+	}
+	got, ok := lookupDeliveryBaseObservation("fleet", "github", "github.com", "taskqorg/fleet", 103, "")
+	if !ok || got.obs.Head != newerHead {
+		t.Fatal("untimed first receipt replaced existing base observation")
+	}
+}
+
+func TestPublishingFutureReceiptKeepsUnknownTimeAcrossReplay(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "receipt-future"
+	e.registerHost(t, host)
+	task, sid, run, cmd := newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "running")
+	for _, p := range []struct{ table, id string }{{"task", task}, {"session", sid}, {"execution", run}} {
+		lifecycleSQL(t, e, "UPDATE "+p.table+" SET project_id='fleet' WHERE id=$1", p.id)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, run, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload) VALUES($1,$2,$3,'fleet','start','completed','{}')`, cmd, run, host)
+	future := time.Now().UTC().Add(2 * time.Second)
+	r := contract.PublishingHostRecord{HostId: host, CommandId: &cmd, ExecutionId: &run, Action: ptr("publish_draft"), RequestId: ptr("future"), ProjectId: ptr("fleet"), Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 104, Branch: "fleet/" + sid, HeadSha: strings.Repeat("a", 40), State: "OPEN", Result: jsonBytes(doc{"number": 104, "observedAt": future.Format(time.RFC3339Nano)})}
+	q := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	key := publishingRecordKey("fleet", publishingRecordToContract(&r, ""))
+	pubMu.Lock()
+	delete(pubRecords, key)
+	pubMu.Unlock()
+	provider, forge := "github", "github.com"
+	repoKey := (deliveryBlocker{Provider: provider, Host: forge, Repo: r.Repo}).repositoryKey()
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{repoKey: {ci: deliveryEvidence{ReadProject: "fleet", OpenListReadAt: future.Add(-time.Second), OpenHeads: map[int64]string{104: strings.Repeat("b", 40)}}}}}
+	deliveryMu.Unlock()
+	t.Cleanup(func() { deliveryMu.Lock(); deliveryLast = saved; deliveryMu.Unlock() })
+	if d := time.Until(future.Add(20 * time.Millisecond)); d > 0 {
+		time.Sleep(d)
+	}
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	_, revived := pubRecords[key]
+	pubMu.Unlock()
+	if revived {
+		t.Fatal("future receipt gained a different ordering boundary on replay")
+	}
+}
+
+func TestPublishingReceiptAuditOrderingAcrossCaseAndLateMarkers(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t1 := time.Now().UTC().Add(-3 * time.Minute)
+	t2 := t1.Add(time.Minute)
+	t3 := t2.Add(time.Minute)
+	base := contract.PublishingHostRecord{HostId: "h", CommandId: ptr("old"), Action: ptr("publish_draft"), ProjectId: ptr("fleet"), Provider: "github", Host: "github.com", Repo: "TaskQOrg/Fleet", Number: 201, Branch: "fleet/x", HeadSha: strings.Repeat("a", 40), State: "OPEN"}
+	original := base
+	original.Result = json.RawMessage(`{"number":201}`)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		for _, field := range []string{"publish_draft", "publish_draft_superseded"} {
+			if err := audit(q, "publishing:"+original.Repo, field, nil, &original, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE audit_log SET at=$1 WHERE target=$2 AND field='publish_draft'`, t1, "publishing:"+original.Repo)
+	lifecycleSQL(t, e, `UPDATE audit_log SET at=$1 WHERE target=$2 AND field='publish_draft_superseded'`, t3, "publishing:"+original.Repo)
+	incoming := base
+	incoming.CommandId = ptr("new")
+	incoming.Repo = "taskqorg/fleet"
+	incoming.HeadSha = strings.Repeat("b", 40)
+	incoming.Result = jsonBytes(doc{"observedAt": t2.Format(time.RFC3339Nano)})
+	check := func(r contract.PublishingHostRecord, since time.Time, want bool) {
+		t.Helper()
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			got, err := publishingReceiptSuperseded(q, publishingRecordToContract(&r, ""), auditValue(&r), since)
+			if err == nil && got != want {
+				t.Errorf("request %d got %v want %v", r.Number, got, want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(incoming, t2, false)
+	older := incoming
+	older.HeadSha = strings.Repeat("c", 40)
+	check(older, t1.Add(-time.Second), true)
+	closeRec := base
+	closeRec.Number = 202
+	closeRec.Action = ptr("close_pr")
+	closeRec.State = "CLOSED"
+	closeRec.Result = jsonBytes(doc{"observedAt": t1.Format(time.RFC3339Nano)})
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return audit(q, "publishing:"+closeRec.Repo, "close_pr", nil, &closeRec, auditExtra{ProjectID: ptr("fleet")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reopened := incoming
+	reopened.Number = 202
+	check(reopened, t2, false)
+	check(reopened, t1.Add(-time.Second), true)
+}
+
+func TestPublishingTimedReplayPreservesStageSince(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "receipt-since"
+	e.registerHost(t, host)
+	task, sid, run, cmd := newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "running")
+	for _, p := range []struct{ table, id string }{{"task", task}, {"session", sid}, {"execution", run}} {
+		lifecycleSQL(t, e, "UPDATE "+p.table+" SET project_id='fleet' WHERE id=$1", p.id)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, run, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload) VALUES($1,$2,$3,'fleet','start','completed','{}')`, cmd, run, host)
+	observed := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	r := contract.PublishingHostRecord{HostId: host, CommandId: &cmd, ExecutionId: &run, Action: ptr("publish_draft"), RequestId: ptr("since"), ProjectId: ptr("fleet"), Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", Number: 301, Branch: "fleet/" + sid, HeadSha: strings.Repeat("a", 40), State: "OPEN", Result: jsonBytes(doc{"observedAt": observed.Format(time.RFC3339Nano)})}
+	q := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+	key := publishingRecordKey("fleet", publishingRecordToContract(&r, ""))
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	initial := pubRecords[key].Since
+	pubMu.Unlock()
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	replay := pubRecords[key].Since
+	delete(pubRecords, key)
+	pubMu.Unlock()
+	if _, err := publishingRecordRoute(q, &r); err != nil {
+		t.Fatal(err)
+	}
+	pubMu.Lock()
+	restored := pubRecords[key].Since
+	delete(pubRecords, key)
+	pubMu.Unlock()
+	if initial != observed.Format(time.RFC3339) || replay != initial || restored != initial {
+		t.Fatalf("since changed: initial=%s replay=%s restored=%s", initial, replay, restored)
+	}
+}

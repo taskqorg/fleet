@@ -2410,7 +2410,7 @@ func (q *Queries) TaskProgressReconsiderationArm(ctx context.Context, id string)
 }
 
 const taskProgressReconsiderationAudit = `-- name: TaskProgressReconsiderationAudit :one
-SELECT id, target, field, previous, value, actor, on_behalf_of, holder, project_id, at, payload, seq FROM audit_log WHERE id=$1::text AND field='run-budget-progress-pending'
+SELECT id, target, field, previous, value, actor, on_behalf_of, holder, project_id, at, payload, seq, publishing_target, publishing_number, publishing_command_key FROM audit_log WHERE id=$1::text AND field='run-budget-progress-pending'
 `
 
 func (q *Queries) TaskProgressReconsiderationAudit(ctx context.Context, id string) (AuditLog, error) {
@@ -2429,6 +2429,9 @@ func (q *Queries) TaskProgressReconsiderationAudit(ctx context.Context, id strin
 		&i.At,
 		&i.Payload,
 		&i.Seq,
+		&i.PublishingTarget,
+		&i.PublishingNumber,
+		&i.PublishingCommandKey,
 	)
 	return i, err
 }

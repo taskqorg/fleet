@@ -277,7 +277,7 @@ func scopedRetainedDelivery(q *Request, row db.TaskDeliveryResult) (deliveryMerg
 }
 
 func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host, repo string,
-	linked, blockers []int64, merged []deliveryMergedPR, changes map[int64]deliveryRevision,
+	linked, blockers []int64, merged []deliveryMergedPR, changes map[int64]deliveryRevision, observedHeads map[int64]linkedHead,
 ) []deliveryMergedPR {
 	seen := map[int64]bool{}
 	for _, mr := range merged {
@@ -291,11 +291,17 @@ func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host
 			continue
 		}
 		var mr glMR
-		if err := readGitLabDelivery(ctx, read, "delivery_mr", map[string]string{"mr_iid": strconv.FormatInt(id, 10)}, &mr); err != nil {
+		var startedAt, readAt time.Time
+		readCtx := context.WithValue(ctx, forgeStartedAtKey{}, &startedAt)
+		readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &readAt)
+		if err := readGitLabDelivery(readCtx, read, "delivery_mr", map[string]string{"mr_iid": strconv.FormatInt(id, 10)}, &mr); err != nil {
 			continue
 		}
 		if mr.IID != id || mr.WebURL != fmt.Sprintf("https://%s/%s/-/merge_requests/%d", host, repo, id) {
 			continue
+		}
+		if observedHeads != nil && (mr.State == "merged" || mr.State == "opened" || mr.State == "closed") {
+			observedHeads[id] = linkedHead{Head: mr.SHA, State: mr.State, StartedAt: startedAt, ReadAt: readAt}
 		}
 		switch mr.State {
 		case "merged":
@@ -309,7 +315,7 @@ func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host
 			// Every linked request read here reports its closure, as the GitHub closed list does. Without it a
 			// task keeps the stage last seen in the open list, such as pr_ci for a request a review replan closed.
 			closed = append(closed, deliveryMergedPR{Repo: repo, Number: id, URL: mr.WebURL,
-				Branch: mr.SourceBranch, HeadSHA: mr.SHA, Stage: "closed", ClosedAt: deliveryTimestamp(mr.ClosedAt)})
+				Branch: mr.SourceBranch, HeadSHA: mr.SHA, Stage: "closed", ClosedAt: deliveryTimestamp(mr.ClosedAt), linkedStartedAt: startedAt, linkedReadAt: readAt})
 		}
 	}
 	_, observed := gitlabDeliveryStages("", host, repo, glRepo{merged: found}, time.Now())

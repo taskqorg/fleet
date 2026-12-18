@@ -1125,12 +1125,25 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 			Provider: "github", Host: "github.com", Repo: "taskqorg/fleet",
 			Kind: "pull_request", Number: 999, Branch: branch, HeadSha: head, State: "CLOSED",
 			RequestId: ptr(reqID),
+			Result:    jsonBytes(doc{"observedAt": time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)}),
 		}
+		beforeReceipt := time.Now().UTC().Truncate(time.Second)
 		if _, err := publishingRecordRoute(hostReq, completedRec); err != nil {
 			t.Fatalf("verified completed receipt error: %v", err)
 		}
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text FROM task WHERE id=$1`, taskID).Scan(&state); err != nil || state != "cancelled" {
 			t.Fatalf("verified completed close receipt must cancel task; state=%q err=%v", state, err)
+		}
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, qID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var completed questionData
+		if err := json.Unmarshal(raw, &completed); err != nil || completed.ReviewConvergence == nil {
+			t.Fatalf("decode completed close question: %v", err)
+		}
+		closedAt, err := time.Parse(time.RFC3339, completed.ReviewConvergence.ClosedAt)
+		if err != nil || closedAt.Before(beforeReceipt) || closedAt.After(time.Now().UTC()) {
+			t.Fatalf("future host close time was not clamped to receipt arrival: %q (%v)", completed.ReviewConvergence.ClosedAt, err)
 		}
 	})
 }
