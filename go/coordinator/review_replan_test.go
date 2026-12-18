@@ -1873,3 +1873,30 @@ func TestReviewReplanEscalationGoesToManagingBotFirst(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewReplanOwnerLineNumbersAndPreservation(t *testing.T) {
+	long := strings.Repeat("Привет, мир ✓ ", 40)
+	old := "# Brief\n\nKeep the receipt.\n" + long + "\nKeep the receipt.\n\nAcceptance checks:\nCheck the route.\nKeep the receipt."
+	var numbers []int
+	for _, l := range reviewOutcomeLines(old) {
+		if !l.heading {
+			numbers = append(numbers, l.number)
+		}
+	}
+	// Repeated text keeps its own 1-based line; the heading and the amendable section are excluded.
+	if want := []int{3, 4, 5}; !slices.Equal(numbers, want) {
+		t.Fatalf("owner lines = %v want %v", numbers, want)
+	}
+	if !strings.Contains(reviewReplanPrompt("T-1"), "Preserve every owner line") {
+		t.Fatal("prompt must require exact owner lines")
+	}
+	if droppedReviewOutcome(old, strings.ReplaceAll(old, "Check the route.", "Check it.")) {
+		t.Fatal("changing acceptance checks keeps owner lines")
+	}
+	if !droppedReviewOutcome(old, strings.ReplaceAll(old, "Keep the receipt.", "Retain the receipt.")) {
+		t.Fatal("a paraphrase of an owner line must still go to the owner")
+	}
+	if !droppedReviewOutcome(old, strings.ReplaceAll(old, long, "")) {
+		t.Fatal("actual removal of an owner line must still go to the owner")
+	}
+}
