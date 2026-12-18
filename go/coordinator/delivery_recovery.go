@@ -62,10 +62,12 @@ const deliveryRecoveryTurnLimit = 8
 var deliveryFailureVolatile = regexp.MustCompile(`\b[0-9a-f]{7,64}\b|[0-9]+`)
 
 type deliveryRecoveryAdmission struct {
-	Change      string               `json:"change"`
-	Fingerprint string               `json:"fingerprint"`
-	Rung        deliveryRecoveryRung `json:"rung"`
-	ExecutionID string               `json:"executionId"`
+	Change                    string               `json:"change"`
+	Fingerprint               string               `json:"fingerprint"`
+	Rung                      deliveryRecoveryRung `json:"rung"`
+	ExecutionID               string               `json:"executionId"`
+	GitHubCI                  string               `json:"githubCI,omitempty"`
+	GitHubFallbackFingerprint string               `json:"githubFallbackFingerprint,omitempty"`
 	// The lost (unknown:abandoned) run this turn continues, and whether its host had stopped polling.
 	LostWriter      string `json:"lostWriter,omitempty"`
 	LostHostOffline bool   `json:"lostHostOffline,omitempty"`
@@ -146,6 +148,7 @@ func (t deliveryRecoveryTarget) key() string {
 type deliveryRecoveryObservation struct {
 	head, url, mergeState string
 	baseBranch            string
+	githubBaseSHA         string
 	base                  baseStateObservation
 	draft, rebase         bool
 	managedDraft          bool
@@ -156,6 +159,8 @@ type deliveryRecoveryObservation struct {
 	check, firstLine      string
 	checkURL              string
 	failedJob             deliveryFailedCIJob
+	failedGitLabPipeline  int64
+	githubCI              githubCIFailureRead
 	logExcerpt            string
 	logGap                string
 	cancelledChecks       []deliveryCancelledCheck
@@ -209,11 +214,18 @@ func (o deliveryRecoveryObservation) failedCheckEvidence() string {
 	return "Failed required check " + o.check + ". Details: " + o.checkURL
 }
 
+func failedCIRecoveryFingerprint(head string, run int64) string {
+	return sha256hex(jsonBytes([]any{deliveryCheckFailed, head, run}))
+}
+
 func (o deliveryRecoveryObservation) fingerprint(code deliveryRecoveryCode) string {
 	switch code {
 	case deliveryCheckFailed:
+		if o.failedGitLabPipeline > 0 {
+			return failedCIRecoveryFingerprint(o.head, o.failedGitLabPipeline)
+		}
 		if o.failedJob.id > 0 && o.failedJob.run > 0 {
-			return sha256hex(jsonBytes([]any{code, o.head, o.failedJob.run}))
+			return failedCIRecoveryFingerprint(o.head, o.failedJob.run)
 		}
 		return sha256hex(jsonBytes([]string{string(code), o.check, deliveryFailureVolatile.ReplaceAllString(o.firstLine, "#")}))
 	case deliveryDraft:
@@ -377,7 +389,20 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 		return runPendingClosedChangeReopen(ctx, a, target, *pendingReopen, o, err)
 	}
 	if err == nil && o.work(true).code == deliveryCheckFailed {
-		readDeliveryCheckExcerpt(ctx, target, readProject, &o)
+		if target.ref.Provider == "github" && o.head == target.worker.Head {
+			var binding recoveryHeadBinding
+			var granted bool
+			// The grant lookup is local. Only then make the external read without GLOBAL or DISPATCH.
+			if readErr := a.store.Read(ctx, nil, func(q *Request) (readErr error) {
+				binding, granted, readErr = githubCIFailureReadBinding(q, githubCIFailureBinding(target, o.head))
+				return readErr
+			}); readErr == nil && granted {
+				o.githubCI = confirmGitHubCIFailure(ctx, a, binding, o.githubBaseSHA)
+			}
+		}
+		if o.githubCI.publication.state != githubCIChanged {
+			readDeliveryCheckExcerpt(ctx, target, readProject, &o)
+		}
 	}
 	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		return admitDeliveryCIWorker(q, target, o, err)
@@ -418,6 +443,15 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	if deref(t.ProjectID) != deref(w.ProjectID) {
 		return skip("project-binding-changed")
+	}
+	if target.ref.Provider == "github" && readErr == nil && o.work(true).code == deliveryCheckFailed {
+		blocked, err := githubCIPublicationBlocked(q, githubCIFailureBinding(target, o.head), o.githubCI)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return skip("github-ci-publication-changed")
+		}
 	}
 	if owned, err := reconcileReviewConvergenceClosedChange(q, target, o.head); err != nil || owned {
 		return err
@@ -711,12 +745,58 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return problem(deliveryAuthority, "A project operator must restore the published branch's repository, target or publishing grant")
 	}
 	key, fingerprint := target.key(), o.fingerprint(work.code)
+	var githubIdentity, githubFallbackFingerprint string
+	if work.code == deliveryCheckFailed && o.githubCI.proof != nil {
+		binding, eligible, err := latestGitHubFailureBinding(q, t, latest.ID, target, o.head)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			return skip("github-ci-publication-binding-changed")
+		}
+		githubIdentity, err = githubCIFailureIdentity(q, o.githubCI, binding)
+		if err != nil {
+			return err
+		}
+		if githubIdentity != "" {
+			seen, err := q.db().GitHubFailedCIRecoveryAdmitted(q.ctx(), db.GitHubFailedCIRecoveryAdmittedParams{
+				TaskTarget: "task:" + id, ProjectID: deref(t.ProjectID), Identity: githubIdentity,
+			})
+			if err != nil {
+				return err
+			}
+			if seen {
+				return skip("failed-ci-run-already-admitted")
+			}
+			proof := o.githubCI.proof
+			githubFallbackFingerprint = failedCIRecoveryFingerprint(o.head, proof.RunID)
+			fingerprint = githubIdentity
+			// The proved check may differ from the broad workflow observation.
+			work.evidence = "Failed required check " + proof.Check + ". Details: " + proof.JobURL
+			if o.failedJob.run != proof.RunID || o.failedJob.id != proof.JobID {
+				o.logExcerpt, o.logGap = "", "the fresh pull request check differs from the earlier job observation"
+			}
+		}
+	}
+	if work.code == deliveryCheckFailed && o.failedGitLabPipeline > 0 {
+		admitted, err := q.db().GitLabFailedCIRecoveryAdmitted(q.ctx(), db.GitLabFailedCIRecoveryAdmittedParams{
+			TaskTarget: "task:" + id, ProjectID: deref(t.ProjectID), Change: key, Fingerprint: fingerprint,
+		})
+		if err != nil {
+			return err
+		}
+		if admitted {
+			return skip("failed-ci-run-already-admitted")
+		}
+	}
 	var previous deliveryRecoveryAdmission
 	raw, err := q.db().DeliveryRecoveryLast(q.ctx(), db.DeliveryRecoveryLastParams{TaskTarget: "task:" + id, Change: key, Fingerprint: fingerprint})
 	if err == nil {
 		if err := json.Unmarshal(raw, &previous); err != nil {
 			return err
 		}
+		// Keep the managed route's existing same-run replay check without
+		// sharing the GitHub diagnostic identity with lifecycle.
 		if work.code == deliveryCheckFailed && o.failedJob.id > 0 && o.failedJob.run > 0 && previous.ExecutionID != "" {
 			return skip("failed-ci-run-already-admitted")
 		}
@@ -752,8 +832,10 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	rung := nextDeliveryRung(previous, fingerprint)
 	input := fmt.Sprintf("Fleet delivery recovery for %s at %s targeting %s. %s.\nUse the existing task, published branch %s and managed publishing grants. Read current forge status before editing or publishing, and use the exact-head CI logs where a check failed. Preserve existing work, and verify the next exact head through the normal review and merge policy.",
 		o.url, o.head, w.BaseBranch, work.evidence, w.Branch)
-	if cause := failedDeliveryCause(q, t); cause != "" {
-		input += "\n" + cause
+	if githubIdentity == "" {
+		if cause := failedDeliveryCause(q, t); cause != "" {
+			input += "\n" + cause
+		}
 	}
 	if work.code == deliveryCheckFailed {
 		if o.logExcerpt != "" {
@@ -805,7 +887,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			}
 			continue
 		}
-		admission := deliveryRecoveryAdmission{Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID}
+		admission := deliveryRecoveryAdmission{Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID, GitHubCI: githubIdentity, GitHubFallbackFingerprint: githubFallbackFingerprint}
 		if lostWriter {
 			admission.LostWriter, admission.LostHostOffline = latest.ID, lostHostOffline
 		}

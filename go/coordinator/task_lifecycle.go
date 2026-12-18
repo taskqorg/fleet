@@ -1464,6 +1464,7 @@ func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskReco
 type failedChange struct {
 	stage                        contract.DeliveryStage
 	repo, branch, head, url, key string
+	number                       int64
 }
 
 // failedDeliveryChange is the change of the task's failed delivery stage, as the recovery stage selector picked it
@@ -1475,7 +1476,7 @@ func failedDeliveryChange(q *Request, t db.Task) (failedChange, bool) {
 	if err != nil || !failedRecoveryDeliveryStage(sel.stage) {
 		return failedChange{}, false
 	}
-	return failedChange{stage: sel.stage, repo: sel.repo, branch: sel.branch, head: sel.head, url: sel.url, key: sel.repoKey}, true
+	return failedChange{stage: sel.stage, repo: sel.repo, branch: sel.branch, head: sel.head, url: sel.url, key: sel.repoKey, number: sel.number}, true
 }
 
 // failingRun: the run that keeps head at pr_failed: the newest failing latest run of a workflow.
@@ -1489,13 +1490,34 @@ func failingRun(runs []ghRun, head string) ghRun {
 	return shown
 }
 
-// failedDeliveryWakeField marks the automatic worker wake of one failed head (repository and head): at most one per
-// head, so a head that keeps failing never spends the run budget again; a new head earns its own wake.
+// failedDeliveryRun identifies only a provider-confirmed failed pipeline for this change.
+// The GitHub repository-wide runs feed does not identify the selected PR's required checks.
+func failedDeliveryRun(c failedChange, project string) (string, int64) {
+	if c.stage != contract.DeliveryStagePrFailed || c.number <= 0 || !strings.HasPrefix(c.key, "gitlab:") {
+		return "", 0
+	}
+	deliveryMu.Lock()
+	defer deliveryMu.Unlock()
+	repo := deliveryLast.repos[c.key]
+	if repo == nil || repo.problem != "" || !slices.Contains(repo.projects, project) ||
+		!changeForgeKey(c.key, strings.ToLower(c.repo), strings.ToLower(c.url), deliveryLast.repos) {
+		return "", 0
+	}
+	revision := repo.ci.Changes[c.number]
+	pipeline := revision.Pipeline
+	if revision.Closed || revision.Head != c.head || revision.Branch != c.branch ||
+		pipeline == nil || pipeline.ID <= 0 || pipeline.SHA != c.head || pipeline.Status != "failed" {
+		return "", 0
+	}
+	return c.key + "#" + strconv.FormatInt(c.number, 10), pipeline.ID
+}
+
+// failedDeliveryWakeField records an admitted automatic worker wake. An unidentified failure uses the legacy
+// repository-and-head fallback. Identified runs also share an admission identity with managed delivery.
 const failedDeliveryWakeField = "failed_delivery_wake"
 
 // autoWakeFailedDelivery starts a recovery turn for a failed delivery stage without waiting for the observer or an
-// operator retry. It runs once per failed head, after the replay guard, through the ordinary recovery budget (the
-// recovery ladder and the task run budget). It reports false when the head is unknown or already woken.
+// operator retry. It uses the ordinary recovery ladder and task run budget after checking prior admissions.
 func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecution, r db.TaskRecovery) (bool, string, time.Time, error) {
 	if e == nil {
 		return false, "", time.Time{}, nil
@@ -1504,6 +1526,8 @@ func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecut
 	if !ok || c.repo == "" || c.head == "" {
 		return false, "", time.Time{}, nil
 	}
+	var githubIdentity string
+	var githubProof *githubCIProof
 	if c.stage == contract.DeliveryStagePrFailed {
 		// The managed delivery observer can verify the job and attach its log before admission.
 		// The generic wake still handles changes without a managed receipt and queue failures.
@@ -1517,28 +1541,77 @@ func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecut
 				return false, "", time.Time{}, err
 			}
 			state := strings.ToLower(receipt.State)
-			if !receipt.IsDraft && (state == "open" || state == "opened") && receipt.Repo == c.repo &&
-				receipt.Branch == c.branch && receipt.HeadSha == c.head &&
-				(c.url == "" || c.url == receipt.Url) {
+			managedReady := !receipt.IsDraft && (state == "open" || state == "opened") && receipt.Repo == c.repo &&
+				receipt.Branch == c.branch && receipt.HeadSha == c.head && (c.url == "" || c.url == receipt.Url)
+			if binding, eligible := githubFailedChangeBinding(t, c, receipt); eligible {
+				claim := q.reviewReplanWake
+				var result githubCIFailureRead
+				if claim != nil {
+					if claim.Result == nil && !managedReady {
+						readBinding, granted, err := githubCIFailureReadBinding(q, binding)
+						if err != nil {
+							return false, "", time.Time{}, err
+						}
+						if granted {
+							app := q.app
+							claim.Call = func(ctx context.Context) any { return confirmGitHubCIFailure(ctx, app, readBinding, "") }
+							return true, "", time.Time{}, nil
+						}
+					}
+					result, _ = claim.Result.(githubCIFailureRead)
+				}
+				if blocked, err := githubCIPublicationBlocked(q, binding, result); err != nil || blocked {
+					return true, "GitHub publication changed; awaiting current delivery observation", now.Add(time.Minute), err
+				}
+				githubIdentity, err = githubCIFailureIdentity(q, result, binding)
+				if err != nil {
+					return false, "", time.Time{}, err
+				}
+				if githubIdentity != "" {
+					githubProof = result.proof
+				}
+			}
+			if managedReady {
 				return true, "awaiting exact-head CI recovery", time.Time{}, nil
 			}
 		}
 	}
-	woken, err := q.db().TaskFailedDeliveryWoken(q.ctx(), db.TaskFailedDeliveryWokenParams{
-		Target: "task:" + t.ID, Field: failedDeliveryWakeField, Repo: c.repo, Head: c.head,
-	})
-	if err != nil || woken {
-		return false, "", time.Time{}, err
+	change, run := failedDeliveryRun(c, deref(t.ProjectID))
+	facts := map[string]string{"repo": c.repo, "branch": c.branch, "head": c.head, "stage": string(c.stage)}
+	if githubIdentity != "" {
+		woken, err := q.db().GitHubFailedCIRecoveryAdmitted(q.ctx(), db.GitHubFailedCIRecoveryAdmittedParams{
+			TaskTarget: "task:" + t.ID, ProjectID: deref(t.ProjectID), Identity: githubIdentity,
+		})
+		if err != nil || woken {
+			return true, "failed CI run already admitted", time.Time{}, err
+		}
+		facts["githubCI"] = githubIdentity
+	} else if run > 0 {
+		fingerprint := failedCIRecoveryFingerprint(c.head, run)
+		woken, err := q.db().GitLabFailedCIRecoveryAdmitted(q.ctx(), db.GitLabFailedCIRecoveryAdmittedParams{
+			TaskTarget: "task:" + t.ID, ProjectID: deref(t.ProjectID), Change: change, Fingerprint: fingerprint,
+		})
+		if err != nil || woken {
+			return true, "failed CI run already admitted", time.Time{}, err
+		}
+		facts["change"], facts["fingerprint"] = change, fingerprint
+	} else {
+		woken, err := q.db().TaskFailedDeliveryWoken(q.ctx(), db.TaskFailedDeliveryWokenParams{
+			Target: "task:" + t.ID, Field: failedDeliveryWakeField, Repo: c.repo, Head: c.head,
+		})
+		if err != nil || woken {
+			return false, "", time.Time{}, err
+		}
 	}
 	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, strPtr(e.SessionID)); err != nil || blocked {
 		return true, "technical recovery blocked", time.Time{}, err
 	}
+	q.githubCIRecovery = githubProof
 	disposition, due, err := recoverMissingTaskResult(q, now, t, e, r)
+	q.githubCIRecovery = nil
 	if err == nil && disposition == recoveryTurnPreparing {
 		// Only an admitted turn spends the head's wake; a busy conversation retries on the next wake.
-		err = audit(q, "task:"+t.ID, failedDeliveryWakeField, nil,
-			map[string]string{"repo": c.repo, "branch": c.branch, "head": c.head, "stage": string(c.stage)},
-			auditExtra{ProjectID: t.ProjectID})
+		err = audit(q, "task:"+t.ID, failedDeliveryWakeField, nil, facts, auditExtra{ProjectID: t.ProjectID})
 	}
 	return true, disposition, due, err
 }
@@ -1551,6 +1624,9 @@ const stoppedTurnRestartField = "stopped_turn_restart"
 // GitLab head pipeline with its link, a rebase or conflict requirement, a failed GitHub check run with its link,
 // or a merge-queue drop. The change comes from the retained proof, else from the publishing records.
 func failedDeliveryCause(q *Request, t db.Task) string {
+	if proof := q.githubCIRecovery; proof != nil {
+		return fmt.Sprintf("The task's required check %s failed on %s (log: %s).", proof.Check, proof.Head, proof.JobURL)
+	}
 	c, ok := failedDeliveryChange(q, t)
 	if !ok {
 		return ""

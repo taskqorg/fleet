@@ -29,10 +29,34 @@ WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
 ORDER BY a.project_id, a.value->>'number', a.seq DESC
 ) latest WHERE state IN ('open', 'opened', 'closed', 'merged');
 
+-- name: GitLabFailedCIRecoveryAdmitted :one
+-- Compare the GitLab change identity without changing stored recovery keys or provider-facing slugs.
+SELECT EXISTS (
+ SELECT FROM audit_log WHERE target = sqlc.arg(task_target)::text AND project_id = sqlc.arg(project_id)::text
+ AND field IN ('failed_delivery_wake', 'delivery-recovery-admission')
+ AND lower(value->>'change') = lower(sqlc.arg(change)::text) AND value->>'fingerprint' = sqlc.arg(fingerprint)::text
+ AND (field = 'failed_delivery_wake' OR coalesce(value->>'executionId', '') <> '')
+)::boolean;
+
+-- name: GitHubCIPublicationLast :one
+SELECT value FROM audit_log
+WHERE target = sqlc.arg(task_target)::text AND project_id = sqlc.arg(project_id)::text
+ AND field = 'github-ci-publication' AND value->>'binding' = sqlc.arg(binding)::text
+ORDER BY seq DESC LIMIT 1;
+
+-- name: GitHubFailedCIRecoveryAdmitted :one
+SELECT EXISTS (
+ SELECT FROM audit_log WHERE target = sqlc.arg(task_target)::text AND project_id = sqlc.arg(project_id)::text
+ AND field IN ('failed_delivery_wake', 'delivery-recovery-admission')
+ AND value->>'githubCI' = sqlc.arg(identity)::text AND value->>'githubCI' <> ''
+ AND (field = 'failed_delivery_wake' OR coalesce(value->>'executionId', '') <> '')
+)::boolean;
+
 -- name: DeliveryRecoveryLast :one
 SELECT value FROM audit_log
 WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admission'
- AND value->>'change' = sqlc.arg(change)::text AND value->>'fingerprint' = sqlc.arg(fingerprint)::text
+ AND value->>'change' = sqlc.arg(change)::text
+ AND (value->>'fingerprint' = sqlc.arg(fingerprint)::text OR value->>'githubFallbackFingerprint' = sqlc.arg(fingerprint)::text)
 ORDER BY seq DESC LIMIT 1;
 
 -- name: DeliveryRecoverySkipRecorded :one

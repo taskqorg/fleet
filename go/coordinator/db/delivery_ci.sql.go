@@ -477,7 +477,8 @@ func (q *Queries) DeliveryQuestionPublication(ctx context.Context, arg DeliveryQ
 const deliveryRecoveryLast = `-- name: DeliveryRecoveryLast :one
 SELECT value FROM audit_log
 WHERE target = $1::text AND field = 'delivery-recovery-admission'
- AND value->>'change' = $2::text AND value->>'fingerprint' = $3::text
+ AND value->>'change' = $2::text
+ AND (value->>'fingerprint' = $3::text OR value->>'githubFallbackFingerprint' = $3::text)
 ORDER BY seq DESC LIMIT 1
 `
 
@@ -802,6 +803,77 @@ func (q *Queries) DeliveryTaskPublicationVersion(ctx context.Context, arg Delive
 	var i DeliveryTaskPublicationVersionRow
 	err := row.Scan(&i.AuditSeq, &i.ExecutionIds)
 	return i, err
+}
+
+const gitHubCIPublicationLast = `-- name: GitHubCIPublicationLast :one
+SELECT value FROM audit_log
+WHERE target = $1::text AND project_id = $2::text
+ AND field = 'github-ci-publication' AND value->>'binding' = $3::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type GitHubCIPublicationLastParams struct {
+	TaskTarget string
+	ProjectID  string
+	Binding    string
+}
+
+func (q *Queries) GitHubCIPublicationLast(ctx context.Context, arg GitHubCIPublicationLastParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, gitHubCIPublicationLast, arg.TaskTarget, arg.ProjectID, arg.Binding)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
+}
+
+const gitHubFailedCIRecoveryAdmitted = `-- name: GitHubFailedCIRecoveryAdmitted :one
+SELECT EXISTS (
+ SELECT FROM audit_log WHERE target = $1::text AND project_id = $2::text
+ AND field IN ('failed_delivery_wake', 'delivery-recovery-admission')
+ AND value->>'githubCI' = $3::text AND value->>'githubCI' <> ''
+ AND (field = 'failed_delivery_wake' OR coalesce(value->>'executionId', '') <> '')
+)::boolean
+`
+
+type GitHubFailedCIRecoveryAdmittedParams struct {
+	TaskTarget string
+	ProjectID  string
+	Identity   string
+}
+
+func (q *Queries) GitHubFailedCIRecoveryAdmitted(ctx context.Context, arg GitHubFailedCIRecoveryAdmittedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, gitHubFailedCIRecoveryAdmitted, arg.TaskTarget, arg.ProjectID, arg.Identity)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const gitLabFailedCIRecoveryAdmitted = `-- name: GitLabFailedCIRecoveryAdmitted :one
+SELECT EXISTS (
+ SELECT FROM audit_log WHERE target = $1::text AND project_id = $2::text
+ AND field IN ('failed_delivery_wake', 'delivery-recovery-admission')
+ AND lower(value->>'change') = lower($3::text) AND value->>'fingerprint' = $4::text
+ AND (field = 'failed_delivery_wake' OR coalesce(value->>'executionId', '') <> '')
+)::boolean
+`
+
+type GitLabFailedCIRecoveryAdmittedParams struct {
+	TaskTarget  string
+	ProjectID   string
+	Change      string
+	Fingerprint string
+}
+
+// Compare the GitLab change identity without changing stored recovery keys or provider-facing slugs.
+func (q *Queries) GitLabFailedCIRecoveryAdmitted(ctx context.Context, arg GitLabFailedCIRecoveryAdmittedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, gitLabFailedCIRecoveryAdmitted,
+		arg.TaskTarget,
+		arg.ProjectID,
+		arg.Change,
+		arg.Fingerprint,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const publishingHeadRecord = `-- name: PublishingHeadRecord :one
