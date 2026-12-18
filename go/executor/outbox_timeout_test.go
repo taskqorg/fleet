@@ -75,11 +75,11 @@ func checkFailureAheadOfReceipt(t *testing.T, status int) {
 		if count(db, "outbox") != 2 || count(db, "outbox_failed") != 0 {
 			t.Fatal("the report passed a row that was still retryable")
 		}
-		if !retryWait(toolRow) {
+		if !retryWaiting(rowKey(toolRow)) {
 			t.Fatal("expected the timed-out tool to be in backoff")
 		}
 		if attempt == 0 {
-			retryDone(toolRow) // the backoff is in memory and disappears on restart
+			clearRetry(rowKey(toolRow)) // the backoff is in memory and disappears on restart
 		}
 	}
 	if err := queue(db, "/api/hosts/receipts", M{"executionId": "fixture-run", "commandId": "fixture-start", "status": "completed"}); err != nil {
@@ -196,7 +196,7 @@ func TestWorkerDoneOutboxSurvivesDeadline(t *testing.T) {
 		if err := flush(db, server.URL, "invented-token", "fixture-host"); err == nil || count(db, "outbox") != 2 {
 			t.Fatalf("completion reports were lost or overtaken after timeout: %v", err)
 		}
-		retryDone(1)
+		clearRetry(rowKey(1))
 	}
 	if err := flush(db, server.URL, "invented-token", "fixture-host"); err != nil {
 		t.Fatal(err)

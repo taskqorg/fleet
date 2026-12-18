@@ -79,3 +79,16 @@ SELECT coalesce((
     AND data->'nativeSpawnObservation'->>'decision' = 'first_failure'
   LIMIT 1
 ), '')::text;
+
+-- name: LegacyMergeAdmissionCommandIDs :many
+-- Old admissions can only be identified by recomputing the hash with a retained command ID.
+SELECT id FROM command
+WHERE project_id = @project_id::text AND kind = 'publishing'
+  AND payload->'payload'->>'action' = 'request_merge'
+  AND md5(payload->'payload'->>'requestId') = md5(@request_id::text)
+  AND payload->'payload'->>'requestId' = @request_id::text
+  AND id <> @current_id::text
+UNION ALL
+SELECT id FROM command
+WHERE session_id = ANY(@session_ids::text[]) AND kind IN ('start', 'input')
+  AND id <> @current_id::text;

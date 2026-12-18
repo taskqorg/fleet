@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1854,8 +1857,24 @@ func recordPublishingToJournal(ctx forgeContext, ref contract.RepoRef, adapter p
 }
 
 func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter publishingAdapter, action string, pr pubView, reqID string, rawResult M, failure *string) contract.PublishingHostRecordReply {
+	reply, _ := journalPublishingAck(ctx, ref, adapter, action, pr, reqID, rawResult, failure)
+	return reply
+}
+
+// mergeScopeAckWaitSeconds bounds the wait for the coordinator's merge-permission acknowledgment.
+var mergeScopeAckWaitSeconds = 35
+var mergeScopeNow = time.Now
+
+// mergeScopeAckKey groups earlier admissions of the same command, request and exact head for removal.
+func mergeScopeAckKey(ctx forgeContext, reqID string, pr pubView, base string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{reqID, pr.HeadRefOid, strconv.FormatInt(pr.Number, 10), pr.HeadRefName, base}, "\x00")))
+	return "pub:" + ctx.CommandId + ":merge-scope:" + hex.EncodeToString(sum[:16])
+}
+
+// journalPublishingAck is journalPublishingRecord that also names why no acknowledgment came back.
+func journalPublishingAck(ctx forgeContext, ref contract.RepoRef, adapter publishingAdapter, action string, pr pubView, reqID string, rawResult M, failure *string) (contract.PublishingHostRecordReply, string) {
 	if (!ctx.ReportPublishing && action != contract.ForgeMergeScopeCheck) || ctx.HostId == "" || ctx.Journal == "" || (pr.Number <= 0 && action != "record_code_review") {
-		return contract.PublishingHostRecordReply{}
+		return contract.PublishingHostRecordReply{}, ""
 	}
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	journalResult := make(M, len(rawResult)+1)
@@ -1894,31 +1913,135 @@ func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter pub
 		if ctx.checkMergePermission != nil {
 			reply, err := ctx.checkMergePermission(rec)
 			if err != nil {
-				return contract.PublishingHostRecordReply{}
+				return contract.PublishingHostRecordReply{}, "coordinator request failed: " + err.Error()
 			}
-			return reply
+			if reason := mergeScopeRefusal(reply); reason != "" {
+				return reply, reason
+			}
+			return reply, ""
 		}
 	}
 	db, err := openJournal(ctx.Journal)
 	if err != nil {
-		return contract.PublishingHostRecordReply{}
+		return contract.PublishingHostRecordReply{}, "open journal: " + err.Error()
 	}
 	defer db.Close()
 	key := "pub:" + ctx.CommandId + ":" + newID()
+	if action == contract.ForgeMergeScopeCheck {
+		// One key per call: a reply to an earlier call never settles this one. Earlier rows of the same request and
+		// head are dropped, so a retry neither queues behind them nor accepts a stale or pre-veto answer; a failed drop
+		// refuses the call.
+		prefix := mergeScopeAckKey(ctx, reqID, pr, str0(rec.BaseBranch))
+		if err := dropMergeScopeAcks(db, prefix, rec); err != nil {
+			return contract.PublishingHostRecordReply{}, "drop earlier merge-permission acknowledgments: " + err.Error()
+		}
+		key = prefix + ":" + newID()
+	}
 	awaitReply := action == contract.ForgeMergeScopeCheck || action == "record_code_review" || failure != nil ||
 		(projectpublisher.PushAction(action) && rawResult["publicationReadback"] != nil) ||
 		rawResult["draftRebase"] == true
 	if awaitReply {
 		rec.AgentToolKey = &key
 	}
-	if err := journalOnce(db, key, enc(rec), contract.RoutePublishingRecord.Path, ""); err != nil || !awaitReply {
-		return contract.PublishingHostRecordReply{}
+	if err := journalOnce(db, key, enc(rec), contract.RoutePublishingRecord.Path, ""); err != nil {
+		return contract.PublishingHostRecordReply{}, "journal the request: " + err.Error()
 	}
-	reply, err := wait(db, "delegation_requests", key, 35, false)
-	if err != nil || reply == nil {
-		return contract.PublishingHostRecordReply{}
+	if !awaitReply {
+		return contract.PublishingHostRecordReply{}, ""
 	}
-	return typed[contract.PublishingHostRecordReply](reply.Value)
+	seconds := 35
+	if action == contract.ForgeMergeScopeCheck {
+		seconds = mergeScopeAckWaitSeconds
+	}
+	deadline := mergeScopeNow().Add(time.Duration(seconds) * time.Second)
+	reply, err := wait(db, "delegation_requests", key, seconds, false)
+	switch {
+	case err != nil:
+		return contract.PublishingHostRecordReply{}, "read the stored reply: " + err.Error()
+	case reply == nil:
+		return contract.PublishingHostRecordReply{}, fmt.Sprintf("no coordinator acknowledgment within %ds (the request stays journalled until the next attempt removes it)", seconds)
+	case reply.Keys.Error.Set:
+		return contract.PublishingHostRecordReply{}, "coordinator answered with an error: " + string(enc(reply.Value))
+	}
+	out := typed[contract.PublishingHostRecordReply](reply.Value)
+	if action == contract.ForgeMergeScopeCheck {
+		if !mergeScopeInTime(mergeScopeNow(), deadline) {
+			return out, fmt.Sprintf("no coordinator acknowledgment within %ds (response arrived after deadline)", seconds)
+		}
+		if reason := mergeScopeRefusal(out); reason != "" {
+			return out, reason
+		}
+	}
+	return out, ""
+}
+
+func mergeScopeInTime(now, deadline time.Time) bool { return now.Before(deadline) }
+
+func mergeScopeRefusal(reply contract.PublishingHostRecordReply) string {
+	if !reply.Ok {
+		return "coordinator answered ok:false"
+	}
+	if reply.MergeScopeChecked == nil {
+		return "coordinator omitted mergeScopeChecked"
+	}
+	if !*reply.MergeScopeChecked {
+		return "coordinator answered mergeScopeChecked:false"
+	}
+	return ""
+}
+
+// dropMergeScopeAcks removes the earlier acknowledgement keys and their pending
+// deliveries in one transaction. A new journalOnce can only enqueue on either side.
+func dropMergeScopeAcks(db *sql.DB, prefix string, scope contract.PublishingHostRecord) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// ':' precedes ';' in the journal's binary id order. The ranges select the
+	// current same-scope keys and the old command's keys. Old keys have only a
+	// UUID suffix, so verify the stored preflight and its exact scope.
+	commandPrefix := "pub:" + str0(scope.CommandId)
+	rows, err := tx.Query(`DELETE FROM delegation_requests
+		WHERE (id >= ? AND id < ?)
+		   OR (id >= ? AND id < ? AND instr(substr(id,length(?) + 1), ':') = 0 AND response IS NULL
+		       AND CASE WHEN json_valid(body) THEN (
+		           json_extract(body,'$.agentToolKey'), json_extract(body,'$.action'),
+		           json_extract(body,'$.commandId'), json_extract(body,'$.executionId'),
+		           json_extract(body,'$.hostId'), json_extract(body,'$.projectId'),
+		           json_extract(body,'$.requestId'), json_extract(body,'$.provider'),
+		           json_extract(body,'$.host'), lower(json_extract(body,'$.repo')),
+		           json_extract(body,'$.number'), json_extract(body,'$.branch'),
+		           json_extract(body,'$.baseBranch'), json_extract(body,'$.headSha')
+		       ) IS (id, ?, ?, ?, ?, ?, ?, ?, ?, lower(?), ?, ?, ?, ?) ELSE 0 END
+		       AND EXISTS (SELECT 1 FROM outbox WHERE route=? AND body=delegation_requests.body))
+		RETURNING body`,
+		prefix+":", prefix+";", commandPrefix+":", commandPrefix+";", commandPrefix+":",
+		contract.ForgeMergeScopeCheck, scope.CommandId, scope.ExecutionId, scope.HostId, scope.ProjectId,
+		scope.RequestId, scope.Provider, scope.Host, scope.Repo, scope.Number, scope.Branch, scope.BaseBranch, scope.HeadSha,
+		contract.RoutePublishingRecord.Path)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var bodies []string
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return err
+		}
+		bodies = append(bodies, body)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, body := range bodies {
+		if _, err := tx.Exec("DELETE FROM outbox WHERE route=? AND body=?", contract.RoutePublishingRecord.Path, body); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func firstStr(a, b string) string {
@@ -2320,9 +2443,13 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			if declared {
 				preflight = M{"mergeQueuePolicy": "none"}
 			}
-			reply := journalPublishingRecord(ctx, ref, adapter, contract.ForgeMergeScopeCheck, pr, reqID, preflight, nil)
-			if !reply.Ok || (reply.MergeScopeChecked == nil || !*reply.MergeScopeChecked) {
-				return nil, errors.New("project-delivery-unconfirmed: Fleet merge permission preflight unavailable")
+			reply, cause := journalPublishingAck(ctx, ref, adapter, contract.ForgeMergeScopeCheck, pr, reqID, preflight, nil)
+			if cause != "" || !reply.Ok || (reply.MergeScopeChecked == nil || !*reply.MergeScopeChecked) {
+				msg := "project-delivery-unconfirmed: Fleet merge permission preflight unavailable"
+				if cause != "" {
+					msg += " (" + cause + ")"
+				}
+				return nil, errors.New(msg)
 			}
 			if code := str0(reply.ProblemCode); code != "" {
 				return nil, errors.New(contract.ForgePermissionDenied + ": merge is waiting for " + code)

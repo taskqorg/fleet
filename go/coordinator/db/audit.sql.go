@@ -12,6 +12,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const auditAnyMergeAdmission = `-- name: AuditAnyMergeAdmission :one
+SELECT EXISTS(
+  SELECT 1 FROM audit_log WHERE target = ANY($1::text[]) AND project_id = $2::text
+    AND field IN ('merge_admitted', 'merge_refused')
+)::boolean
+`
+
+type AuditAnyMergeAdmissionParams struct {
+	Targets   []string
+	ProjectID string
+}
+
+func (q *Queries) AuditAnyMergeAdmission(ctx context.Context, arg AuditAnyMergeAdmissionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditAnyMergeAdmission, arg.Targets, arg.ProjectID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const auditAppPackResult = `-- name: AuditAppPackResult :one
 SELECT value FROM audit_log
 WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft') AND project_id = 'fleet'

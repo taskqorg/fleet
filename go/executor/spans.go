@@ -304,7 +304,7 @@ func (p *outboxPass) spanLane(rowID int64) error {
 
 	value := decM(body)
 	setAside := func(a answer, streak int) error {
-		if err := p.poisoned(outboxRow{n: rowID, route: spansRoute, body: "{}"}, nil, a, timeoutReason(rowID, streak)); err != nil {
+		if err := p.poisoned(outboxRow{n: rowID, route: spansRoute, body: body}, nil, a, timeoutReason(rowID, streak)); err != nil {
 			return err
 		}
 		clearRetry(spanRetryKey)

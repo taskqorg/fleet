@@ -202,11 +202,17 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 			facts.OperatorVetoSeq = vetoSeq
 			admission = facts
 		}
-		_, err = q.db().AuditMergeAdmission(q.ctx(), db.AuditMergeAdmissionParams{Target: binding, ProjectID: project})
-		if !errors.Is(err, pgx.ErrNoRows) {
-			if err == nil {
-				err = fail(409, "Merge request was already admitted. Inspect exact-head status before retry")
-			}
+		stable := mergeRequestBinding(project, b)
+		admitted, err := legacyMergeAlreadyAdmitted(q, project, c.ID, b, stable, binding)
+		if err != nil {
+			return "", err
+		}
+		if admitted {
+			return "", fail(409, "Merge request was already admitted. Inspect exact-head status before retry")
+		}
+		// The host route holds GLOBAL until both records commit. Keep the command-bound
+		// record for old and new completion and permission-refusal receipts.
+		if err := audit(q, stable, "merge_admitted", nil, nil, auditExtra{ProjectID: &project}); err != nil {
 			return "", err
 		}
 		return "", audit(q, binding, "merge_admitted", nil, admission, auditExtra{ProjectID: &project})
@@ -243,6 +249,41 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 func mergeReceiptBinding(project, command string, b *contract.PublishingHostRecord) string {
 	return "publishing-merge:" + frameHash([]any{project, command, deref(b.RequestId), b.Provider, b.Host,
 		strings.ToLower(b.Repo), deref(b.BaseBranch), b.Branch, b.Number, b.HeadSha})
+}
+
+func mergeRequestBinding(project string, b *contract.PublishingHostRecord) string {
+	return "publishing-merge-request:" + frameHash([]any{project, deref(b.RequestId), b.Provider, b.Host,
+		strings.ToLower(b.Repo), deref(b.BaseBranch), b.Branch, b.Number, b.HeadSha})
+}
+
+func legacyMergeAlreadyAdmitted(q *Request, project, command string, b *contract.PublishingHostRecord, stable, binding string) (bool, error) {
+	database := q.db()
+	seen, err := database.AuditAnyMergeAdmission(q.ctx(), db.AuditAnyMergeAdmissionParams{ProjectID: project, Targets: []string{stable, binding}})
+	if err != nil || seen {
+		return seen, err
+	}
+	// Older audit rows have only an opaque command-scoped hash. The historical
+	// command may be a publishing job or a native execution on this session branch.
+	branch := b.Branch[strings.LastIndexByte(b.Branch, '/')+1:]
+	sessions := []string{branch}
+	if i := len(branch) - 65; i > 0 && branch[i] == '-' {
+		sessions = append(sessions, branch[:i]) // keyed workspace: session + "-" + 64 hex digits
+	}
+	// Only this historical candidate lookup needs to see retained tombstones.
+	if err := showDeleted(q); err != nil {
+		return false, err
+	}
+	commands, err := database.LegacyMergeAdmissionCommandIDs(q.ctx(), db.LegacyMergeAdmissionCommandIDsParams{
+		ProjectID: project, RequestID: deref(b.RequestId), SessionIds: sessions, CurrentID: command,
+	})
+	if err = errors.Join(err, database.TxShowDeleted(q.ctx(), "off")); err != nil || len(commands) == 0 {
+		return false, err
+	}
+	targets := make([]string, 0, len(commands))
+	for _, id := range commands {
+		targets = append(targets, mergeReceiptBinding(project, id, b))
+	}
+	return database.AuditAnyMergeAdmission(q.ctx(), db.AuditAnyMergeAdmissionParams{ProjectID: project, Targets: targets})
 }
 
 func mayObserveMergeReceipt(q *Request, b *contract.PublishingHostRecord, c agentCommand) (bool, error) {
