@@ -315,6 +315,12 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			return none, err
 		}
 	}
+	if runBudget != nil && runBudget.progress != nil {
+		if e.Dispatch == nil {
+			return none, fail(409, "Delivery progress needs a dispatch input")
+		}
+		e.Dispatch.Input = taskProgressInput(e.Dispatch.Input, runBudget.progress)
+	}
 	if pid := s.ProjectID; pid != "" {
 		snap, err := projectSnapshotOf(q, pid) // effective roles frozen with the run (role_defaults.go)
 		if err != nil {

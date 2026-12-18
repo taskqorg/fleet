@@ -23,6 +23,7 @@ type budgetReviewRequest struct {
 type budgetReviewContinuation struct {
 	budgetReviewRequest
 	QuestionID string
+	Progress   bool
 	TaskID     string
 }
 

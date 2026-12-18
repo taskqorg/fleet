@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"fleet/contract"
@@ -137,7 +138,14 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 				return err
 			}
 			refusal = err
-			return retainBudgetReviewRequest(w)
+			if err := retainBudgetReviewRequest(w); err != nil {
+				return err
+			}
+			var pending *progressObservationPending
+			if errors.As(refusal, &pending) {
+				return retainProgressReconsideration(w, *pending)
+			}
+			return nil
 		})
 		if err == nil && refusal != nil {
 			return nil, refusal

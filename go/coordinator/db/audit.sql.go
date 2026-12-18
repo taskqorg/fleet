@@ -486,6 +486,57 @@ func (q *Queries) PeopleCloudflareAudit(ctx context.Context) ([]PeopleCloudflare
 	return items, nil
 }
 
+const taskProgressAuthorizedHead = `-- name: TaskProgressAuthorizedHead :one
+SELECT (EXISTS (
+ SELECT 1 FROM execution e JOIN audit_log a ON a.target='execution:'||e.id AND a.project_id=e.project_id
+ WHERE e.task_id=$1::text AND e.project_id='fleet' AND e.kind='agent_run' AND e.session_id=$2::text
+   AND lower($3::text)='github' AND lower($4::text)='github.com'
+   AND lower($5::text)='taskqorg/fleet'
+   AND a.field='publishing_intent' AND a.value->>'branch'=$6::text
+   AND lower(a.value->>'head')=lower($7::text)
+   AND a.value->>'action' IN ('publish_draft','republish_draft') AND a.value->>'number'=$8::text
+) OR EXISTS (
+ SELECT 1 FROM execution e JOIN command c ON c.payload->'payload'->>'sourceExecutionId'=e.id
+ WHERE e.task_id=$1::text AND e.project_id='fleet' AND e.kind='agent_run' AND e.session_id=$2::text
+   AND c.project_id=e.project_id AND c.kind='publishing' AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
+   AND c.payload->'payload'->>'action'='publish_draft' AND c.payload->'payload'->>'branch'=$6::text
+   AND lower(c.payload->'payload'->>'expectedHeadSha')=lower($7::text)
+   AND lower(c.payload->'payload'->>'provider')=lower($3::text)
+   AND lower(c.payload->'payload'->>'host')=lower($4::text)
+   AND lower(c.payload->'payload'->>'repo')=lower($5::text)
+   AND c.payload->'payload'->>'number'=$8::text
+))::boolean
+`
+
+type TaskProgressAuthorizedHeadParams struct {
+	TaskID          string
+	WriterSessionID string
+	Provider        string
+	Host            string
+	Repo            string
+	Branch          string
+	HeadSha         string
+	Number          string
+}
+
+// Only the fixed Fleet GitHub App direct intent and a fully scoped handed-out
+// relay can authorize progress for a head whose publication receipt is absent.
+func (q *Queries) TaskProgressAuthorizedHead(ctx context.Context, arg TaskProgressAuthorizedHeadParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskProgressAuthorizedHead,
+		arg.TaskID,
+		arg.WriterSessionID,
+		arg.Provider,
+		arg.Host,
+		arg.Repo,
+		arg.Branch,
+		arg.HeadSha,
+		arg.Number,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskRetryReply = `-- name: TaskRetryReply :one
 SELECT (payload->'fallback'->'reply')::text AS reply FROM audit_log
 WHERE target = $1::text AND field = 'retry' AND payload->'fallback'->>'requestId' = $2::text

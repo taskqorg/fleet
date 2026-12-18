@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -1629,6 +1630,10 @@ func TestTaskRunBudgetExactHeadAnswerDelivery(t *testing.T) {
 				}), pid)
 			}
 			publish(head)
+			// Exercise the legacy personal approval route after all progress turns were spent.
+			for i := 0; i < 4; i++ {
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,value,project_id) VALUES ($1,'system',$2,'run-budget-progress',$3::jsonb,$4)`, newID(), "task:"+taskID, jsonBytes(doc{"count": 1, "kind": "review", "head": fmt.Sprintf("%040x", i)}), pid)
+			}
 			lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, writer, host)
 			lifecycleSQL(t, e, `INSERT INTO command(id, execution_id, host_id, project_id, kind, status, payload, handed_out)
 				VALUES ($1,$2,$3,$4,'start','started','{}',true)`, command, writer, host, pid)
