@@ -98,3 +98,35 @@ WHERE kind = 'tool_run'
   AND (sqlc.narg(person_email)::text IS NULL OR directed_by = sqlc.narg(person_email)::text)
 ORDER BY started_at DESC NULLS LAST, seq DESC
 LIMIT @row_limit;
+
+-- name: HubSiteCallMerge :execrows
+-- The hub's record of a site_call whose gateway spool line was ingested first (one execution per call id): the hub's
+-- fields (person, agent connection, MCP session, grant detail) replace the gateway's on the shared row. The outcome
+-- (state, outcome, status, error) changes only for a known one: a hub that lost the answer (unknown) keeps the gateway's.
+UPDATE execution SET
+ data = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown'
+  THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || @outcome::jsonb ELSE data END || @data::jsonb,
+ state = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown' THEN @state::execution_state ELSE state END,
+ problem = CASE WHEN @outcome::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END,
+ directed_by = @directed_by::text, system_actor = NULL, parent_execution_id = NULL
+WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' = 'site_call';
+
+-- name: HubSiteCallGatewayLine :execrows
+-- The gateway's spool line of a site_call the hub recorded first, marked once so its key accounting runs once. A known
+-- gateway outcome replaces the hub's (the hub may have lost the answer: unknown); an unknown one keeps the hub's.
+UPDATE execution SET
+ data = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown'
+  THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || @outcome::jsonb ELSE data END
+  || '{"gatewayLine": true}'::jsonb,
+ state = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown' THEN @state::execution_state ELSE state END,
+ problem = CASE WHEN @outcome::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END
+WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' = 'site_call' AND NOT data ? 'gatewayLine';
+
+-- name: HubSiteCallSettle :one
+-- After a site_call's two records merged: the hub's detail names the merged row's final status, and the row answers the
+-- person, end and state its access-table outcome (AccessGrantCallSettle) follows.
+UPDATE execution SET data = CASE WHEN data->>'detail' ~ 'status: -?[0-9]+$'
+  THEN jsonb_set(data, '{detail}', to_jsonb(regexp_replace(data->>'detail', 'status: -?[0-9]+$', 'status: ' || coalesce(data->>'status', '0'))))
+  ELSE data END
+WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' = 'site_call'
+RETURNING coalesce(data->>'detail', '')::text AS detail, coalesce(directed_by, '')::text AS person, ended_at, state::text AS state;

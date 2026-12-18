@@ -116,6 +116,93 @@ func (q *Queries) AccessGrantByRequest(ctx context.Context, arg AccessGrantByReq
 	return i, err
 }
 
+const accessGrantCallSettle = `-- name: AccessGrantCallSettle :exec
+UPDATE access_grant_call SET outcome = $1 WHERE grant_id = $2 AND person = $3 AND call_id = $4 AND call_id <> ''
+`
+
+type AccessGrantCallSettleParams struct {
+	Outcome string
+	GrantID string
+	Person  string
+	CallID  string
+}
+
+// The final outcome of the call call_id when it is still the last call; any other call keeps its own.
+func (q *Queries) AccessGrantCallSettle(ctx context.Context, arg AccessGrantCallSettleParams) error {
+	_, err := q.db.Exec(ctx, accessGrantCallSettle,
+		arg.Outcome,
+		arg.GrantID,
+		arg.Person,
+		arg.CallID,
+	)
+	return err
+}
+
+const accessGrantCallTouch = `-- name: AccessGrantCallTouch :exec
+INSERT INTO access_grant_call (grant_id, person, project_id, at, outcome, call_id)
+VALUES ($1, $2, $3, $4, $5, $6)
+ON CONFLICT (grant_id, person) DO UPDATE SET at = excluded.at, outcome = excluded.outcome, call_id = excluded.call_id
+WHERE access_grant_call.at <= excluded.at
+`
+
+type AccessGrantCallTouchParams struct {
+	GrantID   string
+	Person    string
+	ProjectID string
+	At        time.Time
+	Outcome   string
+	CallID    string
+}
+
+// A person's last outside-agent call on a grant (the access table's last call).
+func (q *Queries) AccessGrantCallTouch(ctx context.Context, arg AccessGrantCallTouchParams) error {
+	_, err := q.db.Exec(ctx, accessGrantCallTouch,
+		arg.GrantID,
+		arg.Person,
+		arg.ProjectID,
+		arg.At,
+		arg.Outcome,
+		arg.CallID,
+	)
+	return err
+}
+
+const accessGrantCalls = `-- name: AccessGrantCalls :many
+SELECT grant_id, person, at, outcome FROM access_grant_call WHERE ($1::text = '' OR project_id = $1::text)
+`
+
+type AccessGrantCallsRow struct {
+	GrantID string
+	Person  string
+	At      time.Time
+	Outcome string
+}
+
+func (q *Queries) AccessGrantCalls(ctx context.Context, projectID string) ([]AccessGrantCallsRow, error) {
+	rows, err := q.db.Query(ctx, accessGrantCalls, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccessGrantCallsRow
+	for rows.Next() {
+		var i AccessGrantCallsRow
+		if err := rows.Scan(
+			&i.GrantID,
+			&i.Person,
+			&i.At,
+			&i.Outcome,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const accessGrantGet = `-- name: AccessGrantGet :one
 SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE id = $1 AND deleted_at IS NULL
@@ -161,8 +248,8 @@ func (q *Queries) AccessGrantGet(ctx context.Context, id string) (AccessGrantGet
 }
 
 const accessGrantInsert = `-- name: AccessGrantInsert :exec
-INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, payload)
-VALUES ($1, $2, NULLIF($3::text, ''), $4, $5, 'asked', $6, $7, $8, $9)
+INSERT INTO access_grant (id, project_id, server_id, kind, level, state, request_id, asked_by, question_id, payload, expires_at)
+VALUES ($1, $2, NULLIF($3::text, ''), $4, $5, 'asked', $6, $7, $8, $9, $10)
 `
 
 type AccessGrantInsertParams struct {
@@ -175,6 +262,7 @@ type AccessGrantInsertParams struct {
 	AskedBy    string
 	QuestionID *string
 	Payload    []byte
+	ExpiresAt  *time.Time
 }
 
 func (q *Queries) AccessGrantInsert(ctx context.Context, arg AccessGrantInsertParams) error {
@@ -188,6 +276,7 @@ func (q *Queries) AccessGrantInsert(ctx context.Context, arg AccessGrantInsertPa
 		arg.AskedBy,
 		arg.QuestionID,
 		arg.Payload,
+		arg.ExpiresAt,
 	)
 	return err
 }
@@ -426,7 +515,7 @@ func (q *Queries) AccessGrantSetQuestion(ctx context.Context, arg AccessGrantSet
 const accessGrantsForConnectionRepair = `-- name: AccessGrantsForConnectionRepair :many
 SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE deleted_at IS NULL
- AND kind <> 'youtrack' AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
+ AND kind IN ('mysql', 'postgres', 'files') AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
 ORDER BY (state = 'ready') DESC, created_at, id
 `
 
@@ -447,7 +536,7 @@ type AccessGrantsForConnectionRepairRow struct {
 	UpdatedAt  time.Time
 }
 
-// Ready grants need open connections. Other live holders may need their duplicate reservations cleared.
+// Ready grants of the kinds that own a connection (not youtrack or site) need it open. Other live holders may need their duplicate reservations cleared.
 func (q *Queries) AccessGrantsForConnectionRepair(ctx context.Context) ([]AccessGrantsForConnectionRepairRow, error) {
 	rows, err := q.db.Query(ctx, accessGrantsForConnectionRepair)
 	if err != nil {

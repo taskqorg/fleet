@@ -16,7 +16,7 @@ var providerCatalogue = func() map[string]json.RawMessage {
 	if err := json.Unmarshal([]byte(providersJSON), &p); err != nil {
 		panic(err)
 	}
-	for _, provider := range []string{youtrackConnection, "github", "gitlab"} {
+	for _, provider := range []string{youtrackConnection, "github", "gitlab", contract.ProjectHTTPProvider} {
 		body, _ := openObject(p[provider])
 		tools, _ := openObject(body["tools"])
 		for name, raw := range tools {
@@ -1954,6 +1954,14 @@ const providersJSON = `
      "path": {"type": "string", "description": "Path relative to the API base, starting with /."},
      "body": {"description": "Optional JSON value for POST, PUT, PATCH or DELETE."}
     }}
+   },
+   "site_call": {
+    "path": "/api/admin/catalog",
+    "unit": "calls",
+    "idempotent": false,
+    "coordinatorRequires": "http_request",
+    "serviceActor": "coordinator",
+    "description": "One operation of the site's catalog for a person a site grant names (the outside agent hub's site_call); the gateway reads the catalog, sends the person and the call id, and records no bodies."
    }
   }
  },

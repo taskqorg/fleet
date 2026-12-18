@@ -24,6 +24,14 @@ CREATE TABLE access_grant (
   "updated_at" timestamp with time zone NOT NULL,
   "deleted_at" timestamp with time zone
 );
+CREATE TABLE access_grant_call (
+  "grant_id" text NOT NULL,
+  "person" text NOT NULL,
+  "project_id" text NOT NULL,
+  "at" timestamp with time zone NOT NULL,
+  "outcome" text NOT NULL,
+  "call_id" text NOT NULL
+);
 CREATE TABLE access_server (
   "id" text NOT NULL,
   "address" text NOT NULL,

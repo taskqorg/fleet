@@ -275,7 +275,8 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				changed = append(changed, "call:"+l.CallId)
 				continue
 			}
-			if recorded {
+			// A site_call row the hub wrote first still takes its gateway line once (connRecord marks it).
+			if recorded && l.Tool != siteCallTool {
 				timing.duplicates++
 				continue
 			}
@@ -352,7 +353,8 @@ type callData struct {
 	Ms                      int64                  `json:"ms"`
 	Transfer                *contract.CallTransfer `json:"transfer,omitempty"`
 	Phase                   *contract.CallPhase    `json:"phase,omitempty"`
-	Detail                  *string                `json:"detail,omitempty"` // project access: what the call read (audit)
+	Detail                  *string                `json:"detail,omitempty"`      // project access: what the call read (audit)
+	GatewayLine             bool                   `json:"gatewayLine,omitempty"` // site_call: the gateway's spool line was ingested
 	UploadAccounted         bool                   `json:"uploadAccounted,omitempty"`
 	TokenName               *string                `json:"tokenName,omitempty"`
 	PipelineRunID           *string                `json:"pipelineRunId,omitempty"`
@@ -405,6 +407,10 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		}
 		return true, connObserveKey(q, l)
 	}
+	// site_call is served only to the agent hub. The hub and this line write one execution, "call:<call id>", in either
+	// order: whichever comes first inserts it (here with the person from the line's detail as its author); the hub's
+	// record then takes it over (insertHubToolRun), and a line after the hub's record only keeps its key accounting.
+	site := l.Tool == siteCallTool && deref(t.SystemActor) == "coordinator"
 	id := "call:" + l.CallId
 	state := "failed"
 	if l.Outcome == contract.CallOutcomeOk {
@@ -440,6 +446,10 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		startedAt, endedAt = &start, &end
 	}
 	director := firstString(deref(t.DirectedBy), deref(pr.DirectedBy))
+	if site {
+		director = siteLineActor(l)
+		data.DirectedBy, data.GatewayLine = &director, true
+	}
 	if deref(t.ProjectID) == "" && pr.SessionID == nil {
 		if !isNull(t.DirectorAccessRevokedAt) {
 			data.DirectorAccessRevokedAt = t.DirectorAccessRevokedAt
@@ -475,6 +485,18 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		ExperimentID: t.ExperimentID, TaskID: pr.TaskID, SessionID: pr.SessionID, DirectedBy: directedBy, StartedAt: startedAt, EndedAt: endedAt,
 		PipelineID: pr.PipelineID, PipelineRevision: pr.PipelineRevision, StepID: pr.StepID, ProfileID: pr.ProfileID, ProfileRevision: pr.ProfileRevision,
 		SystemActor: t.SystemActor, Data: data})
+	if err == nil && !inserted && site {
+		// The hub's record came first: this line's key accounting runs once, when it marks that record.
+		outcome, _ := siteOutcomeSplit(data)
+		n, err := executionSiteCallGatewayLine(q, db.HubSiteCallGatewayLineParams{Outcome: outcome, State: db.ExecutionState(state), ID: id})
+		if err != nil || n == 0 {
+			return true, err
+		}
+		if err := siteCallSettle(q, id); err != nil {
+			return true, err
+		}
+		return true, connObserveKey(q, l)
+	}
 	if err != nil || !inserted {
 		return false, err
 	}
@@ -502,6 +524,45 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// siteCallSettle: once a site_call's records merged, its detail's status and the access table's last-call outcome show
+// the call's final result; the outcome changes only while this call (id "call:<call id>") is the person's last.
+func siteCallSettle(q *Request, id string) error {
+	row, err := q.db().HubSiteCallSettle(q.ctx(), id)
+	if err != nil {
+		return err
+	}
+	grant, _, _ := strings.Cut(strings.TrimPrefix(row.Detail, "grant: "), ";")
+	if !strings.HasPrefix(row.Detail, "grant: ") || row.Person == "" {
+		return nil
+	}
+	return q.db().AccessGrantCallSettle(q.ctx(), db.AccessGrantCallSettleParams{Outcome: row.State, GrantID: grant, Person: row.Person,
+		CallID: strings.TrimPrefix(id, "call:")})
+}
+
+// siteOutcomeSplit: a site_call record's outcome fields (outcome, status, error code and classes) and the rest, so the
+// shared row of a call takes a known outcome from whichever record has it (HubSiteCallMerge, HubSiteCallGatewayLine).
+func siteOutcomeSplit(data callData) (outcome, rest []byte) {
+	all := map[string]json.RawMessage{}
+	_ = json.Unmarshal(jsonBytes(data), &all)
+	picked := map[string]json.RawMessage{}
+	for _, k := range []string{"outcome", "status", "errorCode", "errorClass", "callFailureClasses"} {
+		if v, ok := all[k]; ok {
+			picked[k] = v
+			delete(all, k)
+		}
+	}
+	return jsonBytes(picked), jsonBytes(all)
+}
+
+// siteLineActor: the person a site_call spool line names (its detail ends "actor: <email>").
+func siteLineActor(l contract.CallLine) string {
+	d := deref(l.Detail)
+	if i := strings.LastIndex(d, "actor: "); i >= 0 {
+		return d[i+len("actor: "):]
+	}
+	return ""
 }
 
 // connAccount applies provider usage and key consequences after a call or upload completion is recorded.

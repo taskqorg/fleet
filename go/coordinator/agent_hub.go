@@ -260,6 +260,7 @@ type agentHubProject struct {
 	WriteDatabases  []string           `json:"writeDatabases"`
 	BugsinkProjects []string           `json:"bugsinkProjects"`
 	Youtrack        []hubYoutrackGrant `json:"youtrack,omitempty"`
+	Sites           []hubSiteGrant     `json:"sites,omitempty"`
 }
 
 // readable: every database connection the person may read (read grants and their own write grants).
@@ -308,13 +309,29 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 	if err != nil {
 		return nil, err
 	}
-	youtrackByProject := map[string][]accessGrant{}
+	youtrackByProject, siteByProject := map[string][]accessGrant{}, map[string][]accessGrant{}
 	for _, row := range rows {
-		if row.Kind != "youtrack" || row.State != "ready" || row.ExpiresAt != nil && row.ExpiresAt.UnixMilli() <= nowMs() {
+		if row.Kind != "youtrack" && row.Kind != "site" || row.State != "ready" || row.ExpiresAt != nil && row.ExpiresAt.UnixMilli() <= nowMs() {
 			continue
 		}
-		if mayAccessProjectID(p, row.ProjectID) {
+		if !mayAccessProjectID(p, row.ProjectID) {
+			continue
+		}
+		if row.Kind == "site" {
+			siteByProject[row.ProjectID] = append(siteByProject[row.ProjectID], accessGrantOf(db.AccessGrantGetRow(row)))
+		} else {
 			youtrackByProject[row.ProjectID] = append(youtrackByProject[row.ProjectID], accessGrantOf(db.AccessGrantGetRow(row)))
+		}
+	}
+	// A site target may be held by another person: read the targets unscoped; the grant and project checks authorize.
+	connByName := map[string]apiConnection{}
+	if len(siteByProject) > 0 {
+		all, err := unscoped(q, func() ([]apiConnection, error) { return apiConnectionAll(q) })
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range all {
+			connByName[c.Name] = c
 		}
 	}
 	out := []agentHubProject{}
@@ -336,7 +353,8 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, agentHubProject{ID: h.id, Name: name, Databases: dbs, WriteDatabases: writes, BugsinkProjects: bugsink, Youtrack: youtrack})
+		out = append(out, agentHubProject{ID: h.id, Name: name, Databases: dbs, WriteDatabases: writes, BugsinkProjects: bugsink, Youtrack: youtrack,
+			Sites: hubSiteGrants(p, siteByProject[h.id], connByName)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
