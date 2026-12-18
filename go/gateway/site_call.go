@@ -22,6 +22,7 @@ const (
 	siteCatalogPath  = "/api/admin/catalog"
 	siteActorHeader  = "X-Fleet-Actor"
 	siteCallIDHeader = "X-Fleet-Call-Id"
+	siteLevelHeader  = "X-Fleet-Grant-Level"
 	siteCatalogBytes = 1 << 20
 )
 
@@ -157,7 +158,7 @@ func (g *gateway) callSite(ctx context.Context, q *request, args map[string]json
 		return a
 	}
 	p := provider{BaseUrl: strings.TrimSuffix(policy.BaseUrl, "/"), KeyHeader: policy.Header}
-	headers := map[string]string{"Accept": "application/json", siteActorHeader: actor, siteCallIDHeader: q.id}
+	headers := map[string]string{"Accept": "application/json", siteActorHeader: actor, siteCallIDHeader: q.id, siteLevelHeader: level}
 	catalog := g.call(ctx, q.connection, q.c, p, tool{Method: http.MethodGet, Unit: "calls", Idempotent: true, Headers: headers},
 		siteCatalogPath, body{})
 	if catalog.outcome != "ok" {
@@ -178,9 +179,13 @@ func (g *gateway) callSite(ctx context.Context, q *request, args map[string]json
 	case op.Access == "write" && level != "write":
 		return withDetail(refusal(403, "error", "site-operation-not-granted", operation+" writes; the grant reads"), detail(""))
 	}
-	supported, bodyAllowed := contract.ProjectHTTPMethod(op.Method)
-	if !supported {
+	// One write criterion: the catalog's access. A read entry with PUT, PATCH or DELETE contradicts itself and is refused
+	// before any request; a POST read is allowed because the site guarantees it runs read-only for the agent principal.
+	if supported, _ := contract.ProjectHTTPMethod(op.Method); !supported {
 		return withDetail(refusal(502, "error", "site-catalog-invalid", operation+" has an unsupported method"), detail(""))
+	}
+	if op.Access == "read" && (op.Method == http.MethodPut || op.Method == http.MethodPatch || op.Method == http.MethodDelete) {
+		return withDetail(refusal(502, "error", "site-catalog-invalid", operation+" is marked read but uses "+op.Method), detail(""))
 	}
 	path, data, err := siteRequest(op, params)
 	if err != nil {
@@ -190,7 +195,7 @@ func (g *gateway) callSite(ctx context.Context, q *request, args map[string]json
 	if !policy.Allows(op.Method, strings.SplitN(path, "?", 2)[0]) {
 		return withDetail(refusal(403, "error", "http-route-not-granted", "the connection does not grant "+route), detail(route))
 	}
-	write := op.Access == "write" || bodyAllowed
+	write := op.Access == "write"
 	c := q.c
 	if write && c.KeyPolicy != nil {
 		keyPolicy := *c.KeyPolicy

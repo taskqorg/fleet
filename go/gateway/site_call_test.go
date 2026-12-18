@@ -24,7 +24,7 @@ func TestSiteCallGateway(t *testing.T) {
 	const actor = "simon@trial.test"
 	const coordinatorToken = "coordinator-site-token"
 	var operations atomic.Int64
-	var seen struct{ actor, callID, auth, query, body, path string }
+	var seen struct{ actor, callID, auth, query, body, path, level string }
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key {
 			t.Error("site request lacked the connection's credential")
@@ -33,13 +33,15 @@ func TestSiteCallGateway(t *testing.T) {
 			io.WriteString(w, `{"operations":[
 				{"name":"trafficGa4","method":"GET","path":"/api/admin/traffic/{site}","access":"read","ownerOnly":false},
 				{"name":"socialUpdate","method":"POST","path":"/api/admin/social/{id}","access":"write","ownerOnly":false},
-				{"name":"usersDelete","method":"DELETE","path":"/api/admin/users","access":"write","ownerOnly":true}]}`)
+				{"name":"usersDelete","method":"DELETE","path":"/api/admin/users","access":"write","ownerOnly":true},
+				{"name":"socialPosts","method":"POST","path":"/api/admin/social/posts","access":"read","ownerOnly":false},
+				{"name":"postsPurge","method":"DELETE","path":"/api/admin/social/posts","access":"read","ownerOnly":false}]}`)
 			return
 		}
 		operations.Add(1)
 		data, _ := io.ReadAll(r.Body)
 		seen.actor, seen.callID, seen.auth = r.Header.Get("X-Fleet-Actor"), r.Header.Get("X-Fleet-Call-Id"), r.Header.Get("Authorization")
-		seen.query, seen.body, seen.path = r.URL.RawQuery, string(data), r.Method+" "+r.URL.Path
+		seen.query, seen.body, seen.path, seen.level = r.URL.RawQuery, string(data), r.Method+" "+r.URL.Path, r.Header.Get("X-Fleet-Grant-Level")
 		io.WriteString(w, `{"ok":true,"secretReply":"reply-body-not-recorded"}`)
 	}))
 	t.Cleanup(upstream.Close)
@@ -53,7 +55,7 @@ func TestSiteCallGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := contract.ProjectHTTPConfig{BaseUrl: upstream.URL, Auth: "bearer", Allow: []contract.ProjectHTTPRule{
-		{Method: "GET", Path: "/api/admin/**"}, {Method: "POST", Path: "/api/admin/**"},
+		{Method: "GET", Path: "/api/admin/**"}, {Method: "POST", Path: "/api/admin/**"}, {Method: "DELETE", Path: "/api/admin/**"},
 	}}
 	s := contract.GatewaySnapshot{Schema: 2, GeneratedMs: 1,
 		Providers: map[string]provider{contract.ProjectHTTPProvider: {
@@ -101,7 +103,10 @@ func TestSiteCallGateway(t *testing.T) {
 	refused(call(testToken, "", `{"operation":"trafficGa4","actor":"`+actor+`","level":"read"}`), 404, "unknown-tool")
 	refused(call(coordinatorToken, "", `{"operation":"siteDrop","actor":"`+actor+`","level":"write"}`), 403, "site-operation-unknown")
 	refused(call(coordinatorToken, "", `{"operation":"usersDelete","actor":"`+actor+`","level":"write"}`), 403, "site-operation-owner-only")
+	// A write operation on a read grant, and a catalog entry marked read with a writing method, never send the operation.
 	refused(call(coordinatorToken, "", `{"operation":"socialUpdate","actor":"`+actor+`","level":"read","params":{"id":"7"}}`), 403, "site-operation-not-granted")
+	refused(call(coordinatorToken, "", `{"operation":"postsPurge","actor":"`+actor+`","level":"read"}`), 502, "site-catalog-invalid")
+	refused(call(coordinatorToken, "", `{"operation":"postsPurge","actor":"`+actor+`","level":"write"}`), 502, "site-catalog-invalid")
 	refused(call(coordinatorToken, "", `{"operation":"trafficGa4","actor":"`+actor+`","level":"read","url":"https://other.test"}`), 400, "bad-request")
 	refused(call(coordinatorToken, "", `{"operation":"trafficGa4","actor":"`+actor+`","level":"read","params":{"site":"../x"}}`), 400, "bad-request")
 	if operations.Load() != 0 {
@@ -115,11 +120,16 @@ func TestSiteCallGateway(t *testing.T) {
 	}
 	wantID := contract.GatewayWriteCallID(coordinatorToken, nonce)
 	if seen.actor != actor || seen.callID != wantID || line.CallId != wantID || seen.path != "GET /api/admin/traffic/cyprus" ||
-		seen.query != "from=2026-12-01&note=param-not-recorded" {
+		seen.query != "from=2026-12-01&note=param-not-recorded" || seen.level != "read" {
 		t.Fatalf("site request headers or route: %+v, call %s", seen, line.CallId)
 	}
+	// A catalog POST read runs on a read grant (the site runs it read-only for the agent principal).
+	line = call(coordinatorToken, "", `{"operation":"socialPosts","actor":"`+actor+`","level":"read","params":{"limit":5}}`)
+	if line.Outcome != contract.CallOutcomeOk || seen.path != "POST /api/admin/social/posts" || seen.body != `{"limit":5}` || seen.level != "read" {
+		t.Fatalf("POST read operation: %+v, %+v", line, seen)
+	}
 	line = call(coordinatorToken, nonce[1:]+"0", `{"operation":"socialUpdate","actor":"`+actor+`","level":"write","params":{"id":"7","caption":"param-not-recorded"}}`)
-	if line.Outcome != contract.CallOutcomeOk || seen.path != "POST /api/admin/social/7" || seen.body != `{"caption":"param-not-recorded"}` {
+	if line.Outcome != contract.CallOutcomeOk || seen.path != "POST /api/admin/social/7" || seen.body != `{"caption":"param-not-recorded"}` || seen.level != "write" {
 		t.Fatalf("write operation: %+v, %+v", line, seen)
 	}
 	lines, spool := f.spool()
@@ -146,7 +156,7 @@ func TestSiteCallGateway(t *testing.T) {
 	f.write(s)
 	g.refresh(true)
 	refused(call(coordinatorToken, "", `{"operation":"trafficGa4","actor":"`+actor+`","level":"read","params":{"site":"cyprus"}}`), 403, "http-route-not-granted")
-	if operations.Load() != 2 {
-		t.Fatalf("operation requests = %d, want 2", operations.Load())
+	if operations.Load() != 3 {
+		t.Fatalf("operation requests = %d, want 3", operations.Load())
 	}
 }
