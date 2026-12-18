@@ -99,16 +99,28 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: DeliveryCompletionReceipt :one
-WITH receipts AS (
- SELECT a.seq, a.at, a.value FROM audit_log a
- JOIN execution source ON source.id = a.value->>'sourceExecutionId' AND source.project_id = a.project_id
- JOIN execution caller ON caller.id = sqlc.arg(execution_id)::text
- WHERE source.session_id = caller.session_id AND source.task_id = caller.task_id
- AND a.target LIKE 'publishing:%'
- AND coalesce(a.value->>'error', '') = ''
- AND coalesce(a.value->>'number', '') <> ''
- AND coalesce(a.value->>'state', '') <> ''
- AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+-- The source cohort and each per-source audit probe stay separate under RLS.
+WITH sources AS MATERIALIZED (
+ SELECT source.id, source.project_id
+ FROM execution caller
+ JOIN execution source ON source.session_id = caller.session_id AND source.task_id = caller.task_id
+ WHERE caller.id = sqlc.arg(execution_id)::text
+), receipts AS (
+ SELECT a.seq, a.at, a.value
+ FROM sources source
+ CROSS JOIN LATERAL (
+  SELECT a.seq, a.at, a.value
+  FROM audit_log a
+  WHERE a.publishing_receipt_source_key = md5(source.id) AND a.project_id = source.project_id
+    AND a.target LIKE 'publishing:%'
+    AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+  -- Preserve the parameterized index probe before filtering exact receipt JSON.
+  OFFSET 0
+ ) a
+ WHERE source.id = a.value->>'sourceExecutionId'
+   AND coalesce(a.value->>'error', '') = ''
+   AND coalesce(a.value->>'number', '') <> ''
+   AND coalesce(a.value->>'state', '') <> ''
 ), latest AS (
  SELECT at, value FROM receipts ORDER BY seq DESC LIMIT 1
 ), ci AS (
