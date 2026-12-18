@@ -569,12 +569,14 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		return out, err
 	}
 	out.Table = []contract.AccessTableRow{}
-	hubServed := map[string]map[string]bool{}
+	serving := map[string]*hubServing{} // by project, read once
+	var projectGrants map[string][]accessGrant
 	for _, r := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(r))
 		var view contract.AccessGrantRead
 		if owner {
-			full, err := accessGrantAudience(q, g, via[g.ServerID])
+			resolved := map[string]*Person{}
+			full, err := accessGrantAudienceOf(q, g, via[g.ServerID], resolved)
 			if err == nil {
 				view, err = accessAsRead[contract.AccessGrantRead](full)
 			}
@@ -586,11 +588,20 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 					// A YouTrack or site grant's row shows effective access: only people the hub serves it to now
 					// (target usable, project access kept, a write grant not served to a viewer), as my_access reads it.
 					if g.Kind == "youtrack" || g.Kind == "site" {
-						servedTo, err := accessHubServed(q, hubServed, person.Email)
-						if err != nil {
-							return out, err
+						h := serving[g.ProjectID]
+						if h == nil {
+							if projectGrants == nil {
+								projectGrants = map[string][]accessGrant{}
+								for _, row := range rows {
+									projectGrants[row.ProjectID] = append(projectGrants[row.ProjectID], accessGrantOf(db.AccessGrantGetRow(row)))
+								}
+							}
+							if h, err = newHubServing(q, g.ProjectID, projectGrants[g.ProjectID]); err != nil {
+								return out, err
+							}
+							serving[g.ProjectID] = h
 						}
-						if !servedTo[g.ID] {
+						if !h.serves(g, resolved[person.Email]) {
 							continue
 						}
 					}

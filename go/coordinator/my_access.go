@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,12 @@ func grantAccessSource(g accessGrant, p *Person) contract.GrantAccessSource {
 }
 
 func accessGrantAudience(q *Request, g accessGrant, via string) (contract.AccessGrantView, error) {
+	return accessGrantAudienceOf(q, g, via, nil)
+}
+
+// accessGrantAudienceOf: accessGrantAudience that also keeps each effective person it resolved in resolved (when not nil),
+// so the owner's access table checks hub serving without resolving anyone again.
+func accessGrantAudienceOf(q *Request, g accessGrant, via string, resolved map[string]*Person) (contract.AccessGrantView, error) {
 	view := accessGrantView(g, via)
 	source := grantAccessSource(g, q.person)
 	view.Source = &source
@@ -60,6 +67,9 @@ func accessGrantAudience(q *Request, g accessGrant, via string) (contract.Access
 		source := grantAccessSource(g, p)
 		if hasNamedSource(source) {
 			view.Effective = append(view.Effective, contract.GrantEffectivePerson{Email: email, Name: p.Name, Source: source})
+			if resolved != nil {
+				resolved[email] = p
+			}
 		}
 	}
 	return view, nil
@@ -241,31 +251,57 @@ func accessScopeText(g accessGrant) string {
 	return text
 }
 
-// accessHubServed: the YouTrack and site grant ids the agent hub serves the person with email now
-// (agentHubAllowedProjects), cached per person in cache.
-func accessHubServed(q *Request, cache map[string]map[string]bool, email string) (map[string]bool, error) {
-	if served, ok := cache[email]; ok {
-		return served, nil
+// hubServing: what the agent hub needs, besides the person, to serve one project's YouTrack and site grants
+// (agentHubAllowedProjects), read once per project for the owner's access table.
+type hubServing struct {
+	allowed  bool                     // the project lets outside agents in
+	conns    map[string]apiConnection // site targets by name
+	youtrack map[string]bool          // YouTrack grants bound to an active binding at a level the connection allows
+}
+
+func newHubServing(q *Request, project string, grants []accessGrant) (*hubServing, error) {
+	h := &hubServing{conns: map[string]apiConnection{}, youtrack: map[string]bool{}}
+	heads, err := headTextsOf(q, "project", project)
+	if err != nil || len(heads) == 0 {
+		return h, err
 	}
-	served := map[string]bool{}
-	p, err := resolveAccessTx(q.ctx(), q.tx, email)
-	if err != nil {
-		return nil, err
-	}
-	projects, err := agentHubAllowedProjects(q, p)
-	if err != nil {
-		return nil, err
-	}
-	for _, project := range projects {
-		for _, grant := range project.Youtrack {
-			served[grant.ID] = true
+	h.allowed = outsideAgentsAllowed(rawObject(recOf(recOf(json.RawMessage(heads[0].text))["settings"])))
+	var youtrack []accessGrant
+	site := false
+	for _, g := range grants {
+		if g.Kind == "youtrack" {
+			youtrack = append(youtrack, g)
 		}
-		for _, grant := range project.Sites {
-			served[grant.ID] = true
+		site = site || g.Kind == "site"
+	}
+	bound, err := hubYoutrackGrants(q, nil, project, youtrack)
+	if err != nil {
+		return h, err
+	}
+	for _, g := range bound {
+		h.youtrack[g.ID] = true
+	}
+	if site {
+		all, err := unscoped(q, func() ([]apiConnection, error) { return apiConnectionAll(q) })
+		if err != nil {
+			return h, err
+		}
+		for _, c := range all {
+			h.conns[c.Name] = c
 		}
 	}
-	cache[email] = served
-	return served, nil
+	return h, nil
+}
+
+// serves: whether the hub serves the live grant g to p now, as agentHubAllowedProjects decides it.
+func (h *hubServing) serves(g accessGrant, p *Person) bool {
+	if p == nil || !h.allowed || !mayAccessProjectID(p, g.ProjectID) {
+		return false
+	}
+	if g.Kind == "site" {
+		return len(hubSiteGrants(p, []accessGrant{g}, h.conns)) == 1
+	}
+	return h.youtrack[g.ID] && grantAudienceAllows(g, p)
 }
 
 // accessGrantLive: a grant that serves now: ready and not past its expiry.

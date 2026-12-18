@@ -98,3 +98,15 @@ WHERE kind = 'tool_run'
   AND (sqlc.narg(person_email)::text IS NULL OR directed_by = sqlc.narg(person_email)::text)
 ORDER BY started_at DESC NULLS LAST, seq DESC
 LIMIT @row_limit;
+
+-- name: HubSiteCallMerge :execrows
+-- The hub's record of a site_call whose gateway spool line was ingested first (one execution per call id): the hub's
+-- fields (person, agent connection, MCP session, grant detail) replace the gateway's on the shared row.
+UPDATE execution SET data = data || @data::jsonb, directed_by = @directed_by::text, system_actor = NULL,
+ parent_execution_id = NULL
+WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' = 'site_call';
+
+-- name: HubSiteCallGatewayLine :execrows
+-- The gateway's spool line of a site_call the hub recorded first: marked once, so its key accounting runs once.
+UPDATE execution SET data = data || '{"gatewayLine": true}'::jsonb
+WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' = 'site_call' AND NOT data ? 'gatewayLine';

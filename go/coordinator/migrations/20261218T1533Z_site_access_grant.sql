@@ -12,6 +12,8 @@ CREATE TABLE access_grant_call (
  outcome text NOT NULL,
  PRIMARY KEY (grant_id, person)
 );
+-- The access table reads one project's rows (AccessGrantCalls).
+CREATE INDEX access_grant_call_project ON access_grant_call (project_id);
 ALTER TABLE access_grant_call ENABLE ROW LEVEL SECURITY;
 ALTER TABLE access_grant_call FORCE ROW LEVEL SECURITY;
 CREATE POLICY project_scope ON access_grant_call USING (fleet_visible(project_id));

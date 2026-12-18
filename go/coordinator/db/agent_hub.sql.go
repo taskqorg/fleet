@@ -257,6 +257,42 @@ func (q *Queries) AgentConnectionsRevokePerson(ctx context.Context, personEmail 
 	return items, nil
 }
 
+const hubSiteCallGatewayLine = `-- name: HubSiteCallGatewayLine :execrows
+UPDATE execution SET data = data || '{"gatewayLine": true}'::jsonb
+WHERE id = $1::text AND kind = 'tool_run' AND data->>'tool' = 'site_call' AND NOT data ? 'gatewayLine'
+`
+
+// The gateway's spool line of a site_call the hub recorded first: marked once, so its key accounting runs once.
+func (q *Queries) HubSiteCallGatewayLine(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, hubSiteCallGatewayLine, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const hubSiteCallMerge = `-- name: HubSiteCallMerge :execrows
+UPDATE execution SET data = data || $1::jsonb, directed_by = $2::text, system_actor = NULL,
+ parent_execution_id = NULL
+WHERE id = $3::text AND kind = 'tool_run' AND data->>'tool' = 'site_call'
+`
+
+type HubSiteCallMergeParams struct {
+	Data       []byte
+	DirectedBy string
+	ID         string
+}
+
+// The hub's record of a site_call whose gateway spool line was ingested first (one execution per call id): the hub's
+// fields (person, agent connection, MCP session, grant detail) replace the gateway's on the shared row.
+func (q *Queries) HubSiteCallMerge(ctx context.Context, arg HubSiteCallMergeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, hubSiteCallMerge, arg.Data, arg.DirectedBy, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const oAuthAuthCodeConsume = `-- name: OAuthAuthCodeConsume :one
 UPDATE oauth_auth_code
 SET used_at = now()

@@ -175,7 +175,7 @@ func hubYoutrackGrants(q *Request, p *Person, project string, grants []accessGra
 			return b.ID == g.YoutrackBinding && b.RemoteProjectID == g.YoutrackProjectID &&
 				b.Instance == youtrackInstance && youtrackProjectKey.MatchString(b.RemoteProjectKey)
 		})
-		if idx < 0 || !grantAudienceAllows(g, p) || requireHubYoutrackLevel(c, g.Level) != nil {
+		if idx < 0 || p != nil && !grantAudienceAllows(g, p) || requireHubYoutrackLevel(c, g.Level) != nil {
 			continue
 		}
 		b := rows[idx].YoutrackBinding

@@ -275,7 +275,8 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				changed = append(changed, "call:"+l.CallId)
 				continue
 			}
-			if recorded {
+			// A site_call row the hub wrote first still takes its gateway line once (connRecord marks it).
+			if recorded && l.Tool != siteCallTool {
 				timing.duplicates++
 				continue
 			}
@@ -352,7 +353,8 @@ type callData struct {
 	Ms                      int64                  `json:"ms"`
 	Transfer                *contract.CallTransfer `json:"transfer,omitempty"`
 	Phase                   *contract.CallPhase    `json:"phase,omitempty"`
-	Detail                  *string                `json:"detail,omitempty"` // project access: what the call read (audit)
+	Detail                  *string                `json:"detail,omitempty"`      // project access: what the call read (audit)
+	GatewayLine             bool                   `json:"gatewayLine,omitempty"` // site_call: the gateway's spool line was ingested
 	UploadAccounted         bool                   `json:"uploadAccounted,omitempty"`
 	TokenName               *string                `json:"tokenName,omitempty"`
 	PipelineRunID           *string                `json:"pipelineRunId,omitempty"`
@@ -405,11 +407,10 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		}
 		return true, connObserveKey(q, l)
 	}
-	// site_call is served only to the agent hub, whose dispatch already wrote the call's one tool_run (person, grant,
-	// operation, status, call id). The gateway line keeps its own journal and key accounting but adds no execution.
-	if l.Tool == siteCallTool && deref(t.SystemActor) == "coordinator" {
-		return true, connObserveKey(q, l)
-	}
+	// site_call is served only to the agent hub. The hub and this line write one execution, "call:<call id>", in either
+	// order: whichever comes first inserts it (here with the person from the line's detail as its author); the hub's
+	// record then takes it over (insertHubToolRun), and a line after the hub's record only keeps its key accounting.
+	site := l.Tool == siteCallTool && deref(t.SystemActor) == "coordinator"
 	id := "call:" + l.CallId
 	state := "failed"
 	if l.Outcome == contract.CallOutcomeOk {
@@ -445,6 +446,10 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		startedAt, endedAt = &start, &end
 	}
 	director := firstString(deref(t.DirectedBy), deref(pr.DirectedBy))
+	if site {
+		director = siteLineActor(l)
+		data.DirectedBy, data.GatewayLine = &director, true
+	}
 	if deref(t.ProjectID) == "" && pr.SessionID == nil {
 		if !isNull(t.DirectorAccessRevokedAt) {
 			data.DirectorAccessRevokedAt = t.DirectorAccessRevokedAt
@@ -480,6 +485,14 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		ExperimentID: t.ExperimentID, TaskID: pr.TaskID, SessionID: pr.SessionID, DirectedBy: directedBy, StartedAt: startedAt, EndedAt: endedAt,
 		PipelineID: pr.PipelineID, PipelineRevision: pr.PipelineRevision, StepID: pr.StepID, ProfileID: pr.ProfileID, ProfileRevision: pr.ProfileRevision,
 		SystemActor: t.SystemActor, Data: data})
+	if err == nil && !inserted && site {
+		// The hub's record came first: this line's key accounting runs once, when it marks that record.
+		n, err := q.db().HubSiteCallGatewayLine(q.ctx(), id)
+		if err != nil || n == 0 {
+			return true, err
+		}
+		return true, connObserveKey(q, l)
+	}
 	if err != nil || !inserted {
 		return false, err
 	}
@@ -507,6 +520,15 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// siteLineActor: the person a site_call spool line names (its detail ends "actor: <email>").
+func siteLineActor(l contract.CallLine) string {
+	d := deref(l.Detail)
+	if i := strings.LastIndex(d, "actor: "); i >= 0 {
+		return d[i+len("actor: "):]
+	}
+	return ""
 }
 
 // connAccount applies provider usage and key consequences after a call or upload completion is recorded.

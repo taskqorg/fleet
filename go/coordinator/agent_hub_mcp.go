@@ -850,6 +850,9 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 
 func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {
 	id := "call:hub:" + randomToken()[:20]
+	if tool == siteCallTool && out.callID != "" {
+		id = "call:" + out.callID // the gateway's spool line names the same execution (connRecord)
+	}
 	state := "failed"
 	if out.outcome == contract.CallOutcomeOk {
 		state = "succeeded"
@@ -900,6 +903,14 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		EndedAt:    &endedAtMs,
 		Data:       data,
 	})
+	if err == nil && !inserted && tool == siteCallTool && out.callID != "" {
+		// The gateway's line came first: the hub's record takes over that one row.
+		var n int64
+		if n, err = q.db().HubSiteCallMerge(q.ctx(), db.HubSiteCallMergeParams{Data: jsonBytes(data), DirectedBy: auth.person.Email, ID: id}); err == nil && n != 1 {
+			err = fmt.Errorf("site_call %s: the shared record is missing", id)
+		}
+		return err
+	}
 	if err != nil || !inserted || data.ErrorClass == "" {
 		return err
 	}

@@ -3,12 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"fleet/contract"
 	"fleet/mcpserve"
@@ -36,6 +41,7 @@ func TestAgentHubSiteGrant(t *testing.T) {
 	e.opInto(t, "connections_set_access", doc{"connection": target, "access": doc{"projects": []string{project}}}, owner, &doc{})
 
 	var sent []siteCallArgs
+	forcedCall := "" // a call id the stub gateway answers with (the spool-first order below)
 	oldOpen := siteOpen
 	t.Cleanup(func() { siteOpen = oldOpen })
 	siteOpen = func(_ context.Context, _ *App, conn, pid string) (siteCall, func(), error) {
@@ -51,7 +57,11 @@ func TestAgentHubSiteGrant(t *testing.T) {
 				return contract.CallLine{CallId: "write-unknown", Outcome: contract.CallOutcomeError, Status: 403, ErrorCode: new("site-operation-unknown"),
 					Output: json.RawMessage(`{"error":"site-operation-unknown","reason":"the site catalog has no operation notInCatalog"}`)}
 			}
-			return contract.CallLine{CallId: "write-" + nonce, Outcome: contract.CallOutcomeOk, Status: 200,
+			id := "write-" + nonce
+			if forcedCall != "" {
+				id = forcedCall
+			}
+			return contract.CallLine{CallId: id, Outcome: contract.CallOutcomeOk, Status: 200,
 				Output: json.RawMessage(`{"posts":[{"id":1,"text":"reply-not-recorded"}]}`)}
 		}, func() {}, nil
 	}
@@ -186,6 +196,28 @@ func TestAgentHubSiteGrant(t *testing.T) {
 		t.Fatalf("Owner access table: %+v", all.Table)
 	}
 
+	// A restart's connection repair opens no connection for a ready site grant: only the target stays.
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, accessConnectionsRepair); err != nil {
+		t.Fatal(err)
+	}
+	var conns []apiConnection
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		var err error
+		conns, err = unscoped(q, func() ([]apiConnection, error) { return apiConnectionAll(q) })
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var siteConns []string
+	for _, c := range conns {
+		if c.Provider == accessProvider("site") || c.Provider == contract.ProjectHTTPProvider {
+			siteConns = append(siteConns, c.Name+" "+c.Provider)
+		}
+	}
+	if !slices.Equal(siteConns, []string{target + " " + contract.ProjectHTTPProvider}) {
+		t.Fatalf("connections after a restart's repair: %v", siteConns)
+	}
+
 	// The owner's table shows effective access, as the hub serves it: a revoked target, lost project access or a viewer
 	// role on this write grant drops the person's row; restoring access brings it back.
 	ownerRow := func() bool {
@@ -250,25 +282,73 @@ func TestAgentHubSiteGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := "invented-site-coordinator"
-	spoolLine := contract.CallLine{CallId: callID, TokenSha256: &token, ExecutionId: ptr(project + "-read:fixture"), Tool: siteCallTool,
-		Connection: target, Outcome: contract.CallOutcomeError, Status: 429, ErrorCode: new("rate-limited"), StartedAt: nowMs(),
-		KeyFingerprint: &key.Fingerprint, KeyProblem: &contract.CallKeyProblem{Key: key.Fingerprint, Status: 429, Message: "Fixture site quota"},
-		Detail: new("operation: socialPosts; POST /api/admin/social/posts; actor: " + email)}
-	if err := os.WriteFile(filepath.Join(spoolDir, "9999-01-01.jsonl"), append(jsonBytes(spoolLine), '\n'), 0o600); err != nil {
-		t.Fatal(err)
+	spoolPath := filepath.Join(spoolDir, "9999-01-01.jsonl")
+	ingest := func(ids ...string) {
+		t.Helper()
+		f, err := os.OpenFile(spoolPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range ids {
+			l := contract.CallLine{CallId: id, TokenSha256: &token, ExecutionId: ptr(project + "-read:fixture"), Tool: siteCallTool,
+				Connection: target, Outcome: contract.CallOutcomeError, Status: 429, ErrorCode: new("rate-limited"), StartedAt: nowMs(),
+				KeyFingerprint: &key.Fingerprint, KeyProblem: &contract.CallKeyProblem{Key: key.Fingerprint, Status: 429, Message: "Fixture site quota"},
+				Detail: new("operation: socialPosts; POST /api/admin/social/posts; actor: " + email)}
+			if _, err := f.Write(append(jsonBytes(l), '\n')); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := connIngestPass(e.ctx, e.app); err != nil {
+			t.Fatalf("spool ingest: %v", err)
+		}
 	}
-	if added, err := connIngestPass(e.ctx, e.app); err != nil || added != 1 {
-		t.Fatalf("spool ingest: added %d, %v", added, err)
+	// executions: the call's executions (one is wanted), and that one's author and agent connection.
+	executions := func(id string) (n int, author, agentConn string) {
+		t.Helper()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), coalesce(max(directed_by), ''), coalesce(max(data->>'agentConnectionId'), '')
+			FROM execution WHERE kind = 'tool_run' AND data->>'tool' = 'site_call' AND (id = 'call:' || $1 OR data->>'detail' LIKE '%call: ' || $1 || ';%')`,
+			id).Scan(&n, &author, &agentConn); err != nil {
+			t.Fatal(err)
+		}
+		return n, author, agentConn
 	}
-	var executions int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE kind = 'tool_run' AND data->>'tool' = 'site_call'
-		AND (id = 'call:' || $1 OR data->>'detail' LIKE '%call: ' || $1 || ';%')`, callID).Scan(&executions); err != nil || executions != 1 {
-		t.Fatalf("executions for call %s = %d, %v; want the hub's one", callID, executions, err)
+	// Hub first, then the gateway's line: one execution, the hub's; the line's key problem is still raised.
+	ingest(callID)
+	if n, author, conn := executions(callID); n != 1 || author != email || conn != "site-agent" {
+		t.Fatalf("hub-first call %s: %d executions, author %q, agent connection %q", callID, n, author, conn)
 	}
 	var problem contract.ProblemGetReply
 	e.opInto(t, "problem_get", doc{"cause": activeKeyProblemCause(key.Fingerprint)}, owner, &problem)
 	if problem.Problem.State != "open" {
 		t.Fatalf("the spool line's key accounting was lost: %+v", problem.Problem)
+	}
+	// The gateway's line first, then the hub's record: the hub takes over the one execution.
+	const spoolFirst = "write-spool-first-0000000000000000"
+	forcedCall = spoolFirst
+	ingest(forcedCall)
+	if n, author, conn := executions(forcedCall); n != 1 || author != email || conn != "" {
+		t.Fatalf("spool-first line %s: %d executions, author %q, agent connection %q", forcedCall, n, author, conn)
+	}
+	call(person, "site-agent", "socialPosts", true)
+	if n, author, conn := executions(forcedCall); n != 1 || author != email || conn != "site-agent" {
+		t.Fatalf("spool-first call %s after the hub: %d executions, author %q, agent connection %q", forcedCall, n, author, conn)
+	}
+	forcedCall = ""
+	// The hub crashed (or its audit rolled back) after the site ran the operation: the line alone is the durable record,
+	// with its author; ingesting the whole spool again after a restart adds nothing.
+	crashed := "write-hub-crashed-00000000000000000"
+	ingest(crashed)
+	delete(e.app.connSpool, spoolPath)
+	if _, err := connIngestPass(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{callID, spoolFirst, crashed} {
+		if n, author, _ := executions(id); n != 1 || author != email {
+			t.Fatalf("after a retry, call %s: %d executions, author %q", id, n, author)
+		}
 	}
 
 	// An expired grant serves nothing.
@@ -280,5 +360,72 @@ func TestAgentHubSiteGrant(t *testing.T) {
 	call(person, "site-agent", "socialPosts", false)
 	if len(sent) != before || errorCode(email, "socialPosts") != "no-site-grant" {
 		t.Fatal("An expired site grant reached the gateway")
+	}
+}
+
+type queryCounter struct{ n atomic.Int64 }
+
+func (c *queryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	c.n.Add(1)
+	return ctx
+}
+
+func (*queryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// The owner's access table reads the hub's serving inputs once per project: a site grant to a group costs no query per
+// member beyond resolving the member (as the grant's audience already does).
+func TestAccessTableHubServingQueries(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.appStore.app = e.app
+	owner := e.ownerHeaders()
+	const project = "site-queries"
+	const target = "site-queries-http"
+	e.opInto(t, "project_create", doc{"requestId": project, "id": project,
+		"content": doc{"settings": doc{"id": project, "name": "Site queries", "contextFiles": []string{}}, "contextFiles": []doc{}}}, owner, &doc{})
+	e.opInto(t, "connections_create", doc{"name": target, "provider": contract.ProjectHTTPProvider,
+		"http": doc{"baseUrl": "https://site.example.test", "auth": "bearer", "allow": []doc{{"method": "GET", "path": "/api/admin/**"}}}}, owner, &doc{})
+	e.opInto(t, "connections_set_access", doc{"connection": target, "access": doc{"projects": []string{project}}}, owner, &doc{})
+	var group contract.PersonGroupSummary
+	e.opInto(t, "person_group_change", doc{"action": "create", "name": "Site readers"}, owner, &group)
+	var grant contract.AccessGrantView
+	e.opInto(t, "access_grant_ask", doc{"projectId": project, "requestId": "site-read", "kind": "site", "level": "read",
+		"scope": doc{"target": target, "operations": []string{"socialPosts"}}, "groups": []string{group.Id}, "reason": "Fixture"}, owner, &grant)
+	e.opInto(t, "question_answer", doc{"questionId": *grant.QuestionId, "answer": approvalYes}, owner, &doc{})
+
+	counter := &queryCounter{}
+	store := e.appStore
+	for _, ptr := range []**pgxpool.Pool{&store.readPool, &store.pool} {
+		original := *ptr
+		cfg := original.Config()
+		cfg.ConnConfig.Tracer = counter
+		pool, err := pgxpool.NewWithConfig(e.ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*ptr = pool
+		t.Cleanup(func() { *ptr = original; pool.Close() })
+	}
+	members := 0
+	measure := func(n int) int64 {
+		t.Helper()
+		for ; members < n; members++ {
+			email := fmt.Sprintf("site-reader-%d@trial.test", members)
+			e.opInto(t, "people_update", doc{"email": email, "baseVersion": "", "name": "Reader", "roles": []string{"operator"}, "projects": []string{project}}, owner, &doc{})
+			e.opInto(t, "person_group_change", doc{"action": "addMember", "group": group.Id, "email": email}, owner, &doc{})
+		}
+		var all contract.AccessGrantsReply
+		e.opInto(t, "access_grants", doc{"projectId": project}, owner, &all) // warm
+		before := counter.n.Load()
+		e.opInto(t, "access_grants", doc{"projectId": project}, owner, &all)
+		if len(all.Table) != n {
+			t.Fatalf("access table rows = %d, want %d", len(all.Table), n)
+		}
+		return counter.n.Load() - before
+	}
+	two, ten := measure(2), measure(10)
+	perMember := (ten - two) / 8
+	t.Logf("access_grants queries: group of 2 = %d, group of 10 = %d, per member = %d", two, ten, perMember)
+	if perMember > 5 || (ten-two)%8 != 0 { // 5: resolving the member for the audience; hub serving adds none
+		t.Fatalf("access_grants costs %d queries per group member (2: %d, 10: %d)", perMember, two, ten)
 	}
 }

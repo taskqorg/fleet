@@ -100,10 +100,10 @@ SELECT id, state FROM access_grant WHERE payload->>'connection' = @connection::t
 ORDER BY (state = 'ready') DESC, CASE WHEN state = 'ready' THEN updated_at END DESC NULLS LAST, created_at, id;
 
 -- name: AccessGrantsForConnectionRepair :many
--- Ready grants need open connections. Other live holders may need their duplicate reservations cleared.
+-- Ready grants of the kinds that own a connection (not youtrack or site) need it open. Other live holders may need their duplicate reservations cleared.
 SELECT id, project_id, coalesce(server_id, '')::text AS server_id, kind, level, state, request_id, asked_by, question_id, credential, expires_at, payload, created_at, updated_at
 FROM access_grant WHERE deleted_at IS NULL
- AND kind <> 'youtrack' AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
+ AND kind IN ('mysql', 'postgres', 'files') AND (state = 'ready' OR (state IN ('provisioning', 'failed', 'revoking') AND coalesce(payload->>'connection', '') <> ''))
 ORDER BY (state = 'ready') DESC, created_at, id;
 
 -- name: AccessGrantCallTouch :exec
