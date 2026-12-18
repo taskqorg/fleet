@@ -110,7 +110,9 @@ func TestGitLabPipelineIdentityKeepsCancelledOutcomeSeparate(t *testing.T) {
 				}
 				return []byte("[]"), nil
 			}
-			o, err := observeGitLabRecoveryFailedPipeline(t.Context(), read, deliveryRecoveryObservation{}, &glMRPipeline{ID: 12, Status: tc.status})
+			head := strings.Repeat("a", 40)
+			o, err := observeGitLabRecoveryFailedPipeline(t.Context(), read,
+				deliveryRecoveryObservation{head: head}, &glMRPipeline{ID: 12, Status: tc.status}, head)
 			if err != nil || o.failedGitLabPipeline != tc.wantID || o.failedJob.id != 0 {
 				t.Fatalf("pipeline=%d job=%d err=%v, expected pipeline=%d and no job", o.failedGitLabPipeline, o.failedJob.id, err, tc.wantID)
 			}

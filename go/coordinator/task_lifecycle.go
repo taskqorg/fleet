@@ -1554,7 +1554,9 @@ func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecut
 						}
 						if granted {
 							app := q.app
-							claim.Call = func(ctx context.Context) any { return confirmGitHubCIFailure(ctx, app, readBinding, "") }
+							claim.Call = func(ctx context.Context) any {
+								return confirmGitHubCIFailure(ctx, app, readBinding, githubCIBroadPublication{})
+							}
 							return true, "", time.Time{}, nil
 						}
 					}

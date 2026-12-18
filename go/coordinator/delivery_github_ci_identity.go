@@ -25,7 +25,7 @@ type githubCIPRRef struct {
 type githubCIPR struct {
 	ID, Number int64
 	State      string
-	Draft      bool
+	Draft      *bool `json:"draft"`
 	Head, Base githubCIPRRef
 }
 
@@ -46,6 +46,11 @@ const (
 	githubCIChanged githubCIPublicationState = "changed"
 )
 
+type githubCIBroadPublication struct {
+	baseSHA      string
+	requireReady bool
+}
+
 type githubCIPublication struct {
 	state        githubCIPublicationState
 	observedAt   time.Time
@@ -53,6 +58,8 @@ type githubCIPublication struct {
 	baseSHA      string
 	priorPullID  int64
 	priorBaseSHA string
+	draft        *bool
+	requireReady bool
 }
 
 type githubCIProbeResult struct {
@@ -69,7 +76,7 @@ func githubCIPublicationFor(target deliveryRecoveryTarget, head string, pr githu
 		return githubCIPublication{}
 	}
 	w := target.worker
-	result := githubCIPublication{state: githubCIChanged, observedAt: at, pullID: pr.ID, baseSHA: pr.Base.SHA}
+	result := githubCIPublication{state: githubCIChanged, observedAt: at, pullID: pr.ID, baseSHA: pr.Base.SHA, draft: pr.Draft}
 	if earlier != nil {
 		if pr.ID != earlier.ID || pr.Number != earlier.Number {
 			result.priorPullID = earlier.ID
@@ -86,8 +93,10 @@ func githubCIPublicationFor(target deliveryRecoveryTarget, head string, pr githu
 		pr.Head.Ref == "" || pr.Base.Ref == "" || pr.Head.Repo.ID <= 0 || pr.Head.Repo.FullName == "" {
 		return githubCIPublication{}
 	}
-	if pr.Head.SHA != head || pr.Head.Ref != w.Branch || pr.Base.Ref != w.BaseBranch ||
-		(earlier != nil && (pr.Base.SHA != earlier.Base.SHA || pr.Head.Repo.ID != earlier.Head.Repo.ID || pr.Draft != earlier.Draft)) {
+	draftChanged := earlier != nil && earlier.Draft != nil && pr.Draft != nil && *pr.Draft != *earlier.Draft
+	result.requireReady = draftChanged && *pr.Draft
+	if pr.Head.SHA != head || pr.Head.Ref != w.Branch || pr.Base.Ref != w.BaseBranch || draftChanged ||
+		(earlier != nil && (pr.Base.SHA != earlier.Base.SHA || pr.Head.Repo.ID != earlier.Head.Repo.ID)) {
 		return result
 	}
 	if pr.Head.Repo.ID != pr.Base.Repo.ID || !strings.EqualFold(pr.Head.Repo.FullName, target.ref.Slug) {
@@ -99,7 +108,7 @@ func githubCIPublicationFor(target deliveryRecoveryTarget, head string, pr githu
 
 // probeGitHubRequiredFailure reads the exact PR, its required check and the Actions job.
 // It runs outside admission transactions with a fresh project-authorized reader.
-func probeGitHubRequiredFailure(ctx context.Context, target deliveryRecoveryTarget, head, observedBaseSHA string, read gitLabDeliveryRead) (githubCIProbeResult, error) {
+func probeGitHubRequiredFailure(ctx context.Context, target deliveryRecoveryTarget, head string, broad githubCIBroadPublication, read gitLabDeliveryRead) (githubCIProbeResult, error) {
 	var result githubCIProbeResult
 	w := target.worker
 	if target.ref.Provider != "github" || target.ref.Host != "github.com" || !contract.ValidPublishingSHA(head) {
@@ -115,12 +124,21 @@ func probeGitHubRequiredFailure(ctx context.Context, target deliveryRecoveryTarg
 	if result.publication.state != githubCICurrent {
 		return result, nil
 	}
-	// The managed poll may have observed the failure before this probe.
-	// Do not treat a moved base as current merely because its ref is unchanged.
-	if contract.ValidPublishingSHA(observedBaseSHA) && pr.Base.SHA != observedBaseSHA {
+	// The managed poll selects failed-CI recovery from a ready change. Compare
+	// its base and draft observations to the first exact read before using it.
+	if contract.ValidPublishingSHA(broad.baseSHA) && pr.Base.SHA != broad.baseSHA {
 		result.publication.state = githubCIChanged
-		result.publication.priorBaseSHA = observedBaseSHA
+		result.publication.priorBaseSHA = broad.baseSHA
+	}
+	if broad.requireReady && pr.Draft != nil && *pr.Draft {
+		result.publication.state = githubCIChanged
+		result.publication.requireReady = true
+	}
+	if result.publication.state == githubCIChanged {
 		return result, nil
+	}
+	if pr.Draft == nil {
+		return githubCIProbeResult{}, nil
 	}
 	// The existing required-check observer qualifies the check name, integration,
 	// conclusion and head. Exclude checks positively associated with a different
@@ -221,6 +239,9 @@ func probeGitHubRequiredFailure(ctx context.Context, target deliveryRecoveryTarg
 	if result.publication.state != githubCICurrent {
 		return result, nil
 	}
+	if current.Draft == nil {
+		return githubCIProbeResult{}, nil
+	}
 	result.proof = &githubCIProof{Change: target.key(), Branch: pr.Head.Ref, Base: pr.Base.Ref, BaseSHA: pr.Base.SHA, Head: head,
 		Check: selected.Name, JobURL: selected.DetailsURL, PullID: pr.ID, CheckID: selected.ID, JobID: observed.failedJob.id, RunID: observed.failedJob.run}
 	return result, nil
@@ -263,7 +284,7 @@ func githubCIFailureReadBinding(q *Request, b recoveryHeadBinding) (recoveryHead
 	return b, granted, err
 }
 
-func confirmGitHubCIFailure(ctx context.Context, app *App, b recoveryHeadBinding, observedBaseSHA string) githubCIFailureRead {
+func confirmGitHubCIFailure(ctx context.Context, app *App, b recoveryHeadBinding, broad githubCIBroadPublication) githubCIFailureRead {
 	out := githubCIFailureRead{binding: b, started: time.Now().UTC()}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -279,7 +300,7 @@ func confirmGitHubCIFailure(ctx context.Context, app *App, b recoveryHeadBinding
 		return readForgeGateway(ctx, app, "github", b.Connection, b.Project, tool, args)
 	}
 	// An unavailable or incomplete provider read is not a verified CI identity.
-	out.githubCIProbeResult, _ = probeGitHubRequiredFailure(ctx, target, b.Head, observedBaseSHA, read)
+	out.githubCIProbeResult, _ = probeGitHubRequiredFailure(ctx, target, b.Head, broad, read)
 	return out
 }
 
@@ -304,6 +325,7 @@ type githubCIRecordedPublication struct {
 	ObservedMS   int64  `json:"observedMs"`
 	PriorPullID  int64  `json:"priorPullId,omitempty"`
 	PriorBaseSHA string `json:"priorBaseSha,omitempty"`
+	RequireReady bool   `json:"requireReady,omitempty"`
 }
 
 // githubCIPublicationBlocked retains a disproof for this candidate across pollers
@@ -346,6 +368,15 @@ func githubCIPublicationBlocked(q *Request, expected recoveryHeadBinding, read g
 		if err != nil || !granted || current.Connection != connection || time.Since(obs.observedAt) > time.Minute {
 			return true, err
 		}
+		if previous.RequireReady {
+			if obs.draft == nil || *obs.draft {
+				return true, nil
+			}
+			granted, err := recoveryObservationToolsGranted(q, current, []string{"pull_get"})
+			if err != nil || !granted {
+				return true, err
+			}
+		}
 		if previous.PriorPullID != 0 && obs.pullID != previous.PriorPullID {
 			return true, nil
 		}
@@ -358,11 +389,9 @@ func githubCIPublicationBlocked(q *Request, expected recoveryHeadBinding, read g
 			}
 		}
 	}
-	if at == previous.ObservedMS && changed == previous.Changed {
-		return changed, nil
-	}
 	record := githubCIRecordedPublication{Binding: key, Changed: changed, ObservedMS: at}
 	if changed {
+		record.RequireReady = obs.requireReady || previous.Changed && previous.RequireReady
 		record.PriorPullID = obs.priorPullID
 		if previous.Changed && previous.PriorPullID != 0 {
 			record.PriorPullID = previous.PriorPullID
@@ -371,6 +400,10 @@ func githubCIPublicationBlocked(q *Request, expected recoveryHeadBinding, read g
 		if previous.Changed && previous.PriorBaseSHA != "" {
 			record.PriorBaseSHA = previous.PriorBaseSHA
 		}
+	}
+	// Observations in the same millisecond can establish different requirements.
+	if record == previous {
+		return changed, nil
 	}
 	return changed, audit(q, "task:"+binding.Task, "github-ci-publication", nil, record, auditExtra{ProjectID: &binding.Project})
 }

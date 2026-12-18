@@ -397,7 +397,7 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 				binding, granted, readErr = githubCIFailureReadBinding(q, githubCIFailureBinding(target, o.head))
 				return readErr
 			}); readErr == nil && granted {
-				o.githubCI = confirmGitHubCIFailure(ctx, a, binding, o.githubBaseSHA)
+				o.githubCI = confirmGitHubCIFailure(ctx, a, binding, githubCIBroadPublication{baseSHA: o.githubBaseSHA, requireReady: true})
 			}
 		}
 		if o.githubCI.publication.state != githubCIChanged {

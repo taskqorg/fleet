@@ -76,6 +76,16 @@ func TestManagedCIResultContinuation(t *testing.T) {
 		{"gitlab mixed case managed first", "gitlab", "gitlab.example.com", "failure", "managed"},
 		{"gitlab empty jobs lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
 		{"gitlab empty jobs managed first", "gitlab", "gitlab.example.com", "failure", "managed"},
+		{"gitlab malformed jobs managed first", "gitlab", "gitlab.example.com", "failure", "managed"},
+		{"gitlab malformed jobs lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
+		{"gitlab jobs timeout managed first", "gitlab", "gitlab.example.com", "failure", "managed"},
+		{"gitlab jobs timeout lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
+		{"gitlab jobs denied managed first", "gitlab", "gitlab.example.com", "failure", "managed"},
+		{"gitlab jobs denied lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
+		{"gitlab jobs denied ready receipt", "gitlab", "gitlab.example.com", "failure", ""},
+		{"gitlab mr denied", "gitlab", "gitlab.example.com", "failure", ""},
+		{"gitlab mismatched pipeline head", "gitlab", "gitlab.example.com", "failure", ""},
+		{"gitlab mismatched published head with jobs denied", "gitlab", "gitlab.example.com", "failure", ""},
 		{"gitlab cancelled job lifecycle first", "gitlab", "gitlab.example.com", "failure", "lifecycle"},
 		{"github refused lifecycle", "github", "github.com", "failure", "refused"},
 		{"github proof-only draft fallback", "github", "github.com", "failure", "draft-fallback"},
@@ -127,6 +137,9 @@ func TestManagedCIResultContinuation(t *testing.T) {
 			})
 
 			const excerpt = "error: invented regression [REDACTED]"
+			jobDetailsUnavailable := strings.Contains(tc.name, "malformed jobs") ||
+				strings.Contains(tc.name, "jobs timeout") || strings.Contains(tc.name, "jobs denied")
+			refusedGitLab := strings.Contains(tc.name, "mr denied") || strings.Contains(tc.name, "mismatched")
 			status, reads := "pending", 0
 			read := func(ctx context.Context, pid, tool string, args map[string]string) ([]byte, error) {
 				if pid != project {
@@ -164,10 +177,36 @@ func TestManagedCIResultContinuation(t *testing.T) {
 					if status == "failure" {
 						pipelineStatus = "failed"
 					}
-					return jsonBytes(glMR{IID: 42, SHA: head, State: "opened", SourceProjectID: 1, TargetProjectID: 1,
-						SourceBranch: branch, TargetBranch: "main", DetailedMergeStatus: "mergeable", WebURL: change,
-						HeadPipeline: &glMRPipeline{ID: pipelineID, SHA: head, Status: pipelineStatus}}), nil
+					mrHead, pipelineHead, mergeStatus := head, head, "mergeable"
+					if pipelineStatus == "failed" {
+						switch {
+						case strings.Contains(tc.name, "mr denied"):
+							return nil, &HTTPError{Code: 403, Msg: "forbidden"}
+						case strings.Contains(tc.name, "mismatched pipeline head"):
+							pipelineHead, mergeStatus = strings.Repeat("b", 40), "ci_still_running"
+						case strings.Contains(tc.name, "mismatched published head"):
+							mrHead = strings.Repeat("b", 40)
+							pipelineHead = mrHead
+						}
+					}
+					return jsonBytes(glMR{IID: 42, SHA: mrHead, State: "opened", SourceProjectID: 1, TargetProjectID: 1,
+						SourceBranch: branch, TargetBranch: "main", DetailedMergeStatus: mergeStatus, WebURL: change,
+						HeadPipeline: &glMRPipeline{ID: pipelineID, SHA: pipelineHead, Status: pipelineStatus}}), nil
 				case "pipeline_jobs":
+					if args["pipeline_id"] != strconv.FormatInt(pipelineID, 10) {
+						t.Fatalf("wrong GitLab pipeline: %v", args)
+					}
+					if refusedGitLab && !strings.Contains(tc.name, "mismatched published head") {
+						t.Fatalf("unproved GitLab pipeline attempted job discovery")
+					}
+					switch {
+					case strings.Contains(tc.name, "malformed jobs"):
+						return []byte(`[{"id":7,"name":"bad-partial-result","status":"failed"},{"id":"invalid"}]`), nil
+					case strings.Contains(tc.name, "jobs timeout"):
+						return nil, context.DeadlineExceeded
+					case strings.Contains(tc.name, "jobs denied"):
+						return nil, &HTTPError{Code: 403, Msg: "forbidden"}
+					}
 					if strings.Contains(tc.name, "empty jobs") {
 						return jsonBytes([]doc{}), nil
 					}
@@ -233,6 +272,14 @@ func TestManagedCIResultContinuation(t *testing.T) {
 				write(func(q *Request) error { return wakeTask(q, id) })
 				runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
 			}
+			if refusedGitLab {
+				wake()
+				poll()
+				if count, _, _ := admitted(); count != 0 || reads != 0 {
+					t.Fatalf("unproved GitLab failure: got %d turns and %d log reads", count, reads)
+				}
+				return
+			}
 			if tc.first == "draft-fallback" {
 				// No provider run ID or ready receipt exists. The original fallback remains available.
 				wake()
@@ -287,6 +334,13 @@ func TestManagedCIResultContinuation(t *testing.T) {
 				case "managed":
 					poll()
 					finishRun(1)
+					if jobDetailsUnavailable {
+						_, _, input := admitted()
+						if reads != 0 || !strings.Contains(input, "Failed required check GitLab pipeline") ||
+							!strings.Contains(input, "Failed-job log excerpt unavailable") || strings.Contains(input, "bad-partial-result") {
+							t.Fatalf("admitted without verified job detail: reads=%d input=%q", reads, input)
+						}
+					}
 					var storedChange string
 					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'change' FROM audit_log
 						WHERE target='task:'||$1 AND field='delivery-recovery-admission'`, id).Scan(&storedChange); err != nil ||
@@ -327,6 +381,13 @@ func TestManagedCIResultContinuation(t *testing.T) {
 			}
 			poll()
 			count, eid, input := admitted()
+			if jobDetailsUnavailable {
+				if count != 1 || reads != 0 || !strings.Contains(input, "Failed required check GitLab pipeline") ||
+					!strings.Contains(input, "Failed-job log excerpt unavailable") {
+					t.Fatalf("managed ready receipt admitted %d writer turns, read %d jobs, input=%q", count, reads, input)
+				}
+				return
+			}
 			if count != 1 || reads != 1 || !strings.Contains(input, branch) || !strings.Contains(input, head) ||
 				!strings.Contains(input, "Failed required check unit") || !strings.Contains(input, jobURL) ||
 				!strings.Contains(input, "Failed-job log excerpt") || !strings.Contains(input, excerpt) {

@@ -14,7 +14,7 @@ import (
 func githubCIProbeFixture() (deliveryRecoveryTarget, githubCIPR, githubCIPR) {
 	ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: "invented/repo"}
 	target := deliveryRecoveryTarget{ref: ref, worker: db.DeliveryCIWorkersRow{Number: "42", Branch: "fleet/fixture", BaseBranch: "main"}}
-	pr := githubCIPR{ID: 101, Number: 42, State: "open"}
+	pr := githubCIPR{ID: 101, Number: 42, State: "open", Draft: ptr(false)}
 	pr.Head.Ref, pr.Head.SHA = "fleet/fixture", strings.Repeat("a", 40)
 	pr.Base.Ref, pr.Base.SHA = "main", strings.Repeat("b", 40)
 	pr.Head.Repo.ID, pr.Head.Repo.FullName = 99, ref.Slug
@@ -41,7 +41,14 @@ func githubCIProbeRead(t *testing.T, target deliveryRecoveryTarget, pr, sibling 
 			pullReads++
 			reply := pr
 			if mutation == "draft" {
-				reply.Draft = true
+				reply.Draft = ptr(true)
+			}
+			if mutation == "draft and base move" && pullReads == 2 {
+				reply.Draft = ptr(true)
+				reply.Base.SHA = strings.Repeat("e", 40)
+			}
+			if mutation == "missing first draft" && pullReads == 1 || mutation == "missing second draft" && pullReads == 2 {
+				reply.Draft = nil
 			}
 			if mutation == "missing base sha" {
 				reply.Base.SHA = ""
@@ -131,7 +138,7 @@ func TestGitHubCIProofVerifiesExactRequiredPRCheck(t *testing.T) {
 		{"incomplete check list is refused", "incomplete checks", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := probeGitHubRequiredFailure(t.Context(), target, pr.Head.SHA, "", githubCIProbeRead(t, target, pr, sibling, tc.mutation))
+			result, err := probeGitHubRequiredFailure(t.Context(), target, pr.Head.SHA, githubCIBroadPublication{}, githubCIProbeRead(t, target, pr, sibling, tc.mutation))
 			got := result.proof
 			if tc.mutation == "head moves" && result.publication.state != githubCIChanged {
 				t.Fatalf("changed head was collapsed into unknown: %+v", result)
@@ -165,7 +172,7 @@ func TestGitHubCIProofProviderWaitLeavesGlobalAvailable(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		result, err := probeGitHubRequiredFailure(ctx, target, pr.Head.SHA, "", func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
+		result, err := probeGitHubRequiredFailure(ctx, target, pr.Head.SHA, githubCIBroadPublication{}, func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
 			if tool == "delivery_check_runs" {
 				close(entered)
 				select {
@@ -213,7 +220,7 @@ func TestGitHubCIProofUsesExistingGatewayTools(t *testing.T) {
 		"pull_get": "", "delivery_required_checks": "pull_get", "delivery_required_branch": "pull_get",
 		"delivery_check_runs": "run_jobs", "delivery_check_annotations": "run_jobs", "run_jobs": "",
 	}
-	got, err := probeGitHubRequiredFailure(t.Context(), target, pr.Head.SHA, "", func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
+	got, err := probeGitHubRequiredFailure(t.Context(), target, pr.Head.SHA, githubCIBroadPublication{}, func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
 		required, ok := bases[tool]
 		if !ok {
 			t.Fatalf("unexpected or new provider tool: %s", tool)
@@ -249,12 +256,35 @@ func TestGitHubCIProofComparesFirstDedicatedBase(t *testing.T) {
 		{name: "missing dedicated base is unknown", broadBase: different, mutation: "missing base sha"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := probeGitHubRequiredFailure(t.Context(), target, pr.Head.SHA, tc.broadBase, githubCIProbeRead(t, target, pr, sibling, tc.mutation))
+			result, err := probeGitHubRequiredFailure(t.Context(), target, pr.Head.SHA, githubCIBroadPublication{baseSHA: tc.broadBase}, githubCIProbeRead(t, target, pr, sibling, tc.mutation))
 			if err != nil || result.publication.state != tc.state || (result.proof != nil) != tc.proof {
 				t.Fatalf("probe=%+v, err=%v, want state=%q proof=%v", result, err, tc.state, tc.proof)
 			}
 			if tc.state == githubCIChanged && result.publication.priorBaseSHA != tc.broadBase {
 				t.Fatalf("lost original broad base in the retained fence: %+v", result.publication)
+			}
+		})
+	}
+}
+
+func TestGitHubCIProofUsesManagedReadyObservation(t *testing.T) {
+	target, pr, sibling := githubCIProbeFixture()
+	for _, tc := range []struct {
+		name, mutation      string
+		state               githubCIPublicationState
+		proof, requireReady bool
+	}{
+		{name: "ready matches both exact reads", state: githubCICurrent, proof: true},
+		{name: "draft at first exact read", mutation: "draft", state: githubCIChanged, requireReady: true},
+		{name: "second exact read moves base and becomes draft", mutation: "draft and base move", state: githubCIChanged, requireReady: true},
+		{name: "missing first draft remains unknown", mutation: "missing first draft"},
+		{name: "missing second draft remains unknown", mutation: "missing second draft"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broad := githubCIBroadPublication{baseSHA: pr.Base.SHA, requireReady: true}
+			result, err := probeGitHubRequiredFailure(t.Context(), target, pr.Head.SHA, broad, githubCIProbeRead(t, target, pr, sibling, tc.mutation))
+			if err != nil || result.publication.state != tc.state || (result.proof != nil) != tc.proof || result.publication.requireReady != tc.requireReady {
+				t.Fatalf("probe=%+v err=%v, want state=%q proof=%v require ready=%v", result, err, tc.state, tc.proof, tc.requireReady)
 			}
 		})
 	}

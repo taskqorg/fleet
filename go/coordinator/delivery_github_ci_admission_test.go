@@ -24,7 +24,8 @@ func TestGitHubVerifiedFailureSharedAdmission(t *testing.T) {
 	testGitHubVerifiedFailureSharedAdmission(t, false)
 }
 
-func testGitHubVerifiedFailureSharedAdmission(t *testing.T, changesOnly bool) {
+func githubCIAdmissionFixture(t *testing.T) (*testCoordEnv, string, contract.RepoRef) {
+	t.Helper()
 	e := openTestCoordinator(t, false)
 	project := "invented-github-shared-proof"
 	ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: "invented/repo"}
@@ -40,6 +41,11 @@ func testGitHubVerifiedFailureSharedAdmission(t *testing.T, changesOnly bool) {
 	e.opInto(t, "connections_create", doc{"name": "github", "provider": "github"}, e.ownerHeaders(), &ignored)
 	e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{project}}}, e.ownerHeaders(), &ignored)
 	e.opInto(t, "connections_key_add", doc{"connection": "github", "value": "invented-test-token"}, e.ownerHeaders(), &ignored)
+	return e, project, ref
+}
+
+func testGitHubVerifiedFailureSharedAdmission(t *testing.T, changesOnly bool) {
+	e, project, ref := githubCIAdmissionFixture(t)
 	for _, tc := range []struct {
 		name                                                  string
 		managedFirst, denied, refused, revoke, refusedManaged bool
@@ -54,6 +60,8 @@ func testGitHubVerifiedFailureSharedAdmission(t *testing.T, changesOnly bool) {
 		{name: "managed sees base move in second pull read", change: "base", managedFirst: true},
 		{name: "managed sees base commit change in second pull read", change: "base SHA", managedFirst: true},
 		{name: "managed sees base commit change before first dedicated pull read", change: "base SHA before probe", managedFirst: true},
+		{name: "managed sees draft before first dedicated pull read", change: "draft before probe", managedFirst: true, restore: true},
+		{name: "lifecycle sees draft in second pull read", change: "draft during probe", restore: true},
 		{name: "authorized newer read clears the old publication fence", change: "closed", restore: true},
 		{name: "managed sees another PR in second pull read", change: "other PR", managedFirst: true},
 		{name: "lifecycle retains the change while its receipt turns ready", change: "new head", markReady: true},
@@ -91,7 +99,7 @@ func testGitHubVerifiedFailureSharedAdmission(t *testing.T, changesOnly bool) {
 			var checkID atomic.Int64
 			checkID.Store(70)
 			var exactReads, exactPulls atomic.Int32
-			var revoked, omitProofLink, allowCurrent atomic.Bool
+			var revoked, omitProofLink, allowCurrent, omitDraft atomic.Bool
 			newHead := strings.Repeat("d", 40)
 			read := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
 				if at, ok := ctx.Value(forgeReadAtKey{}).(*time.Time); ok {
@@ -103,7 +111,7 @@ func testGitHubVerifiedFailureSharedAdmission(t *testing.T, changesOnly bool) {
 				switch tool {
 				case "pull_get":
 					return jsonBytes(doc{"id": pr.ID, "number": pr.Number, "state": "open", "head": pr.Head, "base": pr.Base,
-						"mergeable": true, "mergeable_state": "clean"}), nil
+						"draft": false, "mergeable": true, "mergeable_state": "clean"}), nil
 				case "delivery_required_checks":
 					return jsonBytes([]doc{{"type": "required_status_checks", "parameters": doc{"required_status_checks": []doc{{"context": "go", "integration_id": 5}}}}}), nil
 				case "delivery_required_branch":
@@ -143,6 +151,8 @@ func testGitHubVerifiedFailureSharedAdmission(t *testing.T, changesOnly bool) {
 						changed.Base.Ref = "release"
 					case tc.change == "base SHA before probe" || tc.change == "base SHA" && pull >= 2:
 						changed.Base.SHA = strings.Repeat("e", 40)
+					case tc.change == "draft before probe" || tc.change == "draft during probe" && pull >= 2:
+						changed.Draft = ptr(true)
 					case tc.change == "other PR" && pull >= 2:
 						changed.ID, changed.Number = 102, 43
 					}
@@ -160,7 +170,16 @@ func testGitHubVerifiedFailureSharedAdmission(t *testing.T, changesOnly bool) {
 					if tc.revokedChange && revoked.CompareAndSwap(false, true) {
 						e.opInto(t, "connections_set_access", doc{"connection": "github", "access": doc{"projects": []string{"other-project"}}}, e.ownerHeaders(), &doc{})
 					}
-					_, _ = w.Write(jsonBytes(changed))
+					body := jsonBytes(changed)
+					if omitDraft.Load() {
+						var fields doc
+						if err := json.Unmarshal(body, &fields); err != nil {
+							t.Error(err)
+						}
+						delete(fields, "draft")
+						body = jsonBytes(fields)
+					}
+					_, _ = w.Write(body)
 					return
 				}
 				if tool == "delivery_check_runs" {
@@ -253,6 +272,11 @@ func testGitHubVerifiedFailureSharedAdmission(t *testing.T, changesOnly bool) {
 				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce((SELECT turns FROM task_recovery WHERE task_id=$1),0)`, id).Scan(&attempts); err != nil || attempts != 0 {
 					t.Fatalf("stale-head recovery spent %d turns: %v", attempts, err)
 				}
+				if strings.HasPrefix(tc.change, "draft") {
+					omitDraft.Store(true)
+					poll()
+					check(0, 0)
+				}
 				if tc.revokedChange {
 					return
 				}
@@ -260,8 +284,8 @@ func testGitHubVerifiedFailureSharedAdmission(t *testing.T, changesOnly bool) {
 				// publication catch up. A stale negative for H1 is no bar to H2.
 				allowCurrent.Store(true)
 				if tc.restore {
-					// Head is unchanged and the earlier closure was reversed. An
-					// exact, authorized newer read may clear the retained fence.
+					// An exact, authorized newer read of the restored publication
+					// may clear the fence for the unchanged head.
 					poll()
 					check(1, 1)
 					return
@@ -322,6 +346,76 @@ func testGitHubVerifiedFailureSharedAdmission(t *testing.T, changesOnly bool) {
 			omitProofLink.Store(true)
 			poll()
 			check(2, 2)
+		})
+	}
+}
+
+func TestGitHubCIPublicationMergesSameMillisecondDisproofs(t *testing.T) {
+	e, project, ref := githubCIAdmissionFixture(t)
+	_, pr, _ := githubCIProbeFixture()
+	at := time.Now().UTC().Add(-time.Second).Truncate(time.Millisecond)
+	baseMove := githubCIPublication{state: githubCIChanged, observedAt: at, pullID: pr.ID, priorBaseSHA: pr.Base.SHA}
+	markDraft := githubCIPublication{state: githubCIChanged, observedAt: at, pullID: pr.ID, requireReady: true}
+	for _, tc := range []struct {
+		name          string
+		first, second githubCIPublication
+	}{
+		{"base then draft", baseMove, markDraft},
+		{"draft then base", markDraft, baseMove},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binding := recoveryHeadBinding{Project: project, Task: newID(), Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug,
+				Number: pr.Number, Branch: pr.Head.Ref, Base: pr.Base.Ref, Head: pr.Head.SHA}
+			var readBinding recoveryHeadBinding
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				var granted bool
+				var err error
+				readBinding, granted, err = githubCIFailureReadBinding(q, binding)
+				if err == nil && !granted {
+					t.Error("fixture has no GitHub read grant")
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check := func(label string, publication githubCIPublication, wantBlocked bool) {
+				t.Helper()
+				var blocked bool
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					var err error
+					blocked, err = githubCIPublicationBlocked(q, binding, githubCIFailureRead{
+						binding: readBinding, started: at, tools: []string{"pull_get"},
+						githubCIProbeResult: githubCIProbeResult{publication: publication},
+					})
+					return err
+				}); err != nil || blocked != wantBlocked {
+					t.Fatalf("%s: blocked=%v, want %v, error=%v", label, blocked, wantBlocked, err)
+				}
+			}
+			check("first disproof", tc.first, true)
+			check("second disproof in same millisecond", tc.second, true)
+			check("replay first disproof", tc.first, true)
+			check("replay second disproof", tc.second, true)
+
+			current := githubCIPublication{state: githubCICurrent, observedAt: at, pullID: pr.ID, baseSHA: pr.Base.SHA, draft: ptr(false)}
+			check("same-millisecond ready does not clear", current, true)
+			current.observedAt = at.Add(time.Millisecond)
+			current.draft = ptr(true)
+			if tc.first.requireReady {
+				current.draft = ptr(false)
+				current.baseSHA = strings.Repeat("e", 40)
+			}
+			check("one requirement remains unsatisfied", current, true)
+			var rows int
+			var mergedRows int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), count(*) FILTER (WHERE value->>'priorBaseSha'=$2 AND value->>'requireReady'='true')
+				FROM audit_log WHERE target=$1 AND field='github-ci-publication'`,
+				"task:"+binding.Task, pr.Base.SHA).Scan(&rows, &mergedRows); err != nil || rows != 2 || mergedRows != 1 {
+				t.Fatalf("expected one initial record and one merged record: rows=%d merged=%d error=%v", rows, mergedRows, err)
+			}
+			current.observedAt = at.Add(2 * time.Millisecond)
+			current.baseSHA, current.draft = pr.Base.SHA, ptr(false)
+			check("newer authorized ready at original base", current, false)
 		})
 	}
 }
