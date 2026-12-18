@@ -1325,6 +1325,7 @@ SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS sta
 SELECT EXISTS (
  SELECT 1 FROM audit_log WHERE target=sqlc.arg(target)::text AND field=sqlc.arg(field)::text
   AND value->>'repo'=sqlc.arg(repo)::text AND value->>'head'=sqlc.arg(head)::text
+  AND (NOT sqlc.arg(legacy_only)::boolean OR NOT (value ? 'change' OR value ? 'fingerprint'))
 )::boolean;
 
 -- name: TaskDeferredProblemWakes :many

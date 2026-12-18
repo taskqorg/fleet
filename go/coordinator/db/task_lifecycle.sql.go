@@ -1288,14 +1288,16 @@ const taskFailedDeliveryWoken = `-- name: TaskFailedDeliveryWoken :one
 SELECT EXISTS (
  SELECT 1 FROM audit_log WHERE target=$1::text AND field=$2::text
   AND value->>'repo'=$3::text AND value->>'head'=$4::text
+  AND (NOT $5::boolean OR NOT (value ? 'change' OR value ? 'fingerprint'))
 )::boolean
 `
 
 type TaskFailedDeliveryWokenParams struct {
-	Target string
-	Field  string
-	Repo   string
-	Head   string
+	Target     string
+	Field      string
+	Repo       string
+	Head       string
+	LegacyOnly bool
 }
 
 // Whether the task's worker was already woken automatically for this failed head (one wake per repository and head).
@@ -1305,6 +1307,7 @@ func (q *Queries) TaskFailedDeliveryWoken(ctx context.Context, arg TaskFailedDel
 		arg.Field,
 		arg.Repo,
 		arg.Head,
+		arg.LegacyOnly,
 	)
 	var column_1 bool
 	err := row.Scan(&column_1)

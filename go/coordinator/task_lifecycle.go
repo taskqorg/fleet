@@ -1546,6 +1546,15 @@ func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecut
 		}
 	}
 	change, pipeline := failedGitLabDeliveryPipeline(c, deref(t.ProjectID))
+	// Keep the previous lifecycle head guard for unidentified wakes.
+	// Identified pipeline admissions are compared by their exact keys below.
+	woken, err := q.db().TaskFailedDeliveryWoken(q.ctx(), db.TaskFailedDeliveryWokenParams{
+		Target: "task:" + t.ID, Field: failedDeliveryWakeField, Repo: c.repo, Head: c.head,
+		LegacyOnly: pipeline > 0,
+	})
+	if err != nil || woken {
+		return false, "", time.Time{}, err
+	}
 	facts := map[string]string{"repo": c.repo, "branch": c.branch, "head": c.head, "stage": string(c.stage)}
 	if pipeline > 0 {
 		fingerprint := gitLabFailedCIRecoveryFingerprint(c.head, pipeline)
@@ -1556,13 +1565,6 @@ func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecut
 			return true, "failed CI run already admitted", time.Time{}, err
 		}
 		facts["change"], facts["fingerprint"] = change, fingerprint
-	} else {
-		woken, err := q.db().TaskFailedDeliveryWoken(q.ctx(), db.TaskFailedDeliveryWokenParams{
-			Target: "task:" + t.ID, Field: failedDeliveryWakeField, Repo: c.repo, Head: c.head,
-		})
-		if err != nil || woken {
-			return false, "", time.Time{}, err
-		}
 	}
 	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, strPtr(e.SessionID)); err != nil || blocked {
 		return true, "technical recovery blocked", time.Time{}, err
