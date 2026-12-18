@@ -449,9 +449,10 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 			current.sourceObserved = true
 			out[t] = current
 		}
-		if seen && p.repoKey == current.repoKey && p.number == current.number {
+		if seen && p.repoKey == current.repoKey && p.number == current.number &&
+			p.branch == current.branch && p.head == current.head {
 			current = out[t]
-			current.draft = p.draft // the retained row knows no draft state
+			current.draft = p.draft // Only the observation of this revision knows its draft state.
 			out[t] = current
 		}
 		preferred := useCurrentObservations && !deliveryInFlight(stage) && deliveryInFlight(p.stage) ||

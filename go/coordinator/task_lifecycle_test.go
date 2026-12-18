@@ -3614,13 +3614,33 @@ func TestStoppedTaskIdleChangeWakeOrder(t *testing.T) {
 	const host, repo = "gitlab.example.com", "invented/project"
 	project := installedRecoveryTestProject(t, e, doc{"remote": "https://" + host + "/" + repo + ".git", "forge": "gitlab"})
 	for _, tc := range []struct {
-		name                          string
-		expired, pend, blocked, proof bool
-		want                          string
-		draft, failed, grant, reply   bool
+		name                                           string
+		expired, pend, blocked, proof                  bool
+		want                                           string
+		draft, failed, grant, reply                    bool
+		reconcile, newerProof                          bool
+		rekey, sameKey, owner                          bool
+		firstProof, ready, handout                     bool
+		otherChange, terminalAtPoll                    bool
+		newDraftHead                                   bool
+		pollFailure, receiptOnly, noBinding, mixedCase bool
 	}{
 		{name: "unfinished draft continues", draft: true},
-		{name: "unfinished draft with retained pr_open continues", proof: true, draft: true},
+		{name: "unfinished draft with retained pr_open continues", proof: true, draft: true, reconcile: true, handout: true},
+		{name: "failed repository read withholds start until recovery", proof: true, draft: true, reconcile: true, handout: true, pollFailure: true},
+		{name: "host publishing receipt alone waits for provider evidence", draft: true, receiptOnly: true, want: "awaiting draft observation"},
+		{name: "retained draft with only host receipt waits", proof: true, draft: true, receiptOnly: true, want: "awaiting draft observation"},
+		{name: "unfinished draft without exact identity does not admit", draft: true, noBinding: true, want: "awaiting draft observation"},
+		{name: "mixed case configured repository binds canonical request", draft: true, mixedCase: true, reconcile: true, firstProof: true},
+		{name: "first retained proof of the admitted draft preserves ownership", draft: true, reconcile: true, firstProof: true},
+		{name: "first retained proof of another request supersedes", draft: true, reconcile: true, firstProof: true, otherChange: true},
+		{name: "merge after placement blocks the first host poll", proof: true, draft: true, reconcile: true, handout: true, terminalAtPoll: true},
+		{name: "ready replaces draft ownership at the same head and stage", proof: true, draft: true, reconcile: true, ready: true},
+		{name: "draft state from a changed head cannot authorize the retained head", proof: true, draft: true, reconcile: true, newDraftHead: true},
+		{name: "a proof key refresh preserves the same draft", proof: true, draft: true, reconcile: true, rekey: true, failed: true},
+		{name: "new proof supersedes an admitted draft continuation", proof: true, draft: true, reconcile: true, newerProof: true},
+		{name: "terminal evidence also supersedes at the old proof key", proof: true, draft: true, reconcile: true, newerProof: true, sameKey: true},
+		{name: "ordinary owner input supersedes the admitted draft continuation", proof: true, draft: true, reconcile: true, owner: true},
 		{name: "incomplete report with retained pr_open continues", proof: true, draft: true, failed: true},
 		{name: "incomplete report on published draft continues when grant is ready", draft: true, failed: true, grant: true},
 		{name: "grant reply continues the draft once provisioned", draft: true, failed: true, grant: true, reply: true},
@@ -3668,9 +3688,39 @@ func TestStoppedTaskIdleChangeWakeOrder(t *testing.T) {
 			branch := "fleet/" + sid
 			observed := &deliveryRepo{projects: []string{project}, ci: deliveryEvidence{ReadAt: time.Now().Add(3 * time.Second), OpenListReadAt: time.Now().Add(-2 * time.Second)},
 				items: []contract.DeliveryItem{{Repo: githubPublicRepo, Number: 42, Branch: &branch, Stage: contract.DeliveryStagePrOpen, HeadSha: ptr(strings.Repeat("a", 40)), IsDraft: ptr(tc.draft)}}}
+			observed.items[0].ProjectId = project
+			observed.ci.ReadProject = project
+			observed.ci.OpenListStartedAt = observed.ci.OpenListReadAt.Add(-time.Second)
+			observed.ci.OpenHeads = map[int64]string{42: strings.Repeat("a", 40)}
+			if tc.noBinding {
+				observed.items[0].Url = "https://unrelated.invalid/pull/42"
+			}
+			if tc.mixedCase {
+				observed.items[0].Repo = "TaskQOrg/Fleet"
+			}
 			repos := map[string]*deliveryRepo{githubPublicRepo: observed}
+			if tc.receiptOnly {
+				delete(repos, githubPublicRepo)
+				rec := contract.PublishingRecord{Provider: contract.PublishingProviderGithub, Host: "github.com",
+					Repo: githubPublicRepo, ProjectId: project, Number: 42, Branch: &branch,
+					HeadSha: ptr(strings.Repeat("a", 40)), SourceExecutionId: &run, State: ptr("OPEN"),
+					Stage: string(contract.DeliveryStagePrOpen), IsDraft: ptr(true)}
+				key := publishingRecordKey(project, rec)
+				pubMu.Lock()
+				pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: time.Now()}
+				pubMu.Unlock()
+				t.Cleanup(func() {
+					pubMu.Lock()
+					delete(pubRecords, key)
+					pubMu.Unlock()
+				})
+			}
 			if tc.grant {
 				delete(repos, githubPublicRepo)
+				scoped := *observed
+				scoped.items = slices.Clone(observed.items)
+				scoped.items[0].Repo = repo
+				repos["gitlab:"+host+"/"+repo] = &scoped
 				rec := contract.PublishingRecord{Provider: contract.PublishingProviderGitlab, Host: host, Repo: repo,
 					ProjectId: project, Number: 42, Branch: &branch, HeadSha: ptr(strings.Repeat("a", 40)),
 					SourceExecutionId: &run, State: ptr("OPEN"), Stage: string(contract.DeliveryStagePrOpen), IsDraft: ptr(true)}
@@ -3742,7 +3792,14 @@ func TestStoppedTaskIdleChangeWakeOrder(t *testing.T) {
 			}
 			var disposition string
 			_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id='task:'||$1`, id).Scan(&disposition)
-			if disposition != tc.want {
+			waitingForDraft := tc.want == "awaiting draft observation"
+			if waitingForDraft {
+				var due time.Time
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT next_attempt_at FROM task_wake WHERE id='task:'||$1", id).Scan(&due); err != nil ||
+					disposition != "" || due.Before(time.Now().Add(30*time.Second)) {
+					t.Errorf("draft custody retry was not scheduled: disposition=%q due=%v err=%v", disposition, due, err)
+				}
+			} else if disposition != tc.want {
 				t.Fatalf("disposition = %q, want %q", disposition, tc.want)
 			}
 			var turns, problems int
@@ -3750,14 +3807,363 @@ func TestStoppedTaskIdleChangeWakeOrder(t *testing.T) {
 				(SELECT count(*) FROM problem WHERE state='open' AND cause='problem:task-recovery:'||$1||':delivery')`, id, sid).
 				Scan(&turns, &problems)
 			wantTurns := 1
-			if tc.draft {
+			if tc.draft && !tc.receiptOnly && !tc.noBinding {
 				wantTurns = 2
 			}
 			if err != nil || turns != wantTurns || (problems == 1) != (tc.want == "idle pull request") {
 				t.Fatalf("executions=%d idle-change Problems=%d for disposition %q (%v)", turns, problems, disposition, err)
 			}
+			if waitingForDraft {
+				deliveryMu.Lock()
+				observed.items[0].Url = ""
+				repos[githubPublicRepo] = observed
+				deliveryMu.Unlock()
+				runLifecycleWake(t, e, "task:"+id, time.Now().Add(2*time.Minute))
+				var admitted, spent int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT turns,
+					(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='stopped_turn_restart')
+					FROM task_recovery WHERE task_id=$1`, id).Scan(&spent, &admitted); err != nil || spent != 1 || admitted != 1 {
+					t.Fatalf("confirmed source should admit exactly once: spent=%d admitted=%d err=%v", spent, admitted, err)
+				}
+			}
+			if !tc.reconcile {
+				return
+			}
+			var replacement, before string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.id,e.state::text FROM task_recovery r
+				JOIN execution e ON e.id=r.execution_id WHERE r.task_id=$1`, id).Scan(&replacement, &before); err != nil || before != "preparing" {
+				t.Fatalf("admission execution=%q state=%q err=%v", replacement, before, err)
+			}
+			if tc.firstProof {
+				pr := installedRecoveryTestPR(sid, time.Now().Add(-time.Hour))
+				pr.Stage, pr.Delivered, pr.MergedAt, pr.MergeSHA = string(contract.DeliveryStagePrOpen), false, "", ""
+				if tc.otherChange {
+					pr.Number++
+					pr.URL = "https://github.com/taskqorg/fleet/pull/43"
+				}
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					task, err := taskLoad(q, id)
+					if err != nil {
+						return err
+					}
+					return retainTaskDelivery(q, task, pr)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.ready || tc.newDraftHead {
+				deliveryMu.Lock()
+				if tc.ready {
+					observed.items[0].IsDraft = ptr(false)
+				} else {
+					observed.items[0].HeadSha = ptr(strings.Repeat("b", 40))
+					observed.ci.OpenHeads[42] = strings.Repeat("b", 40)
+				}
+				observed.ci.ReadAt = time.Now().Add(4 * time.Second)
+				deliveryMu.Unlock()
+			}
+			if tc.rekey {
+				lifecycleSQL(t, e, "UPDATE task_delivery_result SET verification_key=$2 WHERE task_id=$1", id, newID())
+			}
+			if tc.newerProof {
+				pr := installedRecoveryTestPR(sid, time.Now().Add(-time.Hour))
+				// A merge of the same change is a new outcome despite retaining its request, branch and head.
+				lifecycleSQL(t, e, `UPDATE task_delivery_result SET proof=$2,
+					verification_key=CASE WHEN $4::boolean THEN verification_key ELSE $3 END WHERE task_id=$1`,
+					id, jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true}), deliveryCheckKey(id, "", pr), tc.sameKey)
+			}
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				allowed, _, err := taskAutomaticStartPreview(q, replacement)
+				if err == nil && allowed == (tc.newerProof || tc.ready || tc.otherChange || tc.newDraftHead) {
+					return fmt.Errorf("dispatch preview allowed=%t with new delivery proof=%t", allowed, tc.newerProof)
+				}
+				return err
+			}); err != nil {
+				t.Error(err)
+			}
+			runLifecycleWake(t, e, "task:"+id, time.Now().Add(15*time.Second))
+			var after string
+			var admissions, starts int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.state::text,
+				(SELECT count(*) FROM audit_log WHERE target='task:'||e.task_id AND field='stopped_turn_restart'),
+				(SELECT count(*) FROM command WHERE execution_id=e.id AND kind='start')
+				FROM execution e WHERE e.id=$1`, replacement).Scan(&after, &admissions, &starts); err != nil {
+				t.Fatal(err)
+			}
+			want := "preparing"
+			if tc.newerProof || tc.ready || tc.otherChange || tc.newDraftHead {
+				want = "cancelled"
+			}
+			if after != want || admissions != 1 || starts != 0 {
+				t.Errorf("same admitted execution after lifecycle replay: got state=%s admits=%d starts=%d; want %s, one admit and no dispatch", after, admissions, starts, want)
+			}
+			if tc.rekey || tc.firstProof && !tc.otherChange {
+				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+					r, err := q.db().TaskRecoveryGet(q.ctx(), id)
+					if err != nil {
+						return err
+					}
+					r, progress, err := effectiveTaskRecovery(q, r)
+					if err == nil && recoveryBudgetStopReason(r, progress) != "The recovery turn ended without new verified progress." {
+						return fmt.Errorf("unchanged draft incorrectly earned progress: %v", progress)
+					}
+					return err
+				}); err != nil {
+					t.Error(err)
+				}
+			}
+			if tc.handout {
+				var pollSource func(failed bool)
+				if tc.pollFailure {
+					pollSource = func(failed bool) {
+						deliveryMu.Lock()
+						defer deliveryMu.Unlock()
+						observed.checkedAt = time.Now().UTC()
+						if failed {
+							observed.problem = "fixture poll failed, retaining previous items and CI"
+						} else {
+							observed.problem = ""
+							observed.ci.OpenListStartedAt = observed.checkedAt.Add(-time.Millisecond)
+							observed.ci.OpenListReadAt = observed.checkedAt
+						}
+					}
+				}
+				assertDraftRecoveryHostStart(t, e, id, sid, replacement, tc.terminalAtPoll, pollSource)
+			}
+			if tc.owner {
+				const request = "draft-recovery-owner-input"
+				e.opInto(t, "message_send", doc{"sessionId": sid, "requestId": request, "text": "Keep the current draft open."}, e.ownerHeaders(), &doc{})
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					return e.app.dispatchOne(q, replacement, nil, "", &dispatchStalls{})
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					return agentPromoteOnly(q, sid)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var stop, ownerRun, ownerTask string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT stopped.state::text,stopped.data->>'automaticStop',
+					turn.id,turn.task_id,(SELECT count(*) FROM command WHERE execution_id=stopped.id AND kind='start')
+					FROM execution stopped JOIN message m ON m.session_id=stopped.session_id AND m.request_id=$2
+					JOIN execution turn ON turn.id=m.execution_id WHERE stopped.id=$1`, replacement, request).
+					Scan(&after, &stop, &ownerRun, &ownerTask, &starts); err != nil || after != "cancelled" ||
+					stop != "superseded" || ownerRun == replacement || ownerTask != id || starts != 0 {
+					t.Fatalf("owner priority: recovery=%s/%s, old starts=%d, owner=%s task=%s, err=%v", after, stop, starts, ownerRun, ownerTask, err)
+				}
+			}
 		})
 	}
+}
+
+// Use the standard command builder for deterministic fixture placement, then
+// exercise real host handout and the started receipt over localhost HTTP.
+func assertDraftRecoveryHostStart(t *testing.T, e *testCoordEnv, task, session, execution string, terminalBeforePoll bool, pollSource func(bool)) {
+	t.Helper()
+	host := "draft-recovery-" + execution[:8]
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	var command dispatchStartCommand
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		allowed, _, err := taskAutomaticStartAllowed(q, execution)
+		if err != nil || !allowed {
+			return fmt.Errorf("draft recovery start admission allowed=%t: %v", allowed, err)
+		}
+		run, err := executionGetAs[dispatchExecution](q, execution)
+		if err != nil {
+			return err
+		}
+		command, err = e.app.startCommand(q, &run, host, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if terminalBeforePoll {
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			t, err := taskLoad(q, task)
+			if err != nil {
+				return err
+			}
+			pr := installedRecoveryTestPR(session, time.Now())
+			return retainTaskDelivery(q, t, pr)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pollHost := func() contract.PollReply {
+		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path+"?wait=1ms", contract.PollRequest{
+			HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+			Load: testPlacementLoad(),
+		}, headers)
+		if code != http.StatusOK {
+			t.Fatalf("host poll: HTTP %d %v", code, body)
+		}
+		var poll contract.PollReply
+		if err := json.Unmarshal(jsonBytes(body), &poll); err != nil {
+			t.Fatal(err)
+		}
+		return poll
+	}
+	if pollSource != nil {
+		pollSource(true)
+		runLifecycleWake(t, e, "task:"+task, time.Now().Add(30*time.Second))
+		for _, c := range pollHost().Commands {
+			if c.Start != nil && c.Start.ExecutionId == execution {
+				t.Fatal("host poll authorized a start using the failed repository's old draft")
+			}
+		}
+		var state string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM execution WHERE id=$1", execution).Scan(&state); err != nil || state != "preparing" {
+			t.Fatalf("failed read lost preparing recovery: state=%q err=%v", state, err)
+		}
+		pollSource(false)
+	}
+	poll := pollHost()
+	var handedOut int
+	for _, cmd := range poll.Commands {
+		if cmd.Start != nil && cmd.Start.Id == command.ID && cmd.Start.ExecutionId == execution && deref(cmd.Start.SessionId) == session {
+			handedOut++
+		}
+	}
+	wantHandouts := 1
+	if terminalBeforePoll {
+		wantHandouts = 0
+	}
+	if handedOut != wantHandouts {
+		t.Fatalf("poll handed out %d matching starts, want %d: %v", handedOut, wantHandouts, poll.Commands)
+	}
+	wantState := "preparing"
+	if !terminalBeforePoll {
+		replayLaunchReceipt(t, e, headers, host, command.ID, execution, contract.ReceiptStatusStarted, "")
+		wantState = "running"
+	}
+	var state, observation, startedSession string
+	var started, handed bool
+	var admissions, starts, spent int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.state::text,e.observation::text,e.session_id,e.started_at IS NOT NULL,
+		c.handed_out,(SELECT count(*) FROM audit_log WHERE target='task:'||$3 AND field='stopped_turn_restart'),
+		(SELECT count(*) FROM command WHERE execution_id=e.id AND kind='start'),
+		(SELECT turns FROM task_recovery WHERE task_id=$3)
+		FROM execution e JOIN command c ON c.execution_id=e.id WHERE e.id=$1 AND c.id=$2 AND e.task_id=$3`,
+		execution, command.ID, task).Scan(&state, &observation, &startedSession, &started, &handed, &admissions, &starts, &spent); err != nil ||
+		state != wantState || !terminalBeforePoll && observation != "confirmed" || startedSession != session ||
+		started == terminalBeforePoll || handed == terminalBeforePoll || admissions != 1 || starts != 1 || spent != 1 {
+		t.Fatalf("host start readback: state=%s/%s session=%s started=%t handed=%t admits=%d starts=%d spent=%d err=%v",
+			state, observation, startedSession, started, handed, admissions, starts, spent, err)
+	}
+}
+
+func TestAdmittedDraftRecoveryWaitsForRealForgePoll(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, host, repo = "draft-poll-project", "gitlab.example", "invented/draft"
+	const independent, independentRepo = "draft-poll-independent", "invented/independent"
+	const number = 42
+	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
+	t.Setenv("FLEET_GATEWAY_DIR", t.TempDir())
+	headers := e.ownerHeaders()
+	for _, fixture := range []struct{ project, repo string }{{project, repo}, {independent, independentRepo}} {
+		e.opInto(t, "connections_create", doc{"name": fixture.project, "provider": "gitlab"}, headers, &doc{})
+		e.opInto(t, "connections_set_access", doc{"connection": fixture.project, "access": doc{"projects": []string{fixture.project}}}, headers, &doc{})
+		e.opInto(t, "connections_key_add", doc{"connection": fixture.project, "value": "fixture-only-" + fixture.project}, headers, &doc{})
+		e.opInto(t, "project_create", doc{"id": fixture.project, "requestId": fixture.project, "content": doc{
+			"settings": doc{"id": fixture.project, "name": fixture.project, "contextFiles": []string{"rules.md"},
+				"repos": []doc{{"remote": "https://" + host + "/" + fixture.repo + ".git", "forge": "gitlab", "connection": fixture.project}}},
+			"contextFiles": []doc{{"path": "rules.md", "text": "Isolated draft fixture."}},
+		}}, headers, &doc{})
+	}
+	remote := "https://" + host + "/" + repo
+	task, session, original := newID(), newID(), newID()
+	lifecycleTask(t, e, task, session, original, "succeeded")
+	lifecycleSQL(t, e, "UPDATE execution SET project_id=$2,state='cancelled' WHERE id=$1", original, project)
+	lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", session, project)
+	lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1", task, project, awaitingRecovery)
+	lifecycleSQL(t, e, "INSERT INTO task_recovery(task_id,project_id,deadline,turns) VALUES($1,$2,$3,0)", task, project, time.Now().Add(time.Hour))
+
+	branch, head, mrURL := "fleet/"+session, strings.Repeat("a", 40), fmt.Sprintf("%s/-/merge_requests/%d", remote, number)
+	var unavailable atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("X-Fleet-Call-Id", newID())
+		w.Header().Set("Content-Type", "application/json")
+		tool := req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:]
+		switch tool {
+		case "mrs_open":
+			scope := strings.Contains(req.URL.Path, "/"+independent+"/")
+			if unavailable.Load() && !scope {
+				http.Error(w, "fixture provider outage", http.StatusServiceUnavailable)
+				return
+			}
+			readURL := mrURL
+			if scope {
+				readURL = fmt.Sprintf("https://%s/%s/-/merge_requests/%d", host, independentRepo, number)
+			}
+			_, _ = w.Write(jsonBytes([]glMR{{IID: number, State: "opened", SHA: head, Draft: true,
+				SourceBranch: branch, TargetBranch: "main", WebURL: readURL}}))
+		case "mrs_merged", "pipelines_running", "pipelines_pending", "pipelines_failed", "releases":
+			_, _ = w.Write([]byte("[]"))
+		default:
+			t.Errorf("unexpected fixture operation: %s", tool)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("FLEET_GATEWAY_URL", server.URL)
+	deliveryMu.Lock()
+	before, keyless, pending := deliveryLast, deliveryKeylessAt, deliveryPendingNotification
+	deliveryLast, deliveryKeylessAt, deliveryPendingNotification = deliveryState{}, time.Now(), nil
+	deliveryMu.Unlock()
+	githubMu.Lock()
+	cache := githubCache
+	githubCache = map[string]githubCached{}
+	githubMu.Unlock()
+	t.Cleanup(func() {
+		githubMu.Lock()
+		githubCache = cache
+		githubMu.Unlock()
+		deliveryMu.Lock()
+		deliveryLast, deliveryKeylessAt, deliveryPendingNotification = before, keyless, pending
+		deliveryMu.Unlock()
+	})
+	pollSource := func(failed bool) {
+		t.Helper()
+		unavailable.Store(failed)
+		githubMu.Lock()
+		clear(githubCache)
+		githubMu.Unlock()
+		if err := deliveryPass(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		deliveryMu.Lock()
+		got := deliveryLast.repos["gitlab:"+host+"/"+repo]
+		deliveryMu.Unlock()
+		if got == nil || (got.problem != "") != failed || len(got.items) != 1 || !isTrue(got.items[0].IsDraft) {
+			t.Fatalf("Delivery poll failed=%t did not retain the draft fixture: %+v", failed, got)
+		}
+		other := selectedDeliveryChange{repoKey: "gitlab:" + host + "/" + independentRepo,
+			repo: independentRepo, branch: branch, head: head, number: number, stage: contract.DeliveryStagePrOpen}
+		if draft, known := providerDraftRecoveryObservation(independent, other); !draft || !known {
+			t.Fatal("the independent project's successful open-list read did not confirm its draft")
+		}
+		if draft, known := providerDraftRecoveryObservation(project, other); draft || known {
+			t.Fatal("another project's successful read authorized this project's draft")
+		}
+	}
+	pollSource(false)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		row, err := taskLoad(q, task)
+		if err != nil {
+			return err
+		}
+		pr := deliveryMergedPR{Repo: repo, URL: mrURL, Branch: branch, Number: number, HeadSHA: head, Stage: "pr_open"}
+		return retainTaskDelivery(q, row, pr)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
+	var execution string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_id FROM task_recovery WHERE task_id=$1", task).Scan(&execution); err != nil {
+		t.Fatal(err)
+	}
+	assertDraftRecoveryHostStart(t, e, task, session, execution, false, pollSource)
 }
 
 // T-FLT-1116: a task awaiting recovery whose last turn was stopped gets a recovery turn, not silence.
@@ -6148,5 +6554,185 @@ func TestExpiredRecoveryDoesNotInferHandoffFromOldAnswer(t *testing.T) {
 		if reason == "handed off outside Fleet" || open != 1 {
 			t.Fatalf("%s: reason %q, open recovery_exhausted Problems %d (a genuine recovery choice must still route)", tc.name, reason, open)
 		}
+	}
+}
+
+func TestDraftRecoveryWaitsWithinOriginalLease(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	for _, tc := range []struct {
+		name                                      string
+		proof, existing, recovers, owner, foreign bool
+	}{
+		{name: "inferred lease without recovery row"},
+		{name: "source recovery admits once on the inherited lease", recovers: true},
+		{name: "queued owner work keeps priority during outage", owner: true},
+		{name: "another project's draft cannot hold this task", foreign: true},
+		{name: "inferred lease with retained draft proof", proof: true},
+		{name: "existing deadline without retained proof", existing: true},
+		{name: "existing deadline with retained draft proof", existing: true, proof: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, prior := newID(), newID(), newID()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			deadline := now.Add(2 * time.Minute)
+			last := deadline.Add(-recoveryWindow)
+			lifecycleTask(t, e, task, session, prior, "succeeded")
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3,state_at=$4 WHERE id=$1`,
+				task, project, awaitingRecovery, last)
+			lifecycleSQL(t, e, `UPDATE task SET state_at=$2 WHERE id=$1`, task, last)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, session, project)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,state='cancelled',started_at=$3,ended_at=$4 WHERE id=$1`,
+				prior, project, last.Add(-time.Minute), last)
+			if tc.existing {
+				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns)
+					VALUES($1,$2,$3,0)`, task, project, deadline)
+			}
+			pr := installedRecoveryTestPR(session, last)
+			pr.Stage, pr.Delivered, pr.MergedAt, pr.MergeSHA = string(contract.DeliveryStagePrOpen), false, "", ""
+			if tc.proof {
+				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
+					VALUES($1,$2,$3,$4)`, task, project, jsonBytes(deliverySnapPR{deliveryMergedPR: pr}), deliveryCheckKey(task, "", pr))
+			}
+			// A failed repository poll retains its previous positive list and draft.
+			observedProject := project
+			if tc.foreign {
+				observedProject = "another-project"
+			}
+			deliveryMu.Lock()
+			before := deliveryLast
+			deliveryLast = deliveryState{repos: map[string]*deliveryRepo{githubPublicRepo: {
+				projects: []string{observedProject}, problem: "persistent synthetic provider outage",
+				checkedAt: last.Add(time.Minute),
+				ci: deliveryEvidence{ReadProject: observedProject, ReadAt: last, OpenListStartedAt: last.Add(-time.Second),
+					OpenListReadAt: last, OpenListComplete: true, OpenHeads: map[int64]string{pr.Number: pr.HeadSHA}},
+				items: []contract.DeliveryItem{{ProjectId: observedProject, Repo: pr.Repo, Number: pr.Number, Url: pr.URL,
+					Branch: &pr.Branch, HeadSha: &pr.HeadSHA, IsDraft: ptr(true), Stage: contract.DeliveryStagePrOpen}},
+			}}}
+			deliveryMu.Unlock()
+			t.Cleanup(func() {
+				deliveryMu.Lock()
+				deliveryLast = before
+				deliveryMu.Unlock()
+			})
+			wake := "task:" + task
+			dueAt := func() time.Time {
+				t.Helper()
+				var due time.Time
+				var reason, disposition string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT next_attempt_at,coalesce(wait_reason,''),coalesce(disposition,'') FROM task_wake WHERE id=$1`, wake).
+					Scan(&due, &reason, &disposition); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("next attempt=%s wait reason=%q disposition=%q", due.Format(time.RFC3339Nano), reason, disposition)
+				if disposition != "" {
+					t.Fatalf("expected a pending wake; got %q", disposition)
+				}
+				return due
+			}
+			enq := func() {
+				t.Helper()
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return wakeTask(q, task)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state := func(wantRecovery, wantProblems int) {
+				t.Helper()
+				var runs, starts, markers, recoveryRows, spent, problems int
+				var persisted *time.Time
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+					(SELECT count(*) FROM execution WHERE task_id=$1 AND kind='agent_run'),
+					(SELECT count(*) FROM command c JOIN execution e ON e.id=c.execution_id WHERE e.task_id=$1 AND c.kind='start'),
+					(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='stopped_turn_restart'),
+					(SELECT count(*) FROM task_recovery WHERE task_id=$1),
+					(SELECT coalesce(sum(turns),0) FROM task_recovery WHERE task_id=$1),
+					(SELECT count(*) FROM problem WHERE cause=$2 AND state='open'),
+					(SELECT deadline FROM task_recovery WHERE task_id=$1)`, task, taskRecoveryCause(task, recoveryExhaustedStall)).
+					Scan(&runs, &starts, &markers, &recoveryRows, &spent, &problems, &persisted)
+				if err != nil || runs != 1 || starts != 0 || markers != 0 || spent != 0 || recoveryRows != wantRecovery || problems != wantProblems ||
+					recoveryRows > 0 && (persisted == nil || !persisted.Equal(deadline)) {
+					t.Fatalf("runs=%d starts=%d markers=%d recovery=%d turns=%d diagnostics=%d deadline=%v want %v (%v)",
+						runs, starts, markers, recoveryRows, spent, problems, persisted, deadline, err)
+				}
+				t.Logf("runs=%d starts=%d restart markers=%d recovery rows=%d spent=%d expiry problems=%d deadline=%v",
+					runs, starts, markers, recoveryRows, spent, problems, persisted)
+			}
+			initialRecovery := 0
+			if tc.existing {
+				initialRecovery++
+			}
+			enq()
+			runLifecycleWake(t, e, wake, now.Add(time.Second))
+			if tc.foreign {
+				var turns int
+				var progress []string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT turns,progress FROM task_recovery WHERE task_id=$1", task).Scan(&turns, &progress); err != nil || turns != 1 || slices.ContainsFunc(progress, func(p string) bool { return strings.HasPrefix(p, "draft-recovery:") }) {
+					t.Fatalf("foreign draft changed ordinary recovery: turns=%d progress=%v err=%v", turns, progress, err)
+				}
+				return
+			}
+			state(initialRecovery, 0)
+			if tc.owner {
+				const input = "outage-owner-input"
+				e.opInto(t, "message_send", doc{"sessionId": session, "requestId": input, "text": "Owner input during the outage."}, e.ownerHeaders(), &doc{})
+				enq()
+				runLifecycleWake(t, e, wake, now.Add(10*time.Second))
+				var ownerTurns, automaticTurns int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+						(SELECT count(*) FROM message WHERE session_id=$1 AND request_id=$2 AND execution_id IS NOT NULL),
+						(SELECT count(*) FROM message WHERE session_id=$1 AND request_id LIKE 'recover:%')`, session, input).
+					Scan(&ownerTurns, &automaticTurns); err != nil || ownerTurns != 1 || automaticTurns != 0 {
+					t.Fatalf("owner turns=%d automatic turns=%d err=%v", ownerTurns, automaticTurns, err)
+				}
+				return
+			}
+			if tc.recovers {
+				deliveryMu.Lock()
+				repo := deliveryLast.repos[githubPublicRepo]
+				repo.problem = ""
+				repo.checkedAt = time.Now().UTC()
+				repo.ci.OpenListStartedAt = repo.checkedAt.Add(-time.Second)
+				repo.ci.OpenListReadAt = repo.checkedAt
+				deliveryMu.Unlock()
+				runLifecycleWake(t, e, wake, dueAt().Add(time.Second))
+				runLifecycleWake(t, e, wake, dueAt().Add(time.Second))
+				var turns, restarts int
+				var persisted time.Time
+				var execution string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT deadline,turns,execution_id,
+						(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='stopped_turn_restart')
+						FROM task_recovery WHERE task_id=$1`, task).Scan(&persisted, &turns, &execution, &restarts); err != nil ||
+					!persisted.Equal(deadline) || turns != 1 || restarts != 1 {
+					t.Fatalf("remaining lease not preserved: deadline=%v want=%v turns=%d restarts=%d err=%v", persisted, deadline, turns, restarts, err)
+				}
+				assertDraftRecoveryHostStart(t, e, task, session, execution, false, nil)
+				return
+			}
+			runLifecycleWake(t, e, wake, dueAt().Add(time.Second))
+			state(initialRecovery, 0)
+			scheduled := dueAt()
+			if !tc.proof && !scheduled.Equal(deadline) {
+				t.Fatalf("draft wait did not use the original deadline: due=%s deadline=%s", scheduled, deadline)
+			}
+			if scheduled.After(deadline.Add(time.Minute)) {
+				t.Fatalf("retry exceeded one poll interval past the recovery deadline: due=%s deadline=%s", scheduled, deadline)
+			}
+			expireAt := deadline
+			if scheduled.After(expireAt) {
+				expireAt = scheduled
+			}
+			runLifecycleWake(t, e, wake, expireAt.Add(time.Second))
+			var disposition string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, wake).
+				Scan(&disposition); err != nil || disposition != "recovery lease exhausted" {
+				t.Fatalf("expiry disposition=%q err=%v", disposition, err)
+			}
+			state(1, 1)
+			enq()
+			runLifecycleWake(t, e, wake, deadline.Add(time.Minute))
+			state(1, 1)
+		})
 	}
 }
