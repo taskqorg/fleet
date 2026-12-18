@@ -1084,16 +1084,16 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if failedRecoveryDeliveryStage(stage) || failedRecoveryDeliveryStage(sel.stage) {
 			stage = sel.stage
 		}
+		// The global activity view drops failed repositories. Keep a scoped
+		// unfinished draft on the draft recovery path while its source is down.
+		if !unfinishedDraft && !reply && (stage == contract.DeliveryStagePrOpen || stage == "" && taskAwaitingRecovery(t)) {
+			unfinishedDraft = recoveryTurnUnfinished(latest) && sel.stage == contract.DeliveryStagePrOpen && sel.draft
+		}
 	} else {
 		stage, err = taskRecoveryDeliveryStage(q, t, proof, pr)
 	}
 	if err != nil {
 		return "", time.Time{}, err
-	}
-	if !unfinishedDraft && stage == contract.DeliveryStagePrOpen && lease.IsZero() && !reply {
-		if unfinishedDraft, err = unfinishedDraftChange(q, t, latest); err != nil {
-			return "", time.Time{}, err
-		}
 	}
 	if unfinishedDraft && (stage == "" || stage == contract.DeliveryStagePrOpen) {
 		pending, err := q.db().AccessGrantPendingForExecution(q.ctx(), db.AccessGrantPendingForExecutionParams{
@@ -2780,13 +2780,15 @@ func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecu
 	}
 	var draftMarker string
 	if unfinishedDraft {
+		// Legacy waits can have an inferred lease before the first admission.
+		recovery.Deadline = recoveryLeaseDeadline(current, recovery, latest)
 		draftMarker, _, err = observedDraftRecoveryProof(q, current, proof)
 		if err != nil {
 			return false, "", time.Time{}, err
 		}
-		if draftMarker == "" && (recovery.TaskID == "" || now.Before(recovery.Deadline)) {
+		if draftMarker == "" && (recovery.Deadline.IsZero() || now.Before(recovery.Deadline)) {
 			due := now.Add(time.Minute)
-			if recovery.TaskID != "" && recovery.Deadline.Before(due) {
+			if !recovery.Deadline.IsZero() && recovery.Deadline.Before(due) {
 				due = recovery.Deadline
 			}
 			return true, "awaiting draft observation", due, nil

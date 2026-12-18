@@ -800,11 +800,15 @@ func retainedRecoveryActionStageWithCache(q *Request, t db.Task, action string, 
 // unfinishedDraftChange: the task's change is an open draft and its latest run did not report success, so the
 // run itself marked the work unfinished. Such a draft is not a pending delivery: a continuation resumes on its branch.
 func unfinishedDraftChange(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (bool, error) {
-	if latest.ID == "" || latest.State == db.ExecutionStateSucceeded && latest.Outcome == "succeeded" {
+	if !recoveryTurnUnfinished(latest) {
 		return false, nil
 	}
 	c, err := pendingRecoveryDeliveryChange(q, t)
 	return err == nil && c.stage == contract.DeliveryStagePrOpen && c.draft, err
+}
+
+func recoveryTurnUnfinished(latest db.TaskAcceptanceExecutionRow) bool {
+	return latest.ID != "" && (latest.State != db.ExecutionStateSucceeded || latest.Outcome != "succeeded")
 }
 
 func pendingRecoveryDeliveryStage(q *Request, t db.Task) (contract.DeliveryStage, error) {

@@ -6556,3 +6556,183 @@ func TestExpiredRecoveryDoesNotInferHandoffFromOldAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestDraftRecoveryWaitsWithinOriginalLease(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	for _, tc := range []struct {
+		name                                      string
+		proof, existing, recovers, owner, foreign bool
+	}{
+		{name: "inferred lease without recovery row"},
+		{name: "source recovery admits once on the inherited lease", recovers: true},
+		{name: "queued owner work keeps priority during outage", owner: true},
+		{name: "another project's draft cannot hold this task", foreign: true},
+		{name: "inferred lease with retained draft proof", proof: true},
+		{name: "existing deadline without retained proof", existing: true},
+		{name: "existing deadline with retained draft proof", existing: true, proof: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, prior := newID(), newID(), newID()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			deadline := now.Add(2 * time.Minute)
+			last := deadline.Add(-recoveryWindow)
+			lifecycleTask(t, e, task, session, prior, "succeeded")
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3,state_at=$4 WHERE id=$1`,
+				task, project, awaitingRecovery, last)
+			lifecycleSQL(t, e, `UPDATE task SET state_at=$2 WHERE id=$1`, task, last)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, session, project)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,state='cancelled',started_at=$3,ended_at=$4 WHERE id=$1`,
+				prior, project, last.Add(-time.Minute), last)
+			if tc.existing {
+				lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns)
+					VALUES($1,$2,$3,0)`, task, project, deadline)
+			}
+			pr := installedRecoveryTestPR(session, last)
+			pr.Stage, pr.Delivered, pr.MergedAt, pr.MergeSHA = string(contract.DeliveryStagePrOpen), false, "", ""
+			if tc.proof {
+				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
+					VALUES($1,$2,$3,$4)`, task, project, jsonBytes(deliverySnapPR{deliveryMergedPR: pr}), deliveryCheckKey(task, "", pr))
+			}
+			// A failed repository poll retains its previous positive list and draft.
+			observedProject := project
+			if tc.foreign {
+				observedProject = "another-project"
+			}
+			deliveryMu.Lock()
+			before := deliveryLast
+			deliveryLast = deliveryState{repos: map[string]*deliveryRepo{githubPublicRepo: {
+				projects: []string{observedProject}, problem: "persistent synthetic provider outage",
+				checkedAt: last.Add(time.Minute),
+				ci: deliveryEvidence{ReadProject: observedProject, ReadAt: last, OpenListStartedAt: last.Add(-time.Second),
+					OpenListReadAt: last, OpenListComplete: true, OpenHeads: map[int64]string{pr.Number: pr.HeadSHA}},
+				items: []contract.DeliveryItem{{ProjectId: observedProject, Repo: pr.Repo, Number: pr.Number, Url: pr.URL,
+					Branch: &pr.Branch, HeadSha: &pr.HeadSHA, IsDraft: ptr(true), Stage: contract.DeliveryStagePrOpen}},
+			}}}
+			deliveryMu.Unlock()
+			t.Cleanup(func() {
+				deliveryMu.Lock()
+				deliveryLast = before
+				deliveryMu.Unlock()
+			})
+			wake := "task:" + task
+			dueAt := func() time.Time {
+				t.Helper()
+				var due time.Time
+				var reason, disposition string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT next_attempt_at,coalesce(wait_reason,''),coalesce(disposition,'') FROM task_wake WHERE id=$1`, wake).
+					Scan(&due, &reason, &disposition); err != nil {
+					t.Fatal(err)
+				}
+				t.Logf("next attempt=%s wait reason=%q disposition=%q", due.Format(time.RFC3339Nano), reason, disposition)
+				if disposition != "" {
+					t.Fatalf("expected a pending wake; got %q", disposition)
+				}
+				return due
+			}
+			enq := func() {
+				t.Helper()
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return wakeTask(q, task)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state := func(wantRecovery, wantProblems int) {
+				t.Helper()
+				var runs, starts, markers, recoveryRows, spent, problems int
+				var persisted *time.Time
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+					(SELECT count(*) FROM execution WHERE task_id=$1 AND kind='agent_run'),
+					(SELECT count(*) FROM command c JOIN execution e ON e.id=c.execution_id WHERE e.task_id=$1 AND c.kind='start'),
+					(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='stopped_turn_restart'),
+					(SELECT count(*) FROM task_recovery WHERE task_id=$1),
+					(SELECT coalesce(sum(turns),0) FROM task_recovery WHERE task_id=$1),
+					(SELECT count(*) FROM problem WHERE cause=$2 AND state='open'),
+					(SELECT deadline FROM task_recovery WHERE task_id=$1)`, task, taskRecoveryCause(task, recoveryExhaustedStall)).
+					Scan(&runs, &starts, &markers, &recoveryRows, &spent, &problems, &persisted)
+				if err != nil || runs != 1 || starts != 0 || markers != 0 || spent != 0 || recoveryRows != wantRecovery || problems != wantProblems ||
+					recoveryRows > 0 && (persisted == nil || !persisted.Equal(deadline)) {
+					t.Fatalf("runs=%d starts=%d markers=%d recovery=%d turns=%d diagnostics=%d deadline=%v want %v (%v)",
+						runs, starts, markers, recoveryRows, spent, problems, persisted, deadline, err)
+				}
+				t.Logf("runs=%d starts=%d restart markers=%d recovery rows=%d spent=%d expiry problems=%d deadline=%v",
+					runs, starts, markers, recoveryRows, spent, problems, persisted)
+			}
+			initialRecovery := 0
+			if tc.existing {
+				initialRecovery++
+			}
+			enq()
+			runLifecycleWake(t, e, wake, now.Add(time.Second))
+			if tc.foreign {
+				var turns int
+				var progress []string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT turns,progress FROM task_recovery WHERE task_id=$1", task).Scan(&turns, &progress); err != nil || turns != 1 || slices.ContainsFunc(progress, func(p string) bool { return strings.HasPrefix(p, "draft-recovery:") }) {
+					t.Fatalf("foreign draft changed ordinary recovery: turns=%d progress=%v err=%v", turns, progress, err)
+				}
+				return
+			}
+			state(initialRecovery, 0)
+			if tc.owner {
+				const input = "outage-owner-input"
+				e.opInto(t, "message_send", doc{"sessionId": session, "requestId": input, "text": "Owner input during the outage."}, e.ownerHeaders(), &doc{})
+				enq()
+				runLifecycleWake(t, e, wake, now.Add(10*time.Second))
+				var ownerTurns, automaticTurns int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+						(SELECT count(*) FROM message WHERE session_id=$1 AND request_id=$2 AND execution_id IS NOT NULL),
+						(SELECT count(*) FROM message WHERE session_id=$1 AND request_id LIKE 'recover:%')`, session, input).
+					Scan(&ownerTurns, &automaticTurns); err != nil || ownerTurns != 1 || automaticTurns != 0 {
+					t.Fatalf("owner turns=%d automatic turns=%d err=%v", ownerTurns, automaticTurns, err)
+				}
+				return
+			}
+			if tc.recovers {
+				deliveryMu.Lock()
+				repo := deliveryLast.repos[githubPublicRepo]
+				repo.problem = ""
+				repo.checkedAt = time.Now().UTC()
+				repo.ci.OpenListStartedAt = repo.checkedAt.Add(-time.Second)
+				repo.ci.OpenListReadAt = repo.checkedAt
+				deliveryMu.Unlock()
+				runLifecycleWake(t, e, wake, dueAt().Add(time.Second))
+				runLifecycleWake(t, e, wake, dueAt().Add(time.Second))
+				var turns, restarts int
+				var persisted time.Time
+				var execution string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT deadline,turns,execution_id,
+						(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='stopped_turn_restart')
+						FROM task_recovery WHERE task_id=$1`, task).Scan(&persisted, &turns, &execution, &restarts); err != nil ||
+					!persisted.Equal(deadline) || turns != 1 || restarts != 1 {
+					t.Fatalf("remaining lease not preserved: deadline=%v want=%v turns=%d restarts=%d err=%v", persisted, deadline, turns, restarts, err)
+				}
+				assertDraftRecoveryHostStart(t, e, task, session, execution, false, nil)
+				return
+			}
+			runLifecycleWake(t, e, wake, dueAt().Add(time.Second))
+			state(initialRecovery, 0)
+			scheduled := dueAt()
+			if !tc.proof && !scheduled.Equal(deadline) {
+				t.Fatalf("draft wait did not use the original deadline: due=%s deadline=%s", scheduled, deadline)
+			}
+			if scheduled.After(deadline.Add(time.Minute)) {
+				t.Fatalf("retry exceeded one poll interval past the recovery deadline: due=%s deadline=%s", scheduled, deadline)
+			}
+			expireAt := deadline
+			if scheduled.After(expireAt) {
+				expireAt = scheduled
+			}
+			runLifecycleWake(t, e, wake, expireAt.Add(time.Second))
+			var disposition string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(disposition,'') FROM task_wake WHERE id=$1`, wake).
+				Scan(&disposition); err != nil || disposition != "recovery lease exhausted" {
+				t.Fatalf("expiry disposition=%q err=%v", disposition, err)
+			}
+			state(1, 1)
+			enq()
+			runLifecycleWake(t, e, wake, deadline.Add(time.Minute))
+			state(1, 1)
+		})
+	}
+}
