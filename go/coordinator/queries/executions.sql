@@ -308,7 +308,7 @@ WITH runs AS (
   SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
     SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
 SELECT count(*)::bigint
-FROM runs JOIN execution e ON e.id = runs.id
+FROM runs JOIN LATERAL (SELECT * FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
 WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
