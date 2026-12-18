@@ -116,6 +116,28 @@ func (q *Queries) AccessGrantByRequest(ctx context.Context, arg AccessGrantByReq
 	return i, err
 }
 
+const accessGrantCallSettle = `-- name: AccessGrantCallSettle :exec
+UPDATE access_grant_call SET outcome = $1 WHERE grant_id = $2 AND person = $3 AND at = $4
+`
+
+type AccessGrantCallSettleParams struct {
+	Outcome string
+	GrantID string
+	Person  string
+	At      time.Time
+}
+
+// The final outcome of the one call touched at at; a newer call (another at) keeps its own.
+func (q *Queries) AccessGrantCallSettle(ctx context.Context, arg AccessGrantCallSettleParams) error {
+	_, err := q.db.Exec(ctx, accessGrantCallSettle,
+		arg.Outcome,
+		arg.GrantID,
+		arg.Person,
+		arg.At,
+	)
+	return err
+}
+
 const accessGrantCallTouch = `-- name: AccessGrantCallTouch :exec
 INSERT INTO access_grant_call (grant_id, person, project_id, at, outcome)
 VALUES ($1, $2, $3, $4, $5)

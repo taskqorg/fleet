@@ -121,3 +121,12 @@ UPDATE execution SET
  state = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown' THEN @state::execution_state ELSE state END,
  problem = CASE WHEN @outcome::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END
 WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' = 'site_call' AND NOT data ? 'gatewayLine';
+
+-- name: HubSiteCallSettle :one
+-- After a site_call's two records merged: the hub's detail names the merged row's final status, and the row answers the
+-- person, end and state its access-table outcome (AccessGrantCallSettle) follows.
+UPDATE execution SET data = CASE WHEN data->>'detail' ~ 'status: -?[0-9]+$'
+  THEN jsonb_set(data, '{detail}', to_jsonb(regexp_replace(data->>'detail', 'status: -?[0-9]+$', 'status: ' || coalesce(data->>'status', '0'))))
+  ELSE data END
+WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' = 'site_call'
+RETURNING coalesce(data->>'detail', '')::text AS detail, coalesce(directed_by, '')::text AS person, ended_at, state::text AS state;

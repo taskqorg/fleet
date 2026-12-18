@@ -115,3 +115,7 @@ WHERE access_grant_call.at <= excluded.at;
 
 -- name: AccessGrantCalls :many
 SELECT grant_id, person, at, outcome FROM access_grant_call WHERE (@project_id::text = '' OR project_id = @project_id::text);
+
+-- name: AccessGrantCallSettle :exec
+-- The final outcome of the one call touched at at; a newer call (another at) keeps its own.
+UPDATE access_grant_call SET outcome = @outcome WHERE grant_id = @grant_id AND person = @person AND at = @at;

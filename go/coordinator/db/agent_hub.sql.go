@@ -318,6 +318,35 @@ func (q *Queries) HubSiteCallMerge(ctx context.Context, arg HubSiteCallMergePara
 	return result.RowsAffected(), nil
 }
 
+const hubSiteCallSettle = `-- name: HubSiteCallSettle :one
+UPDATE execution SET data = CASE WHEN data->>'detail' ~ 'status: -?[0-9]+$'
+  THEN jsonb_set(data, '{detail}', to_jsonb(regexp_replace(data->>'detail', 'status: -?[0-9]+$', 'status: ' || coalesce(data->>'status', '0'))))
+  ELSE data END
+WHERE id = $1::text AND kind = 'tool_run' AND data->>'tool' = 'site_call'
+RETURNING coalesce(data->>'detail', '')::text AS detail, coalesce(directed_by, '')::text AS person, ended_at, state::text AS state
+`
+
+type HubSiteCallSettleRow struct {
+	Detail  string
+	Person  string
+	EndedAt *time.Time
+	State   string
+}
+
+// After a site_call's two records merged: the hub's detail names the merged row's final status, and the row answers the
+// person, end and state its access-table outcome (AccessGrantCallSettle) follows.
+func (q *Queries) HubSiteCallSettle(ctx context.Context, id string) (HubSiteCallSettleRow, error) {
+	row := q.db.QueryRow(ctx, hubSiteCallSettle, id)
+	var i HubSiteCallSettleRow
+	err := row.Scan(
+		&i.Detail,
+		&i.Person,
+		&i.EndedAt,
+		&i.State,
+	)
+	return i, err
+}
+
 const oAuthAuthCodeConsume = `-- name: OAuthAuthCodeConsume :one
 UPDATE oauth_auth_code
 SET used_at = now()

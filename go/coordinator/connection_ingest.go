@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -492,6 +493,9 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		if err != nil || n == 0 {
 			return true, err
 		}
+		if err := siteCallSettle(q, id, nil); err != nil {
+			return true, err
+		}
 		return true, connObserveKey(q, l)
 	}
 	if err != nil || !inserted {
@@ -521,6 +525,23 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// siteCallSettle: once a site_call's records merged, its detail's status and the access table's last-call outcome show
+// the call's final result. at is the hub's touch time (nil: the row's end, which the hub wrote when it came first).
+func siteCallSettle(q *Request, id string, at *time.Time) error {
+	row, err := q.db().HubSiteCallSettle(q.ctx(), id)
+	if err != nil {
+		return err
+	}
+	grant, _, _ := strings.Cut(strings.TrimPrefix(row.Detail, "grant: "), ";")
+	if !strings.HasPrefix(row.Detail, "grant: ") || row.Person == "" {
+		return nil
+	}
+	if at = cmp.Or(at, row.EndedAt); at == nil {
+		return nil
+	}
+	return q.db().AccessGrantCallSettle(q.ctx(), db.AccessGrantCallSettleParams{Outcome: row.State, GrantID: grant, Person: row.Person, At: *at})
 }
 
 // siteOutcomeSplit: a site_call record's outcome fields (outcome, status, error code and classes) and the rest, so the

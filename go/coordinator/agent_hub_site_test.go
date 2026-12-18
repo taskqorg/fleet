@@ -376,16 +376,39 @@ func TestAgentHubSiteGrant(t *testing.T) {
 		if _, author, conn := executions(id); author != email || conn != "site-agent" {
 			t.Fatalf("lost-answer call %s: author %q, agent connection %q", id, author, conn)
 		}
+		var detail string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'detail' FROM execution WHERE id = 'call:' || $1`, id).Scan(&detail); err != nil ||
+			!strings.HasSuffix(detail, "; call: "+id+"; status: 200") {
+			t.Fatalf("lost-answer call %s detail %q, %v", id, detail, err)
+		}
+	}
+	// lastOutcome: the owner's access table's last-call outcome of the person on the grant.
+	lastOutcome := func() string {
+		t.Helper()
+		var all contract.AccessGrantsReply
+		e.opInto(t, "access_grants", doc{"projectId": project}, owner, &all)
+		for _, r := range all.Table {
+			if r.Person == email && r.GrantId == grant.Id {
+				return deref(r.LastCallOutcome)
+			}
+		}
+		return ""
 	}
 	lostAnswer = true
 	forcedCall = "write-confirmed-hub-first-000000000"
 	call(person, "site-agent", "socialPosts", false)
 	ingest(forcedCall)
 	confirmed(forcedCall)
+	if got := lastOutcome(); got != "succeeded" {
+		t.Fatalf("hub-first lost answer: last call outcome %q", got)
+	}
 	forcedCall = "write-confirmed-spool-first-0000000"
 	ingest(forcedCall)
 	call(person, "site-agent", "socialPosts", false)
 	confirmed(forcedCall)
+	if got := lastOutcome(); got != "succeeded" {
+		t.Fatalf("spool-first lost answer: last call outcome %q", got)
+	}
 	lostAnswer, forcedCall = false, ""
 	delete(e.app.connSpool, spoolPath)
 	if _, err := connIngestPass(e.ctx, e.app); err != nil {
@@ -393,6 +416,20 @@ func TestAgentHubSiteGrant(t *testing.T) {
 	}
 	confirmed("write-confirmed-hub-first-000000000")
 	confirmed("write-confirmed-spool-first-0000000")
+	if got := lastOutcome(); got != "succeeded" {
+		t.Fatalf("repeated import: last call outcome %q", got)
+	}
+	// An older call imported late never replaces a newer call's outcome; its own detail still settles.
+	lostAnswer, forcedCall = true, "write-confirmed-late-00000000000000"
+	call(person, "site-agent", "socialPosts", false)
+	lostAnswer, forcedCall = false, ""
+	time.Sleep(5 * time.Millisecond)
+	call(person, "site-agent", "notInCatalog", false)
+	ingest("write-confirmed-late-00000000000000")
+	confirmed("write-confirmed-late-00000000000000")
+	if got := lastOutcome(); got != "failed" {
+		t.Fatalf("a late import replaced the newer call's outcome: %q", got)
+	}
 
 	// An expired grant serves nothing.
 	lifecycleSQL(t, e, `UPDATE access_grant SET expires_at = now() - interval '1 minute' WHERE id = $1`, grant.Id)
