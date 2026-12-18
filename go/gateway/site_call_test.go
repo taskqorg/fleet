@@ -128,17 +128,17 @@ func TestSiteCallGateway(t *testing.T) {
 	if line.Outcome != contract.CallOutcomeOk || seen.path != "POST /api/admin/social/posts" || seen.body != `{"limit":5}` || seen.level != "read" {
 		t.Fatalf("POST read operation: %+v, %+v", line, seen)
 	}
-	line = call(coordinatorToken, nonce[1:]+"0", `{"operation":"socialUpdate","actor":"`+actor+`","level":"write","params":{"id":"7","caption":"param-not-recorded"}}`)
-	if line.Outcome != contract.CallOutcomeOk || seen.path != "POST /api/admin/social/7" || seen.body != `{"caption":"param-not-recorded"}` || seen.level != "write" {
+	line = call(coordinatorToken, nonce[1:]+"0", `{"operation":"socialUpdate","actor":"`+actor+`","level":"write","params":{"id":"pathmark7731","caption":"param-not-recorded"}}`)
+	if line.Outcome != contract.CallOutcomeOk || seen.path != "POST /api/admin/social/pathmark7731" || seen.body != `{"caption":"param-not-recorded"}` || seen.level != "write" {
 		t.Fatalf("write operation: %+v, %+v", line, seen)
 	}
 	lines, spool := f.spool()
 	last := lines[len(lines)-1]
 	if last["callId"] != line.CallId || last["tool"] != "site_call" ||
-		last["detail"] != "operation: socialUpdate; POST /api/admin/social/7; actor: "+actor {
+		last["detail"] != "operation: socialUpdate; POST /api/admin/social/{id}; actor: "+actor {
 		t.Fatalf("site_call audit: %+v", last)
 	}
-	if strings.Contains(spool, "param-not-recorded") || strings.Contains(spool, "reply-body-not-recorded") || strings.Contains(spool, key) {
+	if strings.Contains(spool, "param-not-recorded") || strings.Contains(spool, "pathmark") || strings.Contains(spool, "reply-body-not-recorded") || strings.Contains(spool, key) {
 		t.Fatal("the spool recorded a param, a reply body or the credential")
 	}
 	var refusedLine map[string]any
@@ -155,7 +155,15 @@ func TestSiteCallGateway(t *testing.T) {
 	cfg.Allow = []contract.ProjectHTTPRule{{Method: "GET", Path: "/api/admin/catalog"}}
 	f.write(s)
 	g.refresh(true)
-	refused(call(coordinatorToken, "", `{"operation":"trafficGa4","actor":"`+actor+`","level":"read","params":{"site":"cyprus"}}`), 403, "http-route-not-granted")
+	// A refusal after the route resolved names the template, never the path param; actor and call id stay recorded.
+	denied := call(coordinatorToken, nonce, `{"operation":"trafficGa4","actor":"`+actor+`","level":"read","params":{"site":"pathmark9902"}}`)
+	refused(denied, 403, "http-route-not-granted")
+	lines, spool = f.spool()
+	last = lines[len(lines)-1]
+	if strings.Contains(string(denied.Output), "pathmark") || strings.Contains(spool, "pathmark") ||
+		last["detail"] != "operation: trafficGa4; GET /api/admin/traffic/{site}; actor: "+actor || last["callId"] != contract.GatewayWriteCallID(coordinatorToken, nonce) {
+		t.Fatalf("refusal leaked a path param or lost actor/call id: %s, %+v", denied.Output, last)
+	}
 	if operations.Load() != 3 {
 		t.Fatalf("operation requests = %d, want 3", operations.Load())
 	}

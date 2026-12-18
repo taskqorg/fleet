@@ -191,7 +191,8 @@ func (g *gateway) callSite(ctx context.Context, q *request, args map[string]json
 	if err != nil {
 		return withDetail(refusal(400, "error", "bad-request", err.Error()), detail(""))
 	}
-	route := op.Method + " " + strings.SplitN(path, "?", 2)[0] + "; "
+	// The audit and refusals name the catalog's path template, never the param values substituted into it.
+	route := op.Method + " " + op.Path + "; "
 	if !policy.Allows(op.Method, strings.SplitN(path, "?", 2)[0]) {
 		return withDetail(refusal(403, "error", "http-route-not-granted", "the connection does not grant "+route), detail(route))
 	}
