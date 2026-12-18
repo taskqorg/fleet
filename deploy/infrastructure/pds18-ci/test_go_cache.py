@@ -144,6 +144,83 @@ class CacheTest(unittest.TestCase):
                 self.assertEqual(worker.exitcode, 0)
                 self.assertFalse(path.exists())
 
+    def test_ordinary_prune_yields_to_new_builds_until_its_deadline(self):
+        for reach_deadline in (False, True):
+            with self.subTest(reach_deadline=reach_deadline):
+                for i in range(6):
+                    self.entry(f"entry-{i}", 100 + i)
+                context = multiprocessing.get_context("fork")
+                start = context.Event()
+                deferred = context.Event()
+                retry = context.Event()
+                waiting_with_priority = context.Event()
+
+                def prune_after_start():
+                    if not start.wait(5):
+                        raise TimeoutError("build did not acquire the shared lock")
+                    clock = [0.0]
+                    cache_lock_inode = (cache.STATE / "cache.lock").stat().st_ino
+                    flock = cache.fcntl.flock
+
+                    def wait(delay):
+                        deferred.set()
+                        if not retry.wait(5):
+                            raise TimeoutError("did not receive permission to retry")
+                        clock[0] += cache.PRUNE_GRACE_SECONDS if reach_deadline else delay
+
+                    def observe_priority(fd, operation):
+                        if operation == cache.fcntl.LOCK_EX and os.fstat(fd.fileno()).st_ino == cache_lock_inode:
+                            waiting_with_priority.set()
+                        return flock(fd, operation)
+
+                    with (
+                        patch.object(cache, "free_bytes", return_value=83 * cache.GIB),
+                        patch.object(cache.time, "monotonic", side_effect=lambda: clock[0]),
+                        patch.object(cache.time, "sleep", side_effect=wait),
+                        patch.object(cache.fcntl, "flock", side_effect=observe_priority),
+                    ):
+                        cache.prune()
+
+                worker = context.Process(target=prune_after_start)
+                worker.start()
+                self.addCleanup(self.reap, worker)
+                with cache.cache_lock(exclusive=False):
+                    start.set()
+                    self.assertTrue(deferred.wait(5))
+                    with cache.cache_lock(exclusive=False, blocking=False) as new_build:
+                        self.assertIsNotNone(new_build, "an ordinary prune fenced a new build")
+                    if reach_deadline:
+                        retry.set()
+                        self.assertTrue(waiting_with_priority.wait(5))
+                        with cache.cache_lock(exclusive=False, blocking=False) as new_build:
+                            self.assertIsNone(new_build, "a priority prune did not fence new builds")
+                    self.assertTrue((self.directory / "entry-0").exists())
+                retry.set()
+                worker.join(5)
+                self.assertEqual(worker.exitcode, 0)
+                self.assertFalse((self.directory / "entry-0").exists())
+
+    def test_pressure_and_unfinished_prune_use_priority_immediately(self):
+        for free_gib, pending in ((24, b"0"), (83, b"1")):
+            with self.subTest(free_gib=free_gib, pending=pending):
+                (cache.STATE / "prune.state").write_bytes(pending)
+                with (
+                    patch.object(cache, "free_bytes", return_value=free_gib * cache.GIB),
+                    patch.object(cache, "cache_lock", wraps=cache.cache_lock) as lock,
+                ):
+                    cache.prune()
+                lock.assert_called_once_with(exclusive=True)
+
+    def test_ordinary_prune_still_refuses_interrupted_build_lease(self):
+        for i in range(6):
+            self.entry(f"entry-{i}", 100 + i)
+        (cache.STATE / "leases" / "interrupted").touch()
+        with patch.object(cache, "free_bytes", return_value=83 * cache.GIB):
+            with self.assertRaisesRegex(RuntimeError, "interrupted command lease"):
+                cache.prune()
+        self.assertTrue((self.directory / "entry-0").exists())
+        self.trim.assert_not_called()
+
     @staticmethod
     def reap(worker):
         if worker.is_alive():
