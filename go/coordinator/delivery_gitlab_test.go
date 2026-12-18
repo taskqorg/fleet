@@ -204,7 +204,7 @@ func TestReadLinkedGitLabRequestsReportsClosedRequests(t *testing.T) {
 			WebURL: "https://gitlab.example.com/group/repo/-/merge_requests/219", ClosedAt: "2026-12-14T21:13:49.418Z"}), nil
 	}
 	observed := map[int64]linkedHead{}
-	got := readLinkedGitLabRequests(t.Context(), read, "gitlab.example.com", "group/repo", []int64{219}, nil, nil, map[int64]deliveryRevision{}, observed)
+	got := readLinkedGitLabRequests(t.Context(), read, "gitlab.example.com", "group/repo", []int64{219}, nil, nil, map[int64]deliveryRevision{}, observed, false)
 	if len(got) != 1 || got[0].Stage != "closed" || got[0].Number != 219 || got[0].HeadSHA != head ||
 		got[0].Branch != "fleet/session" || got[0].ClosedAt != "2026-12-14T21:13:49.418Z" ||
 		!got[0].linkedStartedAt.Equal(startedAt) || !got[0].linkedReadAt.Equal(readAt) {
@@ -399,7 +399,7 @@ func TestLinkedGitLabReadsRetainHeadAndSourceTime(t *testing.T) {
 				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = at
 				return jsonBytes(glMR{IID: 219, State: state, SHA: head, SourceBranch: "fleet/x", WebURL: "https://gitlab.example.com/group/repo/-/merge_requests/219"}), nil
 			}
-			readLinkedGitLabRequests(t.Context(), read, "gitlab.example.com", "group/repo", []int64{219}, nil, nil, map[int64]deliveryRevision{}, heads)
+			readLinkedGitLabRequests(t.Context(), read, "gitlab.example.com", "group/repo", []int64{219}, nil, nil, map[int64]deliveryRevision{}, heads, false)
 			if got := heads[219]; got.Head != head || got.State != state || !got.ReadAt.Equal(at) {
 				t.Fatalf("lost source observation: %+v", got)
 			}

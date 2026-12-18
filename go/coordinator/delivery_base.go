@@ -253,6 +253,10 @@ func publishingOpenStage(stage contract.DeliveryStage, state string) bool {
 func publishingStatusAdvice(q *Request, r *contract.PublishingStatusRequest, items []contract.DeliveryItem, recs []contract.PublishingRecord) (string, error) {
 	scoped := deref(r.Branch) != "" || deref(r.TaskId) != "" || deref(r.ExecutionId) != "" || deref(r.SessionId) != ""
 	seen := map[string]bool{}
+	shown := map[string]contract.DeliveryItem{}
+	for _, it := range items {
+		shown[pubItemKey(it.ProjectId, deref(it.Provider), deref(it.Host), it.Repo, it.Number)] = it
+	}
 	var conflicts, behinds []string
 	var unknownHead string
 	addLine := func(line string) {
@@ -322,8 +326,13 @@ func publishingStatusAdvice(q *Request, r *contract.PublishingStatusRequest, ite
 
 	for i := range recs {
 		rec := &recs[i]
-		seen[deliveryBaseKey(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number)] = true
-		if !publishingOpenStage(contract.DeliveryStage(rec.Stage), deref(rec.State)) {
+		recKey := pubItemKey(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number)
+		recOpen := publishingOpenStage(contract.DeliveryStage(rec.Stage), deref(rec.State))
+		if it, ok := shown[recKey]; ok && (deref(it.HeadSha) != deref(rec.HeadSha) || publishingOpenStage(it.Stage, "") != recOpen) {
+			continue // Resolve advice from the projected head and stage below.
+		}
+		seen[recKey] = true
+		if !recOpen {
 			continue
 		}
 		var pb *baseStateObservation

@@ -61,6 +61,12 @@ type cachedPublishingRecord struct {
 	base       baseStateObservation
 }
 
+// pubItemKey identifies one pull request by project, provider, host, repository and number; a missing provider or host
+// reads as GitHub, the way Delivery's base advice does.
+func pubItemKey(project, provider, host, repo string, number int64) string {
+	return deliveryBaseKey(project, firstString(provider, "github"), firstString(host, "github.com"), repo, number)
+}
+
 func publishingRecordKey(projectID string, r contract.PublishingRecord) string {
 	return fmt.Sprintf("%s|%s|%s|%s#%d", projectID, r.Provider, strings.ToLower(r.Host), strings.ToLower(r.Repo), r.Number)
 }
@@ -617,10 +623,12 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 	deliveryMu.Lock()
 	last := deliveryLast
 	deliveryMu.Unlock()
-	base := deliveryReply(last, func(p string) bool { return allowed[p] })
+	var baseSources []string
+	base := deliveryReplyWithSources(last, func(p string) bool { return allowed[p] }, &baseSources)
 
 	pubMu.Lock()
 	recs := make([]contract.PublishingRecord, 0, len(pubRecords))
+	observed := make(map[string]time.Time, len(pubRecords))
 	for _, rec := range pubRecords {
 		if !allowed[rec.ProjectId] {
 			continue
@@ -632,12 +640,15 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 			continue
 		}
 		recs = append(recs, rec.PublishingRecord)
+		observed[publishingRecordKey(rec.ProjectId, rec.PublishingRecord)] = rec.observedAt
 	}
 	pubMu.Unlock()
 
 	items := make([]contract.DeliveryItem, 0, len(base.Items)+len(recs))
-	indexByKey := map[string]int{}
-	for _, it := range base.Items {
+	rowSources := make([]string, 0, len(base.Items))
+	indicesByKey := map[string][]int{}
+	duplicateRows := map[int]bool{}
+	for i, it := range base.Items {
 		if !allowed[it.ProjectId] {
 			continue
 		}
@@ -649,12 +660,13 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 				continue
 			}
 		}
-		key := fmt.Sprintf("%s|%s#%d", it.ProjectId, strings.ToLower(it.Repo), it.Number)
-		indexByKey[key] = len(items)
+		key := pubItemKey(it.ProjectId, deref(it.Provider), deref(it.Host), it.Repo, it.Number)
+		indicesByKey[key] = append(indicesByKey[key], len(items))
 		items = append(items, it)
+		rowSources = append(rowSources, baseSources[i])
 	}
 	for _, rec := range recs {
-		key := fmt.Sprintf("%s|%s#%d", rec.ProjectId, strings.ToLower(rec.Repo), rec.Number)
+		key := pubItemKey(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number)
 		stage := contract.DeliveryStage(rec.Stage)
 		if !stage.Valid() {
 			stage = contract.DeliveryStagePrOpen
@@ -683,11 +695,95 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 			AutoMergeEnabled: rec.AutoMergeEnabled,
 			MergeMethod:      rec.MergeMethod,
 		}
-		if idx, ok := indexByKey[key]; ok {
-			existing := items[idx]
-			if keepsInstalledDelivery(existing, rec) {
-				mergedItem.Stage, mergedItem.Release, mergedItem.Since = existing.Stage, existing.Release, existing.Since
+		observation := observedPublishing(last, rec, observed[publishingRecordKey(rec.ProjectId, rec)])
+		indices := indicesByKey[key]
+		storeItem := func(item contract.DeliveryItem) {
+			if len(indices) == 0 {
+				items = append(items, item)
+				return
 			}
+			items[indices[0]] = item
+			for _, i := range indices[1:] {
+				duplicateRows[i] = true
+			}
+		}
+		head := observation.head
+		if observation.state == "merged" {
+			item := mergedItem
+			if len(indices) > 0 {
+				item = items[indices[0]]
+			}
+			// An open row from the same poll cannot supply merge or release evidence. Prefer a genuine
+			// later stage for the observed head and project, even if it appears after the first row.
+			bestRank := 0
+			for _, i := range indices {
+				candidate := items[i]
+				if deref(candidate.HeadSha) != head || rowSources[i] != rec.ProjectId {
+					continue
+				}
+				rank := publishingMergedStageRank(candidate.Stage)
+				if rank > bestRank || rank > 0 && rank == bestRank && item.Merged == nil && candidate.Merged != nil {
+					item, bestRank = candidate, rank
+				}
+			}
+			var receiptSince string
+			if bestRank == 0 {
+				item.Stage = contract.DeliveryStageMerged
+				item.Since = ""
+				item.IsDraft, item.AutoMergeEnabled, item.MergeMethod = nil, nil, nil
+				item.Merged, item.Release = nil, nil
+			}
+			if observation.mergedAt != "" {
+				item.Merged = &observation.mergedAt
+			} else if item.Merged == nil && rec.Stage == string(contract.DeliveryStageMerged) && deref(rec.HeadSha) == head {
+				item.Merged, receiptSince = rec.Merged, rec.Since
+			}
+			if item.Stage == contract.DeliveryStageMerged || item.Since == "" {
+				item.Since = firstString(receiptSince, deref(item.Merged), item.Since, observation.at.UTC().Format(time.RFC3339))
+			}
+			item.HeadSha = &head
+			if item.Branch == nil {
+				item.Branch = rec.Branch
+			}
+			storeItem(item)
+			continue
+		}
+		if observation.state == "opened" {
+			item := mergedItem
+			if len(indices) > 0 {
+				item = items[indices[0]]
+			}
+			verifiedOpen := false
+			for _, i := range indices {
+				candidate := items[i]
+				if deref(candidate.HeadSha) == head && publishingOpenStage(candidate.Stage, "") && rowSources[i] == rec.ProjectId {
+					item, verifiedOpen = candidate, true
+					break
+				}
+			}
+			if !verifiedOpen {
+				item.Stage = contract.DeliveryStagePrOpen
+				item.Since = observation.at.UTC().Format(time.RFC3339)
+				item.IsDraft, item.AutoMergeEnabled, item.MergeMethod = nil, nil, nil
+			}
+			item.Merged, item.Release, item.HeadSha = nil, nil, &head
+			if item.Branch == nil {
+				item.Branch = rec.Branch
+			}
+			storeItem(item)
+			continue
+		}
+		if len(indices) > 0 {
+			selected := indices[len(indices)-1]
+			for _, i := range indices {
+				candidate := items[i]
+				if rowSources[i] == rec.ProjectId && keepsInstalledDelivery(candidate, rec) {
+					selected = i
+					mergedItem.Stage, mergedItem.Release, mergedItem.Since = candidate.Stage, candidate.Release, candidate.Since
+					break
+				}
+			}
+			existing := items[selected]
 			if mergedItem.Title == "" {
 				mergedItem.Title = existing.Title
 			}
@@ -697,7 +793,9 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 			if mergedItem.Opened == nil {
 				mergedItem.Opened = existing.Opened
 			}
-			if mergedItem.Merged == nil {
+			if publishingOpenStage(mergedItem.Stage, "") {
+				mergedItem.Merged, mergedItem.Release = nil, nil
+			} else if mergedItem.Merged == nil && deref(existing.HeadSha) == deref(rec.HeadSha) && rowSources[selected] == rec.ProjectId {
 				mergedItem.Merged = existing.Merged
 			}
 			if mergedItem.HeadSha == nil {
@@ -715,13 +813,17 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 			if mergedItem.AutoMergeEnabled == nil {
 				mergedItem.AutoMergeEnabled = existing.AutoMergeEnabled
 			}
-			items[idx] = mergedItem
-		} else {
-			indexByKey[key] = len(items)
-			items = append(items, mergedItem)
 		}
+		storeItem(mergedItem)
 	}
 
+	visible := items[:0]
+	for i, item := range items {
+		if !duplicateRows[i] {
+			visible = append(visible, item)
+		}
+	}
+	items = visible
 	if err := linkDeliveryItems(q, items); err != nil {
 		return base, nil, nil, err
 	}
@@ -729,7 +831,7 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 	srcByKey, srcs := map[string]string{}, []string{}
 	for _, rec := range recs {
 		if src := deref(rec.SourceExecutionId); src != "" {
-			srcByKey[fmt.Sprintf("%s|%s#%d", rec.ProjectId, strings.ToLower(rec.Repo), rec.Number)] = src
+			srcByKey[pubItemKey(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number)] = src
 			srcs = append(srcs, src)
 		}
 	}
@@ -738,7 +840,7 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 		return base, nil, nil, err
 	}
 	for i, it := range items {
-		if st, ok := bySource[srcByKey[fmt.Sprintf("%s|%s#%d", it.ProjectId, strings.ToLower(it.Repo), it.Number)]]; ok && it.TaskId == nil {
+		if st, ok := bySource[srcByKey[pubItemKey(it.ProjectId, deref(it.Provider), deref(it.Host), it.Repo, it.Number)]]; ok && it.TaskId == nil {
 			items[i].TaskId = ptr(st[1])
 			if st[0] != "" {
 				items[i].SessionId = ptr(st[0])
@@ -749,14 +851,108 @@ func publishingItems(q *Request, r *contract.PublishingStatusRequest, allowed ma
 		kept := map[string]bool{}
 		items = slices.DeleteFunc(items, func(it contract.DeliveryItem) bool {
 			mine := deref(it.TaskId) == task
-			kept[fmt.Sprintf("%s|%s#%d", it.ProjectId, strings.ToLower(it.Repo), it.Number)] = mine
+			if mine {
+				kept[pubItemKey(it.ProjectId, deref(it.Provider), deref(it.Host), it.Repo, it.Number)] = true
+			}
 			return !mine
 		})
 		recs = slices.DeleteFunc(recs, func(rec contract.PublishingRecord) bool {
-			return !kept[fmt.Sprintf("%s|%s#%d", rec.ProjectId, strings.ToLower(rec.Repo), rec.Number)]
+			return !kept[pubItemKey(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number)]
 		})
 	}
 	return base, items, recs, nil
+}
+
+func publishingMergedStageRank(stage contract.DeliveryStage) int {
+	switch stage {
+	case contract.DeliveryStageInstalled:
+		return 4
+	case contract.DeliveryStageInstalling:
+		return 3
+	case contract.DeliveryStageReleasing:
+		return 2
+	case contract.DeliveryStageMerged:
+		return 1
+	default:
+		return 0
+	}
+}
+
+type publishingObservation struct {
+	head, state, mergedAt string
+	at                    time.Time
+}
+
+func publishingRepositoryKey(rec contract.PublishingRecord) string {
+	return (deliveryBlocker{Provider: string(rec.Provider), Host: strings.ToLower(rec.Host), Repo: rec.Repo}).repositoryKey()
+}
+
+// Compare observed head, stage and provider merge time. An equivalent refresh can update the interval
+// without changing status. Include scoped list merges outside the bounded display window.
+func publishingStatusObservationChanged(prev, next deliveryState, cached cachedPublishingRecord) bool {
+	rec := cached.PublishingRecord
+	repoKey := publishingRepositoryKey(rec)
+	linkedKey := fmt.Sprintf("%s|%d", rec.ProjectId, rec.Number)
+	hasEvidence := func(repo *deliveryRepo) bool {
+		if repo == nil {
+			return false
+		}
+		_, hasHead := repo.ci.LinkedHeads[linkedKey]
+		_, hasClosure := repo.ci.LinkedClosed[linkedKey]
+		_, hasListMerge := repo.ci.MergedHeads[rec.Number]
+		return hasHead || hasClosure || repo.ci.ReadProject == rec.ProjectId && hasListMerge
+	}
+	if !hasEvidence(prev.repos[repoKey]) && !hasEvidence(next.repos[repoKey]) {
+		return false
+	}
+	before := observedPublishing(prev, rec, cached.observedAt)
+	after := observedPublishing(next, rec, cached.observedAt)
+	return before.head != after.head || before.state != after.state || before.mergedAt != after.mergedAt
+}
+
+// observedPublishing chooses the latest successful, project-scoped observation of this request. A read that
+// started before the receipt may have captured the earlier state, even if it finished after the receipt.
+func observedPublishing(last deliveryState, rec contract.PublishingRecord, recordedAt time.Time) publishingObservation {
+	repo := last.repos[publishingRepositoryKey(rec)]
+	if repo == nil || repo.problem != "" || recordedAt.IsZero() || !validCommitSHA(deref(rec.HeadSha)) {
+		return publishingObservation{}
+	}
+	var observation publishingObservation
+	var latestStart time.Time
+	consider := func(head, state, mergedAt string, startedAt, readAt time.Time) {
+		if !startedAt.After(recordedAt) || readAt.Before(startedAt) || startedAt.Before(latestStart) {
+			return
+		}
+		observation, latestStart = publishingObservation{head: head, state: state, mergedAt: mergedAt, at: readAt}, startedAt
+	}
+	ci := repo.ci
+	if ci.ReadProject == rec.ProjectId {
+		if head, ok := ci.OpenHeads[rec.Number]; ok {
+			consider(head, "opened", "", ci.OpenListStartedAt, ci.OpenListReadAt)
+		}
+		if head, ok := ci.MergedHeads[rec.Number]; ok {
+			consider(head, "merged", ci.MergedTimes[rec.Number], ci.ClosedListStartedAt, ci.ClosedListReadAt)
+		}
+		if _, ok := ci.ClosedUnmerged[rec.Number]; ok {
+			consider("", "closed", "", ci.ClosedListStartedAt, ci.ClosedListReadAt)
+		}
+	}
+	key := fmt.Sprintf("%s|%d", rec.ProjectId, rec.Number)
+	if linked, ok := ci.LinkedHeads[key]; ok {
+		switch linked.State {
+		case "opened", "merged":
+			consider(linked.Head, linked.State, linked.MergedAt, linked.StartedAt, linked.ReadAt)
+		case "closed":
+			consider("", "closed", "", linked.StartedAt, linked.ReadAt)
+		}
+	}
+	if closure, ok := ci.LinkedClosed[key]; ok && closure.Project == rec.ProjectId {
+		consider("", "closed", "", closure.StartedAt, closure.ReadAt)
+	}
+	if !validCommitSHA(observation.head) {
+		return publishingObservation{}
+	}
+	return observation
 }
 
 // A provider merge receipt has no release or installation evidence of its own.

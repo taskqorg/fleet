@@ -1,11 +1,13 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Requirement: scoped publishing preserves installed evidence for the exact merged head.
@@ -342,4 +344,563 @@ func TestTaskDeliveryStagesKeepsObservedActivity(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Requirement: publishing_status shows the latest verified PR head without rewriting the managed receipt.
+// Risk: a stale receipt head hides the head GitHub reports, or a failed/old poll or another host replaces the receipt.
+func TestPublishingStatusShowsLaterVerifiedHead(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, session := newID(), newID()
+	lifecycleTask(t, e, taskID, session, newID(), "succeeded")
+	branch := "fleet/" + session
+	oldHead, newHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	recorded := time.Now().UTC().Add(-time.Hour)
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryMu.Unlock()
+	pubMu.Lock()
+	records := pubRecords
+	pubMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = saved
+		deliveryMu.Unlock()
+		pubMu.Lock()
+		pubRecords = records
+		pubMu.Unlock()
+	})
+	for _, tc := range []struct {
+		name, itemHost, itemHead, problem string
+		checked                           time.Time
+		wantHead                          string
+	}{
+		{"later success", "github.com", newHead, "", recorded.Add(time.Minute), newHead},
+		{"same head", "github.com", oldHead, "", recorded.Add(time.Minute), oldHead},
+		{"older poll", "github.com", newHead, "", recorded.Add(-time.Minute), oldHead},
+		{"failed poll", "github.com", newHead, "rate limited", recorded.Add(time.Minute), oldHead},
+		{"other host", "ghe.example", newHead, "", recorded.Add(time.Minute), oldHead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := contract.DeliveryItem{ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 2320, Stage: contract.DeliveryStagePrOpen,
+				Provider: ptr("github"), Host: ptr(tc.itemHost), Branch: &branch, HeadSha: &tc.itemHead}
+			ev := deliveryEvidence{OpenListStartedAt: tc.checked, OpenListReadAt: tc.checked}
+			if tc.itemHost == "github.com" {
+				ev.OpenHeads, ev.ReadProject = map[int64]string{2320: tc.itemHead}, "fleet"
+			}
+			deliveryMu.Lock()
+			deliveryLast = deliveryState{repos: map[string]*deliveryRepo{strings.ToLower(item.Repo): {projects: []string{"fleet"},
+				items: []contract.DeliveryItem{item}, checkedAt: tc.checked, problem: tc.problem, ci: ev}}}
+			deliveryMu.Unlock()
+			rec := contract.PublishingRecord{ProjectId: "fleet", Repo: item.Repo, Number: 2320, Provider: "github", Host: "github.com",
+				Branch: &branch, HeadSha: &oldHead, Stage: string(contract.DeliveryStagePrOpen)}
+			pubMu.Lock()
+			pubRecords = map[string]cachedPublishingRecord{"k": {PublishingRecord: rec, observedAt: recorded}}
+			pubMu.Unlock()
+			wantItems := 1
+			if tc.itemHost != "github.com" {
+				wantItems = 2 // another host's PR with the same number is its own row
+			}
+			err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				_, items, recs, err := publishingItems(q, &contract.PublishingStatusRequest{TaskId: &taskID},
+					map[string]bool{"fleet": true}, nil)
+				if err != nil || len(items) != wantItems || len(recs) != 1 {
+					t.Fatalf("lost item or record: %+v %+v %v", items, recs, err)
+				}
+				for _, it := range items {
+					if deref(it.Host) == "github.com" && deref(it.HeadSha) != tc.wantHead || deref(it.TaskId) != taskID || deref(it.SessionId) != session {
+						t.Fatalf("item head/identity = %+v, want head %s", it, tc.wantHead)
+					}
+				}
+				if deref(recs[0].HeadSha) != oldHead {
+					t.Fatalf("managed record rewritten: %+v", recs[0])
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Risk: a poll that finished after a receipt but read the PR before it orders after it; a same-number PR on another
+// host or provider shares a slot with it.
+func TestPublishingStatusHeadOrderAndForgeIdentity(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	oldHead, newHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	recorded := time.Now().UTC().Add(-time.Hour)
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryMu.Unlock()
+	pubMu.Lock()
+	records := pubRecords
+	pubMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = saved
+		deliveryMu.Unlock()
+		pubMu.Lock()
+		pubRecords = records
+		pubMu.Unlock()
+	})
+	rec := contract.PublishingRecord{ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 7, Provider: "github", Host: "github.com",
+		HeadSha: &oldHead, Stage: string(contract.DeliveryStagePrOpen)}
+	pubMu.Lock()
+	pubRecords = map[string]cachedPublishingRecord{"k": {PublishingRecord: rec, observedAt: recorded}}
+	pubMu.Unlock()
+	mk := func(host string, head string) contract.DeliveryItem {
+		return contract.DeliveryItem{ProjectId: "fleet", Repo: rec.Repo, Number: 7, Stage: contract.DeliveryStagePrOpen,
+			Provider: ptr("github"), Host: ptr(host), HeadSha: &head}
+	}
+	read := func(repo deliveryRepo) []contract.DeliveryItem {
+		deliveryMu.Lock()
+		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{strings.ToLower(rec.Repo): &repo}}
+		deliveryMu.Unlock()
+		_, items, _, err := publishingItems(&Request{}, &contract.PublishingStatusRequest{}, map[string]bool{"fleet": true}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items
+	}
+	// The poll finished after the receipt but read the open list before it.
+	items := read(deliveryRepo{projects: []string{"fleet"}, items: []contract.DeliveryItem{mk("github.com", newHead)},
+		checkedAt: recorded.Add(time.Minute), ci: deliveryEvidence{OpenListStartedAt: recorded.Add(-time.Minute), OpenListReadAt: recorded.Add(-time.Minute)}})
+	if len(items) != 1 || deref(items[0].HeadSha) != oldHead {
+		t.Fatalf("early read must not outrank the receipt: %+v", items)
+	}
+	// Each head is ordered by the time of the list read it came from: open requests by the open list, closed ones
+	// (merged, releasing, installed) by the closed list (GitHub pulls_closed, GitLab mrs_merged).
+	later, same, earlier := recorded.Add(time.Minute), recorded, recorded.Add(-time.Minute)
+	for _, tc := range []struct {
+		name, problem, project string
+		stage                  contract.DeliveryStage
+		ev                     deliveryEvidence
+		noRow                  bool // the request is no longer in Delivery's display list
+		wantNew                bool
+	}{
+		{"open later", "", "fleet", contract.DeliveryStagePrOpen, deliveryEvidence{OpenListStartedAt: later, OpenListReadAt: later}, false, true},
+		{"open equal", "", "fleet", contract.DeliveryStagePrOpen, deliveryEvidence{OpenListStartedAt: same, OpenListReadAt: same}, false, false},
+		{"open older", "", "fleet", contract.DeliveryStagePrOpen, deliveryEvidence{OpenListStartedAt: earlier, OpenListReadAt: earlier}, false, false},
+		{"open no read time", "", "fleet", contract.DeliveryStagePrOpen, deliveryEvidence{ClosedListStartedAt: later, ClosedListReadAt: later}, false, false},
+		{"open failed poll", "boom", "fleet", contract.DeliveryStagePrOpen, deliveryEvidence{OpenListStartedAt: later, OpenListReadAt: later}, false, false},
+		{"merged later closed read", "", "fleet", contract.DeliveryStageMerged, deliveryEvidence{ClosedListStartedAt: later, ClosedListReadAt: later}, false, true},
+		{"merged open read only", "", "fleet", contract.DeliveryStageMerged, deliveryEvidence{OpenListStartedAt: later, OpenListReadAt: later}, false, false},
+		{"merged equal", "", "fleet", contract.DeliveryStageMerged, deliveryEvidence{ClosedListStartedAt: same, ClosedListReadAt: same}, false, false},
+		{"releasing later", "", "fleet", contract.DeliveryStageReleasing, deliveryEvidence{ClosedListStartedAt: later, ClosedListReadAt: later}, false, true},
+		{"installed later", "", "fleet", contract.DeliveryStageInstalled, deliveryEvidence{ClosedListStartedAt: later, ClosedListReadAt: later}, false, true},
+		{"installed older", "", "fleet", contract.DeliveryStageInstalled, deliveryEvidence{ClosedListStartedAt: earlier, ClosedListReadAt: earlier}, false, false},
+		{"merged failed poll", "boom", "fleet", contract.DeliveryStageMerged, deliveryEvidence{ClosedListStartedAt: later, ClosedListReadAt: later}, false, false},
+		{"read for another project", "", "other", contract.DeliveryStagePrOpen, deliveryEvidence{OpenListStartedAt: later, OpenListReadAt: later}, false, false},
+		{"aged out of the display list", "", "fleet", contract.DeliveryStageMerged, deliveryEvidence{ClosedListStartedAt: later, ClosedListReadAt: later}, true, true},
+		{"aged out, equal read", "", "fleet", contract.DeliveryStageMerged, deliveryEvidence{ClosedListStartedAt: same, ClosedListReadAt: same}, true, false},
+	} {
+		ev := tc.ev
+		ev.ReadProject = tc.project
+		if publishingOpenStage(tc.stage, "") {
+			ev.OpenHeads = map[int64]string{7: newHead}
+		} else {
+			ev.MergedHeads = map[int64]string{7: newHead}
+		}
+		repo := deliveryRepo{projects: []string{tc.project}, problem: tc.problem, checkedAt: later, ci: ev}
+		if !tc.noRow {
+			item := mk("github.com", newHead)
+			item.Stage = tc.stage
+			repo.items = []contract.DeliveryItem{item}
+		}
+		got := read(repo)
+		wantHead := oldHead
+		if tc.wantNew {
+			wantHead = newHead
+		}
+		if tc.name == "read for another project" {
+			// the row is another project's, relabelled; only the record's own project reads qualify
+			got = slices.DeleteFunc(got, func(it contract.DeliveryItem) bool { return it.ProjectId != "fleet" })
+		}
+		if len(got) == 0 || deref(got[len(got)-1].HeadSha) != wantHead {
+			t.Fatalf("%s: want head %s, got %+v", tc.name, wantHead, got)
+		}
+		if !tc.noRow && tc.wantNew && got[0].Stage != tc.stage {
+			t.Fatalf("%s: stage must stay %s: %+v", tc.name, tc.stage, got)
+		}
+	}
+	// A request carried by both lists (open row and merged row) shows one head.
+	mergedRow := mk("github.com", newHead)
+	mergedRow.Stage = contract.DeliveryStageMerged
+	got := read(deliveryRepo{projects: []string{"fleet"}, items: []contract.DeliveryItem{mk("github.com", oldHead), mergedRow}, checkedAt: later,
+		ci: deliveryEvidence{OpenListStartedAt: later, OpenListReadAt: later, ReadProject: "fleet", OpenHeads: map[int64]string{7: newHead}}})
+	for _, it := range got {
+		if deref(it.HeadSha) != newHead {
+			t.Fatalf("every row of one request shows one head: %+v", got)
+		}
+	}
+	// A record of another provider or host never reads this repository's list.
+	for _, other := range []contract.PublishingRecord{
+		{ProjectId: "fleet", Repo: rec.Repo, Number: 7, Provider: "gitlab", Host: "github.com", HeadSha: &oldHead},
+		{ProjectId: "fleet", Repo: rec.Repo, Number: 7, Provider: "github", Host: "ghe.example", HeadSha: &oldHead},
+		{ProjectId: "fleet", Repo: rec.Repo, Number: 7, Provider: "github", Host: "", HeadSha: &oldHead},
+	} {
+		last := deliveryState{repos: map[string]*deliveryRepo{strings.ToLower(rec.Repo): {projects: []string{"fleet"},
+			ci: deliveryEvidence{OpenListStartedAt: later, OpenListReadAt: later, ReadProject: "fleet", OpenHeads: map[int64]string{7: newHead}}}}}
+		if h := observedHead(last, other, recorded); h != "" {
+			t.Fatalf("%+v must not qualify, got %s", other, h)
+		}
+	}
+	// The managed record is kept untouched (no new grant, same authorization head) when an observed head is shown.
+	item := mk("github.com", newHead)
+	deliveryMu.Lock()
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{strings.ToLower(rec.Repo): {projects: []string{"fleet"}, items: []contract.DeliveryItem{item},
+		checkedAt: later, ci: deliveryEvidence{OpenListStartedAt: later, OpenListReadAt: later, ReadProject: "fleet", OpenHeads: map[int64]string{7: newHead}}}}}
+	deliveryMu.Unlock()
+	_, shown, recs, err := publishingItems(&Request{}, &contract.PublishingStatusRequest{}, map[string]bool{"fleet": true}, nil)
+	if err != nil || len(shown) != 1 || deref(shown[0].HeadSha) != newHead || len(recs) != 1 || deref(recs[0].HeadSha) != oldHead {
+		t.Fatalf("record must be retained beside the shown head: %v %+v %+v", err, shown, recs)
+	}
+	// The same slug and number on another host keeps its own row.
+	items = read(deliveryRepo{projects: []string{"fleet"}, items: []contract.DeliveryItem{mk("ghe.example", newHead)},
+		checkedAt: recorded.Add(time.Minute), ci: deliveryEvidence{OpenListStartedAt: recorded.Add(time.Minute), OpenListReadAt: recorded.Add(time.Minute)}})
+	if len(items) != 2 {
+		t.Fatalf("hosts must not share a row: %+v", items)
+	}
+	_ = e
+}
+
+// Risk: a GitLab merged request ordered by the open-list time (or by none) shows a stale head.
+func TestPublishingStatusGitLabHeadUsesOwnListRead(t *testing.T) {
+	oldHead, newHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	recorded := time.Now().UTC().Add(-time.Hour)
+	facts := gitLabDeliveryFacts(glRepo{open: []glMR{}, openReadAt: recorded.Add(time.Minute), mergedReadAt: recorded.Add(2 * time.Minute)}, recorded)
+	if !facts.OpenListReadAt.Equal(recorded.Add(time.Minute)) || !facts.ClosedListReadAt.Equal(recorded.Add(2*time.Minute)) {
+		t.Fatalf("mrs_open and mrs_merged read times not retained separately: %+v", facts)
+	}
+	rec := contract.PublishingRecord{ProjectId: "p", Repo: "g/r", Number: 3, Provider: "gitlab", Host: "gitlab.example", HeadSha: &oldHead}
+	for _, tc := range []struct {
+		name   string
+		closed bool
+		ev     deliveryEvidence
+		want   bool
+	}{
+		{"merged read later", true, deliveryEvidence{ClosedListStartedAt: recorded.Add(time.Minute), ClosedListReadAt: recorded.Add(time.Minute)}, true},
+		{"merged read equal", true, deliveryEvidence{ClosedListStartedAt: recorded, ClosedListReadAt: recorded}, false},
+		{"merged, only open read later", true, deliveryEvidence{OpenListStartedAt: recorded.Add(time.Minute), OpenListReadAt: recorded.Add(time.Minute)}, false},
+		{"open read later", false, deliveryEvidence{OpenListStartedAt: recorded.Add(time.Minute), OpenListReadAt: recorded.Add(time.Minute)}, true},
+		{"open, only merged read later", false, deliveryEvidence{ClosedListStartedAt: recorded.Add(time.Minute), ClosedListReadAt: recorded.Add(time.Minute)}, false},
+	} {
+		tc.ev.ReadProject = "p"
+		if tc.closed {
+			tc.ev.MergedHeads = map[int64]string{3: newHead}
+		} else {
+			tc.ev.OpenHeads = map[int64]string{3: newHead}
+		}
+		last := deliveryState{repos: map[string]*deliveryRepo{"gitlab:gitlab.example/g/r": {projects: []string{"p"}, ci: tc.ev}}}
+		if got := observedHead(last, rec, recorded) != ""; got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Risk: the request sits in both lists, or was closed unmerged, or was read for another project and retained.
+func TestPublishingStatusObservedHeadListChoice(t *testing.T) {
+	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	recorded := time.Now().UTC().Add(-time.Hour)
+	rec := contract.PublishingRecord{ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 7, Provider: "github", Host: "github.com", HeadSha: &a}
+	later := recorded.Add(time.Minute)
+	for _, tc := range []struct {
+		name string
+		ev   deliveryEvidence
+		want string
+	}{
+		{"open shows the record, merged moved on", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{7: a}, MergedHeads: map[int64]string{7: b},
+			OpenListStartedAt: later, OpenListReadAt: later, ClosedListStartedAt: later.Add(time.Second), ClosedListReadAt: later.Add(time.Second)}, b},
+		{"open shows a third head, merged is later", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{7: c}, MergedHeads: map[int64]string{7: b},
+			OpenListStartedAt: later, OpenListReadAt: later, ClosedListStartedAt: later.Add(time.Second), ClosedListReadAt: later.Add(time.Second)}, b},
+		{"closed without merge is not in the merged heads", deliveryEvidence{ReadProject: "fleet", ClosedListStartedAt: later, ClosedListReadAt: later}, ""},
+		{"open head then closed without merge in the same poll", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{7: b}, ClosedUnmerged: map[int64]string{7: b},
+			OpenListStartedAt: later, OpenListReadAt: later, ClosedListStartedAt: later.Add(time.Second), ClosedListReadAt: later.Add(time.Second)}, ""},
+		{"closed without merge as recent as the open read", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{7: b}, ClosedUnmerged: map[int64]string{7: b},
+			OpenListStartedAt: later, OpenListReadAt: later, ClosedListStartedAt: later, ClosedListReadAt: later}, ""},
+		{"genuine reopen: open read newer than the unmerged close", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{7: b}, ClosedUnmerged: map[int64]string{7: c},
+			OpenListStartedAt: later.Add(time.Second), OpenListReadAt: later.Add(time.Second), ClosedListStartedAt: later, ClosedListReadAt: later}, b},
+		{"cached closed read older than a fresh open list that lacks the request", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{8: c}, MergedHeads: map[int64]string{7: b},
+			OpenListStartedAt: later.Add(time.Minute), OpenListReadAt: later.Add(time.Minute), ClosedListStartedAt: later, ClosedListReadAt: later}, b},
+		{"gitlab-style closure read after the open list (linked request)", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{7: b}, ClosedUnmerged: map[int64]string{7: b},
+			OpenListStartedAt: later, OpenListReadAt: later, ClosedListStartedAt: later.Add(time.Second), ClosedListReadAt: later.Add(time.Second)}, ""},
+		{"retained read made for another project", deliveryEvidence{ReadProject: "other", OpenHeads: map[int64]string{7: b}, OpenListStartedAt: later, OpenListReadAt: later}, ""},
+	} {
+		last := deliveryState{repos: map[string]*deliveryRepo{"taskqorg/fleet": {projects: []string{"fleet"}, ci: tc.ev}}}
+		if got := observedHead(last, rec, recorded); got != tc.want {
+			t.Fatalf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+	// The adapters keep merged requests apart from unmerged closed ones.
+	merged := "2026-01-01T00:00:00Z"
+	var gp ghPull
+	gp.Number, gp.Head.SHA, gp.MergedAt = 8, b, &merged
+	var un ghPull
+	un.Number, un.Head.SHA = 9, c
+	f := githubDeliveryFacts(ghRepo{closed: []ghPull{gp, un}}, recorded)
+	if f.MergedHeads[8] != b || f.MergedHeads[9] != "" || f.ClosedUnmerged[9] != c || f.ClosedUnmerged[8] != "" {
+		t.Fatalf("merged heads: %+v", f.MergedHeads)
+	}
+}
+
+// Risk: a PR read open at head B and closed without merge in the same poll is shown with the stale open head.
+func TestPublishingStatusClosedUnmergedKeepsReceiptHead(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	recorded := time.Now().UTC().Add(-time.Hour)
+	later := recorded.Add(time.Minute)
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryMu.Unlock()
+	pubMu.Lock()
+	records := pubRecords
+	pubRecords = map[string]cachedPublishingRecord{"k": {PublishingRecord: contract.PublishingRecord{ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 7,
+		Provider: "github", Host: "github.com", HeadSha: &a, Stage: string(contract.DeliveryStagePrOpen)}, observedAt: recorded}}
+	pubMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = saved
+		deliveryMu.Unlock()
+		pubMu.Lock()
+		pubRecords = records
+		pubMu.Unlock()
+	})
+	var gp ghPull
+	gp.Number, gp.Head.SHA = 7, b
+	for _, tc := range []struct {
+		name         string
+		open, closed time.Time
+		want         string
+	}{
+		{"closed unmerged in the same poll", later, later.Add(time.Second), a},
+		{"reopened by a later open read", later.Add(2 * time.Second), later.Add(time.Second), b},
+	} {
+		ev := githubDeliveryFacts(ghRepo{open: []ghPull{gp}, closed: []ghPull{gp}}, later)
+		ev.OpenListReadAt, ev.ClosedListReadAt, ev.ReadProject = tc.open, tc.closed, "fleet"
+		ev.OpenListStartedAt, ev.ClosedListStartedAt = tc.open, tc.closed
+		item := contract.DeliveryItem{ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 7, Stage: contract.DeliveryStagePrOpen,
+			Provider: ptr("github"), Host: ptr("github.com"), HeadSha: &b}
+		deliveryMu.Lock()
+		deliveryLast = deliveryState{repos: map[string]*deliveryRepo{"taskqorg/fleet": {projects: []string{"fleet"}, items: []contract.DeliveryItem{item}, checkedAt: later, ci: ev}}}
+		deliveryMu.Unlock()
+		err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			_, items, recs, err := publishingItems(q, &contract.PublishingStatusRequest{}, map[string]bool{"fleet": true}, nil)
+			if err != nil {
+				return err
+			}
+			if len(items) != 1 || deref(items[0].HeadSha) != tc.want || items[0].Stage == contract.DeliveryStageMerged ||
+				len(recs) != 1 || deref(recs[0].HeadSha) != a {
+				t.Fatalf("%s: want %s, got %+v %+v", tc.name, tc.want, items, recs)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Risk: a rejected observation still shows in a duplicate row of the same request.
+func TestPublishingStatusRejectedHeadHiddenInDuplicateRows(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	a, b := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	recorded := time.Now().UTC().Add(-time.Hour)
+	later := recorded.Add(time.Minute)
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryMu.Unlock()
+	pubMu.Lock()
+	records := pubRecords
+	pubRecords = map[string]cachedPublishingRecord{"k": {PublishingRecord: contract.PublishingRecord{ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 7,
+		Provider: "github", Host: "github.com", HeadSha: &a, Stage: string(contract.DeliveryStagePrOpen)}, observedAt: recorded}}
+	pubMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = saved
+		deliveryMu.Unlock()
+		pubMu.Lock()
+		pubRecords = records
+		pubMu.Unlock()
+	})
+	open := contract.DeliveryItem{ProjectId: "fleet", Repo: "taskqorg/fleet", Number: 7, Stage: contract.DeliveryStagePrOpen,
+		Provider: ptr("github"), Host: ptr("github.com"), HeadSha: &b}
+	mergedRow := open
+	mergedRow.Stage, mergedRow.HeadSha = contract.DeliveryStageMerged, &a
+	// Merged evidence for A takes precedence over the earlier open evidence for B.
+	ev := deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{7: b}, MergedHeads: map[int64]string{7: a},
+		OpenListStartedAt: later, OpenListReadAt: later, ClosedListStartedAt: later.Add(time.Second), ClosedListReadAt: later.Add(time.Second)}
+	deliveryMu.Lock()
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{"taskqorg/fleet": {projects: []string{"fleet"}, items: []contract.DeliveryItem{open, mergedRow}, checkedAt: later, ci: ev}}}
+	deliveryMu.Unlock()
+	err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		_, items, _, err := publishingItems(q, &contract.PublishingStatusRequest{}, map[string]bool{"fleet": true}, nil)
+		for _, it := range items {
+			if deref(it.HeadSha) == b {
+				t.Fatalf("rejected head shown: %+v", items)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Falling back to the receipt must remove installation status for another head.
+	installed := open
+	installed.Stage, installed.Release = contract.DeliveryStageInstalled, ptr("v1.261218.1")
+	deliveryMu.Lock()
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{"taskqorg/fleet": {
+		projects: []string{"fleet"}, items: []contract.DeliveryItem{installed, open},
+		ci: deliveryEvidence{ReadProject: "fleet", MergedHeads: map[int64]string{7: b}, ClosedListStartedAt: recorded, ClosedListReadAt: later},
+	}}}
+	deliveryMu.Unlock()
+	err = e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		_, items, _, err := publishingItems(q, &contract.PublishingStatusRequest{}, map[string]bool{"fleet": true}, nil)
+		for _, it := range items {
+			if deref(it.HeadSha) != a || it.Release != nil || it.Stage != contract.DeliveryStagePrOpen {
+				t.Fatalf("stale installation paired with receipt head: %+v", items)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A merged GitLab MR observed after a stale open receipt must remain merged in task-scoped publishing_status.
+func TestPublishingStatusTaskScopedGitLabMergedAfterOldReceipt(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task, session, run := newID(), newID(), newID()
+	lifecycleTask(t, e, task, session, run, "succeeded")
+	for _, p := range []struct{ table, id string }{{"task", task}, {"session", session}, {"execution", run}} {
+		lifecycleSQL(t, e, "UPDATE "+p.table+" SET project_id='cs' WHERE id=$1", p.id)
+	}
+	branch := "fleet/" + session
+	const oldHead = "9403708e87e0a838610e4e39d6ee607078d5bd20"
+	const mergedHead = "1ebb0191163b51ebc4608ade1e81d2018873f8ba"
+	const mergeAt = "2026-12-17T04:46:20.787Z"
+	recorded := time.Date(2026, 12, 17, 4, 38, 11, 863942817, time.UTC)
+	readAt := time.Date(2026, 12, 17, 5, 30, 39, 262735892, time.UTC)
+	provider, host, repo := "gitlab", "gitlab.ufobe.com", "gradus/cyprusbz-next"
+	item := contract.DeliveryItem{ProjectId: "cs", Repo: repo, Number: 289, Stage: contract.DeliveryStageMerged, HeadSha: ptr(mergedHead), Branch: &branch, Provider: &provider, Host: &host, Merged: ptr(mergeAt)}
+	rec := contract.PublishingRecord{ProjectId: "cs", Repo: repo, Number: 289, Provider: contract.PublishingProvider(provider), Host: host, Stage: string(contract.DeliveryStagePrOpen), HeadSha: ptr(oldHead), Branch: &branch}
+	key := (deliveryBlocker{Provider: provider, Host: host, Repo: repo}).repositoryKey()
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{key: {projects: []string{"cs"}, items: []contract.DeliveryItem{item}, ci: deliveryEvidence{ReadProject: "cs", ClosedListStartedAt: readAt, ClosedListReadAt: readAt, MergedHeads: map[int64]string{289: mergedHead}}}}}
+	deliveryMu.Unlock()
+	pubMu.Lock()
+	savedRecords := pubRecords
+	pubRecords = map[string]cachedPublishingRecord{"fixture": {PublishingRecord: rec, observedAt: recorded}}
+	pubMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = saved
+		deliveryMu.Unlock()
+		pubMu.Lock()
+		pubRecords = savedRecords
+		pubMu.Unlock()
+	})
+	var status contract.PublishingStatusReply
+	e.opInto(t, "publishing_status", doc{"projectId": "cs", "taskId": task}, e.ownerHeaders(), &status)
+	if len(status.Items) != 1 || len(status.Records) != 1 {
+		t.Fatalf("lost task-scoped item or receipt: %+v %+v", status.Items, status.Records)
+	}
+	if it := status.Items[0]; it.Stage != contract.DeliveryStageMerged || deref(it.HeadSha) != mergedHead || deref(it.Merged) != mergeAt || deref(it.TaskId) != task {
+		t.Fatalf("merged project delivery regressed: %+v", it)
+	}
+	if rec := status.Records[0]; deref(rec.HeadSha) != oldHead || rec.Stage != string(contract.DeliveryStagePrOpen) {
+		t.Fatalf("source receipt changed: %+v", rec)
+	}
+}
+
+// A scoped linked GitLab read is display evidence, never a managed publication receipt.
+func TestPublishingLinkedReadUpdatesDisplayWithoutAuthorizingHead(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task, session := newID(), newID()
+	lifecycleTask(t, e, task, session, newID(), "succeeded")
+	branch := "fleet/" + session
+	old, newHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	recorded := time.Now().UTC().Add(-time.Minute)
+	later := recorded.Add(time.Second)
+	provider, host, repo := "gitlab", "gitlab.example.com", "group/repo"
+	rec := contract.PublishingRecord{ProjectId: "fleet", Repo: repo, Number: 219, Provider: contract.PublishingProvider(provider), Host: host, Branch: &branch, HeadSha: &old, Stage: string(contract.DeliveryStagePrOpen)}
+	item := contract.DeliveryItem{ProjectId: "fleet", Repo: repo, Number: 219, Provider: &provider, Host: &host, Branch: &branch, HeadSha: &old, Stage: contract.DeliveryStagePrOpen}
+	key := (deliveryBlocker{Provider: provider, Host: host, Repo: repo}).repositoryKey()
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{key: {projects: []string{"fleet"}, items: []contract.DeliveryItem{item}, ci: deliveryEvidence{ReadProject: "other", LinkedHeads: map[string]linkedHead{"fleet|219": {Head: newHead, State: "opened", StartedAt: later, ReadAt: later}}}}}}
+	deliveryMu.Unlock()
+	pubMu.Lock()
+	savedRecords := pubRecords
+	pubRecords = map[string]cachedPublishingRecord{"fixture": {PublishingRecord: rec, observedAt: recorded}}
+	pubMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = saved
+		deliveryMu.Unlock()
+		pubMu.Lock()
+		pubRecords = savedRecords
+		pubMu.Unlock()
+	})
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		_, items, recs, err := publishingItems(q, &contract.PublishingStatusRequest{TaskId: &task}, map[string]bool{"fleet": true}, nil)
+		if err != nil {
+			return err
+		}
+		if len(items) != 1 || len(recs) != 1 || deref(items[0].HeadSha) != newHead || deref(recs[0].HeadSha) != old {
+			t.Fatalf("display or retained receipt wrong: %+v %+v", items, recs)
+		}
+		allowed, err := q.db().AuditBranchHeadPublished(q.ctx(), db.AuditBranchHeadPublishedParams{ProjectID: "fleet", Branch: branch, HeadSha: newHead})
+		if err != nil {
+			return err
+		}
+		if allowed {
+			t.Fatal("provider observation authorized an unrecorded head")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublishingLinkedHeadOrdersIdentityAndTime(t *testing.T) {
+	old, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	recorded := time.Now().UTC().Add(-time.Hour)
+	later := recorded.Add(time.Minute)
+	rec := contract.PublishingRecord{ProjectId: "fleet", Repo: "group/repo", Number: 219, Provider: "gitlab", Host: "gitlab.example.com", HeadSha: &old}
+	tests := []struct {
+		name          string
+		ev            deliveryEvidence
+		problem, want string
+	}{
+		{"linked open", deliveryEvidence{ReadProject: "fleet", LinkedHeads: map[string]linkedHead{"fleet|219": {Head: b, State: "opened", StartedAt: later, ReadAt: later}}}, "", b},
+		{"linked merge", deliveryEvidence{ReadProject: "fleet", LinkedHeads: map[string]linkedHead{"fleet|219": {Head: b, State: "merged", StartedAt: later, ReadAt: later}}}, "", b},
+		{"different project list, owned linked read", deliveryEvidence{ReadProject: "other", LinkedHeads: map[string]linkedHead{"fleet|219": {Head: b, State: "opened", StartedAt: later, ReadAt: later}}}, "", b},
+		{"another project linked read", deliveryEvidence{ReadProject: "other", LinkedHeads: map[string]linkedHead{"other|219": {Head: b, State: "opened", StartedAt: later, ReadAt: later}}}, "", ""},
+		{"later-started open beats slower merge", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{219: c}, OpenListStartedAt: later.Add(time.Second), OpenListReadAt: later.Add(time.Second), LinkedHeads: map[string]linkedHead{"fleet|219": {Head: b, State: "merged", StartedAt: later, ReadAt: later.Add(2 * time.Second)}}}, "", c},
+		{"overlapping open read", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{219: b}, OpenListStartedAt: recorded.Add(-time.Second), OpenListReadAt: later}, "", ""},
+		{"open read without start", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{219: b}, OpenListReadAt: later}, "", ""},
+		{"linked read before receipt", deliveryEvidence{ReadProject: "fleet", LinkedHeads: map[string]linkedHead{"fleet|219": {Head: b, State: "opened", StartedAt: recorded, ReadAt: recorded}}}, "", ""},
+		{"linked closure after open", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{219: b}, OpenListStartedAt: later, OpenListReadAt: later, LinkedHeads: map[string]linkedHead{"fleet|219": {Head: b, State: "closed", StartedAt: later.Add(time.Second), ReadAt: later.Add(time.Second)}}}, "", ""},
+		{"later open than linked merged", deliveryEvidence{ReadProject: "fleet", OpenHeads: map[int64]string{219: c}, OpenListStartedAt: later.Add(time.Second), OpenListReadAt: later.Add(time.Second), LinkedHeads: map[string]linkedHead{"fleet|219": {Head: b, State: "merged", StartedAt: later, ReadAt: later}}}, "", c},
+		{"failed refresh", deliveryEvidence{ReadProject: "fleet", LinkedHeads: map[string]linkedHead{"fleet|219": {Head: b, State: "opened", StartedAt: later, ReadAt: later}}}, "failed", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			last := deliveryState{repos: map[string]*deliveryRepo{"gitlab:gitlab.example.com/group/repo": {problem: tc.problem, ci: tc.ev}}}
+			if got := observedHead(last, rec, recorded); got != tc.want {
+				t.Fatalf("got %q want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func observedHead(last deliveryState, rec contract.PublishingRecord, recordedAt time.Time) string {
+	observation := observedPublishing(last, rec, recordedAt)
+	if observation.head == deref(rec.HeadSha) {
+		return ""
+	}
+	return observation.head
 }
