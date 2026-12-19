@@ -854,6 +854,7 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 			dispatchAt, dispatchCaller := st.dispatchHeldAt, st.dispatchCaller
 			st.mu.Unlock()
 			if !globalAt.IsZero() {
+				recordTaskLifecycleGlobalHold(ctx, globalAt, settledAt, err)
 				if held := settledAt.Sub(globalAt); held > globalHoldLogThreshold {
 					logGlobalHold(ctx, globalCaller, globalExecution, held, globalWait, err)
 				}

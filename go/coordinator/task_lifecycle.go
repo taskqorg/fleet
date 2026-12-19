@@ -81,14 +81,48 @@ func runTaskLifecycleAudit(ctx context.Context, backlog func(context.Context) er
 	)
 }
 
-// traceLifecyclePhase records elapsed time only; the enclosing pass retains error handling.
+type taskLifecycleGlobalHoldKey struct{}
+
+type taskLifecycleGlobalHolds struct {
+	duration time.Duration
+	count    int
+	unknown  int
+}
+
+// recordTaskLifecycleGlobalHold receives the existing client-side lock and settlement timestamps.
+// A failed transaction lacks the successful settlement boundary needed for the duration.
+func recordTaskLifecycleGlobalHold(ctx context.Context, acquired, settled time.Time, err error) {
+	holds, _ := ctx.Value(taskLifecycleGlobalHoldKey{}).(*taskLifecycleGlobalHolds)
+	if holds == nil {
+		return
+	}
+	if err != nil {
+		holds.unknown++
+		return
+	}
+	holds.duration += settled.Sub(acquired)
+	holds.count++
+}
+
+// traceLifecyclePhase records elapsed time; the enclosing pass retains error handling.
 func traceLifecyclePhase(ctx context.Context, name string, fn func(context.Context) error) error {
 	if spanStore == nil || obs.From(ctx) == nil {
 		return fn(ctx)
 	}
-	// The phase runs on the caller's context: nested work cannot attach task data or error text to the timing span.
+	// Keep the caller's span context so nested work cannot attach task data or errors to the phase.
 	_, span := obs.Start(ctx, "task-lifecycle."+name, obs.KindInternal)
+	var holds *taskLifecycleGlobalHolds
+	if name == "run-budgets" {
+		// The run-budget audit writes candidates sequentially and waits for each settlement.
+		holds = &taskLifecycleGlobalHolds{}
+		ctx = context.WithValue(ctx, taskLifecycleGlobalHoldKey{}, holds)
+	}
 	err := fn(ctx)
+	if holds != nil {
+		span.Set("fleet.task_lifecycle.global_hold_ns", strconv.FormatInt(holds.duration.Nanoseconds(), 10))
+		span.Set("fleet.task_lifecycle.global_hold_count", strconv.Itoa(holds.count))
+		span.Set("fleet.task_lifecycle.global_hold_unknown", strconv.Itoa(holds.unknown))
+	}
 	span.End(nil)
 	return err
 }
