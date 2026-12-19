@@ -887,6 +887,7 @@ func pipelineLaunchSignature(b pipelineRule, head []byte, draft *pipelineDef) st
 
 // pipelineSignature: the identity of a pipeline_run or direct_search request (fields in key order).
 type pipelineSignature struct {
+	Capability *string                `json:"capability,omitempty"`
 	Inputs     []fileRef              `json:"inputs,omitempty"`
 	Invocation string                 `json:"invocation"`
 	MethodID   *string                `json:"methodId"`
@@ -970,21 +971,10 @@ func pipelineRunInputs(q *Request, projectID string, inputs []contract.PipelineR
 	return out, refs, nil
 }
 
-// pipelineCatalogue: the methods of a project's catalogue and its recommendation.
-type pipelineCatalogue struct {
-	RecommendationSource json.RawMessage `json:"recommendationSource"`
-	RecommendedMethod    string          `json:"recommendedMethod"`
-	Methods              []struct {
-		ID        json.RawMessage `json:"id"`
-		Pipeline  json.RawMessage `json:"pipeline"`
-		Overrides json.RawMessage `json:"overrides"`
-	} `json:"methods"`
-}
-
 // runPipeline: the selected method's v2 pipeline with the query as the example ({query, prompt}); with wait it waits
 // for the run, else it answers the started run (a person's page follows it with pipeline_get, since a run outlasts a
 // request). inv is pipeline (pipeline_run) or direct (direct_search); methodID nil selects the recommended method.
-func runPipeline(q *Request, inv, projectID, rid, query string, methodID *string, inputs []contract.PipelineRunInput, notify *contract.PipelineRunNotify, wait bool) (recordRest, error) {
+func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capability *string, inputs []contract.PipelineRunInput, notify *contract.PipelineRunNotify, wait bool) (recordRest, error) {
 	if rid == "" || len(rid) > 200 || strings.TrimSpace(query) == "" || utf8.RuneCountInString(query) > 2000 {
 		return nil, fail(400, "Expected projectId, requestId, query and optional methodId")
 	}
@@ -992,7 +982,7 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID *string
 	if err != nil {
 		return nil, err
 	}
-	signature := sha256hex([]byte(canonical(pipelineSignature{ProjectID: projectID, Query: query, MethodID: methodID, Invocation: inv, Inputs: files, Refs: refs})))
+	signature := sha256hex([]byte(canonical(pipelineSignature{Capability: capability, ProjectID: projectID, Query: query, MethodID: methodID, Invocation: inv, Inputs: files, Refs: refs})))
 	// A retried request answers its run (or its conflict) before any limit or input read.
 	fresh, err := pipelineRequestFresh(q, projectID, rid)
 	if err != nil {
@@ -1035,25 +1025,33 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID *string
 		if err != nil {
 			return err
 		}
-		c := agentView[pipelineCatalogue](cd)
-		want := deref(methodID)
-		source := c.RecommendationSource
-		if want == "" {
-			want = c.RecommendedMethod
-		} else {
-			source = jsonBytes("explicit")
-		}
-		found := false
-		var methodRaw, overrides json.RawMessage
-		var file string
-		for _, m := range c.Methods {
-			if id, ok := jsonString(m.ID); ok && id == want {
-				found, methodRaw, overrides = true, m.ID, m.Overrides
-				file, _ = jsonString(m.Pipeline)
+		if capability != nil {
+			if err := scopeCatalogue(cd, *capability); err != nil {
+				return err
 			}
 		}
-		if !found {
+		entry, source := cd["recommendedEntry"], cd["recommendationSource"]
+		if want := deref(methodID); want != "" {
+			entry, source = nil, jsonBytes("explicit")
+			for _, raw := range agentView[labCatalogueView](cd).Methods {
+				if catalogueEntryID(raw) != want {
+					continue
+				}
+				if entry != nil {
+					return fail(400, "Selected method is ambiguous for project")
+				}
+				entry = raw
+			}
+		} else if capability != nil && entry == nil {
+			return fail(400, "No unique recommendation for capability. Choose methodId from catalogue.")
+		}
+		if entry == nil {
 			return fail(400, "Selected method unavailable for project")
+		}
+		method := agentView[labMethod](entry)
+		file := method.Pipeline
+		if file == "" {
+			return fail(400, "Selected method is task-bound. Start the project designer role on the task.")
 		}
 		example := jsonBytes(struct {
 			Prompt string `json:"prompt"`
@@ -1062,7 +1060,7 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID *string
 		reqBy := requester(q)
 		// The method runs as adopted: its overrides (a promoted Lab variant's profile, model or arguments) are part of it.
 		run, err = startRun(q, pipelineStartOptions{File: file, ProjectID: &projectID, RequestID: rid, Example: example, RequestedBy: &reqBy,
-			Overrides: overrides, Inputs: staged, Refs: pending, Extra: recordRest{"signature": jsonBytes(signature), "invocation": jsonBytes(inv), "selectedMethod": methodRaw, "selectionSource": orNull(source), "context": jsonBytes(p)}})
+			Overrides: method.Overrides, Inputs: staged, Refs: pending, Extra: recordRest{"signature": jsonBytes(signature), "invocation": jsonBytes(inv), "selectedMethod": jsonBytes(method.ID), "selectionSource": orNull(source), "context": jsonBytes(p)}})
 		if err != nil {
 			return err
 		}

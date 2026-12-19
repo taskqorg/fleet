@@ -543,7 +543,7 @@ func (m labMethod) overridesValue() any {
 }
 
 // Promote: the variant as a catalogue method, saved as a catalogue revision (source lab) unless a method with its
-// config_ref exists; then the project recommendation is set to it (recommend: the recommendation_set operation).
+// runnable-equivalent identity exists in the same capability, then records that scope’s project recommendation.
 func expPromote(q *Request, id, label string) (contract.LabPromoteReply, error) {
 	if err := labPromotionAuthority(q); err != nil {
 		return contract.LabPromoteReply{}, err
@@ -586,21 +586,41 @@ func promoteVariant(q *Request, exp *labExperiment, label, sourceID string) (con
 		}
 		return sha256hex([]byte(canonical(labConfigIdentity{Overrides: m.overridesValue(), Pipeline: strings.TrimSuffix(m.Pipeline, ".json")})))
 	}
-	var existing json.RawMessage
 	base, err := catalogueBase(q, exp.ProjectID)
 	if err != nil {
 		return out, err
 	}
-	c, _ := asT[struct {
-		Methods []json.RawMessage `json:"methods"`
-	}](base)
-	for _, raw := range c.Methods {
+	capabilities := map[string]struct{}{}
+	matches := map[string]json.RawMessage{}
+	for _, raw := range agentView[labCatalogueView](base).Methods {
 		var m labMethod
-		json.Unmarshal(raw, &m)
-		if refOf(m) == identity && labConfigDigestOf(strings.TrimSuffix(m.Pipeline, ".json"), m.overridesValue()) == digest {
-			existing = raw
+		if json.Unmarshal(raw, &m) != nil || strings.TrimSuffix(m.Pipeline, ".json") != pipeline {
+			continue
+		}
+		capability := m.Capability
+		if strings.TrimSpace(capability) == "" {
+			capability = ""
+		} else {
+			capabilities[capability] = struct{}{}
+		}
+		if refOf(m) == identity && labConfigDigestOf(pipeline, m.overridesValue()) == digest {
+			if matches[capability] == nil || m.ID == v.MethodID {
+				matches[capability] = raw
+			}
 		}
 	}
+	// A comparison keeps its chosen capability, including an explicit empty one.
+	// Legacy experiments can infer a capability only from a unique pipeline purpose.
+	if v.CatalogueCapability != nil {
+		if strings.TrimSpace(*v.CatalogueCapability) != "" {
+			method.Capability = *v.CatalogueCapability
+		}
+	} else if len(capabilities) == 1 {
+		for capability := range capabilities {
+			method.Capability = capability
+		}
+	}
+	existing := matches[method.Capability]
 	// A new method is saved as a catalogue revision (source lab) in this transaction, so the recommendation below sees it
 	// (fleet-definition-editors.md, Promote); the repository file stays the seed.
 	if existing == nil {
@@ -659,7 +679,7 @@ func promoteVariant(q *Request, exp *labExperiment, label, sourceID string) (con
 	}
 	var chosen labMethod
 	json.Unmarshal(existing, &chosen)
-	rec, err := recommend(q, exp.ProjectID, chosen.ID)
+	rec, err := recommendPromoted(q, exp.ProjectID, chosen)
 	if err != nil {
 		return out, err
 	}

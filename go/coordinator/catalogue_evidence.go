@@ -58,8 +58,8 @@ func evidenceExperiments(rows []db.CatalogueExperimentsRow) ([]evidenceExperimen
 type catalogueEvidence struct {
 	project   string
 	pipelines []string // the pipelines of the catalogue's methods
-	exps    []evidenceExperiment
-	usage   map[string]contract.Window // nil until a method needs it
+	exps      []evidenceExperiment
+	usage     map[string]contract.Window // nil until a method needs it
 }
 
 func newCatalogueEvidence(q *Request, project string) (*catalogueEvidence, error) {
@@ -87,6 +87,9 @@ func (ev *catalogueEvidence) pipelineUsage(q *Request) (map[string]contract.Wind
 
 func methodAssessment(q *Request, ev *catalogueEvidence, method labMethod) (contract.MethodAssessment, error) {
 	out := contract.MethodAssessment{Basis: contract.AssessmentBasisNone, CostBasis: "unavailable"}
+	if method.Pipeline == "" {
+		return out, nil
+	}
 	project, exps := ev.project, ev.exps
 	var chosen *evidenceExperiment
 	var variant *labVariant
@@ -267,9 +270,8 @@ func methodAssessment(q *Request, ev *catalogueEvidence, method labMethod) (cont
 
 // labCatalogueView: the fields of a project's catalogue (catalogueBase) evidence reads.
 type labCatalogueView struct {
-	ProjectID         string            `json:"projectId"`
-	RecommendedMethod json.RawMessage   `json:"recommendedMethod"`
-	Methods           []json.RawMessage `json:"methods"`
+	ProjectID string            `json:"projectId"`
+	Methods   []json.RawMessage `json:"methods"`
 }
 
 // enrichCatalogue adds each method's assessment and the projects recommending it to c, a project's catalogue as
@@ -280,22 +282,38 @@ func enrichCatalogue(q *Request, c rawObject) error {
 	if err != nil {
 		return err
 	}
-	// Each visible project's recommended method, read once for all methods.
-	type projectMethod struct{ project, method string }
-	recs := []projectMethod{}
+	peerIDs := make([]string, 0, len(projects))
 	for _, id := range projects {
-		if q.person != nil && !mayAccessProjectID(q.person, id) {
-			continue
-		}
-		other, err := catalogueBase(q, id)
-		if err != nil {
-			return err
-		}
-		o, _ := asT[labCatalogueView](other)
-		if m, ok := rawValue(o.RecommendedMethod).(string); ok {
-			recs = append(recs, projectMethod{id, m})
+		if id != view.ProjectID {
+			peerIDs = append(peerIDs, id)
 		}
 	}
+	recommendations, err := catalogueRecommendations(q, peerIDs)
+	if err != nil {
+		return err
+	}
+	// The canonical entry includes capability and project scope. IDs alone can repeat.
+	projectsByEntry := map[string][]string{}
+	for _, id := range projects {
+		other := c
+		if id != view.ProjectID {
+			other, err = catalogueBaseWithRecommendations(q, id, recommendations)
+			if err != nil {
+				return err
+			}
+		}
+		for _, capability := range catalogueCapabilities(agentView[labCatalogueView](other)) {
+			r, err := resolveCatalogue(other, capability)
+			if err != nil {
+				return err
+			}
+			if r.entry != nil {
+				key := string(r.entry)
+				projectsByEntry[key] = append(projectsByEntry[key], id)
+			}
+		}
+	}
+
 	ev, err := newCatalogueEvidence(q, view.ProjectID)
 	if err != nil {
 		return err
@@ -314,11 +332,9 @@ func enrichCatalogue(q *Request, c rawObject) error {
 		if err != nil {
 			return err
 		}
-		recommended := []string{}
-		for _, r := range recs {
-			if r.method == method.ID {
-				recommended = append(recommended, r.project)
-			}
+		recommended := projectsByEntry[string(raw)]
+		if recommended == nil {
+			recommended = []string{}
 		}
 		var m map[string]json.RawMessage
 		json.Unmarshal(raw, &m)
@@ -327,4 +343,17 @@ func enrichCatalogue(q *Request, c rawObject) error {
 	}
 	c["methods"] = jsonBytes(decodeNumbers(string(jsonBytes(methods))))
 	return nil
+}
+
+// catalogueCapabilities: the distinct capabilities of a catalogue's methods.
+func catalogueCapabilities(c labCatalogueView) []string {
+	out, seen := []string{}, map[string]bool{}
+	for _, raw := range c.Methods {
+		var m labMethod
+		if json.Unmarshal(raw, &m) == nil && strings.TrimSpace(m.Capability) != "" && !seen[m.Capability] {
+			seen[m.Capability] = true
+			out = append(out, m.Capability)
+		}
+	}
+	return out
 }

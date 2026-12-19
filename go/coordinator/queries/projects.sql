@@ -50,20 +50,36 @@ ORDER BY seq LIMIT sqlc.arg(page_size)::integer;
 -- name: ProjectsLiveDefinition :one
 SELECT EXISTS(SELECT 1 FROM definition WHERE kind='project' AND id=sqlc.arg(id) AND retired_at IS NULL);
 
--- name: ProjectRecommendation :many
--- The method a project selected (recommendation_set), as the catalogue reads it.
-SELECT jsonb_build_object('id', id, 'projectId', project_id, 'methodId', method_id, 'selectedAt', (extract(epoch FROM selected_at) * 1000)::bigint, 'actor', actor)::jsonb
-FROM project_recommendation WHERE project_id = @project_id::text;
+-- name: ProjectCatalogueRecommendations :many
+-- Read legacy and scoped recommendations for the projects in a catalogue view.
+SELECT project_id, id, ''::text AS capability, method_id
+FROM project_recommendation WHERE project_id = ANY(sqlc.arg(project_ids)::text[])
+UNION ALL
+SELECT project_id, id, capability, method_id
+FROM project_recommendation_by_capability
+WHERE project_id = ANY(sqlc.arg(project_ids)::text[]) AND capability <> '';
 
 -- name: ProjectRecommendationSet :exec
 INSERT INTO project_recommendation(id, project_id, method_id, actor) VALUES (@id::text, @project_id::text, @method_id::text, @actor::text)
 ON CONFLICT (id) DO UPDATE SET method_id=excluded.method_id, selected_at=now(), actor=excluded.actor, updated_at=now();
 
+-- name: ProjectCapabilityRecommendationSet :exec
+INSERT INTO project_recommendation_by_capability(id, project_id, capability, method_id, actor)
+VALUES (@id::text, @project_id::text, @capability::text, @method_id::text, @actor::text)
+ON CONFLICT (project_id, capability) DO UPDATE
+SET id=excluded.id, method_id=excluded.method_id, selected_at=now(), actor=excluded.actor, updated_at=now();
+
 -- name: RecommendationChanges :many
 -- Recommendations projects selected in the last @days days, newest first (recommendation_changes).
-SELECT project_id, method_id, (extract(epoch FROM selected_at) * 1000)::bigint AS selected_at_ms, actor
-FROM project_recommendation
-WHERE tombstoned_at IS NULL AND selected_at > now() - make_interval(days => @days::integer)
+SELECT project_id, method_id, (extract(epoch FROM selected_at) * 1000)::bigint AS selected_at_ms, actor, capability, scoped
+FROM (
+ SELECT project_id, method_id, selected_at, actor, ''::text AS capability, false AS scoped
+ FROM project_recommendation WHERE tombstoned_at IS NULL
+ UNION ALL
+ SELECT project_id, method_id, selected_at, actor, capability, true AS scoped
+ FROM project_recommendation_by_capability WHERE tombstoned_at IS NULL
+) recommendations
+WHERE selected_at > now() - make_interval(days => @days::integer)
 ORDER BY selected_at DESC, project_id;
 
 -- name: ProjectHostPreparationLatest :many

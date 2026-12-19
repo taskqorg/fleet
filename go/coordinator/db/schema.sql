@@ -1315,6 +1315,16 @@ CREATE TABLE project_recommendation (
   "updated_at" timestamp with time zone NOT NULL,
   "tombstoned_at" timestamp with time zone
 );
+CREATE TABLE project_recommendation_by_capability (
+  "id" text NOT NULL,
+  "project_id" text NOT NULL,
+  "capability" text NOT NULL,
+  "method_id" text NOT NULL,
+  "selected_at" timestamp with time zone NOT NULL,
+  "actor" text NOT NULL,
+  "updated_at" timestamp with time zone NOT NULL,
+  "tombstoned_at" timestamp with time zone
+);
 CREATE TABLE project_write_request (
   "directing_email" text NOT NULL,
   "operation" text NOT NULL,

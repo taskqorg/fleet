@@ -145,6 +145,9 @@ CREATE OR REPLACE TRIGGER project_app_change AFTER INSERT OR DELETE OR UPDATE ON
 -- project_recommendation
 CREATE OR REPLACE TRIGGER project_recommendation_change AFTER INSERT OR DELETE OR UPDATE ON project_recommendation FOR EACH ROW EXECUTE FUNCTION fleet_change();
 
+-- project_recommendation_by_capability
+CREATE OR REPLACE TRIGGER project_recommendation_by_capability_change AFTER INSERT OR DELETE OR UPDATE ON project_recommendation_by_capability FOR EACH ROW EXECUTE FUNCTION fleet_change();
+
 -- question
 CREATE OR REPLACE TRIGGER assign_question_class BEFORE INSERT OR UPDATE OF addressed_to, data ON question FOR EACH ROW EXECUTE FUNCTION assign_question_class();
 CREATE OR REPLACE TRIGGER question_activity AFTER INSERT OR UPDATE OF state ON question FOR EACH ROW EXECUTE FUNCTION fleet_activity();

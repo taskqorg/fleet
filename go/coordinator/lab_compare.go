@@ -36,11 +36,12 @@ type labCatalogue struct {
 }
 
 type labCatalogueMethod struct {
-	ID        string          `json:"id"`
-	Scope     string          `json:"scope"`
-	Pipeline  string          `json:"pipeline"`
-	ConfigRef string          `json:"configRef"`
-	Overrides json.RawMessage `json:"overrides"`
+	ID         string          `json:"id"`
+	Capability string          `json:"capability"`
+	Scope      string          `json:"scope"`
+	Pipeline   string          `json:"pipeline"`
+	ConfigRef  string          `json:"configRef"`
+	Overrides  json.RawMessage `json:"overrides"`
 }
 
 // Compare uses one locked stored catalogue head; selection does not launch work.
@@ -67,13 +68,13 @@ func labCompareMethods(q *Request, r *contract.LabCompareMethodsRequest) (contra
 	} else if err := json.Unmarshal(t, &c); err != nil && !errors.As(err, &typeErr) {
 		return out, fail(500, "Invalid catalogue definition")
 	}
-	if r.Capability != c.Capability {
+	if strings.TrimSpace(r.Capability) == "" || r.Capability != c.Capability {
 		return out, fail(400, "Unknown capability")
 	}
-	available := map[string]labCatalogueMethod{}
+	available := map[string][]labCatalogueMethod{}
 	for _, m := range c.Methods {
-		if m.Scope == "shared" || m.Scope == project {
-			available[m.ID] = m
+		if m.Capability == r.Capability && (m.Scope == "shared" || m.Scope == project) && m.Pipeline != "" {
+			available[m.ID] = append(available[m.ID], m)
 		}
 	}
 	methods := []labCatalogueMethod{}
@@ -82,12 +83,15 @@ func labCompareMethods(q *Request, r *contract.LabCompareMethodsRequest) (contra
 		if selected[id] {
 			return out, fail(400, "Duplicate method")
 		}
-		m, ok := available[id]
-		if !ok {
+		matches := available[id]
+		if len(matches) == 0 {
 			return out, fail(404, "Unknown method")
 		}
+		if len(matches) != 1 {
+			return out, fail(400, "Method is ambiguous in capability")
+		}
 		selected[id] = true
-		methods = append(methods, m)
+		methods = append(methods, matches[0])
 	}
 	if len(methods) < 2 {
 		return out, fail(400, "Choose at least two methods")
@@ -98,10 +102,11 @@ func labCompareMethods(q *Request, r *contract.LabCompareMethodsRequest) (contra
 		if err != nil {
 			return out, err
 		}
-		base, _ := asT[struct {
-			RecommendedMethod string `json:"recommendedMethod"`
-		}](resolved)
-		baseline = base.RecommendedMethod
+		recommendation, err := resolveCatalogue(resolved, r.Capability)
+		if err != nil {
+			return out, err
+		}
+		baseline = recommendation.method
 	}
 	if !selected[baseline] {
 		return out, fail(400, "Choose a baseline from the chosen methods")
@@ -197,6 +202,7 @@ func labCompareMethods(q *Request, r *contract.LabCompareMethodsRequest) (contra
 			identity = labConfigDigestOf(v.PipelineID, v.Overrides)
 		}
 		v.CatalogueConfigRef, v.MethodID, v.CatalogueRef = identity, m.ID, ref
+		v.CatalogueCapability = &m.Capability
 	}
 	if err := q.db().LabVariantsSet(q.ctx(), db.LabVariantsSetParams{ID: exp.ID, Variants: jsonBytes(exp.Variants)}); err != nil {
 		return out, err
