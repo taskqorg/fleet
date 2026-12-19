@@ -141,11 +141,13 @@ LIMIT 1;
 
 -- name: SessionWaitingDuplicate :one
 -- The review conversation the same caller started with the same brief (director, profile, role, access, branch, site
--- target, review choice, account and host included) for exactly the same task, whose run still waits to place (queued:
--- no host, no stop). A task wake that would start an identical review reuses it.
+-- target, review choice, account and host included) for exactly the same task. Only the run carrying the original
+-- start message may be reused while it still waits to place (queued: no host, no stop).
 SELECT s.id, e.id AS execution_id, coalesce(e.data->>'waitDetail','')::text AS wait_detail
 FROM session s
-JOIN execution e ON e.session_id = s.id
+JOIN message m ON m.session_id = s.id AND m.tombstoned_at IS NULL
+ AND m.request_id = 'start:' || substr(s.start_request, length(s.project_id) + 2)
+JOIN execution e ON e.id = m.execution_id AND e.session_id = s.id
 JOIN session c ON c.id = s.created_by_session_id
 WHERE s.project_id = @project_id::text AND s.archived_at IS NULL AND s.tombstoned_at IS NULL AND s.bot_id IS NULL
  AND coalesce(s.directed_by,'') = @directed_by::text

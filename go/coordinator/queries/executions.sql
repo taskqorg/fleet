@@ -28,6 +28,16 @@ UPDATE execution SET data = data || jsonb_build_object('environmentBlockers',
  coalesce(data->'environmentBlockers','{}') || jsonb_build_object(sqlc.arg(blocker)::text,true))
 WHERE id=sqlc.arg(execution_id);
 
+-- name: ExecutionBindReviewAlias :one
+-- Updates only the alias metadata. Reuse must still be eligible at the write, after any intervening placement or stop.
+UPDATE execution SET data = jsonb_set(data, '{reviewAliases}',
+ CASE WHEN data->'reviewAliases' ? sqlc.arg(start_request)::text THEN data->'reviewAliases'
+      ELSE coalesce(data->'reviewAliases', '[]'::jsonb) || jsonb_build_array(sqlc.arg(start_request)::text) END)
+WHERE id = sqlc.arg(execution_id) AND tombstoned_at IS NULL
+ AND (NOT sqlc.arg(waiting_only)::boolean OR (
+   kind = 'agent_run' AND state = 'preparing' AND host_id IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true'))
+RETURNING coalesce(data->>'reviewLastSlot' = 'true', false)::boolean AS last_slot;
+
 -- name: TaskEnvironmentBlockers :many
 SELECT DISTINCT coalesce(host_id,'')::text AS host_id,
  (data->'environmentBlockers' @> '{"linux":true}')::boolean AS linux,
