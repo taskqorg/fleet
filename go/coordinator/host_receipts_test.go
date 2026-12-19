@@ -207,7 +207,7 @@ func TestHostMoveNativeReceipt(t *testing.T) {
 		if got := deref(payload.NativeSessionId); got != wantNative {
 			t.Fatalf("start native ID = %q, want %q", got, wantNative)
 		}
-		if wantNative == "" && (!strings.Contains(deref(payload.Text), "Current request:\n"+text) ||
+		if wantNative == "" && (!strings.Contains(deref(payload.Text), "Current request:\nTask ") || !strings.HasSuffix(deref(payload.Text), "\n"+text) ||
 			strings.Count(deref(payload.Text), text) != 1) {
 			t.Fatalf("fresh start lost the handoff or repeated the new request: %q", deref(payload.Text))
 		}
@@ -313,7 +313,7 @@ func TestHostMoveNativeReceipt(t *testing.T) {
 	text := deref(payload.Text)
 	if deref(payload.NativeSessionId) != "" || !strings.Contains(text, "[codex, unconfirmed]\nUser: start over") ||
 		!strings.Contains(text, "[codex, failed]\nUser: resume the Windows thread") ||
-		!strings.HasSuffix(text, "\n\nCurrent request:\n"+queuedText) || strings.Count(text, queuedText) != 1 {
+		!strings.Contains(text, "\n\nCurrent request:\nTask ") || !strings.HasSuffix(text, "\n"+queuedText) || strings.Count(text, queuedText) != 1 {
 		t.Fatalf("fresh dispatch lost or replayed history: %q", text)
 	}
 	receipt(recovered, contract.ReceiptStatusStarted, "fresh-thread", nil, 200)
@@ -845,7 +845,8 @@ func TestTaskResumeRejectionContinuesVerification(t *testing.T) {
 	payload := agentView[contract.StartPayload](fresh.Payload)
 	if got := deref(payload.Text); payload.NativeSessionId != nil ||
 		!strings.Contains(got, "The merge request has merged.") ||
-		!strings.HasSuffix(got, "Current request:\n"+input) || strings.Count(got, input) != 1 {
+		!strings.Contains(got, "Current request:\nTask ") ||
+		!strings.HasSuffix(got, ": Verify delivery\nTask UUID (taskId): "+taskID+"\n\n"+input) || strings.Count(got, input) != 1 {
 		t.Fatalf("fresh start has native identity or lost the retained request: %q", got)
 	}
 }

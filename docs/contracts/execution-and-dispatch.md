@@ -2,6 +2,8 @@
 
 Executor readiness, worker model preference, native handoff and closure, and session reads and status. These rules extend the [Fleet contract](../../fleet.md).
 
+At placement, a task-attributed agent turn receives the task’s current title and full expected outcome, with its display code when assigned and its UUID. This includes detached task reviews and task-bound pipeline steps. Preserve the caller’s requested text and the project scope. If the task is no longer visible and placement checks still allow the turn, keep the caller’s text without a task brief. See [recovery and reconciliation](task-lifecycle.md#recovery-and-reconciliation) for replacement admission after a cancelled attempt.
+
 ## Readiness and placement
 
 A run that needs a configured checkout, publishes with forge enabled or requests a project dev environment can use only a host in its frozen project settings. A missing environment names the host and project. An unpinned continuation can move to another eligible host. A pre-launch `project-forge-unready` failure on a host outside the failed run’s frozen environments does not spend a task recovery turn.

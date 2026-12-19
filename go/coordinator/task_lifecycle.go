@@ -1716,12 +1716,31 @@ func recoveryDeliveryCheckInput(q *Request, t db.Task) (string, error) {
 }
 
 func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, requestID, input string, progress []string, turns int32, explicitRetry bool) (*agentExecution, error) {
+	first, err := taskNeverStarted(q, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	fresh := first != ""
+	draftBound := slices.ContainsFunc(progress, func(mark string) bool { return strings.HasPrefix(mark, "draft-recovery:") })
+	if fresh && draftBound {
+		// Keep the retained-draft instructions and bind the replacement under the existing recovery lease.
+		requestID = "first-start:" + first
+	} else if fresh {
+		// Preserve the operator's reason without telling a never-started worker to resume retained work.
+		reason := ""
+		if explicitRetry {
+			if at := strings.Index(input, "\n\nRequested recovery reason:\n"); at >= 0 {
+				reason = input[at:]
+			}
+		}
+		input, requestID = strings.TrimSpace(firstStartInstruction)+reason, "first-start:"+first
+	}
 	continued, err := submitTaskContinuation(q, s, requestID, input)
-	if err != nil || continued == nil {
+	if err != nil || continued == nil || fresh && !draftBound {
 		return continued, err
 	}
 	err = q.db().TaskRecoveryAdmit(q.ctx(), db.TaskRecoveryAdmitParams{
-		TaskID: t.ID, ExecutionID: &continued.ID, Progress: progress, Turns: turns, ExplicitRetry: explicitRetry,
+		TaskID: t.ID, ExecutionID: &continued.ID, Progress: progress, Turns: turns, ExplicitRetry: explicitRetry, PreserveTurns: fresh,
 	})
 	return continued, err
 }
@@ -2078,6 +2097,56 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 	}
 	d, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &requestID, Text: &input}, "wake")
 	return d.execution, err
+}
+
+// taskNeverStarted checks the latest primary attempt only. Earlier attempts may have produced work.
+func taskNeverStarted(q *Request, taskID string) (string, error) {
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (latest.ID == "" || latest.StartedAt != nil ||
+		latest.State != db.ExecutionStateCancelled || latest.Observation != db.ObservationConfirmed || latest.Outcome != "") {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	never, err := startNeverHandedOut(q, latest.ID)
+	if err != nil {
+		return "", err
+	}
+	if !never {
+		run, err := executionGetAs[agentExecution](q, latest.ID)
+		if err != nil {
+			return "", err
+		}
+		if deref(run.HostID) != "" || !isTrue(run.StopRequested) || run.StopDetail != stoppedBeforeDispatch {
+			return "", nil
+		}
+		// A durable stop before placement can have only a stop command. An absent
+		// scoped start row alone is not proof, because starts may have no project.
+		hasStart, err := unscoped(q, func() (bool, error) {
+			return q.db().DispHasStartCommand(q.ctx(), &latest.ID)
+		})
+		if err != nil || hasStart {
+			return "", err
+		}
+	}
+	return latest.ID, nil
+}
+
+// taskStartText is the task's current title and expected outcome, read when the run is placed so a brief edited
+// while the run was preparing is the one the run receives.
+func taskStartText(q *Request, taskID, project string) (string, error) {
+	t, err := q.db().TaskGet(q.ctx(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if deref(t.ProjectID) != project {
+		return "", fail(403, "Task brief project mismatch")
+	}
+	return taskText(firstString(deref(t.Code), t.ID), t.Title, deref(t.ExpectedOutcome), t.ID), nil
 }
 
 // Clear recovery evidence that now belongs to an older run, while retaining open human escalations.

@@ -1166,11 +1166,8 @@ func startFreshReviewConvergenceTurn(q *Request, t db.Task, questionID string, r
 		return err
 	}
 	base := firstString(rc.PRBaseBranch, "main")
+	// The placement path supplies the current task brief once for this turn.
 	var b strings.Builder
-	fmt.Fprintf(&b, "Task %s: %s\n", firstString(deref(t.Code), t.ID), failureTaskTitle(t.Title))
-	if s := strings.TrimSpace(deref(t.ExpectedOutcome)); s != "" {
-		fmt.Fprintf(&b, "\nExpected outcome:\n%s\n", s)
-	}
 	if rc.ReplanProblemID != "" && rc.PRRetained {
 		old := firstString(rc.PRURL, fmt.Sprintf("%s#%d", rc.PRRepo, rc.PRNumber))
 		fmt.Fprintf(&b, "\nReplan applied. The open pull request %s stays open; Fleet does not close it. "+

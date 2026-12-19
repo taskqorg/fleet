@@ -2671,24 +2671,28 @@ func (q *Queries) TaskProgressReviewResult(ctx context.Context, arg TaskProgress
 
 const taskRecoveryAdmit = `-- name: TaskRecoveryAdmit :exec
 UPDATE task_recovery SET
- turns=CASE WHEN $3::boolean THEN least($4::integer+1,2) ELSE $4::integer+1 END,
- execution_id=$2,progress=coalesce($5::text[],'{}'::text[]),
- explicit_retry=$3 WHERE task_id=$1
+ turns=CASE WHEN $3::boolean THEN turns
+            WHEN $4::boolean THEN least($5::integer+1,2)
+            ELSE $5::integer+1 END,
+ execution_id=$2,progress=coalesce($6::text[],'{}'::text[]),
+ explicit_retry=$4 WHERE task_id=$1
 `
 
 type TaskRecoveryAdmitParams struct {
 	TaskID        string
 	ExecutionID   *string
+	PreserveTurns bool
 	ExplicitRetry bool
 	Turns         int32
 	Progress      []string
 }
 
-// An explicit turn never restores spent automatic admissions.
+// An explicit turn never restores spent automatic admissions. Rebinding an unhanded draft keeps the already spent turns.
 func (q *Queries) TaskRecoveryAdmit(ctx context.Context, arg TaskRecoveryAdmitParams) error {
 	_, err := q.db.Exec(ctx, taskRecoveryAdmit,
 		arg.TaskID,
 		arg.ExecutionID,
+		arg.PreserveTurns,
 		arg.ExplicitRetry,
 		arg.Turns,
 		arg.Progress,

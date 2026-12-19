@@ -3928,7 +3928,7 @@ func TestStoppedTaskIdleChangeWakeOrder(t *testing.T) {
 						}
 					}
 				}
-				assertDraftRecoveryHostStart(t, e, id, sid, replacement, tc.terminalAtPoll, pollSource)
+				assertDraftRecoveryHostStart(t, e, id, sid, replacement, tc.terminalAtPoll, pollSource, 1)
 			}
 			if tc.owner {
 				const request = "draft-recovery-owner-input"
@@ -3959,7 +3959,7 @@ func TestStoppedTaskIdleChangeWakeOrder(t *testing.T) {
 
 // Use the standard command builder for deterministic fixture placement, then
 // exercise real host handout and the started receipt over localhost HTTP.
-func assertDraftRecoveryHostStart(t *testing.T, e *testCoordEnv, task, session, execution string, terminalBeforePoll bool, pollSource func(bool)) {
+func assertDraftRecoveryHostStart(t *testing.T, e *testCoordEnv, task, session, execution string, terminalBeforePoll bool, pollSource func(bool), wantAdmissions int) {
 	t.Helper()
 	host := "draft-recovery-" + execution[:8]
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
@@ -4047,13 +4047,22 @@ func assertDraftRecoveryHostStart(t *testing.T, e *testCoordEnv, task, session, 
 		FROM execution e JOIN command c ON c.execution_id=e.id WHERE e.id=$1 AND c.id=$2 AND e.task_id=$3`,
 		execution, command.ID, task).Scan(&state, &observation, &startedSession, &started, &handed, &admissions, &starts, &spent); err != nil ||
 		state != wantState || !terminalBeforePoll && observation != "confirmed" || startedSession != session ||
-		started == terminalBeforePoll || handed == terminalBeforePoll || admissions != 1 || starts != 1 || spent != 1 {
+		started == terminalBeforePoll || handed == terminalBeforePoll || admissions != wantAdmissions || starts != 1 || spent != 1 {
 		t.Fatalf("host start readback: state=%s/%s session=%s started=%t handed=%t admits=%d starts=%d spent=%d err=%v",
 			state, observation, startedSession, started, handed, admissions, starts, spent, err)
 	}
 }
 
 func TestAdmittedDraftRecoveryWaitsForRealForgePoll(t *testing.T) {
+	testAdmittedDraftRecoveryWaitsForRealForgePoll(t, false)
+}
+
+func TestP2322DraftReplacementKeepsRecoveryFence(t *testing.T) {
+	testAdmittedDraftRecoveryWaitsForRealForgePoll(t, true)
+}
+
+func testAdmittedDraftRecoveryWaitsForRealForgePoll(t *testing.T, cancelBeforeHandout bool) {
+	t.Helper()
 	e := openTestCoordinator(t, false)
 	const project, host, repo = "draft-poll-project", "gitlab.example", "invented/draft"
 	const independent, independentRepo = "draft-poll-independent", "invented/independent"
@@ -4163,7 +4172,42 @@ func TestAdmittedDraftRecoveryWaitsForRealForgePoll(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_id FROM task_recovery WHERE task_id=$1", task).Scan(&execution); err != nil {
 		t.Fatal(err)
 	}
-	assertDraftRecoveryHostStart(t, e, task, session, execution, false, pollSource)
+	wantAdmissions := 1
+	if cancelBeforeHandout {
+		var deadline time.Time
+		var spent int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT deadline,turns FROM task_recovery WHERE task_id=$1", task).Scan(&deadline, &spent); err != nil || spent != 1 {
+			t.Fatalf("initial draft recovery binding: turns=%d err=%v", spent, err)
+		}
+		e.opInto(t, "execution_stop", doc{"executionId": execution}, headers, &doc{})
+		stopped := execution
+		// A new verified milestone makes the second recovery eligible without
+		// using a duplicate draft observation as progress.
+		prerequisite := newID()
+		lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state) VALUES($1,$2,'Completed independent fixture prerequisite','completed')", prerequisite, project)
+		lifecycleSQL(t, e, "INSERT INTO task_dependency(task_id,depends_on_task_id,project_id) VALUES($1,$2,$3)", task, prerequisite, project)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, task) }); err != nil {
+			t.Fatal(err)
+		}
+		runLifecycleWake(t, e, "task:"+task, time.Now().Add(10*time.Second))
+		var admitted string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution WHERE task_id=$1 AND id <> $2 AND id <> $3
+			AND state='preparing'`, task, original, stopped).Scan(&admitted); err != nil {
+			t.Fatalf("no replacement was submitted after cancelled draft recovery: %v", err)
+		}
+		var nextDeadline time.Time
+		var progress []string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_id,deadline,turns,progress FROM task_recovery WHERE task_id=$1",
+			task).Scan(&execution, &nextDeadline, &spent, &progress); err != nil || execution != admitted ||
+			!nextDeadline.Equal(deadline) || spent != 1 || !slices.ContainsFunc(progress, func(mark string) bool {
+			return strings.HasPrefix(mark, "draft-recovery:") && strings.Contains(mark, head)
+		}) {
+			t.Fatalf("replacement lost draft binding or spent another turn: unchanged=%t deadline=%v want=%v turns=%d progress=%q err=%v",
+				execution == stopped, nextDeadline, deadline, spent, progress, err)
+		}
+		wantAdmissions++
+	}
+	assertDraftRecoveryHostStart(t, e, task, session, execution, false, pollSource, wantAdmissions)
 }
 
 // T-FLT-1116: a task awaiting recovery whose last turn was stopped gets a recovery turn, not silence.
@@ -6707,7 +6751,7 @@ func TestDraftRecoveryWaitsWithinOriginalLease(t *testing.T) {
 					!persisted.Equal(deadline) || turns != 1 || restarts != 1 {
 					t.Fatalf("remaining lease not preserved: deadline=%v want=%v turns=%d restarts=%d err=%v", persisted, deadline, turns, restarts, err)
 				}
-				assertDraftRecoveryHostStart(t, e, task, session, execution, false, nil)
+				assertDraftRecoveryHostStart(t, e, task, session, execution, false, nil, 1)
 				return
 			}
 			runLifecycleWake(t, e, wake, dueAt().Add(time.Second))
@@ -6734,5 +6778,412 @@ func TestDraftRecoveryWaitsWithinOriginalLease(t *testing.T) {
 			runLifecycleWake(t, e, wake, deadline.Add(time.Minute))
 			state(1, 1)
 		})
+	}
+}
+
+// T-FLT-1150 helpers: a never-started run stopped through the execution_stop operation, and the prompt a run is placed with.
+func neverStartedStopped(t *testing.T, e *testCoordEnv, outcome string) (taskID, sid, run string) {
+	t.Helper()
+	taskID, sid, run = newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sid, run, "running")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world',title='Fix the widget',expected_outcome=$2 WHERE id=$1", taskID, outcome)
+	lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", sid)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',state='preparing',observation='confirmed',started_at=NULL WHERE id=$1", run)
+	var out doc
+	e.opInto(t, "execution_stop", doc{"executionId": run}, e.ownerHeaders(), &out)
+	var state string
+	_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text FROM execution WHERE id=$1`, run).Scan(&state)
+	if state != "cancelled" {
+		t.Fatalf("execution_stop left the unplaced run %q", state)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
+	return taskID, sid, run
+}
+
+func placedPrompt(t *testing.T, e *testCoordEnv, runID string) string {
+	t.Helper()
+	var command dispatchStartCommand
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		placed, err := executionGetAs[dispatchExecution](q, runID)
+		if err != nil {
+			return err
+		}
+		command, err = e.app.startCommand(q, &placed, "placement-host", nil)
+		return err
+	}); err != nil {
+		t.Fatalf("placement: %v", err)
+	}
+	var payload struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(command.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	return payload.Text
+}
+
+func wakeForReplacement(t *testing.T, e *testCoordEnv, taskID, sid, previous string) string {
+	t.Helper()
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, taskID) }); err != nil {
+		t.Fatal(err)
+	}
+	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+	var next string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution WHERE session_id=$1 AND id<>$2 AND kind='agent_run' AND state<>'cancelled'`, sid, previous).Scan(&next); err != nil {
+		t.Fatalf("no replacement run: %v", err)
+	}
+	return next
+}
+
+// The run after a cancelled never-started run is a first start placed with the task's current text, also when the
+// brief is edited while the replacement prepares, and when the outcome itself says "retained work".
+func TestRunAfterCancelledNeverStartedRunGetsCurrentTaskText(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome string
+		edited        bool
+	}{
+		{"plain", "Old outcome text", false},
+		{"edited while preparing", "Old outcome text", true},
+		{"outcome says retained work", "retained work", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			taskID, sid, run := neverStartedStopped(t, e, tc.outcome)
+			next := wakeForReplacement(t, e, taskID, sid, run)
+			want := tc.outcome
+			if tc.edited {
+				want = "Brief edited while preparing"
+				lifecycleSQL(t, e, "UPDATE task SET title='Fix the widget now',expected_outcome=$2 WHERE id=$1", taskID, want)
+			}
+			text := placedPrompt(t, e, next)
+			title := "Fix the widget"
+			if tc.edited {
+				title = "Fix the widget now"
+			}
+			for _, need := range []string{"Task ", title, want, "Do the task under the project rules"} {
+				if !strings.Contains(text, need) {
+					t.Fatalf("prompt lacks %q:\n%s", need, text)
+				}
+			}
+			if strings.Contains(text, "Fleet recovery") || strings.Contains(text, "Old outcome text") && tc.edited {
+				t.Fatalf("stale or recovery-framed prompt:\n%s", text)
+			}
+			var turns int
+			_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(max(turns),0) FROM task_recovery WHERE task_id=$1`, taskID).Scan(&turns)
+			if turns != 0 {
+				t.Fatalf("the first start used %d recovery turns", turns)
+			}
+		})
+	}
+}
+
+// A first-start replacement that is also stopped before handout is replaced by another run, not returned again.
+func TestCancelledFirstStartReplacementIsReplacedAgain(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, sid, run := neverStartedStopped(t, e, "Old outcome text")
+	second := wakeForReplacement(t, e, taskID, sid, run)
+	var out doc
+	e.opInto(t, "execution_stop", doc{"executionId": second}, e.ownerHeaders(), &out)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, taskID, awaitingRecovery)
+	third := wakeForReplacement(t, e, taskID, sid, second)
+	if third == second || third == run {
+		t.Fatalf("the cancelled replacement came back: %s", third)
+	}
+	if text := placedPrompt(t, e, third); !strings.Contains(text, "Fix the widget") {
+		t.Fatalf("second replacement lacks the task text:\n%s", text)
+	}
+}
+
+// A task-bound review-head run gets the task text too; the caller's text never replaces it.
+func TestReviewHeadRunGetsTaskText(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sid, run, "running")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world',title='Fix the widget',expected_outcome='Review outcome' WHERE id=$1", taskID)
+	lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world',payload=coalesce(payload,'{}'::jsonb)||jsonb_build_object('reviewHead',$2::text) WHERE id=$1", sid, strings.Repeat("b", 40))
+	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world',state='preparing',started_at=NULL,data=coalesce(data,'{}'::jsonb)||jsonb_build_object('dispatch',jsonb_build_object('input','Begin')) WHERE id=$1", run)
+	text := placedPrompt(t, e, run)
+	for _, need := range []string{"Fix the widget", "Review outcome", "Begin"} {
+		if !strings.Contains(text, need) {
+			t.Fatalf("review-head prompt lacks %q:\n%s", need, text)
+		}
+	}
+}
+
+func TestP2322ExplicitRetryNeverStartedUsesFirstStart(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id, sid, prior := newID(), newID(), newID()
+	// The cancelled attempt can follow real work. Only the latest attempt determines admission.
+	lifecycleTask(t, e, id, sid, newID(), "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world',expected_outcome='Full task brief F2' WHERE id=$1", id)
+	lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", sid)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world' WHERE task_id=$1", id)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by)
+		VALUES($1,'agent_run','preparing','confirmed','hello-world',$2,$3,$4)`, prior, id, sid, testOwnerEmail)
+	var stopped doc
+	e.opInto(t, "execution_stop", doc{"executionId": prior}, e.ownerHeaders(), &stopped)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1`, id, awaitingRecovery)
+	var run string
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		task, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		session, err := sessionByID(q, sid)
+		if err != nil {
+			return err
+		}
+		next, err := admitTaskRecoveryTurn(q, task, &session, db.TaskRecovery{TaskID: id}, nil, "Approved concrete retry", "")
+		if err != nil {
+			return err
+		}
+		if next == nil {
+			return fmt.Errorf("missing replacement")
+		}
+		run = next.ID
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if run == prior {
+		t.Fatal("returned cancelled run")
+	}
+	text := placedPrompt(t, e, run)
+	if strings.Contains(text, "nothing had started") || !strings.Contains(text, "Check for existing work") {
+		t.Fatalf("incorrect earlier work history: %s", text)
+	}
+	for _, want := range []string{id, "Full task brief F2", "Approved concrete retry", "Do the task"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "resume the existing task and worktree from retained work") {
+		t.Fatalf("invented retained work: %s", text)
+	}
+	var request string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(request_id,'') FROM message WHERE execution_id=$1`, run).Scan(&request); err != nil || request != "first-start:"+prior {
+		t.Fatalf("request id %q: %v", request, err)
+	}
+	var n int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task_recovery WHERE task_id=$1 AND turns>0`, id).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("recovery charged %d: %v", n, err)
+	}
+}
+
+func TestP2322PipelineAgentReceivesAttributedTask(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task, sid, step, pipeline := newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, step, "running")
+	lifecycleSQL(t, e, `UPDATE task SET project_id='hello-world',title='Pipeline linked task',expected_outcome='Pipeline exact expected outcome' WHERE id=$1`, task)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,data) VALUES($1,'pipeline_run','running','hello-world',$2,$3)`, pipeline, task, jsonBytes(doc{"pipelineId": "test-pipeline", "projectId": "hello-world", "taskId": task}))
+	lifecycleSQL(t, e, `UPDATE session SET project_id='hello-world',task_id=NULL,pipeline_run_id=$2 WHERE id=$1`, sid, pipeline)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id='hello-world',task_id=NULL,state='preparing',started_at=NULL,data=coalesce(data,'{}'::jsonb)||jsonb_build_object('dispatch',jsonb_build_object('projectId','hello-world','input','Pipeline prompt')) WHERE id=$1`, step)
+	text := placedPrompt(t, e, step)
+	for _, want := range []string{task, "Pipeline linked task", "Pipeline exact expected outcome", "Pipeline prompt"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q: %s", want, text)
+		}
+	}
+}
+
+func TestP2322ProblemRecoverNeverStartedIsFirstStart(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id, sid, prior := neverStartedStopped(t, e, "Problem-route original trace")
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		task, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		return taskRecoveryProblem(q, task, prior, sid, "Never started", "run_failed")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var pid string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE cause=$1 AND state='open'`, taskRecoveryCause(id, "run_failed")).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	var reply contract.ProblemRecoverReply
+	e.opInto(t, "problem_recover", doc{"id": pid, "action": "retry", "reason": "First actual start"}, e.ownerHeaders(), &reply)
+	if reply.ExecutionId == nil {
+		t.Fatal("retry did not admit an execution")
+	}
+	text := placedPrompt(t, e, *reply.ExecutionId)
+	for _, want := range []string{id, "Problem-route original trace", "First actual start", "Do the task"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in %s", want, text)
+		}
+	}
+	if strings.Contains(text, "resume the existing task and worktree from retained work") {
+		t.Fatalf("incorrect recovery framing: %s", text)
+	}
+}
+
+func TestP2322DirectTaskSessionStartHasOneBrief(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const brief = "Direct PM trace remains complete"
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": "desiign", "title": "PM direct task", "expectedOutcome": brief}, e.ownerHeaders(), &task)
+	var started contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": "desiign", "taskId": task.Id, "profileId": "codex-researcher", "requestId": "p2322-pm", "text": "Investigate now"}, e.ownerHeaders(), &started)
+	text := placedPrompt(t, e, rawText(started.ExecutionId))
+	if strings.Count(text, brief) != 1 || strings.Count(text, "Task UUID (taskId): "+task.Id) != 1 || !strings.Contains(text, "Investigate now") {
+		t.Fatalf("direct start has wrong brief: %s", text)
+	}
+}
+
+func TestP2322TaskBriefRejectsOtherProject(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "running")
+	lifecycleSQL(t, e, `UPDATE task SET project_id='hello-world',expected_outcome='other-project-private' WHERE id=$1`, id)
+	var err error
+	err = e.appStore.Read(e.ctx, nil, func(q *Request) error { _, err := taskStartText(q, id, "desiign"); return err })
+	var he *HTTPError
+	if !errors.As(err, &he) || he.Code != 403 {
+		t.Fatalf("wrong-project brief refusal = %v", err)
+	}
+}
+
+func TestC11UnhandedReplacementReceivesFullEditedBrief(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	taskID, sessionID, firstRun := neverStartedStopped(t, e, "OLD BRIEF: discard on edit")
+	replacement := wakeForReplacement(t, e, taskID, sessionID, firstRun)
+	title := "C11 current title"
+	brief := "Retain the first paragraph with punctuation: A, B.\n\n" +
+		strings.Repeat("retain this entire line\n", 64) + "Final acceptance criterion: exactly one unhanded replacement."
+	lifecycleSQL(t, e, "UPDATE task SET title=$2,expected_outcome=$3 WHERE id=$1", taskID, title, brief)
+	start := placedPrompt(t, e, replacement)
+	if strings.Count(start, brief) != 1 {
+		t.Fatalf("replacement start lacks exactly one full current brief (start payload %d bytes, expected brief %d bytes)", len(start), len(brief))
+	}
+	if !strings.Contains(start, title) || strings.Contains(start, "OLD BRIEF: discard on edit") {
+		t.Fatal("replacement start must contain the current title and exclude the stale brief")
+	}
+}
+
+func TestP2322TombstonedTaskKeepsOnlyCallerText(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const title = "private title before task removal"
+	const brief = "private outcome before task removal"
+	const input = "caller text retained independently of task"
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": "desiign", "title": title, "expectedOutcome": brief}, e.ownerHeaders(), &task)
+	var started contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": "desiign", "taskId": task.Id, "profileId": "codex-researcher", "requestId": "p2322-hidden", "text": input}, e.ownerHeaders(), &started)
+	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+		if _, err := q.tx.Exec(q.ctx(), `SELECT set_config('fleet.deleted','on',true)`); err != nil {
+			return err
+		}
+		_, err := q.tx.Exec(q.ctx(), "UPDATE task SET tombstoned_at=now() WHERE id=$1", task.Id)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		_, err := q.db().TaskGet(q.ctx(), task.Id)
+		return err
+	})
+	if !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("tombstoned task must be unavailable to the placement query: %v", err)
+	}
+
+	text := placedPrompt(t, e, rawText(started.ExecutionId))
+	if text != input {
+		t.Fatal("placement must retain caller input without revealing hidden task text")
+	}
+}
+
+func TestP2322OnlyStartHandoutChangesFirstStart(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name, command  string
+		started, first bool
+	}{
+		{name: "stop command alone", command: "stop", first: true},
+		{name: "start handed out before receipt", command: "start"},
+		{name: "started receipt retained", started: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			taskID, _, run := neverStartedStopped(t, e, "Full brief")
+			if tc.command != "" {
+				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,project_id,kind,status,handed_out,payload)
+					VALUES($1,$2,'hello-world',$3::text,'stopped',true,'{}')`, newID(), run, tc.command)
+			}
+			if tc.started {
+				lifecycleSQL(t, e, "UPDATE execution SET started_at=now()-interval '1 min' WHERE id=$1", run)
+			}
+			want := ""
+			if tc.first {
+				want = run
+			}
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				got, err := taskNeverStarted(q, taskID)
+				if err != nil {
+					return err
+				}
+				if got != want {
+					return fmt.Errorf("first-start candidate = %q, want %q", got, want)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestP2322ProjectOnlyRecoverySeesIssuedStart(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, host = "hello-world", "c11-project-only"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	taskID, sessionID, executionID := newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sessionID, executionID, "running")
+	lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", taskID, project)
+	lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sessionID, project)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id=$2,state='preparing',started_at=NULL WHERE id=$1", executionID, project)
+	var start dispatchStartCommand
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		run, err := executionGetAs[dispatchExecution](q, executionID)
+		if err != nil {
+			return err
+		}
+		start, err = e.app.startCommand(q, &run, host, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, body := e.callJSON(t, "POST", contract.RoutePoll.Path+"?wait=1ms", contract.PollRequest{
+		HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+		Load: testPlacementLoad(),
+	}, headers)
+	if code != http.StatusOK {
+		t.Fatalf("host poll: HTTP %d %v", code, body)
+	}
+	var commandProjectless, handedOut bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT project_id IS NULL,handed_out FROM command WHERE id=$1",
+		start.ID).Scan(&commandProjectless, &handedOut); err != nil || !commandProjectless || !handedOut {
+		t.Fatalf("expected real projectless handout: projectless=%t handed=%t err=%v", commandProjectless, handedOut, err)
+	}
+	// Model cancellation with no started receipt while retaining the issued command.
+	lifecycleSQL(t, e, "UPDATE execution SET state='cancelled' WHERE id=$1", executionID)
+	operator := &Person{Email: "c11-operator@trial.test", Roles: []string{"operator"}, ProjectScope: []string{project}}
+	if err := e.appStore.Read(e.ctx, &Request{person: operator}, func(q *Request) error {
+		var visible int
+		if err := q.tx.QueryRow(q.ctx(), "SELECT count(*) FROM command WHERE id=$1", start.ID).Scan(&visible); err != nil || visible != 0 {
+			return fmt.Errorf("operator scope must hide the projectless start: visible=%d err=%v", visible, err)
+		}
+		got, err := taskNeverStarted(q, taskID)
+		if err != nil {
+			return err
+		}
+		if got != "" {
+			return fmt.Errorf("project-only scope misclassified an issued start as first start: %q", got)
+		}
+		if err := q.tx.QueryRow(q.ctx(), "SELECT count(*) FROM command WHERE id=$1", start.ID).Scan(&visible); err != nil || visible != 0 {
+			return fmt.Errorf("first-start check did not restore operator scope: visible=%d err=%v", visible, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

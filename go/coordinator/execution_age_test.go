@@ -158,7 +158,7 @@ func TestExecutionHandoffLimitCancelsAndRetriesOnce(t *testing.T) {
 	var retries, continuations int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 		(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field=$2),
-		(SELECT count(*) FROM message WHERE session_id=$3 AND request_id LIKE 'recover:%')`, taskID, handoffRetry, sid).Scan(&retries, &continuations); err != nil {
+		(SELECT count(*) FROM message WHERE session_id=$3 AND (request_id LIKE 'recover:%' OR request_id LIKE 'first-start:%'))`, taskID, handoffRetry, sid).Scan(&retries, &continuations); err != nil {
 		t.Fatal(err)
 	}
 	if retries != 1 || continuations != 1 {
