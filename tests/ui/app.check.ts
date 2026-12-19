@@ -47,10 +47,23 @@ async function runStability() {
 await runStability();
 if (process.argv.includes('--stability-only')) process.exit(0);
 
-const { c, origin, seed, close } = await checkServer({ store: true });
+function appPreflightFailure(phase: string): Error {
+  return new Error(`Operator app preflight: ${phase}`);
+}
+
+async function appPreflight<T>(phase: string, run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch {
+    // The design report quotes the first error line. Never copy Playwright's selector, URL or call log there.
+    throw appPreflightFailure(phase);
+  }
+}
+
+const { c, origin, seed, close } = await appPreflight('start fixture server', () => checkServer({ store: true }));
 // Fixtures: a few hundred tasks across projects, states and priorities; sessions with a transcript; hosts; open questions.
 let waiting = '', running = '', delivered = '';
-seed.bulk(() => {
+await appPreflight('seed operator app fixtures', () => seed.bulk(() => {
   for (let i = 0; i < 240; i++) {
     const p = ['cs', 'game', 'fleet'][i % 3];
     const id = seed.task({ title: ['Render prop batch', 'Fix CI cache key', 'Rework hero copy', 'Write release notes', 'Compare 3D methods'][i % 5] + ' ' + i, projectId: p, priority: ['urgent', 'normal', 'background'][i % 3], expectedOutcome: 'A reviewed result linked from the changelog.', ...(i % 7 === 0 ? { state: 'in_progress' } : i === 3 ? { state: 'waiting', waitReason: 'acceptance' } : {}) });
@@ -88,9 +101,10 @@ seed.bulk(() => {
   seed.sql(`INSERT INTO delivery_release(id, project_id, tag, payload) VALUES('delivery-release-fixture', 'fleet', 'v1.2.3', ${lit({
     tag: 'v1.2.3', published, installed: { coordinator: published },
   })}::jsonb)`);
-});
+}));
 
-const b = await chromium.launch();
+const b = await appPreflight('launch operator app browser', () => chromium.launch());
+let preflight: string | undefined = 'open desktop page';
 try {
   const page = await b.newPage({ viewport: { width: 1440, height: 900 } });
   // Start with an empty Questions view in the focused project. Change only question rows so the
@@ -98,49 +112,78 @@ try {
   const settings = (body: object) => fetch(origin + '/api/ops/person_settings_set', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   });
+  preflight = 'set initial Questions scope';
   assert.ok((await settings({ focus: ['cs'], ignored: ['desiign'] })).ok);
+  preflight = 'navigate to Questions';
   await page.goto(origin + '/questions');
   const questionsBadge = page.locator('.rail [data-id=questions] .nav-count');
+  preflight = 'wait for desktop outside-focus badge';
   await questionsBadge.locator('.nav-out').waitFor();
+  preflight = 'verify initial desktop badge';
   const outside = await questionsBadge.locator('.nav-out').textContent();
   assert.match(outside ?? '', /^·\d+$/);
   assert.equal(await questionsBadge.locator('.nav-in').count(), 0);
   const questionsLink = page.locator('.rail [data-id=questions] a');
+  preflight = 'focus desktop Questions link';
   await questionsLink.focus();
   let newQuestion = '';
+  preflight = 'seed in-focus question';
   seed.bulk(() => {
     newQuestion = seed.question({ kind: 'operator_decision', class: 'owner_decision', text: 'Check the navigation badge' });
     seed.sql(`UPDATE question SET project_id='cs' WHERE id=${lit(newQuestion)}`);
   });
+  preflight = 'wait for in-focus badge update';
   await page.locator('.rail [data-id=questions] .nav-count[aria-label^="1 open in focus,"]').waitFor({ timeout: 12_000 });
+  preflight = 'verify updated desktop badge and focus';
   assert.equal(await questionsBadge.locator('.nav-out').textContent(), outside);
   assert.equal(await questionsBadge.locator('.nav-in').textContent(), '1');
   assert.equal(await questionsBadge.locator('.icon').count(), 1);
   assert.ok(await questionsLink.evaluate(link => document.activeElement === link));
+  preflight = 'wait for in-focus question row';
   await page.getByText('Check the navigation badge', { exact: true }).waitFor();
+  preflight = 'collapse desktop navigation';
   await page.getByRole('button', { name: 'Collapse navigation' }).click();
+  preflight = 'wait for collapsed in-focus badge';
   await page.locator('.rail.mini [data-id=questions] .nav-in').waitFor();
+  preflight = 'wait for collapsed badge glyph to hide';
   await questionsBadge.locator('.icon').waitFor({ state: 'hidden' });
+  preflight = 'wait for collapsed outside-focus badge to hide';
   await questionsBadge.locator('.nav-out').waitFor({ state: 'hidden' });
+  preflight = 'expand desktop navigation';
   await page.getByRole('button', { name: 'Expand navigation' }).click();
+  preflight = 'switch to mobile viewport';
   await page.setViewportSize({ width: 390, height: 844 });
+  preflight = 'open mobile More menu';
   await page.getByRole('button', { name: 'More', exact: true }).click();
   const phoneQuestions = page.locator('.tab-menu [data-workspace=questions]');
   const phoneBadge = phoneQuestions.locator('.nav-count');
+  preflight = 'wait for mobile Questions badge';
   await phoneBadge.waitFor();
+  preflight = 'verify mobile Questions badge';
   assert.equal(await phoneBadge.textContent(), '1');
   assert.equal(await phoneBadge.locator('.icon').count(), 0);
+  preflight = 'focus mobile Questions item';
   await phoneQuestions.focus();
+  preflight = 'withdraw in-focus question';
   seed.sql(`UPDATE question SET state='withdrawn' WHERE id=${lit(newQuestion)}`);
+  preflight = 'wait for mobile badge removal';
   await phoneBadge.waitFor({ state: 'detached', timeout: 12_000 });
+  preflight = 'verify mobile Questions focus';
   assert.ok(await phoneQuestions.evaluate(button => document.activeElement === button));
+  preflight = 'restore desktop viewport';
   await page.setViewportSize({ width: 1440, height: 900 });
+  preflight = 'wait for desktop in-focus badge removal';
   await questionsBadge.locator('.nav-in').waitFor({ state: 'detached', timeout: 12_000 });
+  preflight = 'wait for empty Questions view';
   await page.getByText('No open questions.', { exact: true }).waitFor();
+  preflight = 'ignore projectless questions';
   assert.ok((await settings({ ignored: ['desiign', '-'] })).ok);
+  preflight = 'wait for desktop outside-focus badge removal';
   await questionsBadge.waitFor({ state: 'detached', timeout: 12_000 });
+  preflight = 'restore default Questions scope';
   assert.ok((await settings({ focus: [], ignored: [] })).ok);
 
+  preflight = 'prepare first operator app route';
   let expectedCatalogueFailure = false;
   const errors: string[] = [];
   page.on('pageerror', e => errors.push(e.message)); page.on('console', m => { if (m.type() === 'error' && !(expectedCatalogueFailure && m.text().includes('503'))) errors.push(m.text()); });
@@ -164,21 +207,29 @@ try {
   ];
   page.on('requestfailed', r => { if (!r.url().includes('/api/stream') && !r.failure()?.errorText.includes('ERR_ABORTED')) errors.push('request failed ' + r.url()); }); // navigation aborts the stream
   page.on('response', r => { if (r.status() >= 400 && !(expectedCatalogueFailure && r.url().includes('/api/ops/catalogue') && r.status() === 503)) errors.push(r.status() + ' ' + r.url()); });
-  if (process.env.APP_DEBUG) { await page.goto(origin + '/home'); await page.waitForTimeout(1500); console.log(errors); }
+  if (process.env.APP_DEBUG) {
+    preflight = 'open operator app debug route';
+    await page.goto(origin + '/home'); await page.waitForTimeout(1500); console.log(errors);
+  }
   for (const [n, [route, want]] of ROUTES.entries()) {
+    if (n === 0) preflight = 'navigate to first operator app route';
     await page.goto(origin + route); await page.waitForTimeout(700);
+    if (n === 0) preflight = 'read first operator app route';
     const seen = new Set(await page.$$eval('[data-ui]', els => els.map(e => e.getAttribute('data-ui'))));
     const missing = want.filter(w => !seen.has(w));
     const hscroll = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
     out.push(`${route.replace(/[0-9a-f-]{36}/, ':id')}: ${missing.length ? 'MISSING ' + missing.join(', ') : 'ok'}${hscroll ? ', horizontal scroll' : ''}`);
+    if (n === 0) preflight = 'capture first operator app route';
     const shot = `${shots}/${n + 1}-${route.slice(1).replace(/[0-9a-f-]{36}/, 'id').replace(/\//g, '-')}-1440`;
     await page.screenshot({ path: shot + '.png' });
     // The owner works in the dark theme: every route is also shot in it.
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.screenshot({ path: shot + '-dark.png' });
     await page.emulateMedia({ colorScheme: 'light' });
+    if (n === 0) preflight = 'check first operator app route layout';
     for (const f of await page.evaluate(hscrollScan)) out.push(`  OR-66 1440px: ${f.kind} ${f.px} px ${f.el}`);
     for (const f of await layoutFindings(page)) out.push(`  ${f}`);
+    if (n === 0) preflight = undefined;
   }
   // OR-66 no horizontal scroll: every route at the other checked widths; each sideways overflow is one report line.
   for (const w of [1100, 768, 390]) {
@@ -443,4 +494,7 @@ try {
   await launch.click();
   out.push('catalogue: methods basis and recommendations rendered; user record durably saved before explicit Launch');
   out.push(errors.length ? `console errors: ${[...new Set(errors)].slice(0, 5).join(' | ')}` : 'console errors: none');
+} catch (err) {
+  if (preflight !== undefined) throw appPreflightFailure(preflight);
+  throw err;
 } finally { await b.close(); await close(); }
