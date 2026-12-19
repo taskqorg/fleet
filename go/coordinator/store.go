@@ -186,8 +186,14 @@ var (
 		if err != nil {
 			result = fmt.Sprintf(" (err=%v)", err)
 		}
-		log.Printf("store: GLOBAL lock held %s by %s%s route=%q execution_id=%q lock_wait=%s",
-			held.Round(time.Millisecond), caller, result, route, execution, wait.Round(time.Millisecond))
+		auditPhase := ""
+		if phase, ok := ctx.Value(taskLifecycleAuditPhaseKey{}).(taskLifecycleAuditPhase); ok {
+			if name := phase.label(); name != "" {
+				auditPhase = " audit_phase=" + name
+			}
+		}
+		log.Printf("store: GLOBAL lock held %s by %s%s route=%q execution_id=%q lock_wait=%s%s",
+			held.Round(time.Millisecond), caller, result, route, execution, wait.Round(time.Millisecond), auditPhase)
 	}
 	dispatchHoldLogThreshold = time.Second
 	logDispatchHold          = func(caller string, held time.Duration, err error) {

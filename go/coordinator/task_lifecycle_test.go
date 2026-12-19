@@ -5052,8 +5052,33 @@ func TestGlobalLockHoldLogging(t *testing.T) {
 		t.Fatalf("unexpected GLOBAL hold lines: %v", holds)
 	}
 
-	// Exercise the real raw route and operator path without slowing either down.
+	for _, line := range holds {
+		if strings.Contains(line, "audit_phase=") {
+			t.Fatalf("unrelated write acquired an audit phase: %s", line)
+		}
+	}
+
+	// A lifecycle phase keeps its name on the same log line even without a parent span.
 	globalHoldLogThreshold = 0
+	logged.Reset()
+	var phases [8]func(context.Context) error
+	noop := func(context.Context) error { return nil }
+	for i := range phases {
+		phases[i] = noop
+	}
+	phases[7] = func(phaseCtx context.Context) error {
+		return e.appStore.Write(phaseCtx, nil, []string{GLOBAL}, func(*Request) error { return nil })
+	}
+	if err := runTaskLifecycleAudit(ctx, noop, phases); err != nil {
+		t.Fatal(err)
+	}
+	auditLines := logged.String()
+	if strings.Count(auditLines, "store: GLOBAL lock held") != 1 ||
+		!strings.Contains(auditLines, want) || !strings.Contains(auditLines, " audit_phase=run-budgets") {
+		t.Errorf("expected one labelled audit hold with its original caller context, got %s", auditLines)
+	}
+
+	// Exercise the real raw route and operator path without slowing either down.
 	e.app.agentHubOrigin = "https://mcp.fleet.example"
 	logged.Reset()
 	resp, err := http.PostForm(e.server.URL+"/oauth/token", url.Values{
