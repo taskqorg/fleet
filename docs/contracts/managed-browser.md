@@ -38,6 +38,16 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   The adapter adds no header to mutations, redirected requests, or previews. Look up the ID in
   `telemetry_trace` for an [arrival check](../designs/fleet-telemetry.md#3-trace-context) or a
   completed server span. A missing observation leaves arrival unknown.
+- `emulate` takes `viewport` `desktop` (1440x900), `mobile` (390x844), `nav-open` (1176x506) or `2k` (2560x1440),
+  all CSS pixels at device scale 1, and `colorScheme`. Any other value or extra argument, including `zoom`, is refused
+  before dispatch and leaves the page open. `capture_matrix` frames stay desktop/mobile.
+  The viewport, `colorScheme` and reduced motion are session state: they apply to the next page and are reapplied
+  whenever the page or browser context is replaced, including a first navigation to a granted production URL after
+  `emulate` and every preview/production switch. Only the `close` tool clears them.
+- True Chromium page zoom (125%, 200%) is not supported. The pinned `chrome-headless-shell` ignores profile zoom
+  preferences (observed: viewport enlarged, `devicePixelRatio` 1), and CSS zoom, device-scale emulation and pinch are not
+  page zoom. A zoom check stays unverified until the pinned browser can apply real page zoom (for example a full
+  Chrome pin) under the same confinement.
 - Fleet's official designer can open a private scene built in its checkout through the managed browser without
   listening on a port. The executor verifies the run-scoped recipe and HTML. It opens a fresh credential-free
   Chromium process with OS network denial and serves only that document through browser interception.

@@ -10,6 +10,7 @@ const {chromium, errors} = require(cfg.module);
 const damOrigin = cfg.damVerification && cfg.production?.origin === 'https://revilio.com'
   ? cfg.production.origin : undefined;
 let browser, context, page, launched;
+const viewports = {desktop:{width:1440,height:900}, mobile:{width:390,height:844}, 'nav-open':{width:1176,height:506}, '2k':{width:2560,height:1440}};
 let activeScene;
 const timeout=cfg.timeoutMs || 60000;
 const problems = {
@@ -144,6 +145,7 @@ async function openScene(args, signal) {
   const current = await context.newPage();
   page = current;
   observePage(current);
+  await applyEmulation(current);
   await context.route('**/*', async route => {
     const request = route.request();
     if (request.url() !== scene.documentURL || request.method() !== 'GET' ||
@@ -234,6 +236,13 @@ function damResponseAllowed(kind, sessionId, event) {
 let control, primaryTarget, primarySession, profileDir, initialResolve, initialReject, closing, nextCommand = 0;
 let usedProduction = false;
 let productionContext = false;
+// Session settings from `emulate`: reapplied to every page this session opens, including after a preview/production context switch.
+let emulation;
+async function applyEmulation(current) {
+  if (!emulation) return;
+  await current.setViewportSize(viewports[emulation.viewport]);
+  await current.emulateMedia({colorScheme:emulation.colorScheme,reducedMotion:'reduce'});
+}
 let generationCheck, generationTimer;
 let requestOutcomes, requestOutcomeFrame;
 
@@ -598,6 +607,7 @@ async function open(production = false) {
   await context.routeWebSocket('**/*',socket=>{try {socket.close().catch(()=>failClosed());}catch {failClosed();}});
   page=context.pages()[0] || await context.newPage();
   observePage(page);
+  await applyEmulation(page);
 }
 function actionTool(name, description, properties, required) {
   return {
@@ -614,7 +624,7 @@ const tools = [
   actionTool('fill', 'Fill a unique input locator on the current page.', {selector:{type:'string'},value:{type:'string'}}, ['selector','value']),
   actionTool('press', 'Send a trusted Playwright key or chord such as Escape, ArrowDown, Space, Enter or Shift+Tab. Optionally focus a unique locator first.', {key:{type:'string'},selector:{type:'string'}}, ['key']),
   actionTool('drag', 'Perform a trusted pointer drag from a unique source locator to a unique target locator. Optional steps interpolate pointer movement (default 10).', {source:{type:'string'},target:{type:'string'},steps:{type:'integer',minimum:1}}, ['source','target']),
-  {name:'emulate',description:'Set Chromium layout and color scheme on the owned page, before or after navigating. Desktop is 1440x900, mobile is 390x844, both at device scale 1 with reduced motion.',inputSchema:{type:'object',properties:{viewport:{enum:['desktop','mobile']},colorScheme:{enum:['dark','light']}},required:['viewport','colorScheme'],additionalProperties:false}},
+  {name:'emulate',description:'Set Chromium layout and color scheme on the owned page, before or after navigating. Desktop is 1440x900, mobile is 390x844, nav-open is 1176x506, 2k is 2560x1440 CSS pixels, all at device scale 1 with reduced motion. Page zoom is not supported.',inputSchema:{type:'object',properties:{viewport:{enum:Object.keys(viewports)},colorScheme:{enum:['dark','light']}},required:['viewport','colorScheme'],additionalProperties:false}},
   {name:'screenshot',description:'Capture a granted loopback preview or opted-in HTTPS site as PNG. Pass a unique Playwright selector for an element. Use a fresh browser for previews after production. Returns a run-private path and dimensions for artifact_save. Site screenshots may contain personal data and stay in the current project.',inputSchema:{type:'object',properties:{selector:{type:'string',minLength:1}},additionalProperties:false}},
   {name:'close',description:'Close the owned browser and clean its temporary profile.',inputSchema:{type:'object',properties:{},additionalProperties:false}}
 ];
@@ -746,16 +756,18 @@ async function drag(current, {source, target, steps = 10}) {
 function textResult(value) {
   return {content:[{type:'text',text:JSON.stringify(value)}]};
 }
-async function emulate(args) {
+async function emulate(args, persist = true) {
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) throw new BrowserProblem('invalid', true);
   const {viewport, colorScheme} = args;
-  if ((viewport !== 'desktop' && viewport !== 'mobile') ||
+  if (typeof viewport !== 'string' || !Object.hasOwn(viewports, viewport) ||
       (colorScheme !== 'dark' && colorScheme !== 'light') ||
       Object.keys(args).length !== 2) throw new BrowserProblem('invalid', true);
   // Keep the current page's production or preview context when changing viewport.
   await prepareBrowser(productionContext && Boolean(page));
   const current = page;
   if(current.url()!=='about:blank') requireScopedPage(current);
-  const size = viewport === 'desktop' ? {width:1440,height:900} : {width:390,height:844};
+  const size = viewports[viewport];
+  if (persist) emulation = {viewport, colorScheme};
   await current.setViewportSize(size);
   await current.emulateMedia({colorScheme,reducedMotion:'reduce'});
   if(current !== page || current.url()!=='about:blank') requireScopedPage(current);
@@ -834,6 +846,13 @@ async function screenshot(current, args, signal, checkpoint, assert) {
   }
 }
 async function captureMatrix(args, signal, progress) {
+  try { return await captureMatrixFrames(args, signal, progress); }
+  finally {
+    // Frames apply their own settings to the live page; give the page back the session settings.
+    if (emulation && page && !page.isClosed?.()) await applyEmulation(page).catch(()=>{});
+  }
+}
+async function captureMatrixFrames(args, signal, progress) {
   const {candidateSha, dataSha256, frames} = args;
   if (Object.keys(args).length !== 3 ||
       typeof candidateSha !== 'string' || !/^[a-f0-9]{40}$/.test(candidateSha) ||
@@ -876,7 +895,8 @@ async function captureMatrix(args, signal, progress) {
     progress.index = index;
     try {
       signal.throwIfAborted();
-      await emulate({viewport:frame.viewport,colorScheme:frame.colorScheme});
+      // Matrix frames never overwrite the session settings.
+      await emulate({viewport:frame.viewport,colorScheme:frame.colorScheme},false);
       signal.throwIfAborted();
       const current = page;
       operation = 'navigate';
@@ -921,6 +941,7 @@ async function call(req, signal, progress = {}) {
   }
   if(name==='close') {
     requestOutcomes=undefined;
+    emulation=undefined;
     await close();
     if (damOrigin && (productionContext || !previews.size)) return textResult({closed:true});
     return {content:[{type:'text',text:'Browser closed'}]};

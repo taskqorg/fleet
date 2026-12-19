@@ -488,6 +488,34 @@ func TestProjectBrowserTrustedInput(t *testing.T) {
 			}
 		}
 	}
+	// Added verification sizes at device scale 1.
+	for _, c := range []struct {
+		viewport string
+		w, h     int
+	}{{"nav-open", 1176, 506}, {"2k", 2560, 1440}} {
+		call("emulate", M{"viewport": c.viewport, "colorScheme": "dark"}, false)
+		call("navigate", M{"url": preview.URL}, false)
+		var got struct {
+			Result struct{ Width, Height, Scale float64 }
+		}
+		evaluate(`({width:innerWidth,height:innerHeight,scale:devicePixelRatio})`, &got)
+		if got.Result.Width != float64(c.w) || got.Result.Height != float64(c.h) || got.Result.Scale != 1 {
+			t.Fatalf("%s: %+v", c.viewport, got.Result)
+		}
+		checkCapture(M{}, c.w, c.h)
+	}
+	// Rejected values, including zoom, flags and non-string presets, leave the healthy page open.
+	for _, bad := range []M{
+		{"viewport": "desktop", "colorScheme": "dark", "zoom": 200},
+		{"viewport": "desktop", "colorScheme": "dark", "zoom": nil},
+		{"viewport": []string{"nav-open"}, "colorScheme": "dark"},
+		{"viewport": M{"toString": nil}, "colorScheme": "dark"},
+		{"viewport": "3000x3000", "colorScheme": "dark"},
+		{"viewport": "desktop", "colorScheme": "dark", "flags": "--x"},
+	} {
+		call("emulate", bad, true)
+	}
+	call("evaluate", M{"expression": "innerWidth"}, false)
 	call("screenshot", M{"selector": "button"}, true)
 	call("screenshot", M{}, true) // The failed capture closed the scoped page.
 	call("navigate", M{"url": preview.URL}, false)
@@ -510,8 +538,8 @@ func TestProjectBrowserTrustedInput(t *testing.T) {
 	}
 	captures, err := os.ReadDir(captureDir)
 	noErr(t, err)
-	if len(captures) != 8 {
-		t.Fatalf("expected 8 successful captures and no files from failures, got %d", len(captures))
+	if len(captures) != 10 {
+		t.Fatalf("expected 10 successful captures and no files from failures, got %d", len(captures))
 	}
 	cleanupRun(root, "fixture")
 	if _, err := os.Stat(captureDir); !os.IsNotExist(err) {
@@ -584,4 +612,111 @@ func TestProjectBrowserProductionObservationFreshness(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Requirements: emulate settings are session state across managed preview/production context replacement.
+// Risks: a replacement page opening at default size or scheme.
+// The real-browser run needs the same runtime as TestProjectBrowserTrustedInput.
+func TestProjectBrowserEmulationAcrossContexts(t *testing.T) {
+	module, executable := os.Getenv("FLEET_PLAYWRIGHT_MODULE"), os.Getenv("FLEET_BROWSER_EXECUTABLE")
+	if module == "" && executable == "" {
+		t.Skip("requires the project-browser Playwright module and Chromium executable")
+	}
+	if !isFile(module) || !isFile(executable) {
+		t.Fatal("incomplete project-browser runtime")
+	}
+	page := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<title>fixture</title><body>fixture</body>")
+	}
+	production := httptest.NewServer(http.HandlerFunc(page))
+	defer production.Close()
+	preview := httptest.NewServer(http.HandlerFunc(page))
+	defer preview.Close()
+	root := t.TempDir()
+	captureDir := browserCaptureDir(root, "fixture")
+	noErr(t, os.MkdirAll(captureDir, 0o700))
+	// managed makes every preview/production switch replace the browser context.
+	cfg := M{"module": module, "executable": executable, "previewOrigins": []string{preview.URL}, "timeoutMs": 5000,
+		"captureDir": captureDir, "captureMatrix": true, "production": M{"origin": production.URL, "managed": true}}
+	t.Setenv("TMPDIR", runTempDir(root, "fixture"))
+	access, err := browserPipe(M{"clientId": "invented-access-id", "clientSecret": "invented-access-secret"})
+	noErr(t, err)
+	defer access.Close()
+	c := browserCommand(cfg, root, false)
+	c.ExtraFiles = []*os.File{access}
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := c.StdinPipe()
+	noErr(t, err)
+	stdout, err := c.StdoutPipe()
+	noErr(t, err)
+	noErr(t, c.Start())
+	timer := time.AfterFunc(45*time.Second, func() { _ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL) })
+	defer func() {
+		defer timer.Stop()
+		_ = stdin.Close()
+		if err := c.Wait(); err != nil {
+			t.Errorf("project-browser process: %v", err)
+		}
+	}()
+	encoder, decoder := json.NewEncoder(stdin), json.NewDecoder(stdout)
+	requestID := 0
+	call := func(name string, args M, wantError bool) M {
+		t.Helper()
+		requestID++
+		noErr(t, encoder.Encode(M{"jsonrpc": "2.0", "id": requestID, "method": "tools/call", "params": M{"name": name, "arguments": args}}))
+		var reply struct {
+			ID     int
+			Result M
+			Error  *struct{ Message string }
+		}
+		noErr(t, decoder.Decode(&reply))
+		if (reply.Error != nil) != wantError {
+			t.Fatalf("%s: failed = %v, want %v", name, reply.Error != nil, wantError)
+		}
+		return reply.Result
+	}
+	check := func(where string, w, h float64, dark bool) {
+		t.Helper()
+		var got struct {
+			Result struct {
+				Width, Height, Scale float64
+				Dark, Reduced        bool
+			}
+		}
+		content := call("evaluate", M{"expression": `({width:innerWidth,height:innerHeight,scale:devicePixelRatio,
+			dark:matchMedia('(prefers-color-scheme: dark)').matches,
+			reduced:matchMedia('(prefers-reduced-motion: reduce)').matches})`}, false)["content"].([]any)[0].(map[string]any)["text"].(string)
+		noErr(t, json.Unmarshal([]byte(content), &got))
+		if r := got.Result; r.Width != w || r.Height != h || r.Scale != 1 || r.Dark != dark || !r.Reduced {
+			t.Fatalf("%s: %+v, want %vx%v dark=%v", where, r, w, h, dark)
+		}
+	}
+	// Temporary matrix frames on the reused page never leak into ordinary preview navigation,
+	// whether the frame is captured or stops on a false assertion.
+	call("emulate", M{"viewport": "nav-open", "colorScheme": "light"}, false)
+	for i, assert := range []string{"true", "false"} {
+		sha := strings.Repeat(string(rune('a'+i)), 40)
+		call("capture_matrix", M{"candidateSha": sha, "dataSha256": strings.Repeat("0", 64), "frames": []M{{
+			"url": preview.URL, "viewport": "mobile", "colorScheme": "dark", "assertExpr": assert, "capture": M{},
+		}}}, false)
+		call("navigate", M{"url": preview.URL}, false)
+		check("after matrix assert="+assert, 1176, 506, false)
+	}
+	for _, c := range []struct {
+		viewport, scheme string
+		w, h             float64
+	}{{"nav-open", "light", 1176, 506}, {"2k", "dark", 2560, 1440}} {
+		call("close", M{}, false)
+		call("emulate", M{"viewport": c.viewport, "colorScheme": c.scheme}, false)
+		for _, url := range []string{production.URL, preview.URL, production.URL} {
+			call("navigate", M{"url": url}, false)
+			check(c.viewport+" "+c.scheme+" on "+url, c.w, c.h, c.scheme == "dark")
+		}
+	}
+	// Rejected values leave the session settings intact. Matrix frames use emulate(…, false) and never persist (not run here).
+	call("emulate", M{"viewport": "desktop", "colorScheme": "dark", "zoom": 200}, true)
+	call("navigate", M{"url": preview.URL}, false)
+	check("after rejected emulate", 2560, 1440, true)
+	call("close", M{}, false)
 }
