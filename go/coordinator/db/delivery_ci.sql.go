@@ -597,20 +597,47 @@ func (q *Queries) DeliveryQuestionPublication(ctx context.Context, arg DeliveryQ
 }
 
 const deliveryRecoveryLast = `-- name: DeliveryRecoveryLast :one
-SELECT value FROM audit_log
-WHERE target = $1::text AND field = 'delivery-recovery-admission'
- AND value->>'change' = $2::text AND value->>'fingerprint' = $3::text
-ORDER BY seq DESC LIMIT 1
+WITH head_admission AS MATERIALIZED (
+ SELECT value FROM audit_log
+ WHERE nullif($1::text, '') IS NOT NULL
+  AND target = $2::text AND field = 'delivery-recovery-admission'
+  AND project_id = $3::text
+  AND lower(value->>'change') = lower($4::text)
+  AND value->>'githubFailedHead' = $1::text
+  AND coalesce(value->>'executionId', '') <> ''
+ ORDER BY seq DESC LIMIT 1
+)
+SELECT value FROM head_admission
+UNION ALL
+(
+ SELECT value FROM audit_log
+ WHERE NOT EXISTS (SELECT 1 FROM head_admission)
+  AND target = $2::text AND field = 'delivery-recovery-admission'
+  AND value->>'change' = $4::text AND value->>'fingerprint' = $5::text
+  AND ($1::text = ''
+       OR (project_id = $3::text AND coalesce(value->>'githubFailedHead', '') = ''))
+ ORDER BY seq DESC LIMIT 1
+)
 `
 
 type DeliveryRecoveryLastParams struct {
-	TaskTarget  string
-	Change      string
-	Fingerprint string
+	GithubFailedHead string
+	TaskTarget       string
+	ProjectID        string
+	Change           string
+	Fingerprint      string
 }
 
+// The exact current head takes priority over an ambiguous legacy diagnostic.
+// Each probe selects its latest match independently. Skip the fallback scan on a head hit.
 func (q *Queries) DeliveryRecoveryLast(ctx context.Context, arg DeliveryRecoveryLastParams) ([]byte, error) {
-	row := q.db.QueryRow(ctx, deliveryRecoveryLast, arg.TaskTarget, arg.Change, arg.Fingerprint)
+	row := q.db.QueryRow(ctx, deliveryRecoveryLast,
+		arg.GithubFailedHead,
+		arg.TaskTarget,
+		arg.ProjectID,
+		arg.Change,
+		arg.Fingerprint,
+	)
 	var value []byte
 	err := row.Scan(&value)
 	return value, err

@@ -66,6 +66,7 @@ type deliveryRecoveryAdmission struct {
 	Fingerprint           string               `json:"fingerprint"`
 	Rung                  deliveryRecoveryRung `json:"rung"`
 	ExecutionID           string               `json:"executionId"`
+	GitHubFailedHead      string               `json:"githubFailedHead,omitempty"`
 	GitLabPipelineOutcome string               `json:"gitLabPipelineOutcome,omitempty"`
 	// The lost (unknown:abandoned) run this turn continues, and whether its host had stopped polling.
 	LostWriter      string `json:"lostWriter,omitempty"`
@@ -743,13 +744,25 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 	}
 	var previous deliveryRecoveryAdmission
-	raw, err := q.db().DeliveryRecoveryLast(q.ctx(), db.DeliveryRecoveryLastParams{TaskTarget: "task:" + id, Change: key, Fingerprint: fingerprint})
+	var githubFailedHead string
+	if work.code == deliveryCheckFailed && project == "fleet" && projectpublisher.Required(target.ref) &&
+		w.BaseBranch == "main" && contract.ValidPublishingSHA(o.head) {
+		// A ready GitHub PR head gets one automatic CI wake, independent of the diagnostic or workflow run.
+		githubFailedHead = o.head
+	}
+	raw, err := q.db().DeliveryRecoveryLast(q.ctx(), db.DeliveryRecoveryLastParams{
+		TaskTarget: "task:" + id, ProjectID: project, Change: key, Fingerprint: fingerprint, GithubFailedHead: githubFailedHead,
+	})
 	if err == nil {
 		if err := json.Unmarshal(raw, &previous); err != nil {
 			return err
 		}
-		if work.code == deliveryCheckFailed && o.failedJob.id > 0 && o.failedJob.run > 0 && previous.ExecutionID != "" {
+		if work.code == deliveryCheckFailed && o.failedJob.id > 0 && o.failedJob.run > 0 &&
+			previous.Fingerprint == fingerprint && previous.ExecutionID != "" {
 			return skip("failed-ci-run-already-admitted")
+		}
+		if githubFailedHead != "" && previous.GitHubFailedHead == githubFailedHead && previous.ExecutionID != "" {
+			return skip("failed-ci-head-already-admitted")
 		}
 	} else if errors.Is(err, pgx.ErrNoRows) {
 		if work.code == deliveryRebase {
@@ -836,7 +849,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			}
 			continue
 		}
-		admission := deliveryRecoveryAdmission{Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID}
+		admission := deliveryRecoveryAdmission{
+			Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID, GitHubFailedHead: githubFailedHead,
+		}
 		if work.code == deliveryCheckFailed {
 			switch {
 			case o.failedGitLabPipeline > 0:
