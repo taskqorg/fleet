@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, lstatSync, readlinkSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -130,7 +130,7 @@ function world() {
   for (const d of ['state/renderer', 'opt', 'golden', 'base/releases', 'bin', 'etc', 'verifier', 'units', 'stubs', 'runtime', 'tmp', 'render-state/work'])
     mkdirSync(p(d), { recursive: true });
   writeFileSync(p('key.pem'), publicKey.export({ type: 'spki', format: 'pem' }));
-  writeFileSync(p('bios.bin'), 'seabios'); writeFileSync(p('runtime.json'), JSON.stringify(runtime)); writeFileSync(p('runtime/x'), 'rt');
+  writeFileSync(p('bios.bin'), 'seabios'); writeFileSync(p('runtime/runtime.json'), JSON.stringify(runtime)); writeFileSync(p('runtime/x'), 'rt');
   const stub = (name, body) => writeFileSync(p('stubs', name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   // Each systemctl call is logged with the drain and job markers, the installed pin version and the `current` target.
   // The broker is active; a job marked in its state ends after the number of status checks in job-ends-after.
@@ -148,11 +148,28 @@ fi
 exit 0`);
   stub('id', 'echo 0');
   stub('timeout', 'shift; exec "$@"');
-  stub('genisoimage', 'while [ "$1" != -output ]; do shift; done; : > "$2"');
-  stub('qemu-img', '[ "$1" = convert ] && cp "$4" "$5"; [ "$1" = create ] && for a; do last=$a; done && echo base > "$last"; exit 0');
-  // The guest provisions the golden: it writes the console line, and the overlay names the release it holds.
-  stub('qemu-system-x86_64', `echo "$*" >> "${p('qemu.log')}"; [ -e "${p('fail-qemu')}" ] && exit 1
-for a; do case "$a" in file:*) echo GOLDEN-PROVISIONED-OK > "\${a#file:}";; file=*overlay*) f=\${a#file=}; echo "golden built $(date +%s%N)" > "\${f%%,*}";; esac; done`);
+  // A golden image is a file holding the path of its fake root tree; qemu-nbd and mount hand that tree to the build.
+  const seed = t => { mkdirSync(join(t, 'etc/cloud'), { recursive: true }); mkdirSync(join(t, 'usr'), { recursive: true }); mkdirSync(join(t, 'opt/fleet-design-runtime'), { recursive: true });
+    writeFileSync(join(t, 'etc/passwd'), 'root:x:0:0::/root:/bin/sh\n'); writeFileSync(join(t, 'etc/group'), 'root:x:0:\n');
+    writeFileSync(join(t, 'etc/cloud/cloud-init.disabled'), ''); writeFileSync(join(t, 'opt/fleet-design-runtime/runtime.json'), JSON.stringify(runtime)); return t; };
+  const image = (file, tree = seed(mkdtempSync(p('trees', 'g')))) => writeFileSync(file, tree);
+  mkdirSync(p('trees'));
+  stub('qemu-img', `if [ "$1" = convert ]; then cp "$4" "$5"; exit 0; fi
+[ "$1" = create ] || exit 0
+while [ $# -gt 0 ]; do [ "$1" = -b ] && src=$2; last=$1; shift; done
+t=$(mktemp -d "${p('trees')}/o.XXXXXX"); cp -a "$(cat "$src")/." "$t"; printf %s "$t" > "$last"`);
+  stub('qemu-nbd', `[ -e "${p('fail-nbd')}" ] && exit 1
+case "$1" in --connect=*) for a; do img=$a; done; printf %s "$img" > "${p('nbd.img')}"; echo "$*" >> "${p('nbd.log')}";; esac`);
+  stub('mount', `for a; do mp=$a; done; touch "${p('mounted')}"; t="$(cat "$(cat "${p('nbd.img')}")")"; [ -d "$t" ] || t="${p('seed')}"; cp -a "$t/." "$mp"`);
+  stub('umount', `rm -f "${p('mounted')}"; t=$(cat "$(cat "${p('nbd.img')}")"); [ -d "$t" ] || exit 0; rm -rf "$t"; mkdir "$t"; cp -a "$1/." "$t"`);
+  stub('mountpoint', `[ -e "${p('mounted')}" ]`);
+  stub('modprobe', 'exit 0'); stub('udevadm', 'exit 0');
+  // The shadow tools: groupadd and useradd refuse an existing id the way the real ones do.
+  stub('groupadd', `echo "groupadd $*" >> "${p('accounts.log')}"; o=; while [ $# -gt 0 ]; do case "$1" in --root) r=$2; shift;; -o) o=1;; esac; n=$1; shift; done
+[ -z "$o" ] && grep -q ':990:' "$r/etc/group" && exit 4; echo "$n:x:990:" >> "$r/etc/group"`);
+  stub('useradd', `echo "useradd $*" >> "${p('accounts.log')}"; while [ $# -gt 0 ]; do case "$1" in --root) r=$2; shift;; esac; n=$1; shift; done
+grep -q "^$n:" "$r/etc/passwd" && exit 9; echo "$n:x:990:990::/:/usr/sbin/nologin" >> "$r/etc/passwd"`);
+  seed(p('seed')); image(p('base.qcow2'));
   const releases = {};
   const release = (version, n, { drop, marker } = {}) => {
     const build = p('build' + n), dv = join(build, 'deploy/design-verifier');
@@ -181,7 +198,7 @@ for a; do case "$a" in file:*) echo GOLDEN-PROVISIONED-OK > "\${a#file:}";; file
     FLEET_VERIFIER_BASE: p('base'), SYSTEMD_DIR: p('units'), ETC_RENDER: p('etc'), RENDER_BIN: p('bin'), VERIFIER_ETC: p('verifier'), RELEASE_KEY_FILE: p('key.pem'),
     STATE: p('state'), BIOS: p('bios.bin'), RENDER_OPT: p('opt'), GOLDEN_DIR: p('golden/cache'), RUNTIME_DIR: p('runtime'),
     RENDER_STATE: p('render-state'), REPIN_LOCK: p('repin.lock'), HASH_CACHE: p('cache/hashes.json'), DRAIN_WAIT: '30',
-    PIN_PATHS: `--runtime ${p('runtime.json')} --key ${p('key.pem')}` };
+    PIN_PATHS: `--key ${p('key.pem')}` };
   for (const k of ['REPIN_HANDOFF', 'CLIENT_UID', 'PUBLIC_KEY', 'BASE_IMAGE', 'BASE_ARTIFACT']) delete env[k];
   // The documented command: /opt/fleet-design-verifier/current/deploy/design-verifier/repin.sh
   const documented = p('base/current/deploy/design-verifier/repin.sh');
@@ -220,9 +237,9 @@ test('the documented command re-pins old -> new as one transaction: pin files la
   assert.match(readFileSync(w.p('units/fleet-design-repin.timer'), 'utf8'), /^OnUnitActiveSec=/m);
   assert.ok(existsSync(w.p('base/current/deploy/design-verifier/repin.sh')));
   { const r = w.repin('--check'); assert.equal(r.status, 0, r.stderr); }
-  // (f) the golden was built into a directory that did not exist, on the broker's SeaBIOS and machine.
+  // (f) the golden was built into a directory that did not exist, from the previous golden.
   assert.ok(existsSync(w.p('golden/cache/1.261216.0.qcow2')));
-  assert.match(readFileSync(w.p('qemu.log'), 'utf8'), new RegExp(`-machine pc,accel=kvm -bios ${w.p('bios.bin')} `));
+  assert.match(readFileSync(w.p('nbd.log'), 'utf8'), /--connect=\/dev\/nbd\d+ /);
 
   // The next release: the old pin is drift until re-pinned; the old release's command hands off to the new scripts.
   w.deploy('1.261217.0');
@@ -240,13 +257,13 @@ test('the documented command re-pins old -> new as one transaction: pin files la
   // A failed golden build: everything is staged first, so the old broker files, launch.json, golden and `current` stay.
   rmSync(w.p('golden/cache/1.261217.0.qcow2'), { force: true });
   const old = w.live();
-  w.touch('fail-qemu');
+  w.touch('fail-nbd');
   assert.notEqual(w.repin().status, 0);
   assert.deepEqual(w.live(), old, 'a failed build changes nothing the broker, verifier or coordinator reads');
   assert.equal(w.current(), w.p('base/releases/v1.261216.0'));
   assert.equal(existsSync(w.p('render-state/repin-drain')), false, 'the broker was never drained for a failed build');
   assert.equal(w.repin('--check').status, 1);
-  w.rm('fail-qemu');
+  w.rm('fail-nbd');
   // A failing verifier restart after the pin is written is drift too.
   w.touch('fail-restart');
   assert.notEqual(w.repin().status, 0);
@@ -271,6 +288,24 @@ test('the documented command re-pins old -> new as one transaction: pin files la
   assert.equal(w.repin('--check').status, 1);
   assert.equal(w.repin().status, 0);
   assert.equal(w.repin('--check').status, 0);
+});
+
+test('a cold --check keeps the installed cache untouched and removes scratch', () => {
+  const w = world();
+  w.release('1.261216.0', 1); w.deploy('1.261216.0');
+  assert.equal(w.run(w.extract('1.261216.0')).status, 0);
+  const warm = readFileSync(w.p('cache/hashes.json'), 'utf8');
+  const nbdBefore = readFileSync(w.p('nbd.log'), 'utf8');
+  assert.equal(w.repin('--check').status, 0);
+  assert.equal(readFileSync(w.p('nbd.log'), 'utf8'), nbdBefore, 'warm check must reuse the runtime without mounting');
+  assert.equal(readFileSync(w.p('cache/hashes.json'), 'utf8'), warm, 'checking must not update an existing cache');
+  rmSync(w.p('cache'), { recursive: true, force: true });
+  const before = w.pinFiles();
+  const r = w.repin('--check');
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(existsSync(w.p('cache')), false, 'checking must not populate the installed cache');
+  assert.deepEqual(w.pinFiles(), before);
+  assert.deepEqual(readdirSync(w.p('tmp')).filter(name => name.startsWith('repin-check.')), [], 'checking must remove its scratch');
 });
 
 test('two consecutive releases re-pin with no repin.env change: the base comes from each signed release', () => {
@@ -474,9 +509,9 @@ test('the re-pin and golden build run without jq, and a missing tool is named', 
     assert.doesNotMatch(r.stderr, /no signed stage/);
   }
   const r = spawnSync('sh', [new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url).pathname, w.releases['1.261217.0'].stage,
-    w.p('base.qcow2'), w.p('golden/x.qcow2')], { encoding: 'utf8', env: pathWithout(w.env, 'genisoimage') });
+    w.p('base.qcow2'), w.p('golden/x.qcow2')], { encoding: 'utf8', env: pathWithout(w.env, 'qemu-img') });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /needs genisoimage, which is not on PATH/);
+  assert.match(r.stderr, /needs qemu-img, which is not on PATH/);
 });
 
 test('the first re-pin over a hand pin keeps the hand-pinned release as the previous one', () => {
@@ -546,27 +581,299 @@ test('the signed-script handoff fails loudly and never falls back to the install
   }
 });
 
-test('build-golden.sh creates its output directory and boots the broker firmware by default', () => {
+test('repin.sh boots the broker firmware by default; build-golden.sh boots nothing and creates its output directory', () => {
   const broker = readFileSync(new URL('../../deploy/design-verifier/vm-broker.py', import.meta.url), 'utf8');
   const firmware = broker.match(/^BIOS = '([^']+)'$/m)[1];
-  for (const sh of ['repin.sh', 'build-golden.sh']) {
-    const source = readFileSync(new URL(`../../deploy/design-verifier/${sh}`, import.meta.url), 'utf8');
-    assert.ok(source.includes(`bios=\${BIOS:-${firmware}}`), `${sh} defaults to the broker's firmware ${firmware}`);
-  }
-  assert.match(broker, /'-machine', 'pc,accel=kvm'/);
+  const source = readFileSync(new URL('../../deploy/design-verifier/repin.sh', import.meta.url), 'utf8');
+  assert.ok(source.includes(`bios=\${BIOS:-${firmware}}`), `repin.sh defaults to the broker's firmware ${firmware}`);
+  const builder = readFileSync(new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url), 'utf8');
+  assert.doesNotMatch(builder.replace(/^#.*$/gm, ''), /qemu-system|cloud-init|genisoimage|curl|wget/);
   const w = world();
   w.release('1.261216.0', 1);
-  const env = { ...w.env }; delete env.BIOS;
   const out = w.p('golden/new/dir/1.261216.0.qcow2');
-  const r = spawnSync('sh', [new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url).pathname, w.releases['1.261216.0'].stage, w.p('base.qcow2'), out], { encoding: 'utf8', env });
+  const r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, w.p('base.qcow2'), out], { encoding: 'utf8', env: w.env });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(out));
-  assert.match(readFileSync(w.p('qemu.log'), 'utf8'), new RegExp(`-machine pc,accel=kvm -bios ${firmware} `));
-  // A guest that never reports provisioning publishes nothing.
-  w.touch('fail-qemu');
+  // A build that cannot attach the image publishes nothing.
+  w.touch('fail-nbd');
   const failed = w.p('golden/other/1.261216.0.qcow2');
-  assert.notEqual(spawnSync('sh', [new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url).pathname, w.releases['1.261216.0'].stage, w.p('base.qcow2'), failed], { env }).status, 0);
+  assert.notEqual(spawnSync('sh', [build, w.releases['1.261216.0'].stage, w.p('base.qcow2'), failed], { env: w.env }).status, 0);
   assert.equal(existsSync(failed), false);
+});
+
+const build = new URL('../../deploy/design-verifier/build-golden.sh', import.meta.url).pathname;
+
+test('the golden is built from a previous golden with cloud-init disabled and the worker group already there; the build is repeatable', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const prev = seed0(w);
+  const run = out => spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, out], { encoding: 'utf8', env: w.env });
+  const tree = file => readFileSync(file, 'utf8');
+  let r = run(w.p('golden/a.qcow2'));
+  assert.equal(r.status, 0, r.stderr);
+  const t = tree(w.p('golden/a.qcow2'));
+  assert.ok(existsSync(join(t, 'etc/cloud/cloud-init.disabled')), 'cloud-init stays disabled: it is never needed');
+  assert.equal(readlinkSync(join(t, 'opt/fleet-design-verifier/current')), '/opt/fleet-design-verifier/releases/v1.261216.0');
+  assert.ok(lstatSync(join(t, 'etc/systemd/system/multi-user.target.wants/fleet-design-vm-guest.service')).isSymbolicLink());
+  assert.ok(existsSync(join(t, 'etc/systemd/system/fleet-design-vm-worker.socket')));
+  assert.equal(existsSync(w.p('accounts.log')), false, 'the existing gid 990 user is left alone: no groupadd, no useradd');
+  assert.equal(readFileSync(join(t, 'etc/group'), 'utf8').match(/fleet-render-worker/g).length, 1);
+  // The previous golden is untouched, and building again over the result (an older release inside) works.
+  assert.equal(existsSync(join(tree(prev.image), 'opt/fleet-design-verifier')), false);
+  w.release('1.261217.0', 2);
+  r = spawnSync('sh', [build, w.releases['1.261217.0'].stage, w.p('golden/a.qcow2'), w.p('golden/b.qcow2')], { encoding: 'utf8', env: w.env });
+  assert.equal(r.status, 0, r.stderr);
+  const u = tree(w.p('golden/b.qcow2'));
+  assert.deepEqual(readdirSync(join(u, 'opt/fleet-design-verifier/releases')), ['v1.261217.0'], 'the older release is replaced');
+  // A guest without the worker user gets it created once.
+  const bare = seed0(w, { account: false });
+  r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, bare.image, w.p('golden/c.qcow2')], { encoding: 'utf8', env: w.env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(w.p('accounts.log'), 'utf8'), /groupadd .*-g 990 fleet-render-worker\nuseradd .*-u 990/);
+});
+
+// A previous golden: cloud-init disabled, and (by default) the worker group and user already present at gid 990.
+function seed0(w, { account = true } = {}) {
+  const t = mkdtempSync(w.p('trees', 'p'));
+  mkdirSync(join(t, 'etc/cloud'), { recursive: true }); mkdirSync(join(t, 'usr')); mkdirSync(join(t, 'opt/fleet-design-runtime'), { recursive: true });
+  writeFileSync(join(t, 'etc/cloud/cloud-init.disabled'), ''); writeFileSync(join(t, 'opt/fleet-design-runtime/runtime.json'), JSON.stringify(runtime));
+  writeFileSync(join(t, 'etc/passwd'), 'root:x:0:0::/root:/bin/sh\n' + (account ? 'fleet-render-worker:x:990:990::/:/usr/sbin/nologin\n' : ''));
+  writeFileSync(join(t, 'etc/group'), 'root:x:0:\n' + (account ? 'fleet-render-worker:x:990:\n' : ''));
+  const image = w.p('prev-' + t.split('/').pop() + '.qcow2'); writeFileSync(image, t);
+  return { image, tree: t };
+}
+
+test('a golden without a renderer runtime is named with its path, and the runtime of the golden itself is used when no renderer is installed', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const prev = seed0(w);
+  rmSync(join(prev.tree, 'opt/fleet-design-runtime/runtime.json'));
+  const env0 = { ...w.env }; delete env0.RUNTIME_DIR;
+  let r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, w.p('golden/a.qcow2')], { encoding: 'utf8', env: env0 });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /missing .*\/opt\/fleet-design-runtime\/runtime\.json in /);
+  assert.equal(existsSync(w.p('golden/a.qcow2')), false);
+  // repin.sh: no installed renderer and no runtime in the golden names both paths before anything is built.
+  // repin.env without BASE_IMAGE: the previous golden, the one the broker opens, is the base.
+  writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1001\nPUBLIC_KEY=${'e'.repeat(64)}\n`);
+  const env = { ...w.env, RUNTIME_DIR: w.p('no-renderer') };
+  writeFileSync(w.p('opt/image.qcow2'), prev.tree);
+  w.deploy('1.261216.0');
+  r = spawnSync('sh', [w.extract('1.261216.0')], { encoding: 'utf8', env });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /no renderer runtime\.json: not at \/opt\/fleet-design-runtime\/runtime\.json inside golden .*and not at .*no-renderer\/runtime\.json/);
+  assert.equal(existsSync(w.p('golden/cache/1.261216.0.qcow2')), false, 'nothing was built');
+  // An installed renderer supplies the runtime itself: a base without one is not a reason to stop.
+  { const r2 = spawnSync('sh', [w.p('base/releases/v1.261216.0/deploy/design-verifier/repin.sh')], { encoding: 'utf8', env: { ...env, RUNTIME_DIR: w.p('runtime') } });
+    assert.equal(r2.status, 0, r2.stderr); assert.equal(w.pinned(), '1.261216.0');
+    rmSync(w.p('golden/cache/1.261216.0.qcow2')); rmSync(w.p('etc/repinned')); rmSync(w.p('etc/repin-previous'), { force: true }); }
+  // With the runtime inside the golden, the whole re-pin runs without any installed renderer, and --check agrees.
+  writeFileSync(join(prev.tree, 'opt/fleet-design-runtime/runtime.json'), JSON.stringify(runtime));
+  r = spawnSync('sh', [w.p('base/releases/v1.261216.0/deploy/design-verifier/repin.sh')], { encoding: 'utf8', env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(spawnSync('sh', [w.p('base/current/deploy/design-verifier/repin.sh'), '--check'], { encoding: 'utf8', env }).status, 0);
+  assert.equal(w.pinned(), '1.261216.0');
+});
+
+test('a cached golden without a runtime names its own path first, whatever renderer is installed', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const prev = seed0(w);
+  rmSync(join(prev.tree, 'opt/fleet-design-runtime/runtime.json'));
+  mkdirSync(w.p('golden/cache'), { recursive: true });
+  writeFileSync(w.p('golden/cache/1.261216.0.qcow2'), prev.tree);
+  w.deploy('1.261216.0');
+  const r = spawnSync('sh', [w.extract('1.261216.0')], { encoding: 'utf8', env: w.env });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /not at \/opt\/fleet-design-runtime\/runtime\.json inside golden .*installed renderer at .*only replaces it when a golden is built/);
+  assert.doesNotMatch(r.stderr, /and not at/, 'a valid installed renderer is not reported missing');
+});
+
+test('guest paths: links resolve as bytes inside the guest, the build checks the runtime the same way, /root is never a link, PIN_PATHS never replaces the measured files', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const stage = w.releases['1.261216.0'].stage;
+  const extract = (image, dest) => spawnSync('sh', [build, '--extract', image, '/opt/fleet-design-runtime/runtime.json', dest], { encoding: 'utf8', env: w.env });
+  // F4: a link to a name that is not UTF-8 reads that file, not the one with the replacement character.
+  const a = seed0(w), d = join(a.tree, 'opt/fleet-design-runtime');
+  writeFileSync(Buffer.concat([Buffer.from(d + '/'), Buffer.from([0x72, 0xff])]), 'right'); writeFileSync(join(d, 'r\ufffd'), 'wrong');
+  rmSync(join(d, 'runtime.json')); symlinkSync(Buffer.from([0x72, 0xff]), join(d, 'runtime.json'));
+  const out = w.p('bytes.json');
+  const r = extract(a.image, out);
+  assert.equal(r.status, 0, r.stderr); assert.equal(readFileSync(out, 'utf8'), 'right');
+  // F2: a build with no installed renderer follows the base's absolute runtime link inside the guest, never on the host.
+  const env0 = { ...w.env }; delete env0.RUNTIME_DIR;
+  const viaGuest = seed0(w), gd = join(viaGuest.tree, 'opt/fleet-design-runtime');
+  writeFileSync(join(gd, 'manifest.json'), JSON.stringify(runtime)); rmSync(join(gd, 'runtime.json')); symlinkSync('/opt/fleet-design-runtime/manifest.json', join(gd, 'runtime.json'));
+  assert.equal(spawnSync('sh', [build, stage, viaGuest.image, w.p('golden/guest.qcow2')], { encoding: 'utf8', env: env0 }).status, 0);
+  const viaHost = seed0(w), hd = join(viaHost.tree, 'opt/fleet-design-runtime');
+  writeFileSync(w.p('host-only.json'), JSON.stringify(runtime)); rmSync(join(hd, 'runtime.json')); symlinkSync(w.p('host-only.json'), join(hd, 'runtime.json'));
+  const hostOut = w.p('golden/host.qcow2');
+  assert.notEqual(spawnSync('sh', [build, stage, viaHost.image, hostOut], { encoding: 'utf8', env: env0 }).status, 0);
+  assert.equal(existsSync(hostOut), false);
+  // F3: a /root entry that is a link to a host directory is never the guest root.
+  const hostRoot = w.p('host-root'); mkdirSync(join(hostRoot, 'etc'), { recursive: true }); mkdirSync(join(hostRoot, 'usr'), { recursive: true });
+  mkdirSync(join(hostRoot, 'opt/fleet-design-runtime'), { recursive: true });
+  writeFileSync(join(hostRoot, 'etc/passwd'), ''); writeFileSync(join(hostRoot, 'opt/fleet-design-runtime/runtime.json'), 'host');
+  const linked = mkdtempSync(w.p('trees', 'l')); symlinkSync(hostRoot, join(linked, 'root'));
+  const li = w.p('linked.qcow2'); writeFileSync(li, linked);
+  const x = extract(li, w.p('linked.json'));
+  assert.notEqual(x.status, 0); assert.match(x.stderr, /no root filesystem/); assert.equal(existsSync(w.p('linked.json')), false);
+  // F1: stale PIN_PATHS naming another runtime or golden cannot replace the measured ones.
+  const other = w.p('other-runtime.json'); writeFileSync(other, JSON.stringify({ ...runtime, fontSha256: 'f'.repeat(64) }));
+  w.env.PIN_PATHS = `--key ${w.p('key.pem')} --runtime ${other} --golden ${w.p('base.qcow2')}`;
+  w.deploy('1.261216.0'); writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  const p = w.run(w.extract('1.261216.0'));
+  assert.equal(p.status, 0, p.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(w.p('etc/capture-installation.json'))).runtime, runtime);
+});
+
+test('inherited CLIENT_UID, PUBLIC_KEY and BASE_IMAGE never stand in for repin.env', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  w.deploy('1.261216.0');
+  writeFileSync(w.p('etc/repin.env'), '');
+  const env = { ...w.env, CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64), BASE_IMAGE: w.p('base.qcow2') };
+  const script = w.extract('1.261216.0');
+  let r = spawnSync('sh', [script], { encoding: 'utf8', env });
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /CLIENT_UID/);
+  rmSync(w.p('etc/repin.env'));
+  r = spawnSync('sh', [script, '--check'], { encoding: 'utf8', env });
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /CLIENT_UID/);
+  // BASE_IMAGE from the environment does not override the default base (the golden the broker opens).
+  writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1001\nPUBLIC_KEY=${'e'.repeat(64)}\n`);
+  writeFileSync(w.p('opt/image.qcow2'), seed0(w).tree);
+  r = spawnSync('sh', [script], { encoding: 'utf8', env: { ...env, BASE_IMAGE: w.p('gone.qcow2'), RUNTIME_DIR: w.p('no-renderer') } });
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('a cached golden needs no base image and no installed renderer', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const prev = seed0(w);
+  const cached = w.p('golden/cache/1.261216.0.qcow2');
+  mkdirSync(w.p('golden/cache'), { recursive: true });
+  assert.equal(spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, cached], { env: w.env }).status, 0);
+  writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1001\nPUBLIC_KEY=${'e'.repeat(64)}\nBASE_IMAGE=${w.p('gone.qcow2')}\n`);
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  w.deploy('1.261216.0');
+  const r = spawnSync('sh', [w.extract('1.261216.0')], { encoding: 'utf8', env: { ...w.env, RUNTIME_DIR: w.p('no-renderer') } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(w.pinned(), '1.261216.0');
+});
+
+test('repin.sh --check-env accepts the values of the hand pin and names every wrong one', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const script = new URL('../../deploy/design-verifier/repin.sh', import.meta.url).pathname;
+  const check = env => spawnSync('sh', [script, '--check-env'], { encoding: 'utf8', env: { ...w.env, ...env } });
+  // No hand pin to compare with: never valid. A missing file is never valid, whatever the environment holds.
+  let r = check({}); assert.equal(r.status, 1); assert.match(r.stderr, /capture\.json not found/);
+  rmSync(w.p('etc/repin.env'));
+  r = check({ CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64) }); assert.equal(r.status, 1); assert.match(r.stderr, /missing or unreadable/);
+  writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1001\nPUBLIC_KEY=${'e'.repeat(64)}\n`);
+  // The hand pin: capture.json carries the CLIENT_UID and PUBLIC_KEY the env must repeat.
+  writeFileSync(w.p('bin/capture.json'), JSON.stringify({ clientUid: 1001, publicKey: 'e'.repeat(64) }));
+  r = check({}); assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /repin\.env is valid/);
+  // Values inherited from the environment never stand in for the file.
+  writeFileSync(w.p('etc/repin.env'), '');
+  r = check({ CLIENT_UID: '1001', PUBLIC_KEY: 'e'.repeat(64) }); assert.equal(r.status, 1); assert.match(r.stderr, /CLIENT_UID must be/);
+  writeFileSync(w.p('etc/repin.env'), `CLIENT_UID=1002\nPUBLIC_KEY=${'f'.repeat(64)}\nBASE_IMAGE=${w.p('missing.qcow2')}\n`);
+  r = check({});
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /CLIENT_UID 1002 differs from clientUid 1001/);
+  assert.match(r.stderr, /PUBLIC_KEY differs/);
+  assert.match(r.stderr, /BASE_IMAGE .*missing\.qcow2 does not exist/);
+  writeFileSync(w.p('etc/repin.env'), 'CLIENT_UID=abc\nPUBLIC_KEY=xyz\n');
+  r = check({});
+  assert.match(r.stderr, /CLIENT_UID must be a positive integer/);
+  assert.match(r.stderr, /PUBLIC_KEY must be 64 lowercase hex/);
+});
+
+test('gid 990 under another name does not fail the build; a failed provisioning step fails it and publishes nothing', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const stage = w.releases['1.261216.0'].stage;
+  const prev = seed0(w, { account: false });
+  writeFileSync(join(prev.tree, 'etc/group'), 'root:x:0:\nother:x:990:\n');
+  const ok = w.p('golden/other-name.qcow2');
+  let r = spawnSync('sh', [build, stage, prev.image, ok], { encoding: 'utf8', env: w.env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(join(readFileSync(ok, 'utf8'), 'etc/group'), 'utf8'), /fleet-render-worker:x:990:/);
+  assert.match(readFileSync(join(readFileSync(ok, 'utf8'), 'etc/passwd'), 'utf8'), /^fleet-render-worker:/m);
+  // Any other provisioning failure (the user id is taken, so useradd refuses) fails the build.
+  writeFileSync(join(prev.tree, 'etc/passwd'), 'root:x:0:0::/root:/bin/sh\nfleet-render-worker2:x:0:0::/:/bin/sh\n');
+  writeFileSync(w.p('stubs/useradd'), '#!/bin/sh\nexit 9\n', { mode: 0o755 });
+  const out = w.p('golden/failed.qcow2');
+  r = spawnSync('sh', [build, stage, prev.image, out], { encoding: 'utf8', env: w.env });
+  assert.notEqual(r.status, 0);
+  assert.equal(existsSync(out), false);
+  assert.equal(existsSync(`${out}.new`), false);
+});
+
+test('a runtime copy that fails fails the build', { skip: process.getuid() === 0 }, () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const prev = seed0(w);
+  chmodSync(w.p('runtime/x'), 0);
+  const out = w.p('golden/copy.qcow2');
+  const r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, out], { encoding: 'utf8', env: w.env });
+  chmodSync(w.p('runtime/x'), 0o644);
+  assert.notEqual(r.status, 0);
+  assert.equal(existsSync(out), false);
+});
+
+test('the pin measures the golden, not the renderer changed after the golden was staged; a golden link never reads host bytes', () => {
+  const w = world();
+  w.release('1.261216.0', 1);
+  const cached = w.p('golden/cache/1.261216.0.qcow2');
+  mkdirSync(w.p('golden/cache'), { recursive: true });
+  assert.equal(spawnSync('sh', [build, w.releases['1.261216.0'].stage, seed0(w).image, cached], { env: w.env }).status, 0);
+  // The renderer is reinstalled with other bytes (same build pins) before the first write.
+  writeFileSync(w.p('runtime/runtime.json'), JSON.stringify({ ...runtime, fontSha256: 'f'.repeat(64) }));
+  w.deploy('1.261216.0');
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  const r = w.run(w.extract('1.261216.0'));
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(w.p('etc/capture-installation.json'))).runtime, runtime);
+  assert.equal(w.repin('--check').status, 0);
+  // A runtime.json that links to an absolute host path is refused, not read from the host.
+  const t = seed0(w);
+  writeFileSync(w.p('host-runtime.json'), JSON.stringify({ ...runtime, chromium: '9' }));
+  rmSync(join(t.tree, 'opt/fleet-design-runtime/runtime.json'));
+  symlinkSync(w.p('host-runtime.json'), join(t.tree, 'opt/fleet-design-runtime/runtime.json'));
+  const dest = w.p('extracted.json');
+  const x = spawnSync('sh', [build, '--extract', t.image, '/opt/fleet-design-runtime/runtime.json', dest], { encoding: 'utf8', env: w.env });
+  assert.notEqual(x.status, 0);
+  assert.equal(existsSync(dest), false);
+  // A link to a name ending in a newline reads that file; a symlinked TMPDIR does not reject a valid runtime.
+  const u = seed0(w);
+  const rtd = join(u.tree, 'opt/fleet-design-runtime');
+  writeFileSync(join(rtd, 'real\n'), 'right'); writeFileSync(join(rtd, 'real'), 'wrong');
+  rmSync(join(rtd, 'runtime.json')); symlinkSync('real\n', join(rtd, 'runtime.json'));
+  const nl = w.p('nl.json');
+  const y = spawnSync('sh', [build, '--extract', u.image, '/opt/fleet-design-runtime/runtime.json', nl], { encoding: 'utf8', env: w.env });
+  assert.equal(y.status, 0, y.stderr); assert.equal(readFileSync(nl, 'utf8'), 'right');
+  // An absolute link in the guest, also through a linked directory, resolves inside the guest.
+  const g = seed0(w);
+  writeFileSync(join(g.tree, 'opt/fleet-design-runtime/manifest.json'), 'guest');
+  symlinkSync('/opt/fleet-design-runtime', join(g.tree, 'opt/rt'));
+  rmSync(join(g.tree, 'opt/fleet-design-runtime/runtime.json')); symlinkSync('/opt/fleet-design-runtime/manifest.json', join(g.tree, 'opt/fleet-design-runtime/runtime.json'));
+  const ab = w.p('abs.json');
+  const q = spawnSync('sh', [build, '--extract', g.image, '/opt/rt/runtime.json', ab], { encoding: 'utf8', env: w.env });
+  assert.equal(q.status, 0, q.stderr); assert.equal(readFileSync(ab, 'utf8'), 'guest');
+  // The guest rejects '.', '..' or a trailing slash after a regular file; so does the extractor.
+  for (const target of ['marker/../manifest.json', 'marker/./manifest.json', 'manifest.json/', 'manifest.json/.', 'manifest.json/..', 'marker/..']) {
+    const h = seed0(w), d = join(h.tree, 'opt/fleet-design-runtime');
+    writeFileSync(join(d, 'manifest.json'), 'x'); writeFileSync(join(d, 'marker'), '');
+    rmSync(join(d, 'runtime.json')); symlinkSync(target, join(d, 'runtime.json'));
+    const out2 = w.p('bad.json');
+    assert.notEqual(spawnSync('sh', [build, '--extract', h.image, '/opt/fleet-design-runtime/runtime.json', out2], { env: w.env }).status, 0, target);
+    assert.equal(existsSync(out2), false);
+  }
+  symlinkSync(w.p('tmp'), w.p('tmp-link'));
+  const z = spawnSync('sh', [build, '--extract', seed0(w).image, '/opt/fleet-design-runtime/runtime.json', w.p('ok.json')], { encoding: 'utf8', env: { ...w.env, TMPDIR: w.p('tmp-link') } });
+  assert.equal(z.status, 0, z.stderr);
 });
 
 test('a release.json without a valid 40-hex commit is never pinned', () => {
@@ -584,4 +891,35 @@ test('a runtime that does not match the release build pins is never pinned', () 
   assert.ok(computePin({ ...m, build }));
   assert.throws(() => computePin({ ...m, build: { ...build, chromium: '9' } }), /build pins/);
   assert.throws(() => computePin({ ...m, build: { ...build, files: { 'pnpm-lock.yaml': '100644:' + 'f'.repeat(64) } } }), /build pins/);
+});
+
+test('golden provisioning refuses guest write paths that link outside the guest', () => {
+  for (const target of ['opt', 'etc/systemd/system', 'etc/passwd', 'opt/fleet-design-runtime']) {
+    const w = world();
+    w.release('1.261216.0', 1);
+    const prev = seed0(w);
+    const host = w.p('outside');
+    mkdirSync(host, { recursive: true });
+    const link = join(prev.tree, target);
+    rmSync(link, { recursive: true, force: true });
+    mkdirSync(join(link, '..'), { recursive: true });
+    symlinkSync(host, link);
+    const out = w.p('golden/link.qcow2');
+    const r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, out], { encoding: 'utf8', env: w.env });
+    assert.notEqual(r.status, 0, target);
+    assert.match(r.stderr, /guest write path is a symlink|no root filesystem found/, target);
+    assert.equal(existsSync(out), false, target);
+    assert.deepEqual(readdirSync(host), [], target);
+  }
+});
+
+test('golden refuses an existing worker with the wrong uid or gid', () => {
+  for (const [file, row] of [['group', 'fleet-render-worker:x:991:'], ['passwd', 'fleet-render-worker:x:991:990::/:/bin/sh']]) {
+    const w = world(); w.release('1.261216.0', 1); const prev = seed0(w);
+    const f = join(prev.tree, 'etc', file);
+    writeFileSync(f, readFileSync(f, 'utf8').split('\n').filter(line => !line.startsWith('fleet-render-worker:')).join('\n') + row + '\n');
+    const out = w.p('golden/bad-id.qcow2');
+    const r = spawnSync('sh', [build, w.releases['1.261216.0'].stage, prev.image, out], {encoding:'utf8', env:w.env});
+    assert.notEqual(r.status, 0); assert.match(r.stderr, /must have/); assert.equal(existsSync(out), false);
+  }
 });

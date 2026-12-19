@@ -2,17 +2,40 @@
 # Re-pin the protected design-verifier VM to the deployed Fleet release. One command, run as root on PDS18:
 #   repin.sh           stage the release, its golden and pin files, then drain the broker and swap them in at once
 #   repin.sh --check   write nothing; exit 1 when the pin or the active golden differs from the deployed release
+#   repin.sh --check-env   validate repin.env against the installed pin; writes nothing
 # Exit 75: another re-pin runs, or a broker job outlived the drain wait; the timer tries again. Each drain wait that
 # times out is counted in /etc/fleet-render-vm/repin-blocked.json; the coordinator raises a Problem from it.
-# Config, set once: /etc/fleet-render-vm/repin.env (CLIENT_UID, PUBLIC_KEY, BASE_IMAGE, optional BIOS and STATE).
+# Config, set once: /etc/fleet-render-vm/repin.env (CLIENT_UID, PUBLIC_KEY; optional BASE_IMAGE, BIOS and STATE).
+# BASE_IMAGE is the golden a new golden is built from; it defaults to the golden the broker opens (the previous one).
+# The runtime.json that is pinned is the one inside the pinned golden (an installed renderer at RUNTIME_DIR only replaces it when a golden is built).
 # Nothing in it names a release: the base bundle, golden and every digest come from the signed release itself.
 # Paths below can be overridden for tests.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 mode=${1:-}
 repin_env=${REPIN_ENV:-/etc/fleet-render-vm/repin.env}
+unset CLIENT_UID PUBLIC_KEY BASE_IMAGE # only repin.env sets them, never the inherited environment
+if [ "$mode" = --check-env ] && [ ! -r "$repin_env" ]; then echo "repin.env: $repin_env is missing or unreadable" >&2; exit 1; fi
 if [ -r "$repin_env" ]; then . "$repin_env"; fi
-: "${CLIENT_UID:?}" "${PUBLIC_KEY:?}" "${BASE_IMAGE:?}"
+# repin.sh --check-env: validate repin.env against the installed pin (capture.json) and exit; writes nothing.
+if [ "$mode" = --check-env ]; then
+  bad=0
+  case "${CLIENT_UID:-}" in ''|*[!0-9]*|0) echo "repin.env: CLIENT_UID must be a positive integer, got '${CLIENT_UID:-}'" >&2; bad=1 ;; esac
+  printf '%s\n' "${PUBLIC_KEY:-}" | grep -Eq '^[0-9a-f]{64}$' || { echo "repin.env: PUBLIC_KEY must be 64 lowercase hex characters" >&2; bad=1; }
+  if [ -n "${BASE_IMAGE:-}" ] && [ ! -f "$BASE_IMAGE" ]; then echo "repin.env: BASE_IMAGE $BASE_IMAGE does not exist (unset it to build from the golden the broker opens)" >&2; bad=1; fi
+  pinned=${RENDER_BIN:-${RENDER_OPT:-/opt/fleet-render-vm}/bin}/capture.json
+  if [ ! -f "$pinned" ]; then
+    echo "repin.env: $pinned not found; the values cannot be compared with the hand pin" >&2; bad=1
+  else
+    uid=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).clientUid)' "$pinned") || uid=
+    key=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).publicKey)' "$pinned") || key=
+    [ "${CLIENT_UID:-}" = "$uid" ] || { echo "repin.env: CLIENT_UID ${CLIENT_UID:-} differs from clientUid $uid in $pinned" >&2; bad=1; }
+    [ "${PUBLIC_KEY:-}" = "$key" ] || { echo "repin.env: PUBLIC_KEY differs from publicKey in $pinned" >&2; bad=1; }
+  fi
+  [ "$bad" = 0 ] && echo "repin.env is valid"
+  exit "$bad"
+fi
+: "${CLIENT_UID:?}" "${PUBLIC_KEY:?}"
 state=${STATE:-/var/lib/fleet-update}
 bios=${BIOS:-/usr/share/seabios/bios-256k.bin} # the firmware vm-broker.py opens
 opt=${RENDER_OPT:-/opt/fleet-render-vm}
@@ -28,6 +51,11 @@ render_state=${RENDER_STATE:-/var/lib/fleet-render-vm}
 lock=${REPIN_LOCK:-/run/fleet-design-repin.lock}
 drain_wait=${DRAIN_WAIT:-300} # the longest the broker is drained in one run
 hashes=${HASH_CACHE:-/var/cache/fleet-design-repin/hashes.json}
+base_image=${BASE_IMAGE:-$opt/image.qcow2}
+# The installed renderer's runtime, when there is one, replaces the golden's at build time. The pin always reads the runtime.json
+# of the golden it pins, so a reused golden is never pinned with another runtime.
+rtdir=${RUNTIME_DIR:-/opt/fleet-design-renderer/rootfs/opt/fleet-design-runtime}
+rt_installed=; [ -f "$rtdir/runtime.json" ] && rt_installed=$rtdir
 # Every tool this procedure runs, checked first so a missing one is named instead of failing a later step. JSON is
 # read with node, which the verifier already ships; there is no jq on PDS18.
 for tool in node tar gzip flock git install mktemp readlink sed systemctl; do
@@ -77,11 +105,46 @@ fi
 rel=$releases/v$version
 golden=$golden_dir/$version.qcow2
 bundle=$rel/deploy/design-verifier/base.bundle
-pin() { node "$here/repin.mjs" --stage "$stage" --bios "$bios" --client-uid "$CLIENT_UID" --public-key "$PUBLIC_KEY" \
-  --base-bundle "$bundle" --hash-cache "$hashes" --bin "$bin" --render "$etc" --verifier "$vconf" ${PIN_PATHS:-} "$@"; }
+# A check may need to extract runtime.json and compute digests. Keep all derived
+# files in disposable scratch so checking never changes the installed cache.
+if [ "$mode" = --check ]; then
+  installed_hashes=$hashes
+  check_tmp=$(mktemp -d "${TMPDIR:-/var/tmp}/repin-check.XXXXXX")
+  trap 'rm -rf "$check_tmp"' EXIT
+  hashes=$check_tmp/hashes.json
+  if [ -r "$installed_hashes" ]; then cp "$installed_hashes" "$hashes"; fi
+fi
+# runtime_json GOLDEN: the path of the runtime.json that GOLDEN runs with; a missing one is named with every path tried.
+runtime_json() {
+  sum=$(node "$here/repin.mjs" --sha "$1" "$hashes") || { echo "cannot read golden $1 for its runtime.json" >&2; return 1; }
+  cached=$(dirname "$hashes")/runtime-$sum.json
+  # A check can read the installed runtime cache without modifying it.
+  if [ "$mode" = --check ]; then
+    saved=$(dirname "$installed_hashes")/runtime-$sum.json
+    if [ -f "$saved" ]; then echo "$saved"; return 0; fi
+  fi
+  if [ ! -f "$cached" ]; then
+    mkdir -p "$(dirname "$cached")"
+    sh "$here/build-golden.sh" --extract "$1" /opt/fleet-design-runtime/runtime.json "$cached.new" && mv -f "$cached.new" "$cached" || {
+      rm -f "$cached.new"
+      if [ -n "$rt_installed" ]; then
+        echo "no renderer runtime.json: not at /opt/fleet-design-runtime/runtime.json inside golden $1 (the pinned runtime source; the installed renderer at $rtdir only replaces it when a golden is built)" >&2
+      else
+        echo "no renderer runtime.json: not at /opt/fleet-design-runtime/runtime.json inside golden $1 (the pinned runtime source), and not at $rtdir/runtime.json (no renderer is installed there)" >&2
+      fi
+      return 1
+    }
+  fi
+  echo "$cached"
+}
+# pin GOLDEN ARGS...: repin.mjs against GOLDEN, measured with that golden's own runtime.json.
+pin() { golden_arg=$1; shift; rtjson=$(runtime_json "$golden_arg") || return 1
+  # PIN_PATHS (test overrides) comes first: repin.mjs takes the last value of an option, so it never replaces the measured golden or runtime.
+  node "$here/repin.mjs" ${PIN_PATHS:-} --golden "$golden_arg" --runtime "$rtjson" --stage "$stage" --bios "$bios" --client-uid "$CLIENT_UID" --public-key "$PUBLIC_KEY" \
+  --base-bundle "$bundle" --hash-cache "$hashes" --bin "$bin" --render "$etc" --verifier "$vconf" "$@"; }
 # The pin is current only when the verifier also runs this release. It hashes the golden the broker actually opens.
 # The marker is written after the restart, so a failed restart is drift too.
-active() { pin --check --golden "$opt/image.qcow2" && [ "$(readlink -f "$current")" = "$(readlink -f "$rel")" ] &&
+active() { pin "$opt/image.qcow2" --check && [ "$(readlink -f "$current")" = "$(readlink -f "$rel")" ] &&
   [ "$(cat "$etc/repinned" 2>/dev/null)" = "$version" ]; }
 if [ "$mode" = --check ]; then
   if active; then exit 0; else exit 1; fi
@@ -108,6 +171,9 @@ trap 'cleanup; exit 143' TERM
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 129' HUP
 
+# A build with no installed renderer keeps the base golden's runtime: name it first, before anything is built. A cached golden
+# or an installed renderer needs no runtime in the base.
+if [ ! -f "$golden" ] && [ -z "$rt_installed" ]; then runtime_json "$base_image" >/dev/null || exit 1; fi
 # Stage: nothing the broker, the verifier or the coordinator reads changes here. A failure leaves them as they were.
 if [ ! -d "$rel" ]; then
   rm -rf "$rel.new"; mkdir -p "$rel.new"
@@ -119,14 +185,17 @@ build=
 if [ -f "$rel/deploy/design-verifier/build-inputs.json" ]; then # generated by the release build
   build="--build-pins $rel/deploy/design-verifier/build-inputs.json"
 fi
-[ -f "$golden" ] || BIOS=$bios sh "$here/build-golden.sh" "$stage" "$BASE_IMAGE" "$golden"
+if [ ! -f "$golden" ]; then
+  if [ -n "$rt_installed" ]; then RUNTIME_DIR=$rt_installed sh "$here/build-golden.sh" "$stage" "$base_image" "$golden"
+  else env -u RUNTIME_DIR sh "$here/build-golden.sh" "$stage" "$base_image" "$golden"; fi
+fi
 # Staged copies sit next to their targets, so each swap below is a rename on the same filesystem.
 install -m 0644 "$golden" "$opt/image.qcow2.next"
 for f in vm-broker.py vm-preflight.py vm-capture.py vm-capture-host.py; do
   install -m 0644 "$stage/$f" "$bin/$f.next"
 done
 rm -rf "$next"; mkdir -p "$next"
-pin $build --golden "$opt/image.qcow2.next" --bin "$next" --render "$next" --verifier "$next" >/dev/null
+pin "$opt/image.qcow2.next" $build --bin "$next" --render "$next" --verifier "$next" >/dev/null
 
 # Drain: the broker admits no new job (the updater's probe included) and the running one finishes. The marker names
 # this re-pin; it is drained for at most one bounded wait.
