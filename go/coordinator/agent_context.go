@@ -1294,6 +1294,15 @@ func reuseWaitingReview(q *Request, s *agentSession, key string) (contract.Sessi
 	if err := acquireTxLock(q, "session:"+w.ID); err != nil {
 		return none, false, err
 	}
+	if s.ReviewHead != "" && s.StartRepo != "" && s.ReviewRecovery == nil {
+		waiting, err := dispatchSessionByID(q, w.ID)
+		if err != nil {
+			return none, false, err
+		}
+		if waiting.StartRepo != s.StartRepo {
+			return none, false, fail(409, "The waiting review has a different or unconfirmed repository")
+		}
+	}
 	lastSlot, err := bindReviewAlias(q, w.ExecutionID, key, true)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, false, nil
@@ -1611,7 +1620,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		return none, fail(403, "A read-only conversation starts read-only sessions only")
 	}
 	reviewSession := access == "read" && !branch && (role == "reviewer" || reviewer != "" || mappedReviewer || pre != nil && pre.ID == "review")
-	reviewHead, err := sessionReviewHead(q, r, pid, reviewSession)
+	reviewHead, reviewRepo, err := sessionReviewHead(q, r, pid, reviewSession)
 	if err != nil {
 		return none, err
 	}
@@ -1757,7 +1766,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		SiteTargetID: deref(r.SiteTargetId),
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewTaskID: reviewTaskID, ReviewRecovery: recovery}
-	s.StartBaseBranch, s.StartRepo = startBase, startRepo
+	s.StartBaseBranch, s.StartRepo = startBase, firstString(reviewRepo, startRepo)
 	if roleMapped != "" && agentView[agentProfile](profile).ID == roleMapped {
 		s.RoleProfile = roleMapped
 	}

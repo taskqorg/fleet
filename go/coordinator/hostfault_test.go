@@ -161,6 +161,31 @@ func TestHostFaultRequeuesRunAndMakesTheRouteSuspect(t *testing.T) {
 	}
 }
 
+func TestCheckoutPreparationFailureKeepsTheTaskAttempt(t *testing.T) {
+	f := newHostFaultFixture(t, "windows", "owner-mac")
+	task, run := f.taskRun("checkout-fault")
+	f.dispatch()
+	host := f.hostOf(run)
+	command := f.startCommand(run)
+	batch := contract.HostEvents{HostId: host, ExecutionId: run, Events: []contract.HostEvent{{
+		Id: command + "-1", Seq: 1, Type: string(contract.FleetEventTypePreparationFailed), Timestamp: nowMs(),
+		Data: jsonBytes(contract.PreparationFailed{Reason: "readiness-check-failed: checkout: checkout origin does not match requested repository"}),
+	}}}
+	if code, body := f.e.callJSON(t, "POST", contract.RouteEvents.Path, batch, f.headers[host]); code != 200 {
+		t.Fatalf("checkout preparation failure event: HTTP %d %v", code, body)
+	}
+	f.mustReceipt(host, run, "failed", "")
+	if state, newHost, attempts := f.state(run), f.hostOf(run), f.attempts(run); state != "preparing" || newHost != "" || attempts != 1 {
+		t.Fatalf("want an unplaced run and one archived attempt, got state %s host %q attempts %d", state, newHost, attempts)
+	}
+	f.dispatch()
+	f.mustReceipt(f.hostOf(run), run, "started", "")
+	var counted int
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT count(*) FROM execution WHERE task_id=$1 AND kind='agent_run' AND task_primary_attempt(execution)`, task.Id).Scan(&counted); err != nil || counted != 1 {
+		t.Fatalf("counted attempts = %d %v, want 1", counted, err)
+	}
+}
+
 // With one host a suspect route still runs the work (a share never blocks); two failures with one cause make it down,
 // the first check is the one trial run, and a failed trial leaves the work waiting on the route.
 func TestHostFaultOnlyHostRetriesThenWaitsOnDownRoute(t *testing.T) {

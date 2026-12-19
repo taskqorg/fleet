@@ -620,53 +620,133 @@ func reviewCheckoutAt(p *contract.StartPayload, head string) {
 	p.Project["worktree"] = jsonBytes(wt)
 }
 
-// sessionReviewHead binds a detached reviewer to the caller's own managed branch.
-// An unpublished head needs the separate recovery admission.
-func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, reviewer bool) (string, error) {
+// restrictReviewCheckout makes the admitted repository the only checkout binding in the start payload.
+func restrictReviewCheckout(q *Request, project, host string, p *contract.StartPayload, pin string) error {
+	if err := startFreshCheckoutAt(q, project, p, "", pin); err != nil {
+		return fail(409, "The review repository is no longer configured on this project")
+	}
+	var repos, environments []json.RawMessage
+	if json.Unmarshal(p.Project["repos"], &repos) != nil || len(repos) == 0 {
+		return fail(409, "The review repository is no longer configured on this project")
+	}
+	var selected projectRepo
+	if json.Unmarshal(repos[0], &selected) != nil {
+		return fail(409, "The review repository is no longer configured on this project")
+	}
+	_ = json.Unmarshal(p.Project["environments"], &environments)
+	compatible := make([]json.RawMessage, 0, len(environments))
+	hasCheckout := false
+	for _, raw := range environments {
+		var bind projectEnvironment
+		if json.Unmarshal(raw, &bind) != nil || bind.Repo != nil && *bind.Repo != selected.ID ||
+			bind.Repo == nil && len(repos) != 1 {
+			continue
+		}
+		compatible = append(compatible, raw)
+		if bind.HostID == host && bind.CheckoutPath != "" &&
+			(p.WorkingDirectory == nil || *p.WorkingDirectory == bind.CheckoutPath) {
+			hasCheckout = true
+		}
+	}
+	if !hasCheckout {
+		return fail(409, "The review repository has no matching checkout on this host")
+	}
+	p.Project["repos"], p.Project["environments"] = jsonBytes(repos[:1]), jsonBytes(compatible)
+	return nil
+}
+
+// sessionReviewHead binds a detached reviewer to the caller's own managed branch and repository.
+func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, reviewer bool) (head, repoPin string, err error) {
 	head, branch := deref(r.ReviewHeadSha), deref(r.ReviewBranch)
-	if head == "" && branch == "" && r.ReviewRecovery == nil {
-		return "", nil
+	if head == "" && branch == "" {
+		return "", "", nil
 	}
 	if !forgeSHAPattern.MatchString(head) || !validForgeBranch(branch) {
-		return "", fail(400, "Expected reviewHeadSha (exact 40-character lowercase commit SHA) with reviewBranch")
+		return "", "", fail(400, "Expected reviewHeadSha (exact 40-character lowercase commit SHA) with reviewBranch")
 	}
 	if !reviewer {
-		return "", fail(400, "reviewHeadSha starts a detached read-only reviewer only")
+		return "", "", fail(400, "reviewHeadSha starts a detached read-only reviewer only")
 	}
 	callerID := deref(r.CallerExecutionId)
 	if pid == "" || callerID == "" {
-		return "", fail(403, "reviewHeadSha needs the calling agent's own branch")
+		return "", "", fail(403, "reviewHeadSha needs the calling agent's own branch")
 	}
 	caller, err := getExecution(q, callerID)
-	if err != nil || caller.SessionID != deref(r.CallerSessionId) {
-		return "", fail(403, "reviewHeadSha needs the calling agent's own branch")
+	if err != nil || caller.SessionID != deref(r.CallerSessionId) || caller.ProjectID != pid {
+		return "", "", fail(403, "reviewHeadSha needs the calling agent's own branch")
 	}
-	_, prefix, err := forgeProjectSettings(q, caller, pid)
+	settings, prefix, err := forgeProjectSettings(q, caller, pid)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if branch != publicationExecutionBranch(prefix, caller) {
-		return "", fail(403, "reviewBranch is not the calling agent's own branch")
+		return "", "", fail(403, "reviewBranch is not the calling agent's own branch")
 	}
 	if r.ReviewRecovery != nil {
-		return head, nil
+		return head, "", nil
 	}
-	pushed, err := q.db().AuditBranchHeadPublished(q.ctx(), db.AuditBranchHeadPublishedParams{ProjectID: pid, Branch: branch, HeadSha: head})
+	repo, ok := reviewWriterRepo(q, caller, settings)
+	if !ok {
+		return "", "", fail(409, "The calling writer's review repository is missing, changed, or ambiguous")
+	}
+	pushed, err := reviewBranchHeadPublished(q, caller, repo, branch, head)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !pushed {
-		// A push outside publish_draft leaves no receipt. The observation taken before the lock proves it only when it
-		// still names this caller, branch, repository and head, and the provider showed exactly that head.
-		_, repo, ok := reviewBranchFacts(q, r, pid)
+		// A push outside publish_draft leaves no receipt. The pre-lock observation must still match the active binding.
 		live := q.reviewLive
-		if !ok || live == nil || live.Project != pid || live.Execution != callerID || live.Session != caller.SessionID ||
+		if live == nil || live.Project != pid || live.Execution != callerID || live.Session != caller.SessionID ||
 			live.Branch != branch || live.Requested != head || live.Repo != repo || live.Observed != head ||
 			nowMs()-live.At > reviewLiveMaxAge.Milliseconds() || live.At > nowMs() {
-			return "", fail(409, "Head "+head+" of "+branch+" was not pushed with publish_draft; push it, then start the review")
+			return "", "", fail(409, "Head "+head+" of "+branch+" was not pushed with publish_draft; push it, then start the review")
 		}
 	}
-	return head, nil
+	return head, reviewRepoKey(repo), nil
+}
+
+func reviewBranchHeadPublished(q *Request, caller agentExecution, repo contract.RepoRef, branch, head string) (bool, error) {
+	return q.db().AuditReviewBranchHeadPublished(q.ctx(), db.AuditReviewBranchHeadPublishedParams{
+		ProjectID: caller.ProjectID, WriterSessionID: caller.SessionID, Provider: repo.Provider,
+		Host: repo.Host, Repo: repo.Slug, Branch: branch, HeadSha: head,
+	})
+}
+
+func reviewRepoKey(ref contract.RepoRef) string {
+	return ref.Provider + ":" + ref.Host + "/" + ref.Slug
+}
+
+// reviewWriterRepo resolves the writer's established pin or a single repository in the writer's settings.
+// Selecting the first environment of a multi-repository writer does not prove which repository it used.
+func reviewWriterRepo(q *Request, caller agentExecution, frozen runSettings) (contract.RepoRef, bool) {
+	var none contract.RepoRef
+	s, err := dispatchSessionByID(q, caller.SessionID)
+	if err != nil || deref(s.row.ProjectID) != caller.ProjectID {
+		return none, false
+	}
+	legacyPin := !strings.Contains(s.StartRepo, ":")
+	if legacyPin && len(frozen.Repos) != 1 {
+		return none, false
+	}
+	for _, r := range frozen.Repos {
+		ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host)
+		if !ok || legacyPin && !validForgeRepoSlugForProvider(ref.Slug, ref.Provider) {
+			continue
+		}
+		pin := reviewRepoKey(ref)
+		if legacyPin {
+			pin = ref.Slug
+		}
+		if s.StartRepo != "" && s.StartRepo != pin {
+			continue
+		}
+		// The live project is the grant boundary, not a fresh choice among its repositories.
+		return ref, slices.ContainsFunc(projectRepoSpecs(q, caller.ProjectID), func(current projectRepo) bool {
+			live, ok := contract.ParseRepoRemote(current.Remote, current.Forge, current.Host)
+			return ok && live == ref
+		})
+	}
+	return none, false
 }
 
 // reviewLiveHead is one provider observation of a caller's own branch, taken before session_start takes the write
@@ -682,15 +762,6 @@ type reviewLiveHead struct {
 // the exact commit and the PR head fences the review, so a branch that moves later never carries a stale review.
 const reviewLiveMaxAge = 30 * time.Second
 
-// reviewRepoOf is the project's current repository (live settings, not the writer's frozen snapshot). Tests replace it.
-var reviewRepoOf = func(q *Request, pid, hostID string) (contract.RepoRef, bool) {
-	var settings runSettings
-	if lenientDecode(jsonBytes(projectSettingsOf(q, pid)), &settings) != nil {
-		return contract.RepoRef{}, false
-	}
-	return forgeSelectedRepoRef(settings, hostID)
-}
-
 // reviewBranchFacts: the caller's own managed branch and the project repository it lives in, from current grants.
 func reviewBranchFacts(q *Request, r *contract.SessionStartRequest, pid string) (caller agentExecution, repo contract.RepoRef, ok bool) {
 	head, branch := deref(r.ReviewHeadSha), deref(r.ReviewBranch)
@@ -702,11 +773,11 @@ func reviewBranchFacts(q *Request, r *contract.SessionStartRequest, pid string) 
 	if err != nil || caller.SessionID != deref(r.CallerSessionId) || caller.ProjectID != pid {
 		return caller, repo, false
 	}
-	_, prefix, err := forgeProjectSettings(q, caller, pid)
+	settings, prefix, err := forgeProjectSettings(q, caller, pid)
 	if err != nil || branch != publicationExecutionBranch(prefix, caller) {
 		return caller, repo, false
 	}
-	repo, ok = reviewRepoOf(q, pid, deref(caller.HostID))
+	repo, ok = reviewWriterRepo(q, caller, settings)
 	return caller, repo, ok
 }
 
@@ -730,7 +801,7 @@ func (a *App) readReviewLiveHead(q *Request, name string, b json.RawMessage) *re
 			return nil
 		}
 		head, branch := deref(r.ReviewHeadSha), deref(r.ReviewBranch)
-		if pushed, err := sub.db().AuditBranchHeadPublished(sub.ctx(), db.AuditBranchHeadPublishedParams{ProjectID: pid, Branch: branch, HeadSha: head}); err != nil || pushed {
+		if pushed, err := reviewBranchHeadPublished(sub, caller, repo, branch, head); err != nil || pushed {
 			return nil
 		}
 		out = &reviewLiveHead{Project: pid, Execution: caller.ID, Session: caller.SessionID, Branch: branch, Requested: head, Repo: repo}
