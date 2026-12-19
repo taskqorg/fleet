@@ -547,6 +547,58 @@ func (q *Queries) AccountLimitRefreshFailures(ctx context.Context, accountID *st
 	return failures, err
 }
 
+const accountListInspections = `-- name: AccountListInspections :many
+SELECT i.id, i.account_id, i.execution_id, i.host_id, i.project_id, i.payload, i.seq, i.updated_at, i.tombstoned_at, e.record::jsonb AS record
+FROM account_inspection i
+LEFT JOIN LATERAL (
+ SELECT (x.data || jsonb_build_object('state', x.state, 'observation', x.observation))::jsonb AS record
+ FROM execution x
+ WHERE x.id=i.execution_id AND x.kind IN ('host_job','tool_run')
+  AND x.data->>'actor'='program-worker' AND x.data->>'accountId'=i.account_id
+  AND x.project_id IS NOT DISTINCT FROM i.project_id
+ LIMIT 1 -- execution id is unique; keep the lookup scoped to the selected inspection
+) e ON true
+WHERE i.account_id = ANY($1::text[])
+ORDER BY i.seq
+`
+
+type AccountListInspectionsRow struct {
+	AccountInspection AccountInspection
+	Record            []byte
+}
+
+// Retain a visible inspection even when its execution is missing or hidden.
+func (q *Queries) AccountListInspections(ctx context.Context, accountIds []string) ([]AccountListInspectionsRow, error) {
+	rows, err := q.db.Query(ctx, accountListInspections, accountIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccountListInspectionsRow
+	for rows.Next() {
+		var i AccountListInspectionsRow
+		if err := rows.Scan(
+			&i.AccountInspection.ID,
+			&i.AccountInspection.AccountID,
+			&i.AccountInspection.ExecutionID,
+			&i.AccountInspection.HostID,
+			&i.AccountInspection.ProjectID,
+			&i.AccountInspection.Payload,
+			&i.AccountInspection.Seq,
+			&i.AccountInspection.UpdatedAt,
+			&i.AccountInspection.TombstonedAt,
+			&i.Record,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const accountNameTaken = `-- name: AccountNameTaken :one
 
 SELECT EXISTS (SELECT 1 FROM managed_account WHERE name=$1)

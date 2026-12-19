@@ -741,6 +741,18 @@ type accountInspectionRec struct {
 	accountInspectionPayload
 }
 
+func accountInspectionOf(r db.AccountInspection) (accountInspectionRec, error) {
+	v := accountInspectionRec{
+		ID:          r.ID,
+		AccountID:   deref(r.AccountID),
+		HostID:      deref(r.HostID),
+		ExecutionID: deref(r.ExecutionID),
+		ProjectID:   r.ProjectID,
+	}
+	err := lenientDecode(r.Payload, &v.accountInspectionPayload)
+	return v, err
+}
+
 func accountInspections(q *Request, accountID string) ([]accountInspectionRec, error) {
 	rows, err := q.db().AccountInspections(q.ctx(), &accountID)
 	if err != nil {
@@ -748,14 +760,8 @@ func accountInspections(q *Request, accountID string) ([]accountInspectionRec, e
 	}
 	out := make([]accountInspectionRec, 0, len(rows))
 	for _, r := range rows {
-		v := accountInspectionRec{
-			ID:          r.ID,
-			AccountID:   deref(r.AccountID),
-			HostID:      deref(r.HostID),
-			ExecutionID: deref(r.ExecutionID),
-			ProjectID:   r.ProjectID,
-		}
-		if err := lenientDecode(r.Payload, &v.accountInspectionPayload); err != nil {
+		v, err := accountInspectionOf(r)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -787,6 +793,39 @@ func accountInspectionExecution(q *Request, inspectionID string) (accountInspect
 		return e, err
 	}
 	return e, json.Unmarshal(raw, &e)
+}
+
+func accountListInspections(q *Request, accounts []accountRec) (map[string][]accountInspectionView, error) {
+	out := make(map[string][]accountInspectionView, len(accounts))
+	if len(accounts) == 0 {
+		return out, nil
+	}
+	ids := make([]string, 0, len(accounts))
+	for _, a := range accounts {
+		ids = append(ids, a.ID)
+		out[a.ID] = []accountInspectionView{}
+	}
+	rows, err := q.db().AccountListInspections(q.ctx(), ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		i, err := accountInspectionOf(r.AccountInspection)
+		if err != nil {
+			return nil, err
+		}
+		if r.Record == nil {
+			return nil, errNotFound
+		}
+		var e accountInspectionExec
+		if err := json.Unmarshal(r.Record, &e); err != nil {
+			return nil, err
+		}
+		out[i.AccountID] = append(out[i.AccountID], accountInspectionView{
+			accountInspectionRec: i, State: e.State, Error: orNull(e.Error),
+		})
+	}
+	return out, nil
 }
 
 // accountView: a subscription as account_list shows it.
@@ -831,24 +870,13 @@ func accountList(q *Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	inspections, err := accountListInspections(q, as)
+	if err != nil {
+		return nil, err
+	}
 	out := []accountView{}
 	for _, a := range as {
-		v := accountView{accountRec: a, Inspections: []accountInspectionView{}, History: []json.RawMessage{}}
-		ins, err := accountInspections(q, a.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, i := range ins {
-			e, err := accountInspectionExecution(q, i.ID)
-			if err != nil {
-				return nil, err
-			}
-			errValue := e.Error
-			if len(errValue) == 0 {
-				errValue = json.RawMessage("null")
-			}
-			v.Inspections = append(v.Inspections, accountInspectionView{accountInspectionRec: i, State: e.State, Error: errValue})
-		}
+		v := accountView{accountRec: a, Inspections: inspections[a.ID], History: []json.RawMessage{}}
 		chks, err := accountChecks(q, a.ID, nil, nil)
 		if err != nil {
 			return nil, err
