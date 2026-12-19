@@ -11,6 +11,8 @@ In Fleet, use managed Linux Chromium through `project-browser` for visual QA and
 
 Use `evaluate` for a specific label, element state or layout measurement. Pass `includeText: true` when an action's rendered body text is needed to verify its outcome. Use `read` when you need the current rendered text without another action.
 
+For sizes beyond desktop and mobile, call `emulate` with `viewport` `nav-open` (1176x506) or `2k` (2560x1440). True page zoom is unsupported: record a zoom check as unverified and never substitute CSS zoom, key events, pinch or device-scale emulation ([contract](../../../docs/contracts/managed-browser.md)).
+
 ### Lab capture matrix
 
 For an authorized Lab trial on a pinned loopback preview, use `capture_matrix` for the matrix arm when the tool is offered. Pass the candidate Git SHA, fixture data SHA-256, and ordered frames. Each frame supplies a URL, viewport, color scheme, an expression that confirms the expected candidate, fixture and rendered state, and the screenshot request. For an adapter restart in the same execution, confirm the served inputs and repeat the identical arguments to resume from the first unchecked frame.
