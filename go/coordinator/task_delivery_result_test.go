@@ -1,14 +1,23 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
@@ -517,12 +526,36 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 
 func TestInstalledReportlessTailPreservesRequiredOriginals(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	originalPool := e.appStore.pool
+	config := originalPool.Config()
+	config.ConnConfig.Tracer = reservationPreflightTracer{}
+	pool, err := pgxpool.NewWithConfig(e.ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.appStore.pool = pool
+	t.Cleanup(func() {
+		e.appStore.pool = originalPool
+		pool.Close()
+	})
 	project := installedRecoveryTestProject(t, e)
 	for _, tc := range []struct {
-		name, publisherOutcome, destination string
-		wrongHead, wrongReview, wantGap     bool
+		name, publisherOutcome, destination, stalledUpload            string
+		wrongHead, wrongReview, wantGap, pendingOriginal, staleUpload bool
 	}{
 		{name: "exact reviewed publisher", publisherOutcome: "succeeded"},
+		{name: "pending exact original", publisherOutcome: "succeeded", pendingOriginal: true},
+		{name: "two independent pending originals both verify", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "two"},
+		{name: "two independent pending originals verification wins during gap decision", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "two-race"},
+		{name: "two independent pending originals second expires", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "two-expire", wantGap: true},
+		{name: "exact original preflight and atomic claim", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "preclaim"},
+		{name: "cancelled preflight retries with the same reservation ID", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "preclaim-cancel"},
+		{name: "required declaration during preflight protects the original", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "preclaim-declare"},
+		{name: "stalled exact original then verifies", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "quiet"},
+		{name: "stalled exact original materializes before wake", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "materialize-first"},
+		{name: "stalled exact original materializes then expires", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "expire", wantGap: true},
+		{name: "stalled exact original verifies while paused", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "pause"},
+		{name: "pending original from prior head", publisherOutcome: "succeeded", pendingOriginal: true, staleUpload: true, wantGap: true},
 		{name: "evidence destination", publisherOutcome: "succeeded", destination: "Reviewed PR and retained timing evidence"},
 		{name: "wrong publishing head", publisherOutcome: "succeeded", wrongHead: true, wantGap: true},
 		{name: "wrong review head", publisherOutcome: "succeeded", wrongReview: true, wantGap: true},
@@ -571,6 +604,9 @@ func TestInstalledReportlessTailPreservesRequiredOriginals(t *testing.T) {
 					{publisher, "invented exact-head " + name, true},
 					{tail, "invented exact-head " + name, false},
 				} {
+					if tc.pendingOriginal && piece.run == publisher {
+						continue
+					}
 					id := newID()
 					lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,project_id,task_id,execution_id,name,media_type,content_hash,size,state,role,required)
 						VALUES($1,'prod',$2,$3,$4,$5,'text/plain',$6,$7,'stored','original',$8)`,
@@ -599,7 +635,24 @@ func TestInstalledReportlessTailPreservesRequiredOriginals(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
+			var dependent string
+			if tc.pendingOriginal {
+				dependent = newID()
+				lifecycleSQL(t, e, "INSERT INTO task(id,title,project_id,state,directed_by) VALUES($1,'Dependent fixture',$2,'queued',$3)", dependent, project, testOwnerEmail)
+				e.opInto(t, "task_dependency_set", doc{"taskId": dependent, "dependsOn": task, "action": "add"}, e.ownerHeaders(), &contract.TaskDetail{})
+				uploadRun := publisher
+				if tc.staleUpload {
+					uploadRun = stale
+				}
+				if strings.HasPrefix(tc.stalledUpload, "two") {
+					originals = reserveTwoInstalledOriginals(t, e, task, uploadRun, pr, tc.stalledUpload)
+				} else {
+					id := reserveInstalledOriginal(t, e, task, uploadRun, pr, !tc.staleUpload, tc.stalledUpload)
+					originals = append(originals, id)
+				}
+			} else {
+				runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
+			}
 			if !tc.wantGap {
 				var row contract.TaskDetail
 				e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &row)
@@ -611,12 +664,14 @@ func TestInstalledReportlessTailPreservesRequiredOriginals(t *testing.T) {
 			}
 			var state, gap, reason string
 			var accepted []string
-			var attempts int
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,t.accepted_artifact_ids,
+			var attempts, executions int
+			var ready bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,t.accepted_artifact_ids,task_result_ready(t.id),
+				(SELECT count(*) FROM execution e WHERE e.task_id=t.id),
 				coalesce(p.data->>'gapKind',''),coalesce(p.data->>'reason',''),
 				(SELECT count(*) FROM task_delivery_verification WHERE task_id=t.id)
 				FROM task t LEFT JOIN problem p ON p.cause=$2 AND p.state='open' WHERE t.id=$1`,
-				task, deliveryGapCause(task)).Scan(&state, &accepted, &gap, &reason, &attempts); err != nil {
+				task, deliveryGapCause(task)).Scan(&state, &accepted, &ready, &executions, &gap, &reason, &attempts); err != nil {
 				t.Fatal(err)
 			}
 			wantGap := ""
@@ -627,10 +682,452 @@ func TestInstalledReportlessTailPreservesRequiredOriginals(t *testing.T) {
 					t.Fatalf("completed gap needs follow-up guidance, got %q", reason)
 				}
 			}
-			if state != "completed" || !slices.Equal(accepted, originals) || gap != wantGap || attempts != 0 {
-				t.Fatalf("state=%s accepted=%v gap=%q live attempts=%d, want originals=%v gap=%q",
-					state, accepted, gap, attempts, originals, wantGap)
+			if state != "completed" || !slices.Equal(accepted, originals) || gap != wantGap || ready == tc.wantGap || attempts != 0 || executions != 3 {
+				t.Fatalf("state=%s accepted=%v ready=%v gap=%q executions=%d live attempts=%d, want originals=%v gap=%q",
+					state, accepted, ready, gap, executions, attempts, originals, wantGap)
+			}
+			if dependent != "" {
+				var row contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": dependent}, e.ownerHeaders(), &row)
+				if len(row.Dependencies) != 1 || row.Dependencies[0].Ready == nil || *row.Dependencies[0].Ready != !tc.wantGap {
+					t.Fatalf("dependent readiness after predecessor reconciliation: %+v", row.Dependencies)
+				}
 			}
 		})
 	}
+}
+
+type reservationPreflightKey struct{}
+
+type reservationPreflightBarrier struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+type reservationPreflightTracer struct{}
+
+func (reservationPreflightTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	barrier, ok := ctx.Value(reservationPreflightKey{}).(*reservationPreflightBarrier)
+	if ok && strings.HasPrefix(data.SQL, "-- name: ArtVerifiedContent :one") {
+		barrier.once.Do(func() {
+			close(barrier.entered)
+			select {
+			case <-barrier.release:
+			case <-ctx.Done():
+			}
+		})
+	}
+	return ctx
+}
+
+func (reservationPreflightTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// reserveInstalledOriginal drives real host routes with a loopback fixture store.
+func reserveInstalledOriginal(t *testing.T, e *testCoordEnv, task, uploadRun string, pr deliveryMergedPR, wantWaiting bool, stalled string) string {
+	t.Helper()
+	host, store := "installed-original-"+newID(), "installed-original-"+newID()
+	auth := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	oldDir, oldLoc := storeSecretsDir, defaultLocations
+	storeSecretsDir, defaultLocations = t.TempDir(), []string{host}
+	t.Cleanup(func() { storeSecretsDir, defaultLocations = oldDir, oldLoc })
+	storeFixture := &intentMultipartStore{objects: map[string]int64{}}
+	if stalled != "" {
+		storeFixture.blockCreate = true
+		storeFixture.barrier = make(chan struct{})
+		storeFixture.entered = make(chan struct{})
+	}
+	srv := httptest.NewServer(storeFixture)
+	t.Cleanup(srv.Close)
+	keyPath := filepath.Join(storeSecretsDir, store+".key")
+	fakeKeys := []byte(`{"accessKeyId":"k","secretAccessKey":"s"}`)
+	if err := os.WriteFile(keyPath, fakeKeys, 0600); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", uploadRun, host)
+	lifecycleSQL(t, e, "INSERT INTO store(id,host_id,bucket,endpoint,state) VALUES($1,$2,'fleet',$3,'reachable')", store, host, srv.URL)
+	id, hash, required := newID(), strings.Repeat("a", 64), stalled != "preclaim-declare"
+	req := contract.ArtifactReserveRequest{HostId: host, ExecutionId: uploadRun, ArtifactId: &id, Name: "timing.txt", MediaType: "text/plain", Sha256: hash, Size: 10, Required: &required}
+	key := "task:" + task
+	if strings.HasPrefix(stalled, "preclaim") {
+		// Pause the actual preflight read and the store call on either side of admission.
+		barrier := &reservationPreflightBarrier{entered: make(chan struct{}), release: make(chan struct{})}
+		releasePreflight := sync.OnceFunc(func() { close(barrier.release) })
+		release := sync.OnceFunc(func() { close(storeFixture.barrier) })
+		var requests sync.WaitGroup
+		t.Cleanup(func() {
+			releasePreflight()
+			release()
+			requests.Wait()
+		})
+		beginReserve := func(ctx context.Context) <-chan *httptest.ResponseRecorder {
+			response := make(chan *httptest.ResponseRecorder, 1)
+			requests.Add(1)
+			go func() {
+				defer requests.Done()
+				r := httptest.NewRequestWithContext(ctx, "POST", contract.RouteArtifactsReserve.Path, bytes.NewReader(jsonBytes(req)))
+				r.Header.Set("Authorization", auth["Authorization"])
+				w := httptest.NewRecorder()
+				e.app.routes().ServeHTTP(w, r)
+				response <- w
+			}()
+			return response
+		}
+		requestCtx, cancel := context.WithCancel(e.ctx)
+		defer cancel()
+		reserve := beginReserve(context.WithValue(requestCtx, reservationPreflightKey{}, barrier))
+		select {
+		case <-barrier.entered:
+		case early := <-reserve:
+			t.Fatalf("route returned before preflight: %d %s", early.Code, early.Body.String())
+		case <-time.After(5 * time.Second):
+			t.Fatal("route did not reach preflight before claim")
+		}
+		assertNotRegistered := func() {
+			var registered bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (
+				SELECT 1 FROM required_reservation_intent r WHERE r.artifact_id=$1)`, id).Scan(&registered); err != nil || registered {
+				t.Fatalf("preflight published an unclaimed registration: registered=%v err=%v", registered, err)
+			}
+		}
+		assertNotRegistered()
+		if stalled == "preclaim-declare" {
+			decl := contract.ArtifactDeclareRequest{HostId: host, ExecutionId: uploadRun, Name: req.Name}
+			if code, body := e.callJSON(t, "POST", contract.RouteArtifactsDeclare.Path, decl, auth); code != 200 {
+				t.Fatalf("declare during preflight=%d %v", code, body)
+			}
+		}
+		if stalled == "preclaim-cancel" {
+			cancel()
+		}
+		releasePreflight()
+		if stalled == "preclaim-cancel" {
+			select {
+			case result := <-reserve:
+				if result.Code == 200 {
+					t.Fatal("cancelled preflight returned a successful reservation")
+				}
+			case <-storeFixture.entered:
+				t.Fatal("cancelled preflight initiated store I/O")
+			case <-time.After(5 * time.Second):
+				t.Fatal("cancelled preflight did not return")
+			}
+			assertNotRegistered()
+			retryCtx, cancelRetry := context.WithCancel(e.ctx)
+			defer cancelRetry()
+			reserve = beginReserve(retryCtx)
+		}
+		select {
+		case <-storeFixture.entered:
+		case early := <-reserve:
+			t.Fatalf("reserve ended before the store call: %d %s", early.Code, early.Body.String())
+		case <-time.After(5 * time.Second):
+			t.Fatal("upload did not reach the store after admission")
+		}
+		var claimed bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT r.state='pending' AND r.initiating AND r.identity->>'required'='true'
+			AND NOT EXISTS (SELECT 1 FROM artifact a WHERE a.id=r.artifact_id)
+			FROM required_reservation_intent r WHERE r.artifact_id=$1`, id).Scan(&claimed); err != nil || !claimed {
+			t.Fatalf("store call without a committed required claim: claimed=%v err=%v", claimed, err)
+		}
+		runLifecycleWake(t, e, key, time.Now().Add(time.Second))
+		var taskState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM task WHERE id=$1", task).Scan(&taskState); err != nil || taskState != "waiting" {
+			t.Fatalf("automatic gap passed an admitted exact upload: state=%s err=%v", taskState, err)
+		}
+		release()
+		select {
+		case late := <-reserve:
+			if late.Code != 200 {
+				t.Fatalf("admitted reserve=%d %s", late.Code, late.Body.String())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("store response did not materialize the reservation")
+		}
+	} else if stalled == "" {
+		if code, body := e.callJSON(t, "POST", contract.RouteArtifactsReserve.Path, req, auth); code != 200 || body["state"] != "pending" {
+			t.Fatalf("reserve=%d %v", code, body)
+		}
+	} else {
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(storeFixture.barrier) }) }
+		t.Cleanup(release)
+		response := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			r := httptest.NewRequest("POST", contract.RouteArtifactsReserve.Path, bytes.NewReader(jsonBytes(req)))
+			r.Header.Set("Authorization", auth["Authorization"])
+			w := httptest.NewRecorder()
+			e.app.routes().ServeHTTP(w, r)
+			response <- w
+		}()
+		select {
+		case <-storeFixture.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("reserve did not reach the fake store")
+		}
+		lifecycleSQL(t, e, "UPDATE required_reservation_intent SET initiation_started_at=now()-interval '31 minutes' WHERE artifact_id=$1", id)
+		if err := auditReservationStalls(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		if stalled != "materialize-first" {
+			runLifecycleWake(t, e, key, time.Now().Add(time.Second))
+			var quiet, knownUnknown bool
+			var revision int64
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT w.disposition IS NOT NULL,w.revision,
+				EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:artifact-reservation:'||$2 AND p.state='open')
+				FROM task_wake w WHERE w.id=$1`, key, id).Scan(&quiet, &revision, &knownUnknown); err != nil {
+				t.Fatal(err)
+			}
+			if !quiet || !knownUnknown {
+				t.Errorf("known unknown must stop repeated task checks, quiet=%v Problem=%v", quiet, knownUnknown)
+			}
+			if stalled == "quiet" {
+				otherTask, otherExecution, otherID := newID(), newID(), newID()
+				lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason)
+					SELECT $2,'Independent task to audit',project_id,'waiting',$3 FROM task WHERE id=$1`, task, otherTask, awaitingResult)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id)
+					SELECT $2,'agent_run','succeeded',project_id,id FROM task WHERE id=$1`, otherTask, otherExecution)
+				lifecycleSQL(t, e, `INSERT INTO required_reservation_intent(artifact_id,execution_id,project_id,identity,initiating,initiation_started_at)
+					SELECT $2,id,project_id,'{"role":"original","required":true}',true,now()-interval '31 minutes' FROM execution WHERE id=$1`, otherExecution, otherID)
+				if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+					t.Fatal(err)
+				}
+				var scheduled bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM task_wake WHERE id='task:'||$1 AND disposition IS NULL)`, otherTask).Scan(&scheduled); err != nil || !scheduled {
+					t.Fatalf("independent task with another intent was not scheduled: %v (%v)", scheduled, err)
+				}
+			} else if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+			var after int64
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT revision FROM task_wake WHERE id=$1", key).Scan(&after); err != nil || after != revision {
+				t.Fatalf("audit rescheduled a quiet wake: revision=%d -> %d (%v)", revision, after, err)
+			}
+		}
+		if stalled == "pause" {
+			e.opInto(t, "task_update", doc{"taskId": task, "action": "pause"}, e.ownerHeaders(), &contract.TaskDetail{})
+		}
+		release()
+		select {
+		case w := <-response:
+			if w.Code != 200 {
+				t.Fatalf("late reserve=%d %s", w.Code, w.Body.String())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("late reserve did not materialize")
+		}
+	}
+	storeID := store
+	commit := contract.ArtifactCommitRequest{HostId: host, ArtifactId: id, StoreId: &storeID, Parts: []contract.ArtifactPart{}}
+	if code, body := e.callJSON(t, "POST", contract.RouteArtifactsCommit.Path, commit, auth); code != 200 || body["state"] != "verifying" {
+		t.Fatalf("commit=%d %v", code, body)
+	}
+	if stalled == "expire" {
+		lifecycleSQL(t, e, "UPDATE artifact_copy SET lease_expires_at=now()-interval '1 minute' WHERE artifact_id=$1", id)
+		if err := expireLeases(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if stalled != "" {
+		// The durable receipt change is discovered by the existing audit, not an injected wake.
+		if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var due time.Time
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT next_attempt_at FROM task_wake WHERE id=$1 AND disposition IS NULL", key).Scan(&due); err != nil {
+		t.Fatalf("materialized upload has no wake: %v", err)
+	}
+	if stalled == "expire" {
+		runLifecycleWake(t, e, key, due.Add(time.Second))
+		var artifactState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM artifact WHERE id=$1", id).Scan(&artifactState); err != nil || artifactState != "failed" {
+			t.Fatalf("expired materialized upload: artifact=%s err=%v", artifactState, err)
+		}
+		return id
+	}
+	if stalled != "pause" {
+		runLifecycleWake(t, e, key, due.Add(time.Second))
+	}
+	var stage, intent string
+	var ready bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state, i.state, task_result_ready(t.id)
+		FROM task t, required_reservation_intent i WHERE t.id=$1 AND i.artifact_id=$2`, task, id).Scan(&stage, &intent, &ready); err != nil {
+		t.Fatal(err)
+	}
+	wantStage := "completed"
+	if wantWaiting {
+		wantStage = "waiting"
+	}
+	if stalled == "pause" {
+		wantStage = "paused"
+	}
+	if stage != wantStage || intent != "pending" || ready {
+		t.Errorf("installed task during upload: state=%s intent=%s ready=%v, want %s/pending/false", stage, intent, ready, wantStage)
+	}
+	if wantWaiting && stage == "waiting" {
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			row, err := taskLoad(q, task)
+			if err != nil {
+				return err
+			}
+			now := time.Now()
+			reason, due, err := settleInstalledRecoveryLease(q, now, row, db.TaskRecovery{Deadline: now.Add(-time.Minute)}, db.TaskAcceptanceExecutionRow{}, pr, "expired fixture lease")
+			if err == nil && (reason != "waiting for required installed original upload" || !due.After(now)) {
+				t.Errorf("expired lease during upload: reason=%q due=%v", reason, due)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var staging string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT staging_key FROM artifact_copy WHERE artifact_id=$1 AND store_id=$2", id, store).Scan(&staging); err != nil {
+		t.Fatal(err)
+	}
+	verified := contract.ArtifactVerifiedRequest{HostId: host, StoreId: store, ArtifactId: id, Sha256: &hash, StagingKey: &staging}
+	if code, body := e.callJSON(t, "POST", contract.RouteArtifactsVerified.Path, verified, auth); code != 200 || body["state"] != "stored" {
+		t.Fatalf("verify=%d %v", code, body)
+	}
+	if code, body := e.callJSON(t, "POST", contract.RouteArtifactsVerified.Path, verified, auth); code != 200 || body["state"] != "verified" {
+		t.Fatalf("verification replay=%d %v", code, body)
+	}
+	var stillStored bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT a.state='stored' AND i.state='confirmed'
+		FROM artifact a JOIN required_reservation_intent i ON i.artifact_id=a.id WHERE a.id=$1`, id).Scan(&stillStored); err != nil || !stillStored {
+		t.Fatalf("stored original and confirmed intent after verification replay: stored=%v, err=%v", stillStored, err)
+	}
+	if stalled == "pause" {
+		runLifecycleWake(t, e, key, due.Add(time.Second))
+		var paused bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state='paused' AND accepted_at IS NULL FROM task WHERE id=$1", task).Scan(&paused); err != nil || !paused {
+			t.Fatalf("stored receipt changed Pause: paused=%v err=%v", paused, err)
+		}
+		e.opInto(t, "task_update", doc{"taskId": task, "action": "resume"}, e.ownerHeaders(), &contract.TaskDetail{})
+		runLifecycleWake(t, e, key, time.Now().Add(time.Second))
+	} else if wantWaiting && stage == "waiting" {
+		// Consume only the wake scheduled by the deferral. No manual wake is injected.
+		var reason string
+		var due time.Time
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT wait_reason,next_attempt_at FROM task_wake WHERE id=$1 AND disposition IS NULL", key).Scan(&reason, &due); err != nil {
+			t.Fatal(err)
+		}
+		if reason != "waiting for required installed original upload" {
+			t.Fatalf("recheck reason=%s", reason)
+		}
+		runLifecycleWake(t, e, key, due.Add(time.Second))
+	}
+	return id
+}
+
+func reserveTwoInstalledOriginals(t *testing.T, e *testCoordEnv, task, publisher string, pr deliveryMergedPR, mode string) []string {
+	t.Helper()
+	host, store := "installed-two-"+newID(), "installed-store-"+newID()
+	auth := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	oldDir, oldLoc := storeSecretsDir, defaultLocations
+	storeSecretsDir, defaultLocations = t.TempDir(), []string{host}
+	t.Cleanup(func() { storeSecretsDir, defaultLocations = oldDir, oldLoc })
+	srv := httptest.NewServer(&intentMultipartStore{objects: map[string]int64{}})
+	t.Cleanup(srv.Close)
+	if err := os.WriteFile(filepath.Join(storeSecretsDir, store+".key"), []byte(`{"accessKeyId":"k","secretAccessKey":"s"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", publisher, host)
+	lifecycleSQL(t, e, "INSERT INTO store(id,host_id,bucket,endpoint,state) VALUES($1,$2,'fleet',$3,'reachable')", store, host, srv.URL)
+	ids := []string{newID(), newID()}
+	var requests []contract.ArtifactVerifiedRequest
+	for i, name := range []string{"timing.txt", "timing-sha256.txt"} {
+		id, hash, required := ids[i], strings.Repeat(string(byte('a'+i)), 64), true
+		req := contract.ArtifactReserveRequest{HostId: host, ExecutionId: publisher, ArtifactId: &id, Name: name, MediaType: "text/plain", Sha256: hash, Size: 10, Required: &required}
+		if code, body := e.callJSON(t, "POST", contract.RouteArtifactsReserve.Path, req, auth); code != 200 || body["state"] != "pending" {
+			t.Fatalf("reserve %s=%d %v", name, code, body)
+		}
+		commit := contract.ArtifactCommitRequest{HostId: host, ArtifactId: id, StoreId: &store, Parts: []contract.ArtifactPart{}}
+		if code, body := e.callJSON(t, "POST", contract.RouteArtifactsCommit.Path, commit, auth); code != 200 || body["state"] != "verifying" {
+			t.Fatalf("commit %s=%d %v", name, code, body)
+		}
+		var staging string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT staging_key FROM artifact_copy WHERE artifact_id=$1 AND store_id=$2", id, store).Scan(&staging); err != nil {
+			t.Fatal(err)
+		}
+		requests = append(requests, contract.ArtifactVerifiedRequest{HostId: host, StoreId: store, ArtifactId: id, Sha256: &hash, StagingKey: &staging})
+	}
+	var pending int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM artifact a JOIN artifact_copy c ON c.artifact_id=a.id
+		WHERE a.execution_id=$1 AND a.id=ANY($2) AND a.required AND a.role='original' AND a.state='pending' AND c.state IN ('pending','copying')`,
+		publisher, ids).Scan(&pending); err != nil || pending != 2 {
+		t.Fatalf("same publisher pending original count=%d, err=%v", pending, err)
+	}
+	reconcile := func() {
+		t.Helper()
+		if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		key := "task:" + task
+		var due time.Time
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT next_attempt_at FROM task_wake WHERE id=$1 AND disposition IS NULL", key).Scan(&due); err != nil {
+			t.Fatalf("no scheduled reconciliation for upload state: %v", err)
+		}
+		runLifecycleWake(t, e, key, due.Add(time.Second))
+	}
+	verify := func(req contract.ArtifactVerifiedRequest) {
+		t.Helper()
+		if code, body := e.callJSON(t, "POST", contract.RouteArtifactsVerified.Path, req, auth); code != 200 || body["state"] != "stored" {
+			t.Fatalf("verify %s=%d %v", req.ArtifactId, code, body)
+		}
+	}
+	verify(requests[0])
+	reconcile()
+	var stage string
+	var accepted, ready, secondPending bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,t.accepted_at IS NOT NULL,task_result_ready(t.id),
+		EXISTS(SELECT 1 FROM artifact a WHERE a.id=$2 AND a.state='pending')
+		FROM task t WHERE t.id=$1`, task, ids[1]).Scan(&stage, &accepted, &ready, &secondPending); err != nil {
+		t.Fatal(err)
+	}
+	if stage != "waiting" || accepted || ready || !secondPending {
+		t.Fatalf("after first verified: state=%s accepted=%v ready=%v secondPending=%v", stage, accepted, ready, secondPending)
+	}
+	if mode == "two-race" {
+		// Keep the real gap decision in one READ COMMITTED transaction. The
+		// host's verified route runs its own transaction after the first selection.
+		ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+		defer cancel()
+		if err := e.appStore.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			row, err := taskLoad(q, task)
+			if err != nil {
+				return err
+			}
+			if _, err := reconcileTaskDelivery(q, task, pr); !errors.Is(err, errRetainedResultReconciliation) {
+				t.Fatalf("initial result choice must see an unresolved original, got %v", err)
+			}
+			req := requests[1]
+			r := httptest.NewRequestWithContext(ctx, "POST", contract.RouteArtifactsVerified.Path, bytes.NewReader(jsonBytes(req)))
+			r.Header.Set("Authorization", auth["Authorization"])
+			w := httptest.NewRecorder()
+			e.app.routes().ServeHTTP(w, r)
+			if w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"stored"`) {
+				t.Fatalf("second verify before gap decision: %d %s", w.Code, w.Body.String())
+			}
+			_, err = tryInstalledDisposition(q, row, deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: installedRequiredOriginalGap})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if mode == "two-expire" {
+		lifecycleSQL(t, e, "UPDATE artifact_copy SET lease_expires_at=now()-interval '1 minute' WHERE artifact_id=$1", ids[1])
+		if err := expireLeases(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		var state string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM artifact WHERE id=$1", ids[1]).Scan(&state); err != nil || state != "failed" {
+			t.Fatalf("second expiry: state=%s err=%v", state, err)
+		}
+	} else {
+		verify(requests[1])
+	}
+	reconcile()
+	return ids
 }

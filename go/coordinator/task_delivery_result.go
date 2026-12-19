@@ -1962,9 +1962,21 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	accepted, err := reconcileTaskDelivery(q, t.ID, pr)
 	var conflict *HTTPError
 	if errors.Is(err, errRetainedResultReconciliation) && taskDeliveryInstalled(pr) {
-		done, err := tryInstalledDisposition(q, t, deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: installedRequiredOriginalGap})
-		if err != nil || done {
-			return "delivered with required original gap", time.Time{}, err
+		disposition, gapErr := tryInstalledDisposition(q, t, deliveredGap{delivery: pr, kind: gapRequiredOriginal, detail: installedRequiredOriginalGap})
+		if errors.Is(gapErr, errPendingInstalledOriginal) {
+			return pendingInstalledOriginal, now.Add(taskLifecycleAuditPeriod), nil
+		}
+		var stalled stalledInstalledOriginal
+		if errors.As(gapErr, &stalled) {
+			return stalled.Error(), time.Time{}, nil
+		}
+		switch disposition {
+		case installedResultSelected, installedResultUnselected:
+			accepted, err = disposition == installedResultSelected, gapErr
+		default:
+			if gapErr != nil || disposition == installedGapRecorded {
+				return "delivered with required original gap", time.Time{}, gapErr
+			}
 		}
 	}
 	if errors.As(err, &conflict) && conflict.Code == 409 {

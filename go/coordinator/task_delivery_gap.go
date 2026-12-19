@@ -36,6 +36,15 @@ const (
 )
 
 const installedRequiredOriginalGap = "No eligible result supplies the required originals for the installed head."
+const pendingInstalledOriginal = "waiting for required installed original upload"
+
+var errPendingInstalledOriginal = errors.New(pendingInstalledOriginal)
+
+const stalledInstalledOriginalPrefix = "installed original reservation stalled:"
+
+type stalledInstalledOriginal string
+
+func (id stalledInstalledOriginal) Error() string { return stalledInstalledOriginalPrefix + string(id) }
 
 func retainedTaskInstallation(q *Request, t db.Task, cache *recoveryReadinessCache) (db.TaskDeliveryResult, deliveryMergedPR, bool, error) {
 	proof, pr, found, err := cache.loadProof(q, t)
@@ -212,13 +221,22 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 	return recordDeliveredGap(q, t, plan)
 }
 
-func tryInstalledDisposition(q *Request, t db.Task, plan deliveredGap) (bool, error) {
+type installedDisposition int
+
+const (
+	installedNoDecision installedDisposition = iota
+	installedGapRecorded
+	installedResultSelected
+	installedResultUnselected
+)
+
+func tryInstalledDisposition(q *Request, t db.Task, plan deliveredGap) (installedDisposition, error) {
 	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
-		return false, err
+		return installedNoDecision, err
 	}
 	current, err := taskLoad(q, t.ID)
 	if err != nil || !openTask[string(current.State)] || current.AcceptedAt != nil {
-		return false, err
+		return installedNoDecision, err
 	}
 	ready := installedDispositionReady(q, current)
 	if ready == nil {
@@ -227,7 +245,7 @@ func tryInstalledDisposition(q *Request, t db.Task, plan deliveredGap) (bool, er
 	if ready == nil {
 		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return false, err
+			return installedNoDecision, err
 		}
 		ready = recoveryControlReady(q, current, latest, "delivery", "complete_with_gap", true, false)
 	}
@@ -237,11 +255,59 @@ func tryInstalledDisposition(q *Request, t db.Task, plan deliveredGap) (bool, er
 	if err := ready; err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
-			return false, nil
+			return installedNoDecision, nil
 		}
-		return false, err
+		return installedNoDecision, err
 	}
-	return true, completeDeliveredWithGap(q, current, plan)
+	if gapAutoAcceptance(q, current) && (plan.kind == gapRequiredOriginal || plan.kind == gapRecoveryLease) {
+		if err := checkInstalledOriginalUpload(q, current, plan.delivery); err != nil {
+			return installedNoDecision, err
+		}
+		if plan.kind == gapRequiredOriginal {
+			// Store verification can commit after the first selection but before
+			// the upload check. With no active upload, retry the ordinary verified
+			// path before using its earlier missing-result decision to close a gap.
+			selected, err := reconcileTaskDelivery(q, current.ID, plan.delivery)
+			if !errors.Is(err, errRetainedResultReconciliation) {
+				if selected {
+					return installedResultSelected, err
+				}
+				return installedResultUnselected, err
+			}
+		}
+	}
+	return installedGapRecorded, completeDeliveredWithGap(q, current, plan)
+}
+
+// checkInstalledOriginalUpload binds the upload to the exact installed change's publisher.
+func checkInstalledOriginalUpload(q *Request, t db.Task, pr deliveryMergedPR) error {
+	host := urlHost(pr.URL)
+	if !taskDeliveryInstalled(pr) || t.ProjectID == nil || host == "" || pr.Branch == "" {
+		return nil
+	}
+	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
+		ProjectID: *t.ProjectID, TaskID: t.ID, Repo: pr.Repo, Host: host,
+		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	upload, err := q.db().ReservationDeliveryOriginalUpload(q.ctx(), db.ReservationDeliveryOriginalUploadParams{
+		ExecutionID: &publisher.ExecutionID, ProjectID: t.ProjectID, TaskID: t.ID,
+	})
+	if err != nil {
+		return err
+	}
+	if upload.Pending {
+		return errPendingInstalledOriginal
+	}
+	if upload.StalledArtifactID != "" {
+		return stalledInstalledOriginal(upload.StalledArtifactID)
+	}
+	return nil
 }
 
 func checkDeliveredImplementationReport(q *Request, t db.Task, pr deliveryMergedPR) error {

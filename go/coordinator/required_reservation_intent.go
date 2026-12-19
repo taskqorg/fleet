@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -35,12 +36,7 @@ func registerRequiredReservationIntent(q *Request, in requiredReservationIntent)
 	if in.ArtifactID == "" || in.ExecutionID == "" || in.ProjectID == "" || in.Name == "" || in.Hash == "" || in.Size < 0 || in.MediaType == "" || in.Scope == "" || in.Role == "" {
 		return false, fmt.Errorf("invalid required reservation intent")
 	}
-	identity, err := json.Marshal(in)
-	if err != nil {
-		return false, err
-	}
-	// A task-bound new reservation and task acceptance share the task lock.
-	// Recheck binding under the execution lock before trusting that fence.
+	// When task-bound, use the same task-before-execution order as acceptance.
 	taskID, err := q.db().ReservationExecutionTask(q.ctx(), in.ExecutionID)
 	if err != nil {
 		return false, err
@@ -49,13 +45,31 @@ func registerRequiredReservationIntent(q *Request, in requiredReservationIntent)
 		if err := q.db().TaskLifecycleLock(q.ctx(), *taskID); err != nil {
 			return false, err
 		}
-		current, err := q.db().ReservationExecutionTaskLock(q.ctx(), in.ExecutionID)
-		if err != nil {
+	}
+	current, err := q.db().ReservationExecutionTaskLock(q.ctx(), in.ExecutionID)
+	if err != nil {
+		return false, err
+	}
+	if taskID == nil && current.TaskID != nil {
+		return false, fail(409, "Execution task binding changed; retry reservation")
+	}
+	if deref(taskID) != deref(current.TaskID) {
+		return false, fail(409, "Execution task binding changed")
+	}
+	// A declaration may have committed during preflight, before there was an
+	// intent for it to promote. Use the declaration read under the execution lock.
+	if !in.Required && in.Role != contract.BlockedDiagnosticRole {
+		var names []string
+		if err := json.Unmarshal(current.RequiredArtifacts, &names); err != nil {
 			return false, err
 		}
-		if current == nil || *current != *taskID {
-			return false, fail(409, "Execution task binding changed")
-		}
+		in.Required = contains(names, in.Name)
+	}
+	identity, err := json.Marshal(in)
+	if err != nil {
+		return false, err
+	}
+	if taskID != nil {
 		accepted, err := q.db().ReservationTaskAccepted(q.ctx(), *taskID)
 		if err != nil {
 			return false, err
@@ -69,16 +83,6 @@ func registerRequiredReservationIntent(q *Request, in requiredReservationIntent)
 				return false, err
 			}
 			return false, nil
-		}
-	} else {
-		// Keep a taskless registration serialized with a concurrent attribution.
-		// If attribution won before the row lock, retry under task-before-execution order.
-		current, err := q.db().ReservationExecutionTaskLock(q.ctx(), in.ExecutionID)
-		if err != nil {
-			return false, err
-		}
-		if current != nil {
-			return false, fail(409, "Execution task binding changed; retry reservation")
 		}
 	}
 	n, err := q.db().RequiredReservationIntentPut(q.ctx(), db.RequiredReservationIntentPutParams{ArtifactID: in.ArtifactID, ExecutionID: in.ExecutionID, ProjectID: in.ProjectID, Identity: identity})
@@ -118,11 +122,34 @@ func matchRequiredReservationIntent(q *Request, in requiredReservationIntent) (b
 	return true, same != nil && *same, nil
 }
 
+// admitArtifactReservation commits registration and its first claim together under the task lock.
+func admitArtifactReservation(ctx context.Context, a *App, intent requiredReservationIntent, preflightErr error) error {
+	if preflightErr != nil {
+		if err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+			_, err := registerRequiredReservationIntent(q, intent)
+			return err
+		}); err != nil {
+			return err
+		}
+		return preflightErr
+	}
+	return claimReservation(ctx, a, intent.ArtifactID, true, nil, &intent)
+}
+
 // claimReservationInitiation is held durably until the matching artifact or
 // copy is committed. An unknown network outcome deliberately retains it.
 func claimReservationInitiation(ctx context.Context, a *App, id string, fresh bool, expected *copyRow) error {
+	return claimReservation(ctx, a, id, fresh, expected, nil)
+}
+
+func claimReservation(ctx context.Context, a *App, id string, fresh bool, expected *copyRow, intent *requiredReservationIntent) error {
 	var unresolved bool
 	err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+		if intent != nil {
+			if _, err := registerRequiredReservationIntent(q, *intent); err != nil {
+				return err
+			}
+		}
 		n, err := q.db().RequiredReservationIntentClaim(q.ctx(), id)
 		if err != nil {
 			return err
