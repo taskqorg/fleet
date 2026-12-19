@@ -75,11 +75,12 @@ export function seeder(c: Coordinator, store?: {port: number, objects: Map<strin
     if (v.state) sql(`UPDATE task SET state=${lit(v.state)},wait_reason=${lit(v.waitReason ?? null)} WHERE id=${lit(id)}`);
     return id;
   };
-  const question = (v: {kind: string, text: string, taskId?: string, executionId?: string, sessionId?: string, options?: string[], askedBy?: string}) => {
+  const question = (v: {kind: string, text: string, taskId?: string, executionId?: string, sessionId?: string, options?: string[], askedBy?: string, data?: Record<string, unknown>}) => {
     const id = randomUUID();
-    sql(`INSERT INTO question(id,kind,project_id,task_id,execution_id,session_id,text,options,asked_by) VALUES(${lit(id)},${lit(v.kind)},
+    sql(`INSERT INTO question(id,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,data)
+     VALUES(${lit(id)},${lit(v.kind)},
      ${v.executionId ? `(SELECT project_id FROM execution WHERE id=${lit(v.executionId)})` : 'NULL'},${v.taskId ? lit(v.taskId) : v.executionId ? `(SELECT task_id FROM execution WHERE id=${lit(v.executionId)})` : 'NULL'},
-     ${lit(v.executionId ?? null)},${lit(v.sessionId ?? null)},${lit(v.text)},${lit(v.options ?? null)}::jsonb,${lit(v.askedBy ?? null)})`);
+     ${lit(v.executionId ?? null)},${lit(v.sessionId ?? null)},${lit(v.text)},${lit(v.options ?? null)}::jsonb,${lit(v.askedBy ?? null)},${lit(v.data ?? {})}::jsonb)`);
     return id;
   };
   // A stored artifact: its bytes in the fake store under the content key, the artifact row and its verified copy.
