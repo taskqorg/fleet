@@ -361,7 +361,7 @@ SELECT CASE WHEN e.review_task_id = @task_id::text THEN 'reviewer'
        coalesce(s.cost_currency, '')::text AS currency,
        coalesce(sum(s.cost_value), 0)::float8 AS spend,
        count(DISTINCT e.id) FILTER (WHERE s.cost_value IS NULL)::bigint AS unpriced
-FROM runs JOIN execution e ON e.id = runs.id
+FROM runs JOIN LATERAL (SELECT * FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
 LEFT JOIN execution_spend s ON s.execution_id = e.id AND s.tombstoned_at IS NULL AND s.cost_value IS NOT NULL
 WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
