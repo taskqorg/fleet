@@ -907,6 +907,8 @@ func subOf(a *dispatchAccountRec) *candidateSubscription {
 
 // dispatchSpec: an execution's dispatch record (enqueue): where and how it starts.
 type dispatchSpec struct {
+	VerifyCheckoutOrigin bool `json:"verifyCheckoutOrigin,omitempty"`
+
 	Reviewer         string                 `json:"reviewer,omitempty"`
 	ProjectID        *string                `json:"projectId,omitempty"`
 	Harness          string                 `json:"harness,omitempty"`
@@ -1579,7 +1581,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			// A read-only or branchless start (a preset), a workspace key or message attachments run only where the
 			// executor honours them (contract.MissingCapability, the same gate the poll applies).
 			if mc, missing := contract.MissingCapability(k.caps[id], contract.StartNeeds{ReadOnly: deref(x.Access) == "read", Branchless: design || x.Branch != nil && !*x.Branch && projectID != nil,
-				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0, ReviewBundle: dp.ReviewBundle}); missing {
+				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0, ReviewBundle: dp.ReviewBundle,
+				VerifyCheckoutOrigin: x.VerifyCheckoutOrigin}); missing {
 				switch mc {
 				case contract.CapabilityStartAccessV1:
 					skip(RefusalHostStartAccess, id+" executor lacks start-access-v1 for a read-only or branchless start; update required", "host:"+id+":start-access")
@@ -1588,6 +1591,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				default:
 					skip(RefusalHostCapabilityVersion, id+" executor lacks "+string(mc)+"; update required", "host:"+id+":"+string(mc)+"-version")
 				}
+				continue
+			}
+			if x.VerifyCheckoutOrigin {
+				skip(RefusalPlacementCoordinatorVersion, checkoutOriginPlacementWait, "placement:checkout-origin-inactive")
 				continue
 			}
 			holder := deref(hv.Holder)
@@ -3156,8 +3163,14 @@ func accountMoved(nativeAccount string, binding *resolvedAccount) bool {
 }
 
 // startCommand: the start command of a claimed execution, from the session as it is now and the chosen binding.
+// A coordinator rolled back before activation must not reconstruct an unmarked start for a marked execution.
+const checkoutOriginPlacementWait = "Waiting for a coordinator that can prepare checkout origin verification"
+
 func (a *App) startCommand(q *Request, e *dispatchExecution, host string, binding *resolvedAccount) (dispatchStartCommand, error) {
 	var none dispatchStartCommand
+	if e.Dispatch != nil && e.Dispatch.VerifyCheckoutOrigin {
+		return none, fail(409, checkoutOriginPlacementWait)
+	}
 	liveSession, err := dispatchSessionByID(q, e.SessionID)
 	if err != nil {
 		return none, err

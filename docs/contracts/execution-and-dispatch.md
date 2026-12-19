@@ -6,6 +6,10 @@ At placement, a task-attributed agent turn receives the task’s current title a
 
 ## Readiness and placement
 
+A start that requires physical checkout origin verification carries `verifyCheckoutOrigin: true`. The executor checks the selected repository's origin before fetching, reusing a worktree or starting the harness. The coordinator requires `checkout-origin-v1` both at placement and before delivering the stored command. A missing capability holds the command without handing it out. Starts without this flag keep their existing behavior.
+
+During the compatibility release, the coordinator can deliver an existing marked command to a capable executor and holds a marked execution that needs new placement. A stale unhanded start or a failed pre-agent start carries its requirement when the original execution returns to placement. It starts emitting the flag only once its supported rollback versions enforce the same barrier.
+
 A run that needs a configured checkout, publishes with forge enabled or requests a project dev environment can use only a host in its frozen project settings. A missing environment names the host and project. An unpinned continuation can move to another eligible host. A pre-launch `project-forge-unready` failure on a host outside the failed run’s frozen environments does not spend a task recovery turn.
 
 Fleet writes that require the repository GitHub App wait and retry while its publishing host is offline or updating. The refusal names the publishing host and its temporary condition. A missing route while the publisher is online and available reports the App or executor capability that needs attention.

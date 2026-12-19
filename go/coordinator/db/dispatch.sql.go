@@ -1612,6 +1612,19 @@ func (q *Queries) DispStartNeverHandedOut(ctx context.Context, executionID *stri
 	return column_1, err
 }
 
+const dispStartVerifiesCheckoutOrigin = `-- name: DispStartVerifiesCheckoutOrigin :one
+SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind='start' AND status='pending'
+ AND handed_out IS FALSE AND payload #> '{payload,verifyCheckoutOrigin}' = 'true'::jsonb)::boolean
+`
+
+// Keep the requirement when a previously prepared start is returned to placement after coordinator rollback.
+func (q *Queries) DispStartVerifiesCheckoutOrigin(ctx context.Context, executionID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, dispStartVerifiesCheckoutOrigin, executionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const dispStartableTasks = `-- name: DispStartableTasks :many
 SELECT t.id, coalesce(t.code,'')::text AS code, t.project_id::text AS project_id, t.title,
  coalesce(t.expected_outcome,'')::text AS expected_outcome, coalesce(t.wait_reason,'')::text AS wait_reason,

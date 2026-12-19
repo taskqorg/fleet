@@ -94,6 +94,7 @@ const (
 	RefusalSubscriptionNotReady        RefusalCode = "subscription_not_ready"
 	RefusalSubscriptionRefused         RefusalCode = "subscription_refused"
 	RefusalPlacementStartRefused       RefusalCode = "placement_start_refused"
+	RefusalPlacementCoordinatorVersion RefusalCode = "placement_coordinator_version"
 	RefusalPlacementReviewProfile      RefusalCode = "placement_review_profile"
 	RefusalPlacementReviewBinding      RefusalCode = "placement_review_binding"
 	RefusalPlacementBalanceShares      RefusalCode = "placement_balance_shares"
@@ -129,6 +130,7 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalHostAntigravitySandboxMeasuring, Class: ClassPassing},
 	// A zero share is a wait: the owner's shares carry a return time, and the run starts when its kind has a share.
 	{Code: RefusalPlacementBalanceShares, Class: ClassPassing},
+	{Code: RefusalPlacementCoordinatorVersion, Class: ClassPassing},
 
 	// Intended settings
 	{Code: RefusalPlacementOnlyHost, Class: ClassIntendedSetting},

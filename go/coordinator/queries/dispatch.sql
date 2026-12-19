@@ -181,6 +181,11 @@ ORDER BY seq;
 SELECT coalesce(bool_and(handed_out IS FALSE AND status IN ('pending','stopped')), false)::boolean
 FROM command WHERE execution_id=$1 AND kind IN ('start','script');
 
+-- name: DispStartVerifiesCheckoutOrigin :one
+-- Keep the requirement when a previously prepared start is returned to placement after coordinator rollback.
+SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind='start' AND status='pending'
+ AND handed_out IS FALSE AND payload #> '{payload,verifyCheckoutOrigin}' = 'true'::jsonb)::boolean;
+
 -- name: DispHasStartCommand :one
 SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind IN ('start','script'))::boolean;
 
