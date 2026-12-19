@@ -11,7 +11,7 @@ import { checkServer } from './seed.ts';
 import { layoutFindings } from './layout.check.ts';
 import { openWaiting } from './home-card.ts';
 import { hscrollScan } from './hscroll.ts';
-import { checkLiveIndices } from './live-indices.check.ts';
+import { checkLiveIndices, checkLiveWorkReturn } from './live-indices.check.ts';
 import { checkSpend } from './spend.check.ts';
 import { checkAppStability, seedStability } from './stability.check.ts';
 import { checkAccessReplacement, checkAccessSubscription, checkAccountRunsOn } from './access.check.ts';
@@ -187,6 +187,7 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await checkLiveIndices(page, origin);
+  await checkLiveWorkReturn(page, origin, seed);
   out.push('Live hourly charts: passed');
   await checkAccessReplacement(page, origin);
   await checkAccessSubscription(page, origin);

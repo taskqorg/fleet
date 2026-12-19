@@ -13,6 +13,18 @@ Use `evaluate` for a specific label, element state or layout measurement. Pass `
 
 For sizes beyond desktop and mobile, call `emulate` with `viewport` `nav-open` (1176x506) or `2k` (2560x1440). True page zoom is unsupported: record a zoom check as unverified and never substitute CSS zoom, key events, pinch or device-scale emulation ([contract](../../../docs/contracts/managed-browser.md)).
 
+### Consistency and zoom review
+
+Apply [Owner Rules](../../../docs/design-system/owner-rules.md) to previews and implementation reviews, including small changes.
+
+1. List equivalent items across the whole surface and adjacent views. Record their shared control and every exception with its reason (OR-49). Check additions against existing siblings. For host resources verify CPU, RAM and disk all retain history, units, time alignment, severity and gaps.
+2. Scan repeated words in every group (OR-68). Try omission, then a shared heading, redundant colour, a named registry icon with hover, focus and touch labels, then concise text. Check without colour and after reflow.
+   - Enumerate the rendered regions in reading order. For each, inspect sibling rows, nested lists, collapsed and expanded disclosures, and warning states. Record repeated labels, the treatment applied and why each retained repeat is necessary. Mark unexercised regions explicitly. A count of rows does not verify their labels.
+   - Compare words and equivalent meanings, including a heading repeated in each row. Preserve identifiers, content, units and independently meaningful states. For shared columns verify zeros, missing values, alignment and accessible names after wrapping.
+   - Where a fixture exists, add a regression check for the corrected pattern and demonstrate that it catches the previous duplication. Review new groups and unexpected repeats before presenting a preview. A text scan alone cannot verify visual hierarchy.
+3. Check the full shell at 100%, two MacBook zoom steps (Cmd+ twice, normally 125%) and 200%. Include the 1176 × 506 CSS viewport with navigation open. Record browser zoom and effective content width separately. A resized viewport tests layout only. A scaled screenshot or fitted preview cannot verify zoom.
+4. Compare normal, loading, missing, warning and longest-value states. Record clipping, overlap, movement on refresh and how much primary work remains visible. Ensure histories remain visible, chart peers stay alongside each other where they fit and controls remain reachable. Reflow groups before shrinking text. Attach results and any unverified cases to the critique.
+
 ### Lab capture matrix
 
 For an authorized Lab trial on a pinned loopback preview, use `capture_matrix` for the matrix arm when the tool is offered. Pass the candidate Git SHA, fixture data SHA-256, and ordered frames. Each frame supplies a URL, viewport, color scheme, an expression that confirms the expected candidate, fixture and rendered state, and the screenshot request. For an adapter restart in the same execution, confirm the served inputs and repeat the identical arguments to resume from the first unchecked frame.

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import type { Page } from 'playwright';
+import { lit } from '../harness.ts';
+import type { seeder } from './seed.ts';
 import type { LiveIndicesData } from '../../packages/ui/src/patterns/live-indices.tsx';
 
 const minute = 60_000;
@@ -58,6 +60,34 @@ export async function checkLiveIndices(page: Page, origin: string) {
     const cost = page.locator('.li-card').filter({has: page.getByRole('heading', {name: 'Cost & Waste', exact: true})});
     const fact = (name: string) => cost.locator('.li-side > div').filter({has: page.getByText(name, {exact: true})}).locator('dd');
     await chart.waitFor();
+    // The compact composition keeps histories at narrow widths and reuses one aligned project heading.
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({width, height});
+      assert.equal(await page.locator('.live-figures .spark:visible').count(), 6);
+      assert.equal(await page.locator('.live-machine').count(), 3);
+      assert.equal(await page.locator('.live-machine-state').evaluateAll(states => states.every(el => el.scrollWidth <= el.clientWidth)), true);
+    }
+    await page.setViewportSize({width: 1440, height: 900});
+    assert.equal(await page.locator('.live-project-head span').first().evaluate(el => {
+      const label = document.createRange();
+      label.selectNodeContents(el);
+      return label.getClientRects().length;
+    }), 1, 'Running stays on one line in the project heading');
+    const columns = await page.locator('.live-projects').evaluate(projects => {
+      const head = [...projects.querySelectorAll('.live-project-head span')];
+      const row = [...projects.querySelectorAll('.live-project-row:first-child .live-project-value')];
+      const center = (e: Element) => {
+        const {left, width} = e.getBoundingClientRect();
+        return left + width / 2;
+      };
+      return head.every((label, i) => !!row[i] && Math.abs(center(label) - center(row[i])) < 1);
+    });
+    assert.ok(columns, 'shared project captions align with their values');
+    await page.getByRole('button', {name: '7 d', exact: true}).click();
+    const expectedEnd = await page.evaluate(end => new Intl.DateTimeFormat('en', {month: 'short', day: 'numeric'}).format(new Date(end)), liveIndicesReplay.to);
+    assert.deepEqual(await page.locator('.li-cards .li-dates span:last-child').allTextContents(), [expectedEnd, expectedEnd, expectedEnd]);
+    await page.getByRole('button', {name: '24 h', exact: true}).click();
+    await page.getByRole('button', {name: 'Details', exact: true}).click();
     assert.deepEqual(await chart.locator('.li-y-axis span').allTextContents(), ['15m', '1h', '4h', '1d']);
     // Compare a short bar with an empty hour so the shared horizontal grid lines cancel out.
     const barHeight = await chart.locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
@@ -71,41 +101,41 @@ export async function checkLiveIndices(page: Page, origin: string) {
       return painted / devicePixelRatio;
     });
     assert.ok(barHeight > 10, '50m bar stays readable next to a 44h outlier');
-    assert.equal(await page.locator('.li-samples').innerText(), '3 tasks · 1 on site, 1 merged, 1 done');
+    assert.equal(await page.locator('.li-samples').innerText(), '3 milestones · 1 on site, 1 merged, 1 done');
     assert.equal(await fact('Releases on site').innerText(), '≥1');
     assert.equal(await fact('Failed / retries').innerText(), '$0.00');
     const width = (await chart.boundingBox())!.width;
     await chart.hover({position: {x: width * 22.5 / 24, y: 20}});
-    assert.equal(await page.locator('.li-samples').innerText(), '1 task · 1 done');
+    assert.equal(await page.locator('.li-samples').innerText(), '1 milestone · 1 done');
     assert.equal(await delivery.innerText(), '–');
     assert.equal(await fact('Releases on site').innerText(), '0');
     assert.equal(await fact('Failed / retries').innerText(), 'Unavailable');
     await chart.hover({position: {x: width * 21.5 / 24, y: 20}});
-    assert.equal(await page.locator('.li-samples').innerText(), '0 tasks');
+    assert.equal(await page.locator('.li-samples').innerText(), '0 milestones');
     assert.equal(await cost.locator('.li-stat strong').innerText(), 'Unavailable');
     assert.equal(await fact('Failed / retries').innerText(), '$0.00');
     await chart.press('End');
     await page.getByRole('button', {name: 'Exclude human wait'}).click();
     assert.equal(await page.locator('.li-card').filter({has: page.getByRole('heading', {name: 'Cycle Time'})}).locator('.li-stat strong').innerText(), '40m');
-    assert.match((await chart.getAttribute('aria-valuetext'))!, /Cycle Time 40m, 3 tasks · 1 on site, 1 merged, 1 done/);
+    assert.match((await chart.getAttribute('aria-valuetext'))!, /Cycle Time 40m, 3 milestones · 1 on site, 1 merged, 1 done/);
     assert.equal(await firstPass.innerText(), '50%');
     await toggle.press('Space');
     assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
     assert.equal(await lead.locator('.li-stat strong').innerText(), '50m');
-    assert.equal(await lead.locator('.li-samples').innerText(), '1 task · 1 on site');
+    assert.equal(await lead.locator('.li-samples').innerText(), '1 milestone · 1 on site');
     assert.equal(await firstPass.innerText(), '100%');
     await chart.press('ArrowLeft');
-    assert.equal(await lead.locator('.li-samples').innerText(), '0 tasks');
+    assert.equal(await lead.locator('.li-samples').innerText(), '0 milestones');
     assert.equal(await delivery.innerText(), '–');
     await toggle.press('Space');
-    assert.equal(await lead.locator('.li-samples').innerText(), '1 task · 1 done');
+    assert.equal(await lead.locator('.li-samples').innerText(), '1 milestone · 1 done');
     await chart.press('ArrowLeft');
     await chart.press('ArrowLeft');
-    assert.equal(await lead.locator('.li-samples').innerText(), '1 task · 1 merged');
+    assert.equal(await lead.locator('.li-samples').innerText(), '1 milestone · 1 merged');
     assert.equal(await delivery.innerText(), '–');
     assert.equal(await lead.locator('[data-reason=queuedMs] dt').innerText(), 'Queued / unallocated');
     await chart.press('ArrowLeft');
-    assert.equal(await lead.locator('.li-samples').innerText(), '2 tasks · 2 merged · 0 timed');
+    assert.equal(await lead.locator('.li-samples').innerText(), '2 milestones · 2 merged · 0 timed');
 
     await page.getByRole('button', {name: '7 d', exact: true}).click();
     for (const width of [1440, 390]) {
@@ -121,18 +151,35 @@ export async function checkLiveIndices(page: Page, origin: string) {
     }
     await page.goto(origin + '/live?wall');
     await chart.waitFor();
-    assert.equal(await lead.locator('.li-samples').innerText(), '3 tasks · 1 on site, 1 merged, 1 done');
+    assert.equal(await lead.locator('.li-samples').innerText(), '3 milestones · 1 on site, 1 merged, 1 done');
     assert.equal(await toggle.count(), 0);
 
     replay = liveIndicesWithoutRecentReleases;
     await page.goto(origin + '/live');
     await chart.waitFor();
-    assert.equal(await lead.locator('.li-samples').innerText(), '3 tasks · 2 merged, 1 done');
+    await page.getByRole('button', {name: 'Details', exact: true}).click();
+    assert.equal(await lead.locator('.li-samples').innerText(), '3 milestones · 2 merged, 1 done');
     assert.equal(await toggle.count(), 0);
     await page.getByRole('button', {name: '7 d', exact: true}).click();
     await toggle.waitFor();
   } finally {
     await page.unroute(path);
     await page.setViewportSize({width: 1440, height: 900});
+  }
+}
+
+
+export async function checkLiveWorkReturn(page: Page, origin: string, seed: ReturnType<typeof seeder>) {
+  for (const terminal of ['completed', 'cancelled']) {
+    const title = `Exercise Live return after ${terminal}`;
+    const task = seed.task({title, projectId: 'fleet', state: 'queued'});
+    await page.goto(origin + '/live');
+    const row = page.locator('.live-main .lr-in').filter({hasText: title});
+    await row.press('Enter');
+    await page.waitForURL(url => url.pathname.startsWith('/projects/tasks/'));
+    seed.sql(`UPDATE task SET state=${lit(terminal)}, state_at=now() WHERE id=${lit(task)}`);
+    await page.goBack();
+    await row.waitFor({state: 'hidden'});
+    await page.locator('.live-main .live-open:focus').waitFor();
   }
 }
