@@ -105,7 +105,7 @@ func TestTaskRunBudgetsGlobalHoldExcludesWait(t *testing.T) {
 	queueArrival := time.Unix(100, 0)
 	acquired := queueArrival.Add(8 * time.Second)
 	recordTaskLifecycleGlobalHold(ctx, acquired, acquired.Add(time.Second), nil)
-	if err := traceLifecyclePhase(ctx, "blockers", func(ctx context.Context) error {
+	if err := traceLifecyclePhase(ctx, taskAuditBlockers, func(ctx context.Context) error {
 		recordTaskLifecycleGlobalHold(ctx, acquired, acquired.Add(time.Second), nil)
 		return nil
 	}); err != nil {
@@ -113,7 +113,7 @@ func TestTaskRunBudgetsGlobalHoldExcludesWait(t *testing.T) {
 	}
 
 	settlementErr := errors.New("unconfirmed settlement")
-	err := traceLifecyclePhase(ctx, "run-budgets", func(ctx context.Context) error {
+	err := traceLifecyclePhase(ctx, taskAuditRunBudgets, func(ctx context.Context) error {
 		if obs.From(ctx) != pass {
 			t.Fatal("phase changed the parent span for nested work")
 		}
@@ -213,7 +213,7 @@ func TestTaskRunBudgetsGlobalHoldFromStore(t *testing.T) {
 			var callbackRan bool
 			waiterDone := make(chan error, 1)
 			writers.Go(func() {
-				waiterDone <- traceLifecyclePhase(passCtx, "run-budgets", func(ctx context.Context) error {
+				waiterDone <- traceLifecyclePhase(passCtx, taskAuditRunBudgets, func(ctx context.Context) error {
 					return store.Write(ctx, nil, []string{GLOBAL}, func(*Request) error {
 						callbackRan = true
 						return nil

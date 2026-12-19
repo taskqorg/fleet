@@ -66,19 +66,53 @@ func init() {
 
 // runTaskLifecycleAudit preserves the backlog gate and the ordered, non-short-circuiting phases.
 func runTaskLifecycleAudit(ctx context.Context, backlog func(context.Context) error, phases [8]func(context.Context) error) error {
-	if err := traceLifecyclePhase(ctx, "terminal-link-backlog", backlog); err != nil {
+	if err := traceLifecyclePhase(ctx, taskAuditTerminalLinkBacklog, backlog); err != nil {
 		return fmt.Errorf("terminal task links backlog: %w", err)
 	}
 	return errors.Join(
-		traceLifecyclePhase(ctx, "blockers", phases[0]),
-		traceLifecyclePhase(ctx, "automatic-deadlines", phases[1]),
-		traceLifecyclePhase(ctx, "liveness", phases[2]),
-		traceLifecyclePhase(ctx, "work-stalls", phases[3]),
-		traceLifecyclePhase(ctx, "wake-reconciliation", phases[4]),
-		traceLifecyclePhase(ctx, "closed-conversations", phases[5]),
-		traceLifecyclePhase(ctx, "design-pictures", phases[6]),
-		traceLifecyclePhase(ctx, "run-budgets", phases[7]),
+		traceLifecyclePhase(ctx, taskAuditBlockers, phases[0]),
+		traceLifecyclePhase(ctx, taskAuditAutomaticDeadlines, phases[1]),
+		traceLifecyclePhase(ctx, taskAuditLiveness, phases[2]),
+		traceLifecyclePhase(ctx, taskAuditWorkStalls, phases[3]),
+		traceLifecyclePhase(ctx, taskAuditWakeReconciliation, phases[4]),
+		traceLifecyclePhase(ctx, taskAuditClosedConversations, phases[5]),
+		traceLifecyclePhase(ctx, taskAuditDesignPictures, phases[6]),
+		traceLifecyclePhase(ctx, taskAuditRunBudgets, phases[7]),
 	)
+}
+
+type taskLifecycleAuditPhase uint8
+
+const (
+	taskAuditTerminalLinkBacklog taskLifecycleAuditPhase = iota
+	taskAuditBlockers
+	taskAuditAutomaticDeadlines
+	taskAuditLiveness
+	taskAuditWorkStalls
+	taskAuditWakeReconciliation
+	taskAuditClosedConversations
+	taskAuditDesignPictures
+	taskAuditRunBudgets
+)
+
+type taskLifecycleAuditPhaseKey struct{}
+
+func (p taskLifecycleAuditPhase) label() string {
+	names := [...]string{
+		taskAuditTerminalLinkBacklog: "terminal-link-backlog",
+		taskAuditBlockers:            "blockers",
+		taskAuditAutomaticDeadlines:  "automatic-deadlines",
+		taskAuditLiveness:            "liveness",
+		taskAuditWorkStalls:          "work-stalls",
+		taskAuditWakeReconciliation:  "wake-reconciliation",
+		taskAuditClosedConversations: "closed-conversations",
+		taskAuditDesignPictures:      "design-pictures",
+		taskAuditRunBudgets:          "run-budgets",
+	}
+	if int(p) >= len(names) {
+		return ""
+	}
+	return names[p]
 }
 
 type taskLifecycleGlobalHoldKey struct{}
@@ -105,14 +139,15 @@ func recordTaskLifecycleGlobalHold(ctx context.Context, acquired, settled time.T
 }
 
 // traceLifecyclePhase records elapsed time; the enclosing pass retains error handling.
-func traceLifecyclePhase(ctx context.Context, name string, fn func(context.Context) error) error {
+func traceLifecyclePhase(ctx context.Context, phase taskLifecycleAuditPhase, fn func(context.Context) error) error {
+	ctx = context.WithValue(ctx, taskLifecycleAuditPhaseKey{}, phase)
 	if spanStore == nil || obs.From(ctx) == nil {
 		return fn(ctx)
 	}
 	// Keep the caller's span context so nested work cannot attach task data or errors to the phase.
-	_, span := obs.Start(ctx, "task-lifecycle."+name, obs.KindInternal)
+	_, span := obs.Start(ctx, "task-lifecycle."+phase.label(), obs.KindInternal)
 	var holds *taskLifecycleGlobalHolds
-	if name == "run-budgets" {
+	if phase == taskAuditRunBudgets {
 		// The run-budget audit writes candidates sequentially and waits for each settlement.
 		holds = &taskLifecycleGlobalHolds{}
 		ctx = context.WithValue(ctx, taskLifecycleGlobalHoldKey{}, holds)
