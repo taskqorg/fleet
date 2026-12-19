@@ -57,9 +57,9 @@ jobs:
           ' <<< "$jobs" > /dev/null; then
             echo "evidence=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$source (tree $tree)" >> "$GITHUB_OUTPUT"
           fi
-  # Main pushes run go on PDS18, which never writes the hosted build cache that merge groups restore. This job
-  # refreshes it on a hosted runner (public repository: no minutes cost). It is not a required check and runs the
-  # same go gate (Go checks and live UI stability) and saves only after it passes.
+  # Main pushes run go on PDS18, which never writes the hosted module cache. This optional job checks whether
+  # the exact module cache already exists without downloading it. On a miss it runs Go checks and live UI
+  # stability before saving modules from main.
   go-cache:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.FLEET_CI_PDS18 == 'true'
     runs-on: ubuntu-24.04
@@ -72,33 +72,31 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/go
       - uses: actions/cache/restore@v4
-        id: go-build-cache
+        id: go-module-cache
         timeout-minutes: 4
         continue-on-error: true
         with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-check-${{ hashFiles('go/**') }}
-          restore-keys: go-check-
-      - name: Clear Go caches on a miss
-        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-matched-key == ''
+          path: ~/go/pkg/mod/cache/download
+          key: go-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go/go.mod', 'go/go.sum') }}
+          lookup-only: true
+      - name: Clear Go modules on a miss
+        if: steps.go-module-cache.outcome == 'success' && steps.go-module-cache.outputs.cache-hit != 'true'
         working-directory: go
-        run: go clean -cache -modcache
+        run: go clean -modcache
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Run scripts/check.sh go
-        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: steps.go-module-cache.outcome == 'success' && steps.go-module-cache.outputs.cache-hit != 'true'
         run: scripts/check.sh go
       # The save follows the whole go gate, as in the go job: only a fully passing gate may write the cache.
       - uses: pnpm/action-setup@v4
-        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: steps.go-module-cache.outcome == 'success' && steps.go-module-cache.outputs.cache-hit != 'true'
       - name: Install UI check dependencies
-        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: steps.go-module-cache.outcome == 'success' && steps.go-module-cache.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile
       - name: Verify live UI control stability
-        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: steps.go-module-cache.outcome == 'success' && steps.go-module-cache.outputs.cache-hit != 'true'
         run: |
           pnpm exec playwright install chromium
           pnpm run app:bundle
@@ -106,12 +104,10 @@ jobs:
           node tests/ui/rework-note.check.ts
           node tests/ui/live-host-offline.check.ts
       - uses: actions/cache/save@v4
-        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: steps.go-module-cache.outcome == 'success' && steps.go-module-cache.outputs.cache-hit != 'true'
         with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+          path: ~/go/pkg/mod/cache/download
+          key: ${{ steps.go-module-cache.outputs.cache-primary-key }}
   # Generated code unchanged, vet, the four binaries, go test (design rules and pure logic), the smoke on the real
   # coordinator against the runner's PostgreSQL (tests/trial/run.ts).
   go:
@@ -149,27 +145,23 @@ jobs:
           cache: false
       - uses: ./.github/actions/go
         if: needs.reuse.outputs.evidence == '' && runner.environment == 'github-hosted'
-      # Only main refreshes the hosted build cache. The PDS18 job inherits the guest's Go caches.
+      # Restore dependency modules on hosted runners. PDS18 keeps the guest's own Go caches.
       - uses: actions/cache/restore@v4
         if: needs.reuse.outputs.evidence == '' && runner.environment == 'github-hosted'
-        id: go-build-cache
+        id: go-module-cache
         timeout-minutes: 4
         continue-on-error: true
         with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-check-${{ hashFiles('go/**') }}
-          restore-keys: go-check-
+          path: ~/go/pkg/mod/cache/download
+          key: go-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go/go.mod', 'go/go.sum') }}
       # A failed extraction can leave partial files even when the action reports a miss.
-      - name: Clear Go caches on a miss
-        if: steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-matched-key == ''
+      - name: Clear Go modules on a miss
+        if: steps.go-module-cache.outcome == 'success' && steps.go-module-cache.outputs.cache-hit != 'true'
         working-directory: go
-        run: go clean -cache -modcache
+        run: go clean -modcache
       - name: Isolate Go from a failed cache restore
-        if: steps.go-build-cache.outcome == 'failure'
+        if: steps.go-module-cache.outcome == 'failure'
         run: |
-          echo "GOCACHE=$RUNNER_TEMP/go-build-fallback" >> "$GITHUB_ENV"
           echo "GOMODCACHE=$RUNNER_TEMP/go-mod-fallback" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         if: needs.reuse.outputs.evidence == ''
@@ -185,7 +177,7 @@ jobs:
           fi
           /usr/local/bin/fleet-ci-go-cache guard
           echo "shared=true" >> "$GITHUB_OUTPUT"
-      - name: Run scripts/check.sh go (cache ${{ runner.environment == 'self-hosted' && 'PDS18' || steps.go-build-cache.outcome == 'failure' && 'restore failed' || steps.go-build-cache.outputs.cache-hit == 'true' && 'exact hit' || steps.go-build-cache.outputs.cache-matched-key != '' && 'prefix hit' || 'miss' }})
+      - name: Run scripts/check.sh go (cache ${{ runner.environment == 'self-hosted' && 'PDS18' || steps.go-module-cache.outcome == 'failure' && 'restore failed' || steps.go-module-cache.outputs.cache-hit == 'true' && 'exact hit' || 'miss' }})
         if: needs.reuse.outputs.evidence == ''
         run: ${{ steps.pds18-cache.outputs.shared == 'true' && '/usr/local/bin/fleet-ci-go-cache run' || '' }} scripts/check.sh go
       - uses: pnpm/action-setup@v4
@@ -213,12 +205,10 @@ jobs:
           TREE: ${{ steps.tree.outputs.sha }}
         run: '[[ "$TREE" =~ ^[0-9a-f]{40}$ ]]'
       - uses: actions/cache/save@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outcome == 'success' && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-module-cache.outcome == 'success' && steps.go-module-cache.outputs.cache-hit != 'true'
         with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+          path: ~/go/pkg/mod/cache/download
+          key: ${{ steps.go-module-cache.outputs.cache-primary-key }}
       - name: Stop job-local PostgreSQL on PDS18
         if: always() && runner.environment == 'self-hosted'
         run: |
@@ -372,14 +362,11 @@ jobs:
           node-version: 22
           cache: pnpm
       - uses: ./.github/actions/go
-      # The go job's build cache, restore only.
+      # The go job's module cache, restore only.
       - uses: actions/cache/restore@v4
         with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-check-${{ hashFiles('go/**') }}
-          restore-keys: go-check-
+          path: ~/go/pkg/mod/cache/download
+          key: go-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go/go.mod', 'go/go.sum') }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - id: playwright
