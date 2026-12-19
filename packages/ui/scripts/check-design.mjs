@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, appendFileSync, writeFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { contrastProblems } from './tokens.mjs';
+import { operatorAppPostgresEnv } from './operator-app-postgres.mjs';
 import { solidEsbuildPlugin } from './solid-esbuild.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -116,7 +117,13 @@ const cause = e => {
   return (message ?? String(e.message).split('\n')[0]).slice(0, 300);
 };
 let appCheck;
-try { appCheck = existsSync(join(root, 'dist/app/index.html')) ? localBrowser('tests/ui/app.check.ts', { timeout: 300000 }) : '    not run (run npm run build first)'; } catch (e) { appCheck = `${e.stdout?.toString().trimEnd() ? e.stdout.toString().trimEnd() + '\n' : ''}    not run (${cause(e)})`; }
+try {
+  appCheck = existsSync(join(root, 'dist/app/index.html'))
+    ? localBrowser('tests/ui/app.check.ts', { timeout: 300000, env: operatorAppPostgresEnv(root, { managedBrowser }) })
+    : '    not run (run npm run build first)';
+} catch (e) {
+  appCheck = `${e.stdout?.toString().trimEnd() ? e.stdout.toString().trimEnd() + '\n' : ''}    not run (${cause(e)})`;
+}
 let breaks;
 try { breaks = localBrowser('tests/ui/layout-break.check.mjs'); } catch (e) { breaks = (e.stdout?.toString().trim() || `not run (${String(e.message).split('\n')[0]})`); }
 let trace;

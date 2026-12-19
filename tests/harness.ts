@@ -32,6 +32,8 @@ const ready = () => { try { sh('pg_isready', pgArgs); return true; } catch { ret
 // ponytail: max_connections 400 fits about 4 worktrees' coordinators and Go test processes at once; raise it for more.
 function startPostgres() {
   if (ready()) return;
+  const reuseMajor = process.env.FLEET_ADVISORY_PG_REUSE_MAJOR;
+  if (reuseMajor) throw new Error(`No compatible tools to start the existing PostgreSQL ${reuseMajor} test cluster`);
   if (!existsSync(join(pgdata, 'PG_VERSION'))) {
     mkdirSync(dirname(pgdata), {recursive: true});
     const tmp = `${pgdata}.init-${process.pid}`;
