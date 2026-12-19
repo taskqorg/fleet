@@ -56,8 +56,8 @@ func hasPrefixFold(rs []rune, prefix string) bool {
 // taskNamedPaths is the one tokenizer. A path starts at a host-only prefix (/home/, /root, /Users/, X:\ or X:/, also
 // inside a file:// URI) at a boundary (pathBoundary). Inside an opener it runs to the matching closer on the same line,
 // spaces included; otherwise to the next separator (pathSep) or CJK mark (cjkStops). Trailing punctuation is dropped (trimPathEnd), a file URI
-// is percent-decoded, and each path is returned once, in order.
-func taskNamedPaths(text string) []string {
+// is percent-decoded. Paths a files grant serves are omitted; other paths are returned once, in order.
+func taskNamedPaths(text string, granted ...string) []string {
 	rs := []rune(text)
 	var out []string
 	for i := 0; i < len(rs); i++ {
@@ -106,7 +106,10 @@ func taskNamedPaths(text string) []string {
 		if strings.HasSuffix(p, "/") && strings.HasPrefix(raw[len(p):], "..") {
 			p += ".." // a terminal ".." is a path part, not sentence punctuation; ChrootPath refuses it
 		}
-		if _, ok := hostOnlyPlatform(p); ok && !slices.Contains(out, p) {
+		if !uri && strings.HasPrefix(raw[len(p):], ".") && strings.EqualFold(path.Base(p), "%2e") {
+			p += "." // the literal half of a bare encoded parent segment is also part of the path
+		}
+		if _, ok := hostOnlyPlatform(p); ok && !slices.Contains(out, p) && !taskPathCovered(p, uri, granted) {
 			out = append(out, p)
 		}
 		i = end
@@ -268,14 +271,21 @@ func usableFolders(grants []accessGrant, p *Person, now time.Time) []string {
 // every /home or /Users path of the host; its own server path still counts.
 var grantAliasReserved = []string{"home", "Users", "root", "etc", "var", "tmp", "opt", "srv", "mnt"}
 
-// withoutGranted drops the task-named paths a files grant serves: those the file gateway's own contract.ChrootPath
-// accepts (the folder's server path or its /<folder name> alias, on a path boundary), except the alias of a folder
-// named in grantAliasReserved. ChrootPath refuses any ".." part, so anything it refuses or cannot decide stays a host
-// path.
-func withoutGranted(paths, granted []string) []string {
-	return slices.DeleteFunc(slices.Clone(paths), func(p string) bool {
-		return slices.ContainsFunc(granted, func(g string) bool { return grantServes(g, p) })
-	})
+// taskPathCovered checks the remote grant without rewriting the task's path.
+func taskPathCovered(p string, uri bool, granted []string) bool {
+	if len(granted) == 0 {
+		return false
+	}
+	// URI paths were decoded by the tokenizer. Decode bare segments only to
+	// identify a parent traversal; all other spelling remains literal.
+	if !uri && strings.Contains(p, "%") {
+		for segment := range strings.SplitSeq(p, "/") {
+			if decoded, err := url.PathUnescape(segment); err == nil && decoded == ".." {
+				return false
+			}
+		}
+	}
+	return slices.ContainsFunc(granted, func(g string) bool { return grantServes(g, p) })
 }
 
 // grantServes: the granted folder g serves the task-named path p.
