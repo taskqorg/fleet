@@ -203,11 +203,17 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 						continue
 					}
 				}
-				if c, ok := httpConnections[name]; !ok || connAllowedFor(c, mintRun{ProjectID: t.ProjectID}) {
-					conns = append(conns, name)
-				}
+				conns = append(conns, name)
 			}
 		}
+		// Re-evaluate every previously minted project HTTP grant against the live policy.
+		// A site grant is only invoked with its coordinator-issued service credential.
+		conns = slices.DeleteFunc(conns, func(name string) bool {
+			c, ok := httpConnections[name]
+			return ok && !connAllowedFor(c, mintRun{ExecutionID: t.ExecutionID, DirectedBy: t.DirectedBy,
+				ProjectID: t.ProjectID, ExperimentID: t.ExperimentID, PipelineRunID: t.PipelineRunID,
+				Personal: t.Personal, SystemActor: t.SystemActor})
+		})
 		downloads := t.FileDownloads
 		if downloads == nil {
 			downloads = []string{}

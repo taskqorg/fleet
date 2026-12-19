@@ -68,9 +68,14 @@ connection row and published in the gateway snapshot. For example:
   The snapshot keeps retired fingerprints for redacting cached keys. The gateway skips retired keys when loading or
   selecting a key. It checks the same keys before passing through a valid `Retry-After` header. Enroll trusted APIs and
   grant routes that honor the declared methods and paths. The gateway never replays writes.
-- `site_call` serves [site grants](fleet-project-access.md#outside-agent-site-operations): a coordinator-only tool
-  (`coordinatorRequires: http_request`) that runs one operation of the site's catalog (`GET /api/admin/catalog`) with
-  `X-Fleet-Actor` and `X-Fleet-Call-Id`. Runs and personal tokens do not see it; its credential is the connection's key.
+- `site_call` serves [site grants](fleet-project-access.md#outside-agent-site-operations). The coordinator's
+  project-bound service token runs one operation of the site's catalog (`GET /api/admin/catalog`) with
+  `X-Fleet-Actor` and `X-Fleet-Call-Id`. The existing `http_request` tool grant also enables this coordinator-only
+  route. To enroll a site-only connection, set its complete tool list to `["site_call"]` with `connections_set_tools`
+  before opening the new connection to its project. Such connections are absent from run and personal gateway
+  tokens and from ordinary connection discovery. The gateway blocks direct HTTP requests from existing bearers
+  once it adopts the updated grant.
+  The site's credential is the connection's key.
 
 ### Anthropic operations
 

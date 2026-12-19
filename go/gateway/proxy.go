@@ -728,6 +728,11 @@ func (g *gateway) resolve(q *request) {
 		// PilotQ uses a global coordinator token for private delivery.
 		q.offered = q.offered && known && contains(c.Tools, "send_photo") && q.run != nil &&
 			q.run.SystemActor != nil && *q.run.SystemActor == "coordinator" && q.run.DirectedBy == ""
+	} else if contract.ProjectHTTPSiteOnly(c.Provider, c.Tools) {
+		q.offered = q.offered && known && q.tool == contract.ProjectHTTPSiteTool && q.t.CoordinatorRequires != nil &&
+			deref(q.t.ServiceActor) == "coordinator" &&
+			q.run != nil && q.run.ExperimentId == "" &&
+			contract.ProjectHTTPSiteService(q.connection, q.run.ExecutionId, q.run.ProjectId, deref(q.run.SystemActor), q.run.DirectedBy)
 	} else if q.t.CoordinatorRequires != nil {
 		q.offered = q.offered && known && q.run != nil && q.run.SystemActor != nil && q.t.ServiceActor != nil &&
 			*q.run.SystemActor == *q.t.ServiceActor && q.run.ProjectId != "" && q.run.DirectedBy == "" &&
@@ -775,7 +780,7 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 			return refusal(400, "error", "bad-request", "a private chat, message ID and valid photo caption are required")
 		}
 	}
-	if q.c.Provider == contract.ProjectHTTPProvider && q.tool == "site_call" {
+	if q.c.Provider == contract.ProjectHTTPProvider && q.tool == contract.ProjectHTTPSiteTool {
 		return g.callSite(r.Context(), q, args)
 	}
 	if q.c.Provider == contract.ProjectHTTPProvider {

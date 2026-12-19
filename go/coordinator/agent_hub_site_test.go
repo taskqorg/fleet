@@ -23,6 +23,12 @@ import (
 // while it is ready and unexpired; site_call refuses an operation outside the grant, a person outside it and an expired
 // grant before the gateway, and records each call with the person, operation, status and ids, never params or replies.
 func TestAgentHubSiteGrant(t *testing.T) {
+	t.Run("ordinary HTTP", func(t *testing.T) { checkAgentHubSiteGrant(t, false) })
+	t.Run("site only", func(t *testing.T) { checkAgentHubSiteGrant(t, true) })
+}
+
+func checkAgentHubSiteGrant(t *testing.T, siteOnly bool) {
+	t.Helper()
 	e := openTestCoordinator(t, false)
 	e.appStore.app = e.app
 	owner := e.ownerHeaders()
@@ -38,6 +44,11 @@ func TestAgentHubSiteGrant(t *testing.T) {
 	}
 	e.opInto(t, "connections_create", doc{"name": target, "provider": contract.ProjectHTTPProvider,
 		"http": doc{"baseUrl": "https://site.example.test", "auth": "bearer", "allow": []doc{{"method": "GET", "path": "/api/admin/**"}}}}, owner, &doc{})
+	if siteOnly {
+		e.opInto(t, "connections_set_tools", contract.ConnectionsSetToolsRequest{
+			Connection: target, Tools: []string{contract.ProjectHTTPSiteTool},
+		}, owner, &doc{})
+	}
 	e.opInto(t, "connections_set_access", doc{"connection": target, "access": doc{"projects": []string{project}}}, owner, &doc{})
 
 	var sent []siteCallArgs
