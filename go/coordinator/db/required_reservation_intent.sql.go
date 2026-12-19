@@ -146,6 +146,49 @@ func (q *Queries) ReservationClaimStatusLock(ctx context.Context, artifactID str
 	return i, err
 }
 
+const reservationDeliveryOriginalUpload = `-- name: ReservationDeliveryOriginalUpload :one
+WITH bare AS MATERIALIZED (
+ SELECT r.artifact_id, EXISTS (
+   SELECT 1 FROM problem p WHERE p.cause='problem:artifact-reservation:'||r.artifact_id
+   AND p.project_id=r.project_id AND p.source='artifact-reservation' AND p.tombstoned_at IS NULL
+   AND p.data->>'executionId'=r.execution_id AND p.opened_at>=coalesce(r.initiation_started_at,r.created_at)
+ ) AS stalled
+ FROM required_reservation_intent r
+ WHERE r.execution_id=$1::text AND r.project_id=$2::text
+   AND r.state='pending' AND r.initiating AND r.identity->>'role'='original'
+   AND r.identity->>'required'='true' AND r.identity->>'name' NOT LIKE 'mcp-lifecycle-%'
+   AND NOT EXISTS (SELECT 1 FROM artifact a WHERE a.id=r.artifact_id)
+)
+SELECT (EXISTS (
+ SELECT 1 FROM artifact a
+ WHERE a.execution_id=$1 AND a.project_id=$2
+   AND (a.task_id IS NULL OR a.task_id=$3::text) AND a.role='original'
+   AND a.required AND a.name NOT LIKE 'mcp-lifecycle-%' AND a.state='pending' AND a.tombstoned_at IS NULL
+   AND EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state IN ('pending','copying')
+               AND c.lease_expires_at IS NOT NULL)
+) OR EXISTS (SELECT 1 FROM bare WHERE NOT stalled))::boolean AS pending,
+ COALESCE((SELECT artifact_id FROM bare WHERE stalled ORDER BY artifact_id LIMIT 1),'')::text AS stalled_artifact_id
+`
+
+type ReservationDeliveryOriginalUploadParams struct {
+	ExecutionID *string
+	ProjectID   *string
+	TaskID      string
+}
+
+type ReservationDeliveryOriginalUploadRow struct {
+	Pending           bool
+	StalledArtifactID string
+}
+
+// A bare claim can wait quietly after the existing reservation audit has recorded this exact unknown outcome.
+func (q *Queries) ReservationDeliveryOriginalUpload(ctx context.Context, arg ReservationDeliveryOriginalUploadParams) (ReservationDeliveryOriginalUploadRow, error) {
+	row := q.db.QueryRow(ctx, reservationDeliveryOriginalUpload, arg.ExecutionID, arg.ProjectID, arg.TaskID)
+	var i ReservationDeliveryOriginalUploadRow
+	err := row.Scan(&i.Pending, &i.StalledArtifactID)
+	return i, err
+}
+
 const reservationExecutionTask = `-- name: ReservationExecutionTask :one
 SELECT task_id FROM execution WHERE id=$1
 `
@@ -158,14 +201,20 @@ func (q *Queries) ReservationExecutionTask(ctx context.Context, id string) (*str
 }
 
 const reservationExecutionTaskLock = `-- name: ReservationExecutionTaskLock :one
-SELECT task_id FROM execution WHERE id=$1 FOR UPDATE
+SELECT task_id, coalesce(data->'requiredArtifacts','[]'::jsonb)::jsonb AS required_artifacts
+FROM execution WHERE id=$1 FOR UPDATE
 `
 
-func (q *Queries) ReservationExecutionTaskLock(ctx context.Context, id string) (*string, error) {
+type ReservationExecutionTaskLockRow struct {
+	TaskID            *string
+	RequiredArtifacts []byte
+}
+
+func (q *Queries) ReservationExecutionTaskLock(ctx context.Context, id string) (ReservationExecutionTaskLockRow, error) {
 	row := q.db.QueryRow(ctx, reservationExecutionTaskLock, id)
-	var task_id *string
-	err := row.Scan(&task_id)
-	return task_id, err
+	var i ReservationExecutionTaskLockRow
+	err := row.Scan(&i.TaskID, &i.RequiredArtifacts)
+	return i, err
 }
 
 const reservationPendingTask = `-- name: ReservationPendingTask :one

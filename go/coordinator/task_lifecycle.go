@@ -483,11 +483,13 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		if c.Call != nil {
 			return err
 		}
-		if err == nil && due.IsZero() && disposition != "" && disposition != "operator pause" {
-			err = clearSupersededTaskRecovery(q, w.SourceID)
-		}
-		if err == nil && due.IsZero() {
-			err = ownAwaitingRecoveryDeadEnd(q, w.SourceID, disposition)
+		if err == nil && due.IsZero() && !strings.HasPrefix(disposition, stalledInstalledOriginalPrefix) {
+			if disposition != "" && disposition != "operator pause" {
+				err = clearSupersededTaskRecovery(q, w.SourceID)
+			}
+			if err == nil {
+				err = ownAwaitingRecoveryDeadEnd(q, w.SourceID, disposition)
+			}
 		}
 	}
 	if err != nil {
@@ -1278,9 +1280,16 @@ func settleInstalledRecoveryLease(q *Request, now time.Time, t db.Task, recovery
 	if deadline.IsZero() || deadline.After(now) {
 		return reason, deadline, nil
 	}
-	done, err := tryInstalledDisposition(q, current, deliveredGap{delivery: pr, kind: gapRecoveryLease,
+	disposition, err := tryInstalledDisposition(q, current, deliveredGap{delivery: pr, kind: gapRecoveryLease,
 		detail: "The recovery lease expired with a retained installation. Remaining issue: " + reason + "."})
-	if err != nil || done {
+	if errors.Is(err, errPendingInstalledOriginal) {
+		return pendingInstalledOriginal, now.Add(taskLifecycleAuditPeriod), nil
+	}
+	var stalled stalledInstalledOriginal
+	if errors.As(err, &stalled) {
+		return stalled.Error(), time.Time{}, nil
+	}
+	if err != nil || disposition == installedGapRecorded {
 		return "delivered with expired recovery lease gap", time.Time{}, err
 	}
 	return reason, time.Time{}, nil

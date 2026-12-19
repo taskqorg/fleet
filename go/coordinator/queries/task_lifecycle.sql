@@ -256,10 +256,30 @@ LEFT JOIN LATERAL (
  ORDER BY e.seq DESC LIMIT 1
 ) latest ON true
 LEFT JOIN task_recovery recovery ON recovery.task_id=t.id
+LEFT JOIN task_wake wake ON wake.id='task:'||t.id
 WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
- AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition IS NULL)
+ AND (wake.id IS NULL OR wake.disposition IS NOT NULL)
+ -- Do not re-arm an exact stalled upload until the same durable claim changes.
+ -- The audit reads committed materialization/terminal state, whatever order the quiet wake observed.
+ AND NOT EXISTS (
+  SELECT 1 FROM required_reservation_intent r
+  JOIN execution e ON e.id=r.execution_id AND e.task_id=t.id AND e.project_id=r.project_id
+  -- Keep the existence check scoped to this cause even for a generic plan.
+  JOIN LATERAL (
+   SELECT 1 FROM problem p
+   WHERE p.cause='problem:artifact-reservation:'||r.artifact_id AND p.project_id=r.project_id
+    AND p.source='artifact-reservation' AND p.tombstoned_at IS NULL AND p.data->>'executionId'=r.execution_id
+    AND p.opened_at>=coalesce(r.initiation_started_at,r.created_at)
+   LIMIT 1
+  ) exact_problem ON true
+  WHERE starts_with(wake.disposition,'installed original reservation stalled:')
+   AND r.artifact_id=substr(wake.disposition,length('installed original reservation stalled:')+1)
+   AND r.project_id=t.project_id AND r.state='pending' AND r.initiating
+   AND NOT EXISTS (SELECT 1 FROM artifact a WHERE a.id=r.artifact_id)
+ )
  AND (
-  (t.wait_reason='dependency' AND NOT EXISTS (
+  starts_with(wake.disposition,'installed original reservation stalled:')
+  OR (t.wait_reason='dependency' AND NOT EXISTS (
    SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IN ('queued','in_progress','waiting','paused')
   ))

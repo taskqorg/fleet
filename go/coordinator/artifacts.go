@@ -961,22 +961,9 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if size == 0 && hash != emptySHA256 {
 		return nil, fail(400, "Empty file with a non-empty hash")
 	}
-	// Scratch prototype: a generated ID belongs to this request alone. Without
-	// a client key, a retry is another unresolved intent, not an assumed match.
-	// Legacy in-flight calls remain uncovered; this is not an acceptance fence.
-	if e.ProjectID != nil {
-		if q.tx != nil {
-			return nil, fmt.Errorf("reservation intent needs a committed transaction before store I/O")
-		}
-		intent := requiredReservationIntent{ArtifactID: id, ExecutionID: e.ID, ProjectID: *e.ProjectID,
-			Name: file, Hash: hash, Size: size, MediaType: media, Scope: scope, Role: role, Required: required,
-			DerivedFrom: deref(b.DerivedFrom), PreviousArtifactID: deref(b.PreviousArtifactId)}
-		if err := a.store.Write(ctx, nil, nil, func(w *Request) error {
-			_, err := registerRequiredReservationIntent(w, intent)
-			return err
-		}); err != nil {
-			return nil, err
-		}
+	intentProtected := e.ProjectID != nil
+	if intentProtected && q.tx != nil {
+		return nil, fmt.Errorf("reservation intent needs a committed transaction before store I/O")
 	}
 	insert := func(tx pgx.Tx, state string) error {
 		d := db.New(tx)
@@ -1008,23 +995,23 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			PreviousArtifactID: optStr(deref(b.PreviousArtifactId)), State: state})
 	}
 	verified := db.ArtVerifiedContentParams{ProjectID: e.ProjectID, Scope: scope, ContentHash: hash, StoreID: target.ID}
-	same, err := d.ArtVerifiedContent(ctx, verified)
-	if err != nil {
-		return nil, err
-	}
+	same, preflightErr := d.ArtVerifiedContent(ctx, verified)
 	at := target
-	intentProtected := e.ProjectID != nil
-	// Credential/configuration errors before a store request do not claim the
-	// initiation, so an identical retry can proceed after correction.
-	if intentProtected && !same {
-		if _, err := tunnel(target); err != nil {
-			return nil, err
-		}
-	}
+	var client *S3
 	if intentProtected {
-		if err := claimReservationInitiation(ctx, a, id, true, nil); err != nil {
+		// Finish fallible local setup before admitting an upload. A refused preflight
+		// still leaves its passive receipt for a corrected retry, with no store claim.
+		if preflightErr == nil && !same {
+			client, preflightErr = tunnel(target)
+		}
+		intent := requiredReservationIntent{ArtifactID: id, ExecutionID: e.ID, ProjectID: *e.ProjectID,
+			Name: file, Hash: hash, Size: size, MediaType: media, Scope: scope, Role: role, Required: required,
+			DerivedFrom: deref(b.DerivedFrom), PreviousArtifactID: deref(b.PreviousArtifactId)}
+		if err := admitArtifactReservation(ctx, a, intent, preflightErr); err != nil {
 			return nil, err
 		}
+	} else if preflightErr != nil {
+		return nil, preflightErr
 	}
 	gone := false
 	if same || size == 0 {
@@ -1107,11 +1094,13 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		}
 	}
 	staging := newStagingKey(&Artifact{ID: id, ProjectID: e.ProjectID, Scope: scope, ContentHash: hash}, target.ID)
-	c, err := tunnel(target)
-	if err != nil {
-		return nil, err
+	if client == nil {
+		client, err = tunnel(target)
+		if err != nil {
+			return nil, err
+		}
 	}
-	upload, err := c.CreateMultipartUpload(target.Bucket, staging, media)
+	upload, err := client.CreateMultipartUpload(target.Bucket, staging, media)
 	if err != nil {
 		return nil, err
 	}
@@ -1147,7 +1136,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if err != nil {
 		var refusal *codedError
 		if diagnostic && errors.As(err, &refusal) && refusal.code == "diagnostic_reservation_rejected" {
-			_ = c.AbortMultipartUpload(target.Bucket, staging, upload)
+			_ = client.AbortMultipartUpload(target.Bucket, staging, upload)
 		}
 		return nil, err
 	}
