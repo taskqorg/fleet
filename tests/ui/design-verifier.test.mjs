@@ -116,6 +116,45 @@ test('image policy registration preserves the legacy policy used by the rollback
   assert.equal(loadPolicy(read).hash, legacy.hash);
 });
 
+// Both protected parity and designer replay must open the approved Details panel.
+test('task-details renderer opens Details for protected and designer captures', async () => {
+  const source = readFileSync(new URL('../../deploy/design-verifier/worker/render.mjs', import.meta.url), 'utf8');
+  const match = source.match(/if \(scenario\.flow === 'task-details'\) \{[\s\S]*?\n      \}/);
+  assert.ok(match, 'task-details is not gated on designer');
+  for (const designer of [false, true]) {
+    const actions = [];
+    const page = { locator(selector) {
+      assert.equal(selector, '[data-ui=detail]');
+      return { getByRole(role, options) {
+        assert.equal(options.name, 'Details');
+        return { click: async () => actions.push(role + ':click'), waitFor: async () => actions.push(role + ':visible') };
+      } };
+    } };
+    await runInNewContext('(async () => { ' + match[0] + ' })()', { page, scenario: { flow: 'task-details' }, designer });
+    assert.deepEqual(actions, ['tab:click', 'tabpanel:visible']);
+  }
+});
+
+// T-FLT-1139: the version-2 loader accepts the task-details flow with the strictness of the other flows.
+test('version-2 policy loads task-details and rejects malformed ones', () => {
+  const route = '/projects/TST/tasks/T-TST-1';
+  const base = { start: route, target: route, flow: 'task-details', landmark: 'main',
+    recipe: 'a'.repeat(64), sourceSha256: 'b'.repeat(64),
+    responses: [{ op: 'task_get', request: {}, reply: {}, required: true }, { op: 'boot', request: {}, reply: {}, required: true }] };
+  const load = changed => loadPolicy(() => JSON.stringify({ version: 2, paths: [],
+    cases: { 'pages/tasks/app-shell:details': { ...base, ...changed } } }));
+  assert.equal(load({}).cases['pages/tasks/app-shell:details'].flow, 'task-details');
+  for (const changed of [
+    { target: '/projects/TST/tasks/T-TST-2' }, { start: '/conversations/C-TST-1', target: '/conversations/C-TST-1' },
+    { start: route + '/extra', target: route + '/extra' }, { start: route + '?tab=details', target: route + '?tab=details' },
+    { start: '/projects/TST/tasks/INVALID', target: '/projects/TST/tasks/INVALID' },
+    { recipe: 'bad' }, { sourceSha256: 'bad' }, { responses: [{ op: 'boot', reply: {}, required: true }] },
+    { start: '/projects/TST/tasks', target: '/projects/TST/tasks' }, { landmark: '' },
+    { responses: base.responses.slice(1) }, { responses: base.responses.slice(0, 1) },
+    { responses: base.responses.map(r => ({ ...r, required: false })) },
+  ]) assert.throws(() => load(changed), /Invalid protected app route policy/, JSON.stringify(changed));
+});
+
 // T-FLT-1128 acceptance 4: exact lines keep working for rendered-app files, including allowlisted ones outside
 // app/src, and override the rule; an outside file the app only imports can map to no visual case.
 test('exact parity lines override the rendered-app rule', async () => {
