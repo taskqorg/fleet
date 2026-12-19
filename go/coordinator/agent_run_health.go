@@ -434,6 +434,13 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 		}
 	}
 	if !req.ResultOnly && h.Work.State != "observed" {
+		// A run without the browser its task needs is blocked on it whether or not its worktree could be observed.
+		if missing := runMissingCapability(q, id); missing != "" {
+			e["runHealth"] = jsonBytes(h)
+			e["missingCapability"] = jsonBytes(missing)
+			e["state"], e["error"] = jsonBytes("failed"), jsonBytes(missingCapabilityText(missing))
+			return recordExecutionProblem(q, id, missingCapabilityText(missing))
+		}
 		e["state"], e["error"] = jsonBytes("failed"), jsonBytes("Worktree observation unavailable")
 		return recordExecutionProblem(q, id, "Worktree observation unavailable")
 	}
@@ -464,14 +471,14 @@ func runMissingCapability(q *Request, id string) string {
 		return ""
 	}
 	s, err := sessionMaybe(q, e.SessionID)
-	if err != nil || s == nil || s.SiteTargetID == "" {
+	frozen := agentView[siteAccessProject](agentView[projectSnapshot](e.ProjectSnapshot).Settings)
+	if err != nil || s == nil || s.SiteTargetID == "" && !taskNeedsBrowser(q, &e.TaskID, frozen.Config) {
 		return ""
 	}
 	profile, ok := profileOf(e.AgentConfig)
 	if !ok {
 		return ""
 	}
-	frozen := agentView[siteAccessProject](agentView[projectSnapshot](e.ProjectSnapshot).Settings)
 	if frozen.Execution == nil || browserProfileMissing(frozen.Execution.Tools, frozen.Execution.Profiles, profile.ID) {
 		return "browser"
 	}

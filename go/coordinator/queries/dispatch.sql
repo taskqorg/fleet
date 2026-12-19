@@ -484,6 +484,15 @@ SET wait_reason=sqlc.narg(wait_reason)::text,
       ELSE data || jsonb_build_object('waitReason', sqlc.narg(wait_reason)::text, 'waitDetail', sqlc.narg(wait_detail)::text) END
 WHERE id = @id;
 
+-- name: DispHasOtherTaskBrowserWait :one
+-- Use the task index before checking state so a large unrelated dispatch queue is not part of this lookup.
+SELECT EXISTS (
+ SELECT 1 FROM execution
+ WHERE task_id=sqlc.arg(task_id)::text AND id<>sqlc.arg(placed_execution)::text AND state::text='preparing' AND host_id IS NULL
+  AND tombstoned_at IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true'
+  AND data->>'waitDetail' LIKE 'coding tool unavailable: browser on %'
+)::boolean;
+
 -- name: DispRunningByHost :many
 -- A host job counts once it runs: a script step handed to its host and queued in the executor takes no slot
 -- (work-allocation B7; 2026-11-26: 26 queued DAM steps showed owner-mac full against 2 that ran).

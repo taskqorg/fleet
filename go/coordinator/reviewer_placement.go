@@ -739,6 +739,7 @@ func (a *App) startCandidate(q *Request, e *dispatchExecution, selected *candida
 	if err := bindModelCandidate(q, e, selected); err != nil {
 		return none, err
 	}
+	e.BrowserRequired = ptr(selected.browserNeeded)
 	return a.startCommand(q, e, selected.Host, selected.binding)
 }
 

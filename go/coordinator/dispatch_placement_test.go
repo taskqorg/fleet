@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -626,9 +627,10 @@ func TestDispatchSiteTargetSessionNeedsBrowserHostAndProfile(t *testing.T) {
 	var project projectWriteResult
 	e.opInto(t, "project_create", doc{"requestId": "browser-placement-project", "id": fleetReviewProject, "content": doc{
 		"settings": doc{"id": fleetReviewProject, "name": "Fleet",
-			"roles":        doc{"worker": "coding-worker", "reviewer": claudeReviewProfile},
-			"execution":    doc{"tools": []string{"browser"}, "profiles": []string{claudeReviewProfile}, "forge": false},
-			"contextFiles": []string{"rules.md"}, "subscriptions": []string{"codex-pds18-native", "codex-windows", "claude-pds18-native", "claude-windows"}},
+			"roles":           doc{"worker": "coding-worker", "reviewer": claudeReviewProfile},
+			"agentSiteAccess": doc{"mode": "web", "targets": []doc{func() doc { d := siteTestTarget(); d["id"] = "dev-next"; return d }()}},
+			"execution":       doc{"tools": []string{"node", "browser"}, "profiles": []string{claudeReviewProfile}, "forge": false},
+			"contextFiles":    []string{"rules.md"}, "subscriptions": []string{"codex-pds18-native", "codex-windows", "claude-pds18-native", "claude-windows"}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented placement fixture."}},
 	}}, h, &project)
 	headers := map[string]map[string]string{}
@@ -636,7 +638,7 @@ func TestDispatchSiteTargetSessionNeedsBrowserHostAndProfile(t *testing.T) {
 		headers[host] = map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 		caps := []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex", "claude"}
 		if browser {
-			caps = append(caps, contract.ToolCapability("browser"), string(contract.CapabilityAgentSiteAccessV1))
+			caps = append(caps, contract.ToolCapability("node"), contract.ToolCapability("browser"), string(contract.CapabilityAgentSiteAccessV1))
 		}
 		if code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
 			Capabilities: caps, Load: &contract.HostLoad{Cpus: ptr(int64(2)), Load1: ptr(0.0)}}, headers[host]); code != 200 {
@@ -684,10 +686,346 @@ func TestDispatchSiteTargetSessionNeedsBrowserHostAndProfile(t *testing.T) {
 		!strings.Contains(detail, "browser") {
 		t.Fatalf("wait does not name the missing browser: %q (%v)", detail, err)
 	}
+	// T-FLT-1130: a task run needs the browser when its live check names a declared site target or it declares the
+	// capability, though its session names no siteTargetId. A task with neither places on any host.
+	for _, tc := range []struct {
+		name         string
+		requirements doc
+		needsBrowser bool
+	}{
+		{"liveCheck-derived", doc{"liveCheck": "Verify the result on dev-next with project-browser."}, true},
+		{"explicit-only", doc{"requiredCapabilities": []string{"browser"}}, true},
+		{"neither", doc{"liveCheck": "Verify the result in the release notes."}, false},
+	} {
+		requirements := doc{"visualImpact": "nonvisual"}
+		for k, v := range tc.requirements {
+			requirements[k] = v
+		}
+		var task contract.TaskCreateReply
+		e.opInto(t, "task_create", doc{"requestId": "browser-task-" + tc.name, "projectId": fleetReviewProject, "title": "Verify " + tc.name,
+			"expectedOutcome": "Verify it.", "completionRequirements": requirements}, h, &task)
+		startTask := func(request, profile string) string {
+			t.Helper()
+			var session contract.SessionStartReply
+			e.opInto(t, "session_start", doc{"projectId": fleetReviewProject, "requestId": request + tc.name, "profileId": profile,
+				"taskId": task.Id, "text": "Run the invented browser task."}, h, &session)
+			id, _ := jsonText(session.ExecutionId)
+			return id
+		}
+		// Earlier cases' runs no longer hold their host, and their Problems are closed.
+		lifecycleSQL(t, e, `DELETE FROM problem`)
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE kind='agent_run' AND state IN ('preparing','running')`)
+		taskCodex := startTask("task-codex-", "coding-worker")
+		taskClaude := startTask("task-claude-", claudeReviewProfile)
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		started := func(run string) (host string) {
+			_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT host_id FROM command WHERE execution_id=$1 AND kind='start'`, run).Scan(&host)
+			return host
+		}
+		if !tc.needsBrowser {
+			if started(taskCodex) == "" {
+				t.Errorf("%s: a task without a browser need was held back", tc.name)
+			}
+			continue
+		}
+		if got := started(taskCodex); got != "" {
+			t.Errorf("%s: task run started on %q although its profile has no browser", tc.name, got)
+		}
+		if got := started(taskClaude); got != "windows" {
+			var why string
+			_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, taskClaude).Scan(&why)
+			t.Errorf("%s: task run on %q, want the granted host windows (wait %q)", tc.name, got, why)
+		}
+		var wait string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, taskCodex).Scan(&wait); err != nil ||
+			!strings.Contains(wait, "browser") {
+			t.Errorf("%s: wait does not name the missing browser: %q (%v)", tc.name, wait, err)
+		}
+		// pds18-native lacks node as well as the browser: the granted profile's refusal there names the browser.
+		var candidates string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce((SELECT candidates::text FROM route_decision WHERE execution_id=$1 ORDER BY at DESC LIMIT 1),'')`, taskClaude).Scan(&candidates); err != nil ||
+			!strings.Contains(candidates, "browser on pds18-native") || strings.Contains(candidates, "node on pds18-native") {
+			t.Errorf("%s: pds18-native refusal for the granted profile does not name the browser first: %s (%v)", tc.name, candidates, err)
+		}
+		// The wait raises a Problem scoped to this task (it may close again once the granted run is placed).
+		var problems int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND data->>'taskId'=$2 AND data->>'missingCapability'='browser'`,
+			taskBrowserWaitCause(task.Id), task.Id).Scan(&problems); err != nil || problems == 0 {
+			t.Errorf("%s: no Problem names the missing browser for task %s: %d (%v)", tc.name, task.Id, problems, err)
+		}
+	}
 	var host string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT host_id FROM command WHERE execution_id=$1 AND kind='start'`, granted).Scan(&host); err != nil || host != "windows" {
 		var why, cands string
 		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'waitDetail',''), coalesce((SELECT candidates::text FROM route_decision WHERE execution_id=$1 ORDER BY at DESC LIMIT 1),'') FROM execution WHERE id=$1`, granted).Scan(&why, &cands)
 		t.Fatalf("granted profile ran on %q, want the host with the browser (%v) wait=%q candidates=%s", host, err, why, cands)
+	}
+}
+
+// T-FLT-1130: synthetic legacy briefs that ask for checks on a declared target
+// need the browser even without a liveCheck, Landing line, requiredCapabilities,
+// or session siteTargetId. A brief naming only ordinary words can still run on
+// the native host. The waiting runs place when a compatible browser host appears.
+func TestDispatchTaskBrowserNeedFromLegacyBrief(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
+	h := e.ownerHeaders()
+	e.app.hostID = "pds18-native"
+	const cs = contract.CyprusBrowserProject
+	var revision int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT head FROM definition WHERE kind='project' AND id=$1`, cs).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	target := func(id, origin, scope, auth string) doc {
+		d := doc{"id": id, "origin": origin, "roles": []string{"worker", "reviewer"}, "scope": scope, "authKind": auth,
+			"probe": doc{"path": "/api/health", "method": "GET", "expectedStatus": 200}}
+		if auth != "none" {
+			d["expectedIdentity"], d["probe"].(doc)["identityField"] = "ok", "status"
+		}
+		return d
+	}
+	var project projectWriteResult
+	e.opInto(t, "project_update", doc{"requestId": "legacy-browser-brief-project", "projectId": cs, "baseRevision": revision, "content": doc{
+		"settings": doc{"id": cs, "name": "Browser test fixture",
+			"roles": doc{"worker": "coding-worker", "reviewer": "codex-reviewer"},
+			"agentSiteAccess": doc{"mode": "web", "targets": []doc{
+				target("dev-next", "https://preview.browser-fixture.test", "operator", "cloudflare_access"),
+				target("next", "https://browser-fixture.test", "verify_read_only", "none"),
+				target("production", "https://browser-fixture.test", "verify_read_only", "none")}},
+			"execution":    doc{"tools": []string{"node", "browser"}, "profiles": []string{"coding-worker", claudeReviewProfile}, "forge": false},
+			"contextFiles": []string{"rules.md"}, "subscriptions": []string{"codex-pds18-native", "claude-pds18-native", "claude-owner-mac"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented replay fixture."}},
+	}}, h, &project)
+	headers := map[string]map[string]string{}
+	pollSite := func(host string, browser, siteAccess bool, harnesses ...string) []contract.Command {
+		t.Helper()
+		caps := []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, contract.ToolCapability("node")}
+		caps = append(caps, harnesses...)
+		if browser {
+			caps = append(caps, contract.ToolCapability("browser"))
+		}
+		if siteAccess {
+			caps = append(caps, string(contract.CapabilityAgentSiteAccessV1))
+		}
+		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path+"?wait=1ms", contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
+			Capabilities: caps, Load: &contract.HostLoad{Cpus: ptr(int64(8)), Load1: ptr(0.0)}}, headers[host])
+		var reply contract.PollReply
+		if err := json.Unmarshal(jsonBytes(body), &reply); code != 200 || err != nil {
+			t.Fatalf("poll %s: HTTP %d, decode=%v", host, code, err)
+		}
+		return reply.Commands
+	}
+	online := func(host string, browser bool, harnesses ...string) {
+		t.Helper()
+		headers[host] = map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+		pollSite(host, browser, browser, harnesses...)
+		for _, harness := range harnesses {
+			name := harness + "-" + host
+			model := map[string]string{"codex": "gpt-6.2-sol", "claude": "sonnet"}[harness]
+			lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES ($1,$1,$2,$3,'all',$4)`,
+				name, harness, testOwnerEmail, jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": name + "-login", "readiness": "ready", "models": []string{model}}}}))
+		}
+	}
+	online("pds18-native", false, "codex", "claude")
+	rows := []struct {
+		code, expectedOutcome string
+		requirements          json.RawMessage
+	}{
+		{"verify-brief", "Verify the sample import on dev-next before release.", json.RawMessage(`{"visualImpact":"nonvisual"}`)},
+		{"browser-brief", "On https://preview.browser-fixture.test, sign in and inspect the sample panel.", json.RawMessage(`{}`)},
+	}
+	type replay struct{ code, task, session, run string }
+	start := func(code, outcome string, requirements json.RawMessage, profile string) replay {
+		t.Helper()
+		var task contract.TaskCreateReply
+		e.opInto(t, "task_create", doc{"requestId": "replay-" + code, "projectId": cs, "title": code + " replay", "expectedOutcome": "Replay."}, h, &task)
+		// Seed the legacy shape without an explicit browser field.
+		lifecycleSQL(t, e, `UPDATE task SET expected_outcome=$2, completion_requirements=$3::jsonb WHERE id=$1`, task.Id, outcome, string(requirements))
+		var session contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"projectId": cs, "requestId": "replay-run-" + code + profile, "profileId": profile, "taskId": task.Id,
+			"text": "Run the task."}, h, &session)
+		run, _ := jsonText(session.ExecutionId)
+		var siteTarget string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(payload->>'siteTargetId','') FROM session WHERE id=$1`, session.SessionId).Scan(&siteTarget); err != nil || siteTarget != "" {
+			t.Fatalf("%s: replay session names a site target %q (%v)", code, siteTarget, err)
+		}
+		return replay{code, task.Id, session.SessionId, run}
+	}
+	var browserTasks []replay
+	for _, r := range rows {
+		browserTasks = append(browserTasks, start(r.code, r.expectedOutcome, r.requirements, "coding-worker"))
+	}
+	// A cs task whose brief names no declared target (no dev-next, no browser-fixture.test host) needs no browser; it also uses
+	// the words next and production, which are target ids but ordinary words.
+	plain := start("plain", "Refactor the venue importer and add unit tests. The next step is production readiness of the parser.",
+		json.RawMessage(`{"visualImpact":"nonvisual"}`), "coding-worker")
+	started := func(run string) (host, harness string) {
+		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT c.host_id, coalesce(x.harness,'') FROM command c JOIN execution x ON x.id=c.execution_id
+			WHERE c.execution_id=$1 AND c.kind='start'`, run).Scan(&host, &harness)
+		return host, harness
+	}
+	taskProblems := func(task string) (open int) {
+		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1 AND data->>'taskId'=$2
+			AND data->>'missingCapability'='browser' AND text LIKE '%browser%'`, taskBrowserWaitCause(task), task).Scan(&open)
+		return open
+	}
+	for range 2 {
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if host, _ := started(plain.run); host != "pds18-native" {
+		var wait string
+		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, plain.run).Scan(&wait)
+		t.Fatalf("a cs task naming no target was not placed on pds18-native: %q (wait %q)", host, wait)
+	}
+	if got := taskProblems(plain.task); got != 0 {
+		t.Fatalf("a cs task naming no target has a browser Problem: %d", got)
+	}
+	// No granted placement: the run never starts, its wait and the task's wait name the browser, and a Problem scoped
+	// to this task is open.
+	for _, r := range browserTasks {
+		if host, harness := started(r.run); host != "" {
+			t.Fatalf("%s: browser-needing task run started on %s/%s with no browser", r.code, host, harness)
+		}
+		var wait string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, r.run).Scan(&wait); err != nil ||
+			!strings.HasPrefix(wait, "coding tool unavailable: browser on pds18-native") {
+			t.Fatalf("%s: run wait does not name the missing browser first: %q (%v)", r.code, wait, err)
+		}
+		lifecycleSQL(t, e, `UPDATE execution SET data=data||jsonb_build_object('createdAt',$2::bigint) WHERE id=$1`, r.run, nowMs()-time.Hour.Milliseconds())
+		if got := taskProblems(r.task); got != 1 {
+			t.Fatalf("%s: task-scoped browser Problems = %d, want 1", r.code, got)
+		}
+	}
+	// The task's wait, as Work lists it once the dispatch wait has passed, names the browser.
+	var stalls contract.WorkStallsViewReply
+	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{cs}}, h, &stalls)
+	for _, r := range browserTasks {
+		taskWait := ""
+		for _, s := range stalls.Stalls {
+			if s.TaskId == r.task {
+				taskWait = s.Reason
+			}
+		}
+		if !strings.Contains(taskWait, "coding tool unavailable: browser") {
+			t.Fatalf("%s: task wait does not name the browser: %q (%+v)", r.code, taskWait, stalls.Stalls)
+		}
+	}
+	t.Run("corrected brief closes only its own Problem", func(t *testing.T) {
+		r := start("corrected", "Verify the sample import on dev-next.", json.RawMessage(`{"visualImpact":"nonvisual"}`), "coding-worker")
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := taskProblems(r.task); got != 1 {
+			t.Fatalf("legacy requirement did not open its Problem: %d", got)
+		}
+		e.opInto(t, "task_update", doc{"taskId": r.task, "expectedOutcome": "Update the documentation."}, h, new(contract.TaskDetail))
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		if host, _ := started(r.run); host != "pds18-native" || taskProblems(r.task) != 0 {
+			t.Errorf("ordinary placement after correction: host=%q open Problems=%d", host, taskProblems(r.task))
+		}
+		for _, stillBlocked := range browserTasks {
+			if taskProblems(stillBlocked.task) != 1 {
+				t.Errorf("correction closed another task's genuine browser wait")
+			}
+		}
+	})
+	t.Run("optional browser is stripped for older clients", func(t *testing.T) {
+		lifecycleSQL(t, e, `UPDATE execution SET data=data-'browserRequired' WHERE id=$1`, plain.run)
+		for _, c := range pollSite("pds18-native", false, false, "codex", "claude") {
+			if c.Start == nil || c.Start.ExecutionId != plain.run {
+				continue
+			}
+			if c.Start.Payload == nil || slices.Contains(jsonStrings(recOf(c.Start.Payload.Project["execution"])["tools"]), "browser") {
+				t.Fatal("legacy optional browser was not stripped")
+			}
+			return
+		}
+		t.Fatal("ordinary start did not pass the legacy browser fence")
+	})
+	// owner-mac with claude and the browser comes online; the runs go only there.
+	online("owner-mac", true, "claude")
+	for range 2 {
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, r := range browserTasks {
+		if host, harness := started(r.run); host != "owner-mac" || harness != "claude" {
+			var cands string
+			_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce((SELECT candidates::text FROM route_decision WHERE execution_id=$1 ORDER BY at DESC LIMIT 1),'')`, r.run).Scan(&cands)
+			t.Fatalf("%s: run placed on %q/%q, want owner-mac/claude; candidates %s", r.code, host, harness, cands)
+		}
+		if got := taskProblems(r.task); got != 0 {
+			t.Fatalf("%s: task-scoped browser Problem still open after placement: %d", r.code, got)
+		}
+	}
+	t.Run("first delivery still requires both browser capabilities", func(t *testing.T) {
+		pending := make(map[string]string)
+		for _, r := range browserTasks {
+			var id string
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM command WHERE execution_id=$1 AND kind='start'
+				AND status='pending' AND handed_out IS FALSE`, r.run).Scan(&id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending[r.run] = id
+		}
+		// The pending start may predate the coordinator-only placement flag.
+		lifecycleSQL(t, e, `UPDATE execution SET data=data-'browserRequired' WHERE id=$1`, browserTasks[0].run)
+		for _, caps := range [][2]bool{{true, false}, {false, true}} {
+			for _, c := range pollSite("owner-mac", caps[0], caps[1], "claude") {
+				if c.Start != nil && pending[c.Start.ExecutionId] != "" {
+					t.Errorf("required browser start handed out with browser=%t, site-access=%t", caps[0], caps[1])
+				}
+			}
+		}
+		for run, id := range pending {
+			var given bool
+			var status string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT handed_out,status::text FROM command WHERE id=$1 AND execution_id=$2`, id, run).
+				Scan(&given, &status); err != nil || given || status != "pending" {
+				t.Errorf("blocked start changed durable state: handed=%t status=%q error=%v", given, status, err)
+			}
+		}
+		var handed int
+		for _, c := range pollSite("owner-mac", true, true, "claude") {
+			if c.Start != nil && pending[c.Start.ExecutionId] == c.Start.Id {
+				handed++
+			}
+		}
+		if handed != len(pending) {
+			t.Errorf("recovered host returned %d original commands, want %d", handed, len(pending))
+		}
+		for _, c := range pollSite("owner-mac", true, false, "claude") {
+			if c.Start != nil && pending[c.Start.ExecutionId] != "" {
+				t.Errorf("committed command replay stripped a now-required tool")
+			}
+		}
+		pollSite("owner-mac", true, true, "claude")
+	})
+	// A profile outside execution.profiles gets no browser from the project, so even owner-mac refuses it.
+	first := browserTasks[0]
+	var other contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": cs, "requestId": "legacy-browser-brief-ungranted", "profileId": "claude-worker", "taskId": first.task,
+		"text": "Run the verification again."}, h, &other)
+	otherRun, _ := jsonText(other.ExecutionId)
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, first.run)
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var commands int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE execution_id=$1 AND kind='start'`, otherRun).Scan(&commands); err != nil || commands != 0 {
+		t.Fatalf("ungranted profile started: %d (%v)", commands, err)
+	}
+	var wait string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, otherRun).Scan(&wait); err != nil ||
+		!strings.Contains(wait, "browser") || !strings.Contains(wait, "not granted the browser") {
+		t.Fatalf("ungranted profile wait does not name the browser grant: %q (%v)", wait, err)
 	}
 }

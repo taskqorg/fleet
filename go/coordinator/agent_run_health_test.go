@@ -281,6 +281,9 @@ func TestRunWorkHostReceipt(t *testing.T) {
 		{"closed-unmerged-delivery", "failed"}, {"open-delivery", "succeeded"},
 		// T-FLT-1124: a capture session whose profile the project never granted the browser.
 		{"missing-capability", "failed"},
+		{"missing-capability-task", "failed"},
+		{"missing-capability-livecheck", "failed"},
+		{"missing-capability-unobserved", "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, session, run := newID(), newID(), newID()
@@ -392,11 +395,25 @@ func TestRunWorkHostReceipt(t *testing.T) {
 			case "host-edit":
 				exit.WorktreeDigest = new(strings.Repeat("c", 64))
 				exit.ChangedFiles = new(int64(1))
-			case "missing-capability":
-				lifecycleSQL(t, e, `UPDATE session SET payload=payload||'{"siteTargetId":"dev-next"}' WHERE id=$1`, session)
+			case "missing-capability", "missing-capability-task", "missing-capability-livecheck", "missing-capability-unobserved":
+				// Each case reaches the run's browser need by its own route; the snapshot is the same.
+				switch tc.name {
+				case "missing-capability":
+					lifecycleSQL(t, e, `UPDATE session SET payload=payload||'{"siteTargetId":"dev-next"}' WHERE id=$1`, session)
+				case "missing-capability-task", "missing-capability-unobserved":
+					// T-FLT-1130: the task declares the browser; its session names no site target.
+					lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"requiredCapabilities":["browser"]}' WHERE id=$1`, task)
+				case "missing-capability-livecheck":
+					// T-FLT-1130: the task's live check names a declared site target; no session target, no explicit field.
+					lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"liveCheck":"Verify the result on dev-next."}' WHERE id=$1`, task)
+				}
+				if tc.name == "missing-capability-unobserved" {
+					exit.State = "unavailable" // the worktree sample failed; the browser denial still decides the outcome
+				}
 				lifecycleSQL(t, e, `UPDATE execution SET data=data||jsonb_build_object('agentConfig','{"id":"coding-worker-codex"}'::jsonb,
 					'projectSnapshot',jsonb_build_object('settings',jsonb_build_object('execution',
-					jsonb_build_object('tools',jsonb_build_array('browser'),'profiles',jsonb_build_array('coding-worker'))))) WHERE id=$1`, run)
+					jsonb_build_object('tools',jsonb_build_array('browser'),'profiles',jsonb_build_array('coding-worker')),
+					'agentSiteAccess',jsonb_build_object('mode','web','targets',jsonb_build_array(jsonb_build_object('id','dev-next')))))) WHERE id=$1`, run)
 			case "host-commit":
 				exit.Head = new(strings.Repeat("d", 40))
 			case "host-unavailable":
@@ -509,7 +526,7 @@ func TestRunWorkHostReceipt(t *testing.T) {
 			if !found {
 				t.Fatal("task did not appear in task_page")
 			}
-			if tc.name == "missing-capability" {
+			if slices.Contains(missingCapabilityCases, tc.name) {
 				// Automatic recovery spends no turn: the stall is recorded with its Problem and no new run starts.
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					return recordTaskStallSignal(q, task, time.Now(), true)
@@ -521,7 +538,7 @@ func TestRunWorkHostReceipt(t *testing.T) {
 					t.Fatalf("missing capability spent a recovery turn: %d runs (%v)", runs, err)
 				}
 				var problems int
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND stall_stage='owner' AND data::text LIKE '%missing capability browser%'`).Scan(&problems); err != nil || problems == 0 {
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND stall_stage='owner' AND data::text LIKE '%missing capability browser%' AND data::text LIKE '%'||$1||'%'`, task).Scan(&problems); err != nil || problems == 0 {
 					t.Fatalf("no Problem names the missing capability: %d (%v)", problems, err)
 				}
 			}
@@ -529,7 +546,7 @@ func TestRunWorkHostReceipt(t *testing.T) {
 				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 					signals, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(time.Now(), &task))
 					wantBlocker, wantReason := nothingDelivered, "Nothing delivered"
-					if tc.name == "missing-capability" {
+					if slices.Contains(missingCapabilityCases, tc.name) {
 						wantBlocker, wantReason = missingCapabilityBlocker, "blocked: missing capability browser"
 					}
 					if err == nil && (len(signals) != 1 || signals[0].Blocker != wantBlocker || signals[0].Reason != wantReason) {
@@ -783,3 +800,5 @@ func TestPlacementDefectWaitRoutes(t *testing.T) {
 		t.Error("an offline route counts as a defect wait")
 	}
 }
+
+var missingCapabilityCases = []string{"missing-capability", "missing-capability-task", "missing-capability-livecheck", "missing-capability-unobserved"}
