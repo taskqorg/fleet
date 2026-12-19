@@ -22,7 +22,11 @@ import (
 )
 
 func appProbe(wait time.Duration) projectpublisher.Readiness {
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	return appProbeContext(context.Background(), wait)
+}
+
+func appProbeContext(parent context.Context, wait time.Duration) projectpublisher.Readiness {
+	ctx, cancel := context.WithTimeout(parent, wait)
 	defer cancel()
 	return projectpublisher.Probe(ctx)
 }

@@ -65,7 +65,7 @@ func forgeResponse(raw []byte) (http.Header, []byte) {
 
 func forgeRead(ctx forgeContext, cli, host, path string, out any, extra ...string) error {
 	args := append([]string{"api", "--hostname", host, path}, extra...)
-	raw, stderr, err := forgeRunFor(forgeCommand(ctx, cli, args...), ctx.forgeProbeWait())
+	raw, stderr, err := forgeRunContext(ctx.observationContext(), forgeCommand(ctx, cli, args...), ctx.forgeProbeWait())
 	if err != nil {
 		if status := forgeStatus(stderr); status != 0 {
 			return fmt.Errorf("HTTP %d", status)
@@ -82,7 +82,7 @@ func (a githubAdapter) mergePermission(ctx forgeContext, base string) contract.F
 	ctx.mergeProbeDeadline = time.Now().Add(mergeProbeWait)
 	var p contract.ForgeMergePermission
 	var user struct{ Login string }
-	raw, _, userErr := forgeRunFor(forgeCommand(ctx, "gh", "api", "--hostname", a.ghHost(), "--include", "user"), ctx.forgeProbeWait())
+	raw, _, userErr := forgeRunContext(ctx.observationContext(), forgeCommand(ctx, "gh", "api", "--hostname", a.ghHost(), "--include", "user"), ctx.forgeProbeWait())
 	headers, body := forgeResponse(raw)
 	if userErr == nil && json.Unmarshal(body, &user) == nil && forgeLogin.MatchString(user.Login) {
 		p.Actor = user.Login
@@ -215,7 +215,7 @@ func (a gitlabAdapter) mergePermission(ctx forgeContext, base string) contract.F
 		return a.checkTokenMergeScope(ctx, p)
 	}
 	p.Rule = "protected branch"
-	raw, stderr, err := forgeRunFor(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "--paginate", path+"/protected_branches?per_page=100"), ctx.forgeProbeWait())
+	raw, stderr, err := forgeRunContext(ctx.observationContext(), forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "--paginate", path+"/protected_branches?per_page=100"), ctx.forgeProbeWait())
 	if err != nil {
 		p.Reason = "GitLab protected branch rules unavailable"
 		if status := forgeStatus(stderr); status != 0 {
@@ -322,6 +322,10 @@ func gitLabRole(level int) string {
 }
 
 func observeForgeMerge(repo contract.ProjectRepo, host string) contract.ForgeMergePermission {
+	return observeForgeMergeContext(context.Background(), repo, host)
+}
+
+func observeForgeMergeContext(parent context.Context, repo contract.ProjectRepo, host string) contract.ForgeMergePermission {
 	remote := str0(repo.Remote)
 	ref, ok := contract.ParseRepoRemote(remote, str0(repo.Forge), str0(repo.Host))
 	if !ok || !forgeRepoGrantedRef(ref) {
@@ -332,7 +336,7 @@ func observeForgeMerge(repo contract.ProjectRepo, host string) contract.ForgeMer
 		if host != projectpublisher.Executor || base != "main" {
 			return contract.ForgeMergePermission{Actor: projectpublisher.Actor, Reason: "observe the App publisher on its configured host and base branch"}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), mergeProbeWait)
+		ctx, cancel := context.WithTimeout(parent, mergeProbeWait)
 		defer cancel()
 		v := projectpublisher.ProbeMerge(ctx)
 		if v.MergePermission == nil {
@@ -343,7 +347,7 @@ func observeForgeMerge(repo contract.ProjectRepo, host string) contract.ForgeMer
 	store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
 	ctx := forgeContext{Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, Remote: remote,
 		Store: store, GlabStore: resolveGlabStore(store), CredentialHome: os.Getenv("HOME"),
-		Home: os.TempDir(), Workdir: os.TempDir()}
+		Home: os.TempDir(), Workdir: os.TempDir(), observation: parent}
 	if !ctx.hasCredentialStore(ref.Provider) {
 		return contract.ForgeMergePermission{Reason: "forge credential store missing"}
 	}
@@ -351,7 +355,11 @@ func observeForgeMerge(repo contract.ProjectRepo, host string) contract.ForgeMer
 }
 
 func forgeReadinessChecks(repo contract.ProjectRepo, host string) []contract.ReadinessCheck {
-	p := observeForgeMerge(repo, host)
+	return forgeReadinessChecksContext(context.Background(), repo, host)
+}
+
+func forgeReadinessChecksContext(ctx context.Context, repo contract.ProjectRepo, host string) []contract.ReadinessCheck {
+	p := observeForgeMergeContext(ctx, repo, host)
 	merge := forgeMergeReadinessCheck(repo, p)
 	checks := []contract.ReadinessCheck{merge}
 	ref, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))

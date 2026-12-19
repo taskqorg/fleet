@@ -956,7 +956,10 @@ func (e *executor) reconcile() error {
 	if launches, cleanup, err = e.reconcileProcesses(); err != nil {
 		return err
 	}
-	rs, err := e.db.Query("SELECT body FROM commands WHERE terminal=0")
+	if err := e.loadReadiness(); err != nil {
+		return err
+	}
+	rs, err := e.db.Query("SELECT body FROM commands WHERE terminal=0 AND readiness_deadline_ms IS NULL")
 	if err != nil {
 		return err
 	}

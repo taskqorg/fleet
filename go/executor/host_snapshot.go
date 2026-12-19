@@ -77,7 +77,7 @@ func (e *executor) refreshSnapshot() {
 	if vok {
 		probeField(s, &s.caps, "capabilities", snapshotBound, func() []string {
 			ready, _ := e.productionBrowserStatus()
-			caps := capabilities(ready != nil && *ready, versions)
+			caps := capabilities(e.browserCapabilityReady(ready != nil && *ready), versions)
 			return caps
 		})
 		probeField(s, &s.antigravity, "antigravity-probe", journalReadTimeout+snapshotBound, func() *contract.AntigravitySandboxProbe {

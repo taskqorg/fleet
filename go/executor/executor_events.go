@@ -253,7 +253,7 @@ func platform() string {
 	return runtime.GOOS
 }
 
-func capabilities(productionBrowserReady bool, versions []contract.HarnessVersion) []string {
+func capabilities(browserReady bool, versions []contract.HarnessVersion) []string {
 	_, claudePlacementErr := claudePlacementHere()
 	c := reviewHarnessCapabilities(versions, claudePlacementErr == nil)
 	c = append(c, contract.ReviewHarnessCapabilitiesV1)
@@ -332,7 +332,7 @@ func capabilities(productionBrowserReady bool, versions []contract.HarnessVersio
 			}
 		}
 	}
-	if browserRuntime() && (productionBrowserReady || private(os.Getenv("FLEET_BROWSER_BINDINGS")) == nil) {
+	if browserReady {
 		c = append(c, contract.ToolCapability("browser"))
 	}
 	return c

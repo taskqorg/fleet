@@ -55,6 +55,9 @@ type executor struct {
 	storeAt       time.Time
 	storeLast     []contract.StoreReport
 	browserHealth productionBrowserHealth
+	browserLaunch localBrowserHealth
+	readyCommands map[string]*pendingReadiness
+	readinessWork *readinessWork
 	siteHealth    siteAccessHealth
 	lastInventory atomic.Pointer[contract.DiagnosisInventory]
 	inventorySend atomic.Pointer[pendingInventoryDiagnostic]
@@ -309,6 +312,8 @@ func runExecutor() error {
 	stopCtx, cancelStop := context.WithCancel(context.Background())
 	defer cancelStop()
 	e.stopCtx = stopCtx
+	defer e.stopLocalBrowserProbe()
+	defer e.stopReadinessWork()
 	e.startSnapshot(stopCtx)
 	e.heartbeat(stopCtx, 10*time.Second, heartbeatAfter, pollStallAfter)
 	sig := make(chan os.Signal, 1)
@@ -366,6 +371,7 @@ func runExecutor() error {
 			return err
 		}
 		if nextExe := e.drainedExecTarget(); nextExe != "" {
+			e.stopLocalBrowserProbe()
 			baseEnv.restore()
 			_ = odb.Close()
 			_ = db.Close()
@@ -648,6 +654,10 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	platformID := contract.Platform(e.platform)
 	if capsKnown {
 		caps = slices.Clone(caps)
+		// A slow snapshot refresh must not keep an expired launch proof on the wire.
+		if (browserReady == nil || !*browserReady) && !e.localBrowserProofFresh() {
+			caps = slices.DeleteFunc(caps, func(c string) bool { return c == contract.ToolCapability("browser") })
+		}
 		if antigravityProof.Passed() {
 			caps = append(caps, string(contract.CapabilityAntigravitySandboxWriteV1))
 		}
@@ -875,6 +885,9 @@ func (e *executor) heldPoll() (*pollReply, error) {
 }
 
 func (e *executor) tick() error {
+	if err := e.advanceReadiness(); err != nil {
+		return err
+	}
 	if err := e.tickProcesses(); err != nil {
 		return err
 	}

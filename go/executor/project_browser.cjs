@@ -47,6 +47,12 @@ class BrowserProblem extends Error {
     this.beforeAction = beforeAction;
   }
 }
+class BrowserLaunchProblem extends BrowserProblem {
+  constructor(launchCause) {
+    super('launch');
+    this.launchCause = launchCause;
+  }
+}
 let browserFault;
 const crashedPages = new WeakSet();
 function bounded(promise, onTimeout) {
@@ -564,10 +570,25 @@ async function open(production = false) {
   const child=launched;
   let watcher;
   let stop;
+  let exit;
+  let spawnError;
   let endpoint;
   try {
     endpoint=await bounded(new Promise((resolve,reject)=>{
       stop=()=>reject(Error('browser-launch-failed'));
+      // Only process status crosses the adapter boundary. Paths, messages and stderr stay private.
+      exit=(code,signal)=>{
+        if(signal) {
+          const known=['SIGABRT','SIGBUS','SIGILL','SIGINT','SIGKILL','SIGSEGV','SIGTERM','SIGTRAP'];
+          reject(new BrowserLaunchProblem('signal '+(known.includes(signal)?signal:'unknown')));
+        } else {
+          reject(new BrowserLaunchProblem('exit '+(Number.isInteger(code) && code>=0 && code<=255?code:'unknown')));
+        }
+      };
+      spawnError=error=>{
+        const known=['EACCES','ENOENT','EPERM'];
+        reject(new BrowserLaunchProblem('spawn '+(known.includes(error.code)?error.code:'unknown')));
+      };
       const check=()=>{
         try {
           // Creation can be observed before Chromium has written the full port and browser UUID.
@@ -580,14 +601,14 @@ async function open(production = false) {
       };
       watcher=fs.watch(profileDir,check);
       watcher.once('error',stop);
-      child.once('exit',stop);
-      child.once('error',stop);
+      child.once('exit',exit);
+      child.once('error',spawnError);
       check();
     }));
   } finally {
     watcher?.close();
-    child.off('exit',stop);
-    child.off('error',stop);
+    child.off('exit',exit);
+    child.off('error',spawnError);
   }
   const [port,socketPath]=endpoint;
   browser=await bounded(chromium.connectOverCDP('http://127.0.0.1:'+port));
@@ -993,6 +1014,7 @@ async function call(req, signal, progress = {}) {
   return {content:[{type:'text',text:redactedJSON({result:name === 'read' ? undefined : evaluated ?? null,url:current.url(),title,text:body})}]};
 }
 function describeFailure(error, name, previousPage) {
+  if (error instanceof BrowserLaunchProblem && (!browserFault || browserFault === 'launch')) return error;
   if (browserFault) return new BrowserProblem(browserFault === 'timeout' && name === 'navigate' ? 'navigationTimeout' : browserFault);
   if (error instanceof BrowserProblem && error.reason !== 'timeout') return error;
   const current = page ?? previousPage;
@@ -1113,6 +1135,9 @@ async function checkProduction(grant) {
  if(cfg.production)readAuthority(cfg.production);
  if(process.argv[2]==='check') {try {await open(Boolean(cfg.production));await page.setContent('<title>Fleet readiness</title>');if(await page.title()!=='Fleet readiness')throw Error();
     if(cfg.production)await bounded(checkProduction(cfg.production));
+  } catch(error) {
+    if(error instanceof BrowserLaunchProblem)process.stdout.write('launch_failed: '+error.launchCause+'\n');
+    throw error;
   } finally{await close();}return;}
  const input=readline.createInterface({input:process.stdin});
  try { for await(const line of input) {
@@ -1133,7 +1158,8 @@ async function checkProduction(grant) {
        reply.result = textResult(progress.frames);
      } else {
        const effect = problem.beforeAction ? 'Action refused before dispatch.' : 'Outcome unknown. No replay performed.';
-       reply.error={code:-32602,message:`Browser operation ${outcome} [${reason}]. ${effect} ${next}`};
+       const cause = problem instanceof BrowserLaunchProblem ? ` Cause: ${problem.launchCause}.` : '';
+       reply.error={code:-32602,message:`Browser operation ${outcome} [${reason}]. ${effect} ${next}${cause}`};
      }
    } finally {
      browserFault = undefined;
