@@ -1,6 +1,6 @@
 # Status pill
 
-**Code.** `StatusPill` in `packages/ui` (`src/controls/status-pill.tsx`); the status bar is not built yet. Demo: [book](../book/index.html#status-pill). Board: [blocks.bl](../board/blocks.bl), master `Status pill`.
+**Code.** `StatusPill` in `packages/ui` (`src/controls/status-pill.tsx`); Live places the pill beside the intake history. Demo: [book](../book/index.html#status-pill). Board: [blocks.bl](../board/blocks.bl), master `Status pill`.
 
 **Purpose.** The fleet's state in words, the first thing read on [Live](../pages/live.md): all is well, or the first problem (principle 1).
 
@@ -10,10 +10,11 @@
 
 | State | Tone | Text |
 |---|---|---|
-| Working | success | "All systems working" |
+| Working | success | "Operational" in compact Live and "All systems working" in wall mode |
 | Stalled | attention | "N tasks stalled"; shown only when no host or failure problem leads; a click opens the stalled list (In work). "All systems working" needs a confirmed zero stalled tasks; a failed stall read or one kept offline reads "N tasks stalled, not confirmed" or "Stalled tasks not confirmed" in the same tone |
 | Problem | danger | the first problem in words, then "· N more" when there are more ([OR-56](../owner-rules.md), [OR-58](../owner-rules.md)) |
 | Connecting | neutral | "Connecting…" while the first read loads |
+| Unknown | neutral | "Host status unconfirmed" opens Hosts in normal Live |
 | Stale | neutral | "Last update 2m ago" ([offline marker](offline-marker.md)) |
 
 **Behaviour.**

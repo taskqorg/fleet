@@ -481,6 +481,61 @@ func (v *HostReading) Validate() error {
 	return nil
 }
 
+// LiveHostBucket: One completed five-minute bucket of scoped starts, maximum normalized CPU load and RAM occupancy, and minimum available disk bytes with capacity from that same reading. Absent readings are unknown.
+type LiveHostBucket struct {
+	CpuLoadPct     *float64 `json:"cpuLoadPct,omitempty"`
+	DiskFreeBytes  *float64 `json:"diskFreeBytes,omitempty"`
+	DiskSeverity   *string  `json:"diskSeverity,omitempty"`
+	DiskTotalBytes *float64 `json:"diskTotalBytes,omitempty"`
+	RamUsedPct     *float64 `json:"ramUsedPct,omitempty"`
+	Starts         int64    `json:"starts"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveHostBucket) Validate() error {
+	return nil
+}
+
+type LiveHostHistory struct {
+	Buckets []LiveHostBucket `json:"buckets"`
+	HostId  string           `json:"hostId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveHostHistory) Validate() error {
+	if v.Buckets == nil {
+		return Missing("buckets")
+	}
+	for i := range v.Buckets {
+		if err := Check(&v.Buckets[i], "buckets"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type LiveHostHistoryReply struct {
+	BucketMs      int64             `json:"bucketMs"`
+	FromMs        int64             `json:"fromMs"`
+	Hosts         []LiveHostHistory `json:"hosts"`
+	ResourceError *string           `json:"resourceError,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LiveHostHistoryReply) Validate() error {
+	if v.Hosts == nil {
+		return Missing("hosts")
+	}
+	for i := range v.Hosts {
+		if err := Check(&v.Hosts[i], "hosts"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type LiveHostHistoryRequest = map[string]json.RawMessage
+
 type OperationStats struct {
 	BaselineP95Ms  *float64 `json:"baselineP95Ms,omitempty"`
 	Count          int64    `json:"count"`
@@ -940,6 +995,7 @@ func init() {
 		"gitlab_ci_pipeline":      {Read: false, Long: true, Errors: []int{400, 404, 409, 503}, Auth: "person", Agent: "tool", Description: "Resolve the current pipeline from an individual GitLab merge request in a configured repository, for the exact displayed head.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"headSha\":{\"type\":\"string\"},\"host\":{\"type\":\"string\"},\"number\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"repo\",\"host\",\"number\",\"headSha\"],\"type\":\"object\"}")},
 		"host_health":             {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Read retained host health and observed pressure windows for hostId between fromMs and toMs (Unix milliseconds, inclusive).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"fromMs\":{\"type\":\"integer\"},\"hostId\":{\"type\":\"string\"},\"toMs\":{\"type\":\"integer\"}},\"required\":[\"hostId\",\"fromMs\",\"toMs\"],\"type\":\"object\"}")},
 		"host_metrics_series":     {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Host load, memory, swap occupancy, and Linux paging, PSI and onset trace links in chronological order. Requires hostId. Window is 1h (default), 6h or 24h.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"hostId\":{\"type\":\"string\"},\"window\":{\"enum\":[\"1h\",\"6h\",\"24h\"],\"type\":\"string\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
+		"live_host_history":       {Read: true, Long: false, Errors: []int{503}, Auth: "person", Agent: "tool", Description: "Read scoped starts and aggregate resource history for the hosts visible on Live.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"type\":\"object\"}")},
 		"telemetry_disk":          {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily maximum of each host.disk reading (docs/designs/fleet-host-cleanup.md#12-disk-readings); days defaults to 30.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"days\":{\"minimum\":1,\"type\":\"integer\"},\"host\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"telemetry_findings":      {Read: false, Long: true, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Telemetry findings, optionally of one project", InputSchema: json.RawMessage("{\"properties\":{\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"telemetry_summary":       {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "window defaults to 1h. Full-access callers can set payloadStorageDiagnostics to read recent payload-storage writer times and the latest absence SELECT.", InputSchema: json.RawMessage("{\"$comment\":\"window defaults to 1h.\",\"properties\":{\"payloadStorageDiagnostics\":{\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"service\":{\"type\":\"string\"},\"window\":{\"enum\":[\"5m\",\"1h\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\"}")},

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import type { Page } from 'playwright';
+import { lit } from '../harness.ts';
+import type { seeder } from './seed.ts';
 import type { LiveIndicesData } from '../../packages/ui/src/patterns/live-indices.tsx';
 
 const minute = 60_000;
@@ -58,6 +60,34 @@ export async function checkLiveIndices(page: Page, origin: string) {
     const cost = page.locator('.li-card').filter({has: page.getByRole('heading', {name: 'Cost & Waste', exact: true})});
     const fact = (name: string) => cost.locator('.li-side > div').filter({has: page.getByText(name, {exact: true})}).locator('dd');
     await chart.waitFor();
+    // The compact composition keeps histories at narrow widths and reuses one aligned project heading.
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({width, height});
+      assert.equal(await page.locator('.live-figures .spark:visible').count(), 6);
+      assert.equal(await page.locator('.live-machine').count(), 3);
+      assert.equal(await page.locator('.live-machine-state').evaluateAll(states => states.every(el => el.scrollWidth <= el.clientWidth)), true);
+    }
+    await page.setViewportSize({width: 1440, height: 900});
+    assert.equal(await page.locator('.live-project-head span').first().evaluate(el => {
+      const label = document.createRange();
+      label.selectNodeContents(el);
+      return label.getClientRects().length;
+    }), 1, 'Running stays on one line in the project heading');
+    const columns = await page.locator('.live-projects').evaluate(projects => {
+      const head = [...projects.querySelectorAll('.live-project-head span')];
+      const row = [...projects.querySelectorAll('.live-project-row:first-child .live-project-value')];
+      const center = (e: Element) => {
+        const {left, width} = e.getBoundingClientRect();
+        return left + width / 2;
+      };
+      return head.every((label, i) => !!row[i] && Math.abs(center(label) - center(row[i])) < 1);
+    });
+    assert.ok(columns, 'shared project captions align with their values');
+    await page.getByRole('button', {name: '7 d', exact: true}).click();
+    const expectedEnd = await page.evaluate(end => new Intl.DateTimeFormat('en', {month: 'short', day: 'numeric'}).format(new Date(end)), liveIndicesReplay.to);
+    assert.deepEqual(await page.locator('.li-cards .li-dates span:last-child').allTextContents(), [expectedEnd, expectedEnd, expectedEnd]);
+    await page.getByRole('button', {name: '24 h', exact: true}).click();
+    await page.getByRole('button', {name: 'Details', exact: true}).click();
     assert.deepEqual(await chart.locator('.li-y-axis span').allTextContents(), ['15m', '1h', '4h', '1d']);
     // Compare a short bar with an empty hour so the shared horizontal grid lines cancel out.
     const barHeight = await chart.locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
@@ -127,6 +157,7 @@ export async function checkLiveIndices(page: Page, origin: string) {
     replay = liveIndicesWithoutRecentReleases;
     await page.goto(origin + '/live');
     await chart.waitFor();
+    await page.getByRole('button', {name: 'Details', exact: true}).click();
     assert.equal(await lead.locator('.li-samples').innerText(), '3 milestones · 2 merged, 1 done');
     assert.equal(await toggle.count(), 0);
     await page.getByRole('button', {name: '7 d', exact: true}).click();
@@ -134,5 +165,21 @@ export async function checkLiveIndices(page: Page, origin: string) {
   } finally {
     await page.unroute(path);
     await page.setViewportSize({width: 1440, height: 900});
+  }
+}
+
+
+export async function checkLiveWorkReturn(page: Page, origin: string, seed: ReturnType<typeof seeder>) {
+  for (const terminal of ['completed', 'cancelled']) {
+    const title = `Exercise Live return after ${terminal}`;
+    const task = seed.task({title, projectId: 'fleet', state: 'queued'});
+    await page.goto(origin + '/live');
+    const row = page.locator('.live-main .lr-in').filter({hasText: title});
+    await row.press('Enter');
+    await page.waitForURL(url => url.pathname.startsWith('/projects/tasks/'));
+    seed.sql(`UPDATE task SET state=${lit(terminal)}, state_at=now() WHERE id=${lit(task)}`);
+    await page.goBack();
+    await row.waitFor({state: 'hidden'});
+    await page.locator('.live-main .live-open:focus').waitFor();
   }
 }

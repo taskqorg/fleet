@@ -63,6 +63,26 @@ func hostMetricsSeries(q *Request, r *contract.HostMetricsSeriesRequest) (contra
 	return contract.HostMetricsSeriesReply{HostId: r.HostId, Window: window, Points: points, To: to}, nil
 }
 
+type liveHostPoint struct {
+	Host                                         string
+	Stamp                                        int64
+	Cpus                                         *int64
+	Load, MemFree, MemTotal, DiskFree, DiskTotal *float64
+}
+
+func readLiveHostPoints(ctx context.Context, ids []string, from, until int64) ([]liveHostPoint, error) {
+	var points []liveHostPoint
+	err := spanStore.Query(ctx, `SELECT host_id AS host, toUnixTimestamp64Milli(start) AS stamp,
+		load1 AS load, toInt64OrNull(attrs['fleet.cpus']) AS cpus,
+		mem_free AS memFree, toFloat64OrNull(attrs['fleet.mem_total']) AS memTotal,
+		disk_free AS diskFree, toFloat64OrNull(attrs['fleet.disk_total']) AS diskTotal
+		FROM span WHERE `+executorHeartbeat+` AND host_id IN {hosts:Array(String)}
+		AND start >= fromUnixTimestamp64Milli({from:Int64}) AND start < fromUnixTimestamp64Milli({until:Int64})
+		ORDER BY start, trace_id, span_id`,
+		map[string]string{"hosts": clickhouseStrings(ids), "from": strconv.FormatInt(from, 10), "until": strconv.FormatInt(until, 10)}, &points)
+	return points, err
+}
+
 const (
 	hostSaturationRule = "host-saturation"
 	hostCPUHogRule     = "host-cpu-hog"

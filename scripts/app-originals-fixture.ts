@@ -179,10 +179,10 @@ const hostsRead = response('hosts_list', {}, { hosts: [], serverNow: clock, stal
 const liveReads = [
   ...shared,
   hostsRead,
+  response('live_host_history', {}, { fromMs: clock - 3_600_000, bucketMs: 300_000, hosts: [] }, true),
   response('executions_runners', {}, { serverNow: clock, runs: [], spend: [] }, true),
   response('executions_list', { needsYou: true }, { executions: [] }, true),
-  response('task_page', { filter: { state: ['queued', 'in_progress', 'waiting', 'held', 'paused'] }, group: 'project', groupCounts: true, limit: 200 }, { tasks: [], ...emptyPage }, true),
-  response('task_page', { filter: { state: ['completed'] }, sort: '-changed', limit: 200 }, { tasks: [], ...emptyPage }, true),
+  response('live_tasks', { timezone: 'UTC' }, { open: [], groups: [], completed: [] }, true),
   response('delivery_status', {}, { source: 'none', items: [], samples: [], landing: 0 }, true),
   response('executions_ci', {}, { serverNow: clock, keyed: false, jobs: [], minutesToday: [], runsUncounted: 0, runners: null, problems: [] }, true),
   response('work_stalls_view', {}, { stalls: [] }, true),

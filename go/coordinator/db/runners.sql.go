@@ -12,6 +12,48 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const liveHostStarts = `-- name: LiveHostStarts :many
+SELECT host_id, date_bin(interval '5 minutes', started_at, $1::timestamptz)::timestamptz AS bucket,
+ count(*)::bigint AS starts
+FROM execution
+WHERE started_at >= $1::timestamptz AND started_at < $2::timestamptz
+ AND host_id = ANY($3::text[]) AND kind NOT IN ('pipeline_run', 'pipeline_step', 'tool_run')
+GROUP BY host_id, bucket
+`
+
+type LiveHostStartsParams struct {
+	FromAt  pgtype.Timestamptz
+	UntilAt pgtype.Timestamptz
+	Hosts   []string
+}
+
+type LiveHostStartsRow struct {
+	HostID *string
+	Bucket pgtype.Timestamptz
+	Starts int64
+}
+
+// Real starts on visible hosts. RLS applies before counting. A queued run without a start contributes nothing.
+func (q *Queries) LiveHostStarts(ctx context.Context, arg LiveHostStartsParams) ([]LiveHostStartsRow, error) {
+	rows, err := q.db.Query(ctx, liveHostStarts, arg.FromAt, arg.UntilAt, arg.Hosts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LiveHostStartsRow
+	for rows.Next() {
+		var i LiveHostStartsRow
+		if err := rows.Scan(&i.HostID, &i.Bucket, &i.Starts); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const runnerCallGroups = `-- name: RunnerCallGroups :many
 WITH summed AS (
  SELECT h.host_id AS host, h.caller, h.currency, h.basis, h.calls, h.failed, false AS running, h.started_min, h.ended_max, h.wall_ms,
