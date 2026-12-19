@@ -10,12 +10,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestInstalledCheckPreservesPublisherOriginal(t *testing.T) {
@@ -524,6 +526,18 @@ func TestSessionContinuationPreservesPublisherOriginal(t *testing.T) {
 
 func TestInstalledReportlessTailPreservesRequiredOriginals(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	originalPool := e.appStore.pool
+	config := originalPool.Config()
+	config.ConnConfig.Tracer = reservationPreflightTracer{}
+	pool, err := pgxpool.NewWithConfig(e.ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.appStore.pool = pool
+	t.Cleanup(func() {
+		e.appStore.pool = originalPool
+		pool.Close()
+	})
 	project := installedRecoveryTestProject(t, e)
 	for _, tc := range []struct {
 		name, publisherOutcome, destination, stalledUpload            string
@@ -683,6 +697,32 @@ func TestInstalledReportlessTailPreservesRequiredOriginals(t *testing.T) {
 	}
 }
 
+type reservationPreflightKey struct{}
+
+type reservationPreflightBarrier struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+type reservationPreflightTracer struct{}
+
+func (reservationPreflightTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	barrier, ok := ctx.Value(reservationPreflightKey{}).(*reservationPreflightBarrier)
+	if ok && strings.HasPrefix(data.SQL, "-- name: ArtVerifiedContent :one") {
+		barrier.once.Do(func() {
+			close(barrier.entered)
+			select {
+			case <-barrier.release:
+			case <-ctx.Done():
+			}
+		})
+	}
+	return ctx
+}
+
+func (reservationPreflightTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 // reserveInstalledOriginal drives real host routes with a loopback fixture store.
 func reserveInstalledOriginal(t *testing.T, e *testCoordEnv, task, uploadRun string, pr deliveryMergedPR, wantWaiting bool, stalled string) string {
 	t.Helper()
@@ -701,12 +741,7 @@ func reserveInstalledOriginal(t *testing.T, e *testCoordEnv, task, uploadRun str
 	t.Cleanup(srv.Close)
 	keyPath := filepath.Join(storeSecretsDir, store+".key")
 	fakeKeys := []byte(`{"accessKeyId":"k","secretAccessKey":"s"}`)
-	preclaim := strings.HasPrefix(stalled, "preclaim")
-	if preclaim {
-		if err := syscall.Mkfifo(keyPath, 0600); err != nil {
-			t.Fatal(err)
-		}
-	} else if err := os.WriteFile(keyPath, fakeKeys, 0600); err != nil {
+	if err := os.WriteFile(keyPath, fakeKeys, 0600); err != nil {
 		t.Fatal(err)
 	}
 	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", uploadRun, host)
@@ -714,14 +749,22 @@ func reserveInstalledOriginal(t *testing.T, e *testCoordEnv, task, uploadRun str
 	id, hash, required := newID(), strings.Repeat("a", 64), stalled != "preclaim-declare"
 	req := contract.ArtifactReserveRequest{HostId: host, ExecutionId: uploadRun, ArtifactId: &id, Name: "timing.txt", MediaType: "text/plain", Sha256: hash, Size: 10, Required: &required}
 	key := "task:" + task
-	if preclaim {
-		// Block local configuration, then the store call, on either side of the one admission transaction.
-		var releaseOnce sync.Once
-		release := func() { releaseOnce.Do(func() { close(storeFixture.barrier) }) }
-		t.Cleanup(release)
+	if strings.HasPrefix(stalled, "preclaim") {
+		// Pause the actual preflight read and the store call on either side of admission.
+		barrier := &reservationPreflightBarrier{entered: make(chan struct{}), release: make(chan struct{})}
+		releasePreflight := sync.OnceFunc(func() { close(barrier.release) })
+		release := sync.OnceFunc(func() { close(storeFixture.barrier) })
+		var requests sync.WaitGroup
+		t.Cleanup(func() {
+			releasePreflight()
+			release()
+			requests.Wait()
+		})
 		beginReserve := func(ctx context.Context) <-chan *httptest.ResponseRecorder {
 			response := make(chan *httptest.ResponseRecorder, 1)
+			requests.Add(1)
 			go func() {
+				defer requests.Done()
 				r := httptest.NewRequestWithContext(ctx, "POST", contract.RouteArtifactsReserve.Path, bytes.NewReader(jsonBytes(req)))
 				r.Header.Set("Authorization", auth["Authorization"])
 				w := httptest.NewRecorder()
@@ -732,24 +775,14 @@ func reserveInstalledOriginal(t *testing.T, e *testCoordEnv, task, uploadRun str
 		}
 		requestCtx, cancel := context.WithCancel(e.ctx)
 		defer cancel()
-		reserve := beginReserve(requestCtx)
-		pipe := make(chan *os.File, 1)
-		go func() {
-			w, _ := os.OpenFile(keyPath, os.O_WRONLY, 0)
-			pipe <- w
-		}()
-		var w *os.File
+		reserve := beginReserve(context.WithValue(requestCtx, reservationPreflightKey{}, barrier))
 		select {
-		case w = <-pipe:
-			if w == nil {
-				t.Fatal("could not open test key pipe")
-			}
+		case <-barrier.entered:
 		case early := <-reserve:
-			t.Fatalf("route returned before pre-claim barrier: %d %s", early.Code, early.Body.String())
+			t.Fatalf("route returned before preflight: %d %s", early.Code, early.Body.String())
 		case <-time.After(5 * time.Second):
-			t.Fatal("route did not reach the key read before claim")
+			t.Fatal("route did not reach preflight before claim")
 		}
-		defer w.Close()
 		assertNotRegistered := func() {
 			var registered bool
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (
@@ -764,21 +797,10 @@ func reserveInstalledOriginal(t *testing.T, e *testCoordEnv, task, uploadRun str
 				t.Fatalf("declare during preflight=%d %v", code, body)
 			}
 		}
-		if err := os.WriteFile(keyPath+".ready", fakeKeys, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(keyPath+".ready", keyPath); err != nil {
-			t.Fatal(err)
-		}
 		if stalled == "preclaim-cancel" {
 			cancel()
 		}
-		if _, err := w.Write(fakeKeys); err != nil {
-			t.Fatal(err)
-		}
-		if err := w.Close(); err != nil {
-			t.Fatal(err)
-		}
+		releasePreflight()
 		if stalled == "preclaim-cancel" {
 			select {
 			case result := <-reserve:
@@ -791,7 +813,9 @@ func reserveInstalledOriginal(t *testing.T, e *testCoordEnv, task, uploadRun str
 				t.Fatal("cancelled preflight did not return")
 			}
 			assertNotRegistered()
-			reserve = beginReserve(e.ctx)
+			retryCtx, cancelRetry := context.WithCancel(e.ctx)
+			defer cancelRetry()
+			reserve = beginReserve(retryCtx)
 		}
 		select {
 		case <-storeFixture.entered:
