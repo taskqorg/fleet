@@ -96,6 +96,30 @@ func independentReviewIdentity(candidate agentExecution, executionID, sessionID 
 	return candidate.SessionID != "" && (executionID == "" || candidate.ID != executionID) && candidate.SessionID != sessionID
 }
 
+const reviewReplanDecisionWithdrawnPrefix = "review replan decision withdrawn: "
+
+// withdrawnReviewReplanQuestion checks the current typed decision. The open
+// replan stays fenced until a separately authorized decision can settle it.
+func withdrawnReviewReplanQuestion(q *Request, t db.Task, p db.Problem, r reviewReplan) (db.Question, error) {
+	if !r.Escalated || r.Finished || r.RestartState == replanRestartPending || r.TaskID != t.ID ||
+		p.State != "open" || p.Source != reviewReplanSource || deref(p.ProjectID) != deref(t.ProjectID) || p.QuestionID == nil {
+		return db.Question{}, nil
+	}
+	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.Question{}, nil
+	}
+	if err != nil {
+		return db.Question{}, err
+	}
+	if row.State != db.QuestionStateWithdrawn || row.TombstonedAt != nil || row.Kind != db.QuestionKindOperatorDecision ||
+		deref(row.TaskID) != t.ID || deref(row.ProjectID) != deref(t.ProjectID) ||
+		jsonPathString(row.Data, "reviewConvergence.replanProblemId") != p.ID {
+		return db.Question{}, nil
+	}
+	return row, nil
+}
+
 // Advances the existing task wake. Terminal execution and retirement receipts
 // wake this task as usual, including after coordinator restart.
 func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, error) {
@@ -116,6 +140,13 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		return reviewReplanBegin(q, t, now, false, &r)
 	}
 	if r.Escalated {
+		withdrawn, err := withdrawnReviewReplanQuestion(q, t, p, r)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if withdrawn.ID != "" {
+			return reviewReplanDecisionWithdrawnPrefix + withdrawn.ID, time.Time{}, nil
+		}
 		return "review replan awaits owner", time.Time{}, nil
 	}
 	if strings.Contains(r.EscalationReason, droppedLineReason) {
