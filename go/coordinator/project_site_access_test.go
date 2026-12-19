@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 func siteTestTarget() doc {
@@ -732,8 +733,84 @@ func TestBrowserPlacementMissing(t *testing.T) {
 		{"other target, host without tool", "cs", "dev-admin", exec(), "codex", false, true},
 		{"no site target", "cs", "", exec("claude-worker"), "codex", true, false},
 	} {
-		if got := browserPlacementMissing(tc.project, tc.target, tc.x, tc.profile, tc.hostBrowser); got != tc.missing {
+		if got := browserPlacementMissing(tc.target != "", tc.x, tc.profile, tc.hostBrowser); got != tc.missing {
 			t.Errorf("%s: missing = %v, want %v", tc.name, got, tc.missing)
 		}
+	}
+}
+
+// T-FLT-1130: a task needs the browser when its live check names a declared site target or it declares the capability.
+func TestTaskBrowserNeed(t *testing.T) {
+	sites := &contract.AgentSiteAccess{Mode: contract.AgentSiteAccessModeWeb, Targets: []contract.AgentSiteTarget{
+		{Id: "dev-next", Origin: "https://preview.browser-fixture.test"}, {Id: "next", Origin: "https://browser-fixture.test"}, {Id: "production", Origin: "https://browser-fixture.test"}}}
+	task := func(requirements string, outcome string) db.Task {
+		return db.Task{CompletionRequirements: []byte(requirements), ExpectedOutcome: &outcome}
+	}
+	for _, tc := range []struct {
+		name  string
+		task  db.Task
+		sites *contract.AgentSiteAccess
+		want  bool
+	}{
+		{"liveCheck names a target", task(`{"liveCheck":"Verify on dev-next."}`, ""), sites, true},
+		{"landing line names a target", task(`{}`, "Landing: wait - live check: open dev-next and read the page"), sites, true},
+		{"explicit only", task(`{"requiredCapabilities":["browser"]}`, ""), nil, true},
+		{"liveCheck without a target", task(`{"liveCheck":"Verify in the release notes."}`, ""), sites, false},
+		{"target only as a substring", task(`{"liveCheck":"Verify on dev-next-two."}`, ""), sites, false},
+		{"no live check", task(`{}`, "Do the work."), sites, false},
+		{"target without declared sites", task(`{"liveCheck":"Verify on dev-next."}`, ""), nil, false},
+		{"other capability", task(`{"requiredCapabilities":["node"]}`, ""), sites, false},
+		// Existing tasks carry no field: a brief line that names a target and asks for a browser on it decides.
+		{"curl health URL", task(`{}`, "Probe https://preview.browser-fixture.test/api/health with curl."), sites, false},
+		{"deploy to browser-named origin", task(`{}`, "Deploy to https://preview.browser-fixture.test."), sites, false},
+		{"browser word in path", task(`{}`, "Deploy to preview.browser-fixture.test/pages/click."), sites, false},
+		{"check word in another URL before target", task(`{}`, "Record https://example.test/check before deploying to dev-next."), sites, false},
+		{"explicit browser outside URL", task(`{}`, "Open https://preview.browser-fixture.test/api/health in the browser."), sites, true},
+		{"explicit check outside URL", task(`{}`, "Check https://preview.browser-fixture.test/sample."), sites, true},
+		{"deploy to target ID with action words", task(`{}`, "Deploy to check-browser; deploy to check-browser again."), &contract.AgentSiteAccess{
+			Targets: []contract.AgentSiteTarget{{Id: "check-browser", Origin: "https://preview.browser-fixture.test"}}}, false},
+		{"brief verifies a target", task(`{}`, "Verify every item live on dev-next through the agent login."), sites, true},
+		{"brief opens a page on a target origin", task(`{}`, "Open https://preview.browser-fixture.test/sample/forms in the browser and check the dialog."), sites, true},
+		{"brief checks a plain-word target's origin", task(`{}`, "Check the sitemap at browser-fixture.test."), sites, true},
+		{"leave a page open during deploy", task(`{"visualImpact":"nonvisual"}`, "On dev-next, leave a page open before a normal deploy and navigate after it."), sites, true},
+		{"signed in on a target", task(`{}`, "Signed in as the agent admin on dev-next, run each surface once."), sites, true},
+		{"liveCheck with a target outranks the brief's words", task(`{"liveCheck":"dev-next /api/health answers 200"}`, ""), sites, true},
+		// A mention without a browser check: a deploy job, a health probe, a plain step, or a check after the target.
+		{"deploy job pushes to the target", task(`{}`, "The deploy job pushes to dev-next after merge."), sites, false},
+		{"health probe on the target", task(`{}`, "dev-next /api/health answers 200 after the deploy."), sites, false},
+		{"verified health probe on the target", task(`{}`, "Verify that dev-next /api/health answers 200."), sites, false},
+		{"target named in a plain step", task(`{}`, "Steps:\n1. On dev-next only, create disposable fixtures."), sites, false},
+		{"check in an earlier sentence", task(`{}`, "Owner approval verified in Fleet. Spec first: document the exception for dev-next."), sites, false},
+		{"check after the target", task(`{}`, "Deploy to dev-next, then check the logs."), sites, false},
+		{"browser exclusion in another sentence", task(`{}`, "Deploy to dev-next. Browser use is forbidden."), sites, false},
+		{"unrelated screenshot in another sentence", task(`{}`, "Deploy to dev-next. Take a screenshot of the design board."), sites, false},
+		{"explicit browser exclusion beside the target", task(`{}`, "Deploy to dev-next without using a browser."), sites, false},
+		{"browser words on another line", task(`{}`, "Deploy to dev-next.\nTake a screenshot of the design board."), sites, false},
+		{"plain-word target ids are ordinary words", task(`{}`, "The next step is production readiness of the parser."), sites, false},
+		{"another host under the origin's domain", task(`{}`, "Mirror it to staging.browser-fixture.test.example later."), &contract.AgentSiteAccess{
+			Targets: []contract.AgentSiteTarget{{Id: "next", Origin: "https://browser-fixture.test"}}}, false},
+		{"brief names no target", task(`{}`, "Refactor the venue importer and add unit tests."), sites, false},
+	} {
+		if got := taskBrowserNeed(tc.task, tc.sites); got != tc.want {
+			t.Errorf("%s: need = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// T-FLT-1130: when no host can start the run, a missing browser names the wait ahead of another missing tool on a
+// higher-ranked host.
+func TestDispatchChoiceBrowserOutranksOtherTool(t *testing.T) {
+	node := &candidate{Host: "preferred", Cause: "host:preferred:tool:node", Skipped: "coding tool unavailable: node on preferred"}
+	browser := &candidate{Host: "other", Cause: "host:other:tool:browser", Skipped: "coding tool unavailable: browser on other"}
+	node.browserNeeded, browser.browserNeeded = true, true
+	if _, wait, _ := dispatchChoice([]*candidate{node, browser}); wait != browser {
+		t.Fatalf("wait = %+v, want the browser refusal", wait)
+	}
+	node.browserNeeded, browser.browserNeeded = false, false
+	if _, wait, _ := dispatchChoice([]*candidate{node, browser}); wait != node {
+		t.Fatalf("wait = %+v, want the first refusal when the run does not need the browser", wait)
+	}
+	if _, wait, _ := dispatchChoice([]*candidate{node}); wait != node {
+		t.Fatalf("wait = %+v, want the node refusal when no host lacks the browser", wait)
 	}
 }

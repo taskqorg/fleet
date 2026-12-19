@@ -4069,6 +4069,8 @@ type taskCompletionReq struct {
 	Branch      string `json:"branch"`
 	LiveCheck   any    `json:"liveCheck"`
 	Experiment  bool   `json:"experiment"`
+	// RequiredCapabilities names tools a run needs; "browser" places runs only where project-browser is granted.
+	RequiredCapabilities []string `json:"requiredCapabilities"`
 	// Preserved legacy array entries require policy correction before acceptance.
 	LegacyRequirements json.RawMessage `json:"legacyRequirements,omitempty"`
 }

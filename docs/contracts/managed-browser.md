@@ -132,3 +132,20 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   `execution.profiles` (a project setting; the harness must support MCP servers).
   Such a stall goes straight to the owner stage: no bot recovery turn is admitted for it. The host must advertise both
   the `browser` tool and `agent-site-access-v1`.
+- Task runs (T-FLT-1130) require the browser when `completionRequirements.requiredCapabilities` includes
+  `browser`, a string `liveCheck` names a declared site target, or a sentence of `expectedOutcome`
+  (including a Landing line) asks for a browser check on a declared target. A target is named by its origin's host
+  or an ID with a non-letter character such as `dev-next`. Plain-word IDs such as `next` count only by origin.
+  Legacy briefs match browser words or verify, check or confirm before the target in the same sentence. Action
+  words inside a URL or target name do not count. Explicit browser exclusions, unrelated sentences, and ordinary
+  health or deploy-job checks keep ordinary placement.
+  No session `siteTargetId` is required. The host must advertise both `browser` and `agent-site-access-v1` and the
+  project must grant the profile the browser. The advisory exemption does not apply. With no fit, the task waits
+  with `coding tool unavailable: browser on <host>`, which takes precedence over other missing tools.
+  At delivery a required start checks both capabilities again. If one is missing, the original command waits.
+  The same host can receive it once both capabilities return. Receipts for previously delivered commands still
+  apply. Optional browser tools follow the legacy filtering rule.
+  The task Problem (`problem:task-capability:<taskId>:browser`, data `taskId` and `missingCapability: browser`)
+  closes on placement, including after a requirement correction, when there is no other pending browser
+  placement wait for that task. An empty run that started without its required browser ends as
+  `blocked: missing capability browser` and spends no automatic recovery turn.

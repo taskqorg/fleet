@@ -633,6 +633,28 @@ func (q *Queries) DispHarnessVersion(ctx context.Context, arg DispHarnessVersion
 	return err
 }
 
+const dispHasOtherTaskBrowserWait = `-- name: DispHasOtherTaskBrowserWait :one
+SELECT EXISTS (
+ SELECT 1 FROM execution
+ WHERE task_id=$1::text AND id<>$2::text AND state::text='preparing' AND host_id IS NULL
+  AND tombstoned_at IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true'
+  AND data->>'waitDetail' LIKE 'coding tool unavailable: browser on %'
+)::boolean
+`
+
+type DispHasOtherTaskBrowserWaitParams struct {
+	TaskID          string
+	PlacedExecution string
+}
+
+// Use the task index before checking state so a large unrelated dispatch queue is not part of this lookup.
+func (q *Queries) DispHasOtherTaskBrowserWait(ctx context.Context, arg DispHasOtherTaskBrowserWaitParams) (bool, error) {
+	row := q.db.QueryRow(ctx, dispHasOtherTaskBrowserWait, arg.TaskID, arg.PlacedExecution)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const dispHasStartCommand = `-- name: DispHasStartCommand :one
 SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind IN ('start','script'))::boolean
 `

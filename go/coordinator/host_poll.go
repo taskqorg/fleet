@@ -968,6 +968,7 @@ func (p *preparedCommands) keep(host string, entries map[string]pollPreparedEntr
 // pollExecutionView: the fields of a command's execution the poll reads.
 type pollExecutionView struct {
 	PausedBeforeHandoff bool            `json:"pausedBeforeHandoff"`
+	BrowserRequired     *bool           `json:"browserRequired"`
 	CheckoutPreparation bool            `json:"checkoutPreparation"`
 	AutomaticStop       string          `json:"automaticStop"`
 	ReviewReplan        bool            `json:"reviewReplan"`
@@ -1129,6 +1130,34 @@ func pollCommandStartNeeds(row db.HostPollPendingRow) contract.StartNeeds {
 	}
 }
 
+// Starts created before the browser flag was recorded still follow the task and
+// site-target policy. Lookup errors withhold the command for retry.
+func legacyStartNeedsBrowser(q *Request, row db.Execution) (bool, error) {
+	s, err := sessionByID(q, deref(row.SessionID))
+	if err != nil && !errors.Is(err, errNotFound) {
+		return false, err
+	}
+	if s.SiteTargetID != "" {
+		return true, nil
+	}
+	if deref(row.TaskID) == "" {
+		return false, nil
+	}
+	task, err := taskLoad(q, *row.TaskID)
+	if err != nil {
+		return false, err
+	}
+	var sites *contract.AgentSiteAccess
+	if projectID := deref(task.ProjectID); projectID != "" {
+		settings, err := projectSettingsByID(q, projectID)
+		if err != nil {
+			return false, err
+		}
+		sites, _ = jsonAs[*contract.AgentSiteAccess](settings["agentSiteAccess"])
+	}
+	return taskBrowserNeed(task, sites), nil
+}
+
 // pollReadyCommand: command c as the host gets it now, or nil while it is not ready. The ready filter may rewrite the
 // command (delegation inputs), so the reply is the command as stored after it.
 func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, batch *pollCommandBatch, caps []string, fixedCapture bool, needs contract.StartNeeds) (*contract.Command, error) {
@@ -1207,6 +1236,18 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 				wakeDispatchAfter(wq)
 			}
 			return nil, err
+		}
+	}
+	if cv.Kind == "start" && !browserStartCapable(caps) {
+		required := isTrue(ev.BrowserRequired)
+		if ev.BrowserRequired == nil {
+			required, err = legacyStartNeedsBrowser(wq, row)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if required {
+			return nil, setStartHandoutWait(wq, cv, handoffStall, "The task needs a host with browser and agent-site-access-v1.")
 		}
 	}
 	replan := cv.firstStart() && ev.ReviewReplan
