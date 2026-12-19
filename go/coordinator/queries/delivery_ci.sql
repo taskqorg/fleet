@@ -42,10 +42,29 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: DeliveryRecoveryLast :one
-SELECT value FROM audit_log
-WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admission'
- AND value->>'change' = sqlc.arg(change)::text AND value->>'fingerprint' = sqlc.arg(fingerprint)::text
-ORDER BY seq DESC LIMIT 1;
+-- The exact current head takes priority over an ambiguous legacy diagnostic.
+-- Each probe selects its latest match independently. Skip the fallback scan on a head hit.
+WITH head_admission AS MATERIALIZED (
+ SELECT value FROM audit_log
+ WHERE nullif(sqlc.arg(github_failed_head)::text, '') IS NOT NULL
+  AND target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admission'
+  AND project_id = sqlc.arg(project_id)::text
+  AND lower(value->>'change') = lower(sqlc.arg(change)::text)
+  AND value->>'githubFailedHead' = sqlc.arg(github_failed_head)::text
+  AND coalesce(value->>'executionId', '') <> ''
+ ORDER BY seq DESC LIMIT 1
+)
+SELECT value FROM head_admission
+UNION ALL
+(
+ SELECT value FROM audit_log
+ WHERE NOT EXISTS (SELECT 1 FROM head_admission)
+  AND target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admission'
+  AND value->>'change' = sqlc.arg(change)::text AND value->>'fingerprint' = sqlc.arg(fingerprint)::text
+  AND (sqlc.arg(github_failed_head)::text = ''
+       OR (project_id = sqlc.arg(project_id)::text AND coalesce(value->>'githubFailedHead', '') = ''))
+ ORDER BY seq DESC LIMIT 1
+);
 
 -- name: DeliveryRecoverySkipRecorded :one
 SELECT EXISTS (
