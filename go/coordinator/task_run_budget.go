@@ -71,10 +71,10 @@ func projectTaskRunBudget(q *Request, projectID string) int64 {
 	if projectID == "" {
 		return defaultTaskRunBudget
 	}
-	settings := projectSettingsOf(q, projectID)
-	if settings == nil {
-		return defaultTaskRunBudget
-	}
+	return taskRunBudgetFromSettings(projectSettingsOf(q, projectID))
+}
+
+func taskRunBudgetFromSettings(settings rawObject) int64 {
 	raw, ok := settings["taskRunBudget"]
 	if !ok {
 		return defaultTaskRunBudget
@@ -716,6 +716,44 @@ func clearTaskRunBudget(q *Request, t db.Task, cause string, audited, count, bud
 	return problemClose(q, cause)
 }
 
+// taskRunBudgetAuditNoop recognizes only cases that cannot change the stop in this
+// read-only snapshot. A possible mutation must run the full reconciler with fresh
+// reads under GLOBAL and the task lock.
+func taskRunBudgetAuditNoop(q *Request, id string) (bool, error) {
+	t, err := q.db().TaskGet(q.ctx(), id)
+	if err != nil || t.TombstonedAt != nil || !openTask[string(t.State)] {
+		return false, err
+	}
+	budget := int64(defaultTaskRunBudget)
+	if projectID := deref(t.ProjectID); projectID != "" {
+		settings, err := projectSettingsByID(q, projectID)
+		if err != nil || settings == nil {
+			return false, err
+		}
+		budget = taskRunBudgetFromSettings(settings)
+	}
+	if budget <= 0 {
+		return false, nil
+	}
+	count, err := taskRunBudgetCount(q, id, false)
+	if err != nil {
+		return false, err
+	}
+	audited, err := q.db().TaskRunBudgetAuditedCount(q.ctx(), id)
+	if err != nil {
+		return false, err
+	}
+	if count >= budget {
+		return count <= audited, nil
+	}
+	if audited >= 0 {
+		return false, nil
+	}
+	// Pending rejected launches could preserve a stop, but cannot create one.
+	open, err := q.db().ProblemIsOpen(q.ctx(), taskRunBudgetCause(id))
+	return err == nil && !open, err
+}
+
 // auditTaskRunBudgets is the reconciler pass: it reconciles each candidate task's stop with its live count.
 func auditTaskRunBudgets(ctx context.Context, a *App) error {
 	var ids []string
@@ -728,6 +766,13 @@ func auditTaskRunBudgets(ctx context.Context, a *App) error {
 	}
 	var failed error
 	for _, id := range ids {
+		var noop bool
+		if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+			noop, err = taskRunBudgetAuditNoop(q, id)
+			return err
+		}); err == nil && noop {
+			continue
+		}
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 				return err
