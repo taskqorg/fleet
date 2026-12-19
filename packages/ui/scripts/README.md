@@ -23,7 +23,7 @@ These Node ESM scripts derive token CSS, build the static design book, and repor
 ## Invariants
 
 - `tokensCss` derives CSS custom properties from `../tokens.json`; `contrastProblems` checks the declared pairs: text at 4.5:1, UI parts at 3:1 (UR-42).
-- `check-design.mjs` is a warning report: its script text labels the design-check result separately from command execution failures.
+- `check-design.mjs` is a warning report: its script text labels the design-check result separately from command execution failures. On Linux, `operator-app-postgres.mjs` keeps a working PostgreSQL PATH or puts one complete installation first for the local operator app check child. A stopped test cluster needs server tools that match its saved major version. With only working client tools, the harness reuses a ready shared cluster through its test socket and reports a stopped cluster before trying to start it. Missing tools and incompatible server-tool pairs remain visible in the report. Managed browser checks keep their existing path.
 
 ## Side Effects
 
