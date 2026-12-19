@@ -176,6 +176,21 @@ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
 SELECT * FROM account_inspection
 WHERE (sqlc.narg(account_id)::text IS NULL OR account_id = sqlc.narg(account_id)) ORDER BY seq;
 
+-- name: AccountListInspections :many
+-- Retain a visible inspection even when its execution is missing or hidden.
+SELECT sqlc.embed(i), e.record::jsonb AS record
+FROM account_inspection i
+LEFT JOIN LATERAL (
+ SELECT (x.data || jsonb_build_object('state', x.state, 'observation', x.observation))::jsonb AS record
+ FROM execution x
+ WHERE x.id=i.execution_id AND x.kind IN ('host_job','tool_run')
+  AND x.data->>'actor'='program-worker' AND x.data->>'accountId'=i.account_id
+  AND x.project_id IS NOT DISTINCT FROM i.project_id
+ LIMIT 1 -- execution id is unique; keep the lookup scoped to the selected inspection
+) e ON true
+WHERE i.account_id = ANY(sqlc.arg(account_ids)::text[])
+ORDER BY i.seq;
+
 -- name: AccountPendingBindings :many
 SELECT DISTINCT i.host_id, coalesce(i.payload->>'binding', '')::text AS binding
 FROM account_inspection i JOIN execution e ON e.id = i.execution_id
