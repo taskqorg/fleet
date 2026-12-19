@@ -140,6 +140,15 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 // subscription cleared. The old command stays as history, stopped with the cause.
 func requeueStart(q *Request, e *dispatchExecution, placed resolvedAccount, reason, detail string) error {
 	id := e.ID
+	if e.Dispatch != nil && !e.Dispatch.VerifyCheckoutOrigin {
+		marked, err := unscoped(q, func() (bool, error) {
+			return q.db().DispStartVerifiesCheckoutOrigin(q.ctx(), &id)
+		})
+		if err != nil {
+			return err
+		}
+		e.Dispatch.VerifyCheckoutOrigin = marked
+	}
 	if _, err := commandStop(q, commandStopFilter{executionID: &id, hostID: e.HostID,
 		kinds: []string{"start"}, detail: &detail}); err != nil {
 		return err

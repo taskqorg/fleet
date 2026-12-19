@@ -544,10 +544,24 @@ func worktreeRegistrationBlock(top, target, branchRef, ceiling string) error {
 	return nil
 }
 
-// worktree: a project session whose working directory is a git repository runs in its own worktree (branch
-// <prefix>/<session>, or detached at the same base when the start says branch false: a session with no branch). The
-// payload path is untrusted: it must resolve under a configured project root and outside the executor and session dirs.
-// Returns (worktree, checkout toplevel, created); ok false means no worktree.
+// The checkout readiness cause lets the coordinator requeue a host checkout failure before the harness starts.
+const checkoutReadinessFailure = "readiness-check-failed: checkout: "
+
+func startCheckoutOrigin(sp contract.StartPayload, project contract.ProjectContext) (*contract.RepoRef, error) {
+	if sp.VerifyCheckoutOrigin == nil || !*sp.VerifyCheckoutOrigin {
+		return nil, nil
+	}
+	if sp.ReviewBundle != nil || len(project.Repos) != 1 {
+		return nil, errors.New("checkout origin verification requires one forge repository and no review bundle")
+	}
+	repo := project.Repos[0]
+	want, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
+	if !ok {
+		return nil, errors.New("checkout origin verification requires a valid forge repository")
+	}
+	return &want, nil
+}
+
 // scopedReviewRepo identifies an exact detached review whose start payload specifies one repository.
 func scopedReviewRepo(project contract.ProjectContext, detached bool) (contract.RepoRef, bool) {
 	if !detached || project.Worktree == nil || !validForgeHex40(str0(project.Worktree.BaseRef)) || len(project.Repos) != 1 {
@@ -569,13 +583,22 @@ func verifyRetainedReviewHead(work, want string) error {
 	return nil
 }
 
-// The checkout readiness cause lets the coordinator requeue a host checkout failure before the harness starts.
-const checkoutReadinessFailure = "readiness-check-failed: checkout: "
-
+// worktree: a project session whose working directory is a git repository runs in its own worktree (branch
+// <prefix>/<session>, or detached at the same base when the start says branch false: a session with no branch). The
+// payload path is untrusted: it must resolve under a configured project root and outside the executor and session dirs.
+// Returns (worktree, checkout toplevel, created); ok false means no worktree.
 func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string, project contract.ProjectContext, host string, explicit, detached, private bool) (w, top string, created, ok bool, err error) {
+	return worktreeWithCheckoutOrigin(dir, session, repo, hasRepo, roots, forbidden, project, host, explicit, detached, private, nil)
+}
+
+func worktreeWithCheckoutOrigin(dir, session, repo string, hasRepo bool, roots, forbidden []string, project contract.ProjectContext, host string, explicit, detached, private bool, wantOrigin *contract.RepoRef) (w, top string, created, ok bool, err error) {
 	reviewRepo, scopedReview := scopedReviewRepo(project, detached)
-	if !hasRepo {
-		if scopedReview {
+	sourceOrigin := wantOrigin
+	if sourceOrigin == nil && scopedReview {
+		sourceOrigin = &reviewRepo
+	}
+	if !hasRepo || (wantOrigin != nil && repo == "") {
+		if sourceOrigin != nil {
 			err = errors.New(checkoutReadinessFailure + "no checkout for the requested repository")
 		}
 		return
@@ -593,7 +616,11 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 	}
 	r, e := canon(repo)
 	if e != nil {
-		err = errors.New("working directory unavailable")
+		if wantOrigin != nil {
+			err = errors.New(checkoutReadinessFailure + "working directory unavailable")
+		} else {
+			err = errors.New("working directory unavailable")
+		}
 		return
 	}
 	root := allowed(r)
@@ -617,7 +644,7 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 	top = rev("--show-toplevel")
 	common := rev("--git-common-dir")
 	if top == "" || common == "" {
-		if scopedReview {
+		if sourceOrigin != nil {
 			return "", "", false, false, errors.New(checkoutReadinessFailure + "no Git checkout for the requested repository")
 		}
 		return "", "", false, false, nil
@@ -626,42 +653,39 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		err = errors.New("repository outside configured project roots")
 		return
 	}
-	if scopedReview {
-		if err = verifyCheckoutOrigin(top, reviewRepo); err != nil {
+	if sourceOrigin != nil {
+		if err = verifyCheckoutOrigin(top, *sourceOrigin); err != nil {
 			return "", "", false, false, fmt.Errorf("%s%w", checkoutReadinessFailure, err)
 		}
 	}
 	w = filepath.Join(dir, "worktree")
 	existing := exists(filepath.Join(w, ".git"))
-	if !existing && privateGitPathExists(dir) {
+	retainedPrivate := privateGitPathExists(dir)
+	if !existing && retainedPrivate {
 		err = errors.New("private Git repository retained without a verified worktree")
 		return
 	}
-	if existing && !private {
-		if scopedReview {
-			if !ownsTeardownWorktree(top, w) {
-				return "", "", false, false, errors.New("existing review worktree belongs to a different Git checkout")
-			}
-			if err = verifyRetainedReviewHead(w, *project.Worktree.BaseRef); err != nil {
-				return "", "", false, false, err
-			}
-		}
-		if detached && project.Worktree != nil && project.Worktree.BaseRef != nil && validForgeHex40(*project.Worktree.BaseRef) {
-			_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
-			if err = checkReviewHeadStaleBase(top, project, boundRepo, *project.Worktree.BaseRef); err != nil {
-				return "", "", false, false, err
-			}
-		}
-		return w, top, false, true, nil
-	}
-	if existing && privateGitPathExists(dir) {
+	if retainedPrivate && (private || wantOrigin != nil) {
 		if err = verifyPrivateGitSource(w, top); err != nil {
 			return "", "", false, false, err
 		}
 		if _, err = privateWorktreeGit(w); err != nil {
 			return "", "", false, false, err
 		}
+	}
+	if existing && wantOrigin != nil {
+		if !retainedPrivate && !ownsTeardownWorktree(top, w) {
+			return "", "", false, false, errors.New("existing worktree belongs to a different Git checkout")
+		}
+		if err = verifyCheckoutOrigin(w, *wantOrigin); err != nil {
+			return "", "", false, false, fmt.Errorf("existing worktree: %w", err)
+		}
+	}
+	if existing && (!private || retainedPrivate) {
 		if scopedReview {
+			if !private && !ownsTeardownWorktree(top, w) {
+				return "", "", false, false, errors.New("existing review worktree belongs to a different Git checkout")
+			}
 			if err = verifyRetainedReviewHead(w, *project.Worktree.BaseRef); err != nil {
 				return "", "", false, false, err
 			}
@@ -770,6 +794,11 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 			err = errors.New("git worktree add failed")
 		}
 		return
+	}
+	if wantOrigin != nil {
+		if err = verifyCheckoutOrigin(w, *wantOrigin); err != nil {
+			return "", "", false, false, fmt.Errorf("new worktree: %w", err)
+		}
 	}
 	// linkPaths and sharedDirectories: symlinks into the main checkout; only existing, relative, non-escaping paths.
 	for _, list := range [][]json.RawMessage{wt.LinkPaths, wt.SharedDirectories} {

@@ -341,6 +341,10 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if bunDir != "" {
 		applyNativeToolPath(cmd, bunDir)
 	}
+	wantOrigin, err := startCheckoutOrigin(sp, project)
+	if err != nil {
+		return fail(1, err.Error())
+	}
 	explicitCheckout := sp.WorkingDirectory != nil && *sp.WorkingDirectory != ""
 	repo, hasRepo := repoPath(sp.WorkingDirectory, project, e.host)
 	antigravityConfig := cfg
@@ -354,7 +358,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	var w, top string
 	var created, hasW bool
 	if sp.ReviewBundle == nil {
-		w, top, created, hasW, err = worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch, privateGit)
+		w, top, created, hasW, err = worktreeWithCheckoutOrigin(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch, privateGit, wantOrigin)
 		if err != nil {
 			return fail(1, err.Error())
 		}
@@ -383,6 +387,23 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			}
 			if !r.Ok {
 				return fail(2, "setup-failed")
+			}
+			if wantOrigin != nil {
+				// Setup can change Git metadata in the workspace. Check its ownership before
+				// reading origin again, using the kind of checkout verified before setup.
+				if gitCheckout != top {
+					if err := verifyPrivateGitSource(w, top); err != nil {
+						return fail(2, err.Error())
+					}
+					if _, err := privateWorktreeGit(w); err != nil {
+						return fail(2, err.Error())
+					}
+				} else if !ownsTeardownWorktree(top, w) {
+					return fail(2, "worktree after setup belongs to a different Git checkout")
+				}
+				if err := verifyCheckoutOrigin(w, *wantOrigin); err != nil {
+					return fail(2, "worktree after setup: "+err.Error())
+				}
 			}
 		}
 		cmd.Dir = w

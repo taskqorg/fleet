@@ -81,6 +81,9 @@ func (a *App) requeueHostFault(q *Request, e *agentExecution, c *agentCommand, r
 	if cause == "" {
 		return false, nil
 	}
+	// A failed command can be the only durable evidence of the requirement after coordinator rollback.
+	// Read it before moving the command to its archived attempt.
+	verifyCheckoutOrigin, _ := jsonBool(recOf(c.Payload)["verifyCheckoutOrigin"])
 	attempt := e.ID + ":attempt:" + newID()
 	now := nowMs()
 	if err := executionHostFaultAttempt(q, db.ExecutionHostFaultAttemptParams{
@@ -97,6 +100,12 @@ func (a *App) requeueHostFault(q *Request, e *agentExecution, c *agentCommand, r
 	d, err := executionGetAs[dispatchExecution](q, e.ID)
 	if err != nil {
 		return false, err
+	}
+	if verifyCheckoutOrigin {
+		if d.Dispatch == nil {
+			return false, fmt.Errorf("marked checkout origin start %s has no dispatch record", c.ID)
+		}
+		d.Dispatch.VerifyCheckoutOrigin = true
 	}
 	d.HostID, d.EffectiveAccount, d.HandoffPlacedAt, d.State = nil, nil, 0, "preparing"
 	delete(d.rest, "effectiveAccount")

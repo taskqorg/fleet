@@ -674,12 +674,8 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			cv := pollCommandOf(row, host)
 			c := cv.gate()
 			// A command waits for an executor that honours it (contract.MissingCapability), also if this host went back a release.
-			readOnly, _ := jsonBool(row.ReadOnly)
-			branch, isBool := jsonBool(row.Branch)
-			capability, missing := contract.MissingCapability(caps, contract.StartNeeds{ReadOnly: cv.Kind == "start" && readOnly,
-				RetentionTeardown: row.RetentionTeardown, ReleaseWorkspace: row.ReleaseWorkspace, Branchless: isBool && !branch && !isNull(row.PayloadProjectID), WorkspaceKey: row.WorkspaceKey != "", Attachments: row.HasAttachments, ReviewBundle: row.ReviewBundle,
-				AntigravitySandboxWrite: cv.Kind == "start" && !readOnly && antigravityNeedsSandboxWrite(row.AntigravityConfig)})
-			if missing && !cv.firstStart() {
+			needs := pollCommandStartNeeds(row)
+			if _, missing := contract.MissingCapability(caps, needs); missing && !cv.firstStart() {
 				continue
 			}
 			if cv.Kind == string(contract.CommandKindPrepareCheckout) && !contract.HasCapability(caps, string(contract.CapabilityPrepareCheckoutV1)) {
@@ -785,7 +781,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			if err := exec(wq, "SAVEPOINT poll_command"); err != nil {
 				return err
 			}
-			fresh, err := a.pollReadyCommand(wq, hostDoc, cv, &batch, caps, permit != nil, string(capability))
+			fresh, err := a.pollReadyCommand(wq, hostDoc, cv, &batch, caps, permit != nil, needs)
 			if err != nil {
 				reason, outcome := pollCommandRefusal(err)
 				if outcome == pollFails {
@@ -1120,9 +1116,22 @@ func preparedSubscriptionAllowed(q *Request, director *Person, project string, e
 		(binding.Loan != "" || account.Holder == director.Email || fullAccess(director) || project != "" && inList(takeProjectsOf(account.Take), project)), nil
 }
 
+func pollCommandStartNeeds(row db.HostPollPendingRow) contract.StartNeeds {
+	readOnly, _ := jsonBool(row.ReadOnly)
+	branch, branchGiven := jsonBool(row.Branch)
+	start := row.Kind == "start"
+	return contract.StartNeeds{
+		ReadOnly: start && readOnly, Branchless: branchGiven && !branch && !isNull(row.PayloadProjectID),
+		WorkspaceKey: row.WorkspaceKey != "", Attachments: row.HasAttachments, ReviewBundle: row.ReviewBundle,
+		RetentionTeardown: row.RetentionTeardown, ReleaseWorkspace: row.ReleaseWorkspace,
+		AntigravitySandboxWrite: start && !readOnly && antigravityNeedsSandboxWrite(row.AntigravityConfig),
+		VerifyCheckoutOrigin:    start && row.VerifyCheckoutOrigin,
+	}
+}
+
 // pollReadyCommand: command c as the host gets it now, or nil while it is not ready. The ready filter may rewrite the
 // command (delegation inputs), so the reply is the command as stored after it.
-func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, batch *pollCommandBatch, caps []string, fixedCapture bool, missingCapability string) (*contract.Command, error) {
+func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, batch *pollCommandBatch, caps []string, fixedCapture bool, needs contract.StartNeeds) (*contract.Command, error) {
 	ok, err := agentReady(wq, cv.Kind, cv.ExecutionID)
 	if err != nil || !ok {
 		return nil, err
@@ -1166,6 +1175,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, err // no longer pending here
 		}
 		cv = pollCommandOf(rows[0], cv.HostID)
+		needs = pollCommandStartNeeds(rows[0])
 	}
 	row, err := wq.db().ExecutionByID(wq.ctx(), cv.ExecutionID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1182,8 +1192,8 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 	if cv.Kind == "start" && !isTrue(cv.HandedOut) && ev.PausedBeforeHandoff {
 		return nil, nil // Pause followed by Resume still requires a new placement.
 	}
-	if missingCapability != "" {
-		return nil, setStartHandoutWait(wq, cv, handoffStall, "The host lacks executor capability "+missingCapability+".")
+	if capability, missing := contract.MissingCapability(caps, needs); missing {
+		return nil, setStartHandoutWait(wq, cv, handoffStall, "The host lacks executor capability "+string(capability)+".")
 	}
 	if cv.firstStart() {
 		// A start no host has taken reads the project as it is now: when the project changed since the run froze it, the
