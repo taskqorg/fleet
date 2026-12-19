@@ -3177,14 +3177,16 @@ func (v *TaskDeliveredResult) Validate() error {
 
 // TaskDependency: kind blocks or revision_of.
 type TaskDependency struct {
-	Accepted   *bool   `json:"accepted,omitempty"`
-	Code       *string `json:"code,omitempty"`
-	Id         string  `json:"id"`
-	Kind       string  `json:"kind"`
-	Ready      *bool   `json:"ready,omitempty"`
-	State      *string `json:"state,omitempty"`
-	Title      *string `json:"title,omitempty"`
-	WaitReason *string `json:"waitReason,omitempty"`
+	Accepted    *bool   `json:"accepted,omitempty"`
+	Code        *string `json:"code,omitempty"`
+	Id          string  `json:"id"`
+	Kind        string  `json:"kind"`
+	ProjectId   *string `json:"projectId,omitempty"`
+	ProjectName *string `json:"projectName,omitempty"`
+	Ready       *bool   `json:"ready,omitempty"`
+	State       *string `json:"state,omitempty"`
+	Title       *string `json:"title,omitempty"`
+	WaitReason  *string `json:"waitReason,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

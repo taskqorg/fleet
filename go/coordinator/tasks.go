@@ -2855,8 +2855,10 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 		return err
 	}
 	if replacement != "" {
-		// Resolved as task_create resolves dependsOn: any task id (another project's included, whatever the caller's project
-		// scope shows); a missing task fails the link's foreign key in addTaskDependency below.
+		// A predecessor may be in another project when the caller can read that project; the cycle check spans projects.
+		if err := requireReadableDependency(q, t, replacement); err != nil {
+			return err
+		}
 		if err := dependencyCycle(q, taskID, []string{replacement}); err != nil {
 			return err
 		}
@@ -3222,14 +3224,14 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 			}
 		}
 	}
-	deps, err := q.db().TaskDependencies(q.ctx(), id)
+	// Read outside the caller's project scope: a predecessor of another project shows by dependencyView, whatever the scope.
+	deps, err := unscoped(q, func() ([]db.TaskDependenciesRow, error) { return q.db().TaskDependencies(q.ctx(), id) })
 	if err != nil {
 		return none, err
 	}
 	d.Dependencies = make([]contract.TaskDependency, 0, len(deps))
 	for _, x := range deps {
-		d.Dependencies = append(d.Dependencies, contract.TaskDependency{Id: x.ID, Kind: x.Kind, Code: x.Code, Title: optStr(x.Title),
-			State: optStr(x.State), WaitReason: x.WaitReason, Ready: &x.Ready, Accepted: &x.Accepted})
+		d.Dependencies = append(d.Dependencies, dependencyView(q, x, t.ProjectID))
 	}
 	if d.DependencySuggestions, err = dependencySuggestions(q, t, deps); err != nil {
 		return none, err
@@ -3591,7 +3593,17 @@ func init() {
 			if !idOK(deref(r.WaiveDependencyId)) {
 				return none, fail(400, "Supply a dependency to waive and, if needed, a different replacement")
 			}
-			if err := resolveTaskDependency(q, id, deref(r.WaiveDependencyId), deref(r.ReplaceDependencyId)); err != nil {
+			waive, err := dependencyTaskID(q, deref(r.WaiveDependencyId))
+			if err != nil {
+				return none, err
+			}
+			replace := deref(r.ReplaceDependencyId)
+			if replace != "" {
+				if replace, err = dependencyTaskID(q, replace); err != nil {
+					return none, err
+				}
+			}
+			if err := resolveTaskDependency(q, id, waive, replace); err != nil {
 				return none, err
 			}
 		}
