@@ -5959,7 +5959,8 @@ func swapDelivery(t *testing.T, repos map[string]*deliveryRepo, recs map[string]
 func TestFailedDeliveryCausePublishingRecordOnly(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	project := installedRecoveryTestProject(t, e)
-	id, sid, run := newID(), newID(), newID()
+	// An unrelated run number can appear inside the task's own branch name.
+	id, sid, run := newID(), "00000000-701f-4000-8000-000000000042", newID()
 	lifecycleTask(t, e, id, sid, run, "succeeded")
 	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, id, project, awaitingDeliveryProof)
 	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
@@ -5989,7 +5990,8 @@ func TestFailedDeliveryCausePublishingRecordOnly(t *testing.T) {
 			return err
 		}
 		got := failedDeliveryCause(q, task)
-		if !strings.Contains(got, "actions/runs/700") || !strings.Contains(got, head) || strings.Contains(got, "701") || strings.Contains(got, otherHead) {
+		if !strings.Contains(got, "https://github.com/taskqorg/fleet/actions/runs/700") || !strings.Contains(got, head) ||
+			strings.Contains(got, "https://github.com/taskqorg/fleet/actions/runs/701") || strings.Contains(got, otherHead) {
 			t.Errorf("cause = %q, want the own change's failed run only", got)
 		}
 		return nil

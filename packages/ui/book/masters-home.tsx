@@ -62,7 +62,7 @@ const ROWS: Record<string, Target[]> = { pm: TARGETS.slice(0, 2), bot: [TARGETS[
 const typed = { key: 'masters-typed', read: () => 'давай обсудим дизайн Home', write: () => {}, clearIfUnchanged: () => {} };
 
 const PILL: Record<StatusPillState, { text?: string; at?: number }> = {
-  working: {}, problem: { text: slot('text', 'pds18-native offline 4m') }, stalled: { text: slot('text', '6 tasks stalled') }, connecting: {}, stale: { at: NOW - 3 * min },
+  working: {}, problem: { text: slot('text', 'pds18-native offline 4m') }, stalled: { text: slot('text', '6 tasks stalled') }, connecting: {}, stale: { at: NOW - 3 * min }, unknown: { text: 'Host status unconfirmed' },
 };
 
 const READS: ToolCall[] = [

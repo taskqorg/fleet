@@ -1,6 +1,6 @@
 # Live (screen 2)
 
-**Status.** Built (`app/src/views/live.tsx`, FLT-50). [Hosts](hosts.md), [Runners](runners.md) and [Delivery](delivery.md) keep their detail; Live is the glance over them.
+**Status.** The app implements the compact Live 2.1 composition in `app/src/views/live.tsx`. [Hosts](hosts.md), [Runners](runners.md) and [Delivery](delivery.md) keep their detail; Live is the glance over them.
 
 **App route:** `/live`. A wall mode, `/live?wall`, hides the navigation and the shell header for a TV.
 
@@ -8,45 +8,20 @@
 
 ## Layout
 
-A full-width page right of the navigation ([OR-24](../owner-rules.md)); in wall mode the page fills the screen. From top to bottom:
+The normal route uses a full-width composition beside the app rail. Wall mode fills the screen and keeps the information passive.
 
-1. **Status bar.**
-   * The product mark and the fleet status pill. The first problem appears in the danger tone with a count when there are more ([OR-56](../owner-rules.md)). On normal Live, hide the healthy pill when the latest or inspected Flow is 5% or less.
-   * The pill is green "All systems working" only after a confirmed read of zero stalled tasks; with stalled tasks and no host problem it is amber "N tasks stalled" and opens the stalled list (In work); an unread or failed stall read never shows green (a failed or offline one is amber "not confirmed").
-   * When stalls are present beside a host problem, the count of stalled tasks in focus.
-   * The focus (OR-34) and the clock.
-2. **Hourly charts.** [Flow, Lead Time and Cost & Waste](#hourly-charts) lead the left column. Flow includes task-bound agent work over the latest three hours, using the same observation as the flow-idle digest. Lead Time shows how many tasks closed in the selected hour, independent of the milestone breakdown and the Releases only filter.
-3. **Figures.** Six tiles, each with a sparkline of the same figure's recent trend:
-   * Agents working (busy slots of all slots)
-   * Agent runs today (plus host jobs and tool calls)
-   * Tasks done today (with the lead-time median)
-   * Tokens today (with the month)
-   * Spend today (list price, with the month)
-   * Failed starts in the last 6 hours (with the cause)
+1. **Intake and time.** The fleet status opens existing diagnostics. A healthy pill requires a current zero-stall read and no host trouble. Normal Live hides the healthy pill at Flow of 5% or less. A failed, stale or unavailable observation stays unconfirmed. Show the three fleet machines with current intake, occupied and effective slots, and launches in twelve five-minute buckets. Present configured restrictions, offline and unknown explicitly. Chart period, Details and inspected hour share the top strip. Keep Balancing and preparing stalls reachable with their existing destinations and reasons.
+2. **Figures.** Agents, runs, done, tokens, spend and failed starts each keep their own visible history at narrow widths. The labels name their different time windows. Keep established totals, freshness, partial-coverage and unavailable reasons. Diagnostics include the same baselines and qualifiers as the full figures.
+3. **Charts.** Flow, Lead Time and Cost & Waste share the period and cursor. Show the three compositions side by side from 880 CSS px of panel width and stack below it. Details reveals the full breakdown and controls. Keep gaps, scales, clipped values and missing evidence explicit.
+4. **In work.** The left column lists every scoped task in work, with stalled tasks leading and their reason and age visible. Preparing stays above the columns. Keep budget and recovery actions, task navigation and return focus. The right column stacks Projects, Hosts, Delivery, Routes, CI runners and recent events. On narrow screens it follows In work.
+5. **Projects and Hosts.** Projects aligns Running, Open, Queue, Done today and 24 h under shared headings. Count each open task once. Queue includes queued and held tasks. In `live_tasks`, a held task has `state: paused` and `pauseReason: held`, regardless of execution activity. Running includes other tasks with an active preparing or running execution, including paused tasks. Open includes the remaining tasks, including paused tasks without an active execution. Open the project from its name and reveal its completed tasks separately. Hosts aligns CPU (load per CPU), RAM and disk histories on five-minute intervals over one hour. Show units and gaps. A host still opens System and reveals its existing slot tiles, failure details and 24-hour strip inline.
+6. **Diagnostics.** Same-kind rows share the same controls. Keep Delivery stages and age, route causes and retry, Hosted and Self-hosted CI, and event destinations. Fold a repeated status into a heading only when every row has that exact status and the heading remains in context.
 
-   Figures follow [formats](../formats.md) and OR-59: rounded value in the tile, qualifiers in the tooltip. One rule (T-FLT-1039): a confirmed zero shows 0; an unavailable figure shows a dash and a short reason in place of its sub-line ("Loading run data…", "Run data could not be read. Retrying.", "No price for N uses", "No token counts reported yet"), never 0 or "?"; an incomplete count shows "at least N" (spend with unpriced uses is "at least $X"); a value kept after a failed refresh, or restored from the stored copy before a fresh read, is shown stale. The hourly charts never vanish: after a failure, or more than 10 s of loading, the card says what happened with Retry. `tests/ui/live-parity.check.ts` compares the figures with the operations and the database (1% tolerance; a lower bound must be at least half its source; without the database source it reports INCOMPLETE, never PASS).
-4. **Hosts** (main column), one band per host, in this order: hosts with a problem, then by busy slots. Each band:
-   * Head: state dot, name, platform and free disk.
-   * Gauges for CPU, memory and disk.
-   * The day's runs and active time.
-   * One tile per worker slot:
-     * A busy slot shows the task title, code, project colour on the left edge and this run's elapsed time, then the [work facts](../controls/work-facts.md): the task's attempts (`×N`), the agent mark and its time in work, last ([OR-64](../owner-rules.md)).
-     * A free slot is a dashed "idle" tile; past three free slots, one tile counts them (`23 idle`).
-     * A host whose update waits for running work takes no new start (the `updating` host problem): its free slots are one failing tile (`10 slots take no new start`) with the reason, never "idle", and a start handed to it earlier shows `Waits for the update`.
-     * A failing slot is outlined in the danger tone and says what fails, how many times (`×N`), how long ago the latest failed start was, and when it retries.
-     * A failed start is a current problem only until the host starts a run that does not fail: after that it stays in the strip and the Failed starts figure, and the band is no longer red. Failed starts count runs on hosts only, never tool calls; tool calls are no Live problem either (a refused key shows on System).
-   * A 24-hour strip of runs, one tick per run window, with failures in the danger tone; marks at −24 h, −18 h, −12 h, −6 h and now.
-5. **Side column.**
-   * Projects now: running, queued and done counts per project, with a sparkline.
-   * In work: open tasks (working, then waiting, then queued, longest in work first) with their work facts: agent turns, the agent and the time in work, last; the latest attempt and the time in its state on hover. A task stuck in retries shows here between attempts. A task whose run budget is reached shows "run budget reached (N runs)" on its own work-status line under the title, beside any stall reason ([run budget](../../contracts/task-lifecycle.md#run-budget)). An idle task awaiting its result stays in Tasks and leaves In work unless delivery is in flight.
-   * Preparing stalls appear between Balancing and the hourly charts on Live and Wall. Each row shows its reason and age. Other stalled tasks lead In work in onset order. Each shows its reason and elapsed stall time. Normal Live opens the task and restores focus and scroll on return. If the task leaves the preview, focus the In work link when available and preserve scroll as far as the link stays visible. An operator's new interaction cancels pending restoration. Wall mode keeps the facts visible and passive. The [book scene](../../../packages/ui/book/scenes/pages/live/stalled-work/scene.json) covers both variants and the clear state. Normal Live uses the same [task recovery pattern](../patterns/stall-recovery.md) as Home for decisions actionable by the addressed owner. The [bulk recovery scene](../../../packages/ui/book/scenes/pages/live/bulk-recovery/scene.json) shows mixed outcomes and a passive stall.
-   * Delivery: pull requests moving through checks, merge, release and install, each with its time since opened (time in the stage on hover) and its stage chip.
-   * Routes ([route health](../../designs/fleet-route-health.md)): one line per route that is not healthy, `host · kind · account · project`, then `state · last cause · next check 4m` (down in danger, suspect and recovering in attention, recovering with its share), and one count line "N routes healthy". Shown once Fleet has observed a route; a failed read says so with Retry.
-   * CI runners: jobs running and minutes today; self-hosted runner state.
-   * Just now: the newest work entries of [History](history.md) in the focus (`history_view` section work, 5 rows; a host's upkeep jobs, settings and Lab stay on their own pages), each with its state, what happened, the actor and the age; repeats come folded with `×N` (OR-58). The heading opens History.
-   * Each side list shows its latest five; its heading, with the count, opens the full list (Projects, Tasks, Delivery), and in wall mode it is plain text (OR-30, OR-65).
+## Task and host diagnostics
 
-Every element opens its detail in the app: a host in System, a slot or event in its session, a pull request in its project's delivery facet, a project in Projects. In wall mode nothing opens; the screen only shows.
+Preparing stalls show their reason and age above the charts. Other stalls lead In work in onset order. A task whose run budget is reached shows the run count on its status line. Idle tasks awaiting a result stay in Tasks unless delivery is in flight. Normal Live restores focus and scroll after a task opens. When the row is gone, focus the In work link and preserve as much scroll as keeps it visible. New interaction cancels pending restoration. Addressed owners use the same [recovery pattern](../patterns/stall-recovery.md) as Home. The [stalled work](../../../packages/ui/book/scenes/pages/live/stalled-work/scene.json) and [bulk recovery](../../../packages/ui/book/scenes/pages/live/bulk-recovery/scene.json) scenes include wall and passive states.
+
+Host problems lead Hosts, followed by occupied slots. An update drain takes no new starts. Preparing work held by the drain shows the reason. After a successful start, earlier failed starts stay in history without keeping the band in danger. Host details, slot destinations and release diagnostics remain available from their existing routes.
 
 ## Balance
 
@@ -73,8 +48,8 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 * **Stale or offline:** the last known picture stays, dimmed, with "Last update 2m ago" in the status bar; nothing pulses ([offline marker](../controls/offline-marker.md)).
 * **No hosts:** one tile that explains how to register a host, linking to System › Hosts.
 * **Phone (390 px):**
-  * The hourly charts, then figures in two columns and one host band per screen width with slots stacked.
-  * The side column moves below the hosts.
+  * Intake, figures with visible histories, then stacked charts.
+  * The right column follows In work. Nested work remains readable without sideways scroll.
 
 ## Inventory
 
@@ -95,13 +70,14 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 |---|---|
 | Hourly charts | `analytics_live_indices`: the last seven days of complete hourly fleet observations under the viewer’s access |
 | Host bands | `hosts_list`: `slotLimit`, `running`, `runningByHarness`, `queued`, `problems`, `pollError`, `lastSeenAt` |
-| Gauges | `hosts_list` `load`: CPU (`100 * load1 / cpus`), memory (`memFree` of `memTotal`) and free disk (`diskFree`), while the host polls and the reading is under 2 minutes old |
+| Host readings | `hosts_list` `load`: CPU (`100 * load1 / cpus`), memory (`memFree` of `memTotal`) and free disk (`diskFree`), while the host polls and the reading is under 2 minutes old. Live reads hourly history via `live_host_history`. Retained system resource measurements require full access. Limited viewers keep the current host readings and their scoped launch counts. Missing CPU, RAM and disk samples stay missing. Disk free bytes remain readable when the matching volume capacity is unavailable. |
 | Slot tiles | `hosts_list` `runs` in slot order: tile *i* shows `runs[i]` (title and harness from `executions_runners`; code, project, `executions` and `startedAt` from `task_page`); a band covers `max(slotLimit, running)` slots |
-| In work | `task_page` open tasks: `executions` (agent turns), `lastStartedAt` (latest attempt), `startedAt` (first attempt), `state` and `stateAt`, `agent` else `lastAgent`; outliers against the same rows (`peerFence`) |
+| Intake | `hosts_list` dispatch policy and capacity, plus scoped execution starts from `live_host_history` |
+| In work | `live_tasks` returns open tasks and recent completions from one scoped database snapshot: `executions` (agent turns), `lastStartedAt` (latest attempt), `startedAt` (first attempt), `state` and `stateAt`, `agent` else `lastAgent`; outliers against the same rows (`peerFence`) |
 | Failures | `failure` on `executions_list` rows and `bot_runs` records: `text` in plain words, `code` under Details, `cause` to group by |
 | Strips | `executions_runners` (the newest runs, per host, with time strips) |
-| Figures | `execution_totals` (via `executions_runners`: runs, tokens and list-price spend today and this month), `task_page` (tasks done today and their lead time) |
-| Projects now | `task_page` grouped by project with state counts; done today from the completed tasks |
+| Figures | `execution_totals` (via `executions_runners`: runs, tokens and list-price spend today and this month), `live_tasks` (tasks done today and their lead time) |
+| Projects now | `live_tasks` project groups and completed tasks from the same snapshot |
 | Stalled tasks | `work_stalls_view`: confirmed count from the scoped list, reason, onset and typed recovery choices for current addressed decisions |
 | Delivery | `delivery_status`: `stage`, `since` (time in the stage), `opened` |
 | Routes | `route_health_list` (stored state, last cause, next check); account names from `account_list`, read only while a route is not healthy |
@@ -112,7 +88,6 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
 ## Open
 
 * **Failing slot retry:** no read names when a failed start retries, so the failing tile shows the cause without a countdown.
-* **Disk gauge fill:** hosts report free disk only; a fill needs the disk's size in the heartbeat (a host-protocol change).
 * **Delivery attempts:** `delivery_status` has no rerun or queue-removal count per pull request (`delivery_history` has `queueRuns` and `queueRemovals`), so a Delivery row shows no `×N` yet.
 * **Canvas:** the work facts and the side-column rows are a group of their own on [screens/live.bl](../board/screens/live.bl) (owner pick B, 25 Nov); the 1440 and 390 frames above it still show the earlier side column.
 
@@ -148,4 +123,4 @@ Wall mode hides the app chrome, includes Human wait and keeps the charts static 
 
 [Metric definitions](../../designs/fleet-analytics.md#live-work-indices).
 
-The [hourly charts scene](../../../packages/ui/book/scenes/pages/live/indices/scene.json) exercises the normal and wall chart variants with the Option A replay.
+The [hourly charts scene](../../../packages/ui/book/scenes/pages/live/indices/scene.json) exercises compact composition and passive wall charts with retained synthetic hourly data.
