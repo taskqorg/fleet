@@ -196,6 +196,11 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 		eligible := catalogue
 		accessUser := "every agent run of its project (project-access)"
 		profileEligible := true
+		siteOnly := contract.ProjectHTTPSiteOnly(c.Provider, c.Tools)
+		if siteOnly {
+			catalogue = []string{contract.ProjectHTTPSiteTool}
+			eligible, profileEligible = nil, false
+		}
 		if c.Provider == "project-postgres" {
 			grant, err := accessGrantServing(q, c.Name)
 			if err != nil {
@@ -216,7 +221,7 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 		}
 		users := map[string][]string{}
 		need := func(tool, user string) {
-			if c.Provider == "project-postgres" && !slices.Contains(eligible, tool) {
+			if (c.Provider == "project-postgres" || siteOnly) && !slices.Contains(eligible, tool) {
 				return
 			}
 			if !slices.Contains(users[tool], user) {

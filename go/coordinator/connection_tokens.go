@@ -162,13 +162,19 @@ func connGrantOf(c *apiConnection) (apiConnection, bool) {
 	if c == nil {
 		return apiConnection{}, false
 	}
-	return apiConnection{Holder: c.Holder, Access: c.Access, Provider: c.Provider}, true
+	return apiConnection{Name: c.Name, Holder: c.Holder, Access: c.Access, Provider: c.Provider, Tools: c.Tools}, true
 }
 
 func connAllowedFor(c apiConnection, r mintRun) bool {
 	a := c.Access
 	if c.Provider == contract.ProjectHTTPProvider {
-		return r.ProjectID != nil && *r.ProjectID != "" && *r.ProjectID != "*" && slices.Contains(a.Projects, *r.ProjectID)
+		project := deref(r.ProjectID)
+		if project == "" || project == "*" || !slices.Contains(a.Projects, project) {
+			return false
+		}
+		return !contract.ProjectHTTPSiteOnly(c.Provider, c.Tools) ||
+			r.Personal == nil && r.PipelineRunID == nil && r.ExperimentID == nil &&
+				contract.ProjectHTTPSiteService(c.Name, deref(r.ExecutionID), project, deref(r.SystemActor), deref(r.DirectedBy))
 	}
 	has := func(list []string, v *string) bool { return v != nil && slices.Contains(list, *v) }
 	if len(a.People)+len(a.groupIDs()) == 0 && len(a.Projects) == 0 && len(a.Experiments) == 0 {
@@ -295,6 +301,9 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 	var fileDownloads []string
 	for _, c := range granted {
 		names = append(names, c.Name)
+		if contract.ProjectHTTPSiteOnly(c.Provider, c.Tools) {
+			continue // the trusted service gets the token, never an ordinary connection spec
+		}
 		p := gatewayProviders[c.Provider]
 		spec := connSpec{Name: c.Name, Instructions: orNull(p.Rest["instructions"]), Tools: []toolSpec{}}
 		for _, t := range c.Tools {

@@ -11,6 +11,18 @@ import (
 )
 
 const ProjectHTTPProvider = "project-http"
+const ProjectHTTPSiteTool = "site_call"
+
+// ProjectHTTPSiteOnly is an explicit service-only grant. Ordinary HTTP grants keep their existing tools.
+func ProjectHTTPSiteOnly(provider string, tools []string) bool {
+	return provider == ProjectHTTPProvider && len(tools) == 1 && tools[0] == ProjectHTTPSiteTool
+}
+
+// ProjectHTTPSiteService identifies the project-bound coordinator token minted for the named connection.
+func ProjectHTTPSiteService(connection, execution, project, actor, director string) bool {
+	suffix, named := strings.CutPrefix(execution, connection+"-read:")
+	return actor == "coordinator" && director == "" && project != "" && project != "*" && named && suffix != ""
+}
 
 var (
 	projectHTTPPath   = regexp.MustCompile(`^/[A-Za-z0-9._~/\-]*$`)

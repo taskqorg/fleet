@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+
+	"fleet/contract"
 )
 
 const tokenSpecsPath = "/v1/call/-/connections"
@@ -53,7 +55,7 @@ func (g *gateway) serveTokenSpecs(w http.ResponseWriter, r *http.Request) {
 	for _, name := range names {
 		c, known := s.Connections[name]
 		p, hasProvider := s.Providers[c.Provider]
-		if !known || !hasProvider || c.Intake == "paused" {
+		if !known || !hasProvider || c.Intake == "paused" || contract.ProjectHTTPSiteOnly(c.Provider, c.Tools) {
 			continue
 		}
 		spec := connectionSpec{Name: name, Instructions: p.Rest["instructions"], Tools: []toolSpec{}}
