@@ -273,6 +273,8 @@ The project PM bot and a Problems-duty bot of the project may withdraw an open F
 
 After a `403 Question withdrawal is outside the caller’s authority` response, stop retrying unless the caller's authority for that question changes. Fleet audits each withdrawal and settles the task through its durable wake. Other decision authorities still apply.
 
+When the current replan decision is withdrawn, Fleet keeps the replan blocked and identifies the withdrawn question and its Problem for the Fleet owner to review. The owner can record the intended resolution on the Problem. This note leaves the task blocked. An unchanged withdrawn decision does not trigger another audit wake, replacement question, or attempt.
+
 When a bot finishes a confirmed turn prompted by a technical blocker without answering, Fleet records the unanswered pass and the bot's stated reason if available on the task question. The blocker stays with its PM addressee and keeps the task waiting for evidence until an authorized answer or withdrawal. Use the existing decision routes when a genuine owner decision is needed. A director re-addressed under earlier routing can still withdraw the question.
 
 A confirmed merge, closure or passing required pipeline for linked delivery wakes the PM in the task conversation once per request head and milestone. The wake states the observed change and asks the PM to withdraw an obsolete blocker with a reason. A PM admitted for this wake may settle the obsolete blocker even if earlier routing handed it to the director. Fleet retains the fact on the question. A delivery observation confers no publishing permission.

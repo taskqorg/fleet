@@ -347,6 +347,19 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      AND p.question_id IS NULL AND coalesce(p.data->>'executionId','')='')
    ) OR (
     NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+    -- The exact withdrawn replan decision already settled this wake. A different
+    -- decision or a new event can still wake the task through its normal path.
+    AND NOT EXISTS (
+     SELECT 1 FROM problem p JOIN question q ON q.id=p.question_id
+     WHERE wake.disposition='review replan decision withdrawn: '||q.id AND t.wait_reason='review replan'
+       AND p.cause='review-nonconvergent:'||t.id AND p.source='review-convergence'
+       AND p.state='open' AND p.tombstoned_at IS NULL AND p.project_id IS NOT DISTINCT FROM t.project_id
+       AND p.data->>'taskId'=t.id AND p.data->>'escalated'='true'
+       AND p.data->>'finished' IS DISTINCT FROM 'true' AND p.data->>'restartState' IS DISTINCT FROM 'pending'
+       AND q.state='withdrawn' AND q.kind='operator_decision' AND q.tombstoned_at IS NULL
+       AND q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
+       AND q.data->'reviewConvergence'->>'replanProblemId'=p.id
+    )
     AND NOT EXISTS (SELECT 1 FROM task_wake settled JOIN problem p
      ON p.state='open' AND p.source='task-recovery' AND p.data->>'taskId'=t.id
      WHERE settled.id='task:'||t.id AND settled.disposition IS NOT NULL)

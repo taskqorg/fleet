@@ -2070,7 +2070,7 @@ func webRecoveryOptions(raw []byte, blocked []string, eligibility *string) []byt
 
 // resolveQuestionForAnswer loads question id for answering. If id was withdrawn and another
 // open question exists for the same cause (or the same Problem for legacy rows without cause),
-// it redirects to that current open question so answers to replaced cards are never lost.
+// it may redirect to the current open question. A review replan choice belongs to the exact card.
 func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 	cur, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -2082,7 +2082,8 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 	if cur.State != db.QuestionStateWithdrawn {
 		return cur, nil
 	}
-	if jsonPathString(cur.Data, "withdrawal.kind") == stallPrerequisiteWithdrawal {
+	if jsonPathString(cur.Data, "withdrawal.kind") == stallPrerequisiteWithdrawal ||
+		jsonPathString(cur.Data, "reviewConvergence.replanProblemId") != "" {
 		return cur, nil
 	}
 	var stall workStallDecision
@@ -2111,7 +2112,8 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 	if err != nil {
 		return db.Question{}, err
 	}
-	if !sameDeliveryAuthorityTerms(cur.Data, current.Data) {
+	if jsonPathString(current.Data, "reviewConvergence.replanProblemId") != "" ||
+		!sameDeliveryAuthorityTerms(cur.Data, current.Data) {
 		return cur, nil
 	}
 	return current, nil

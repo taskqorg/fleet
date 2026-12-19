@@ -2751,6 +2751,16 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return nil, err
 			}
+			if err == nil {
+				withdrawn, err := withdrawnReviewReplanQuestion(q, t, p, replan)
+				if err != nil {
+					return nil, err
+				}
+				if withdrawn.ID != "" {
+					return makeAction(contract.TaskNextActionKindReconcile, firstString(ownerEmail(q), "Fleet owner"), problemCode(p.Seq),
+						fmt.Sprintf("Review withdrawn decision %s in Questions and record the intended resolution on this Problem. The Fleet owner must decide how to proceed. Replan work remains blocked.", firstString(deref(withdrawn.Code), withdrawn.ID))), nil
+				}
+			}
 			if err == nil && replan.Change.CloseAdmissionError != "" {
 				change := replan.Change
 				return makeAction(contract.TaskNextActionKindReconcile, "coordinator", problemCode(p.Seq),
