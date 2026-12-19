@@ -75,6 +75,56 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 		t.Fatalf("linked replay during outage %+v", linked)
 	}
 
+	t.Run("repository selection on compatibility coordinator", func(t *testing.T) {
+		prior := doc{"projectId": project, "title": "Pinned task replay", "youtrackIssue": first.ID,
+			"requestId": "activated-pinned-task-replay", "repositoryId": "beta"}
+		canonical, err := canonicalText(jsonBytes(prior))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Model a receipt already committed by a coordinator that supported the field.
+		lifecycleSQL(t, e, `INSERT INTO task_create_request(requested_by,request_id,request_sha,task_id) VALUES ($1,$2,$3,$4)`,
+			member, []byte("activated-pinned-task-replay"), sha256Text(canonical), task)
+
+		previousOpen := youtrackOpen
+		providerOpens := 0
+		youtrackOpen = func(context.Context, *App, string) (youtrackCall, func(), error) {
+			providerOpens++
+			return nil, nil, errors.New("fixture: provider must not be opened")
+		}
+		t.Cleanup(func() { youtrackOpen = previousOpen })
+		for _, request := range []doc{
+			{"projectId": project, "title": "Pinned direct create", "requestId": "rollback-direct-beta",
+				"repositoryId": "beta", "completionRequirements": doc{"visualImpact": "nonvisual"}},
+			{"projectId": project, "title": "Pinned linked create", "requestId": "rollback-linked-beta",
+				"repositoryId": "beta", "youtrackIssue": "FLT-999"},
+		} {
+			code, body := e.callJSON(t, "POST", "/api/ops/task_create", request, memberHeaders)
+			message, _ := body["message"].(string)
+			if code != 409 || !strings.Contains(message, "repositoryId") {
+				t.Errorf("new selected-repository request returned %d %v", code, body)
+			}
+		}
+		for range 2 {
+			var replay contract.TaskCreateReply
+			e.opInto(t, "task_create", prior, memberHeaders, &replay)
+			if replay.Id != task || replay.Created == nil || *replay.Created {
+				t.Errorf("pinned replay did not return the original record: %+v", replay)
+			}
+		}
+		if providerOpens != 0 {
+			t.Errorf("opened the provider %d times during refusal or replay", providerOpens)
+		}
+		var count int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM task WHERE project_id=$1 AND title IN ($2,$3)`,
+			project, "Pinned direct create", "Pinned linked create").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Errorf("persisted %d tasks with silently ignored repository selections", count)
+		}
+	})
+
 	read := func(fn func(*Request) error) {
 		t.Helper()
 		if err := e.app.store.Read(e.ctx, nil, fn); err != nil {

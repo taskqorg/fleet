@@ -175,6 +175,9 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	return agentEnqueueTurn(q, s, input, requestID, payload, execution, host, prov)
 }
 
+// The next coordinator stores the frozen writer scope under this key in the session and dispatch.
+const taskWriterRepositoryField = "taskWriterRepo"
+
 func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payload map[string]json.RawMessage, execution any, host string, prov *agentProvenance) (agentExecution, error) {
 	var none agentExecution
 	if s.BotID != "" {
@@ -339,6 +342,13 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		if e, err = asT[agentExecution](d); err != nil {
 			return none, err
 		}
+	}
+	if pin := s.rest[taskWriterRepositoryField]; e.Dispatch != nil && jsonGiven(pin) {
+		// Preserve the original binding for a later placement by a compatible coordinator.
+		if e.Dispatch.rest == nil {
+			e.Dispatch.rest = recordRest{}
+		}
+		e.Dispatch.rest[taskWriterRepositoryField] = pin
 	}
 	if runBudget != nil && runBudget.progress != nil {
 		if e.Dispatch == nil {

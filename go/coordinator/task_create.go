@@ -99,6 +99,8 @@ func lookupTaskCreate(q *Request, requestID *string) (string, error) {
 	return prior.TaskID, nil
 }
 
+const taskCreateRepositoryVersionWait = "Creating a task with repositoryId requires an updated coordinator"
+
 func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, error) {
 	var none taskCreateReply
 	if p, replan, err := reviewReplanExecution(q); err != nil {
@@ -114,6 +116,9 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 			return none, err
 		}
 		return readTaskCreateReply(q, id, false)
+	}
+	if _, selected := r.Rest["repositoryId"]; selected {
+		return none, fail(409, taskCreateRepositoryVersionWait)
 	}
 	if r.Title == "" || utf8.RuneCountInString(r.Title) > 500 {
 		return none, fail(400, "Expected title")

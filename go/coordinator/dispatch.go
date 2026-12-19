@@ -1191,12 +1191,14 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	}
 	startRepo, siteTargetID, sessionRole := x.reviewRepoPin, "", ""
 	scopedReviewCheckout := startRepo != ""
+	writerRequiresOrigin := jsonGiven(x.rest[taskWriterRepositoryField])
 	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
 			startRepo, siteTargetID, sessionRole = liveSess.StartRepo, liveSess.SiteTargetID, deref(liveSess.Role)
 			scopedReviewCheckout = startRepo != "" && liveSess.ReviewHead != "" && liveSess.ReviewRecovery == nil
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
+			writerRequiresOrigin = writerRequiresOrigin || jsonGiven(liveSess.rest[taskWriterRepositoryField])
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.
 			if !x.nativeFork && e.TaskID != nil && e.PipelineRunID == nil && e.ExperimentID == nil &&
@@ -1593,7 +1595,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				continue
 			}
-			if x.VerifyCheckoutOrigin {
+			if x.VerifyCheckoutOrigin || writerRequiresOrigin {
 				skip(RefusalPlacementCoordinatorVersion, checkoutOriginPlacementWait, "placement:checkout-origin-inactive")
 				continue
 			}
@@ -3168,12 +3170,15 @@ const checkoutOriginPlacementWait = "Waiting for a coordinator that can prepare 
 
 func (a *App) startCommand(q *Request, e *dispatchExecution, host string, binding *resolvedAccount) (dispatchStartCommand, error) {
 	var none dispatchStartCommand
-	if e.Dispatch != nil && e.Dispatch.VerifyCheckoutOrigin {
+	if e.Dispatch != nil && (e.Dispatch.VerifyCheckoutOrigin || jsonGiven(e.Dispatch.rest[taskWriterRepositoryField])) {
 		return none, fail(409, checkoutOriginPlacementWait)
 	}
 	liveSession, err := dispatchSessionByID(q, e.SessionID)
 	if err != nil {
 		return none, err
+	}
+	if jsonGiven(liveSession.rest[taskWriterRepositoryField]) {
+		return none, fail(409, checkoutOriginPlacementWait)
 	}
 	task := firstString(e.DeliveryID, liveSession.DeliveryID, liveSession.TaskID)
 	var d dispatchSpec
