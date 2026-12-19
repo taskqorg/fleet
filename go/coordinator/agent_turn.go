@@ -313,6 +313,9 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), AvoidHost: agentOpt(q.avoidHost), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
 			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
 		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshReviewContext: freshReviewContext}
+	if runBudget != nil && runBudget.count+1 >= runBudget.budget {
+		e.ReviewLastSlot = true
+	}
 	if s.ReviewPending && s.ProjectID != "" && s.Access == "read" && s.Branch != nil && !*s.Branch {
 		e.Dispatch.Reviewer = s.ReviewChoice
 		if !hasProfile {

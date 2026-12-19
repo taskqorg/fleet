@@ -112,6 +112,30 @@ func (q *Queries) ExecutionActiveOfSession(ctx context.Context, sessionID *strin
 	return i, err
 }
 
+const executionBindReviewAlias = `-- name: ExecutionBindReviewAlias :one
+UPDATE execution SET data = jsonb_set(data, '{reviewAliases}',
+ CASE WHEN data->'reviewAliases' ? $1::text THEN data->'reviewAliases'
+      ELSE coalesce(data->'reviewAliases', '[]'::jsonb) || jsonb_build_array($1::text) END)
+WHERE id = $2 AND tombstoned_at IS NULL
+ AND (NOT $3::boolean OR (
+   kind = 'agent_run' AND state = 'preparing' AND host_id IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true'))
+RETURNING coalesce(data->>'reviewLastSlot' = 'true', false)::boolean AS last_slot
+`
+
+type ExecutionBindReviewAliasParams struct {
+	StartRequest string
+	ExecutionID  string
+	WaitingOnly  bool
+}
+
+// Updates only the alias metadata. Reuse must still be eligible at the write, after any intervening placement or stop.
+func (q *Queries) ExecutionBindReviewAlias(ctx context.Context, arg ExecutionBindReviewAliasParams) (bool, error) {
+	row := q.db.QueryRow(ctx, executionBindReviewAlias, arg.StartRequest, arg.ExecutionID, arg.WaitingOnly)
+	var last_slot bool
+	err := row.Scan(&last_slot)
+	return last_slot, err
+}
+
 const executionBotID = `-- name: ExecutionBotID :one
 SELECT coalesce(bot_id, '')::text FROM execution WHERE id=$1
 `

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -371,7 +372,7 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 	hostHeaders := map[string]string{"Authorization": "Bearer " + env.registerHost(t, host)}
 	var project projectWriteResult
 	env.opInto(t, "project_create", doc{"requestId": "review-head-project", "id": projectID, "content": doc{
-		"settings": doc{"id": projectID, "name": "Review head", "contextFiles": []string{"rules.md"},
+		"settings": doc{"id": projectID, "name": "Review head", "taskRunBudget": 4, "contextFiles": []string{"rules.md"},
 			"roles": doc{"reviewer": codexReviewProfile}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented review fixture."}},
 	}}, env.ownerHeaders(), &project)
@@ -585,4 +586,460 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 	if err := json.Unmarshal(payload.Project["worktree"], &worktree); err != nil || deref(worktree.BaseRef) != head {
 		t.Fatalf("reviewer start does not check out the reviewed head: %s, %v", payload.Project["worktree"], err)
 	}
+	var final contract.SessionStartReply
+	if err := write(func(q *Request) error {
+		r := contract.SessionStartRequest{ProjectId: ptr(projectID), RequestId: ptr("last-review"), Role: ptr("reviewer"), Text: ptr("Review this head."), CallerSessionId: &writer, CallerExecutionId: &source, ReviewHeadSha: &head, ReviewBranch: ptr("fleet/" + writer)}
+		q.body = jsonBytes(r)
+		var err error
+		final, err = sessionStart(q, &r)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if deref(final.NextAction) == "" || !strings.Contains(deref(final.NextAction), "no ordinary task-run slots") || len(final.ExecutionId) == 0 || string(final.ExecutionId) == "null" {
+		t.Fatalf("missing admitted reviewer guidance: %+v", final)
+	}
+	if err := write(func(q *Request) error {
+		r := contract.SessionStartRequest{ProjectId: ptr(projectID), RequestId: ptr("last-review"), Role: ptr("reviewer"), Text: ptr("Review this head."), CallerSessionId: &writer, CallerExecutionId: &source, ReviewHeadSha: &head, ReviewBranch: ptr("fleet/" + writer)}
+		q.body = jsonBytes(r)
+		replayed, err := sessionStart(q, &r)
+		if err != nil {
+			return err
+		}
+		if replayed.SessionId != final.SessionId || string(replayed.ExecutionId) != string(final.ExecutionId) || deref(replayed.NextAction) != deref(final.NextAction) {
+			t.Fatalf("replay lost reviewer guidance: %+v", replayed)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Another wake's request must reuse the waiting review, and retrying its alias must preserve the same run.
+	for i := 0; i < 2; i++ {
+		if err := write(func(q *Request) error {
+			r := contract.SessionStartRequest{ProjectId: ptr(projectID), RequestId: ptr("review-alias"), Role: ptr("reviewer"), Text: ptr("Review this head."), CallerSessionId: &writer, CallerExecutionId: &source, ReviewHeadSha: &head, ReviewBranch: ptr("fleet/" + writer)}
+			q.body = jsonBytes(r)
+			again, err := sessionStart(q, &r)
+			if err != nil {
+				return err
+			}
+			if again.SessionId != final.SessionId || string(again.ExecutionId) != string(final.ExecutionId) || !strings.Contains(deref(again.NextAction), "no ordinary task-run slots") {
+				t.Fatalf("waiting review reuse %d: %+v", i, again)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A later run of the reviewer conversation must not replace the run the alias reused.
+	if err := write(func(q *Request) error {
+		return executionWrite(q, &agentExecution{ID: newID(), SessionID: final.SessionId, ProjectID: projectID, State: "running", CreatedAt: time.Now().UnixMilli() + 60000, DirectedBy: testOwnerEmail, AgentConfig: profile})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(func(q *Request) error {
+		r := contract.SessionStartRequest{ProjectId: ptr(projectID), RequestId: ptr("review-alias"), Role: ptr("reviewer"), Text: ptr("Review this head."), CallerSessionId: &writer, CallerExecutionId: &source, ReviewHeadSha: &head, ReviewBranch: ptr("fleet/" + writer)}
+		q.body = jsonBytes(r)
+		again, err := sessionStart(q, &r)
+		if err != nil {
+			return err
+		}
+		if string(again.ExecutionId) != string(final.ExecutionId) || !strings.Contains(deref(again.NextAction), "no ordinary task-run slots") {
+			t.Fatalf("alias replay moved to a later run: %+v", again)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(final)
+	if err != nil || !strings.Contains(string(encoded), "no ordinary task-run slots") {
+		t.Fatalf("guidance absent from tool reply: %s %v", encoded, err)
+	}
+	var headlessTask contract.TaskDetail
+	env.opInto(t, "task_create", doc{"title": "Review without a head", "projectId": projectID, "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &headlessTask)
+	headlessWriter, headlessSource := newID(), newID()
+	if err := write(func(q *Request) error {
+		if err := sessionPut(q, &agentSession{ID: headlessWriter, ProjectID: projectID, TaskID: headlessTask.Id, Access: "write", Branch: ptr(true), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+			return err
+		}
+		for _, id := range []string{headlessSource, newID(), newID()} {
+			if err := executionWrite(q, &agentExecution{ID: id, SessionID: headlessWriter, ProjectID: projectID, TaskID: headlessTask.Id, State: "running", CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var original contract.SessionStartReply
+	for i := 0; i < 2; i++ {
+		if err := write(func(q *Request) error {
+			r := contract.SessionStartRequest{ProjectId: ptr(projectID), RequestId: ptr("headless-review"), Role: ptr("reviewer"), Text: ptr("Review the task."), CallerSessionId: &headlessWriter, CallerExecutionId: &headlessSource}
+			q.body = jsonBytes(r)
+			reply, err := sessionStart(q, &r)
+			if err != nil {
+				return err
+			}
+			if i == 0 {
+				original = reply
+			}
+			if len(reply.ExecutionId) == 0 || string(reply.ExecutionId) == "null" || !strings.Contains(deref(reply.NextAction), "no ordinary task-run slots") || reply.SessionId != original.SessionId || string(reply.ExecutionId) != string(original.ExecutionId) {
+				t.Fatalf("headless reviewer reply %d: %+v", i, reply)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A second request without reviewHead reuses the admitted run, and its own replay
+	// remains bound to that run even if the conversation later gains another execution.
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			if err := write(func(q *Request) error {
+				return executionWrite(q, &agentExecution{ID: newID(), SessionID: original.SessionId, ProjectID: projectID, State: "running", CreatedAt: time.Now().UnixMilli() + 60000, DirectedBy: testOwnerEmail, AgentConfig: profile})
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := write(func(q *Request) error {
+			r := contract.SessionStartRequest{ProjectId: ptr(projectID), RequestId: ptr("headless-alias"), Role: ptr("reviewer"), Text: ptr("Review the task."), CallerSessionId: &headlessWriter, CallerExecutionId: &headlessSource}
+			q.body = jsonBytes(r)
+			again, err := sessionStart(q, &r)
+			if err != nil {
+				return err
+			}
+			if again.SessionId != original.SessionId || string(again.ExecutionId) != string(original.ExecutionId) || !strings.Contains(deref(again.NextAction), "no ordinary task-run slots") {
+				t.Fatalf("headless alias %d: %+v", i, again)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A reviewer started with an explicit taskId and no writer caller is charged to that task like any other.
+	for _, by := range []string{"role", "profileId"} {
+		var explicitTask contract.TaskDetail
+		env.opInto(t, "task_create", doc{"title": "Review by task id " + by, "projectId": projectID, "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &explicitTask)
+		if err := write(func(q *Request) error {
+			other := newID()
+			if err := sessionPut(q, &agentSession{ID: other, ProjectID: projectID, TaskID: explicitTask.Id, Access: "write", Branch: ptr(true), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+				return err
+			}
+			for i := 0; i < 3; i++ {
+				if err := executionWrite(q, &agentExecution{ID: newID(), SessionID: other, ProjectID: projectID, TaskID: explicitTask.Id, State: "running", CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var byTask contract.SessionStartReply
+		for i := 0; i < 2; i++ {
+			if err := write(func(q *Request) error {
+				r := contract.SessionStartRequest{ProjectId: ptr(projectID), TaskId: ptr(explicitTask.Id), RequestId: ptr("explicit-task-review-" + by), Text: ptr("Review the task.")}
+				if by == "role" {
+					r.Role = ptr("reviewer")
+				} else {
+					r.ProfileId = ptr(codexReviewProfile)
+				}
+				q.body = jsonBytes(r)
+				reply, err := sessionStart(q, &r)
+				if err != nil {
+					return err
+				}
+				if i == 0 {
+					byTask = reply
+				}
+				if len(reply.ExecutionId) == 0 || string(reply.ExecutionId) == "null" || !strings.Contains(deref(reply.NextAction), "no ordinary task-run slots") || string(reply.ExecutionId) != string(byTask.ExecutionId) {
+					t.Fatalf("explicit-task reviewer (%s) reply %d: %+v", by, i, reply)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A writer admitted in its last slot must never receive reviewer guidance.
+	var writerTask contract.TaskDetail
+	env.opInto(t, "task_create", doc{"title": "Writer last slot", "projectId": projectID, "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &writerTask)
+	if err := write(func(q *Request) error {
+		other := newID()
+		if err := sessionPut(q, &agentSession{ID: other, ProjectID: projectID, TaskID: writerTask.Id, Access: "write", Branch: ptr(true), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+			return err
+		}
+		for i := 0; i < 3; i++ {
+			if err := executionWrite(q, &agentExecution{ID: newID(), SessionID: other, ProjectID: projectID, TaskID: writerTask.Id, State: "running", CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+				return err
+			}
+		}
+		r := contract.SessionStartRequest{ProjectId: ptr(projectID), TaskId: ptr(writerTask.Id), RequestId: ptr("last-writer"), Role: ptr("worker"), Text: ptr("Do the task.")}
+		q.body = jsonBytes(r)
+		reply, err := sessionStart(q, &r)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(deref(reply.NextAction), "admitted reviewer") {
+			t.Fatalf("writer received reviewer guidance: %+v", reply)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A project may map its reviewer role to a non-standard profile. The same
+	// last-slot notice must survive admission and replay for that role.
+	var customContext contract.ProjectContextReply
+	env.opInto(t, "project_context", doc{"projectId": projectID}, env.ownerHeaders(), &customContext)
+	customContext.Content.Settings.Rest["roles"] = jsonBytes(doc{"reviewer": "pm"})
+	env.opInto(t, "project_update", doc{"projectId": projectID, "requestId": "custom-review-role", "baseRevision": customContext.Revision, "content": customContext.Content}, env.ownerHeaders(), &projectWriteResult{})
+	var customTask contract.TaskDetail
+	env.opInto(t, "task_create", doc{"title": "Custom reviewer last slot", "projectId": projectID, "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &customTask)
+	customWriter, customSource := newID(), newID()
+	if err := write(func(q *Request) error {
+		other := customWriter
+		if err := sessionPut(q, &agentSession{ID: other, ProjectID: projectID, TaskID: customTask.Id, Access: "write", Branch: ptr(true), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+			return err
+		}
+		for i := 0; i < 3; i++ {
+			runID := newID()
+			if i == 0 {
+				runID = customSource
+			}
+			if err := executionWrite(q, &agentExecution{ID: runID, SessionID: other, ProjectID: projectID, TaskID: customTask.Id, State: "running", CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var custom contract.SessionStartReply
+	for i := 0; i < 2; i++ {
+		if err := write(func(q *Request) error {
+			r := contract.SessionStartRequest{ProjectId: ptr(projectID), TaskId: ptr(customTask.Id), RequestId: ptr("custom-review"), Role: ptr("reviewer"), Text: ptr("Review the task."), CallerSessionId: &customWriter, CallerExecutionId: &customSource}
+			q.body = jsonBytes(r)
+			reply, err := sessionStart(q, &r)
+			if err != nil {
+				return err
+			}
+			if i == 0 {
+				custom = reply
+			}
+			if string(reply.ProfileId) != `"pm"` || len(reply.ExecutionId) == 0 || string(reply.ExecutionId) == "null" || string(reply.ExecutionId) != string(custom.ExecutionId) || !strings.Contains(deref(reply.NextAction), "no ordinary task-run slots") {
+				t.Fatalf("custom role review %d: %+v", i, reply)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	customID, _ := jsonText(custom.ExecutionId)
+	var placementPreview dispatchExecution
+	if err := write(func(q *Request) error {
+		var err error
+		placementPreview, err = executionGetAs[dispatchExecution](q, customID)
+		if err != nil {
+			return err
+		}
+		r := contract.SessionStartRequest{ProjectId: ptr(projectID), TaskId: ptr(customTask.Id), RequestId: ptr("custom-review-alias"), Role: ptr("reviewer"), Text: ptr("Review the task."), CallerSessionId: &customWriter, CallerExecutionId: &customSource}
+		q.body = jsonBytes(r)
+		reply, err := sessionStart(q, &r)
+		if err != nil {
+			t.Fatalf("custom reviewer alias was not reused: %v", err)
+		}
+		if reply.SessionId != custom.SessionId || string(reply.ExecutionId) != string(custom.ExecutionId) {
+			t.Fatalf("custom reviewer duplicated instead of reuse: %+v", reply)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A different caller, profile, or head cannot spend this waiting review's identity.
+	for name, mutate := range map[string]func(*contract.SessionStartRequest){
+		"caller": func(r *contract.SessionStartRequest) {
+			r.CallerSessionId = &headlessWriter
+			r.CallerExecutionId = &headlessSource
+		},
+		"profile": func(r *contract.SessionStartRequest) { r.ProfileId = ptr(codexReviewProfile) },
+		"head": func(r *contract.SessionStartRequest) {
+			r.ReviewHeadSha = ptr(strings.Repeat("d", 40))
+			r.ReviewBranch = ptr("fleet/" + customWriter)
+		},
+	} {
+		if err := write(func(q *Request) error {
+			r := contract.SessionStartRequest{ProjectId: ptr(projectID), TaskId: ptr(customTask.Id), RequestId: ptr("custom-other-" + name), Role: ptr("reviewer"), Text: ptr("Review the task."), CallerSessionId: &customWriter, CallerExecutionId: &customSource}
+			mutate(&r)
+			q.body = jsonBytes(r)
+			reply, err := sessionStart(q, &r)
+			if err == nil && reply.SessionId == custom.SessionId {
+				t.Fatalf("%s reused a different waiting review: %+v", name, reply)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The flag is stored at admission: raising the budget later changes neither the replay nor the alias.
+	var ctx contract.ProjectContextReply
+	env.opInto(t, "project_context", doc{"projectId": projectID}, env.ownerHeaders(), &ctx)
+	ctx.Content.Settings.Rest["taskRunBudget"] = jsonBytes(40)
+	env.opInto(t, "project_update", doc{"projectId": projectID, "requestId": "review-budget-raise", "baseRevision": ctx.Revision, "content": ctx.Content}, env.ownerHeaders(), &projectWriteResult{})
+	for _, id := range []string{"last-review", "review-alias"} {
+		if err := write(func(q *Request) error {
+			r := contract.SessionStartRequest{ProjectId: ptr(projectID), RequestId: ptr(id), Role: ptr("reviewer"), Text: ptr("Review this head."), CallerSessionId: &writer, CallerExecutionId: &source, ReviewHeadSha: &head, ReviewBranch: ptr("fleet/" + writer)}
+			q.body = jsonBytes(r)
+			again, err := sessionStart(q, &r)
+			if err != nil {
+				return err
+			}
+			if string(again.ExecutionId) != string(final.ExecutionId) || !strings.Contains(deref(again.NextAction), "no ordinary task-run slots") {
+				t.Fatalf("%s after a budget raise: %+v", id, again)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	placed := placeReviewDuringWaitingReuse(t, env, q.person, placementPreview, host)
+	customStart := func(q *Request, key string) (contract.SessionStartReply, error) {
+		r := contract.SessionStartRequest{ProjectId: ptr(projectID), TaskId: ptr(customTask.Id), RequestId: &key, Role: ptr("reviewer"), Text: ptr("Review the task."), CallerSessionId: &customWriter, CallerExecutionId: &customSource}
+		q.body = jsonBytes(r)
+		return sessionStart(q, &r)
+	}
+	if err := write(func(q *Request) error {
+		reply, err := customStart(q, "custom-review-alias")
+		if err != nil {
+			return err
+		}
+		if reply.SessionId != custom.SessionId || string(reply.ExecutionId) != string(custom.ExecutionId) ||
+			string(reply.HostId) != string(jsonBytes(host)) || !strings.Contains(deref(reply.NextAction), "no ordinary task-run slots") {
+			t.Fatalf("replay lost the placed original or its notice: %+v", reply)
+		}
+		command, err := commandGet(q, placed.ID)
+		if err != nil {
+			return err
+		}
+		if command.HostID != host || command.ExecutionID != customID {
+			t.Fatalf("placement command changed after alias retry: %+v", command)
+		}
+		sessions, err := sessionsByStartRequest(q, projectID+":raced-review-alias")
+		if len(sessions) != 0 {
+			t.Fatal("the request that lost to placement left a session alias")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Only the execution owning the first start message can match its brief.
+	lifecycleSQL(t, env, `UPDATE command SET status='completed' WHERE id=$1`, placed.ID)
+	lifecycleSQL(t, env, `UPDATE execution SET state='succeeded', started_at=now(), ended_at=now() WHERE id=$1`, customID)
+	var followupID string
+	if err := write(func(q *Request) error {
+		followup, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &custom.SessionId, RequestId: ptr("review-follow-up"),
+			Text: ptr("Explain the remaining findings.")}, "")
+		if err != nil {
+			return err
+		}
+		if followup.execution == nil || deref(followup.execution.HostID) != "" || followup.execution.State != "preparing" {
+			t.Fatalf("fixture did not leave the other brief waiting to place: %+v", followup.execution)
+		}
+		followupID = followup.execution.ID
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(func(q *Request) error {
+		fresh, err := customStart(q, "custom-review-new-after-placement")
+		if err != nil {
+			return err
+		}
+		if fresh.SessionId == custom.SessionId || string(fresh.ExecutionId) == string(jsonBytes(followupID)) ||
+			len(fresh.ExecutionId) == 0 || string(fresh.ExecutionId) == "null" {
+			t.Fatalf("fresh review reused a waiting turn with a different brief: %+v", fresh)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("placement kept the bound alias; a later waiting brief did not become the original review")
+}
+
+// Finish placement only after the concurrent reuse has found the still-unplaced execution and is waiting.
+func placeReviewDuringWaitingReuse(t *testing.T, env *testCoordEnv, owner *Person, preview dispatchExecution, host string) dispatchStartCommand {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(env.ctx, 8*time.Second)
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		workers.Wait()
+	}()
+	session := preview.SessionID
+	claimedPID := make(chan int32, 1)
+	finishPlacement := make(chan struct{})
+	placementDone := make(chan error, 1)
+	var placed dispatchStartCommand
+	workers.Go(func() {
+		placementDone <- env.app.store.writeOnce(ctx, nil, []string{"session:" + session}, func(q *Request) error {
+			row, err := claimRow(q, preview.ID)
+			if err != nil {
+				return err
+			}
+			if row == nil {
+				return errors.New("fixture reviewer is not waiting to place")
+			}
+			var pid int32
+			if err := q.tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+				return err
+			}
+			claimedPID <- pid
+			select {
+			case <-finishPlacement:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			// First placement can also write the session snapshot after claiming the execution.
+			if _, err := sessionLocked(q, session); err != nil {
+				return err
+			}
+			// The placement preview predates the alias. As in dispatch, use only its dispatch fields on the fresh row.
+			row.Dispatch = preview.Dispatch
+			placed, err = env.app.startCommand(q, row, host, nil)
+			return err
+		})
+	})
+	var pid int32
+	select {
+	case pid = <-claimedPID:
+	case err := <-placementDone:
+		t.Fatalf("placement stopped before claiming the reviewer: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	reuseDone := make(chan error, 1)
+	workers.Go(func() {
+		reuseDone <- env.app.store.writeOnce(ctx, &Request{app: env.app, person: owner}, []string{GLOBAL}, func(q *Request) error {
+			s, err := sessionByID(q, session)
+			if err != nil {
+				return err
+			}
+			_, reused, err := reuseWaitingReview(q, &s, s.ProjectID+":raced-review-alias")
+			if err != nil {
+				return err
+			}
+			if reused {
+				return errors.New("the reuse bound an alias after placement won")
+			}
+			return nil
+		})
+	})
+	waitForBlockingPIDCount(t, env, ctx, pid, 1)
+	close(finishPlacement)
+	if err := <-placementDone; err != nil {
+		t.Fatalf("reuse prevented placement: %v", err)
+	}
+	if err := <-reuseDone; err != nil {
+		t.Fatalf("reuse did not recheck the placed row: %v", err)
+	}
+	return placed
 }

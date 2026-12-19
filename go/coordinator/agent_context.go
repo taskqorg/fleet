@@ -1290,6 +1290,17 @@ func reuseWaitingReview(q *Request, s *agentSession, key string) (contract.Sessi
 	} else if err != nil {
 		return none, false, err
 	}
+	// Use placement's order: session advisory lock, then execution row, then session update.
+	if err := acquireTxLock(q, "session:"+w.ID); err != nil {
+		return none, false, err
+	}
+	lastSlot, err := bindReviewAlias(q, w.ExecutionID, key, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, false, nil
+	}
+	if err != nil {
+		return none, false, err
+	}
 	if err := q.db().SessionAddStartAlias(q.ctx(), db.SessionAddStartAliasParams{ID: w.ID, StartRequest: key}); err != nil {
 		return none, false, err
 	}
@@ -1297,13 +1308,24 @@ func reuseWaitingReview(q *Request, s *agentSession, key string) (contract.Sessi
 	if w.WaitDetail != "" {
 		next += " It waits because: " + w.WaitDetail
 	}
+	if lastSlot {
+		next += " " + reviewerLastSlotNotice
+	}
 	return contract.SessionStartReply{SessionId: w.ID, ProjectId: agentNullText(s.ProjectID), TaskId: agentNullText(s.TaskID),
 		Role: agentNullText(s.Role), ProfileId: agentNullText(profileID), Account: agentNullText(s.Account), Access: jsonBytes(s.Access),
 		Branch: jsonBytes(isTrue(s.Branch)), ExecutionId: jsonBytes(w.ExecutionID), HostId: json.RawMessage("null"), Existing: ptr(true),
 		NextAction: &next}, true, nil
 }
 
+// bindReviewAlias binds a start request to the run it was answered with: a replay reads that run, not a later run of the session.
+func bindReviewAlias(q *Request, id, key string, waitingOnly bool) (bool, error) {
+	return q.db().ExecutionBindReviewAlias(q.ctx(), db.ExecutionBindReviewAliasParams{
+		ExecutionID: id, StartRequest: key, WaitingOnly: waitingOnly,
+	})
+}
+
 const sessionStartNoTurn = "This start queued no first turn. Check the task for existing work before sending a brief with message_send."
+const reviewerLastSlotNotice = "The admitted reviewer leaves no ordinary task-run slots available at admission. Check execution_status and read its stored result; do not start another reviewer. A later writer turn may be refused at the run budget. Wait only within your available execution time. This notice does not grant another run."
 
 func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.SessionStartReply, error) {
 	var none contract.SessionStartReply
@@ -1398,12 +1420,27 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 		out := contract.SessionStartReply{SessionId: o.ID, ProjectId: agentNullText(pid), Role: agentNullText(o.Role), ProfileId: agentNullText(profile.ID), Account: agentNullText(o.Account),
 			Preset: agentNullText(o.Preset), Access: agentNullText(o.Access), Branch: jsonBytes(o.Branch), Existing: ptr(true)}
+		{ // only a reviewer start binds an alias, so other sessions find none
+			// Every request of a review start, the first included, is bound to the run it was answered with.
+			runs, err := executionsAs[agentExecution](q, &o.ID)
+			if err != nil {
+				return none, err
+			}
+			for i := range runs {
+				if slices.Contains(runs[i].ReviewAliases, key) {
+					out.ExecutionId, out.HostId = jsonBytes(runs[i].ID), jsonBytes(runs[i].HostID)
+					if runs[i].ReviewLastSlot {
+						out.NextAction = ptr(reviewerLastSlotNotice)
+					}
+				}
+			}
+		}
 		if o.TaskID != "" && o.StartRequest == key {
 			first, err := messagesBySession(q, o.ID, ptr("start:"+rid))
 			if err != nil {
 				return none, err
 			}
-			if len(first) == 0 {
+			if len(first) == 0 && len(out.ExecutionId) == 0 {
 				out.NextAction = ptr(sessionStartNoTurn)
 			}
 		}
@@ -1724,7 +1761,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if roleMapped != "" && agentView[agentProfile](profile).ID == roleMapped {
 		s.RoleProfile = roleMapped
 	}
-	if reviewer != "" || machineReview || recovery != nil {
+	if reviewSession || machineReview || recovery != nil {
 		s.ReviewRequestHash, s.ReviewBriefHash = reviewRequestHash(q, r), reviewBriefHash(q, r)
 	}
 	ids, err := attachmentIDs(r.Attachments)
@@ -1752,7 +1789,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	// A task wake that repeats a review start while the same reviewer still waits to place reuses it: each wake started
 	// another reviewer that could not place (canary 2026-12-09, 13 at once). A subject already allows one open
 	// conversation of the agent.
-	if reviewer != "" && hasFirstTurn && pid != "" && s.CreatedBySessionID != "" && !given["subject"] {
+	if reviewSession && hasFirstTurn && pid != "" && s.CreatedBySessionID != "" && !given["subject"] {
 		reply, reused, err := reuseWaitingReview(q, &s, key)
 		if err != nil || reused {
 			reply.Preset = agentNullText(presetID)
@@ -1796,6 +1833,14 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 		if first.execution != nil {
 			out.ExecutionId, out.HostId = jsonBytes(first.execution.ID), jsonBytes(first.execution.HostID)
+			if reviewSession {
+				if _, err := bindReviewAlias(q, first.execution.ID, key, false); err != nil {
+					return none, err
+				}
+			}
+			if reviewSession && first.execution.ReviewLastSlot {
+				out.NextAction = ptr(reviewerLastSlotNotice)
+			}
 		}
 		if isTrue(r.StartFresh) {
 			if err := fenceFreshWriterPublishing(q, pid, taskID); err != nil {
