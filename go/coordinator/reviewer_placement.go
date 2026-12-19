@@ -256,6 +256,9 @@ func preflightReviewSession(q *Request, s *agentSession, attachments []string, c
 		Reviewer: s.ReviewChoice, ProjectID: optStr(s.ProjectID), Host: optStr(s.HostID), Account: optStr(s.Account),
 		Access: optStr(s.Access), Branch: s.Branch, Payload: jsonBytes(payload),
 	}}
+	if s.ReviewHead != "" && s.ReviewRecovery == nil {
+		e.Dispatch.reviewRepoPin = s.StartRepo
+	}
 	var k *dispatchContext
 	// Dispatch can use projectless hosts and subscriptions held by another person. The ranking still applies the
 	// session director's project, host and account authority to every route.

@@ -174,6 +174,27 @@ SELECT EXISTS (
    AND value->>'error' IS NULL AND value->>'branch' = @branch::text AND value->>'headSha' = @head_sha::text
 );
 
+-- name: AuditReviewBranchHeadPublished :one
+-- Scope receipt lookup to writer runs before reading audit. A previous execution of the writer can have published.
+WITH writer_runs AS MATERIALIZED (
+ SELECT id, project_id FROM execution
+ WHERE project_id = @project_id::text AND session_id = @writer_session_id::text
+   AND kind = 'agent_run' AND tombstoned_at IS NULL
+)
+SELECT EXISTS (
+ SELECT 1 FROM writer_runs source
+ CROSS JOIN LATERAL (
+  SELECT a.value FROM audit_log a
+  WHERE a.publishing_receipt_source_key = md5(source.id) AND a.project_id = source.project_id
+    AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft', 'republish_draft')
+  OFFSET 0
+ ) receipt
+ WHERE receipt.value->>'sourceExecutionId' = source.id AND receipt.value->>'error' IS NULL
+   AND receipt.value->>'branch' = @branch::text AND receipt.value->>'headSha' = @head_sha::text
+   AND receipt.value->>'provider' = @provider::text AND receipt.value->>'host' = @host::text
+   AND receipt.value->>'repo' = @repo::text
+);
+
 -- name: TaskRetryReply :one
 -- The reply of the first task_retry that carried this requestId, for an exact replay.
 SELECT (payload->'fallback'->'reply')::text AS reply FROM audit_log

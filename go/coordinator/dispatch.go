@@ -925,7 +925,8 @@ type dispatchSpec struct {
 	Input            *string                `json:"input,omitempty"`
 	Payload          json.RawMessage        `json:"payload,omitempty"`
 	rest             recordRest
-	nativeFork       bool // derived from the session for placement only
+	nativeFork       bool   // derived from the session for placement only
+	reviewRepoPin    string // admission-time reviewer preflight before the session exists
 }
 
 func (d *dispatchSpec) UnmarshalJSON(b []byte) error {
@@ -1186,11 +1187,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		queuedSettings = projectSettingsOf(q, *projectID)
 		_ = lenientDecode(jsonBytes(queuedSettings), &settings)
 	}
-	startRepo, siteTargetID, sessionRole := "", "", ""
+	startRepo, siteTargetID, sessionRole := x.reviewRepoPin, "", ""
+	scopedReviewCheckout := startRepo != ""
 	x.nativeFork = e.ForkOfNativeSessionID != ""
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
 			startRepo, siteTargetID, sessionRole = liveSess.StartRepo, liveSess.SiteTargetID, deref(liveSess.Role)
+			scopedReviewCheckout = startRepo != "" && liveSess.ReviewHead != "" && liveSess.ReviewRecovery == nil
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.
@@ -1222,10 +1225,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			if ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host); ok {
 				full := ref.Provider + ":" + ref.Host + "/" + ref.Slug
 				if strings.EqualFold(full, startRepo) || (!strings.Contains(startRepo, ":") && strings.EqualFold(ref.Slug, startRepo)) {
+					unlabelled := !scopedReviewCheckout || len(settings.Repos) == 1
 					settings.Repos = []projectRepo{r}
 					filtered := settings.Environments[:0:0]
 					for _, en := range settings.Environments {
-						if en.Repo == nil || *en.Repo == r.ID {
+						if en.Repo == nil && unlabelled || en.Repo != nil && *en.Repo == r.ID {
 							filtered = append(filtered, en)
 						}
 					}
@@ -1616,6 +1620,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			roots, haveRoots := k.roots[id]
 			checkout := deref(x.WorkingDirectory)
+			if scopedReviewCheckout && checkout != "" && !slices.ContainsFunc(cos, func(co projectEnvironment) bool {
+				return co.HostID == id && co.CheckoutPath == checkout
+			}) {
+				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
+				continue
+			}
 			if design {
 				checkout = fleetDesignCheckout(settings, id)
 				if checkout == "" {
@@ -3290,6 +3300,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			withoutForge(p.Project)
 		}
 		if liveSession.ReviewHead != "" {
+			if liveSession.StartRepo != "" && liveSession.ReviewRecovery == nil {
+				if err := restrictReviewCheckout(q, pid, host, p, liveSession.StartRepo); err != nil {
+					return none, err
+				}
+			}
 			reviewCheckoutAt(p, liveSession.ReviewHead)
 			if liveSession.ReviewRecovery != nil {
 				p.ReviewBundle = &liveSession.ReviewRecovery.Bundle

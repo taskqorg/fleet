@@ -369,13 +369,33 @@ func TestCodeReviewNeedsIndependentReviewer(t *testing.T) {
 func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 	env := openTestCoordinator(t, false)
 	const host, projectID = "review-checkout-host", "review-head"
+	const checkout = "/synthetic/review-head"
+	repoNow := contract.RepoRef{Provider: "gitlab", Host: "forge.example.invalid", Slug: "synthetic/review-head"}
+	settings := doc{
+		"repos":        []doc{{"id": "main", "remote": "https://forge.example.invalid/synthetic/review-head.git", "forge": "gitlab"}},
+		"environments": []doc{{"repo": "main", "hostId": host, "checkoutPath": checkout}},
+	}
 	hostHeaders := map[string]string{"Authorization": "Bearer " + env.registerHost(t, host)}
+	otherRepoConfig := doc{"id": "other", "remote": "https://forge.example.invalid/synthetic/other.git", "forge": "gitlab"}
+	multiRepos := append([]doc{otherRepoConfig}, settings["repos"].([]doc)...)
+	multiEnvironments := append([]doc{{"repo": "other", "hostId": host, "checkoutPath": "/synthetic/other"}}, settings["environments"].([]doc)...)
+	projectContent := func(repos, environments any) doc {
+		return doc{
+			"settings": doc{"id": projectID, "name": "Review head", "taskRunBudget": 4, "contextFiles": []string{"rules.md"},
+				"roles": doc{"reviewer": codexReviewProfile}, "repos": repos, "environments": environments},
+			"contextFiles": []doc{{"path": "rules.md", "text": "Invented review fixture."}},
+		}
+	}
 	var project projectWriteResult
-	env.opInto(t, "project_create", doc{"requestId": "review-head-project", "id": projectID, "content": doc{
-		"settings": doc{"id": projectID, "name": "Review head", "taskRunBudget": 4, "contextFiles": []string{"rules.md"},
-			"roles": doc{"reviewer": codexReviewProfile}},
-		"contextFiles": []doc{{"path": "rules.md", "text": "Invented review fixture."}},
-	}}, env.ownerHeaders(), &project)
+	env.opInto(t, "project_create", doc{"requestId": "review-head-project", "id": projectID,
+		"content": projectContent(settings["repos"], settings["environments"]),
+	}, env.ownerHeaders(), &project)
+	updateRepos := func(repos, environments any) {
+		t.Helper()
+		env.opInto(t, "project_update", doc{"projectId": projectID, "requestId": newID(), "baseRevision": project.Revision,
+			"content": projectContent(repos, environments),
+		}, env.ownerHeaders(), &project)
+	}
 	if code, body := env.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
 		Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex"},
 	}, hostHeaders); code != 200 {
@@ -400,14 +420,18 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 	writer, source, other, otherRun := newID(), newID(), newID(), newID()
 	head := strings.Repeat("c", 40)
 	if err := write(func(q *Request) error {
-		for _, s := range [][2]string{{writer, source}, {other, otherRun}} {
-			if err := sessionPut(q, &agentSession{ID: s[0], ProjectID: projectID, TaskID: task.Id, Access: "write", Branch: ptr(true),
+		for _, pair := range [][2]string{{writer, source}, {other, otherRun}} {
+			taskID := ""
+			if pair[0] == writer {
+				taskID = task.Id
+			}
+			if err := sessionPut(q, &agentSession{ID: pair[0], ProjectID: projectID, TaskID: taskID, Access: "write", Branch: ptr(true),
 				DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
 				return err
 			}
-			if err := executionWrite(q, &agentExecution{ID: s[1], SessionID: s[0], ProjectID: projectID, TaskID: task.Id, State: "running",
+			if err := executionWrite(q, &agentExecution{ID: pair[1], SessionID: pair[0], ProjectID: projectID, TaskID: taskID, State: "running",
 				CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail, AgentConfig: profile,
-				ProjectSnapshot: jsonBytes(doc{"settings": doc{"repos": []doc{{"id": "main", "remote": "https://github.com/taskqorg/review-head.git", "forge": "github"}}}})}); err != nil {
+				ProjectSnapshot: jsonBytes(doc{"settings": settings})}); err != nil {
 				return err
 			}
 		}
@@ -434,25 +458,35 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 			t.Fatalf("%s: got %v, want %d %q", name, err, code, says)
 		}
 	}
-	refused("a head that was never pushed", 409, "was not pushed with publish_draft", "fleet/"+writer, head)
-	// An outside force-push leaves no receipt: an observation of the caller's own branch live at the exact head, taken
-	// before the lock, admits it. The locked path does no network IO.
-	repoNow := contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/review-head"}
-	defer func(prev func(*Request, string, string) (contract.RepoRef, bool)) { reviewRepoOf = prev }(reviewRepoOf)
-	reviewRepoOf = func(*Request, string, string) (contract.RepoRef, bool) { return repoNow, true }
+	// The writer started while A was the sole repository. Adding B ahead of A must not reroute the exact review.
+	originalHead := strings.Repeat("9", 40)
+	if err := write(func(q *Request) error {
+		return audit(q, "publishing:"+repoNow.Slug, "publish_draft", nil, contract.PublishingHostRecord{
+			ProjectId: ptr(projectID), SourceExecutionId: &source, Branch: "fleet/" + writer, HeadSha: originalHead,
+			Number: 7, State: "OPEN", Provider: repoNow.Provider, Host: repoNow.Host, Repo: repoNow.Slug,
+		}, auditExtra{ProjectID: ptr(projectID)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updateRepos(multiRepos, multiEnvironments)
+	if _, err := start("existing-writer-after-reorder", "fleet/"+writer, originalHead); err != nil {
+		t.Fatalf("writer's published head refused after adding a new first repository: %v", err)
+	}
+	// An outside force-push leaves no receipt. The locked path accepts only an exact pre-lock provider observation.
 	liveHead := ""
+	refused("a head that was never pushed", 409, "was not pushed with publish_draft", "fleet/"+writer, head)
 	release := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	var block bool
 	defer func(prev func(context.Context, *App, string, contract.RepoRef, string) (string, error)) {
 		reviewLiveBranchHead = prev
 	}(reviewLiveBranchHead)
-	reviewLiveBranchHead = func(_ context.Context, _ *App, _ string, _ contract.RepoRef, branch string) (string, error) {
+	reviewLiveBranchHead = func(_ context.Context, _ *App, _ string, ref contract.RepoRef, branch string) (string, error) {
 		if block {
 			entered <- struct{}{}
 			<-release
 		}
-		if branch != "fleet/"+writer {
+		if branch != "fleet/"+writer || ref != repoNow {
 			return "", nil
 		}
 		return liveHead, nil
@@ -471,7 +505,7 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 		return write(func(q *Request) error {
 			_, r := body(branch, sha)
 			q.reviewLive = live
-			_, err := sessionReviewHead(q, r, projectID, true)
+			_, _, err := sessionReviewHead(q, r, projectID, true)
 			return err
 		})
 	}
@@ -534,14 +568,35 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 	otherRepo := *own
 	otherRepo.Repo.Slug = "elsewhere/repo"
 	wantRefused("another repository", startLive(&otherRepo, "fleet/"+writer, unreceipted), 409, "was not pushed with publish_draft")
-	repoNow.Slug = "elsewhere/repo" // the project switched repositories after the read
-	wantRefused("a switched repository", startLive(own, "fleet/"+writer, unreceipted), 409, "was not pushed with publish_draft")
-	repoNow.Slug = "taskqorg/review-head"
+	updateRepos(multiRepos[:1], multiEnvironments[:1]) // A was removed after the provider read.
+	wantRefused("the repository was removed after observing its head", startLive(own, "fleet/"+writer, unreceipted),
+		409, "review repository is missing, changed, or ambiguous")
+	refused("the repository was removed despite its retained exact receipt", 409,
+		"review repository is missing, changed, or ambiguous", "fleet/"+writer, originalHead)
+	updateRepos(multiRepos, multiEnvironments)
+	liveHead = ""
+	collidingHead := strings.Repeat("a", 40)
+	if err := write(func(q *Request) error {
+		return audit(q, "publishing:synthetic/other", "publish_draft", nil, contract.PublishingHostRecord{
+			ProjectId: ptr(projectID), SourceExecutionId: &source, Branch: "fleet/" + writer, HeadSha: collidingHead,
+			Number: 7, State: "OPEN", Provider: repoNow.Provider, Host: repoNow.Host, Repo: "synthetic/other",
+		}, auditExtra{ProjectID: ptr(projectID)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantRefused("a receipt in another repository for the same writer, branch and SHA",
+		startLive(nil, "fleet/"+writer, collidingHead), 409, "was not pushed with publish_draft")
+	liveHead = collidingHead
+	if live := observe("fleet/"+writer, collidingHead); live == nil || live.Repo != repoNow ||
+		startLive(live, "fleet/"+writer, collidingHead) != nil {
+		t.Fatalf("an unrelated receipt suppressed the exact external-head check: %+v", live)
+	}
 	liveHead = ""
 	if err := write(func(q *Request) error {
-		for _, s := range []string{writer, other} {
-			if err := audit(q, "publishing:invented/review-head", "publish_draft", nil, contract.PublishingHostRecord{
-				ProjectId: ptr(projectID), Branch: "fleet/" + s, HeadSha: head, Number: 7, State: "OPEN",
+		for _, pair := range [][2]string{{writer, source}, {other, otherRun}} {
+			if err := audit(q, "publishing:"+repoNow.Slug, "publish_draft", nil, contract.PublishingHostRecord{
+				ProjectId: ptr(projectID), SourceExecutionId: ptr(pair[1]), Branch: "fleet/" + pair[0], HeadSha: head,
+				Number: 7, State: "OPEN", Provider: repoNow.Provider, Host: repoNow.Host, Repo: repoNow.Slug,
 			}, auditExtra{ProjectID: ptr(projectID)}); err != nil {
 				return err
 			}
@@ -552,6 +607,43 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 	}
 	refused("a head of another agent's branch", 403, "not the calling agent's own branch", "fleet/"+other, head)
 	refused("a short head", 400, "reviewHeadSha", "fleet/"+writer, "c0ffee")
+	// An exact receipt from an earlier execution of the writer remains usable by its continuation.
+	priorSource := source
+	source = newID()
+	multiSettings := doc{"repos": multiRepos, "environments": multiEnvironments}
+	if err := write(func(q *Request) error {
+		if err := executionWrite(q, &agentExecution{ID: source, SessionID: writer, ProjectID: projectID, TaskID: task.Id,
+			State: "running", CreatedAt: nowMs(), DirectedBy: testOwnerEmail, AgentConfig: profile,
+			ProjectSnapshot: jsonBytes(doc{"settings": multiSettings})}); err != nil {
+			return err
+		}
+		for _, rec := range []contract.PublishingHostRecord{
+			{SourceExecutionId: &otherRun, HeadSha: strings.Repeat("b", 40), Repo: repoNow.Slug},
+			{SourceExecutionId: &priorSource, HeadSha: head, Repo: "synthetic/other"},
+		} {
+			rec.ProjectId, rec.Branch, rec.Number, rec.State = ptr(projectID), "fleet/"+writer, 7, "OPEN"
+			rec.Provider, rec.Host = repoNow.Provider, repoNow.Host
+			if err := audit(q, "publishing:"+rec.Repo, "publish_draft", nil, rec, auditExtra{ProjectID: ptr(projectID)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refused("multi-repository writer without a durable binding", 409, "review repository is missing, changed, or ambiguous", "fleet/"+writer, head)
+	if err := write(func(q *Request) error {
+		s, err := sessionByID(q, writer)
+		if err != nil {
+			return err
+		}
+		s.StartRepo = reviewRepoKey(repoNow)
+		return sessionPut(q, &s)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refused("matching repository and head from a different conversation", 409, "was not pushed with publish_draft",
+		"fleet/"+writer, strings.Repeat("b", 40))
 
 	reply, err := start("own-head", "fleet/"+writer, head)
 	if err != nil {
@@ -563,7 +655,7 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if s.ReviewHead != head || !detachedReview(&s) {
+		if s.ReviewHead != head || !detachedReview(&s) || s.StartRepo != reviewRepoKey(repoNow) {
 			t.Fatalf("reviewer session head %q, detached %v", s.ReviewHead, detachedReview(&s))
 		}
 		turn, err := agentEnqueue(q, &s, "Review the pushed head.", newID(), nil, nil, host, nil)
@@ -586,6 +678,15 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 		if !strings.Contains(deref(payload.Text), want) {
 			t.Fatalf("review start missing %q: %s", want, deref(payload.Text))
 		}
+	}
+	var checkoutSettings struct {
+		Repos        []projectRepo        `json:"repos"`
+		Environments []projectEnvironment `json:"environments"`
+	}
+	if err := lenientDecode(jsonBytes(payload.Project), &checkoutSettings); err != nil ||
+		len(checkoutSettings.Repos) != 1 || checkoutSettings.Repos[0].ID != "main" ||
+		len(checkoutSettings.Environments) != 1 || checkoutSettings.Environments[0].CheckoutPath != checkout {
+		t.Fatalf("reviewer checkout was not scoped to the writer's repository: %+v, %v", checkoutSettings, err)
 	}
 	var worktree contract.ProjectWorktree
 	if err := json.Unmarshal(payload.Project["worktree"], &worktree); err != nil || deref(worktree.BaseRef) != head {
@@ -634,6 +735,26 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := write(func(q *Request) error {
+		waiting, err := sessionByID(q, final.SessionId)
+		if err != nil {
+			return err
+		}
+		waiting.StartRepo = "gitlab:forge.example.invalid/synthetic/other"
+		return sessionPut(q, &waiting)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(func(q *Request) error {
+		r := contract.SessionStartRequest{ProjectId: ptr(projectID), RequestId: ptr("different-repo"),
+			Role: ptr("reviewer"), Text: ptr("Review this head."), CallerSessionId: &writer, CallerExecutionId: &source,
+			ReviewHeadSha: &head, ReviewBranch: ptr("fleet/" + writer)}
+		q.body = jsonBytes(r)
+		_, err := sessionStart(q, &r)
+		return err
+	}); err == nil || !strings.Contains(err.Error(), "waiting review has a different or unconfirmed repository") {
+		t.Fatalf("another repository reused the waiting reviewer: %v", err)
 	}
 	// A later run of the reviewer conversation must not replace the run the alias reused.
 	if err := write(func(q *Request) error {

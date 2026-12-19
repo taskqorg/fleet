@@ -1747,7 +1747,7 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		ReviewHeadSha: &unknownHead, ReviewBranch: &branch, CallerSessionId: &sid, CallerExecutionId: &admittedID,
 	}
 	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
-		if _, err := sessionReviewHead(q, reviewRequest, "fleet", true); err == nil || !strings.Contains(err.Error(), "was not pushed") {
+		if _, _, err := sessionReviewHead(q, reviewRequest, "fleet", true); err == nil || !strings.Contains(err.Error(), "was not pushed") {
 			t.Fatalf("unpublished candidate admitted to pushed-head review: %v", err)
 		}
 		return nil
@@ -1765,7 +1765,7 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		t.Fatalf("publishingRecordRoute(unknown head): %v", err)
 	}
 	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
-		if got, err := sessionReviewHead(q, reviewRequest, "fleet", true); err != nil || got != unknownHead {
+		if got, _, err := sessionReviewHead(q, reviewRequest, "fleet", true); err != nil || got != unknownHead {
 			t.Fatalf("rebased head did not qualify for exact-head review: %s, %v", got, err)
 		}
 		blocked, err := q.db().TaskHasOpenBlockingQuestion(q.ctx(), &id)

@@ -623,6 +623,53 @@ func (q *Queries) AuditRecords(ctx context.Context, arg AuditRecordsParams) ([]A
 	return items, nil
 }
 
+const auditReviewBranchHeadPublished = `-- name: AuditReviewBranchHeadPublished :one
+WITH writer_runs AS MATERIALIZED (
+ SELECT id, project_id FROM execution
+ WHERE project_id = $6::text AND session_id = $7::text
+   AND kind = 'agent_run' AND tombstoned_at IS NULL
+)
+SELECT EXISTS (
+ SELECT 1 FROM writer_runs source
+ CROSS JOIN LATERAL (
+  SELECT a.value FROM audit_log a
+  WHERE a.publishing_receipt_source_key = md5(source.id) AND a.project_id = source.project_id
+    AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft', 'republish_draft')
+  OFFSET 0
+ ) receipt
+ WHERE receipt.value->>'sourceExecutionId' = source.id AND receipt.value->>'error' IS NULL
+   AND receipt.value->>'branch' = $1::text AND receipt.value->>'headSha' = $2::text
+   AND receipt.value->>'provider' = $3::text AND receipt.value->>'host' = $4::text
+   AND receipt.value->>'repo' = $5::text
+)
+`
+
+type AuditReviewBranchHeadPublishedParams struct {
+	Branch          string
+	HeadSha         string
+	Provider        string
+	Host            string
+	Repo            string
+	ProjectID       string
+	WriterSessionID string
+}
+
+// Scope receipt lookup to writer runs before reading audit. A previous execution of the writer can have published.
+func (q *Queries) AuditReviewBranchHeadPublished(ctx context.Context, arg AuditReviewBranchHeadPublishedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditReviewBranchHeadPublished,
+		arg.Branch,
+		arg.HeadSha,
+		arg.Provider,
+		arg.Host,
+		arg.Repo,
+		arg.ProjectID,
+		arg.WriterSessionID,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const auditTriggerAuthor = `-- name: AuditTriggerAuthor :one
 SELECT coalesce(on_behalf_of, actor)::text AS author, (on_behalf_of IS NOT NULL)::boolean AS delegated
 FROM audit_log
