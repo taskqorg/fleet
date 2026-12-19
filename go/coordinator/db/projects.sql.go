@@ -76,6 +76,74 @@ func (q *Queries) ProjectBlockerPMs(ctx context.Context, arg ProjectBlockerPMsPa
 	return items, nil
 }
 
+const projectCapabilityRecommendationSet = `-- name: ProjectCapabilityRecommendationSet :exec
+INSERT INTO project_recommendation_by_capability(id, project_id, capability, method_id, actor)
+VALUES ($1::text, $2::text, $3::text, $4::text, $5::text)
+ON CONFLICT (project_id, capability) DO UPDATE
+SET id=excluded.id, method_id=excluded.method_id, selected_at=now(), actor=excluded.actor, updated_at=now()
+`
+
+type ProjectCapabilityRecommendationSetParams struct {
+	ID         string
+	ProjectID  string
+	Capability string
+	MethodID   string
+	Actor      string
+}
+
+func (q *Queries) ProjectCapabilityRecommendationSet(ctx context.Context, arg ProjectCapabilityRecommendationSetParams) error {
+	_, err := q.db.Exec(ctx, projectCapabilityRecommendationSet,
+		arg.ID,
+		arg.ProjectID,
+		arg.Capability,
+		arg.MethodID,
+		arg.Actor,
+	)
+	return err
+}
+
+const projectCatalogueRecommendations = `-- name: ProjectCatalogueRecommendations :many
+SELECT project_id, id, ''::text AS capability, method_id
+FROM project_recommendation WHERE project_id = ANY($1::text[])
+UNION ALL
+SELECT project_id, id, capability, method_id
+FROM project_recommendation_by_capability
+WHERE project_id = ANY($1::text[]) AND capability <> ''
+`
+
+type ProjectCatalogueRecommendationsRow struct {
+	ProjectID  string
+	ID         string
+	Capability string
+	MethodID   string
+}
+
+// Read legacy and scoped recommendations for the projects in a catalogue view.
+func (q *Queries) ProjectCatalogueRecommendations(ctx context.Context, projectIds []string) ([]ProjectCatalogueRecommendationsRow, error) {
+	rows, err := q.db.Query(ctx, projectCatalogueRecommendations, projectIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProjectCatalogueRecommendationsRow
+	for rows.Next() {
+		var i ProjectCatalogueRecommendationsRow
+		if err := rows.Scan(
+			&i.ProjectID,
+			&i.ID,
+			&i.Capability,
+			&i.MethodID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const projectHostPreparationLatest = `-- name: ProjectHostPreparationLatest :many
 SELECT DISTINCT ON (c.host_id, c.kind)
   c.host_id,
@@ -250,32 +318,6 @@ type ProjectPreparationQuestionUpdateParams struct {
 func (q *Queries) ProjectPreparationQuestionUpdate(ctx context.Context, arg ProjectPreparationQuestionUpdateParams) error {
 	_, err := q.db.Exec(ctx, projectPreparationQuestionUpdate, arg.Text, arg.Data, arg.ID)
 	return err
-}
-
-const projectRecommendation = `-- name: ProjectRecommendation :many
-SELECT jsonb_build_object('id', id, 'projectId', project_id, 'methodId', method_id, 'selectedAt', (extract(epoch FROM selected_at) * 1000)::bigint, 'actor', actor)::jsonb
-FROM project_recommendation WHERE project_id = $1::text
-`
-
-// The method a project selected (recommendation_set), as the catalogue reads it.
-func (q *Queries) ProjectRecommendation(ctx context.Context, projectID string) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, projectRecommendation, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items [][]byte
-	for rows.Next() {
-		var column_1 []byte
-		if err := rows.Scan(&column_1); err != nil {
-			return nil, err
-		}
-		items = append(items, column_1)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const projectRecommendationSet = `-- name: ProjectRecommendationSet :exec
@@ -533,9 +575,15 @@ func (q *Queries) ProjectsQuestionHistory(ctx context.Context, projectID string)
 }
 
 const recommendationChanges = `-- name: RecommendationChanges :many
-SELECT project_id, method_id, (extract(epoch FROM selected_at) * 1000)::bigint AS selected_at_ms, actor
-FROM project_recommendation
-WHERE tombstoned_at IS NULL AND selected_at > now() - make_interval(days => $1::integer)
+SELECT project_id, method_id, (extract(epoch FROM selected_at) * 1000)::bigint AS selected_at_ms, actor, capability, scoped
+FROM (
+ SELECT project_id, method_id, selected_at, actor, ''::text AS capability, false AS scoped
+ FROM project_recommendation WHERE tombstoned_at IS NULL
+ UNION ALL
+ SELECT project_id, method_id, selected_at, actor, capability, true AS scoped
+ FROM project_recommendation_by_capability WHERE tombstoned_at IS NULL
+) recommendations
+WHERE selected_at > now() - make_interval(days => $1::integer)
 ORDER BY selected_at DESC, project_id
 `
 
@@ -544,6 +592,8 @@ type RecommendationChangesRow struct {
 	MethodID     string
 	SelectedAtMs int64
 	Actor        string
+	Capability   string
+	Scoped       bool
 }
 
 // Recommendations projects selected in the last @days days, newest first (recommendation_changes).
@@ -561,6 +611,8 @@ func (q *Queries) RecommendationChanges(ctx context.Context, days int32) ([]Reco
 			&i.MethodID,
 			&i.SelectedAtMs,
 			&i.Actor,
+			&i.Capability,
+			&i.Scoped,
 		); err != nil {
 			return nil, err
 		}

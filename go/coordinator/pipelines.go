@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -1073,7 +1074,7 @@ func boundPipelineReply(run contract.PipelineRunReply) (contract.PipelineRunRepl
 
 func init() {
 	op("pipeline_run", func(q *Request, r *contract.PipelineRunRequest) (contract.PipelineRunReply, error) {
-		run, err := replyAs[contract.PipelineRunReply](runPipeline(q, "pipeline", r.ProjectId, r.RequestId, r.Query, r.MethodId, r.Inputs, r.Notify, r.Wait == nil || *r.Wait))
+		run, err := replyAs[contract.PipelineRunReply](runPipeline(q, "pipeline", r.ProjectId, r.RequestId, r.Query, r.MethodId, r.Capability, r.Inputs, r.Notify, r.Wait == nil || *r.Wait))
 		if err != nil {
 			return contract.PipelineRunReply{}, err
 		}
@@ -1081,17 +1082,43 @@ func init() {
 		return run, err
 	})
 	op("direct_search", func(q *Request, r *contract.DirectSearchRequest) (contract.DirectSearchReply, error) {
-		return replyAs[contract.DirectSearchReply](runPipeline(q, "direct", r.ProjectId, r.RequestId, r.Query, r.MethodId, nil, nil, true))
+		return replyAs[contract.DirectSearchReply](runPipeline(q, "direct", r.ProjectId, r.RequestId, r.Query, r.MethodId, nil, nil, nil, true))
 	})
 }
 
-func recommend(q *Request, projectID, methodID string) (any, error) {
-	sub := *q
-	sub.body = jsonBytes(struct {
-		ProjectID string `json:"projectId"`
-		MethodID  string `json:"methodId"`
-	}{projectID, methodID})
-	return projectOps["recommendation_set"].h(&sub)
+func recommendPromoted(q *Request, projectID string, chosen labMethod) (contract.RecommendationSetReply, error) {
+	c, err := catalogueBase(q, projectID)
+	if err != nil {
+		return contract.RecommendationSetReply{}, err
+	}
+	count := 0
+	for _, raw := range agentView[labCatalogueView](c).Methods {
+		var m labMethod
+		if json.Unmarshal(raw, &m) == nil && m.ID == chosen.ID && m.Capability == chosen.Capability {
+			count++
+		}
+	}
+	if count != 1 {
+		return contract.RecommendationSetReply{}, fail(400, "Method unavailable or ambiguous in capability")
+	}
+	capability := chosen.Capability
+	id := "recommendation:" + projectID + ":" + capability
+	if strings.TrimSpace(capability) == "" {
+		// Keep the latest uncatalogued promotion for history, outside both recommendation resolvers.
+		capability = ""
+		id = "promotion-unscoped:" + projectID + ":" + chosen.ID
+	}
+	rec := contract.RecommendationSetReply{Id: id, ProjectId: projectID, MethodId: chosen.ID, SelectedAt: nowMs(), Actor: actor(q, "operator")}
+	return saveCapabilityRecommendation(q, rec, capability)
+}
+
+func saveCapabilityRecommendation(q *Request, rec contract.RecommendationSetReply, capability string) (contract.RecommendationSetReply, error) {
+	if err := q.db().ProjectCapabilityRecommendationSet(q.ctx(), db.ProjectCapabilityRecommendationSetParams{
+		ID: rec.Id, ProjectID: rec.ProjectId, Capability: capability, MethodID: rec.MethodId, Actor: rec.Actor,
+	}); err != nil {
+		return contract.RecommendationSetReply{}, err
+	}
+	return rec, nil
 }
 
 func projectKnown(q *Request, id string) bool { _, err := catalogueBase(q, id); return err == nil }

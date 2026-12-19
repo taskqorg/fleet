@@ -59,11 +59,17 @@
       "idempotentHint": true,
       "openWorldHint": false
     },
-    "description": "List the methods available in this project and the current recommendation. No arguments.",
+    "description": "List the methods available in this project and the current recommendation. Pass capability to read the recommendation for that purpose only.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "properties": {}
+      "properties": {
+        "capability": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Purpose to scope the catalogue and recommendation to, for example design. Omit for the default."
+        }
+      }
     }
   },
   {
@@ -92,6 +98,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2000
+        },
+        "capability": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Purpose of the run; the method must belong to it. Use the same value as catalogue. Omit for the default."
         },
         "methodId": {
           "type": "string",

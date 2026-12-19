@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 
 	"fleet/contract"
 )
@@ -252,6 +253,9 @@ func sessionRunProfile(q *Request, s *agentSession, firstTurn bool) (runProfile,
 		skills, err := profileSkills(s.AgentConfig)
 		if err != nil {
 			return r, true, err
+		}
+		if s.ProjectID != "fleet" {
+			skills = slices.DeleteFunc(skills, func(skill pipelineSkill) bool { return skill.ID == "fdesign" })
 		}
 		r.Skills = jsonBytes(skills)
 	}

@@ -8,6 +8,7 @@
   "mcpServers": [],
   "model": "gpt-6.2-sol",
   "skills": [
+    "fdesign",
     "design-first-ui",
     "modern-web-guidance"
   ]

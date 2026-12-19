@@ -1795,6 +1795,17 @@ type ProjectRecommendation struct {
 	TombstonedAt *time.Time
 }
 
+type ProjectRecommendationByCapability struct {
+	ID           string
+	ProjectID    string
+	Capability   string
+	MethodID     string
+	SelectedAt   time.Time
+	Actor        string
+	UpdatedAt    time.Time
+	TombstonedAt *time.Time
+}
+
 type ProjectWriteRequest struct {
 	DirectingEmail string
 	Operation      string

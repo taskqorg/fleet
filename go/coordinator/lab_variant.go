@@ -10,15 +10,16 @@ import (
 // labVariant: one experiment variant as stored in experiment.variants (expCreate, loopVariants, lab_compare_methods);
 // every stored key has its field, so a variant written back keeps them.
 type labVariant struct {
-	Label              string          `json:"label"`
-	PipelineID         string          `json:"pipelineId,omitempty"`
-	Iteration          int64           `json:"iteration,omitempty"`
-	ProposalLabel      string          `json:"proposalLabel,omitempty"`
-	Overrides          any             `json:"overrides"`
-	ConfigRef          string          `json:"config_ref,omitempty"`
-	CatalogueConfigRef string          `json:"catalogueConfigRef,omitempty"`
-	MethodID           string          `json:"methodId,omitempty"`
-	CatalogueRef       json.RawMessage `json:"catalogueRef,omitempty"`
+	Label               string          `json:"label"`
+	PipelineID          string          `json:"pipelineId,omitempty"`
+	Iteration           int64           `json:"iteration,omitempty"`
+	ProposalLabel       string          `json:"proposalLabel,omitempty"`
+	Overrides           any             `json:"overrides"`
+	ConfigRef           string          `json:"config_ref,omitempty"`
+	CatalogueConfigRef  string          `json:"catalogueConfigRef,omitempty"`
+	CatalogueCapability *string         `json:"catalogueCapability,omitempty"`
+	MethodID            string          `json:"methodId,omitempty"`
+	CatalogueRef        json.RawMessage `json:"catalogueRef,omitempty"`
 }
 
 // bands: the variant's bands override (bandsOf reads it); nil when it has none.

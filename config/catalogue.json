@@ -142,6 +142,16 @@
       "scope": "dam",
       "sourceExperiment": "6da05498-4c62-428a-8b0d-78533a642dfd",
       "status": "recommended"
+    },
+    {
+      "agentProfile": "codex-designer",
+      "capability": "design",
+      "description": "Task-bound designer follows fdesign and the project design workflow.",
+      "id": "fdesign",
+      "name": "Task-bound design",
+      "pipeline": "",
+      "scope": "fleet",
+      "status": "recommended"
     }
   ],
   "sharedDefault": "search-basic"

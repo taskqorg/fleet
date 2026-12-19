@@ -614,6 +614,26 @@ func catalogue(q *Request, id string) (rawObject, error) {
 }
 
 func catalogueBase(q *Request, id string) (rawObject, error) {
+	return catalogueBaseWithRecommendations(q, id, nil)
+}
+
+func catalogueRecommendations(q *Request, ids []string) (map[string][]db.ProjectCatalogueRecommendationsRow, error) {
+	byProject := make(map[string][]db.ProjectCatalogueRecommendationsRow, len(ids))
+	if len(ids) == 0 {
+		return byProject, nil
+	}
+	rows, err := q.db().ProjectCatalogueRecommendations(q.ctx(), ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		byProject[row.ProjectID] = append(byProject[row.ProjectID], row)
+	}
+	return byProject, nil
+}
+
+// A non-nil prefetched map already covers the project, including an empty result.
+func catalogueBaseWithRecommendations(q *Request, id string, prefetched map[string][]db.ProjectCatalogueRecommendationsRow) (rawObject, error) {
 	p, err := projectContext(q, id)
 	if err != nil {
 		return nil, err
@@ -622,30 +642,60 @@ func catalogueBase(q *Request, id string) (rawObject, error) {
 	if err != nil {
 		return nil, err
 	}
-	recs, err := records(q.db().ProjectRecommendation(q.ctx(), id))
-	if err != nil {
-		return nil, err
+	if prefetched == nil {
+		prefetched, err = catalogueRecommendations(q, []string{id})
+		if err != nil {
+			return nil, err
+		}
 	}
 	own := agentView[struct {
 		RecommendedMethod json.RawMessage `json:"recommendedMethod"`
 	}](p).RecommendedMethod
-	head := agentView[struct {
-		SharedDefault json.RawMessage   `json:"sharedDefault"`
-		Methods       []json.RawMessage `json:"methods"`
-	}](c)
-	method, source := firstString(rawAny(own), rawAny(head.SharedDefault)), "shared"
-	if !isNull(own) {
-		source = "project"
+	baseCapability, _ := jsonString(c["capability"])
+	rows := prefetched[id]
+	selected := make(map[string]string, len(rows))
+	legacy := ""
+	for _, row := range rows {
+		if row.Capability != "" {
+			selected[row.Capability] = row.MethodID
+		} else {
+			legacy = row.MethodID
+		}
 	}
-	if len(recs) > 0 {
-		method, source = agentView[struct {
-			MethodID string `json:"methodId"`
-		}](recs[0]).MethodID, "project-selected"
-	}
+
+	configured, _ := jsonString(own)
+	var configuredEntries []json.RawMessage
 	methods := []any{}
-	for _, x := range head.Methods {
+	for _, x := range agentView[labCatalogueView](c).Methods {
 		if sc, _ := jsonString(pipelineRuleOf(x)["scope"]); sc == "shared" || sc == id {
 			methods = append(methods, decodeNumbers(string(x))) // a catalogue number keeps its text
+			if configured != "" && catalogueEntryID(x) == configured {
+				configuredEntries = append(configuredEntries, x)
+			}
+		}
+	}
+	// The old store has one row. A visible runnable method without a purpose
+	// remains the unscoped choice, while scoped callers only see matching methods.
+	var legacyCapability string
+	var legacyUnscoped json.RawMessage
+	if legacy != "" {
+		var matches []json.RawMessage
+		for _, raw := range agentView[labCatalogueView](c).Methods {
+			var m labMethod
+			if json.Unmarshal(raw, &m) == nil && m.ID == legacy && (m.Scope == "shared" || m.Scope == id) {
+				matches = append(matches, raw)
+			}
+		}
+		if len(matches) == 1 {
+			m := agentView[labMethod](matches[0])
+			if strings.TrimSpace(m.Capability) == "" {
+				if strings.TrimSpace(m.Pipeline) != "" {
+					legacyUnscoped = matches[0]
+				}
+			} else if _, exists := selected[m.Capability]; !exists {
+				selected[m.Capability] = legacy
+				legacyCapability = m.Capability
+			}
 		}
 	}
 	// The head's record (read for this call) becomes the project's catalogue: its capability and shared default stay.
@@ -655,7 +705,31 @@ func catalogueBase(q *Request, id string) (rawObject, error) {
 		}
 	}
 	c["capability"], c["sharedDefault"] = orNull(c["capability"]), orNull(c["sharedDefault"])
-	c["projectId"], c["recommendedMethod"], c["recommendationSource"], c["methods"] = jsonBytes(id), jsonBytes(method), jsonBytes(source), jsonBytes(methods)
+	c["selectedByCapability"], c["configuredMethod"] = jsonBytes(selected), orNull(own)
+	c["projectId"], c["methods"] = jsonBytes(id), jsonBytes(methods)
+	r, err := resolveCatalogue(c, baseCapability)
+	if err != nil {
+		return nil, err
+	}
+	// Older unscoped calls preferred a saved recommendation, then the
+	// project's configured method, regardless of the catalogue's capability.
+	if r.source != "project-selected" {
+		switch {
+		case legacyUnscoped != nil:
+			r.entry, r.method, r.source = legacyUnscoped, legacy, "project-selected"
+		case legacyCapability != "":
+			r, err = resolveCatalogue(c, legacyCapability)
+			if err != nil {
+				return nil, err
+			}
+		case len(configuredEntries) == 1:
+			entry := agentView[labMethod](configuredEntries[0])
+			if strings.TrimSpace(entry.Pipeline) != "" {
+				r.entry, r.method, r.source = configuredEntries[0], entry.ID, "project"
+			}
+		}
+	}
+	r.apply(c)
 	return c, nil
 }
 
@@ -759,26 +833,34 @@ func init() {
 		return reply, err
 	})
 	op("catalogue", func(q *Request, r *contract.CatalogueRequest) (contract.CatalogueReply, error) {
-		return replyAs[contract.CatalogueReply](catalogue(q, r.ProjectId))
+		c, err := catalogue(q, r.ProjectId)
+		if err == nil && r.Capability != nil {
+			err = scopeCatalogue(c, *r.Capability)
+		}
+		return replyAs[contract.CatalogueReply](c, err)
 	})
 	op("recommendation_set", func(q *Request, r *contract.RecommendationSetRequest) (contract.RecommendationSetReply, error) {
-		c, err := catalogueBase(q, r.ProjectId)
-		if err != nil {
+		if _, scoped := r.Rest["capability"]; scoped {
+			return contract.RecommendationSetReply{}, fail(400, "Use recommendation_set_scoped for a capability")
+		}
+		if err := validateRecommendationMethod(q, r.ProjectId, r.MethodId, nil); err != nil {
 			return contract.RecommendationSetReply{}, err
-		}
-		found := false
-		for _, x := range agentView[pipelineCatalogue](c).Methods {
-			id, _ := jsonString(x.ID)
-			found = found || id == r.MethodId
-		}
-		if !found {
-			return contract.RecommendationSetReply{}, fail(400, "Method unavailable")
 		}
 		rec := contract.RecommendationSetReply{Id: "recommendation:" + r.ProjectId, ProjectId: r.ProjectId, MethodId: r.MethodId, SelectedAt: nowMs(), Actor: actor(q, "operator")}
 		if err := q.db().ProjectRecommendationSet(q.ctx(), db.ProjectRecommendationSetParams{ID: rec.Id, ProjectID: r.ProjectId, MethodID: r.MethodId, Actor: rec.Actor}); err != nil {
 			return contract.RecommendationSetReply{}, err
 		}
 		return rec, nil
+	})
+	op("recommendation_set_scoped", func(q *Request, r *contract.RecommendationSetScopedRequest) (contract.RecommendationSetReply, error) {
+		if strings.TrimSpace(r.Capability) == "" {
+			return contract.RecommendationSetReply{}, fail(400, "capability must be nonempty")
+		}
+		if err := validateRecommendationMethod(q, r.ProjectId, r.MethodId, &r.Capability); err != nil {
+			return contract.RecommendationSetReply{}, err
+		}
+		rec := contract.RecommendationSetReply{Id: "recommendation:" + r.ProjectId + ":" + r.Capability, ProjectId: r.ProjectId, MethodId: r.MethodId, SelectedAt: nowMs(), Actor: actor(q, "operator")}
+		return saveCapabilityRecommendation(q, rec, r.Capability)
 	})
 	op("recommendation_changes", recommendationChanges)
 	op("question_ask", func(q *Request, r *contract.QuestionAskRequest) (contract.QuestionAskReply, error) {
@@ -1058,7 +1140,7 @@ func init() {
 	})
 	op("pipeline_history", pipelineHistory)
 	addProjectOps("project_detail", "project_resources", "project_resource_items", "project_list", "project_context", "catalogue",
-		"recommendation_set", "question_ask", "question_answer", "question_history", "pipeline_get", "pipeline_history",
+		"recommendation_set", "recommendation_set_scoped", "question_ask", "question_answer", "question_history", "pipeline_get", "pipeline_history",
 		"pipeline_run", "direct_search", "connections_key_request", "access_grants", "access_grant_ask",
 		"project_apps", "project_app_ask", "project_app_key_take", "apps_edge_status", "apps_edge_setup")
 	longRoute("POST /api/project-tools", func(q *Request) (any, error) { return q.app.mcp(q, "fleet-projects", projectOps) })
@@ -1392,6 +1474,31 @@ func projectPreparedItems(q *Request, r *contract.ProjectResourceItemsRequest) (
 
 // recommendationChanges: the recommendations projects selected in the last days (default 7, at most 90), newest first,
 // with the method's name and the Lab experiment it came from as the catalogue head names them (Library idle, J3).
+func validateRecommendationMethod(q *Request, projectID, methodID string, capability *string) error {
+	c, err := catalogueBase(q, projectID)
+	if err != nil {
+		return err
+	}
+	var method *labMethod
+	for _, raw := range agentView[labCatalogueView](c).Methods {
+		var entry labMethod
+		if json.Unmarshal(raw, &entry) != nil || entry.ID != methodID || (capability != nil && entry.Capability != *capability) {
+			continue
+		}
+		if method != nil {
+			return fail(400, "Method unavailable or ambiguous")
+		}
+		method = &entry
+	}
+	if method == nil {
+		return fail(400, "Method unavailable or ambiguous")
+	}
+	if strings.TrimSpace(method.Capability) == "" && strings.TrimSpace(method.Pipeline) == "" {
+		return fail(400, "Method must declare a capability or a runnable pipeline")
+	}
+	return nil
+}
+
 func recommendationChanges(q *Request, r *contract.RecommendationChangesRequest) (contract.RecommendationChangesReply, error) {
 	days := int64(7)
 	if r.Days != nil {
@@ -1404,21 +1511,16 @@ func recommendationChanges(q *Request, r *contract.RecommendationChangesRequest)
 	if err != nil {
 		return contract.RecommendationChangesReply{}, err
 	}
-	type method struct {
-		ID               string `json:"id"`
-		Name             string `json:"name"`
-		SourceExperiment string `json:"sourceExperiment"`
-	}
-	methods := map[string]method{}
+	methods := map[string][]labMethod{}
 	if len(rows) > 0 {
 		c, err := catalogueHead(q)
 		if err != nil {
 			return contract.RecommendationChangesReply{}, err
 		}
 		for _, m := range agentView[struct {
-			Methods []method `json:"methods"`
+			Methods []labMethod `json:"methods"`
 		}](c).Methods {
-			methods[m.ID] = m
+			methods[m.ID] = append(methods[m.ID], m)
 		}
 	}
 	out := contract.RecommendationChangesReply{Changes: []contract.RecommendationChange{}}
@@ -1427,10 +1529,28 @@ func recommendationChanges(q *Request, r *contract.RecommendationChangesRequest)
 			continue
 		}
 		c := contract.RecommendationChange{ProjectId: x.ProjectID, MethodId: x.MethodID, SelectedAt: x.SelectedAtMs, Actor: x.Actor}
-		if m, ok := methods[x.MethodID]; ok {
-			c.MethodName = &m.Name
-			if m.SourceExperiment != "" {
-				c.SourceExperiment = &m.SourceExperiment
+		var matched *labMethod
+		for _, m := range methods[x.MethodID] {
+			if m.Scope != "shared" && m.Scope != x.ProjectID {
+				continue
+			}
+			capability := m.Capability
+			if strings.TrimSpace(capability) == "" {
+				capability = ""
+			}
+			if x.Scoped && capability != x.Capability {
+				continue
+			}
+			if matched != nil {
+				matched = nil
+				break
+			}
+			matched = &m
+		}
+		if matched != nil {
+			c.MethodName = &matched.Name
+			if matched.SourceExperiment != "" {
+				c.SourceExperiment = &matched.SourceExperiment
 			}
 		}
 		out.Changes = append(out.Changes, c)

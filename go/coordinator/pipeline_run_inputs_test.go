@@ -88,14 +88,14 @@ func TestPipelineRunRefStagedAfterAnswer(t *testing.T) {
 
 // A promoted method carries its overrides (the Lab variant's profile): pipeline_run reads them from the catalogue.
 func TestPipelineCatalogueMethodOverrides(t *testing.T) {
-	var c pipelineCatalogue
-	raw := `{"recommendedMethod":"m","methods":[{"id":"m","pipeline":"doc-recognize-agent.json","overrides":{"profile":"doc-reader-codex"}}]}`
-	if err := json.Unmarshal([]byte(raw), &c); err != nil {
+	c := rawObject{"configuredMethod": jsonBytes("m"), "methods": json.RawMessage(`[{"id":"m","capability":"document-recognition","pipeline":"doc-recognize-agent.json","overrides":{"profile":"doc-reader-codex"}}]`)}
+	if err := scopeCatalogue(c, "document-recognition"); err != nil {
 		t.Fatal(err)
 	}
+	method := agentView[labMethod](c["recommendedEntry"])
 	var o pipelineOverrides
-	if err := json.Unmarshal(c.Methods[0].Overrides, &o); err != nil || o.Profile != "doc-reader-codex" {
-		t.Fatalf("method overrides lost: %s %v", c.Methods[0].Overrides, err)
+	if err := json.Unmarshal(method.Overrides, &o); err != nil || o.Profile != "doc-reader-codex" {
+		t.Fatalf("method overrides lost: %s %v", method.Overrides, err)
 	}
 }
 
