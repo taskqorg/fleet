@@ -30,7 +30,7 @@ import { runBudgetText, runWorkText, describeTaskFacts, isUnconfirmedActiveTask,
 import { RowSpend, useRowSpend, ScopedRollupBar, buildExecTree } from './resources.tsx';
 import { SwarmPanel, hasSwarmBoard, useSwarmBoard } from './swarm-panel.tsx';
 import { TaskQuestionContext, typedAnswer } from './task-question-context.tsx';
-import { CHIP_STAGE } from './delivery-model.tsx';
+import { CHIP_STAGE, DAY } from './delivery-model.tsx';
 
 function taskDisplayOutcome(task?: { waitReason?: string | null; outcome?: TaskOutcomeFacts } | null) {
   if (task?.waitReason === 'delivered' && task.outcome?.state !== 'delivered') {
@@ -452,14 +452,22 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
       && !(TERMINAL as readonly string[]).includes(task.state) && task.state !== 'paused';
   });
   const conversation = () => latestExecution()?.sessionId;
-  // The task's pull requests: those from branches of its sessions (items' taskId), each in its current delivery
-  // stage, the first (lowest number) first (J4).
-  // The project's read (not taskId): a delivery change names the project, so it rereads this one.
-  const delivery = useOp('publishing_status', () => (t()?.projectId ? { projectId: t()!.projectId! } : null), { every: 300_000 });
+  // The task scope also restores managed receipts when the coordinator's cache is cold.
+  const delivery = useOp('publishing_status', () => {
+    const task = t();
+    return task?.projectId ? { projectId: task.projectId, taskId: task.id } : null;
+  }, { every: 300_000 });
   const deliveryUnknown = () => delivery.state !== 'current' || !!delivery.error || !!delivery.data?.error || !delivery.data?.refreshedAt || delivery.data.source === 'none';
   const deliveryFact = () => deliveryUnknown() ? 'Unknown' : prs().length ? undefined : 'No recent delivery reported';
-  const prs = createMemo(() => (delivery.data?.items ?? []).filter(it => it.taskId === t()?.id)
-    .sort((a, b) => a.number - b.number || a.repo.localeCompare(b.repo)));
+  const prs = createMemo(() => {
+    const taskId = t()?.id;
+    const cutoff = now() - DAY;
+    return (delivery.data?.items ?? []).filter(it => {
+      // A retained receipt can recover a merge outside the Task Detail delivery window.
+      const mergedAt = ms(it.merged);
+      return it.taskId === taskId && (mergedAt === null || mergedAt >= cutoff);
+    }).sort((a, b) => a.number - b.number || a.repo.localeCompare(b.repo));
+  });
   const reported = createMemo(() =>
     (t()?.executions ?? []).flatMap(e => (e.report ? [e.report] : [])).sort((a, b) => b.at - a.at)[0],
   );
