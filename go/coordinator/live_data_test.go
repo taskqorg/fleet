@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 // opInto: POST /api/ops/<op> as headers say, decoded into out; any status but 200 fails the test.
@@ -560,4 +563,103 @@ func TestLiveLeadStagesFollowMedianTask(t *testing.T) {
 	if valueOr(got.SampleCount) != 3 || valueOr(got.FirstPass) != 1 || valueOr(got.Lead) != lead || valueOr(got.Cycle) != cycle {
 		t.Fatalf("sample count %d, lead %+v, cycle %+v, first pass %v", valueOr(got.SampleCount), got.Lead, got.Cycle, got.FirstPass)
 	}
+}
+
+func TestLiveHostHistoryScopesStartsAndKeepsGaps(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO host(id,host_id,state,project_id,payload) VALUES ('live-shared-host','live-shared-host','active','desiign','{}')`)
+	started := time.Now().UTC().Truncate(time.Minute).Add(-10 * time.Minute)
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Query().Get("param_hosts"), "live-shared-host") {
+			_ = json.NewEncoder(w).Encode(liveHostPoint{Host: "live-shared-host", Stamp: started.UnixMilli(),
+				Cpus: ptr(int64(8)), Load: ptr(4.0), MemFree: ptr(5e9), MemTotal: ptr(10e9), DiskFree: ptr(15e9), DiskTotal: ptr(100e9)})
+		}
+	}))
+	old := spanStore
+	spanStore = &obs.ClickHouse{URL: store.URL}
+	t.Cleanup(func() { spanStore = old; store.Close() })
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,host_id,started_at) VALUES
+		('live-visible','agent_run','running','desiign','live-shared-host',$1),
+		('live-hidden','agent_run','running','fleet','live-shared-host',$1),
+		('live-no-start','agent_run','preparing','desiign','live-shared-host',NULL),
+		('live-tool','tool_run','running','desiign','live-shared-host',$1)`, started)
+	for _, tc := range []struct {
+		person string
+		starts int64
+		access bool
+	}{
+		{"member@trial.test", 1, false},
+		{testOwnerEmail, 2, true},
+	} {
+		t.Run(tc.person, func(t *testing.T) {
+			headers := e.ownerHeaders()
+			headers["X-Fleet-Person"] = tc.person
+			var reply contract.LiveHostHistoryReply
+			e.opInto(t, "live_host_history", map[string]any{}, headers, &reply)
+			for _, host := range reply.Hosts {
+				if host.HostId != "live-shared-host" {
+					continue
+				}
+				if len(host.Buckets) != 12 || reply.BucketMs != (5*time.Minute).Milliseconds() {
+					t.Fatalf("wrong history geometry: %#v", reply)
+				}
+				var starts int64
+				var readings int
+				for _, bucket := range host.Buckets {
+					starts += bucket.Starts
+					if bucket.CpuLoadPct != nil || bucket.RamUsedPct != nil || bucket.DiskFreeBytes != nil {
+						if valueOr(bucket.CpuLoadPct) != 50 || valueOr(bucket.RamUsedPct) != 50 || valueOr(bucket.DiskTotalBytes) != 100e9 {
+							t.Fatalf("paired resource values not retained: %#v", bucket)
+						}
+						readings++
+					}
+				}
+				if starts != tc.starts || (readings == 1) != tc.access || (reply.ResourceError == nil) != tc.access {
+					t.Fatalf("unexpected history coverage: starts=%d readings=%d reason=%v", starts, readings, reply.ResourceError)
+				}
+				return
+			}
+			t.Fatal("shared host missing from scoped history")
+		})
+	}
+	t.Run("coherent disk peak and measured zero", func(t *testing.T) {
+		var bucket contract.LiveHostBucket
+		recordLiveHostPoint(&bucket, liveHostPoint{Load: ptr(0.0), Cpus: ptr(int64(8)),
+			MemFree: ptr(8e9), MemTotal: ptr(8e9), DiskFree: ptr(5e9), DiskTotal: ptr(25e9)})
+		recordLiveHostPoint(&bucket, liveHostPoint{Load: ptr(8.0), Cpus: ptr(int64(8)),
+			MemFree: ptr(3e9), MemTotal: ptr(8e9), DiskFree: ptr(0.0)})
+		if valueOr(bucket.CpuLoadPct) != 100 || valueOr(bucket.RamUsedPct) != 62.5 ||
+			bucket.DiskFreeBytes == nil || *bucket.DiskFreeBytes != 0 || bucket.DiskTotalBytes != nil ||
+			valueOr(bucket.DiskSeverity) != "danger" {
+			t.Fatalf("peak or disk-pair mismatch: %#v", bucket)
+		}
+	})
+}
+
+func TestLiveTasksSingleScopedSnapshot(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,pause_reason,state_at) SELECT
+		'live-task-'||n,'desiign','Open fixture '||n, CASE WHEN n=1 THEN 'paused' ELSE 'queued' END::task_state,
+		CASE WHEN n=1 THEN 'held' END, now() FROM generate_series(1,207) n`)
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,state_at) VALUES
+		('recent-fixture','desiign','Recent','completed',now()),
+		('old-fixture','desiign','Old','completed',now()-interval '3 days'),
+		('outside-fixture','fleet','Outside','queued',now())`)
+	read := func(wantOpen, wantDone int) {
+		t.Helper()
+		var got contract.LiveTasksReply
+		e.opInto(t, "live_tasks", map[string]any{"projectIds": []string{"desiign"}, "timezone": "UTC"}, e.ownerHeaders(), &got)
+		if len(got.Open) != wantOpen || len(got.Completed) != wantDone || len(got.Groups) != 1 ||
+			int(got.Groups[0].Count) != wantOpen || got.Groups[0].Counts["held"] != 1 {
+			t.Fatalf("inconsistent live snapshot: open=%d completed=%d groups=%#v", len(got.Open), len(got.Completed), got.Groups)
+		}
+		for _, row := range append(got.Open, got.Completed...) {
+			if deref(row.ProjectId) != "desiign" || row.Id == "old-fixture" {
+				t.Fatalf("unexpected task in snapshot: %s", row.Id)
+			}
+		}
+	}
+	read(207, 1)
+	lifecycleSQL(t, e, `UPDATE task SET updated_at=now(), state='completed', state_at=now() WHERE id='live-task-2'`)
+	read(206, 2)
 }

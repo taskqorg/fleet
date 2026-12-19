@@ -695,6 +695,9 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 		if configured {
 			h.AutoUpdate = jsonBytes(r.autoUpdate())
 			h.Slots = jsonBytes(r.MaxConcurrent)
+			h.Intake = ptr(balanceIntake(r.Intake))
+			h.Executes = ptr(r.executes())
+			h.ConcurrencyCap = r.MaxConcurrent
 		}
 		if at, gone := removedAt[id]; gone {
 			h.RemovedAt, h.Configured = at, false
@@ -750,7 +753,10 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 			}
 			if l := q.app.effectiveHostLoad(id, o.Load); polling && l != nil && now-l.UpdatedAt < hostLoadStaleMs {
 				h.Load = &contract.HostLoadReading{Load1: l.Load1, Cpus: l.Cpus, MemFree: l.MemFree, MemTotal: l.MemTotal, SwapUsed: l.SwapUsed, SwapTotal: l.SwapTotal,
-					MemCompressed: l.MemCompressed, TmpUsed: l.TmpUsed, TmpTotal: l.TmpTotal, Top: l.Top, DiskFree: l.DiskFree, At: float64(l.UpdatedAt)}
+					MemCompressed: l.MemCompressed, TmpUsed: l.TmpUsed, TmpTotal: l.TmpTotal, Top: l.Top, DiskFree: l.DiskFree, DiskTotal: l.DiskTotal, At: float64(l.UpdatedAt)}
+				if l.DiskSampleAt > 0 {
+					h.Load.DiskSampleAt = &l.DiskSampleAt
+				}
 				if fullAccess(q.person) {
 					h.Load.TopCpu = l.TopCpu
 				}

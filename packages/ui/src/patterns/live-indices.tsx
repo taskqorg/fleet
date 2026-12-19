@@ -12,7 +12,7 @@ type Lead = NonNullable<Reply['lead']>[number];
 type Waste = NonNullable<Reply['waste']>[number];
 type WindowHours = 24 | 168;
 type ChartKind = 'flow' | 'lead' | 'cost';
-export type LiveIndicesSelection = { hour?: number; window?: WindowHours; excludeHuman?: boolean; releasesOnly?: boolean };
+export type LiveIndicesSelection = { hour?: number; window?: WindowHours; excludeHuman?: boolean; releasesOnly?: boolean; details?: boolean };
 const HOUR = 3_600_000;
 // Waiting groups in stack order, bottom to top, above the moving tasks: the machine acts next, then a person, then
 // nobody (stuck), then work that is parked. Tones follow the state mapping (controls/state-badge.md, wait reasons).
@@ -188,10 +188,12 @@ function Plot(p: { mode: Mode; hours: number[]; flow?: Map<number, Flow>; stack?
 export function LiveIndices(p: {
   data?: Reply | null; error?: boolean; stale?: boolean;
   recentWorkExpired?: boolean; retry?: () => void; timezone?: string; wall?: boolean;
+  composition?: { intake: JSX.Element; figures: JSX.Element; diagnostics: JSX.Element };
   initial?: LiveIndicesSelection; onSelection?: (selection: LiveIndicesSelection) => void;
 }) {
   const [hover, setHover] = createSignal<number>();
   const [selection, setSelection] = createSignal<LiveIndicesSelection>({ ...p.initial, window: p.initial?.window ?? 24 });
+  const details = () => Boolean(selection().details);
   const size = () => p.wall ? 24 : selection().window ?? 24;
   const withoutHuman = () => !p.wall && Boolean(selection().excludeHuman);
   const select = (next: LiveIndicesSelection) => {
@@ -349,6 +351,16 @@ export function LiveIndices(p: {
     w()?.incompleteRuns ? 'Spend or attribution incomplete' : '',
     w()?.releaseCoverageReason || (!w() ? 'Release data unavailable' : ''),
   ].filter(Boolean).join(' · ');
+  const compact = () => !!p.composition && !p.wall && !details();
+  const axis = () => <div class="li-axis li-body" aria-hidden="true">
+    <div class="li-dates">
+      <For each={compact() ? [...new Set([0, Math.floor(hours().length / 2), hours().length])] : ticks()}>{i =>
+        <span style={{left: i / hours().length * 100 + '%'}}>
+          {size() === 24 ? time(hours()[0] + i * HOUR) : day(hours()[0] + i * HOUR)}
+        </span>}
+      </For>
+    </div>
+  </div>;
   const dataFailed = () => p.error || p.stale;
   // Loading for more than 10 s says what is happening instead of waiting silently (T-FLT-1039).
   const [slow, setSlow] = createSignal(false);
@@ -361,8 +373,32 @@ export function LiveIndices(p: {
   const retryAction = () => p.retry && !p.wall ? retry : undefined;
 
   return <section class="li" aria-label="Live charts" data-wall={p.wall ? '' : undefined}
+    data-composition={p.composition ? '' : undefined} data-details={!compact() ? '' : undefined}
     data-low-flow={lowFlow(f()) || lowFlow(p.data?.flow.at(-1)) ? '' : undefined}
     onKeyDown={e => { if (!p.wall && e.key === 'Escape' && !e.defaultPrevented) reset(); }}>
+    <div class="li-top">
+      {p.composition?.intake}
+      <div class="li-toolbar">
+        <Show when={!p.wall} fallback={<span class="li-window-label">24 h</span>}>
+          <div role="group" aria-label="Chart time window" class="li-window">
+            <Button cls="li-window-day" kind="quiet" label="24 h" pressed={size() === 24} onClick={() => changeWindow(24)} />
+            <Button cls="li-window-week" kind="quiet" label="7 d" pressed={size() === 168} onClick={() => changeWindow(168)} />
+          </div>
+        </Show>
+        <Show when={p.composition && !p.wall}>
+          <Button kind="quiet" label="Details" cls="li-details" expanded={details()} controls="live-chart-diagnostics"
+            onClick={() => select({...selection(), details: !details()})} />
+        </Show>
+        <div class="li-when" data-kept={pickedIndex() >= 0 ? '' : undefined}>
+          <Show when={hours().length}><time datetime={new Date(at()).toISOString()}>{formatHour()}</time></Show>
+          <Show when={!p.wall}>
+            <Button kind="quiet" label="Latest" cls="li-latest" onClick={() => { reset(); flowPlot?.focus({preventScroll: true}); }} />
+          </Show>
+        </div>
+      </div>
+    </div>
+    {p.composition?.figures}
+    {p.composition?.diagnostics}
     <Show when={hours().length} fallback={<div class="li-card">
       <h2 ref={flowHeading} tabindex="-1">Hourly charts</h2>
       <Show when={dataFailed() || (!p.data && slow())} fallback={<p class="li-muted">{p.data ? 'No completed hours in this window.' : 'Loading hourly data…'}</p>}>
@@ -372,20 +408,7 @@ export function LiveIndices(p: {
       <Show when={dataFailed()}>
         <ErrorBanner text="Hourly charts show the last confirmed data." onRetry={retryAction()} />
       </Show>
-      <div class="li-toolbar">
-        <Show when={!p.wall} fallback={<span class="li-window-label">24 h</span>}>
-          <div role="group" aria-label="Chart time window" class="li-window">
-            <Button cls="li-window-day" kind="quiet" label="24 h" pressed={size() === 24} onClick={() => changeWindow(24)} />
-            <Button cls="li-window-week" kind="quiet" label="7 d" pressed={size() === 168} onClick={() => changeWindow(168)} />
-          </div>
-        </Show>
-        <div class="li-when" data-kept={pickedIndex() >= 0 ? '' : undefined}>
-          <time datetime={new Date(at()).toISOString()}>{formatHour()}</time>
-          <Show when={!p.wall}>
-            <Button kind="quiet" label="Latest" cls="li-latest" onClick={() => { reset(); flowPlot?.focus({preventScroll: true}); }} />
-          </Show>
-        </div>
-      </div>
+      <div class="li-cards" id={p.composition ? "live-chart-diagnostics" : undefined}>
       <article class="li-card">
         <header class="li-head">
           <div><h2 ref={flowHeading} tabindex="-1">Flow</h2><p>Share of open tasks that moved in the hour</p></div>
@@ -398,7 +421,17 @@ export function LiveIndices(p: {
               <div class="li-band"><Plot mode="reasons" hours={hours()} flow={flow()} max={openMax()} days={days()} /></div>
             </>)}
           </div>
-          <dl class="li-side">
+          <Show when={compact()}>
+            {axis()}
+            <dl class="li-compact-facts">
+              {row(() => 'Moving', () => f() ? `${f()!.moving} / ${f()!.eligible}` : '–', 'moving')}
+              <For each={reasons()}>{key =>
+                row(() => reasonNames[key], () => sumReasons(f(), key), key)}
+              </For>
+              <Show when={stallHours()}>{row(() => 'No movement', () => `${stallHours()} h`, 'stall')}</Show>
+            </dl>
+          </Show>
+          <dl class="li-side" hidden={compact()}>
             <For each={reasons().toReversed()}>{k => row(() => reasonNames[k], () => sumReasons(f(), k), k, false,
               () => k === 'preparing' && preparing() ? preparing() : undefined)}</For>
             {row(() => 'Moving', () => f()?.moving ?? '–', 'moving')}
@@ -413,7 +446,7 @@ export function LiveIndices(p: {
       </article>
       <article class="li-card">
         <header class="li-head">
-          <div><h2>{leadTitle()}</h2><p>{releasesOnly() ? 'Task creation to release on site' : 'Task creation to milestone'} · Log scale</p></div>
+          <div><h2>{leadTitle()}<Show when={compact()}><span class="li-quantile"> · p50</span></Show></h2><p>{releasesOnly() ? 'Task creation to release on site' : 'Task creation to milestone'} · Log scale</p></div>
           <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span>
             <Show when={closes()}>{label => <span class="li-closed">{label()}</span>}</Show>
             <Show when={leadSamples()}>{count => <span class="li-samples">{count()}</span>}</Show>
@@ -427,7 +460,20 @@ export function LiveIndices(p: {
                 <span style={{top: leadY(tick.value) * 100 + '%'}}>{tick.label}</span>
               }</For></div>
             </div>)}</div>
-          <dl class="li-side">
+          <Show when={compact()}>
+            {axis()}
+            <dl class="li-compact-facts">
+              {row(() => 'p90', () => ms(l()?.p90Ms), 'tail')}
+              {row(() => 'First pass', () => firstPass() == null ? '–' : share(firstPass()))}
+              <div class="li-legend">
+                <For each={stageKeys}>{(key, i) =>
+                  <dt data-reason={key}><i aria-hidden="true" />{stageNames[i()]}</dt>}
+                </For>
+                <dd class="sr-only">Lead time composition</dd>
+              </div>
+            </dl>
+          </Show>
+          <dl class="li-side" hidden={compact()}>
             <For each={stageKeys}>{(key, i) => row(
               () => key === 'humanMs' && !p.wall
                 ? <span class="li-lead-controls">
@@ -455,7 +501,22 @@ export function LiveIndices(p: {
         <div class="li-body">
           <div class="li-chart">{plotArea('cost',
             <div class="li-stack"><Plot mode="cost" hours={hours()} stack={costStack()} max={costMax()} days={days()} /></div>)}</div>
-          <dl class="li-side">
+          <Show when={compact()}>
+            {axis()}
+            <dl class="li-compact-facts">
+              {row(() => 'Failed / retries', () => usd(w()?.failedUsd), 'failedUsd')}
+              {row(() => 'Releases', () => w()?.releases ?? (w()?.confirmedReleases ? `≥${w()!.confirmedReleases}` : '–'))}
+              <div class="li-legend">
+                <For each={spendKeys.filter(key => key !== 'failedUsd' && (key !== 'unattributedUsd' || w()?.unattributedUsd != null))}>{key =>
+                  <dt data-reason={key}><i aria-hidden="true" />{spendNames[spendKeys.indexOf(key)]}</dt>}
+                </For>
+                <dd class="sr-only">Spend composition</dd>
+              </div>
+              <Show when={burn(w())}>{row(() => 'Spend without a release', spendSummary, 'stall')}</Show>
+              <Show when={coverage()}>{reason => <div class="li-coverage"><dt>Coverage</dt><dd>{reason()}</dd></div>}</Show>
+            </dl>
+          </Show>
+          <dl class="li-side" hidden={compact()}>
             <For each={spendKeys.slice(0, 3)}>{(key, i) => row(() => spendNames[i()], () => usd(w()?.[key]), key)}</For>
             <Show when={hours().some(hour => waste().get(hour)?.unattributedUsd != null)}>
               {row(() => spendNames[3], () => usd(w()?.unattributedUsd), 'unattributedUsd')}
@@ -474,13 +535,8 @@ export function LiveIndices(p: {
           </dl>
         </div>
       </article>
-      <div class="li-axis li-body" aria-hidden="true">
-        <div class="li-dates">
-          <For each={ticks()}>{i => <span style={{left: i / hours().length * 100 + '%'}}>
-            {size() === 24 ? time(hours()[0] + i * HOUR) : day(hours()[i])}
-          </span>}</For>
-        </div>
       </div>
+      <Show when={!compact()}>{axis()}</Show>
     </Show>
   </section>;
 }

@@ -1,18 +1,19 @@
 // Live row: one compact row of the Live side column, a project, a task in work, a pull request, a CI runner, a route or an event
 // (controls/live-row.md). Work rows carry the shared work facts (controls/work-facts.md) on the right.
-import { Show } from 'solid-js';
+import { For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { Tone, Stage, Life } from '../registry.ts';
 import { AgeChip, Ago, Icon, StageChip } from './primitives.tsx';
 import { Sparkline } from './figure-tile.tsx';
 import { StateDot } from './state-dot.tsx';
+import { Disclosure } from './tables.tsx';
 
 export type LiveRowProps = (
   | { kind: 'project'; name: string; running: number; open?: number; queued: number; done: number; trend: readonly (number | null)[]; trendLabel: string }
   /** A task in work: its state in the one vocabulary (OR-55), code and title. */
   | { kind: 'task'; state: Life; stateLabel?: string; code?: string; title: string; workStatus?: string }
   | { kind: 'delivery'; tone: Tone; code: string; title: string; stage: Stage }
-  | { kind: 'runner'; name: string; fact: string }
+  | { kind: 'runner'; name: string; fact: string; activity?: 'Busy' | 'Idle' }
   /** A route's health (fleet-route-health.md): `host · kind · account · project`, then state, last cause and next check. */
   | { kind: 'route'; tone: Tone; name: string; fact: string }
   /** An event's state in the one vocabulary (OR-55): Done, Failed, Working. */
@@ -59,14 +60,19 @@ export function LiveRow(p: LiveRowProps) {
       </>
     );
     if (r.kind === 'delivery') return <><i class="dot" aria-hidden="true" /><span class="lr-main"><span class="mono lr-code">{r.code}</span> <span class="lr-text">{r.title}</span></span><StageChip stage={r.stage} />{r.facts}</>;
-    if (r.kind === 'route') return <><i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span><span class="lr-fact mono">{r.fact}</span></>;
-    if (r.kind === 'runner') return <><i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span><span class="lr-fact mono">{r.fact}</span></>;
+    if (r.kind === 'route') return <><i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span><Show when={r.fact}><span class="lr-fact mono">{r.fact}</span></Show></>;
+    if (r.kind === 'runner') return <>
+      <i class="dot" aria-hidden="true" /><span class="lr-main lr-text">{r.name}</span>
+      <Show when={r.activity} fallback={<span class="lr-fact mono">{r.fact}</span>}>
+        {activity => <span class="lr-activity" data-tip={activity()}><Icon name={activity() === 'Busy' ? 'activity' : 'circle-check'} label={activity()} /></span>}
+      </Show>
+    </>;
     return <><StateDot state={r.trouble ? 'failed' : r.state} bare /><span class="lr-main lr-text">{r.text}</span>{r.facts}<span class="lr-age"><Ago t={r.at} /></span></>;
   };
   return (
     <li class={['lrow', `t-${tone()}`]} data-kind={p.kind} data-state={p.stale ? 'stale' : p.trouble ? 'trouble' : 'normal'} data-ui="live-row">
       <Show when={p.onOpen && !p.stale} fallback={<span class="lr-in">{body()}</span>}>
-        <button type="button" class="lr-in" data-live-return={p.returnKey} data-stall-return={p.stallReturnKey} onClick={event => p.onOpen?.(event.currentTarget)}>{body()}</button>
+        <button type="button" class="lr-in" data-live-return={p.returnKey} data-stall-return={p.stallReturnKey} data-tip={p.kind === 'runner' ? p.activity : undefined} onClick={event => p.onOpen?.(event.currentTarget)}>{body()}</button>
       </Show>
     </li>
   );
@@ -87,6 +93,47 @@ export function LiveStallReason(p: { reason: string; tone: 'attention' | 'danger
   return <span class={['stall-reason', 't-' + p.tone]}>{p.reason}</span>;
 }
 
-export function LiveStallAge(p: { since: number }) {
-  return <span class="stall-since">Stalled for <AgeChip t={p.since} /></span>;
+export function LiveStallAge(p: { since: number; compact?: boolean }) {
+  return <span class="stall-since"><span class={p.compact ? "sr-only" : undefined}>Stalled for </span><AgeChip t={p.since} /></span>;
+}
+
+
+const projectColumns = ['Running', 'Open', 'Queue', 'Done today', '24h'] as const;
+type ProjectColumn = typeof projectColumns[number];
+
+export function LiveProjectHeader() {
+  return <div class="live-project-grid live-project-head" aria-hidden="true">
+    <For each={projectColumns}>{name => <span>{name}</span>}</For>
+  </div>;
+}
+
+export function LiveProjectRow(p: {
+  name: string; running?: number; open?: number; queued?: number; done?: number; partial?: boolean;
+  history: readonly (number | null)[]; stale?: boolean;
+  completed: JSX.Element; onOpen?: () => void; passive?: boolean; returnKey?: string;
+  expanded?: boolean; onExpanded?: (expanded: boolean) => void;
+}) {
+  const values = (): readonly [number | undefined, number | undefined, number | undefined, number | undefined] =>
+    [p.running, p.open, p.queued, p.done];
+  const label = (name: ProjectColumn) => <span class="live-project-label" aria-hidden="true">{name}</span>;
+  const row = () => <>
+    <span class="live-project-name">{p.name}</span>
+    <For each={projectColumns.slice(0, 4)}>{(name, index) => {
+      const value = () => values()[index()];
+      const shown = () => value() == null ? '–' : `${name === 'Done today' && p.partial ? '≥' : ''}${value()}`;
+      return <span class="live-project-value">
+        {label(name)}
+        <span class="sr-only">{name}: </span><span class="mono">{shown()}</span>
+      </span>;
+    }}</For>
+    <span class="live-project-value">{label('24h')}<Sparkline values={p.history} label={`${p.name} tasks done, last 24 hours`} /></span>
+  </>;
+  return <li class="live-project-row" data-stale={p.stale ? '' : undefined}>
+    <Show when={p.onOpen && !p.stale} fallback={<span class="live-project-grid">{row()}</span>}>
+      <button type="button" class="live-project-grid" data-live-return={p.returnKey} onClick={() => p.onOpen?.()}>{row()}</button>
+    </Show>
+    <Show when={!p.passive}>
+      <Disclosure summaryClass="live-project-completed" open={p.expanded} onToggle={p.onExpanded} summary={<span class="sr-only">{p.name} completed tasks</span>}>{p.completed}</Disclosure>
+    </Show>
+  </li>;
 }

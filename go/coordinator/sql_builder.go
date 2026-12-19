@@ -785,21 +785,22 @@ const spawnedExecsCTEs = `,
 // syntax (search.go parseSearchQuery); Archived: archived sessions instead of the others. Sessions only: BotIDs,
 // Subjects, Rooms and Origins (each matches any of its values) and Listed (false: the hidden conversations instead).
 type rowFilter struct {
-	Untriaged    bool
-	HasProjects  bool
-	Projects     []string
-	ProjectsNull bool
-	HasExclude   bool
-	Exclude      []string
-	States       []string
-	Search       *string
-	Archived     bool
-	BotIDs       []string
-	Subjects     []string
-	Rooms        []string
-	Origins      []string
-	Listed       *bool
-	PMProject    string
+	Untriaged      bool
+	CompletedSince *time.Time
+	HasProjects    bool
+	Projects       []string
+	ProjectsNull   bool
+	HasExclude     bool
+	Exclude        []string
+	States         []string
+	Search         *string
+	Archived       bool
+	BotIDs         []string
+	Subjects       []string
+	Rooms          []string
+	Origins        []string
+	Listed         *bool
+	PMProject      string
 	// Pins: the caller's pinned Tasks rows (rowPins.tasks, OR-12), which join the list inside its project scope whatever its
 	// states, search and triage; rows and counts read the same condition (design-system/README.md#counts-are-views).
 	Pins []string
@@ -1089,6 +1090,10 @@ var taskSearchFields = map[string]string{"agent": "(SELECT last_agent FROM task_
 func taskWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 	scope := f.projectConds(p, "t.project_id", "", []string{})
 	c := []string{}
+	if f.CompletedSince != nil {
+		*p = append(*p, *f.CompletedSince)
+		c = append(c, fmt.Sprintf("t.state_at >= $%d", len(*p)))
+	}
 	if f.Untriaged {
 		c = append(c, `t.state='failed' AND EXISTS (SELECT 1 FROM question triage WHERE
 			triage.task_id=t.id AND triage.state='open' AND triage.tombstoned_at IS NULL AND triage.data ? 'taskFailureTriage')`)
@@ -1155,7 +1160,10 @@ func sqlTaskPage(f rowFilter, G taskGroup, S string, after []any, limit int) (st
 			c = append(c, fmt.Sprintf("(%s,%s,t.id) > ($%d,$%d::float8,$%d)", G.sql, S, len(p)-2, len(p)-1, len(p)))
 		}
 	}
-	g, lim := G.sql, strconv.Itoa(limit)
+	g, lim := G.sql, "ALL"
+	if limit > 0 {
+		lim = strconv.Itoa(limit)
+	}
 	order, outer := g+",", "t.g,"
 	if none {
 		order, outer = "", ""

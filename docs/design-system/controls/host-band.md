@@ -1,6 +1,6 @@
 # Host band
 
-**Code.** `HostBand` in `packages/ui` (`src/controls/host-band.tsx`), states `normal`, `problem`, `offline` and `loading`; at a band width of 640 px and less (a container query) the slots stack and the gauges move under the name. Demo: [book](../book/index.html#host-band). Gauges are the [fill bar](fill-bar.md#gauge), the strip is the [time strip](time-strip.md#run-strip). Board: [blocks.bl](../board/blocks.bl), masters `Host band` and `Gauge`.
+**Code.** `HostBand` in `packages/ui` (`src/controls/host-band.tsx`), states `normal`, `problem`, `offline`, `unknown` and `loading`; at a band width of 640 px and less (a container query) the slots stack and the gauges move under the name. Demo: [book](../book/index.html#host-band). Gauges are the [fill bar](fill-bar.md#gauge), the strip is the [time strip](time-strip.md#run-strip). Board: [blocks.bl](../board/blocks.bl), masters `Host band` and `Gauge`.
 
 **Purpose.** One host on [Live](../pages/live.md): its health, what runs in each slot, and its last 24 hours of runs.
 
@@ -11,10 +11,13 @@
 3. **Slots.** One [worker slot](worker-slot.md) per slot, in a row that wraps.
 4. **Run strip.** The 24-hour [run strip](time-strip.md#run-strip).
 
+Live uses a compact band with inline resource histories and one disclosure for slot tiles and the run strip. System keeps the expanded diagnostics because its primary job is inspecting one host.
+
 **States.**
 * *Normal:* as above.
 * *Problem:* the border turns `danger-fg` with a soft danger glow, the problem line shows, and the failing slot says why. Repeats aggregate ([OR-58](../owner-rules.md)).
 * *Offline:* the state dot is danger, gauges and slots keep their last values dimmed with the age ([offline marker](offline-marker.md)).
+* *Unknown:* no heartbeat has been observed.
 * *Loading:* a band skeleton of the same height.
 
 **Behaviour.**
