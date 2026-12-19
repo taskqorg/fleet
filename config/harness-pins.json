@@ -3,39 +3,39 @@
   "targets": {
     "linux-amd64": {
       "codex": {
-        "version": "0.172.0",
-        "url": "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-package-x86_64-unknown-linux-musl.tar.gz",
-        "sha256": "63e3b00065ed7f62166d0522e17f663cb866a31d80d03e63365482ed34a1d991",
+        "version": "0.179.0",
+        "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-package-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf",
         "entry": "bin/codex"
       },
       "claude": {
-        "version": "2.1.332",
-        "url": "https://downloads.claude.ai/claude-code-releases/2.1.332/linux-x64/claude",
-        "sha256": "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026"
+        "version": "2.1.353",
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.353/linux-x64/claude",
+        "sha256": "6c8bbf41f69362e84ab62bfc261cd6d191de8c8c004fe4c4a93774e4c08df399"
       },
       "antigravity": {
-        "version": "1.5.18",
-        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/linux-x64/cli_linux_x64.tar.gz",
-        "sha512": "ef379ec869719112f696e8c7cfddf776618712e58fc38e53df80801d6528abb4677782c7c8778f9c09c9123fa44c2c32675d228c06f2a8f7a8f4214e75f5bb26",
+        "version": "1.6.1",
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/linux-x64/cli_linux_x64.tar.gz",
+        "sha512": "30b9f46b8d3574f6b264ea4599d98ef026e32b46e0bcb1605221d8e2796968adf7ab5e5fafefde73719bca5fc3cc481fdc2716061d0463c76961533e3ebcf2c0",
         "entry": "antigravity"
       }
     },
     "darwin-arm64": {
       "codex": {
-        "version": "0.172.0",
-        "url": "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-package-aarch64-apple-darwin.tar.gz",
-        "sha256": "0970016d48209a09c4039139629ed79b4a31c5e3d864e792c043419d98fa6466",
+        "version": "0.179.0",
+        "url": "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-package-aarch64-apple-darwin.tar.gz",
+        "sha256": "f5ddaf7d46079c0129c96a7f338aaa45720dc01ff0c27354c211e7beeecc9333",
         "entry": "bin/codex"
       },
       "claude": {
-        "version": "2.1.332",
-        "url": "https://downloads.claude.ai/claude-code-releases/2.1.332/darwin-arm64/claude",
-        "sha256": "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f"
+        "version": "2.1.353",
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.353/darwin-arm64/claude",
+        "sha256": "c4b5965ddbc5a048f030e4a4ffc7afe572c85de113ecaf26f1ed1dbe2b125de5"
       },
       "antigravity": {
-        "version": "1.5.18",
-        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.18-6386224290725888/darwin-arm/cli_mac_arm64.tar.gz",
-        "sha512": "d10e124f5eb4da94ebb6c494cd2e7b38744f9f66e8e87145d2cbad1cbd3c4160fd88a79cd4220dfce7c9da0ddead652346bcc839914575f6447438ae8d1d5dcc",
+        "version": "1.6.1",
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.1-5833254750781440/darwin-arm/cli_mac_arm64.tar.gz",
+        "sha512": "d520f3b82986213f36b05220ce6fd4b249b4d41a5ac6b18de3db81631d79bbb6cf996550ebe74e7c46c638e11e9e01a3af05a9d95c375df4be956aac4c961e78",
         "entry": "antigravity"
       }
     }
