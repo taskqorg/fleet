@@ -11,6 +11,17 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   and refuse redirects. Launch waits for Chromium's complete endpoint. Readiness findings distinguish startup
   failures. Browser errors give redacted reasons and next actions. Refusals preserve healthy pages. Never replay
   uncertain operations. Fence loss closes the browser. See [coding execution](../configuration.md#coding-execution).
+- Existing launch probes and browser calls may report a fixed spawn error code, exit status or signal before the
+  browser endpoint is ready. They never report executable paths, error text or Chromium stderr. Readiness keeps
+  the existing background target probes and execution checks, with no extra browser starts per account.
+- An explicit project readiness command for declared web access and applicable coding browser requirements waits for
+  a shared local Playwright launch check. The existing checkout, account, instruction, tool and forge checks still
+  apply. The launch check opens a blank page in a temporary profile without project credentials. Per-target
+  authorization and identity evidence remain separate. The executor retains the accepted command and original
+  deadline in its journal. It runs cancellable read-only preparation outside the command loop and repeats it under the
+  same deadline after restart. An explicit command can share a runtime attempt that completes after its acceptance.
+  Previously completed observations cannot satisfy that command. The command loop records one terminal result.
+  An expired wait or failed launch gives a fixed failure reason.
 - Managed production generation checks accept only the configured Node executable under the registered
   execution and generation guardian, with matching process identities and owner UID. Authority retrieval
   and other generation operations require the executor executable. A stale production grant fails closed.

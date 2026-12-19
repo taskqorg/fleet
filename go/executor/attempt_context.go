@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fleet/contract"
 	"io"
@@ -45,6 +46,10 @@ func sourceRemoteIdentity(remote string) string {
 // resolveAttemptContext never fetches, reads working-tree rule files, or executes source hooks/filters.
 // Empty inputDir checks the same sources for readiness without materializing files.
 func resolveAttemptContext(project contract.ProjectContext, host string, roots, forbidden []string, inputDir string) (attemptContext, error) {
+	return resolveAttemptContextWithContext(nil, project, host, roots, forbidden, inputDir)
+}
+
+func resolveAttemptContextWithContext(ctx context.Context, project contract.ProjectContext, host string, roots, forbidden []string, inputDir string) (attemptContext, error) {
 	out := attemptContext{Sources: []any{}}
 	if project.ContextSources == nil {
 		return out, nil
@@ -95,6 +100,9 @@ func resolveAttemptContext(project contract.ProjectContext, host string, roots, 
 		git := func(args ...string) ([]byte, error) {
 			c := hardenedGit(append([]string{"--no-replace-objects", "--no-lazy-fetch", "--literal-pathspecs", "-C", root}, args...)...)
 			c.Env = append(c.Env, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
+			if ctx != nil {
+				return boundedOutputContext(ctx, c, probeWait)
+			}
 			return c.Output()
 		}
 		common, err := git("rev-parse", "--git-common-dir")
@@ -152,6 +160,9 @@ func resolveAttemptContext(project contract.ProjectContext, host string, roots, 
 				continue
 			}
 			if e := filepath.WalkDir(resolved, func(path string, entry fs.DirEntry, e error) error {
+				if ctx != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if e != nil {
 					return e
 				}

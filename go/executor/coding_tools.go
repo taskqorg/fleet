@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,10 @@ import (
 
 // codingTool checks the same clean HOME and PATH used by a managed native command.
 func codingTool(tool, home string) error {
+	return codingToolContext(context.Background(), tool, home)
+}
+
+func codingToolContext(ctx context.Context, tool, home string) error {
 	var c *exec.Cmd
 	switch tool {
 	case "node", "pnpm":
@@ -17,14 +22,14 @@ func codingTool(tool, home string) error {
 		c = exec.Command("podman", "info", "--format", "{{.Host.Security.Rootless}}")
 		c.Env = podmanEnv(os.Getenv("HOME"), os.Getenv("XDG_RUNTIME_DIR"), os.Getenv("PATH"))
 		c.Dir = os.Getenv("HOME")
-		_, err := boundedOutput(c, probeWait)
+		_, err := boundedOutputContext(ctx, c, probeWait)
 		return err
 	default:
 		return os.ErrInvalid
 	}
 	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + os.TempDir()}
 	c.Dir = filepath.Dir(home)
-	_, err := boundedOutput(c, probeWait)
+	_, err := boundedOutputContext(ctx, c, probeWait)
 	return err
 }
 

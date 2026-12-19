@@ -62,3 +62,8 @@ CREATE TABLE antigravity_quota(binding TEXT PRIMARY KEY, resets_at INTEGER NOT N
 ALTER TABLE outbox ADD COLUMN timeout_streak INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE outbox ADD COLUMN last_individual_retry TEXT NOT NULL DEFAULT '';
 UPDATE outbox SET timeout_streak=1 WHERE last_error='delivery timed out';
+
+-- version 11
+-- Exact project readiness waits survive executor replacement without a new host wire field.
+ALTER TABLE commands ADD COLUMN readiness_deadline_ms INTEGER;
+CREATE INDEX commands_readiness_pending ON commands(readiness_deadline_ms) WHERE readiness_deadline_ms IS NOT NULL;

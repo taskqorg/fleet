@@ -211,7 +211,7 @@ func selftest([]string) error {
 func sameStr(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 
 func (e *executor) drainedExecTarget() string {
-	if !e.updateDrain.CanSelfExec() {
+	if e.readinessWork != nil || !e.updateDrain.CanSelfExec() {
 		return ""
 	}
 	return selfExecTarget()

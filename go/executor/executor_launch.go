@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -74,16 +73,47 @@ func (e *executor) run(c M) error {
 		}
 		return nil
 	}
+	var pending *pendingReadiness
+	if kind == contract.CommandKindReadiness && needsBrowserReadiness(cmd) {
+		// Round the derived acceptance cut-off up to the journal's millisecond.
+		pending = &pendingReadiness{command: cmd, deadline: time.Now().Add(browserReadinessWait).UnixMilli() + 1}
+	}
+	var targetID string
+	var target *pendingReadiness
+	if kind == contract.CommandKindStop {
+		targetID, target = e.readinessForExecution(execution)
+	}
 	e.cleanupMu.Lock()
 	acceptErr := e.inTx(func() error {
-		if _, err := e.ex.Exec("INSERT INTO commands(id,body) VALUES(?,?)", cid, body); err != nil {
+		var state any
+		if pending != nil {
+			state = pending.deadline
+		}
+		if _, err := e.ex.Exec("INSERT INTO commands(id,body,readiness_deadline_ms) VALUES(?,?,?)", cid, body, state); err != nil {
 			return err
 		}
-		return e.receipt(cmd, "accepted", "")
+		if err := e.receipt(cmd, "accepted", ""); err != nil {
+			return err
+		}
+		if target != nil {
+			if err := e.settleReadiness(targetID, target, nil, "stopped"); err != nil {
+				return err
+			}
+			return e.finish(cmd, "stopped", "")
+		}
+		return nil
 	})
 	e.cleanupMu.Unlock()
 	if acceptErr != nil {
 		return acceptErr
+	}
+	if pending != nil {
+		e.trackReadiness(cid, pending)
+		return nil
+	}
+	if target != nil {
+		e.retireReadiness(targetID)
+		return nil
 	}
 	payload := c["payload"]
 	switch kind {
@@ -156,27 +186,11 @@ func (e *executor) run(c M) error {
 		}
 		return e.runProjectCheckout(cmd)
 	case contract.CommandKindReadiness:
-		req, _ := contractOf[contract.ProjectPayload](payload)
-		project, _ := projectContext(req.Project)
-		var data contract.Readiness
-		if len(req.Rest["forgeMergeProbe"]) != 0 && len(project.Repos) == 1 {
-			checks := forgeReadinessChecks(project.Repos[0], e.host)
-			ok := !slices.ContainsFunc(checks, func(c contract.ReadinessCheck) bool { return c.Status != contract.CheckStatusOk })
-			data = contract.Readiness{HostId: e.host, Ok: ok, Checks: checks}
-		} else {
-			data = e.readiness(payload, os.Getenv("FLEET_NATIVE_ACCOUNTS"), e.forbidden())
-			e.recheckProjectSites(payload, project.AgentSiteAccess)
-		}
-		ok := data.Ok
-		if err := e.event(cmd, 0, contract.FleetEventTypeReadiness, data); err != nil {
+		data := e.readinessChecks(payload)
+		if err := e.queueReadiness(cmd, data); err != nil {
 			return err
 		}
-		if !ok {
-			if err := e.event(cmd, 1, contract.FleetEventTypeReadinessFailed, contract.ReadinessFailed{Reason: readinessFailure(data)}); err != nil {
-				return err
-			}
-		}
-		return e.finish(cmd, okStatus(ok), "")
+		return e.finish(cmd, okStatus(data.Ok), "")
 	case contract.CommandKindBaseUpdated:
 		data, ok := checkoutSync(payload, e.host, projectRoots(), e.forbidden())
 		k := contract.FleetEventTypeSyncFailed

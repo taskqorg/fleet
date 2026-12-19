@@ -123,7 +123,18 @@ type accountView struct {
 }
 
 func (e *executor) readiness(payload any, registry string, forbidden ...[]string) contract.Readiness {
-	host := e.host
+	var denied []string
+	if len(forbidden) > 0 {
+		denied = forbidden[0]
+	}
+	return collectReadiness(context.Background(), payload, e.host, registry, denied, e.prepareBrowser)
+}
+
+type legacyReadinessBrowser func(any, string) (M, *browserAuthority, error)
+
+// collectReadiness reads host prerequisites. Only legacy synchronous callers
+// provide an executor-bound browser callback. Declared web uses its own probe.
+func collectReadiness(ctx context.Context, payload any, host, registry string, denied []string, legacyBrowser legacyReadinessBrowser) contract.Readiness {
 	pp, err := contractOf[contract.ProjectPayload](payload)
 	project, perr := projectContext(pp.Project)
 	if err != nil || perr != nil {
@@ -134,11 +145,7 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 		return contract.Readiness{HostId: host, Ok: false, Checks: []contract.ReadinessCheck{check("project", host, reason)}}
 	}
 	checks := []contract.ReadinessCheck{}
-	var denied []string
-	if len(forbidden) > 0 {
-		denied = forbidden[0]
-	}
-	if _, err := resolveAttemptContext(project, host, projectRootsFor(project, host), denied, ""); err != nil {
+	if _, err := resolveAttemptContextWithContext(ctx, project, host, projectRootsFor(project, host), denied, ""); err != nil {
 		checks = append(checks, check("instruction-sources", host, err.Error()))
 	} else if project.ContextSources != nil {
 		checks = append(checks, check("instruction-sources", host, ""))
@@ -155,13 +162,16 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 		default:
 			g := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always", "ls-remote", "--exit-code", "--", remote, "HEAD")
 			gitApply(g, access)
-			var se strings.Builder
-			g.Stderr = &se
-			if err := g.Run(); err != nil {
-				var ee *exec.ExitError
-				if errors.As(err, &ee) {
-					failed = lsRemoteReason(ee.ExitCode(), se.String())
-				} else {
+			var stderr tailBuf
+			g.Stderr = &stderr
+			if err := boundedRunContext(ctx, g, probeWait); err != nil {
+				var exit *exec.ExitError
+				switch {
+				case errors.As(err, &exit):
+					failed = lsRemoteReason(exit.ExitCode(), stderr.String())
+				case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+					failed = "ls-remote-deadline"
+				default:
 					failed = "git-unavailable"
 				}
 			}
@@ -175,6 +185,9 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 	boundHere := false
 	checkedRepos := map[int]bool{}
 	for _, env := range project.Environments {
+		if ctx.Err() != nil {
+			return contract.Readiness{}
+		}
 		if str0(env.HostId) != host {
 			continue
 		}
@@ -209,6 +222,9 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 		checks = append(checks, check("checkout", host, "checkout-missing"))
 	}
 	for i := range project.Repos {
+		if ctx.Err() != nil {
+			return contract.Readiness{}
+		}
 		if !checkedRepos[i] {
 			checks = append(checks, checkRemote(&project.Repos[i]))
 		}
@@ -326,7 +342,7 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 	if (len(execution.Profiles) == 0 || len(codingHarnesses) > 0) && execution.Forge != nil && *execution.Forge {
 		var forgeErr string
 		if repo := gitRepo(project, nil); repo != nil {
-			forgeErr = publishingReadiness(context.WithoutCancel(e.baseCtx()), str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
+			forgeErr = publishingReadinessContext(ctx, ctx, str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
 		} else {
 			forgeErr = "forge-repository-not-granted"
 		}
@@ -334,7 +350,10 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 	}
 	if execution.Forge != nil && *execution.Forge {
 		for _, repo := range project.Repos {
-			checks = append(checks, forgeReadinessChecks(repo, host)...)
+			if ctx.Err() != nil {
+				return contract.Readiness{}
+			}
+			checks = append(checks, forgeReadinessChecksContext(ctx, repo, host)...)
 		}
 	}
 	for _, name := range sortedKeysOf(accounts) {
@@ -345,6 +364,9 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 		}
 		home := a.Home
 		for _, tool := range execution.Tools {
+			if ctx.Err() != nil {
+				return contract.Readiness{}
+			}
 			failed := ""
 			var err error
 			if tool == "browser" {
@@ -355,11 +377,15 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 					checks = append(checks, check("tool:"+tool, name, failed))
 					continue
 				}
-				_, _, err = e.prepareBrowser(payload, home)
+				if legacyBrowser == nil {
+					err = errors.New("browser-runtime-unready")
+				} else {
+					_, _, err = legacyBrowser(payload, home)
+				}
 				if err != nil {
 					failed = "coding-tool-unready: " + err.Error()
 				}
-			} else if err = codingTool(tool, home); err != nil {
+			} else if err = codingToolContext(ctx, tool, home); err != nil {
 				failed = "coding-tool-unready"
 			}
 			checks = append(checks, check("tool:"+tool, name, failed))

@@ -12,9 +12,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"fleet/contract"
@@ -311,6 +313,12 @@ type browserProbeError string
 
 func (e browserProbeError) Error() string { return string(e) }
 
+type browserLaunchProbeError string
+
+func (e browserLaunchProbeError) Error() string { return "browser-launch-failed: " + string(e) }
+
+var browserLaunchProbeOutput = regexp.MustCompile(`^launch_failed: (spawn (EACCES|ENOENT|EPERM|unknown)|exit ([0-9]{1,3}|unknown)|signal (SIGABRT|SIGBUS|SIGILL|SIGINT|SIGKILL|SIGSEGV|SIGTERM|SIGTRAP|unknown))$`)
+
 func browserProbe(config M, home string, authority *browserAuthority) error {
 	cmd := browserCommand(config, home, true)
 	if authority != nil {
@@ -322,8 +330,18 @@ func browserProbe(config M, home string, authority *browserAuthority) error {
 		defer r.Close()
 		cmd.ExtraFiles = []*os.File{r}
 	}
-	if out, err := boundedOutput(cmd, probeWait); err != nil {
-		if authority != nil && siteManaged(authority.Access.Managed) {
+	return browserProbeCommand(context.Background(), cmd, authority != nil && siteManaged(authority.Access.Managed))
+}
+
+func browserProbeCommand(ctx context.Context, cmd *exec.Cmd, managed bool) error {
+	if out, err := boundedOutputContext(ctx, cmd, probeWait); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if launch := browserLaunchProbeOutput.FindStringSubmatch(strings.TrimSpace(string(out))); launch != nil {
+			return browserLaunchProbeError(launch[1])
+		}
+		if managed {
 			// The trusted adapter emits one fixed reason. Never surface stdout or stderr.
 			switch strings.TrimSpace(string(out)) {
 			case "auth_rejected", "identity_mismatch", "unexpected_status":
@@ -485,6 +503,169 @@ func (e *executor) prepareBrowser(payload any, home string) (M, *browserAuthorit
 
 const browserReadinessInterval = 10 * time.Minute
 
+type browserFileStamp struct {
+	identity ident
+	size     int64
+	modified time.Time
+}
+
+func browserRuntimeStamp(path string) browserFileStamp {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return browserFileStamp{}
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return browserFileStamp{}
+	}
+	return browserFileStamp{ident{uint64(stat.Dev), uint64(stat.Ino)}, info.Size(), info.ModTime()}
+}
+
+type localBrowserRuntime struct {
+	module     string
+	executable string
+	binding    string
+	bindingOK  bool
+	node       string
+	path       string
+	files      [3]browserFileStamp
+}
+
+type localBrowserHealth struct {
+	sync.Mutex
+	runtime localBrowserRuntime
+	last    time.Time
+	err     error
+	attempt *localBrowserAttempt
+	stopped bool
+}
+
+type localBrowserAttempt struct {
+	done   chan struct{}
+	cancel context.CancelFunc
+}
+
+// cancelSample invalidates the cached evidence and asks the running attempt to retire.
+// The slot stays occupied until its process group is reaped.
+func (h *localBrowserHealth) cancelSample() {
+	h.runtime, h.last, h.err = localBrowserRuntime{}, time.Time{}, nil
+	if h.attempt != nil {
+		h.attempt.cancel()
+	}
+}
+
+func (e *executor) stopLocalBrowserProbe() {
+	h := &e.browserLaunch
+	h.Lock()
+	h.stopped = true
+	h.cancelSample()
+	attempt := h.attempt
+	h.Unlock()
+	if attempt != nil {
+		<-attempt.done
+	}
+}
+
+// localBrowserProofFresh is safe on the poll path: it reads only sampled state.
+func (e *executor) localBrowserProofFresh() bool {
+	h := &e.browserLaunch
+	h.Lock()
+	defer h.Unlock()
+	return e.baseCtx().Err() == nil && h.runtime.bindingOK && h.ready()
+}
+
+func (h *localBrowserHealth) ready() bool {
+	return !h.last.IsZero() && time.Since(h.last) < browserReadinessInterval+probeWait && h.err == nil
+}
+
+func (e *executor) browserCapabilityReady(productionReady bool) bool {
+	runtime := configuredLocalBrowser()
+	_, reason := e.sampleLocalBrowser(runtime, runtime.bindingOK && !productionReady)
+	return e.baseCtx().Err() == nil && (productionReady && runtime.node != "" || runtime.bindingOK && reason == "")
+}
+
+func configuredLocalBrowser() localBrowserRuntime {
+	module, executable := os.Getenv("FLEET_PLAYWRIGHT_MODULE"), os.Getenv("FLEET_BROWSER_EXECUTABLE")
+	node, err := exec.LookPath("node")
+	if err != nil {
+		return localBrowserRuntime{}
+	}
+	files := [3]browserFileStamp{browserRuntimeStamp(module), browserRuntimeStamp(executable), browserRuntimeStamp(node)}
+	for _, stamp := range files {
+		if stamp == (browserFileStamp{}) {
+			return localBrowserRuntime{}
+		}
+	}
+	binding := os.Getenv("FLEET_BROWSER_BINDINGS")
+	return localBrowserRuntime{module: module, executable: executable, binding: binding, bindingOK: private(binding) == nil,
+		node: node, path: os.Getenv("PATH"), files: files}
+}
+
+// sampleLocalBrowser shares one physical probe. awaiting distinguishes pending work
+// from a completed readiness reason. A runtime sample conveys no site authority.
+func (e *executor) sampleLocalBrowser(runtime localBrowserRuntime, start bool) (awaiting bool, reason string) {
+	return sampleBrowserProof(e.baseCtx(), &e.browserLaunch, runtime, start, time.Time{})
+}
+
+// An explicit command accepts only an attempt completed since its acceptance.
+// It shares a pending attempt and does not change the passive refresh cadence.
+func sampleBrowserProof(hostCtx context.Context, h *localBrowserHealth, runtime localBrowserRuntime, start bool, freshAfter time.Time) (awaiting bool, reason string) {
+	h.Lock()
+	defer h.Unlock()
+	if h.stopped || hostCtx.Err() != nil || runtime.node == "" {
+		h.cancelSample()
+		return false, "browser-runtime-unready"
+	}
+	if h.runtime != runtime {
+		h.cancelSample()
+		h.runtime = runtime
+	}
+	stale := h.last.Before(freshAfter)
+	if start && h.attempt == nil && (stale || time.Since(h.last) >= browserReadinessInterval) {
+		ctx, cancel := context.WithCancel(hostCtx)
+		attempt := &localBrowserAttempt{done: make(chan struct{}), cancel: cancel}
+		h.attempt = attempt
+		errtrack.Go("browser.local.check", func() {
+			defer cancel()
+			err := probeLocalBrowser(ctx, runtime)
+			if ctx.Err() == nil && configuredLocalBrowser() != runtime {
+				cancel() // The result belongs to an incarnation that is no longer installed.
+			}
+			h.finish(ctx, attempt, err)
+		})
+	}
+	if !stale && !h.last.IsZero() && time.Since(h.last) < browserReadinessInterval+probeWait {
+		if h.err != nil {
+			return false, h.err.Error() // probeLocalBrowser emits fixed, sanitized reasons.
+		}
+		return false, ""
+	}
+	return true, "browser-runtime-unready"
+}
+
+func (h *localBrowserHealth) finish(ctx context.Context, attempt *localBrowserAttempt, err error) {
+	h.Lock()
+	defer h.Unlock()
+	if ctx.Err() == nil {
+		h.last, h.err = time.Now(), err
+	}
+	h.attempt = nil
+	close(attempt.done)
+}
+
+func probeLocalBrowser(ctx context.Context, runtime localBrowserRuntime) error {
+	home, err := os.MkdirTemp("", "fleet-browser-runtime-check-")
+	if err != nil {
+		return errors.New("browser-check-failed")
+	}
+	defer os.RemoveAll(home)
+	cfg := M{"module": runtime.module, "executable": runtime.executable, "previewOrigins": []any{}, "timeoutMs": probeWait.Milliseconds()}
+	cmd := browserNodeCommand(runtime.node, cfg, home, true)
+	// Runtime capability must never be evidence for a project grant or a managed generation.
+	cmd.Env = []string{"PATH=" + runtime.path, "HOME=" + home, "TMPDIR=" + os.TempDir()}
+	return browserProbeCommand(ctx, cmd, false)
+}
+
 type productionBrowserHealth struct {
 	sync.Mutex
 	last   time.Time
@@ -538,7 +719,11 @@ func (e *executor) probeProductionBrowser() (bool, string) {
 		return false, "Production browser probe could not prepare an isolated home"
 	}
 	defer os.RemoveAll(home)
-	if browserProbe(authority.Config, home, authority) != nil {
+	if err := browserProbe(authority.Config, home, authority); err != nil {
+		var launch browserLaunchProbeError
+		if errors.As(err, &launch) {
+			return false, "Production browser launch failed: " + string(launch)
+		}
 		return false, "Production browser failed the site-agents identity check"
 	}
 	return true, ""

@@ -81,9 +81,17 @@ type forgeContext struct {
 	mergeProbeDeadline   time.Time
 	privateWorkdir       string
 	privateHead          string
-	// prepare: the run preparation's context. Its deadline bounds the repository probe and its retry; its cancellation
-	// ends the retry pause and starts no new attempt. nil leaves the probe bounded by probeWait alone.
-	prepare context.Context
+	// prepare bounds the repository probe retry. An explicit readiness observation
+	// also owns cancellation during each read-only subprocess, including auth.
+	prepare     context.Context
+	observation context.Context
+}
+
+func (ctx forgeContext) observationContext() context.Context {
+	if ctx.observation != nil {
+		return ctx.observation
+	}
+	return context.Background()
 }
 
 func resolveGlabStore(store string) string {
@@ -257,7 +265,7 @@ func forgeCredential(ctx forgeContext, provider, host string) string {
 	if wait <= 0 {
 		return ""
 	}
-	token, err := boundedOutput(credential, wait)
+	token, err := boundedOutputContext(ctx.observationContext(), credential, wait)
 	if err != nil {
 		return ""
 	}
@@ -596,12 +604,16 @@ func forgeRun(cmd *exec.Cmd) ([]byte, string, error) {
 }
 
 func forgeRunFor(cmd *exec.Cmd, wait time.Duration) ([]byte, string, error) {
+	return forgeRunContext(context.Background(), cmd, wait)
+}
+
+func forgeRunContext(ctx context.Context, cmd *exec.Cmd, wait time.Duration) ([]byte, string, error) {
 	if wait <= 0 {
 		return nil, "", errors.New("forge observation deadline reached")
 	}
 	var se bytes.Buffer
 	cmd.Stderr = &se
-	b, err := boundedOutput(cmd, wait)
+	b, err := boundedOutputContext(ctx, cmd, wait)
 	return b, se.String(), err
 }
 
@@ -631,7 +643,10 @@ func repositoryProbe(ctx forgeContext, name string, args ...string) ([]byte, err
 		var stderr tailBuf // capped: a noisy probe cannot grow the executor's memory
 		cmd := forgeCommand(ctx, name, args...)
 		cmd.Stderr = &stderr
-		out, err := boundedOutput(cmd, wait)
+		out, err := boundedOutputContext(ctx.observationContext(), cmd, wait)
+		if ctx.observation != nil && ctx.observation.Err() != nil {
+			return nil, ctx.observation.Err()
+		}
 		if err == nil {
 			return out, nil
 		}
@@ -838,7 +853,7 @@ func (a githubAdapter) repoArg(ctx forgeContext) string {
 }
 
 func (a githubAdapter) verifyActorAndPush(ctx forgeContext) (string, error) {
-	userBytes, err := boundedOutput(forgeCommand(ctx, "gh", "api", "--hostname", a.ghHost(), "user"), probeWait)
+	userBytes, err := boundedOutputContext(ctx.observationContext(), forgeCommand(ctx, "gh", "api", "--hostname", a.ghHost(), "user"), ctx.forgeProbeWait())
 	if err != nil {
 		return "", errors.New("forge-actor-auth-unready")
 	}
@@ -1227,7 +1242,7 @@ func (a gitlabAdapter) projPath(ctx forgeContext) string {
 }
 
 func (a gitlabAdapter) verifyActorAndPush(ctx forgeContext) (string, error) {
-	userBytes, err := boundedOutput(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "user"), probeWait)
+	userBytes, err := boundedOutputContext(ctx.observationContext(), forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "user"), ctx.forgeProbeWait())
 	if err != nil {
 		return "", errors.New("forge-actor-auth-unready")
 	}
@@ -2701,6 +2716,10 @@ func forgeReadiness(remote string) string {
 }
 
 func publishingReadiness(prepare context.Context, remote, forgeHint, hostHint string) string {
+	return publishingReadinessContext(prepare, nil, remote, forgeHint, hostHint)
+}
+
+func publishingReadinessContext(prepare, observation context.Context, remote, forgeHint, hostHint string) string {
 	ref, ok := contract.ParseRepoRemote(remote, forgeHint, hostHint)
 	if !ok || !forgeRepoGrantedRef(ref) {
 		return "forge-repository-not-granted"
@@ -2712,7 +2731,11 @@ func publishingReadiness(prepare context.Context, remote, forgeHint, hostHint st
 			}
 			return ""
 		}
-		if v := appProbe(5 * time.Second); !v.Ready {
+		parent := observation
+		if parent == nil {
+			parent = context.Background()
+		}
+		if v := appProbeContext(parent, 5*time.Second); !v.Ready {
 			return firstStr(v.Reason, "repository-app-publisher-unready")
 		}
 		return ""
@@ -2729,6 +2752,7 @@ func publishingReadiness(prepare context.Context, remote, forgeHint, hostHint st
 		CredentialHome: os.Getenv("HOME"),
 		Workdir:        os.TempDir(),
 		prepare:        prepare,
+		observation:    observation,
 	}
 	if !ctx.hasCredentialStore(ref.Provider) {
 		return "forge-credential-store-missing"
