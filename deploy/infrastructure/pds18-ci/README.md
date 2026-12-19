@@ -1,6 +1,6 @@
 # PDS18 warm runner pool
 
-One persistent Ubuntu 24.04 KVM guest, 12 vCPU / 8 GiB / 160 GiB disk, four GitHub runners sharing one warm cache tree. It runs the release build and, after CI admission and enablement, the `go` and `app` jobs for pushes to `main` ([checks per change](../../../docs/designs/fleet-delivery-pipeline.md#checks-per-change)). This is **not** an ephemeral or fork-safe runner. No Fleet production mounts, credentials, sockets or host root access enter the guest.
+One persistent Ubuntu 24.04 KVM guest, 12 vCPU / 8 GiB / 160 GiB disk, four GitHub runners sharing one warm cache tree. It runs the release build and, after CI admission and enablement, the `app` job for pushes to `main` ([checks per change](../../../docs/designs/fleet-delivery-pipeline.md#checks-per-change)). This is **not** an ephemeral or fork-safe runner. No Fleet production mounts, credentials, sockets or host root access enter the guest.
 
 ## Trust
 
@@ -8,13 +8,15 @@ The pool runs code that reached `main`: a reviewed pull request with the `code-r
 
 ## Admission
 
-Organization runner group `fleet-pds18-trusted-main` (id 6) admits only repository `taskqorg/fleet` and jobs defined in the selected workflows at `refs/heads/main`. The release `build` job asks for the pool only on `refs/heads/main` and runs hosted otherwise. Keep `taskqorg/fleet/.github/workflows/release.yml@refs/heads/main`. To enable warm CI, add `taskqorg/fleet/.github/workflows/ci.yml@refs/heads/main` to the same allowlist, read back the selection and confirm the pool is online, then set the repository Actions variable `FLEET_CI_PDS18=true`. Verify both required jobs ran on the pool on the next push to `main`. Clear the variable to route subsequent CI runs back to hosted runners.
+Organization runner group `fleet-pds18-trusted-main` (id 6) admits only repository `taskqorg/fleet` and jobs defined in the selected workflows at `refs/heads/main`. The release `build` job asks for the pool only on `refs/heads/main` and runs hosted otherwise. Keep `taskqorg/fleet/.github/workflows/release.yml@refs/heads/main`. To enable warm CI, add `taskqorg/fleet/.github/workflows/ci.yml@refs/heads/main` to the same allowlist, read back the selection and confirm the pool is online, then set the repository Actions variable `FLEET_CI_PDS18=true`. Verify that `app` ran on the pool on the next push to `main`. Clear the variable to route subsequent `app` jobs back to hosted runners.
 
 Labels and `if` conditions are routing, not the security boundary. Never enable public access on Default or reuse another provider's group.
 
 ## Routing and fallback
 
-`release.yml` `build` names the pool's labels on `main`; it waits for a free slot. When the pool is down, dispatch the release with the job on hosted runners through a reviewed change of `runs-on`. With warm CI enabled, its `go` and `app` jobs on pushes to `main` also wait for a free slot. They use the guest's Go caches and each slot's pnpm store.
+`release.yml` `build` names the pool's labels on `main`; it waits for a free slot. When the pool is down, dispatch the release with the job on hosted runners through a reviewed change of `runs-on`. With warm CI enabled, the `app` job for a push to `main` also waits for a free slot and uses the guest's Go caches and the slot's pnpm store.
+
+The required `go` job runs hosted. To route it back to the pool, use a reviewed workflow change after the guest completes the full Go, smoke and UI gate within the current limits under representative load.
 
 ## Provision
 
@@ -47,7 +49,7 @@ logind keeps users' IPC: `RemoveIPC=no` in `/etc/systemd/logind.conf.d/50-fleet-
 
 The guest disk is a qcow2 overlay that grows as the guest writes. The drive has `discard=unmap,detect-zeroes=unmap`, so blocks the guest frees go back to the host when the guest trims them; the guest's weekly `fstrim.timer` does that. Without it the image only grows: on 2026-12-02 it held 152 GiB on the host for 56 GiB used in the guest, and one `fstrim -av` after enabling discard brought it to 55 GiB. To reclaim at once, run `sudo fstrim -av` in the guest.
 
-The Go build cache stays at `/srv/ci-cache/go-build` on the guest root filesystem. Every hour, `fleet-ci-cache-prune.timer` checks allocated space. Above 40 GiB, the service evicts files in access-time order until usage falls below 30 GiB, then runs `fstrim` on the guest root. An interrupted prune resumes toward 30 GiB and retries trimming on the next hourly run. The cache path is a strict-atime self-bind mount so reads and executable use by any slot UID update recency. The self-hosted CI `go` and `app` jobs and release `build` job clear the same populated cache when the filesystem has less than 25 GiB available. The guard logs the clear before the build.
+The Go build cache stays at `/srv/ci-cache/go-build` on the guest root filesystem. Every hour, `fleet-ci-cache-prune.timer` checks allocated space. Above 40 GiB, the service evicts files in access-time order until usage falls below 30 GiB, then runs `fstrim` on the guest root. An interrupted prune resumes toward 30 GiB and retries trimming on the next hourly run. The cache path is a strict-atime self-bind mount so reads and executable use by any slot UID update recency. The self-hosted CI `app` job and release `build` job clear the same populated cache when the filesystem has less than 25 GiB available. The guard logs the clear before the build.
 
 The helper protects active builds with a shared lock. Hourly pruning tries both the entry gate and the exclusive cache lock without blocking every five seconds for up to 15 minutes. It releases the entry gate between attempts so more builds can start. If that window expires, available space falls below 25 GiB, or a prune is unfinished, cleanup keeps the entry gate while it waits for existing builds to finish. The build-time low-space guard uses priority from the start. The pruner measures allocated cache size and evicts entries only after acquiring the exclusive lock. A lease left by an interrupted command fences deletion until the slot is drained and its processes are gone. The helper keeps Go's older age-based trim from running during a protected build. Go rebuilds evicted entries on subsequent misses.
 
