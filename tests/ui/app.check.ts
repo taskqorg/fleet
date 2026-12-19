@@ -57,7 +57,10 @@ seed.bulk(() => {
     if (i % 7 === 0) { seed.execution({ id: 'run-' + i, kind: 'agent_run', taskId: id, projectId: p, hostId: ['pds18', 'mac', 'windows'][i % 3], harness: ['codex', 'claude', 'antigravity'][i % 3], state: 'running' }); if (!running) running = id; }
     if (i === 3) { waiting = id; seed.question({ kind: 'acceptance', taskId: id, text: 'Accept this result?', options: ['accepted', 'rejected'] }); }
   }
-  for (let i = 0; i < 4; i++) { seed.question({ kind: 'operator_decision', text: 'Pick a release slot ' + i, options: ['today', 'tomorrow'] }); }
+  // The Questions inbox counts owner-action and owner-decision fixtures.
+  for (let i = 0; i < 4; i++) {
+    seed.question({ kind: 'operator_decision', class: 'owner_decision', text: 'Pick a release slot ' + i, options: ['today', 'tomorrow'] });
+  }
   for (const [id, platform, ago] of [['pds18', 'linux', 2000], ['mac', 'darwin', 120000], ['windows', 'win32', 5000]] as const) seed.put('host-observation', { id, platform, lastSeenAt: Date.now() - ago, capabilities: ['codex'] });
   seed.put('session', { id: 'sess-1', createdAt: Date.now() - 600000, agentConfig: { id: 'baseline', harness: 'codex' } });
   seed.execution({ id: 'sx-1', kind: 'agent_run', sessionId: 'sess-1', hostId: 'pds18', harness: 'codex', state: 'succeeded' });
@@ -106,7 +109,7 @@ try {
   await questionsLink.focus();
   let newQuestion = '';
   seed.bulk(() => {
-    newQuestion = seed.question({ kind: 'operator_decision', text: 'Check the navigation badge' });
+    newQuestion = seed.question({ kind: 'operator_decision', class: 'owner_decision', text: 'Check the navigation badge' });
     seed.sql(`UPDATE question SET project_id='cs' WHERE id=${lit(newQuestion)}`);
   });
   await page.locator('.rail [data-id=questions] .nav-count[aria-label^="1 open in focus,"]').waitFor({ timeout: 12_000 });
