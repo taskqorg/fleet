@@ -355,6 +355,8 @@ Fleet owns closure for linked issues. Task acceptance and the final YouTrack not
 
 Pass a `requestId` of up to 200 characters once per intended task. The same directing identity can retry the same body after a timeout, cut reply or 5xx. A replay reads the original task in the caller's current scope and returns `created: false`. Reusing the ID with a different body returns 409 with “Request identity conflict” and the original task code. A new task returns `created: true`. Omit the ID to create without retry protection.
 
+A rollback coordinator that cannot apply an explicit `repositoryId` refuses a new request before creating a task or contacting YouTrack. An exact retry with a committed receipt still returns the original task. Requests that omit the selection keep the normal default-repository behavior.
+
 A `youtrackIssue` already linked to an open task the caller can see returns that task with `created: false`. If its task is closed or outside the caller's scope, the 409 names the task code.
 
 If a prerequisite ID in `dependsOn` or `replaceDependencyId` is missing, Fleet returns 404 with “Prerequisite task not found” and rolls back the entire create or update.

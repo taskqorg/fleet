@@ -1849,7 +1849,8 @@ CREATE TABLE task (
   "acceptance_evidence" jsonb,
   "hold_reason" text,
   "not_before" timestamp with time zone,
-  "requirement_rows" jsonb
+  "requirement_rows" jsonb,
+  "repository_id" text
 );
 CREATE TABLE task_create_request (
   "requested_by" text NOT NULL,

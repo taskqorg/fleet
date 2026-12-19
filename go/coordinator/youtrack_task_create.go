@@ -34,6 +34,9 @@ func prepareTaskYoutrackOp(q *Request, rc *toolReceipt) error {
 					return struct{}{}, err
 				}
 			}
+			if _, selected := r.Rest["repositoryId"]; selected {
+				return struct{}{}, fail(409, taskCreateRepositoryVersionWait)
+			}
 			ref = deref(r.YoutrackIssue)
 			var err error
 			bindings, err = taskYoutrackBindings(q, r, ref)

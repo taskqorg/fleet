@@ -801,3 +801,10 @@ SELECT EXISTS (
 
 -- name: TaskSetRequirementRows :exec
 UPDATE task SET requirement_rows = @rows::jsonb WHERE id = @id;
+
+-- name: TaskHasStoredRepositoryPin :one
+-- This coordinator holds new writers for persisted pins until checkout-origin activation.
+SELECT EXISTS (
+  SELECT 1 FROM task t WHERE t.id = sqlc.arg(task_id)::text AND t.project_id = sqlc.arg(project_id)::text
+    AND t.tombstoned_at IS NULL AND t.repository_id <> ''
+)::boolean;

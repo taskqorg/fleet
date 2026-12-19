@@ -1767,6 +1767,16 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewTaskID: reviewTaskID, ReviewRecovery: recovery}
 	s.StartBaseBranch, s.StartRepo = startBase, firstString(reviewRepo, startRepo)
+	if s.StartRepo == "" && taskID != "" && pid != "" && access == "write" &&
+		!design && !reviewSession && !machineReview && role != "reviewer" {
+		pinned, err := q.db().TaskHasStoredRepositoryPin(q.ctx(), db.TaskHasStoredRepositoryPinParams{TaskID: taskID, ProjectID: pid})
+		if err != nil {
+			return none, err
+		}
+		if pinned {
+			return none, fail(409, checkoutOriginPlacementWait)
+		}
+	}
 	if roleMapped != "" && agentView[agentProfile](profile).ID == roleMapped {
 		s.RoleProfile = roleMapped
 	}
