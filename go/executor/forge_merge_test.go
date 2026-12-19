@@ -407,7 +407,7 @@ esac
 }
 
 // A merge preflight whose acknowledgment has not settled must stop before the provider call and name the cause;
-// a retry of the same request and head waits on the journalled row, so one admission reaches the provider once.
+// a retry of the same request and head waits for its new journalled row, so one admission reaches the provider once.
 func TestMergePreflightTimeoutThenReconciledRetry(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
@@ -466,6 +466,36 @@ esac
 	if n := count(db, "outbox"); n != 1 {
 		t.Fatalf("first attempt journalled %d rows", n)
 	}
+	pendingMergeScopeKey := func() string {
+		var count int
+		var body string
+		if err := db.QueryRow("SELECT count(*), coalesce(max(body), '') FROM outbox WHERE route=?",
+			contract.RoutePublishingRecord.Path).Scan(&count, &body); err != nil {
+			t.Fatalf("read pending merge preflight: %v", err)
+		}
+		if count == 0 {
+			return ""
+		}
+		if count != 1 {
+			t.Fatalf("expected one pending publishing record, got %d", count)
+		}
+		var record contract.PublishingHostRecord
+		if err := json.Unmarshal([]byte(body), &record); err != nil {
+			t.Fatalf("decode pending merge preflight: %v", err)
+		}
+		if str0(record.Action) != contract.ForgeMergeScopeCheck || str0(record.CommandId) != ctx.CommandId ||
+			str0(record.RequestId) != *args.RequestId || str0(record.ProjectId) != ctx.ProjectId ||
+			record.Provider != ctx.Provider || record.Host != ctx.Host || record.Repo != ctx.Repo ||
+			record.Number != int64(ctx.Number) || record.Branch != ctx.Branch ||
+			str0(record.BaseBranch) != ctx.Base || record.HeadSha != head || str0(record.AgentToolKey) == "" {
+			t.Fatalf("unexpected pending merge preflight: %+v", record)
+		}
+		return *record.AgentToolKey
+	}
+	firstKey := pendingMergeScopeKey()
+	if firstKey == "" {
+		t.Fatal("first attempt did not journal a merge preflight")
+	}
 
 	mergeScopeAckWaitSeconds = 20
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -474,11 +504,27 @@ esac
 	}))
 	defer srv.Close()
 	done := make(chan error, 1)
+	retryExited := make(chan struct{})
 	go func() {
+		defer close(retryExited)
 		_, err := executePublishingAction(ctx, "request_merge", args)
 		done <- err
 	}()
-	time.Sleep(300 * time.Millisecond)
+	defer func() { <-retryExited }()
+	// The old request can still be the only row while the retry reads the provider.
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(time.Duration(mergeScopeAckWaitSeconds) * time.Second)
+	defer deadline.Stop()
+	for key := pendingMergeScopeKey(); key == "" || key == firstKey; key = pendingMergeScopeKey() {
+		select {
+		case err := <-done:
+			t.Fatalf("retry completed before journalling a new merge preflight: %v", err)
+		case <-deadline.C:
+			t.Fatal("retry did not journal a new merge preflight")
+		case <-ticker.C:
+		}
+	}
 	if n := count(db, "outbox"); n != 1 {
 		t.Fatalf("retry queued a second acknowledgment: %d rows", n)
 	}
