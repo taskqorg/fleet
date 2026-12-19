@@ -155,6 +155,9 @@ type deliveryRecoveryObservation struct {
 	branchPresent          bool
 	branchErr              error
 	running, queued        bool
+	requiredCIComplete     bool
+	requiredCIObserved     bool
+	missingCI              *deliveryCIAlert
 	check, firstLine       string
 	checkURL               string
 	failedJob              deliveryFailedCIJob
@@ -202,6 +205,8 @@ func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
 		return deliveryRecoveryWork{code: deliveryCheckFailed, evidence: o.failedCheckEvidence()}
 	case o.running || o.queued:
 		return deliveryRecoveryWork{}
+	case o.missingCI != nil:
+		return deliveryRecoveryWork{code: deliveryCheckFailed, evidence: o.missingCI.Check + ". Details: " + o.missingCI.URL}
 	case !reviewed:
 		return deliveryRecoveryWork{code: deliveryReview, evidence: "Arrange exact-head review through the project's review route and record the verified result"}
 	default:
@@ -228,6 +233,9 @@ func (o deliveryRecoveryObservation) fingerprint(code deliveryRecoveryCode) stri
 		}
 		if o.failedJob.id > 0 && o.failedJob.run > 0 {
 			return sha256hex(jsonBytes([]any{code, o.head, o.failedJob.run}))
+		}
+		if o.missingCI != nil {
+			return sha256hex(jsonBytes([]string{string(code), o.head, o.missingCI.Check}))
 		}
 		return sha256hex(jsonBytes([]string{string(code), o.check, deliveryFailureVolatile.ReplaceAllString(o.firstLine, "#")}))
 	case deliveryDraft:

@@ -34,7 +34,9 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	w := target.worker
 	o := deliveryRecoveryObservation{}
 	var pr ghPull
+	var pullStartedAt time.Time
 	readAt := context.WithValue(ctx, forgeReadAtKey{}, &o.readAt)
+	readAt = context.WithValue(readAt, forgeStartedAtKey{}, &pullStartedAt)
 	if err := readGitLabDelivery(readAt, read, "pull_get", map[string]string{"number": w.Number}, &pr); err != nil {
 		return o, err
 	}
@@ -83,7 +85,16 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 		// attempt even when a newer manual run reports green for the same job names.
 		fromRuns, runErr := observeFleetWorkflowRecovery(ctx, target, read, o, err)
 		if err != nil || runErr == nil && (fromRuns.cancelledRun.ID > 0 || (len(checked.cancelledChecks) > 0 && fromRuns.running)) {
+			// The fallback can supply a known run, but a failed primary read cannot prove its absence.
+			fromRuns.missingCI = nil
 			checked, err = fromRuns, runErr
+		} else if runErr == nil && fromRuns.missingCI != nil && checked.requiredCIComplete && !checked.requiredCIObserved &&
+			pullStartedAt.After(w.ReadyAt.Time.Add(prCIMissingAfter)) && !o.readAt.Before(pullStartedAt) &&
+			checked.readAt.After(w.ReadyAt.Time.Add(prCIMissingAfter)) {
+			checked.missingCI = fromRuns.missingCI
+			if fromRuns.readAt.Before(checked.readAt) {
+				checked.readAt = fromRuns.readAt
+			}
 		}
 	}
 	if err != nil || checked.check != "" || len(checked.cancelledChecks) > 0 || checked.running {
@@ -105,7 +116,7 @@ func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarg
 					Number          int64
 					State           string
 					HeadRefOid      string
-					MergeQueueEntry *struct{ State string }
+					MergeQueueEntry json.RawMessage
 				}
 			}
 		}
@@ -113,9 +124,14 @@ func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarg
 	}
 	unread := func(reason string) (deliveryRecoveryObservation, error) {
 		log.Printf("delivery recovery %s: merge queue entry unread, kept the REST observation: %s", target.key(), reason)
+		// A complete absence proof also needs the change to be out of the merge queue.
+		o.missingCI = nil
 		return o, nil
 	}
-	if err := readGitLabDelivery(ctx, read, "delivery_merge_queue_entry", map[string]string{"number": target.worker.Number}, &reply); err != nil {
+	var queueAt, queueStartedAt time.Time
+	queueRead := context.WithValue(ctx, forgeReadAtKey{}, &queueAt)
+	queueRead = context.WithValue(queueRead, forgeStartedAtKey{}, &queueStartedAt)
+	if err := readGitLabDelivery(queueRead, read, "delivery_merge_queue_entry", map[string]string{"number": target.worker.Number}, &reply); err != nil {
 		// A deferred or suppressed read too: the REST observation decides this pass, as before the queue read.
 		return unread(err.Error())
 	}
@@ -133,21 +149,42 @@ func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarg
 	case "MERGED":
 		// The queue merged it after the REST read.
 		o.closed, o.merged = true, true
+		o.missingCI = nil
 		return o, nil
 	case "CLOSED":
 		o.closed = true
+		o.missingCI = nil
 		return o, nil
+	}
+	if o.missingCI != nil && (pr.State != "OPEN" || queueAt.IsZero() || queueAt.Before(queueStartedAt) ||
+		!queueStartedAt.After(target.worker.ReadyAt.Time.Add(prCIMissingAfter))) {
+		o.missingCI = nil
 	}
 	if pr.HeadRefOid != o.head {
 		// A push between the REST and GraphQL reads: the next poll reads the new head.
 		log.Printf("delivery recovery %s: head moved from %s to %s between reads, pass deferred", target.key(), o.head, pr.HeadRefOid)
 		return o, &providerPollDeferred{until: time.Now()}
 	}
-	if e := pr.MergeQueueEntry; e != nil {
-		switch e.State {
+	var entry *struct{ State string }
+	if len(pr.MergeQueueEntry) == 0 {
+		o.missingCI = nil
+		return o, nil
+	}
+	if err := json.Unmarshal(pr.MergeQueueEntry, &entry); err != nil {
+		return unread("invalid merge queue entry")
+	}
+	if entry != nil {
+		switch entry.State {
 		case "QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED":
 			o.queued = true
+		case "UNMERGEABLE":
+			// GitHub confirmed the entry is no longer moving toward merge.
+		default:
+			o.missingCI = nil
 		}
+	}
+	if o.missingCI != nil && queueAt.Before(o.readAt) {
+		o.readAt = queueAt
 	}
 	return o, nil
 }
@@ -205,8 +242,10 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		Total *int                  `json:"total_count"`
 		Runs  []deliveryGitHubCheck `json:"check_runs"`
 	}
-	var checksAt time.Time
-	if err := readGitLabDelivery(context.WithValue(ctx, forgeReadAtKey{}, &checksAt), read, "delivery_check_runs",
+	var checksAt, checksStartedAt time.Time
+	checkRead := context.WithValue(ctx, forgeReadAtKey{}, &checksAt)
+	checkRead = context.WithValue(checkRead, forgeStartedAtKey{}, &checksStartedAt)
+	if err := readGitLabDelivery(checkRead, read, "delivery_check_runs",
 		map[string]string{"sha": o.head}, &checks); err != nil {
 		return o, err
 	}
@@ -216,6 +255,8 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 	if !checksAt.IsZero() && checksAt.Before(o.readAt) {
 		o.readAt = checksAt
 	}
+	o.requiredCIComplete = checks.Runs != nil && !checksAt.Before(checksStartedAt) &&
+		!checksAt.IsZero() && checksStartedAt.After(target.worker.ReadyAt.Time.Add(prCIMissingAfter))
 	slices.SortFunc(required, func(a, b deliveryRequiredCheck) int { return strings.Compare(a.Context, b.Context) })
 	var missing []deliveryRequiredCheck
 	var cancelled []deliveryCancelledCheck
@@ -233,6 +274,7 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 			missing = append(missing, name)
 			continue
 		}
+		o.requiredCIObserved = true
 		if latest.Status != "completed" {
 			o.running = true
 			continue
@@ -270,7 +312,7 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		}
 		return o, nil
 	}
-	checked, err := observeGitHubRecoveryStatuses(ctx, read, o, missing)
+	checked, err := observeGitHubRecoveryStatuses(ctx, read, o, missing, target.worker.ReadyAt.Time.Add(prCIMissingAfter))
 	if err == nil && checked.check == "" {
 		checked.cancelledChecks = cancelled
 	}
@@ -356,20 +398,23 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 	return o, nil
 }
 
-func observeGitHubRecoveryStatuses(ctx context.Context, read gitLabDeliveryRead, o deliveryRecoveryObservation, missing []deliveryRequiredCheck) (deliveryRecoveryObservation, error) {
+func observeGitHubRecoveryStatuses(ctx context.Context, read gitLabDeliveryRead, o deliveryRecoveryObservation, missing []deliveryRequiredCheck, threshold time.Time) (deliveryRecoveryObservation, error) {
 	if len(missing) == 0 {
 		return o, nil
 	}
 	// GitHub supports both Checks API runs and classic commit statuses.
 	var statuses struct {
 		SHA      string
+		Total    *int `json:"total_count"`
 		Statuses []struct {
 			Context, State, Description string
 			URL                         string `json:"target_url"`
 		}
 	}
-	var statusAt time.Time
-	if err := readGitLabDelivery(context.WithValue(ctx, forgeReadAtKey{}, &statusAt), read, "commit_status",
+	var statusAt, statusStartedAt time.Time
+	statusRead := context.WithValue(ctx, forgeReadAtKey{}, &statusAt)
+	statusRead = context.WithValue(statusRead, forgeStartedAtKey{}, &statusStartedAt)
+	if err := readGitLabDelivery(statusRead, read, "commit_status",
 		map[string]string{"ref": o.head}, &statuses); err != nil {
 		return o, err
 	}
@@ -379,11 +424,15 @@ func observeGitHubRecoveryStatuses(ctx context.Context, read gitLabDeliveryRead,
 	if !statusAt.IsZero() && statusAt.Before(o.readAt) {
 		o.readAt = statusAt
 	}
+	o.requiredCIComplete = o.requiredCIComplete && statuses.Total != nil && statuses.Statuses != nil &&
+		*statuses.Total == len(statuses.Statuses) && !statusAt.IsZero() && !statusAt.Before(statusStartedAt) &&
+		statusStartedAt.After(threshold)
 	for _, required := range missing {
 		for _, status := range statuses.Statuses {
 			if status.Context != required.Context {
 				continue
 			}
+			o.requiredCIObserved = true
 			switch status.State {
 			case "pending":
 				o.running = true
@@ -402,13 +451,17 @@ func observeGitHubRecoveryStatuses(ctx context.Context, read gitLabDeliveryRead,
 // Actions access and lacks Checks API access.
 func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead, o deliveryRecoveryObservation, checksErr error) (deliveryRecoveryObservation, error) {
 	var latest ghRun
+	emptySince := o.readAt
+	completeEmpty := !emptySince.IsZero()
 	for _, event := range []string{"pull_request", "workflow_dispatch"} {
 		var runs struct {
 			Total *int    `json:"total_count"`
 			Runs  []ghRun `json:"workflow_runs"`
 		}
-		var at time.Time
-		if err := readGitLabDelivery(context.WithValue(ctx, forgeReadAtKey{}, &at), read, "workflow_runs_sha",
+		var at, startedAt time.Time
+		readAt := context.WithValue(ctx, forgeReadAtKey{}, &at)
+		readAt = context.WithValue(readAt, forgeStartedAtKey{}, &startedAt)
+		if err := readGitLabDelivery(readAt, read, "workflow_runs_sha",
 			map[string]string{"workflow": deliveryWorkflow, "event": event, "sha": o.head}, &runs); err != nil {
 			return o, errors.Join(checksErr, err)
 		}
@@ -417,6 +470,11 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 		}
 		if !at.IsZero() && at.Before(o.readAt) {
 			o.readAt = at
+		}
+		completeEmpty = completeEmpty && runs.Runs != nil && *runs.Total == 0 &&
+			!startedAt.IsZero() && !at.IsZero() && !at.Before(startedAt)
+		if startedAt.Before(emptySince) {
+			emptySince = startedAt
 		}
 		for _, run := range runs.Runs {
 			if run.HeadSHA == o.head && run.Branch == target.worker.Branch && run.Event == event &&
@@ -429,31 +487,36 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 			break
 		}
 	}
-	if latest.ID != 0 {
-		var jobs struct{ Jobs []deliveryCIJob }
-		if err := readGitLabDelivery(ctx, read, "run_jobs", map[string]string{"run_id": strconv.FormatInt(latest.ID, 10)}, &jobs); err != nil {
-			return o, errors.Join(checksErr, err)
+	number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
+	pr := ghPull{Number: number}
+	pr.Head.SHA, pr.Head.Repo.FullName, pr.Base.Ref = o.head, target.ref.Slug, target.worker.BaseBranch
+	if latest.ID == 0 {
+		w := target.worker
+		if completeEmpty && deref(w.ProjectID) == "fleet" && w.ReadyObserved && w.ReadyAt.Valid && w.Head == o.head {
+			o.missingCI = deliveryCIObservation(pr, w.ReadyAt.Time, emptySince, ghRun{}, nil)
 		}
-		number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
-		pr := ghPull{Number: number}
-		pr.Head.SHA, pr.Head.Repo.FullName, pr.Base.Ref = o.head, githubPublicRepo, target.worker.BaseBranch
-		if latest.Status == "completed" && (latest.Conclusion == "cancelled" || latest.Conclusion == "failure") {
-			for _, job := range jobs.Jobs {
-				if matchesCompletedRequiredCIJob(o.head, latest, job) && job.Conclusion == "cancelled" {
-					url := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, latest.ID, job.ID)
-					o.cancelledChecks = append(o.cancelledChecks, deliveryCancelledCheck{job.Name, url})
-					if latest.Event == "pull_request" {
-						o.cancelledRun = latest
-					}
+		return o, nil
+	}
+	var jobs struct{ Jobs []deliveryCIJob }
+	if err := readGitLabDelivery(ctx, read, "run_jobs", map[string]string{"run_id": strconv.FormatInt(latest.ID, 10)}, &jobs); err != nil {
+		return o, errors.Join(checksErr, err)
+	}
+	if latest.Status == "completed" && (latest.Conclusion == "cancelled" || latest.Conclusion == "failure") {
+		for _, job := range jobs.Jobs {
+			if matchesCompletedRequiredCIJob(o.head, latest, job) && job.Conclusion == "cancelled" {
+				url := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, latest.ID, job.ID)
+				o.cancelledChecks = append(o.cancelledChecks, deliveryCancelledCheck{job.Name, url})
+				if latest.Event == "pull_request" {
+					o.cancelledRun = latest
 				}
 			}
 		}
-		if fail := deliveryCIObservation(pr, target.worker.ReadyAt, o.readAt, latest, jobs.Jobs); fail != nil {
-			o.check, o.checkURL = fail.Check, fail.URL
-			o.failedJob = fail.Job
-		}
-		o.running = latest.Status != "completed"
 	}
+	if fail := deliveryCIObservation(pr, target.worker.ReadyAt.Time, o.readAt, latest, jobs.Jobs); fail != nil {
+		o.check, o.checkURL = fail.Check, fail.URL
+		o.failedJob = fail.Job
+	}
+	o.running = latest.Status != "completed"
 	return o, nil
 }
 

@@ -1,6 +1,9 @@
 -- name: DeliveryCIWorkers :many
 -- Bind open, un-abandoned closed, abandoned, and merged changes to the task that owns their managed publishing receipt.
-SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state,
+SELECT latest.number, latest.branch, latest.head, latest.base_branch, latest.project_id,
+ latest.task_id, latest.session_id, latest.execution_id,
+ coalesce(readiness.ready_at, latest.observed_at)::timestamptz AS ready_at,
+ (readiness.ready_at IS NOT NULL)::boolean AS ready_observed, latest.state::text AS state,
  EXISTS (
   SELECT 1 FROM audit_log d
   WHERE d.target = 'task:' || latest.task_id
@@ -12,7 +15,7 @@ FROM (
 SELECT DISTINCT ON (a.project_id, a.value->>'number')
  (a.value->>'number')::text AS number, coalesce(a.value->>'branch', '')::text AS branch,
  coalesce(a.value->>'headSha', '')::text AS head, coalesce(a.value->>'baseBranch', '')::text AS base_branch,
- a.project_id, e.task_id, e.session_id, e.id AS execution_id, a.at AS ready_at,
+ a.project_id, e.task_id, e.session_id, e.id AS execution_id, a.at AS observed_at, a.seq,
  lower(a.value->>'state') AS state
 FROM audit_log a
 JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
@@ -27,7 +30,33 @@ WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
 ORDER BY a.project_id, a.value->>'number', a.seq DESC
-) latest WHERE state IN ('open', 'opened', 'closed', 'merged');
+) latest
+LEFT JOIN LATERAL (
+ SELECT min(receipts.at) AS ready_at
+ FROM (
+  SELECT h.at, h.seq,
+   h.field IN ('status', 'mark_ready', 'request_merge')
+    AND lower(h.value->>'state') = 'open' AND h.value->>'isDraft' = 'false'
+    AND h.value #> '{result,isDraft}' = 'false'::jsonb AS ready,
+   max(h.seq) FILTER (WHERE h.value->>'headSha' IS DISTINCT FROM latest.head
+     OR h.value->>'branch' IS DISTINCT FROM latest.branch
+     OR h.value->>'baseBranch' IS DISTINCT FROM latest.base_branch
+     OR h.value->>'isDraft' = 'true'
+     OR lower(h.value->>'state') IN ('closed', 'merged')) OVER () AS boundary
+  -- This lookup uses the per-project publishing identity, not the repository-wide history.
+  FROM audit_log h
+  WHERE latest.project_id = 'fleet' AND sqlc.arg(provider)::text = 'github'
+   AND latest.state = 'open' AND latest.base_branch = 'main'
+   AND h.project_id = latest.project_id AND h.publishing_target = lower('publishing:' || sqlc.arg(repo)::text)
+   AND h.publishing_number = latest.number AND h.seq <= latest.seq
+   AND h.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+   AND h.value->>'provider' = sqlc.arg(provider)::text AND h.value->>'host' = sqlc.arg(host)::text
+   AND coalesce(h.value->>'error', '') = ''
+   AND coalesce(h.value->>'state', '') <> ''
+ ) receipts
+ WHERE receipts.ready AND (receipts.boundary IS NULL OR receipts.seq > receipts.boundary)
+) readiness ON true
+WHERE latest.state IN ('open', 'opened', 'closed', 'merged');
 
 -- name: GitLabFailedCIRecoveryAdmitted :one
 -- Compare the GitLab change identity without changing stored recovery keys or provider-facing slugs.
