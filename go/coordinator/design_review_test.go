@@ -269,7 +269,7 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 		if command.SessionID != builderSession || deref(p.NativeSessionId) != native {
 			t.Fatalf("writer start did not resume the native session: %+v", command)
 		}
-		if len(p.Inputs) != 3 || p.Inputs[0] != ordinary || !strings.HasPrefix(deref(p.Text), requestText) ||
+		if len(p.Inputs) != 3 || p.Inputs[0] != ordinary || !strings.Contains(deref(p.Text), requestText) ||
 			p.Inputs[1].ArtifactId != r.Options[0].SourceArtifactId || p.Inputs[2].ArtifactId != c.RecipeArtifactId {
 			t.Fatalf("writer start did not carry the expected inputs and request: %+v", p.Inputs)
 		}

@@ -633,6 +633,17 @@ func (q *Queries) DispHarnessVersion(ctx context.Context, arg DispHarnessVersion
 	return err
 }
 
+const dispHasStartCommand = `-- name: DispHasStartCommand :one
+SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind IN ('start','script'))::boolean
+`
+
+func (q *Queries) DispHasStartCommand(ctx context.Context, executionID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, dispHasStartCommand, executionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const dispLatestDesignCard = `-- name: DispLatestDesignCard :one
 SELECT q.id,q.updated_at,q.state,q.answer FROM question q WHERE q.task_id=$1
  AND (q.data ? 'designOffer' OR q.data->'productChoice' ? 'unsealedArtifacts')

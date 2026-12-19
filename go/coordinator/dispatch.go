@@ -3215,7 +3215,44 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	effort, _ := jsonText(e.Effort)
 	// The start payload is contract.StartPayload, field by field: the enqueue extras (inputs, skills, webRoute) are named
 	// fields, never a blind merge over the fields above (C7).
-	p := &contract.StartPayload{Harness: ptr(harnessOfProfile(liveSession.AgentConfig)), Text: strPtr(d.Input), Setup: strPtr(setup),
+	input := deref(d.Input)
+	briefProject := firstString(deref(d.ProjectID), deref(liveSession.row.ProjectID))
+	if d.ProjectID != nil && liveSession.row.ProjectID != nil && *d.ProjectID != *liveSession.row.ProjectID {
+		return none, fail(403, "Task brief session project mismatch")
+	}
+	briefTask := task
+	if briefTask == "" {
+		row, err := q.db().ExecutionByID(q.ctx(), e.ID)
+		if err != nil {
+			return none, err
+		}
+		if deref(row.ProjectID) == briefProject {
+			briefTask = deref(row.ReviewTaskID)
+		}
+	}
+	if briefTask == "" && liveSession.PipelineRunID != nil {
+		raw, err := q.db().PipelineRun(q.ctx(), *liveSession.PipelineRunID)
+		if err != nil {
+			return none, err
+		}
+		var run runRecord
+		if err := json.Unmarshal(raw, &run); err != nil {
+			return none, err
+		}
+		if run.project() == briefProject {
+			briefTask = firstString(run.DeliveryID, run.TaskID)
+		}
+	}
+	if briefTask != "" {
+		head, err := taskStartText(q, briefTask, briefProject)
+		if err != nil {
+			return none, err
+		}
+		if head != "" {
+			input = head + "\n" + input
+		}
+	}
+	p := &contract.StartPayload{Harness: ptr(harnessOfProfile(liveSession.AgentConfig)), Text: strPtr(input), Setup: strPtr(setup),
 		WorkspaceKey: strPtr(d.WorkspaceKey), WorkingDirectory: strPtr(d.WorkingDirectory), Model: strPtr(e.Model), Effort: strPtr(effort),
 		Instructions: ptr(defaultInstructions), ObserveNativeSpawn: ptr(e.LaunchTriggerID != "")}
 	if binding != nil {

@@ -391,7 +391,7 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 	lifecycleSQL(t, env, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload) VALUES ($1,$2,false,'limit_reading',1,now(),$3)`,
 		newID(), reading, jsonBytes(doc{"data": doc{"readings": []doc{{"period": "weekly", "pct": 10, "resetsAt": nowMs() + 3600000}}}}))
 	var task contract.TaskDetail
-	env.opInto(t, "task_create", doc{"title": "Review an invented head", "projectId": projectID, "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &task)
+	env.opInto(t, "task_create", doc{"title": "Review an invented head", "projectId": projectID, "expectedOutcome": "Review exact trace F1", "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &task)
 	q := &Request{app: env.app, person: env.app.peopleSnapshot().person(testOwnerEmail)}
 	write := func(fn func(*Request) error) error {
 		return env.app.store.Write(env.ctx, q, []string{GLOBAL, DISPATCH}, fn)
@@ -581,6 +581,11 @@ func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
 		return json.Unmarshal(command.Payload, &payload)
 	}); err != nil {
 		t.Fatal(err)
+	}
+	for _, want := range []string{"Review an invented head", "Review exact trace F1", task.Id} {
+		if !strings.Contains(deref(payload.Text), want) {
+			t.Fatalf("review start missing %q: %s", want, deref(payload.Text))
+		}
 	}
 	var worktree contract.ProjectWorktree
 	if err := json.Unmarshal(payload.Project["worktree"], &worktree); err != nil || deref(worktree.BaseRef) != head {

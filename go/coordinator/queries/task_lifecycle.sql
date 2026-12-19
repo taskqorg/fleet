@@ -718,9 +718,11 @@ INSERT INTO task_recovery(task_id,project_id,deadline) VALUES ($1,$2,$3) ON CONF
 SELECT * FROM task_recovery WHERE task_id=$1;
 
 -- name: TaskRecoveryAdmit :exec
--- An explicit turn never restores spent automatic admissions.
+-- An explicit turn never restores spent automatic admissions. Rebinding an unhanded draft keeps the already spent turns.
 UPDATE task_recovery SET
- turns=CASE WHEN sqlc.arg(explicit_retry)::boolean THEN least(sqlc.arg(turns)::integer+1,2) ELSE sqlc.arg(turns)::integer+1 END,
+ turns=CASE WHEN sqlc.arg(preserve_turns)::boolean THEN turns
+            WHEN sqlc.arg(explicit_retry)::boolean THEN least(sqlc.arg(turns)::integer+1,2)
+            ELSE sqlc.arg(turns)::integer+1 END,
  execution_id=$2,progress=coalesce(sqlc.arg(progress)::text[],'{}'::text[]),
  explicit_retry=sqlc.arg(explicit_retry) WHERE task_id=$1;
 

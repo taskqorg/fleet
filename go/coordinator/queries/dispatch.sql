@@ -181,6 +181,9 @@ ORDER BY seq;
 SELECT coalesce(bool_and(handed_out IS FALSE AND status IN ('pending','stopped')), false)::boolean
 FROM command WHERE execution_id=$1 AND kind IN ('start','script');
 
+-- name: DispHasStartCommand :one
+SELECT EXISTS(SELECT 1 FROM command WHERE execution_id=$1 AND kind IN ('start','script'))::boolean;
+
 -- name: DispWorktreeRemoved :one
 -- A teardown removed the session's worktree on this host and workspace after the run that last reported its native
 -- session started (startCommand). The host sweeps a session directory without a worktree, and with it the account
