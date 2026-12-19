@@ -76,7 +76,7 @@ const taskResponses = [
   response('entity_resolve', { code: 'T-TST-1' }, { code: 'T-TST-1', currentCode: 'T-TST-1', id: task, type: 'T', superseded: false }, true),
   response('entity_card', { code: 'T-TST-1' }, { ...taskEntity, projectId: project, uuid: task, facts: [] }),
   response('entity_card', { kind: 'task', id: task }, { ...taskEntity, projectId: project, uuid: task, facts: [] }),
-  response('publishing_status', { projectId: project }, { source: 'none', items: [], records: [], capabilities: [], samples: [], landing: 0 }),
+  response('publishing_status', { projectId: project, taskId: task }, { source: 'none', items: [], records: [], capabilities: [], samples: [], landing: 0 }, true),
   response('project_view', { projectId: project }, { conversations: [], conversationsTotal: 0, decisions: [], delivery: [], inWork: [], inWorkTotal: 0, lastMergedAt: null, merged: 0, pipelines: [], results: [], resultsTotal: 0, waiting: [], waitingTotal: 0 }),
   response('task_page', { filter: { projectId: [project], pins: true }, group: 'project', sort: '-changed', limit: 100 }, { tasks: [], ...emptyPage }, true),
   response('task_get', { taskId: task }, {

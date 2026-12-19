@@ -19,3 +19,22 @@ test('touchedBy follows the server touches and the request scope',()=>{
  assert.equal(touchedBy(change('session','s1',['list_membership'],{sessionId:'s1'}),'list_membership',{ids:['s2']}),false,'rows by id: none named');
  assert.equal(touchedBy(change('session','s2',['list_membership'],{sessionId:'s2'}),'list_membership',{ids:['s2']}),true);
 });
+
+test('task publishing status refreshes for its exact project delivery marker', () => {
+  const scope = { projectId: 'fleet', taskId: 't1' };
+  const marker = change('delivery', 'delivery-state:fleet', ['publishing_status', 'task_get', 'task_page']);
+  assert.equal(touchedBy(marker, 'publishing_status', scope), true);
+  assert.equal(touchedBy(marker, 'publishing_status', { ...scope, projectId: 'fleet-other' }), false);
+  assert.equal(touchedBy({ ...marker, id: 'delivery-state:fleet-other' }, 'publishing_status', scope), false);
+  assert.equal(touchedBy({ ...marker, id: 'delivery-pr:fleet' }, 'publishing_status', scope), false);
+  assert.equal(touchedBy({ ...marker, kind: 'task' }, 'publishing_status', scope), false);
+  assert.equal(touchedBy({ ...marker, touches: ['task_get'] }, 'publishing_status', scope), false);
+  assert.equal(touchedBy({ ...marker, taskId: 't1' }, 'publishing_status', scope), true);
+  assert.equal(touchedBy({ ...marker, taskId: 't2' }, 'publishing_status', scope), false);
+  assert.equal(touchedBy(marker, 'publishing_status', { taskId: 't1' }), false);
+  assert.equal(touchedBy({ ...marker, id: 'delivery-state:' }, 'publishing_status', { ...scope, projectId: '' }), false);
+  assert.equal(touchedBy({ ...marker, sessionId: 's2' }, 'publishing_status', { ...scope, sessionId: 's1' }), false);
+  assert.equal(touchedBy(marker, 'publishing_status', { projectId: 'fleet' }), true);
+  assert.equal(touchedBy(marker, 'task_get', { taskId: 't1' }), true);
+  assert.equal(touchedBy(marker, 'task_page', scope), false);
+});

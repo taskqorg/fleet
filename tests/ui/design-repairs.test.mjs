@@ -88,7 +88,8 @@ test('Task fixture follows the app route translation and scoped read contracts',
   assert.deepEqual(op('task_page').request, { ...toPageParams({ view: 'tasks', project: ['fixture-project'] }), limit: 100 });
   assert.deepEqual(op('entity_resolve').request, { code: 'T-TST-1' });
   assert.equal(op('entity_resolve').reply.id, op('task_get').request.taskId);
-  assert.deepEqual(op('publishing_status').request, { projectId: 'fixture-project' });
+  assert.deepEqual(op('publishing_status').request, { projectId: 'fixture-project', taskId: op('task_get').request.taskId });
+  assert.equal(op('publishing_status').required, true);
   assert.ok(item.scenario.responses.some(row => row.op === 'entity_refs' && row.request.refs.some(ref => ref.kind === 'project' && ref.id === 'fixture-project')));
   assert.deepEqual(op('entity_card').request, { code: 'T-TST-1' });
   assert.equal(op('entity_card').reply.projectId, 'fixture-project');
