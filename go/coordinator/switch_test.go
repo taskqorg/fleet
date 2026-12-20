@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // Requirement: fleet-people-access.md §6, a subscription at 100 % with no switchPct is skipped: it cannot run anyway.
@@ -98,10 +101,30 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	dispatch := func() {
+	const quotaWaitMark = "fleet.dispatch.quota_wait_unchanged"
+	dispatch := func(wantMarked []string) {
 		t.Helper()
-		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		ctx, root := obs.Start(e.ctx, "quota-test", obs.KindInternal)
+		seen := make(map[string]bool)
+		obs.SetSink(func(span *obs.Span) {
+			if span.TraceID == root.TraceID && span.Name == "dispatch.execution" {
+				id := span.Attrs["fleet.execution.id"]
+				if span.Outcome != obs.OK || span.Attrs[quotaWaitMark] != "" && span.Attrs[quotaWaitMark] != "true" {
+					t.Errorf("unexpected execution span: %s %s", span.Outcome, span.Attrs[quotaWaitMark])
+				}
+				seen[id] = span.Attrs[quotaWaitMark] == "true"
+			}
+		})
+		defer obs.SetSink(nil)
+		err := e.app.dispatchRun(ctx, "")
+		root.End(err)
+		if err != nil {
 			t.Fatal(err)
+		}
+		for _, id := range runIDs {
+			if marked, ok := seen[id]; !ok || marked != slices.Contains(wantMarked, id) {
+				t.Errorf("execution span %s: present=%t quota wait marker=%t", id, ok, marked)
+			}
 		}
 	}
 	runHost := func(runID string) *string {
@@ -112,8 +135,35 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 		}
 		return placed
 	}
-	dispatch()
-	dispatch()
+	dispatch(nil)
+	dispatch(runIDs)
+	// The paused execution is queued and traced like its siblings but exits before candidate selection.
+	const pausedTask = "quota-trace-paused-task"
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,state,title) VALUES ($1,$2,'paused','Quota test pause')`, pausedTask, projectID)
+	lifecycleSQL(t, e, `UPDATE execution SET task_id=$2 WHERE id=$1`, runIDs[0], pausedTask)
+	dispatch(runIDs[1:])
+	lifecycleSQL(t, e, `UPDATE execution SET task_id=NULL WHERE id=$1`, runIDs[0])
+	dispatch(runIDs)
+
+	rollback := errors.New("roll back quota test placement")
+	ctx, span := obs.Start(e.ctx, "dispatch.execution", obs.KindInternal)
+	err := e.app.store.writeOnce(ctx, nil, []string{DISPATCH}, func(q *Request) error {
+		placement, err := loadDispatchContext(q, q.ctx())
+		if err != nil {
+			return err
+		}
+		if err := e.app.dispatchOne(q, runIDs[0], placement, "", &dispatchStalls{}); err != nil {
+			return err
+		}
+		if span.Attrs[quotaWaitMark] != "" {
+			t.Error("quota wait was marked before commit")
+		}
+		return rollback
+	})
+	span.End(err)
+	if !errors.Is(err, rollback) || span.Attrs[quotaWaitMark] != "" {
+		t.Fatalf("rolled back placement reported quota evidence: err=%v mark=%q", err, span.Attrs[quotaWaitMark])
+	}
 	for _, id := range runIDs {
 		if runHost(id) != nil {
 			t.Fatal("the subscription took work before a fresh reading")
@@ -197,7 +247,7 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	 VALUES ('switch-reading','full-run',false,'limit_reading',2,now(),
 	 jsonb_build_object('data',jsonb_build_object('readings',jsonb_build_array(jsonb_build_object(
 	 'period','weekly','pct',96,'resetsAt',$1::bigint)))))`, switchReset.UnixMilli())
-	dispatch()
+	dispatch(nil)
 	if got, want := balance(), "Waiting for Codex quota, resets "+switchReset.Format("Jan 2, 15:04 UTC"); got != want {
 		t.Errorf("balance line after a new quota reading = %q, want %q", got, want)
 	}
@@ -223,7 +273,7 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	if code, body := e.callJSON(t, "POST", "/api/hosts/events", events, headers); code != 200 {
 		t.Fatalf("probe result HTTP %d: %v", code, body)
 	}
-	dispatch()
+	dispatch(nil)
 	for _, id := range runIDs {
 		if got := deref(runHost(id)); got != host {
 			t.Fatalf("placement after the probe = %q, want %q", got, host)

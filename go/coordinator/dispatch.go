@@ -2776,7 +2776,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			cur = claimed
 		}
-		if waitChanged(cur) {
+		changed := waitChanged(cur)
+		if changed {
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
 			cur.QuotaWait, cur.PlacementWait = quota, observedPlacement
@@ -2824,7 +2825,14 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			holder = deref(first.Subscription.Holder)
 		}
 		if !eligibility {
-			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
+			afterCommit(q, func() {
+				st.addSubscriptions(blocked, cur.CreatedAt)
+				if !changed && quota != nil && code == RefusalSubscriptionLimit {
+					if span := obs.From(q.ctx()); span != nil && span.Name == "dispatch.execution" {
+						span.Set("fleet.dispatch.quota_wait_unchanged", "true")
+					}
+				}
+			})
 		}
 		if (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
 			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) {
