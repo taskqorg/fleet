@@ -920,11 +920,15 @@ func placementLimit(switchPct *float64, list []Reading, now int64, interval time
 }
 
 func placementLimitWithReset(switchPct *float64, list []Reading, now int64, interval time.Duration) (string, *Reading, time.Time, int64) {
-	age := func(r *Reading) string {
-		if limitReadingStale(r.At, now) {
-			return r.staleLabel(now)
+	observed := func(r *Reading) string {
+		if r.At <= 0 {
+			return "reading time unknown"
 		}
-		return r.ageLabel(now)
+		readAt := "read " + time.UnixMilli(r.At).UTC().Format("2006-01-02 15:04:05.000 UTC")
+		if limitReadingStale(r.At, now) {
+			return "stale " + r.Period + " quota reading, " + readAt
+		}
+		return readAt
 	}
 	var rejected, best, latest *Reading
 	var resetAt int64
@@ -976,16 +980,16 @@ func placementLimitWithReset(switchPct *float64, list []Reading, now int64, inte
 		if rejected.antigravityGrouped() {
 			label = "provider quota reached"
 		}
-		return label + " (" + rejected.Period + "), " + age(rejected), latest, probeSince, resetAt
+		return label + " (" + rejected.Period + "), " + observed(rejected), latest, probeSince, resetAt
 	}
 	if best == nil {
 		return "", nil, probeSince, 0
 	}
 	f := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 	if switchPct == nil {
-		return "subscription full; reading " + f(*best.Pct) + " % (" + best.Period + "), " + age(best), latest, probeSince, resetAt
+		return "subscription full; reading " + f(*best.Pct) + " % (" + best.Period + "), " + observed(best), latest, probeSince, resetAt
 	}
-	return "switch point " + f(sw) + " %; reading " + f(*best.Pct) + " % (" + best.Period + "), " + age(best), latest, probeSince, resetAt
+	return "switch point " + f(sw) + " %; reading " + f(*best.Pct) + " % (" + best.Period + "), " + observed(best), latest, probeSince, resetAt
 }
 
 // ---- the built app (FLEET_APP_DIR, default dist/app): hashed assets immutable, entry files revalidated ----

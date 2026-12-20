@@ -345,6 +345,34 @@ func TestPlacementLimitRefreshAtReset(t *testing.T) {
 	}
 }
 
+func TestPlacementLimitReasonUsesTheBlockingObservation(t *testing.T) {
+	readAt := time.Date(2026, 1, 2, 3, 4, 5, 678_000_000, time.UTC)
+	resetAt := readAt.Add(30 * time.Minute).UnixMilli()
+	blocking := Reading{Period: "5h", Pct: ptr(100.0), At: readAt.UnixMilli(), State: "known", ResetsAt: ptr(float64(resetAt))}
+	later := Reading{Period: "weekly", Pct: ptr(95.0), At: readAt.Add(time.Second).UnixMilli(), State: "known", ResetsAt: ptr(float64(resetAt))}
+	wantReason := "switch point 90 %; reading 100 % (5h), read 2026-01-02 03:04:05.678 UTC"
+	check := func(now time.Time, want string, wantReset int64) {
+		t.Helper()
+		reason, _, _, reset := placementLimitWithReset(ptr(90.0), []Reading{blocking, later}, now.UnixMilli(), 5*time.Minute)
+		if reason != want || reset != wantReset {
+			t.Fatalf("got reason %q, reset %d; want %q, %d", reason, reset, want, wantReset)
+		}
+	}
+	check(readAt.Add(2*time.Second), wantReason, resetAt)
+	check(readAt.Add(5*time.Minute), wantReason, resetAt)
+	check(readAt.Add(6*time.Minute+time.Millisecond),
+		"switch point 90 %; reading 100 % (5h), stale 5h quota reading, read 2026-01-02 03:04:05.678 UTC", resetAt)
+
+	blocking.At++
+	blocking.ResetsAt = ptr(float64(resetAt + 1000))
+	check(readAt.Add(5*time.Minute),
+		"switch point 90 %; reading 100 % (5h), read 2026-01-02 03:04:05.679 UTC", resetAt+1000)
+	check(time.UnixMilli(resetAt+1000), "", 0)
+
+	blocking.At = 0
+	check(readAt.Add(5*time.Minute), "switch point 90 %; reading 100 % (5h), reading time unknown", resetAt+1000)
+}
+
 // An unverified full reading can request a probe for the reporting account.
 // A later verified reading supersedes it; expired evidence
 // cannot remove an independent, current shared block.
@@ -393,7 +421,8 @@ func TestAntigravityPlacementQuota(t *testing.T) {
 	if !rejected.appliesToModel("gemini-example") || rejected.appliesToModel("gpt-example") || !rejected.appliesToModel("") {
 		t.Fatal("five-hour rejection routed to the wrong models")
 	}
-	if reason, block, _ := placementLimit(nil, []Reading{rejected}, now, 5*time.Minute); block == nil || block.State != "stale" || !strings.Contains(reason, "quota reached") || !strings.Contains(reason, "read 6 min ago") {
+	const wantReason = "provider quota reached (5h-gemini-models), stale 5h-gemini-models quota reading, read 1970-01-01 00:10:39.999 UTC"
+	if reason, block, _ := placementLimit(nil, []Reading{rejected}, now, 5*time.Minute); block == nil || block.State != "stale" || reason != wantReason {
 		t.Fatalf("quota refusal: %q", reason)
 	}
 	if reason, _, _ := placementLimit(nil, []Reading{rejected}, now+1, 5*time.Minute); reason != "" {
