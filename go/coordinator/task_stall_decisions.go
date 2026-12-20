@@ -330,6 +330,11 @@ func recoveryQuestionActions(q *Request, row db.Question, d workStallDecision) (
 			return err
 		})
 	}
+	if d.StallEscalation && d.Escalation == "work-stall" && d.DeliveryPremise == nil {
+		preview := *q
+		preview.ownerStallRetryPreview = true
+		q = &preview
+	}
 	_, eligible, err := eligibleWorkStallActions(q, p, d, d.Actions)
 	return eligible, err
 }

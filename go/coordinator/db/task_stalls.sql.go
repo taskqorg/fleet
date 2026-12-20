@@ -883,6 +883,26 @@ func (q *Queries) WorkStallRefresh(ctx context.Context, arg WorkStallRefreshPara
 	return err
 }
 
+const workStallRetryRecorded = `-- name: WorkStallRetryRecorded :one
+SELECT EXISTS (
+  SELECT 1 FROM audit_log
+  WHERE target = $1::text AND field = $2::text
+)::boolean
+`
+
+type WorkStallRetryRecordedParams struct {
+	Target string
+	Field  string
+}
+
+// Preview-only: the same target, mode and RLS as WorkStallRetrySeen, without a signature.
+func (q *Queries) WorkStallRetryRecorded(ctx context.Context, arg WorkStallRetryRecordedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, workStallRetryRecorded, arg.Target, arg.Field)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const workStallRetrySeen = `-- name: WorkStallRetrySeen :one
 SELECT EXISTS (
   SELECT 1 FROM audit_log

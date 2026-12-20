@@ -372,6 +372,13 @@ SELECT coalesce((
   LIMIT 1
 ), '')::text;
 
+-- name: WorkStallRetryRecorded :one
+-- Preview-only: the same target, mode and RLS as WorkStallRetrySeen, without a signature.
+SELECT EXISTS (
+  SELECT 1 FROM audit_log
+  WHERE target = sqlc.arg(target)::text AND field = sqlc.arg(field)::text
+)::boolean;
+
 -- name: WorkStallRetrySeen :one
 SELECT EXISTS (
   SELECT 1 FROM audit_log
