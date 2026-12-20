@@ -1389,6 +1389,11 @@ func TestSingleRunTextNamesHead(t *testing.T) {
 
 func budgetReviewFixture(t *testing.T, director string) (*testCoordEnv, string, string, string, map[string]string) {
 	t.Helper()
+	return budgetReviewFixtureWithLimit(t, director, 1)
+}
+
+func budgetReviewFixtureWithLimit(t *testing.T, director string, budget int) (*testCoordEnv, string, string, string, map[string]string) {
+	t.Helper()
 	e := openTestCoordinator(t, false)
 	const (
 		host = "sr-start-host"
@@ -1405,7 +1410,7 @@ func budgetReviewFixture(t *testing.T, director string) (*testCoordEnv, string, 
 			"roles":         doc{"worker": "coding-worker", "reviewer": codexReviewProfile, "pm": "pm"},
 			"environments":  []doc{{"hostId": host, "checkoutPath": "/tmp/invented"}},
 			"repos":         []doc{{"id": "main", "forge": "gitlab", "remote": "https://gitlab.ufobe.com/gradus/cyprusbz-next.git", "defaultBranch": "main"}},
-			"taskRunBudget": 1,
+			"taskRunBudget": budget,
 		},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented fixture."}},
 	}}, e.ownerHeaders(), &proj)

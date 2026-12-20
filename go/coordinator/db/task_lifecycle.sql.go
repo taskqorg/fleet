@@ -2452,6 +2452,17 @@ WHERE e.project_id=$1::text AND e.kind='agent_run'
   AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
   AND (e.review_task_id=$2::text OR s.payload->>'reviewTaskId'=$2::text OR e.task_id=$2::text OR s.task_id=$2::text)
   AND lower(s.payload->>'reviewHead')=$3::text
+  -- Match the run-budget preparation exclusion, but require confirmed host evidence.
+  -- A prior exact-head progress spend keeps the failed review blocking the writer path too.
+  AND NOT (
+    e.state='failed' AND e.observation='confirmed' AND e.started_at IS NULL
+    AND coalesce(e.problem, '') LIKE 'preparation failed%'
+    AND NOT EXISTS (
+      SELECT 1 FROM audit_log
+      WHERE target='task:' || $2::text AND field='run-budget-progress'
+        AND value->>'kind'='review' AND value->>'head'=$3::text
+    )
+  )
 `
 
 type TaskProgressExistingReviewParams struct {
