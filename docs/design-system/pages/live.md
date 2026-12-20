@@ -65,7 +65,7 @@ The line opens [System › Balancing](system.md#balancing). Wall mode shows the 
   * Ticks in the danger tone appear on that host's strip, and the failed-starts figure rises.
   * Repeats aggregate into one problem with `×N` (OR-58).
   * A red host band and the status pill open System (`/system`), whose problem row names the cause and the fix and opens the host (J5). A healthy band opens its host; a failing slot opens its host.
-* **Recovery.** When the cause clears, the danger tone fades within one update.
+* **Recovery.** When the cause clears, the danger tone fades within one update. Live and Wall keep one in-flight `work_stalls_view` read per scoped request in the tab. Changes and deadline refreshes that arrive during that read request one follow-up when it settles. The follow-up uses the same scope and visibility rules with no throttle interval. Recovery answers still use the individual answer operation, which checks current eligibility and authority.
 
 ## States
 
