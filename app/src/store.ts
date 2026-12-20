@@ -1066,26 +1066,25 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
     const selected = selection();
     return !!opts.revalidate && selected != null && (selected.signal.value?.reply ?? 0) <= selected.previousReply;
   };
-  let currentReq: Ops[K]['request'] | null = null;
   let reloadFn = () => {};
   createEffect(
     () => [key(), readValue(opts.every), readValue(opts.quiet), generation.value, !opts.storedOnly || !!s()?.value?.data] as const,
     ([k, every, quiet, _generation, available]) => {
-      currentReq = untrack(resolved);
-      if (!k || currentReq === null || !available) {
+      const req = untrack(resolved);
+      if (!k || req === null || !available) {
         reloadFn = () => {};
         return;
       }
       const maxAge = opts.revalidate ? 0 : every ? Math.min(LEGACY_FRESH_MS, every) : LEGACY_FRESH_MS;
       const defer = () => {
-        if (!hiddenTab() && (!interactionLock || bypassInteraction(name, currentReq))) return false;
+        if (!hiddenTab() && (!interactionLock || bypassInteraction(name, req))) return false;
         for (const x of mounted) if (x.key === k) deferred.add(x);
         return true;
       };
-      const t = sharedThrottle(k, () => readDoc(k, !bypassInteraction(name, currentReq), opts.revalidate || opts.afterCurrent), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
-      const reader = { name, request: () => ({ ...(currentReq as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k, afterCurrent: opts.afterCurrent };
+      const t = sharedThrottle(k, () => readDoc(k, !bypassInteraction(name, req), opts.revalidate || opts.afterCurrent), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
+      const reader = { name, request: () => ({ ...(req as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k, afterCurrent: opts.afterCurrent };
       const off = watch(reader);
-      const release = holdDoc(k, () => op(name, currentReq!, name === 'questions_list' && positionRead(name, currentReq) ? { signal: questionsReadSignal() } : undefined), { name, request: currentReq, maxAge, revalidate: opts.revalidate, afterCurrent: opts.afterCurrent, onMountRead: (quiet || opts.afterCurrent) && !opts.revalidate ? t.read : undefined });
+      const release = holdDoc(k, () => op(name, req, name === 'questions_list' && positionRead(name, req) ? { signal: questionsReadSignal() } : undefined), { name, request: req, maxAge, revalidate: opts.revalidate, afterCurrent: opts.afterCurrent, onMountRead: (quiet || opts.afterCurrent) && !opts.revalidate ? t.read : undefined });
       reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k, false, opts.afterCurrent); };
       // A hidden tab polls nothing; one interaction queues at most one polling read.
       const timer = every ? setInterval(() => readOrDefer(reader, false), every) : 0;

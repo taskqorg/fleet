@@ -103,7 +103,7 @@ export function Live(props: { wall: boolean }) {
   const projectsOp = useOp('project_list', {});
   const deliveryOp = useOp('delivery_status', () => scopeIds(), { every: 60_000 });
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
-  const stalls = useView('work_stalls_view', () => scopeIds());
+  const stalls = useView('work_stalls_view', () => scopeIds(), { afterCurrent: true });
   const stallByTask = createMemo(() => new Map(stalls.data?.stalls.map(stall => [stall.taskId, stall])));
   const startStalls = createMemo(() => [...stallByTask().values()].filter(stall => stall.kind === 'preparing'));
   // Hourly charts over complete hours: reread on changes at most once a minute, not on every execution change (FLT-91).
