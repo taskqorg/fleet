@@ -460,7 +460,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if err := e.stageArtifactInputs(sp.Inputs, inputDir, execution, nil); err != nil {
 		return fail(1, err.Error())
 	}
-	resolved, err := resolveAttemptContext(project, e.host, projectRootsFor(project, e.host), e.forbidden(), inputDir)
+	resolved, err := resolveStartAttemptContext(project, sp.ContextSourceBindings, e.host, e.forbidden(), inputDir)
 	if err != nil {
 		return fail(1, err.Error())
 	}

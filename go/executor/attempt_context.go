@@ -43,6 +43,14 @@ func sourceRemoteIdentity(remote string) string {
 	return host + strings.TrimSuffix(strings.TrimSuffix(u.Path, "/"), ".git")
 }
 
+// A scoped review keeps the source bindings outside its single worktree repository.
+func resolveStartAttemptContext(project contract.ProjectContext, bindings *contract.ContextSourceBindings, host string, forbidden []string, inputDir string) (attemptContext, error) {
+	if bindings != nil {
+		project.Repos, project.Environments = bindings.Repos, bindings.Environments
+	}
+	return resolveAttemptContext(project, host, projectRootsFor(project, host), forbidden, inputDir)
+}
+
 // resolveAttemptContext never fetches, reads working-tree rule files, or executes source hooks/filters.
 // Empty inputDir checks the same sources for readiness without materializing files.
 func resolveAttemptContext(project contract.ProjectContext, host string, roots, forbidden []string, inputDir string) (attemptContext, error) {
