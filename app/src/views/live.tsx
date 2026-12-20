@@ -92,7 +92,7 @@ export function Live(props: { wall: boolean }) {
   // Liveness and slots: hosts poll without change rows, so they are re-read every 5 s (as System › Hosts does).
   const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
   // Runs change many times a second (gateway calls): a timer only, as Runners reads them.
-  const runnersOp = useOp('executions_runners', {}, { every: 15_000 });
+  const runnersOp = useOp('executions_runners', {}, { every: 15_000, afterCurrent: true });
   const failuresOp = useOp('executions_list', { needsYou: true }, { quiet: 30_000, every: 30_000 });
   const scope = createMemo(() => {
     const { projectIds, excludeProjectIds } = scopeIds();
