@@ -745,13 +745,18 @@ func (q *Queries) ProblemMarkOwnerDeadline(ctx context.Context, arg ProblemMarkO
 const problemMissed = `-- name: ProblemMissed :exec
 UPDATE problem SET misses = $1, text = coalesce($2, text),
  data = CASE WHEN $3::jsonb IS NULL THEN data
-   ELSE $3::jsonb
+   ELSE (CASE WHEN state = 'open' THEN $3::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+           || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung'))
+         ELSE $3::jsonb END)
      || CASE WHEN data ? 'criticalRiseSeq' AND NOT ($3::jsonb ? 'criticalRiseSeq')
           THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq') ELSE '{}'::jsonb END
      || CASE WHEN data ? 'readerMovedAt' AND NOT ($3::jsonb ? 'readerMovedAt')
           THEN jsonb_build_object('readerMovedAt', data->'readerMovedAt') ELSE '{}'::jsonb END
    END
-WHERE id = $4 AND (misses <> $1 OR text <> $2::text OR data <> $3::jsonb)
+WHERE id = $4 AND (misses <> $1 OR text <> $2::text
+ OR CASE WHEN state = 'open' THEN data - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+           <> $3::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+         ELSE data <> $3::jsonb END)
 `
 
 type ProblemMissedParams struct {
@@ -842,6 +847,7 @@ UPDATE problem SET
          ELSE $7::jsonb
        END,
        '{criticalRiseSeq}', to_jsonb(coalesce((data->>'criticalRiseSeq')::int, 0) + 1), true)
+     - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
    WHEN $6::bool AND phase <> 'snoozed' THEN data
    WHEN $7::jsonb IS NULL THEN data
    ELSE
@@ -855,7 +861,9 @@ UPDATE problem SET
          WHEN data ? $8::text
            THEN jsonb_set($7::jsonb, ARRAY[$8::text], data->$8::text)
          ELSE $7::jsonb END
-     ) || CASE WHEN data ? 'criticalRiseSeq' AND NOT ($7::jsonb ? 'criticalRiseSeq')
+     ) - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+     || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung'))
+     || CASE WHEN data ? 'criticalRiseSeq' AND NOT ($7::jsonb ? 'criticalRiseSeq')
        THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq')
        ELSE '{}'::jsonb END
    END,
@@ -885,6 +893,7 @@ type ProblemObserveParams struct {
 
 // A raise increments the count, a tally replaces it, and a sync leaves it unchanged.
 // Apply a severity regression and its wake atomically against the stored observation.
+// Preserve the scheduler's last attempt within an open occurrence except on a rise to critical.
 func (q *Queries) ProblemObserve(ctx context.Context, arg ProblemObserveParams) error {
 	_, err := q.db.Exec(ctx, problemObserve,
 		arg.Tally,
