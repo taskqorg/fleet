@@ -336,6 +336,8 @@ func recordDeliveryRecoverySkip(ctx context.Context, a *App, target deliveryReco
 	})
 }
 
+type ciRecoveryPullGetKey struct{}
+
 func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTarget, queue []int64, read deliveryRecoveryRead) error {
 	id := deref(target.worker.TaskID)
 	var scopeRestart, pending bool
@@ -384,7 +386,8 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	readProject := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
 		return read(ctx, deref(target.worker.ProjectID), tool, args)
 	}
-	o, err := observeDeliveryRecovery(ctx, target, queue, readProject)
+	observeCtx := context.WithValue(ctx, ciRecoveryPullGetKey{}, true)
+	o, err := observeDeliveryRecovery(observeCtx, target, queue, readProject)
 	if pending && (err != nil || o.cancelledRun.ID == 0) {
 		return recordDeliveryRecoverySkip(ctx, a, target, o.head, "pending-work-at-poll")
 	}

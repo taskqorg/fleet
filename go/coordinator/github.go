@@ -734,6 +734,9 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 		if err != nil {
 			return nil, providerPollReply{}, err
 		}
+		if request != nil && provider == "github" && tool == "pull_get" && ctx.Value(ciRecoveryPullGetKey{}) == true {
+			request.Set("fleet.delivery.ci_recovery_pull_get", "true")
+		}
 		line := gatewayCall(ctx, token, connection, tool, body, spec.Idempotent)
 		reply := providerGatewayReply(line)
 		// The gateway confirmed a failed read attempt. Keep the original call outcome
