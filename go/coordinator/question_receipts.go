@@ -6,6 +6,7 @@ func answerReceipts(q *Request, ids []string) (map[string]db.QuestionAnswerRecei
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	defer q.questionListTiming.start(questionListDeliveryContext)()
 	rows, err := q.db().QuestionAnswerReceipts(q.ctx(), ids)
 	receipts := make(map[string]db.QuestionAnswerReceiptsRow, len(rows))
 	for _, row := range rows {

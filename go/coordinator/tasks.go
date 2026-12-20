@@ -1908,6 +1908,7 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 // With no blocked-answer output, only action visibility matters. Blocked choices can
 // change an eligible decision to rework-only, which remains visible in the daily summary.
 func questionEligibility(q *Request, row db.Question, blocked *[]string) (string, error) {
+	defer q.questionListTiming.start(questionListEligibility)()
 	if row.State != db.QuestionStateOpen {
 		return "read-only", nil
 	}
@@ -2044,7 +2045,9 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 
 // A failed authority read leaves the question readable and leaves eligibility unknown.
 func observeQuestionEligibility(q *Request, id string, blocked *[]string, text *string) (*string, bool) {
+	finishRead := q.questionListTiming.start(questionListEligibility)
 	row, err := q.db().TaskQuestion(q.ctx(), id)
+	finishRead()
 	if err != nil {
 		slog.Warn("question eligibility unavailable", "question", id, "error", err)
 		return ptr("unknown"), false
@@ -2523,7 +2526,9 @@ func questionRowsRead(q *Request, p db.TaskQuestionsParams, projects, exclude []
 		p.OutsideProject = &q.hubProject
 		p.Projects = nil
 	}
+	finishRows := q.questionListTiming.start(questionListRows)
 	rs, err := q.db().TaskQuestions(q.ctx(), p)
+	finishRows()
 	if err != nil {
 		return nil, err
 	}
