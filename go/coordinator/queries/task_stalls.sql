@@ -219,6 +219,20 @@ WHERE target='task:'||sqlc.arg(task_id)::text AND field='review-not-converging'
   AND project_id=sqlc.arg(project_id)::text
 ORDER BY seq DESC LIMIT 1;
 
+-- name: TaskStallHasPublicationPrerequisite :one
+-- Keep this probe consistent with TaskStallExternalDecisions and TaskStallLatestReviewRefusal.
+-- A hit needs the full prerequisite checks. Only a miss can skip the publication.
+SELECT (EXISTS (
+ SELECT 1 FROM question
+ WHERE task_id=sqlc.arg(task_id)::text AND project_id=sqlc.arg(project_id)::text AND tombstoned_at IS NULL
+  AND kind='operator_decision' AND state IN ('open','answered')
+  AND data->'deliveryAuthority'->>'authority' IN ('external_authority','project_policy','project_grant')
+) OR EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE target='task:'||sqlc.arg(task_id)::text AND field='review-not-converging'
+  AND project_id=sqlc.arg(project_id)::text
+))::boolean;
+
 -- name: WorkStallStage :exec
 UPDATE problem SET stall_since= @since::timestamptz, stall_stage= @stage::text,
   stall_deadline=sqlc.narg(deadline)::timestamptz, stall_pass_id=NULL,

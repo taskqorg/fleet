@@ -3,13 +3,12 @@ package main
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 
 	"fleet/contract"
 )
 
-func TestWorkStallRecoveryViewsReadPublicationOncePerCard(t *testing.T) {
+func TestWorkStallRecoveryViewsReadPublicationWhenNeeded(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project = "specq"
 	bot := newID()
@@ -23,9 +22,13 @@ func TestWorkStallRecoveryViewsReadPublicationOncePerCard(t *testing.T) {
 		{Action: "cancel", Answer: "Cancel task"},
 	}
 	cards := map[string]string{}
+	var firstTask string
 	for _, title := range []string{"Recover the draft", "Recover the result"} {
 		task, session, run, problem, card := newID(), newID(), newID(), newID(), newID()
 		cards[card] = title
+		if firstTask == "" {
+			firstTask = task
+		}
 		lifecycleTask(t, e, task, session, run, "failed")
 		lifecycleSQL(t, e, `UPDATE task SET title=$2,project_id=$3,state='waiting',wait_reason=$4 WHERE id=$1`, task, title, project, awaitingRecovery)
 		lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, session, project)
@@ -46,7 +49,7 @@ func TestWorkStallRecoveryViewsReadPublicationOncePerCard(t *testing.T) {
 	for _, op := range []string{"work_stalls_view", "home_view"} {
 		t.Run(op, func(t *testing.T) {
 			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
-			check := func(params doc, want map[string]string) {
+			check := func(params doc, want map[string]string, wantPublicationCalls int64) {
 				t.Helper()
 				if err := e.appStore.Read(e.ctx, q, func(q *Request) error {
 					state, ok := txLockStates.Load(q.tx)
@@ -85,14 +88,11 @@ func TestWorkStallRecoveryViewsReadPublicationOncePerCard(t *testing.T) {
 						}
 						seen[card.DecisionId] = true
 					}
-					var calls int64
-					for sql, entry := range rec.by {
-						if strings.HasPrefix(sql, "-- name: TaskLatestPublishedPR ") {
-							calls += entry.calls
-						}
-					}
-					if calls != int64(len(want)) {
-						return fmt.Errorf("TaskLatestPublishedPR called %d times for %d recovery cards", calls, len(want))
+					publications := c17StatementCalls(rec, "TaskLatestPublishedPR")
+					probes := c17StatementCalls(rec, "TaskStallHasPublicationPrerequisite")
+					if publications != wantPublicationCalls || probes != int64(len(want)) {
+						return fmt.Errorf("%s publication/probe queries = %d/%d, want %d/%d",
+							op, publications, probes, wantPublicationCalls, len(want))
 					}
 					return nil
 				}); err != nil {
@@ -100,10 +100,14 @@ func TestWorkStallRecoveryViewsReadPublicationOncePerCard(t *testing.T) {
 				}
 			}
 			included := doc{"projectIds": []string{project}}
-			check(included, cards)
-			check(doc{"excludeProjectIds": []string{project}}, nil)
-			// The same caller, filters and cards still read the publication in a fresh transaction.
-			check(included, cards)
+			check(included, cards, 0)
+			check(doc{"excludeProjectIds": []string{project}}, nil, 0)
+			// A new snapshot sees the refusal and retains the publication lookup for just its card.
+			refusal := newID()
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,project_id,actor,value)
+				VALUES($1,$2,'review-not-converging',$3,'fleet','{}')`, refusal, "task:"+firstTask, project)
+			check(included, cards, 1)
+			lifecycleSQL(t, e, `DELETE FROM audit_log WHERE id=$1`, refusal)
 		})
 	}
 }

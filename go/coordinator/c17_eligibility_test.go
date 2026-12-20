@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,25 @@ import (
 	"fleet/obs"
 	"github.com/jackc/pgx/v5"
 )
+
+func c17StatementCalls(rec *recordingTx, name string) int64 {
+	for sql, statement := range rec.by {
+		if strings.HasPrefix(sql, "-- name: "+name+" ") {
+			return statement.calls
+		}
+	}
+	return 0
+}
+
+type failingStallPublicationProbe struct{ *recordingTx }
+
+func (tx *failingStallPublicationProbe) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.HasPrefix(sql, "-- name: TaskStallHasPublicationPrerequisite ") {
+		tx.note(sql, args)
+		return nil, errors.New("invented prerequisite read failure")
+	}
+	return tx.recordingTx.Query(ctx, sql, args...)
+}
 
 func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 	e := openTestCoordinator(t, false)
@@ -45,18 +65,22 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		return card
 	}
 
-	assertList := func(write, eligibility bool, wantIDs, wantChoices []string, wantPublicationCalls int64) {
+	assertList := func(write, eligibility, failProbe bool, wantIDs, wantChoices []string, wantPublicationCalls, wantProbeCalls int64) {
 		t.Helper()
 		ctx, span := obs.Start(e.ctx, "questions_list", obs.KindServer)
 		q := scopedRequest(ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
 		check := func(q *Request) error {
 			rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
+			var recorded pgx.Tx = rec
+			if failProbe {
+				recorded = &failingStallPublicationProbe{rec}
+			}
 			if state, ok := txLockStates.Load(q.tx); ok {
-				txLockStates.Store(rec, state)
-				defer txLockStates.Delete(rec)
+				txLockStates.Store(recorded, state)
+				defer txLockStates.Delete(recorded)
 			}
 			sub := *q
-			sub.tx = rec
+			sub.tx = recorded
 			body := jsonBytes(doc{"state": "open", "projectIds": []string{project}, "includeEligibility": eligibility})
 			result, err := e.app.runOp(&sub, "questions_list", body, nil)
 			if err != nil {
@@ -77,14 +101,14 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 			if !slices.Equal(ids, wantIDs) {
 				return fmt.Errorf("cards = %v, want %v", ids, wantIDs)
 			}
-			var calls int64
-			for sql, entry := range rec.by {
-				if strings.HasPrefix(sql, "-- name: TaskLatestPublishedPR ") {
-					calls += entry.calls
-				}
-			}
-			if calls != wantPublicationCalls {
-				return fmt.Errorf("TaskLatestPublishedPR calls = %d, want %d", calls, wantPublicationCalls)
+			publications := c17StatementCalls(rec, "TaskLatestPublishedPR")
+			probes := c17StatementCalls(rec, "TaskStallHasPublicationPrerequisite")
+			observations := c17StatementCalls(rec, "TaskReviewChangeState")
+			t.Logf("%d cards (write=%t, eligibility=%t, probe error=%t): %d publication queries, %d prerequisite probes, %d change observations",
+				len(rows), write, eligibility, failProbe, publications, probes, observations)
+			if publications != wantPublicationCalls || probes != wantProbeCalls || observations != 0 {
+				return fmt.Errorf("publication/probe/observation count %d/%d/%d, want %d/%d/0",
+					publications, probes, observations, wantPublicationCalls, wantProbeCalls)
 			}
 			return nil
 		}
@@ -100,10 +124,13 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		}
 		wantPhases := []string{"fleet.questions.rows_us"}
 		if eligibility {
-			wantPhases = append(wantPhases, "fleet.questions.eligibility_us", "fleet.questions.publication_observation_us")
+			wantPhases = append(wantPhases, "fleet.questions.eligibility_us")
+		}
+		if wantPublicationCalls > 0 {
+			wantPhases = append(wantPhases, "fleet.questions.publication_observation_us")
 		}
 		assertQuestionListTiming(t, span, wantPhases...)
-		if eligibility {
+		if wantPublicationCalls > 0 {
 			eligible, _ := strconv.ParseInt(span.Attrs["fleet.questions.eligibility_us"], 10, 64)
 			observed, _ := strconv.ParseInt(span.Attrs["fleet.questions.publication_observation_us"], 10, 64)
 			if observed > eligible {
@@ -113,19 +140,21 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 	}
 
 	first := addCard("run_failed")
-	assertList(false, false, []string{first}, allChoices, 0)
-	assertList(false, true, []string{first}, allChoices, 1)
-	assertList(true, true, []string{first}, allChoices, 3)
+	assertList(false, false, false, []string{first}, allChoices, 0, 0)
+	assertList(false, true, false, []string{first}, allChoices, 0, 1)
+	assertList(false, true, true, []string{first}, allChoices, 1, 3)
+	assertList(true, true, false, []string{first}, allChoices, 3, 0)
 
 	// Another linked decision suppresses retry on both cards. The shared task ID must not share the read cache.
 	second := addCard("worker_incomplete")
-	assertList(false, true, []string{first, second}, allChoices[1:], 2)
+	assertList(false, true, false, []string{first, second}, allChoices[1:], 0, 2)
 
 	// The same task's publication is invisible under the restricted scope, but visible after widening it.
 	const head = "0000000000000000000000000000000000001111"
+	scopeReceipt := newID()
 	lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,actor,project_id,value)
 		VALUES($1,'publishing:taskqorg/fleet','publish_draft','fixture','fleet',
-		jsonb_build_object('sourceExecutionId',$2::text,'number','42','headSha',$3::text))`, newID(), run, head)
+		jsonb_build_object('sourceExecutionId',$2::text,'number','42','headSha',$3::text))`, scopeReceipt, run, head)
 	q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
 	if err := e.appStore.Read(e.ctx, q, func(q *Request) error {
 		rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
@@ -178,5 +207,40 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+
+	// A publication by itself cannot hold the card. Remove this scope fixture before testing a true miss.
+	assertList(false, true, false, []string{first, second}, allChoices[1:], 0, 2)
+	lifecycleSQL(t, e, `DELETE FROM audit_log WHERE id=$1`, scopeReceipt)
+
+	// A later snapshot observes both a new authority decision and its exact publication.
+	// First leave the publication absent: the authority candidate alone must preserve the lookup.
+	ref := deliveryBlocker{Provider: "github", Host: "github.com", Repo: "taskqorg/fleet",
+		Task: task, Session: sessionID, Execution: run, Branch: "fleet/" + sessionID, Head: head, Number: 43}
+	choice := contract.DeliveryAuthorityChoice{Label: "Await fixture provider", Consequence: "Provider readback is required."}
+	authority := deliveryAuthorityQuestion{ProblemID: newID(), Policy: "fixture policy", Target: ref,
+		Decision: contract.DeliveryAuthorityDecision{Authority: "external_authority", Choices: []contract.DeliveryAuthorityChoice{choice}}}
+	lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
+		VALUES($1,$2,$3,'operator_decision','answered','Invented provider decision',$4,$5,$6)`,
+		newID(), project, task, testOwnerEmail, choice.Label, jsonBytes(authority))
+	assertList(false, true, false, []string{first, second}, allChoices[1:], 2, 2)
+
+	seedStallPublication(t, e, project, ref, "https://github.com/taskqorg/fleet/pull/43")
+	var current contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"questionId": first, "includeEligibility": true}, e.ownerHeaders(), &current)
+	if len(current.Questions) != 1 || deref(current.Questions[0].AnswerEligibility) != "unavailable" {
+		t.Fatalf("card with newly published authority prerequisite is actionable: %+v", current.Questions)
+	}
+	status, reply := e.callJSON(t, "POST", "/api/ops/question_answer",
+		doc{"questionId": first, "answer": allChoices[1]}, e.ownerHeaders())
+	if status != 409 || !strings.Contains(fmt.Sprint(reply), choice.Label) {
+		t.Fatalf("stale action must be refused by the answer transaction: %d %v", status, reply)
+	}
+	var answered bool
+	var runs int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT answered_at IS NOT NULL,
+		(SELECT count(*) FROM execution WHERE task_id=$2 OR review_task_id=$2) FROM question WHERE id=$1`, first, task).
+		Scan(&answered, &runs); err != nil || answered || runs != 1 {
+		t.Fatalf("refused action recorded side effects: answered=%t runs=%d (%v)", answered, runs, err)
 	}
 }

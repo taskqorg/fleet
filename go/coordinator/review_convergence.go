@@ -860,6 +860,7 @@ type questionPublicationRead struct {
 	row        db.TaskLatestPublishedPRRow
 	err        error
 	loaded     bool
+	stallProbe *stallPublicationProbe
 }
 
 func withQuestionPublicationRead(q *Request) *Request {
@@ -871,12 +872,16 @@ func withQuestionPublicationRead(q *Request) *Request {
 	return &sub
 }
 
+func (read *questionPublicationRead) matches(q *Request) bool {
+	return read != nil && read.tx == q.tx && !txWrites(q.tx) &&
+		read.person == q.person && read.agent == q.agent && read.caller == q.caller && read.hubFleet == q.hubFleet
+}
+
 func taskLatestPublishedPRForEligibility(q *Request, taskID string) (db.TaskLatestPublishedPRRow, error) {
 	defer q.questionListTiming.start(questionListPublicationObservation)()
 	queries, ctx := q.db(), q.ctx()
 	read := q.questionPublication
-	if read == nil || read.tx != q.tx || txWrites(q.tx) ||
-		read.person != q.person || read.agent != q.agent || read.caller != q.caller || read.hubFleet != q.hubFleet {
+	if !read.matches(q) {
 		return queries.TaskLatestPublishedPR(ctx, taskID)
 	}
 	// An eligibility check can temporarily change the transaction's view.

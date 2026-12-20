@@ -37,7 +37,9 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 		{"scheduled read-only installation observation", awaitingRecovery, "idle", "2026-12-14 06:30 UTC", "work-stall", 2079},
 		{"approved maintainer closure", awaitingDeliveryProof, recoveryExhaustedStall, "Close the MR in GitLab and preserve its source branch.", "work-stall", 202},
 		{"missing typed review replan", awaitingRecovery, recoveryExhaustedStall, "missing typed review replan", "only-you", 2005},
+		{"refusal on generic work-stall", awaitingRecovery, recoveryExhaustedStall, "missing typed review replan", "work-stall", 2008},
 		{"approved exact-head review admission", awaitingDeliveryProof, recoveryExhaustedStall, "Its admission refusal is a technical blocker", "work-stall", 2220},
+		{"typed pending replan without audit", awaitingReviewReplan, recoveryExhaustedStall, "Await the existing typed review replan", "work-stall", 2006},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run, problem, card := newID(), newID(), newID(), newID(), newID()
@@ -71,7 +73,15 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 				VALUES($1,$2,'operator_decision','Invented generic recovery','fleet',$3,$4,$5)`,
 				card, project, testOwnerEmail, jsonBytes(d), jsonBytes(options))
 			lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE id=$1`, problem, card)
-
+			readCard := func(want string) {
+				t.Helper()
+				var projected contract.QuestionsListReply
+				e.opInto(t, "questions_list", doc{"questionId": card, "includeEligibility": true}, e.ownerHeaders(), &projected)
+				if len(projected.Questions) != 1 || projected.Questions[0].Id != card ||
+					deref(projected.Questions[0].AnswerEligibility) != want {
+					t.Fatalf("expected card %s with eligibility %q, got %+v", card, want, projected.Questions)
+				}
+			}
 			ref := deliveryBlocker{Provider: "github", Host: "github.com", Repo: githubPublicRepo,
 				Number: tc.number, Branch: "fleet/" + sid, Head: strings.Repeat("a", 40), Task: id, Session: sid, Execution: run}
 			var approved, schedule, activeRun string
@@ -123,7 +133,24 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
 					VALUES($1,$2,$3,'operator_decision','answered','Invented maintainer decision',$4,$5,$6)`,
 					approved, project, id, testOwnerEmail, choice.Label, jsonBytes(approval))
-				seedStallPublication(t, e, project, ref, "https://gitlab.fixture.test/fixture/project/-/merge_requests/202")
+				// The old receipt used executionId and its execution is linked only through the task's session.
+				legacyRun := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,session_id,project_id,kind,state,observation)
+					VALUES($1,$2,$3,'tool_run','succeeded','confirmed')`, legacyRun, sid, project)
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,project_id,actor,value)
+					VALUES($1,'publishing:fixture/project','publish_draft',$2,'fleet',$3)`,
+					newID(), project, jsonBytes(doc{"provider": ref.Provider, "host": ref.Host, "repo": ref.Repo,
+						"number": ref.Number, "branch": ref.Branch, "headSha": ref.Head, "executionId": legacyRun,
+						"url": "https://gitlab.fixture.test/fixture/project/-/merge_requests/202", "state": "OPEN"}))
+			case 2006:
+				seedStallPublication(t, e, project, ref, "https://github.com/taskqorg/fleet/pull/2006")
+				replan := reviewReplan{TaskID: id, Change: reviewConvergenceData{
+					PRProvider: ref.Provider, PRHost: ref.Host, PRRepo: ref.Repo, PRBranch: ref.Branch,
+					PRNumber: ref.Number, PRHead: ref.Head,
+				}}
+				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data)
+					VALUES($1,$2,'review-convergence',$3,'Invented exact pending replan',$4)`,
+					newID(), reviewReplanCause(id), project, jsonBytes(replan))
 			case 2220:
 				approved = newID()
 				lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2 WHERE id=$1`, problem, manager)
@@ -139,13 +166,13 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 					VALUES($1,$2,$3,'operator_decision','answered','Invented review capacity decision',$4,$5,$6)`,
 					approved, project, id, testOwnerEmail, choice.Label, jsonBytes(approval))
 				seedStallPublication(t, e, project, ref, "https://github.com/taskqorg/fleet/pull/2220")
-			case 2005:
+			case 2005, 2008:
 				approved = newID()
 				lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$2 WHERE id=$1`, problem, manager)
 				lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
 					VALUES($1,$2,$3,'operator_decision','answered','Narrow to terminal receipts',$4,'Narrow to terminal receipts',
 					'{"escalation":"product"}')`, approved, project, id, testOwnerEmail)
-				seedStallPublication(t, e, project, ref, "https://github.com/taskqorg/fleet/pull/2005")
+				seedStallPublication(t, e, project, ref, fmt.Sprintf("https://github.com/taskqorg/fleet/pull/%d", ref.Number))
 				lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,project_id,actor,value)
 					VALUES($1,$2,'review-not-converging',$3,'fleet',$4)`,
 					newID(), "task:"+id, project, jsonBytes(reviewConvergenceAudit{Action: "refused_after_escalation",
@@ -155,6 +182,7 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 					VALUES($1,$2,$3,$4,'agent_run','running','confirmed')`, activeRun, id, sid, project)
 			}
 
+			readCard("unavailable")
 			answer := "Diagnose this"
 			if len(options) > 0 {
 				answer = options[0]
@@ -166,6 +194,11 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 			}
 			if status != 409 || !strings.Contains(fmt.Sprint(reply), answerReason) {
 				t.Errorf("generic card was actionable before audit: %d %v", status, reply)
+			}
+			var answered bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT answered_at IS NOT NULL FROM question WHERE id=$1`, card).
+				Scan(&answered); err != nil || answered {
+				t.Fatalf("refused answer was recorded: %v (%v)", answered, err)
 			}
 			for range 2 {
 				if err := auditWorkStalls(e.ctx, e.app, now); err != nil {
@@ -185,7 +218,7 @@ func TestWorkStallPreservesRecoveryPrerequisites(t *testing.T) {
 				t.Errorf("wrong retained recovery: %q, Problem %s with card %v, old card %s (%s), task wait %q, scope %q",
 					text, problemState, questionID, cardState, withdrawal, waitReason, outcome)
 			}
-			if tc.number == 2005 && deref(owner) != bot || tc.number == 2220 && deref(owner) != bot {
+			if (tc.number == 2005 || tc.number == 2008 || tc.number == 2220) && deref(owner) != bot {
 				t.Errorf("missing typed replan was not routed to Problems duty: %v", owner)
 			}
 			if head != ref.Head {
