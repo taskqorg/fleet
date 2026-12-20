@@ -274,6 +274,33 @@ func (q *Queries) TaskStallExternalDecisions(ctx context.Context, arg TaskStallE
 	return items, nil
 }
 
+const taskStallHasPublicationPrerequisite = `-- name: TaskStallHasPublicationPrerequisite :one
+SELECT (EXISTS (
+ SELECT 1 FROM question
+ WHERE task_id=$1::text AND project_id=$2::text AND tombstoned_at IS NULL
+  AND kind='operator_decision' AND state IN ('open','answered')
+  AND data->'deliveryAuthority'->>'authority' IN ('external_authority','project_policy','project_grant')
+) OR EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE target='task:'||$1::text AND field='review-not-converging'
+  AND project_id=$2::text
+))::boolean
+`
+
+type TaskStallHasPublicationPrerequisiteParams struct {
+	TaskID    string
+	ProjectID string
+}
+
+// Keep this probe consistent with TaskStallExternalDecisions and TaskStallLatestReviewRefusal.
+// A hit needs the full prerequisite checks. Only a miss can skip the publication.
+func (q *Queries) TaskStallHasPublicationPrerequisite(ctx context.Context, arg TaskStallHasPublicationPrerequisiteParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskStallHasPublicationPrerequisite, arg.TaskID, arg.ProjectID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskStallLatestReviewRefusal = `-- name: TaskStallLatestReviewRefusal :one
 SELECT value FROM audit_log
 WHERE target='task:'||$1::text AND field='review-not-converging'

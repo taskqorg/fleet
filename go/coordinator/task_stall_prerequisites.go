@@ -109,6 +109,9 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 	if wait, err := scheduledStallObservation(q, t, now); err != nil || wait != none {
 		return wait, err
 	}
+	if deref(t.WaitReason) != awaitingReviewReplan && noStallPublicationPrerequisite(q, t.ID, *t.ProjectID) {
+		return none, nil
+	}
 	change, open, err := liveReviewConvergencePR(q, t.ID, *t.ProjectID)
 	if err != nil || !contract.ValidPublishingSHA(change.HeadSha) {
 		return none, err
@@ -119,6 +122,37 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 		}
 	}
 	return reviewReplanStallWait(q, t, change, open)
+}
+
+type stallPublicationProbe struct {
+	taskID, projectID string
+	visibility        db.TxVisibilityRow
+	needed            bool
+}
+
+// Only the card's Store.Read projection may avoid the full publication lookup.
+func noStallPublicationPrerequisite(q *Request, taskID, projectID string) bool {
+	read := q.questionPublication
+	if !read.matches(q) {
+		return false
+	}
+	queries, ctx := q.db(), q.ctx()
+	visibility, err := queries.TxVisibility(ctx)
+	if err != nil {
+		return false
+	}
+	if probe := read.stallProbe; probe != nil && probe.taskID == taskID &&
+		probe.projectID == projectID && probe.visibility == visibility {
+		return !probe.needed
+	}
+	needed, err := queries.TaskStallHasPublicationPrerequisite(ctx, db.TaskStallHasPublicationPrerequisiteParams{
+		TaskID: taskID, ProjectID: projectID,
+	})
+	if err != nil {
+		return false
+	}
+	read.stallProbe = &stallPublicationProbe{taskID: taskID, projectID: projectID, visibility: visibility, needed: needed}
+	return !needed
 }
 
 func scheduledStallObservation(q *Request, t db.Task, now time.Time) (taskStallWait, error) {
