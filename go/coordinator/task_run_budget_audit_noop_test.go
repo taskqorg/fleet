@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fleet/obs"
 	"fmt"
 	"testing"
 	"time"
@@ -110,5 +111,97 @@ func TestTaskRunBudgetAuditRechecksBeforeWriting(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log
 		WHERE target=$1 AND field='run-budget'`, "task:"+id).Scan(&audited); err != nil || audited != 0 {
 		t.Fatalf("stale at-budget snapshot wrote %d stop audits: %v", audited, err)
+	}
+}
+
+// The phase can prove a no-op without the exact count only in the same snapshot
+// that has no live pipeline parent, no recorded stop and no open stop Problem.
+func TestTaskRunBudgetAuditUpperBound(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	previousStore := spanStore
+	spanStore = &obs.ClickHouse{}
+	t.Cleanup(func() {
+		spanStore = previousStore
+		obs.SetSink(nil)
+	})
+
+	for _, tc := range []struct {
+		name      string
+		extra     string
+		wantNoop  bool
+		wantExact int
+	}{
+		{name: "under budget despite duplicate attribution", wantNoop: true},
+		{name: "raw boundary even with an excluded run", extra: "excluded", wantNoop: true, wantExact: 1},
+		{name: "live boundary", extra: "reviewer", wantExact: 1},
+		{name: "live pipeline parent without a step", extra: "parent", wantNoop: true, wantExact: 1},
+		{name: "pipeline step reaches boundary", extra: "step", wantExact: 1},
+		{name: "tombstoned pipeline parent", extra: "tombstoned", wantNoop: true},
+		{name: "recorded stop", extra: "audit", wantExact: 1},
+		{name: "open stop Problem", extra: "problem", wantExact: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := newID()
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,state,directed_by) VALUES ($1,$1,'paused',$2)`, id, testOwnerEmail)
+			// Direct and review attribution overlap on all but one row. The
+			// reviewer-only row is needed to distinguish 14 from 15 below.
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,review_task_id)
+				VALUES ($1||'-review','agent_run','succeeded','confirmed',NULL,$1)`, id)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,review_task_id)
+				SELECT $1||'-run-'||n,'agent_run','succeeded','confirmed',$1,$1 FROM generate_series(1,$2) n`,
+				id, defaultTaskRunBudget-2)
+
+			switch tc.extra {
+			case "excluded":
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,problem)
+					VALUES ($1||'-extra','agent_run','failed','confirmed',$1,'preparation failed before start')`, id)
+			case "reviewer":
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id)
+					VALUES ($1||'-extra','agent_run','succeeded','confirmed',$1)`, id)
+			case "parent", "step", "tombstoned":
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,tombstoned_at)
+					VALUES ($1||'-parent','pipeline_run','succeeded','confirmed',$1,CASE WHEN $2 THEN now() END)`,
+					id, tc.extra == "tombstoned")
+				if tc.extra != "parent" {
+					lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,data)
+						VALUES ($1||'-step','agent_run','succeeded','confirmed',jsonb_build_object('pipelineRunId',$1||'-parent'))`, id)
+				}
+			case "audit", "problem":
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					if tc.extra == "audit" {
+						return audit(q, "task:"+id, "run-budget", nil, taskRunBudgetAudit{
+							Count: defaultTaskRunBudget, Budget: defaultTaskRunBudget,
+						}, auditExtra{})
+					}
+					_, err := problemRaiseID(q, taskRunBudgetSource, Problem{
+						Cause: taskRunBudgetCause(id), Text: "Run budget reached",
+					})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			ctx, parent := obs.Start(e.ctx, "fixture.budget-preview", obs.KindInternal)
+			defer parent.End(nil)
+			exact := 0
+			obs.SetSink(func(s *obs.Span) {
+				if s.TraceID == parent.TraceID && s.Name == "task.budget.count-live" {
+					exact++
+				}
+			})
+			defer obs.SetSink(nil)
+			var noop bool
+			err := e.app.store.Read(ctx, nil, func(q *Request) (err error) {
+				noop, err = taskRunBudgetAuditNoop(q, id)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if noop != tc.wantNoop || exact != tc.wantExact {
+				t.Fatalf("noop=%t exact=%d, want %t and %d", noop, exact, tc.wantNoop, tc.wantExact)
+			}
+		})
 	}
 }

@@ -445,6 +445,24 @@ WHERE q.task_id = @task_id::text
   )
 ORDER BY q.answered_at, q.seq;
 
+-- name: TaskRunBudgetUpperBoundBelowLimit :one
+-- No visible live pipeline parent means no pipeline steps to attribute. Count distinct direct and reviewer
+-- runs before applying any exclusions. Each arm has unique IDs, so any arm reaching the cap proves the
+-- bound is at least the budget. If neither reaches it, the union sees both complete sets.
+SELECT (CASE WHEN EXISTS (
+  SELECT 1 FROM execution p
+  WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL
+) THEN false ELSE (
+  SELECT count(*) FROM (
+    (SELECT x.id FROM execution x WHERE x.task_id = @task_id::text AND x.kind = 'agent_run'
+      AND x.tombstoned_at IS NULL LIMIT @budget::bigint)
+    UNION
+    (SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text AND x.kind = 'agent_run'
+      AND x.tombstoned_at IS NULL LIMIT @budget::bigint)
+    LIMIT @budget::bigint
+  ) capped
+) < @budget::bigint END)::boolean;
+
 -- name: TaskRunBudgetAuditedCount :one
 -- The count of the latest run-budget or run-budget-single-run audit when the stop was not cleared after it, else -1.
 -- A run admitted by a single-run decision is recorded, so it never reopens the Problem. run-budget-applied audits of

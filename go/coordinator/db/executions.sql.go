@@ -1150,6 +1150,37 @@ func (q *Queries) TaskRunBudgetRuns(ctx context.Context, taskID string) ([]int64
 	return items, nil
 }
 
+const taskRunBudgetUpperBoundBelowLimit = `-- name: TaskRunBudgetUpperBoundBelowLimit :one
+SELECT (CASE WHEN EXISTS (
+  SELECT 1 FROM execution p
+  WHERE p.task_id = $1::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL
+) THEN false ELSE (
+  SELECT count(*) FROM (
+    (SELECT x.id FROM execution x WHERE x.task_id = $1::text AND x.kind = 'agent_run'
+      AND x.tombstoned_at IS NULL LIMIT $2::bigint)
+    UNION
+    (SELECT x.id FROM execution x WHERE x.review_task_id = $1::text AND x.kind = 'agent_run'
+      AND x.tombstoned_at IS NULL LIMIT $2::bigint)
+    LIMIT $2::bigint
+  ) capped
+) < $2::bigint END)::boolean
+`
+
+type TaskRunBudgetUpperBoundBelowLimitParams struct {
+	TaskID string
+	Budget int64
+}
+
+// No visible live pipeline parent means no pipeline steps to attribute. Count distinct direct and reviewer
+// runs before applying any exclusions. Each arm has unique IDs, so any arm reaching the cap proves the
+// bound is at least the budget. If neither reaches it, the union sees both complete sets.
+func (q *Queries) TaskRunBudgetUpperBoundBelowLimit(ctx context.Context, arg TaskRunBudgetUpperBoundBelowLimitParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskRunBudgetUpperBoundBelowLimit, arg.TaskID, arg.Budget)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskSingleRunApprovals = `-- name: TaskSingleRunApprovals :many
 SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class FROM question q
 WHERE q.task_id = $1::text
