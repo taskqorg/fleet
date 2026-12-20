@@ -651,8 +651,49 @@ func restrictReviewCheckout(q *Request, project, host string, p *contract.StartP
 	if !hasCheckout {
 		return fail(409, "The review repository has no matching checkout on this host")
 	}
+	if raw := p.Project["contextSources"]; jsonGiven(raw) {
+		sources, err := contract.ParseContextSources(raw)
+		if err != nil {
+			return fail(409, "The review project's instruction sources are invalid")
+		}
+		if len(sources) != 0 {
+			p.ContextSourceBindings, err = reviewContextSourceBindings(sources, repos, environments, host)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	p.Project["repos"], p.Project["environments"] = jsonBytes(repos[:1]), jsonBytes(compatible)
 	return nil
+}
+
+// Keep instruction-source identities and host paths separate from worktree selection.
+func reviewContextSourceBindings(sources []contract.ContextSource, repos, environments []json.RawMessage, host string) (*contract.ContextSourceBindings, error) {
+	bindings := &contract.ContextSourceBindings{}
+	named := func(id string) bool {
+		return slices.ContainsFunc(sources, func(source contract.ContextSource) bool { return source.Repo == id })
+	}
+	for _, raw := range repos {
+		var repo contract.ProjectRepo
+		if err := json.Unmarshal(raw, &repo); err != nil {
+			return nil, fail(409, "The review project's instruction source repository bindings are invalid")
+		}
+		if named(deref(repo.Id)) {
+			bindings.Repos = append(bindings.Repos, contract.ProjectRepo{Id: repo.Id, Remote: repo.Remote})
+		}
+	}
+	for _, raw := range environments {
+		var env contract.ProjectEnvironment
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return nil, fail(409, "The review project's instruction source host bindings are invalid")
+		}
+		if deref(env.HostId) == host && named(deref(env.Repo)) {
+			bindings.Environments = append(bindings.Environments, contract.ProjectEnvironment{
+				HostId: env.HostId, Repo: env.Repo, CheckoutPath: env.CheckoutPath,
+			})
+		}
+	}
+	return bindings, nil
 }
 
 // sessionReviewHead binds a detached reviewer to the caller's own managed branch and repository.

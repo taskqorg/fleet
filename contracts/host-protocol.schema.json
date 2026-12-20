@@ -1424,11 +1424,23 @@
         "size": {"type": "integer", "minimum": 1}
       }
     },
+    "ContextSourceBindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repos": {"type": "array", "items": {"$ref": "#/$defs/ProjectRepo"}},
+        "environments": {"type": "array", "items": {"$ref": "#/$defs/ProjectEnvironment"}}
+      }
+    },
     "StartPayload": {
       "type": "object",
       "additionalProperties": true,
       "properties": {
         "reviewBundle": {"$ref": "#/$defs/ReviewBundleCheckout"},
+        "contextSourceBindings": {
+          "$comment": "Instruction-source-only bindings retained when an exact review restricts the worktree to one repository.",
+          "$ref": "#/$defs/ContextSourceBindings"
+        },
         "botConversation": { "type": "boolean" },
         "observeNativeSpawn": {
           "$comment": "Omit for legacy receipts. False opts into typed E2BIG. True also requests launch generation and successful spawn evidence for a trigger.",

@@ -211,3 +211,71 @@ func proj(v any) contract.ProjectContext {
 	}
 	return p
 }
+
+func TestExactReviewContextSourcesStaySeparateFromCheckout(t *testing.T) {
+	fixture, _, revision := contextFixture(t)
+	project := proj(fixture)
+	bindings := &contract.ContextSourceBindings{
+		Repos:        project.Repos[1:],
+		Environments: project.Environments[:1],
+	}
+	project.Repos, project.Environments = project.Repos[:1], project.Environments[1:]
+	project.Worktree = &contract.ProjectWorktree{BaseRef: &revision}
+	rawProject, err := json.Marshal(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projectPayload map[string]json.RawMessage
+	if err := json.Unmarshal(rawProject, &projectPayload); err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(contract.Command{Start: &contract.StartCommand{
+		Id: "review-start", Kind: "start", ExecutionId: "review-run", HostId: new("h"), SessionId: new("review-session"),
+		Payload: &contract.StartPayload{Branch: new(false), ReadOnly: new(true), Project: projectPayload, ContextSourceBindings: bindings},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := commandOf(string(wire))
+	if command.Start == nil {
+		t.Fatal("executor did not decode the review start command")
+	}
+	start, err := startPayload(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err = projectContext(start.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref, ok := scopedReviewRepo(project, start.Branch != nil && !*start.Branch); !ok || ref.Slug != "taskqorg/fleet" {
+		t.Fatalf("exact checkout origin is no longer scoped to Fleet: %+v, %t", ref, ok)
+	}
+	bindings = start.ContextSourceBindings
+	if bindings == nil {
+		t.Fatal("executor did not decode source bindings from the command")
+	}
+	input := t.TempDir()
+	resolved, err := resolveStartAttemptContext(project, bindings, "h", nil, input)
+	if err != nil || !strings.Contains(resolved.Core, "required-core") || len(resolved.Sources) != 2 {
+		t.Fatalf("declared sources not resolved: %+v, %v", resolved, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(input, "context-sources", "specq", revision, "engineering", "area.md")); err != nil || string(b) != "linked-area\n" {
+		t.Fatalf("linked source = %q, %v", b, err)
+	}
+
+	wrong := *bindings
+	wrong.Repos = append([]contract.ProjectRepo{}, bindings.Repos...)
+	wrong.Repos[0].Remote = new("https://github.com/example/not-specq.git")
+	if _, err := resolveStartAttemptContext(project, &wrong, "h", nil, ""); err == nil || !strings.Contains(err.Error(), "source origin identity mismatch") {
+		t.Fatalf("wrong source origin accepted: %v", err)
+	}
+	duplicate := *bindings
+	duplicate.Repos = append(append([]contract.ProjectRepo{}, bindings.Repos...), bindings.Repos[0])
+	if _, err := resolveStartAttemptContext(project, &duplicate, "h", nil, ""); err == nil || !strings.Contains(err.Error(), "one declared repository identity required") {
+		t.Fatalf("duplicate source identity accepted: %v", err)
+	}
+	if _, err := resolveStartAttemptContext(project, nil, "h", nil, ""); err == nil || !strings.Contains(err.Error(), "one declared repository identity required") {
+		t.Fatalf("missing source identity accepted: %v", err)
+	}
+}

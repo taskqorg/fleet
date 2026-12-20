@@ -15,15 +15,18 @@ import (
 func TestReviewerPinsOnlyUniqueOwnedPublication(t *testing.T) {
 	env := openTestCoordinator(t, false)
 	const projectID, host = "review-publication-pin", "review-pin-host"
-	const checkout = "/invented/review-pin/selected"
+	const checkout, sourceCheckout = "/invented/review-pin/selected", "/invented/review-pin/specq"
+	instructionSource := contract.ContextSource{Repo: "specq", Revision: strings.Repeat("a", 40),
+		Core: []contract.ContextSourceFile{{Path: "engineering/core.md", Sha256: strings.Repeat("b", 64)}},
+	}
 	candidate := contract.RepoRef{Provider: "gitlab", Host: "forge.example.invalid", Slug: "invented/selected"}
 	other := contract.RepoRef{Provider: candidate.Provider, Host: candidate.Host, Slug: "invented/other"}
 	repos := []doc{
-		{"id": "other", "remote": "https://forge.example.invalid/invented/other.git", "forge": other.Provider},
+		{"id": "specq", "remote": "https://forge.example.invalid/invented/other.git", "forge": other.Provider},
 		{"id": "selected", "remote": "https://forge.example.invalid/invented/selected.git", "forge": candidate.Provider},
 	}
 	environments := []doc{
-		{"repo": "other", "hostId": host, "checkoutPath": "/invented/review-pin/other"},
+		{"repo": "specq", "hostId": host, "checkoutPath": sourceCheckout},
 		{"repo": "selected", "hostId": host, "checkoutPath": checkout},
 	}
 	content := func(repos, environments []doc) doc {
@@ -31,7 +34,7 @@ func TestReviewerPinsOnlyUniqueOwnedPublication(t *testing.T) {
 			"settings": doc{
 				"id": projectID, "name": "Publication pin test", "taskRunBudget": 8,
 				"contextFiles": []string{"rules.md"}, "roles": doc{"reviewer": codexReviewProfile},
-				"repos": repos, "environments": environments,
+				"repos": repos, "environments": environments, "contextSources": []contract.ContextSource{instructionSource},
 			},
 			"contextFiles": []doc{{"path": "rules.md", "text": "Invented review fixture."}},
 		}
@@ -181,7 +184,20 @@ func TestReviewerPinsOnlyUniqueOwnedPublication(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return json.Unmarshal(cmd.Payload, &payload)
+			wire, err := commandRawByID(q, cmd.ID)
+			if err != nil {
+				return err
+			}
+			delete(wire, "handedOut")
+			decoded, err := asT[contract.Command](wire)
+			if err != nil {
+				return err
+			}
+			if decoded.Start == nil || decoded.Start.Payload == nil {
+				t.Fatal("persisted reviewer command is missing its start payload")
+			}
+			payload = *decoded.Start.Payload
+			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -192,6 +208,18 @@ func TestReviewerPinsOnlyUniqueOwnedPublication(t *testing.T) {
 		if len(bound.Repos) != 1 || bound.Repos[0].ID != "selected" ||
 			len(bound.Environments) != 1 || bound.Environments[0].CheckoutPath != checkout {
 			t.Fatalf("review checkout exposed the wrong bindings: repos=%+v environments=%+v", bound.Repos, bound.Environments)
+		}
+		sources, err := contract.ParseContextSources(payload.Project["contextSources"])
+		if err != nil || len(sources) != 1 || sources[0].Repo != instructionSource.Repo || sources[0].Revision != instructionSource.Revision ||
+			len(sources[0].Core) != 1 || sources[0].Core[0] != instructionSource.Core[0] {
+			t.Fatalf("serialized reviewer command lost the pinned source: %+v, %v", sources, err)
+		}
+		bindings := payload.ContextSourceBindings
+		if bindings == nil || len(bindings.Repos) != 1 || deref(bindings.Repos[0].Id) != instructionSource.Repo ||
+			deref(bindings.Repos[0].Remote) != "https://forge.example.invalid/invented/other.git" ||
+			len(bindings.Environments) != 1 || deref(bindings.Environments[0].Repo) != instructionSource.Repo ||
+			deref(bindings.Environments[0].HostId) != host || deref(bindings.Environments[0].CheckoutPath) != sourceCheckout {
+			t.Fatalf("serialized reviewer command lost its source-only bindings: %+v", bindings)
 		}
 		var worktree contract.ProjectWorktree
 		if err := json.Unmarshal(payload.Project["worktree"], &worktree); err != nil || deref(worktree.BaseRef) != acceptedHead {
