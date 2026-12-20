@@ -862,6 +862,15 @@ type questionPublicationRead struct {
 	loaded     bool
 }
 
+func withQuestionPublicationRead(q *Request) *Request {
+	if _, ok := txLockStates.Load(q.tx); !ok || txWrites(q.tx) {
+		return q
+	}
+	sub := *q
+	sub.questionPublication = &questionPublicationRead{tx: q.tx, person: q.person, agent: q.agent, caller: q.caller, hubFleet: q.hubFleet}
+	return &sub
+}
+
 func taskLatestPublishedPRForEligibility(q *Request, taskID string) (db.TaskLatestPublishedPRRow, error) {
 	queries, ctx := q.db(), q.ctx()
 	read := q.questionPublication

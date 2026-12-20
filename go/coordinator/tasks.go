@@ -1954,11 +1954,7 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 	if err == nil && lenientDecode(row.Data, &stall) == nil {
 		stallRead := q
 		if stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil {
-			if _, ok := txLockStates.Load(q.tx); ok && !txWrites(q.tx) {
-				sub := *q
-				sub.questionPublication = &questionPublicationRead{tx: q.tx, person: q.person, agent: q.agent, caller: q.caller, hubFleet: q.hubFleet}
-				stallRead = &sub
-			}
+			stallRead = withQuestionPublicationRead(q)
 		}
 		if wait, err := stallQuestionPrerequisite(stallRead, row, stall.ProblemID); err != nil || wait.Reason != "" {
 			return "unavailable", err
