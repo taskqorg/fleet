@@ -202,6 +202,8 @@ Supersession cancels the duplicate and closes its recovery Problem. The Problem 
 
 Skip retry and fail while linked delivery is in `pr_open` (including drafts), `pr_ci`, `mq_wait`, `mq_ci`, `releasing` or `installing`. An offer follows the retained-result eligibility and human acceptance rules. Retry also requires remaining recovery budget and no blocking unreconciled receipt. Wait for the blocking condition to change before repeating a deterministically refused action. Repeating retry cannot restore an exhausted budget.
 
+The read-only preview of Retry on a generic work-stall card checks the worker and diagnosis prerequisites first. It may skip comparing recovery progress when the same snapshot and authority scope contain no prior owner retry receipt for that task. A receipt read error leaves eligibility unknown. Submitting an answer and admitting automatic work each check and record retry evidence through their existing transaction.
+
 <a id="post-release-verification"></a>
 
 **Post-release verification.** For an exact Fleet delivery verified installed on all target hosts, the coordinator allows at most one automatic live-check retry. The first admitted check gets up to 45 minutes. The retry gets up to 45 minutes and ends no later than 45 minutes after the first check's recorded deadline. Already admitted checks retain their deadlines and count toward the two attempts. A reported failure without an eligible evidence gap goes directly to delivery recovery.

@@ -969,6 +969,18 @@ func stallRetrySignature(q *Request, t db.Task, key workStallKey, latest db.Task
 	if placementMisfire(run) {
 		return "", nil // placement put the run on a host outside the project's environments: not the task's blocker (T-FLT-1155)
 	}
+	target := "task:" + t.ID
+	if mode == ownerStallRetry && q.ownerStallRetryPreview {
+		if _, registered := txLockStates.Load(q.tx); registered && !txWrites(q.tx) {
+			// This projection discards the signature. Without a visible receipt, no signature can match.
+			recorded, err := q.db().WorkStallRetryRecorded(q.ctx(), db.WorkStallRetryRecordedParams{
+				Target: target, Field: mode,
+			})
+			if err != nil || !recorded {
+				return "", err
+			}
+		}
+	}
 	progress, err := q.db().TaskRecoveryProgress(q.ctx(), &t.ID)
 	if err != nil {
 		return "", err
@@ -988,7 +1000,7 @@ func stallRetrySignature(q *Request, t db.Task, key workStallKey, latest db.Task
 	}
 	signature := fmt.Sprintf("%x", sha256.Sum256(jsonBytes(evidence)))
 	seen, err := q.db().WorkStallRetrySeen(q.ctx(), db.WorkStallRetrySeenParams{
-		Target: "task:" + t.ID, Field: mode, Signature: jsonBytes(signature),
+		Target: target, Field: mode, Signature: jsonBytes(signature),
 	})
 	if err == nil && seen {
 		err = fail(409, "The same blocker was already retried without new verified progress")
