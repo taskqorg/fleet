@@ -6,8 +6,9 @@ import { mkdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import type { HomeViewReply } from '../../contracts/generated/ops-people.ts';
+import type { TaskDetail } from '../../contracts/generated/ops-tasks.ts';
 import { lit } from '../harness.ts';
-import { checkServer } from './seed.ts';
+import { checkServer, OWNER } from './seed.ts';
 import { layoutFindings } from './layout.check.ts';
 import { openWaiting } from './home-card.ts';
 import { hscrollScan } from './hscroll.ts';
@@ -62,13 +63,16 @@ async function appPreflight<T>(phase: string, run: () => T | Promise<T>): Promis
 
 const { c, origin, seed, close } = await appPreflight('start fixture server', () => checkServer({ store: true }));
 // Fixtures: a few hundred tasks across projects, states and priorities; sessions with a transcript; hosts; open questions.
+const richTitle = 'Add the regression check';
+const sparseTitle = 'Review the result summary';
+const artifactId = '3933f0e9-15da-4c1b-8bd4-562565b9c771';
 let waiting = '', running = '', delivered = '';
 await appPreflight('seed operator app fixtures', () => seed.bulk(() => {
   for (let i = 0; i < 240; i++) {
     const p = ['cs', 'game', 'fleet'][i % 3];
-    const id = seed.task({ title: ['Render prop batch', 'Fix CI cache key', 'Rework hero copy', 'Write release notes', 'Compare 3D methods'][i % 5] + ' ' + i, projectId: p, priority: ['urgent', 'normal', 'background'][i % 3], expectedOutcome: 'A reviewed result linked from the changelog.', ...(i % 7 === 0 ? { state: 'in_progress' } : i === 3 ? { state: 'waiting', waitReason: 'acceptance' } : {}) });
+    const id = seed.task({ title: i === 3 ? sparseTitle : ['Render prop batch', 'Fix CI cache key', 'Rework hero copy', 'Write release notes', 'Compare 3D methods'][i % 5] + ' ' + i, projectId: p, priority: ['urgent', 'normal', 'background'][i % 3], expectedOutcome: 'A reviewed result linked from the changelog.', ...(i % 7 === 0 ? { state: 'in_progress' } : i === 3 ? { state: 'waiting', waitReason: 'awaiting result' } : {}) });
     if (i % 7 === 0) { seed.execution({ id: 'run-' + i, kind: 'agent_run', taskId: id, projectId: p, hostId: ['pds18', 'mac', 'windows'][i % 3], harness: ['codex', 'claude', 'antigravity'][i % 3], state: 'running' }); if (!running) running = id; }
-    if (i === 3) { waiting = id; seed.question({ kind: 'acceptance', taskId: id, text: 'Accept this result?', options: ['accepted', 'rejected'] }); }
+    if (i === 3) waiting = id;
   }
   // The database derives the inbox class from question data, including for fixture inserts.
   for (let i = 0; i < 4; i++) {
@@ -79,20 +83,18 @@ await appPreflight('seed operator app fixtures', () => seed.bulk(() => {
   seed.execution({ id: 'sx-1', kind: 'agent_run', sessionId: 'sess-1', hostId: 'pds18', harness: 'codex', state: 'succeeded' });
   seed.put('message', { id: 'msg-1', sessionId: 'sess-1', executionId: 'sx-1', text: 'Rework the hero copy; keep it short.' });
   for (let i = 0; i < 12; i++) seed.put('event', { id: 'ev-' + i, sessionId: 'sess-1', executionId: 'sx-1', type: 'item.completed', data: { fleetNormalized: { blocks: [i % 2 ? { kind: 'tool', name: 'npm test', input: null, output: 'ok', state: 'completed' } : { kind: 'text', role: 'agent', markdown: 'Step ' + i + ' done; checking the next file.' }] } } });
-  delivered = seed.task({ title: 'Add the regression check', projectId: 'fleet', state: 'waiting', waitReason: 'acceptance' });
+  delivered = seed.task({ title: richTitle, projectId: 'fleet', state: 'waiting', waitReason: 'awaiting result' });
+  seed.sql(`UPDATE task SET completion_requirements=${lit({ acceptance: 'human', visualImpact: 'nonvisual', artifacts: ['Verification report'] })}::jsonb WHERE id=${lit(delivered)}`);
+  seed.sql(`UPDATE task SET completion_requirements=${lit({ acceptance: 'human', visualImpact: 'nonvisual' })}::jsonb WHERE id=${lit(waiting)}`);
   seed.execution({
     id: 'run-acceptance', taskId: delivered, projectId: 'fleet', state: 'completed',
-    report: { outcome: 'succeeded', at: Date.now(), summary: 'Added a regression check for repeat submissions.\nVerified: application and Go tests passed.\nPR #138 shipped in v1.2.3.' },
+    report: { outcome: 'succeeded', at: Date.now(), summary: 'Added a regression check for repeat submissions.\n\nVerified: application and Go tests passed.' },
   });
-  const artifactId = '3933f0e9-15da-4c1b-8bd4-562565b9c771';
+  seed.sql("UPDATE execution SET observation='confirmed' WHERE id='run-acceptance'");
   seed.artifact({
     id: artifactId, executionId: 'run-acceptance', taskId: delivered, projectId: 'fleet',
     name: 'Verification report', mediaType: 'text/plain', bytes: Buffer.from('Test results'),
   });
-  const acceptanceId = seed.question({
-    kind: 'acceptance', taskId: delivered, executionId: 'run-acceptance', text: 'Accept the regression check?', options: ['accepted', 'rejected'],
-  });
-  seed.sql(`UPDATE question SET data=${lit({ artifactIds: [artifactId] })}::jsonb WHERE id=${lit(acceptanceId)}`);
   const published = new Date().toISOString();
   seed.sql(`INSERT INTO delivery_pr(id, project_id, number, payload) VALUES('delivery-pr-138', 'fleet', 138, ${lit({
     title: 'Add regression coverage', url: 'https://github.com/taskqorg/fleet/pull/138', number: 138, release: 'v1.2.3',
@@ -102,6 +104,46 @@ await appPreflight('seed operator app fixtures', () => seed.bulk(() => {
     tag: 'v1.2.3', published, installed: { coordinator: published },
   })}::jsonb)`);
 }));
+
+const taskOp = (name: string, body: object, person = OWNER) => fetch(`${c.base}/api/ops/${name}`, {
+  method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${c.secret}`, 'x-fleet-person': person },
+  body: JSON.stringify(body),
+});
+try {
+  const rich = await taskOp('task_request_acceptance', { taskId: delivered, artifactIds: [artifactId] });
+  assert.equal(rich.status, 200, 'The report and required original produced a delivered result');
+  const richOffer = ((await rich.json()) as TaskDetail).deliveredResult;
+  assert.ok(richOffer?.canSettle);
+  assert.equal(richOffer.executionId, 'run-acceptance');
+  assert.deepEqual(richOffer.artifactIds, [artifactId]);
+
+  const sparse = await taskOp('task_request_acceptance', { taskId: waiting });
+  assert.equal(sparse.status, 200, 'The sparse task produced a delivered result');
+  const sparseOffer = ((await sparse.json()) as TaskDetail).deliveredResult;
+  assert.ok(sparseOffer?.canSettle);
+  assert.deepEqual(sparseOffer.artifactIds, []);
+  assert.equal(sparseOffer.executionId ?? null, null);
+
+  const viewer = 'delivered-viewer@trial.test';
+  const grant = await taskOp('people_update', { email: viewer, baseVersion: '', roles: ['viewer'], projects: ['fleet'] });
+  assert.equal(grant.status, 200, 'The owner granted read access to the fixture viewer');
+  const viewerRead = await taskOp('task_get', { taskId: delivered }, viewer);
+  assert.equal(viewerRead.status, 200, 'The scoped viewer can read the delivered result');
+  const viewerOffer = ((await viewerRead.json()) as TaskDetail).deliveredResult;
+  assert.equal(viewerOffer?.resultId, richOffer.resultId);
+  assert.equal(viewerOffer?.canSettle, false);
+  const denied = await taskOp('task_accept', { taskId: delivered, resultId: richOffer.resultId }, viewer);
+  assert.equal(denied.status, 403);
+
+  const omitted = await taskOp('task_accept', { taskId: delivered, resultId: richOffer.resultId, artifactIds: [] });
+  assert.equal(omitted.status, 409, 'A human acceptance cannot omit the required original');
+  const stillOffered = await taskOp('task_get', { taskId: delivered });
+  assert.equal(stillOffered.status, 200);
+  assert.equal(((await stillOffered.json()) as TaskDetail).deliveredResult?.resultId, richOffer.resultId);
+} catch (error) {
+  await close();
+  throw error;
+}
 
 const b = await appPreflight('launch operator app browser', () => chromium.launch());
 let preflight: string | undefined = 'open desktop page';
@@ -191,7 +233,7 @@ try {
     // Home (pages/home.md, OR-50): pulse line, composer with its target, session and question cards, answered in place.
     ['/home', ['app-shell', 'nav-rail', 'home', 'pulse-line', 'target-picker', 'session-card', 'question-card']],
     ['/projects/tasks', ['app-shell', 'nav-rail', 'list-view', 'filter-bar', 'state-counters', 'data-list', 'state-badge']],
-    [`/projects/tasks/${waiting}`, ['list-detail', 'detail', 'outcome-block', 'decision-block', 'number']],
+    [`/projects/tasks/${waiting}`, ['list-detail', 'detail', 'outcome-block', 'detail-section', 'number']],
     [`/projects/tasks/${running}`, ['detail', 'execution-tree']],
     ['/conversations', ['list-view', 'data-list', 'state-counters']],
     ['/conversations/sess-1', ['detail', 'transcript-viewer', 'composer']],
@@ -261,21 +303,24 @@ try {
   await page.waitForURL(origin + '/system/people');
   await page.getByText('Human UI fixture', { exact: true }).waitFor({ state: 'hidden' });
 
-  // OR-50, OR-53: Home lists every open question as a card in Waiting for you, with its choices in place.
-  await page.goto(origin + '/home'); await page.waitForSelector('[data-ui=question-card]');
+  // Owner decisions remain in Waiting; task results use Delivered without a question.
+  await page.goto(origin + '/home');
+  await page.waitForSelector('[data-ui=question-card]');
   await openWaiting(page);
-  const asked = await page.locator('[data-ui=question-card]').count();
-  out.push(`home (OR-53): ${asked} question cards${asked < 5 ? '  MISSING QUESTIONS' : ''}`);
-  const richAcceptance = page.getByRole('group', { name: 'Accept the regression check?', exact: true });
-  await richAcceptance.getByText('Added a regression check for repeat submissions.', { exact: true }).waitFor();
-  await richAcceptance.getByText('Verified: application and Go tests passed.', { exact: true }).waitFor();
-  for (const name of [/^Task T-FLT-/, /^Pull request #138/, /^Release v1\.2\.3/, /^Result R-FLT-/]) {
-    await richAcceptance.getByRole('button', { name }).waitFor();
+  for (let i = 0; i < 4; i++) {
+    const card = page.getByRole('group', { name: `Pick a release slot ${i}`, exact: true });
+    await card.getByRole('button', { name: 'today', exact: true }).waitFor();
+    await card.getByRole('button', { name: 'tomorrow', exact: true }).waitFor();
   }
-  const sparseAcceptance = page.getByRole('group', { name: 'Accept this result?', exact: true });
-  await sparseAcceptance.getByRole('button', { name: /^Task T-CS-/ }).waitFor();
-  await sparseAcceptance.getByRole('button', { name: 'accepted', exact: true }).waitFor();
-  assert.equal(await sparseAcceptance.getByRole('button', { name: /^(Pull request|Release|Result)/ }).count(), 0);
+  assert.equal(await page.locator('[data-ui=question-card]').count(), 4);
+  const deliveredList = page.locator('[data-ui=detail-section]').filter({
+    has: page.getByRole('heading', { name: 'Delivered', exact: true }),
+  });
+  for (const title of [richTitle, sparseTitle]) {
+    await deliveredList.getByRole('button', { name: title, exact: true }).waitFor();
+    assert.equal(await page.locator('[data-ui=question-card]').getByText(title, { exact: true }).count(), 0);
+  }
+  out.push('Home: four owner questions and both delivered results in their own list');
   // T-FLT-129: an empty waiting group leaves active work next to the composer, even when the pulse is crowded.
   const homeFixture: HomeViewReply = {
     sessions: [{
@@ -361,26 +406,45 @@ try {
   const codes = await page.$$eval('[data-ui=entity-code]', els => els.filter(e => e.textContent && (getComputedStyle(e).whiteSpace !== 'nowrap' || e.getClientRects().length > 1)).length);
   const hashes = await page.$$eval('[data-ui=detail] a, [data-ui=detail] .title', els => els.filter(e => /[0-9a-f]{8}-[0-9a-f]{4}-|[0-9a-f]{24,}/i.test(e.textContent ?? '')).length);
   out.push(`entity codes (OR-38): ${codes ? codes + ' WRAP' : 'never wrap'}, ${hashes ? hashes + ' HASH NAMES' : 'no hash names'}`);
-  // Acceptance shows the selected result evidence in its decision and omits absent delivery or artifact references.
-  await page.goto(origin + `/projects/tasks/${delivered}`);
-  await page.getByRole('tab', { name: 'Details', exact: true }).click();
-  const decision = page.locator('[data-ui=decision-block]');
-  await decision.getByText('Added a regression check for repeat submissions.', { exact: true }).waitFor();
-  await decision.getByText('Verified: application and Go tests passed.', { exact: true }).waitFor();
-  await decision.getByRole('button', { name: /^Task T-FLT-/ }).waitFor();
-  for (const [name, title] of [[/^Pull request #138/, 'Add regression coverage'], [/^Release v1\.2\.3/, 'Release 1.2.3']] as const) {
-    await decision.getByRole('button', { name }).click();
-    await page.getByRole('dialog').getByText(title, { exact: true }).waitFor();
-    await page.keyboard.press('Escape');
+  // Follow the real Home links and inspect each retained offer in task Details.
+  const deliveredDetails = page.locator('[data-ui=detail-section]').filter({
+    has: page.getByRole('heading', { name: 'Delivered result', exact: true }),
+  });
+  for (const title of [richTitle, sparseTitle]) {
+    await page.goto(origin + '/home');
+    await deliveredList.getByRole('button', { name: title, exact: true }).click();
+    await page.getByRole('tab', { name: 'Details', exact: true }).click();
+    await deliveredDetails.getByRole('button', { name: 'Accept', exact: true }).waitFor();
+    await deliveredDetails.getByRole('button', { name: 'Reopen', exact: true }).waitFor();
+    if (title === richTitle) {
+      await deliveredDetails.getByText('Added a regression check for repeat submissions.', { exact: true }).waitFor();
+      await deliveredDetails.getByText('Verified: application and Go tests passed.', { exact: true }).waitFor();
+      await deliveredDetails.getByRole('button', { name: /^Result R-FLT-/ }).click();
+      await page.getByRole('dialog').getByText('Verification report', { exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      assert.doesNotMatch(await deliveredDetails.innerText(), new RegExp(artifactId));
+    } else {
+      await deliveredDetails.getByText(sparseTitle, { exact: true }).waitFor();
+      assert.equal(await deliveredDetails.getByRole('button', { name: /^(Pull request|Release|Result)/ }).count(), 0);
+    }
   }
-  await decision.getByRole('button', { name: /^Result/ }).click();
-  await page.getByRole('dialog').getByText('Verification report', { exact: true }).waitFor();
-  assert.doesNotMatch(await decision.innerText(), /3933f0e9-15da-4c1b-8bd4-562565b9c771/);
-  await page.goto(origin + `/projects/tasks/${waiting}`);
-  await page.getByRole('tab', { name: 'Details', exact: true }).click();
-  await decision.getByRole('button', { name: 'accepted', exact: true }).waitFor();
-  assert.equal(await decision.getByRole('button', { name: /^(Pull request|Release|Result)/ }).count(), 0);
+  out.push('Delivered result Details: retained report and artifact, sparse display, and permitted controls');
   await page.setViewportSize({ width: 1440, height: 900 });
+  // The Delivery route renders provider evidence independently of the task's report offer.
+  await page.goto(origin + '/projects/delivery/taskqorg~fleet~138?project=fleet');
+  const deliveryDetail = page.locator('[data-ui=detail]');
+  await deliveryDetail.getByRole('heading', { name: 'Add regression coverage', exact: true }).waitFor();
+  for (const [name, title] of [
+    [/^Pull request (?:taskqorg\/fleet)?#138\b/, 'Add regression coverage'],
+    [/^Release v?1\.2\.3\b/, 'Release 1.2.3'],
+  ] as const) {
+    await deliveryDetail.getByRole('button', { name }).click();
+    const card = page.getByRole('dialog');
+    await card.getByText(title, { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await card.waitFor({ state: 'hidden' });
+  }
+  out.push('Delivery details: retained PR #138 and release v1.2.3 cards');
   // Narrow width: the rail stays, the opened item takes the place of the catalogue.
   const narrow = await b.newPage({ viewport: { width: 600, height: 900 } });
   await narrow.goto(origin + `/projects/tasks/${waiting}`); await narrow.waitForTimeout(700);
