@@ -168,16 +168,18 @@ func verifyProjectActor(q *Request, email, projectID, missingMsg, revokedMsg str
 }
 
 func botAuthorityCheck(q *Request, b *botFull) error {
-	if err := verifyProjectActor(q, b.Director, b.ProjectId,
+	return checkBotAuthority(q, b.Director, b.ProjectId, b.Settings.ProfileId)
+}
+
+func checkBotAuthority(q *Request, director, project, profile string) error {
+	if err := verifyProjectActor(q, director, project,
 		"Bot director is no longer a person of this Fleet",
-		"Bot director no longer has access to project "+b.ProjectId, true,
+		"Bot director no longer has access to project "+project, true,
 	); err != nil {
 		return err
 	}
-	if _, err := readTrustedProfile(q, b.Settings.ProfileId); err != nil {
-		return err
-	}
-	return nil
+	_, err := readTrustedProfile(q, profile)
+	return err
 }
 
 func verifyQueuedBotAuthority(q *Request, botID, projectID, directedBy string) error {

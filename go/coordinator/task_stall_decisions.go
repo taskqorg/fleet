@@ -378,7 +378,12 @@ func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, act
 	if wait, err := stallActionPrerequisite(q, p, t); err != nil || wait.Reason != "" {
 		return t, nil, err
 	}
+	_, registered := txLockStates.Load(q.tx)
+	preview := registered && !txWrites(q.tx)
 	eligible, err := checkedRecoveryControls(actions, func(action string) error {
+		if preview && (action == "diagnose" || action == "recheck") {
+			return checkStallDiagnosticPreview(q, p)
+		}
 		_, _, _, err := checkWorkStallAction(q, p, t, *d.Key, action)
 		return err
 	})
@@ -522,6 +527,24 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 }
 
 const stallDiagnosisInstructions = "Use problem_get to inspect retained evidence for this Problem, including task, execution and delivery evidence where applicable. Check uncertain effects before retrying. Use problem_recover to apply an eligible recovery action, including failing idle work with an evidence-based reason if no safe continuation or offer remains. If a prerequisite still prevents settlement, record it with problem_update. Use problem_escalate only for a product choice, an owner-only act or an authority decision."
+
+func checkStallDiagnosticPreview(q *Request, p db.Problem) error {
+	id, err := problemOwner(q, deref(p.ProjectID))
+	if err != nil {
+		return err
+	}
+	if id == nil {
+		return fail(409, "The recovery action is unavailable")
+	}
+	inputs, err := q.db().BotAuthorityInputs(q.ctx(), *id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fail(409, "The recovery action is unavailable")
+	}
+	if err != nil {
+		return err
+	}
+	return checkBotAuthority(q, inputs.Director, inputs.ProjectID, inputs.ProfileID)
+}
 
 func stallDiagnosticBot(q *Request, p db.Problem) (*botFull, error) {
 	id, err := problemOwner(q, deref(p.ProjectID))

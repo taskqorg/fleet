@@ -35,6 +35,16 @@ func (tx *failingStallPublicationProbe) Query(ctx context.Context, sql string, a
 	return tx.recordingTx.Query(ctx, sql, args...)
 }
 
+type failingDiagnosticBotInputs struct{ *recordingTx }
+
+func (tx *failingDiagnosticBotInputs) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.HasPrefix(sql, "-- name: BotAuthorityInputs ") {
+		tx.note(sql, args)
+		return nil, errors.New("invented diagnostic bot lookup failure")
+	}
+	return tx.recordingTx.Query(ctx, sql, args...)
+}
+
 func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project = "specq"
@@ -50,14 +60,14 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,ended_at=now()-interval '15 minutes' WHERE id=$1`, run, project)
 	key := workStallKey{TaskID: task, ExecutionID: run, Kind: "blocked", Blocker: "failed", State: "waiting", WaitReason: awaitingRecovery}
 	allChoices := []string{"Retry task", "Diagnose and fix the cause", "Cancel task"}
-	addCard := func(recoveryKind string) string {
+	addCard := func(recoveryKind, diagnosisAction string) string {
 		card, problem := newID(), newID()
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,stall_since,stall_stage,owner_bot_id)
 			VALUES($1,$2,'task-recovery',$3,'Synthetic blocked run',$4,now()-interval '10 minutes','owner',$5)`,
 			problem, taskRecoveryCause(task, recoveryKind), project,
 			jsonBytes(workStallEvidence{TaskID: task, ExecutionID: run, Kind: "blocked", Blocker: "failed", Key: &key}), bot)
 		decision := workStallDecision{ProblemID: problem, StallEscalation: true, Escalation: "work-stall", Key: &key,
-			Actions: []string{"retry", "diagnose", "cancel"}}
+			Actions: []string{"retry", diagnosisAction, "cancel"}}
 		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,kind,text,asked_by,addressed_to,data,options)
 			VALUES($1,$2,'operator_decision','Synthetic recovery','fleet',$3,$4,$5)`,
 			card, project, testOwnerEmail, jsonBytes(decision), jsonBytes(allChoices))
@@ -65,7 +75,7 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		return card
 	}
 
-	assertList := func(write, eligibility, failProbe bool, wantIDs, wantChoices []string, wantPublicationCalls, wantProbeCalls int64) {
+	assertList := func(t *testing.T, write, eligibility, failProbe bool, wantIDs, wantChoices []string, wantPublicationCalls, wantProbeCalls int64) {
 		t.Helper()
 		ctx, span := obs.Start(e.ctx, "questions_list", obs.KindServer)
 		q := scopedRequest(ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
@@ -110,6 +120,19 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 				return fmt.Errorf("publication/probe/observation count %d/%d/%d, want %d/%d/0",
 					publications, probes, observations, wantPublicationCalls, wantProbeCalls)
 			}
+			var wantFull, wantInputs int64
+			if eligibility {
+				if write {
+					wantFull = int64(len(rows))
+				} else {
+					wantInputs = int64(len(rows))
+				}
+			}
+			full := c17StatementCalls(rec, "BotGet")
+			inputs := c17StatementCalls(rec, "BotAuthorityInputs")
+			if full != wantFull || inputs != wantInputs {
+				return fmt.Errorf("diagnostic bot full/inputs count %d/%d, want %d/%d", full, inputs, wantFull, wantInputs)
+			}
 			return nil
 		}
 		var err error
@@ -139,15 +162,79 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		}
 	}
 
-	first := addCard("run_failed")
-	assertList(false, false, false, []string{first}, allChoices, 0, 0)
-	assertList(false, true, false, []string{first}, allChoices, 0, 1)
-	assertList(false, true, true, []string{first}, allChoices, 1, 3)
-	assertList(true, true, false, []string{first}, allChoices, 3, 0)
+	first := addCard("run_failed", "diagnose")
+	assertList(t, false, false, false, []string{first}, allChoices, 0, 0)
+	assertList(t, false, true, false, []string{first}, allChoices, 0, 1)
+	assertList(t, false, true, true, []string{first}, allChoices, 1, 3)
+	assertList(t, true, true, false, []string{first}, allChoices, 3, 0)
+
+	withoutDiagnosis := []string{allChoices[0], allChoices[2]}
+	t.Run("unknown profile denies diagnosis", func(t *testing.T) {
+		lifecycleSQL(t, e, `UPDATE bot_revision SET profile_id='missing-fixture-profile' WHERE bot_id=$1`, bot)
+		defer lifecycleSQL(t, e, `UPDATE bot_revision SET profile_id='pm' WHERE bot_id=$1`, bot)
+		assertList(t, false, true, false, []string{first}, withoutDiagnosis, 0, 1)
+		assertList(t, true, true, false, []string{first}, withoutDiagnosis, 3, 0)
+	})
+	for _, tc := range []struct{ name, director string }{
+		{"missing director denies diagnosis", "missing-director@trial.test"},
+		{"director without project grant denies diagnosis", "outsider@trial.test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lifecycleSQL(t, e, `UPDATE bot SET director=$2 WHERE id=$1`, bot, tc.director)
+			defer lifecycleSQL(t, e, `UPDATE bot SET director=$2 WHERE id=$1`, bot, testOwnerEmail)
+			assertList(t, false, true, false, []string{first}, withoutDiagnosis, 0, 1)
+			assertList(t, true, true, false, []string{first}, withoutDiagnosis, 3, 0)
+		})
+	}
+	t.Run("failed bot lookup leaves eligibility unknown", func(t *testing.T) {
+		q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+		if err := e.appStore.Read(e.ctx, q, func(q *Request) error {
+			rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
+			fault := &failingDiagnosticBotInputs{rec}
+			state, _ := txLockStates.Load(q.tx)
+			txLockStates.Store(fault, state)
+			defer txLockStates.Delete(fault)
+			sub := *q
+			sub.tx = fault
+			result, err := e.app.runOp(&sub, "questions_list", jsonBytes(doc{"questionId": first, "includeEligibility": true}), nil)
+			if err != nil {
+				return err
+			}
+			rows := result.(contract.QuestionsListReply).Questions
+			if len(rows) != 1 || deref(rows[0].AnswerEligibility) != "unknown" ||
+				c17StatementCalls(rec, "BotAuthorityInputs") != 1 || c17StatementCalls(rec, "BotGet") != 0 {
+				return fmt.Errorf("expected a readable card with unknown eligibility after the bot lookup failed")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("bot inputs follow row scope", func(t *testing.T) {
+		q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+		if err := e.appStore.Read(e.ctx, q, func(q *Request) error {
+			if err := q.db().TxSetScope(q.ctx(), db.TxSetScopeParams{ProjectIds: "fleet", Person: testOwnerEmail}); err != nil {
+				return err
+			}
+			if _, err := q.db().BotAuthorityInputs(q.ctx(), bot); !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("bot outside the project scope should be hidden: %v", err)
+			}
+			if err := q.db().TxSetScope(q.ctx(), db.TxSetScopeParams{ProjectIds: project, Person: testOwnerEmail}); err != nil {
+				return err
+			}
+			inputs, err := q.db().BotAuthorityInputs(q.ctx(), bot)
+			if err != nil || inputs.Director != testOwnerEmail || inputs.ProjectID != project || inputs.ProfileID != "pm" {
+				return fmt.Errorf("expected current bot authority inputs in the project scope: %v", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 
 	// Another linked decision suppresses retry on both cards. The shared task ID must not share the read cache.
-	second := addCard("worker_incomplete")
-	assertList(false, true, false, []string{first, second}, allChoices[1:], 0, 2)
+	second := addCard("worker_incomplete", "recheck")
+	assertList(t, false, true, false, []string{first, second}, allChoices[1:], 0, 2)
 
 	// The same task's publication is invisible under the restricted scope, but visible after widening it.
 	const head = "0000000000000000000000000000000000001111"
@@ -210,7 +297,7 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 	}
 
 	// A publication by itself cannot hold the card. Remove this scope fixture before testing a true miss.
-	assertList(false, true, false, []string{first, second}, allChoices[1:], 0, 2)
+	assertList(t, false, true, false, []string{first, second}, allChoices[1:], 0, 2)
 	lifecycleSQL(t, e, `DELETE FROM audit_log WHERE id=$1`, scopeReceipt)
 
 	// A later snapshot observes both a new authority decision and its exact publication.
@@ -223,7 +310,7 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
 		VALUES($1,$2,$3,'operator_decision','answered','Invented provider decision',$4,$5,$6)`,
 		newID(), project, task, testOwnerEmail, choice.Label, jsonBytes(authority))
-	assertList(false, true, false, []string{first, second}, allChoices[1:], 2, 2)
+	assertList(t, false, true, false, []string{first, second}, allChoices[1:], 2, 2)
 
 	seedStallPublication(t, e, project, ref, "https://github.com/taskqorg/fleet/pull/43")
 	var current contract.QuestionsListReply

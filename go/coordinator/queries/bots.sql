@@ -34,6 +34,12 @@ LEFT JOIN active_run ar ON true
 LEFT JOIN latest_run lr ON true
 WHERE b.id = $1;
 
+-- name: BotAuthorityInputs :one
+SELECT b.director, b.project_id, s.profile_id
+FROM bot b
+JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+WHERE b.id = $1;
+
 -- name: BotList :many
 SELECT b.id, b.code, b.project_id, b.revision,
        cv.id AS conversation_id,
