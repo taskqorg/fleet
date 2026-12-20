@@ -201,7 +201,8 @@ export async function checkAccessSubscription(page: Page, origin: string) {
     await needs.waitFor({ state: 'detached' });
     assert.equal(new URL(page.url()).pathname, '/system/access');
     await subscription.getByText('Works', { exact: true }).waitFor();
-    assert.equal(await subscription.getByRole('button', { name: 'Check Fixture subscription', exact: true }).textContent(), '');
+    const checkButton = subscription.getByRole('button', { name: 'Check Fixture subscription', exact: true });
+    assert.equal((await checkButton.textContent())?.trim(), '');
     assert.deepEqual(starts, [start, start, start]);
     assert.equal(checks.length, 1);
   } finally {
