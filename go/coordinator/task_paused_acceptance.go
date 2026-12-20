@@ -1,0 +1,330 @@
+package main
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type pausedAcceptanceRecord struct {
+	Proof          string               `json:"proof"`
+	Selection      string               `json:"selection"`
+	LiveProofID    string               `json:"liveProofId,omitempty"`
+	RequirementIDs []string             `json:"requirementIds,omitempty"`
+	Sources        *pausedResultSources `json:"sources,omitempty"`
+}
+
+type storedTaskAcceptance struct {
+	contract.TaskAcceptanceEvidence
+	Paused *pausedAcceptanceRecord `json:"pausedAcceptance,omitempty"`
+}
+
+func ordinaryPausedTask(t db.Task) bool {
+	return t.State == db.TaskStatePaused && deref(t.PauseReason) == "" && t.HeldBy == nil && t.HoldReason == nil
+}
+
+func mayOperatePausedResult(q *Request, t db.Task) bool {
+	return q.person != nil && !isViewer(q.person) && mayAccessProjectID(q.person, deref(t.ProjectID))
+}
+
+// Both callers hold TaskLifecycleLock, the task row lock shared by admission and handout.
+func pausedTaskResult(q *Request, t db.Task, selectedIDs []string) (taskAcceptanceResult, acceptanceBasis, error) {
+	var result taskAcceptanceResult
+	var basis acceptanceBasis
+	if !ordinaryPausedTask(t) || deref(t.WaitReason) == awaitingReviewReplan {
+		return result, basis, fail(409, "Acceptance requires an ordinary pause without a pending review replan")
+	}
+	if reason, err := waitReason(q, t.ID); err != nil || reason != "" {
+		if err == nil {
+			err = fail(409, "Task has an unresolved "+reason)
+		}
+		return result, basis, err
+	}
+	unsettled := fail(409, "Task has pending work or an unresolved acceptance offer")
+	if pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID); err != nil || pending {
+		return result, basis, firstError(err, unsettled)
+	}
+	if active, err := q.db().TaskHasActiveLinkedExecutions(q.ctx(), &t.ID); err != nil || active {
+		return result, basis, firstError(err, unsettled)
+	}
+	if offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID); err != nil || len(offers) != 0 {
+		return result, basis, firstError(err, unsettled)
+	}
+	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, nil); err != nil || blocked {
+		return result, basis, firstError(err, unsettled)
+	}
+	if pending, err := q.db().TaskPausedPendingRequiredReservation(q.ctx(), db.TaskPausedPendingRequiredReservationParams{
+		TaskID: t.ID, ProjectID: deref(t.ProjectID),
+	}); err != nil || pending {
+		return result, basis, firstError(err, fail(409, "A required artifact reservation is unresolved"))
+	}
+	if err := experimentRefusal(q, t.ID, nil); err != nil {
+		return result, basis, err
+	}
+	if needsDesignSelection(t) || minorUITask(t) {
+		return result, basis, fail(409, "Design and visual delivery use their existing verification path")
+	}
+	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+	req, err := taskAcceptancePolicy(t)
+	if err != nil {
+		return result, basis, err
+	}
+	pr, err := requestedAcceptanceDelivery(q, t, req, policy)
+	if err != nil {
+		return result, basis, err
+	}
+	if pr == nil || !strings.EqualFold(pr.Repo, githubPublicRepo) || !installedSupersedingDelivery(*pr, policy) {
+		return result, basis, fail(409, "The task has no verified native release installation")
+	}
+	publication, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
+	noPublication := fail(409, "The latest managed publication does not match the installed head")
+	if errors.Is(err, pgx.ErrNoRows) {
+		return result, basis, noPublication
+	}
+	if err != nil {
+		return result, basis, err
+	}
+	if publication.Provider != "github" || publication.Host != "github.com" || !strings.EqualFold(publication.Repo, pr.Repo) ||
+		publication.Number != pr.Number || publication.Branch != pr.Branch || publication.HeadSha != pr.HeadSHA || publication.SourceExecutionID == "" {
+		return result, basis, noPublication
+	}
+	publisher, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publication.SourceExecutionID})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (publisher.Kind != db.ExecutionKindAgentRun || publisher.SessionID == nil || deref(publisher.ProjectID) != deref(t.ProjectID)) {
+		return result, basis, fail(409, "The exact publication has no primary publisher for this task")
+	}
+	if err != nil {
+		return result, basis, err
+	}
+	review, err := q.db().TaskPausedIndependentReview(q.ctx(), db.TaskPausedIndependentReviewParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: publication.Host,
+		Branch: pr.Branch, HeadSha: pr.HeadSHA, SessionID: *publisher.SessionID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return result, basis, fail(409, "No independent managed review matches the installed head")
+	}
+	if err != nil {
+		return result, basis, err
+	}
+	if err := checkDeliveredImplementationReport(q, t, *pr); err != nil {
+		return result, basis, err
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if err != nil {
+		return result, basis, err
+	}
+	installedAt, err := time.Parse(time.RFC3339Nano, pr.DeliveredAt)
+	if err != nil {
+		return result, basis, errAcceptanceDeliveryProof
+	}
+	verified, err := taskOutcomeVerification(q, t, proof, *pr, installedAt)
+	if err != nil || verified.verdict != "proven" {
+		return result, basis, firstError(err, errAcceptanceLiveCheckProof)
+	}
+	if publisher.State != db.ExecutionStateSucceeded || publisher.Observation != db.ObservationConfirmed ||
+		(publisher.Outcome != "" && publisher.Outcome != "succeeded") || designStageExecution(publisher) {
+		return result, basis, fail(409, "The exact publisher has no confirmed successful result")
+	}
+	producer := publisher
+	var sources *pausedResultSources
+	var earlier bool
+	if len(selectedIDs) > 0 {
+		first, err := q.db().ArtByID(q.ctx(), selectedIDs[0])
+		if errors.Is(err, pgx.ErrNoRows) {
+			return result, basis, fail(409, "A selected original is no longer available")
+		}
+		if err != nil {
+			return result, basis, err
+		}
+		earlier = deref(first.ExecutionID) != publisher.ID
+	}
+	if earlier {
+		result, producer, sources, err = reconcilePausedOriginals(q, t, *pr, publication, publisher, review, selectedIDs)
+	} else {
+		if publisher.Outcome != "succeeded" && (!deliverySuppliesResult(t, *pr) || !deliveryRequirementsKnown(t)) {
+			return result, basis, errMissingSuccessfulWorkReport
+		}
+		result, err = installedPublisherArtifacts(q, t, publisher, *pr)
+		if err == nil {
+			ids := selectedIDs
+			if ids == nil {
+				ids = result.artifacts
+			}
+			if !result.matches(ids) {
+				return result, basis, fail(409, "Acceptance must select stored originals and include all required artifacts")
+			}
+			sources = pausedReviewSources(publisher.ID, review)
+			err = bindPausedPublisherOriginals(q, t, sources, ids)
+		}
+	}
+	if err != nil {
+		return result, basis, err
+	}
+	if err := guardInstalledOriginal(q, t, publisher.ID, *pr); err != nil {
+		return result, basis, err
+	}
+	if err := checkPausedResultTail(q, t, producer, proof, *pr, installedAt, verified); err != nil {
+		return result, basis, err
+	}
+	basis, err = checkedAcceptanceBasis(q, t, pr, "", false)
+	if err != nil {
+		return result, basis, err
+	}
+	delivery := []any{pr.Repo, pr.Number, pr.URL, pr.Branch, pr.HeadSHA, pr.MergeSHA, pr.Stage, pr.Release, pr.ReleaseTarget, pr.DeliveredAt}
+	type requirementIdentity struct {
+		ID, Text, SourceDecision string
+		Origins                  []contract.TaskRequirementOrigin
+	}
+	var requirements []requirementIdentity
+	for _, row := range taskRequirementRowsOf(t) {
+		requirements = append(requirements, requirementIdentity{row.Id, row.Text, row.SourceDecision, row.Origins})
+	}
+	slices.SortFunc(requirements, func(a, b requirementIdentity) int { return strings.Compare(a.ID, b.ID) })
+	state := []any{t.StateAt, t.ProjectID, t.Title, t.ExpectedOutcome, t.ResultDestination, rawJSON(t.CompletionRequirements),
+		requirements, delivery, result.id, slices.Sorted(slices.Values(result.required)), proof.VerificationKey, sources}
+	selection := frameHash(state)
+	basis.paused = &pausedAcceptanceRecord{Proof: frameHash([]any{selection, rawJSON(t.RequirementRows), verified.id}), Selection: selection,
+		LiveProofID: verified.id, Sources: sources}
+	basis.executionID = result.id
+	return result, basis, nil
+}
+
+func offerPausedTaskResult(q *Request, t db.Task, r *contract.TaskRequestAcceptanceRequest) (contract.TaskDetail, error) {
+	var empty contract.TaskDetail
+	if !mayOperatePausedResult(q, t) {
+		return empty, fail(403, "This actor cannot offer a paused result")
+	}
+	if ordinaryPausedTask(t) {
+		if err := recordTaskRequirements(q, t.ID); err != nil {
+			return empty, err
+		}
+		var err error
+		if t, err = taskLoad(q, t.ID); err != nil {
+			return empty, err
+		}
+	}
+	result, basis, err := pausedTaskResult(q, t, r.ArtifactIds)
+	if err != nil {
+		return empty, err
+	}
+	ids := result.artifacts
+	if r.ArtifactIds != nil {
+		ids = r.ArtifactIds
+	}
+	if !result.matches(ids) {
+		return empty, fail(409, "Acceptance must select stored originals and include all required artifacts")
+	}
+	before, exists := deliveredTaskResultOf(t)
+	auditField := "paused_result_offered"
+	var previous *deliveredTaskResult
+	if exists {
+		sameIDs := slices.Equal(before.ArtifactIds, ids)
+		if before.PausedProof == basis.paused.Proof && sameIDs {
+			return taskDetail(q, t.ID)
+		}
+		if before.PausedSelection != basis.paused.Selection || before.ExecutionID != result.id || !sameIDs ||
+			basis.paused.LiveProofID == "" || before.PausedLiveProof == basis.paused.LiveProofID {
+			return empty, fail(409, "The task already has a different result offer")
+		}
+		auditField, previous = "paused_result_reoffered", &before
+	}
+	summary := firstString(deref(r.Text), t.Title)
+	offer := deliveredTaskResult{questionData: questionData{ArtifactIds: append([]string{}, ids...), Delivery: basis.delivery},
+		ResultID: newID(), ExecutionID: result.id, OfferedBy: actor(q, "operator"), Summary: string([]rune(summary)[:min(len([]rune(summary)), 2000)]),
+		At: time.Now().UTC(), PausedProof: basis.paused.Proof, PausedSelection: basis.paused.Selection,
+		PausedLiveProof: basis.paused.LiveProofID, PausedSources: basis.paused.Sources}
+	if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: t.ID, Result: jsonBytes(offer)}); err != nil {
+		return empty, err
+	}
+	if err := audit(q, "task:"+t.ID, auditField, previous, offer, auditExtra{ProjectID: t.ProjectID}); err != nil {
+		return empty, err
+	}
+	return taskDetail(q, t.ID)
+}
+
+func settlePausedTaskResult(q *Request, t db.Task, r *contract.TaskSettleResultRequest, reopen bool) (contract.TaskDetail, error) {
+	var empty contract.TaskDetail
+	if !mayOperatePausedResult(q, t) || !maySettleDeliveredResult(q, t, reopen) {
+		return empty, fail(403, "This actor cannot settle a paused result")
+	}
+	offer, ok := deliveredTaskResultOf(t)
+	if !ordinaryPausedTask(t) || !ok || offer.PausedProof == "" || offer.ResultID != r.ResultId {
+		return empty, fail(409, "The paused result changed. Refresh the task.")
+	}
+	if reopen {
+		if err := audit(q, "task:"+t.ID, "result_reopened", nil, offer, auditExtra{ProjectID: t.ProjectID}); err != nil {
+			return empty, err
+		}
+		if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: t.ID}); err != nil {
+			return empty, err
+		}
+		return taskDetail(q, t.ID)
+	}
+	result, basis, err := pausedTaskResult(q, t, offer.ArtifactIds)
+	if err != nil {
+		return empty, err
+	}
+	if offer.PausedProof != basis.paused.Proof || result.id != offer.ExecutionID || !result.matches(offer.ArtifactIds) {
+		return empty, fail(409, "The paused result changed. Refresh the task and request acceptance again.")
+	}
+	ids := offer.ArtifactIds
+	if r.ArtifactIds != nil {
+		ids = r.ArtifactIds
+		if !result.matches(ids) || slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(offer.ArtifactIds, id) }) {
+			return empty, fail(409, "Acceptance must select offered originals and retain required artifacts")
+		}
+	}
+	if err := checkPausedRequirements(t, r.RequirementIds, maySettleDeliveredResult(q, t, true)); err != nil {
+		return empty, err
+	}
+	basis.resultID, basis.named = offer.ResultID, r.RequirementIds
+	basis.paused.RequirementIDs = slices.Sorted(slices.Values(r.RequirementIds))
+	by := actor(q, "operator")
+	if err := audit(q, "task:"+t.ID, "paused_result_accepted", offer, struct {
+		Evidence       contract.TaskAcceptanceEvidence `json:"evidence"`
+		ArtifactIDs    []string                        `json:"artifactIds"`
+		RequirementIDs []string                        `json:"requirementIds"`
+	}{basis.record(q, by), ids, basis.paused.RequirementIDs}, auditExtra{ProjectID: t.ProjectID}); err != nil {
+		return empty, err
+	}
+	if err := acceptTaskResult(q, t.ID, by, ids, basis); err != nil {
+		return empty, err
+	}
+	return taskDetail(q, t.ID)
+}
+
+func checkPausedRequirements(t db.Task, named []string, human bool) error {
+	rows := taskRequirementRowsOf(t)
+	for _, id := range named {
+		if !slices.ContainsFunc(rows, func(row contract.TaskRequirement) bool { return row.Id == id }) {
+			return fail(400, "Unknown requirement row "+id)
+		}
+	}
+	for _, row := range rows {
+		if row.Disposition != reqSatisfied && row.Disposition != reqWaived &&
+			(row.Disposition != reqOpen || !slices.Contains(named, row.Id)) {
+			return fail(409, "The task has an unsettled requirement "+row.Id)
+		}
+		if row.Disposition == reqOpen && !human {
+			return fail(403, "An unproven requirement needs human acceptance")
+		}
+	}
+	for _, requirement := range requirementTexts(deref(t.ExpectedOutcome)) {
+		if !slices.ContainsFunc(rows, func(row contract.TaskRequirement) bool { return row.Id == requirementID(requirement) }) {
+			return fail(409, "The task has an unrecorded requirement")
+		}
+	}
+	return nil
+}
+
+func firstError(first, fallback error) error {
+	if first != nil {
+		return first
+	}
+	return fallback
+}

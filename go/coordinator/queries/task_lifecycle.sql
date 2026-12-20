@@ -507,6 +507,64 @@ WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='fo
  AND a.value->>'headSha'=sqlc.arg(head_sha)::text
 ORDER BY a.seq DESC LIMIT 1;
 
+-- name: TaskPausedIndependentReview :one
+-- Select one latest exact managed receipt before validating its independence and artifact.
+WITH receipt AS (
+ SELECT a.seq, a.at, a.value FROM audit_log a
+ WHERE a.target='forge:'||sqlc.arg(repo)::text||':'||sqlc.arg(head_sha)::text
+ AND a.project_id=sqlc.arg(project_id)::text AND a.field='code-review'
+ AND a.value->>'taskId'=sqlc.arg(task_id)::text
+ AND a.value->>'repo'=sqlc.arg(repo)::text AND a.value->>'host'=sqlc.arg(host)::text
+ AND a.value->>'branch'=sqlc.arg(branch)::text AND a.value->>'headSha'=sqlc.arg(head_sha)::text
+ ORDER BY a.seq DESC LIMIT 1
+)
+SELECT r.seq,r.at,e.id AS source_execution_id,coalesce(e.session_id,'')::text AS session_id,
+ a.id AS artifact_id,a.content_hash,a.execution_id AS reviewer_execution_id
+FROM receipt r JOIN artifact a ON a.id=r.value->>'artifactId'
+JOIN execution e ON e.id=coalesce(nullif(r.value->>'sourceExecutionId',''),r.value->>'executionId','')
+WHERE r.value->>'provider'='github' AND r.value->'independent'='true'::jsonb
+ AND e.kind='agent_run' AND e.tombstoned_at IS NULL AND e.task_id=sqlc.arg(task_id)::text
+ AND e.project_id=sqlc.arg(project_id)::text AND e.session_id=sqlc.arg(session_id)::text
+ AND e.session_id=r.value->>'sessionId'
+ AND a.execution_id=r.value->>'reviewExecutionId' AND a.project_id=sqlc.arg(project_id)::text
+ AND (a.task_id IS NULL OR a.task_id=sqlc.arg(task_id)::text)
+ AND a.content_hash=r.value->>'artifactSha256' AND a.state='stored' AND a.role<>'example'
+ AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL;
+
+-- name: TaskPausedPendingRequiredReservation :one
+-- Include initiation before an artifact row is durable and uncertain initiation after receipt confirmation.
+SELECT EXISTS (
+ SELECT 1 FROM execution e JOIN required_reservation_intent i ON i.execution_id=e.id
+ WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
+ AND i.project_id=e.project_id AND i.identity->>'required'='true'
+ AND (i.state<>'confirmed' OR i.initiating)
+)::boolean;
+
+-- name: TaskPausedOtherOriginalWork :one
+-- An explicitly selected producer cannot discharge another run's owed originals.
+WITH work AS MATERIALIZED (
+ SELECT e.id,e.data FROM execution e
+ WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
+ AND e.kind IN ('agent_run','pipeline_run') AND e.tombstoned_at IS NULL AND task_primary_attempt(e)
+), other_originals AS MATERIALIZED (
+ SELECT a.name,a.required FROM work e JOIN artifact a ON a.execution_id=e.id
+ WHERE e.id<>sqlc.arg(producer_id)::text AND a.project_id=sqlc.arg(project_id)::text
+ AND (a.task_id IS NULL OR a.task_id=sqlc.arg(task_id)::text)
+ AND a.role='original' AND a.name NOT LIKE 'mcp-lifecycle-%'
+ UNION ALL
+ SELECT a.name,a.required FROM artifact a
+ WHERE a.task_id=sqlc.arg(task_id)::text AND a.project_id=sqlc.arg(project_id)::text
+ AND a.execution_id IS NULL AND a.role='original' AND a.name NOT LIKE 'mcp-lifecycle-%'
+)
+SELECT (
+ EXISTS (SELECT 1 FROM other_originals WHERE required)
+ OR EXISTS (SELECT 1 FROM work e WHERE e.id<>sqlc.arg(producer_id)::text AND (
+  coalesce(e.data->'requiredArtifacts','[]'::jsonb)<>'[]'::jsonb
+  OR coalesce(e.data->'refusedArtifacts','[]'::jsonb)<>'[]'::jsonb
+ ))
+)::boolean AS owed,
+ ARRAY(SELECT DISTINCT name FROM other_originals WHERE sqlc.arg(check_names)::boolean)::text[] AS names;
+
 -- name: TaskDeliveryVerificationAdmit :exec
 INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
 VALUES ($1,$2,$3,$4,$5,$6)

@@ -14,11 +14,15 @@ import (
 
 type deliveredTaskResult struct {
 	questionData
-	ResultID    string    `json:"resultId"`
-	ExecutionID string    `json:"executionId"`
-	OfferedBy   string    `json:"offeredBy"`
-	Summary     string    `json:"summary"`
-	At          time.Time `json:"at"`
+	ResultID        string               `json:"resultId"`
+	ExecutionID     string               `json:"executionId"`
+	OfferedBy       string               `json:"offeredBy"`
+	Summary         string               `json:"summary"`
+	At              time.Time            `json:"at"`
+	PausedProof     string               `json:"pausedProof,omitempty"`
+	PausedSelection string               `json:"pausedSelection,omitempty"`
+	PausedLiveProof string               `json:"pausedLiveProof,omitempty"`
+	PausedSources   *pausedResultSources `json:"pausedSources,omitempty"`
 }
 
 type acceptanceBasis struct {
@@ -31,6 +35,7 @@ type acceptanceBasis struct {
 	gapDetail   string
 	named       []string                           // requirement rows a person's acceptance names
 	observed    []contract.TaskRequirementEvidence // what the gap check observed (check key, execution), kept on the open rows
+	paused      *pausedAcceptanceRecord
 }
 
 func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
@@ -47,13 +52,28 @@ func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEv
 	if b.liveCheck != "" {
 		out.Checked = append(out.Checked, "live check "+b.liveCheck)
 	}
+	if b.paused != nil {
+		out.Checked = append(out.Checked, "published head "+b.delivery.HeadSHA, "merged commit "+b.delivery.MergeSHA, "release commit "+b.delivery.ReleaseTarget)
+		if b.paused.LiveProofID != "" {
+			out.Checked = append(out.Checked, "live-check evidence "+b.paused.LiveProofID)
+		}
+		if src := b.paused.Sources; src != nil {
+			out.Checked = append(out.Checked, "publication execution "+src.PublisherID, "independent review artifact "+src.ReviewArtifactID)
+			if src.ConfirmedBy != "" {
+				out.Checked = append(out.Checked, "confirming execution "+src.ConfirmedBy)
+			}
+			if src.ProducerID != "" {
+				out.Checked = append(out.Checked, "original producer execution "+src.ProducerID)
+			}
+		}
+	}
 	if b.policy != "" {
 		out.Checked = append(out.Checked, "policy "+b.policy)
 	}
 	if len(out.Checked) == 0 {
 		out.Checked = append(out.Checked, "nothing")
 	}
-	if !person {
+	if !person && b.paused == nil {
 		out.AutomaticBy = strPtr(firstString(b.policy, by))
 	}
 	return out
@@ -105,12 +125,16 @@ func maySettleDeliveredResult(q *Request, t db.Task, requireHuman bool) bool {
 
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
 	offer, ok := deliveredTaskResultOf(t)
-	if !ok || deref(t.WaitReason) != deliveredResult {
+	if !ok || !(deref(t.WaitReason) == deliveredResult && offer.PausedProof == "" || ordinaryPausedTask(t) && offer.PausedProof != "") {
 		return nil
+	}
+	canSettle := maySettleDeliveredResult(q, t, true)
+	if offer.PausedProof != "" {
+		canSettle = mayOperatePausedResult(q, t) && maySettleDeliveredResult(q, t, false)
 	}
 	return &contract.TaskDeliveredResult{
 		ResultId: offer.ResultID, ExecutionId: strPtr(offer.ExecutionID), At: timeText(offer.At), Summary: offer.Summary,
-		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: maySettleDeliveredResult(q, t, true),
+		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: canSettle,
 	}
 }
 
@@ -170,6 +194,9 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if err != nil {
 		return empty, err
 	}
+	if t.State == db.TaskStatePaused {
+		return settlePausedTaskResult(q, t, r, reopen)
+	}
 	if !maySettleDeliveredResult(q, t, reopen) {
 		return empty, fail(403, "This actor cannot settle the delivered result")
 	}
@@ -177,11 +204,23 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 		previous := taskAcceptanceEvidenceFor(t)
 		if previous != nil && deref(previous.ResultId) == r.ResultId &&
 			(r.ArtifactIds == nil || slices.Equal(r.ArtifactIds, t.AcceptedArtifactIds)) {
+			var stored storedTaskAcceptance
+			if err := json.Unmarshal(t.AcceptanceEvidence, &stored); err != nil {
+				return empty, err
+			}
+			if stored.Paused != nil {
+				if !mayOperatePausedResult(q, t) || !maySettleDeliveredResult(q, t, false) {
+					return empty, fail(403, "This actor cannot settle the delivered result")
+				}
+				if !slices.Equal(slices.Sorted(slices.Values(r.RequirementIds)), stored.Paused.RequirementIDs) {
+					return empty, fail(409, "The accepted requirements do not match this request")
+				}
+			}
 			return taskDetail(q, t.ID)
 		}
 	}
 	offer, ok := deliveredTaskResultOf(t)
-	if !ok || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
+	if !ok || offer.PausedProof != "" || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
 		return empty, fail(409, "The delivered result changed. Refresh the task.")
 	}
 	if reopen {

@@ -55,32 +55,33 @@ type taskRule struct {
 }
 
 // taskTransitions: the states (schema.sql, task_state) a task may move each state to.
-// A paused task resumes or releases to its state before pause (queued, in_progress or waiting).
+// A paused task resumes or releases to its prior state. An explicit verified result can complete it directly.
 var taskTransitions = map[string][]string{
 	"queued":      {"in_progress", "waiting", "paused", "completed", "failed", "cancelled"},
 	"in_progress": {"in_progress", "waiting", "paused", "completed", "failed", "cancelled"},
 	"waiting":     {"queued", "in_progress", "waiting", "paused", "completed", "failed", "cancelled"},
-	"paused":      {"queued", "in_progress", "waiting", "cancelled"},
+	"paused":      {"queued", "in_progress", "waiting", "completed", "cancelled"},
 	"completed":   nil,
 	"failed":      {"completed", "queued"},
 	"cancelled":   nil,
 }
 
 var taskRules = map[string]taskRule{
-	"delivered_with_gap":  {[]string{"queued", "in_progress", "waiting", "failed"}, "completed"},
-	"first_execution":     {[]string{"queued"}, "in_progress"},
-	"blocked":             {[]string{"queued", "in_progress", "waiting"}, "waiting"},
-	"unblocked":           {[]string{"waiting"}, "in_progress"},
-	"dependency_released": {[]string{"waiting"}, "queued"},
-	"accepted":            {[]string{"queued", "in_progress", "waiting"}, "completed"},
-	"recovery_fail":       {[]string{"queued", "in_progress", "waiting"}, "failed"},
-	"operator_fail":       {[]string{"in_progress", "waiting"}, "failed"},
-	"pause":               {[]string{"queued", "in_progress", "waiting"}, "paused"},
-	"hold":                {[]string{"queued", "waiting"}, "paused"},
-	"release":             {[]string{"paused"}, "previous"},
-	"resume":              {[]string{"paused"}, "previous"},
-	"retry":               {[]string{"failed"}, "queued"},
-	"cancel":              {[]string{"queued", "in_progress", "waiting", "paused"}, "cancelled"},
+	"delivered_with_gap":    {[]string{"queued", "in_progress", "waiting", "failed"}, "completed"},
+	"first_execution":       {[]string{"queued"}, "in_progress"},
+	"blocked":               {[]string{"queued", "in_progress", "waiting"}, "waiting"},
+	"unblocked":             {[]string{"waiting"}, "in_progress"},
+	"dependency_released":   {[]string{"waiting"}, "queued"},
+	"accepted":              {[]string{"queued", "in_progress", "waiting"}, "completed"},
+	"accepted_while_paused": {[]string{"paused"}, "completed"},
+	"recovery_fail":         {[]string{"queued", "in_progress", "waiting"}, "failed"},
+	"operator_fail":         {[]string{"in_progress", "waiting"}, "failed"},
+	"pause":                 {[]string{"queued", "in_progress", "waiting"}, "paused"},
+	"hold":                  {[]string{"queued", "waiting"}, "paused"},
+	"release":               {[]string{"paused"}, "previous"},
+	"resume":                {[]string{"paused"}, "previous"},
+	"retry":                 {[]string{"failed"}, "queued"},
+	"cancel":                {[]string{"queued", "in_progress", "waiting", "paused"}, "cancelled"},
 }
 
 var priorities = map[string]string{"urgent": "urgent", "normal": "normal", "background": "background", "p0": "urgent", "p1": "normal", "p2": "background"}
@@ -338,7 +339,10 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 			return "", err
 		}
 	}
-	if trigger == "accepted" {
+	if trigger == "accepted_while_paused" && !ordinaryPausedTask(t) {
+		return "", fail(409, "The task is no longer ordinarily paused")
+	}
+	if trigger == "accepted" || trigger == "accepted_while_paused" {
 		if t.State == db.TaskStateWaiting && !taskCanReviewResult(t) {
 			return "", fail(409, "Task is still blocked")
 		}
@@ -368,6 +372,15 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	if !slices.Contains(taskTransitions[state], to) {
 		return "", fail(409, fmt.Sprintf("Task %s cannot become %s", state, to))
+	}
+	if offer, ok := deliveredTaskResultOf(t); trigger == "resume" && ok && offer.PausedProof != "" {
+		if err := audit(q, "task:"+id, "paused_result_withdrawn", offer, nil, auditExtra{ProjectID: t.ProjectID, Reason: "Task resumed"}); err != nil {
+			return "", err
+		}
+		if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: id}); err != nil {
+			return "", err
+		}
+		t.DeliveredResult = nil
 	}
 	set := db.TaskSetStateParams{ID: id, State: db.TaskState(to), FromState: t.State}
 	if to == "waiting" {
@@ -427,7 +440,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 				err = wakeTask(q, id)
 			}
 		}
-	case "accepted", "delivered_with_gap", "operator_fail", "recovery_fail", "cancel":
+	case "accepted", "accepted_while_paused", "delivered_with_gap", "operator_fail", "recovery_fail", "cancel":
 		// Rows survive every closure: unproven ones stay open and tracked (task_requirements.go).
 		if trigger == "delivered_with_gap" || trigger == "cancel" {
 			kind := map[string]string{"delivered_with_gap": "gap", "cancel": "cancel"}[trigger]
@@ -2426,14 +2439,19 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 	if err := experimentRefusal(q, id, nil); err != nil {
 		return err
 	}
-	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
+	trigger := "accepted"
+	if basis.paused != nil {
+		trigger = "accepted_while_paused"
+	}
+	if _, err := taskTransition(q, id, trigger, ""); err != nil {
 		return err
 	}
 	if err := reconcileAcceptedRequirements(q, id, by, basis); err != nil {
 		return err
 	}
+	evidence := basis.record(q, by)
 	if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{
-		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...), Evidence: jsonBytes(basis.record(q, by)),
+		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...), Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Paused: basis.paused}),
 	}); err != nil {
 		return err
 	}
@@ -3737,6 +3755,9 @@ func init() {
 		t, err := taskLoad(q, id)
 		if err != nil {
 			return none, err
+		}
+		if t.State == db.TaskStatePaused {
+			return offerPausedTaskResult(q, t, r)
 		}
 		if t.State != db.TaskStateInProgress && !taskCanReviewResult(t) {
 			if t.State != db.TaskStateQueued {
