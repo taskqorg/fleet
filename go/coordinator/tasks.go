@@ -1952,7 +1952,15 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 	var denied *HTTPError
 	var stall workStallDecision
 	if err == nil && lenientDecode(row.Data, &stall) == nil {
-		if wait, err := stallQuestionPrerequisite(q, row, stall.ProblemID); err != nil || wait.Reason != "" {
+		stallRead := q
+		if stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil {
+			if _, ok := txLockStates.Load(q.tx); ok && !txWrites(q.tx) {
+				sub := *q
+				sub.questionPublication = &questionPublicationRead{tx: q.tx, person: q.person, agent: q.agent, caller: q.caller, hubFleet: q.hubFleet}
+				stallRead = &sub
+			}
+		}
+		if wait, err := stallQuestionPrerequisite(stallRead, row, stall.ProblemID); err != nil || wait.Reason != "" {
 			return "unavailable", err
 		}
 		options := tgChoices(row.Options)
@@ -1963,7 +1971,7 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 			return "unavailable", nil
 		}
 		if stall.ClosedChange != nil || stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil {
-			eligible, err := recoveryQuestionActions(q, row, stall)
+			eligible, err := recoveryQuestionActions(stallRead, row, stall)
 			if err != nil {
 				return "", err
 			}

@@ -847,8 +847,42 @@ func applyReviewConvergenceNarrowScope(q *Request, t db.Task, questionID string,
 	return startFreshReviewConvergenceTurn(q, t, questionID, rc)
 }
 
+// questionPublicationRead holds only the stored publication. Provider observations
+// and every eligibility check run again at their original call sites.
+type questionPublicationRead struct {
+	tx         pgx.Tx
+	person     *Person
+	agent      string
+	caller     *appCaller
+	hubFleet   *hubFleetCall
+	taskID     string
+	visibility db.TxVisibilityRow
+	row        db.TaskLatestPublishedPRRow
+	err        error
+	loaded     bool
+}
+
+func taskLatestPublishedPRForEligibility(q *Request, taskID string) (db.TaskLatestPublishedPRRow, error) {
+	queries, ctx := q.db(), q.ctx()
+	read := q.questionPublication
+	if read == nil || read.tx != q.tx || txWrites(q.tx) ||
+		read.person != q.person || read.agent != q.agent || read.caller != q.caller || read.hubFleet != q.hubFleet {
+		return queries.TaskLatestPublishedPR(ctx, taskID)
+	}
+	// An eligibility check can temporarily change the transaction's view.
+	visibility, scopeErr := queries.TxVisibility(ctx)
+	if scopeErr == nil && read.loaded && read.taskID == taskID && read.visibility == visibility {
+		return read.row, read.err
+	}
+	row, err := queries.TaskLatestPublishedPR(ctx, taskID)
+	if scopeErr == nil && (err == nil || errors.Is(err, pgx.ErrNoRows)) {
+		read.taskID, read.visibility, read.row, read.err, read.loaded = taskID, visibility, row, err, true
+	}
+	return row, err
+}
+
 func liveReviewConvergencePR(q *Request, taskID, projectID string) (db.TaskLatestPublishedPRRow, bool, error) {
-	pr, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID)
+	pr, err := taskLatestPublishedPRForEligibility(q, taskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.TaskLatestPublishedPRRow{}, false, nil
 	}

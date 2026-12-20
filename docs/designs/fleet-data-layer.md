@@ -45,6 +45,8 @@ CI's Go gate measures the server's total time under `fleet_app` with row securit
 
 The Questions queue uses a content-only question list. Its detail view asks for a fresh eligibility observation for one question. Home, Conversations, Projects and session views retain eligibility for their current inline answer cards. The target for those cards is to read eligibility for just the question the person opens, with list responses carrying question content alone. Submission checks the current answer authority and action prerequisites in both stages. Daily summary and its overflow share the same owner-action filter and ordering.
 
+A work-stall card can reuse the latest stored publication read for the same task while evaluating that question in a read-only repeatable-read transaction. Reuse requires the same caller and database visibility. Eligibility still evaluates current provider observations and every action prerequisite. Each question starts with a fresh publication lookup, and submission reads the publication in its own transaction when needed.
+
 Periodic passes use a separate PostgreSQL read pool. The inbox browser operations have a 20-second per-request deadline that covers pool admission and the read itself. The change stream keeps its own connection lifetime. The focus control reads the count of questions and runs needing attention outside the focus from `nav_counts.outside`.
 
 A list that a screen rereads reads stored facts, not a recount:
