@@ -2536,16 +2536,7 @@ func guardInstalledSelection(q *Request, taskID, executionID string) error {
 	if err != nil || retained == nil || !taskDeliveryInstalled(*retained) {
 		return err
 	}
-	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
-		ExecutionID: &executionID, TaskID: &t.ID, ProjectID: t.ProjectID,
-	})
-	if err != nil {
-		return err
-	}
-	if deleted {
-		return errPurgedOriginal
-	}
-	if err := guardInstalledPublisher(q, t, *retained); err != nil {
+	if err := guardInstalledOriginal(q, t, executionID, *retained); err != nil {
 		return err
 	}
 	run, err := q.db().ExecutionByID(q.ctx(), executionID)
@@ -2561,6 +2552,19 @@ func guardInstalledSelection(q *Request, taskID, executionID string) error {
 		return errContradictingTurn
 	}
 	return nil
+}
+
+func guardInstalledOriginal(q *Request, t db.Task, executionID string, retained deliveryMergedPR) error {
+	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+		ExecutionID: &executionID, TaskID: &t.ID, ProjectID: t.ProjectID,
+	})
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return errPurgedOriginal
+	}
+	return guardInstalledPublisher(q, t, retained)
 }
 
 // guardInstalledPublisher blocks every selection path, earlier results
