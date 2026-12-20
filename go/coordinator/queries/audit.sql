@@ -180,6 +180,7 @@ WITH writer_runs AS MATERIALIZED (
  SELECT id, project_id FROM execution
  WHERE project_id = @project_id::text AND session_id = @writer_session_id::text
    AND kind = 'agent_run' AND tombstoned_at IS NULL
+   AND (NOT @require_successful::boolean OR task_id IS NOT DISTINCT FROM sqlc.narg(writer_task_id)::text)
 )
 SELECT EXISTS (
  SELECT 1 FROM writer_runs source
@@ -187,9 +188,11 @@ SELECT EXISTS (
   SELECT a.value FROM audit_log a
   WHERE a.publishing_receipt_source_key = md5(source.id) AND a.project_id = source.project_id
     AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft', 'republish_draft')
+   AND (NOT @require_successful::boolean OR a.target = 'publishing:' || @repo::text)
   OFFSET 0
  ) receipt
  WHERE receipt.value->>'sourceExecutionId' = source.id AND receipt.value->>'error' IS NULL
+   AND (NOT @require_successful::boolean OR COALESCE(receipt.value->>'outcome','completed') = 'completed')
    AND receipt.value->>'branch' = @branch::text AND receipt.value->>'headSha' = @head_sha::text
    AND receipt.value->>'provider' = @provider::text AND receipt.value->>'host' = @host::text
    AND receipt.value->>'repo' = @repo::text
