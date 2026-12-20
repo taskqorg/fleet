@@ -349,7 +349,7 @@ func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
 	closeErr := runPassItems(ctx, a, "cancelled-delivery-problems", &a.staleDeliveryProblemCursor, taskWakeCohort, []string{GLOBAL},
 		func(q *Request, page *passCursor) ([]db.CancelledDeliveryRecoveryProblemsRow, error) {
 			if page.after == 0 {
-				through, err := q.db().CancelledDeliveryRecoveryProblemSweepEnd(q.ctx())
+				through, err := q.db().ProblemSweepEnd(q.ctx())
 				if err != nil {
 					return nil, err
 				}

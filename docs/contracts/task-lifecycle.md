@@ -14,6 +14,8 @@ The 2026-12-09 owner decision requires an authority reason at admission. Store `
 
 Reuse the task's latest evidence, confirmed approvals and eligible results before asking. Operational alerts and ordinary recovery stay with their existing Problems. The owner inbox and Telegram show owner actions and owner decisions. Information stays on the task and is counted in the daily summary.
 
+For an earlier confirmed detached review failure before start, Fleet closes its missing-result and undelivered-result Problems once automatic task acceptance records an installed GitHub delivery and an independent review of the same project, task, writer conversation, repository, branch and exact head. The retained review must have started after the failed attempt and succeeded before its Pass was recorded. Fleet checks the stored report and its digest against that receipt. Keep the failed execution and previous question answers in history and withdraw outstanding cards. A bounded background pass and late result delivery use the same checks as owner escalation. Active work, different revisions, started reviews, retained review evidence and ambiguous publication or acceptance stay on the ordinary recovery path.
+
 The 2026-12-11 review non-convergence decision (T-FLT-828) limits the owner route to a dropped outcome line, conflicting owner decision, false premise or a second trip.
 
 ## Result artifact handling

@@ -717,9 +717,13 @@ func problemsAdoptOwnerless(q *Request) error {
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
-		every(ctx, "problems-watch", envMs("FLEET_PROBLEMS_WATCH_TICK_MS", 60_000), func(ctx context.Context) error {
+		interval := envMs("FLEET_PROBLEMS_WATCH_TICK_MS", 60_000)
+		every(ctx, "problems-watch", interval, func(ctx context.Context) error {
 			watchErr := a.store.Write(ctx, nil, []string{"problems:watch"}, problemsWatch)
 			return errors.Join(watchErr, assignDueProblemOwners(ctx, a, time.Now()), a.reconcileProjectSiteProblems(ctx))
+		})
+		every(ctx, "accepted-review-problems", interval, func(ctx context.Context) error {
+			return reconcileAcceptedReviewProblems(ctx, a, taskWakeCohort)
 		})
 	})
 	op("problems_list", problemsList)
@@ -1077,6 +1081,17 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	bot, session := problemCaller(q)
 	if bot == "" || p.OwnerBotID == nil || *p.OwnerBotID != bot {
 		return contract.ProblemEscalateReply{}, fail(403, "Only the problem's owner bot escalates it. Check ownerBotId with problem_get and leave escalation to the assigned bot or Problems duty.")
+	}
+	closed, err := reconcileAcceptedReviewEscalation(q, p)
+	if err != nil {
+		return contract.ProblemEscalateReply{}, err
+	}
+	if closed {
+		p, err = q.db().ProblemGet(q.ctx(), p.ID)
+		if err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+		return contract.ProblemEscalateReply{Problem: problemOut(q, p)}, nil
 	}
 	reply, err := escalateOwnedProblem(q, p, r, session, bot)
 	var conflict *problemEscalationConflict

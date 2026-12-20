@@ -116,3 +116,96 @@ ON CONFLICT (execution_id) DO UPDATE SET
   review_head = COALESCE(EXCLUDED.review_head, review_result_work.review_head),
   verdict = COALESCE(EXCLUDED.verdict, review_result_work.verdict),
   verdict_summary = COALESCE(EXCLUDED.verdict_summary, review_result_work.verdict_summary);
+
+-- name: ReviewAcceptedDelivery :one
+-- The automatic acceptance audit and accepted_at are written in the same transaction.
+SELECT accepted.value AS delivery, writer.id AS writer_id,
+       t.id AS task_id, t.code AS task_code
+FROM review_result_work w
+JOIN execution old ON old.id = w.execution_id
+JOIN session reviewer ON reviewer.id = old.session_id
+JOIN execution writer ON writer.id = reviewer.created_by_execution_id
+JOIN task t ON t.id = writer.task_id
+JOIN audit_log accepted ON accepted.target = t.id AND accepted.project_id = t.project_id
+ AND accepted.field = 'delivery_reconciled' AND accepted.payload->>'reason' = 'auto_accepted'
+ AND accepted.at = t.accepted_at
+WHERE w.execution_id = sqlc.arg(execution_id)::text
+ AND t.project_id = sqlc.arg(project_id)::text AND t.state = 'completed'
+ AND t.accepted_by = 'fleet:delivery' AND t.tombstoned_at IS NULL
+ AND old.kind = 'agent_run' AND old.project_id = t.project_id
+ AND (old.task_id IS NULL OR old.task_id = t.id)
+ AND (old.review_task_id IS NULL OR old.review_task_id = t.id)
+ AND old.state IN ('failed', 'cancelled') AND old.observation = 'confirmed'
+ AND old.started_at IS NULL AND coalesce(old.data->'startedAt', 'null'::jsonb) = 'null'::jsonb
+ AND old.ended_at < t.accepted_at AND old.tombstoned_at IS NULL
+ AND w.artifact_id IS NULL AND w.verdict IS NULL
+ AND reviewer.project_id = t.project_id AND reviewer.tombstoned_at IS NULL
+ AND (reviewer.task_id IS NULL OR reviewer.task_id = t.id)
+ AND coalesce(nullif(reviewer.payload->>'reviewTaskId', ''), t.id) = t.id
+ AND reviewer.payload->'branch' = 'false'::jsonb AND reviewer.payload->>'access' = 'read'
+ AND (reviewer.payload->>'preset' = 'review' OR reviewer.payload->>'role' = 'reviewer'
+      OR reviewer.payload->>'reviewChoice' <> '')
+ AND reviewer.payload->>'reviewHead' = accepted.value->>'headSha'
+ AND reviewer.payload->>'startRepo' = 'github:github.com/' || (accepted.value->>'repo')
+ AND writer.project_id = t.project_id AND writer.kind = 'agent_run' AND writer.tombstoned_at IS NULL
+ AND writer.session_id = reviewer.created_by_session_id
+ AND NOT EXISTS (
+   SELECT 1 FROM audit_log other
+   WHERE other.target = accepted.target AND other.project_id = accepted.project_id
+    AND other.field = accepted.field AND other.at = accepted.at
+    AND other.payload->>'reason' = 'auto_accepted' AND other.seq <> accepted.seq
+ )
+ AND EXISTS (
+   SELECT 1
+   FROM audit_log r
+   JOIN execution source ON source.id = coalesce(nullif(r.value->>'sourceExecutionId',''),r.value->>'executionId')
+   JOIN execution passed ON passed.id = r.value->>'reviewExecutionId'
+   JOIN session pass_session ON pass_session.id = passed.session_id
+   JOIN artifact a ON a.id = r.value->>'artifactId'
+   WHERE r.target = 'forge:' || (accepted.value->>'repo') || ':' || (accepted.value->>'headSha')
+    AND r.project_id = t.project_id AND r.field = 'code-review'
+    AND r.at >= old.ended_at AND r.at <= accepted.at
+    AND r.value->'independent' = 'true'::jsonb
+    AND passed.kind = 'agent_run' AND passed.project_id = t.project_id AND passed.tombstoned_at IS NULL
+    AND (passed.task_id IS NULL OR passed.task_id = t.id)
+    AND (passed.review_task_id IS NULL OR passed.review_task_id = t.id)
+    AND passed.state = 'succeeded' AND passed.observation = 'confirmed'
+    AND passed.started_at > old.ended_at AND passed.ended_at BETWEEN passed.started_at AND r.at
+    AND pass_session.id = r.value->>'reviewSessionId' AND pass_session.id <> writer.session_id
+    AND pass_session.project_id = t.project_id AND pass_session.tombstoned_at IS NULL
+    AND a.execution_id = passed.id AND a.project_id = t.project_id
+    AND (a.task_id IS NULL OR a.task_id = t.id)
+    AND a.content_hash = r.value->>'artifactSha256' AND a.content_hash <> ''
+    AND a.state = 'stored' AND a.role <> 'example' AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL
+    AND r.value->>'taskId' = t.id AND r.value->>'provider' = 'github' AND r.value->>'host' = 'github.com'
+    AND r.value->>'repo' = accepted.value->>'repo' AND r.value->>'branch' = accepted.value->>'branch'
+    AND r.value->>'headSha' = accepted.value->>'headSha'
+    AND r.value->>'sessionId' = writer.session_id AND source.session_id = writer.session_id
+    AND source.task_id = t.id AND source.project_id = t.project_id AND source.kind = 'agent_run'
+    AND source.tombstoned_at IS NULL
+ );
+
+-- name: ReviewAcceptedDeliveryProblems :many
+SELECT p.id, p.seq, p.project_id, (p.data->>'executionId')::text AS execution_id
+FROM problem p
+JOIN task t ON t.id = p.data->>'taskId' AND t.project_id = p.project_id
+JOIN execution e ON e.id = p.data->>'executionId' AND e.project_id = p.project_id
+JOIN review_result_work w ON w.execution_id = e.id
+WHERE p.state = 'open' AND p.source = 'review-result' AND p.tombstoned_at IS NULL
+ AND p.seq > sqlc.arg(after_seq)::bigint AND p.seq <= sqlc.arg(through_seq)::bigint
+ AND t.state = 'completed' AND t.accepted_by = 'fleet:delivery' AND t.tombstoned_at IS NULL
+ AND e.state IN ('failed', 'cancelled') AND e.observation = 'confirmed'
+ AND e.started_at IS NULL AND e.tombstoned_at IS NULL AND w.artifact_id IS NULL AND w.verdict IS NULL
+ AND p.cause IN ('review-result-missing:' || (p.data->>'executionId'),
+                 'review-result-undelivered:' || (p.data->>'executionId'))
+ORDER BY p.seq LIMIT sqlc.arg(lim)::int;
+
+-- name: ReviewResultProblemsForExecution :many
+SELECT id FROM problem
+WHERE state = 'open' AND source = 'review-result' AND tombstoned_at IS NULL
+ AND project_id = sqlc.arg(project_id)::text
+ AND data->>'taskId' = sqlc.arg(task_id)::text AND data->>'executionId' = sqlc.arg(execution_id)::text
+ AND (sqlc.narg(problem_id)::text IS NULL OR id = sqlc.narg(problem_id)::text)
+ AND cause IN ('review-result-missing:' || sqlc.arg(execution_id)::text,
+               'review-result-undelivered:' || sqlc.arg(execution_id)::text)
+ORDER BY id FOR UPDATE;

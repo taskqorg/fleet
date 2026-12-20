@@ -179,6 +179,11 @@ func confirmedReviewStopReason(e *agentExecution) string {
 
 func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status string, artifactID *string, missingReason string) error {
 	if s.CreatedBySessionID != "" {
+		if artifactID == nil {
+			if settled, err := settleAcceptedReviewResult(q, s, e); err != nil || settled {
+				return err
+			}
+		}
 		result := " Fleet has no final review reply to store."
 		if artifactID != nil {
 			result = fmt.Sprintf(" Review result stored as %s. Read it with artifact_get.", *artifactID)
@@ -269,6 +274,9 @@ func reviewResultFailed(q *Request, claim *kitClaim, _ error) error {
 	}
 	reason := "the requester wake failed and Fleet will retry"
 	if !work.ArtifactStored {
+		if settled, err := settleAcceptedReviewResult(q, &s, &e); err != nil || settled {
+			return err
+		}
 		reason = "artifact storage failed and Fleet will retry"
 		if stopped := confirmedReviewStopReason(&e); stopped != "" {
 			reason = stopped + ". Fleet will retry reporting the outcome"
