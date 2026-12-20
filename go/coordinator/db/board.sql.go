@@ -698,7 +698,9 @@ WITH RECURSIVE
       FROM execution e
       WHERE e.session_id IN (SELECT c.id FROM chain c)
     ) b
-    UNION ALL
+    -- Convergent links can reach the same execution many times. Keep depth in the row so the walk and
+    -- final parent lookup still see every reachable execution at each allowed depth.
+    UNION
     SELECT p.id, p.kind, p.state, p.parent_execution_id, NULLIF(p.data->>'pipelineRunId', ''), NULLIF(p.data->>'pipelineStepId', ''),
            COALESCE(NULLIF(p.parent_execution_id, ''), NULLIF(p.data->>'pipelineStepId', '')), ec.depth + 1
     FROM execution p
