@@ -155,17 +155,6 @@ func (q *Queries) BotRunsSince(ctx context.Context, arg BotRunsSinceParams) (int
 	return column_1, err
 }
 
-const cancelledDeliveryRecoveryProblemSweepEnd = `-- name: CancelledDeliveryRecoveryProblemSweepEnd :one
-SELECT coalesce(max(seq),0)::bigint FROM problem
-`
-
-func (q *Queries) CancelledDeliveryRecoveryProblemSweepEnd(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, cancelledDeliveryRecoveryProblemSweepEnd)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const cancelledDeliveryRecoveryProblems = `-- name: CancelledDeliveryRecoveryProblems :many
 SELECT p.id, p.seq FROM problem p
 JOIN task t ON t.id = p.data->>'taskId'
@@ -1463,6 +1452,17 @@ func (q *Queries) ProblemStuckClusters(ctx context.Context, arg ProblemStuckClus
 		return nil, err
 	}
 	return items, nil
+}
+
+const problemSweepEnd = `-- name: ProblemSweepEnd :one
+SELECT coalesce(max(seq),0)::bigint FROM problem
+`
+
+func (q *Queries) ProblemSweepEnd(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, problemSweepEnd)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const problemUpdate = `-- name: ProblemUpdate :exec

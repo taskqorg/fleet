@@ -98,6 +98,7 @@ type App struct {
 	reservationScanEndID       string
 	staleDecisionCursor        passCursor
 	staleDeliveryProblemCursor passCursor
+	acceptedReviewCursor       passCursor
 	archiveCursor              passCursor
 	lostCursor                 passCursor
 	stalledTurnCursor          passCursor

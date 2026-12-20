@@ -588,7 +588,7 @@ WHERE b.id = $1;
 SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;
 
--- name: CancelledDeliveryRecoveryProblemSweepEnd :one
+-- name: ProblemSweepEnd :one
 SELECT coalesce(max(seq),0)::bigint FROM problem;
 
 -- name: CancelledDeliveryRecoveryProblems :many

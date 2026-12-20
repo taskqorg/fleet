@@ -59,6 +59,9 @@ func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
 }
 
 func handOffDueProblem(q *Request, p db.Problem) error {
+	if closed, err := reconcileAcceptedReviewEscalation(q, p); err != nil || closed {
+		return err
+	}
 	bot, rung, err := nextProblemActor(q, p)
 	if err != nil {
 		return err
