@@ -541,7 +541,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
   // Spans change without change rows: readings and processes are re-read every 30 s; the day's runs on a timer, like Runners.
   const tele = useOp('telemetry_summary', { window: '1h' }, { every: 30000 });
   const found = useOp('telemetry_findings', {}, { every: 30000 });
-  const runners = useOp('executions_runners', {}, { every: 15000 });
+  const runners = useOp('executions_runners', {}, { every: 15000, afterCurrent: true });
   const hostProblems = useOp('problems_list', { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 });
   const [confirm, setConfirm] = createSignal<Ops['hosts_remove']['reply'] | null>(null);
   const [removing, setRemoving] = createSignal<string | undefined>();

@@ -21,7 +21,7 @@ const hostName = (h: string | null) => h ?? 'coordinator';
 
 export function Runners(props: { onClose?: () => void } = {}) {
   const [, go] = useLocation();
-  const runners = useOp('executions_runners', {}, { every: 15000 }); // timer only: gateway calls change executions many times a second
+  const runners = useOp('executions_runners', {}, { every: 15000, afterCurrent: true }); // timer only: gateway calls change executions many times a second
   const clockOffsetMs = useClockOffset(runners);
 
   const now = createMemo(() => { void runners.data; return Date.now() + clockOffsetMs(); });
