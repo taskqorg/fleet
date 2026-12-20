@@ -684,8 +684,13 @@ spend_items AS NOT MATERIALIZED (
   CASE WHEN sqlc.arg(include_daily)::boolean THEN (e.started_at AT TIME ZONE 'UTC')::date END,
   0, count(*)::bigint, 0, NULL::bigint, NULL::text, NULL::text, false, 0, 0, NULL::text, NULL::text, NULL::text, false
  FROM tool_call_receipt e
- LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
-  AND t.started_at >= sqlc.arg(win_from)::timestamptz AND t.started_at < sqlc.arg(win_to)::timestamptz
+ -- The gate sits inside a LIMIT 1 lateral subquery (not pulled up into the join) so a custom or generic plan skips the detail read as a one-time filter.
+ LEFT JOIN LATERAL (
+  SELECT d.wall_ms FROM tool_call_telemetry d
+  WHERE NOT sqlc.arg(skip_receipt_durations)::boolean AND d.id = e.id AND d.started_at = e.started_at
+   AND d.started_at >= sqlc.arg(win_from)::timestamptz AND d.started_at < sqlc.arg(win_to)::timestamptz
+  LIMIT 1
+ ) t ON true
  WHERE sqlc.arg(system_mode)::text IN ('include','only')
    AND sqlc.arg(group_by)::text <> 'balance-now'
    AND e.started_at >= sqlc.arg(win_from)::timestamptz AND e.started_at < sqlc.arg(win_to)::timestamptz

@@ -973,8 +973,13 @@ spend_items AS NOT MATERIALIZED (
   CASE WHEN $13::boolean THEN (e.started_at AT TIME ZONE 'UTC')::date END,
   0, count(*)::bigint, 0, NULL::bigint, NULL::text, NULL::text, false, 0, 0, NULL::text, NULL::text, NULL::text, false
  FROM tool_call_receipt e
- LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
-  AND t.started_at >= $4::timestamptz AND t.started_at < $6::timestamptz
+ -- The gate sits inside a LIMIT 1 lateral subquery (not pulled up into the join) so a custom or generic plan skips the detail read as a one-time filter.
+ LEFT JOIN LATERAL (
+  SELECT d.wall_ms FROM tool_call_telemetry d
+  WHERE NOT $15::boolean AND d.id = e.id AND d.started_at = e.started_at
+   AND d.started_at >= $4::timestamptz AND d.started_at < $6::timestamptz
+  LIMIT 1
+ ) t ON true
  WHERE $12::text IN ('include','only')
    AND $5::text <> 'balance-now'
    AND e.started_at >= $4::timestamptz AND e.started_at < $6::timestamptz
@@ -1179,20 +1184,21 @@ GROUP BY 1, 2, 3, 4, 5, 6, utc_day
 `
 
 type AnalyticsSpendSummaryParams struct {
-	IncludeOverview bool
-	IncludeOutcome  bool
-	ExecutionIds    []string
-	WinFrom         time.Time
-	GroupBy         string
-	WinTo           time.Time
-	ProjectID       *string
-	ProjectIds      []string
-	ProjectIdsNull  bool
-	ExcludeIds      []string
-	ExcludeNull     bool
-	SystemMode      string
-	IncludeDaily    bool
-	TokenOnlyGemini bool
+	IncludeOverview      bool
+	IncludeOutcome       bool
+	ExecutionIds         []string
+	WinFrom              time.Time
+	GroupBy              string
+	WinTo                time.Time
+	ProjectID            *string
+	ProjectIds           []string
+	ProjectIdsNull       bool
+	ExcludeIds           []string
+	ExcludeNull          bool
+	SystemMode           string
+	IncludeDaily         bool
+	TokenOnlyGemini      bool
+	SkipReceiptDurations bool
 }
 
 type AnalyticsSpendSummaryRow struct {
@@ -1245,6 +1251,7 @@ func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendS
 		arg.SystemMode,
 		arg.IncludeDaily,
 		arg.TokenOnlyGemini,
+		arg.SkipReceiptDurations,
 	)
 	if err != nil {
 		return nil, err
