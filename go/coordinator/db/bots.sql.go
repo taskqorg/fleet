@@ -73,6 +73,26 @@ func (q *Queries) BotAccountLastDispatch(ctx context.Context, arg BotAccountLast
 	return i, err
 }
 
+const botAuthorityInputs = `-- name: BotAuthorityInputs :one
+SELECT b.director, b.project_id, s.profile_id
+FROM bot b
+JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+WHERE b.id = $1
+`
+
+type BotAuthorityInputsRow struct {
+	Director  string
+	ProjectID string
+	ProfileID string
+}
+
+func (q *Queries) BotAuthorityInputs(ctx context.Context, id string) (BotAuthorityInputsRow, error) {
+	row := q.db.QueryRow(ctx, botAuthorityInputs, id)
+	var i BotAuthorityInputsRow
+	err := row.Scan(&i.Director, &i.ProjectID, &i.ProfileID)
+	return i, err
+}
+
 const botAvatarSet = `-- name: BotAvatarSet :execrows
 UPDATE bot SET avatar_artifact_id = $1, avatar_still_artifact_id = $2,
        avatar_glow = $3
