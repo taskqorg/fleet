@@ -370,6 +370,7 @@ jobs:
     needs: reports
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 3
     permissions:
       actions: read
       pull-requests: write
@@ -399,16 +400,35 @@ jobs:
         run: |
           # Baseline: the newest unexpired design-report artifact of a main run.
           label='no unexpired design-report artifact from a main run'
-          art=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=design-report&per_page=100" \
-            --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))][0] | "\(.workflow_run.id) \(.workflow_run.head_sha)"' 2>/dev/null || true)
-          if [ -n "$art" ] && [ "$art" != "null null" ] && gh run download "${art% *}" -n design-report -D baseline 2>/dev/null; then
-            sha=${art#* }
-            label="main \`${sha:0:12}\` ([run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${art% *}))"
+          base=()
+          echo 'Look up the main design report artifact'
+          if art=$(timeout --kill-after=5s 15s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=design-report&per_page=100" \
+            --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))][0] | "\(.workflow_run.id) \(.workflow_run.head_sha)"' 2>/dev/null); then
+            if [ -n "$art" ] && [ "$art" != "null null" ]; then
+              echo 'Download the main design report artifact'
+              if timeout --kill-after=5s 45s gh run download "${art% *}" -n design-report -D baseline 2>/dev/null; then
+                sha=${art#* }
+                label="main \`${sha:0:12}\` ([run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${art% *}))"
+                base=(--base baseline/design-report)
+              else
+                echo "::warning::Main design report download unavailable (exit $?)"
+                label='main design-report artifact could not be downloaded'
+              fi
+            fi
+          else
+            echo "::warning::Main design report lookup unavailable (exit $?)"
+            label='main design-report artifact lookup unavailable'
           fi
-          # docs.drift lines drop when the current description has a ## Drift heading (read now, not at push).
-          drift=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' | grep -qE '^## Drift[[:space:]]*$' && echo --drop-drift || true)
-          node scripts/design-report-comment.ts --pr design-report --base baseline/design-report --base-label "$label" \
-            --run "$RUN" --issues "$ISSUES" $drift --out comment.md
+          # Keep docs.drift visible unless the current PR description confirms the heading.
+          drift=()
+          echo 'Read the current PR description for Drift'
+          if body=$(timeout --kill-after=5s 15s gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' 2>/dev/null); then
+            if grep -qE '^## Drift[[:space:]]*$' <<< "$body"; then drift=(--drop-drift); fi
+          else
+            echo "::warning::PR description unavailable (exit $?). Keeping docs.drift findings."
+          fi
+          node scripts/design-report-comment.ts --pr design-report "${base[@]}" --base-label "$label" \
+            --run "$RUN" --issues "$ISSUES" "${drift[@]}" --out comment.md
           cat comment.md >> "$GITHUB_STEP_SUMMARY"
       - name: Comment report summary on the PR
         continue-on-error: true

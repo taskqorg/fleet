@@ -73,11 +73,13 @@ Every file in the repository that is `fleet.md`, `AGENTS.md`, or under `docs/` o
 | `docs.paper` | Working paper in the tree (kind rules 3 and 6). |
 | `docs.evidence` | Evidence record whose path no tracked file cites. |
 | `docs.touched` | On a pull request: each docs path cited by a changed non-docs file. Listed for the reviewer, no judgement. |
-| `docs.drift` | On a pull request: a specification changed by more than a link fix while the pull request description has no `## Drift` heading. A change is a link fix when every changed line differs from its old version only inside `](...)` targets or `<a id>` anchors. The comment job reads the current description with `github.rest.pulls.get` and evaluates this one ID there, so a `## Drift` added after the last push counts on the next run; the `pull_request` trigger gains `types: [opened, synchronize, reopened, edited]`. |
+| `docs.drift` | On a pull request: a specification changed by more than a link fix while the pull request description has no `## Drift` heading. A change is a link fix when every changed line differs from its old version only inside `](...)` targets or `<a id>` anchors. The comment job reads the current description when it builds the comment. The separate PR description edit workflow removes a resolved drift warning from the existing comment without rerunning CI. |
 | `docs.size` | Bytes of each specification, largest first, and its change against the merge base. A measurement, no threshold. |
 | `docs.delta` | Files added and removed under `docs/` and `evidence/`, and byte change, against the merge base on a pull request or `HEAD^` on a push. |
 
 The comment job adds a second fenced block, `Docs report`, under the design report, cut to 40 lines with a link to the artifact; the design report keeps its own 60 lines. These are display limits, not budgets.
+
+The informational PR comment job has a three-minute limit. It gives the main artifact lookup and PR description read 15 seconds each and the baseline download 45 seconds before termination. If the baseline lookup or download fails, the comment includes the full PR report without a comparison. If the description read fails, keep the drift findings visible.
 
 Size gets no threshold. The specq budget covers the root contract only, and extending it to every specification would be a new limit; whether to do so is an [owner decision](#open-owner-decisions). `fleet.md` stays covered by the existing contract lint.
 
