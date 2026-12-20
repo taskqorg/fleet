@@ -735,18 +735,35 @@ func taskRunBudgetAuditNoop(q *Request, id string) (bool, error) {
 	if budget <= 0 {
 		return false, nil
 	}
-	count, err := taskRunBudgetCount(q, id, false)
+	audited, err := q.db().TaskRunBudgetAuditedCount(q.ctx(), id)
 	if err != nil {
 		return false, err
 	}
-	audited, err := q.db().TaskRunBudgetAuditedCount(q.ctx(), id)
+	var stopOpen bool
+	if audited == -1 {
+		below, err := unscoped(q, func() (bool, error) {
+			return q.db().TaskRunBudgetUpperBoundBelowLimit(q.ctx(), db.TaskRunBudgetUpperBoundBelowLimitParams{
+				TaskID: id, Budget: budget,
+			})
+		})
+		if err != nil {
+			return false, err
+		}
+		if below {
+			stopOpen, err = q.db().ProblemIsOpen(q.ctx(), taskRunBudgetCause(id))
+			if err != nil || !stopOpen {
+				return err == nil, err
+			}
+		}
+	}
+	count, err := taskRunBudgetCount(q, id, false)
 	if err != nil {
 		return false, err
 	}
 	if count >= budget {
 		return count <= audited, nil
 	}
-	if audited >= 0 {
+	if audited >= 0 || stopOpen {
 		return false, nil
 	}
 	// Pending rejected launches could preserve a stop, but cannot create one.
