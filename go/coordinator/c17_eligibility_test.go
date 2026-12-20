@@ -75,7 +75,7 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		return card
 	}
 
-	assertList := func(t *testing.T, write, eligibility, failProbe bool, wantIDs, wantChoices []string, wantPublicationCalls, wantProbeCalls int64) {
+	assertList := func(t *testing.T, write, eligibility, failProbe bool, wantIDs, wantChoices []string, wantPublicationCalls, wantProbeCalls int64, wantLinkedOutcome string) {
 		t.Helper()
 		ctx, span := obs.Start(e.ctx, "questions_list", obs.KindServer)
 		q := scopedRequest(ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
@@ -128,6 +128,13 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 					wantInputs = int64(len(rows))
 				}
 			}
+			var wantLinkedCalls int64
+			if wantLinkedOutcome != "" {
+				wantLinkedCalls = 1
+			}
+			if linkedCalls := c17StatementCalls(rec, "TaskHasActiveLinkedExecutions"); linkedCalls != wantLinkedCalls {
+				return fmt.Errorf("active linked execution query count = %d, want %d", linkedCalls, wantLinkedCalls)
+			}
 			full := c17StatementCalls(rec, "BotGet")
 			inputs := c17StatementCalls(rec, "BotAuthorityInputs")
 			if full != wantFull || inputs != wantInputs {
@@ -152,6 +159,22 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		if wantPublicationCalls > 0 {
 			wantPhases = append(wantPhases, "fleet.questions.publication_observation_us")
 		}
+		if wantLinkedOutcome != "" {
+			const linked = "fleet.questions.active_linked_executions"
+			wantPhases = append(wantPhases, linked+"_us", linked+"_count", linked+"_hits", linked+"_misses", linked+"_errors")
+			if got := span.Attrs[linked+"_count"]; got != "1" {
+				t.Fatalf("active linked execution count = %q, want 1", got)
+			}
+			for _, outcome := range []string{"hits", "misses", "errors"} {
+				want := "0"
+				if outcome == wantLinkedOutcome {
+					want = "1"
+				}
+				if got := span.Attrs[linked+"_"+outcome]; got != want {
+					t.Fatalf("active linked execution %s = %q, want %q", outcome, got, want)
+				}
+			}
+		}
 		assertQuestionListTiming(t, span, wantPhases...)
 		if wantPublicationCalls > 0 {
 			eligible, _ := strconv.ParseInt(span.Attrs["fleet.questions.eligibility_us"], 10, 64)
@@ -163,17 +186,24 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 	}
 
 	first := addCard("run_failed", "diagnose")
-	assertList(t, false, false, false, []string{first}, allChoices, 0, 0)
-	assertList(t, false, true, false, []string{first}, allChoices, 0, 1)
-	assertList(t, false, true, true, []string{first}, allChoices, 1, 3)
-	assertList(t, true, true, false, []string{first}, allChoices, 3, 0)
+	assertList(t, false, false, false, []string{first}, allChoices, 0, 0, "")
+	assertList(t, false, true, false, []string{first}, allChoices, 0, 1, "misses")
+	assertList(t, false, true, true, []string{first}, allChoices, 1, 3, "misses")
+	t.Run("linked active delegation blocks retry", func(t *testing.T) {
+		child := newID()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,project_id,kind,state,parent_execution_id,delegation)
+			VALUES ($1,$2,'agent_run','running',$3,'{}')`, child, project, run)
+		defer lifecycleSQL(t, e, `DELETE FROM execution WHERE id=$1`, child)
+		assertList(t, false, true, false, []string{first}, allChoices[1:], 0, 1, "hits")
+	})
+	assertList(t, true, true, false, []string{first}, allChoices, 3, 0, "")
 
 	withoutDiagnosis := []string{allChoices[0], allChoices[2]}
 	t.Run("unknown profile denies diagnosis", func(t *testing.T) {
 		lifecycleSQL(t, e, `UPDATE bot_revision SET profile_id='missing-fixture-profile' WHERE bot_id=$1`, bot)
 		defer lifecycleSQL(t, e, `UPDATE bot_revision SET profile_id='pm' WHERE bot_id=$1`, bot)
-		assertList(t, false, true, false, []string{first}, withoutDiagnosis, 0, 1)
-		assertList(t, true, true, false, []string{first}, withoutDiagnosis, 3, 0)
+		assertList(t, false, true, false, []string{first}, withoutDiagnosis, 0, 1, "misses")
+		assertList(t, true, true, false, []string{first}, withoutDiagnosis, 3, 0, "")
 	})
 	for _, tc := range []struct{ name, director string }{
 		{"missing director denies diagnosis", "missing-director@trial.test"},
@@ -182,8 +212,8 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			lifecycleSQL(t, e, `UPDATE bot SET director=$2 WHERE id=$1`, bot, tc.director)
 			defer lifecycleSQL(t, e, `UPDATE bot SET director=$2 WHERE id=$1`, bot, testOwnerEmail)
-			assertList(t, false, true, false, []string{first}, withoutDiagnosis, 0, 1)
-			assertList(t, true, true, false, []string{first}, withoutDiagnosis, 3, 0)
+			assertList(t, false, true, false, []string{first}, withoutDiagnosis, 0, 1, "misses")
+			assertList(t, true, true, false, []string{first}, withoutDiagnosis, 3, 0, "")
 		})
 	}
 	t.Run("failed bot lookup leaves eligibility unknown", func(t *testing.T) {
@@ -234,7 +264,7 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 
 	// Another linked decision suppresses retry on both cards. The shared task ID must not share the read cache.
 	second := addCard("worker_incomplete", "recheck")
-	assertList(t, false, true, false, []string{first, second}, allChoices[1:], 0, 2)
+	assertList(t, false, true, false, []string{first, second}, allChoices[1:], 0, 2, "")
 
 	// The same task's publication is invisible under the restricted scope, but visible after widening it.
 	const head = "0000000000000000000000000000000000001111"
@@ -297,7 +327,7 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 	}
 
 	// A publication by itself cannot hold the card. Remove this scope fixture before testing a true miss.
-	assertList(t, false, true, false, []string{first, second}, allChoices[1:], 0, 2)
+	assertList(t, false, true, false, []string{first, second}, allChoices[1:], 0, 2, "")
 	lifecycleSQL(t, e, `DELETE FROM audit_log WHERE id=$1`, scopeReceipt)
 
 	// A later snapshot observes both a new authority decision and its exact publication.
@@ -310,7 +340,7 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,answered_by,answer,data)
 		VALUES($1,$2,$3,'operator_decision','answered','Invented provider decision',$4,$5,$6)`,
 		newID(), project, task, testOwnerEmail, choice.Label, jsonBytes(authority))
-	assertList(t, false, true, false, []string{first, second}, allChoices[1:], 2, 2)
+	assertList(t, false, true, false, []string{first, second}, allChoices[1:], 2, 2, "")
 
 	seedStallPublication(t, e, project, ref, "https://github.com/taskqorg/fleet/pull/43")
 	var current contract.QuestionsListReply
