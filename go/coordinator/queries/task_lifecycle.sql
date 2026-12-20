@@ -1546,7 +1546,18 @@ SELECT count(*)::bigint FROM execution e JOIN session s ON s.id=e.session_id
 WHERE e.project_id=sqlc.arg(project_id)::text AND e.kind='agent_run'
   AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
   AND (e.review_task_id=sqlc.arg(task_id)::text OR s.payload->>'reviewTaskId'=sqlc.arg(task_id)::text OR e.task_id=sqlc.arg(task_id)::text OR s.task_id=sqlc.arg(task_id)::text)
-  AND lower(s.payload->>'reviewHead')=sqlc.arg(head)::text;
+  AND lower(s.payload->>'reviewHead')=sqlc.arg(head)::text
+  -- Match the run-budget preparation exclusion, but require confirmed host evidence.
+  -- A prior exact-head progress spend keeps the failed review blocking the writer path too.
+  AND NOT (
+    e.state='failed' AND e.observation='confirmed' AND e.started_at IS NULL
+    AND coalesce(e.problem, '') LIKE 'preparation failed%'
+    AND NOT EXISTS (
+      SELECT 1 FROM audit_log
+      WHERE target='task:' || sqlc.arg(task_id)::text AND field='run-budget-progress'
+        AND value->>'kind'='review' AND value->>'head'=sqlc.arg(head)::text
+    )
+  );
 
 -- name: TaskProgressOwnerDeclined :one
 -- A refusal binds to the task, PR and head it was answered for: the PR and head of the task's latest publication
