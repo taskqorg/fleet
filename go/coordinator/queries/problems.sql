@@ -92,6 +92,7 @@ WHERE problem.id = @id;
 -- name: ProblemObserve :exec
 -- A raise increments the count, a tally replaces it, and a sync leaves it unchanged.
 -- Apply a severity regression and its wake atomically against the stored observation.
+-- Preserve the scheduler's last attempt within an open occurrence except on a rise to critical.
 UPDATE problem SET
  count = coalesce(sqlc.narg(tally)::int, count + CASE WHEN @increment_count::bool THEN 1 ELSE 0 END),
  seen_at = coalesce(sqlc.narg(observed_at)::timestamptz, now()), misses = 0,
@@ -113,6 +114,7 @@ UPDATE problem SET
          ELSE sqlc.narg(data)::jsonb
        END,
        '{criticalRiseSeq}', to_jsonb(coalesce((data->>'criticalRiseSeq')::int, 0) + 1), true)
+     - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
    WHEN @data_only_when_snoozed::bool AND phase <> 'snoozed' THEN data
    WHEN sqlc.narg(data)::jsonb IS NULL THEN data
    ELSE
@@ -126,7 +128,9 @@ UPDATE problem SET
          WHEN data ? sqlc.narg(preserve_data_key)::text
            THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
          ELSE sqlc.narg(data)::jsonb END
-     ) || CASE WHEN data ? 'criticalRiseSeq' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRiseSeq')
+     ) - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+     || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung'))
+     || CASE WHEN data ? 'criticalRiseSeq' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRiseSeq')
        THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq')
        ELSE '{}'::jsonb END
    END,
@@ -144,13 +148,18 @@ WHERE problem.id = @id AND problem.state = 'open';
 -- name: ProblemMissed :exec
 UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text),
  data = CASE WHEN sqlc.narg(data)::jsonb IS NULL THEN data
-   ELSE sqlc.narg(data)::jsonb
+   ELSE (CASE WHEN state = 'open' THEN sqlc.narg(data)::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+           || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung'))
+         ELSE sqlc.narg(data)::jsonb END)
      || CASE WHEN data ? 'criticalRiseSeq' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRiseSeq')
           THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq') ELSE '{}'::jsonb END
      || CASE WHEN data ? 'readerMovedAt' AND NOT (sqlc.narg(data)::jsonb ? 'readerMovedAt')
           THEN jsonb_build_object('readerMovedAt', data->'readerMovedAt') ELSE '{}'::jsonb END
    END
-WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text OR data <> sqlc.narg(data)::jsonb);
+WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text
+ OR CASE WHEN state = 'open' THEN data - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+           <> sqlc.narg(data)::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+         ELSE data <> sqlc.narg(data)::jsonb END);
 
 -- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text,
