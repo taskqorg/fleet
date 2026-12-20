@@ -53,6 +53,11 @@ func pausedTaskResult(q *Request, t db.Task, selectedIDs []string) (taskAcceptan
 	if active, err := q.db().TaskHasActiveLinkedExecutions(q.ctx(), &t.ID); err != nil || active {
 		return result, basis, firstError(err, unsettled)
 	}
+	if active, err := q.db().TaskPausedDetachedReviewActive(q.ctx(), db.TaskPausedDetachedReviewActiveParams{
+		TaskID: t.ID, ProjectID: deref(t.ProjectID),
+	}); err != nil || active {
+		return result, basis, firstError(err, unsettled)
+	}
 	if offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID); err != nil || len(offers) != 0 {
 		return result, basis, firstError(err, unsettled)
 	}

@@ -25,6 +25,7 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 	machine := siteAgentsTestHeaders(t, e)
 	for _, tc := range []struct {
 		name, before, after string
+		control             string
 		pilot               bool
 		humanOnly           bool
 	}{
@@ -39,6 +40,17 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 		{name: "held", before: "held"},
 		{name: "pending continuation", before: "queued"},
 		{name: "pending continuation after offer", after: "queued"},
+		{name: "detached reviewer preparing", before: "detached preparing"},
+		{name: "detached reviewer in flight", before: "detached running"},
+		{name: "detached reviewer waiting after offer", after: "detached waiting"},
+		{name: "detached reviewer in flight after offer", after: "detached running"},
+		{name: "terminal detached reviewer", control: "detached succeeded"},
+		{name: "attached historical pending reservation", before: "attached pending intent"},
+		{name: "attached historical initiating reservation", before: "attached initiating intent"},
+		{name: "attached historical pending reservation after offer", after: "attached pending intent"},
+		{name: "attached historical initiating reservation after offer", after: "attached initiating intent"},
+		{name: "attached historical resolved reservation", control: "attached resolved intent"},
+		{name: "attached run directly belongs to another task", control: "attached run belongs to another task"},
 		{name: "required intent without an artifact", before: "pending intent"},
 		{name: "required intent without an artifact after offer", after: "pending intent"},
 		{name: "required intent initiating", before: "initiating intent"},
@@ -185,6 +197,9 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 			}
 			alter := func(change string) {
 				switch change {
+				case "detached preparing", "detached running", "detached waiting", "detached succeeded",
+					"attached pending intent", "attached initiating intent", "attached resolved intent", "attached run belongs to another task":
+					seedPausedLinkedWork(t, e, project, taskID, change)
 				case "held":
 					sql("UPDATE task SET held_by=$2,hold_reason=$3,pause_reason='held' WHERE id=$1", taskID, testOwnerEmail, holdReasonFplan)
 				case "queued":
@@ -252,15 +267,19 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 			workSnapshot := func() string {
 				t.Helper()
 				var out string
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT jsonb_build_array(
-					(SELECT jsonb_agg(jsonb_build_array(id,state,started_at,ended_at) ORDER BY id) FROM execution WHERE task_id=$1 OR session_id=$2),
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `WITH scoped_runs AS (
+					SELECT id,state,started_at,ended_at FROM execution
+					WHERE task_id=$1 OR review_task_id=$1 OR session_id=$2
+						OR (task_id IS NULL AND session_id IN (SELECT id FROM session WHERE task_id=$1))
+				) SELECT jsonb_build_array(
+					(SELECT jsonb_agg(jsonb_build_array(id,state,started_at,ended_at) ORDER BY id) FROM scoped_runs),
 					(SELECT jsonb_agg(jsonb_build_array(id,status,handed_out) ORDER BY id) FROM command
-						WHERE session_id=$2 OR execution_id IN (SELECT id FROM execution WHERE task_id=$1 OR session_id=$2)),
+						WHERE session_id=$2 OR execution_id IN (SELECT id FROM scoped_runs)),
 					(SELECT jsonb_agg(jsonb_build_array(id,state) ORDER BY id) FROM queued_message WHERE task_id=$1 OR session_id=$2),
 					(SELECT jsonb_agg(jsonb_build_array(id,disposition,attempts,revision) ORDER BY id) FROM task_wake WHERE task_id=$1),
 					(SELECT jsonb_agg(jsonb_build_array(field,value) ORDER BY seq) FROM audit_log WHERE target='task:'||$1 AND field LIKE 'run-budget%'),
 					(SELECT jsonb_agg(jsonb_build_array(artifact_id,state,initiating) ORDER BY artifact_id) FROM required_reservation_intent
-						WHERE execution_id IN (SELECT id FROM execution WHERE task_id=$1 OR session_id=$2))
+						WHERE execution_id IN (SELECT id FROM scoped_runs))
 				)::text`, taskID, sessionID).Scan(&out); err != nil {
 					t.Fatal(err)
 				}
@@ -299,6 +318,7 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 				requireUnchanged(before)
 				return detail
 			}
+			alter(tc.control)
 			alter(tc.before)
 			before := workSnapshot()
 			if tc.before != "" {
@@ -446,4 +466,68 @@ func seedPausedBackupSplit(t *testing.T, e *testCoordEnv, project, taskID, sessi
 		VALUES($1,'fixture-store',$4,'verified','2025-02-03T08:04:05Z'),($2,'fixture-store',$4,'verified','2025-02-03T08:08:20Z'),
 		      ($3,'fixture-store',$4,'verified','2025-02-03T08:01:00Z')`,
 		originalID, supplementID, initialPack, project)
+}
+
+// A detached review remains attributed by review_task_id. A standalone
+// execution joined through an attached conversation retains its original task_id.
+func seedPausedLinkedWork(t *testing.T, e *testCoordEnv, project, task, kind string) func() {
+	t.Helper()
+	sql := func(query string, args ...any) {
+		t.Helper()
+		lifecycleSQL(t, e, query, args...)
+	}
+	session, run, command := newID(), newID(), newID()
+	sql(`INSERT INTO session(id,project_id,directed_by) VALUES($1,$2,$3)`, session, project, testOwnerEmail)
+	if strings.HasPrefix(kind, "detached ") {
+		state := strings.TrimPrefix(kind, "detached ")
+		sql(`INSERT INTO execution(id,project_id,session_id,review_task_id,kind,state,observation)
+			VALUES($1,$2,$3,$4,'agent_run',$5,'confirmed')`, run, project, session, task, state)
+		status := "started"
+		if state == "succeeded" {
+			status = "completed"
+		}
+		sql(`INSERT INTO command(id,project_id,session_id,execution_id,kind,status,handed_out,payload)
+			VALUES($1,$2,$3,$4,'start',$5,true,'{}')`, command, project, session, run, status)
+		return func() {
+			sql("DELETE FROM command WHERE id=$1", command)
+			sql("DELETE FROM execution WHERE id=$1", run)
+			sql("DELETE FROM session WHERE id=$1", session)
+		}
+	}
+
+	sql(`INSERT INTO execution(id,project_id,session_id,kind,state,observation,started_at,ended_at)
+		VALUES($1,$2,$3,'agent_run','succeeded','confirmed',now()-interval '2 minutes',now()-interval '1 minute')`, run, project, session)
+	id := newID()
+	state := "pending"
+	initiating := kind == "attached initiating intent"
+	if initiating || kind == "attached resolved intent" {
+		state = "confirmed"
+	}
+	sql(`INSERT INTO required_reservation_intent(artifact_id,execution_id,project_id,identity,state,initiating,created_at,initiation_started_at)
+		VALUES($1,$2,$3,'{"required":true,"role":"original","name":"fixture-required.md"}',$4,$5,now(),CASE WHEN $5 THEN now() END)`,
+		id, run, project, state, initiating)
+	var attached contract.SessionTaskAttachReply
+	e.opInto(t, "session_task_attach", doc{"sessionId": session, "taskId": task}, e.ownerHeaders(), &attached)
+	if attached.SessionId != session || attached.TaskId != task {
+		t.Fatalf("attach lost task binding: %+v", attached)
+	}
+	var unbound, absent bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT task_id IS NULL,NOT EXISTS(SELECT 1 FROM artifact WHERE id=$2)
+		FROM execution WHERE id=$1`, run, id).Scan(&unbound, &absent); err != nil || !unbound || !absent {
+		t.Fatalf("want historical NULL-task run and intent without artifact: unbound=%t absent=%t err=%v", unbound, absent, err)
+	}
+	var directTask string
+	if kind == "attached run belongs to another task" {
+		directTask = newID()
+		sql(`INSERT INTO task(id,project_id,title,directed_by) VALUES($1,$2,'Other fixture task',$3)`, directTask, project, testOwnerEmail)
+		sql("UPDATE execution SET task_id=$2 WHERE id=$1", run, directTask)
+	}
+	return func() {
+		sql("DELETE FROM required_reservation_intent WHERE artifact_id=$1", id)
+		sql("DELETE FROM execution WHERE id=$1", run)
+		sql("DELETE FROM session WHERE id=$1", session)
+		if directTask != "" {
+			sql("DELETE FROM task WHERE id=$1", directTask)
+		}
+	}
 }

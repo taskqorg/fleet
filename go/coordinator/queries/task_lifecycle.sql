@@ -531,12 +531,30 @@ WHERE r.value->>'provider'='github' AND r.value->'independent'='true'::jsonb
  AND a.content_hash=r.value->>'artifactSha256' AND a.state='stored' AND a.role<>'example'
  AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL;
 
+-- name: TaskPausedDetachedReviewActive :one
+-- Detached reviews inherit the pause fence through their typed review task.
+SELECT EXISTS (
+ SELECT 1 FROM execution e
+ WHERE e.review_task_id=sqlc.arg(task_id)::text AND e.task_id IS NULL
+ AND e.project_id=sqlc.arg(project_id)::text AND e.kind='agent_run'
+ AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
+ AND NOT (e.data ? 'receiptHistoryOnly')
+)::boolean;
+
 -- name: TaskPausedPendingRequiredReservation :one
 -- Include initiation before an artifact row is durable and uncertain initiation after receipt confirmation.
-SELECT EXISTS (
- SELECT 1 FROM execution e JOIN required_reservation_intent i ON i.execution_id=e.id
+WITH linked AS MATERIALIZED (
+ SELECT e.id,e.project_id FROM execution e
  WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
- AND i.project_id=e.project_id AND i.identity->>'required'='true'
+ UNION ALL
+ SELECT e.id,e.project_id FROM session s JOIN execution e ON e.session_id=s.id AND e.project_id=s.project_id
+ WHERE s.task_id=sqlc.arg(task_id)::text AND s.project_id=sqlc.arg(project_id)::text AND s.tombstoned_at IS NULL
+ AND e.task_id IS NULL AND (e.review_task_id IS NULL OR e.review_task_id=sqlc.arg(task_id)::text)
+ AND (nullif(s.payload->>'deliveryId','') IS NULL OR s.payload->>'deliveryId'=sqlc.arg(task_id)::text)
+)
+SELECT EXISTS (
+ SELECT 1 FROM linked e JOIN required_reservation_intent i ON i.execution_id=e.id
+ WHERE i.project_id=e.project_id AND i.identity->>'required'='true'
  AND (i.state<>'confirmed' OR i.initiating)
 )::boolean;
 

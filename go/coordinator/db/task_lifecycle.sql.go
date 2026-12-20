@@ -2166,6 +2166,29 @@ func (q *Queries) TaskOutcomeInputs(ctx context.Context, arg TaskOutcomeInputsPa
 	return items, nil
 }
 
+const taskPausedDetachedReviewActive = `-- name: TaskPausedDetachedReviewActive :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e
+ WHERE e.review_task_id=$1::text AND e.task_id IS NULL
+ AND e.project_id=$2::text AND e.kind='agent_run'
+ AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
+ AND NOT (e.data ? 'receiptHistoryOnly')
+)::boolean
+`
+
+type TaskPausedDetachedReviewActiveParams struct {
+	TaskID    string
+	ProjectID string
+}
+
+// Detached reviews inherit the pause fence through their typed review task.
+func (q *Queries) TaskPausedDetachedReviewActive(ctx context.Context, arg TaskPausedDetachedReviewActiveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskPausedDetachedReviewActive, arg.TaskID, arg.ProjectID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskPausedIndependentReview = `-- name: TaskPausedIndependentReview :one
 WITH receipt AS (
  SELECT a.seq, a.at, a.value FROM audit_log a
@@ -2285,10 +2308,18 @@ func (q *Queries) TaskPausedOtherOriginalWork(ctx context.Context, arg TaskPause
 }
 
 const taskPausedPendingRequiredReservation = `-- name: TaskPausedPendingRequiredReservation :one
-SELECT EXISTS (
- SELECT 1 FROM execution e JOIN required_reservation_intent i ON i.execution_id=e.id
+WITH linked AS MATERIALIZED (
+ SELECT e.id,e.project_id FROM execution e
  WHERE e.task_id=$1::text AND e.project_id=$2::text
- AND i.project_id=e.project_id AND i.identity->>'required'='true'
+ UNION ALL
+ SELECT e.id,e.project_id FROM session s JOIN execution e ON e.session_id=s.id AND e.project_id=s.project_id
+ WHERE s.task_id=$1::text AND s.project_id=$2::text AND s.tombstoned_at IS NULL
+ AND e.task_id IS NULL AND (e.review_task_id IS NULL OR e.review_task_id=$1::text)
+ AND (nullif(s.payload->>'deliveryId','') IS NULL OR s.payload->>'deliveryId'=$1::text)
+)
+SELECT EXISTS (
+ SELECT 1 FROM linked e JOIN required_reservation_intent i ON i.execution_id=e.id
+ WHERE i.project_id=e.project_id AND i.identity->>'required'='true'
  AND (i.state<>'confirmed' OR i.initiating)
 )::boolean
 `

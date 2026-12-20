@@ -152,13 +152,19 @@ func testPausedAcceptanceExplicitOriginal(t *testing.T, successfulPublisher bool
 	workSnapshot := func(withWake bool) string {
 		t.Helper()
 		var state string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT jsonb_build_array(
-			(SELECT jsonb_agg(jsonb_build_array(id,state,started_at,ended_at) ORDER BY id) FROM execution WHERE task_id=$1 OR review_task_id=$1 OR session_id=$2),
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `WITH scoped_runs AS (
+					SELECT id,state,started_at,ended_at FROM execution
+					WHERE task_id=$1 OR review_task_id=$1 OR session_id=$2
+						OR (task_id IS NULL AND session_id IN (SELECT id FROM session WHERE task_id=$1))
+				) SELECT jsonb_build_array(
+			(SELECT jsonb_agg(jsonb_build_array(id,state,started_at,ended_at) ORDER BY id) FROM scoped_runs),
 			(SELECT jsonb_agg(jsonb_build_array(id,status,handed_out) ORDER BY id) FROM command WHERE session_id=$2 OR execution_id IN
-				(SELECT id FROM execution WHERE task_id=$1 OR review_task_id=$1 OR session_id=$2)),
+				(SELECT id FROM scoped_runs)),
 			(SELECT jsonb_agg(jsonb_build_array(id,state) ORDER BY id) FROM queued_message WHERE task_id=$1 OR session_id=$2),
 			CASE WHEN $3::boolean THEN (SELECT jsonb_agg(jsonb_build_array(id,revision,disposition,attempts) ORDER BY id) FROM task_wake WHERE task_id=$1) END,
-			(SELECT jsonb_agg(jsonb_build_array(field,value) ORDER BY seq) FROM audit_log WHERE target='task:'||$1 AND field LIKE 'run-budget%')
+			(SELECT jsonb_agg(jsonb_build_array(field,value) ORDER BY seq) FROM audit_log WHERE target='task:'||$1 AND field LIKE 'run-budget%'),
+			(SELECT jsonb_agg(jsonb_build_array(artifact_id,state,initiating) ORDER BY artifact_id) FROM required_reservation_intent
+				WHERE execution_id IN (SELECT id FROM scoped_runs))
 		)::text`, task, session, withWake).Scan(&state); err != nil {
 			t.Fatal(err)
 		}
@@ -256,6 +262,17 @@ func testPausedAcceptanceExplicitOriginal(t *testing.T, successfulPublisher bool
 		sql("UPDATE execution SET data=$2 WHERE id=$1", publisher, jsonBytes(publisherData))
 	}
 
+	for _, mode := range []string{"detached running", "attached pending intent", "attached initiating intent"} {
+		cleanup := seedPausedLinkedWork(t, e, "fleet", task, mode)
+		before = workSnapshot(true)
+		requireRefused(t, offerOp, selected, "")
+		cleanup()
+	}
+	seedPausedLinkedWork(t, e, "fleet", task, "detached succeeded")
+	seedPausedLinkedWork(t, e, "fleet", task, "attached resolved intent")
+	seedPausedLinkedWork(t, e, "fleet", task, "attached run belongs to another task")
+	before = workSnapshot(true)
+
 	var offered contract.TaskDetail
 	e.opInto(t, offerOp, selected, machine, &offered)
 	offer := offered.DeliveredResult
@@ -297,6 +314,13 @@ func testPausedAcceptanceExplicitOriginal(t *testing.T, successfulPublisher bool
 		t.Fatalf("same request replaced the offer: %+v", repeatedOffer.DeliveredResult)
 	}
 	accept := doc{"taskId": task, "resultId": offer.ResultId}
+	for _, mode := range []string{"detached running", "attached pending intent", "attached initiating intent"} {
+		cleanup := seedPausedLinkedWork(t, e, "fleet", task, mode)
+		before = workSnapshot(true)
+		requireRefused(t, acceptOp, accept, offer.ResultId)
+		cleanup()
+	}
+	before = workSnapshot(true)
 	requireRefused(t, acceptOp, doc{"taskId": task, "resultId": offer.ResultId, "artifactIds": []string{delta}}, offer.ResultId)
 	outsider := e.ownerHeaders()
 	outsider["X-Fleet-Person"] = "outsider@trial.test"
