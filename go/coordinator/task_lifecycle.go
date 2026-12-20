@@ -2610,7 +2610,9 @@ func checkTaskResultRetryAuthority(q *Request, id string) error {
 	if err != nil {
 		return err
 	}
+	finishPending := q.startQuestionListGenericStall(questionListGenericStallPendingAuthority)
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
+	finishPending()
 	if err != nil {
 		return err
 	}

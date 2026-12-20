@@ -53,19 +53,23 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		"name": "Synthetic Problems duty", "purpose": "fixture", "profileId": "pm", "instructions": "fixture", "soul": "fixture",
 		"duty": doc{"problems": doc{"projects": []string{project}}},
 	}}, e.ownerHeaders(), &doc{})
-	task, sessionID, run := newID(), newID(), newID()
-	lifecycleTask(t, e, task, sessionID, run, "failed")
-	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, task, project, awaitingRecovery)
-	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sessionID, project)
-	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,ended_at=now()-interval '15 minutes' WHERE id=$1`, run, project)
-	key := workStallKey{TaskID: task, ExecutionID: run, Kind: "blocked", Blocker: "failed", State: "waiting", WaitReason: awaitingRecovery}
+	addStall := func() (workStallKey, string) {
+		task, sessionID, run := newID(), newID(), newID()
+		lifecycleTask(t, e, task, sessionID, run, "failed")
+		lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, task, project, awaitingRecovery)
+		lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sessionID, project)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,ended_at=now()-interval '15 minutes' WHERE id=$1`, run, project)
+		return workStallKey{TaskID: task, ExecutionID: run, Kind: "blocked", Blocker: "failed", State: "waiting", WaitReason: awaitingRecovery}, sessionID
+	}
+	key, sessionID := addStall()
+	task, run := key.TaskID, key.ExecutionID
 	allChoices := []string{"Retry task", "Diagnose and fix the cause", "Cancel task"}
-	addCard := func(recoveryKind, diagnosisAction string) string {
+	addCard := func(key workStallKey, recoveryKind, diagnosisAction string) string {
 		card, problem := newID(), newID()
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,stall_since,stall_stage,owner_bot_id)
 			VALUES($1,$2,'task-recovery',$3,'Synthetic blocked run',$4,now()-interval '10 minutes','owner',$5)`,
-			problem, taskRecoveryCause(task, recoveryKind), project,
-			jsonBytes(workStallEvidence{TaskID: task, ExecutionID: run, Kind: "blocked", Blocker: "failed", Key: &key}), bot)
+			problem, taskRecoveryCause(key.TaskID, recoveryKind), project,
+			jsonBytes(workStallEvidence{TaskID: key.TaskID, ExecutionID: key.ExecutionID, Kind: "blocked", Blocker: "failed", Key: &key}), bot)
 		decision := workStallDecision{ProblemID: problem, StallEscalation: true, Escalation: "work-stall", Key: &key,
 			Actions: []string{"retry", diagnosisAction, "cancel"}}
 		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,kind,text,asked_by,addressed_to,data,options)
@@ -135,6 +139,15 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 			if linkedCalls := c17StatementCalls(rec, "TaskHasActiveLinkedExecutions"); linkedCalls != wantLinkedCalls {
 				return fmt.Errorf("active linked execution query count = %d, want %d", linkedCalls, wantLinkedCalls)
 			}
+			if eligibility && !write {
+				wantPending := wantLinkedCalls
+				if slices.Contains(wantChoices, allChoices[0]) {
+					wantPending++
+				}
+				if got := c17StatementCalls(rec, "TaskPendingWork"); got != wantPending {
+					return fmt.Errorf("pending work query count = %d, want %d", got, wantPending)
+				}
+			}
 			full := c17StatementCalls(rec, "BotGet")
 			inputs := c17StatementCalls(rec, "BotAuthorityInputs")
 			if full != wantFull || inputs != wantInputs {
@@ -175,6 +188,22 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 				}
 			}
 		}
+		if !write && eligibility {
+			wantPhases = append(wantPhases,
+				questionListGenericStallObservePrefix+"_us", questionListGenericStallObservePrefix+"_count",
+				questionListGenericStallRetryPrefix+"_us", questionListGenericStallRetryPrefix+"_count")
+			if wantLinkedOutcome != "" {
+				wantPhases = append(wantPhases, "fleet.questions.generic_stall_pending_before_linked_us")
+			}
+			if slices.Contains(wantChoices, allChoices[0]) {
+				wantPhases = append(wantPhases, "fleet.questions.generic_stall_pending_authority_us")
+			}
+			for _, key := range []string{questionListGenericStallObservePrefix + "_count", questionListGenericStallRetryPrefix + "_count"} {
+				if got, want := span.Attrs[key], strconv.Itoa(len(wantIDs)); got != want {
+					t.Fatalf("%s = %q, want %q", key, got, want)
+				}
+			}
+		}
 		assertQuestionListTiming(t, span, wantPhases...)
 		if wantPublicationCalls > 0 {
 			eligible, _ := strconv.ParseInt(span.Attrs["fleet.questions.eligibility_us"], 10, 64)
@@ -185,7 +214,7 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		}
 	}
 
-	first := addCard("run_failed", "diagnose")
+	first := addCard(key, "run_failed", "diagnose")
 	assertList(t, false, false, false, []string{first}, allChoices, 0, 0, "")
 	assertList(t, false, true, false, []string{first}, allChoices, 0, 1, "misses")
 	assertList(t, false, true, true, []string{first}, allChoices, 1, 3, "misses")
@@ -197,6 +226,54 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		assertList(t, false, true, false, []string{first}, allChoices[1:], 0, 1, "hits")
 	})
 	assertList(t, true, true, false, []string{first}, allChoices, 3, 0, "")
+
+	t.Run("mixed list times two generic cards with one early pending retry", func(t *testing.T) {
+		pendingKey, pendingSession := addStall()
+		pendingCard := addCard(pendingKey, "run_failed", "diagnose")
+		plainCard := newID()
+		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,kind,text,asked_by,addressed_to,options)
+			VALUES($1,$2,'operator_decision','Synthetic operator choice','fleet',$3,'["Continue"]')`, plainCard, project, testOwnerEmail)
+		defer lifecycleSQL(t, e, `UPDATE question SET state='answered' WHERE id IN ($1,$2)`, pendingCard, plainCard)
+		lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,project_id,task_id,state)
+			VALUES($1,$2,$3,$4,'queued')`, newID(), pendingSession, project, pendingKey.TaskID)
+
+		ctx, span := obs.Start(e.ctx, "questions_list", obs.KindServer)
+		q := scopedRequest(ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+		q.hubProject = project
+		out, err := e.app.runOp(q, "questions_list", jsonBytes(doc{"state": "open", "includeEligibility": true}), nil)
+		span.End(err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := out.(contract.QuestionsListReply).Questions
+		expected := map[string][]string{first: allChoices, pendingCard: allChoices[1:], plainCard: {"Continue"}}
+		if len(rows) != len(expected) {
+			t.Fatalf("got %d cards, want %d", len(rows), len(expected))
+		}
+		for _, row := range rows {
+			var choices []string
+			if err := json.Unmarshal(row.Options, &choices); err != nil || deref(row.AnswerEligibility) != "eligible" || !slices.Equal(choices, expected[row.Id]) {
+				t.Fatalf("unexpected card eligibility or options, decode error %v", err)
+			}
+		}
+		for attr, want := range map[string]string{
+			questionListGenericStallObservePrefix + "_count": "2",
+			questionListGenericStallRetryPrefix + "_count":   "2",
+			questionListLinkedExecutionsPrefix + "_count":    "1",
+			questionListLinkedExecutionsPrefix + "_misses":   "1",
+		} {
+			if got := span.Attrs[attr]; got != want {
+				t.Fatalf("%s = %q, want %q", attr, got, want)
+			}
+		}
+		assertQuestionListTiming(t, span,
+			"fleet.questions.rows_us", "fleet.questions.eligibility_us",
+			questionListGenericStallObservePrefix+"_us", questionListGenericStallObservePrefix+"_count",
+			questionListGenericStallRetryPrefix+"_us", questionListGenericStallRetryPrefix+"_count",
+			"fleet.questions.generic_stall_pending_before_linked_us", "fleet.questions.generic_stall_pending_authority_us",
+			questionListLinkedExecutionsPrefix+"_us", questionListLinkedExecutionsPrefix+"_count",
+			questionListLinkedExecutionsPrefix+"_hits", questionListLinkedExecutionsPrefix+"_misses", questionListLinkedExecutionsPrefix+"_errors")
+	})
 
 	withoutDiagnosis := []string{allChoices[0], allChoices[2]}
 	t.Run("unknown profile denies diagnosis", func(t *testing.T) {
@@ -263,7 +340,7 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 	})
 
 	// Another linked decision suppresses retry on both cards. The shared task ID must not share the read cache.
-	second := addCard("worker_incomplete", "recheck")
+	second := addCard(key, "worker_incomplete", "recheck")
 	assertList(t, false, true, false, []string{first, second}, allChoices[1:], 0, 2, "")
 
 	// The same task's publication is invisible under the restricted scope, but visible after widening it.
