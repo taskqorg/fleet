@@ -1560,7 +1560,13 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 
 // spendSummaryOutcome: outcome=false skips the delivered-task projection (execution join, task lookups) for callers
 // that read only Rows/Totals/ByPurpose (runners); Bought is then left empty.
-func spendSummaryOutcome(q *Request, r *contract.SpendSummaryRequest, outcome bool) (out contract.SpendSummaryReply, err error) {
+func spendSummaryOutcome(q *Request, r *contract.SpendSummaryRequest, outcome bool) (contract.SpendSummaryReply, error) {
+	return spendSummaryRead(q, r, outcome, false)
+}
+
+// spendSummaryRead: skipReceiptDurations leaves the compact receipt rows without active time, so the query never reads
+// tool_call_telemetry; only a caller that ignores ActiveMs (the monthly runners spend) sets it.
+func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skipReceiptDurations bool) (out contract.SpendSummaryReply, err error) {
 	ctx := q.ctx()
 	var handler *obs.Span
 	if obs.From(ctx) != nil {
@@ -1641,6 +1647,8 @@ func spendSummaryOutcome(q *Request, r *contract.SpendSummaryRequest, outcome bo
 		IncludeOverview: overview != nil,
 		TokenOnlyGemini: overview != nil,
 		IncludeOutcome:  outcome || overview != nil,
+
+		SkipReceiptDurations: skipReceiptDurations,
 	}
 	summaryRows, err := q.db().AnalyticsSpendSummary(q.ctx(), params)
 	summary.End(err)

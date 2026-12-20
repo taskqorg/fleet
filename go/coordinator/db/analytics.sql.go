@@ -957,7 +957,8 @@ spend_items AS NOT MATERIALIZED (
 
  UNION ALL
 
- -- Receipts keep system counts through the requested window after detailed telemetry expires.
+ -- Receipts keep system counts through the requested window after detailed telemetry expires. The two receipt branches
+ -- are mutually exclusive one-time gates: this one reads durations (original join), the next only counts.
  SELECT CASE $5::text
    WHEN 'balance' THEN 'unknown'
    WHEN 'purpose' THEN 'system'
@@ -975,7 +976,36 @@ spend_items AS NOT MATERIALIZED (
  FROM tool_call_receipt e
  LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
   AND t.started_at >= $4::timestamptz AND t.started_at < $6::timestamptz
- WHERE $12::text IN ('include','only')
+ WHERE NOT $15::boolean
+   AND $12::text IN ('include','only')
+   AND $5::text <> 'balance-now'
+   AND e.started_at >= $4::timestamptz AND e.started_at < $6::timestamptz
+   AND ($7::text IS NULL OR e.project_id = $7::text)
+   AND ($8::text[] IS NULL OR e.project_id = ANY($8::text[]) OR ($9::boolean AND e.project_id IS NULL))
+   AND NOT coalesce(e.project_id = ANY($10::text[]), false)
+   AND (NOT $11::boolean OR e.project_id IS NOT NULL)
+ GROUP BY 1,3,24
+
+ UNION ALL
+
+ -- Count-only receipts for a caller that ignores durations (monthly runners): no tool_call_telemetry in the branch.
+ SELECT CASE $5::text
+   WHEN 'balance' THEN 'unknown'
+   WHEN 'purpose' THEN 'system'
+   WHEN 'project' THEN coalesce(nullif(e.project_id, ''), 'unknown')
+   WHEN 'bot' THEN 'unknown'
+   WHEN 'day' THEN to_char(e.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+   ELSE '@coordinator'
+  END, 'system', coalesce(e.project_id, ''),
+  NULL, NULL, NULL, count(*)::bigint, 0::bigint,
+  NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint,
+  NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint, NULL, 0::bigint,
+  NULL::bigint, 0::bigint, 0,
+  CASE WHEN $13::boolean THEN (e.started_at AT TIME ZONE 'UTC')::date END,
+  0, count(*)::bigint, 0, NULL::bigint, NULL::text, NULL::text, false, 0, 0, NULL::text, NULL::text, NULL::text, false
+ FROM tool_call_receipt e
+ WHERE $15::boolean
+   AND $12::text IN ('include','only')
    AND $5::text <> 'balance-now'
    AND e.started_at >= $4::timestamptz AND e.started_at < $6::timestamptz
    AND ($7::text IS NULL OR e.project_id = $7::text)
@@ -1179,20 +1209,21 @@ GROUP BY 1, 2, 3, 4, 5, 6, utc_day
 `
 
 type AnalyticsSpendSummaryParams struct {
-	IncludeOverview bool
-	IncludeOutcome  bool
-	ExecutionIds    []string
-	WinFrom         time.Time
-	GroupBy         string
-	WinTo           time.Time
-	ProjectID       *string
-	ProjectIds      []string
-	ProjectIdsNull  bool
-	ExcludeIds      []string
-	ExcludeNull     bool
-	SystemMode      string
-	IncludeDaily    bool
-	TokenOnlyGemini bool
+	IncludeOverview      bool
+	IncludeOutcome       bool
+	ExecutionIds         []string
+	WinFrom              time.Time
+	GroupBy              string
+	WinTo                time.Time
+	ProjectID            *string
+	ProjectIds           []string
+	ProjectIdsNull       bool
+	ExcludeIds           []string
+	ExcludeNull          bool
+	SystemMode           string
+	IncludeDaily         bool
+	TokenOnlyGemini      bool
+	SkipReceiptDurations bool
 }
 
 type AnalyticsSpendSummaryRow struct {
@@ -1245,6 +1276,7 @@ func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendS
 		arg.SystemMode,
 		arg.IncludeDaily,
 		arg.TokenOnlyGemini,
+		arg.SkipReceiptDurations,
 	)
 	if err != nil {
 		return nil, err
