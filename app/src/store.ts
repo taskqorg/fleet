@@ -85,12 +85,16 @@ function evictLists() {
 
 function touchDoc(name: string, e: DocEntry) { docs.delete(name); docs.set(name, e); }
 function evictDocs() {
+  const idle = (key: string) => {
+    const f = flights.get(key);
+    return !f?.readers.size && !f?.serialActive;
+  };
   let unmounted = 0;
-  for (const k of docs.keys()) if (!flights.get(k)?.readers.size) unmounted++;
+  for (const k of docs.keys()) if (idle(k)) unmounted++;
   if (unmounted <= MAX_UNMOUNTED_DOCS) return;
   for (const k of docs.keys()) {
     if (unmounted <= MAX_UNMOUNTED_DOCS) break;
-    if (!flights.get(k)?.readers.size) { docs.delete(k); unmounted--; }
+    if (idle(k)) { docs.delete(k); unmounted--; }
   }
 }
 
@@ -478,11 +482,17 @@ export function useList<K extends Kind>(kind: K, urlViewInput: MaybeAccessor<Vie
 
 /**
  * Readers of one doc name share its reads. Every request in one task becomes one request; reads are never held back by
- * a running one, and an answer is shown only when it started after the one on screen.
+ * a running one unless the view opts into serialized refreshes. An answer is shown only when it started after the one on screen.
  */
-type DocReader = { fetch: () => Promise<unknown>; revalidate?: boolean };
-type DocFlight = { readers: Set<DocReader>; started: number; atRevision?: number; shown: number; failed: number; active: number; scheduled: boolean; live?: boolean; liveQueued?: boolean; cleared: number };
+type DocReader = { fetch: () => Promise<unknown>; revalidate?: boolean; afterCurrent?: boolean };
+type DocFlight = { readers: Set<DocReader>; started: number; atRevision?: number; shown: number; failed: number; active: number; scheduled: boolean; live?: boolean; liveQueued?: boolean; serialActive?: boolean; cleared: number };
 const flights = new Map<string, DocFlight>();
+function releaseDocFlight(name: string, f: DocFlight) {
+  if (f.readers.size || f.serialActive || flights.get(name) !== f) return;
+  flights.delete(name);
+  if (liveCIRead(name)) { const entry = docs.get(name); if (entry) entry.signal.value = null; docs.delete(name); }
+  evictDocs();
+}
 let revalidationRevision = 0;
 const liveCIRead = (key: string) => /^(gitlab_ci_pipeline|gitlab_ci_jobs|ci_job_host_pressure):/.test(key);
 function docEntry(name: string): DocEntry {
@@ -518,17 +528,19 @@ function restoreDoc(name: string, made: DocEntry) {
 const decisionRead = (name?: OpName) => name === 'task_get' || name === 'session_view' || name === 'questions_list';
 const configurationObservation = (name?: OpName) => name === 'project_context' || name === 'trigger_list' || name === 'bot_runs';
 export const readResyncEpoch = cell(0);
-function invalidateDoc(entry: DocEntry) {
+function invalidateDoc(entry: DocEntry, showStale = true) {
   entry.dirty = true;
   entry.dirtySeq++;
   const cached = entry.signal.peek();
-  if (cached && !cached.stale) entry.signal.value = { ...cached, stale: true };
+  if (showStale && cached && !cached.stale) entry.signal.value = { ...cached, stale: true };
 }
 async function startDoc(name: string, f: DocFlight, awaitResult = false, live = false) {
   const reader = [...f.readers].pop(); if (!reader) return;
   const read = ++f.started, generation = accessGeneration(), entry = docEntry(name), s = entry.signal, dirtyAtStart = entry.dirtySeq;
-  const newest = () => flights.get(name) === f && read > f.shown && isAccessCurrent(generation);
+  const cleared = f.cleared;
+  const newest = () => flights.get(name) === f && (!reader.afterCurrent || f.readers.size > 0) && read > f.shown && isAccessCurrent(generation);
   f.active++;
+  if (reader.afterCurrent) f.serialActive = true;
   f.atRevision = dirtyAtStart;
   try {
     await ensureAccessGeneration(); assertAccessGeneration(generation);
@@ -541,8 +553,9 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
       // Patch, not replace: parts equal to what is on screen keep their objects (share.ts), so a live reread never
       // remounts the rows, cards and inputs it did not change.
       const revision = reader.revalidate ? ++revalidationRevision : undefined;
+      const stale = entry.dirtySeq !== dirtyAtStart && (!reader.afterCurrent || s.peek()?.stale);
       s.value = { data: share(s.value?.data ?? d, d), error: f.failed > read ? s.value?.error ?? null : null,
-        ...(entry.dirtySeq !== dirtyAtStart ? { stale: true } : {}),
+        ...(stale ? { stale: true } : {}),
         ...(revision !== undefined ? { reply: revision, settled: revision } : {}) };
       entry.cursor = positionRead(entry.name, entry.request) ? cursor ?? undefined : undefined;
       if (!liveCIRead(name)) persist(name, d, entry.cursor);
@@ -571,10 +584,15 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
     }
     if (awaitResult) throw e;
   } finally {
-    f.active--;
-    if (f.liveQueued && flights.get(name) === f && f.active === 0) {
-      f.liveQueued = false;
-      for (const reader of mounted) if (reader.key === name) readOrDefer(reader);
+    if (f.cleared === cleared && --f.active === 0) {
+      if (f.serialActive) {
+        f.serialActive = false;
+        releaseDocFlight(name, f);
+      }
+      if (f.liveQueued && flights.get(name) === f) {
+        f.liveQueued = false;
+        for (const reader of mounted) if (reader.key === name) readOrDefer(reader);
+      }
     }
   }
 }
@@ -595,9 +613,9 @@ export function readDoc(name: string, live = false, afterCurrent = false) {
   queueMicrotask(() => { f.scheduled = false; void startDoc(name, f, false, f.live); });
 }
 /** Mount a reader and fetch unless fresh cached data is already held while live. Returns the release. */
-export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { name?: OpName; request?: unknown; maxAge?: number; revalidate?: boolean; onMountRead?: () => void }) {
+export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { name?: OpName; request?: unknown; maxAge?: number; revalidate?: boolean; afterCurrent?: boolean; onMountRead?: () => void }) {
   let f = flights.get(name); if (!f) flights.set(name, f = { readers: new Set(), started: 0, shown: 0, failed: 0, active: 0, scheduled: false, cleared: 0 });
-  const flight = f, reader: DocReader = { fetch, revalidate: opts?.revalidate }; flight.readers.add(reader);
+  const flight = f, reader: DocReader = { fetch, revalidate: opts?.revalidate, afterCurrent: opts?.afterCurrent }; flight.readers.add(reader);
   const entry = docEntry(name);
   if (opts?.name) { entry.name = opts.name; entry.request = opts.request; }
   touchDoc(name, entry);
@@ -614,7 +632,7 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
       if (v?.data && decisionRead(entry.name)) invalidateDoc(entry);
       const canThrottle = !!opts?.onMountRead && !!v && v.data !== null && !v.error && !v.restored && !entry.dirty &&
         !configurationObservation(entry.name) && !decisionRead(entry.name);
-      if (canThrottle) opts.onMountRead!();
+      if (opts?.onMountRead && (opts.afterCurrent || canThrottle)) opts.onMountRead();
       else readDoc(name);
     }
   };
@@ -622,15 +640,19 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
   else mount();
   return () => {
     flight.readers.delete(reader);
-    queueMicrotask(() => {
-      if (flight.readers.size || flights.get(name) !== flight) return;
-      flights.delete(name);
-      if (liveCIRead(name)) { entry.signal.value = null; docs.delete(name); }
-      evictDocs();
-    });
+    queueMicrotask(() => releaseDocFlight(name, flight));
   };
 }
-function discardDocReads() { for (const f of flights.values()) { f.shown = f.failed = f.started; f.liveQueued = false; f.cleared++; } }
+function discardDocReads() {
+  for (const [name, f] of flights) {
+    f.shown = f.failed = f.started;
+    f.liveQueued = false;
+    f.active = 0;
+    f.serialActive = false;
+    f.cleared++;
+    releaseDocFlight(name, f);
+  }
+}
 
 /** JSON with object keys sorted: equal requests name one read whatever their key order. */
 export const canonical = (v: unknown) => JSON.stringify(v, (_k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : x);
@@ -734,7 +756,7 @@ function decisionRequest(name: OpName, request: unknown, data: unknown): unknown
   return request;
 }
 
-type Mounted = { name: OpName; request: () => unknown; read: () => void; key?: string };
+type Mounted = { name: OpName; request: () => unknown; read: () => void; key?: string; afterCurrent?: boolean };
 const mounted = new Set<Mounted>();
 let opFeed: (() => void) | null = null;
 // A hidden tab reads nothing: a read the change stream asks for while the tab is hidden waits, and the tab reads each
@@ -932,7 +954,8 @@ function watch(m: Mounted) {
           // A same-identity rebase can keep a read from before the new cursor in flight.
           invalidateDoc(d);
           readOrDefer(x);
-        } else if (!f || f.started <= Math.max(f.shown, f.failed)) {
+        } else if (x.afterCurrent || !f || f.started <= Math.max(f.shown, f.failed)) {
+          if (d && x.afterCurrent) invalidateDoc(d, false);
           readOrDefer(x);
         }
       }
@@ -947,6 +970,7 @@ function watch(m: Mounted) {
         const staleDecision = decisionRead(x.name) &&
           relevant.some(c => c.kind === 'question' || c.kind === 'artifact' || c.kind === 'task');
         if (d && (configurationObservation(x.name) || staleDecision || positionRead(x.name, r))) invalidateDoc(d);
+        else if (d && x.afterCurrent) invalidateDoc(d, false);
         readOrDefer(x);
       }
       for (const [k, d] of docs) {
@@ -1005,6 +1029,8 @@ export type OpOptions = {
   storedOnly?: boolean;
   /** Reread on touches at most once per quiet ms (counters touched by every busy execution). */
   quiet?: MaybeAccessor<number | undefined>;
+  /** Fold live refreshes during an active read into one follow-up. */
+  afterCurrent?: boolean;
   /** A selected request gets a fresh read even when its cache is recent. */
   revalidate?: boolean;
   /** Fields added to the request for touchedBy only, not the key: the entity a read concerns once its reply named it. */
@@ -1056,11 +1082,11 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
         for (const x of mounted) if (x.key === k) deferred.add(x);
         return true;
       };
-      const t = sharedThrottle(k, () => readDoc(k, !bypassInteraction(name, currentReq), opts.revalidate), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
-      const reader = { name, request: () => ({ ...(currentReq as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k };
+      const t = sharedThrottle(k, () => readDoc(k, !bypassInteraction(name, currentReq), opts.revalidate || opts.afterCurrent), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
+      const reader = { name, request: () => ({ ...(currentReq as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k, afterCurrent: opts.afterCurrent };
       const off = watch(reader);
-      const release = holdDoc(k, () => op(name, currentReq!, name === 'questions_list' && positionRead(name, currentReq) ? { signal: questionsReadSignal() } : undefined), { name, request: currentReq, maxAge, revalidate: opts.revalidate, onMountRead: quiet && !opts.revalidate ? t.read : undefined });
-      reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k); };
+      const release = holdDoc(k, () => op(name, currentReq!, name === 'questions_list' && positionRead(name, currentReq) ? { signal: questionsReadSignal() } : undefined), { name, request: currentReq, maxAge, revalidate: opts.revalidate, afterCurrent: opts.afterCurrent, onMountRead: (quiet || opts.afterCurrent) && !opts.revalidate ? t.read : undefined });
+      reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k, false, opts.afterCurrent); };
       // A hidden tab polls nothing; one interaction queues at most one polling read.
       const timer = every ? setInterval(() => readOrDefer(reader, false), every) : 0;
       return () => { reloadFn = () => {}; release(); off(); t.stop(); clearInterval(timer); };
@@ -1107,7 +1133,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
  * once per quiet ms), and never polls: a view has no `every`. A new screen adds a view operation to the contract and reads
  * it here; useOp stays for the reads of screens not moved yet and for one-off detail reads.
  */
-export function useView<K extends ViewName & OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: Pick<OpOptions, 'quiet' | 'scope' | 'revalidate'> = {}): OpRead<Ops[K]['reply']> {
+export function useView<K extends ViewName & OpName>(name: K, request: MaybeAccessor<Ops[K]['request'] | null>, opts: Pick<OpOptions, 'quiet' | 'scope' | 'revalidate' | 'afterCurrent'> = {}): OpRead<Ops[K]['reply']> {
   return useOp(name, request, opts);
 }
 

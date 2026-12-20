@@ -181,6 +181,8 @@ Host cap and resource intake use the existing host and subscription settings. Pr
 
 `balance_summary` reports, for the requested project, the agent runs of project work, tasks and conversations: `running` and `queued` count each once. Model and harness qualification runs (an experiment, no task) are never part of that count or the project queue: they form the separate `qualification` entry of `groups`. Each group lists its waits as `{reason, count}`, and each wait carries its own recorded cause with its own time: a quota wait with its reset time, a paused subscription with its resume time. One reason never stands for all, and a quota observation never hides a pause: the pause of the subscription a run is pinned to is read from the subscription when the summary is built, also for a scoped caller, who gets the time without the name. Scoped callers get the category and time, not names outside their scope. Reporting only: the summary changes no run state, admission, dispatch or pause.
 
+Home, Live and Wall share one browser read per document. The change feed keeps the two-second minimum between refresh starts. Changes and feed resyncs during an active read request one follow-up after it settles. A hidden tab defers that refresh until visible, and a closed view drops it when no reader remains.
+
 Example reply (invented), two task runs on Codex and eight qualification runs waiting:
 
 ```json
