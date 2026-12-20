@@ -592,7 +592,10 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 				return pending, err
 			}
 			if !lock {
-				return q.db().TaskHasActiveLinkedExecutions(q.ctx(), &t.ID)
+				finish := q.questionListTiming.startActiveLinkedExecutions()
+				active, err := q.db().TaskHasActiveLinkedExecutions(q.ctx(), &t.ID)
+				finish(active, err)
+				return active, err
 			}
 			active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &t.ID})
 			return len(active) != 0, err

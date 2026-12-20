@@ -76,28 +76,38 @@ func TestQuestionsListTimingAccumulatesReadRetries(t *testing.T) {
 					t.Fatal("read attempt has no timing")
 				}
 				record := func(phase questionListPhase, elapsed time.Duration) {
-					timing[phase].elapsed += elapsed
-					timing[phase].measured = true
+					timing.phases[phase].elapsed += elapsed
+					timing.phases[phase].measured = true
 				}
 				if attempts == 1 {
 					record(questionListRows, 20*time.Millisecond)
 					record(questionListEligibility, 40*time.Millisecond)
 					record(questionListPublicationObservation, 30*time.Millisecond)
-					return &pgconn.PgError{Code: code, Message: "simulated retryable read error"}
+					timing.startActiveLinkedExecutions()(false, nil)
+					err := &pgconn.PgError{Code: code, Message: "simulated retryable read error"}
+					timing.startActiveLinkedExecutions()(false, err)
+					return err
 				}
 				record(questionListRows, 2*time.Millisecond)
 				record(questionListEligibility, 3*time.Millisecond)
+				timing.startActiveLinkedExecutions()(true, nil)
 				return nil
 			})
 			span.End(err)
 			if err != nil || attempts != 2 {
 				t.Fatalf("Store.Read completed after %d attempts: %v", attempts, err)
 			}
-			assertQuestionListTiming(t, span, "fleet.questions.rows_us", "fleet.questions.eligibility_us", "fleet.questions.publication_observation_us")
+			assertQuestionListTiming(t, span, "fleet.questions.rows_us", "fleet.questions.eligibility_us", "fleet.questions.publication_observation_us",
+				"fleet.questions.active_linked_executions_us", "fleet.questions.active_linked_executions_count",
+				"fleet.questions.active_linked_executions_hits", "fleet.questions.active_linked_executions_misses", "fleet.questions.active_linked_executions_errors")
 			for key, expected := range map[string]string{
-				"fleet.questions.rows_us":                    "22000",
-				"fleet.questions.eligibility_us":             "43000",
-				"fleet.questions.publication_observation_us": "30000",
+				"fleet.questions.active_linked_executions_count":  "3",
+				"fleet.questions.active_linked_executions_hits":   "1",
+				"fleet.questions.active_linked_executions_misses": "1",
+				"fleet.questions.active_linked_executions_errors": "1",
+				"fleet.questions.rows_us":                         "22000",
+				"fleet.questions.eligibility_us":                  "43000",
+				"fleet.questions.publication_observation_us":      "30000",
 			} {
 				if got := span.Attrs[key]; got != expected {
 					t.Errorf("%s = %q, want %q", key, got, expected)
