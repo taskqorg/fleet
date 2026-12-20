@@ -16,7 +16,7 @@ function formatBalanceCounts(running: number, queued: number | 'Unknown', hostsO
 
 export function BalanceSummary(props: { passive?: boolean }) {
   const [, go] = useLocation();
-  const read = useView('balance_summary', {}, { quiet: 2000 });
+  const read = useView('balance_summary', {}, { quiet: 2000, afterCurrent: true });
   const data = createMemo(() => {
     if (!read.data || read.state !== 'current' || read.stale || read.error) return undefined;
     // Preview contract. T-FLT-748 supplies the actual computed placement sentence.
