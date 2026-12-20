@@ -588,7 +588,10 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 		pendingWork = cache.pendingWork
 	} else {
 		pending, err := unscoped(q, func() (bool, error) {
-			if pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID); err != nil || pending {
+			finishPending := q.startQuestionListGenericStall(questionListGenericStallPendingBeforeLinked)
+			pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+			finishPending()
+			if err != nil || pending {
 				return pending, err
 			}
 			if !lock {

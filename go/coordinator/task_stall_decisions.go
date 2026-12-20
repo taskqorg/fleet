@@ -367,7 +367,9 @@ func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, act
 	if !stallPremiseCurrent(p, d) {
 		return db.Task{}, nil, nil
 	}
+	finishObserve := q.startQuestionListGenericStall(questionListGenericStallObserve)
 	t, err := observeWorkStall(q, *d.Key, false)
+	finishObserve()
 	if err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code < 500 {
@@ -383,6 +385,9 @@ func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, act
 	eligible, err := checkedRecoveryControls(actions, func(action string) error {
 		if preview && (action == "diagnose" || action == "recheck") {
 			return checkStallDiagnosticPreview(q, p)
+		}
+		if action == "retry" {
+			defer q.startQuestionListGenericStall(questionListGenericStallRetry)()
 		}
 		_, _, _, err := checkWorkStallAction(q, p, t, *d.Key, action)
 		return err
