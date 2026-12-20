@@ -1036,7 +1036,18 @@ export type OpOptions = {
   /** Fields added to the request for touchedBy only, not the key: the entity a read concerns once its reply named it. */
   scope?: MaybeAccessor<Record<string, unknown> | undefined>;
 };
-export type OpRead<T> = { data: T | null; restored: boolean; stale: boolean; error: string | null; status: number | null; state: Freshness; reload: () => void; refresh: () => Promise<T> };
+export type OpRead<T> = {
+  data: T | null;
+  /** A revalidated selection still awaits a successful reply, even if data is retained from an earlier read. */
+  awaitingReply: boolean;
+  restored: boolean;
+  stale: boolean;
+  error: string | null;
+  status: number | null;
+  state: Freshness;
+  reload: () => void;
+  refresh: () => Promise<T>;
+};
 
 /**
  * The one way a view reads an operation: useOp(name, request). The cache key is the operation and its canonical request,
@@ -1104,6 +1115,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       if (selection()?.changed && awaitingReply()) return null;
       return (s()?.value?.data ?? null) as Ops[K]['reply'] | null;
     },
+    get awaitingReply() { return awaitingReply(); },
     get restored() { return !!s()?.value?.restored; },
     get stale() { return !!s()?.value?.stale; },
     get error() { return s()?.value?.error ?? null; },
