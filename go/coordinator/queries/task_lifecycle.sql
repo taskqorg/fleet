@@ -443,8 +443,7 @@ UPDATE task_delivery_result SET verification_key=sqlc.arg(verification_key) WHER
 SELECT EXISTS (SELECT 1 FROM task_delivery_verification WHERE task_id=$1)::boolean;
 
 -- name: TaskDeliveryPublisher :one
--- Scope task agent runs before checking publishing audit JSON so RLS cannot
--- scan unrelated executions, and filter by target prefix to use audit_log_target_kind.
+-- Scope task agent runs and use the stored publication identity for the receipt lookup under RLS.
 -- A repeated audit receipt does not move the selected publisher's first publication.
 WITH sources AS MATERIALIZED (
  SELECT e.id FROM execution e
@@ -455,11 +454,11 @@ SELECT sources.id::text AS execution_id, min(a.at)::timestamptz AS published_at
 FROM audit_log a
 JOIN sources ON sources.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
 WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='publishing'
- AND lower(a.target)=lower('publishing:' || sqlc.arg(repo)::text)
+ AND a.publishing_target=lower('publishing:' || sqlc.arg(repo)::text)
  AND a.field IN ('publish_draft','republish_draft') AND coalesce(a.value->>'error','')=''
  AND lower(coalesce(a.value->>'host',''))=lower(sqlc.arg(host)::text)
  AND a.value->>'branch'=sqlc.arg(branch)::text AND a.value->>'headSha'=sqlc.arg(head_sha)::text
- AND a.value->>'number'=sqlc.arg(number)::text
+ AND a.publishing_number=sqlc.arg(number)::text
 GROUP BY sources.id
 ORDER BY max(a.seq) DESC LIMIT 1;
 

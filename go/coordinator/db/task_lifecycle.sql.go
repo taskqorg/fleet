@@ -1018,11 +1018,11 @@ SELECT sources.id::text AS execution_id, min(a.at)::timestamptz AS published_at
 FROM audit_log a
 JOIN sources ON sources.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
 WHERE a.project_id=$1::text AND split_part(a.target,':',1)='publishing'
- AND lower(a.target)=lower('publishing:' || $2::text)
+ AND a.publishing_target=lower('publishing:' || $2::text)
  AND a.field IN ('publish_draft','republish_draft') AND coalesce(a.value->>'error','')=''
  AND lower(coalesce(a.value->>'host',''))=lower($3::text)
  AND a.value->>'branch'=$4::text AND a.value->>'headSha'=$5::text
- AND a.value->>'number'=$6::text
+ AND a.publishing_number=$6::text
 GROUP BY sources.id
 ORDER BY max(a.seq) DESC LIMIT 1
 `
@@ -1042,8 +1042,7 @@ type TaskDeliveryPublisherRow struct {
 	PublishedAt pgtype.Timestamptz
 }
 
-// Scope task agent runs before checking publishing audit JSON so RLS cannot
-// scan unrelated executions, and filter by target prefix to use audit_log_target_kind.
+// Scope task agent runs and use the stored publication identity for the receipt lookup under RLS.
 // A repeated audit receipt does not move the selected publisher's first publication.
 func (q *Queries) TaskDeliveryPublisher(ctx context.Context, arg TaskDeliveryPublisherParams) (TaskDeliveryPublisherRow, error) {
 	row := q.db.QueryRow(ctx, taskDeliveryPublisher,
