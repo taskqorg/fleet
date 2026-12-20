@@ -495,7 +495,8 @@ try {
   // Controlled render fixture: a measured partial comparison score must stay visible with its population.
   const preview = await (await fetch(origin + '/api/ops/catalogue', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({projectId:'hello-world'})})).json();
   preview.methods[0].assessment = {...preview.methods[0].assessment, basis:'lab', score:0.5, scoreForm:'typed', partial:true, eligibleCells:1,expectedCells:2,examples:1,failedCells:1,excludedCells:1,state:'stopped',stopReason:'fixture',variant:'preview-variant',split:'held_out',evaluator:'typed:labels:typed',evaluatorVersion:'fixture-version',reason:'One observed cell; one failed cell is excluded'};
-  await page.route('**/api/ops/catalogue', route => route.request().postDataJSON().projectId === 'hello-world' ? route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(preview)}) : route.continue());
+  const previewBody = JSON.stringify(preview);
+  await page.route('**/api/ops/catalogue', route => route.request().postDataJSON().projectId === 'hello-world' ? route.fulfill({status:200,contentType:'application/json',body:previewBody}) : route.continue());
   await page.reload();
   await page.getByRole('button', {name:'Hello World',exact:true}).click();
   await page.getByText('0.500 · partial/incomplete', {exact:true}).waitFor();
@@ -522,9 +523,10 @@ try {
   await page.route('**/api/ops/catalogue', async route => {
     if (route.request().postDataJSON().projectId !== 'hello-world') return route.continue();
     previousRequested(); await previousGate;
-    await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(preview)});
+    await route.fulfill({status:200,contentType:'application/json',body:previewBody});
   });
   await page.getByRole('checkbox', {name:'Select Basic source discovery',exact:true}).click();
+  const previousResponse = page.waitForResponse(r => r.url().endsWith('/api/ops/catalogue') && r.request().postDataJSON()?.projectId === 'hello-world');
   await page.getByRole('button', {name:'Hello World',exact:true}).click();
   try {
     await previousHit;
@@ -532,13 +534,43 @@ try {
     await page.getByRole('button', {name:'cyprus.bz',exact:true}).click();
     await page.getByText('Evidence project: cs', {exact:true}).waitFor();
   } finally {releasePrevious();}
-  await page.waitForResponse(r => r.url().endsWith('/api/ops/catalogue') && r.request().postDataJSON()?.projectId === 'hello-world');
+  await previousResponse;
   await page.getByText('Evidence project: cs', {exact:true}).waitFor();
   assert.equal(await page.getByText('0.500 · partial/incomplete', {exact:true}).count(), 0);
   assert.equal(await page.getByRole('group', {name:'Baseline',exact:true}).getByRole('button').count(), 0);
   assert.equal(await page.getByRole('button', {name:'Create comparison',exact:true}).getAttribute('aria-disabled'), 'true');
   await page.screenshot({path:`${shots}/catalogue-project-race.png`});
   await page.unroute('**/api/ops/catalogue');
+  // Returning to a warm project must restore its controls after a fresh, byte-identical reply.
+  let releaseWarmReturn!: () => void;
+  const warmReturnGate = new Promise<void>(resolve => { releaseWarmReturn = resolve; });
+  await page.route('**/api/ops/catalogue', async route => {
+    if (route.request().postDataJSON().projectId !== 'hello-world') return route.continue();
+    await warmReturnGate;
+    await route.fulfill({status:200,contentType:'application/json',body:previewBody});
+  });
+  try {
+    const [warmRequest] = await Promise.all([
+      page.waitForRequest(r => r.url().endsWith('/api/ops/catalogue') && r.postDataJSON()?.projectId === 'hello-world'),
+      page.getByRole('button', {name:'Hello World',exact:true}).click(),
+    ]);
+    assert.equal(await page.getByText(/^Evidence project:/).count(), 0);
+    assert.equal(await page.getByText('0.500 · partial/incomplete', {exact:true}).count(), 0);
+    assert.equal(await page.getByRole('button', {name:'Recommend for project',exact:true}).count(), 0);
+    assert.equal(await page.getByRole('button', {name:'Create comparison',exact:true}).getAttribute('aria-disabled'), 'true');
+    const warmResponse = page.waitForResponse(r => r.request() === warmRequest);
+    releaseWarmReturn();
+    assert.equal((await warmResponse).status(), 200);
+    await page.getByText('Evidence project: hello-world', {exact:true}).waitFor();
+    await page.getByText('0.500 · partial/incomplete', {exact:true}).waitFor();
+    const recommend = page.getByRole('button', {name:'Recommend for project',exact:true}).first();
+    await recommend.waitFor();
+    assert.ok(await recommend.isEnabled());
+    assert.equal(await page.getByRole('group', {name:'Baseline',exact:true}).getByRole('button').count(), 0);
+  } finally {
+    releaseWarmReturn();
+    await page.unroute('**/api/ops/catalogue');
+  }
   c.sql(`INSERT INTO experiment(id,project_id,kind,pipeline_id,variants) VALUES('catalogue-ui-draft','hello-world','single','typed-decision','[{"label":"selected-method","pipelineId":"typed-decision","overrides":{},"config_ref":"digest-ui-fixture","catalogueConfigRef":"identity-ui-fixture","catalogueRef":{"kind":"catalogue","id":"catalogue","revision":1,"contentSha":"fixture"}}]'::jsonb)`);
   await page.goto(origin + '/lab/catalogue-ui-draft');
   await page.getByRole('heading', {name: 'Experiment record', exact: true}).waitFor();

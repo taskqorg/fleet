@@ -795,17 +795,13 @@ function CatalogueMethods() {
   const [baseline, setBaseline] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [failure, setError] = createSignal<string | null>(null);
-  const catalogue = useOp('catalogue', () => (project() ? { projectId: project() } : null));
+  const catalogue = useOp('catalogue', () => (project() ? { projectId: project() } : null), { revalidate: true });
   const error = createMemo(() => failure() ?? list.error ?? registry.error);
-  // Evidence decides a recommendation: after a project is picked only an answer read since then counts, never the copy
-  // held from an earlier visit. An answer for another project (a mismatch) is never shown as this project's evidence.
-  let pickedProject: string | null = null;
-  let pickedHeld: unknown = null;
+  // The selected project needs a successful reply, even when its contents match the read mirror.
   const c = createMemo(() => {
-    const p = project();
     const candidate = catalogue.data;
-    if (pickedProject !== p) { pickedProject = p; pickedHeld = candidate; }
-    return candidate && candidate !== pickedHeld && candidate.projectId === p && !catalogue.error ? candidate : null;
+    if (!candidate || candidate.projectId !== project() || catalogue.error) return null;
+    return catalogue.awaitingReply && !catalogue.restored ? null : candidate;
   });
   const methods = createMemo(() => c()?.methods ?? []);
 
