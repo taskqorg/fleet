@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -45,7 +47,8 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 
 	assertList := func(write, eligibility bool, wantIDs, wantChoices []string, wantPublicationCalls int64) {
 		t.Helper()
-		q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+		ctx, span := obs.Start(e.ctx, "questions_list", obs.KindServer)
+		q := scopedRequest(ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
 		check := func(q *Request) error {
 			rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
 			if state, ok := txLockStates.Load(q.tx); ok {
@@ -54,11 +57,8 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 			}
 			sub := *q
 			sub.tx = rec
-			sub.body = jsonBytes(doc{"state": "open", "projectIds": []string{project}, "includeEligibility": eligibility})
-			if err := authorizeOp(&sub, "questions_list"); err != nil {
-				return err
-			}
-			result, err := operations["questions_list"].h(&sub)
+			body := jsonBytes(doc{"state": "open", "projectIds": []string{project}, "includeEligibility": eligibility})
+			result, err := e.app.runOp(&sub, "questions_list", body, nil)
 			if err != nil {
 				return err
 			}
@@ -94,8 +94,21 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		} else {
 			err = e.appStore.Read(e.ctx, q, check)
 		}
+		span.End(err)
 		if err != nil {
 			t.Fatal(err)
+		}
+		wantPhases := []string{"fleet.questions.rows_us"}
+		if eligibility {
+			wantPhases = append(wantPhases, "fleet.questions.eligibility_us", "fleet.questions.publication_observation_us")
+		}
+		assertQuestionListTiming(t, span, wantPhases...)
+		if eligibility {
+			eligible, _ := strconv.ParseInt(span.Attrs["fleet.questions.eligibility_us"], 10, 64)
+			observed, _ := strconv.ParseInt(span.Attrs["fleet.questions.publication_observation_us"], 10, 64)
+			if observed > eligible {
+				t.Fatalf("publication observation %d us exceeds surrounding eligibility %d us", observed, eligible)
+			}
 		}
 	}
 

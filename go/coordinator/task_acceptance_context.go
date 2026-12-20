@@ -28,6 +28,7 @@ func acceptanceContexts(q *Request, questions []db.TaskQuestionsRow) (map[string
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	defer q.questionListTiming.start(questionListDeliveryContext)()
 	contexts, err := q.db().TaskAcceptanceContext(q.ctx(), ids)
 	if err != nil {
 		return nil, err

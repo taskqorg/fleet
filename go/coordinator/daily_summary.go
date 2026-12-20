@@ -313,6 +313,7 @@ type dailySummaryOwnerEntry struct {
 func dailySummaryOwnerEntries(
 	q *Request, owner *Person, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool,
 ) ([]dailySummaryOwnerEntry, error) {
+	finishRows := q.questionListTiming.start(questionListRows)
 	rows, err := q.db().DailySummaryOpenQuestions(q.ctx(), db.DailySummaryOpenQuestionsParams{
 		OwnerEmail:     owner.Email,
 		Scoped:         scoped,
@@ -322,6 +323,7 @@ func dailySummaryOwnerEntries(
 		ExcludeOutside: excludeOutside,
 		ExcludeSecret:  q.hubProject != "",
 	})
+	finishRows()
 	if err != nil {
 		return nil, err
 	}

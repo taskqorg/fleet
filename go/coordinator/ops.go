@@ -97,7 +97,12 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		if workStallRead(name, b) {
 			operation = workStallsOperation
 		}
-		err = a.store.Read(withDBPoolOperation(q.ctx(), operation), &sub, run)
+		ctx := withDBPoolOperation(q.ctx(), operation)
+		if name == "questions_list" {
+			err = readQuestionsList(ctx, a.store, &sub, run)
+		} else {
+			err = a.store.Read(ctx, &sub, run)
+		}
 	} else {
 		if name == "session_start" && reviewStartBody(b) {
 			sub.reviewQuota = a.readReviewQuota(&sub, name)

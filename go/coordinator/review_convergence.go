@@ -872,6 +872,7 @@ func withQuestionPublicationRead(q *Request) *Request {
 }
 
 func taskLatestPublishedPRForEligibility(q *Request, taskID string) (db.TaskLatestPublishedPRRow, error) {
+	defer q.questionListTiming.start(questionListPublicationObservation)()
 	queries, ctx := q.db(), q.ctx()
 	read := q.questionPublication
 	if read == nil || read.tx != q.tx || txWrites(q.tx) ||
@@ -906,6 +907,7 @@ func liveReviewConvergencePR(q *Request, taskID, projectID string) (db.TaskLates
 }
 
 func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestPublishedPRRow) (db.TaskLatestPublishedPRRow, bool, error) {
+	defer q.questionListTiming.start(questionListPublicationObservation)()
 	observed, err := q.db().TaskReviewChangeState(q.ctx(), db.TaskReviewChangeStateParams{
 		ProjectID: projectID, Provider: pr.Provider, ForgeHost: pr.Host, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch,
 	})

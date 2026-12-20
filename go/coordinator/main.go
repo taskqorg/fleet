@@ -582,6 +582,7 @@ type Request struct {
 	stallsRead   *workStallsRead
 
 	questionPublication *questionPublicationRead // Scoped to one read-only eligibility calculation.
+	questionListTiming  *questionListTiming      // Owned by a traced questions_list request.
 
 	// later: a trigger pass's bot wakes over several subjects, sent each in its own transaction after the pass, and the
 	// trigger's state, committed after them (triggerPass); nil elsewhere, where they go in the caller's transaction.
