@@ -540,11 +540,14 @@ func TestInstalledReportlessTailPreservesRequiredOriginals(t *testing.T) {
 	})
 	project := installedRecoveryTestProject(t, e)
 	for _, tc := range []struct {
-		name, publisherOutcome, destination, stalledUpload            string
+		name, publisherOutcome, destination, stalledUpload, manualGap string
 		wrongHead, wrongReview, wantGap, pendingOriginal, staleUpload bool
 	}{
 		{name: "exact reviewed publisher", publisherOutcome: "succeeded"},
 		{name: "pending exact original", publisherOutcome: "succeeded", pendingOriginal: true},
+		{name: "manual gap with terminal exact upload", publisherOutcome: "succeeded", pendingOriginal: true, manualGap: "failed", wantGap: true},
+		{name: "manual gap with pending exact upload", publisherOutcome: "succeeded", pendingOriginal: true, manualGap: "pending"},
+		{name: "manual gap preview invalidated by a new exact upload", publisherOutcome: "succeeded", pendingOriginal: true, manualGap: "stale"},
 		{name: "two independent pending originals both verify", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "two"},
 		{name: "two independent pending originals verification wins during gap decision", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "two-race"},
 		{name: "two independent pending originals second expires", publisherOutcome: "succeeded", pendingOriginal: true, stalledUpload: "two-expire", wantGap: true},
@@ -644,10 +647,21 @@ func TestInstalledReportlessTailPreservesRequiredOriginals(t *testing.T) {
 				if tc.staleUpload {
 					uploadRun = stale
 				}
+				if tc.manualGap != "" {
+					uploadState := tc.manualGap
+					var reserveAfterPreview func() string
+					var reserveNext *func() string
+					if tc.manualGap == "stale" {
+						uploadState, reserveNext = "failed", &reserveAfterPreview
+					}
+					id := reserveInstalledOriginal(t, e, task, uploadRun, pr, true, "leave-pending", reserveNext)
+					checkManualInstalledOriginalGap(t, e, task, session, tail, dependent, id, uploadState, reserveAfterPreview)
+					return
+				}
 				if strings.HasPrefix(tc.stalledUpload, "two") {
 					originals = reserveTwoInstalledOriginals(t, e, task, uploadRun, pr, tc.stalledUpload)
 				} else {
-					id := reserveInstalledOriginal(t, e, task, uploadRun, pr, !tc.staleUpload, tc.stalledUpload)
+					id := reserveInstalledOriginal(t, e, task, uploadRun, pr, !tc.staleUpload, tc.stalledUpload, nil)
 					originals = append(originals, id)
 				}
 			} else {
@@ -724,7 +738,7 @@ func (reservationPreflightTracer) TraceQueryStart(ctx context.Context, _ *pgx.Co
 func (reservationPreflightTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // reserveInstalledOriginal drives real host routes with a loopback fixture store.
-func reserveInstalledOriginal(t *testing.T, e *testCoordEnv, task, uploadRun string, pr deliveryMergedPR, wantWaiting bool, stalled string) string {
+func reserveInstalledOriginal(t *testing.T, e *testCoordEnv, task, uploadRun string, pr deliveryMergedPR, wantWaiting bool, stalled string, reserveNext *func() string) string {
 	t.Helper()
 	host, store := "installed-original-"+newID(), "installed-original-"+newID()
 	auth := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
@@ -732,7 +746,8 @@ func reserveInstalledOriginal(t *testing.T, e *testCoordEnv, task, uploadRun str
 	storeSecretsDir, defaultLocations = t.TempDir(), []string{host}
 	t.Cleanup(func() { storeSecretsDir, defaultLocations = oldDir, oldLoc })
 	storeFixture := &intentMultipartStore{objects: map[string]int64{}}
-	if stalled != "" {
+	leavePending := stalled == "leave-pending"
+	if stalled != "" && !leavePending {
 		storeFixture.blockCreate = true
 		storeFixture.barrier = make(chan struct{})
 		storeFixture.entered = make(chan struct{})
@@ -844,9 +859,24 @@ func reserveInstalledOriginal(t *testing.T, e *testCoordEnv, task, uploadRun str
 		case <-time.After(5 * time.Second):
 			t.Fatal("store response did not materialize the reservation")
 		}
-	} else if stalled == "" {
+	} else if stalled == "" || leavePending {
 		if code, body := e.callJSON(t, "POST", contract.RouteArtifactsReserve.Path, req, auth); code != 200 || body["state"] != "pending" {
 			t.Fatalf("reserve=%d %v", code, body)
+		}
+		if leavePending {
+			if reserveNext != nil {
+				*reserveNext = func() string {
+					t.Helper()
+					secondID := newID()
+					second := req
+					second.ArtifactId, second.Name, second.Sha256 = &secondID, "timing-sha256.txt", strings.Repeat("b", 64)
+					if code, body := e.callJSON(t, "POST", contract.RouteArtifactsReserve.Path, second, auth); code != 200 || body["state"] != "pending" {
+						t.Fatalf("new required original reservation status=%d, state=%v", code, body["state"])
+					}
+					return secondID
+				}
+			}
+			return id
 		}
 	} else {
 		var releaseOnce sync.Once

@@ -653,6 +653,7 @@ func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
 		wantGapKind        string
 		wantDetail         string
 		activeWork         bool
+		pendingOriginal    bool
 		held               bool
 		useDutyCaller      bool
 		earlierAttestation bool
@@ -702,6 +703,12 @@ func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
 			wantDetail:  "No live check was admitted. " + dutyReason,
 		},
 		{
+			name:            "pending exact publisher original blocks historical gap",
+			mode:            "no_admission",
+			pendingOriginal: true,
+			wantBlocked:     pendingInstalledOriginal,
+		},
+		{
 			name:        "post-merge incomplete implementation report",
 			mode:        "post_merge_incomplete",
 			wantBlocked: "The worker reported incomplete work at or after merge",
@@ -734,6 +741,14 @@ func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
 			sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
 				VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,'{"report":{"outcome":"succeeded"}}')`,
 				publisher, task, session, project, testOwnerEmail, merged.Add(-5*time.Minute), merged.Add(-time.Minute))
+
+			if tc.pendingOriginal {
+				publication := doc{"host": "github.com", "branch": pr.Branch, "headSha": pr.HeadSHA,
+					"number": pr.Number, "sourceExecutionId": publisher}
+				sql(`INSERT INTO audit_log(id,target,field,value,actor,project_id,at)
+					VALUES($1,$2,'publish_draft',$3,'fleet',$4,$5)`,
+					newID(), "publishing:"+pr.Repo, jsonBytes(publication), project, merged.Add(-2*time.Minute))
+			}
 
 			var verifierRun string
 			switch tc.mode {
@@ -869,6 +884,10 @@ func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
 				sql(`UPDATE task SET held_by='owner',held_by_name='Owner' WHERE id=$1`, task)
 			}
 
+			var pendingArtifact string
+			if tc.pendingOriginal {
+				pendingArtifact = reserveInstalledOriginal(t, e, task, publisher, pr, false, "leave-pending", nil)
+			}
 			var preview contract.ProblemGetReply
 			e.opInto(t, "problem_get", doc{"id": problem}, e.ownerHeaders(), &preview)
 			if preview.Recovery == nil {
@@ -911,6 +930,18 @@ func TestHistoricalFailedInstalledDeliveryGap(t *testing.T) {
 				}
 				if state != "failed" || gapProblems != 0 {
 					t.Fatalf("blocked case mutated task: state=%s gapProblems=%d", state, gapProblems)
+				}
+				if tc.pendingOriginal {
+					var unresolved bool
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.accepted_at IS NULL
+						AND EXISTS (SELECT 1 FROM problem p WHERE p.id=$3 AND p.state='open')
+						AND EXISTS (SELECT 1 FROM artifact a JOIN artifact_copy c ON c.artifact_id=a.id
+							WHERE a.id=$2 AND a.execution_id=$4 AND a.required AND a.role='original'
+							  AND a.state='pending' AND c.state IN ('pending','copying')
+							  AND c.lease_expires_at>now())
+						FROM task t WHERE t.id=$1`, task, pendingArtifact, problem, publisher).Scan(&unresolved); err != nil || !unresolved {
+						t.Fatalf("historical refusal must leave the problem open and retain the unaccepted upload: %t, %v", unresolved, err)
+					}
 				}
 				return
 			}
