@@ -687,9 +687,16 @@ func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, 
 	}
 	repo, ok := reviewWriterRepo(q, caller, settings)
 	if !ok {
-		return "", "", fail(409, "The calling writer's review repository is missing, changed, or ambiguous")
+		repo, ok, err = reviewWriterRepoFromPublication(q, caller, settings, branch, head)
+		if err != nil {
+			return "", "", err
+		}
+		if !ok {
+			return "", "", fail(409, "The calling writer's review repository is missing, changed, or ambiguous")
+		}
+		return head, reviewRepoKey(repo), nil
 	}
-	pushed, err := reviewBranchHeadPublished(q, caller, repo, branch, head)
+	pushed, err := reviewBranchHeadPublished(q, caller, repo, branch, head, false)
 	if err != nil {
 		return "", "", err
 	}
@@ -705,10 +712,11 @@ func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, 
 	return head, reviewRepoKey(repo), nil
 }
 
-func reviewBranchHeadPublished(q *Request, caller agentExecution, repo contract.RepoRef, branch, head string) (bool, error) {
+func reviewBranchHeadPublished(q *Request, caller agentExecution, repo contract.RepoRef, branch, head string, requireSuccessful bool) (bool, error) {
 	return q.db().AuditReviewBranchHeadPublished(q.ctx(), db.AuditReviewBranchHeadPublishedParams{
 		ProjectID: caller.ProjectID, WriterSessionID: caller.SessionID, Provider: repo.Provider,
 		Host: repo.Host, Repo: repo.Slug, Branch: branch, HeadSha: head,
+		RequireSuccessful: requireSuccessful, WriterTaskID: optStr(caller.TaskID),
 	})
 }
 
@@ -740,13 +748,52 @@ func reviewWriterRepo(q *Request, caller agentExecution, frozen runSettings) (co
 		if s.StartRepo != "" && s.StartRepo != pin {
 			continue
 		}
-		// The live project is the grant boundary, not a fresh choice among its repositories.
-		return ref, slices.ContainsFunc(projectRepoSpecs(q, caller.ProjectID), func(current projectRepo) bool {
-			live, ok := contract.ParseRepoRemote(current.Remote, current.Forge, current.Host)
-			return ok && live == ref
-		})
+		return ref, reviewRepoConfigured(q, caller.ProjectID, ref)
 	}
 	return none, false
+}
+
+// A writer without a pin can prove which of its frozen repositories it used only with a unique exact publication.
+// Count eligible receipts before checking the current grant so a removed repository cannot hide ambiguity.
+func reviewWriterRepoFromPublication(q *Request, caller agentExecution, frozen runSettings, branch, head string) (contract.RepoRef, bool, error) {
+	var none contract.RepoRef
+	if len(frozen.Repos) < 2 || !jsonIsObject(agentView[projectSnapshot](caller.ProjectSnapshot).Settings) {
+		return none, false, nil
+	}
+	s, err := dispatchSessionByID(q, caller.SessionID)
+	if err != nil || deref(s.row.ProjectID) != caller.ProjectID || s.StartRepo != "" || s.TaskID != "" && s.TaskID != caller.TaskID {
+		return none, false, nil
+	}
+	repos := make(map[contract.RepoRef]struct{}, len(frozen.Repos))
+	for _, r := range frozen.Repos {
+		if ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host); ok && validForgeRepoSlugForProvider(ref.Slug, ref.Provider) {
+			repos[ref] = struct{}{}
+		}
+	}
+	if len(repos) < 2 {
+		return none, false, nil
+	}
+	var selected contract.RepoRef
+	for ref := range repos {
+		published, err := reviewBranchHeadPublished(q, caller, ref, branch, head, true)
+		if err != nil {
+			return none, false, err
+		}
+		if published {
+			if selected != none {
+				return none, false, nil
+			}
+			selected = ref
+		}
+	}
+	return selected, selected != none && reviewRepoConfigured(q, caller.ProjectID, selected), nil
+}
+
+func reviewRepoConfigured(q *Request, projectID string, ref contract.RepoRef) bool {
+	return slices.ContainsFunc(projectRepoSpecs(q, projectID), func(current projectRepo) bool {
+		live, ok := contract.ParseRepoRemote(current.Remote, current.Forge, current.Host)
+		return ok && live == ref
+	})
 }
 
 // reviewLiveHead is one provider observation of a caller's own branch, taken before session_start takes the write
@@ -801,7 +848,7 @@ func (a *App) readReviewLiveHead(q *Request, name string, b json.RawMessage) *re
 			return nil
 		}
 		head, branch := deref(r.ReviewHeadSha), deref(r.ReviewBranch)
-		if pushed, err := reviewBranchHeadPublished(sub, caller, repo, branch, head); err != nil || pushed {
+		if pushed, err := reviewBranchHeadPublished(sub, caller, repo, branch, head, false); err != nil || pushed {
 			return nil
 		}
 		out = &reviewLiveHead{Project: pid, Execution: caller.ID, Session: caller.SessionID, Branch: branch, Requested: head, Repo: repo}
