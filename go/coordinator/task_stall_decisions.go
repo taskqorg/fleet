@@ -40,7 +40,11 @@ func workStallRecovery(q *Request, include, exclude []string) ([]contract.WorkSt
 		if err != nil {
 			return nil, err
 		}
-		eligible, err := recoveryQuestionActions(q, stored, d)
+		cardRead := q
+		if d.ClosedChange == nil && slices.Contains(d.Actions, "retry") {
+			cardRead = withQuestionPublicationRead(q)
+		}
+		eligible, err := recoveryQuestionActions(cardRead, stored, d)
 		if err != nil {
 			return nil, err
 		}
