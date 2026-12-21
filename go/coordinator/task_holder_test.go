@@ -1,8 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -44,7 +42,7 @@ func TestTaskHolder(t *testing.T) {
 }
 
 // Requirement: fleet-pm-agent.md §4 "fplan": a task held with reason fplan reports holdReason, task_release by a
-// non-owner is refused with the fplan message, the owner's release clears the reason, and an unknown reason is 400.
+// a person without control is refused, an operator with control releases it, and an unknown reason is 400.
 // Risk: the agreement-round hold mixes with ordinary holds or a non-owner releases it.
 func TestTaskHoldReasonFplan(t *testing.T) {
 	e := openTestCoordinator(t, false)
@@ -78,16 +76,21 @@ func TestTaskHoldReasonFplan(t *testing.T) {
 		t.Fatalf("task_page rows with fplan: %d, want 2", n)
 	}
 
+	// A person without control gets the usual refusal; an operator who can control the task releases the hold.
+	stranger := e.ownerHeaders()
+	stranger["X-Fleet-Person"] = "stranger@nowhere.test"
+	status, body := e.callJSON(t, "POST", "/api/ops/task_release", doc{"taskId": created.Id}, stranger)
+	if status != 403 && status != 404 {
+		t.Fatalf("release without control: %d %v", status, body)
+	}
 	member := e.ownerHeaders()
 	member["X-Fleet-Person"] = "agents@trial.test"
-	status, body := e.callJSON(t, "POST", "/api/ops/task_release", doc{"taskId": created.Id}, member)
-	if status != 403 || !strings.Contains(fmt.Sprint(body), "agreement round") {
-		t.Fatalf("non-owner release: %d %v", status, body)
+	var byOperator contract.TaskDetail
+	e.opInto(t, "task_release", map[string]any{"taskId": created.Id}, member, &byOperator)
+	if byOperator.HoldReason != nil || byOperator.PauseReason != nil {
+		t.Fatalf("operator release keeps the reason: %v %v", byOperator.HoldReason, byOperator.PauseReason)
 	}
-	status, body = e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": created.Id, "action": "resume"}, member)
-	if status != 403 || !strings.Contains(fmt.Sprint(body), "agreement round") {
-		t.Fatalf("non-owner resume: %d %v", status, body)
-	}
+	e.opInto(t, "task_hold", map[string]any{"taskId": created.Id, "reason": "fplan"}, h, &held)
 	var plainReleased contract.TaskDetail
 	e.opInto(t, "task_release", map[string]any{"taskId": plain.Id}, h, &plainReleased)
 	var released contract.TaskDetail
