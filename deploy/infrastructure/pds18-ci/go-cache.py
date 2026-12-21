@@ -4,6 +4,7 @@
 from contextlib import contextmanager
 import fcntl
 import glob
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -192,22 +193,17 @@ def workers_active():
     return subprocess.run(["pgrep", "-f", "Runner.Worker"], stdout=subprocess.DEVNULL).returncode == 0
 
 
-def measure(unit):
-    """Return (newest atime ns, bytes the cache occupies, bytes removal frees) for a file or directory."""
-    seen = set()
-    newest = used = freed = 0
+def entries(unit):
+    """Return (newest atime ns, [(inode key, blocks bytes, nlink)]) for a file or directory."""
     paths = [unit] if unit.is_symlink() or unit.is_file() else (
         Path(d, n) for d, _, names in os.walk(unit, onerror=raise_walk_error) for n in names)
+    newest = 0
+    found = []
     for path in paths:
         info = path.lstat()
         newest = max(newest, info.st_atime_ns)
-        if (info.st_dev, info.st_ino) in seen:
-            continue
-        seen.add((info.st_dev, info.st_ino))
-        used += info.st_blocks * 512
-        # A file with other links (hard-linked into node_modules) frees nothing when its store entry goes.
-        freed += info.st_blocks * 512 if info.st_nlink == 1 else 0
-    return newest, used, freed
+        found.append(((info.st_dev, info.st_ino), info.st_blocks * 512, info.st_nlink))
+    return newest, found
 
 
 def extra_units(root, kind):
@@ -230,19 +226,33 @@ def extra_units(root, kind):
         for _ in range(int(kind.split(":")[1])):
             found = [c for d in found if d.is_dir() and not d.is_symlink() for c in d.iterdir()
                      if not c.name.startswith((".", "__"))]
-    return [(path, *measure(path)) for path in found if path.lstat()]
+    return [(path, *entries(path)) for path in found if path.lstat()]
 
 
 def extra_plan(root, kind, high, low, pending=False):
-    """Return (path, bytes freed) units to remove, oldest access first. Empty at or under high, unless pending."""
+    """Return (path, bytes freed) units to remove, oldest access first. Empty at or under high, unless pending.
+
+    Occupied space counts each inode once across the whole cache. An inode frees its blocks only when every link
+    to it is inside the cache and all of them are removed (a store file hard-linked into node_modules stays)."""
     units = extra_units(root, kind)
-    used = sum(unit[2] for unit in units)
+    blocks, nlinks, left = {}, {}, {}
+    for _, _, found in units:
+        for key, size, nlink in found:
+            blocks[key], nlinks[key] = size, nlink
+            left[key] = left.get(key, 0) + 1
+    inside = dict(left)
+    used = sum(blocks.values())
     if used <= high * GIB and not pending:
         return []
     plan = []
-    for path, atime, _, freed in sorted(units, key=lambda unit: (unit[1], str(unit[0]))):
+    for path, _, found in sorted(units, key=lambda unit: (unit[1], str(unit[0]))):
         if used < low * GIB:
             break
+        freed = 0
+        for key, size, _ in found:
+            left[key] -= 1
+            if left[key] == 0 and nlinks[key] == inside[key]:
+                freed += size
         plan.append((path, freed))
         used -= freed
     return plan
@@ -250,14 +260,30 @@ def extra_plan(root, kind, high, low, pending=False):
 
 def remove_unit(path):
     if path.is_dir() and not path.is_symlink():
-        # Go extracts modules read-only.
+        # Go extracts modules read-only. Never follow a link out of the unit.
         for directory, dirs, _ in os.walk(path):
             for name in dirs:
-                os.chmod(Path(directory, name), 0o755)
-        os.chmod(path, 0o755)
+                child = Path(directory, name)
+                if not child.is_symlink():
+                    child.chmod(0o755)
+        path.chmod(0o755)
         shutil.rmtree(path)
     else:
         path.unlink()
+
+
+def set_marker(marker, value):
+    with marker.open("r+b", buffering=0) as handle:
+        os.pwrite(handle.fileno(), value, 0)
+        os.fsync(handle.fileno())
+
+
+def job_started():
+    # Runner job-started hook: wait out a prune holding the exclusive lock, so no setup step resolves a cached
+    # tool the prune is about to delete. Never fails a job.
+    if READY.is_file():
+        with cache_lock(exclusive=False):
+            pass
 
 
 def prune_extra(dry_run=False):
@@ -268,17 +294,18 @@ def prune_extra(dry_run=False):
             return
         removed = 0
         for name, patterns, kind, high, low in EXTRA_CACHES:
-            # A prune interrupted above the high mark finishes toward the low mark on the next run.
-            marker = STATE / f"extra-{name}.state"
-            if not marker.exists() and not dry_run:
-                marker.write_bytes(b"0")
-            pending = marker.exists() and marker.read_bytes() == b"1"
             for root in sorted({Path(m) for pattern in patterns for m in glob.glob(pattern)}):
                 if not root.is_dir():
                     continue
+                # A prune interrupted above the high mark finishes toward the low mark on the next run. The
+                # marker is one byte overwritten in place; anything but "0" (even empty) means pending.
+                marker = STATE / f"extra-{name}-{hashlib.sha1(str(root).encode()).hexdigest()[:12]}.state"
+                if not marker.exists() and not dry_run:
+                    marker.write_bytes(b"0")
+                pending = marker.exists() and marker.read_bytes() != b"0"
                 plan = extra_plan(root, kind, high, low, pending)
                 if plan and not dry_run:
-                    marker.write_bytes(b"1")
+                    set_marker(marker, b"1")
                 for path, size in plan:
                     print(f"{'Would remove' if dry_run else 'Removing'} {name} {path} ({size / GIB:.2f} GiB)", flush=True)
                     if not dry_run:
@@ -287,8 +314,8 @@ def prune_extra(dry_run=False):
                             return
                         remove_unit(path)
                     removed += size
-            if not dry_run:
-                marker.write_bytes(b"0")
+                if not dry_run:
+                    set_marker(marker, b"0")
         print(f"{'Would free' if dry_run else 'Freed'} {removed / GIB:.2f} GiB from the other caches.", flush=True)
         if removed and not dry_run:
             trim_root()
@@ -326,6 +353,8 @@ def main():
             guard()
         case ["prune"]:
             prune()
+        case ["job-started"]:
+            job_started()
         case ["prune-extra"]:
             prune_extra()
         case ["prune-extra", "--dry-run"]:
@@ -333,7 +362,7 @@ def main():
         case ["run", *command] if command:
             return run_with_cache(command)
         case _:
-            raise RuntimeError("usage: fleet-ci-go-cache check | guard | prune | prune-extra [--dry-run] | run command [arg ...]")
+            raise RuntimeError("usage: fleet-ci-go-cache check | guard | prune | prune-extra [--dry-run] | job-started | run command [arg ...]")
     return 0
 
 

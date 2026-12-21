@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -76,16 +77,21 @@ class CacheTest(unittest.TestCase):
         names = {p.name for p, _ in cache.extra_plan(mod, "gomod", 30, 20)}
         self.assertTrue(all(n == "x.zip" or "@" in n for n in names))
 
-    def test_hard_linked_store_files_count_once_and_free_nothing(self):
+    def test_inodes_count_once_across_units_and_external_links_free_nothing(self):
+        tool = self.root / "_tool"
+        shared = self.blob(tool / "node/v1/big", 100, units=8)
+        (tool / "node/v2").mkdir(parents=True)
+        os.link(shared, tool / "node/v2/big")
+        # 8 occupied, not 16: under high 10, nothing to prune.
+        self.assertEqual(cache.extra_plan(tool, "dir:2", 10, 5), [])
         store = self.root / "pnpm"
         linked = self.blob(store / "linked", 100)
         os.link(linked, self.root / "node_modules_copy")
-        self.blob(store / "single", 200)
-        units = {p.name: (used, freed) for p, _, used, freed in cache.extra_units(store, "file")}
-        self.assertEqual(units["linked"][0], units["single"][0])
-        self.assertEqual(units["linked"][1], 0)
-        # Occupying 16 against high 12: counted although the linked file would free nothing.
-        self.assertNotEqual(cache.extra_plan(store, "file", 12, 6), [])
+        self.blob(store / "a", 200)
+        self.blob(store / "b", 300)
+        plan = cache.extra_plan(store, "file", 12, 6)
+        # linked frees nothing, so the planner goes on to evict a and b.
+        self.assertEqual([(p.name, f > 0) for p, f in plan], [("linked", False), ("a", True), ("b", True)])
 
     def test_prune_extra_dry_run_then_real_run_and_read_only_modules(self):
         mod = self.root / "gomod"
@@ -112,10 +118,41 @@ class CacheTest(unittest.TestCase):
         self.trim.side_effect = None
         self.run_extra(caches)
         self.assertEqual(len(list(store.iterdir())), 3)
-        (cache.STATE / "extra-pnpm.state").write_bytes(b"1")
+        marker = next(cache.STATE.glob("extra-pnpm-*.state"))
+        marker.write_bytes(b"")  # an empty marker is pending, not idle
+        other = self.root / "pnpm2"
+        for i in range(1, 4):
+            self.blob(other / f"f{i}", 100 + i)
+        caches = (("pnpm", (str(store), str(other)), "file", 30, 20),)
         self.run_extra(caches)
         self.assertEqual(len(list(store.iterdir())), 2)
-        self.assertEqual((cache.STATE / "extra-pnpm.state").read_bytes(), b"0")
+        self.assertEqual(len(list(other.iterdir())), 3)  # another root never crossed the high mark
+        self.assertEqual(marker.read_bytes(), b"0")
+
+    def test_symlinked_directory_is_not_followed_when_removing(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        outside.chmod(0o700)
+        unit = self.root / "unit"
+        unit.mkdir()
+        (unit / "link").symlink_to(outside)
+        (unit / "dangling").symlink_to(self.root / "gone")
+        cache.remove_unit(unit)
+        self.assertFalse(unit.exists())
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o700)
+
+    def test_job_started_waits_for_a_running_prune(self):
+        ready = self.root / "ready"
+        ready.touch()
+        with patch.object(cache, "READY", ready):
+            with cache.cache_lock(exclusive=True):
+                # A thread opens its own lock descriptions, so it conflicts like another process.
+                p = threading.Thread(target=cache.job_started)
+                p.start()
+                p.join(0.5)
+                self.assertTrue(p.is_alive())
+            p.join(5)
+            self.assertFalse(p.is_alive())
 
     def test_extra_prune_waits_while_a_job_runs(self):
         store = self.root / "pnpm"
