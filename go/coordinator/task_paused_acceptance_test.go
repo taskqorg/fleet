@@ -655,7 +655,7 @@ type externalDeliveryFixture struct {
 // head, a successful merge-queue run on the merge commit) and serves both heads' patches from a stub forge.
 func seedExternalDelivery(t *testing.T, e *testCoordEnv, on bool, pr deliveryMergedPR, receiptHead string) *externalDeliveryFixture {
 	t.Helper()
-	f := &externalDeliveryFixture{e: e, pr: pr, runID: 990000 + pr.Number%1000, patchB: "@@ -40,3 +40,3 @@\n ctx\n-old\n+new"}
+	f := &externalDeliveryFixture{e: e, pr: pr, runID: 990000 + pr.Number%1000, patchB: "@@ -40,2 +40,2 @@\n ctx\n-old\n+new"}
 	if !on {
 		return f
 	}
@@ -682,7 +682,7 @@ func seedExternalDelivery(t *testing.T, e *testCoordEnv, on bool, pr deliveryMer
 		case (tool == "compare_commits" || tool == externalDiffTool) && args["base"] == base && f.broken:
 			return nil, fmt.Errorf("provider-404")
 		case (tool == "compare_commits" || tool == externalDiffTool) && args["base"] == base && (args["head"] == receiptHead || args["head"] == pr.HeadSHA):
-			file := ghFile{from: "a.go", to: "a.go", header: []string{"index 1111111..2222222 100644"}, hunks: "@@ -1,3 +1,3 @@\n ctx\n-old\n+new"}
+			file := ghFile{from: "a.go", to: "a.go", header: []string{"index 1111111..2222222 100644"}, hunks: "@@ -1,2 +1,2 @@\n ctx\n-old\n+new"}
 			if args["head"] == pr.HeadSHA {
 				file.header, file.hunks = []string{"index 3333333..4444444 100644"}, f.patchB
 			}
@@ -724,7 +724,7 @@ func (f *externalDeliveryFixture) alter(t *testing.T, change string) {
 	t.Helper()
 	switch change {
 	case "external patch differs":
-		f.patchB = "@@ -40,3 +40,3 @@\n ctx\n-old\n+changed after review"
+		f.patchB = "@@ -40,2 +40,2 @@\n ctx\n-old\n+changed after review"
 	case "external patch unreadable":
 		f.broken = true
 	case "external no queue":
