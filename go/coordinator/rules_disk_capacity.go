@@ -35,13 +35,16 @@ type diskHeartbeat struct {
 }
 
 // diskLevel: the warning level of free bytes on a volume. Critical is the placement refusal (contract.HostDiskLow),
-// warning is free space below twice the refusal floor. Unknown capacity uses the floor's lower bound.
+// warning is free space below twice the refusal floor. Unknown capacity has no level.
 func diskLevel(free float64, total *float64) *contract.HostDiskCapacityLevel {
 	floor, ok := contract.HostDiskFloor(total)
-	if !ok {
-		floor = contract.HostDiskFloorBytes
-	}
+	return levelAgainstFloor(free, floor, ok)
+}
+
+func levelAgainstFloor(free, floor float64, ok bool) *contract.HostDiskCapacityLevel {
 	switch {
+	case !ok:
+		return nil
 	case free <= floor:
 		return ptr(contract.HostDiskCapacityLevelFailure)
 	case free < 2*floor:
