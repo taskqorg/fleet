@@ -2797,7 +2797,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if eligibility {
 			details = eligibilityDetailCandidates(cs)
 		}
-		reason += hostRefusalDetail(details, reason)
+		if reason != checkoutOriginPlacementWait { // that wait is one fixed line a marked start keeps as it is
+			reason += hostRefusalDetail(details, reason)
+		}
 		if quota != nil {
 			quota.Detail = reason
 		}
