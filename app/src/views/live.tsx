@@ -2,7 +2,8 @@
 // one host band per host with its worker slots and 24-hour run strip, and the side column (projects, delivery, CI
 // runners, just now). Wall mode (`/live?wall`) shows the same page with nothing to open. Reads: hosts_list (bands,
 // gauges, slots in start order), executions_runners (strips, figures, slot details), executions_list (failures in
-// plain words), task_page (task codes and projects, done today), delivery_status, executions_ci, project_list.
+// plain words), live_tasks (task codes and projects, done today), live_host_history (intake starts and host
+// resource history), delivery_status, executions_ci, project_list.
 import { createEffect, createMemo, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { useLocation } from '../router.ts';
