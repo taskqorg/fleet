@@ -111,7 +111,7 @@ test('the inventory covers every font root, symlinks and fontconfig configuratio
     'a font in the local root': r => writeFileSync(join(r[1], 'x.ttf'), 'x'),
     'a changed fontconfig file': r => writeFileSync(join(r[2], 'fonts.conf'), 'alias'),
     'a second symlink to another font': r => symlinkSync(join(r[2], 'fonts.conf'), join(r[0], 'new.ttf')),
-    'a new symlink': r => symlinkSync('a.ttf', join(r[1], 'l.ttf')),
+    'a new symlink': r => symlinkSync(join(r[0], 'a.ttf'), join(r[1], 'l.ttf')),
   };
   for (const [name, change] of Object.entries(holes)) {
     const r = make(), before = fontInventory(r, undefined, [tmpdir()]);
