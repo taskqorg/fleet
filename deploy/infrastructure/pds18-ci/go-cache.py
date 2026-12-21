@@ -211,9 +211,7 @@ def entries(unit):
     if unit.is_dir() and not unit.is_symlink():
         for directory, dirs, names in os.walk(unit, onerror=raise_walk_error):
             paths += [Path(directory, n) for n in dirs + names]
-    sidecar = unit.with_name(unit.name + ".info") if unit.parent.name == "vcs" else None
-    if sidecar is not None and sidecar.exists():
-        paths.append(sidecar)
+    paths += [s for s in vcs_sidecars(unit) if s.exists()]
     for path in paths:
         info = path.lstat()
         if stat.S_ISREG(info.st_mode):
@@ -223,6 +221,13 @@ def entries(unit):
     if newest is None:
         newest = unit.lstat().st_mtime_ns
     return newest, found
+
+
+def vcs_sidecars(unit):
+    """The <id>.info and <id>.lock files Go keeps next to a cached VCS repository under GOMODCACHE/cache/vcs."""
+    if unit.parent.name != "vcs" or unit.parent.parent.name != "cache" or not unit.is_dir() or unit.is_symlink():
+        return []
+    return [unit.with_name(unit.name + suffix) for suffix in (".info", ".lock")]
 
 
 def tree_used(root):
@@ -247,8 +252,8 @@ def extra_units(root, kind):
                 # A cached VCS repository is one unit; download data goes file by file.
                 for d, ds, ns in os.walk(here):
                     if Path(d) == here / "vcs":
-                        # A repository and its <id>.info sidecar are one unit, named by the directory.
-                        found += [Path(d, n) for n in ds + ns if not (n.endswith(".info") and n[:-5] in ds)]
+                        # A repository and its <id>.info and <id>.lock sidecars are one unit, named by the directory.
+                        found += [Path(d, n) for n in ds + ns if not (n.endswith((".info", ".lock")) and n[:-5] in ds)]
                         ds.clear()
                     else:
                         found += [Path(d, n) for n in ns]
@@ -296,6 +301,7 @@ def extra_plan(root, kind, high, low):
 
 
 def remove_unit(path):
+    sidecars = vcs_sidecars(path)
     if path.is_dir() and not path.is_symlink():
         # Go extracts modules read-only. Never follow a link out of the unit.
         for directory, dirs, _ in os.walk(path):
@@ -307,8 +313,8 @@ def remove_unit(path):
         shutil.rmtree(path)
     else:
         path.unlink()
-    if path.parent.name == "vcs":
-        path.with_name(path.name + ".info").unlink(missing_ok=True)
+    for sidecar in sidecars:
+        sidecar.unlink(missing_ok=True)
 
 
 def prune_extra(dry_run=False):

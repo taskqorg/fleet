@@ -82,8 +82,8 @@ class CacheTest(unittest.TestCase):
         shared = self.blob(tool / "node/v1/big", 100, units=8)
         (tool / "node/v2").mkdir(parents=True)
         os.link(shared, tool / "node/v2/big")
-        # 8 occupied, not 16: under high 10, nothing to prune.
-        self.assertEqual(cache.extra_plan(tool, "dir:2", 10, 5), [])
+        # The file once (8) plus four directory blocks is 12, not 20 with the file twice: under high 15, nothing to prune.
+        self.assertEqual(cache.extra_plan(tool, "dir:2", 15, 5), [])
         store = self.root / "pnpm"
         linked = self.blob(store / "linked", 100)
         os.link(linked, self.root / "node_modules_copy")
@@ -157,6 +157,26 @@ class CacheTest(unittest.TestCase):
         os.utime(tool / "node/v3", (1000, 50))
         order = [p.name for p, _ in cache.extra_plan(tool, "dir:2", 1, 0)]
         self.assertEqual(order, ["v3", "v1", "v2"])
+
+    def test_vcs_sidecars_only_for_repositories_under_cache_vcs(self):
+        mod = self.root / "gomod"
+        self.blob(mod / "cache/vcs/abc/HEAD", 100)
+        self.blob(mod / "cache/vcs/abc.info", 50, units=1)
+        self.blob(mod / "cache/vcs/abc.lock", 50, units=1)
+        # A download file whose parent happens to be named vcs is one file: its .info neighbour is another unit.
+        self.blob(mod / "cache/download/example.com/vcs/@v/list", 60, units=1)
+        self.blob(mod / "cache/download/sumdb/lookup/vcs/m", 70, units=1)
+        self.blob(mod / "cache/download/sumdb/lookup/vcs/m.info", 900, units=1)
+        plan = {p: f for p, f in cache.extra_plan(mod, "gomod", 1, 0)}
+        self.assertNotIn(mod / "cache/vcs/abc.lock", plan)
+        self.assertNotIn(mod / "cache/vcs/abc.info", plan)
+        self.assertIn(mod / "cache/download/sumdb/lookup/vcs/m.info", plan)
+        # The repository unit frees its sidecars' blocks too.
+        self.assertGreaterEqual(plan[mod / "cache/vcs/abc"], 10 * cache.GIB)
+        cache.remove_unit(mod / "cache/vcs/abc")
+        self.assertFalse((mod / "cache/vcs/abc.lock").exists())
+        cache.remove_unit(mod / "cache/download/sumdb/lookup/vcs/m")
+        self.assertTrue((mod / "cache/download/sumdb/lookup/vcs/m.info").exists())
 
     def test_cap_counts_directories_and_retained_paths(self):
         pw = self.root / "ms-playwright"

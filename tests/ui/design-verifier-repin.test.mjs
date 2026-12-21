@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -378,6 +378,41 @@ test('a successful swap prunes to the current and previous release: three releas
   assert.equal(w.repin().status, 0);
   assert.deepEqual(listing('base/releases'), ['v1.261217.0', 'v1.261218.0']);
   assert.ok(existsSync(w.p('golden/cache/1.261217.0.qcow2')));
+});
+
+test('golden prune reports every copy of the pinned digest and never deletes an image whose digest is unreadable', () => {
+  const w = world();
+  w.release('1.261216.0', 1); w.release('1.261217.0', 2);
+  writeFileSync(w.p('opt/image.qcow2'), 'older golden');
+  w.deploy('1.261216.0');
+  assert.equal(w.run(w.extract('1.261216.0')).status, 0);
+  w.deploy('1.261217.0');
+  assert.equal(w.repin().status, 0);
+  const g = f => w.p('golden/cache', f);
+  const pinnedBytes = readFileSync(g('1.261217.0.qcow2'));
+  // The previous golden's name holding the pinned bytes, and a hard link to the image the broker opens.
+  writeFileSync(g('1.261216.0.qcow2'), pinnedBytes);
+  linkSync(w.p('opt/image.qcow2'), g('broker-link.qcow2'));
+  // An older golden that cannot be read, and an ordinary older golden.
+  writeFileSync(g('1.261100.0.qcow2'), 'unreadable golden');
+  chmodSync(g('1.261100.0.qcow2'), 0);
+  const root = process.getuid?.() === 0;
+  writeFileSync(g('1.261101.0.qcow2'), 'old golden');
+  rmSync(w.p('etc/repinned'));
+  const r = w.repin();
+  chmodSync(g('1.261100.0.qcow2'), 0o644);
+  assert.equal(r.status, 0, r.stderr);
+  const err = String(r.stderr);
+  assert.match(err, /keeping golden 1\.261216\.0\.qcow2: same digest as the pinned image/);
+  assert.match(err, /keeping golden broker-link\.qcow2: same digest as the pinned image/);
+  assert.match(err, /pruning golden 1\.261101\.0\.qcow2/);
+  assert.equal(existsSync(g('1.261101.0.qcow2')), false);
+  assert.ok(existsSync(g('1.261216.0.qcow2')) && existsSync(g('broker-link.qcow2')) && existsSync(g('1.261217.0.qcow2')));
+  if (!root) {
+    // Root reads any mode, so only a non-root run can make the digest unreadable.
+    assert.match(err, /keeping golden 1\.261100\.0\.qcow2: digest unreadable/);
+    assert.ok(existsSync(g('1.261100.0.qcow2')));
+  }
 });
 
 test('a killed re-pin never leaves the broker drained: signals lift the drain, a stale marker is cleared', async () => {
