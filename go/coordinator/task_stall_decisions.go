@@ -391,10 +391,14 @@ func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, act
 			if errors.Is(err, pgx.ErrNoRows) || err == nil && id == "" {
 				return fail(409, "The recovery action is unavailable")
 			}
-			if _, err := q.db().BotAuthorityInputs(q.ctx(), id); err != nil {
+			in, err := q.db().BotAuthorityInputs(q.ctx(), id)
+			if errors.Is(err, pgx.ErrNoRows) {
 				return fail(409, "The recovery action is unavailable")
 			}
-			return nil
+			if err != nil {
+				return err
+			}
+			return checkBotAuthority(q, in.Director, in.ProjectID, in.ProfileID) // as the answer path; a pause only delays the item
 		}
 		if action == "retry" {
 			defer q.startQuestionListGenericStall(questionListGenericStallRetry)()
