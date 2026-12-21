@@ -9,7 +9,7 @@ A site check is a standard procedure on every project. The project's declared si
 
 ## Procedure
 
-1. Use the project-browser tools of your session. They are granted only when Fleet placed you on a host and profile that has the browser and a resolvable owner grant for your target (`siteTargetId`). If the tools are missing, the check is unmet: report it through `worker_done` as failed with the exact liveCheck key and `liveCheckGap`, never as passed.
+1. Use the project-browser tools of your session. They are granted only when Fleet placed you on a host and profile that has the browser and a resolvable owner grant for your target (`siteTargetId`). If the tools are missing, the check is unmet: report it through `worker_done` as failed with the evidence in the summary, never as passed. Add the exact `liveCheck` key and `liveCheckGap` only when Fleet issued a key to your run; a run with no issued key sends the failed outcome and summary alone.
 2. whoami first: read the target's identity (the project's identity probe, for example its `me` route) before any other step. The identity must equal the target's expected identity (for the cs `dev-next` target: `agent-admin@dev-next.invalid`). A different or missing identity stops the check: record it as failed.
 3. Do the check the task names. Use `read`, `evaluate` or `request_outcomes` for exact text, state and status; close the browser at the end.
 4. Record evidence in the worker report, and save a screenshot or response with `artifact_save`:

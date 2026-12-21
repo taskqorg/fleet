@@ -11,7 +11,8 @@ import (
 
 func TestSiteSessionProven(t *testing.T) {
 	id := "agent-admin@dev-next.invalid"
-	run := "ex1"
+	run, other := "ex1", "ex2"
+	target := contract.AgentSiteTarget{Id: "dev-next", ExpectedIdentity: &id}
 	obs := func(mut func(*contract.BrowserTargetObservation)) []contract.BrowserTargetObservation {
 		o := contract.BrowserTargetObservation{ProjectId: "cs", TargetId: "dev-next", ExecutionId: &run,
 			Generation: "g", ReasonCode: "verified"}
@@ -20,25 +21,27 @@ func TestSiteSessionProven(t *testing.T) {
 		}
 		return []contract.BrowserTargetObservation{o}
 	}
-	other := "ex2"
+	gen := func(g string) func(contract.AgentSiteTarget) string { return func(contract.AgentSiteTarget) string { return g } }
+	noIdentity := contract.AgentSiteTarget{Id: "dev-next"}
 	for _, tc := range []struct {
-		name     string
-		obs      []contract.BrowserTargetObservation
-		target   string
-		expected *string
-		want     bool
+		name    string
+		obs     []contract.BrowserTargetObservation
+		targets []contract.AgentSiteTarget
+		current func(contract.AgentSiteTarget) string
+		want    bool
 	}{
-		{"verified session", obs(nil), "dev-next", &id, true},
-		{"no observation at all (zero verified surfaces)", nil, "dev-next", &id, false},
-		{"run has no site target", obs(nil), "", &id, false},
-		{"target without expected identity", obs(nil), "dev-next", nil, false},
-		{"identity mismatch", obs(func(o *contract.BrowserTargetObservation) { o.ReasonCode = "identity_mismatch" }), "dev-next", &id, false},
-		{"another target", obs(func(o *contract.BrowserTargetObservation) { o.TargetId = "prod" }), "dev-next", &id, false},
-		{"another run", obs(func(o *contract.BrowserTargetObservation) { o.ExecutionId = &other }), "dev-next", &id, false},
-		{"no grant generation", obs(func(o *contract.BrowserTargetObservation) { o.Generation = "" }), "dev-next", &id, false},
-		{"another project", obs(func(o *contract.BrowserTargetObservation) { o.ProjectId = "dam" }), "dev-next", &id, false},
+		{"verified session on the run's resolved target", obs(nil), []contract.AgentSiteTarget{target}, gen("g"), true},
+		{"no observation (zero verified surfaces)", nil, []contract.AgentSiteTarget{target}, gen("g"), false},
+		{"target without expected identity", obs(nil), []contract.AgentSiteTarget{noIdentity}, gen("g"), false},
+		{"grant or identity changed since the run", obs(nil), []contract.AgentSiteTarget{target}, gen("g2"), false},
+		{"grant gone", obs(nil), []contract.AgentSiteTarget{target}, gen(""), false},
+		{"identity mismatch", obs(func(o *contract.BrowserTargetObservation) { o.ReasonCode = "identity_mismatch" }), []contract.AgentSiteTarget{target}, gen("g"), false},
+		{"target no longer declared", obs(func(o *contract.BrowserTargetObservation) { o.TargetId = "prod" }), []contract.AgentSiteTarget{target}, gen("g"), false},
+		{"another run", obs(func(o *contract.BrowserTargetObservation) { o.ExecutionId = &other }), []contract.AgentSiteTarget{target}, gen("g"), false},
+		{"no generation", obs(func(o *contract.BrowserTargetObservation) { o.Generation = "" }), []contract.AgentSiteTarget{target}, gen("g"), false},
+		{"another project", obs(func(o *contract.BrowserTargetObservation) { o.ProjectId = "dam" }), []contract.AgentSiteTarget{target}, gen("g"), false},
 	} {
-		if got := siteSessionProven(tc.obs, "cs", tc.target, run, tc.expected); got != tc.want {
+		if got := siteSessionProven(tc.obs, "cs", run, tc.targets, tc.current); got != tc.want {
 			t.Errorf("%s: proven = %t, want %t", tc.name, got, tc.want)
 		}
 	}

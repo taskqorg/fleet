@@ -2430,6 +2430,20 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 }
 
 func acceptTaskResult(q *Request, id, by string, artifacts []string, basis acceptanceBasis) error {
+	// Every automatic acceptance (the project's, the delivery observer's, the evidence-only fallback) shares this
+	// boundary: a task that needs a site check is accepted without a person only on browser-session proof.
+	if by == "fleet" || by == deliveryActor {
+		t, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		if missing, err := taskSiteProofMissing(q, t, basis.executionID); err != nil || missing {
+			if err == nil {
+				err = fail(409, awaitingSiteProof)
+			}
+			return err
+		}
+	}
 	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 		return err
 	}
