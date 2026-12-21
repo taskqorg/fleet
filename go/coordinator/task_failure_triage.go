@@ -78,7 +78,7 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 	case retryFailedTask:
 		id, err := insertTask(q, newTask{ProjectID: task.ProjectID, Title: failureTaskTitle(task.Title), ExpectedOutcome: task.ExpectedOutcome,
 			Priority: &task.Priority, CompletionRequirements: task.CompletionRequirements, ResultDestination: task.ResultDestination,
-			CreatedBy: by, DirectedBy: firstString(deref(task.DirectedBy), q.person.Email)})
+			RepositoryID: task.RepositoryID, CreatedBy: by, DirectedBy: firstString(deref(task.DirectedBy), q.person.Email)})
 		if err != nil {
 			return nil, err
 		}
