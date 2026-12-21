@@ -562,7 +562,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 			if openQuestions[qid] {
 				continue
 			}
-			open, err := q.db().ProblemQuestionOpen(q.ctx(), qid)
+			open, err := q.db().ProblemQuestionBlocksRecovery(q.ctx(), qid)
 			if err != nil {
 				return err
 			}
