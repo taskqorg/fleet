@@ -102,7 +102,7 @@ export function Live(props: { wall: boolean }) {
   const startGroups = createMemo(() => stallGroups().filter(g => g.rows.every(isStartStall)));
   const otherGroups = createMemo(() => stallGroups().filter(g => !g.rows.every(isStartStall)));
   const stalledCount = createMemo(() => stallByTask().size);
-  // The red chip counts only stalls in the danger tone; tasks waiting on a person stay amber in their heading and the pill.
+  // The chip is red while any stall is trouble, amber when every stall waits on a person or a prerequisite.
   const dangerCount = createMemo(() => stallGroups().filter(g => g.cause.tone === 'danger').reduce((n, g) => n + g.rows.length, 0));
   const stallsConfirmed = () => !!stalls.data && !stalls.restored && !stalls.error && stalls.state !== 'offline' && stalls.state !== 'signed-out';
   // Hourly charts over complete hours: reread on changes at most once a minute, not on every execution change (FLT-91).
@@ -329,8 +329,10 @@ export function Live(props: { wall: boolean }) {
     if (!hostsOp.data) return { state: 'connecting' as const };
     if (stale() || hostsOp.error || hostsOp.restored) return { state: 'stale' as const, at: hostsOp.data.serverNow - offset() };
     // Red only for trouble (OR-56): refused starts and host trouble, the cause first with its count, the rest counted.
-    const start = stallsConfirmed() ? startGroups().filter(g => g.cause.tone === 'danger').map(g => ({ text: causeText(g), host: null as string | null })) : [];
-    const other = stallsConfirmed() ? [...startGroups().filter(g => g.cause.tone !== 'danger'), ...otherGroups()].map(g => ({ text: causeText(g), host: null as string | null })) : [];
+    // Trouble groups (danger tone, start causes first) make the pill red; work waiting on a person or a prerequisite stays amber.
+    const item = (g: StallGroup) => ({ text: causeText(g), host: null as string | null });
+    const start = stallsConfirmed() ? [...startGroups().filter(g => g.cause.tone === 'danger'), ...otherGroups().filter(g => g.cause.tone === 'danger')].map(item) : [];
+    const other = stallsConfirmed() ? [...startGroups().filter(g => g.cause.tone !== 'danger'), ...otherGroups().filter(g => g.cause.tone !== 'danger')].map(item) : [];
     // A host that refuses starts is its own item until a confirmed start stall names the same cause.
     const refusing = startGroups().some(g => g.cause.key === 'start_refused') ? [] : bands().filter(b => b.refusesOnly).map(b => ({ text: b.trouble!, host: b.id as string | null }));
     // A stall read that failed is counted too: it never hides behind a host problem.
@@ -555,7 +557,7 @@ export function Live(props: { wall: boolean }) {
     return <LiveRow kind="task" state={start ? 'waiting' : taskWorkLife(task() ?? { state: 'waiting' })} stateLabel={start ? 'Start stalled' : undefined}
       code={stall().code ?? undefined} title={stall().title}
       workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))}
-      stale={stale() || kept(liveTasks)} returnKey={start || !stall().code ? undefined : `/tasks/${encodeURIComponent(stall().code!)}`}
+      stale={stale() || kept(liveTasks)} returnKey={!stall().code ? undefined : `/tasks/${encodeURIComponent(stall().code!)}`}
       stallReturnKey={props.wall ? undefined : 'row:' + key()}
       onOpen={props.wall ? undefined : opener => openStallRow(key(), opener, recovery.scope())}
       facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()}
@@ -605,7 +607,7 @@ export function Live(props: { wall: boolean }) {
               <Show when={props.wall}><b class="brand">Fleet live</b></Show>
               <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at}
                 onOpen={pill().state === 'stalled' || pill().stalls ? (props.wall ? undefined : openStalls) : pill().state === 'unknown' ? open('/hosts') : pill().host ? open('/system') : undefined} />
-              <Show when={stallsConfirmed()}><LiveStallCount count={dangerCount()} /></Show>
+              <Show when={stallsConfirmed()}><LiveStallCount count={stalledCount()} tone={dangerCount() ? 'danger' : 'attention'} /></Show>
               <Show when={pill().state === 'problem' && !stallsConfirmed() && (stalls.error || stalls.data)}><span class="muted">Stalled tasks not confirmed</span></Show>
               <Show when={props.wall}>
                 <span class="live-focus muted">focus: {focus()}</span>
@@ -621,13 +623,12 @@ export function Live(props: { wall: boolean }) {
           diagnostics: <>
             <Show when={props.wall}><BalanceSummary passive /></Show>
             <Show when={hostsOp.error && !hostsOp.data}><ErrorBanner text={`Hosts did not load: ${hostsOp.error}`} onRetry={hostsOp.reload} /></Show>
-            <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></Show>
           </>,
         }} />
       <div class="live-cols">
         <div class="live-main">
           {/* A return from a task keeps the section, so the In work link exists when the opened row is gone. */}
-          <Show when={work().length || stalledCount() || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/')))}>
+          <Show when={work().length || stalledCount() || stalls.error || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/') || returning?.focus?.startsWith('row:')))}>
             <section aria-label="In work">
               {head('In work', liveTasks.data ? work().length + stalledCount() : undefined, '/tasks')}
               <Show when={!props.wall}>
@@ -635,6 +636,7 @@ export function Live(props: { wall: boolean }) {
                   ready={prefsRead.value && stalls.state === 'current' && !stalls.error && !stalls.restored} reload={stalls.reload}
                   page={recovery} />
               </Show>
+              <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></Show>
               <Show when={liveTasks.error}>
                 <ErrorBanner text="In work could not be read completely." onRetry={props.wall ? undefined : liveTasks.reload} />
               </Show>

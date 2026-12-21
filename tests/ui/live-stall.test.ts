@@ -29,3 +29,9 @@ test('stalls group once per cause, the oldest cause first, tasks oldest first', 
   ]);
   assert.deepEqual(groups[3].details, ['No host assigned · Eligible hosts are overloaded', 'mac: overloaded', 'pds: no Claude']);
 });
+
+// A row restored from a snapshot saved before `cause` existed still groups, under the server's reason.
+test('a stall without a cause does not crash grouping', () => {
+  const old = { taskId: 'a', title: 'a', reason: 'Old reason', since: 1, kind: 'idle' } as unknown as WorkStallRow;
+  assert.equal(groupStalls([old])[0].cause.text, 'Old reason');
+});

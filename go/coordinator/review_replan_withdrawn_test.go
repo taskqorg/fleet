@@ -241,9 +241,9 @@ func TestRefusingHosts(t *testing.T) {
 	if len(got) != 2 || got["mac"] != "Overloaded: load 13" || got["windows"] != "Overloaded: disk" {
 		t.Fatalf("hosts listed in every wait: %v", got)
 	}
-	// A wait whose summary names every refusal has no appendix: every host refuses it, so it narrows nothing.
-	if got := refusingHosts([]string{a, "Eligible hosts are overloaded"}); len(got) != 3 {
-		t.Fatalf("a wait without an appendix narrows nothing: %v", got)
+	// A start with no host list (gated before placement, or a summary-only wait) is not refused by a named host.
+	if got := refusingHosts([]string{a, "Waiting for permission"}); len(got) != 0 {
+		t.Fatalf("a start without a host list clears the state: %v", got)
 	}
 	if got := refusingHosts([]string{"Eligible hosts are overloaded"}); len(got) != 0 {
 		t.Fatalf("no listed host, no refusing host: %v", got)

@@ -804,7 +804,7 @@ func refusingHosts(waits []string) map[string]string {
 	for _, w := range waits {
 		_, list, ok := strings.Cut(w, hostRefusalSeparator)
 		if !ok {
-			continue
+			return nil // a start with no host list (summary-only or gated before placement) is not refused by a named host
 		}
 		now := map[string]string{}
 		for _, part := range strings.Split(list, " · ") {

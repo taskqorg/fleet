@@ -33,15 +33,17 @@ const WORDS: Record<string, string> = {
   review_replan: 'Replan awaits an owner decision, question not open',
 };
 
-export const isStartStall = (stall: Pick<WorkStallRow, 'cause'>) => stall.cause.startsWith('start_');
+// `cause` is missing on a row restored from a snapshot saved before the field existed.
+export const isStartStall = (stall: { cause?: string }) => !!stall.cause?.startsWith('start_');
 
 /** The cause a stall is grouped under: its typed cause in words; a cause without words (`other`, handoff, silent, system) keeps the server's reason. */
 export function liveStallCause(stall: WorkStallRow): StallCause {
-  const tone = stall.cause === 'question' || stall.cause === 'start_pending' ? 'attention' : 'danger';
-  const known = WORDS[stall.cause];
-  if (known) return { key: stall.cause, text: known, tone };
+  const cause = stall.cause ?? 'other';
+  const tone = cause === 'question' || cause === 'start_pending' ? 'attention' : 'danger';
+  const known = WORDS[cause];
+  if (known) return { key: cause, text: known, tone };
   const reason = stall.reason.split(REFUSALS)[0];
-  return { key: stall.cause + ':' + stall.kind + ':' + reason, text: reason || 'Stalled, cause not recorded', tone };
+  return { key: cause + ':' + stall.kind + ':' + reason, text: reason || 'Stalled, cause not recorded', tone };
 }
 
 /** The lines behind a cause, each once: a start refusal's per-host reasons, else the distinct server reasons. */
