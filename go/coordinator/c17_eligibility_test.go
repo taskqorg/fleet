@@ -339,8 +339,14 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 		}
 	})
 
-	// Another linked decision suppresses retry on both cards. The shared task ID must not share the read cache.
+	// Another linked real decision suppresses retry on both cards; a stall card would not (T-FLT-1213).
+	// The shared task ID must not share the read cache. The decision sits outside the listed project.
 	second := addCard(key, "worker_incomplete", "recheck")
+	blockerProblem, blocker := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,text,options,asked_by,state,data,class)
+		VALUES($1,'operator_decision',$2,'Synthetic real decision','["Approve"]','fleet','open','{"escalation":"authority"}','only-you')`, blocker, task)
+	lifecycleSQL(t, e, `INSERT INTO problem(id,source,cause,state,text,question_id,data)
+		VALUES($1,'task-recovery',$2,'open','Synthetic decision',$3,$4::jsonb)`, blockerProblem, "blocker:"+blockerProblem, blocker, `{"taskId":"`+task+`"}`)
 	assertList(t, false, true, false, []string{first, second}, allChoices[1:], 0, 2, "")
 
 	// The same task's publication is invisible under the restricted scope, but visible after widening it.
