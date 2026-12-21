@@ -219,10 +219,55 @@ func TestQuestionsListAtProductionSize(t *testing.T) {
 	if len(all.Questions) < 4800 || open != 6 {
 		t.Fatalf("expected 6 eligible open cards among the seeded list, got %d of %d", open, len(all.Questions))
 	}
-	p95, err := checkInboxReadBudget(e.server.Config.Handler, e.ownerHeaders(), "questions_list", map[string]any{}, 100)
+	// The shape, not the clock (T-FLT-1239: the 100 ms budget measured 150 ms on CI runners): the plans as the app
+	// runs them, under RLS. Only the list read itself scans question; the publishing history and the executions are
+	// read through their indexes, and no statement runs once per listed question.
+	var explained contract.DbExplainReply
+	e.opInto(t, "db_explain", map[string]any{"view": "questions_list"}, e.ownerHeaders(), &explained)
+	if len(explained.Statements) == 0 || len(explained.Statements) == dbExplainMax {
+		t.Fatalf("explained %d statements: none, or more than db_explain covers", len(explained.Statements))
+	}
+	publishing := 0
+	for _, st := range explained.Statements {
+		if st.Error != nil {
+			t.Fatalf("%s\n%s", *st.Error, st.Sql)
+		}
+		bad := []string{"Seq Scan on audit_log ", "Seq Scan on execution "}
+		if !strings.Contains(st.Sql, "name: TaskQuestions ") {
+			bad = append(bad, "Seq Scan on question ")
+		}
+		for _, b := range bad {
+			if strings.Contains(st.Plan, b) {
+				t.Errorf("plan reads %q:\n%s\n%s", b, st.Sql, st.Plan)
+			}
+		}
+		// Per eligible open card at most (six here), never per listed question.
+		if st.Calls > 50 {
+			t.Errorf("statement runs %d times in one list of %d questions:\n%s", st.Calls, len(all.Questions), st.Sql)
+		}
+		if strings.Contains(st.Sql, "name: ThreadPublishingResults ") {
+			publishing++
+			if st.Calls != 1 {
+				t.Errorf("the publishing results are read %d times in one list, want once", st.Calls)
+			}
+			for _, index := range []string{"audit_log_publishing_observed_source", "audit_log_publishing_request"} {
+				if !strings.Contains(st.Plan, " "+index+" ") {
+					t.Errorf("the publishing results do not use %s:\n%s", index, st.Plan)
+				}
+			}
+		}
+	}
+	if publishing != 1 {
+		t.Fatalf("explained %d publishing result reads, want one for the whole list", publishing)
+	}
+	// Timing only as a ceiling against an order-of-magnitude regression; the 100 ms budget is production's alert.
+	p95, err := serverTimingP95(e.server.Config.Handler, e.ownerHeaders(), "questions_list", map[string]any{}, 100)
 	t.Logf("questions_list over %d questions: server p95 %s", len(all.Questions), p95)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if p95 > time.Second {
+		t.Errorf("questions_list server p95 %s exceeds the 1 s ceiling", p95)
 	}
 }
 
