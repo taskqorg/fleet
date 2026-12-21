@@ -701,8 +701,11 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	if pressure.SwapUsed == nil {
 		hb.Set("missing.swap", "unavailable")
 	}
-	if free, _, source := readHostDisk(root); free != nil {
+	if free, total, source := readHostDisk(root); free != nil {
 		hb.DiskFree = free
+		if total != nil {
+			hb.Set("fleet.disk_total", strconv.FormatFloat(*total, 'f', 0, 64))
+		}
 		if source != "" {
 			hb.Set("fleet.disk.source", source)
 		}

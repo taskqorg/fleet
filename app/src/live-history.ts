@@ -1,0 +1,37 @@
+/** Known values over a moving time window. A missing read or an unobserved bucket in a truncated read is a gap.
+ * Positive observations in a partial bucket remain lower bounds. A confirmed zero remains zero. */
+export function liveBuckets<T>(
+  items: readonly T[] | null,
+  now: number,
+  size: number,
+  at: (item: T) => number | null | undefined,
+  value: (item: T) => number | null | undefined = () => 1,
+  truncated = false,
+): (number | null)[] {
+  const buckets = 12;
+  if (!items) return Array<null>(buckets).fill(null);
+  const totals = Array<number>(buckets).fill(0);
+  const partial = Array<boolean>(buckets).fill(truncated);
+  const from = now - buckets * size;
+  for (const item of items) {
+    const timestamp = at(item);
+    if (timestamp == null || !Number.isFinite(timestamp) || timestamp < from || timestamp > now) continue;
+    const index = Math.min(buckets - 1, Math.floor((timestamp - from) / size));
+    const measured = value(item);
+    if (measured == null || !Number.isFinite(measured)) partial[index] = true;
+    else totals[index] += measured;
+  }
+  return totals.map((sum, index) => sum === 0 && partial[index] ? null : sum);
+}
+
+type DiskSample = { at: number; free?: number | null; total?: number | null };
+
+/** Pair a volume's capacity with its own fresh free-space reading. Prefer a newer coherent poll over an older inventory. */
+export function currentLiveDisk(now: number, ...samples: (DiskSample | undefined)[]): {free?: number; total?: number} {
+  const fresh = samples
+    .filter((s): s is DiskSample & {free: number} => !!s && now >= s.at && now - s.at < 120_000 &&
+      typeof s.free === 'number' && Number.isFinite(s.free) && s.free >= 0)
+    .toSorted((a, b) => b.at - a.at);
+  const paired = fresh.find(s => typeof s.total === 'number' && Number.isFinite(s.total) && s.total > 0 && s.total >= s.free);
+  return paired ? {free: paired.free, total: paired.total!} : {free: fresh[0]?.free};
+}
