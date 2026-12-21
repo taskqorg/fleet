@@ -50,8 +50,9 @@ func TestDispatchEligibilityWaitNamesCause(t *testing.T) {
 	 coalesce(host_id,'') FROM execution WHERE id=$1`, run).Scan(&kind, &detail, &placed); err != nil {
 		t.Fatal(err)
 	}
-	if kind != "auth" || detail != want || placed != "" {
-		t.Fatalf("wait = %q %q on %q, want auth %q", kind, detail, placed, want)
+	const appendix = " · Host refusals: eligibility-host: Subscription fleet-secondary is Paused, eligibility-host login belongs to " + testOwnerEmail
+	if kind != "auth" || detail != want+appendix || placed != "" {
+		t.Fatalf("wait = %q %q on %q, want auth %q", kind, detail, placed, want+appendix)
 	}
 	problem := func() (open int, text string) {
 		t.Helper()

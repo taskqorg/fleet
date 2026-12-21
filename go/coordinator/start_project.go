@@ -64,11 +64,30 @@ func adoptCurrentProject(q *Request, e *dispatchExecution) error {
 		return nil
 	}
 	raw, now, stale, err := currentProjectOf(q, e)
-	if err != nil || !stale {
+	if err != nil {
 		return err
 	}
 	if frozen, err := pipelineSession(q, e); err != nil || frozen {
 		return err
+	}
+	if !stale {
+		// The snapshot is current, but the session's role may have been remapped after it started: the first run
+		// follows the role as it maps now (a snapshot taken at enqueue does not prove the profile is current, T-FLT-1142).
+		if to, err := roleRemapPending(q, e); err != nil || !to {
+			return err
+		}
+		claimed, err := claimRow(q, e.ID)
+		if err != nil || claimed == nil {
+			return err
+		}
+		if err := adoptRoleProfile(q, claimed); err != nil {
+			return err
+		}
+		if err := executionPut(q, claimed); err != nil {
+			return err
+		}
+		*e = *claimed
+		return nil
 	}
 	claimed, err := claimRow(q, e.ID)
 	if err != nil || claimed == nil {
@@ -110,8 +129,7 @@ func adoptRoleProfile(q *Request, e *dispatchExecution) error {
 	if to == "" || to == s.RoleProfile {
 		return nil
 	}
-	turns, err := q.db().ExecutionTurnsOfSession(q.ctx(), s.ID)
-	if err != nil || len(turns) != 1 || turns[0].ID != e.ID {
+	if ok, err := roleChosenAndUnstarted(q, &s, e); err != nil || !ok {
 		return err
 	}
 	profile := roleProfile(q, to)
@@ -289,4 +307,53 @@ func sessionRunProfile(q *Request, s *agentSession, firstTurn bool) (runProfile,
 		r.Harness, r.Model, r.Effort = "", "", nil
 	}
 	return r, true, nil
+}
+
+// roleRemapPending: the session's role now maps another profile than the one it chose (adoptRoleProfile would act), read
+// without taking the execution row, so an unchanged session costs no claim.
+func roleRemapPending(q *Request, e *dispatchExecution) (bool, error) {
+	s, err := sessionByID(q, e.SessionID)
+	if err != nil || s.RoleProfile == "" || s.Role == "" || s.ReviewChoice != "" || s.NativeSessionID != "" {
+		return false, err
+	}
+	to := presetSettingsOf(projectSettingsOf(q, s.ProjectID)).Roles[s.Role]
+	return to != "" && to != s.RoleProfile, nil
+}
+
+// roleMappingRemoved: the first run of a session whose profile its role chose, and the project no longer maps that role.
+// The old profile is not run on a role the project dropped: the run waits and names the missing mapping (T-FLT-1142).
+func roleMappingRemoved(q *Request, e *dispatchExecution) (string, error) {
+	if !followsCurrentProject(e) {
+		return "", nil
+	}
+	s, err := sessionByID(q, e.SessionID)
+	if err != nil || s.RoleProfile == "" || s.Role == "" || s.ReviewChoice != "" || s.NativeSessionID != "" {
+		return "", err
+	}
+	if presetSettingsOf(projectSettingsOf(q, s.ProjectID)).Roles[s.Role] != "" {
+		return "", nil
+	}
+	if ok, err := roleChosenAndUnstarted(q, &s, e); err != nil || !ok {
+		return "", err
+	}
+	return "Project " + s.ProjectID + " no longer maps the role " + s.Role + " to a profile; map the role again or start the work with an explicit profile", nil
+}
+
+// roleChosenAndUnstarted: the session still holds the profile its role chose (a later session_transition or explicit
+// choice replaced it otherwise) and no run of it has started. A turn cancelled before a host started it does not count:
+// the evidence is a started run, never the number of rows.
+func roleChosenAndUnstarted(q *Request, s *agentSession, e *dispatchExecution) (bool, error) {
+	if ac, ok := s.profile(); !ok || ac.ID != s.RoleProfile {
+		return false, nil
+	}
+	turns, err := q.db().ExecutionTurnsOfSession(q.ctx(), s.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, t := range turns {
+		if t.ID != e.ID && t.Started {
+			return false, nil
+		}
+	}
+	return true, nil
 }
