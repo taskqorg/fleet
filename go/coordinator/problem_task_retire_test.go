@@ -24,7 +24,7 @@ func TestProblemTaskRetiresWithLastProblem(t *testing.T) {
 			return err
 		}
 		for _, id := range []string{a, b} {
-			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET work=$1 WHERE id=$2`, code, id); err != nil {
+			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET work=$1, project_id=$3 WHERE id=$2`, code, id, ciProject); err != nil {
 				return err
 			}
 		}
@@ -45,22 +45,45 @@ func TestProblemTaskRetiresWithLastProblem(t *testing.T) {
 	// The task is released and a run queued; one problem closes, the other stays open.
 	e.ownerStore.pool.Exec(e.ctx, `UPDATE task SET state='queued', state_before_pause=NULL, pause_reason=NULL, held_by=NULL, held_by_name=NULL WHERE code=$1`, code)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id) SELECT 'retire-run','agent_run','preparing',project_id,id FROM task WHERE code=$1`, code)
-	closeAndRetire := func(cause, _ string) {
+	closeAs := func(locks []string, cause string, a string) {
 		t.Helper()
-		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			if err := problemClose(q, cause); err != nil {
-				return err
-			}
-			return nil // the close itself retires the task: it holds the dispatch fence
-		}); err != nil {
+		if err := e.appStore.Write(e.ctx, nil, locks, func(q *Request) error { return problemClose(q, cause) }); err != nil {
 			t.Fatal(err)
 		}
 	}
-	closeAndRetire("problem:test:retire-a", a)
+	retire := func(id string) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { return retireProblemTask(q, id) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runStart := func() error {
+		var err error
+		if werr := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			id, _ := q.db().TaskIDByCode(q.ctx(), code)
+			err = taskAllowsWork(q, id)
+			return nil
+		}); werr != nil {
+			t.Fatal(werr)
+		}
+		return err
+	}
+	// Regular close (problem_update path: GLOBAL only), one problem stays open: the run may start, the brief names B only.
+	closeAs([]string{GLOBAL}, "problem:test:retire-a", a)
+	retire(a)
 	if o, s := brief(); s != "queued" || strings.Contains(o, "First failure") || !strings.Contains(o, "Second failure") {
 		t.Fatalf("one problem still open: state=%s brief=%q", s, o)
 	}
-	closeAndRetire("problem:test:retire-b", b)
+	if err := runStart(); err != nil {
+		t.Fatalf("run with an open problem must start: %v", err)
+	}
+	// Last problem closes on a path without DISPATCH while the run is queued: the start fence refuses it at once,
+	// then the wake cancels the task and its run.
+	closeAs([]string{GLOBAL}, "problem:test:retire-b", b)
+	if err := runStart(); err == nil {
+		t.Fatal("a queued run must not start after the last linked problem closed")
+	}
+	retire(b)
 	if _, s := brief(); s != "cancelled" {
 		t.Fatalf("last problem closed with a run queued: task state %s, want cancelled", s)
 	}

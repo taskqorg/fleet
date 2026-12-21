@@ -232,8 +232,17 @@ func filterCoveredOwnerQuestions(q *Request, source, problemID string, p Problem
 
 func linkAutoHeldTask(q *Request, problemID string, p Problem) error {
 	fresh, err := q.db().ProblemGet(q.ctx(), problemID)
-	if err != nil || strings.TrimSpace(fresh.Work) != "" {
+	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(fresh.Work) != "" {
+		if problemTaskOpen(q, fresh.Work) {
+			return nil
+		}
+		// A reopened Problem still names a cancelled task: link it to a current one.
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: problemID, Work: ptr("")}); err != nil {
+			return err
+		}
 	}
 	rule := firstString(p.Rule, p.Cause)
 	title := "Digest rule: " + rule

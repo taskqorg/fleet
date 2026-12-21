@@ -543,7 +543,16 @@ func taskAllowsWork(q *Request, id string) error {
 		return nil
 	}
 	state, err := q.db().TaskStateForShare(q.ctx(), id)
-	return taskStateAllowsWork(state, err)
+	if err := taskStateAllowsWork(state, err); err != nil {
+		return err
+	}
+	if idle, err := problemTaskNoOpenLink(q, id); err != nil || idle {
+		if err == nil {
+			err = errProblemTaskIdle
+		}
+		return err
+	}
+	return nil
 }
 
 // taskShowsWork is the same answer for a read, without the row lock.
@@ -567,6 +576,8 @@ func taskStateAllowsWork(state db.TaskState, err error) error {
 	}
 	return nil
 }
+
+var errProblemTaskIdle = fail(409, "No open Problem is linked to this task")
 
 func cancelTask(q *Request, id string) error {
 	return cancelTaskExpected(q, id, nil)
@@ -2834,35 +2845,49 @@ func problemTaskTitle(title string) bool {
 }
 
 // refreshProblemTaskBrief rewrites the brief of a Fleet problem task so it names the problems linked to it now, not
-// the first one it was created for. With none open the brief says so.
+// the first one it was created for. With none open the brief says so. Problems outside the Fleet project are counted,
+// not named: their rows stay behind their own policy.
 func refreshProblemTaskBrief(q *Request, code string) error {
 	open, err := q.db().ProblemsOpenOfWork(q.ctx(), code)
 	if err != nil {
 		return err
 	}
-	var b strings.Builder
-	if len(open) == 0 {
-		b.WriteString("No open Problem is linked to this task any more. Report that and stop.")
-	} else {
-		b.WriteString("Open Problems linked to this task (read each with problem_get and delivery_status; a Problem that closed since needs nothing):")
-		for _, p := range open {
-			// Text of a Problem from another project stays behind its own row policy: the worker reads it with problem_get.
-			if p.ProjectID != nil && *p.ProjectID != ciProject {
-				fmt.Fprintf(&b, "\n- %s", problemCode(p.Seq))
-				continue
-			}
-			fmt.Fprintf(&b, "\n- %s: %s", problemCode(p.Seq), p.Text)
-		}
-	}
-	brief := b.String()
-	if r := []rune(brief); len(r) > problemTaskBriefMax {
-		brief = string(r[:problemTaskBriefMax-1]) + "…"
-	}
-	_, err = q.db().TaskProblemBriefSet(q.ctx(), db.TaskProblemBriefSetParams{Outcome: brief, Code: code})
+	_, err = q.db().TaskProblemBriefSet(q.ctx(), db.TaskProblemBriefSetParams{Outcome: problemTaskBrief(open), Code: code})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	return err
+}
+
+func problemTaskBrief(open []db.ProblemsOpenOfWorkRow) string {
+	if len(open) == 0 {
+		return "No open Problem is linked to this task any more. Report that and stop."
+	}
+	const head = "Open Problems linked to this task (read each with problem_get and delivery_status; a Problem that closed since needs nothing):"
+	var named []db.ProblemsOpenOfWorkRow
+	hidden := 0
+	for _, p := range open {
+		if p.ProjectID != nil && *p.ProjectID == ciProject {
+			named = append(named, p)
+		} else {
+			hidden++
+		}
+	}
+	var b strings.Builder
+	b.WriteString(head)
+	// Every named Problem keeps its code and an equal share of the room left for text.
+	share := (problemTaskBriefMax - len([]rune(head)) - 80) / max(len(named), 1)
+	for _, p := range named {
+		text := []rune(p.Text)
+		if room := share - len(problemCode(p.Seq)) - 5; len(text) > room {
+			text = append(text[:max(room, 0)], '…')
+		}
+		fmt.Fprintf(&b, "\n- %s: %s", problemCode(p.Seq), string(text))
+	}
+	if hidden > 0 {
+		fmt.Fprintf(&b, "\n- %d more outside this project: ask your director", hidden)
+	}
+	return b.String()
 }
 
 // problemTaskBriefMax is the 4,000 code point limit of expectedOutcome.
@@ -2894,17 +2919,15 @@ func retireProblemTask(q *Request, problemID string) error {
 	if err != nil {
 		return err
 	}
-	open, err := q.db().ProblemsOpenOfWork(q.ctx(), p.Work)
-	if err != nil {
-		return err
-	}
-	if len(open) > 0 {
-		return refreshProblemTaskBrief(q, p.Work)
-	}
 	id, err := q.db().TaskIDByCode(q.ctx(), p.Work)
 	if errors.Is(err, pgx.ErrNoRows) {
 		id = p.Work
 	} else if err != nil {
+		return err
+	}
+	// The task row is the serialization point with reader-watch linking (TaskOpenHeldByTitle locks it): after this lock
+	// the open links are final until commit.
+	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 		return err
 	}
 	t, err := taskLoad(q, id)
@@ -2920,14 +2943,28 @@ func retireProblemTask(q *Request, problemID string) error {
 	if err := refreshProblemTaskBrief(q, p.Work); err != nil {
 		return err
 	}
-	// A problem linked since the first read keeps the task: read again immediately before the cancel.
-	if open, err = q.db().ProblemsOpenOfWork(q.ctx(), p.Work); err != nil || len(open) > 0 {
+	open, err := q.db().ProblemsOpenOfWork(q.ctx(), p.Work)
+	if err != nil || len(open) > 0 {
 		return err
 	}
 	if err := cancelTask(q, id); err != nil {
 		return err
 	}
 	return audit(q, "task:"+id, "cancel_reason", nil, "linked problem "+problemCode(p.Seq)+" closed and no open problem is linked", auditExtra{ProjectID: t.ProjectID})
+}
+
+// problemTaskNoOpenLink: a Fleet problem task a run is about to start for has no open linked problem. Under the
+// task row lock the caller holds, so a close committed on any lock path stops the run.
+func problemTaskNoOpenLink(q *Request, id string) (bool, error) {
+	t, err := q.db().TaskGet(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (deref(t.CreatedBy) != "fleet" || !problemTaskTitle(t.Title)) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	open, err := q.db().ProblemsOpenOfWork(q.ctx(), firstString(deref(t.Code), t.ID))
+	return len(open) == 0, err
 }
 
 var errTaskPrerequisiteNotFound = fail(404, "Prerequisite task not found")
