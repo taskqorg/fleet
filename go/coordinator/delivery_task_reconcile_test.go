@@ -276,7 +276,9 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 	const project = "archived-delivery"
 	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
 		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
-			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true}},
+			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true},
+			"roles": doc{"worker": "coding-worker"}, "execution": doc{"tools": []string{"browser"}},
+			"agentSiteAccess": doc{"mode": "web", "targets": []doc{siteTestTarget()}}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Delivery fixture."}},
 	}}, e.ownerHeaders(), &doc{})
 	rollout := taskDeliveryRollout{coordinator: "1.261203.58", coordinatorHealthy: true, hasHostObservation: true,
@@ -293,15 +295,17 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 		name, policy, destination string
 		human, liveCheck, covered bool
 		tailReport                bool
+		siteCheck                 bool // the brief asks for a page of the declared site target; the run holds no proof
 	}{
-		{"automatic", `{"visualImpact":"nonvisual"}`, "", false, false, true, false},
-		{"human", `{"acceptance":"human","visualImpact":"nonvisual"}`, "Fleet task and its reviewed Fleet PR", true, false, true, false},
-		{"human with succeeded tail report", `{"acceptance":"human","visualImpact":"nonvisual"}`, "PR and retained evidence", true, false, true, true},
-		{"human plain PR reportless tail", `{"acceptance":"human","visualImpact":"nonvisual"}`, "The reviewed pull request", true, false, true, false},
-		{"human plain PR succeeded tail", `{"acceptance":"human","visualImpact":"nonvisual"}`, "The reviewed pull request", true, false, true, true},
-		{"delayed first live check", `{"liveCheck":"Read the installed status"}`, "", false, true, true, false},
-		{"missing release target", `{}`, "", false, false, false, false},
-		{"explicit PR without a review audit", `{"pullRequest":"taskqorg/fleet#90008"}`, "", false, false, true, false},
+		{"automatic", `{"visualImpact":"nonvisual"}`, "", false, false, true, false, false},
+		{"human", `{"acceptance":"human","visualImpact":"nonvisual"}`, "Fleet task and its reviewed Fleet PR", true, false, true, false, false},
+		{"human with succeeded tail report", `{"acceptance":"human","visualImpact":"nonvisual"}`, "PR and retained evidence", true, false, true, true, false},
+		{"human plain PR reportless tail", `{"acceptance":"human","visualImpact":"nonvisual"}`, "The reviewed pull request", true, false, true, false, false},
+		{"human plain PR succeeded tail", `{"acceptance":"human","visualImpact":"nonvisual"}`, "The reviewed pull request", true, false, true, true, false},
+		{"delayed first live check", `{"liveCheck":"Read the installed status"}`, "", false, true, true, false, false},
+		{"missing release target", `{}`, "", false, false, false, false, false},
+		{"explicit PR without a review audit", `{"pullRequest":"taskqorg/fleet#90008"}`, "", false, false, true, false, false},
+		{"site check without browser-session proof", `{"visualImpact":"nonvisual","requiredCapabilities":["browser"]}`, "", false, false, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
@@ -309,6 +313,10 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 			lifecycleSQL(t, e, `UPDATE task SET project_id=$5,state='waiting',wait_reason='awaiting result',
 				completion_requirements=$2,result_destination=$3,created_at=$4 WHERE id=$1`,
 				id, tc.policy, tc.destination, merged.Add(-time.Hour), project)
+			if tc.siteCheck {
+				lifecycleSQL(t, e, `UPDATE task SET expected_outcome='Open /admin/orders on site.example in the browser.' WHERE id=$1`, id)
+				lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded","summary":"Invented result"}}' WHERE id=$1`, run)
+			}
 			lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
 			lifecycleSQL(t, e, "UPDATE execution SET project_id=$3,ended_at=$2 WHERE id=$1", run, merged.Add(-time.Second), project)
 			required := newID()
@@ -397,6 +405,11 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 					WHERE task_id=$1 AND deadline>now()`, id).Scan(&attempt)
 				if err != nil || attempt == run || task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindRun {
 					t.Fatalf("first check did not start after a stale observation: %q, %v, %+v", attempt, err, task.NextAction)
+				}
+			case tc.siteCheck:
+				// Reconciliation offers the verified result to a person instead of accepting it automatically.
+				if task.State == "completed" || task.AcceptedBy != nil || task.DeliveredResult == nil || deref(task.DeliveredResult.ExecutionId) != run {
+					t.Fatalf("site check without proof: %s by %v, offer %+v; next %+v", task.State, task.AcceptedBy, task.DeliveredResult, task.NextAction)
 				}
 			case tc.human:
 				if task.State != "waiting" || task.DeliveredResult == nil || task.NextAction != nil {
