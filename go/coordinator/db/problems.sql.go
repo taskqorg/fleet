@@ -385,7 +385,10 @@ const problemAnsweredCardHolds = `-- name: ProblemAnsweredCardHolds :one
 SELECT (p.phase_at <= qu.answered_at AND coalesce(p.note_at, p.phase_at) <= qu.answered_at AND NOT EXISTS (
   SELECT 1 FROM bot b WHERE b.id = ANY($1::text[]) AND b.tombstoned_at IS NULL AND NOT b.paused
    AND (b.resumed_at > qu.answered_at
-    OR (SELECT r.created_at FROM bot_revision r WHERE r.bot_id = b.id AND r.revision = b.revision) > qu.answered_at)
+    OR NOT EXISTS (SELECT 1 FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at)
+    OR (EXISTS (SELECT 1 FROM bot_revision r WHERE r.bot_id = b.id AND r.revision = b.revision AND r.profile_id = 'pm')
+     AND coalesce((SELECT r.profile_id FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at
+       ORDER BY r.revision DESC LIMIT 1), '') <> 'pm'))
 ))::bool
 FROM problem p JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' AND qu.answered_at IS NOT NULL
 WHERE p.id = $2
@@ -397,8 +400,8 @@ type ProblemAnsweredCardHoldsParams struct {
 }
 
 // True while the Problem's linked owner card is answered and nothing happened after the answer (T-FLT-1222): the
-// phase and note did not change, and none of the given live actors was unpaused, created or saved
-// (its current revision, which is how a helper becomes a PM) after answered_at.
+// phase and note did not change, and none of the given live actors was unpaused or created after
+// answered_at, or became a PM by a saved revision after it (a save that leaves its role alone does not count).
 func (q *Queries) ProblemAnsweredCardHolds(ctx context.Context, arg ProblemAnsweredCardHoldsParams) (bool, error) {
 	row := q.db.QueryRow(ctx, problemAnsweredCardHolds, arg.Actors, arg.ID)
 	var column_1 bool

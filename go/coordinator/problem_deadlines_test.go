@@ -284,3 +284,39 @@ func TestProblemOwnerDeadlineRestartsOnUnpause(t *testing.T) {
 		t.Fatalf("after unpause owner=%q cards=%d, want the bot to take it or a second card", owner, deadlineCards(t, e, id))
 	}
 }
+
+// A save that leaves a bot's role alone keeps the hold; a helper saved as a PM ends it.
+func TestProblemAnsweredCardHoldsThroughRenameNotThroughNewPM(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	id := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, now.Add(-problemOwnerLimit-time.Hour))
+	runOwnerDeadlines(t, e, now)
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision,paused) VALUES ('rename-pm','hello-world','outsider@trial.test',1,false), ('helper','hello-world','outsider@trial.test',1,false)`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,created_at)
+		VALUES ('rename-pm',1,'pm','PM','pm','','',now()-interval '1 hour'), ('helper',1,'helper','H','coder','','',now()-interval '1 hour')`)
+	answerDeadlineCard(t, e, id)
+	holds := func() bool {
+		var held bool
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) (err error) {
+			held, err = q.db().ProblemAnsweredCardHolds(q.ctx(), db.ProblemAnsweredCardHoldsParams{ID: id, Actors: []string{"rename-pm", "helper"}})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	if !holds() {
+		t.Fatal("no hold right after the answer")
+	}
+	lifecycleSQL(t, e, `UPDATE bot SET revision=2 WHERE id='rename-pm'`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul) VALUES ('rename-pm',2,'renamed','PM','pm','','')`)
+	if !holds() {
+		t.Fatal("a rename of an existing PM ended the hold")
+	}
+	lifecycleSQL(t, e, `UPDATE bot SET revision=2 WHERE id='helper'`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul) VALUES ('helper',2,'helper','H','pm','','')`)
+	if holds() {
+		t.Fatal("a helper saved as a PM kept the hold")
+	}
+}
