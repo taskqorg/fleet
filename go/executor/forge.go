@@ -1896,6 +1896,12 @@ func journalPublishingAck(ctx forgeContext, ref contract.RepoRef, adapter publis
 	maps.Copy(journalResult, rawResult)
 	journalResult["observedAt"] = observedAt
 	autoMergeEnabled := pr.AutoMergeEnabled || pr.MergeQueued
+	branch := firstStr(pr.HeadRefName, ctx.Branch)
+	if action == "status" {
+		// The coordinator's republish ownership proof trusts a status record's branch (T-FLT-1211): only the head
+		// ref the forge reported names it, never the branch the caller asked about.
+		branch = pr.HeadRefName
+	}
 	rec := contract.PublishingHostRecord{
 		HostId:            ctx.HostId,
 		CommandId:         optStr(ctx.CommandId),
@@ -1911,7 +1917,7 @@ func journalPublishingAck(ctx forgeContext, ref contract.RepoRef, adapter publis
 		Number:            pr.Number,
 		Title:             pr.Title,
 		Url:               pr.URL,
-		Branch:            firstStr(pr.HeadRefName, ctx.Branch),
+		Branch:            branch,
 		BaseBranch:        optStr(firstStr(pr.BaseRefName, ctx.Base)),
 		HeadSha:           pr.HeadRefOid,
 		IsDraft:           pr.IsDraft,
