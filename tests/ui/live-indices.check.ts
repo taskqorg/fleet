@@ -75,14 +75,14 @@ export async function checkLiveIndices(page: Page, origin: string) {
     }), 1, 'Running stays on one line in the project heading');
     const columns = await page.locator('.live-projects').evaluate(projects => {
       const head = [...projects.querySelectorAll('.live-project-head span')];
-      const row = [...projects.querySelectorAll('.live-project-row:first-child .live-project-value')];
+      const rows = [...projects.querySelectorAll('.live-project-row')].map(row => [...row.querySelectorAll('.live-project-value')]);
       const center = (e: Element) => {
         const {left, width} = e.getBoundingClientRect();
         return left + width / 2;
       };
-      return head.every((label, i) => !!row[i] && Math.abs(center(label) - center(row[i])) < 1);
+      return rows.length > 0 && rows.every(row => head.every((label, i) => !!row[i] && Math.abs(center(label) - center(row[i])) < 1));
     });
-    assert.ok(columns, 'shared project captions align with their values');
+    assert.ok(columns, 'shared project captions align with their values in every project row');
     await page.getByRole('button', {name: '7 d', exact: true}).click();
     const expectedEnd = await page.evaluate(end => new Intl.DateTimeFormat('en', {month: 'short', day: 'numeric'}).format(new Date(end)), liveIndicesReplay.to);
     assert.deepEqual(await page.locator('.li-cards .li-dates span:last-child').allTextContents(), [expectedEnd, expectedEnd, expectedEnd]);
