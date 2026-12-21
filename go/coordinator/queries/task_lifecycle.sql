@@ -1711,7 +1711,7 @@ JOIN task_delivery_result d ON d.task_id = t.id AND d.proof->>'stage' IN ('pr_op
 -- The retained proof does not say draft: the newest publishing receipt of this head does.
 JOIN LATERAL (
  SELECT a.value->>'isDraft' AS is_draft FROM audit_log a
- WHERE a.target = 'publishing:' || (d.proof->>'repo') AND a.field IN ('publish_draft', 'republish_draft', 'mark_ready')
+ WHERE a.target = 'publishing:' || (d.proof->>'repo') AND a.field IN ('publish_draft', 'republish_draft', 'mark_ready', 'status')
   AND a.value->>'headSha' = d.proof->>'headSha' AND a.value->>'number' = d.proof->>'number'
  ORDER BY a.seq DESC LIMIT 1
 ) pub ON pub.is_draft = 'true'

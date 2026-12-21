@@ -739,7 +739,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	key, fingerprint := target.key(), o.fingerprint(work.code)
 	failedReview := ""
-	if work.code == deliveryDraft {
+	if work.code == deliveryDraft || work.code == deliveryRebase && o.draft {
 		// A failed review of this head is its own recovery identity: one fix turn per report, and a new Fail
 		// gets a fresh ladder even when generic draft recovery has run out.
 		if artifactID, _, err := failedReviewForHead(q, id, o.head); err != nil {

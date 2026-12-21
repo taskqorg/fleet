@@ -100,6 +100,30 @@ func TestFailedReviewRoutesToWriter(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// A status receipt that says the change is ready removes it from the draft list; a draft receipt restores it.
+	receipt := func(draft bool) {
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,actor,project_id,value) VALUES($1,'publishing:invented/stuck','status','fixture','fleet',
+			jsonb_build_object('headSha',$2::text,'number','7','isDraft',$3::boolean))`, newID(), head, draft)
+	}
+	listed := func() int {
+		n := 0
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			stuck, err := q.db().TasksStuckOnFailedReview(q.ctx(), 50)
+			n = len(stuck)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	receipt(false)
+	if n := listed(); n != 0 {
+		t.Fatalf("a ready change is listed as a draft: %d", n)
+	}
+	receipt(true)
+	if n := listed(); n != 1 {
+		t.Fatalf("a change converted back to draft is not listed: %d", n)
+	}
 	// A later Pass on the same head clears the Fail.
 	later, laterSession := newID(), newID()
 	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)`, laterSession, task, testOwnerEmail)
