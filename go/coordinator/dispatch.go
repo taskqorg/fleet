@@ -3384,8 +3384,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 			liveSession.rest[taskWriterRepositoryField] = s.rest[taskWriterRepositoryField]
 		}
+		// Every writer start of a project with repositories verifies the checkout origin, bound or not.
 		verify := d.VerifyCheckoutOrigin || jsonGiven(d.rest[taskWriterRepositoryField]) ||
-			writer && jsonGiven(liveSession.rest[taskWriterRepositoryField])
+			writer && (jsonGiven(liveSession.rest[taskWriterRepositoryField]) || len(projectRepoSpecs(q, pid)) > 0)
 		if liveSession.ReviewHead != "" {
 			if liveSession.StartRepo != "" && liveSession.ReviewRecovery == nil {
 				if err := restrictReviewCheckout(q, pid, host, p, liveSession.StartRepo); err != nil {
@@ -4086,9 +4087,15 @@ func checkoutServesRepo(coRepo *string, pinnedID, primaryID string) bool {
 	return *coRepo == pinnedID
 }
 
+// sameCheckoutPath: placement and start compare checkout paths by this one rule, so a trailing slash never makes
+// them disagree.
+func sameCheckoutPath(a, b string) bool {
+	return strings.TrimSuffix(a, "/") == strings.TrimSuffix(b, "/")
+}
+
 // explicitDirServesRepo: an explicit working directory of a task-pinned start is the pinned repository's checkout
 // itself. A path beneath it can be another repository (a nested checkout or a link), so only the exact path counts.
 func explicitDirServesRepo(dir, checkoutPath string, coRepo *string, pinnedID, primaryID string) bool {
-	return checkoutPath != "" && strings.TrimSuffix(dir, "/") == strings.TrimSuffix(checkoutPath, "/") &&
+	return checkoutPath != "" && sameCheckoutPath(dir, checkoutPath) &&
 		checkoutServesRepo(coRepo, pinnedID, primaryID)
 }

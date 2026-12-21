@@ -674,7 +674,7 @@ func restrictRepoCheckout(q *Request, project, host string, p *contract.StartPay
 		}
 		compatible = append(compatible, raw)
 		if bind.HostID == host && bind.CheckoutPath != "" &&
-			(p.WorkingDirectory == nil || *p.WorkingDirectory == bind.CheckoutPath) {
+			(p.WorkingDirectory == nil || sameCheckoutPath(*p.WorkingDirectory, bind.CheckoutPath)) {
 			hasCheckout = true
 		}
 	}

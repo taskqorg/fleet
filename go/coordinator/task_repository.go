@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -73,8 +74,32 @@ func dispatchRepoPin(q *Request, s dispatchSession, design bool) (string, error)
 	if s.StartRepo != "" || design || s.ReviewHead != "" {
 		return s.StartRepo, nil
 	}
-	ref, _, err := taskStartRepo(q, s.TaskID)
+	taskID, err := dispatchTaskID(q, s)
+	if err != nil {
+		return "", err
+	}
+	ref, _, err := taskStartRepo(q, taskID)
 	return ref, err
+}
+
+// dispatchTaskID: the task a session works for: its own, or for a pipeline step the pipeline's task (the one the
+// start brief reads), so the step opens the repository its task names.
+func dispatchTaskID(q *Request, s dispatchSession) (string, error) {
+	if s.TaskID != "" || s.PipelineRunID == nil {
+		return s.TaskID, nil
+	}
+	raw, err := q.db().PipelineRun(q.ctx(), *s.PipelineRunID)
+	if err != nil {
+		return "", err
+	}
+	var run runRecord
+	if err := json.Unmarshal(raw, &run); err != nil {
+		return "", err
+	}
+	if run.project() != deref(s.row.ProjectID) {
+		return "", nil
+	}
+	return firstString(run.DeliveryID, run.TaskID), nil
 }
 
 // taskWriterSession: a session that writes the task's work on its own branch. Its repository is frozen on the
