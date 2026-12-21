@@ -1136,7 +1136,7 @@ const sqlScheduledWait = `CASE WHEN task_scheduled(t.state, t.not_before, now())
 // latest agent turn's start (index execution_task_seq), so a row shows the time since the latest attempt.
 var sqlTaskListCols = "t.id,t.code,t.project_id,t.title,t.state::text AS state,t.pause_reason,t.held_by,t.held_by_name,t.hold_reason," + sqlScheduledWait + " AS wait_reason,t.priority," +
 	sqlJSONTime("t.created_at") + " AS created_at," + sqlJSONTime("t.updated_at") + " AS updated_at,d.agent,d.host," +
-	sqlJSONTime("d.started_at") + " AS started_at,coalesce(d.open_questions,0)::bigint AS open_questions," + sqlJSONTime("t.state_at") +
+	sqlJSONTime("d.started_at") + " AS started_at,(SELECT count(*) FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND question_subject_live(oq.id, oq.task_id, oq.data))::bigint AS open_questions," + sqlJSONTime("t.state_at") +
 	" AS state_at,coalesce(d.executions,0)::bigint AS executions,d.last_agent," +
 	"(SELECT " + sqlJSONTime("le.started_at") + " FROM execution le WHERE le.task_id=t.id AND le.kind='agent_run' AND le.started_at IS NOT NULL ORDER BY le.seq DESC LIMIT 1) AS last_started_at," +
 	"(SELECT le.data#>'{runHealth,work}' FROM execution le WHERE le.task_id=t.id AND le.kind='agent_run' ORDER BY le.seq DESC LIMIT 1) AS run_work," +
@@ -1253,7 +1253,7 @@ const sqlSessionSelect = `SELECT d.id, d.code, d.project_id, d.task_id, d.pipeli
  CASE WHEN d.archived_at IS NOT NULL THEN (extract(epoch FROM d.archived_at)*1000)::bigint::float8 WHEN jsonb_typeof(d.payload->'archivedAt')='number' THEN (d.payload->>'archivedAt')::float8 END AS archived_ms,
  coalesce(ss.state,'idle') AS state, ss.harness,
  (SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) AS first_message,
- greatest(d.updated_at,ss.activity_at) AS activity_at, coalesce(ss.executions,0) AS executions, coalesce(ss.open_questions,0) AS open_questions
+ greatest(d.updated_at,ss.activity_at) AS activity_at, coalesce(ss.executions,0) AS executions, (SELECT count(*) FROM question oq WHERE oq.session_id=d.id AND oq.state='open' AND question_subject_live(oq.id, oq.task_id, oq.data))::int AS open_questions
  FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id`
 
 const sqlSessionBase = "WITH x AS (" + sqlSessionSelect + ")"

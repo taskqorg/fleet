@@ -2000,6 +2000,23 @@ BEGIN
 END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.question_subject_live(qid text, qtask text, qdata jsonb)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+DECLARE prev text := current_setting('fleet.project_ids', true); live boolean;
+BEGIN
+ PERFORM set_config('fleet.project_ids', '*', true);
+ SELECT NOT EXISTS (SELECT 1 FROM problem p WHERE (p.question_id = qid OR p.id = qdata->>'problemId') AND p.state <> 'open')
+  AND NOT EXISTS (
+   SELECT 1 FROM task t WHERE (t.state IN ('completed', 'cancelled') OR t.state = 'failed' AND NOT qdata ? 'taskFailureTriage')
+    AND (t.id = qtask OR t.id = nullif(qdata->'stallKey'->>'TaskID', '') OR t.id IN (SELECT p.data->>'taskId' FROM problem p WHERE p.question_id = qid OR p.id = qdata->>'problemId'))) INTO live;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+ RETURN live;
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION public.resource_align_totals_owner()
  RETURNS trigger
  LANGUAGE plpgsql

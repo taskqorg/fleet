@@ -51,7 +51,7 @@ SELECT x.id, x.code, coalesce(x.session_id, '')::text AS session_id, x.kind::tex
  CASE WHEN x.data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', x.data->'productChoice', 'designOffer', x.data->'designOffer', 'inboxPresentation', x.data->'inboxPresentation', 'inboxRecommendation', x.data->'inboxRecommendation', 'samePicturesAs', x.data->'samePicturesAs') END::jsonb AS choice_data,
  x.answer, x.answered_at
 FROM question x WHERE x.session_id = ANY (@session_ids::text[]) AND (
- x.state = 'open' OR (x.state = 'answered' AND x.options ? 'machineEnrollment' AND x.id = (
+ x.state = 'open' AND question_subject_live(x.id, x.task_id, x.data) OR (x.state = 'answered' AND x.options ? 'machineEnrollment' AND x.id = (
    SELECT y.id FROM question y WHERE y.session_id = x.session_id AND y.options ? 'machineEnrollment'
      AND y.state IN ('open','answered')
    ORDER BY y.asked_at DESC, y.id DESC LIMIT 1

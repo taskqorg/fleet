@@ -1163,7 +1163,7 @@ WITH page AS MATERIALIZED (
   LIMIT $5::int
 )
 SELECT p.bot_id, p.bot_name, p.task_id, p.project_id, p.session_id, p.execution_id, p.link_kind, p.created_by, p.created_at, p.seq, p.task_code, p.title, p.state, p.wait_reason, p.pause_reason, p.priority, p.accepted_at, p.accepted_by, p.updated_at,
-       (SELECT count(*) FROM question q WHERE q.task_id = p.task_id AND q.state = 'open')::bigint AS open_questions,
+       (SELECT count(*) FROM question q WHERE q.task_id = p.task_id AND q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data))::bigint AS open_questions,
        x.execution_count, x.executions_by_state
 FROM page p
 CROSS JOIN LATERAL (

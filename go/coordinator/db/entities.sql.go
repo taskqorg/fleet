@@ -17,7 +17,7 @@ SELECT d.id, d.code, d.project_id, coalesce(d.payload->'agentConfig'->>'id',''):
  (SELECT state FROM fleet_conversation_state(d.id))::text AS state, coalesce(last.harness,d.payload->'agentConfig'->>'harness','')::text AS harness,
  coalesce((SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1),'')::text AS first_message,
  greatest(d.updated_at,(SELECT max(a.updated_at) FROM message a WHERE a.session_id=d.id),(SELECT max(a.updated_at) FROM event a WHERE a.session_id=d.id AND NOT a.delta),ex.last_at)::timestamptz AS activity_at,
- ex.n::bigint AS runs, (SELECT count(*) FROM question x WHERE x.session_id=d.id AND x.state='open')::bigint AS open_questions
+ ex.n::bigint AS runs, (SELECT count(*) FROM question x WHERE x.session_id=d.id AND x.state='open' AND question_subject_live(x.id, x.task_id, x.data))::bigint AS open_questions
  FROM session d LEFT JOIN task t ON t.id=d.task_id
  LEFT JOIN LATERAL (SELECT e.harness FROM execution e WHERE e.session_id=d.id ORDER BY e.seq DESC LIMIT 1) last ON true
  LEFT JOIN LATERAL (SELECT count(*) AS n, max(greatest(e.started_at,e.ended_at)) AS last_at FROM execution e WHERE e.session_id=d.id) ex ON true
@@ -155,7 +155,7 @@ const entCardProjectCounts = `-- name: EntCardProjectCounts :one
 SELECT coalesce((SELECT code FROM project_code WHERE project_id= $1::text AND current),'')::text AS code,
  (SELECT count(*) FROM task WHERE project_id= $1::text AND state IN ('queued','in_progress','waiting','paused'))::bigint AS open,
  (SELECT count(*) FROM execution WHERE project_id= $1::text AND state IN ('preparing','running'))::bigint AS running,
- (SELECT count(*) FROM question WHERE project_id= $1::text AND state='open')::bigint AS questions
+ (SELECT count(*) FROM question WHERE project_id= $1::text AND state='open' AND question_subject_live(id, task_id, data))::bigint AS questions
 `
 
 type EntCardProjectCountsRow struct {
@@ -265,7 +265,7 @@ func (q *Queries) EntCardResult(ctx context.Context, id string) (EntCardResultRo
 const entCardTask = `-- name: EntCardTask :one
 SELECT t.id, t.code, t.title, (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END)::text AS state,
  t.project_id, t.updated_at, t.wait_reason, t.priority, coalesce(d.agent,d.last_agent,'')::text AS agent, d.host,
- coalesce(d.open_questions,0)::bigint AS open_questions, coalesce(d.executions,0)::bigint AS runs
+ (SELECT count(*) FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND question_subject_live(oq.id, oq.task_id, oq.data))::bigint AS open_questions, coalesce(d.executions,0)::bigint AS runs
  FROM task t LEFT JOIN task_derived d ON d.task_id=t.id WHERE t.id=$1
 `
 

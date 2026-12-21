@@ -305,7 +305,7 @@ WITH page AS MATERIALIZED (
   LIMIT sqlc.arg(lim)::int
 )
 SELECT p.*,
-       (SELECT count(*) FROM question q WHERE q.task_id = p.task_id AND q.state = 'open')::bigint AS open_questions,
+       (SELECT count(*) FROM question q WHERE q.task_id = p.task_id AND q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data))::bigint AS open_questions,
        x.execution_count, x.executions_by_state
 FROM page p
 CROSS JOIN LATERAL (
