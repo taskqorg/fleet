@@ -231,7 +231,7 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 		}
 		out.Stalls = append(out.Stalls, contract.WorkStallRow{
 			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
-			Cause: workStallCause(row.Kind, row.Observation, row.HostID),
+			Cause: workStallCause(row.Kind, row.Observation, row.HostID, row.PlacementCode != "" || len(row.QuotaWait) > 0 || strings.Contains(row.WaitDetail, hostRefusalSeparator) || row.Reason == "placement" || row.Reason == "auth"),
 		})
 	}
 	_, recovery := obs.Start(q.ctx(), "work_stalls_view.recovery", obs.KindInternal)
@@ -242,12 +242,15 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 
 // workStallCause: the typed cause Live groups stalls by. A preparing run has no host while placement refuses it and a
 // host while the start hand-out is pending; other stalls keep their recorded kind. Kinds Live does not know are "other".
-func workStallCause(kind, observation, hostID string) string {
+func workStallCause(kind, observation, hostID string, placementRan bool) string {
 	if observation == "preparing" {
-		if hostID == "" {
-			return "start_refused"
+		if hostID != "" {
+			return "start_handout"
 		}
-		return "start_handout"
+		if !placementRan {
+			return "start_pending" // gated by a prerequisite (permission, a question, a dependency), not refused by hosts
+		}
+		return "start_refused"
 	}
 	switch kind {
 	case "waiting":

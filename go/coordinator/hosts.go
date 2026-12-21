@@ -740,9 +740,13 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 			// A host that stopped polling shows no problems: its staleness is the signal.
 			if polling && o.Problems != nil {
 				h.Problems = o.Problems
-				if why, ok := refused[id]; ok {
-					h.Problems = append(slices.Clone(h.Problems), contract.HostProblem{Kind: "refuses_starts", Detail: why})
+			}
+			if why, ok := refused[id]; ok && polling {
+				// The raw refusal text can name host-local paths: scoped viewers get the state without it, as in work_stalls_view.
+				if scopeOf(q.person) != nil {
+					why = ""
 				}
+				h.Problems = append(slices.Clone(h.Problems), contract.HostProblem{Kind: "refuses_starts", Detail: why})
 			}
 			if polling {
 				h.Pacing = o.Pacing
@@ -797,10 +801,10 @@ func hostsRefusingStarts(q *Request) (map[string]string, error) {
 // refusingHosts: the hosts listed in the host refusals of every wait, with their refusal text.
 func refusingHosts(waits []string) map[string]string {
 	var out map[string]string
-	for i, w := range waits {
+	for _, w := range waits {
 		_, list, ok := strings.Cut(w, hostRefusalSeparator)
 		if !ok {
-			return nil
+			continue
 		}
 		now := map[string]string{}
 		for _, part := range strings.Split(list, " · ") {
@@ -808,7 +812,7 @@ func refusingHosts(waits []string) map[string]string {
 				now[host] = why
 			}
 		}
-		if i == 0 {
+		if out == nil {
 			out = now
 			continue
 		}

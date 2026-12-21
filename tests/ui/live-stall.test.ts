@@ -27,5 +27,5 @@ test('stalls group once per cause, the oldest cause first, tasks oldest first', 
   assert.deepEqual(groups.map(g => [g.cause.text, g.rows.map(r => r.taskId)]), [
     ['Odd reason', ['e']], ['Another reason', ['f']], ['No recent activity', ['c', 'a']], ['Starts refused', ['b', 'd']],
   ]);
-  assert.deepEqual(groups[3].details, ['mac: overloaded', 'pds: no Claude']);
+  assert.deepEqual(groups[3].details, ['No host assigned · Eligible hosts are overloaded', 'mac: overloaded', 'pds: no Claude']);
 });

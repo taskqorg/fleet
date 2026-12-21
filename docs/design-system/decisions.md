@@ -761,4 +761,3 @@ In the fdesign round 2 for Live ([T-FLT-1233](https://fleet.ufobe.com/projects/F
 * **Stalls by cause lead In work (B, not a full-width band).** The oldest cause first; each cause once in words with `×N` (OR-58); per-host refusals behind a disclosure; each task a short row with attempts and age. A completed task is never a stall. Section counts add up to the status pill.
 * **Red only for trouble (OR-56).** The status pill names the cause with a count ("Starts refused ×5 · 3 more"). A host band that refuses starts glows red and says what fails and what still works. Intake reads "Refuses starts" instead of "Available" when every start there is refused.
 * **Reason.** Option A (a band under the charts) split the cause from the work it blocks and repeated the cause on every row. [Live](pages/live.md#task-and-host-diagnostics) and the [live row](controls/live-row.md) record the result.
-

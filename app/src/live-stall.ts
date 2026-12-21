@@ -21,6 +21,7 @@ const REFUSALS = ' · Host refusals: ';
 
 const WORDS: Record<string, string> = {
   start_refused: 'Starts refused',
+  start_pending: 'Starts waiting for a prerequisite',
   start_handout: 'Starts not taken by the host',
   host_offline: 'Host offline',
   run_waiting: 'The run waits',
@@ -32,11 +33,11 @@ const WORDS: Record<string, string> = {
   review_replan: 'Replan awaits an owner decision, question not open',
 };
 
-export const isStartStall = (stall: Pick<WorkStallRow, 'cause'>) => stall.cause === 'start_refused' || stall.cause === 'start_handout';
+export const isStartStall = (stall: Pick<WorkStallRow, 'cause'>) => stall.cause.startsWith('start_');
 
 /** The cause a stall is grouped under: its typed cause in words; a cause without words (`other`, handoff, silent, system) keeps the server's reason. */
 export function liveStallCause(stall: WorkStallRow): StallCause {
-  const tone = stall.cause === 'question' ? 'attention' : 'danger';
+  const tone = stall.cause === 'question' || stall.cause === 'start_pending' ? 'attention' : 'danger';
   const known = WORDS[stall.cause];
   if (known) return { key: stall.cause, text: known, tone };
   const reason = stall.reason.split(REFUSALS)[0];
@@ -48,8 +49,8 @@ function causeDetails(cause: StallCause, rows: readonly WorkStallRow[]): string[
   const lines = new Set<string>();
   for (const row of rows) {
     const [head, refusals] = row.reason.split(REFUSALS);
+    if (head && head !== cause.text) lines.add(head);
     if (refusals) for (const part of refusals.split(' · ')) lines.add(part);
-    else if (head && head !== cause.text) lines.add(head);
   }
   return [...lines];
 }

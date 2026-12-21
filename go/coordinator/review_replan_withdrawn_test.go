@@ -220,12 +220,15 @@ func TestWorkStallsViewOmitsFinishedTasks(t *testing.T) {
 }
 
 func TestWorkStallCause(t *testing.T) {
-	for _, c := range []struct{ kind, observation, host, want string }{
-		{"preparing", "preparing", "", "start_refused"}, {"preparing", "preparing", "mac", "start_handout"},
-		{"waiting", "waiting", "mac", "run_waiting"}, {"host_offline", "host_offline", "mac", "host_offline"},
-		{"idle", "", "", "idle"}, {"delivery_proof", "", "", "delivery_proof"}, {"made_up", "", "", "other"},
+	for _, c := range []struct {
+		kind, observation, host, want string
+		placed                        bool
+	}{
+		{"preparing", "preparing", "", "start_refused", true}, {"preparing", "preparing", "", "start_pending", false}, {"preparing", "preparing", "mac", "start_handout", true},
+		{"waiting", "waiting", "mac", "run_waiting", false}, {"host_offline", "host_offline", "mac", "host_offline", false},
+		{"idle", "", "", "idle", false}, {"delivery_proof", "", "", "delivery_proof", false}, {"made_up", "", "", "other", false},
 	} {
-		if got := workStallCause(c.kind, c.observation, c.host); got != c.want {
+		if got := workStallCause(c.kind, c.observation, c.host, c.placed); got != c.want {
 			t.Errorf("%+v: got %s", c, got)
 		}
 	}
@@ -238,8 +241,12 @@ func TestRefusingHosts(t *testing.T) {
 	if len(got) != 2 || got["mac"] != "Overloaded: load 13" || got["windows"] != "Overloaded: disk" {
 		t.Fatalf("hosts listed in every wait: %v", got)
 	}
-	if got := refusingHosts([]string{a, "No host assigned · Waiting for placement"}); len(got) != 0 {
-		t.Fatalf("a wait without refusals clears the state: %v", got)
+	// A wait whose summary names every refusal has no appendix: every host refuses it, so it narrows nothing.
+	if got := refusingHosts([]string{a, "Eligible hosts are overloaded"}); len(got) != 3 {
+		t.Fatalf("a wait without an appendix narrows nothing: %v", got)
+	}
+	if got := refusingHosts([]string{"Eligible hosts are overloaded"}); len(got) != 0 {
+		t.Fatalf("no listed host, no refusing host: %v", got)
 	}
 	if got := refusingHosts(nil); len(got) != 0 {
 		t.Fatalf("no waiting start, no refusing host: %v", got)

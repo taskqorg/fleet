@@ -94,7 +94,8 @@ export function Live(props: { wall: boolean }) {
   const deliveryOp = useOp('delivery_status', () => scopeIds(), { every: 60_000 });
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
   const stalls = useView('work_stalls_view', () => scopeIds(), { afterCurrent: true });
-  const stallByTask = createMemo(() => new Map(stalls.data?.stalls.map(stall => [stall.taskId, stall])));
+  // A task live_tasks reports completed is never a stall, even in a stall snapshot kept while a refresh fails.
+  const stallByTask = createMemo(() => { const done = new Set((liveTasks.data?.completed ?? []).map(t => t.id)); return new Map((stalls.data?.stalls ?? []).filter(s => !done.has(s.taskId)).map(stall => [stall.taskId, stall])); });
   // Stalls grouped by their typed cause, the oldest cause first (pages/live.md, Task and host diagnostics): starts that
   // wait for a host lead In work, the other causes follow. A completed task is never in the read.
   const stallGroups = createMemo(() => groupStalls([...stallByTask().values()]));
@@ -299,13 +300,15 @@ export function Live(props: { wall: boolean }) {
       const still = busy > 0 ? `${busy} run${busy === 1 ? '' : 's'} still working.` : 'The host is online with no runs now.';
       const at = (t: number) => clock(t - offset()).slice(0, 5);
       const problemLine = hostProblem ?? (f ? `${f.n > 1 ? `${f.n} failed starts since ${at(f.since)}` : `Failed start at ${at(f.since)}`}: ${f.text.replace(/\.?$/, '.')} ${still}`
-        : refusal ? `Refuses starts · ${refusal.detail} · ${busy > 0 ? `${busy} run${busy === 1 ? '' : 's'} continue` : 'polls and CI work'}` : undefined);
+        : undefined);
+      // What fails (the refusal) and what still works (runs on the host, else its polls): shown with any other problem of the host.
+      const refusalLine = refusal ? `Refuses starts${refusal.detail ? ` · ${refusal.detail}` : ''} · ${busy > 0 ? `${busy} run${busy === 1 ? '' : 's'} continue` : 'host still polls'}` : undefined;
       return {
         id: h.id, host: h, busy, slots: limit, trouble, refusesOnly: !offline && !hostProblem && !f && !!refusal,
         props: {
           name: hostNames.get(h.id) ?? h.id, state: (h.lastSeenAt == null ? 'unknown' : offline ? 'offline' : trouble ? 'problem' : 'normal') as HostBandProps['state'], facts,
           day: day.length ? `${day.length} runs · ${duration(active).text}` : undefined,
-          problem: problemLine, slots, seen: h.lastSeenAt ? h.lastSeenAt - offset() : undefined,
+          problem: [problemLine, refusalLine].filter(Boolean).join(' · ') || undefined, slots, seen: h.lastSeenAt ? h.lastSeenAt - offset() : undefined,
           strip: { now: t - offset(), runs: mine.filter(r => r.startedAt != null).map(r => ({ start: r.startedAt! - offset(), end: ACTIVE.has(r.state) ? null : (r.endedAt ?? r.startedAt! + (r.wallMs ?? 0)) - offset(), failed: r.state === 'failed' })) },
           // A red band leads to System, where the host's problem row names its cause and fix (J5); a healthy one opens the host.
           onOpen: open(trouble ? '/system' : `/hosts/${encodeURIComponent(h.id)}`),
@@ -326,8 +329,12 @@ export function Live(props: { wall: boolean }) {
     // Red only for trouble (OR-56): refused starts and host trouble, the cause first with its count, the rest counted.
     const start = stallsConfirmed() ? startGroups().map(g => ({ text: causeText(g), host: null as string | null })) : [];
     const other = stallsConfirmed() ? otherGroups().map(g => ({ text: causeText(g), host: null as string | null })) : [];
-    const t = [...start, ...trouble()];
-    if (t.length) return { state: 'problem' as const, text: t[0].text, more: t.length - 1 + other.length, host: t[0].host, stalls: start.length > 0 };
+    // A host that refuses starts is its own item until a confirmed start stall names the same cause.
+    const refusing = start.length ? [] : bands().filter(b => b.refusesOnly).map(b => ({ text: b.trouble!, host: b.id as string | null }));
+    // A stall read that failed is counted too: it never hides behind a host problem.
+    const unread = stallsConfirmed() || !stalls.data && !stalls.error ? [] : [{ text: 'Stalled tasks not confirmed', host: null as string | null }];
+    const t = [...start, ...trouble(), ...refusing];
+    if (t.length) return { state: 'problem' as const, text: t[0].text, more: t.length - 1 + other.length + unread.length, host: t[0].host, stalls: start.length > 0 };
     // Green only when the current stalls were read and none is stalled; unread or failed is never green.
     // A failed stall read, or one kept while offline, is not confirmed: amber, with the last count when there is one. (The
     // store's `stale` is set for the moment between a change touching the read and its reread; it is not used here, so the
@@ -563,7 +570,7 @@ export function Live(props: { wall: boolean }) {
         <span class="mono stall-n" aria-label={`${group().rows.length} ${group().rows.length === 1 ? 'task' : 'tasks'}`}>×{group().rows.length}</span>
         <span class="stall-newest"><span class="sr-only">Newest </span><AgeChip t={Math.max(...group().rows.map(r => r.since)) - offset()} /></span>
       </h3>
-      <Show when={group().details.length}>
+      <Show when={group().details.length && !props.wall}>
         <Disclosure summary={<span class="stall-details-sum">{start ? 'Host refusals' : 'Details'} · {group().details.length}</span>}
           open={expanded.has(id())} onToggle={next => rememberExpanded(id(), next)}>
           <ul class="stall-refusals"><For each={group().details}>{line => <li>{line}</li>}</For></ul>
@@ -593,7 +600,7 @@ export function Live(props: { wall: boolean }) {
               <Show when={props.wall}><b class="brand">Fleet live</b></Show>
               <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at}
                 onOpen={pill().state === 'stalled' || pill().stalls ? (props.wall ? undefined : openStalls) : pill().state === 'unknown' ? open('/hosts') : pill().host ? open('/system') : undefined} />
-              <Show when={pill().state !== 'stalled' && stalls.data && !stalls.restored}><LiveStallCount count={stallByTask().size} /></Show>
+              <Show when={stallsConfirmed()}><LiveStallCount count={stallByTask().size} /></Show>
               <Show when={props.wall}>
                 <span class="live-focus muted">focus: {focus()}</span>
                 <time class="live-clock mono">{wallClock()}</time>
@@ -637,6 +644,7 @@ export function Live(props: { wall: boolean }) {
                   const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
                   return <LiveRow kind="task" state={taskWorkLife(task() ?? { state: 'waiting' })} code={row().code ?? undefined}
                     title={row().title} workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))} stale={stale() || kept(liveTasks)} returnKey={path()}
+                    stallReturnKey={props.wall ? undefined : 'row:' + (row().code ?? row().id)}
                     onOpen={props.wall ? undefined : () => go(path())}
                     facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
                       workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
