@@ -662,7 +662,7 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 			recipient := *q
 			recipient.person = q.peopleSnapshot().person(deref(row.AddressedTo))
 			candidates := d.Actions
-			if slices.Contains(candidates, "master") && !slices.Contains(candidates, "diagnose") {
+			if (slices.Contains(candidates, "master") || slices.Equal(candidates, []string{"cancel"})) && !slices.Contains(candidates, "diagnose") {
 				candidates = append(slices.Clone(candidates), "diagnose") // duty resumed: Diagnose replaces the master choice
 			}
 			_, eligible, err := eligibleWorkStallActions(&recipient, p, d, candidates)
