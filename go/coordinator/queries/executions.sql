@@ -504,6 +504,12 @@ items AS MATERIALIZED (
     AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
     AND NOT (e.data ? 'nativeLaunchRejected')
 ),
+visible_replacement_keys AS MATERIALIZED (
+  SELECT CASE WHEN jsonb_typeof(r.data->'hostFaultOf') = 'string' THEN r.data->>'hostFaultOf' END AS host_fault_of,
+         CASE WHEN jsonb_typeof(r.data->'nativeResumeOf') = 'string' THEN r.data->>'nativeResumeOf' END AS native_resume_of
+  FROM execution r
+  WHERE jsonb_typeof(r.data->'hostFaultOf') = 'string' OR jsonb_typeof(r.data->'nativeResumeOf') = 'string'
+),
 bounds AS (
   SELECT count(*) FILTER (WHERE NOT possibly_released) AS lower_count, count(*) AS upper_count
   FROM items
@@ -525,7 +531,7 @@ SELECT interval_noop, release_threshold_eligible, (CASE WHEN interval_noop THEN 
           OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
            AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
              AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-        THEN EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+        THEN EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
         ELSE true END)
     LIMIT greatest(0, upper_count - @audited::bigint)
   ) AS proven_releases
@@ -539,7 +545,7 @@ SELECT interval_noop, release_threshold_eligible, (CASE WHEN interval_noop THEN 
     OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
      AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
        AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-  THEN EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+  THEN EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
   ELSE true END
 ) END)::boolean AS noop
 FROM classified;
@@ -596,6 +602,12 @@ items AS MATERIALIZED (
     AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
     AND NOT (e.data ? 'nativeLaunchRejected')
 ),
+visible_replacement_keys AS MATERIALIZED (
+  SELECT CASE WHEN jsonb_typeof(r.data->'hostFaultOf') = 'string' THEN r.data->>'hostFaultOf' END AS host_fault_of,
+         CASE WHEN jsonb_typeof(r.data->'nativeResumeOf') = 'string' THEN r.data->>'nativeResumeOf' END AS native_resume_of
+  FROM execution r
+  WHERE jsonb_typeof(r.data->'hostFaultOf') = 'string' OR jsonb_typeof(r.data->'nativeResumeOf') = 'string'
+),
 bounds AS (
   SELECT count(*) FILTER (WHERE NOT possibly_released) AS lower_count, count(*) AS upper_count
   FROM items
@@ -620,8 +632,7 @@ SELECT (CASE
       OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
          AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-    THEN NOT EXISTS (SELECT 1 FROM execution r
-      WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+    THEN NOT EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
     ELSE false END
     -- The zero-based offset selects the (upper count - budget + 1)th proven release.
     LIMIT 1 OFFSET greatest(0, upper_count - @budget::bigint)
