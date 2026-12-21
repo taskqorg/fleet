@@ -65,6 +65,18 @@ WHERE kind IN ('agent_run','host_job')
  AND (sqlc.narg(session_id)::text IS NULL OR session_id=sqlc.narg(session_id)::text)
 ORDER BY seq;
 
+-- name: ExecutionWorkspacesOfSession :many
+-- The session's runs and host jobs in order, with only the host and the workspace key inventoryTeardownOf needs
+-- to pick the last run per workspace; it reads only those runs whole. It runs under GLOBAL during a host's
+-- inventory, and reading every run's whole record there held GLOBAL for 29-36 s per inventory (A11, 2026-12-21:
+-- 12-26 long bot sessions, 1.2-2.6 s each). A blank host reads every host's runs.
+SELECT e.id, coalesce(e.host_id, '')::text AS host_id,
+  (CASE WHEN jsonb_typeof(x.dispatch->'workspaceKey') = 'string' THEN x.dispatch->>'workspaceKey' ELSE '' END)::text AS workspace_key
+FROM execution e, jsonb_to_record(e.data) AS x(dispatch jsonb)
+WHERE e.kind IN ('agent_run','host_job') AND e.session_id=sqlc.arg(session_id)::text
+ AND (sqlc.arg(host_id)::text = '' OR e.host_id=sqlc.arg(host_id)::text)
+ORDER BY e.seq;
+
 -- name: ExecutionTurnsOfSession :many
 -- The session's runs and host jobs in order, with only what a handoff's turn list and the next turn's routing read
 -- (transcriptScoped, agentEnqueue). Both run under DISPATCH or the session's lock, and reading every run's whole
