@@ -211,37 +211,6 @@ func mintSecret() string {
 	return hex.EncodeToString(b)
 }
 
-// holderNoticeData: the data of the question that tells a holder someone changed a setting of their row.
-type holderNoticeData struct {
-	Notice string `json:"notice"`
-}
-
-// notifyHolder: someone with full access changed a setting of a row another person holds; tell the holder with a
-// question addressed to them. what is the change without its subject ("changed autoUpdate of your host x."): the
-// notice names who made it, never "the owner" by default; an agent's change asks nothing.
-func notifyHolder(q *Request, holder, what string) error {
-	if q.person == nil || !fullAccess(q.person) || q.person.Email == holder {
-		return nil
-	}
-	// An agent's change (a machine identity such as Site agents, or an agent run) is in the journal; it never asks the
-	// holder to acknowledge it (OR-71: Needs you holds only what a person alone can give).
-	// Live 2026-11-26: site-agents' row has no Access common name, so that test alone let its hosts_update ask the owner.
-	if q.agent != "" || q.person.machine() {
-		return nil
-	}
-	by := q.person.Email
-	text := personName(q.person) + " " + what
-	if open, err := q.db().HolderNoticeOpen(q.ctx(), db.HolderNoticeOpenParams{Holder: holder, Text: text}); err != nil || open {
-		return err // 2026-11-26: seven identical notices for seven hold changes of one host
-	}
-	id, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", Text: text, Options: jsonBytes([]string{"ok"}), AskedBy: &by,
-		Data: jsonBytes(holderNoticeData{Notice: "owner-override"})})
-	if err != nil {
-		return err
-	}
-	return q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: id})
-}
-
 // harnessPermissions: a host's harnesses setting, {<name>: {allowed}}; ok false when raw is not one.
 func harnessPermissions(raw json.RawMessage) (map[string]json.RawMessage, bool) {
 	var m map[string]json.RawMessage
@@ -452,11 +421,6 @@ func hostsUpdate(q *Request, b *contract.HostsUpdateRequest) (contract.HostsUpda
 		}
 		changed = append(changed, f.field)
 		if err := audit(q, "host:"+h.ID, f.field, f.previous, f.next, auditExtra{Holder: deref(h.Holder)}); err != nil {
-			return out, err
-		}
-	}
-	if len(changed) > 0 {
-		if err := notifyHolder(q, h.holder(), fmt.Sprintf("changed %s of your host %s.", strings.Join(changed, ", "), h.ID)); err != nil {
 			return out, err
 		}
 	}

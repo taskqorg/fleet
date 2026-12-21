@@ -54,7 +54,7 @@ func workStallRecovery(q *Request, include, exclude []string) ([]contract.WorkSt
 				continue
 			}
 			switch action {
-			case "retry", "diagnose", "cancel": // the view schema has no master action; its card keeps the choice
+			case "retry", "diagnose", "master", "cancel":
 				item.Choices = append(item.Choices, contract.WorkStallChoice{
 					Action: action, Answer: options[i],
 				})
@@ -387,11 +387,7 @@ func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, act
 			return checkStallDiagnosticPreview(q, p)
 		}
 		if preview && action == "master" {
-			id, err := q.db().TaskManagingBot(q.ctx(), t.ID)
-			if errors.Is(err, pgx.ErrNoRows) || err == nil && id == "" {
-				return fail(409, "The recovery action is unavailable")
-			}
-			return checkStallBotPreview(q, &id, problemSubject(p.ID), true) // a pause only delays the item
+			return checkStallMasterPreview(q, p, t)
 		}
 		if action == "retry" {
 			defer q.startQuestionListGenericStall(questionListGenericStallRetry)()
@@ -428,26 +424,20 @@ func checkWorkStallAction(q *Request, p db.Problem, t db.Task, key workStallKey,
 		}
 	case "diagnose", "recheck":
 		bot, err := stallDiagnosticBot(q, p)
-		if err != nil || bot == nil {
-			break
-		}
-		// A paused or disabled duty bot would not admit the wake: the action is not offered.
-		if err := stallWakeAdmitted(bot); err != nil {
+		if err != nil {
 			return latest, "", nil, err
 		}
-		if err := stallConversationReady(q, bot.Id, bot.ProjectId, bot.Settings.ProfileId, problemSubject(p.ID)); err != nil {
-			return latest, "", nil, err
+		if bot != nil {
+			return latest, "", bot, nil
 		}
-		return latest, "", bot, nil
 	case "master":
-		bot, err := stallMasterBot(q, t)
-		if err != nil || bot == nil {
-			break
-		}
-		if err := stallConversationReady(q, bot.Id, bot.ProjectId, bot.Settings.ProfileId, problemSubject(p.ID)); err != nil {
+		bot, err := stallMasterBot(q, p, t)
+		if err != nil {
 			return latest, "", nil, err
 		}
-		return latest, "", bot, nil // an addressed item waits for a paused master until resume
+		if bot != nil {
+			return latest, "", bot, nil // an addressed item waits for a paused master until resume
+		}
 	}
 	return latest, "", nil, fail(409, "The recovery action is unavailable")
 }
@@ -585,35 +575,138 @@ func stallConversationReady(q *Request, botID, project, profile, subject string)
 	return nil
 }
 
-// stallMasterBot is the task's managing bot (MASTER), when it may act.
-func stallMasterBot(q *Request, t db.Task) (*botFull, error) {
-	if t.ID == "" {
-		return nil, nil
-	}
-	id, err := q.db().TaskManagingBot(q.ctx(), t.ID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && id == "" {
-		return nil, nil
-	}
+// stallDiagnosticCandidates: the bots that may take a Diagnose turn for p, in the order Fleet tries them: every
+// Problems duty bot naming the project, else every system duty bot (a paused project duty never falls through to the
+// system duty, as newProblemOwner), then the project's unpaused PM bots (nextProblemActor's PM rung). A work stall
+// Problem admits any of them through checkRecoveryDuty (its stall stage is set).
+func stallDiagnosticCandidates(q *Request, p db.Problem) ([]string, error) {
+	duties, err := problemDuties(q)
 	if err != nil {
 		return nil, err
 	}
-	return readStallDutyBot(q, id)
+	projectID := deref(p.ProjectID)
+	var out []string
+	add := func(id string) {
+		if id != "" && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	if projectProblemDuty(duties, projectID) != "" {
+		for _, d := range duties {
+			if slices.Contains(d.projects, projectID) {
+				add(d.bot)
+			}
+		}
+	} else {
+		for _, d := range duties {
+			if d.system {
+				add(d.bot)
+			}
+		}
+	}
+	if projectID != "" {
+		pms, err := q.db().ProjectPMBots(q.ctx(), projectID)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range pms {
+			add(id)
+		}
+	}
+	return out, nil
+}
+
+// stallMasterCandidates: the task's master, in order: its managing bot (bot_task created or managed), then, for a task
+// with no managing-bot link, the project's PM bots, paused ones included (an addressed item waits for them).
+func stallMasterCandidates(q *Request, p db.Problem, t db.Task) ([]string, error) {
+	var out []string
+	if t.ID != "" {
+		id, err := q.db().TaskManagingBot(q.ctx(), t.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if id != "" {
+			return []string{id}, nil
+		}
+	}
+	projectID := firstString(deref(t.ProjectID), deref(p.ProjectID))
+	if projectID == "" {
+		return out, nil
+	}
+	return q.db().ProjectMasterBots(q.ctx(), projectID)
+}
+
+// stallDiagnosticBot: the first Diagnose candidate that would admit the wake now: authorized, not paused, and with a
+// Problem conversation the wake can use. nil when nobody can take the turn.
+func stallDiagnosticBot(q *Request, p db.Problem) (*botFull, error) {
+	ids, err := stallDiagnosticCandidates(q, p)
+	if err != nil {
+		return nil, err
+	}
+	return firstAdmittedStallBot(q, ids, problemSubject(p.ID), false)
+}
+
+// stallMasterBot: the task's master that may take the addressed item now (a pause only delays it).
+func stallMasterBot(q *Request, p db.Problem, t db.Task) (*botFull, error) {
+	ids, err := stallMasterCandidates(q, p, t)
+	if err != nil {
+		return nil, err
+	}
+	return firstAdmittedStallBot(q, ids, problemSubject(p.ID), true)
+}
+
+func firstAdmittedStallBot(q *Request, ids []string, subject string, pausedOK bool) (*botFull, error) {
+	for _, id := range ids {
+		bot, err := readStallDutyBot(q, id)
+		if err != nil {
+			return nil, err
+		}
+		if bot == nil || bot.Paused && !pausedOK {
+			continue
+		}
+		if err := stallConversationReady(q, bot.Id, bot.ProjectId, bot.Settings.ProfileId, subject); err != nil {
+			var refusal *HTTPError
+			if errors.As(err, &refusal) && refusal.Code < 500 {
+				continue
+			}
+			return nil, err
+		}
+		return bot, nil
+	}
+	return nil, nil
 }
 
 func checkStallDiagnosticPreview(q *Request, p db.Problem) error {
-	id, err := problemOwner(q, deref(p.ProjectID))
+	ids, err := stallDiagnosticCandidates(q, p)
 	if err != nil {
 		return err
 	}
-	return checkStallBotPreview(q, id, problemSubject(p.ID), false)
+	return checkStallBotsPreview(q, ids, problemSubject(p.ID), false)
+}
+
+func checkStallMasterPreview(q *Request, p db.Problem, t db.Task) error {
+	ids, err := stallMasterCandidates(q, p, t)
+	if err != nil {
+		return err
+	}
+	return checkStallBotsPreview(q, ids, problemSubject(p.ID), true)
+}
+
+// checkStallBotsPreview is the read-only twin of firstAdmittedStallBot: nil when one candidate passes.
+func checkStallBotsPreview(q *Request, ids []string, subject string, pausedOK bool) error {
+	for _, id := range ids {
+		err := checkStallBotPreview(q, id, subject, pausedOK)
+		var refusal *HTTPError
+		if err == nil || !errors.As(err, &refusal) || refusal.Code >= 500 {
+			return err
+		}
+	}
+	return fail(409, "The recovery action is unavailable")
 }
 
 // checkStallBotPreview is the read-only twin of the bot checks: authority and wake admission.
-func checkStallBotPreview(q *Request, id *string, subject string, pausedOK bool) error {
-	if id == nil {
-		return fail(409, "The recovery action is unavailable")
-	}
-	inputs, err := q.db().BotAuthorityInputs(q.ctx(), *id)
+func checkStallBotPreview(q *Request, id string, subject string, pausedOK bool) error {
+	inputs, err := q.db().BotAuthorityInputs(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fail(409, "The recovery action is unavailable")
 	}
@@ -626,23 +719,7 @@ func checkStallBotPreview(q *Request, id *string, subject string, pausedOK bool)
 	if err := checkBotAuthority(q, inputs.Director, inputs.ProjectID, inputs.ProfileID); err != nil {
 		return err
 	}
-	return stallConversationReady(q, *id, inputs.ProjectID, inputs.ProfileID, subject)
-}
-
-// stallWakeAdmitted refuses (409) when a paused bot would not admit a problem wake now.
-func stallWakeAdmitted(bot *botFull) error {
-	if bot.Paused {
-		return fail(409, "The recovery action is unavailable")
-	}
-	return nil
-}
-
-func stallDiagnosticBot(q *Request, p db.Problem) (*botFull, error) {
-	id, err := problemOwner(q, deref(p.ProjectID))
-	if err != nil || id == nil {
-		return nil, err
-	}
-	return readStallDutyBot(q, *id)
+	return stallConversationReady(q, id, inputs.ProjectID, inputs.ProfileID, subject)
 }
 
 func readStallDutyBot(q *Request, id string) (*botFull, error) {

@@ -377,7 +377,8 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	questions := map[string]string{}
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		for _, kind := range []string{"technical", "human", "product"} {
-			qkind, taskID, data := "agent_question", "", doc{}
+			// Each question acts on its answer (T-FLT-1224): a task question, or a typed product choice.
+			qkind, taskID, data := "agent_question", questionTask.Id, doc{}
 			switch kind {
 			case "human":
 				qkind, taskID = "operator_decision", questionTask.Id

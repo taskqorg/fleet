@@ -2340,6 +2340,34 @@ func (q *Queries) ProblemsWoken(ctx context.Context, ids []string) error {
 	return err
 }
 
+const projectMasterBots = `-- name: ProjectMasterBots :many
+SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
+WHERE b.project_id = $1::text AND b.tombstoned_at IS NULL AND r.profile_id = 'pm'
+ORDER BY b.id
+`
+
+// The project's live PM bots, paused ones included, in stable order: the master of a task without a managing-bot link.
+// An addressed item waits for a paused master until it resumes; admission checks each candidate's current authority.
+func (q *Queries) ProjectMasterBots(ctx context.Context, projectID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, projectMasterBots, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const projectPMBots = `-- name: ProjectPMBots :many
 SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.project_id = $1::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'

@@ -1489,16 +1489,6 @@ func accountUpdate(q *Request, r *contract.AccountUpdateRequest) (any, error) {
 			return nil, err
 		}
 	}
-	if len(changed) > 0 {
-		if err := notifyHolder(q, a.Holder, fmt.Sprintf("changed %s of your subscription %s.", strings.Join(changed, ", "), a.Name)); err != nil {
-			return nil, err
-		}
-	}
-	if newHolder != "" && newHolder != a.Holder {
-		if err := notifyHolder(q, newHolder, fmt.Sprintf("made you the holder of subscription %s.", a.Name)); err != nil {
-			return nil, err
-		}
-	}
 	for _, c := range changes {
 		c.apply(&a)
 	}

@@ -90,7 +90,12 @@ type BotAuthorityInputsRow struct {
 func (q *Queries) BotAuthorityInputs(ctx context.Context, id string) (BotAuthorityInputsRow, error) {
 	row := q.db.QueryRow(ctx, botAuthorityInputs, id)
 	var i BotAuthorityInputsRow
-	err := row.Scan(&i.Director, &i.ProjectID, &i.ProfileID, &i.Paused)
+	err := row.Scan(
+		&i.Director,
+		&i.ProjectID,
+		&i.ProfileID,
+		&i.Paused,
+	)
 	return i, err
 }
 

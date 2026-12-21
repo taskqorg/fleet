@@ -661,11 +661,7 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 		if d.Escalation == "work-stall" {
 			recipient := *q
 			recipient.person = q.peopleSnapshot().person(deref(row.AddressedTo))
-			candidates := d.Actions
-			if (slices.Contains(candidates, "master") || slices.Equal(candidates, []string{"cancel"})) && !slices.Contains(candidates, "diagnose") {
-				candidates = append(slices.Clone(candidates), "diagnose") // duty resumed: Diagnose replaces the master choice
-			}
-			_, eligible, err := eligibleWorkStallActions(&recipient, p, d, candidates)
+			_, eligible, err := eligibleWorkStallActions(&recipient, p, d, workStallCardCandidates(d.Actions))
 			if err != nil || (!staleFailedCopy && slices.Equal(eligible, d.Actions)) {
 				return err
 			}
@@ -693,6 +689,23 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 	}
 	_, err = askWorkStallDecision(q, p, row.ID)
 	return err
+}
+
+// workStallCardCandidates: the stored card's choices plus the bot choices, which follow who would take the turn now:
+// Diagnose when a duty or PM bot resumes, Master investigates when it pauses (T-FLT-1224). Order is the card's.
+func workStallCardCandidates(stored []string) []string {
+	out := []string{}
+	for _, action := range []string{"retry", "diagnose", "master", "cancel"} {
+		if action == "diagnose" || action == "master" || slices.Contains(stored, action) {
+			out = append(out, action)
+		}
+	}
+	for _, action := range stored {
+		if !slices.Contains(out, action) {
+			out = append(out, action)
+		}
+	}
+	return out
 }
 
 // The liveness audit advances the stall stages. Wake admission records the exact

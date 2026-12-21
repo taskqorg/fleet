@@ -890,3 +890,10 @@ WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL;
 SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
 ORDER BY b.id;
+
+-- name: ProjectMasterBots :many
+-- The project's live PM bots, paused ones included, in stable order: the master of a task without a managing-bot link.
+-- An addressed item waits for a paused master until it resumes; admission checks each candidate's current authority.
+SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
+WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND r.profile_id = 'pm'
+ORDER BY b.id;

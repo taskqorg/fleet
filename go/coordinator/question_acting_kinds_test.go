@@ -1,68 +1,79 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"slices"
 	"testing"
 	"time"
 )
 
-func TestActingQuestionKinds(t *testing.T) {
+// Every question's answer changes work (T-FLT-1224): the allowed kinds, and each creation shape that has no handler.
+func TestQuestionAnswerActsAtCreation(t *testing.T) {
 	want := []string{"operator_decision", "agent_question", "acceptance", "rating", "secret"}
 	if !slices.Equal(actingQuestionKinds, want) {
 		t.Fatalf("allowed kinds = %v, want %v", actingQuestionKinds, want)
 	}
-	for _, k := range want {
-		if err := checkActingQuestionKind(k); err != nil {
-			t.Errorf("%s refused: %v", k, err)
+	run, session := "run-1", "session-1"
+	asked := "execution:" + run
+	for _, c := range []struct {
+		name string
+		ask  questionAsk
+		acts bool
+	}{
+		{"unknown kind", questionAsk{Kind: "notice", TaskID: "task-1"}, false},
+		{"empty kind", questionAsk{Kind: "", TaskID: "task-1"}, false},
+		{"project decision without task, asker or action", questionAsk{Kind: "operator_decision", ProjectID: "specq", AskedBy: new("owner@test")}, false},
+		{"project decision with empty data", questionAsk{Kind: "operator_decision", ProjectID: "specq", Data: []byte(`{}`)}, false},
+		{"host override notice", questionAsk{Kind: "operator_decision", Options: jsonBytes([]string{"ok"}), Data: []byte(`{"notice":"owner-override"}`)}, false},
+		{"taskless launch flag alone", questionAsk{Kind: "agent_question", ProjectID: "specq", Data: []byte(`{"taskLaunch":true}`)}, false},
+		{"session without its asking run", questionAsk{Kind: "agent_question", ProjectID: "specq", SessionID: &session, AskedBy: new("owner@test")}, false},
+		{"task decision", questionAsk{Kind: "operator_decision", TaskID: "task-1"}, true},
+		{"asked from a run", questionAsk{Kind: "agent_question", ExecutionID: &run, SessionID: &session, AskedBy: &asked}, true},
+		{"Problem decision", questionAsk{Kind: "operator_decision", Data: []byte(`{"problemId":"p-1"}`)}, true},
+		{"approval", questionAsk{Kind: "operator_decision", ProjectID: "specq", Data: []byte(`{"approval":{"requestId":"r"}}`)}, true},
+		{"acceptance", questionAsk{Kind: "acceptance", TaskID: "task-1"}, true},
+		{"rating", questionAsk{Kind: "rating"}, true},
+		{"secret", questionAsk{Kind: "secret", ProjectID: "specq"}, true},
+	} {
+		err := checkQuestionAnswerActs(c.ask)
+		var refusal *HTTPError
+		if c.acts && err != nil {
+			t.Errorf("%s refused: %v", c.name, err)
 		}
-	}
-	for _, k := range []string{"", "notice", "deadline", "info"} {
-		if err := checkActingQuestionKind(k); err == nil {
-			t.Errorf("kind %q accepted without an acting handler", k)
+		if !c.acts && (!errors.As(err, &refusal) || refusal.Code != 400) {
+			t.Errorf("%s created without an acting answer: %v", c.name, err)
 		}
 	}
 }
 
-// Diagnose is offered only when the duty bot would be admitted now (T-FLT-1224).
-func TestStallDiagnoseOfferedOnlyWhenBotAdmitted(t *testing.T) {
+// A signed-in owner's project question with no task, run or typed action is refused at creation (T-FLT-1224).
+func TestQuestionAskRefusesAnswerThatDoesNothing(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	owner := e.ownerHeaders()
-	botID := newID()
-	var saved contract.BotSettingsSaveReply
-	e.opInto(t, "bot_settings_save", doc{"botId": botID, "projectId": "specq", "baseRevision": 0,
-		"settings": doc{"name": "Duty PM", "purpose": "Verify diagnose offer", "profileId": "pm"}}, owner, &saved)
-	admitted := func() error {
-		return e.app.store.Write(e.ctx, nil, []string{"bot:" + botID}, func(q *Request) error {
-			b, err := readBotFull(q, botID)
-			if err != nil {
-				return err
-			}
-			return stallWakeAdmitted(&b)
-		})
+	status, reply := e.callJSON(t, "POST", "/api/ops/question_ask", doc{"projectId": "specq", "requestId": "no-target", "text": "Should we?"}, e.ownerHeaders())
+	if status != 400 {
+		t.Fatalf("a question whose answer does nothing was created: %d %v", status, reply)
 	}
-	if err := admitted(); err != nil {
-		t.Fatalf("an active duty bot must be admitted: %v", err)
-	}
-	var paused contract.BotPauseReply
-	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": true}, owner, &paused)
-	var refusal *HTTPError
-	if err := admitted(); !errors.As(err, &refusal) || refusal.Code != 409 {
-		t.Fatalf("a paused bot must make Diagnose unavailable (409), got %v", err)
+	var n int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE request_id='no-target'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("refused question stored: %d (%v)", n, err)
 	}
 }
 
-// The stall card's choices follow who would be admitted now (T-FLT-1224).
+// The stall card offers Diagnose when any duty or PM bot would take the turn now, else Master investigates, whose
+// answer queues an addressed item to the task's master; Cancel stays alone when nothing else is eligible (T-FLT-1224).
 func TestStallCardChoicesFollowAdmission(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	headers := e.ownerHeaders()
 	const manager = "d1111111-2222-4333-8444-555555555556"
-	const hal0 = "d2222222-2222-4333-8444-555555555556"
-	for _, bot := range []struct{ id, name string }{{manager, "Fleet PM"}, {hal0, "HAL0"}} {
+	const dutyA = "d2222222-2222-4333-8444-555555555556"
+	const dutyB = "d3333333-2222-4333-8444-555555555556"
+	for _, bot := range []struct{ id, name string }{{manager, "Fleet PM"}, {dutyA, "Duty A"}, {dutyB, "Duty B"}} {
 		settings := doc{"name": bot.name, "purpose": "fixture", "profileId": "pm", "instructions": "fixture", "soul": "fixture"}
-		if bot.id == hal0 {
-			settings["duty"] = doc{"problems": doc{"system": true}}
+		if bot.id != manager {
+			settings["duty"] = doc{"problems": doc{"projects": []string{"specq"}}}
 		}
 		e.opInto(t, "bot_settings_save", doc{"botId": bot.id, "projectId": "specq", "baseRevision": 0, "settings": settings}, headers, &doc{})
 	}
@@ -90,11 +101,20 @@ func TestStallCardChoicesFollowAdmission(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE execution SET state='failed',observation='confirmed',started_at=NULL,ended_at=now(),
 	  data=data||jsonb_build_object('report',jsonb_build_object('outcome','failed','summary','Invented failure')) WHERE id=$1`, automatic)
 	pass()
+	problem := func(q *Request) (db.Problem, error) {
+		return q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, "worker_incomplete"))
+	}
+	write := func(f func(q *Request) error) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, f); err != nil {
+			t.Fatal(err)
+		}
+	}
 	choices := func(candidates ...string) []string {
 		t.Helper()
 		var out []string
-		err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, "worker_incomplete"))
+		write(func(q *Request) error {
+			p, err := problem(q)
 			if err != nil {
 				return err
 			}
@@ -107,29 +127,180 @@ func TestStallCardChoicesFollowAdmission(t *testing.T) {
 			_, out, err = eligibleWorkStallActions(&recipient, p, d, candidates)
 			return err
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		return out
 	}
-	pause := func(bot string, paused bool) {
-		e.opInto(t, "bot_pause", doc{"botId": bot, "paused": paused}, headers, &contract.BotPauseReply{})
+	// card asks a fresh owner card (withdrawing an open one) and returns its id and stored actions.
+	card := func() (string, []string) {
+		t.Helper()
+		var qid string
+		write(func(q *Request) error {
+			p, err := problem(q)
+			if err != nil {
+				return err
+			}
+			if p.QuestionID != nil {
+				if err := questionsWithdraw(q, []string{*p.QuestionID}); err != nil {
+					return err
+				}
+				if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		// Earlier cards of this stall are settled: retire them so the next ask is a new card.
+		lifecycleSQL(t, e, `UPDATE question SET data=data-'stallEscalation' WHERE data->>'problemId'=(SELECT id FROM problem WHERE cause=$1 AND state='open')`,
+			taskRecoveryCause(id, "worker_incomplete"))
+		write(func(q *Request) error {
+			p, err := problem(q)
+			if err != nil {
+				return err
+			}
+			qid, err = askWorkStallDecision(q, p, "")
+			return err
+		})
+		if qid == "" {
+			t.Fatal("no stall card was asked")
+		}
+		return qid, cardActions(t, e, qid)
+	}
+	pause := func(paused bool, bots ...string) {
+		for _, bot := range bots {
+			e.opInto(t, "bot_pause", doc{"botId": bot, "paused": paused}, headers, &contract.BotPauseReply{})
+		}
+	}
+	queuedTo := func(request string) string {
+		t.Helper()
+		var bot string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT s.bot_id FROM (SELECT session_id FROM message WHERE request_id=$1
+		 UNION SELECT session_id FROM queued_message WHERE request_id=$1) m JOIN session s ON s.id=m.session_id`, request).Scan(&bot); err != nil {
+			t.Fatalf("%s queued nothing: %v", request, err)
+		}
+		return bot
+	}
+	answer := func(qid, label string) {
+		t.Helper()
+		e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": label}, headers, &doc{})
 	}
 	all := []string{"retry", "diagnose", "master", "cancel"}
+
+	// Every bot admitted: Diagnose, no master choice.
 	if got := choices(all...); !slices.Contains(got, "diagnose") || slices.Contains(got, "master") {
 		t.Fatalf("an admitted duty bot offers Diagnose and no master choice, got %v", got)
 	}
-	pause(hal0, true)
+	// The first duty bot paused: the second duty bot on the same duty takes Diagnose, and the answer queues to it.
+	var first string
+	write(func(q *Request) error {
+		owner, err := problemOwner(q, "specq")
+		first = deref(owner)
+		return err
+	})
+	second := map[string]string{dutyA: dutyB, dutyB: dutyA}[first]
+	if second == "" {
+		t.Fatalf("problemOwner chose %q, not a duty bot", first)
+	}
+	pause(true, first)
+	qid, actions := card()
+	if !slices.Contains(actions, "diagnose") || slices.Contains(actions, "master") {
+		t.Fatalf("a second admitted duty bot offers Diagnose, got %v", actions)
+	}
+	answer(qid, say("en", "stall_diagnose", ""))
+	if bot := queuedTo("stall-diagnose:" + qid); bot != second {
+		t.Fatalf("Diagnose queued to %s, want the admitted duty bot %s", bot, second)
+	}
+
+	// Every bot paused: no Diagnose; Master investigates is offered on Home and Live, and its answer queues an addressed
+	// item to the paused master.
+	pause(true, second, manager)
 	if got := choices(all...); slices.Contains(got, "diagnose") || !slices.Contains(got, "master") || !slices.Contains(got, "cancel") {
-		t.Fatalf("with the duty bot paused: no Diagnose, Master investigates, Cancel kept; got %v", got)
+		t.Fatalf("with all bots paused: no Diagnose, Master investigates, Cancel kept; got %v", got)
 	}
-	pause(manager, true)
-	if got := choices(all...); slices.Contains(got, "diagnose") {
-		t.Fatalf("with all bots paused Diagnose is not offered, got %v", got)
+	qid, actions = card()
+	if slices.Contains(actions, "diagnose") || !slices.Contains(actions, "master") {
+		t.Fatalf("all-paused card: %v", actions)
 	}
-	// No managing bot and nobody to diagnose: Cancel stays alone.
+	master := say("en", "stall_master", "")
+	var live contract.WorkStallsViewReply
+	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{"specq"}}, headers, &live)
+	var home contract.HomeViewReply
+	e.opInto(t, "home_view", doc{"projectIds": []string{"specq"}}, headers, &home)
+	for name, rows := range map[string][]contract.WorkStallRecovery{"Live": live.Recovery, "Home": home.Recovery} {
+		i := slices.IndexFunc(rows, func(r contract.WorkStallRecovery) bool { return r.DecisionId == qid })
+		if i < 0 || !slices.Contains(rows[i].Choices, contract.WorkStallChoice{Action: "master", Answer: master}) {
+			t.Fatalf("%s recovery lacks Master investigates: %+v", name, rows)
+		}
+	}
+	answer(qid, master)
+	if bot := queuedTo("stall-master:" + qid); bot != manager {
+		t.Fatalf("Master investigates queued to %s, want the paused master %s", bot, manager)
+	}
+
+	// Duty resumes: the stored Master investigates card is regenerated with Diagnose.
+	qid, _ = card()
+	pause(false, second)
+	write(func(q *Request) error {
+		p, err := problem(q)
+		if err != nil {
+			return err
+		}
+		return repairLegacyStallCard(q, p)
+	})
+	var current string
+	write(func(q *Request) error {
+		p, err := problem(q)
+		current = deref(p.QuestionID)
+		return err
+	})
+	if current == "" || current == qid {
+		t.Fatalf("the master card was not regenerated after duty resumed: %q", current)
+	}
+	if got := cardActions(t, e, current); !slices.Contains(got, "diagnose") || slices.Contains(got, "master") {
+		t.Fatalf("regenerated card: %v", got)
+	}
+
+	// An unpaused duty bot whose Problem conversation waits on another profile would refuse the wake: not offered.
+	conflict := func(bot string) {
+		lifecycleSQL(t, e, `UPDATE session SET payload=payload||'{"pendingTransition":{"profileId":"claude-worker"}}'::jsonb
+		 WHERE bot_id=$1 AND subject IS NOT NULL`, bot)
+	}
+	conflict(second)
+	if got := choices(all...); slices.Contains(got, "diagnose") || !slices.Contains(got, "master") {
+		t.Fatalf("a conflicting duty conversation still offered Diagnose: %v", got)
+	}
+	// The same conflict on the master's conversation: Master investigates is not offered either.
+	conflict(manager)
+	if got := choices("diagnose", "master", "cancel"); !slices.Equal(got, []string{"cancel"}) {
+		t.Fatalf("a conflicting master conversation still offered Master investigates: %v", got)
+	}
+
+	// No managing-bot link: the project's PM bot is the master, paused or not.
 	lifecycleSQL(t, e, `DELETE FROM bot_task WHERE task_id=$1`, id)
+	lifecycleSQL(t, e, `UPDATE session SET payload=payload-'pendingTransition' WHERE bot_id=$1`, manager)
+	qid, actions = card()
+	if !slices.Contains(actions, "master") {
+		t.Fatalf("a task without a managing bot offers its project's PM as master, got %v", actions)
+	}
+	answer(qid, master)
+	if bot := queuedTo("stall-master:" + qid); !slices.Contains([]string{manager, dutyA, dutyB}, bot) {
+		t.Fatalf("Master investigates queued to %s, not a project PM", bot)
+	}
+
+	// Nobody to diagnose and no master: Cancel stays alone.
+	lifecycleSQL(t, e, `UPDATE bot SET tombstoned_at=now()`)
 	if got := choices("diagnose", "master", "cancel"); !slices.Equal(got, []string{"cancel"}) {
 		t.Fatalf("Cancel must stay alone, got %v", got)
 	}
+}
+
+func cardActions(t *testing.T, e *testCoordEnv, qid string) []string {
+	t.Helper()
+	var raw []byte
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, qid).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var d workStallDecision
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	return d.Actions
 }
