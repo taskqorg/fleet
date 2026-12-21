@@ -2839,10 +2839,8 @@ func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, e
 	return firstString(deref(code), id), nil
 }
 
-// problemTaskTitle: the tasks Fleet itself holds for a reader-watch rule or a digest rule (ensureProblemHeldTask).
-func problemTaskTitle(title string) bool {
-	return strings.HasPrefix(title, "Reader watch:") || strings.HasPrefix(title, "Digest rule:")
-}
+// problemTaskTitle: the tasks Fleet itself holds for a reader-watch rule (problems_readers.go, ensureProblemHeldTask).
+func problemTaskTitle(title string) bool { return strings.HasPrefix(title, "Reader watch:") }
 
 // refreshProblemTaskBrief rewrites the brief of a Fleet problem task so it names the problems linked to it now, not
 // the first one it was created for. With none open the brief says so. Problems outside the Fleet project are counted,

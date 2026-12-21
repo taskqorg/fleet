@@ -2854,7 +2854,7 @@ func (q *Queries) TaskHasOwnedOpenProblem(ctx context.Context, arg TaskHasOwnedO
 const taskProblemBriefSet = `-- name: TaskProblemBriefSet :one
 UPDATE task SET expected_outcome = $1::text
 WHERE (code = $2::text OR id = $2::text) AND created_by = 'fleet' AND tombstoned_at IS NULL
-  AND (title LIKE 'Reader watch:%' OR title LIKE 'Digest rule:%')
+  AND title LIKE 'Reader watch:%'
   AND state NOT IN ('completed','cancelled','failed')
 RETURNING id
 `
@@ -2864,7 +2864,7 @@ type TaskProblemBriefSetParams struct {
 	Code    string
 }
 
-// Rewrites the brief of a task Fleet created for problems (created_by 'fleet', Reader watch / Digest rule), only while it is open.
+// Rewrites the brief of a task Fleet created for problems (created_by 'fleet', Reader watch), only while it is open.
 func (q *Queries) TaskProblemBriefSet(ctx context.Context, arg TaskProblemBriefSetParams) (string, error) {
 	row := q.db.QueryRow(ctx, taskProblemBriefSet, arg.Outcome, arg.Code)
 	var id string

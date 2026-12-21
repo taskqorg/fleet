@@ -896,9 +896,9 @@ ORDER BY b.id;
 SELECT id, seq, text, project_id FROM problem WHERE state = 'open' AND work = @work::text ORDER BY seq;
 
 -- name: TaskProblemBriefSet :one
--- Rewrites the brief of a task Fleet created for problems (created_by 'fleet', Reader watch / Digest rule), only while it is open.
+-- Rewrites the brief of a task Fleet created for problems (created_by 'fleet', Reader watch), only while it is open.
 UPDATE task SET expected_outcome = @outcome::text
 WHERE (code = @code::text OR id = @code::text) AND created_by = 'fleet' AND tombstoned_at IS NULL
-  AND (title LIKE 'Reader watch:%' OR title LIKE 'Digest rule:%')
+  AND title LIKE 'Reader watch:%'
   AND state NOT IN ('completed','cancelled','failed')
 RETURNING id;
