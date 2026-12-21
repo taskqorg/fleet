@@ -100,6 +100,15 @@ func installedDispositionReady(q *Request, t db.Task) error {
 	return nil
 }
 
+func checkRecoveryOriginalUpload(q *Request, t db.Task, pr deliveryMergedPR) error {
+	err := checkInstalledOriginalUpload(q, t, pr)
+	var stalled stalledInstalledOriginal
+	if errors.Is(err, errPendingInstalledOriginal) || errors.As(err, &stalled) {
+		return fail(409, err.Error())
+	}
+	return err
+}
+
 func planHistoricalDeliveryGap(q *Request, t db.Task, cache *recoveryReadinessCache) (deliveredGap, error) {
 	proof, pr, installed, err := retainedTaskInstallation(q, t, cache)
 	if err != nil {
@@ -112,6 +121,9 @@ func planHistoricalDeliveryGap(q *Request, t db.Task, cache *recoveryReadinessCa
 		return deliveredGap{}, err
 	}
 	if err := checkDeliveredImplementationReport(q, t, pr); err != nil {
+		return deliveredGap{}, err
+	}
+	if err := checkRecoveryOriginalUpload(q, t, pr); err != nil {
 		return deliveredGap{}, err
 	}
 	plan := deliveredGap{delivery: pr, kind: gapHistoricalFailure}
@@ -392,6 +404,11 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 			detail: "The linked change was closed without a merge, so nothing was delivered."}, nil
 	}
 	if taskDeliveryInstalled(pr) {
+		// Select only after the upload probe so a newly verified receipt
+		// participates in ordinary selection, including on locked apply.
+		if err := checkRecoveryOriginalUpload(q, t, pr); err != nil {
+			return deliveredGap{}, err
+		}
 		_, _, selectionErr := selectDeliveredResult(q, t, pr, false)
 		var refusal *HTTPError
 		if check == "" && registeredLiveCheck(t) == nil && !errors.Is(selectionErr, errRetainedResultReconciliation) &&
