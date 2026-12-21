@@ -46,7 +46,8 @@ const (
 func taskCanReviewResult(t db.Task) bool {
 	reason := deref(t.WaitReason)
 	return t.State == db.TaskStateWaiting && (reason == deliveredResult || reason == awaitingResult || reason == awaitingRecovery || reason == awaitingImplementation ||
-		reason == awaitingDeliveryProof || reason == awaitingLiveCheckProof || reason == awaitingAcceptancePolicy)
+		reason == awaitingDeliveryProof || reason == awaitingLiveCheckProof || reason == awaitingAcceptancePolicy ||
+		strings.HasPrefix(reason, finishingOutsideFleet))
 }
 
 type taskRule struct {
@@ -381,7 +382,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	set := db.TaskSetStateParams{ID: id, State: db.TaskState(to), FromState: t.State}
 	if to == "waiting" {
-		if reason == "" && trigger == "resume" && (deref(t.WaitReason) == awaitingReviewReplan || finishingOutside(t)) {
+		if reason == "" && (trigger == "resume" || trigger == "release") && (deref(t.WaitReason) == awaitingReviewReplan || finishingOutside(t)) {
 			reason = deref(t.WaitReason)
 		} else if reason == "" {
 			if reason, err = waitReason(q, id); err != nil {
@@ -395,7 +396,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	if trigger == "pause" || trigger == "hold" {
 		set.StateBeforePause = &t.State
-		if trigger == "pause" && (deref(t.WaitReason) == awaitingReviewReplan || finishingOutside(t)) {
+		if (trigger == "pause" || trigger == "hold" && finishingOutside(t)) && (deref(t.WaitReason) == awaitingReviewReplan || finishingOutside(t)) {
 			set.WaitReason = t.WaitReason
 		}
 	}

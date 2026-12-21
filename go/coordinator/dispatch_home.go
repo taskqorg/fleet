@@ -234,7 +234,9 @@ const staticRefusalLimit = 15 * time.Minute
 func routeExcluded(c *candidate) bool {
 	code, _ := ClassifyCauseString(c.Cause)
 	return code == RefusalPlacementOnlyHost || code == RefusalPlacementOnlySubscription || code == RefusalHostAvoided ||
-		code == RefusalPlacementHarness
+		code == RefusalPlacementHarness || code == RefusalHostHolder || code == RefusalHostTrust ||
+		code == RefusalSubscriptionNotTaken || code == RefusalDirectorSubscription ||
+		code == RefusalPlacementRequestedSubscription || code == RefusalHostRequested
 }
 
 // staticRefusal: there are eligible candidates and each one refuses for a reason no later pass can lift on its own.
@@ -252,6 +254,21 @@ func staticRefusal(cs []*candidate) bool {
 		eligible++
 	}
 	return eligible > 0
+}
+
+// homeScope: a continuation held on its home waits on that host alone; the alternates dispatch cannot use there
+// do not count as a way forward.
+func homeScope(cs []*candidate, held *candidate) []*candidate {
+	if held == nil || held.Host == "" {
+		return cs
+	}
+	var out []*candidate
+	for _, c := range cs {
+		if c.Host == held.Host {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // staticRefusalReason names each eligible host's refusal (not the excluded routes').

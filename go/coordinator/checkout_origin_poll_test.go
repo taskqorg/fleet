@@ -95,7 +95,7 @@ func TestCheckoutOriginRequeuePreservesVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !marked || handedOut || started || state != "preparing" || currentHost != "" || oldStatus != "stopped" ||
-		waitDetail != checkoutOriginPlacementWait || commands != 1 {
+		!strings.HasPrefix(waitDetail, checkoutOriginPlacementWait) || commands != 1 {
 		t.Fatalf("marked start was not preserved while waiting: mark=%t handed=%t started=%t state=%q host=%q old=%q wait=%q commands=%d",
 			marked, handedOut, started, state, currentHost, oldStatus, waitDetail, commands)
 	}

@@ -60,12 +60,22 @@ func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dis
 	}
 	if !staticRefusal(cs) {
 		// Mixed static and transient refusals: still name every host's refusal while the run waits.
-		refused := len(cs) > 0
+		// The assigned host's own refusals, whatever other hosts could take the run.
+		var own []*candidate
+		refused := false
 		for _, c := range cs {
-			refused = refused && c.Skipped != ""
+			if c.Host == *e.HostID {
+				own = append(own, c)
+			}
+		}
+		if len(own) > 0 {
+			refused = true
+			for _, c := range own {
+				refused = refused && c.Skipped != ""
+			}
 		}
 		if refused {
-			reason := cs[0].Skipped + hostRefusalDetail(cs)
+			reason := own[0].Skipped + hostRefusalDetail(cs)
 			if deref(e.WaitDetail) != reason {
 				e.WaitDetail = &reason
 				return false, executionPut(q, e)

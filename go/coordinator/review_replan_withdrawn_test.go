@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"fleet/coordinator/db"
 )
 
 // replanEscalatedWithQuestion seeds an escalated review replan whose decision question is open, as
@@ -181,5 +183,18 @@ func TestReviewReplanCancelledTaskEndsTheEscalation(t *testing.T) {
 	var closed bool
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT closed_at IS NOT NULL FROM problem WHERE cause='review-nonconvergent:'||$1`, taskID).Scan(&closed); err != nil || !closed {
 		t.Fatalf("a cancelled task kept its escalated replan Problem: %v %v", closed, err)
+	}
+}
+
+func TestFinishingOutsideAcceptsResultAndRelease(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, qid := replanEscalatedWithQuestion(t, e, "Finish outside, then submit")
+	if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": qid, "answer": reviewReplanFinishOutside}, e.ownerHeaders()); code != 200 {
+		t.Fatalf("answer: %d %v", code, body)
+	}
+	var t0 db.Task
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { t0, err = taskLoad(q, taskID); return err }); err != nil || !taskCanReviewResult(t0) {
+		t.Fatalf("a task finishing outside Fleet must accept its result: %v", err)
 	}
 }

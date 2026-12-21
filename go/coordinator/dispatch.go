@@ -2728,7 +2728,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			return recordDecision(q, claimed, polling, cs, nil)
 		}
-		if deref(e.ExperimentID) == "" && staticRefusalExpired(cs, e.CreatedAt, nowMs()) {
+		if deref(e.ExperimentID) == "" && staticRefusalExpired(homeScope(cs, held), e.CreatedAt, nowMs()) {
 			// Every eligible host refuses for a reason only a change of the work or the host can lift (path-missing,
 			// capability, roots): end the run as blocked with that reason instead of preparing forever (T-FLT-1141).
 			claimed, err := claimRow(q, id)
@@ -2738,7 +2738,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if claimed == nil {
 				return nil
 			}
-			msg := "every eligible host refuses this work: " + staticRefusalReason(cs)
+			msg := "every eligible host refuses this work: " + staticRefusalReason(homeScope(cs, held))
 			claimed.WaitReason, claimed.WaitDetail = nil, nil
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")

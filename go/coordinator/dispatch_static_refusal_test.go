@@ -48,6 +48,14 @@ func TestStaticRefusalIgnoresExcludedRoutesAndAvoidance(t *testing.T) {
 	if !staticRefusal([]*candidate{review}) {
 		t.Fatalf("a lost review harness is a static refusal (%v)", review.Cause)
 	}
+	holder := &candidate{Host: "g", Skipped: "login belongs to another director", Cause: "host:g:holder"}
+	if !staticRefusal([]*candidate{holder, missing}) {
+		t.Fatalf("an eligibility refusal must not count as an eligible route (%v)", holder.Cause)
+	}
+	home := []*candidate{missing, {Host: "b"}}
+	if staticRefusal(home) || !staticRefusal(homeScope(home, missing)) {
+		t.Fatal("a continuation held on its home waits on that host alone")
+	}
 	if staticRefusal([]*candidate{excluded}) || staticRefusal([]*candidate{avoided}) {
 		t.Fatal("no eligible route, or a retry avoiding its only host, is not a static refusal")
 	}
