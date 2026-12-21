@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -159,6 +160,10 @@ func TestThreadPublishingResultsAtProductionSize(t *testing.T) {
 	}
 }
 
+// The unfiltered list reads every question by design, and this fixture seeds no artifacts, wakes or messages
+// (TestQuestionsListReadsAtProductionShape covers their index use), so only the execution and audit tables it fills are checked.
+var scaleSequentialScan = regexp.MustCompile(`\bSeq Scan on (?:public\.)?(execution|audit_log)\b`)
+
 // The whole questions_list operation, as the inbox budget measures it: the question read, acceptance contexts for 600
 // acceptance questions, answer receipts and encoding, under RLS on the same production-sized history.
 func TestQuestionsListAtProductionSize(t *testing.T) {
@@ -219,7 +224,22 @@ func TestQuestionsListAtProductionSize(t *testing.T) {
 	if len(all.Questions) < 4800 || open != 6 {
 		t.Fatalf("expected 6 eligible open cards among the seeded list, got %d of %d", open, len(all.Questions))
 	}
-	p95, err := checkInboxReadBudget(e.server.Config.Handler, e.ownerHeaders(), "questions_list", map[string]any{}, 100)
+	// The plan is the deterministic check (index use, no sequential scan under RLS); the 100 ms budget is a
+	// wall-clock number that shared runners miss without a regression (153.7 ms on an unrelated PR), so timing
+	// is a generous ceiling (20x the budget) for an order-of-magnitude regression.
+	var plans contract.DbExplainReply
+	e.opInto(t, "db_explain", map[string]any{"view": "questions_list", "args": map[string]any{}}, e.ownerHeaders(), &plans)
+	if len(plans.Statements) == 0 || len(plans.Statements) >= dbExplainMax {
+		t.Fatalf("expected a complete EXPLAIN capture, got %d statements", len(plans.Statements))
+	}
+	for _, stmt := range plans.Statements {
+		if stmt.Error != nil {
+			t.Errorf("EXPLAIN failed: %s\n%s", *stmt.Error, stmt.Sql)
+		} else if scan := scaleSequentialScan.FindString(stmt.Plan); scan != "" {
+			t.Errorf("per-question read scans %s:\n%s\n%s", scan, stmt.Sql, stmt.Plan)
+		}
+	}
+	p95, err := checkInboxReadCeiling(e.server.Config.Handler, e.ownerHeaders(), "questions_list", map[string]any{}, 100, 2*time.Second)
 	t.Logf("questions_list over %d questions: server p95 %s", len(all.Questions), p95)
 	if err != nil {
 		t.Fatal(err)
