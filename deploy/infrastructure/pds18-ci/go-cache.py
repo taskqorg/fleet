@@ -173,77 +173,122 @@ def prune():
         os.fsync(progress.fileno())
 
 
-# Other warm caches: (name, root glob, depth of an eviction unit below the root, high GiB, low GiB).
-# Depth 0 evicts single files; depth n evicts whole directories n levels down, so a toolchain or browser is never
-# left half deleted. A unit's recency is the newest access time inside it.
+# Other warm caches: (name, root globs, unit kind, high GiB, low GiB).
+# A unit is what is evicted whole, oldest newest-access first, so nothing is left half deleted:
+#   "file"    one file (pnpm store: content-addressed, refetched on a miss)
+#   "dir:N"   a directory N levels below the root (toolchain <tool>/<version>, Playwright browser directory;
+#             names starting with "." or "__" such as Playwright's .links registry are never units)
+#   "gomod"   an extracted module directory (a name with "@") or a file under cache/ (download and vcs data)
 EXTRA_CACHES = (
-    ("tool", "/home/ci*/actions-runner/_work/_tool", 2, 10, 7),
-    ("pnpm", "/home/ci*/.local/share/pnpm/store", 0, 15, 10),
-    ("gomod", "/srv/ci-cache/gomod", 0, 10, 7),
-    ("playwright", "/srv/ci-cache/ms-playwright", 1, 6, 4),
+    ("tool", ("/home/ci*/actions-runner/_work/_tool",), "dir:2", 10, 7),
+    ("pnpm", ("/home/ci*/setup-pnpm/node_modules/.bin/store", "/home/ci*/.local/share/pnpm/store"), "file", 15, 10),
+    ("gomod", ("/srv/ci-cache/gomod",), "gomod", 10, 7),
+    ("playwright", ("/srv/ci-cache/ms-playwright",), "dir:1", 6, 4),
 )
 
 
-def extra_units(root, depth):
-    """Return (newest atime ns, path, allocated bytes) per eviction unit under root."""
-    candidates = [Path(root)]
-    for _ in range(depth):
-        candidates = [c for d in candidates if d.is_dir() and not d.is_symlink() for c in d.iterdir()]
-    units = []
-    for unit in candidates:
-        if unit.is_symlink() or unit.is_file():
-            info = unit.lstat()
-            units.append((info.st_atime_ns, unit, info.st_blocks * 512))
+def workers_active():
+    # Setup actions and unwrapped steps use these caches without the cache lock, so prune only while no job runs.
+    return subprocess.run(["pgrep", "-f", "Runner.Worker"], stdout=subprocess.DEVNULL).returncode == 0
+
+
+def measure(unit):
+    """Return (newest atime ns, bytes the cache occupies, bytes removal frees) for a file or directory."""
+    seen = set()
+    newest = used = freed = 0
+    paths = [unit] if unit.is_symlink() or unit.is_file() else (
+        Path(d, n) for d, _, names in os.walk(unit, onerror=raise_walk_error) for n in names)
+    for path in paths:
+        info = path.lstat()
+        newest = max(newest, info.st_atime_ns)
+        if (info.st_dev, info.st_ino) in seen:
             continue
-        newest = size = 0
-        for directory, _, names in os.walk(unit, onerror=raise_walk_error):
-            for name in names:
-                info = Path(directory, name).lstat()
-                newest = max(newest, info.st_atime_ns)
-                size += info.st_blocks * 512 if info.st_nlink == 1 else 0
-        units.append((newest, unit, size))
-    return units
+        seen.add((info.st_dev, info.st_ino))
+        used += info.st_blocks * 512
+        # A file with other links (hard-linked into node_modules) frees nothing when its store entry goes.
+        freed += info.st_blocks * 512 if info.st_nlink == 1 else 0
+    return newest, used, freed
 
 
-def extra_plan(root, depth, high, low):
-    """Return the (path, size) units to remove, oldest access first; empty while the cache is at or under high."""
-    if depth == 0:
-        units = []
-        for directory, _, names in os.walk(root, onerror=raise_walk_error):
-            for name in names:
-                info = Path(directory, name).lstat()
-                if stat.S_ISREG(info.st_mode):
-                    units.append((info.st_atime_ns, Path(directory, name), info.st_blocks * 512 if info.st_nlink == 1 else 0))
+def extra_units(root, kind):
+    root = Path(root)
+    if kind == "file":
+        found = [Path(d, n) for d, _, names in os.walk(root, onerror=raise_walk_error) for n in names]
+    elif kind == "gomod":
+        found = []
+        for directory, dirs, names in os.walk(root, onerror=raise_walk_error):
+            here = Path(directory)
+            if here == root / "cache":
+                found += [Path(d, n) for d, _, ns in os.walk(here) for n in ns]
+                dirs.clear()
+                continue
+            for name in [d for d in dirs if "@" in d]:
+                found.append(here / name)
+                dirs.remove(name)
     else:
-        units = extra_units(root, depth)
-    used = sum(size for _, _, size in units)
-    if used <= high * GIB:
+        found = [root]
+        for _ in range(int(kind.split(":")[1])):
+            found = [c for d in found if d.is_dir() and not d.is_symlink() for c in d.iterdir()
+                     if not c.name.startswith((".", "__"))]
+    return [(path, *measure(path)) for path in found if path.lstat()]
+
+
+def extra_plan(root, kind, high, low, pending=False):
+    """Return (path, bytes freed) units to remove, oldest access first. Empty at or under high, unless pending."""
+    units = extra_units(root, kind)
+    used = sum(unit[2] for unit in units)
+    if used <= high * GIB and not pending:
         return []
     plan = []
-    for _, path, size in sorted(units, key=lambda unit: unit[:2]):
+    for path, atime, _, freed in sorted(units, key=lambda unit: (unit[1], str(unit[0]))):
         if used < low * GIB:
             break
-        plan.append((path, size))
-        used -= size
+        plan.append((path, freed))
+        used -= freed
     return plan
+
+
+def remove_unit(path):
+    if path.is_dir() and not path.is_symlink():
+        # Go extracts modules read-only.
+        for directory, dirs, _ in os.walk(path):
+            for name in dirs:
+                os.chmod(Path(directory, name), 0o755)
+        os.chmod(path, 0o755)
+        shutil.rmtree(path)
+    else:
+        path.unlink()
 
 
 def prune_extra(dry_run=False):
     # The same exclusive lock as the Go cache prune, so no cache wrapper runs while entries are removed.
     with prune_lock(STATE / "prune.state"):
+        if workers_active():
+            print("A runner job is active: the other caches are left alone until the next run.", flush=True)
+            return
         removed = 0
-        for name, pattern, depth, high, low in EXTRA_CACHES:
-            for root in sorted(Path(match) for match in glob.glob(pattern)):
+        for name, patterns, kind, high, low in EXTRA_CACHES:
+            # A prune interrupted above the high mark finishes toward the low mark on the next run.
+            marker = STATE / f"extra-{name}.state"
+            if not marker.exists() and not dry_run:
+                marker.write_bytes(b"0")
+            pending = marker.exists() and marker.read_bytes() == b"1"
+            for root in sorted({Path(m) for pattern in patterns for m in glob.glob(pattern)}):
                 if not root.is_dir():
                     continue
-                for path, size in extra_plan(root, depth, high, low):
+                plan = extra_plan(root, kind, high, low, pending)
+                if plan and not dry_run:
+                    marker.write_bytes(b"1")
+                for path, size in plan:
                     print(f"{'Would remove' if dry_run else 'Removing'} {name} {path} ({size / GIB:.2f} GiB)", flush=True)
                     if not dry_run:
-                        if path.is_dir() and not path.is_symlink():
-                            shutil.rmtree(path)
-                        else:
-                            path.unlink()
+                        if workers_active():
+                            print("A runner job started: stopping.", flush=True)
+                            return
+                        remove_unit(path)
                     removed += size
+            if not dry_run:
+                marker.write_bytes(b"0")
         print(f"{'Would free' if dry_run else 'Freed'} {removed / GIB:.2f} GiB from the other caches.", flush=True)
         if removed and not dry_run:
             trim_root()

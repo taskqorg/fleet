@@ -41,37 +41,88 @@ class CacheTest(unittest.TestCase):
         os.utime(path, (access_time, 100))
         return path
 
-    def test_extra_caches_remove_oldest_units_above_high_until_below_low(self):
-        for depth, root_name in ((0, "gomod"), (1, "ms-playwright"), (2, "_tool")):
-            root = self.root / root_name
-            parts = ["f", "g", "h"][:depth]
-            for i in range(1, 6):  # 5 units of 8 "GiB" = 40; high 30, low 20
-                path = root.joinpath(*[f"u{i}" if n == 0 else p for n, p in enumerate(parts)]) if depth else root
-                unit = path / "data" if depth else root / f"u{i}"
-                unit.parent.mkdir(parents=True, exist_ok=True)
-                unit.write_bytes(b"x" * (8 * cache.GIB))
-                os.utime(unit, (100 + i, 100))
-            plan = cache.extra_plan(root, depth, 30, 20)
-            self.assertEqual([p.name for p, _ in plan][:2] if depth == 0 else len(plan), ["u1", "u2"] if depth == 0 else 3 if depth == 2 else 3)
-            self.assertEqual(cache.extra_plan(root, depth, 40, 20), [])
+    def blob(self, path, access_time, units=8):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * (units * cache.GIB))
+        os.utime(path, (access_time, 100))
+        return path
 
-    def test_prune_extra_dry_run_removes_nothing_and_real_run_trims(self):
-        root = self.root / "gomod"
-        root.mkdir()
-        files = []
+    def run_extra(self, caches, dry_run=False, active=False):
+        with patch.object(cache, "EXTRA_CACHES", caches), patch.object(cache, "workers_active", return_value=active):
+            cache.prune_extra(dry_run=dry_run)
+
+    def test_extra_plan_per_cache_kind(self):
+        # 5 units of 8 against high 30, low 20: the three oldest go (40 -> 16).
+        tool = self.root / "_tool"
         for i in range(1, 6):
-            path = root / f"u{i}"
-            path.write_bytes(b"x" * (8 * cache.GIB))
-            os.utime(path, (100 + i, 100))
-            files.append(path)
-        with patch.object(cache, "EXTRA_CACHES", (("gomod", str(root), 0, 30, 20),)):
-            cache.prune_extra(dry_run=True)
-            self.assertTrue(all(p.exists() for p in files))
-            self.trim.assert_not_called()
-            self.trim.side_effect = None
-            cache.prune_extra()
-        self.assertEqual([p.exists() for p in files], [False, False, False, True, True])
+            self.blob(tool / f"node/v{i}/bin", 100 + i)
+        pw = self.root / "ms-playwright"
+        for i in range(1, 6):
+            self.blob(pw / f"chromium-{i}/chrome", 100 + i)
+        self.blob(pw / ".links/old", 1)  # the registry is never a unit
+        mod = self.root / "gomod"
+        for i in range(1, 6):
+            self.blob(mod / f"example.com/m{i}@v1.0.0/a.go", 100 + i)
+        self.blob(mod / "cache/download/x.zip", 50, units=1)
+        pnpm = self.root / "pnpm"
+        for i in range(1, 6):
+            self.blob(pnpm / f"f{i}", 100 + i)
+        for root, kind, first in ((tool, "dir:2", "v1"), (pw, "dir:1", "chromium-1"), (mod, "gomod", "x.zip"), (pnpm, "file", "f1")):
+            plan = cache.extra_plan(root, kind, 30, 20)
+            self.assertEqual(plan[0][0].name, first, kind)
+            self.assertNotIn(".links", [p.name for p, _ in plan], kind)
+            self.assertEqual(cache.extra_plan(root, kind, 60, 20), [], kind)
+        # A module is removed whole, never file by file.
+        names = {p.name for p, _ in cache.extra_plan(mod, "gomod", 30, 20)}
+        self.assertTrue(all(n == "x.zip" or "@" in n for n in names))
+
+    def test_hard_linked_store_files_count_once_and_free_nothing(self):
+        store = self.root / "pnpm"
+        linked = self.blob(store / "linked", 100)
+        os.link(linked, self.root / "node_modules_copy")
+        self.blob(store / "single", 200)
+        units = {p.name: (used, freed) for p, _, used, freed in cache.extra_units(store, "file")}
+        self.assertEqual(units["linked"][0], units["single"][0])
+        self.assertEqual(units["linked"][1], 0)
+        # Occupying 16 against high 12: counted although the linked file would free nothing.
+        self.assertNotEqual(cache.extra_plan(store, "file", 12, 6), [])
+
+    def test_prune_extra_dry_run_then_real_run_and_read_only_modules(self):
+        mod = self.root / "gomod"
+        for i in range(1, 6):
+            self.blob(mod / f"m{i}@v1/a.go", 100 + i)
+            (mod / f"m{i}@v1/a.go").chmod(0o444)
+            (mod / f"m{i}@v1").chmod(0o555)
+        caches = (("gomod", (str(mod),), "gomod", 30, 20),)
+        self.run_extra(caches, dry_run=True)
+        self.assertEqual(len(list(mod.iterdir())), 5)
+        self.trim.assert_not_called()
+        self.trim.side_effect = None
+        self.run_extra(caches)
+        self.assertEqual(sorted(p.name for p in mod.iterdir()), ["m4@v1", "m5@v1"])
         self.trim.assert_called_once()
+        for p in mod.iterdir():
+            p.chmod(0o755)
+
+    def test_interrupted_extra_prune_finishes_toward_low(self):
+        store = self.root / "pnpm"
+        for i in range(1, 4):
+            self.blob(store / f"f{i}", 100 + i)  # 24: under high 30, above low 20
+        caches = (("pnpm", (str(store),), "file", 30, 20),)
+        self.trim.side_effect = None
+        self.run_extra(caches)
+        self.assertEqual(len(list(store.iterdir())), 3)
+        (cache.STATE / "extra-pnpm.state").write_bytes(b"1")
+        self.run_extra(caches)
+        self.assertEqual(len(list(store.iterdir())), 2)
+        self.assertEqual((cache.STATE / "extra-pnpm.state").read_bytes(), b"0")
+
+    def test_extra_prune_waits_while_a_job_runs(self):
+        store = self.root / "pnpm"
+        for i in range(1, 6):
+            self.blob(store / f"f{i}", 100 + i)
+        self.run_extra((("pnpm", (str(store),), "file", 30, 20),), active=True)
+        self.assertEqual(len(list(store.iterdir())), 5)
 
     def test_prune_empty_and_under_cap(self):
         cache.prune()

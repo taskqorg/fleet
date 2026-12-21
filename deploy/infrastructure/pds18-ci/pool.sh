@@ -99,6 +99,10 @@ if [ ! -s "$state/prune.state" ]; then
   printf '0' > "$state/prune.state"
   sync "$state/prune.state"
 fi
+# Reserved retry state for the other caches' prune, as for the Go cache.
+for name in tool pnpm gomod playwright; do
+  [ -s "$state/extra-$name.state" ] || { printf '0' > "$state/extra-$name.state"; sync "$state/extra-$name.state"; }
+done
 # The stopped slot cgroups are empty, so leases left by killed commands are stale.
 find "$state/leases" -mindepth 1 -maxdepth 1 -type f -delete
 
