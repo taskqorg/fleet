@@ -252,3 +252,100 @@ func TestPublishingRequestMigrationOnProductionSizedAuditLog(t *testing.T) {
 		t.Errorf("migration needs %s, over the 20 s startup statement limit", took)
 	}
 }
+
+// questions_list over the production shape behind its per-question reads (P-4078 after #2434, 504 at 21 s): 612
+// acceptance questions on tasks naming their result artifacts among 190k artifacts (half outside tasks), and 1.9k
+// answered questions with reply wakes, messages and queued messages. In production the acceptance read took 16 s and
+// the answer receipts 46 s under RLS: an expression of the question row in a join condition is not leakproof, and the
+// artifact condition matched every stored task-less artifact, so each scanned its table once per question.
+func TestQuestionsListReadsAtProductionShape(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	projects := `(ARRAY['hello-world','specq','hello-world'])[1 + i % 3]`
+	lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state)
+		SELECT 'ps-task-' || i, `+projects+`, 'Invented', 'completed' FROM generate_series(1, 600) i`)
+	lifecycleSQL(t, e, `INSERT INTO session (id, project_id, task_id)
+		SELECT 'ps-sess-' || i, `+projects+`, 'ps-task-' || i FROM generate_series(1, 600) i`)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, task_id, kind, state)
+		SELECT 'ps-exec-' || i, `+projects+`, 'ps-task-' || i, 'agent_run', 'succeeded' FROM generate_series(1, 600) i`)
+	// Bulk seed without the per-row code and change triggers (minutes for 190k rows); the reads under test use none.
+	lifecycleSQL(t, e, `ALTER TABLE artifact DISABLE TRIGGER USER`)
+	lifecycleSQL(t, e, `INSERT INTO artifact (id, project_id, execution_id, task_id, name, scope, state, role, content_hash, media_type, size, summary)
+		SELECT 'ps-art-' || i, `+projects+`,
+		 CASE WHEN i % 2 = 0 THEN 'ps-exec-' || (1 + i % 600) END, CASE WHEN i % 2 = 0 THEN 'ps-task-' || (1 + i % 600) END,
+		 'result.txt', 'prod', CASE WHEN i % 10 = 0 THEN 'deleted' ELSE 'stored' END, 'original', md5(i::text), 'text/plain', 1,
+		 CASE WHEN i % 7 = 0 THEN 'Invented summary' ELSE '' END
+		FROM generate_series(1, 190000) i`)
+	lifecycleSQL(t, e, `ALTER TABLE artifact ENABLE TRIGGER USER`)
+	// Each acceptance question names ten artifacts; for odd i they belong to its task and run.
+	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, kind, state, text, asked_by, addressed_to, task_id, execution_id, data, options)
+		SELECT 'ps-acc-' || i, `+projects+`, 'acceptance', (CASE WHEN i % 2 = 0 THEN 'answered' ELSE 'withdrawn' END)::question_state,
+		 'Invented', 'fleet', 'owner@trial.test', 'ps-task-' || i, 'ps-exec-' || i,
+		 jsonb_build_object('artifactIds', (SELECT jsonb_agg('ps-art-' || (i - 1 + 600 * k)) FROM generate_series(0, 9) k)),
+		 '["Accept","Rework"]'
+		FROM generate_series(1, 600) i`)
+	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, kind, state, text, asked_by, addressed_to, task_id, data, options)
+		SELECT 'ps-plain-' || i, 'hello-world', 'operator_decision', (CASE WHEN i <= 1600 THEN 'answered' ELSE 'withdrawn' END)::question_state,
+		 'Invented', 'fleet', 'owner@trial.test', CASE WHEN i % 2 = 0 THEN 'ps-task-' || (1 + i % 600) END, '{}', '["Yes"]'
+		FROM generate_series(1, 4000) i`)
+	lifecycleSQL(t, e, `INSERT INTO task_wake (id, kind, source_id, task_id, project_id, disposition)
+		SELECT CASE WHEN i <= 1600 THEN 'reply:ps-plain-' || i ELSE 'task:ps-wake-' || i END, CASE WHEN i <= 1600 THEN 'reply' ELSE 'task' END,
+		 'ps-wake-' || i, 'ps-task-' || (1 + i % 600), 'hello-world', 'decision recorded'
+		FROM generate_series(1, 16000) i`)
+	lifecycleSQL(t, e, `INSERT INTO message (id, project_id, session_id, request_id, source, text)
+		SELECT 'ps-msg-' || i, 'hello-world', 'ps-sess-' || (1 + i % 600),
+		 CASE WHEN i % 5 = 0 THEN 'reply:ps-plain-' || (i / 5) ELSE 'ps-req-' || i END, CASE WHEN i % 5 = 0 THEN 'wake' ELSE 'owner' END, 'Invented'
+		FROM generate_series(1, 22000) i`)
+	lifecycleSQL(t, e, `INSERT INTO queued_message (id, project_id, session_id, request_id, source, text, state, sent_by)
+		SELECT 'ps-qm-' || i, 'hello-world', 'ps-sess-' || (1 + i % 600),
+		 CASE WHEN i % 3 = 0 THEN 'reply:ps-plain-' || (i / 3) ELSE 'ps-req-q-' || i END, CASE WHEN i % 3 = 0 THEN 'wake' ELSE 'owner' END,
+		 'Invented', 'sent', 'owner@trial.test'
+		FROM generate_series(1, 6000) i`)
+	lifecycleSQL(t, e, `ANALYZE`)
+
+	var all contract.QuestionsListReply
+	start := time.Now()
+	e.opInto(t, "questions_list", map[string]any{}, e.ownerHeaders(), &all)
+	took := time.Since(start)
+	summaries, delivered := 0, 0
+	for _, q := range all.Questions {
+		if q.Acceptance != nil && deref(q.Acceptance.Summary) == "Invented summary" {
+			summaries++
+		}
+		if q.AnswerDelivery != nil {
+			delivered++
+		}
+	}
+	t.Logf("questions_list over %d questions: %s; %d acceptance summaries, %d answer receipts", len(all.Questions), took, summaries, delivered)
+	if len(all.Questions) != 4600 || summaries == 0 || delivered == 0 {
+		t.Fatalf("seeded reads are not exercised: %d questions, %d summaries, %d receipts", len(all.Questions), summaries, delivered)
+	}
+	if took > 2*time.Second {
+		t.Errorf("one questions_list over the production-shaped history took %s", took)
+	}
+	// The plans as the app runs them, under RLS: every per-question read goes through an index.
+	var explained contract.DbExplainReply
+	e.opInto(t, "db_explain", map[string]any{"view": "questions_list"}, e.ownerHeaders(), &explained)
+	checked := 0
+	for _, st := range explained.Statements {
+		if !strings.Contains(st.Sql, "name: TaskAcceptanceContext ") && !strings.Contains(st.Sql, "name: QuestionAnswerReceipts ") {
+			continue
+		}
+		checked++
+		if st.Error != nil {
+			t.Fatalf("%s", *st.Error)
+		}
+		// The acceptance read starts from the artifacts the question names (production planned the task and
+		// execution conditions instead: a bitmap of every stored task-less artifact per question).
+		if strings.Contains(st.Sql, "name: TaskAcceptanceContext ") && !strings.Contains(st.Plan, "Index Cond: (legacy_id = ANY ") {
+			t.Errorf("the acceptance read does not look artifacts up by the question's artifactIds:\n%s", st.Plan)
+		}
+		for _, bad := range []string{"Seq Scan on artifact", "artifact_state", "Index Cond: (task_id IS NULL)", "Seq Scan on task_wake", "Seq Scan on message", "Seq Scan on queued_message"} {
+			if strings.Contains(st.Plan, bad) {
+				t.Errorf("plan reads %q per question:\n%s", bad, st.Plan)
+			}
+		}
+	}
+	if checked != 2 {
+		t.Fatalf("explained %d of the acceptance and receipt reads", checked)
+	}
+}

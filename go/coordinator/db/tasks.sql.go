@@ -112,9 +112,13 @@ SELECT qu.id, t.code AS task_code,
 FROM question qu
 LEFT JOIN task t ON t.id=qu.task_id AND t.tombstoned_at IS NULL
 LEFT JOIN execution e ON e.id=qu.execution_id AND e.task_id=qu.task_id
+CROSS JOIN LATERAL (
+ SELECT ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(qu.data->'artifactIds')='array' THEN qu.data->'artifactIds' ELSE '[]'::jsonb END))::text[] AS ids
+) listed
 LEFT JOIN LATERAL (
  SELECT a.summary FROM artifact a
- WHERE a.state='stored' AND a.role='original' AND a.tombstoned_at IS NULL AND a.summary <> ''
+ WHERE (a.id=ANY(listed.ids) OR a.legacy_id=ANY(listed.ids))
+ AND a.state='stored' AND a.role='original' AND a.tombstoned_at IS NULL AND a.summary <> ''
  AND ((qu.execution_id IS NULL AND a.task_id=qu.task_id)
       OR ((a.execution_id=qu.execution_id OR (e.kind='pipeline_run' AND a.id=e.data->'canonicalResult'->'artifact'->>'artifactId'))
           AND (a.task_id IS NULL OR a.task_id=qu.task_id)))
@@ -135,6 +139,10 @@ type TaskAcceptanceContextRow struct {
 }
 
 // Read context by visible question ID. Use the offered execution and artifacts even when later work exists.
+// The artifact read starts from the question's own artifactIds (primary and legacy id indexes): the task/execution
+// conditions alone let the planner bitmap-scan every stored and task-less artifact once per question (P-4078: 16 s on
+// 612 acceptance questions and 190k artifacts under RLS). artifactIds is a JSON array of ids (every writer); another shape
+// names no artifact.
 func (q *Queries) TaskAcceptanceContext(ctx context.Context, ids []string) ([]TaskAcceptanceContextRow, error) {
 	rows, err := q.db.Query(ctx, taskAcceptanceContext, ids)
 	if err != nil {
