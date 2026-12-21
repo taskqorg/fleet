@@ -507,9 +507,7 @@ export function Live(props: { wall: boolean }) {
       if (scroller) scroller.scrollTop = scroll;
       if (opener) opener.focus({preventScroll: true});
       else if (key?.startsWith('/tasks/')) {
-        // The opened task may have left In work and emptied the list: fall back to the first control of the page body.
-        const inWork = view.querySelector<HTMLElement>('.live-main .live-open')
-          ?? view.querySelector<HTMLElement>('.live-cols a[href], .live-cols button:not([disabled])');
+        const inWork = view.querySelector<HTMLElement>('.live-main .live-open');
         inWork?.scrollIntoView({block: 'nearest'});
         inWork?.focus({preventScroll: true});
       }
@@ -588,7 +586,8 @@ export function Live(props: { wall: boolean }) {
         }} />
       <div class="live-cols">
         <div class="live-main">
-          <Show when={work().length || liveTasks.error || (!props.wall && recovery.state().value.open)}>
+          {/* A return from a task keeps the section, so the In work link exists when the opened row is gone. */}
+          <Show when={work().length || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/')))}>
             <section aria-label="In work">
               {head('In work', liveTasks.data ? work().length : undefined, '/tasks')}
               <Show when={!props.wall}>
