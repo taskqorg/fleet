@@ -1717,12 +1717,9 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 		}
 		activeOwner = ok
 	}
-	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
+	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
 		ID: p.ID, Phase: phase, ClearQuestion: !keepAnswered, WakeOwner: wakeOwner && activeOwner, AnswerReceived: wakeOwner && activeOwner,
-	}); err != nil || !keepAnswered {
-		return err
-	}
-	return markAnsweredDeadlineCard(q, p.ID)
+	})
 }
 
 // Expire a delivered choice in place by withdrawing its card. Telegram

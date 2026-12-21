@@ -114,7 +114,7 @@ UPDATE problem SET
          ELSE sqlc.narg(data)::jsonb
        END,
        '{criticalRiseSeq}', to_jsonb(coalesce((data->>'criticalRiseSeq')::int, 0) + 1), true)
-     - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung', 'answeredDeadline']
+     - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
    WHEN @data_only_when_snoozed::bool AND phase <> 'snoozed' THEN data
    WHEN sqlc.narg(data)::jsonb IS NULL THEN data
    ELSE
@@ -128,8 +128,8 @@ UPDATE problem SET
          WHEN data ? sqlc.narg(preserve_data_key)::text
            THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
          ELSE sqlc.narg(data)::jsonb END
-     ) - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung', 'answeredDeadline']
-     || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung', 'answeredDeadline', data->'answeredDeadline'))
+     ) - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+     || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung'))
      || CASE WHEN data ? 'criticalRiseSeq' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRiseSeq')
        THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq')
        ELSE '{}'::jsonb END
@@ -148,8 +148,8 @@ WHERE problem.id = @id AND problem.state = 'open';
 -- name: ProblemMissed :exec
 UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text),
  data = CASE WHEN sqlc.narg(data)::jsonb IS NULL THEN data
-   ELSE (CASE WHEN state = 'open' THEN sqlc.narg(data)::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung', 'answeredDeadline']
-           || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung', 'answeredDeadline', data->'answeredDeadline'))
+   ELSE (CASE WHEN state = 'open' THEN sqlc.narg(data)::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+           || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung'))
          ELSE sqlc.narg(data)::jsonb END)
      || CASE WHEN data ? 'criticalRiseSeq' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRiseSeq')
           THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq') ELSE '{}'::jsonb END
@@ -157,8 +157,8 @@ UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text),
           THEN jsonb_build_object('readerMovedAt', data->'readerMovedAt') ELSE '{}'::jsonb END
    END
 WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text
- OR CASE WHEN state = 'open' THEN data - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung', 'answeredDeadline']
-           <> sqlc.narg(data)::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung', 'answeredDeadline']
+ OR CASE WHEN state = 'open' THEN data - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+           <> sqlc.narg(data)::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
          ELSE data <> sqlc.narg(data)::jsonb END);
 
 -- name: ProblemsClose :many
@@ -706,7 +706,6 @@ WHERE b.tombstoned_at IS NULL ORDER BY b.id;
 
 -- name: BotBreakerPause :exec
 UPDATE bot SET paused = @paused, paused_at = CASE WHEN @paused THEN now() ELSE paused_at END,
- resumed_at = CASE WHEN NOT @paused THEN now() ELSE resumed_at END,
  paused_by = CASE WHEN @paused THEN 'fleet:burst' ELSE paused_by END WHERE id = @id;
 
 -- name: BotFailedSessions :many
@@ -892,16 +891,13 @@ SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b
 WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
 ORDER BY b.id;
 
--- name: ProblemSetAnsweredDeadline :exec
--- Records what the owner's answer to the deadline card was given on (T-FLT-1222).
-UPDATE problem SET data = data || jsonb_build_object('answeredDeadline', @snapshot::jsonb) WHERE id = @id;
-
--- name: ProblemAnsweredDeadline :one
--- The recorded snapshot of a Problem whose linked owner card is answered; empty when none was recorded yet.
-SELECT coalesce((p.data->'answeredDeadline')::text, '')::text AS snapshot,
- (p.phase_at > coalesce(qu.answered_at, p.phase_at) + interval '1 minute')::bool AS moved FROM problem p
-JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' WHERE p.id = @id;
-
--- name: BotResumeMarks :many
--- Each live bot with its last resume, so an unpause or a new bot reads as a changed actor.
-SELECT (id || '@' || coalesce(resumed_at::text, ''))::text FROM bot WHERE id = ANY(@ids::text[]) AND tombstoned_at IS NULL;
+-- name: ProblemAnsweredCardHolds :one
+-- True while the Problem's linked owner card is answered and nothing happened after the answer (T-FLT-1222): the
+-- phase did not move, and none of the given live actors appeared or was unpaused after answered_at.
+SELECT (p.phase_at <= qu.answered_at AND NOT EXISTS (
+  SELECT 1 FROM bot b WHERE b.id = ANY(@actors::text[]) AND b.tombstoned_at IS NULL AND NOT b.paused
+   AND (b.resumed_at > qu.answered_at
+    OR (SELECT min(r.created_at) FROM bot_revision r WHERE r.bot_id = b.id) > qu.answered_at)
+))::bool
+FROM problem p JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' AND qu.answered_at IS NOT NULL
+WHERE p.id = @id;

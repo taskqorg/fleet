@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"slices"
 	"time"
 
 	"fleet/coordinator/db"
@@ -206,76 +204,29 @@ func limitClockStart(progress time.Time) time.Time {
 	return progress
 }
 
-// answeredDeadlineSnapshot: what the owner's answer to a deadline card was given on. Evidence is the Problem's cause,
-// phase and note; Actors lists the Problems duty bot and the project's unpaused PM bots, each with its last resume.
-type answeredDeadlineSnapshot struct {
-	Evidence string   `json:"evidence"`
-	Actors   []string `json:"actors"`
-}
-
-func currentAnsweredDeadline(q *Request, p db.Problem) (answeredDeadlineSnapshot, error) {
-	ids := []string{}
+// answeredDeadlineCardHolds: the Problem's owner card is answered and its link stands, so the deadline does not ask
+// again. Only evidence after the answer (the phase moved) or an actor that appeared or was unpaused after it ends the
+// hold; losing a bot never does. Every comparison is a timestamp against the card's answered_at.
+func answeredDeadlineCardHolds(q *Request, p db.Problem) (bool, error) {
+	actors := []string{}
 	duty, err := newProblemOwner(q, deref(p.ProjectID))
 	if err != nil {
-		return answeredDeadlineSnapshot{}, err
+		return false, err
 	}
 	if duty != nil {
-		ids = append(ids, *duty)
+		actors = append(actors, *duty)
 	}
 	// The ladder reaches PM bots only for a project Problem that is not task recovery (nextProblemActor).
 	if p.ProjectID != nil && p.Source != "task-recovery" {
 		pms, err := q.db().ProjectPMBots(q.ctx(), *p.ProjectID)
 		if err != nil {
-			return answeredDeadlineSnapshot{}, err
+			return false, err
 		}
-		ids = append(ids, pms...)
+		actors = append(actors, pms...)
 	}
-	actors, err := q.db().BotResumeMarks(q.ctx(), ids)
-	if err != nil {
-		return answeredDeadlineSnapshot{}, err
-	}
-	slices.Sort(actors)
-	return answeredDeadlineSnapshot{Evidence: fmt.Sprintf("%q|%q|%q", p.Cause, p.Phase, p.Note), Actors: actors}, nil
-}
-
-// markAnsweredDeadlineCard records that snapshot on the Problem once its card is answered and the link stays.
-func markAnsweredDeadlineCard(q *Request, id string) error {
-	p, err := q.db().ProblemLock(q.ctx(), id)
-	if err != nil {
-		return err
-	}
-	snap, err := currentAnsweredDeadline(q, p)
-	if err != nil {
-		return err
-	}
-	return q.db().ProblemSetAnsweredDeadline(q.ctx(), db.ProblemSetAnsweredDeadlineParams{ID: id, Snapshot: jsonBytes(snap)})
-}
-
-// answeredDeadlineCardHolds: the Problem's answered owner card still stands, so the deadline does not ask again
-// until its evidence changes or an actor appears or resumes that the answer did not know. Losing a bot keeps the hold.
-// A card answered before the snapshot existed is stamped now and held.
-func answeredDeadlineCardHolds(q *Request, p db.Problem) (bool, error) {
-	raw, err := q.db().ProblemAnsweredDeadline(q.ctx(), p.ID)
+	held, err := q.db().ProblemAnsweredCardHolds(q.ctx(), db.ProblemAnsweredCardHoldsParams{ID: p.ID, Actors: actors})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil {
-		return false, err
-	}
-	if raw.Snapshot == "" {
-		// A legacy card: held while the phase has not moved since the answer; a moved phase is new evidence.
-		if raw.Moved {
-			return false, nil
-		}
-		return true, markAnsweredDeadlineCard(q, p.ID)
-	}
-	var was answeredDeadlineSnapshot
-	if err := json.Unmarshal([]byte(raw.Snapshot), &was); err != nil {
-		return false, nil
-	}
-	now, err := currentAnsweredDeadline(q, p)
-	if err != nil || now.Evidence != was.Evidence {
-		return false, err
-	}
-	return !slices.ContainsFunc(now.Actors, func(a string) bool { return !slices.Contains(was.Actors, a) }), nil
+	return held, err
 }
