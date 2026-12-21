@@ -83,6 +83,10 @@ export async function checkLiveIndices(page: Page, origin: string) {
       return rows.length > 0 && rows.every(row => head.every((label, i) => !!row[i] && Math.abs(center(label) - center(row[i])) < 1));
     });
     assert.ok(columns, 'shared project captions align with their values in every project row');
+    // Beside open navigation (1176 CSS px) the side column keeps its minimum, so Projects keeps the shared header.
+    await page.setViewportSize({width: 1176, height: 506});
+    assert.ok(await page.locator('.live-project-head').isVisible(), 'shared project header stays at 1176 px with navigation');
+    await page.setViewportSize({width: 1440, height: 900});
     await page.getByRole('button', {name: '7 d', exact: true}).click();
     const expectedEnd = await page.evaluate(end => new Intl.DateTimeFormat('en', {month: 'short', day: 'numeric'}).format(new Date(end)), liveIndicesReplay.to);
     assert.deepEqual(await page.locator('.li-cards .li-dates span:last-child').allTextContents(), [expectedEnd, expectedEnd, expectedEnd]);
