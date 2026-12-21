@@ -20,8 +20,7 @@ The default backend renders on the host, with no VM, no container, no OCI base i
 
 **Repeatable pixels.** Before every job the verifier refuses, with `Host renderer pin mismatch: <what> is <actual>, the release pins <expected>` (a `RendererUnavailable`: the probe fails, `status.json` carries the reason and the check asks for action), when any of these differs:
 
-- Payload integrity: Chromium and Playwright are recomputed file by file (sha256, mode, links; the updater's own `.fleet-checksums` format) and must equal the record the updater wrote at install, so a changed Playwright module or Chromium file under an unchanged version is refused before anything from it runs.  The check runs again on every job and is never cached. `/usr/bin/node` must be byte-identical to the pinned release Node recorded in `tools/node/<pin sha256>/.fleet-checksums`, so a same-version replacement is refused.
-- Chromium: the pinned directory is absent, or `chrome-headless-shell --version` is not the pinned version.
+- Chromium: the pinned release directory (`tools/chromium/<pinned sha256>/`) is absent, or `chrome-headless-shell --version` is not the pinned version.
 - Playwright: the pinned directory is absent, or its `package.json` version differs from the pin.
 - Node: `/usr/bin/node --version` differs from the node pin of the release. The host therefore needs Node exactly at the release pin; a release that moves the node pin needs the host's Node moved first.
 - Toolchain: `/opt/fleet-design-host/runtime.json` `lockSha256` differs from the signed `pnpm-lock.yaml`.
@@ -44,7 +43,7 @@ The runtime evidence keeps the same keys as every backend. On the host backend `
 
 **Memory.** The render job lives in the service cgroup, `MemoryMax=2G`. Measured on Ubuntu 24.04, sampling the process tree of one `bwrap` every 25 ms: the production build of the release app peaked at 719 MiB summed RSS (673 MiB PSS); a four-frame render of a static page peaked at 517 MiB (307 MiB PSS). The scratch tmpfs adds at most 388 MiB and the controller about 150 MiB, so the worst case stays under 1.3 GiB. The render of the real app with the protected fixtures on PDS18 is not measured here: take it from `memory.peak` of the unit after the first signed capture.
 
-**Scope: capture.** The host backend serves the probe and the parity flow. The signed designer capture socket (`fleet-design-capture.socket`) still activates the VM broker, and the designer CLI keeps the local sandbox. By owner decision (Q-FLT-2034) the host capture service is its own task, created by the master; the acceptance "one signed capture pass" moves to that task, and the VM and the capture socket stay in place and qualified until that task passes a signed capture on the host.
+**Scope.** The host backend serves the probe and the parity flow. Signed designer capture on the host is T-FLT-1210 (owner decision Q-FLT-2034): the capture socket (`fleet-design-capture.socket`), the VM and the designer CLI (`designerRuntime`, local OCI sandbox) stay as they are until it passes a signed capture on the host. Byte-level integrity of the tool payloads (per-file checksums) is a follow-up; the pins checked here are the reported versions and the pinned release path.
 
 **Check on a host.**
 
