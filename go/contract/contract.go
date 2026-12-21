@@ -218,6 +218,12 @@ func HostDiskLow(free, total *float64) bool {
 	return ok && free != nil && *free >= 0 && *free <= *total && *free < floor
 }
 
+// HostDiskReclaim: free space below twice the refusal floor, where the executor sweeps before placement refuses.
+func HostDiskReclaim(free, total *float64) bool {
+	floor, ok := HostDiskFloor(total)
+	return ok && free != nil && *free >= 0 && *free <= *total && *free < 2*floor
+}
+
 // StartNeeds: what a start or input asks of the executor that runs it.
 type StartNeeds struct {
 	ReviewBundle            bool // an immutable Git bundle for an unpublished recovery review

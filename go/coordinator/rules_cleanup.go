@@ -41,7 +41,12 @@ var diskGrowthKeys = append(append([]string{}, diskKeys...), "other")
 // diskGrowthFinding: the host's watched bytes (Fleet's categories plus "other") grew past both limits over the window.
 func diskGrowthFinding(host string, evidence contract.DiskGrowthEvidence) (contract.Finding, bool) {
 	var before, current float64
+	_, hadBefore := evidence.Baseline.Values["other"]
+	_, hasNow := evidence.Current.Values["other"]
 	for _, k := range diskGrowthKeys {
+		if k == "other" && !(hadBefore && hasNow) {
+			continue // an unreadable or older sample is unknown, not zero
+		}
 		before += evidence.Baseline.Values[k]
 		current += evidence.Current.Values[k]
 	}

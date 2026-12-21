@@ -231,11 +231,13 @@ The levels derive from the placement refusal floor, `contract.HostDiskFloor` (th
 | Level | Available bytes | Projected time to placement refusal |
 |---|---|---|
 | Warning | Below twice the floor | At or below 24 hours |
-| Critical, "placement refused for disk" | Below the floor (`contract.HostDiskLow`) | At or below 1 hour |
+| Critical, "placement refused for disk" | At or below the floor (`contract.HostDiskLow` refuses below it) | At or below 1 hour |
 
 The forecast divides the bytes above the floor by a positive burn rate; zero means the host is already refused. Either condition triggers the level; critical wins. The settings are `FLEET_RULE_DISK_CAPACITY_WARN_HOURS` and `FLEET_RULE_DISK_CAPACITY_CRITICAL_HOURS`.
 
-A Problem opens only when self-healing failed. The executor's heartbeat carries `fleet.disk.urgent_sweep_at` while the urgent sweep has run in the current low-space episode. A reading below the floor without it opens nothing; a volume the sweep restored opens nothing.
+A Problem opens only when self-healing failed. The executor runs its urgent sweep when free space falls below twice the floor, and its heartbeat carries `fleet.disk.urgent_sweep_at` once that sweep has finished in the current episode. A reading without it opens nothing, and a volume the sweep restored above twice the floor opens nothing. A forecast alone, with free space above twice the floor, shows on the host reading but opens a Problem only once the episode starts. Critical applies at the floor or below it.
+
+`fleet.disk.other` is reported only when every measured root is on the data volume, and `disk-growth` counts it only when both compared readings have it.
 
 One rule finding opens a bot-owned `problem:host:<id>:disk-capacity` problem. Its text and evidence reflect the observations behind the finding. Missing telemetry or a missing rate preserves an open problem with the forecast marked unavailable until the rule confirms recovery. Recovery uses the normal consecutive clean passes, and inactive hosts leave the rule’s scope.
 

@@ -41,7 +41,7 @@ func diskLevel(free float64, total *float64) *contract.HostDiskCapacityLevel {
 	switch {
 	case !ok:
 		return nil
-	case contract.HostDiskLow(&free, total):
+	case free <= floor:
 		return ptr(contract.HostDiskCapacityLevelFailure)
 	case free < 2*floor:
 		return ptr(contract.HostDiskCapacityLevelWarning)
@@ -109,7 +109,7 @@ func diskCapacityByHost(rows []diskHeartbeat, now int64) (map[string]contract.Ho
 					}
 				}
 			}
-			if reading.RefusalFloorBytes != nil && current.Free < *reading.RefusalFloorBytes {
+			if reading.RefusalFloorBytes != nil && current.Free <= *reading.RefusalFloorBytes {
 				reading.HoursToRefusal = ptr(0.0)
 			}
 			if f, ok := diskCapacityFinding(&reading, current, baseline); ok {
@@ -121,8 +121,8 @@ func diskCapacityByHost(rows []diskHeartbeat, now int64) (map[string]contract.Ho
 	return readings, findings
 }
 
-// diskCapacityFinding sets the reading's level and returns the finding that opens a Problem. Below the refusal floor
-// the Problem waits for the evidence that the urgent sweep ran and the volume is still low; a recovered volume opens none.
+// diskCapacityFinding sets the reading's level and returns the finding that opens a Problem. The Problem waits for the
+// evidence that the urgent sweep finished and the level still holds; a recovered volume opens none.
 func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHeartbeat) (contract.Finding, bool) {
 	title := "Disk space running low"
 	level := diskLevel(current.Free, r.TotalBytes)
@@ -138,15 +138,15 @@ func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHea
 		return contract.Finding{}, false
 	}
 	r.Warning = level
-	refused := r.RefusalFloorBytes != nil && current.Free < *r.RefusalFloorBytes
+	refused := r.RefusalFloorBytes != nil && current.Free <= *r.RefusalFloorBytes
 	switch {
 	case refused:
 		title = "Placement refused for disk"
 	case *level == contract.HostDiskCapacityLevelFailure:
 		title = "Disk space critical"
 	}
-	if refused && current.Swept == 0 {
-		return contract.Finding{}, false // the executor's urgent sweep has not run yet
+	if current.Swept == 0 {
+		return contract.Finding{}, false // the executor's urgent sweep has not finished: self-healing may still restore the reserve
 	}
 	f := contract.Finding{Rule: diskCapacityRule, Subject: current.HostID, HostId: ptr(current.HostID),
 		Cause: "problem:host:" + current.HostID + ":" + diskCapacityRule, Value: current.Free, Exemplars: []string{current.TraceID}}
@@ -179,7 +179,7 @@ func holdDiskCapacityProblem(cause string, active map[string]bool, readings map[
 		return nil
 	}
 	r, found := readings[host]
-	if found && !r.Stale && r.BurnBytesPerHour != nil {
+	if found && !r.Stale && r.BurnBytesPerHour != nil && r.RefusalFloorBytes != nil {
 		return nil
 	}
 	data := ruleProblemData{HostID: &host}
