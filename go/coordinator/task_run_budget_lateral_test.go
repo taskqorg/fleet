@@ -59,6 +59,18 @@ WHERE e.kind = 'agent_run'
  ('eq-cancel-unknown','agent_run','cancelled','unconfirmed','fleet',$1,$2,'{"automaticStop":"superseded","stopDetail":"stopped before dispatch"}')`, fixture, fs)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,data) VALUES('eq-pipeline','pipeline_run','succeeded','fleet',$1,'{}')`, fixture)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,review_task_id,data) VALUES('eq-pipeline-step','agent_run','succeeded','fleet',$1,$1,'{"pipelineRunId":"eq-pipeline"}')`, fixture)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,data)
+		SELECT id,'agent_run','cancelled','confirmed','fleet',$1,
+		       '{"automaticStop":"superseded","stopDetail":"stopped before dispatch"}'::jsonb
+		FROM unnest(ARRAY['eq-release','eq-hidden-replacement','eq-tombstone-replacement','123']) id`, fixture)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,kind,status,project_id,handed_out)
+		SELECT 'eq-stop-'||id,id,'stop','stopped','fleet',false
+		FROM unnest(ARRAY['eq-release','eq-hidden-replacement','eq-tombstone-replacement','123']) id`)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,data,tombstoned_at) VALUES
+		('eq-visible-dual','agent_run','succeeded','fleet','{"hostFaultOf":"eq-release","nativeResumeOf":"eq-release"}',NULL),
+		('eq-other-project','agent_run','succeeded','specq','{"nativeResumeOf":"eq-hidden-replacement"}',NULL),
+		('eq-deleted','agent_run','succeeded','fleet','{"hostFaultOf":"eq-tombstone-replacement","nativeResumeOf":"eq-native"}',now()),
+		('eq-not-string','agent_run','succeeded','fleet','{"hostFaultOf":123,"nativeResumeOf":["123"]}',NULL)`)
 	// All four modes compare the legacy and candidate query.
 	compareTasks := []string{fixture}
 	for _, task := range compareTasks {
