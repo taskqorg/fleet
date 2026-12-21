@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { designCredentialIsPrivate, fleetDesignChecks, fleetDesignGitHub } from '../../packages/ui/scripts/design-github-checks.mjs';
-import { appId, DesignBlocked, githubCandidates, repo, repositoryId } from '../../deploy/design-verifier/provider.mjs';
+import { appId, DesignBlocked, githubCandidates, ImpactUnmapped, repo, repositoryId } from '../../deploy/design-verifier/provider.mjs';
 import { changesExport, openRepository, validateArchiveTree } from '../../deploy/design-verifier/git.mjs';
 import { openAsyncRepository, runGitProcess } from '../../deploy/design-verifier/git-isolated.mjs';
 import { receiptStore } from '../../deploy/design-verifier/receipts.mjs';
@@ -460,6 +460,12 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const down = await evaluate(unknown, { ...deps, outage: outage(['pages/conversations/detail:default']), rendererFailure: 'Isolated renderer runtime or Chromium probe failed: Protected VM identity does not match this signed release' });
   assert.equal(down.conclusion, 'action_required');
   assert.match(down.reason, /Visual parity is unavailable: .*Protected VM identity does not match/);
+  // T-FLT-1238: an unmapped protected path concludes at once, naming the path, and never stays in progress.
+  const unmappedOutage = { impact: () => { throw new ImpactUnmapped('Protected impact has no matching content mapping for go/executor/project_browser.cjs', 'impact-unmapped:go/executor/project_browser.cjs'); },
+    policyIsCurrent: () => true };
+  const unmappedDown = await evaluate(unknown, { ...deps, outage: unmappedOutage, rendererFailure: 'probe failed' });
+  assert.equal(unmappedDown.conclusion, 'action_required');
+  assert.match(unmappedDown.reason, /no matching content mapping for go\/executor\/project_browser\.cjs/);
   // T-FLT-1128: prose in an app prefix reads the policy while the renderer is absent; an exact line selecting a
   // visual case keeps the check pending instead of passing as nonvisual.
   const proseGit = { ...deps.git, changes: async () => ['app/src/README.md'] };
@@ -724,7 +730,7 @@ test('every wait site in the verifier names its cause key', () => {
   const root = new URL('../../deploy/design-verifier/', import.meta.url);
   for (const file of ['provider.mjs', 'git.mjs', 'git-isolated.mjs', 'parity.mjs', 'vm-backend.mjs', 'verifier.mjs', 'renderer-state.mjs']) {
     const text = readFileSync(new URL(file, root), 'utf8');
-    for (const match of text.matchAll(/new (?:VerificationWait|RendererUnavailable|QueueModeUnconfirmed)\(([^;]*?)\)[;)]/gs)) {
+    for (const match of text.matchAll(/new (?:VerificationWait|RendererUnavailable|ImpactUnmapped|QueueModeUnconfirmed)\(([^;]*?)\)[;)]/gs)) {
       if (match[0].includes('VerificationWait(message, key)')) continue;
       assert.match(match[1], /^(?:[^,]|\([^)]*\))+,\s*(?:'[a-z-]+:?'|\{ key: |typeof reply\.key)/, `${file}: ${match[0].slice(0, 120)}`);
     }
