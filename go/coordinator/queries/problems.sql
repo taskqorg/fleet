@@ -706,6 +706,7 @@ WHERE b.tombstoned_at IS NULL ORDER BY b.id;
 
 -- name: BotBreakerPause :exec
 UPDATE bot SET paused = @paused, paused_at = CASE WHEN @paused THEN now() ELSE paused_at END,
+ resumed_at = CASE WHEN NOT @paused THEN now() ELSE resumed_at END,
  paused_by = CASE WHEN @paused THEN 'fleet:burst' ELSE paused_by END WHERE id = @id;
 
 -- name: BotFailedSessions :many
@@ -897,7 +898,8 @@ UPDATE problem SET data = data || jsonb_build_object('answeredDeadline', @snapsh
 
 -- name: ProblemAnsweredDeadline :one
 -- The recorded snapshot of a Problem whose linked owner card is answered; empty when none was recorded yet.
-SELECT coalesce((p.data->'answeredDeadline')::text, '')::text FROM problem p
+SELECT coalesce((p.data->'answeredDeadline')::text, '')::text AS snapshot,
+ (p.phase_at > coalesce(qu.answered_at, p.phase_at) + interval '1 minute')::bool AS moved FROM problem p
 JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' WHERE p.id = @id;
 
 -- name: BotResumeMarks :many

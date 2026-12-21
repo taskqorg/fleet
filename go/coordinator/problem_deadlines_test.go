@@ -308,3 +308,18 @@ func TestProblemOwnerDeadlineRestartsOnUnpause(t *testing.T) {
 		t.Fatalf("after unpause owner=%q cards=%d, want the bot to take it or a second card", owner, deadlineCards(t, e, id))
 	}
 }
+
+// A legacy answered card whose phase moved after the answer is new evidence: it asks again.
+func TestProblemOwnerDeadlineLegacyCardReasksAfterPhaseMove(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	id := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, now.Add(-problemOwnerLimit-time.Hour))
+	runOwnerDeadlines(t, e, now)
+	answerDeadlineCard(t, e, id)
+	lifecycleSQL(t, e, `UPDATE problem SET data = data - 'answeredDeadline', phase='stuck', phase_at=now() + interval '2 minutes' WHERE id=$1`, id)
+	runOwnerDeadlines(t, e, now.Add(3*problemOwnerLimit))
+	if n := deadlineCards(t, e, id); n != 2 {
+		t.Fatalf("cards after a phase move on a legacy card = %d, want 2", n)
+	}
+}

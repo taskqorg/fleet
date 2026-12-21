@@ -222,7 +222,8 @@ func currentAnsweredDeadline(q *Request, p db.Problem) (answeredDeadlineSnapshot
 	if duty != nil {
 		ids = append(ids, *duty)
 	}
-	if p.ProjectID != nil {
+	// The ladder reaches PM bots only for a project Problem that is not task recovery (nextProblemActor).
+	if p.ProjectID != nil && p.Source != "task-recovery" {
 		pms, err := q.db().ProjectPMBots(q.ctx(), *p.ProjectID)
 		if err != nil {
 			return answeredDeadlineSnapshot{}, err
@@ -261,11 +262,15 @@ func answeredDeadlineCardHolds(q *Request, p db.Problem) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if raw == "" {
+	if raw.Snapshot == "" {
+		// A legacy card: held while the phase has not moved since the answer; a moved phase is new evidence.
+		if raw.Moved {
+			return false, nil
+		}
 		return true, markAnsweredDeadlineCard(q, p.ID)
 	}
 	var was answeredDeadlineSnapshot
-	if err := json.Unmarshal([]byte(raw), &was); err != nil {
+	if err := json.Unmarshal([]byte(raw.Snapshot), &was); err != nil {
 		return false, nil
 	}
 	now, err := currentAnsweredDeadline(q, p)

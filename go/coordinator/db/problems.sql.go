@@ -14,6 +14,7 @@ import (
 
 const botBreakerPause = `-- name: BotBreakerPause :exec
 UPDATE bot SET paused = $1, paused_at = CASE WHEN $1 THEN now() ELSE paused_at END,
+ resumed_at = CASE WHEN NOT $1 THEN now() ELSE resumed_at END,
  paused_by = CASE WHEN $1 THEN 'fleet:burst' ELSE paused_by END WHERE id = $2
 `
 
@@ -405,16 +406,22 @@ func (q *Queries) OpenPlacementDefectCauses(ctx context.Context) ([]OpenPlacemen
 }
 
 const problemAnsweredDeadline = `-- name: ProblemAnsweredDeadline :one
-SELECT coalesce((p.data->'answeredDeadline')::text, '')::text FROM problem p
+SELECT coalesce((p.data->'answeredDeadline')::text, '')::text AS snapshot,
+ (p.phase_at > coalesce(qu.answered_at, p.phase_at) + interval '1 minute')::bool AS moved FROM problem p
 JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' WHERE p.id = $1
 `
 
+type ProblemAnsweredDeadlineRow struct {
+	Snapshot string
+	Moved    bool
+}
+
 // The recorded snapshot of a Problem whose linked owner card is answered; empty when none was recorded yet.
-func (q *Queries) ProblemAnsweredDeadline(ctx context.Context, id string) (string, error) {
+func (q *Queries) ProblemAnsweredDeadline(ctx context.Context, id string) (ProblemAnsweredDeadlineRow, error) {
 	row := q.db.QueryRow(ctx, problemAnsweredDeadline, id)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
+	var i ProblemAnsweredDeadlineRow
+	err := row.Scan(&i.Snapshot, &i.Moved)
+	return i, err
 }
 
 const problemAssignDueOwner = `-- name: ProblemAssignDueOwner :execrows
