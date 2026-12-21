@@ -477,7 +477,9 @@ SELECT coalesce((SELECT (a.value->>'count')::bigint FROM audit_log a
 -- Use TaskAgentRunCount's live attribution and exclusions. A run that could
 -- release a slot widens the interval until the command and replacement checks
 -- establish its exact contribution. An interval inside the unchanged-stop
--- range needs neither of those checks.
+-- range needs neither of those checks. When the lower bound reaches the budget
+-- and the upper bound exceeds the audited count, stop at the number of
+-- releases needed to prove the count is within the audited range.
 WITH runs AS (
   SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
   UNION
@@ -503,11 +505,31 @@ items AS MATERIALIZED (
     AND NOT (e.data ? 'nativeLaunchRejected')
 ),
 bounds AS (
-  SELECT (count(*) FILTER (WHERE NOT possibly_released) >= @budget::bigint
-      AND count(*) <= @audited::bigint)::boolean AS interval_noop
+  SELECT count(*) FILTER (WHERE NOT possibly_released) AS lower_count, count(*) AS upper_count
   FROM items
+),
+classified AS (
+  SELECT *, (lower_count >= @budget::bigint AND upper_count <= @audited::bigint)::boolean AS interval_noop,
+    (lower_count >= @budget::bigint AND lower_count <= @audited::bigint AND upper_count > @audited::bigint)::boolean AS release_threshold_eligible
+  FROM bounds
 )
-SELECT interval_noop, (CASE WHEN interval_noop THEN true ELSE (
+SELECT interval_noop, release_threshold_eligible, (CASE WHEN interval_noop THEN true
+ WHEN release_threshold_eligible THEN (
+  SELECT count(*) = upper_count - @audited::bigint
+  FROM (
+    SELECT 1 FROM items e
+    WHERE NOT (CASE WHEN e.possibly_released AND (
+          (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
+           AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
+             AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
+          OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
+           AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
+             AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
+        THEN EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+        ELSE true END)
+    LIMIT greatest(0, upper_count - @audited::bigint)
+  ) AS proven_releases
+ ) ELSE (
   SELECT count(*) BETWEEN @budget::bigint AND @audited::bigint
   FROM items e
   WHERE CASE WHEN e.possibly_released AND (
@@ -520,7 +542,7 @@ SELECT interval_noop, (CASE WHEN interval_noop THEN true ELSE (
   THEN EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
   ELSE true END
 ) END)::boolean AS noop
-FROM bounds;
+FROM classified;
 
 -- name: TaskRunBudgetCandidates :many
 -- Tasks the reconciler checks: those holding an open run-budget Problem (any state, so a finished task's stop
