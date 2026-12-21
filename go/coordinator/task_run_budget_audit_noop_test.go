@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
-	"fleet/obs"
 	"fmt"
 	"testing"
 	"time"
+
+	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 func TestTaskRunBudgetAuditNoopAvoidsGlobal(t *testing.T) {
@@ -114,8 +116,6 @@ func TestTaskRunBudgetAuditRechecksBeforeWriting(t *testing.T) {
 	}
 }
 
-// The phase can prove a no-op without the exact count only in the same snapshot
-// that has no live pipeline parent, no recorded stop and no open stop Problem.
 func TestTaskRunBudgetAuditUpperBound(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	previousStore := spanStore
@@ -126,19 +126,22 @@ func TestTaskRunBudgetAuditUpperBound(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name      string
-		extra     string
-		wantNoop  bool
-		wantExact int
+		name         string
+		extra        string
+		wantNoop     bool
+		wantCount    int
+		wantInterval string
 	}{
 		{name: "under budget despite duplicate attribution", wantNoop: true},
-		{name: "raw boundary even with an excluded run", extra: "excluded", wantNoop: true, wantExact: 1},
-		{name: "live boundary", extra: "reviewer", wantExact: 1},
-		{name: "live pipeline parent without a step", extra: "parent", wantNoop: true, wantExact: 1},
-		{name: "pipeline step reaches boundary", extra: "step", wantExact: 1},
+		{name: "raw boundary even with an excluded run", extra: "excluded", wantNoop: true, wantCount: 1},
+		{name: "live boundary", extra: "reviewer", wantCount: 1},
+		{name: "live pipeline parent without a step", extra: "parent", wantNoop: true, wantCount: 1},
+		{name: "pipeline step reaches boundary", extra: "step", wantCount: 1},
 		{name: "tombstoned pipeline parent", extra: "tombstoned", wantNoop: true},
-		{name: "recorded stop", extra: "audit", wantExact: 1},
-		{name: "open stop Problem", extra: "problem", wantExact: 1},
+		{name: "recorded stop below budget", extra: "audit", wantCount: 1, wantInterval: "false"},
+		{name: "recorded stop already covers the count", extra: "audit-covered", wantNoop: true, wantCount: 1, wantInterval: "true"},
+		{name: "recorded stop covers the count with open Problem", extra: "audit-and-problem", wantNoop: true, wantCount: 1, wantInterval: "true"},
+		{name: "open stop Problem", extra: "problem", wantCount: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := newID()
@@ -166,12 +169,18 @@ func TestTaskRunBudgetAuditUpperBound(t *testing.T) {
 					lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,data)
 						VALUES ($1||'-step','agent_run','succeeded','confirmed',jsonb_build_object('pipelineRunId',$1||'-parent'))`, id)
 				}
-			case "audit", "problem":
+			case "audit", "audit-covered", "audit-and-problem", "problem":
+				if tc.extra == "audit-covered" || tc.extra == "audit-and-problem" {
+					lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id)
+						VALUES ($1||'-extra','agent_run','succeeded','confirmed',$1)`, id)
+				}
 				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-					if tc.extra == "audit" {
-						return audit(q, "task:"+id, "run-budget", nil, taskRunBudgetAudit{
+					if tc.extra != "problem" {
+						if err := audit(q, "task:"+id, "run-budget", nil, taskRunBudgetAudit{
 							Count: defaultTaskRunBudget, Budget: defaultTaskRunBudget,
-						}, auditExtra{})
+						}, auditExtra{}); err != nil || tc.extra != "audit-and-problem" {
+							return err
+						}
 					}
 					_, err := problemRaiseID(q, taskRunBudgetSource, Problem{
 						Cause: taskRunBudgetCause(id), Text: "Run budget reached",
@@ -184,10 +193,12 @@ func TestTaskRunBudgetAuditUpperBound(t *testing.T) {
 
 			ctx, parent := obs.Start(e.ctx, "fixture.budget-preview", obs.KindInternal)
 			defer parent.End(nil)
-			exact := 0
+			countCalls := 0
+			var interval string
 			obs.SetSink(func(s *obs.Span) {
 				if s.TraceID == parent.TraceID && s.Name == "task.budget.count-live" {
-					exact++
+					countCalls++
+					interval = s.Attrs["fleet.task.budget.interval_noop"]
 				}
 			})
 			defer obs.SetSink(nil)
@@ -199,8 +210,73 @@ func TestTaskRunBudgetAuditUpperBound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if noop != tc.wantNoop || exact != tc.wantExact {
-				t.Fatalf("noop=%t exact=%d, want %t and %d", noop, exact, tc.wantNoop, tc.wantExact)
+			if noop != tc.wantNoop || countCalls != tc.wantCount || interval != tc.wantInterval {
+				t.Fatalf("noop=%t count=%d interval=%q, want %t, %d, %q", noop, countCalls, interval, tc.wantNoop, tc.wantCount, tc.wantInterval)
+			}
+		})
+	}
+}
+
+func TestTaskRunBudgetAuditedLiveNoop(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID := newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state) VALUES ($1,$1,'fleet','paused')`, taskID)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,review_task_id)
+		SELECT $1||'-run-'||n,'agent_run','succeeded','fleet',$1,$1 FROM generate_series(1,14) n`, taskID)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id)
+		VALUES ($1||'-parent','pipeline_run','succeeded','fleet',$1)`, taskID)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,data)
+		VALUES ($1||'-step','agent_run','succeeded','fleet',jsonb_build_object('pipelineRunId',$1||'-parent'))`, taskID)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,data)
+		VALUES ($1||'-released','agent_run','cancelled','confirmed','fleet',$1,
+			'{"automaticStop":"superseded","stopDetail":"stopped before dispatch"}')`, taskID)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,kind,status,project_id,handed_out)
+		VALUES ($1||'-stop',$1||'-released','stop','stopped','fleet',false)`, taskID)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,data)
+		VALUES ($1||'-replacement','agent_run','succeeded',jsonb_build_object('hostFaultOf',$1||'-released'))`, taskID)
+
+	// The projectless replacement is visible only with wildcard scope. The
+	// proven interval covers both exact counts for the widest audited range.
+	for _, scope := range []struct {
+		name  string
+		count int64
+	}{{"*", 16}, {"fleet", 15}} {
+		t.Run(scope.name, func(t *testing.T) {
+			err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				if _, err := q.tx.Exec(q.ctx(), "SELECT set_config('fleet.project_ids',$1,true)", scope.name); err != nil {
+					return err
+				}
+				var role string
+				var rls bool
+				if err := q.tx.QueryRow(q.ctx(), `SELECT current_user, row_security_active('execution') AND row_security_active('command')
+					AND (SELECT bool_and(relforcerowsecurity) FROM pg_class WHERE oid IN ('execution'::regclass,'command'::regclass))`).Scan(&role, &rls); err != nil {
+					return err
+				}
+				if role != "fleet_app" || !rls {
+					return fmt.Errorf("unexpected app role or RLS state: %s, %t", role, rls)
+				}
+				exact, err := q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: taskID})
+				if err != nil || exact != scope.count {
+					return fmt.Errorf("exact count=%d want=%d: %w", exact, scope.count, err)
+				}
+				for _, v := range []struct {
+					budget, audited int64
+					interval        bool
+				}{{15, 16, true}, {15, 15, false}, {16, 16, false}, {17, 17, false}} {
+					result, err := q.db().TaskRunBudgetAuditedLiveNoop(q.ctx(), db.TaskRunBudgetAuditedLiveNoopParams{
+						TaskID: taskID, Budget: v.budget, Audited: v.audited,
+					})
+					wantNoop := exact >= v.budget && exact <= v.audited
+					if err != nil || result.Noop != wantNoop || result.IntervalNoop != v.interval {
+						return fmt.Errorf("budget=%d audited=%d got=%+v want noop=%t interval=%t: %w",
+							v.budget, v.audited, result, wantNoop, v.interval, err)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

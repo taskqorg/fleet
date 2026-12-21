@@ -739,6 +739,19 @@ func taskRunBudgetAuditNoop(q *Request, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if audited >= budget {
+		span := startCIAdmissionSpan(q.ctx(), "task.budget.count-live")
+		result, err := unscoped(q, func() (db.TaskRunBudgetAuditedLiveNoopRow, error) {
+			return q.db().TaskRunBudgetAuditedLiveNoop(q.ctx(), db.TaskRunBudgetAuditedLiveNoopParams{
+				TaskID: id, Budget: budget, Audited: audited,
+			})
+		})
+		if err == nil {
+			span.Set("fleet.task.budget.interval_noop", strconv.FormatBool(result.IntervalNoop))
+		}
+		span.End(nil)
+		return result.Noop, err
+	}
 	var stopOpen bool
 	if audited == -1 {
 		below, err := unscoped(q, func() (bool, error) {
