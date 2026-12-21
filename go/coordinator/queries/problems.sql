@@ -234,6 +234,7 @@ UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
  phase_at = CASE WHEN coalesce(sqlc.narg(phase)::text, phase) <> phase OR (phase = 'stuck' AND
   (coalesce(sqlc.narg(note)::text, note) <> note OR coalesce(sqlc.narg(work)::text, work) <> work))
   THEN now() ELSE phase_at END,
+ note_at = CASE WHEN coalesce(sqlc.narg(note)::text, note) <> note THEN now() ELSE note_at END,
  note = coalesce(sqlc.narg(note)::text, note), work = coalesce(sqlc.narg(work)::text, work),
  watch_noisy_at = CASE WHEN sqlc.narg(phase)::text IN ('watching', 'escalated') THEN NULL ELSE watch_noisy_at END,
  quiet_wakes = CASE WHEN sqlc.narg(phase)::text IS NOT NULL OR sqlc.narg(note)::text IS NOT NULL OR sqlc.narg(work)::text IS NOT NULL THEN 0 ELSE quiet_wakes END,
@@ -893,11 +894,12 @@ ORDER BY b.id;
 
 -- name: ProblemAnsweredCardHolds :one
 -- True while the Problem's linked owner card is answered and nothing happened after the answer (T-FLT-1222): the
--- phase did not move, and none of the given live actors appeared or was unpaused after answered_at.
-SELECT (p.phase_at <= qu.answered_at AND NOT EXISTS (
+-- phase and note did not change, and none of the given live actors was unpaused, created or saved
+-- (its current revision, which is how a helper becomes a PM) after answered_at.
+SELECT (p.phase_at <= qu.answered_at AND coalesce(p.note_at, p.phase_at) <= qu.answered_at AND NOT EXISTS (
   SELECT 1 FROM bot b WHERE b.id = ANY(@actors::text[]) AND b.tombstoned_at IS NULL AND NOT b.paused
    AND (b.resumed_at > qu.answered_at
-    OR (SELECT min(r.created_at) FROM bot_revision r WHERE r.bot_id = b.id) > qu.answered_at)
+    OR (SELECT r.created_at FROM bot_revision r WHERE r.bot_id = b.id AND r.revision = b.revision) > qu.answered_at)
 ))::bool
 FROM problem p JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' AND qu.answered_at IS NOT NULL
 WHERE p.id = @id;

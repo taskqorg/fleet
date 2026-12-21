@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fleet/coordinator/db"
 	"strings"
 	"testing"
 	"time"
@@ -240,7 +241,12 @@ func TestProblemOwnerDeadlineKeepsAnsweredCard(t *testing.T) {
 	if n := deadlineCards(t, e, id); n != 1 {
 		t.Fatalf("cards after an answered card and 4 more limits = %d, want 1", n)
 	}
-	lifecycleSQL(t, e, `UPDATE problem SET note='new evidence', phase='stuck', phase_at=now() WHERE id=$1`, id)
+	// A note-only change on a working Problem is new evidence too.
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: id, Note: ptr("new evidence")})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	later := now.Add(10*problemOwnerLimit + time.Hour)
 	runOwnerDeadlines(t, e, later)
 	if n := deadlineCards(t, e, id); n != 2 {
