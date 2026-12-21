@@ -3406,9 +3406,17 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 			p.FleetOperations = rawList(opsList)
 		} else if toolPerson != nil && task != "" && deref(d.ProjectID) != "" {
-			const name = "questions_withdraw"
-			op := contract.Operations[name]
-			p.FleetOperations = rawList([]agentOperation{{Name: name, Description: op.Description, InputSchema: op.AgentSchema()}})
+			names := []string{"questions_withdraw"}
+			if t, err := taskLoad(q, task); err == nil && deref(t.CreatedBy) == "fleet" && problemTaskTitle(t.Title) {
+				// A Fleet problem task reads its linked problems and their delivery under the run's own grants and RLS.
+				names = append(names, "problem_get", "delivery_status")
+			}
+			ops := make([]agentOperation, 0, len(names))
+			for _, name := range names {
+				op := contract.Operations[name]
+				ops = append(ops, agentOperation{Name: name, Description: op.Description, InputSchema: op.AgentSchema()})
+			}
+			p.FleetOperations = rawList(ops)
 		}
 	}
 	if len(dp.Inputs) > 0 {

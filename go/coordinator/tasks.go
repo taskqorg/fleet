@@ -2846,14 +2846,41 @@ func refreshProblemTaskBrief(q *Request, code string) error {
 	} else {
 		b.WriteString("Open Problems linked to this task (read each with problem_get and delivery_status; a Problem that closed since needs nothing):")
 		for _, p := range open {
+			// Text of a Problem from another project stays behind its own row policy: the worker reads it with problem_get.
+			if p.ProjectID != nil && *p.ProjectID != ciProject {
+				fmt.Fprintf(&b, "\n- %s", problemCode(p.Seq))
+				continue
+			}
 			fmt.Fprintf(&b, "\n- %s: %s", problemCode(p.Seq), p.Text)
 		}
 	}
-	_, err = q.db().TaskProblemBriefSet(q.ctx(), db.TaskProblemBriefSetParams{Outcome: b.String(), Code: code})
+	brief := b.String()
+	if r := []rune(brief); len(r) > problemTaskBriefMax {
+		brief = string(r[:problemTaskBriefMax-1]) + "…"
+	}
+	_, err = q.db().TaskProblemBriefSet(q.ctx(), db.TaskProblemBriefSetParams{Outcome: brief, Code: code})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	return err
+}
+
+// problemTaskBriefMax is the 4,000 code point limit of expectedOutcome.
+const problemTaskBriefMax = 4000
+
+// problemTaskOpen: the task a problem's work names is still open, so the problem is tracked.
+func problemTaskOpen(q *Request, code string) bool {
+	id, err := q.db().TaskIDByCode(q.ctx(), code)
+	if errors.Is(err, pgx.ErrNoRows) {
+		id = code
+	} else if err != nil {
+		return true
+	}
+	t, err := taskLoad(q, id)
+	if err != nil || deref(t.CreatedBy) != "fleet" || !problemTaskTitle(t.Title) {
+		return true
+	}
+	return openTask[string(t.State)]
 }
 
 // retireProblemTask runs when a problem closes (task wake, under GLOBAL and DISPATCH): the Fleet task it was linked
@@ -2891,6 +2918,10 @@ func retireProblemTask(q *Request, problemID string) error {
 		return nil
 	}
 	if err := refreshProblemTaskBrief(q, p.Work); err != nil {
+		return err
+	}
+	// A problem linked since the first read keeps the task: read again immediately before the cancel.
+	if open, err = q.db().ProblemsOpenOfWork(q.ctx(), p.Work); err != nil || len(open) > 0 {
 		return err
 	}
 	if err := cancelTask(q, id); err != nil {

@@ -435,6 +435,14 @@ func problemsCloseIDsWithNote(q *Request, ids []string, reason, note string) err
 	if err != nil {
 		return err
 	}
+	if txHasLock(q.tx, DISPATCH) {
+		// The close already holds the dispatch fence: retire in the same transaction so no queued run starts in between.
+		for _, id := range closed {
+			if err := retireProblemTask(q, id); err != nil {
+				return err
+			}
+		}
+	}
 	if err := wakeFixedProblems(q, closed); err != nil {
 		return err
 	}

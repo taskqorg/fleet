@@ -893,7 +893,7 @@ ORDER BY b.id;
 
 -- name: ProblemsOpenOfWork :many
 -- The open problems linked to a held-task code (problem.work), oldest first: the brief and the retirement check of Fleet's own reader-watch and digest tasks.
-SELECT id, seq, text FROM problem WHERE state = 'open' AND work = @work::text ORDER BY seq;
+SELECT id, seq, text, project_id FROM problem WHERE state = 'open' AND work = @work::text ORDER BY seq;
 
 -- name: TaskProblemBriefSet :one
 -- Rewrites the brief of a task Fleet created for problems (created_by 'fleet', Reader watch / Digest rule), only while it is open.

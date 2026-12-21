@@ -44,13 +44,14 @@ func TestProblemTaskRetiresWithLastProblem(t *testing.T) {
 	}
 	// The task is released and a run queued; one problem closes, the other stays open.
 	e.ownerStore.pool.Exec(e.ctx, `UPDATE task SET state='queued', state_before_pause=NULL, pause_reason=NULL, held_by=NULL, held_by_name=NULL WHERE code=$1`, code)
-	closeAndRetire := func(cause, id string) {
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id) SELECT 'retire-run','agent_run','preparing',project_id,id FROM task WHERE code=$1`, code)
+	closeAndRetire := func(cause, _ string) {
 		t.Helper()
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			if err := problemClose(q, cause); err != nil {
 				return err
 			}
-			return retireProblemTask(q, id)
+			return nil // the close itself retires the task: it holds the dispatch fence
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -62,6 +63,19 @@ func TestProblemTaskRetiresWithLastProblem(t *testing.T) {
 	closeAndRetire("problem:test:retire-b", b)
 	if _, s := brief(); s != "cancelled" {
 		t.Fatalf("last problem closed with a run queued: task state %s, want cancelled", s)
+	}
+	var runState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id='retire-run'`).Scan(&runState); err != nil || runState == "preparing" {
+		t.Fatalf("pending run must not survive the close: state %q, %v", runState, err)
+	}
+	// A recurring problem is no longer tied to the cancelled task: reader-watch treats its work as unlinked.
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if problemTaskOpen(q, code) {
+			t.Error("cancelled problem task still counts as open")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	var reasons int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE field='cancel_reason' AND target LIKE 'task:%'`).Scan(&reasons); err != nil || reasons == 0 {

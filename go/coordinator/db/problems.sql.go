@@ -2096,13 +2096,14 @@ func (q *Queries) ProblemsOpenOfSource(ctx context.Context, source string) ([]Pr
 }
 
 const problemsOpenOfWork = `-- name: ProblemsOpenOfWork :many
-SELECT id, seq, text FROM problem WHERE state = 'open' AND work = $1::text ORDER BY seq
+SELECT id, seq, text, project_id FROM problem WHERE state = 'open' AND work = $1::text ORDER BY seq
 `
 
 type ProblemsOpenOfWorkRow struct {
-	ID   string
-	Seq  int64
-	Text string
+	ID        string
+	Seq       int64
+	Text      string
+	ProjectID *string
 }
 
 // The open problems linked to a held-task code (problem.work), oldest first: the brief and the retirement check of Fleet's own reader-watch and digest tasks.
@@ -2115,7 +2116,12 @@ func (q *Queries) ProblemsOpenOfWork(ctx context.Context, work string) ([]Proble
 	var items []ProblemsOpenOfWorkRow
 	for rows.Next() {
 		var i ProblemsOpenOfWorkRow
-		if err := rows.Scan(&i.ID, &i.Seq, &i.Text); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.Text,
+			&i.ProjectID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
