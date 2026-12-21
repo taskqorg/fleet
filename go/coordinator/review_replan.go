@@ -59,7 +59,9 @@ type reviewReplan struct {
 	// blocker, not a scope decision: project duty restarts the replan with the same inputs and scope.
 	StartBlocker string `json:"startBlocker,omitempty"`
 	Escalated    bool   `json:"escalated,omitempty"`
-	Finished     bool   `json:"finished,omitempty"`
+	// FinishOutsideOwner: the named owner of a task the owner keeps whole and finishes outside Fleet.
+	FinishOutsideOwner string `json:"finishOutsideOwner,omitempty"`
+	Finished           bool   `json:"finished,omitempty"`
 	// Retryable refusals of the fresh writer start since the replan was applied.
 	FreshStartRefusals int `json:"freshStartRefusals,omitempty"`
 	// AdoptState: available when the open PR has no continuable writer conversation and project duty
@@ -125,6 +127,9 @@ func withdrawnReviewReplanQuestion(q *Request, t db.Task, p db.Problem, r review
 func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, error) {
 	if err := deferClosedChangeDecisionForReplan(q, t); err != nil {
 		return "", time.Time{}, err
+	}
+	if reason, done, err := reviewReplanWithdrawn(q, t); err != nil || done {
+		return reason, time.Time{}, err
 	}
 	if reason, err := waitReason(q, t.ID); err != nil || reason != "" {
 		return reason, time.Time{}, err
@@ -897,6 +902,81 @@ func reviewOutcomeLines(text string) []outcomeLine {
 		}
 	}
 	return lines
+}
+
+// finishingOutsideFleet is the wait reason of a task whose owner finishes the work outside Fleet.
+const finishingOutsideFleet = "finishing outside Fleet"
+
+// reviewReplanWithdrawn is the one handler of a withdrawn decision question, for a task in any state: it ends the
+// escalation as "finishing outside Fleet (owner ...)" and answers whether it did.
+func reviewReplanWithdrawn(q *Request, t db.Task) (string, bool, error) {
+	p, r, err := reviewReplanLoad(q, t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil // no replan Problem: nothing to settle
+	}
+	if err != nil || !r.Escalated {
+		return "", false, err
+	}
+	if open, err := reviewReplanQuestionOpen(q, p); err != nil || open {
+		return "", false, err
+	}
+	if t.State != db.TaskStateWaiting && t.State != db.TaskStatePaused {
+		// A cancelled, finished, queued or running task has no review-replan wait to name an owner for: only the
+		// escalation ends, so the Problem no longer reads as awaiting an answer.
+		r.Escalated, r.EscalationReason, r.Finished = false, "", true
+		r.FinishOutsideOwner = firstString(deref(t.DirectedBy), deref(t.CreatedBy), ownerEmail(q))
+		if err := reviewReplanSave(q, p, r); err != nil {
+			return "", false, err
+		}
+		if err := reviewReplanNote(q, p, "The decision question was withdrawn while the task is "+string(t.State)+". Finishing outside Fleet; owner "+r.FinishOutsideOwner+"."); err != nil {
+			return "", false, err
+		}
+		return "", true, problemClose(q, p.Cause)
+	}
+	reason, _, err := reviewReplanFinishOutsideFleet(q, t, p, &r, "", "The decision question was withdrawn")
+	return reason, true, err
+}
+
+func finishingOutside(t db.Task) bool {
+	return strings.HasPrefix(deref(t.WaitReason), finishingOutsideFleet)
+}
+
+// reviewReplanQuestionOpen: the escalated problem's decision question can still be answered. A problem that
+// names no question yet is not judged here (work_stalls_view lists it).
+func reviewReplanQuestionOpen(q *Request, p db.Problem) (bool, error) {
+	if p.QuestionID == nil {
+		return true, nil
+	}
+	// A tombstoned question is not open either, as work_stalls_view and the sweep read it.
+	return q.db().QuestionOpenLive(q.ctx(), *p.QuestionID)
+}
+
+// reviewReplanFinishOutsideFleet ends the replan with the task kept whole: the escalation is cleared, the
+// problem closes, and the task waits as "finishing outside Fleet" with a named owner (the given person, else the
+// task's director, creator or the Fleet owner). The owner completes or cancels the task; nothing waits unseen.
+func reviewReplanFinishOutsideFleet(q *Request, t db.Task, p db.Problem, r *reviewReplan, owner, why string) (string, time.Time, error) {
+	owner = firstString(owner, deref(t.DirectedBy), deref(t.CreatedBy), ownerEmail(q))
+	r.Escalated, r.EscalationReason, r.Finished = false, "", true
+	r.FinishOutsideOwner = owner
+	if err := reviewReplanSave(q, p, *r); err != nil {
+		return "", time.Time{}, err
+	}
+	if err := reviewReplanNote(q, p, why+". The task is finishing outside Fleet; owner "+owner+"."); err != nil {
+		return "", time.Time{}, err
+	}
+	reason := finishingOutsideFleet + " (owner " + owner + ")"
+	if t.State == db.TaskStatePaused {
+		// The operator's pause (or hold) stays; only the wait reason names the owner.
+		if err := taskSetPausedWaitReason(q, t, reason); err != nil {
+			return "", time.Time{}, err
+		}
+	} else if _, err := taskTransition(q, t.ID, "blocked", reason); err != nil {
+		return "", time.Time{}, err
+	}
+	if err := audit(q, "task:"+t.ID, "review-replan-finish-outside", nil, owner, auditExtra{ProjectID: t.ProjectID, Reason: why}); err != nil {
+		return "", time.Time{}, err
+	}
+	return reason, time.Time{}, problemClose(q, p.Cause)
 }
 
 func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, reason string) error {
@@ -1875,6 +1955,18 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 		}
 	}
 	r.PublishAnswer = nil
+	if answer == reviewReplanFinishOutside {
+		if moved, err := recordQuestionAnswer(q, row, answer, by); err != nil || !moved {
+			if err == nil {
+				err = fail(409, "The decision is already answered")
+			}
+			return nil, err
+		}
+		if _, _, err := reviewReplanFinishOutsideFleet(q, t, p, &r, q.person.Email, "The owner chose to finish outside Fleet"); err != nil {
+			return nil, err
+		}
+		return questionRecord(q, row.ID)
+	}
 	if answer == reviewReplanNarrow && r.EscalationHash != "" && r.EscalationHash == replanTaskScopeHash(t) {
 		return nil, fail(409, "Edit the task with the narrowed text before choosing Narrow.")
 	}

@@ -182,6 +182,7 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 			break
 		}
 		processed++
+		finishing := false
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 				return err
@@ -206,6 +207,10 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 			t, err := taskLoad(q, id)
 			if err != nil {
 				return err
+			}
+			if finishingOutside(t) {
+				finishing = true
+				return nil // the owner took the work outside Fleet: an idle task is expected
 			}
 			reason := "The task is idle with no execution, pending wake or human decision carrying its work."
 			if t.State == db.TaskStateWaiting && (deref(t.WaitReason) == awaitingRecovery || deref(t.WaitReason) == awaitingResult) {
@@ -233,6 +238,9 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 				TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: latest.ID, Kind: "idle", Reason: reason,
 			})
 		}))
+		if finishing {
+			processed-- // a task finishing outside Fleet takes no slot, so it cannot starve an overdue task behind it
+		}
 	}
 	return failed
 }

@@ -896,11 +896,27 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if reportOnlyTask(t) {
 		proof.TaskID = "" // a report-only task has no delivery to reconcile
 	}
+	if finishingOutside(t) && t.State == db.TaskStateWaiting {
+		// The owner finishes this outside Fleet: no recovery or restart touches it (T-FLT-1141).
+		return deref(t.WaitReason), time.Time{}, nil
+	}
 	deadlineWake, err := reconcileAutomaticTurns(q, now, t, recovery, proof)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if t.State == db.TaskStatePaused {
+		if deref(t.WaitReason) == awaitingReviewReplan {
+			// Read the task again: the automatic-turn reconcile above may have changed it.
+			cur, err := taskLoad(q, t.ID)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			if cur.State == db.TaskStatePaused {
+				if _, _, err := reviewReplanWithdrawn(q, cur); err != nil {
+					return "", time.Time{}, err
+				}
+			}
+		}
 		return "operator pause", deadlineWake, rerouteTechnicalTaskQuestions(q, t)
 	}
 	if t.HeldBy != nil {

@@ -1,0 +1,200 @@
+package main
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"fleet/coordinator/db"
+)
+
+// replanEscalatedWithQuestion seeds an escalated review replan whose decision question is open, as
+// reviewReplanEscalate leaves it (T-FLT-1141).
+func replanEscalatedWithQuestion(t *testing.T, e *testCoordEnv, title string) (taskID, questionID string) {
+	t.Helper()
+	taskID, _, _ = seedWriterTask(t, e, title, "Keep every line.")
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if err := problemRaise(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
+			Text: "Review replan", Data: reviewReplan{TaskID: taskID, Escalated: true}}); err != nil {
+			return err
+		}
+		p, _, err := reviewReplanLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		rc := &reviewConvergenceData{ReplanProblemID: p.ID}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", ProjectID: "fleet", TaskID: taskID, Text: "Review not converging",
+			Options: jsonBytes(reviewConvergenceOptions(*rc)), AskedBy: ptr("fleet"), DirectToOwner: true,
+			AddressedTo: optStr(ownerEmail(q)), Data: jsonBytes(questionData{ReviewConvergence: rc}),
+		}, ownerEmail(q))
+		questionID = reply.QuestionId
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return taskID, questionID
+}
+
+func replanTaskWait(t *testing.T, e *testCoordEnv, taskID string) (wait string, problemClosed bool) {
+	t.Helper()
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(t.wait_reason,''), p.closed_at IS NOT NULL
+		FROM task t JOIN problem p ON p.cause='review-nonconvergent:'||t.id WHERE t.id=$1`, taskID).Scan(&wait, &problemClosed); err != nil {
+		t.Fatal(err)
+	}
+	return wait, problemClosed
+}
+
+func TestReviewReplanWithdrawnQuestionEndsTheWait(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	h := e.ownerHeaders()
+
+	if !slices.Contains(reviewConvergenceOptions(reviewConvergenceData{ReplanProblemID: "p"}), reviewReplanFinishOutside) {
+		t.Fatal("the non-convergence question does not offer finishing outside Fleet")
+	}
+
+	// The replay of the eight real problems of 2026-12-16: each stays in review replan with a withdrawn question.
+	var tasks []string
+	for i := range 8 {
+		id, qid := replanEscalatedWithQuestion(t, e, "Stalled replan "+string(rune('A'+i)))
+		tasks = append(tasks, id)
+		if i == 0 {
+			var stalls struct{ Stalls []struct{ TaskId string } }
+			e.opInto(t, "work_stalls_view", doc{}, h, &stalls)
+			if len(stalls.Stalls) != 0 {
+				t.Fatalf("an escalated replan with an open question is not a stall: %+v", stalls)
+			}
+		}
+		if i == 1 {
+			// An unrelated unresolved dependency must not keep the escalation alive.
+			blocker, _, _ := seedWriterTask(t, e, "Unrelated blocker", "x")
+			lifecycleSQL(t, e, `INSERT INTO task_dependency(task_id, depends_on_task_id, kind) VALUES ($1,$2,'blocks')`, id, blocker)
+		}
+		if i == 2 {
+			lifecycleSQL(t, e, `UPDATE task SET state='paused', pause_reason='operator', state_before_pause='waiting' WHERE id=$1`, id)
+		}
+		if i == 3 {
+			// The direct state change MASTER made on 2026-12-16.
+			lifecycleSQL(t, e, `UPDATE question SET state='withdrawn' WHERE id=$1`, qid)
+			continue
+		}
+		// The public withdrawal op, not SQL.
+		code, body := e.callJSON(t, "POST", "/api/ops/questions_withdraw", doc{"ids": []string{qid}, "reason": "options are wrong"}, h)
+		if code != 200 {
+			t.Fatalf("questions_withdraw: %d %v", code, body)
+		}
+	}
+	var stalls struct {
+		Stalls []struct{ TaskId, Kind string }
+	}
+	e.opInto(t, "work_stalls_view", doc{}, h, &stalls)
+	listed := map[string]bool{}
+	for _, s := range stalls.Stalls {
+		listed[s.TaskId] = s.Kind == "review_replan"
+	}
+	for _, id := range tasks {
+		if !listed[id] {
+			t.Fatalf("work_stalls_view omits task %s whose escalated problem has no open question: %+v", id, stalls)
+		}
+	}
+
+	// One sweep wakes them; one wake pass ends each wait with a named owner. A paused task stays paused: the
+	// operator resumes it, and the stall view still lists it.
+	if err := auditWorkStalls(e.ctx, e.app, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range tasks {
+		if i == 2 {
+			// Paused: the pause stays, the named owner is kept.
+			runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+			var state, wait string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce(wait_reason,'') FROM task WHERE id=$1`, id).Scan(&state, &wait); err != nil ||
+				state != "paused" || !strings.HasPrefix(wait, finishingOutsideFleet) {
+				t.Fatalf("paused task: state %q wait %q %v", state, wait, err)
+			}
+			continue
+		}
+		runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { return wakeTask(q, id) }); err != nil {
+			t.Fatal(err)
+		}
+		runLifecycleWake(t, e, "task:"+id, time.Now().Add(2*time.Second)) // a later wake leaves the named owner in place
+		wait, closed := replanTaskWait(t, e, id)
+		if !strings.HasPrefix(wait, finishingOutsideFleet) || !strings.Contains(wait, testOwnerEmail) || !closed {
+			t.Fatalf("task %s still waits: %q closed=%v", id, wait, closed)
+		}
+	}
+	e.opInto(t, "work_stalls_view", doc{}, h, &stalls)
+	for _, s := range stalls.Stalls {
+		if s.Kind == "review_replan" {
+			t.Fatalf("a resolved replan is still listed: %+v", s)
+		}
+	}
+}
+
+func TestReviewReplanFinishOutsideAnswer(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, qid := replanEscalatedWithQuestion(t, e, "Keep whole")
+	code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": qid, "answer": reviewReplanFinishOutside}, e.ownerHeaders())
+	if code != 200 {
+		t.Fatalf("answer: %d %v", code, body)
+	}
+	wait, closed := replanTaskWait(t, e, taskID)
+	if !strings.HasPrefix(wait, finishingOutsideFleet) || !strings.Contains(wait, testOwnerEmail) || !closed {
+		t.Fatalf("finish-outside answer left %q closed=%v", wait, closed)
+	}
+}
+
+func TestFinishingOutsideSurvivesPauseAndResume(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, qid := replanEscalatedWithQuestion(t, e, "Pause and resume")
+	code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": qid, "answer": reviewReplanFinishOutside}, e.ownerHeaders())
+	if code != 200 {
+		t.Fatalf("answer: %d %v", code, body)
+	}
+	for _, trigger := range []string{"pause", "resume"} {
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			_, err := taskTransition(q, taskID, trigger, "")
+			return err
+		}); err != nil {
+			t.Fatalf("%s: %v", trigger, err)
+		}
+	}
+	if wait, _ := replanTaskWait(t, e, taskID); !strings.HasPrefix(wait, finishingOutsideFleet) {
+		t.Fatalf("pause and resume erased the named owner: %q", wait)
+	}
+}
+
+func TestReviewReplanCancelledTaskEndsTheEscalation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, _ := replanEscalatedWithQuestion(t, e, "Cancelled while escalated")
+	if code, body := e.callJSON(t, "POST", "/api/ops/task_cancel", doc{"taskId": taskID}, e.ownerHeaders()); code != 200 {
+		t.Fatalf("task_cancel: %d %v", code, body)
+	}
+	if err := auditWorkStalls(e.ctx, e.app, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var closed bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT closed_at IS NOT NULL FROM problem WHERE cause='review-nonconvergent:'||$1`, taskID).Scan(&closed); err != nil || !closed {
+		t.Fatalf("a cancelled task kept its escalated replan Problem: %v %v", closed, err)
+	}
+}
+
+func TestFinishingOutsideAcceptsResultAndRelease(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, qid := replanEscalatedWithQuestion(t, e, "Finish outside, then submit")
+	if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": qid, "answer": reviewReplanFinishOutside}, e.ownerHeaders()); code != 200 {
+		t.Fatalf("answer: %d %v", code, body)
+	}
+	var t0 db.Task
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { t0, err = taskLoad(q, taskID); return err }); err != nil || !taskCanReviewResult(t0) {
+		t.Fatalf("a task finishing outside Fleet must accept its result: %v", err)
+	}
+}

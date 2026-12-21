@@ -3,6 +3,10 @@
 -- name: QuestionLockState :one
 SELECT state FROM question WHERE id=$1 FOR UPDATE;
 
+-- name: QuestionOpenLive :one
+-- The question can still be answered: open and not tombstoned.
+SELECT EXISTS (SELECT 1 FROM question WHERE id=$1 AND state='open' AND tombstoned_at IS NULL);
+
 -- name: QuestionAnswer :exec
 UPDATE question SET state='answered',answer=sqlc.arg(answer),answered_by=sqlc.narg(answered_by),
  answered_at=CASE WHEN sqlc.arg(answered_now)::boolean THEN clock_timestamp() ELSE sqlc.narg(answered_at) END WHERE id=sqlc.arg(id);

@@ -36,16 +36,13 @@ func TestReviewReplanWithdrawnWakeRemainsSettled(t *testing.T) {
 		return disposition
 	}
 	before := readDisposition()
-	if deref(before) != reviewReplanDecisionWithdrawnPrefix+question {
-		t.Fatalf("withdrawal wake disposition = %q", deref(before))
+	if !strings.HasPrefix(deref(before), finishingOutsideFleet) || !strings.Contains(deref(before), testOwnerEmail) {
+		t.Fatalf("withdrawal wake disposition = %q (question %s)", deref(before), question)
 	}
 	var detail contract.TaskDetail
 	e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &detail)
-	action := detail.NextAction
-	if detail.State != "waiting" || action == nil || action.Kind != contract.TaskNextActionKindReconcile ||
-		action.Owner != testOwnerEmail || !strings.HasPrefix(action.Reference, "P-") ||
-		!strings.Contains(action.ReleaseCondition, "withdrawn decision") || action.NextAttemptAt != nil {
-		t.Fatalf("expected a blocked task with concrete owner guidance, task=%s action=%+v", detail.State, action)
+	if detail.State != "waiting" || !strings.HasPrefix(deref(detail.WaitReason), finishingOutsideFleet) {
+		t.Fatalf("expected a task finishing outside Fleet with a named owner, task=%s wait=%v", detail.State, detail.WaitReason)
 	}
 
 	// Keep a control task eligible for the ordinary missed-result audit.
@@ -77,23 +74,6 @@ func TestReviewReplanWithdrawnWakeRemainsSettled(t *testing.T) {
 	runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(time.Second))
 	if got := readDisposition(); deref(got) != *before {
 		t.Fatalf("unchanged decision did not settle again after a new event: %q", deref(got))
-	}
-
-	// Model a changed authoritative link with no delivered edge notification.
-	// The previous settled disposition must not suppress repairing this wake.
-	changed := newID()
-	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,state,data)
-		SELECT $1,kind,project_id,task_id,text,state,data FROM question WHERE id=$2`, changed, question)
-	lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE cause=$1`, reviewReplanCause(task), changed)
-	if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
-		t.Fatal(err)
-	}
-	if got := readDisposition(); got != nil {
-		t.Fatalf("prior settled disposition suppressed the changed decision: %q", *got)
-	}
-	runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(time.Second))
-	if got := readDisposition(); deref(got) != reviewReplanDecisionWithdrawnPrefix+changed {
-		t.Fatalf("changed decision settled against the wrong question: %q", deref(got))
 	}
 }
 
@@ -153,7 +133,7 @@ func TestReviewReplanDoesNotAwaitWithdrawnOwnerQuestion(t *testing.T) {
 				}
 				return
 			}
-			if disposition != reviewReplanDecisionWithdrawnPrefix+questionID || openOwnerCards != 0 || after != started {
+			if !strings.HasPrefix(disposition, finishingOutsideFleet) || openOwnerCards != 0 || after != started {
 				t.Fatalf("wake=%q, open cards=%d, runs=%d (before=%d)", disposition, openOwnerCards, after, started)
 			}
 			var replay contract.QuestionsWithdrawReply
