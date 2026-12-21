@@ -82,13 +82,18 @@ type placementMove struct {
 	Note string `json:"note,omitempty"`
 }
 
-func pausedHomeCanMove(q *Request, e *dispatchExecution, d dispatchSpec, routes []*candidate, environments []projectEnvironment) (bool, error) {
+func temporaryHomeRefusal(host, cause string) bool {
+	prefix := "host:" + host + ":"
+	return cause == prefix+"paused" || cause == prefix+"overloaded" || cause == prefix+"concurrency"
+}
+
+func temporaryHomeCanMove(q *Request, e *dispatchExecution, d dispatchSpec, routes []*candidate, environments []projectEnvironment) (bool, error) {
 	home := deref(d.Last)
 	if home == "" || deref(d.Host) != "" || d.Reviewer != "" || e.PipelineRunID != nil ||
 		deref(d.WorkingDirectory) != "" || deref(d.WorkspaceKey) != "" {
 		return false, nil
 	}
-	if !slices.ContainsFunc(routes, func(c *candidate) bool { return c.Cause == "host:"+home+":paused" }) ||
+	if !slices.ContainsFunc(routes, func(c *candidate) bool { return c.Host == home && temporaryHomeRefusal(home, c.Cause) }) ||
 		!slices.ContainsFunc(routes, func(c *candidate) bool { return c.Host != home && c.Skipped == "" }) {
 		return false, nil
 	}
@@ -123,7 +128,7 @@ func pausedHomeCanMove(q *Request, e *dispatchExecution, d dispatchSpec, routes 
 
 // placeContinuation either promotes the exact home, holds the turn there, or records why
 // it can use the regular order. Explicit choices can override home without relaxing eligibility.
-func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchSpec, requested *dispatchAccountRec, e *dispatchExecution, now int64, movePausedHome bool) []*candidate {
+func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchSpec, requested *dispatchAccountRec, e *dispatchExecution, now int64, moveTemporaryHome bool) []*candidate {
 	host := deref(x.Last)
 	if host == "" {
 		return cs
@@ -163,8 +168,8 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 		case home.Skipped == "":
 			home.isHome = true
 			return append([]*candidate{home}, cs...)
-		case home.Cause == "host:"+host+":paused":
-			forced = movePausedHome
+		case temporaryHomeRefusal(host, home.Cause):
+			forced = moveTemporaryHome
 		case home.Cause == "host:"+host+":offline":
 			since := e.CreatedAt
 			if seen := a.placementHostSeen(k.persistedSeen, host); seen > 0 {
@@ -229,14 +234,20 @@ func hardHomeRefusal(cause string) bool {
 
 const hostRefusalSeparator = " · Host refusals: "
 
-func hostRefusalDetail(cs []*candidate) string {
+// hostRefusalDetail: the diagnostic appendix of a placement wait, one line per refusing host with every distinct reason.
+// It is added only when it tells more than the wait's own reason: a single refusal, or refusals that all repeat the
+// reason, add nothing.
+func hostRefusalDetail(cs []*candidate, reason string) string {
 	byHost := map[string][]string{}
+	distinct, repeats := 0, true
 	for _, c := range cs {
 		if c.Host != "" && c.Skipped != "" && !slices.Contains(byHost[c.Host], c.Skipped) {
 			byHost[c.Host] = append(byHost[c.Host], c.Skipped)
+			distinct++
+			repeats = repeats && c.Skipped == reason
 		}
 	}
-	if len(byHost) < 2 {
+	if distinct < 2 || repeats {
 		return ""
 	}
 	var reasons []string

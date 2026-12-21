@@ -807,6 +807,27 @@ func placementDefectWait(cs []*candidate) bool {
 	return true
 }
 
+// staticPlacementRefusals is deliberately narrow. Temporary overload, unavailable
+// subscriptions and browser readiness keep their ordinary wait and retry path.
+func staticPlacementRefusals(cs []*candidate) bool {
+	static := false
+	for _, c := range cs {
+		if c.Host == "" || c.Skipped == "" || c.Stop || strings.HasSuffix(c.Cause, ":tool:browser") {
+			return false
+		}
+		code, _ := ClassifyCauseString(c.Cause)
+		switch code {
+		case RefusalPlacementOnlyHost:
+			// A host the project's placement excludes is no route: the allowed hosts decide (T-FLT-1142).
+		case RefusalHostPathMissing, RefusalHostRoots, RefusalHostRequiredPlatform, RefusalHostTool, RefusalHostCapabilityVersion, RefusalHostReviewCheckout, RefusalHostStartAccess, RefusalHostWorkspaceVersion:
+			static = true
+		default:
+			return false
+		}
+	}
+	return static
+}
+
 // waitKindOf: the wait reason of a dispatch stall cause (dispatch causes, causeOf).
 func waitKindOf(cause string) string {
 	switch {
@@ -1945,14 +1966,14 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	a.applyRouteHealth(e, out, routes, harness, deref(projectID), deref(x.Last), deref(x.LastAccount), time.UnixMilli(limitNow))
-	movePausedHome, err := pausedHomeCanMove(q, e, x, out, settings.Environments)
+	moveTemporaryHome, err := temporaryHomeCanMove(q, e, x, out, settings.Environments)
 	if err != nil {
 		return nil, err
 	}
 	if !trialPin && !slices.ContainsFunc(out, func(c *candidate) bool { return preferredAccount(c) && c.Skipped == "" }) {
 		requested = nil
 	}
-	return a.placeContinuation(out, k, x, requested, e, limitNow, movePausedHome), nil
+	return a.placeContinuation(out, k, x, requested, e, limitNow, moveTemporaryHome), nil
 }
 
 // jsText: an optional string as a JavaScript template literal prints it ("null" when absent).
@@ -2410,6 +2431,15 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err := adoptCurrentProject(q, &e); err != nil { // the project as it is now (start_project.go)
 			return err
 		}
+		if msg, err := roleMappingRemoved(q, &e); err != nil || msg != "" {
+			if err != nil {
+				return err
+			}
+			if deref(e.WaitDetail) == msg {
+				return nil
+			}
+			return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id, WaitReason: ptr("placement"), WaitDetail: &msg})
+		}
 		if err := loadDispatchHomes(q, &e); err != nil {
 			return err
 		}
@@ -2611,17 +2641,34 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				cause = first.Cause
 			}
 		}
-		if first != nil && first.browserNeeded && strings.HasSuffix(cause, ":tool:browser") && deref(e.TaskID) != "" {
+		if deref(e.TaskID) != "" {
 			// No host and profile the project grants the browser can take the task's run: the task waits on it with its
-			// own Problem, whatever host-level Problem the refusal also raises (T-FLT-1130).
-			if err := raiseTaskBrowserWait(q, *e.TaskID, deref(e.projectID()), id, reason); err != nil {
-				return err
+			// own Problem, whatever host-level Problem the refusal also raises (T-FLT-1130). A candidate ranked first
+			// for another reason (a host the project excludes) does not hide it (T-FLT-1142).
+			browserReason := ""
+			if first != nil && first.browserNeeded && strings.HasSuffix(cause, ":tool:browser") {
+				browserReason = reason
+			} else if i := slices.IndexFunc(cs, func(c *candidate) bool { return c.browserNeeded && strings.HasSuffix(c.Cause, ":tool:browser") }); i >= 0 && !slices.ContainsFunc(cs, func(c *candidate) bool { return c.Skipped == "" }) {
+				browserReason = cs[i].Skipped
+			}
+			if browserReason != "" {
+				if err := raiseTaskBrowserWait(q, *e.TaskID, deref(e.projectID()), id, browserReason); err != nil {
+					return err
+				}
 			}
 		}
 		// Failed on the pass after the one that recorded the same reason as the wait: a binding added just after the run
 		// was queued is read by then. A Lab trial keeps its own rule and wording.
-		pinned := deref(e.ExperimentID) == "" && deref(e.WaitDetail) == reason &&
+		pinned := deref(e.ExperimentID) == "" && (deref(e.WaitDetail) == reason || strings.HasPrefix(deref(e.WaitDetail), reason+hostRefusalSeparator)) &&
 			(e.Dispatch == nil || e.Dispatch.Reviewer == "") && pinnedHostLacks(&e, cs)
+		// A run that only static host refusals keep from starting (a missing path, root, platform, tool or capability
+		// version) ends after 30 minutes with those reasons instead of waiting forever (T-FLT-1142).
+		staticBlocked := deref(e.ExperimentID) == "" && e.CreatedAt > 0 &&
+			nowMs()-e.CreatedAt >= int64((30*time.Minute)/time.Millisecond) &&
+			(e.Dispatch == nil || e.Dispatch.Reviewer == "") && staticPlacementRefusals(cs)
+		if staticBlocked && !pinned && e.PipelineRunID == nil {
+			return failDispatchExecution(q, id, reason+hostRefusalDetail(cs, reason))
+		}
 		if deref(e.ExperimentID) != "" && settingsRefuse(cs) || pinned {
 			// A Lab trial's step that no setting lets any host or subscription run fails now with the first candidate's
 			// reason, so the trial reads why instead of waiting until someone cancels it without a cause (DAM Lab,
@@ -2635,7 +2682,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			msg := "no host and subscription the settings allow can run this step: " + reason
 			if pinned { // the reason names the host and where the subscription is bound: it is the run's problem as it stands
-				msg = reason
+				msg = reason + hostRefusalDetail(cs, reason)
 			}
 			claimed.WaitReason, claimed.WaitDetail = nil, nil
 			delete(claimed.rest, "waitReason")
@@ -2731,7 +2778,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		// Nothing the director and project may use can start: name that, not the first skipped subscription, and raise
 		// it as one stall Problem (the subscription digest would blame a paused subscription instead).
 		eligibility, eligibilityCause, eligibilityFix := false, "", ""
-		if r, fix, c := eligibilityWait(cs, deref(e.DirectedBy), deref(e.projectID())); c != "" {
+		if r, fix, c := eligibilityWaitFor(cs, deref(e.DirectedBy), deref(e.projectID()), e.Dispatch != nil && deref(e.Dispatch.Host) != ""); c != "" {
 			reason, cause, eligibility, eligibilityCause, eligibilityFix = r+". "+fix, c, true, r, fix
 		}
 		blocked := stallCandidates(cs, held)
@@ -2745,11 +2792,14 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				code = hostWait
 			}
 		}
-		if e.Dispatch != nil && (deref(e.Dispatch.Last) != "" || len(e.Dispatch.Homes) != 0) {
-			reason += hostRefusalDetail(cs)
-			if quota != nil {
-				quota.Detail = reason
-			}
+		// Every distinct host refusal explains the wait, for a new run without a prior home too (T-FLT-1142).
+		details := cs
+		if eligibility {
+			details = eligibilityDetailCandidates(cs)
+		}
+		reason += hostRefusalDetail(details, reason)
+		if quota != nil {
+			quota.Detail = reason
 		}
 		var observedPlacement *placementWait
 		if placementStallLabel(code) != "" {
@@ -3763,7 +3813,8 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	}
 	if len(cs) > 0 {
 		wait = cs[0]
-		if wait.browserNeeded && strings.Contains(wait.Cause, ":tool:") && !strings.HasSuffix(wait.Cause, ":tool:browser") {
+		// A host the project's placement excludes is no route: its refusal never hides the browser wait either (T-FLT-1142).
+		if wait.browserNeeded && (strings.Contains(wait.Cause, ":tool:") || strings.HasPrefix(wait.Cause, "placement:only:")) && !strings.HasSuffix(wait.Cause, ":tool:browser") {
 			for _, c := range cs { // a missing browser outranks another missing tool on any host (T-FLT-1130)
 				if causeHost.MatchString(c.Cause) && strings.HasSuffix(c.Cause, ":tool:browser") {
 					wait = c
