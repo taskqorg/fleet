@@ -1307,6 +1307,51 @@ func (q *Queries) BotTurnAutomation(ctx context.Context, arg BotTurnAutomationPa
 	return i, err
 }
 
+const botTurnInputs = `-- name: BotTurnInputs :one
+SELECT b.id, b.project_id, b.director, b.revision, b.memory_revision,
+       s.profile_id, s.name, s.purpose, s.instructions, s.soul, s.duty,
+       coalesce(m.memory, '')::text AS memory
+FROM bot b
+JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+LEFT JOIN bot_memory_revision m ON m.bot_id = b.id AND m.revision = b.memory_revision
+WHERE b.id = $1
+`
+
+type BotTurnInputsRow struct {
+	ID             string
+	ProjectID      string
+	Director       string
+	Revision       int32
+	MemoryRevision int32
+	ProfileID      string
+	Name           string
+	Purpose        string
+	Instructions   string
+	Soul           string
+	Duty           []byte
+	Memory         string
+}
+
+func (q *Queries) BotTurnInputs(ctx context.Context, id string) (BotTurnInputsRow, error) {
+	row := q.db.QueryRow(ctx, botTurnInputs, id)
+	var i BotTurnInputsRow
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Director,
+		&i.Revision,
+		&i.MemoryRevision,
+		&i.ProfileID,
+		&i.Name,
+		&i.Purpose,
+		&i.Instructions,
+		&i.Soul,
+		&i.Duty,
+		&i.Memory,
+	)
+	return i, err
+}
+
 const botTurnMessage = `-- name: BotTurnMessage :one
 SELECT m.id, m.session_id, m.execution_id, m.project_id, m.request_id, m.text, m.sent_by, m.source, m.payload, m.seq, m.updated_at, m.tombstoned_at, coalesce(e.data->>'traceActor', '')::text AS trace_actor
 FROM message m JOIN execution e ON e.id = m.execution_id

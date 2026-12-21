@@ -340,30 +340,53 @@ func syncBotSessionCompatibility(q *Request, s *agentSession, b *botFull) error 
 
 type botPermissionWait struct{ *HTTPError }
 
-// prepareBotSessionForTurn rechecks bot authority. An existing transition is applied by agentEnqueue.
-func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool, blockerProject string) (botFull, error) {
-	b, err := unscoped(q, func() (botFull, error) {
-		return readBotFull(q, s.BotID)
+// prepareBotSessionForTurn rechecks bot authority and snapshots the context when the turn can start.
+// An existing transition is applied by agentEnqueue.
+func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool, blockerProject string) (*botExecutionContext, error) {
+	row, err := unscoped(q, func() (db.BotTurnInputsRow, error) {
+		return q.db().BotTurnInputs(q.ctx(), s.BotID)
 	})
-	if err != nil {
-		return botFull{}, err
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
+	b := botFull{BotRecord: contract.BotRecord{
+		Id:             row.ID,
+		ProjectId:      row.ProjectID,
+		Director:       row.Director,
+		Revision:       int64(row.Revision),
+		MemoryRevision: int64(row.MemoryRevision),
+		Memory:         row.Memory,
+		Settings: contract.BotSettings{
+			ProfileId:    row.ProfileID,
+			Name:         row.Name,
+			Purpose:      row.Purpose,
+			Instructions: row.Instructions,
+			Soul:         row.Soul,
+			Duty:         botDutyOf(row.Duty),
+		},
+	}}
 	if blockerProject != "" {
 		if err := checkTechnicalBlockerSession(q, s, &b, blockerProject); err != nil {
-			return b, err
+			return nil, err
 		}
 	}
 	if err := botAuthorityCheck(q, &b); err != nil {
 		var denied *HTTPError
 		if blockerProject == "" && asHTTP(err, &denied) && denied.Code == 403 {
-			return b, &botPermissionWait{denied}
+			return nil, &botPermissionWait{denied}
 		}
-		return b, err
+		return nil, err
 	}
 	if !starting {
-		return b, nil
+		return nil, nil
 	}
-	return b, syncBotSessionCompatibility(q, s, &b)
+	if err := syncBotSessionCompatibility(q, s, &b); err != nil {
+		return nil, err
+	}
+	return botContextOf(&b, ""), nil
 }
 
 func checkTechnicalBlockerBot(q *Request, b *botFull, project string) error {
