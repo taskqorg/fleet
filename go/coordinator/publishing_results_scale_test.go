@@ -232,13 +232,23 @@ func TestQuestionsListAtProductionSize(t *testing.T) {
 		if st.Error != nil {
 			t.Fatalf("%s\n%s", *st.Error, st.Sql)
 		}
-		bad := []string{"Seq Scan on audit_log ", "Seq Scan on execution "}
-		if !strings.Contains(st.Sql, "name: TaskQuestions ") {
-			bad = append(bad, "Seq Scan on question ")
-		}
-		for _, b := range bad {
+		for _, b := range []string{"Seq Scan on audit_log ", "Seq Scan on execution "} {
 			if strings.Contains(st.Plan, b) {
 				t.Errorf("plan reads %q:\n%s\n%s", b, st.Sql, st.Plan)
+			}
+		}
+		// question is the list itself: TaskQuestions reads it whole, and the acceptance and receipt reads take the
+		// listed rows back by id in one batch (600 and 1.9k of 4.9k rows here). For those two the planner may choose
+		// one scan over the pkey bitmap (PostgreSQL on CI does, 17 locally does not, T-FLT-1239); that costs one pass
+		// per list, as TaskQuestions does. A scan of question repeated inside a loop, or in any other statement, is
+		// a read per question and fails.
+		batch := strings.Contains(st.Sql, "name: TaskAcceptanceContext ") || strings.Contains(st.Sql, "name: QuestionAnswerReceipts ")
+		for _, line := range strings.Split(st.Plan, "\n") {
+			if !strings.Contains(line, "Seq Scan on question ") || strings.Contains(st.Sql, "name: TaskQuestions ") {
+				continue
+			}
+			if !batch || st.Calls != 1 || !strings.Contains(line, " loops=1)") {
+				t.Errorf("plan reads question per question:\n%s\n%s", st.Sql, st.Plan)
 			}
 		}
 		// Per eligible open card at most (six here), never per listed question.
