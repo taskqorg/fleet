@@ -142,6 +142,18 @@ func forgeProjectSettings(q *Request, e agentExecution, projectID string) (runSe
 	if err := lenientDecode(raw, &settings); err != nil {
 		return settings, "", err
 	}
+	if e.SessionID != "" {
+		// A bound task writer's merge request is in its frozen repository (bindTaskWriter), whatever host entry comes
+		// first; the task's current selection is never recomputed here. One whose repository the project no longer has
+		// is refused: never the primary one instead. Other sessions keep the host's selection.
+		if s, err := dispatchSessionByID(q, e.SessionID); err == nil {
+			if jsonGiven(s.rest[taskWriterRepositoryField]) && !pinRepoSettings(&settings, s.StartRepo, true) {
+				return settings, "", fail(409, "The session's repository is no longer configured on this project")
+			}
+		} else if !errors.Is(err, errNotFound) {
+			return settings, "", err
+		}
+	}
 	_ = lenientDecode(raw, &wt)
 	prefix := "fleet"
 	if wt.Worktree != nil && wt.Worktree.BranchPrefix != "" {
@@ -622,16 +634,34 @@ func reviewCheckoutAt(p *contract.StartPayload, head string) {
 
 // restrictReviewCheckout makes the admitted repository the only checkout binding in the start payload.
 func restrictReviewCheckout(q *Request, project, host string, p *contract.StartPayload, pin string) error {
+	return restrictRepoCheckout(q, project, host, p, pin, "review")
+}
+
+// restrictTaskCheckout narrows a bound writer's start like a review checkout, except that an environment naming no
+// repository serves the project's primary repository (checkoutServesRepo), as placement already decided.
+func restrictTaskCheckout(q *Request, project, host string, p *contract.StartPayload, pin string) error {
+	return restrictRepoCheckout(q, project, host, p, pin, "task")
+}
+
+// restrictRepoCheckout narrows a start to the pinned repository alone and the environments that serve it, and
+// requires its checkout on this host (the explicit working directory included). noun names the binding in refusals.
+func restrictRepoCheckout(q *Request, project, host string, p *contract.StartPayload, pin, noun string) error {
+	primaryID := "" // the project's own first repository: the start payload may already list the pin first
+	if noun == "task" && q != nil {
+		if specs := projectRepoSpecs(q, project); len(specs) > 0 {
+			primaryID = specs[0].ID
+		}
+	}
 	if err := startFreshCheckoutAt(q, project, p, "", pin); err != nil {
-		return fail(409, "The review repository is no longer configured on this project")
+		return fail(409, "The "+noun+" repository is no longer configured on this project")
 	}
 	var repos, environments []json.RawMessage
 	if json.Unmarshal(p.Project["repos"], &repos) != nil || len(repos) == 0 {
-		return fail(409, "The review repository is no longer configured on this project")
+		return fail(409, "The "+noun+" repository is no longer configured on this project")
 	}
 	var selected projectRepo
 	if json.Unmarshal(repos[0], &selected) != nil {
-		return fail(409, "The review repository is no longer configured on this project")
+		return fail(409, "The "+noun+" repository is no longer configured on this project")
 	}
 	_ = json.Unmarshal(p.Project["environments"], &environments)
 	compatible := make([]json.RawMessage, 0, len(environments))
@@ -639,7 +669,7 @@ func restrictReviewCheckout(q *Request, project, host string, p *contract.StartP
 	for _, raw := range environments {
 		var bind projectEnvironment
 		if json.Unmarshal(raw, &bind) != nil || bind.Repo != nil && *bind.Repo != selected.ID ||
-			bind.Repo == nil && len(repos) != 1 {
+			bind.Repo == nil && len(repos) != 1 && !(noun == "task" && selected.ID == primaryID) {
 			continue
 		}
 		compatible = append(compatible, raw)
@@ -649,12 +679,12 @@ func restrictReviewCheckout(q *Request, project, host string, p *contract.StartP
 		}
 	}
 	if !hasCheckout {
-		return fail(409, "The review repository has no matching checkout on this host")
+		return fail(409, "The "+noun+" repository has no matching checkout on this host")
 	}
 	if raw := p.Project["contextSources"]; jsonGiven(raw) {
 		sources, err := contract.ParseContextSources(raw)
 		if err != nil {
-			return fail(409, "The review project's instruction sources are invalid")
+			return fail(409, "The "+noun+" project's instruction sources are invalid")
 		}
 		if len(sources) != 0 {
 			p.ContextSourceBindings, err = reviewContextSourceBindings(sources, repos, environments, host)

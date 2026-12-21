@@ -99,8 +99,6 @@ func lookupTaskCreate(q *Request, requestID *string) (string, error) {
 	return prior.TaskID, nil
 }
 
-const taskCreateRepositoryVersionWait = "Creating a task with repositoryId requires an updated coordinator"
-
 func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, error) {
 	var none taskCreateReply
 	if p, replan, err := reviewReplanExecution(q); err != nil {
@@ -117,9 +115,6 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		}
 		return readTaskCreateReply(q, id, false)
 	}
-	if _, selected := r.Rest["repositoryId"]; selected {
-		return none, fail(409, taskCreateRepositoryVersionWait)
-	}
 	if r.Title == "" || utf8.RuneCountInString(r.Title) > 500 {
 		return none, fail(400, "Expected title")
 	}
@@ -131,6 +126,13 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 
 	// A target named only inside completionRequirements counts as named: it is checked like the field.
 	siteTarget := firstString(deref(r.SiteTargetId), taskSiteTargetOf(r.CompletionRequirements))
+
+	if r.RepositoryId != nil && deref(r.ProjectId) != "" {
+		// Before any existing-task lookup, so every create path refuses an unknown id with the valid ones.
+		if _, err := validTaskRepository(q, r.ProjectId, *r.RepositoryId); err != nil {
+			return none, err
+		}
+	}
 
 	var id string
 	var err error
@@ -144,12 +146,22 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		}
 	}
 	created := id == ""
+	if !created && r.RepositoryId != nil {
+		// An existing task is returned; a repository id is still checked against its project.
+		existing, err := taskLoad(q, id)
+		if err != nil {
+			return none, err
+		}
+		if _, err := validTaskRepository(q, existing.ProjectID, *r.RepositoryId); err != nil {
+			return none, err
+		}
+	}
 	if created {
 		notBefore, err := parseNotBefore(deref(r.NotBefore))
 		if err != nil {
 			return none, err
 		}
-		id, err = createTask(q, newTask{NotBefore: notBefore, ProjectID: strPtr(r.ProjectId), BotID: strPtr(r.BotId), Title: r.Title,
+		id, err = createTask(q, newTask{NotBefore: notBefore, RepositoryID: r.RepositoryId, ProjectID: strPtr(r.ProjectId), BotID: strPtr(r.BotId), Title: r.Title,
 			ExpectedOutcome: r.ExpectedOutcome, Priority: r.Priority, CompletionRequirements: r.CompletionRequirements,
 			ResultDestination: r.ResultDestination, CreatedBy: actor(q, "operator"), DirectedBy: director(q),
 			DependsOn: r.DependsOn, BlocksTaskID: deref(r.BlocksTaskId),
