@@ -3153,6 +3153,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		AcceptedBy: it.AcceptedBy, AcceptedAt: it.AcceptedAt, AcceptedArtifactIds: it.AcceptedArtifactIds, CreatedBy: it.CreatedBy, DirectedBy: it.DirectedBy,
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName, HoldReason: it.HoldReason,
+		SiteTargetId: strPtr(taskSiteTargetOf(it.CompletionRequirements)),
 		CanControl:   ptr(q.person != nil && !isViewer(q.person)),
 		CanLinkTasks: ptr(mayEditProject(q) && it.ProjectId != nil && mayAccessProjectID(q.person, *it.ProjectId)),
 		Progress:     it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
@@ -3623,6 +3624,26 @@ func init() {
 		}
 		if r.VisualImpact != nil {
 			if err := declareDesignImpact(q, id, string(*r.VisualImpact), false); err != nil {
+				return none, err
+			}
+		}
+		siteTarget := r.SiteTargetId
+		if siteTarget == nil && r.CompletionRequirements != nil && nestedSiteTargetGiven(q.body) { // an absent or null nested field decodes to "" and must not clear
+			siteTarget = &r.CompletionRequirements.SiteTargetId
+		}
+		if siteTarget != nil {
+			if !openTask[string(t.State)] {
+				return none, fail(409, "Task is closed")
+			}
+			if sid := *siteTarget; sid != "" {
+				if err := checkTaskSiteTarget(q, deref(t.ProjectID), sid); err != nil {
+					return none, err
+				}
+			}
+			if err := setTaskSiteTarget(q, t, *siteTarget); err != nil {
+				return none, err
+			}
+			if err := wakeTask(q, id); err != nil {
 				return none, err
 			}
 		}
@@ -4535,4 +4556,14 @@ func (x holdOp) reason(r *contract.TaskHoldRequest) string {
 		return deref(r.Reason)
 	}
 	return ""
+}
+
+// nestedSiteTargetGiven: completionRequirements.siteTargetId is present as a string, so "" is an explicit clear.
+func nestedSiteTargetGiven(body []byte) bool {
+	var m struct {
+		C *struct { // a pointer, so a repeated key with null resets it exactly as the typed request does
+			S *string `json:"siteTargetId"`
+		} `json:"completionRequirements"`
+	}
+	return json.Unmarshal(body, &m) == nil && m.C != nil && m.C.S != nil
 }
