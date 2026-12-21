@@ -76,8 +76,8 @@ export function TaskDependencies(props: { task: Task }) {
                 <div class="dep-line">
                   <span class="dep-info">
                     <EntityCode code={d.code} id={d.id} kind="task" cls="inline" />
-                    <Show when={d.projectName ?? d.projectId}><span class="dep-project muted">{d.projectName ?? d.projectId}</span></Show>
-                    <span class={`dep-status ${st().cls}`}>{st().text}</span>
+                    <Show when={d.projectName ?? d.projectId}><span class="dep-project muted" title={d.projectName ?? d.projectId}>{d.projectName ?? d.projectId}</span></Show>
+                    <span class={`dep-status ${st().cls}`} title={st().text}>{st().text}</span>
                   </span>
                   <Show when={control()}>
                     <span class="dep-actions">
