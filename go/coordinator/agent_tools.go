@@ -363,6 +363,16 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	if outcome == "failed" && q.app != nil {
 		afterCommit(q, q.app.wakeTaskStalls)
 	}
+	// The decision request becomes a question while the turn is still active as well as after it ends.
+	if link, err := q.db().AgentExecutionLink(q.ctx(), eid); err == nil {
+		if taskID := deref(link.TaskID); taskID != "" && !superseded {
+			if err := recordWriterDecision(q, eid, taskID, deref(link.ProjectID), summary); err != nil {
+				return none, err
+			}
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return none, err
+	}
 	if e.terminal() && !e.restoredHistoryOnly() && !(superseded && abandoned) {
 		link, err := q.db().AgentExecutionLink(q.ctx(), eid)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -380,9 +390,6 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 			}
 		}
 		if taskID := deref(link.TaskID); taskID != "" {
-			if err := recordWriterDecision(q, eid, taskID, deref(link.ProjectID), summary); err != nil {
-				return none, err
-			}
 			if err := wakeTask(q, taskID); err != nil {
 				return none, err
 			}

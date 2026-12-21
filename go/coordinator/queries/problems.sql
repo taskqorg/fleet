@@ -563,10 +563,11 @@ SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open');
 
 -- name: ProblemQuestionBlocksRecovery :one
 -- A question blocks task recovery only when a person must answer before the work can change. Fleet's own
--- stall escalations (work-stall, and the generic option-less only-you card of the owner deadline) never do.
+-- stall escalations never do: the work-stall card (with its action options) and the option-less only-you card.
 SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open'
- AND NOT (asked_by = 'fleet' AND data->>'escalation' IN ('work-stall', 'only-you')
-  AND (options IS NULL OR options = '[]'::jsonb) AND NOT (data ? 'closedChange')));
+ AND NOT (asked_by = 'fleet' AND NOT (data ? 'closedChange') AND (
+  (data->>'escalation' = 'work-stall' AND data->>'stallEscalation' = 'true')
+  OR (data->>'escalation' = 'only-you' AND (options IS NULL OR jsonb_typeof(options) = 'null' OR options = '[]'::jsonb)))));
 
 -- name: TaskRecoveryAuthorityDecision :one
 -- The caller attests that this decision blocks retry. Verify its identity and its relationship to the current work.

@@ -1250,10 +1250,6 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		switch reason := deref(current.WaitReason); reason {
 		case awaitingDeliveryProof:
 			if !reportOnlyTask(current) {
-				// A draft whose newest review says Fail gives the writer one fix turn; otherwise keep waiting.
-				if started, disposition, err := startFailedReviewFix(q, current, latest); err != nil || started {
-					return disposition, time.Time{}, err
-				}
 				return reason, time.Time{}, nil
 			}
 		case awaitingLiveCheckProof, awaitingAcceptancePolicy:
@@ -3081,10 +3077,8 @@ func deliveryObservationFresh(now, observed time.Time) bool {
 	return !observed.IsZero() && !now.Before(observed) && now.Before(observed.Add(deliveryProofStallLimit))
 }
 
-// failedReviewFixField: the audit marker of the one fix turn given for one failed review report.
-const failedReviewFixField = "failed-review-fix"
-
-// failedReviewFixText: the writer's fix turn for a failed review, naming its artifact and findings.
+// failedReviewFixText: the writer's fix turn for a failed review, naming its artifact and findings. The delivery
+// recovery wake (delivery_recovery.go) owns the turn; its ladder and recovery turn limit bound the run budget.
 func failedReviewFixText(artifactID, summary string) string {
 	text := "The independent review of your pushed head failed. Read the review report (artifact " + artifactID +
 		") and fix every blocking finding in it, push the fix, then start an independent re-review of the new head."
@@ -3094,15 +3088,6 @@ func failedReviewFixText(artifactID, summary string) string {
 	return text
 }
 
-// failedDraftReview: the newest failed review report for the head of the task's open draft, if any.
-func failedDraftReview(q *Request, t db.Task) (artifactID, summary string, err error) {
-	c, err := pendingRecoveryDeliveryChange(q, t)
-	if err != nil || c.stage != contract.DeliveryStagePrOpen || !c.draft || c.head == "" {
-		return "", "", err
-	}
-	return failedReviewForHead(q, t.ID, c.head)
-}
-
 // failedReviewForHead: the newest failed review report of the task's change at this exact head, if any.
 func failedReviewForHead(q *Request, taskID, head string) (artifactID, summary string, err error) {
 	row, err := q.db().TaskFailedDraftReview(q.ctx(), db.TaskFailedDraftReviewParams{TaskID: taskID, Head: head})
@@ -3110,32 +3095,4 @@ func failedReviewForHead(q *Request, taskID, head string) (artifactID, summary s
 		return "", "", nil
 	}
 	return row.ArtifactID, row.Summary, err
-}
-
-// startFailedReviewFix gives the writer one recovery turn per failed review report. The run budget still
-// applies: a refused turn raises the recovery Problem that names the refusal.
-func startFailedReviewFix(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (bool, string, error) {
-	if latest.ID == "" || latest.Kind != db.ExecutionKindAgentRun {
-		return false, "", nil
-	}
-	artifactID, summary, err := failedDraftReview(q, t)
-	if err != nil || artifactID == "" {
-		return false, "", err
-	}
-	done, err := q.db().TaskFailedDeliveryWoken(q.ctx(), db.TaskFailedDeliveryWokenParams{
-		Target: "task:" + t.ID, Field: failedReviewFixField, Repo: "review", Head: artifactID,
-	})
-	if err != nil || done {
-		return false, "", err
-	}
-	if _, err := retryTaskRecoveryFor(q, t, latest, prCIRecovery, failedReviewFixText(artifactID, summary), "", false); err != nil {
-		var refusal *HTTPError
-		if errors.As(err, &refusal) && refusal.Code == 409 {
-			return true, "failed review fix refused: " + refusal.Msg, taskRecoveryProblem(q, t, latest.ID, deref(latest.SessionID),
-				"Fleet could not start the fix turn for the failed review (artifact "+artifactID+"): "+refusal.Msg, recoveryRetryRefused)
-		}
-		return false, "", err
-	}
-	return true, "failed review fix started", audit(q, "task:"+t.ID, failedReviewFixField, nil,
-		map[string]string{"repo": "review", "head": artifactID}, auditExtra{ProjectID: t.ProjectID})
 }

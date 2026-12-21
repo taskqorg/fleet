@@ -1688,26 +1688,37 @@ VALUES(sqlc.arg(id)::text,'task',sqlc.arg(source_id)::text,sqlc.arg(project_id):
 ON CONFLICT (id) DO NOTHING;
 
 -- name: TaskFailedDraftReview :one
--- The newest independent review of this task's change at this head whose stored verdict is Fail: its report
--- artifact and summary. A review belongs to the task by its own execution or by its session.
-SELECT w.artifact_id::text AS artifact_id, coalesce(w.verdict_summary, '')::text AS summary
-FROM review_result_work w
-JOIN execution e ON e.id = w.execution_id
-JOIN session s ON s.id = e.session_id
-WHERE (e.task_id = sqlc.arg(task_id)::text OR s.task_id = sqlc.arg(task_id)::text)
- AND w.verdict = 'fail' AND w.artifact_id IS NOT NULL AND w.review_head = sqlc.arg(head)::text
-ORDER BY w.delivered_at DESC NULLS LAST, w.execution_id DESC LIMIT 1;
+-- The task's newest delivered independent review at this head, when its verdict is Fail and its report is stored:
+-- the report artifact and summary. A later Pass on the head clears it. A review belongs to the task by its own
+-- execution, its review binding or its session.
+SELECT r.artifact_id::text AS artifact_id, coalesce(r.verdict_summary, '')::text AS summary FROM (
+ SELECT w.artifact_id, w.verdict, w.verdict_summary
+ FROM review_result_work w
+ JOIN execution e ON e.id = w.execution_id
+ LEFT JOIN session s ON s.id = e.session_id
+ WHERE (e.task_id = sqlc.arg(task_id)::text OR e.review_task_id = sqlc.arg(task_id)::text OR s.task_id = sqlc.arg(task_id)::text)
+  AND w.review_head = sqlc.arg(head)::text AND w.verdict IN ('pass', 'fail') AND w.delivered_at IS NOT NULL
+ ORDER BY w.delivered_at DESC, w.execution_id DESC LIMIT 1
+) r
+WHERE r.verdict = 'fail' AND EXISTS (SELECT 1 FROM artifact a WHERE a.id = r.artifact_id AND a.state = 'stored');
 
 -- name: TasksStuckOnFailedReview :many
--- Read-only: tasks waiting on delivery proof whose open draft's head has a Fail review and whose writer
--- has not been given a fix turn for that report. Oldest wait first; bounded by lim.
-SELECT t.id::text AS task_id, w.artifact_id::text AS artifact_id, w.review_head::text AS head, t.updated_at
+-- Read-only: tasks waiting on delivery proof whose retained open change has a newest delivered review of Fail
+-- at its head and no delivery recovery admission since. One row per task, oldest wait first, bounded by lim.
+SELECT t.id::text AS task_id, r.artifact_id::text AS artifact_id, r.review_head::text AS head, t.updated_at
 FROM task t
-JOIN task_delivery_result d ON d.task_id = t.id
-JOIN review_result_work w ON w.review_head = d.proof->>'headSha' AND w.verdict = 'fail' AND w.artifact_id IS NOT NULL
-JOIN execution e ON e.id = w.execution_id
-JOIN session s ON s.id = e.session_id AND (e.task_id = t.id OR s.task_id = t.id)
+JOIN task_delivery_result d ON d.task_id = t.id AND d.proof->>'stage' = 'pr-open'
+CROSS JOIN LATERAL (
+ SELECT w.artifact_id, w.review_head, w.verdict, w.delivered_at
+ FROM review_result_work w
+ JOIN execution e ON e.id = w.execution_id
+ LEFT JOIN session s ON s.id = e.session_id
+ WHERE (e.task_id = t.id OR e.review_task_id = t.id OR s.task_id = t.id)
+  AND w.review_head = d.proof->>'headSha' AND w.verdict IN ('pass', 'fail') AND w.delivered_at IS NOT NULL
+ ORDER BY w.delivered_at DESC, w.execution_id DESC LIMIT 1
+) r
 WHERE t.state = 'waiting' AND t.wait_reason LIKE 'awaiting delivery proof%' AND t.tombstoned_at IS NULL
- AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || t.id AND a.field = 'failed-review-fix'
-  AND a.value->>'head' = w.artifact_id)
+ AND r.verdict = 'fail' AND EXISTS (SELECT 1 FROM artifact a WHERE a.id = r.artifact_id AND a.state = 'stored')
+ AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || t.id AND a.field = 'delivery-recovery-admission'
+  AND a.at > r.delivered_at)
 ORDER BY t.updated_at LIMIT sqlc.arg(lim)::int;
