@@ -106,6 +106,7 @@ mount_unit=$(systemd-escape --path --suffix=mount "$cache/go-build")
 install -m 0644 "$source_dir/go-build.mount" "/etc/systemd/system/$mount_unit"
 install -m 0644 "$source_dir"/fleet-ci-cache-prune.{service,timer} /etc/systemd/system/
 install -m 0755 "$source_dir/go-cache.py" /usr/local/bin/fleet-ci-go-cache
+install -m 0755 "$source_dir/job-started.sh" /usr/local/bin/fleet-ci-job-started.sh
 # The guest trims daily instead of weekly so the host qcow2 follows real use.
 install -d -m 0755 /etc/systemd/system/fstrim.timer.d
 install -m 0644 "$source_dir/fstrim-daily.conf" /etc/systemd/system/fstrim.timer.d/daily.conf
@@ -140,6 +141,7 @@ LANG=C.UTF-8
 GOCACHE=$dir/_work/_temp/go-build
 GOMODCACHE=$cache/gomod
 PLAYWRIGHT_BROWSERS_PATH=$cache/ms-playwright
+ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/bin/fleet-ci-job-started.sh
 ENV
   chown "$user:$user" "$dir/.env"
   grep -Fxq "GOCACHE=$dir/_work/_temp/go-build" "$dir/.env"

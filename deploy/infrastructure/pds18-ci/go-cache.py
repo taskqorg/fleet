@@ -187,17 +187,45 @@ EXTRA_CACHES = (
 )
 
 
+def workers_active():
+    # Setup actions and unwrapped steps use these caches without the cache lock, so prune only while no job runs.
+    return subprocess.run(["pgrep", "-f", "Runner.Worker"], stdout=subprocess.DEVNULL).returncode == 0
+
+
+def job_started():
+    # Runner job-started hook: wait out a prune holding the exclusive lock, so no setup step resolves a cached
+    # tool the prune is about to delete.
+    if READY.is_file():
+        with cache_lock(exclusive=False):
+            pass
+
+
 def entries(unit):
-    """Return (newest atime ns, [(inode key, blocks bytes, nlink)]) for a file or directory."""
-    paths = [unit] if unit.is_symlink() or unit.is_file() else (
-        Path(d, n) for d, _, names in os.walk(unit, onerror=raise_walk_error) for n in names)
+    """Return (newest atime ns, [(inode key, blocks bytes, nlink)]) for a unit: its files and directories."""
     newest = 0
     found = []
+    paths = [unit]
+    if unit.is_dir() and not unit.is_symlink():
+        for directory, dirs, names in os.walk(unit, onerror=raise_walk_error):
+            paths += [Path(directory, n) for n in dirs + names]
     for path in paths:
         info = path.lstat()
-        newest = max(newest, info.st_atime_ns)
-        found.append(((info.st_dev, info.st_ino), info.st_blocks * 512, info.st_nlink))
+        # Recency is that of files: scanning a directory updates its own access time.
+        if not stat.S_ISDIR(info.st_mode) or len(paths) == 1:
+            newest = max(newest, info.st_atime_ns)
+        # A directory's link count is its subdirectories: it is never shared with the outside.
+        found.append(((info.st_dev, info.st_ino), info.st_blocks * 512, 1 if stat.S_ISDIR(info.st_mode) else info.st_nlink))
     return newest, found
+
+
+def tree_used(root):
+    """Allocated bytes of the whole root, each inode once, directories and retained paths included."""
+    seen = {}
+    for directory, dirs, names in os.walk(root, onerror=raise_walk_error):
+        for path in [Path(directory)] + [Path(directory, n) for n in dirs + names]:
+            info = path.lstat()
+            seen[(info.st_dev, info.st_ino)] = info.st_blocks * 512
+    return sum(seen.values())
 
 
 def extra_units(root, kind):
@@ -209,7 +237,13 @@ def extra_units(root, kind):
         for directory, dirs, names in os.walk(root, onerror=raise_walk_error):
             here = Path(directory)
             if here == root / "cache":
-                found += [Path(d, n) for d, _, ns in os.walk(here) for n in ns]
+                # A cached VCS repository is one unit; download data goes file by file.
+                for d, ds, ns in os.walk(here):
+                    if Path(d) == here / "vcs":
+                        found += [Path(d, n) for n in ds + ns]
+                        ds.clear()
+                    else:
+                        found += [Path(d, n) for n in ns]
                 dirs.clear()
                 continue
             for name in [d for d in dirs if "@" in d]:
@@ -235,7 +269,8 @@ def extra_plan(root, kind, high, low):
             blocks[key], nlinks[key] = size, nlink
             left[key] = left.get(key, 0) + 1
     inside = dict(left)
-    used = sum(blocks.values())
+    # Everything the root occupies counts toward the cap, including directories and paths that are never evicted.
+    used = tree_used(root)
     if used <= high * GIB:
         return []
     plan = []
@@ -269,10 +304,16 @@ def remove_unit(path):
 def prune_extra(dry_run=False):
     # The same exclusive lock as the Go cache prune, so no cache wrapper runs while entries are removed.
     with prune_lock(STATE / "prune.state"):
+        if workers_active():
+            print("A runner job is active: the other caches are left alone until the next run.", flush=True)
+            return
         removed = 0
         for name, patterns, kind, high, low in EXTRA_CACHES:
             for root in sorted({Path(m) for pattern in patterns for m in glob.glob(pattern)}):
                 if not root.is_dir():
+                    continue
+                if os.path.realpath(root) != str(root):
+                    print(f"{name} {root}: skipped, the path or an ancestor is a symlink", flush=True)
                     continue
                 plan = extra_plan(root, kind, high, low)
                 freed = sum(size for _, size in plan)
@@ -280,6 +321,9 @@ def prune_extra(dry_run=False):
                 for path, size in plan:
                     print(f"  {path} ({size / GIB:.2f} GiB)", flush=True)
                     if not dry_run:
+                        if workers_active():
+                            print("A runner job started: stopping.", flush=True)
+                            return
                         remove_unit(path)
                 removed += freed
         print(f"{'Would free' if dry_run else 'Freed'} {removed / GIB:.2f} GiB from the other caches.", flush=True)
@@ -319,6 +363,8 @@ def main():
             guard()
         case ["prune"]:
             prune()
+        case ["job-started"]:
+            job_started()
         case ["prune-extra"]:
             prune_extra()
         case ["prune-extra", "--dry-run"]:
@@ -326,7 +372,7 @@ def main():
         case ["run", *command] if command:
             return run_with_cache(command)
         case _:
-            raise RuntimeError("usage: fleet-ci-go-cache check | guard | prune | prune-extra [--dry-run] | run command [arg ...]")
+            raise RuntimeError("usage: fleet-ci-go-cache check | guard | prune | prune-extra [--dry-run] | job-started | run command [arg ...]")
     return 0
 
 

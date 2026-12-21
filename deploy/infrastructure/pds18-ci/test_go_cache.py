@@ -48,8 +48,8 @@ class CacheTest(unittest.TestCase):
         os.utime(path, (access_time, 100))
         return path
 
-    def run_extra(self, caches, dry_run=False):
-        with patch.object(cache, "EXTRA_CACHES", caches):
+    def run_extra(self, caches, dry_run=False, active=False):
+        with patch.object(cache, "EXTRA_CACHES", caches), patch.object(cache, "workers_active", return_value=active):
             cache.prune_extra(dry_run=dry_run)
 
     def test_extra_plan_per_cache_kind(self):
@@ -121,6 +121,52 @@ class CacheTest(unittest.TestCase):
         cache.remove_unit(unit)
         self.assertFalse(unit.exists())
         self.assertEqual(outside.stat().st_mode & 0o777, 0o700)
+
+    def test_symlinked_root_is_skipped(self):
+        real = self.root / "real"
+        for i in range(1, 6):
+            self.blob(real / f"f{i}", 100 + i)
+        link = self.root / "link"
+        link.symlink_to(real)
+        self.run_extra((("pnpm", (str(link),), "file", 30, 20),))
+        self.assertEqual(len(list(real.iterdir())), 5)
+
+    def test_vcs_repository_is_one_unit(self):
+        mod = self.root / "gomod"
+        self.blob(mod / "cache/vcs/abc/HEAD", 100, units=8)
+        self.blob(mod / "cache/vcs/abc/objects/pack", 900, units=8)
+        self.blob(mod / "cache/download/x.zip", 500, units=8)
+        paths = [p for p, _ in cache.extra_plan(mod, "gomod", 1, 0)]
+        self.assertIn(mod / "cache/vcs/abc", paths)
+        self.assertNotIn(mod / "cache/vcs/abc/HEAD", paths)
+
+    def test_cap_counts_directories_and_retained_paths(self):
+        pw = self.root / "ms-playwright"
+        self.blob(pw / ".links/x", 100, units=8)
+        self.blob(pw / "chromium-1/chrome", 100, units=8)
+        self.blob(pw / "chromium-2/chrome", 200, units=8)
+        # The root holds 24, the units only 16: a cap of 20 is exceeded only when .links counts.
+        self.assertNotEqual(cache.extra_plan(pw, "dir:1", 20, 8), [])
+        self.assertEqual(cache.extra_plan(pw, "dir:1", 30, 8), [])
+
+    def test_extra_prune_waits_while_a_job_runs(self):
+        store = self.root / "pnpm"
+        for i in range(1, 6):
+            self.blob(store / f"f{i}", 100 + i)
+        self.run_extra((("pnpm", (str(store),), "file", 30, 20),), active=True)
+        self.assertEqual(len(list(store.iterdir())), 5)
+
+    def test_job_started_waits_for_a_running_prune(self):
+        ready = self.root / "ready"
+        ready.touch()
+        with patch.object(cache, "READY", ready):
+            with cache.cache_lock(exclusive=True):
+                p = threading.Thread(target=cache.job_started)
+                p.start()
+                p.join(0.5)
+                self.assertTrue(p.is_alive())
+            p.join(5)
+            self.assertFalse(p.is_alive())
 
     def test_prune_empty_and_under_cap(self):
         cache.prune()
