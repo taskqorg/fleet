@@ -3,6 +3,7 @@
 
 from contextlib import contextmanager
 import fcntl
+import glob
 import os
 from pathlib import Path
 import shutil
@@ -172,6 +173,82 @@ def prune():
         os.fsync(progress.fileno())
 
 
+# Other warm caches: (name, root glob, depth of an eviction unit below the root, high GiB, low GiB).
+# Depth 0 evicts single files; depth n evicts whole directories n levels down, so a toolchain or browser is never
+# left half deleted. A unit's recency is the newest access time inside it.
+EXTRA_CACHES = (
+    ("tool", "/home/ci*/actions-runner/_work/_tool", 2, 10, 7),
+    ("pnpm", "/home/ci*/.local/share/pnpm/store", 0, 15, 10),
+    ("gomod", "/srv/ci-cache/gomod", 0, 10, 7),
+    ("playwright", "/srv/ci-cache/ms-playwright", 1, 6, 4),
+)
+
+
+def extra_units(root, depth):
+    """Return (newest atime ns, path, allocated bytes) per eviction unit under root."""
+    candidates = [Path(root)]
+    for _ in range(depth):
+        candidates = [c for d in candidates if d.is_dir() and not d.is_symlink() for c in d.iterdir()]
+    units = []
+    for unit in candidates:
+        if unit.is_symlink() or unit.is_file():
+            info = unit.lstat()
+            units.append((info.st_atime_ns, unit, info.st_blocks * 512))
+            continue
+        newest = size = 0
+        for directory, _, names in os.walk(unit, onerror=raise_walk_error):
+            for name in names:
+                info = Path(directory, name).lstat()
+                newest = max(newest, info.st_atime_ns)
+                size += info.st_blocks * 512 if info.st_nlink == 1 else 0
+        units.append((newest, unit, size))
+    return units
+
+
+def extra_plan(root, depth, high, low):
+    """Return the (path, size) units to remove, oldest access first; empty while the cache is at or under high."""
+    if depth == 0:
+        units = []
+        for directory, _, names in os.walk(root, onerror=raise_walk_error):
+            for name in names:
+                info = Path(directory, name).lstat()
+                if stat.S_ISREG(info.st_mode):
+                    units.append((info.st_atime_ns, Path(directory, name), info.st_blocks * 512 if info.st_nlink == 1 else 0))
+    else:
+        units = extra_units(root, depth)
+    used = sum(size for _, _, size in units)
+    if used <= high * GIB:
+        return []
+    plan = []
+    for _, path, size in sorted(units, key=lambda unit: unit[:2]):
+        if used < low * GIB:
+            break
+        plan.append((path, size))
+        used -= size
+    return plan
+
+
+def prune_extra(dry_run=False):
+    # The same exclusive lock as the Go cache prune, so no cache wrapper runs while entries are removed.
+    with prune_lock(STATE / "prune.state"):
+        removed = 0
+        for name, pattern, depth, high, low in EXTRA_CACHES:
+            for root in sorted(Path(match) for match in glob.glob(pattern)):
+                if not root.is_dir():
+                    continue
+                for path, size in extra_plan(root, depth, high, low):
+                    print(f"{'Would remove' if dry_run else 'Removing'} {name} {path} ({size / GIB:.2f} GiB)", flush=True)
+                    if not dry_run:
+                        if path.is_dir() and not path.is_symlink():
+                            shutil.rmtree(path)
+                        else:
+                            path.unlink()
+                    removed += size
+        print(f"{'Would free' if dry_run else 'Freed'} {removed / GIB:.2f} GiB from the other caches.", flush=True)
+        if removed and not dry_run:
+            trim_root()
+
+
 def raise_walk_error(error):
     raise error
 
@@ -204,10 +281,14 @@ def main():
             guard()
         case ["prune"]:
             prune()
+        case ["prune-extra"]:
+            prune_extra()
+        case ["prune-extra", "--dry-run"]:
+            prune_extra(dry_run=True)
         case ["run", *command] if command:
             return run_with_cache(command)
         case _:
-            raise RuntimeError("usage: fleet-ci-go-cache check | guard | prune | run command [arg ...]")
+            raise RuntimeError("usage: fleet-ci-go-cache check | guard | prune | prune-extra [--dry-run] | run command [arg ...]")
     return 0
 
 

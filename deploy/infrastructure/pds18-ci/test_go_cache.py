@@ -41,6 +41,38 @@ class CacheTest(unittest.TestCase):
         os.utime(path, (access_time, 100))
         return path
 
+    def test_extra_caches_remove_oldest_units_above_high_until_below_low(self):
+        for depth, root_name in ((0, "gomod"), (1, "ms-playwright"), (2, "_tool")):
+            root = self.root / root_name
+            parts = ["f", "g", "h"][:depth]
+            for i in range(1, 6):  # 5 units of 8 "GiB" = 40; high 30, low 20
+                path = root.joinpath(*[f"u{i}" if n == 0 else p for n, p in enumerate(parts)]) if depth else root
+                unit = path / "data" if depth else root / f"u{i}"
+                unit.parent.mkdir(parents=True, exist_ok=True)
+                unit.write_bytes(b"x" * (8 * cache.GIB))
+                os.utime(unit, (100 + i, 100))
+            plan = cache.extra_plan(root, depth, 30, 20)
+            self.assertEqual([p.name for p, _ in plan][:2] if depth == 0 else len(plan), ["u1", "u2"] if depth == 0 else 3 if depth == 2 else 3)
+            self.assertEqual(cache.extra_plan(root, depth, 40, 20), [])
+
+    def test_prune_extra_dry_run_removes_nothing_and_real_run_trims(self):
+        root = self.root / "gomod"
+        root.mkdir()
+        files = []
+        for i in range(1, 6):
+            path = root / f"u{i}"
+            path.write_bytes(b"x" * (8 * cache.GIB))
+            os.utime(path, (100 + i, 100))
+            files.append(path)
+        with patch.object(cache, "EXTRA_CACHES", (("gomod", str(root), 0, 30, 20),)):
+            cache.prune_extra(dry_run=True)
+            self.assertTrue(all(p.exists() for p in files))
+            self.trim.assert_not_called()
+            self.trim.side_effect = None
+            cache.prune_extra()
+        self.assertEqual([p.exists() for p in files], [False, False, False, True, True])
+        self.trim.assert_called_once()
+
     def test_prune_empty_and_under_cap(self):
         cache.prune()
         path = self.entry("keep", 100)

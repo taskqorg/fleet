@@ -47,11 +47,22 @@ logind keeps users' IPC: `RemoveIPC=no` in `/etc/systemd/logind.conf.d/50-fleet-
 
 ## Guest disk space
 
-The guest disk is a qcow2 overlay that grows as the guest writes. The drive has `discard=unmap,detect-zeroes=unmap`, so blocks the guest frees go back to the host when the guest trims them; the guest's weekly `fstrim.timer` does that. Without it the image only grows: on 2026-12-02 it held 152 GiB on the host for 56 GiB used in the guest, and one `fstrim -av` after enabling discard brought it to 55 GiB. To reclaim at once, run `sudo fstrim -av` in the guest.
+The guest disk is a qcow2 overlay that grows as the guest writes. The drive has `discard=unmap,detect-zeroes=unmap`, so blocks the guest frees go back to the host when the guest trims them; the guest's `fstrim.timer` does that, daily (`fstrim-daily.conf` drop-in, installed by `pool.sh`; weekly let the image drift 97 GiB above real use and pds18 reached 89% disk). Without it the image only grows: on 2026-12-02 it held 152 GiB on the host for 56 GiB used in the guest, and one `fstrim -av` after enabling discard brought it to 55 GiB. To reclaim at once, run `sudo fstrim -av` in the guest.
 
 The Go build cache stays at `/srv/ci-cache/go-build` on the guest root filesystem. Every hour, `fleet-ci-cache-prune.timer` checks allocated space. Above 40 GiB, the service evicts files in access-time order until usage falls below 30 GiB, then runs `fstrim` on the guest root. An interrupted prune resumes toward 30 GiB and retries trimming on the next hourly run. The cache path is a strict-atime self-bind mount so reads and executable use by any slot UID update recency. The self-hosted CI `app` job and release `build` job clear the same populated cache when the filesystem has less than 25 GiB available. The guard logs the clear before the build.
 
-The helper protects active builds with a shared lock. Hourly pruning tries both the entry gate and the exclusive cache lock without blocking every five seconds for up to 15 minutes. It releases the entry gate between attempts so more builds can start. If that window expires, available space falls below 25 GiB, or a prune is unfinished, cleanup keeps the entry gate while it waits for existing builds to finish. The build-time low-space guard uses priority from the start. The pruner measures allocated cache size and evicts entries only after acquiring the exclusive lock. A lease left by an interrupted command fences deletion until the slot is drained and its processes are gone. The helper keeps Go's older age-based trim from running during a protected build. Go rebuilds evicted entries on subsequent misses.
+The helper protects active builds with a shared lock. Hourly pruning tries both the entry gate and the exclusive cache lock without blocking every five seconds for up to 15 minutes. It releases the entry gate between attempts so more builds can start. If that window expires, available space falls below 25 GiB, or a prune is unfinished, cleanup keeps the entry gate while it waits for existing builds to finish. The build-time low-space guard uses priority from the start. After the Go cache, the same service (`fleet-ci-go-cache prune-extra`) caps the other warm caches with the same watermark: above the high mark it evicts the least recently accessed units until usage is below the low mark, under the same exclusive lock and wait rules, then runs `fstrim`. Units are single files for the pnpm store and `GOMODCACHE`, and whole directories for toolchains and browsers, so none is left half deleted:
+
+| Cache | Path | Unit | High / low |
+|---|---|---|---|
+| Toolchains, per slot | `/home/ci*/actions-runner/_work/_tool` | `<tool>/<version>` | 10 / 7 GiB |
+| pnpm store, per slot | `/home/ci*/.local/share/pnpm/store` | file | 15 / 10 GiB |
+| `GOMODCACHE` | `/srv/ci-cache/gomod` | file | 10 / 7 GiB |
+| Playwright browsers | `/srv/ci-cache/ms-playwright` | browser directory | 6 / 4 GiB |
+
+`fleet-ci-go-cache prune-extra --dry-run` lists what each cap would remove and removes nothing. The design-verifier re-pin keeps the pinned and the previous golden VM image and removes older ones (`deploy/design-verifier/repin.sh`, never the pinned digest). After a deploy, check on the host that the qcow2 stays within guest used plus 10 GiB and that only two VM images remain.
+
+The pruner measures allocated cache size and evicts entries only after acquiring the exclusive lock. A lease left by an interrupted command fences deletion until the slot is drained and its processes are gone. The helper keeps Go's older age-based trim from running during a protected build. Go rebuilds evicted entries on subsequent misses.
 
 ### Cutover on the existing guest
 

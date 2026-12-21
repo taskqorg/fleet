@@ -106,6 +106,9 @@ mount_unit=$(systemd-escape --path --suffix=mount "$cache/go-build")
 install -m 0644 "$source_dir/go-build.mount" "/etc/systemd/system/$mount_unit"
 install -m 0644 "$source_dir"/fleet-ci-cache-prune.{service,timer} /etc/systemd/system/
 install -m 0755 "$source_dir/go-cache.py" /usr/local/bin/fleet-ci-go-cache
+# The guest trims daily instead of weekly so the host qcow2 follows real use.
+install -d -m 0755 /etc/systemd/system/fstrim.timer.d
+install -m 0644 "$source_dir/fstrim-daily.conf" /etc/systemd/system/fstrim.timer.d/daily.conf
 
 token=
 units=()
@@ -149,7 +152,8 @@ systemctl restart "$mount_unit"
 # Publish readiness after every slot and the mount are configured. If interrupted
 # after this point, all legacy jobs already inherit their private cache.
 install -m 0644 /dev/null "$ready"
-systemctl enable --now fleet-ci-cache-prune.timer
+systemctl daemon-reload
+systemctl enable --now fstrim.timer fleet-ci-cache-prune.timer
 systemctl is-active fleet-ci-cache-prune.timer
 systemctl start "${units[@]}"
 for unit in "${units[@]}"; do systemctl is-active "$unit"; done
