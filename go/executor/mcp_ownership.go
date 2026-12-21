@@ -585,8 +585,8 @@ func startMCPChild(socket string, spec any, root string, input io.Reader, output
 	}
 	defer discard.Close()
 	cmd.Stderr = discard
-	if direct {
-		// An owned dependency's caller (the trusted browser adapter) keeps and redacts the tail of its stderr.
+	if direct && ownedStderrPassthrough(spec) {
+		// Only the browser adapter reads its owned Chromium's stderr; it redacts the tail and keeps it in private logs.
 		cmd.Stderr = os.Stderr
 	}
 	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd})
@@ -605,6 +605,14 @@ func startMCPChild(socket string, spec any, root string, input io.Reader, output
 	})
 	return child, nil
 }
+
+// ownedStderrPassthrough reports whether an owned dependency's stderr may reach its caller. Only the browser
+// adapter redacts it; every other owned dependency keeps stderr discarded.
+func ownedStderrPassthrough(spec any) bool {
+	m, _ := spec.(M)
+	return m["dependency"] == "fleet-browser-chromium"
+}
+
 func (c *mcpChild) close() {
 	c.control.Close()
 	if c.in != nil {

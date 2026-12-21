@@ -6,14 +6,15 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -318,7 +319,7 @@ type browserLaunchProbeError string
 
 func (e browserLaunchProbeError) Error() string { return "browser-launch-failed: " + string(e) }
 
-var browserLaunchProbeOutput = regexp.MustCompile(`^launch_failed: (spawn (EACCES|ENOENT|EPERM|unknown)|exit ([0-9]{1,3}|unknown)|signal (SIGABRT|SIGBUS|SIGILL|SIGINT|SIGKILL|SIGSEGV|SIGTERM|SIGTRAP|unknown))$`)
+var browserLaunchProbeOutput = regexp.MustCompile(`^launch_failed: (spawn (EACCES|ENOENT|EPERM|unknown)|exit ([0-9]{1,3}|unknown)|signal (SIGABRT|SIGBUS|SIGILL|SIGINT|SIGKILL|SIGSEGV|SIGTERM|SIGTRAP|unknown)|CDP connect failed|no DevTools endpoint|no DevTools endpoint before timeout)$`)
 
 func browserProbe(config M, home string, authority *browserAuthority) error {
 	cmd := browserCommand(config, home, true)
@@ -339,8 +340,12 @@ func browserProbeCommand(ctx context.Context, cmd *exec.Cmd, managed bool) error
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		first, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n") // later lines hold the redacted stderr tail
+		first, rest, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 		if launch := browserLaunchProbeOutput.FindStringSubmatch(first); launch != nil {
+			// The adapter's redacted stderr tail goes to the executor log only; readiness keeps the fixed cause.
+			if tail, ok := strings.CutPrefix(rest, "launch_stderr:\n"); ok {
+				log.Printf("browser launch probe failed (%s); Chromium stderr tail, redacted:\n%s", launch[1], redactBrowserStderr(tail))
+			}
 			return browserLaunchProbeError(launch[1])
 		}
 		if managed {
@@ -674,7 +679,8 @@ func probeLocalBrowser(ctx context.Context, runtime localBrowserRuntime) error {
 // ownedLaunchProbe is a variable so fixtures with a fake browser executable can stand in for the real launch.
 var ownedLaunchProbe = probeOwnedBrowserLaunch
 
-var chromiumOwnedFlags = []string{"--headless", "--password-store=basic", "--use-mock-keychain", "--disable-gpu", "--no-first-run", "--no-default-browser-check"}
+// chromiumOwnedFlags must stay the prefix of the adapter's launch arguments; TestChromiumOwnedFlagsMatchAdapter guards it.
+var chromiumOwnedFlags = []string{"--headless", "--password-store=basic", "--use-mock-keychain", "--no-first-run", "--no-default-browser-check"}
 
 // probeOwnedBrowserLaunch starts the pinned Chromium from this process, as the owned path does: supervised, in its own
 // process group, with the MCP child environment and the sandbox on. A launchd job context that breaks Chromium fails here.
@@ -707,9 +713,26 @@ func probeOwnedBrowserLaunch(ctx context.Context, executable, home string) error
 		}
 	}
 	// The readiness reason stays fixed; the redacted stderr tail goes to the executor log for the owner.
-	tail := strings.ReplaceAll(stderr.String(), home, "[home]")
-	fmt.Fprintf(os.Stderr, "owned browser probe failed (%s); Chromium stderr tail:\n%s\n", cause, tail)
+	log.Printf("owned browser probe failed (%s); Chromium stderr tail, redacted:\n%s", cause, redactBrowserStderr(stderr.String(), home, executable, filepath.Dir(executable)))
 	return errors.New("browser-owned-launch-failed: " + cause)
+}
+
+// redactBrowserStderr removes home directories, the temporary directory and the given paths, then keeps the last 2 KiB.
+func redactBrowserStderr(text string, paths ...string) string {
+	paths = append(paths, os.TempDir())
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, home)
+	}
+	sort.Slice(paths, func(i, j int) bool { return len(paths[i]) > len(paths[j]) })
+	for _, p := range paths {
+		if len(p) > 1 {
+			text = strings.ReplaceAll(text, p, "[redacted]")
+		}
+	}
+	if len(text) > 2048 {
+		text = text[len(text)-2048:]
+	}
+	return strings.TrimSpace(text)
 }
 
 func setHome(env []string, home string) []string {
