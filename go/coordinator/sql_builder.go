@@ -1253,7 +1253,7 @@ const sqlSessionSelect = `SELECT d.id, d.code, d.project_id, d.task_id, d.pipeli
  CASE WHEN d.archived_at IS NOT NULL THEN (extract(epoch FROM d.archived_at)*1000)::bigint::float8 WHEN jsonb_typeof(d.payload->'archivedAt')='number' THEN (d.payload->>'archivedAt')::float8 END AS archived_ms,
  coalesce(ss.state,'idle') AS state, ss.harness,
  (SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) AS first_message,
- greatest(d.updated_at,ss.activity_at) AS activity_at, coalesce(ss.executions,0) AS executions, coalesce(ss.open_questions,0) AS open_questions
+ greatest(d.updated_at,ss.activity_at) AS activity_at, coalesce(ss.executions,0) AS executions, (SELECT count(*) FROM question oq WHERE oq.session_id=d.id AND oq.state='open' AND question_subject_live(oq.id, oq.task_id, oq.data))::int AS open_questions
  FROM session d LEFT JOIN session_summary ss ON ss.session_id=d.id`
 
 const sqlSessionBase = "WITH x AS (" + sqlSessionSelect + ")"

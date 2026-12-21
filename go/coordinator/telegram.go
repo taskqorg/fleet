@@ -1543,6 +1543,15 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 			return err
 		}
 	}
+	if o.Kind == "text" && (strings.HasPrefix(o.ID, "q:") || strings.HasPrefix(o.ID, "qn:")) {
+		live, err := q.db().TelegramQuestionSubjectLive(q.ctx(), questionID)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+		}
+	}
 	if o.Kind == "text" && strings.HasPrefix(o.ID, "q:") {
 		restricted, allowed, err := telegramRoomQuestionSendAllowed(q, questionID, deref(o.WorkID), now)
 		if err != nil {

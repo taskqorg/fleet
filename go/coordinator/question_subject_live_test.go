@@ -31,6 +31,8 @@ func TestOpenQuestionsFollowTaskAndProblemState(t *testing.T) {
 		VALUES ('ql-q-ptask','operator_decision','open','Invented?','desiign','owner_decision','{}')`)
 	lifecycleSQL(t, e, `UPDATE problem SET question_id='ql-q-ptask' WHERE id='ql-p-task'`)
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,class,data)
+		VALUES ('ql-q-stall','operator_decision','open','Invented?','desiign','owner_decision','{"stallKey":{"TaskID":"ql-t-failed"}}')`)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,class,data)
 		VALUES ('ql-q-free','operator_decision','open','Invented?','desiign','owner_decision','{}')`)
 
 	// The classifier derives class from data; pin the rows the owner sees.
@@ -43,7 +45,7 @@ func TestOpenQuestionsFollowTaskAndProblemState(t *testing.T) {
 	}
 	for id, want := range map[string]bool{
 		"ql-q-completed": false, "ql-q-cancelled": false, "ql-q-failed": false, "ql-q-in_progress": true,
-		"ql-q-pclosed": false, "ql-q-popen": true, "ql-q-free": true, "ql-q-ptask": false,
+		"ql-q-pclosed": false, "ql-q-popen": true, "ql-q-free": true, "ql-q-ptask": false, "ql-q-stall": false,
 	} {
 		if got[id] != want {
 			t.Errorf("question %s shown=%v, want %v", id, got[id], want)
