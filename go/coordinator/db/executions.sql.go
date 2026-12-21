@@ -1074,6 +1074,75 @@ func (q *Queries) TaskRunBudgetAuditedCount(ctx context.Context, taskID string) 
 	return column_1, err
 }
 
+const taskRunBudgetAuditedLiveNoop = `-- name: TaskRunBudgetAuditedLiveNoop :one
+WITH runs AS (
+  SELECT x.id FROM execution x WHERE x.task_id = $3::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.review_task_id = $3::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
+    SELECT p.id FROM execution p WHERE p.task_id = $3::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
+),
+items AS MATERIALIZED (
+  SELECT e.id, e.host_id, (
+    e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL
+    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
+    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
+    AND NOT (e.data ? 'hostOfflineLost') AND NOT (e.data ? 'nativeResumeOf')
+  ) AS possibly_released
+  FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
+  WHERE e.kind = 'agent_run'
+    AND e.tombstoned_at IS NULL
+    AND NOT (e.data ? 'hostFaultOf')
+    AND NOT (e.data ? 'resumeReplacedBy')
+    AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
+    AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
+    AND NOT (e.data ? 'nativeLaunchRejected')
+),
+bounds AS (
+  SELECT (count(*) FILTER (WHERE NOT possibly_released) >= $1::bigint
+      AND count(*) <= $2::bigint)::boolean AS interval_noop
+  FROM items
+)
+SELECT interval_noop, (CASE WHEN interval_noop THEN true ELSE (
+  SELECT count(*) BETWEEN $1::bigint AND $2::bigint
+  FROM items e
+  WHERE CASE WHEN e.possibly_released AND (
+    (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
+     AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
+       AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
+    OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
+     AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
+       AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
+  THEN EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+  ELSE true END
+) END)::boolean AS noop
+FROM bounds
+`
+
+type TaskRunBudgetAuditedLiveNoopParams struct {
+	Budget  int64
+	Audited int64
+	TaskID  string
+}
+
+type TaskRunBudgetAuditedLiveNoopRow struct {
+	IntervalNoop bool
+	Noop         bool
+}
+
+// Read-only audit for an enabled budget and an audited count at or above it.
+// Use TaskAgentRunCount's live attribution and exclusions. A run that could
+// release a slot widens the interval until the command and replacement checks
+// establish its exact contribution. An interval inside the unchanged-stop
+// range needs neither of those checks.
+func (q *Queries) TaskRunBudgetAuditedLiveNoop(ctx context.Context, arg TaskRunBudgetAuditedLiveNoopParams) (TaskRunBudgetAuditedLiveNoopRow, error) {
+	row := q.db.QueryRow(ctx, taskRunBudgetAuditedLiveNoop, arg.Budget, arg.Audited, arg.TaskID)
+	var i TaskRunBudgetAuditedLiveNoopRow
+	err := row.Scan(&i.IntervalNoop, &i.Noop)
+	return i, err
+}
+
 const taskRunBudgetCandidates = `-- name: TaskRunBudgetCandidates :many
 SELECT c.id::text FROM (
   SELECT substr(p.cause, length('task-run-budget:') + 1) AS id FROM problem p
