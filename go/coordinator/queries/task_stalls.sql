@@ -280,7 +280,7 @@ SELECT t.id, t.code, t.title, coalesce(p.seen_at,p.opened_at) AS stall_since,
 FROM problem p JOIN task t ON p.cause='review-nonconvergent:'||t.id
 WHERE p.data->>'escalated'='true' AND p.tombstoned_at IS NULL AND p.source='review-convergence'
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id=p.question_id AND q.state='open' AND q.tombstoned_at IS NULL)
-  AND t.tombstoned_at IS NULL
+  AND t.tombstoned_at IS NULL AND t.state NOT IN ('completed','failed','cancelled')
   AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 UNION ALL

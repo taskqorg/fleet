@@ -198,3 +198,50 @@ func TestFinishingOutsideAcceptsResultAndRelease(t *testing.T) {
 		t.Fatalf("a task finishing outside Fleet must accept its result: %v", err)
 	}
 }
+
+// A finished task is never a stall (T-FLT-1130, T-FLT-1132 showed review_replan stalls while Done).
+func TestWorkStallsViewOmitsFinishedTasks(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	h := e.ownerHeaders()
+	live, _ := replanEscalatedWithQuestion(t, e, "Open replan")
+	done, _ := replanEscalatedWithQuestion(t, e, "Finished replan")
+	for _, id := range []string{live, done} {
+		lifecycleSQL(t, e, `UPDATE question SET state='withdrawn' WHERE task_id=$1`, id)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state='completed', wait_reason=NULL WHERE id=$1`, done)
+	var stalls struct {
+		Stalls []struct{ TaskId, Kind, Cause string }
+	}
+	e.opInto(t, "work_stalls_view", doc{}, h, &stalls)
+	if len(stalls.Stalls) != 1 || stalls.Stalls[0].TaskId != live || stalls.Stalls[0].Cause != "review_replan" {
+		t.Fatalf("want only the open task as review_replan: %+v", stalls)
+	}
+}
+
+func TestWorkStallCause(t *testing.T) {
+	for _, c := range []struct{ kind, observation, host, want string }{
+		{"preparing", "preparing", "", "start_refused"}, {"preparing", "preparing", "mac", "start_handout"},
+		{"waiting", "waiting", "mac", "run_waiting"}, {"host_offline", "host_offline", "mac", "host_offline"},
+		{"idle", "", "", "idle"}, {"delivery_proof", "", "", "delivery_proof"}, {"made_up", "", "", "other"},
+	} {
+		if got := workStallCause(c.kind, c.observation, c.host); got != c.want {
+			t.Errorf("%+v: got %s", c, got)
+		}
+	}
+}
+
+func TestRefusingHosts(t *testing.T) {
+	a := "No host assigned · Eligible hosts are overloaded" + hostRefusalSeparator + "mac: Overloaded: load 13 · windows: Overloaded: disk · pds: no Claude"
+	b := "No host assigned · Eligible hosts are overloaded" + hostRefusalSeparator + "mac: Overloaded: load 13 · windows: Overloaded: disk"
+	got := refusingHosts([]string{a, b})
+	if len(got) != 2 || got["mac"] != "Overloaded: load 13" || got["windows"] != "Overloaded: disk" {
+		t.Fatalf("hosts listed in every wait: %v", got)
+	}
+	if got := refusingHosts([]string{a, "No host assigned · Waiting for placement"}); len(got) != 0 {
+		t.Fatalf("a wait without refusals clears the state: %v", got)
+	}
+	if got := refusingHosts(nil); len(got) != 0 {
+		t.Fatalf("no waiting start, no refusing host: %v", got)
+	}
+}

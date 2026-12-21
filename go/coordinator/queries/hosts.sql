@@ -115,6 +115,13 @@ SELECT e.host_id::text AS host_id, e.id, e.state::text AS state, e.started_at, e
  WHERE e.state IN ('preparing','running') AND e.host_id IS NOT NULL AND (e.kind <> 'host_job' OR e.state = 'running')
  ORDER BY e.host_id, e.started_at NULLS LAST, e.seq;
 
+-- name: HostStartRefusalWaits :many
+-- The recorded placement wait of every agent run that waits for a host (preparing, none assigned), under row-level security:
+-- hosts_list derives from it which hosts refuse every start.
+SELECT coalesce(e.data->>'waitDetail','')::text AS wait_detail
+FROM execution e
+WHERE e.kind='agent_run' AND e.state='preparing' AND e.host_id IS NULL AND e.tombstoned_at IS NULL AND task_primary_attempt(e);
+
 -- name: PendingCommandsByHost :many
 SELECT host_id::text AS host_id, count(*)::int AS n FROM command WHERE status='pending' AND host_id IS NOT NULL GROUP BY 1;
 

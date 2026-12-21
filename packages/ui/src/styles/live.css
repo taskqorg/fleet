@@ -136,6 +136,15 @@
   .live-hosts > .hband { content-visibility: auto; contain-intrinsic-size: auto 100% auto calc(var(--size-row-2) * 4); }
   .live-h { margin: 0; font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); letter-spacing: .04em; text-transform: uppercase; color: var(--fg-muted); }
   .live-start-stalls { display: flex; flex-direction: column; gap: var(--space-2); }
+  /* Stalls grouped by cause (pages/live.md): the cause once as the list subheading in its tone, its rows beneath. */
+  .stall-groups { display: flex; flex-direction: column; gap: var(--space-3); }
+  .stall-group { display: flex; flex-direction: column; gap: var(--space-1); }
+  .stall-cause { display: flex; align-items: baseline; gap: var(--space-2); padding-inline: var(--space-3); text-transform: none; letter-spacing: normal; font-size: var(--font-size-sm); }
+  .stall-cause .stall-reason { flex: 0 1 auto; overflow: visible; white-space: normal; }
+  .stall-cause .stall-n { color: var(--fg-muted); margin-inline-start: 0; }
+  .stall-newest { margin-inline-start: auto; color: var(--fg-muted); font-weight: normal; }
+  .stall-refusals { margin: 0; padding: var(--space-1) var(--space-3) var(--space-2) var(--space-6); display: grid; gap: var(--space-1); font-size: var(--font-size-sm); list-style: none; }
+  .stall-details-sum { font-size: var(--font-size-sm); color: var(--fg-muted); }
   .live-h .mono { margin-inline-start: var(--space-2); }
   /* History's day headings (docs/design-system/pages/history.md): the live heading's look, one per day in the list. */
   [data-ui=history] .crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-inline-size: 0; }
@@ -519,6 +528,8 @@
   .live-history-cursor { position: absolute; inset-block: 0; inline-size: 1px; background: var(--fg); pointer-events: none; }
   .spark i[data-tone=attention] { background: var(--attention-fg); }
   .spark i[data-tone=danger] { background: var(--danger-fg); }
+  /* A bar above the ceiling is cut at the plot's top and says so with a cap line in the text colour. */
+  .spark i.clip { box-shadow: inset 0 2px 0 var(--fg); }
   :is(.live-intake, .live-resource, .live-figures, .live-project-value) .spark {
     display: flex;
     min-inline-size: 0;
@@ -589,6 +600,8 @@
   .li[data-composition]:not([data-details]) .li-body { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
   .li[data-composition]:not([data-details]) .li-card { padding: var(--space-3); align-content: start; min-block-size: 9.75rem; }
   .li[data-composition]:not([data-details]) :is(.li-head p, .li-stat span, .li-y-axis, dl[hidden]) { display: none; }
+  /* Each headline names its hour in compact Live too (pages/live.md, Layout 3). */
+  .li[data-composition]:not([data-details]) .li-stat .li-hour { display: inline; font-family: var(--font-mono); }
   .li[data-composition]:not([data-details]) .li-stat strong { font-size: var(--font-size-lg); white-space: normal; overflow-wrap: anywhere; }
   .li[data-composition]:not([data-details]) .li-line { height: 1.55rem; }
   .li[data-composition]:not([data-details]) .li-plot[data-plot=flow] .li-band { height: 1rem; margin-top: 0; }

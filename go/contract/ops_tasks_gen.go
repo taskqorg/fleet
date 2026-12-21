@@ -4367,6 +4367,7 @@ func (v *WorkStallRecovery) Validate() error {
 }
 
 type WorkStallRow struct {
+	Cause  string  `json:"cause"`
 	Code   *string `json:"code,omitempty"`
 	Kind   string  `json:"kind"`
 	Reason string  `json:"reason"`

@@ -135,7 +135,7 @@ async function touchStalls() {
   await turn();
 }
 function stallSnapshot(taskId: string, nextPreparingAt?: number): WorkStallsViewReply {
-  return { stalls: [{ taskId, title: 'Fixture task', reason: 'Preparing', since: Date.now() - 1_000, kind: 'preparing' }],
+  return { stalls: [{ taskId, title: 'Fixture task', reason: 'Preparing', since: Date.now() - 1_000, kind: 'preparing', cause: 'start_refused' }],
     ...(nextPreparingAt === undefined ? {} : { nextPreparingAt }) };
 }
 const summary = (running: number) => ({

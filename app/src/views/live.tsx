@@ -10,12 +10,12 @@ import { useLocation } from '../router.ts';
 import type { WorkStallRow } from '../../../contracts/generated/ops.ts';
 import { RecoveryPanel, openStallRow, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import {
-  Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, WorkFacts, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
+  AgeChip, Button, Disclosure, Empty, Icon, ErrorBanner, FigureTile, HostBand, LiveIndices, LiveProjectHeader, LiveProjectRow, LiveRow, LiveStallAge, LiveStallCount, LiveStallReason, StatusPill, routeLines, WorkFacts, causeOf, clock, count, duration, lifeOf, money, states, peerFence, useTick,
   type DataTone, type Life, type HostBandProps, type Measured, type Tone, type WorkerSlotProps, type LiveIndicesSelection,
   statesOf, zone,
   timeOf, usdOf,
 } from '../../../packages/ui/src/index.ts';
-import { liveStallReason } from '../live-stall.ts';
+import { groupStalls, isStartStall, type StallGroup } from '../live-stall.ts';
 import { liveWorkStatus, runBudgetText, runWorkText } from '../task-facts.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds } from '../prefs.ts';
@@ -95,7 +95,13 @@ export function Live(props: { wall: boolean }) {
   const ciOp = useOp('executions_ci', {}, { every: 60_000 });
   const stalls = useView('work_stalls_view', () => scopeIds(), { afterCurrent: true });
   const stallByTask = createMemo(() => new Map(stalls.data?.stalls.map(stall => [stall.taskId, stall])));
-  const startStalls = createMemo(() => [...stallByTask().values()].filter(stall => stall.kind === 'preparing'));
+  // Stalls grouped by their typed cause, the oldest cause first (pages/live.md, Task and host diagnostics): starts that
+  // wait for a host lead In work, the other causes follow. A completed task is never in the read.
+  const stallGroups = createMemo(() => groupStalls([...stallByTask().values()]));
+  const startGroups = createMemo(() => stallGroups().filter(g => g.rows.every(isStartStall)));
+  const otherGroups = createMemo(() => stallGroups().filter(g => !g.rows.every(isStartStall)));
+  const stalledCount = createMemo(() => stallByTask().size);
+  const stallsConfirmed = () => !!stalls.data && !stalls.restored && !stalls.error && stalls.state !== 'offline' && stalls.state !== 'signed-out';
   // Hourly charts over complete hours: reread on changes at most once a minute, not on every execution change (FLT-91).
   const indices = useView('analytics_live_indices', {triad: true}, { quiet: 60_000 });
 
@@ -233,14 +239,16 @@ export function Live(props: { wall: boolean }) {
   });
 
   const fresh = (h: HostRow) => !!h.lastSeenAt && now() - h.lastSeenAt < (hostsOp.data?.staleAfterMs ?? 60_000);
-  type Band = { id: string; host: HostRow; props: HostBandProps; busy: number; slots: number; trouble: string | null };
+  type Band = { id: string; host: HostRow; props: HostBandProps; busy: number; slots: number; trouble: string | null; refusesOnly: boolean };
   const bands = createMemo<Band[]>(() => {
     const t = now(), all = runs();
     return (hostsOp.data?.hosts ?? []).filter(h => !h.removedAt).map(h => {
       const offline = h.lastSeenAt != null && !fresh(h);
       const mine = all.filter(r => r.hostId === h.id);
       const failing = problems().filter(p => p.host === h.id);
-      const hostProblem = h.pollError ? `Polls failing: ${h.pollError.reason}` : h.problems[0] ? h.problems[0].detail || h.problems[0].kind : null;
+      // A host that refuses every start (hosts_list problem `refuses_starts`) is trouble of its own: red, with what fails and what works.
+      const refusal = h.problems.find(p => p.kind === 'refuses_starts'), other = h.problems.find(p => p.kind !== 'refuses_starts');
+      const hostProblem = h.pollError ? `Polls failing: ${h.pollError.reason}` : other ? other.detail || other.kind : null;
       const busy = h.running, limit = Math.max(h.slotLimit ?? 0, busy, (h.runs ?? []).length);
       // A host updating takes no new start (fleet-self-update.md, Executor drain): its free slots are not idle, and a
       // start handed to it before the drain began waits for the update.
@@ -287,12 +295,13 @@ export function Live(props: { wall: boolean }) {
       const day = mine.filter(r => (r.startedAt ?? 0) > t - DAY);
       const active = sum(day.map(r => r.wallMs ?? 0)) / 1000;
       const facts = h.platform ?? undefined;
-      const trouble = offline ? `${h.id} is offline` : hostProblem ? `${h.id}: ${hostProblem}` : f ? `${h.id}: ${f.text}${f.n > 1 ? ` ×${f.n}` : ''}` : null;
+      const trouble = offline ? `${h.id} is offline` : hostProblem ? `${h.id}: ${hostProblem}` : f ? `${h.id}: ${f.text}${f.n > 1 ? ` ×${f.n}` : ''}` : refusal ? `${h.id} refuses starts` : null;
       const still = busy > 0 ? `${busy} run${busy === 1 ? '' : 's'} still working.` : 'The host is online with no runs now.';
       const at = (t: number) => clock(t - offset()).slice(0, 5);
-      const problemLine = hostProblem ?? (f ? `${f.n > 1 ? `${f.n} failed starts since ${at(f.since)}` : `Failed start at ${at(f.since)}`}: ${f.text.replace(/\.?$/, '.')} ${still}` : undefined);
+      const problemLine = hostProblem ?? (f ? `${f.n > 1 ? `${f.n} failed starts since ${at(f.since)}` : `Failed start at ${at(f.since)}`}: ${f.text.replace(/\.?$/, '.')} ${still}`
+        : refusal ? `Refuses starts · ${refusal.detail} · ${busy > 0 ? `${busy} run${busy === 1 ? '' : 's'} continue` : 'polls and CI work'}` : undefined);
       return {
-        id: h.id, host: h, busy, slots: limit, trouble,
+        id: h.id, host: h, busy, slots: limit, trouble, refusesOnly: !offline && !hostProblem && !f && !!refusal,
         props: {
           name: hostNames.get(h.id) ?? h.id, state: (h.lastSeenAt == null ? 'unknown' : offline ? 'offline' : trouble ? 'problem' : 'normal') as HostBandProps['state'], facts,
           day: day.length ? `${day.length} runs · ${duration(active).text}` : undefined,
@@ -307,13 +316,18 @@ export function Live(props: { wall: boolean }) {
   });
 
   // The status pill: every host trouble and every failure off a host, first in words, the rest counted.
-  const trouble = createMemo(() => [...bands().filter(b => b.trouble).map(b => ({ text: b.trouble!, host: b.id as string | null })),
+  const trouble = createMemo(() => [...bands().filter(b => b.trouble && !b.refusesOnly).map(b => ({ text: b.trouble!, host: b.id as string | null })),
     ...problems().filter(p => !p.host).map(p => ({ text: p.text + (p.n > 1 ? ` ×${p.n}` : ''), host: null }))]);
+  // The cause of a stall group in the pill, with its task count (OR-58).
+  const causeText = (g: StallGroup) => `${g.cause.text} ×${g.rows.length}`;
   const pill = createMemo(() => {
     if (!hostsOp.data) return { state: 'connecting' as const };
     if (stale() || hostsOp.error || hostsOp.restored) return { state: 'stale' as const, at: hostsOp.data.serverNow - offset() };
-    const t = trouble();
-    if (t.length) return { state: 'problem' as const, text: t[0].text, more: t.length - 1, host: t[0].host };
+    // Red only for trouble (OR-56): refused starts and host trouble, the cause first with its count, the rest counted.
+    const start = stallsConfirmed() ? startGroups().map(g => ({ text: causeText(g), host: null as string | null })) : [];
+    const other = stallsConfirmed() ? otherGroups().map(g => ({ text: causeText(g), host: null as string | null })) : [];
+    const t = [...start, ...trouble()];
+    if (t.length) return { state: 'problem' as const, text: t[0].text, more: t.length - 1 + other.length, host: t[0].host, stalls: start.length > 0 };
     // Green only when the current stalls were read and none is stalled; unread or failed is never green.
     // A failed stall read, or one kept while offline, is not confirmed: amber, with the last count when there is one. (The
     // store's `stale` is set for the moment between a change touching the read and its reread; it is not used here, so the
@@ -322,14 +336,13 @@ export function Live(props: { wall: boolean }) {
     if (stalls.error || (stalls.data && (stalls.state === 'offline' || stalls.state === 'signed-out'))) return { state: 'stalled' as const, text: n ? `${n} ${n === 1 ? 'task' : 'tasks'} stalled, not confirmed` : 'Stalled tasks not confirmed' };
     if (!stalls.data || stalls.restored) return { state: 'connecting' as const };
     if (bands().some(b => b.host.lastSeenAt == null)) return { state: 'unknown' as const, text: 'Host status unconfirmed' };
-    return n ? { state: 'stalled' as const, text: `${n} ${n === 1 ? 'task' : 'tasks'} stalled` } : { state: 'working' as const, text: props.wall ? undefined : 'Operational' };
+    return other.length ? { state: 'stalled' as const, text: other[0].text + (other.length > 1 ? ` · ${other.length - 1} more` : '') } : { state: 'working' as const, text: props.wall ? undefined : 'Operational' };
   });
   // The stalled pill opens the list: In work leads with the stalled rows.
   const openStalls = () => {
-    const inWork = view.querySelector<HTMLElement>('section[aria-label="In work"]');
-    const section = inWork && work().some(row => row.stall) ? inWork : view.querySelector<HTMLElement>('section[aria-label="Start stalls"]') ?? inWork;
+    const section = view.querySelector<HTMLElement>('section[aria-label="In work"]');
     section?.scrollIntoView({ block: 'start' });
-    section?.querySelector<HTMLElement>('a, button')?.focus({ preventScroll: true });
+    section?.querySelector<HTMLElement>('.stall-groups a, .stall-groups button')?.focus({ preventScroll: true });
   };
 
   // Figures (pages/live.md, Layout 2).
@@ -430,12 +443,7 @@ export function Live(props: { wall: boolean }) {
       .toSorted((a, b) => Number(isLiveTaskActive(b)) - Number(isLiveTaskActive(a))
         || (WORK_ORDER[a.state] ?? 3) - (WORK_ORDER[b.state] ?? 3)
         || (timeAt(a.startedAt) || Infinity) - (timeAt(b.startedAt) || Infinity) || a.title.localeCompare(b.title));
-    const stalled = [...stallByTask().values()].filter(stall => stall.kind !== 'preparing').map(stall => ({
-      id: stall.taskId, code: stall.code, title: stall.title, task: taskById().get(stall.taskId), stall,
-    }));
-    return [...stalled, ...ordinary.filter(t => !stallByTask().has(t.id)).map(task => ({
-      id: task.id, code: task.code, title: task.title, task, stall: undefined,
-    }))];
+    return ordinary.filter(t => !stallByTask().has(t.id)).map(task => ({ id: task.id, code: task.code, title: task.title, task }));
   });
   const ci = createMemo(() => {
     const d = ciOp.data;
@@ -531,13 +539,38 @@ export function Live(props: { wall: boolean }) {
     });
     return () => cancelAnimationFrame(frame);
   });
-  const startStallRow = (stall: () => WorkStallRow) => {
+  // A stalled task: a short row with its attempts and age; its cause is the heading above it (pages/live.md).
+  const stallRow = (stall: () => WorkStallRow, start: boolean) => {
     const key = () => stall().code ?? stall().taskId;
-    return <LiveRow kind="task" state="waiting" stateLabel="Start stalled" code={stall().code ?? undefined} title={stall().title}
-      stale={stale()} stallReturnKey={props.wall ? undefined : 'row:' + key()}
+    const task = () => taskById().get(stall().taskId);
+    return <LiveRow kind="task" state={start ? 'waiting' : taskWorkLife(task() ?? { state: 'waiting' })} stateLabel={start ? 'Start stalled' : undefined}
+      code={stall().code ?? undefined} title={stall().title}
+      workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))}
+      stale={stale() || kept(liveTasks)} returnKey={start || !stall().code ? undefined : `/tasks/${encodeURIComponent(stall().code!)}`}
+      stallReturnKey={props.wall ? undefined : 'row:' + key()}
       onOpen={props.wall ? undefined : opener => openStallRow(key(), opener, recovery.scope())}
-      facts={<WorkFacts before={<LiveStallReason reason={stall().reason} tone="danger" />}
-        time={<LiveStallAge since={stall().since - offset()} />} />} />;
+      facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()}
+        time={<LiveStallAge compact since={stall().since - offset()} />} />} />;
+  };
+  /** One heading per cause: the existing list subheading in the cause's tone, the cause once with ×N (OR-58), its newest age,
+   * the reasons behind it in a disclosure, then one short row per task. */
+  const stallGroup = (group: () => StallGroup) => {
+    const start = group().rows.every(isStartStall);
+    const id = () => 'stall:' + group().cause.key;
+    return <div class="stall-group" data-tone={group().cause.tone}>
+      <h3 class="live-h stall-cause">
+        <LiveStallReason reason={group().cause.text} tone={group().cause.tone} />
+        <span class="mono stall-n" aria-label={`${group().rows.length} ${group().rows.length === 1 ? 'task' : 'tasks'}`}>×{group().rows.length}</span>
+        <span class="stall-newest"><span class="sr-only">Newest </span><AgeChip t={Math.max(...group().rows.map(r => r.since)) - offset()} /></span>
+      </h3>
+      <Show when={group().details.length}>
+        <Disclosure summary={<span class="stall-details-sum">{start ? 'Host refusals' : 'Details'} · {group().details.length}</span>}
+          open={expanded.has(id())} onToggle={next => rememberExpanded(id(), next)}>
+          <ul class="stall-refusals"><For each={group().details}>{line => <li>{line}</li>}</For></ul>
+        </Disclosure>
+      </Show>
+      <ul class="live-list"><For each={group().rows} keyed={r => r.taskId}>{row => stallRow(row, start)}</For></ul>
+    </div>;
   };
 
   const figureNames: Record<string, string> = {working: 'Agents', runs: 'Runs · UTC', done: 'Done · local', tokens: 'Tokens · UTC', spend: 'Spend · UTC', failed: 'Failed · 6h'};
@@ -559,7 +592,7 @@ export function Live(props: { wall: boolean }) {
             <header class="live-bar">
               <Show when={props.wall}><b class="brand">Fleet live</b></Show>
               <StatusPill state={pill().state} text={pill().text} more={pill().more} at={pill().at}
-                onOpen={pill().state === 'stalled' ? (props.wall ? undefined : openStalls) : pill().state === 'unknown' ? open('/hosts') : pill().host ? open('/system') : undefined} />
+                onOpen={pill().state === 'stalled' || pill().stalls ? (props.wall ? undefined : openStalls) : pill().state === 'unknown' ? open('/hosts') : pill().host ? open('/system') : undefined} />
               <Show when={pill().state !== 'stalled' && stalls.data && !stalls.restored}><LiveStallCount count={stallByTask().size} /></Show>
               <Show when={props.wall}>
                 <span class="live-focus muted">focus: {focus()}</span>
@@ -576,20 +609,14 @@ export function Live(props: { wall: boolean }) {
             <Show when={props.wall}><BalanceSummary passive /></Show>
             <Show when={hostsOp.error && !hostsOp.data}><ErrorBanner text={`Hosts did not load: ${hostsOp.error}`} onRetry={hostsOp.reload} /></Show>
             <Show when={stalls.error}><ErrorBanner text="Current task stalls could not be confirmed." onRetry={stalls.reload} /></Show>
-            <Show when={startStalls().length}>
-              <section class="live-start-stalls" aria-label="Start stalls">
-                <h2 class="live-h">Start stalls</h2>
-                <ul class="live-list"><For each={startStalls()} keyed={s => s.taskId}>{startStallRow}</For></ul>
-              </section>
-            </Show>
           </>,
         }} />
       <div class="live-cols">
         <div class="live-main">
           {/* A return from a task keeps the section, so the In work link exists when the opened row is gone. */}
-          <Show when={work().length || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/')))}>
+          <Show when={work().length || stalledCount() || liveTasks.error || (!props.wall && (recovery.state().value.open || returning?.focus?.startsWith('/tasks/')))}>
             <section aria-label="In work">
-              {head('In work', liveTasks.data ? work().length : undefined, '/tasks')}
+              {head('In work', liveTasks.data ? work().length + stalledCount() : undefined, '/tasks')}
               <Show when={!props.wall}>
                 <RecoveryPanel rows={stalls.data?.recovery ?? []}
                   ready={prefsRead.value && stalls.state === 'current' && !stalls.error && !stalls.restored} reload={stalls.reload}
@@ -598,24 +625,22 @@ export function Live(props: { wall: boolean }) {
               <Show when={liveTasks.error}>
                 <ErrorBanner text="In work could not be read completely." onRetry={props.wall ? undefined : liveTasks.reload} />
               </Show>
+              {/* One heading per cause, the oldest cause first, then the tasks that are not stalled (pages/live.md). */}
+              <Show when={stalledCount()}>
+                <div class="stall-groups" aria-label="Stalled">
+                  <For each={stallGroups()} keyed={g => g.cause.key}>{group => stallGroup(group)}</For>
+                </div>
+              </Show>
               <ul class="live-list">
                 <For each={work()} keyed={t => t.id}>{row => {
                   const task = () => row().task;
-                  const stall = () => row().stall;
                   const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
                   return <LiveRow kind="task" state={taskWorkLife(task() ?? { state: 'waiting' })} code={row().code ?? undefined}
                     title={row().title} workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))} stale={stale() || kept(liveTasks)} returnKey={path()}
-                    stallReturnKey={props.wall ? undefined : 'row:' + (row().code ?? row().id)}
-                    onOpen={props.wall ? undefined : opener => {
-                      const id = row().code ?? row().id;
-                      if (stall()) openStallRow(id, opener, recovery.scope());
-                      else go(path());
-                    }}
+                    onOpen={props.wall ? undefined : () => go(path())}
                     facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}
                       workAt={timeAt(task()?.startedAt) - offset()} workFence={workFence()} agent={task()?.agent ?? task()?.lastAgent}
-                      state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined}
-                      before={<Show when={stall()} keyed>{item => <LiveStallReason reason={liveStallReason(item)} tone={item.kind === 'question' ? 'attention' : 'danger'} />}</Show>}
-                      time={stall() ? <LiveStallAge compact since={stall()!.since - offset()} /> : undefined} />} />;
+                      state={task() ? { label: taskWorkLabel(task()!), at: timeAt(task()?.stateAt) - offset() } : undefined} />} />;
                 }}</For>
               </ul>
             </section>

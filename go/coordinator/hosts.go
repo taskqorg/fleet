@@ -680,6 +680,10 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 	if err != nil {
 		return reply, err
 	}
+	refused, err := hostsRefusingStarts(q)
+	if err != nil {
+		return reply, err
+	}
 	online, onlineErr := publishingOnlineHosts(q) // route rows read the publisher's state, not the host's own
 	now := nowMs()
 	out := make([]contract.HostRow, 0, len(ids))
@@ -736,6 +740,9 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 			// A host that stopped polling shows no problems: its staleness is the signal.
 			if polling && o.Problems != nil {
 				h.Problems = o.Problems
+				if why, ok := refused[id]; ok {
+					h.Problems = append(slices.Clone(h.Problems), contract.HostProblem{Kind: "refuses_starts", Detail: why})
+				}
 			}
 			if polling {
 				h.Pacing = o.Pacing
@@ -774,6 +781,44 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 		out = append(out, h)
 	}
 	return contract.HostsListReply{StaleAfterMs: hostStaleMs, OfflineRunAfterMs: ptr(hostOfflineRunLimit.Milliseconds()), ServerNow: now, Hosts: out}, nil
+}
+
+// hostsRefusingStarts: the hosts that refuse every start now waiting for a host, with their refusals in words. A host
+// qualifies when each waiting run's recorded placement wait lists it among its host refusals (hostRefusalDetail); with
+// no waiting run, or a run without refusal detail, no host qualifies.
+func hostsRefusingStarts(q *Request) (map[string]string, error) {
+	waits, err := q.db().HostStartRefusalWaits(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	return refusingHosts(waits), nil
+}
+
+// refusingHosts: the hosts listed in the host refusals of every wait, with their refusal text.
+func refusingHosts(waits []string) map[string]string {
+	var out map[string]string
+	for i, w := range waits {
+		_, list, ok := strings.Cut(w, hostRefusalSeparator)
+		if !ok {
+			return nil
+		}
+		now := map[string]string{}
+		for _, part := range strings.Split(list, " · ") {
+			if host, why, ok := strings.Cut(part, ": "); ok {
+				now[host] = why
+			}
+		}
+		if i == 0 {
+			out = now
+			continue
+		}
+		for host := range out {
+			if _, ok := now[host]; !ok {
+				delete(out, host)
+			}
+		}
+	}
+	return out
 }
 
 // hostRuns: the runs the caller may see per host, oldest start first. Slot identity is this order, not a stored slot:

@@ -231,12 +231,31 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 		}
 		out.Stalls = append(out.Stalls, contract.WorkStallRow{
 			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
+			Cause: workStallCause(row.Kind, row.Observation, row.HostID),
 		})
 	}
 	_, recovery := obs.Start(q.ctx(), "work_stalls_view.recovery", obs.KindInternal)
 	out.Recovery, err = workStallRecovery(q, r.ProjectIds, r.ExcludeProjectIds)
 	recovery.End(err)
 	return out, err
+}
+
+// workStallCause: the typed cause Live groups stalls by. A preparing run has no host while placement refuses it and a
+// host while the start hand-out is pending; other stalls keep their recorded kind. Kinds Live does not know are "other".
+func workStallCause(kind, observation, hostID string) string {
+	if observation == "preparing" {
+		if hostID == "" {
+			return "start_refused"
+		}
+		return "start_handout"
+	}
+	switch kind {
+	case "waiting":
+		return "run_waiting"
+	case "host_offline", "blocked", "idle", "question", recoveryExhaustedStall, deliveryProofStall, "review_replan", handoffStall, silentStall, "system":
+		return kind
+	}
+	return "other"
 }
 
 // Keep the classified cause tied to the recorded detail. Early dispatch exits

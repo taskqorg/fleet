@@ -165,7 +165,7 @@ export default function Scene(props: SceneProps) {
       [data-fd]:not([data-fd=before]) .li[data-composition]:not([data-details]) .li-stat .li-hour { display: inline; font-family: var(--font-mono); }
       [data-fd] .spark i.clip { box-shadow: inset 0 2px 0 var(--fg); }
     `}</style>
-    <LiveIndices data={indices} timezone="UTC" hourInStat={revised()} initial={{ hour: selectedHour }}
+    <LiveIndices data={indices} timezone="UTC" initial={{ hour: selectedHour }}
       composition={{
         intake: intake(),
         figures: figuresBlock(),

@@ -754,6 +754,34 @@ func (q *Queries) HostSetSecret(ctx context.Context, arg HostSetSecretParams) er
 	return err
 }
 
+const hostStartRefusalWaits = `-- name: HostStartRefusalWaits :many
+SELECT coalesce(e.data->>'waitDetail','')::text AS wait_detail
+FROM execution e
+WHERE e.kind='agent_run' AND e.state='preparing' AND e.host_id IS NULL AND e.tombstoned_at IS NULL AND task_primary_attempt(e)
+`
+
+// The recorded placement wait of every agent run that waits for a host (preparing, none assigned), under row-level security:
+// hosts_list derives from it which hosts refuse every start.
+func (q *Queries) HostStartRefusalWaits(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, hostStartRefusalWaits)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var wait_detail string
+		if err := rows.Scan(&wait_detail); err != nil {
+			return nil, err
+		}
+		items = append(items, wait_detail)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const hostStateOf = `-- name: HostStateOf :one
 
 SELECT state FROM host WHERE id=$1 FOR UPDATE
