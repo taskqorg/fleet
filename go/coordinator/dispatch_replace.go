@@ -87,12 +87,11 @@ func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dis
 		}
 		if refused {
 			reason := own[0].Skipped + hostRefusalDetail(eligibleRoutes(cs))
-			if deref(e.WaitDetail) != reason {
+			if !keepsHandoutBlocker(e) && deref(e.WaitDetail) != reason {
 				e.WaitDetail = &reason
 				return false, executionPut(q, e)
 			}
-		} else if e.WaitDetail != nil && deref(e.WaitReason) != handoffStall && deref(e.WaitReason) != "permission" {
-			// A live hand-out blocker (account lock, permission) is kept; only a refusal this pass named is cleared.
+		} else if e.WaitDetail != nil && !keepsHandoutBlocker(e) {
 			// The assigned host takes the work again: an earlier refusal no longer explains the wait.
 			e.WaitDetail = nil
 			delete(e.rest, "waitDetail")
@@ -102,13 +101,18 @@ func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dis
 	}
 	if !staticRefusalExpired(cs, e.CreatedAt, nowMs()) {
 		// Name the refusals while the run waits, so the stall does not read "Waiting for start hand-out".
-		if reason := staticRefusalReason(cs); deref(e.WaitDetail) != reason {
+		if reason := staticRefusalReason(cs); !keepsHandoutBlocker(e) && deref(e.WaitDetail) != reason {
 			e.WaitDetail = &reason
 			return false, executionPut(q, e)
 		}
 		return false, nil
 	}
 	return a.blockUnhandedStart(q, e, "every eligible host refuses this work: "+staticRefusalReason(cs), true)
+}
+
+// keepsHandoutBlocker: the wait detail is a live hand-out blocker (account lock, permission) that a refusal must not replace.
+func keepsHandoutBlocker(e *dispatchExecution) bool {
+	return deref(e.WaitReason) == handoffStall || deref(e.WaitReason) == "permission"
 }
 
 // blockUnhandedStart ends a placed, never handed-out start as blocked with msg; stopCmd also stops its pending command.
