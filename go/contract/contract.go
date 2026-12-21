@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"reflect"
 	"slices"
 	"sort"
@@ -197,10 +198,24 @@ type HostRoute[Req, Rep any] struct {
 	Long, Plain bool
 }
 
+// HostDiskFloorBytes and HostDiskFloorShare: placement refuses a host with less free space than the larger of the two.
+const (
+	HostDiskFloorBytes = 30_000_000_000
+	HostDiskFloorShare = 0.05
+)
+
+// HostDiskFloor is the free-byte floor below which placement refuses the host; ok is false when the capacity is unknown.
+func HostDiskFloor(total *float64) (floor float64, ok bool) {
+	if total == nil || !(*total > 0) || math.IsInf(*total, 0) {
+		return 0, false
+	}
+	return max(HostDiskFloorBytes, HostDiskFloorShare**total), true
+}
+
 // HostDiskLow is shared by the executor's urgent sweep and coordinator placement.
 func HostDiskLow(free, total *float64) bool {
-	return free != nil && total != nil && *free >= 0 && *total > 0 && *free <= *total &&
-		(*free < 30_000_000_000 || *free < 0.05**total)
+	floor, ok := HostDiskFloor(total)
+	return ok && free != nil && *free >= 0 && *free <= *total && *free < floor
 }
 
 // StartNeeds: what a start or input asks of the executor that runs it.

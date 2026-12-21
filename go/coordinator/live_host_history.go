@@ -119,10 +119,9 @@ func recordLiveHostPoint(b *contract.LiveHostBucket, p liveHostPoint) {
 			b.DiskTotalBytes = p.DiskTotal
 		}
 		b.DiskSeverity = nil
-		switch {
-		case *p.DiskFree <= ruleDiskCriticalBytes:
+		if level := diskLevel(*p.DiskFree, b.DiskTotalBytes); level != nil && *level == contract.HostDiskCapacityLevelFailure {
 			b.DiskSeverity = ptr("danger")
-		case *p.DiskFree <= ruleDiskWarnBytes:
+		} else if level != nil {
 			b.DiskSeverity = ptr("attention")
 		}
 	}

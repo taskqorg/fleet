@@ -709,6 +709,9 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 		if source != "" {
 			hb.Set("fleet.disk.source", source)
 		}
+		if at := urgentSweepAt.Load(); at != 0 {
+			hb.Set("fleet.disk.urgent_sweep_at", strconv.FormatInt(at, 10))
+		}
 	} else {
 		hb.Set("missing.disk_free", "unreadable")
 	}

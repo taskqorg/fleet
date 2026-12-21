@@ -2057,6 +2057,7 @@ type HostDisk struct {
 	Free                                     *float64 `json:"free,omitempty"`
 	Harnesses                                *float64 `json:"harnesses,omitempty"`
 	Journal                                  *float64 `json:"journal,omitempty"`
+	Other                                    *float64 `json:"other,omitempty"`
 	ProjectGoCache                           *float64 `json:"projectGoCache,omitempty"`
 	Releases                                 *float64 `json:"releases,omitempty"`
 	RunTmp                                   *float64 `json:"runTmp,omitempty"`

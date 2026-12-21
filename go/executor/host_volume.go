@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fleet/contract"
@@ -99,14 +100,22 @@ func parseWindowsVolume(output string) (*float64, *float64) {
 	return new(float64(free)), new(float64(total))
 }
 
+// urgentSweepAt is when the urgent sweep ran in the current low-space episode (Unix ms), 0 outside one. The heartbeat
+// carries it so the coordinator opens a disk problem only when the sweep did not restore the reserve.
+var urgentSweepAt atomic.Int64
+
 // Perform one urgent pass when pressure starts; the hourly pass continues as
 // usual if the disk remains low. A failed read leaves pressure unknown.
 func (e *executor) placementDisk(read func() (*float64, *float64), sweep func()) (*float64, *float64) {
 	free, total := read()
 	if contract.HostDiskLow(free, total) && !e.diskPressured {
 		sweep()
+		urgentSweepAt.Store(time.Now().UnixMilli())
 		free, total = read()
 	}
 	e.diskPressured = contract.HostDiskLow(free, total)
+	if !e.diskPressured {
+		urgentSweepAt.Store(0)
+	}
 	return free, total
 }

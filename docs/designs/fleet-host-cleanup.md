@@ -216,6 +216,7 @@ The same hourly pass measures what Fleet keeps on the host and writes one `check
 | `fleet.disk.releases`, `fleet.disk.harnesses` | releases root without and with `harnesses/` |
 | `fleet.disk.journal`, `fleet.disk.candidates`, `fleet.disk.spool` | journal with WAL, harness candidates, span and outbox spool |
 | `fleet.disk.free`, `fleet.disk.total` | of the data directory's file system |
+| `fleet.disk.other` | used bytes (`total - free`) minus every Fleet category above, so growth outside Fleet's roots shows without walking the account home or asking macOS for access; unknown when the volume is unreadable. `disk-growth` watches it with Fleet's categories |
 
 `hosts_list` shows the latest reading as `disk`. `telemetry_disk {host?, project?, days}` returns the daily maximum per attribute from ClickHouse for trends. The artifact store keeps its own store readings.
 
@@ -225,12 +226,16 @@ The host heartbeat records bytes available to the executor on its data filesyste
 
 The rules pass reads the past 24 hours of executor disk heartbeat observations from ClickHouse. `hosts_list.diskCapacity` serves the same snapshot, with the latest valid reading in each one-hour bucket and a gap for any empty bucket. The burn rate is the loss in available bytes per hour between the latest reading and the reading closest to one hour earlier within 45 to 75 minutes in the same uninterrupted series of identified volume readings. The executor records an opaque source identifier for the filesystem or Windows volume it measured. A change, missing identifier or unreadable observation ends the comparable series. The snapshot retains absolute free bytes and links the latest valid heartbeat and any baseline used by trace ID. Time to full divides latest available bytes by a positive burn rate. Zero available bytes means full. If the latest read fails or a previously valid reading is stale, the snapshot shows last-known bytes and no current forecast. An unavailable collection or missing comparable evidence also makes the rate and projected time unknown. Flat or rising free space has no projected exhaustion.
 
-| Level | Available bytes | Projected time to full |
-|---|---|---|
-| Warning | At or below 10 GB | At or below 24 hours |
-| Critical | At or below 2 GB | At or below 1 hour |
+The levels derive from the placement refusal floor, `contract.HostDiskFloor` (the larger of 30 GB and 5% of the volume's total bytes, which the heartbeat carries as `fleet.disk_total`). Without a total there is no level and no forecast.
 
-Either condition triggers the level. When both levels apply, use critical. Byte thresholds use decimal units. The settings are `FLEET_RULE_DISK_CAPACITY_WARN_BYTES`, `FLEET_RULE_DISK_CAPACITY_CRITICAL_BYTES`, `FLEET_RULE_DISK_CAPACITY_WARN_HOURS`, and `FLEET_RULE_DISK_CAPACITY_CRITICAL_HOURS`.
+| Level | Available bytes | Projected time to placement refusal |
+|---|---|---|
+| Warning | Below twice the floor | At or below 24 hours |
+| Critical, "placement refused for disk" | Below the floor (`contract.HostDiskLow`) | At or below 1 hour |
+
+The forecast divides the bytes above the floor by a positive burn rate; zero means the host is already refused. Either condition triggers the level; critical wins. The settings are `FLEET_RULE_DISK_CAPACITY_WARN_HOURS` and `FLEET_RULE_DISK_CAPACITY_CRITICAL_HOURS`.
+
+A Problem opens only when self-healing failed. The executor's heartbeat carries `fleet.disk.urgent_sweep_at` while the urgent sweep has run in the current low-space episode. A reading below the floor without it opens nothing; a volume the sweep restored opens nothing.
 
 One rule finding opens a bot-owned `problem:host:<id>:disk-capacity` problem. Its text and evidence reflect the observations behind the finding. Missing telemetry or a missing rate preserves an open problem with the forecast marked unavailable until the rule confirms recovery. Recovery uses the normal consecutive clean passes, and inactive hosts leave the rule’s scope.
 
