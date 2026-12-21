@@ -245,7 +245,9 @@ func TestAccountGoCacheSweepAndCount(t *testing.T) {
 	linked, shared := t.TempDir(), t.TempDir()
 	fill(shared)
 	os.Symlink(filepath.Join(shared, ".cache"), filepath.Join(linked, ".cache"))
-	homes := []accountHome{{"claude", a}, {"claude", cred}, {"agy", b}, {"linked", linked}}
+	linkedHome := filepath.Join(t.TempDir(), "home")
+	os.Symlink(a, linkedHome) // a home that is itself a link is not swept through
+	homes := []accountHome{{"claude", a}, {"claude", cred}, {"agy", b}, {"linked", linked}, {"link", linkedHome}}
 	got := accountGoCacheBytes(homes)
 	if got["claude"] != 16 || got["agy"] != 8 || len(got) != 2 {
 		t.Fatalf("counted %v", got)
@@ -262,13 +264,18 @@ func TestAccountGoCacheSweepAndCount(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(shared, ".cache", "go-build")); err != nil {
 		t.Fatalf("sweep followed a link out of the home: %v", err)
 	}
-	// The reading keeps what the sweep found, then the next one sees what remains.
-	r := e.accountGoCacheReading(homes)
-	if r["claude"] != 16 || r["agy"] != 8 {
+	// The reading keeps what the sweep found, once; a repeated sweep of an unchanged leftover is not added twice.
+	if r := e.accountGoCacheReading(homes); r["claude"] != 16 || r["agy"] != 8 || len(r) != 2 {
 		t.Fatalf("reading after sweep = %v", r)
 	}
 	if r := e.accountGoCacheReading(homes); len(r) != 0 {
 		t.Fatalf("second reading = %v", r)
+	}
+	fill(a)
+	e.accountSeen = map[accountHome]float64{{"claude", a}: 8}
+	e.accountSeen[accountHome{"claude", a}] = max(e.accountSeen[accountHome{"claude", a}], 8)
+	if r := e.accountGoCacheReading([]accountHome{{"claude", a}}); r["claude"] != 8 {
+		t.Fatalf("leftover counted twice: %v", r)
 	}
 }
 

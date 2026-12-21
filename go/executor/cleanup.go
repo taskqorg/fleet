@@ -372,14 +372,14 @@ func (e *executor) sweepLegacyGoCaches(roots []string) cleanupLedger {
 func legacyAccountGoCache(home string) (string, bool) {
 	parent := filepath.Join(home, ".cache")
 	cache := filepath.Join(parent, "go-build")
-	return cache, realDirectory(parent) && realDirectory(cache)
+	return cache, realDirectory(home) && realDirectory(parent) && realDirectory(cache)
 }
 
 // accountHome: one launch home of a named host account (the registry key is the owner).
 type accountHome struct{ owner, home string }
 
-// accountHomes: every launch home of every named host account: Home, and the CredentialHome a native-current login
-// launches with (HOME there). Unknown (no registry) is none.
+// accountHomes: every launch home of every named host account: Home, and the CredentialHome only for a native-current
+// Claude or ACP login, the one case that launches with HOME there (harness_command.go). Unknown (no registry) is none.
 func accountHomes() []accountHome {
 	reg, err := readRegistry()
 	if err != nil {
@@ -388,7 +388,11 @@ func accountHomes() []accountHome {
 	var homes []accountHome
 	for _, name := range sortedKeysOf(reg) {
 		x := reg[name]
-		for _, h := range []string{x.Home, x.CredentialHome} {
+		list := []string{x.Home}
+		if x.CredentialAuthority == "native-current" && (isACP(x.Harness) || x.Harness == "claude") {
+			list = append(list, x.CredentialHome)
+		}
+		for _, h := range list {
 			if filepath.IsAbs(h) && !slices.Contains(homes, accountHome{name, h}) {
 				homes = append(homes, accountHome{name, h})
 			}
@@ -421,9 +425,10 @@ func (e *executor) sweepAccountGoCaches(homes []accountHome) cleanupLedger {
 			continue
 		}
 		if e.accountSeen == nil {
-			e.accountSeen = map[string]float64{}
+			e.accountSeen = map[accountHome]float64{}
 		}
-		e.accountSeen[h.owner] += float64(treeSize(cache))
+		// Set, not add: a cache a failed sweep left is found again by the next one.
+		e.accountSeen[h] = max(e.accountSeen[h], float64(treeSize(cache)))
 		if err := c.removeDir(cache); err != nil {
 			_, span := obs.Start(e.baseCtx(), "host.cleanup", obs.KindCheck)
 			span.Set("fleet.cleanup.trigger", "account-go-cache")
@@ -437,7 +442,11 @@ func (e *executor) sweepAccountGoCaches(homes []accountHome) cleanupLedger {
 func (e *executor) accountGoCacheReading(homes []accountHome) map[string]float64 {
 	out := accountGoCacheBytes(homes)
 	e.cleanupMu.Lock()
-	for k, v := range e.accountSeen {
+	seen := map[string]float64{}
+	for h, v := range e.accountSeen {
+		seen[h.owner] += v
+	}
+	for k, v := range seen {
 		out[k] = max(out[k], v)
 	}
 	e.accountSeen = nil

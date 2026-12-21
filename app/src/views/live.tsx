@@ -567,7 +567,7 @@ export function Live(props: { wall: boolean }) {
               </Show>
               <Show when={!props.wall}><Disclosure summary="Balancing" open={expanded.has('balance')} onToggle={next => rememberExpanded('balance', next)}><BalanceSummary /></Disclosure></Show>
             </header>
-            <LiveIntake hosts={hostsOp.data?.hosts} history={hostHistory.data} fresh={fresh} now={now()}
+            <LiveIntake hosts={hostsOp.data?.hosts} history={hostHistory.data} fresh={fresh} now={(tick(), Date.now() + offset())}
               stale={stale() || kept(hostsOp)} historyStale={stale() || kept(hostHistory)}
               passive={props.wall} onHost={id => go(`/hosts/${encodeURIComponent(id)}`)} />
           </>,

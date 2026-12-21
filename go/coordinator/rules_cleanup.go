@@ -252,6 +252,27 @@ func telemetryDisk(q *Request, r *contract.TelemetryDiskRequest) (contract.Telem
 		}
 		out.Points = append(out.Points, p)
 	}
+	// By owner: fleet.disk.account_go_cache.<account> carries a name of its own, so it is read by prefix and returned
+	// as "account_go_cache.<account>" in the point of the same host and day.
+	var owners []struct {
+		HostID, Day, Key string
+		Value            *float64
+	}
+	if err := spanStore.Query(q.ctx(), `SELECT host_id AS HostID, toString(toDate(start)) AS Day, key AS Key, max(toFloat64OrNull(attrs[key])) AS Value
+	FROM span ARRAY JOIN arrayFilter(k -> startsWith(k, 'fleet.disk.account_go_cache.'), mapKeys(attrs)) AS key
+	WHERE name = 'host.disk' AND start >= now64() - toIntervalDay({d:UInt32}) AND `+where+`
+	GROUP BY host_id, Day, key`, params, &owners); err != nil {
+		return out, fail(400, "span store: "+err.Error())
+	}
+	at := map[[2]string]*contract.TelemetryDiskPoint{}
+	for i := range out.Points {
+		at[[2]string{out.Points[i].HostId, out.Points[i].Day}] = &out.Points[i]
+	}
+	for _, o := range owners {
+		if p := at[[2]string{o.HostID, o.Day}]; p != nil && o.Value != nil {
+			p.Values[strings.TrimPrefix(o.Key, "fleet.disk.")] = *o.Value
+		}
+	}
 	return out, nil
 }
 
