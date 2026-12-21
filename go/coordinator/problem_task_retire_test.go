@@ -130,7 +130,7 @@ func TestProblemTaskBriefFitsLimit(t *testing.T) {
 			t.Fatalf("%d problems: %d code points", n, len([]rune(b)))
 		}
 	}
-	if b := problemTaskBrief(open[1:2]); !strings.Contains(b, "P-100001") || strings.Contains(b, "xxx") {
-		t.Fatalf("another project's problem is named by code only: %q", b)
+	if b := problemTaskBrief(open[1:2]); strings.Contains(b, "P-100001") || strings.Contains(b, "xxx") {
+		t.Fatalf("another project's problem must not be named: %q", b)
 	}
 }

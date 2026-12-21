@@ -2861,31 +2861,45 @@ func problemTaskBrief(open []db.ProblemsOpenOfWorkRow) string {
 		return "No open Problem is linked to this task any more. Report that and stop."
 	}
 	const head = "Open Problems linked to this task (read each with problem_get and delivery_status; a Problem that closed since needs nothing):"
-	// Room for the heading and a closing "more" line; each listed Problem keeps its code and an equal share for text
-	// (only Fleet-project text is copied: another project's text is read with problem_get under its own policy).
-	const reserve = 60
-	listed := open
-	if most := (problemTaskBriefMax - len([]rune(head)) - reserve) / 12; len(listed) > most {
-		listed = listed[:most]
+	// Only Fleet-project Problems are named: another project's code and text stay behind its own row policy.
+	var named []db.ProblemsOpenOfWorkRow
+	for _, p := range open {
+		if p.ProjectID != nil && *p.ProjectID == ciProject {
+			named = append(named, p)
+		}
 	}
-	share := (problemTaskBriefMax - len([]rune(head)) - reserve) / len(listed)
+	// Keep as many codes as fit (a closing "more" line is reserved), then share the rest equally as text.
+	const reserve = 120
+	budget := problemTaskBriefMax - len([]rune(head)) - reserve
+	used, keep := 0, 0
+	for _, p := range named {
+		w := len([]rune("\n- " + problemCode(p.Seq)))
+		if used+w > budget {
+			break
+		}
+		used += w
+		keep++
+	}
+	listed := named[:keep]
+	spare := 0
+	if keep > 0 {
+		spare = (budget - used) / keep
+	}
 	var b strings.Builder
 	b.WriteString(head)
 	for _, p := range listed {
 		line := "\n- " + problemCode(p.Seq)
-		if p.ProjectID != nil && *p.ProjectID == ciProject {
+		if room := spare - 2; room > 1 {
 			text := []rune(p.Text)
-			if room := share - len([]rune(line)) - 2; room > 1 {
-				if len(text) > room {
-					text = append(text[:room-1], '…')
-				}
-				line += ": " + string(text)
+			if len(text) > room {
+				text = append(text[:room-1], '…')
 			}
+			line += ": " + string(text)
 		}
 		b.WriteString(line)
 	}
 	if n := len(open) - len(listed); n > 0 {
-		fmt.Fprintf(&b, "\n- and %d more: list them with problems_list", n)
+		fmt.Fprintf(&b, "\n- and %d more that you read with problem_get where your grants allow", n)
 	}
 	return b.String()
 }
