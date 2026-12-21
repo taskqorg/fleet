@@ -2860,46 +2860,26 @@ func problemTaskBrief(open []db.ProblemsOpenOfWorkRow) string {
 	if len(open) == 0 {
 		return "No open Problem is linked to this task any more. Report that and stop."
 	}
-	const head = "Open Problems linked to this task (read each with problem_get and delivery_status; a Problem that closed since needs nothing):"
-	// Only Fleet-project Problems are named: another project's code and text stay behind its own row policy.
-	var named []db.ProblemsOpenOfWorkRow
-	for _, p := range open {
-		if p.ProjectID != nil && *p.ProjectID == ciProject {
-			named = append(named, p)
-		}
-	}
-	// Keep as many codes as fit (a closing "more" line is reserved), then share the rest equally as text.
-	const reserve = 120
-	budget := problemTaskBriefMax - len([]rune(head)) - reserve
-	used, keep := 0, 0
-	for _, p := range named {
-		w := len([]rune("\n- " + problemCode(p.Seq)))
-		if used+w > budget {
-			break
-		}
-		used += w
-		keep++
-	}
-	listed := named[:keep]
-	spare := 0
-	if keep > 0 {
-		spare = (budget - used) / keep
-	}
+	const head = "Open Problems of this project linked to this task (read each with problem_get and delivery_status; one that closed since needs nothing):"
+	// Only Fleet-project codes are named; another project's Problems are counted. A closing "and N more" line is reserved.
+	const reserve = 60
 	var b strings.Builder
 	b.WriteString(head)
-	for _, p := range listed {
+	used, listed := len([]rune(head)), 0
+	for _, p := range open {
+		if p.ProjectID == nil || *p.ProjectID != ciProject {
+			continue
+		}
 		line := "\n- " + problemCode(p.Seq)
-		if room := spare - 2; room > 1 {
-			text := []rune(p.Text)
-			if len(text) > room {
-				text = append(text[:room-1], '…')
-			}
-			line += ": " + string(text)
+		if used+len([]rune(line)) > problemTaskBriefMax-reserve {
+			break
 		}
 		b.WriteString(line)
+		used += len([]rune(line))
+		listed++
 	}
-	if n := len(open) - len(listed); n > 0 {
-		fmt.Fprintf(&b, "\n- and %d more that you read with problem_get where your grants allow", n)
+	if n := len(open) - listed; n > 0 {
+		fmt.Fprintf(&b, "\n- and %d more", n)
 	}
 	return b.String()
 }

@@ -41,7 +41,12 @@ func TestProblemTaskRetiresWithLastProblem(t *testing.T) {
 		}
 		return
 	}
-	if o, _ := brief(); !strings.Contains(o, "Second failure") || !strings.Contains(o, "First failure") || strings.Contains(o, "first brief") {
+	var seqA, seqB int64
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT seq FROM problem WHERE id=$1), (SELECT seq FROM problem WHERE id=$2)`, a, b).Scan(&seqA, &seqB); err != nil {
+		t.Fatal(err)
+	}
+	codeA, codeB := problemCode(seqA), problemCode(seqB)
+	if o, _ := brief(); !strings.Contains(o, codeA) || !strings.Contains(o, codeB) || strings.Contains(o, "first brief") {
 		t.Fatalf("brief should name both open problems: %q", o)
 	}
 	// The task is released and a run queued; one problem closes, the other stays open.
@@ -77,7 +82,7 @@ func TestProblemTaskRetiresWithLastProblem(t *testing.T) {
 	// Regular close (problem_update path: GLOBAL only), one problem stays open: the run may start, the brief names B only.
 	closeAs([]string{GLOBAL}, "problem:test:retire-a", a)
 	retire(a)
-	if o, s := brief(); s != "queued" || strings.Contains(o, "First failure") || !strings.Contains(o, "Second failure") {
+	if o, s := brief(); s != "queued" || strings.Contains(o, codeA) || !strings.Contains(o, codeB) {
 		t.Fatalf("one problem still open: state=%s brief=%q", s, o)
 	}
 	if err := runStart(); err != nil {
@@ -112,7 +117,7 @@ func TestProblemTaskRetiresWithLastProblem(t *testing.T) {
 	}
 }
 
-// The brief stays inside the 4,000 code point limit however many problems link, and every listed one keeps its code.
+// The brief stays inside the 4,000 code point limit however many problems link; it names Fleet-project codes only.
 func TestProblemTaskBriefFitsLimit(t *testing.T) {
 	var open []db.ProblemsOpenOfWorkRow
 	long := strings.Repeat("x", 3000)
@@ -130,7 +135,7 @@ func TestProblemTaskBriefFitsLimit(t *testing.T) {
 			t.Fatalf("%d problems: %d code points", n, len([]rune(b)))
 		}
 	}
-	if b := problemTaskBrief(open[1:2]); strings.Contains(b, "P-100001") || strings.Contains(b, "xxx") {
+	if b := problemTaskBrief(open[1:2]); strings.Contains(b, "P-100001") {
 		t.Fatalf("another project's problem must not be named: %q", b)
 	}
 }
