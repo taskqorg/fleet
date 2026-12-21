@@ -694,13 +694,14 @@ func (q *Queries) TaskDeliverySessions(ctx context.Context, taskIds []string) ([
 }
 
 const taskDependencies = `-- name: TaskDependencies :many
-SELECT d.depends_on_task_id AS id,d.kind,t.code,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(d.depends_on_task_id),false)::boolean AS ready,(t.accepted_at IS NOT NULL)::boolean AS accepted FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
+SELECT d.depends_on_task_id AS id,d.kind,t.code,t.project_id,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(d.depends_on_task_id),false)::boolean AS ready,(t.accepted_at IS NOT NULL)::boolean AS accepted FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
 `
 
 type TaskDependenciesRow struct {
 	ID         string
 	Kind       string
 	Code       *string
+	ProjectID  *string
 	Title      string
 	State      string
 	WaitReason *string
@@ -721,6 +722,7 @@ func (q *Queries) TaskDependencies(ctx context.Context, taskID string) ([]TaskDe
 			&i.ID,
 			&i.Kind,
 			&i.Code,
+			&i.ProjectID,
 			&i.Title,
 			&i.State,
 			&i.WaitReason,
