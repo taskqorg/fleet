@@ -236,7 +236,9 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		personal := map[string]bool{}
 		for id := range projects {
 			if id != "" {
+				subStarted := time.Now()
 				personal[id] = projectPersonal(q, id)
+				timing.summaryPersonal.record(time.Since(subStarted))
 			}
 		}
 		for _, r := range rows {
@@ -245,7 +247,10 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 					summary.Personal = map[string]int64{}
 				}
 				summary.Personal[r.ProjectID]++
-				for _, scan := range inventoryPersonalOutputScans(q, host, r, workspaces[r.ID], outputKeys[r.ID]) {
+				subStarted := time.Now()
+				rowScans := inventoryPersonalOutputScans(q, host, r, workspaces[r.ID], outputKeys[r.ID])
+				timing.summaryScans.record(time.Since(subStarted))
+				for _, scan := range rowScans {
 					summary.PersonalOutputTraces[r.ProjectID] = append(summary.PersonalOutputTraces[r.ProjectID], scan.key)
 					scans = append(scans, scan)
 				}
@@ -263,7 +268,11 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			}
 			return 0
 		})
-		timing.reported.record(time.Since(phaseStarted))
+		summaryElapsed := time.Since(phaseStarted)
+		timing.reported.record(summaryElapsed)
+		if other, ok := (hostInventoryPhase{elapsed: summaryElapsed}).remainder(timing.summaryPersonal, timing.summaryScans); ok {
+			timing.summaryOther.record(other)
+		}
 		phaseStarted = time.Now()
 		n, err := q.db().HostInventorySet(q.ctx(), db.HostInventorySetParams{ID: host, Inventory: jsonBytes(summary)})
 		timing.save.record(time.Since(phaseStarted))
@@ -393,23 +402,30 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 	// A new turn uses this same lock before reading its release fence.
 	// Recheck after taking it so an inventory cannot race an admitted turn.
 	lock := "session:" + r.ID
+	// Timing only: sub-phases of an inventory row (host_inventory_timing.go).
+	var inventoryHold *hostInventoryHold
+	if host != "" {
+		inventoryHold = inventoryHoldOf(q)
+	}
+	subStarted := time.Now()
+	sub := func(p func(*hostInventorySplit) *hostInventoryPhase) {
+		now := time.Now()
+		if inventoryHold != nil {
+			p(&inventoryHold.row).record(now.Sub(subStarted))
+		}
+		subStarted = now
+	}
 	if !txHasLock(q.tx, lock) {
 		if !canAcquireTxLock(q.tx, lock) {
 			return inventoryDeferred, nil
 		}
-		if busy, err := trySessionLock(q, r.ID); err != nil || busy {
+		subStarted = time.Now()
+		busy, err := trySessionLock(q, r.ID)
+		sub(func(s *hostInventorySplit) *hostInventoryPhase { return &s.sessionLock })
+		if err != nil || busy {
 			return inventoryDeferred, err
 		}
-		var inventoryHold *hostInventoryHold
-		var readStarted time.Time
-		if host != "" {
-			if st, ok := txLockStates.Load(q.tx); ok {
-				inventoryHold = st.(*txLockState).hostInventory
-			}
-			if inventoryHold != nil {
-				readStarted = time.Now()
-			}
-		}
+		readStarted := time.Now()
 		current, err := q.db().InventorySessions(q.ctx(), []string{r.ID})
 		if inventoryHold != nil {
 			inventoryHold.fresh.record(time.Since(readStarted))
@@ -422,18 +438,24 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 			return verdict, nil
 		}
 	}
+	subStarted = time.Now()
 	s, err := sessionByID(q, r.ID)
+	sub(func(s *hostInventorySplit) *hostInventoryPhase { return &s.session })
 	if err != nil {
 		return inventoryKeep, err
 	}
 	if r.TaskTerminal || r.BotSubjectClosed {
 		// Closing work has already authorized this coordinator-owned
 		// action, including when the closer cannot edit the session.
-		if err := unscopedNoVal(q, func() error { return markSessionArchived(q, &s) }); err != nil {
+		err := unscopedNoVal(q, func() error { return markSessionArchived(q, &s) })
+		sub(func(s *hostInventorySplit) *hostInventoryPhase { return &s.archive })
+		if err != nil {
 			return inventoryKeep, err
 		}
 	}
+	subStarted = time.Now()
 	es, err := agentExecutions(q, r.ID)
+	sub(func(s *hostInventorySplit) *hostInventoryPhase { return &s.runs })
 	if err != nil {
 		return inventoryKeep, err
 	}
@@ -462,7 +484,9 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 	if len(ids) == 0 {
 		return inventoryKept, nil
 	}
+	subStarted = time.Now()
 	kept, err := q.db().KeptTeardownWorkspaces(q.ctx(), ids)
+	sub(func(s *hostInventorySplit) *hostInventoryPhase { return &s.kept })
 	if err != nil {
 		return inventoryKeep, err
 	}
@@ -487,12 +511,23 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 		if host == "" && result.Removed && result.Reason == "" && !r.TaskCancelled {
 			continue
 		}
+		var nested time.Duration
+		if inventoryHold != nil {
+			inventoryHold.inCommand = true
+			nested = inventoryHold.row.hostChecks.elapsed + inventoryHold.row.outputs.elapsed
+		}
+		subStarted = time.Now()
 		cmd, err := teardownCommandWith(q, s, *last, teardownFlags{
 			preserveSource: true, deleteBranch: r.Accepted || r.Pipeline, outputsStored: r.OutputsStored != nil && *r.OutputsStored, step: r.Pipeline,
 			release: !keepBot, keepBranch: r.TaskFailed || (!r.Archived && !r.Bot && r.Taskless && !r.Review && !r.Pipeline),
 			discardSource: r.TaskCancelled, keepBot: keepBot, merges: merges, priorKeep: result,
 			outputAbsent: outputAbsent, branchScan: branchScan,
 		})
+		if inventoryHold != nil {
+			inventoryHold.inCommand = false
+			nested = inventoryHold.row.hostChecks.elapsed + inventoryHold.row.outputs.elapsed - nested
+			inventoryHold.row.command.record(time.Since(subStarted) - nested)
+		}
 		if err != nil {
 			return inventoryKeep, err
 		}

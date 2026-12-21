@@ -992,12 +992,20 @@ func legacyTeardownWorkspace(q *Request, last agentExecution, payload *teardownP
 func teardownCommandWith(q *Request, s agentSession, last agentExecution, f teardownFlags) (any, error) {
 	deleteBranch := f.deleteBranch
 	sid, host := s.ID, deref(last.HostID)
+	inventoryHold, checksStarted := inventoryCommandHold(q), time.Now() // timing only (host_inventory_timing.go)
 	// A removed host never fetches it: its worktrees went with it, and a pending command would keep purge waiting.
-	if live, err := knownHost(q, host); err != nil || !live {
+	live, err := knownHost(q, host)
+	if (err != nil || !live || !f.release) && inventoryHold != nil {
+		inventoryHold.row.hostChecks.record(time.Since(checksStarted))
+	}
+	if err != nil || !live {
 		return teardownSkipped{SessionID: sid, Cleanup: "skipped", Reason: "host-gone"}, err
 	}
 	if f.release {
 		ready, err := capable(q, host, string(contract.CapabilityWorkspaceReleaseV1))
+		if inventoryHold != nil {
+			inventoryHold.row.hostChecks.record(time.Since(checksStarted))
+		}
 		if err != nil || !ready {
 			return teardownSkipped{SessionID: sid, Cleanup: "deferred", Reason: "host-release-capability-unavailable"}, err
 		}
@@ -1063,7 +1071,11 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 			return kept, nil
 		}
 	}
+	outputsStarted := time.Now()
 	rows, err := q.db().SessionTeardownOutputs(q.ctx(), &sid)
+	if inventoryHold != nil {
+		inventoryHold.row.outputs.record(time.Since(outputsStarted))
+	}
 	if err != nil {
 		return nil, err
 	}
