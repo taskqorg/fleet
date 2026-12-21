@@ -2012,7 +2012,7 @@ func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
 	env.opInto(t, "task_create", doc{"title": "Other invented task", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &t2)
 	own, other := t1.Id, t2.Id
 	ownExec, otherExec := newID(), newID()
-	branch, foreignBranch := "fleet/"+newID(), "fleet/"+newID()
+	branch, foreignBranch, strayBranch := "fleet/"+newID(), "fleet/"+newID(), "fleet/"+newID()
 	err := env.app.store.Write(env.ctx, q, []string{GLOBAL}, func(q *Request) error {
 		for _, e := range []struct{ id, task string }{{ownExec, own}, {otherExec, other}} {
 			sid := newID()
@@ -2034,6 +2034,15 @@ func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
 		if err := rec(ownExec, branch, 2310); err != nil {
 			return err
 		}
+		if err := rec(ownExec, strayBranch, 2312); err != nil { // a status read with no publishing history
+			return err
+		}
+		if err := audit(q, "execution:"+ownExec, "publishing_intent", nil, doc{
+			"commandId": newID(), "requestId": "invented-owned", "authorizationKey": "invented-owned-key",
+			"action": "publish_draft", "branch": branch, "head": strings.Repeat("a", 40),
+		}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
 		if err := rec(otherExec, foreignBranch, 2311); err != nil {
 			return err
 		}
@@ -2045,6 +2054,7 @@ func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
 			{"other task, same PR", other, branch, "2310", false},
 			{"own task, foreign PR number", own, foreignBranch, "2311", false},
 			{"own task, wrong number for branch", own, branch, "2311", false},
+			{"status read without publishing history", own, strayBranch, "2312", false},
 			{"non-fleet branch", own, "main", "2310", false},
 		} {
 			got, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{TaskID: c.task, Branch: c.branch, Number: c.number})

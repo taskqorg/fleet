@@ -53,12 +53,25 @@ ORDER BY seq DESC;
 -- name: AuditFleetRepublishOwned :one
 -- Bind an existing App publication to the same task, repository, branch and PR.
 -- A status read by the task's own execution binds the same way when the publish_draft receipt was lost:
--- status is bound to the caller's own branch, and the branch must be a fleet/ branch.
+-- status is bound to the caller's own branch, and the branch must be a fleet/ branch. A status read
+-- alone is not enough: the task's own execution must also hold a publishing intent or a handed-out
+-- publishing command for that branch.
 SELECT EXISTS (
  SELECT 1 FROM audit_log a
  JOIN execution e ON e.id = coalesce(a.value->>'sourceExecutionId', a.value->>'executionId')
  WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
    AND a.field IN ('publish_draft', 'status') AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
+   AND (a.field = 'publish_draft' OR EXISTS (
+     SELECT 1 FROM execution pe
+     LEFT JOIN audit_log i ON i.target = 'execution:' || pe.id AND i.project_id = pe.project_id
+       AND i.field = 'publishing_intent' AND i.value->>'branch' = @branch::text
+       AND i.value->>'action' IN ('publish_draft','republish_draft')
+     LEFT JOIN command c ON c.payload->'payload'->>'sourceExecutionId' = pe.id
+       AND c.kind = 'publishing' AND c.tombstoned_at IS NULL AND c.handed_out
+       AND c.payload->'payload'->>'action' IN ('publish_draft','republish_draft')
+       AND c.payload->'payload'->>'branch' = @branch::text
+     WHERE pe.task_id = @task_id::text AND pe.project_id = 'fleet' AND pe.kind = 'agent_run'
+       AND (i.seq IS NOT NULL OR c.id IS NOT NULL)))
    AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
    AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = @number::text
    AND a.value->>'branch' = @branch::text AND @branch::text LIKE 'fleet/%'

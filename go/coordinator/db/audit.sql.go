@@ -200,22 +200,37 @@ SELECT EXISTS (
  JOIN execution e ON e.id = coalesce(a.value->>'sourceExecutionId', a.value->>'executionId')
  WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
    AND a.field IN ('publish_draft', 'status') AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
+   AND (a.field = 'publish_draft' OR EXISTS (
+     SELECT 1 FROM execution pe
+     LEFT JOIN audit_log i ON i.target = 'execution:' || pe.id AND i.project_id = pe.project_id
+       AND i.field = 'publishing_intent' AND i.value->>'branch' = $1::text
+       AND i.value->>'action' IN ('publish_draft','republish_draft')
+     LEFT JOIN command c ON c.payload->'payload'->>'sourceExecutionId' = pe.id
+       AND c.kind = 'publishing' AND c.tombstoned_at IS NULL AND c.handed_out
+       AND c.payload->'payload'->>'action' IN ('publish_draft','republish_draft')
+       AND c.payload->'payload'->>'branch' = $1::text
+     WHERE pe.task_id = $2::text AND pe.project_id = 'fleet' AND pe.kind = 'agent_run'
+       AND (i.seq IS NOT NULL OR c.id IS NOT NULL)))
    AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
-   AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = $1::text
-   AND a.value->>'branch' = $2::text AND $2::text LIKE 'fleet/%'
-   AND e.project_id = 'fleet' AND e.task_id = $3::text
+   AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = $3::text
+   AND a.value->>'branch' = $1::text AND $1::text LIKE 'fleet/%'
+   AND e.project_id = 'fleet' AND e.task_id = $2::text
 )
 `
 
 type AuditFleetRepublishOwnedParams struct {
-	Number string
 	Branch string
 	TaskID string
+	Number string
 }
 
 // Bind an existing App publication to the same task, repository, branch and PR.
+// A status read by the task's own execution binds the same way when the publish_draft receipt was lost:
+// status is bound to the caller's own branch, and the branch must be a fleet/ branch. A status read
+// alone is not enough: the task's own execution must also hold a publishing intent or a handed-out
+// publishing command for that branch.
 func (q *Queries) AuditFleetRepublishOwned(ctx context.Context, arg AuditFleetRepublishOwnedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, auditFleetRepublishOwned, arg.Number, arg.Branch, arg.TaskID)
+	row := q.db.QueryRow(ctx, auditFleetRepublishOwned, arg.Branch, arg.TaskID, arg.Number)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
