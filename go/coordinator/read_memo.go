@@ -33,6 +33,9 @@ func memoReads[T any](q *Request, fn func(*Request) (T, error)) (T, error) {
 var memoStatements = []string{
 	"-- name: TaskDeliveryProof ", "-- name: SystemSettingGet ", "-- name: TaskGet ", "-- name: TaskDeliveryForgeRefs ",
 	"-- name: DefProjectAccess ", "-- name: DefRows ", "-- name: TaskQuestion ", "-- name: TaskAcceptanceExecution ",
+	// The caller's identity reads each answer-authority check repeats per question (T-FLT-1199).
+	"-- name: DefPerson ", "-- name: DefMembershipVersion ", "-- name: DefGrants ", "-- name: DefInitialMemberships ",
+	"-- name: PersonGroupsForEmail ", "-- name: DefHeadTexts ",
 }
 
 type memoResult struct {

@@ -325,31 +325,23 @@ func (q *Queries) ThreadOpenStreams(ctx context.Context, ids []string) ([]Thread
 }
 
 const threadPublishingResults = `-- name: ThreadPublishingResults :many
-WITH observations AS (
-  SELECT p.id, p.seq, p.project_id, p.value,
-    p.value->>'sourceExecutionId' AS source_id,
-    jsonb_build_array(p.value->>'provider', lower(p.value->>'host'),
-      lower(p.value->>'repo'), p.value->'number') AS request_key
-  FROM audit_log p
-  WHERE split_part(p.target, ':', 1)='publishing'
-    AND jsonb_typeof(p.value->'number')='number' AND p.value->'number' > '0'::jsonb
-    AND coalesce(p.value->>'error','')=''
-    AND p.project_id IN (SELECT e.project_id FROM execution e WHERE e.id=ANY($2::text[]))
-), linked AS (
-  SELECT DISTINCT ON (e.id) e.id AS execution_id, p.project_id, p.request_key
-  FROM execution e JOIN observations p ON p.project_id=e.project_id AND p.source_id=e.id
+WITH linked AS (
+  SELECT DISTINCT ON (e.id) e.id AS execution_id, p.project_id, p.publishing_request_key AS request_key
+  FROM execution e
+  JOIN audit_log p ON p.project_id=e.project_id
+    AND p.publishing_observed_source_key=md5(e.id) AND p.value->>'sourceExecutionId'=e.id
   WHERE e.id=ANY($2::text[])
   ORDER BY e.id, p.seq DESC
 )
 SELECT l.execution_id, p.value FROM linked l
 CROSS JOIN LATERAL (
-  SELECT x.value FROM observations x
-  WHERE x.project_id=l.project_id AND x.request_key=l.request_key
+  SELECT x.value FROM audit_log x
+  WHERE x.project_id=l.project_id AND x.publishing_request_key=l.request_key
   ORDER BY x.seq DESC LIMIT 1
 ) p
 WHERE cardinality($1::text[])=0 OR EXISTS (
-  SELECT 1 FROM observations c WHERE c.id=ANY($1::text[])
-    AND c.project_id=l.project_id AND c.request_key=l.request_key
+  SELECT 1 FROM audit_log c WHERE c.id=ANY($1::text[])
+    AND c.project_id=l.project_id AND c.publishing_request_key=l.request_key
 )
 `
 
