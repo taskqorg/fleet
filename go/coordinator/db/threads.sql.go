@@ -326,7 +326,8 @@ func (q *Queries) ThreadOpenStreams(ctx context.Context, ids []string) ([]Thread
 
 const threadPublishingResults = `-- name: ThreadPublishingResults :many
 WITH linked AS (
-  SELECT DISTINCT ON (e.id) e.id AS execution_id, p.project_id, p.publishing_request_key AS request_key
+  SELECT DISTINCT ON (e.id) e.id AS execution_id, p.project_id, p.publishing_request_key AS request_key,
+    jsonb_build_array(p.value->>'provider', lower(p.value->>'host'), lower(p.value->>'repo'), p.value->'number') AS identity
   FROM execution e
   JOIN audit_log p ON p.project_id=e.project_id
     AND p.publishing_observed_source_key=md5(e.id) AND p.value->>'sourceExecutionId'=e.id
@@ -337,11 +338,13 @@ SELECT l.execution_id, p.value FROM linked l
 CROSS JOIN LATERAL (
   SELECT x.value FROM audit_log x
   WHERE x.project_id=l.project_id AND x.publishing_request_key=l.request_key
+    AND jsonb_build_array(x.value->>'provider', lower(x.value->>'host'), lower(x.value->>'repo'), x.value->'number')=l.identity
   ORDER BY x.seq DESC LIMIT 1
 ) p
 WHERE cardinality($1::text[])=0 OR EXISTS (
   SELECT 1 FROM audit_log c WHERE c.id=ANY($1::text[])
     AND c.project_id=l.project_id AND c.publishing_request_key=l.request_key
+    AND jsonb_build_array(c.value->>'provider', lower(c.value->>'host'), lower(c.value->>'repo'), c.value->'number')=l.identity
 )
 `
 

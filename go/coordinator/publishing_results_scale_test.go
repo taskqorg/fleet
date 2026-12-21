@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -53,7 +54,23 @@ func TestThreadPublishingResultsAtProductionSize(t *testing.T) {
 		 CASE WHEN i % 13 = 0 THEN '{"error":"invented"}'::jsonb ELSE '{}'::jsonb END,
 		 'invented', (ARRAY['hello-world','specq','hello-world'])[1 + (1 + (i % 600)) % 3]
 		FROM generate_series(1, 17000) i`)
-	lifecycleSQL(t, e, `ANALYZE audit_log, execution`)
+	// Request identities the coarse key puts in one bucket but the old query kept apart (and one it merged): a missing
+	// host against an empty one, a missing provider, and the number 7 against 7.0.
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, target, field, value, actor, project_id)
+		SELECT 'pr-edge-' || n, 'publishing:o/edge', 'status', v::jsonb, 'invented', 'hello-world'
+		FROM (VALUES
+		 (1, '{"provider":"github","host":"","repo":"o/edge","number":7,"sourceExecutionId":"pr-exec-3","state":"first"}'),
+		 (2, '{"provider":"github","repo":"o/edge","number":7,"sourceExecutionId":"pr-exec-6","state":"missing host, newer"}'),
+		 (3, '{"host":"github.com","repo":"o/edge","number":7,"sourceExecutionId":"pr-exec-9","state":"missing provider"}'),
+		 (4, '{"provider":"github","host":"github.com","repo":"o/edge","number":7,"sourceExecutionId":"pr-exec-12","state":"seven"}'),
+		 (5, '{"provider":"github","host":"github.com","repo":"o/edge","number":7.0,"sourceExecutionId":"pr-exec-15","state":"seven point zero, newer"}')
+		) AS t(n, v) ORDER BY n`)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id='hello-world' WHERE id IN ('pr-exec-3','pr-exec-6','pr-exec-9','pr-exec-12','pr-exec-15')`)
+	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, kind, state, text, asked_by, addressed_to, execution_id, data, options)
+		SELECT 'pr-acc-' || i, 'hello-world', 'acceptance', (CASE WHEN i % 2 = 0 THEN 'answered' ELSE 'withdrawn' END)::question_state,
+		 'Invented', 'fleet', 'owner@trial.test', 'pr-exec-' || i, '{}', '["Accept","Rework"]'
+		FROM generate_series(1, 600) i`)
+	lifecycleSQL(t, e, `ANALYZE audit_log, execution, question`)
 	ids := make([]string, 0, 600)
 	for i := 1; i <= 600; i++ {
 		ids = append(ids, fmt.Sprintf("pr-exec-%d", i))
@@ -139,5 +156,66 @@ func TestThreadPublishingResultsAtProductionSize(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The whole questions_list operation, as the inbox budget measures it: the question read, acceptance contexts for 600
+// acceptance questions, answer receipts and encoding, under RLS on the same production-sized history.
+func TestQuestionsListAtProductionSize(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state)
+		SELECT 'pr-exec-' || i, (ARRAY['hello-world','specq','hello-world'])[1 + i % 3], 'agent_run', 'succeeded'
+		FROM generate_series(1, 600) i`)
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, target, field, value, actor, project_id)
+		SELECT 'pr-audit-' || i, 'publishing:o/r' || (i % 200), 'status',
+		 jsonb_build_object('provider','github','host','github.com','repo','o/r' || (i % 200),'number', 1 + i % 200,
+		  'sourceExecutionId','pr-exec-' || (1 + (i % 600)), 'state','open'),
+		 'invented', (ARRAY['hello-world','specq','hello-world'])[1 + (1 + (i % 600)) % 3]
+		FROM generate_series(1, 17000) i`)
+	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, kind, state, text, asked_by, addressed_to, execution_id, data, options)
+		SELECT 'pr-acc-' || i, (ARRAY['hello-world','specq','hello-world'])[1 + i % 3], 'acceptance',
+		 (CASE WHEN i % 2 = 0 THEN 'answered' ELSE 'withdrawn' END)::question_state,
+		 'Invented', 'fleet', 'owner@trial.test', 'pr-exec-' || i, '{}', '["Accept","Rework"]'
+		FROM generate_series(1, 600) i`)
+	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, kind, state, text, asked_by, addressed_to, data, options)
+		SELECT 'pr-plain-' || i, 'hello-world', 'operator_decision', 'answered'::question_state, 'Invented', 'fleet', 'owner@trial.test', '{}', '["Yes"]'
+		FROM generate_series(1, 4500) i`)
+	lifecycleSQL(t, e, `ANALYZE audit_log, execution, question`)
+	var all contract.QuestionsListReply
+	e.opInto(t, "questions_list", map[string]any{}, e.ownerHeaders(), &all)
+	if len(all.Questions) < 5000 {
+		t.Fatalf("expected the full seeded list, got %d questions", len(all.Questions))
+	}
+	p95, err := checkInboxReadBudget(e.server.Config.Handler, e.ownerHeaders(), "questions_list", map[string]any{}, 100)
+	t.Logf("questions_list over %d questions: server p95 %s", len(all.Questions), p95)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Startup runs the migration with a 20 s statement limit on the production-sized audit table (61k rows).
+func TestPublishingRequestMigrationOnProductionSizedAuditLog(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `CREATE TABLE audit_log_probe (LIKE audit_log INCLUDING DEFAULTS)`)
+	lifecycleSQL(t, e, `ALTER TABLE audit_log_probe DROP COLUMN publishing_observed_source_key, DROP COLUMN publishing_request_key,
+		DROP COLUMN publishing_receipt_source_key, DROP COLUMN publishing_target, DROP COLUMN publishing_number`)
+	lifecycleSQL(t, e, `INSERT INTO audit_log_probe (id, target, field, value, actor, project_id)
+		SELECT 'probe-' || i, 'publishing:o/r' || (i % 200), 'status',
+		 jsonb_build_object('provider','github','host','github.com','repo','o/r' || (i % 200),'number', 1 + i % 200,
+		  'sourceExecutionId','x-' || i, 'filler', repeat('x', 800)), 'invented', 'hello-world'
+		FROM generate_series(1, 61000) i`)
+	start := time.Now()
+	lifecycleSQL(t, e, `ALTER TABLE audit_log_probe
+		ADD COLUMN publishing_observed_source_key text GENERATED ALWAYS AS (CASE WHEN target LIKE 'publishing:%' AND coalesce(value->>'error','')=''
+		 AND jsonb_typeof(value->'number')='number' AND value->'number' > '0'::jsonb THEN md5(coalesce(value->>'sourceExecutionId','')) END) STORED,
+		ADD COLUMN publishing_request_key text GENERATED ALWAYS AS (CASE WHEN target LIKE 'publishing:%' AND coalesce(value->>'error','')=''
+		 AND jsonb_typeof(value->'number')='number' AND value->'number' > '0'::jsonb THEN md5(coalesce(value->>'provider','') || E'\x1f' ||
+		 lower(coalesce(value->>'host','')) || E'\x1f' || lower(coalesce(value->>'repo','')) || E'\x1f' || trim_scale((value->>'number')::numeric)::text) END) STORED`)
+	lifecycleSQL(t, e, `CREATE INDEX ON audit_log_probe (publishing_observed_source_key, project_id, seq DESC) WHERE publishing_observed_source_key IS NOT NULL`)
+	lifecycleSQL(t, e, `CREATE INDEX ON audit_log_probe (project_id, publishing_request_key, seq DESC) WHERE publishing_request_key IS NOT NULL`)
+	took := time.Since(start)
+	t.Logf("columns and both indexes on 61k audit rows: %s", took)
+	if took > 20*time.Second {
+		t.Errorf("migration needs %s, over the 20 s startup statement limit", took)
 	}
 }
