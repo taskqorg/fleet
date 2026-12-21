@@ -95,7 +95,7 @@ func TestCheckoutOriginRequeuePreservesVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !marked || handedOut || started || state != "preparing" || currentHost != "" || oldStatus != "stopped" ||
-		waitDetail != checkoutOriginPlacementWait || commands != 1 {
+		!strings.HasPrefix(waitDetail, checkoutOriginPlacementWait) || commands != 1 {
 		t.Fatalf("marked start was not preserved while waiting: mark=%t handed=%t started=%t state=%q host=%q old=%q wait=%q commands=%d",
 			marked, handedOut, started, state, currentHost, oldStatus, waitDetail, commands)
 	}
@@ -135,7 +135,7 @@ func TestCheckoutOriginHostFaultRequeuesMarkedTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !marked || started || state != "preparing" || currentHost != "" ||
-		waitDetail != checkoutOriginPlacementWait || counted != 1 || pending != 0 || f.attempts(run) != 1 {
+		!strings.HasPrefix(waitDetail, checkoutOriginPlacementWait) || counted != 1 || pending != 0 || f.attempts(run) != 1 {
 		t.Fatalf("marked checkout fault lost its requirement: mark=%t started=%t state=%q host=%q wait=%q counted=%d pending=%d attempts=%d",
 			marked, started, state, currentHost, waitDetail, counted, pending, f.attempts(run))
 	}

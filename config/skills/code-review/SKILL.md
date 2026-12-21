@@ -31,6 +31,8 @@ For Fleet visual work, check normal routes and semantic changes that affect copy
 
 ## Findings and verdict
 
+On the first round, examine the complete candidate within the assigned scope and report all independently observed eligible defects in one report. For an observed defect, check related in-scope entry points, states and failure paths so the report identifies the defect class and known breaking inputs. Check whether cited evidence exercises the intended behavior and distinguishes the failure. Do not expand the task or make a speculative issue blocking. Later rounds remain limited to open findings and the delta since the prior reviewed head.
+
 Use the task's stated scope, including any narrowed scope written into the task text. A defect is wrong behaviour, lost data, an access hole, or a crash within that scope. Check the result against the acceptance items an [agreement round](../fplan/SKILL.md) wrote into the task text: a departure from an accepted item is a blocking `code` finding that cites that item's task text line, with the item and the observed departure as evidence ([review](https://github.com/taskqorg/specq/blob/99b735d52fbd65d578859e8068a02de6775efc71/engineering/review.md#review)). Tag each finding with exactly one level:
 
 - `code` for an implementation finding within the task scope.
