@@ -27,7 +27,7 @@ func TestHostInventoryHoldBreakdown(t *testing.T) {
 		" inventory_batch_ids=0 inventory_reported_rows=0 inventory_retry_rows=0 inventory_reported_kept=0 inventory_reported_deferred=0" +
 		" inventory_fresh_reads=1 inventory_previous_ns=2000000 inventory_retry_selector_ns=3000000 inventory_batch_ns=5000000" +
 		" inventory_reported_ns=11000000 inventory_retry_ns=13000000 inventory_fresh_ns=17000000 inventory_save_ns=19000000" +
-		" inventory_other_ns=30000000 inventory_settlement_ns=40000000"
+		" inventory_other_ns=30000000 inventory_settlement_ns=40000000 inventory_reported_remainder_ns=11000000 inventory_retry_remainder_ns=13000000"
 	if suffix := settled.logSuffix(); suffix != want {
 		t.Fatalf("hold suffix = %q, want %q", suffix, want)
 	}
@@ -37,6 +37,28 @@ func TestHostInventoryHoldBreakdown(t *testing.T) {
 	if !strings.Contains(suffix, " inventory_timing=partial ") || !strings.Contains(suffix, " inventory_previous_ns=0 ") ||
 		strings.Contains(suffix, "inventory_batch_ns=") || strings.Contains(suffix, "inventory_save_ns=") {
 		t.Fatalf("partial suffix = %q", suffix)
+	}
+	split := hostInventoryHold{reportedIDs: 1, callbackEnd: globalAt.Add(100 * time.Millisecond)}
+	split.reported.record(40 * time.Millisecond)
+	split.retry.record(10 * time.Millisecond)
+	split.save.record(time.Millisecond)
+	split.reportedSplit.runs.record(9 * time.Millisecond)
+	split.reportedSplit.outputs.record(7 * time.Millisecond)
+	split.reportedSplit.command.record(5 * time.Millisecond)
+	split.summaryScans.record(3 * time.Millisecond)
+	split.summaryOther.record(2 * time.Millisecond)
+	split.retrySplit.hostChecks.record(4 * time.Millisecond)
+	suffix = split.settled(globalAt, globalAt.Add(100*time.Millisecond)).logSuffix()
+	if !strings.HasSuffix(suffix, " inventory_other_ns=49000000 inventory_settlement_ns=0"+
+		" inventory_reported_runs_n=1 inventory_reported_runs_ns=9000000 inventory_reported_outputs_n=1 inventory_reported_outputs_ns=7000000"+
+		" inventory_reported_command_n=1 inventory_reported_command_ns=5000000 inventory_reported_summary_scans_n=1 inventory_reported_summary_scans_ns=3000000"+
+		" inventory_reported_summary_other_n=1 inventory_reported_summary_other_ns=2000000 inventory_reported_remainder_ns=14000000"+
+		" inventory_retry_host_checks_n=1 inventory_retry_host_checks_ns=4000000 inventory_retry_remainder_ns=6000000") {
+		t.Fatalf("sub-phase suffix = %q", suffix)
+	}
+	split.reportedSplit.archive.record(30 * time.Millisecond)
+	if suffix := split.settled(globalAt, globalAt.Add(100*time.Millisecond)).logSuffix(); suffix != " inventory_timing=unknown" {
+		t.Fatalf("sub-phases above their phase = %q", suffix)
 	}
 	hold.fresh.record(time.Second)
 	if suffix := hold.settled(globalAt, globalAt.Add(time.Second)).logSuffix(); suffix != " inventory_timing=unknown" {
@@ -84,6 +106,17 @@ func TestHostInventoryHoldCountsReportedAndHiddenWork(t *testing.T) {
 		if !h.measured || sum != got.held {
 			t.Fatalf("inventory phases total %v, GLOBAL held %v, measured %v", sum, got.held, h.measured)
 		}
+		reportedSum := h.reportedRemainder + h.summaryPersonal.elapsed + h.summaryScans.elapsed + h.summaryOther.elapsed
+		for _, p := range h.reportedSplit.values() {
+			reportedSum += p.elapsed
+		}
+		retrySum := h.retryRemainder
+		for _, p := range h.retrySplit.values() {
+			retrySum += p.elapsed
+		}
+		if reportedSum != h.reported.elapsed || retrySum != h.retry.elapsed || h.summaryOther.count != 1 {
+			t.Fatalf("reported sub-phases total %v of %v, retry %v of %v, summary %d", reportedSum, h.reported.elapsed, retrySum, h.retry.elapsed, h.summaryOther.count)
+		}
 		return got
 	}
 	inventory := func(sessions []contract.HostInventorySession, unknown, deferred int) {
@@ -129,6 +162,14 @@ func TestHostInventoryHoldCountsReportedAndHiddenWork(t *testing.T) {
 	if result.err != nil || h.reportedIDs != 3 || h.selectedRetries != 1 || h.addedRetries != 1 || h.batchIDs != 4 ||
 		h.reportedRows != 3 || h.retryRows != 1 || h.reportedKept != 1 || h.reportedDeferred != 1 || h.fresh.count != 2 {
 		t.Fatalf("reported/hidden attribution = %+v", h)
+	}
+	// The kept row (no run on this host) and the hidden retry row (stopped at the
+	// release capability check) take the teardown path after their session lock.
+	if rs, ts := h.reportedSplit, h.retrySplit; rs.sessionLock.count != 1 || rs.session.count != 1 || rs.archive.count != 1 ||
+		rs.runs.count != 1 || rs.kept.count != 0 || rs.command.count != 0 ||
+		ts.sessionLock.count != 1 || ts.session.count != 1 || ts.archive.count != 1 || ts.runs.count != 1 || ts.kept.count != 1 ||
+		ts.hostChecks.count != 1 || ts.outputs.count != 0 || ts.command.count != 1 {
+		t.Fatalf("teardown sub-phases reported %+v retry %+v", rs, ts)
 	}
 	var durableKept, durableDeferred, worktrees, commands int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (payload #>> '{inventory,kept}')::int,
