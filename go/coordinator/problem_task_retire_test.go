@@ -263,41 +263,112 @@ func TestProblemTaskSweepRetiresStranded(t *testing.T) {
 	}
 }
 
-// Should-fix: a run already working on a host is not cancelled when the last problem closes. The next start is
-// refused, and the sweep retires the task once the run has ended.
-func TestProblemTaskRunningRunFinishesFirst(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	code, id, _ := problemTaskFixture(t, e, "Reader watch: no eligible action for running-rule", "problem:test:running")
-	lifecycleSQL(t, e, `UPDATE task SET state='in_progress', state_before_pause=NULL, pause_reason=NULL, held_by=NULL, held_by_name=NULL WHERE code=$1`, code)
-	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,started_at) SELECT 'running-run','agent_run','running',project_id,id,now() FROM task WHERE code=$1`, code)
-	closeProblemAndWake(t, e, "problem:test:running", id)
-	var runState string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id='running-run'`).Scan(&runState); err != nil || runState != "running" {
-		t.Fatalf("in-flight run cancelled by the close: %q %v", runState, err)
+// Second review, items 1 and 2: a reader-watch task that was worked is never cancelled when its last problem closes,
+// whatever its run is doing: working on a host, waiting for CI, or ended with a delivery or result awaiting
+// acceptance. Its continuation and recovery turns still start, and the sweep neither lists nor cancels it.
+func TestProblemTaskWorkedTaskSettlesItself(t *testing.T) {
+	cases := []struct{ name, taskState, runState string }{
+		{"running", "in_progress", "running"},
+		{"waiting-for-ci", "waiting", "waiting"},
+		{"delivered", "waiting", "succeeded"},
+		{"paused-after-run", "paused", "succeeded"},
 	}
-	if s, o := problemTaskState(t, e, code); s != "in_progress" || strings.Contains(o, "No open Problem") {
-		t.Fatalf("task with a working run: state %s brief %q", s, o)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			code, id, _ := problemTaskFixture(t, e, "Reader watch: no eligible action for worked-"+c.name, "problem:test:worked-"+c.name)
+			before := "NULL"
+			if c.taskState == "paused" {
+				before = "'waiting'"
+			}
+			lifecycleSQL(t, e, `UPDATE task SET state=$2::task_state, state_before_pause=`+before+`, pause_reason=CASE WHEN $2::text='paused' THEN 'held' END,
+				held_by=CASE WHEN $2::text='paused' THEN held_by END, held_by_name=CASE WHEN $2::text='paused' THEN held_by_name END WHERE code=$1`, code, c.taskState)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,started_at,ended_at)
+				SELECT 'worked-run','agent_run',$2::text::execution_state,project_id,id,now(),CASE WHEN $2::text='succeeded' THEN now() END FROM task WHERE code=$1`, code, c.runState)
+			closeProblemAndWake(t, e, "problem:test:worked-"+c.name, id)
+			var runState string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id='worked-run'`).Scan(&runState); err != nil || runState != c.runState {
+				t.Fatalf("run touched by the close: %q %v", runState, err)
+			}
+			if s, o := problemTaskState(t, e, code); s != c.taskState || strings.Contains(o, "No open Problem") {
+				t.Fatalf("worked task after its last problem closed: state %s brief %q", s, o)
+			}
+			if c.taskState != "paused" {
+				// The continuation of the delivery (CI-failure turn, recovery turn) is not refused.
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					id, err := q.db().TaskIDByCode(q.ctx(), code)
+					if err != nil {
+						return err
+					}
+					return taskAllowsWork(q, id)
+				}); err != nil {
+					t.Fatalf("continuation of a worked task refused: %v", err)
+				}
+			}
+			var listed bool
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				ids, err := q.db().ProblemTasksIdle(q.ctx(), taskWakeCohort)
+				id, _ := q.db().TaskIDByCode(q.ctx(), code)
+				listed = slices.Contains(ids, id)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if listed {
+				t.Fatal("the sweep lists a worked task: it would fill the cohort")
+			}
+			if err := retireIdleProblemTasks(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+			if s, _ := problemTaskState(t, e, code); s != c.taskState {
+				t.Fatalf("sweep changed a worked task: %s", s)
+			}
+		})
 	}
-	if err := retireIdleProblemTasks(e.ctx, e.app); err != nil {
-		t.Fatal(err)
-	}
-	if s, _ := problemTaskState(t, e, code); s != "in_progress" {
-		t.Fatalf("sweep cancelled a task with a working run: %s", s)
-	}
-	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE id='running-run'`)
-	if err := retireIdleProblemTasks(e.ctx, e.app); err != nil {
-		t.Fatal(err)
-	}
-	if s, _ := problemTaskState(t, e, code); s != "cancelled" {
-		t.Fatalf("sweep after the run ended: %s, want cancelled", s)
-	}
-	assertProblemTaskCancelReason(t, e, code, "no open problem is linked")
 }
 
-// Should-fix: work that names a missing or tombstoned task leaves the problem untracked, so reader-watch links it again.
+// Second review, item 5: a problem linked by the task id while the task has a code counts as linked everywhere: the
+// fence lets the run start, the sweep keeps the task, and the brief names the problem.
+func TestProblemTaskLinkedByID(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	code, id, pcode := problemTaskFixture(t, e, "Reader watch: no eligible action for by-id", "problem:test:by-id")
+	var taskID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM task WHERE code=$1`, code).Scan(&taskID); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE problem SET work=$1 WHERE id=$2`, taskID, id)
+	lifecycleSQL(t, e, `UPDATE task SET state='queued', state_before_pause=NULL, pause_reason=NULL, held_by=NULL, held_by_name=NULL WHERE id=$1`, taskID)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if err := taskAllowsWork(q, taskID); err != nil {
+			t.Errorf("run of a task linked by id refused: %v", err)
+		}
+		return refreshProblemTaskBrief(q, code)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, o := problemTaskState(t, e, code); !strings.Contains(o, pcode) {
+		t.Fatalf("brief misses the problem linked by id: %q", o)
+	}
+	if err := retireIdleProblemTasks(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := problemTaskState(t, e, code); s != "queued" {
+		t.Fatalf("sweep retired a task linked by id: %s", s)
+	}
+	closeProblemAndWake(t, e, "problem:test:by-id", id)
+	if s, _ := problemTaskState(t, e, code); s != "cancelled" {
+		t.Fatalf("task linked by id after its problem closed: %s, want cancelled", s)
+	}
+}
+
+// Second review, item 3: work is free text. A value that names no task (a PR URL, a note, an unknown code) and a
+// person's task stay tracked; a tombstoned task or a closed reader-watch task leaves the problem untracked.
 func TestProblemTaskOpenMissingOrTombstoned(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	code, _, _ := problemTaskFixture(t, e, "Reader watch: no eligible action for tomb-rule", "problem:test:tomb")
+	closed, _, _ := problemTaskFixture(t, e, "Reader watch: no eligible action for closed-rule", "problem:test:closed")
+	lifecycleSQL(t, e, `UPDATE task SET state='cancelled' WHERE code=$1`, closed)
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES ('tomb-person',$1,'Invented person task','completed')`, ciProject)
 	check := func(work string, want bool) {
 		t.Helper()
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -308,13 +379,20 @@ func TestProblemTaskOpenMissingOrTombstoned(t *testing.T) {
 			if got != want {
 				t.Errorf("problemTaskOpen(%q) = %t, want %t", work, got, want)
 			}
+			var shown string
+			if err := q.tx.QueryRow(q.ctx(), `SELECT coalesce(current_setting('fleet.deleted', true), '')`).Scan(&shown); err != nil || shown == "on" {
+				t.Errorf("deleted rows left shown after the lookup: %q %v", shown, err)
+			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	check(code, true)
-	check("T-FLT-999999", false)
+	check("T-FLT-999999", true)
+	check("https://github.com/taskqorg/fleet/pull/1", true)
+	check("tomb-person", true)
+	check(closed, false)
 	if err := e.ownerStore.Write(e.ctx, nil, nil, func(q *Request) error {
 		if err := showDeleted(q); err != nil {
 			return err

@@ -2912,26 +2912,27 @@ func problemTaskBrief(open []db.ProblemsOpenOfWorkRow) string {
 // problemTaskBriefMax is the 4,000 code point limit of expectedOutcome.
 const problemTaskBriefMax = 4000
 
-// problemTaskOpen: the task a problem's work names is still open, so the problem is tracked. Work that names no
-// task (missing or tombstoned) leaves the problem untracked, so reader-watch links it again.
-func problemTaskOpen(q *Request, code string) (bool, error) {
-	id, err := q.db().TaskIDByCode(q.ctx(), code)
-	if errors.Is(err, pgx.ErrNoRows) {
-		id = code
-	} else if err != nil {
+// problemTaskOpen: the problem's work still tracks it. Work is free text (problem_update, a PR URL, a note): only a
+// value that resolves to a tombstoned task, or to a closed Fleet reader-watch task, leaves the problem untracked, so
+// reader-watch links it again. Anything else, a person's task or text that names no task, keeps the person's link.
+func problemTaskOpen(q *Request, work string) (bool, error) {
+	if err := showDeleted(q); err != nil {
 		return false, err
 	}
-	t, err := taskLoad(q, id)
-	if errors.Is(err, errNotFound) || errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+	t, err := q.db().TaskByRef(q.ctx(), work)
+	if resetErr := hideDeleted(q); resetErr != nil {
+		return false, resetErr
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if t.TombstonedAt != nil {
+	if t.Tombstoned {
 		return false, nil
 	}
-	if deref(t.CreatedBy) != "fleet" || !problemTaskTitle(t.Title) {
+	if t.CreatedBy != "fleet" || !problemTaskTitle(t.Title) {
 		return true, nil
 	}
 	return openTask[string(t.State)], nil
@@ -2957,8 +2958,9 @@ func retireProblemTask(q *Request, problemID string) error {
 }
 
 // retireProblemTaskID cancels an open Fleet reader-watch task with a recorded reason when no open problem is linked to
-// it, which also stops its queued runs; with problems still open it refreshes the brief to them. A run working on a
-// host is left to finish: the start fence refuses the next run and retireIdleProblemTasks cancels the task after it.
+// it and it was never worked (ProblemTaskRetirable), which also stops its queued runs; with problems still open it
+// refreshes the brief to them. A task that was worked (a run started, is waiting for CI, or left a delivery or a
+// result awaiting acceptance) is left to its normal lifecycle, brief unchanged, so a fix in flight is not lost.
 // Callers hold GLOBAL and DISPATCH; the task row lock comes after them, as in every other DISPATCH pass
 // (auditTaskLiveness, the terminal-links backlog), and is the serialization point with reader-watch linking
 // (TaskOpenHeldByTitle locks the same row).
@@ -2984,7 +2986,7 @@ func retireProblemTaskID(q *Request, id, reason string) error {
 	if len(open) > 0 {
 		return refreshProblemTaskBrief(q, code)
 	}
-	if running, err := q.db().TaskRunInFlight(q.ctx(), id); err != nil || running {
+	if retirable, err := q.db().ProblemTaskRetirable(q.ctx(), id); err != nil || !retirable {
 		return err
 	}
 	if err := refreshProblemTaskBrief(q, code); err != nil {
@@ -2996,9 +2998,9 @@ func retireProblemTaskID(q *Request, id, reason string) error {
 	return audit(q, "task:"+id, "cancel_reason", nil, reason, auditExtra{ProjectID: t.ProjectID})
 }
 
-// retireIdleProblemTasks retires the reader-watch tasks no close wake retired: closed before this change, or a run
-// was working when the last problem closed. Without it such a task, once released, is refused (errProblemTaskIdle)
-// forever. One transaction per task, under GLOBAL and DISPATCH.
+// retireIdleProblemTasks retires the never-worked reader-watch tasks no close wake retired (closed before this change).
+// Without it such a task, once released, is refused (errProblemTaskIdle) forever. One transaction per task, under
+// GLOBAL and DISPATCH; Store.Write retries a deadlock abort (40P01).
 func retireIdleProblemTasks(ctx context.Context, a *App) error {
 	var ids []string
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
@@ -3016,8 +3018,9 @@ func retireIdleProblemTasks(ctx context.Context, a *App) error {
 	return failed
 }
 
-// problemTaskNoOpenLink: a Fleet problem task a run is about to start for has no open linked problem. Under the
-// task row lock the caller holds, so a close committed on any lock path stops the run.
+// problemTaskNoOpenLink: a Fleet problem task a run is about to start for has no open linked problem and was never
+// worked, the same tasks retirement cancels. A worked task (a CI-failure continuation or recovery turn of a delivery)
+// may start. Under the task row lock the caller holds, so a close committed on any lock path stops the run.
 func problemTaskNoOpenLink(q *Request, id string) (bool, error) {
 	t, err := q.db().TaskGet(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (deref(t.CreatedBy) != "fleet" || !problemTaskTitle(t.Title)) {
@@ -3026,8 +3029,11 @@ func problemTaskNoOpenLink(q *Request, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	open, err := q.db().ProblemsOpenOfWork(q.ctx(), firstString(deref(t.Code), t.ID))
-	return len(open) == 0, err
+	open, err := q.db().ProblemsOpenOfWork(q.ctx(), t.ID)
+	if err != nil || len(open) > 0 {
+		return false, err
+	}
+	return q.db().ProblemTaskRetirable(q.ctx(), id)
 }
 
 var errTaskPrerequisiteNotFound = fail(404, "Prerequisite task not found")

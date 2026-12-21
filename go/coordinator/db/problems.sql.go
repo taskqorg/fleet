@@ -1474,16 +1474,36 @@ func (q *Queries) ProblemSweepEnd(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
+const problemTaskRetirable = `-- name: ProblemTaskRetirable :one
+SELECT ((t.state = 'queued' OR (t.state = 'paused' AND coalesce(t.state_before_pause, 'queued') IN ('queued','paused')))
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = t.id
+    AND (e.started_at IS NOT NULL OR e.state IN ('running','waiting','succeeded'))))::bool AS retirable
+FROM task t WHERE t.id = $1::text
+`
+
+// The task has not been worked: queued, or paused from queued, and no run of it ever started (none running, waiting
+// for CI or artifacts, or with a result). Only such a task is retired or refused a start when its problems close;
+// a worked task may hold a delivery or a result awaiting acceptance and settles through its normal lifecycle.
+func (q *Queries) ProblemTaskRetirable(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, problemTaskRetirable, id)
+	var retirable bool
+	err := row.Scan(&retirable)
+	return retirable, err
+}
+
 const problemTasksIdle = `-- name: ProblemTasksIdle :many
 SELECT t.id FROM task t
 WHERE t.created_by = 'fleet' AND t.tombstoned_at IS NULL AND t.title LIKE 'Reader watch:%'
-  AND t.state IN ('queued','in_progress','waiting','paused')
+  AND (t.state = 'queued' OR (t.state = 'paused' AND coalesce(t.state_before_pause, 'queued') IN ('queued','paused')))
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = t.id
+    AND (e.started_at IS NOT NULL OR e.state IN ('running','waiting','succeeded')))
   AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state = 'open' AND p.work IN (t.id, coalesce(t.code, t.id)))
 ORDER BY t.seq LIMIT $1::int
 `
 
-// Fleet's reader-watch tasks still open with no open Problem linked (problem.work names the code or id): the
-// retirement sweep for tasks whose last close wake retired nothing (closed before T-FLT-1202, or a run was in flight).
+// Fleet's reader-watch tasks with no open Problem linked that retirement may cancel (the ProblemTaskRetirable
+// predicate): the sweep for tasks whose last close wake retired nothing. Tasks that were worked are left to their
+// lifecycle, so they never fill the cohort.
 func (q *Queries) ProblemTasksIdle(ctx context.Context, lim int32) ([]string, error) {
 	rows, err := q.db.Query(ctx, problemTasksIdle, lim)
 	if err != nil {
@@ -2126,7 +2146,9 @@ func (q *Queries) ProblemsOpenOfSource(ctx context.Context, source string) ([]Pr
 }
 
 const problemsOpenOfWork = `-- name: ProblemsOpenOfWork :many
-SELECT id, seq, text, project_id FROM problem WHERE state = 'open' AND work = $1::text ORDER BY seq
+SELECT p.id, p.seq, p.text, p.project_id FROM problem p
+JOIN task t ON t.id = $1::text OR t.code = $1::text
+WHERE p.state = 'open' AND p.work IN (t.id, coalesce(t.code, t.id)) ORDER BY p.seq
 `
 
 type ProblemsOpenOfWorkRow struct {
@@ -2136,7 +2158,8 @@ type ProblemsOpenOfWorkRow struct {
 	ProjectID *string
 }
 
-// The open problems linked to a held-task code (problem.work), oldest first: the brief and the retirement check of Fleet's own reader-watch and digest tasks.
+// The open problems linked to a task named by id or code (problem.work names either), oldest first: the brief, the
+// retirement check and the start fence of Fleet's own reader-watch tasks. The link predicate is the one ProblemTasksIdle uses.
 func (q *Queries) ProblemsOpenOfWork(ctx context.Context, work string) ([]ProblemsOpenOfWorkRow, error) {
 	rows, err := q.db.Query(ctx, problemsOpenOfWork, work)
 	if err != nil {
@@ -2843,6 +2866,34 @@ func (q *Queries) RulesReaderWatch(ctx context.Context, projectID *string) ([]Ru
 	return items, nil
 }
 
+const taskByRef = `-- name: TaskByRef :one
+SELECT id, state, coalesce(created_by, '')::text AS created_by, title, (tombstoned_at IS NOT NULL)::bool AS tombstoned
+FROM task WHERE id = $1::text OR code = $1::text ORDER BY (id = $1::text) DESC LIMIT 1
+`
+
+type TaskByRefRow struct {
+	ID         string
+	State      TaskState
+	CreatedBy  string
+	Title      string
+	Tombstoned bool
+}
+
+// The task a problem's work names, by id or code, tombstoned included (the caller shows deleted rows): reader-watch
+// links a problem again only when its work names a tombstoned task or a closed reader-watch task.
+func (q *Queries) TaskByRef(ctx context.Context, ref string) (TaskByRefRow, error) {
+	row := q.db.QueryRow(ctx, taskByRef, ref)
+	var i TaskByRefRow
+	err := row.Scan(
+		&i.ID,
+		&i.State,
+		&i.CreatedBy,
+		&i.Title,
+		&i.Tombstoned,
+	)
+	return i, err
+}
+
 const taskHasOwnedOpenProblem = `-- name: TaskHasOwnedOpenProblem :one
 SELECT EXISTS (
  SELECT 1 FROM problem p
@@ -2981,18 +3032,6 @@ func (q *Queries) TaskRecoveryProblems(ctx context.Context, taskID string) ([]Ta
 		return nil, err
 	}
 	return items, nil
-}
-
-const taskRunInFlight = `-- name: TaskRunInFlight :one
-SELECT EXISTS (SELECT 1 FROM execution WHERE task_id = $1::text AND state = 'running')::bool
-`
-
-// A run of the task is working on a host now: retirement waits for it to end instead of cancelling it.
-func (q *Queries) TaskRunInFlight(ctx context.Context, taskID string) (bool, error) {
-	row := q.db.QueryRow(ctx, taskRunInFlight, taskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const taskStateShareNowait = `-- name: TaskStateShareNowait :one
