@@ -86,7 +86,8 @@ func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dis
 			}
 		}
 		if refused {
-			reason := own[0].Skipped + hostRefusalDetail(eligibleRoutes(cs))
+			reason := own[0].Skipped
+			reason += hostRefusalDetail(eligibleRoutes(cs), reason)
 			if !keepsHandoutBlocker(e) && deref(e.WaitDetail) != reason {
 				e.WaitDetail = &reason
 				return false, executionPut(q, e)
