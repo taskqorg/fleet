@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"strings"
+
+	"fleet/coordinator/db"
 )
 
 // Replacing a placed start (fleet-people-access.md §6, "Replace an unhanded start"). A run whose start command was
@@ -28,25 +30,107 @@ func replaceableStart(e *dispatchExecution) bool {
 	return ok && p.ID != codexReviewProfile && p.ModelClass == ""
 }
 
+// placementProbe ranks the candidates the run would get if it were placed again now.
+func (a *App) placementProbe(q *Request, e *dispatchExecution, k *dispatchContext, probedModels bool) ([]*candidate, error) {
+	probe := *e
+	spec := *e.Dispatch
+	probe.Dispatch, probe.HostID, probe.EffectiveAccount = &spec, nil, nil
+	probe.requireProbedModels = probedModels
+	if err := loadDispatchHomes(q, &probe); err != nil {
+		return nil, err
+	}
+	cs, err := a.executionCandidates(q, &probe, k)
+	if err != nil {
+		return nil, err
+	}
+	return cs, refreshPlacementLimits(q, cs, k.persistedSeen, k.quotaAliases)
+}
+
+// settleStaticUnhandedStart ends a placed start the host never took when every eligible host now refuses the work for
+// a static reason, past staticRefusalLimit. It covers pinned and unmanaged-login starts that replaceableStart keeps.
+func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dispatchContext) (bool, error) {
+	if e.Dispatch == nil || e.HostID == nil || e.State != "preparing" || isTrue(e.StopRequested) {
+		return false, nil
+	}
+	never, err := startNeverHandedOut(q, e.ID)
+	if err != nil || !never {
+		return false, err
+	}
+	cs, err := a.placementProbe(q, e, k, false)
+	if err != nil {
+		return false, err
+	}
+	if !staticRefusal(cs) {
+		// Mixed static and transient refusals: still name every host's refusal while the run waits.
+		// The assigned host's own refusals, whatever other hosts could take the run.
+		var own []*candidate
+		refused := false
+		for _, c := range cs {
+			if c.Host == *e.HostID {
+				own = append(own, c)
+			}
+		}
+		if len(own) > 0 {
+			refused = true
+			for _, c := range own {
+				refused = refused && c.Skipped != ""
+			}
+		}
+		if refused {
+			reason := own[0].Skipped + hostRefusalDetail(eligibleRoutes(cs))
+			if deref(e.WaitDetail) != reason {
+				e.WaitDetail = &reason
+				return false, executionPut(q, e)
+			}
+		} else if e.WaitDetail != nil {
+			// The assigned host takes the work again: an earlier refusal no longer explains the wait.
+			e.WaitDetail = nil
+			delete(e.rest, "waitDetail")
+			return false, executionPut(q, e)
+		}
+		return false, nil
+	}
+	if !staticRefusalExpired(cs, e.CreatedAt, nowMs()) {
+		// Name the refusals while the run waits, so the stall does not read "Waiting for start hand-out".
+		if reason := staticRefusalReason(cs); deref(e.WaitDetail) != reason {
+			e.WaitDetail = &reason
+			return false, executionPut(q, e)
+		}
+		return false, nil
+	}
+	msg := "every eligible host refuses this work: " + staticRefusalReason(cs)
+	detail := "blocked before hand-out: " + msg
+	if _, err := commandStop(q, commandStopFilter{executionID: &e.ID, hostID: e.HostID, kinds: []string{"start"}, detail: &detail}); err != nil {
+		return false, err
+	}
+	e.WaitReason, e.WaitDetail = nil, nil
+	delete(e.rest, "waitReason")
+	delete(e.rest, "waitDetail")
+	e.State, e.StopDetail = "failed", msg
+	e.rest["error"] = jsonBytes(map[string]string{"code": "unplaceable", "message": msg})
+	if err := recordExecutionProblem(q, e.ID, msg); err != nil {
+		return false, err
+	}
+	if err := executionPut(q, e); err != nil {
+		return false, err
+	}
+	return true, q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: e.ID})
+}
+
 // refusedBinding: the cause of the refusal that now applies to the subscription and host the run is placed on, or "".
 func (a *App) refusedBinding(q *Request, e *dispatchExecution, k *dispatchContext) (string, error) {
 	var bound resolvedAccount
 	if json.Unmarshal(e.EffectiveAccount, &bound) != nil || bound.AccountID == "" {
 		return "", nil
 	}
-	probe := *e
-	spec := *e.Dispatch
-	probe.Dispatch, probe.HostID, probe.EffectiveAccount = &spec, nil, nil
-	probe.requireProbedModels = bound.ProbedModels
-	if err := loadDispatchHomes(q, &probe); err != nil {
-		return "", err
-	}
-	cs, err := a.executionCandidates(q, &probe, k)
+	cs, err := a.placementProbe(q, e, k, bound.ProbedModels)
 	if err != nil {
 		return "", err
 	}
-	if err := refreshPlacementLimits(q, cs, k.persistedSeen, k.quotaAliases); err != nil {
-		return "", err
+	if staticRefusal(cs) {
+		// Every eligible host refuses the work for a static reason: placing it again cannot help, so the start stays
+		// where it is and settleStaticUnhandedStart ends it as blocked after staticRefusalLimit (T-FLT-1141).
+		return "", nil
 	}
 	for _, c := range cs {
 		if c.Subscription == nil || c.Subscription.ID != bound.AccountID || c.Host != *e.HostID || c.Skipped == "" {
@@ -111,6 +195,12 @@ func (a *App) replaceUnhandedStart(q *Request, id string, k *dispatchContext) (b
 	// A start no host has taken goes back to the queue when the project changed (start_project.go, T-FLT-1132).
 	if back, err := takeBackStaleStart(q, &e); err != nil || back {
 		return back, err
+	}
+	if settled, err := a.settleStaticUnhandedStart(q, &e, k); err != nil || settled {
+		return false, err
+	}
+	if starts, err := executionUnhandedStarts(q, []string{id}); err != nil || len(starts) == 0 || starts[0].Status != "pending" {
+		return false, err // a start the host already refused is only settled above
 	}
 	if !replaceableStart(&e) {
 		return false, nil

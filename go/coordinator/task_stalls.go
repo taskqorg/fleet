@@ -282,7 +282,8 @@ func preparingStallReason(row db.WorkStallsViewRow, start db.ExecutionUnhandedSt
 			case start.Status == "stopped":
 				detail = "Start hand-out was refused"
 				if showDetail {
-					detail = firstString(deref(start.StopDetail), detail)
+					// The current refusals (T-FLT-1141) read better than the original stop reason.
+					detail = firstString(row.WaitDetail, deref(start.StopDetail), detail)
 				}
 			case showDetail && row.WaitDetail != "":
 				detail = row.WaitDetail
@@ -696,7 +697,12 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	var signals []db.TaskStallSignalsRow
 	var open []db.OpenWorkStallsRow
 	var system bool
+	var orphans []string
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		orphans, err = q.db().ReviewReplanOrphanTasks(q.ctx())
+		if err != nil {
+			return err
+		}
 		signals, err = q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, nil))
 		if err != nil {
 			return err
@@ -749,6 +755,19 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	advanceCtx := withWorkStallBranch(ctx, workStallAdvanceBranch)
 	active := make(map[string]string, len(signals))
 	ageBudget := limitPassCap
+	for _, id := range orphans {
+		// Item 7 of T-FLT-1141: a withdrawn replan question ends its wait within one sweep.
+		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
+			t, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			if _, _, err := reviewReplanWithdrawn(q, t); err != nil {
+				return err
+			}
+			return wakeTask(q, id)
+		}))
+	}
 	for _, s := range signals {
 		if !s.Since.Valid {
 			continue

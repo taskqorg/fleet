@@ -3916,6 +3916,8 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      AND p.question_id IS NULL AND coalesce(p.data->>'executionId','')='')
    ) OR (
     NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+    -- A task its owner finishes outside Fleet has nothing to reconcile (T-FLT-1141).
+    AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
     -- The exact withdrawn replan decision already settled this wake. A different
     -- decision or a new event can still wake the task through its normal path.
     AND NOT EXISTS (

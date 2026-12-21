@@ -122,6 +122,36 @@ func (q *Queries) OpenWorkStalls(ctx context.Context) ([]OpenWorkStallsRow, erro
 	return items, nil
 }
 
+const reviewReplanOrphanTasks = `-- name: ReviewReplanOrphanTasks :many
+SELECT t.id FROM problem p JOIN task t ON p.cause='review-nonconvergent:'||t.id
+WHERE p.data->>'escalated'='true' AND p.tombstoned_at IS NULL AND p.source='review-convergence'
+  AND p.question_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id=p.question_id AND q.state='open' AND q.tombstoned_at IS NULL)
+  AND t.tombstoned_at IS NULL
+ORDER BY t.id
+`
+
+// Escalated replans whose decision question was withdrawn: the sweep wakes them so the task step ends the wait.
+func (q *Queries) ReviewReplanOrphanTasks(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, reviewReplanOrphanTasks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const systemWorkStall = `-- name: SystemWorkStall :one
 SELECT (EXISTS (
   SELECT 1 FROM task t
@@ -967,6 +997,16 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
 UNION ALL
+SELECT t.id, t.code, t.title, coalesce(p.seen_at,p.opened_at) AS stall_since,
+  'Review replan awaits an owner decision, but its question is not open'::text AS reason, 'review_replan'::text AS kind,
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 0 AS priority, NULL::timestamptz AS host_last_seen, ''::text AS host_name
+FROM problem p JOIN task t ON p.cause='review-nonconvergent:'||t.id
+WHERE p.data->>'escalated'='true' AND p.tombstoned_at IS NULL AND p.source='review-convergence'
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id=p.question_id AND q.state='open' AND q.tombstoned_at IS NULL)
+  AND t.tombstoned_at IS NULL
+  AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
+  AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
+UNION ALL
 SELECT t.id, t.code, t.title, x.since AS stall_since,
   coalesce(nullif(x.wait_reason,''),nullif(x.data->>'waitReason',''),'')::text AS reason,
   CASE WHEN x.host_offline THEN 'host_offline' ELSE x.state::text END AS kind, coalesce(x.host_id,'')::text AS host_id,
@@ -1047,6 +1087,7 @@ type WorkStallsViewRow struct {
 }
 
 // Prefer the current preparing observation so a task has one stall with its start cause.
+// An escalated replan whose decision question is no longer open can never be answered (T-FLT-1141).
 func (q *Queries) WorkStallsView(ctx context.Context, arg WorkStallsViewParams) ([]WorkStallsViewRow, error) {
 	rows, err := q.db.Query(ctx, workStallsView,
 		arg.Include,
