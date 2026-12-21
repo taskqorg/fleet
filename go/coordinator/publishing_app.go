@@ -916,7 +916,7 @@ func appPackReadback(q *Request, cmdID string) (publishingCmdOutcome, error) {
 func checkAppRepublish(q *Request, writer agentSession, op *projectpublisher.Operation, taskID, artifactID string) error {
 	number := strconv.FormatInt(op.Number, 10)
 	owned, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{
-		TaskID: taskID, Branch: op.Branch, Number: number,
+		TaskID: taskID, Branch: op.Branch, Number: number, StatusProof: true,
 	})
 	if err != nil {
 		return err

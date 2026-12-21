@@ -195,47 +195,61 @@ func (q *Queries) AuditDraftRebaseAttempted(ctx context.Context, arg AuditDraftR
 }
 
 const auditFleetRepublishOwned = `-- name: AuditFleetRepublishOwned :one
+WITH branch_pr AS (
+ SELECT DISTINCT ON (m.value->>'number') m.value->>'number' AS number, m.value->>'state' AS state
+ FROM audit_log m
+ WHERE m.target = 'publishing:taskqorg/fleet' AND m.project_id = 'fleet'
+   AND m.field IN ('publish_draft', 'republish_draft', 'status') AND m.value->>'error' IS NULL
+   AND m.value->>'branch' = $2::text AND coalesce(m.value->>'number', '0') <> '0'
+ ORDER BY m.value->>'number', m.seq DESC
+)
 SELECT EXISTS (
  SELECT 1 FROM audit_log a
  JOIN execution e ON e.id = coalesce(a.value->>'sourceExecutionId', a.value->>'executionId')
  WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
    AND a.field IN ('publish_draft', 'status') AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
-   AND (a.field = 'publish_draft' OR EXISTS (
+   AND (a.field = 'publish_draft' OR $1::boolean AND $2::text LIKE 'fleet/%' AND EXISTS (
      SELECT 1 FROM execution pe
      LEFT JOIN audit_log i ON i.target = 'execution:' || pe.id AND i.project_id = pe.project_id
-       AND i.field = 'publishing_intent' AND i.value->>'branch' = $1::text
+       AND i.field = 'publishing_intent' AND i.value->>'branch' = $2::text
        AND i.value->>'action' IN ('publish_draft','republish_draft')
      LEFT JOIN command c ON c.payload->'payload'->>'sourceExecutionId' = pe.id
        AND c.kind = 'publishing' AND c.tombstoned_at IS NULL AND c.handed_out
        AND c.payload->'payload'->>'action' IN ('publish_draft','republish_draft')
-       AND c.payload->'payload'->>'branch' = $1::text
-     WHERE pe.task_id = $2::text AND pe.project_id = 'fleet' AND pe.kind = 'agent_run'
-       AND (i.seq IS NOT NULL OR c.id IS NOT NULL))
-     -- the PR is the first one recorded for the branch, not a replacement opened later
-     AND $3::text = (SELECT min((m.value->>'number')::bigint)::text FROM audit_log m
-       WHERE m.target = a.target AND m.project_id = 'fleet' AND m.field IN ('publish_draft', 'status')
-         AND m.value->>'error' IS NULL AND m.value->>'branch' = $1::text
-         AND coalesce(m.value->>'number', '0') <> '0'))
+       AND c.payload->'payload'->>'branch' = $2::text
+     WHERE pe.task_id = $3::text AND pe.project_id = 'fleet' AND pe.kind = 'agent_run'
+       AND (i.seq IS NOT NULL OR c.id IS NOT NULL)))
+   AND $4::text = (SELECT number FROM branch_pr WHERE state = 'OPEN' ORDER BY number::bigint LIMIT 1)
    AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
-   AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = $3::text
-   AND a.value->>'branch' = $1::text AND $1::text LIKE 'fleet/%'
-   AND e.project_id = 'fleet' AND e.task_id = $2::text
+   AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = $4::text
+   AND a.value->>'branch' = $2::text
+   AND e.project_id = 'fleet' AND e.task_id = $3::text
 )
 `
 
 type AuditFleetRepublishOwnedParams struct {
-	Branch string
-	TaskID string
-	Number string
+	StatusProof bool
+	Branch      string
+	TaskID      string
+	Number      string
 }
 
-// Bind an existing App publication to the same task, repository, branch and PR.
-// A status read by the task's own execution binds the same way when the publish_draft receipt was lost:
-// status is bound to the caller's own branch, and the branch must be a fleet/ branch. A status read
-// alone is not enough: the task's own execution must also hold a publishing intent or a handed-out
-// publishing command for that branch.
+// Bind an existing App publication to the same task, repository, branch and PR. Two proofs:
+//   - a publish_draft receipt of the task's own execution (rebase and review recovery);
+//   - only when status_proof is set (rebase recovery, P-4150: the publish_draft receipt was lost): a status read by
+//     the task's own execution of a fleet/ branch on which that task's own execution also holds a publishing intent
+//     or a handed-out publishing command. Review recovery passes status_proof false and keeps the receipt-only proof.
+//
+// One rule for both proofs: the PR is the lowest-numbered PR of the branch whose latest record is OPEN. A PR
+// recorded CLOSED or MERGED since then no longer blocks its replacement, and a replacement opened while the first
+// PR is still open does not bind.
 func (q *Queries) AuditFleetRepublishOwned(ctx context.Context, arg AuditFleetRepublishOwnedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, auditFleetRepublishOwned, arg.Branch, arg.TaskID, arg.Number)
+	row := q.db.QueryRow(ctx, auditFleetRepublishOwned,
+		arg.StatusProof,
+		arg.Branch,
+		arg.TaskID,
+		arg.Number,
+	)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

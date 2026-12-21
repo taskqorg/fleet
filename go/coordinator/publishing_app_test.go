@@ -2013,6 +2013,8 @@ func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
 	own, other := t1.Id, t2.Id
 	ownExec, otherExec := newID(), newID()
 	branch, foreignBranch, strayBranch := "fleet/"+newID(), "fleet/"+newID(), "fleet/"+newID()
+	commandBranch, closedBranch, draftBranch := "fleet/"+newID(), "fleet/"+newID(), "fleet/"+newID()
+	nonFleetBranch, nonFleetDraft := "feature/"+newID(), "feature/"+newID()
 	err := env.app.store.Write(env.ctx, q, []string{GLOBAL}, func(q *Request) error {
 		for _, e := range []struct{ id, task string }{{ownExec, own}, {otherExec, other}} {
 			sid := newID()
@@ -2025,43 +2027,75 @@ func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
 				return err
 			}
 		}
-		rec := func(exec, br string, n int64) error {
-			return audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
+		rec := func(field, exec, br string, n int64, state string) error {
+			return audit(q, "publishing:"+projectpublisher.Repo, field, nil, contract.PublishingHostRecord{
 				ExecutionId: &exec, SourceExecutionId: &exec, ProjectId: ptr("fleet"), Provider: "github", Host: projectpublisher.Host,
-				Branch: br, BaseBranch: ptr("main"), Number: n, State: "OPEN",
+				Branch: br, BaseBranch: ptr("main"), Number: n, State: state,
 			}, auditExtra{ProjectID: ptr("fleet")})
 		}
-		if err := rec(ownExec, branch, 2310); err != nil {
-			return err
+		intent := func(br string) error {
+			return audit(q, "execution:"+ownExec, "publishing_intent", nil, doc{
+				"commandId": newID(), "requestId": "invented-owned", "authorizationKey": "invented-owned-key",
+				"action": "publish_draft", "branch": br, "head": strings.Repeat("a", 40),
+			}, auditExtra{ProjectID: ptr("fleet")})
 		}
-		if err := rec(ownExec, branch, 2400); err != nil { // a replacement PR opened later on the same branch
-			return err
+		for _, r := range []struct {
+			field, exec, branch string
+			number              int64
+			state               string
+		}{
+			{"status", ownExec, branch, 2310, "OPEN"},
+			{"status", ownExec, branch, 2400, "OPEN"},      // a replacement opened while the first PR is still open
+			{"status", ownExec, strayBranch, 2312, "OPEN"}, // a status read with no publishing history
+			{"status", otherExec, foreignBranch, 2311, "OPEN"},
+			{"status", ownExec, commandBranch, 2313, "OPEN"}, // publishing history is a handed-out command only
+			{"status", ownExec, closedBranch, 2320, "OPEN"},
+			{"status", ownExec, closedBranch, 2320, "CLOSED"}, // the first PR closed, then its replacement opened
+			{"status", ownExec, closedBranch, 2321, "OPEN"},
+			{"status", ownExec, nonFleetBranch, 2330, "OPEN"},
+			{"publish_draft", ownExec, draftBranch, 2350, "OPEN"},
+			{"publish_draft", ownExec, draftBranch, 2351, "OPEN"}, // a replacement receipt while the first PR is still open
+			{"publish_draft", ownExec, nonFleetDraft, 2360, "OPEN"},
+		} {
+			if err := rec(r.field, r.exec, r.branch, r.number, r.state); err != nil {
+				return err
+			}
 		}
-		if err := rec(ownExec, strayBranch, 2312); err != nil { // a status read with no publishing history
-			return err
+		for _, br := range []string{branch, closedBranch, nonFleetBranch} {
+			if err := intent(br); err != nil {
+				return err
+			}
 		}
-		if err := audit(q, "execution:"+ownExec, "publishing_intent", nil, doc{
-			"commandId": newID(), "requestId": "invented-owned", "authorizationKey": "invented-owned-key",
-			"action": "publish_draft", "branch": branch, "head": strings.Repeat("a", 40),
-		}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
-			return err
-		}
-		if err := rec(otherExec, foreignBranch, 2311); err != nil {
-			return err
-		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, env, `INSERT INTO command(id,project_id,kind,status,handed_out,payload) VALUES ($1,'fleet','publishing','completed',true,
+		jsonb_build_object('payload', jsonb_build_object('sourceExecutionId', $2::text, 'action', 'publish_draft', 'branch', $3::text)))`,
+		newID(), ownExec, commandBranch)
+	err = env.app.store.Write(env.ctx, q, []string{GLOBAL}, func(q *Request) error {
 		for _, c := range []struct {
 			name, task, branch, number string
-			want                       bool
+			statusProof, want          bool
 		}{
-			{"own PR with status receipt only", own, branch, "2310", true},
-			{"other task, same PR", other, branch, "2310", false},
-			{"own task, foreign PR number", own, foreignBranch, "2311", false},
-			{"own task, wrong number for branch", own, branch, "2311", false},
-			{"replacement PR on the same branch", own, branch, "2400", false},
-			{"status read without publishing history", own, strayBranch, "2312", false},
-			{"non-fleet branch", own, "main", "2310", false},
+			{"own PR with status receipt only", own, branch, "2310", true, true},
+			{"review recovery keeps the receipt-only proof", own, branch, "2310", false, false},
+			{"other task, same PR", other, branch, "2310", true, false},
+			{"own task, foreign PR number", own, foreignBranch, "2311", true, false},
+			{"own task, wrong number for branch", own, branch, "2311", true, false},
+			{"replacement PR while the first is open", own, branch, "2400", true, false},
+			{"status read without publishing history", own, strayBranch, "2312", true, false},
+			{"publishing history from a handed-out command", own, commandBranch, "2313", true, true},
+			{"first PR recorded closed", own, closedBranch, "2320", true, false},
+			{"replacement after the first PR closed", own, closedBranch, "2321", true, true},
+			{"non-fleet branch with intent and status", own, nonFleetBranch, "2330", true, false},
+			{"publish_draft receipt", own, draftBranch, "2350", false, true},
+			{"publish_draft replacement while the first is open", own, draftBranch, "2351", false, false},
+			{"publish_draft on a non-fleet branch", own, nonFleetDraft, "2360", false, true},
 		} {
-			got, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{TaskID: c.task, Branch: c.branch, Number: c.number})
+			got, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{
+				TaskID: c.task, Branch: c.branch, Number: c.number, StatusProof: c.statusProof})
 			if err != nil || got != c.want {
 				return fmt.Errorf("%s: owned=%v err=%v, want %v", c.name, got, err, c.want)
 			}
