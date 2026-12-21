@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"maps"
 	"slices"
 	"strings"
@@ -75,18 +76,39 @@ func sanitizeBrowserTargets(observations []contract.BrowserTargetObservation, ac
 		digest, err := hex.DecodeString(v.Generation)
 		if !idPattern.MatchString(v.ProjectId) || !idPattern.MatchString(v.TargetId) || err != nil || len(digest) != 32 ||
 			v.StartedAt <= 0 || v.CheckedAt < v.StartedAt || v.CheckedAt > now ||
-			(active != nil && now-v.StartedAt >= contract.SiteAccessEvidenceAge.Milliseconds() && (v.ExecutionId == nil || !slices.Contains(active, *v.ExecutionId))) ||
-			len(v.VerifiedPaths) > 64 || slices.ContainsFunc(v.VerifiedPaths, func(p string) bool {
-			return !strings.HasPrefix(p, "/") || len(p) > 512 || strings.ContainsAny(p, "?#\x00\n\r")
-		}) {
+			(active != nil && now-v.StartedAt >= contract.SiteAccessEvidenceAge.Milliseconds() && (v.ExecutionId == nil || !slices.Contains(active, *v.ExecutionId))) {
 			continue
 		}
+		v.VerifiedPaths = sanitizeVerifiedPaths(v)
 		switch v.ReasonCode {
 		case "verified", "runtime_unavailable", "auth_rejected", "identity_mismatch", "unexpected_status", "probe_failed":
 			out = append(out, v)
 		}
 	}
 	return out
+}
+
+// maxSiteProofPaths bounds the loaded pages one observation carries (the executor reports at most as many).
+const maxSiteProofPaths = 64
+
+// sanitizeVerifiedPaths: an observation's loaded pages without the malformed ones, at most maxSiteProofPaths. A
+// dropped page only removes proof (a task that requested it goes to a person); the rest of the observation stays.
+func sanitizeVerifiedPaths(v contract.BrowserTargetObservation) []string {
+	var kept []string
+	dropped := 0
+	for _, p := range v.VerifiedPaths {
+		if !strings.HasPrefix(p, "/") || len(p) > 512 || strings.ContainsAny(p, "?#\x00\n\r") ||
+			slices.Contains(kept, p) || len(kept) >= maxSiteProofPaths {
+			dropped++
+			continue
+		}
+		kept = append(kept, p)
+	}
+	if dropped != 0 {
+		log.Printf("site proof %s/%s run %s: dropped %d of %d loaded pages (malformed, repeated or over %d)",
+			v.ProjectId, v.TargetId, deref(v.ExecutionId), dropped, len(v.VerifiedPaths), maxSiteProofPaths)
+	}
+	return kept
 }
 
 // A host can have more than one poll in flight. Keep the newest check per target and run
