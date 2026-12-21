@@ -336,7 +336,7 @@ func TestHostVolumeAndUrgentSweep(t *testing.T) {
 			return free, total
 		}
 		return new(70e9), total
-	}, func() { sweepCount++ })
+	}, func(int64) { sweepCount++ })
 	if sweepCount != 1 || contract.HostDiskLow(got, capacity) || *got != 70e9 {
 		t.Fatal("placement used the observation from before the urgent sweep")
 	}

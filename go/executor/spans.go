@@ -701,6 +701,7 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	if pressure.SwapUsed == nil {
 		hb.Set("missing.swap", "unavailable")
 	}
+	sweptAt := urgentSweepAt.Load() // before the read: a marked reading was taken after the sweep finished
 	if free, total, source := readHostDisk(root); free != nil {
 		hb.DiskFree = free
 		if total != nil {
@@ -708,6 +709,9 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 		}
 		if source != "" {
 			hb.Set("fleet.disk.source", source)
+		}
+		if sweptAt != 0 {
+			hb.Set("fleet.disk.urgent_sweep_at", strconv.FormatInt(sweptAt, 10))
 		}
 	} else {
 		hb.Set("missing.disk_free", "unreadable")

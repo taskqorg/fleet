@@ -1647,15 +1647,17 @@ func (v *HostDiagnosisRequest) Validate() error {
 }
 
 type HostDiskCapacity struct {
-	At               int64                   `json:"at"`
-	BaselineTraceId  *string                 `json:"baselineTraceId,omitempty"`
-	BurnBytesPerHour *float64                `json:"burnBytesPerHour,omitempty"`
-	FreeBytes        float64                 `json:"freeBytes"`
-	HoursToFull      *float64                `json:"hoursToFull,omitempty"`
-	Points           []HostDiskCapacityPoint `json:"points"`
-	Stale            bool                    `json:"stale"`
-	TraceId          *string                 `json:"traceId,omitempty"`
-	Warning          *HostDiskCapacityLevel  `json:"warning,omitempty"`
+	At                int64                   `json:"at"`
+	BaselineTraceId   *string                 `json:"baselineTraceId,omitempty"`
+	BurnBytesPerHour  *float64                `json:"burnBytesPerHour,omitempty"`
+	FreeBytes         float64                 `json:"freeBytes"`
+	HoursToRefusal    *float64                `json:"hoursToRefusal,omitempty"`
+	Points            []HostDiskCapacityPoint `json:"points"`
+	RefusalFloorBytes *float64                `json:"refusalFloorBytes,omitempty"`
+	Stale             bool                    `json:"stale"`
+	TotalBytes        *float64                `json:"totalBytes,omitempty"`
+	TraceId           *string                 `json:"traceId,omitempty"`
+	Warning           *HostDiskCapacityLevel  `json:"warning,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
