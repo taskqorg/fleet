@@ -168,6 +168,9 @@ type txLockState struct {
 	globalExecution string
 	dispatchHeldAt  time.Time
 	dispatchCaller  string
+
+	workStallSignalReads int
+	workStallSignalRead  time.Duration
 }
 
 var (
@@ -192,8 +195,12 @@ var (
 				auditPhase = " audit_phase=" + name
 			}
 		}
-		log.Printf("store: GLOBAL lock held %s by %s%s route=%q execution_id=%q lock_wait=%s%s",
-			held.Round(time.Millisecond), caller, result, route, execution, wait.Round(time.Millisecond), auditPhase)
+		var stallTiming string
+		if hold, ok := workStallHoldFrom(ctx); ok {
+			stallTiming = hold.logSuffix()
+		}
+		log.Printf("store: GLOBAL lock held %s by %s%s route=%q execution_id=%q lock_wait=%s%s%s",
+			held.Round(time.Millisecond), caller, result, route, execution, wait.Round(time.Millisecond), auditPhase, stallTiming)
 	}
 	dispatchHoldLogThreshold = time.Second
 	logDispatchHold          = func(caller string, held time.Duration, err error) {
@@ -733,6 +740,11 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		begin.Set("fleet.pool", "write")
 	}
 	var admissionStart, workEnd time.Time
+	var stallBranch workStallBranch
+	var stallCallbackEnd time.Time
+	if len(sortedLocks) >= 2 && sortedLocks[0] == GLOBAL && sortedLocks[1] == DISPATCH {
+		stallBranch = workStallBranchFrom(ctx)
+	}
 	if timing != nil {
 		timing.writeAttempts++
 		admissionStart = time.Now()
@@ -825,6 +837,9 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		}
 		spendAdmission.End(nil)
 		cbErr := fn(tx)
+		if stallBranch != "" {
+			stallCallbackEnd = time.Now()
+		}
 		if watchWork != nil && cbErr == nil {
 			watchCommitStart = time.Now()
 		}
@@ -858,11 +873,17 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 			st.mu.Lock()
 			globalAt, globalCaller, globalWait, globalExecution := st.globalHeldAt, st.globalCaller, st.globalWait, st.globalExecution
 			dispatchAt, dispatchCaller := st.dispatchHeldAt, st.dispatchCaller
+			signalReads, signalRead := st.workStallSignalReads, st.workStallSignalRead
 			st.mu.Unlock()
 			if !globalAt.IsZero() {
 				recordTaskLifecycleGlobalHold(ctx, globalAt, settledAt, err)
 				if held := settledAt.Sub(globalAt); held > globalHoldLogThreshold {
-					logGlobalHold(ctx, globalCaller, globalExecution, held, globalWait, err)
+					logCtx := ctx
+					if stallBranch != "" {
+						hold := measureWorkStallHold(stallBranch, globalAt, dispatchAt, stallCallbackEnd, settledAt, signalReads, signalRead)
+						logCtx = context.WithValue(ctx, workStallHoldKey{}, hold)
+					}
+					logGlobalHold(logCtx, globalCaller, globalExecution, held, globalWait, err)
 				}
 			}
 			if !dispatchAt.IsZero() {
