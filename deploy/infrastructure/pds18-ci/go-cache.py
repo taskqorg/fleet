@@ -201,20 +201,27 @@ def job_started():
 
 
 def entries(unit):
-    """Return (newest atime ns, [(inode key, blocks bytes, nlink)]) for a unit: its files and directories."""
-    newest = 0
+    """Return (recency ns, [(inode key, blocks bytes, nlink)]) for a unit: its files and directories.
+
+    Recency is the newest access time of its regular files only: a symlink's or directory's own atime changes
+    when the scan lists it. A unit without regular files uses its modification time."""
+    newest = None
     found = []
     paths = [unit]
     if unit.is_dir() and not unit.is_symlink():
         for directory, dirs, names in os.walk(unit, onerror=raise_walk_error):
             paths += [Path(directory, n) for n in dirs + names]
+    sidecar = unit.with_name(unit.name + ".info") if unit.parent.name == "vcs" else None
+    if sidecar is not None and sidecar.exists():
+        paths.append(sidecar)
     for path in paths:
         info = path.lstat()
-        # Recency is that of files: scanning a directory updates its own access time.
-        if not stat.S_ISDIR(info.st_mode) or len(paths) == 1:
-            newest = max(newest, info.st_atime_ns)
+        if stat.S_ISREG(info.st_mode):
+            newest = max(newest or 0, info.st_atime_ns)
         # A directory's link count is its subdirectories: it is never shared with the outside.
         found.append(((info.st_dev, info.st_ino), info.st_blocks * 512, 1 if stat.S_ISDIR(info.st_mode) else info.st_nlink))
+    if newest is None:
+        newest = unit.lstat().st_mtime_ns
     return newest, found
 
 
@@ -240,7 +247,8 @@ def extra_units(root, kind):
                 # A cached VCS repository is one unit; download data goes file by file.
                 for d, ds, ns in os.walk(here):
                     if Path(d) == here / "vcs":
-                        found += [Path(d, n) for n in ds + ns]
+                        # A repository and its <id>.info sidecar are one unit, named by the directory.
+                        found += [Path(d, n) for n in ds + ns if not (n.endswith(".info") and n[:-5] in ds)]
                         ds.clear()
                     else:
                         found += [Path(d, n) for n in ns]
@@ -299,6 +307,8 @@ def remove_unit(path):
         shutil.rmtree(path)
     else:
         path.unlink()
+    if path.parent.name == "vcs":
+        path.with_name(path.name + ".info").unlink(missing_ok=True)
 
 
 def prune_extra(dry_run=False):

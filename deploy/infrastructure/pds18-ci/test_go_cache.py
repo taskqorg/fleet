@@ -140,6 +140,24 @@ class CacheTest(unittest.TestCase):
         self.assertIn(mod / "cache/vcs/abc", paths)
         self.assertNotIn(mod / "cache/vcs/abc/HEAD", paths)
 
+    def test_vcs_sidecar_goes_with_its_repository_and_recency_ignores_links(self):
+        mod = self.root / "gomod"
+        self.blob(mod / "cache/vcs/abc/HEAD", 100)
+        self.blob(mod / "cache/vcs/abc.info", 50, units=1)
+        plan = cache.extra_plan(mod, "gomod", 1, 0)
+        self.assertEqual([p.name for p, _ in plan if p.parent.name == "vcs"], ["abc"])
+        cache.remove_unit(mod / "cache/vcs/abc")
+        self.assertFalse((mod / "cache/vcs/abc.info").exists())
+        tool = self.root / "_tool"
+        self.blob(tool / "node/v1/bin", 100)
+        (tool / "node/v1/link").symlink_to("bin")
+        os.utime(tool / "node/v1/link", (300, 100), follow_symlinks=False)
+        self.blob(tool / "node/v2/bin", 200)
+        (tool / "node/v3").mkdir()
+        os.utime(tool / "node/v3", (1000, 50))
+        order = [p.name for p, _ in cache.extra_plan(tool, "dir:2", 1, 0)]
+        self.assertEqual(order, ["v3", "v1", "v2"])
+
     def test_cap_counts_directories_and_retained_paths(self):
         pw = self.root / "ms-playwright"
         self.blob(pw / ".links/x", 100, units=8)

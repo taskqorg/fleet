@@ -187,13 +187,18 @@ pinned=$(sed -n 's/.*"goldenSha256":"\([0-9a-f]*\)".*/\1/p' "$bin/launch.json")
 for g in "$golden_dir"/*.qcow2; do
   [ -f "$g" ] || continue
   name=${g##*/}
-  if [ "$name" = "$version.qcow2" ] || [ "$name" = "$previous.qcow2" ] || [ "$g" -ef "$opt/image.qcow2" ]; then continue; fi
+  if [ "$name" = "$version.qcow2" ]; then continue; fi
   if [ -z "$pinned" ]; then continue; fi
-  if [ "$(node "$here/repin.mjs" --sha "$g" "$hashes")" = "$pinned" ]; then
+  # An unreadable image is never deleted: its digest is unknown.
+  digest=$(node "$here/repin.mjs" --sha "$g" "$hashes" 2>/dev/null) || digest=
+  case $digest in *[!0-9a-f]* | "") digest= ;; esac
+  if [ ${#digest} -ne 64 ]; then echo "keeping golden $name: digest unreadable" >&2; continue; fi
+  if [ "$digest" = "$pinned" ]; then
     # Never deleted: report the extra image file so the operator sees why more than two remain.
     echo "keeping golden $name: same digest as the pinned image" >&2
     continue
   fi
+  if [ "$name" = "$previous.qcow2" ] || [ "$g" -ef "$opt/image.qcow2" ]; then continue; fi
   echo "pruning golden $name" >&2
   rm -f "$g"
 done
