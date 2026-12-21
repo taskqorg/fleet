@@ -2015,6 +2015,7 @@ func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
 	branch, foreignBranch, strayBranch := "fleet/"+newID(), "fleet/"+newID(), "fleet/"+newID()
 	commandBranch, closedBranch, draftBranch := "fleet/"+newID(), "fleet/"+newID(), "fleet/"+newID()
 	nonFleetBranch, nonFleetDraft := "feature/"+newID(), "feature/"+newID()
+	closePRBranch, closePRDraft, mergedBranch := "fleet/"+newID(), "fleet/"+newID(), "fleet/"+newID()
 	err := env.app.store.Write(env.ctx, q, []string{GLOBAL}, func(q *Request) error {
 		for _, e := range []struct{ id, task string }{{ownExec, own}, {otherExec, other}} {
 			sid := newID()
@@ -2056,12 +2057,24 @@ func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
 			{"publish_draft", ownExec, draftBranch, 2350, "OPEN"},
 			{"publish_draft", ownExec, draftBranch, 2351, "OPEN"}, // a replacement receipt while the first PR is still open
 			{"publish_draft", ownExec, nonFleetDraft, 2360, "OPEN"},
+			// Fleet closed the first PR with close_pr (keepBranch); no status read saw it closed, and the close
+			// receipt does not name the branch.
+			{"status", ownExec, closePRBranch, 2370, "OPEN"},
+			{"close_pr", ownExec, "", 2370, "CLOSED"},
+			{"status", ownExec, closePRBranch, 2371, "OPEN"},
+			{"publish_draft", ownExec, closePRDraft, 2380, "OPEN"},
+			{"close_pr", ownExec, "", 2380, "closed"},
+			{"publish_draft", ownExec, closePRDraft, 2381, "OPEN"},
+			// The first PR merged through request_merge, then a replacement opened on the same branch.
+			{"status", ownExec, mergedBranch, 2390, "OPEN"},
+			{"request_merge", ownExec, mergedBranch, 2390, "MERGED"},
+			{"status", ownExec, mergedBranch, 2391, "OPEN"},
 		} {
 			if err := rec(r.field, r.exec, r.branch, r.number, r.state); err != nil {
 				return err
 			}
 		}
-		for _, br := range []string{branch, closedBranch, nonFleetBranch} {
+		for _, br := range []string{branch, closedBranch, nonFleetBranch, closePRBranch, mergedBranch} {
 			if err := intent(br); err != nil {
 				return err
 			}
@@ -2093,6 +2106,10 @@ func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
 			{"publish_draft receipt", own, draftBranch, "2350", false, true},
 			{"publish_draft replacement while the first is open", own, draftBranch, "2351", false, false},
 			{"publish_draft on a non-fleet branch", own, nonFleetDraft, "2360", false, true},
+			{"first PR closed by close_pr only", own, closePRBranch, "2370", true, false},
+			{"replacement after close_pr, status proof", own, closePRBranch, "2371", true, true},
+			{"replacement after close_pr, publish_draft receipt", own, closePRDraft, "2381", false, true},
+			{"replacement after request_merge merged the first PR", own, mergedBranch, "2391", true, true},
 		} {
 			got, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{
 				TaskID: c.task, Branch: c.branch, Number: c.number, StatusProof: c.statusProof})
