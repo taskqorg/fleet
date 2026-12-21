@@ -69,7 +69,9 @@ type deliveryRecoveryAdmission struct {
 	GitHubFailedHead      string               `json:"githubFailedHead,omitempty"`
 	GitLabPipelineOutcome string               `json:"gitLabPipelineOutcome,omitempty"`
 	// The lost (unknown:abandoned) run this turn continues, and whether its host had stopped polling.
-	LostWriter      string `json:"lostWriter,omitempty"`
+	LostWriter string `json:"lostWriter,omitempty"`
+	// FailedReview: the failed review report this turn answers (one turn per report).
+	FailedReview    string `json:"failedReview,omitempty"`
 	LostHostOffline bool   `json:"lostHostOffline,omitempty"`
 }
 
@@ -736,6 +738,17 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return problem(deliveryAuthority, "A project operator must restore the published branch's repository, target or publishing grant")
 	}
 	key, fingerprint := target.key(), o.fingerprint(work.code)
+	failedReview := ""
+	if work.code == deliveryDraft {
+		// A failed review of this head is its own recovery identity: one fix turn per report, and a new Fail
+		// gets a fresh ladder even when generic draft recovery has run out.
+		if artifactID, _, err := failedReviewForHead(q, id, o.head); err != nil {
+			return err
+		} else if artifactID != "" {
+			failedReview = artifactID
+			fingerprint = sha256hex(jsonBytes([]string{string(work.code), "failed-review", o.head, artifactID}))
+		}
+	}
 	if work.code == deliveryCheckFailed && (o.failedGitLabPipeline > 0 || o.canceledGitLabPipeline > 0) {
 		legacyFingerprint := ""
 		if o.canceledGitLabPipeline > 0 {
@@ -774,6 +787,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		if githubFailedHead != "" && previous.GitHubFailedHead == githubFailedHead && previous.ExecutionID != "" {
 			return skip("failed-ci-head-already-admitted")
+		}
+		if failedReview != "" && previous.FailedReview == failedReview && previous.ExecutionID != "" {
+			return skip("failed-review-fix-already-admitted")
 		}
 	} else if errors.Is(err, pgx.ErrNoRows) {
 		if work.code == deliveryRebase {
@@ -872,6 +888,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		admission := deliveryRecoveryAdmission{
 			Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID, GitHubFailedHead: githubFailedHead,
+			FailedReview: failedReview,
 		}
 		if work.code == deliveryCheckFailed {
 			switch {

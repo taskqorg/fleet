@@ -1064,9 +1064,9 @@ func (q *Queries) ProblemOwnerName(ctx context.Context, id string) (string, erro
 
 const problemQuestionBlocksRecovery = `-- name: ProblemQuestionBlocksRecovery :one
 SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open'
- AND NOT (asked_by = 'fleet' AND NOT (data ? 'closedChange') AND (
+ AND NOT coalesce(asked_by = 'fleet' AND NOT (data ? 'closedChange') AND (
   (data->>'escalation' = 'work-stall' AND data->>'stallEscalation' = 'true')
-  OR (data->>'escalation' = 'only-you' AND (options IS NULL OR jsonb_typeof(options) = 'null' OR options = '[]'::jsonb)))))
+  OR (data->>'escalation' = 'only-you' AND (options IS NULL OR jsonb_typeof(options) = 'null' OR options = '[]'::jsonb))), false))
 `
 
 // A question blocks task recovery only when a person must answer before the work can change. Fleet's own

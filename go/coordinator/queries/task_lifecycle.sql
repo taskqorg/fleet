@@ -1704,7 +1704,7 @@ WHERE r.verdict = 'fail' AND EXISTS (SELECT 1 FROM artifact a WHERE a.id = r.art
 
 -- name: TasksStuckOnFailedReview :many
 -- Read-only: tasks waiting on delivery proof whose retained open change has a newest delivered review of Fail
--- at its head and no delivery recovery admission since. One row per task, oldest wait first, bounded by lim.
+-- at its head and no delivery recovery turn admitted for that report. One row per task, oldest wait first, bounded by lim.
 SELECT t.id::text AS task_id, r.artifact_id::text AS artifact_id, r.review_head::text AS head, t.updated_at
 FROM task t
 JOIN task_delivery_result d ON d.task_id = t.id AND d.proof->>'stage' = 'pr-open'
@@ -1720,5 +1720,5 @@ CROSS JOIN LATERAL (
 WHERE t.state = 'waiting' AND t.wait_reason LIKE 'awaiting delivery proof%' AND t.tombstoned_at IS NULL
  AND r.verdict = 'fail' AND EXISTS (SELECT 1 FROM artifact a WHERE a.id = r.artifact_id AND a.state = 'stored')
  AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || t.id AND a.field = 'delivery-recovery-admission'
-  AND a.at > r.delivered_at)
+  AND a.value->>'failedReview' = r.artifact_id)
 ORDER BY t.updated_at LIMIT sqlc.arg(lim)::int;

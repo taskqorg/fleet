@@ -18,6 +18,7 @@ func TestStallEscalationDoesNotBlockRecovery(t *testing.T) {
 		{"owner deadline only-you card", `{"escalation":"only-you"}`, `'null'`, false},
 		{"owner deadline only-you card with empty options", `{"escalation":"only-you"}`, `NULL`, false},
 		{"authority decision with options", `{"escalation":"authority"}`, `'["Approve","Decline"]'`, true},
+		{"decision without escalation key", `{}`, `'["Approve"]'`, true},
 		{"closed-change decision", `{"escalation":"only-you","closedChange":{}}`, `'["Retry"]'`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,6 +83,20 @@ func TestFailedReviewRoutesToWriter(t *testing.T) {
 		}
 		if len(stuck) != 1 || stuck[0].TaskID != task {
 			t.Fatalf("stuck tasks = %+v, want only %s", stuck, task)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A recovery turn admitted for this report removes the task from the stuck list.
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return audit(q, "task:"+task, "delivery-recovery-admission", nil, deliveryRecoveryAdmission{FailedReview: artifact}, auditExtra{})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		if stuck, err := q.db().TasksStuckOnFailedReview(q.ctx(), 50); err != nil || len(stuck) != 0 {
+			t.Fatalf("after the fix turn: %+v, %v", stuck, err)
 		}
 		return nil
 	}); err != nil {
