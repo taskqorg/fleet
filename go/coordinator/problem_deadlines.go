@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 
 	"fleet/coordinator/db"
@@ -204,51 +206,71 @@ func limitClockStart(progress time.Time) time.Time {
 	return progress
 }
 
-// answeredDeadlineFingerprint: what the owner's answer to a deadline card was given on: the Problem's cause,
-// phase and note, and the actors a hand-off could reach (the Problems duty bot and the project's unpaused PM bots).
-func answeredDeadlineFingerprint(q *Request, p db.Problem) (string, error) {
-	duty, err := newProblemOwner(q, deref(p.ProjectID))
-	if err != nil {
-		return "", err
-	}
-	var pms []string
-	if p.ProjectID != nil {
-		if pms, err = q.db().ProjectPMBots(q.ctx(), *p.ProjectID); err != nil {
-			return "", err
-		}
-	}
-	return fmt.Sprintf("%q|%q|%q|%q|%q", p.Cause, p.Phase, p.Note, deref(duty), pms), nil
+// answeredDeadlineSnapshot: what the owner's answer to a deadline card was given on. Evidence is the Problem's cause,
+// phase and note; Actors lists the Problems duty bot and the project's unpaused PM bots, each with its last resume.
+type answeredDeadlineSnapshot struct {
+	Evidence string   `json:"evidence"`
+	Actors   []string `json:"actors"`
 }
 
-// markAnsweredDeadlineCard records that fingerprint on the Problem once its card is answered and the link stays.
+func currentAnsweredDeadline(q *Request, p db.Problem) (answeredDeadlineSnapshot, error) {
+	ids := []string{}
+	duty, err := newProblemOwner(q, deref(p.ProjectID))
+	if err != nil {
+		return answeredDeadlineSnapshot{}, err
+	}
+	if duty != nil {
+		ids = append(ids, *duty)
+	}
+	if p.ProjectID != nil {
+		pms, err := q.db().ProjectPMBots(q.ctx(), *p.ProjectID)
+		if err != nil {
+			return answeredDeadlineSnapshot{}, err
+		}
+		ids = append(ids, pms...)
+	}
+	actors, err := q.db().BotResumeMarks(q.ctx(), ids)
+	if err != nil {
+		return answeredDeadlineSnapshot{}, err
+	}
+	slices.Sort(actors)
+	return answeredDeadlineSnapshot{Evidence: fmt.Sprintf("%q|%q|%q", p.Cause, p.Phase, p.Note), Actors: actors}, nil
+}
+
+// markAnsweredDeadlineCard records that snapshot on the Problem once its card is answered and the link stays.
 func markAnsweredDeadlineCard(q *Request, id string) error {
 	p, err := q.db().ProblemLock(q.ctx(), id)
 	if err != nil {
 		return err
 	}
-	fp, err := answeredDeadlineFingerprint(q, p)
+	snap, err := currentAnsweredDeadline(q, p)
 	if err != nil {
 		return err
 	}
-	_, err = q.tx.Exec(q.ctx(), `UPDATE problem SET data = data || jsonb_build_object('answeredDeadlineFingerprint', $2::text) WHERE id = $1`, id, fp)
-	return err
+	return q.db().ProblemSetAnsweredDeadline(q.ctx(), db.ProblemSetAnsweredDeadlineParams{ID: id, Snapshot: jsonBytes(snap)})
 }
 
-// answeredDeadlineCardHolds: the Problem's answered owner card still stands and nothing changed since the answer,
-// so the deadline does not ask again. New evidence or a changed actor state ends the hold; the next card re-marks it.
+// answeredDeadlineCardHolds: the Problem's answered owner card still stands, so the deadline does not ask again
+// until its evidence changes or an actor appears or resumes that the answer did not know. Losing a bot keeps the hold.
+// A card answered before the snapshot existed is stamped now and held.
 func answeredDeadlineCardHolds(q *Request, p db.Problem) (bool, error) {
-	var want string
-	if p.QuestionID == nil {
-		return false, nil
-	}
-	err := q.tx.QueryRow(q.ctx(), `SELECT coalesce(p.data->>'answeredDeadlineFingerprint', '') FROM problem p
-		JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' WHERE p.id = $1`, p.ID).Scan(&want)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && want == "" {
+	raw, err := q.db().ProblemAnsweredDeadline(q.ctx(), p.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	got, err := answeredDeadlineFingerprint(q, p)
-	return got == want, err
+	if raw == "" {
+		return true, markAnsweredDeadlineCard(q, p.ID)
+	}
+	var was answeredDeadlineSnapshot
+	if err := json.Unmarshal([]byte(raw), &was); err != nil {
+		return false, nil
+	}
+	now, err := currentAnsweredDeadline(q, p)
+	if err != nil || now.Evidence != was.Evidence {
+		return false, err
+	}
+	return !slices.ContainsFunc(now.Actors, func(a string) bool { return !slices.Contains(was.Actors, a) }), nil
 }

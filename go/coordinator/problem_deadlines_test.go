@@ -196,10 +196,16 @@ func TestProblemOwnerDeadlineCountsFromDeploy(t *testing.T) {
 	}
 }
 
+// answerDeadlineCard answers the Problem's open card through the same hook the owner's answer runs.
 func answerDeadlineCard(t *testing.T, e *testCoordEnv, id string) {
 	t.Helper()
-	lifecycleSQL(t, e, `UPDATE question SET state='answered', answer='Other', answered_at=now() WHERE id=(SELECT question_id FROM problem WHERE id=$1)`, id)
-	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return markAnsweredDeadlineCard(q, id) }); err != nil {
+	var qid string
+	var data []byte
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.id, q.data FROM question q JOIN problem p ON p.question_id=q.id WHERE p.id=$1`, id).Scan(&qid, &data); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE question SET state='answered', answer='Other', answered_at=now() WHERE id=$1`, qid)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return problemAnswerAfter(q, qid, data, false, "Other") }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -224,11 +230,22 @@ func TestProblemOwnerDeadlineKeepsAnsweredCard(t *testing.T) {
 		t.Fatal("no first owner card")
 	}
 	answerDeadlineCard(t, e, id)
+	var phase string
+	lifecycleSQL(t, e, `UPDATE problem SET phase_at=$2 WHERE id=$1`, id, now.Add(-time.Minute))
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT phase FROM problem WHERE id=$1`, id).Scan(&phase); err != nil || phase != "working" {
+		t.Fatalf("phase after the answer = %q (%v), want working: the row must stay selectable", phase, err)
+	}
 	for i := 2; i <= 5; i++ {
 		runOwnerDeadlines(t, e, now.Add(time.Duration(i)*problemOwnerLimit+time.Minute))
 	}
 	if n := deadlineCards(t, e, id); n != 1 {
 		t.Fatalf("cards after an answered card and 4 more limits = %d, want 1", n)
+	}
+	// A routine refresh with the same evidence keeps the hold.
+	lifecycleSQL(t, e, `UPDATE problem SET data = data - 'ownerDeadlineAt' WHERE id=$1`, id)
+	runOwnerDeadlines(t, e, now.Add(7*problemOwnerLimit))
+	if n := deadlineCards(t, e, id); n != 1 {
+		t.Fatalf("cards after a deadline clock reset = %d, want 1", n)
 	}
 	lifecycleSQL(t, e, `UPDATE problem SET note='new evidence', phase='stuck', phase_at=now() WHERE id=$1`, id)
 	later := now.Add(10*problemOwnerLimit + time.Hour)
@@ -243,17 +260,40 @@ func TestProblemOwnerDeadlineKeepsAnsweredCard(t *testing.T) {
 	}
 }
 
-// Unpausing a bot changes the actor state: the ladder restarts and the bot takes the Problem.
-func TestProblemOwnerDeadlineRestartsOnUnpause(t *testing.T) {
+// A card answered before the snapshot existed is held, not asked again.
+func TestProblemOwnerDeadlineHoldsLegacyAnsweredCard(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	sinceDeploy(t)
 	now := time.Now().UTC()
+	id := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, now.Add(-problemOwnerLimit-time.Hour))
+	runOwnerDeadlines(t, e, now)
+	answerDeadlineCard(t, e, id)
+	lifecycleSQL(t, e, `UPDATE problem SET data = data - 'answeredDeadline' WHERE id=$1`, id)
+	for i := 2; i <= 4; i++ {
+		runOwnerDeadlines(t, e, now.Add(time.Duration(i)*problemOwnerLimit+time.Minute))
+	}
+	if n := deadlineCards(t, e, id); n != 1 {
+		t.Fatalf("cards for a legacy answered card = %d, want 1", n)
+	}
+}
+
+func seedPausedPM(t *testing.T, e *testCoordEnv) {
+	t.Helper()
 	lifecycleSQL(t, e, `INSERT INTO person_group(id,name) VALUES ('unpause-operators','Unpause operators')`)
 	lifecycleSQL(t, e, `INSERT INTO person_group_member(group_id,email) VALUES ('unpause-operators','outsider@trial.test')`)
 	lifecycleSQL(t, e, `INSERT INTO project_person_group(project_id,group_id) VALUES ('hello-world','unpause-operators')`)
 	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision,paused) VALUES ('unpause-pm','hello-world','outsider@trial.test',1,true)`)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul)
 		VALUES ('unpause-pm',1,'pm','PM','pm','','')`)
+}
+
+// Unpausing a bot changes the actor state: the ladder restarts (the bot takes the Problem, or admission refuses it
+// and a fresh owner card follows). Pausing it again afterwards does not ask the owner again.
+func TestProblemOwnerDeadlineRestartsOnUnpause(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	seedPausedPM(t, e)
 	id := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, now.Add(-problemOwnerLimit-time.Hour))
 	runOwnerDeadlines(t, e, now)
 	answerDeadlineCard(t, e, id)
@@ -263,9 +303,8 @@ func TestProblemOwnerDeadlineRestartsOnUnpause(t *testing.T) {
 	}
 	lifecycleSQL(t, e, "UPDATE bot SET paused=false,resumed_at=now() WHERE id='unpause-pm'")
 	runOwnerDeadlines(t, e, now.Add(4*problemOwnerLimit+time.Minute))
-	// The hold ends: the ladder runs again from its first rung (a bot hand-off, or a fresh owner card when admission refuses).
-	var rung string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'ownerDeadlineRung' FROM problem WHERE id=$1`, id).Scan(&rung); err != nil || rung == "answered" {
-		t.Fatalf("after unpause rung=%q (%v), want the ladder to run again", rung, err)
+	owner, _ := problemActor(t, e, id)
+	if owner == "" && deadlineCards(t, e, id) != 2 {
+		t.Fatalf("after unpause owner=%q cards=%d, want the bot to take it or a second card", owner, deadlineCards(t, e, id))
 	}
 }

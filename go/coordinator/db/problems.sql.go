@@ -85,6 +85,31 @@ func (q *Queries) BotFailedSessions(ctx context.Context) ([]BotFailedSessionsRow
 	return items, nil
 }
 
+const botResumeMarks = `-- name: BotResumeMarks :many
+SELECT (id || '@' || coalesce(resumed_at::text, ''))::text FROM bot WHERE id = ANY($1::text[]) AND tombstoned_at IS NULL
+`
+
+// Each live bot with its last resume, so an unpause or a new bot reads as a changed actor.
+func (q *Queries) BotResumeMarks(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, botResumeMarks, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var column_1 string
+		if err := rows.Scan(&column_1); err != nil {
+			return nil, err
+		}
+		items = append(items, column_1)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const botRunRates = `-- name: BotRunRates :many
 WITH runs AS (
  SELECT e.bot_id, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
@@ -377,6 +402,19 @@ func (q *Queries) OpenPlacementDefectCauses(ctx context.Context) ([]OpenPlacemen
 		return nil, err
 	}
 	return items, nil
+}
+
+const problemAnsweredDeadline = `-- name: ProblemAnsweredDeadline :one
+SELECT coalesce((p.data->'answeredDeadline')::text, '')::text FROM problem p
+JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' WHERE p.id = $1
+`
+
+// The recorded snapshot of a Problem whose linked owner card is answered; empty when none was recorded yet.
+func (q *Queries) ProblemAnsweredDeadline(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, problemAnsweredDeadline, id)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const problemAssignDueOwner = `-- name: ProblemAssignDueOwner :execrows
@@ -745,8 +783,8 @@ func (q *Queries) ProblemMarkOwnerDeadline(ctx context.Context, arg ProblemMarkO
 const problemMissed = `-- name: ProblemMissed :exec
 UPDATE problem SET misses = $1, text = coalesce($2, text),
  data = CASE WHEN $3::jsonb IS NULL THEN data
-   ELSE (CASE WHEN state = 'open' THEN $3::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
-           || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung'))
+   ELSE (CASE WHEN state = 'open' THEN $3::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung', 'answeredDeadline']
+           || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung', 'answeredDeadline', data->'answeredDeadline'))
          ELSE $3::jsonb END)
      || CASE WHEN data ? 'criticalRiseSeq' AND NOT ($3::jsonb ? 'criticalRiseSeq')
           THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq') ELSE '{}'::jsonb END
@@ -754,8 +792,8 @@ UPDATE problem SET misses = $1, text = coalesce($2, text),
           THEN jsonb_build_object('readerMovedAt', data->'readerMovedAt') ELSE '{}'::jsonb END
    END
 WHERE id = $4 AND (misses <> $1 OR text <> $2::text
- OR CASE WHEN state = 'open' THEN data - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
-           <> $3::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+ OR CASE WHEN state = 'open' THEN data - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung', 'answeredDeadline']
+           <> $3::jsonb - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung', 'answeredDeadline']
          ELSE data <> $3::jsonb END)
 `
 
@@ -847,7 +885,7 @@ UPDATE problem SET
          ELSE $7::jsonb
        END,
        '{criticalRiseSeq}', to_jsonb(coalesce((data->>'criticalRiseSeq')::int, 0) + 1), true)
-     - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
+     - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung', 'answeredDeadline']
    WHEN $6::bool AND phase <> 'snoozed' THEN data
    WHEN $7::jsonb IS NULL THEN data
    ELSE
@@ -861,8 +899,8 @@ UPDATE problem SET
          WHEN data ? $8::text
            THEN jsonb_set($7::jsonb, ARRAY[$8::text], data->$8::text)
          ELSE $7::jsonb END
-     ) - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung']
-     || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung'))
+     ) - ARRAY['ownerDeadlineAt', 'ownerDeadlineRung', 'answeredDeadline']
+     || jsonb_strip_nulls(jsonb_build_object('ownerDeadlineAt', data->'ownerDeadlineAt', 'ownerDeadlineRung', data->'ownerDeadlineRung', 'answeredDeadline', data->'answeredDeadline'))
      || CASE WHEN data ? 'criticalRiseSeq' AND NOT ($7::jsonb ? 'criticalRiseSeq')
        THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq')
        ELSE '{}'::jsonb END
@@ -1327,6 +1365,21 @@ type ProblemRunEditDiagnosticParams struct {
 
 func (q *Queries) ProblemRunEditDiagnostic(ctx context.Context, arg ProblemRunEditDiagnosticParams) error {
 	_, err := q.db.Exec(ctx, problemRunEditDiagnostic, arg.Text, arg.Classification, arg.Cause)
+	return err
+}
+
+const problemSetAnsweredDeadline = `-- name: ProblemSetAnsweredDeadline :exec
+UPDATE problem SET data = data || jsonb_build_object('answeredDeadline', $1::jsonb) WHERE id = $2
+`
+
+type ProblemSetAnsweredDeadlineParams struct {
+	Snapshot []byte
+	ID       string
+}
+
+// Records what the owner's answer to the deadline card was given on (T-FLT-1222).
+func (q *Queries) ProblemSetAnsweredDeadline(ctx context.Context, arg ProblemSetAnsweredDeadlineParams) error {
+	_, err := q.db.Exec(ctx, problemSetAnsweredDeadline, arg.Snapshot, arg.ID)
 	return err
 }
 
