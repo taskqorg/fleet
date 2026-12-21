@@ -163,7 +163,20 @@ func (a *App) prefetchExternalForge(q *Request, name string, b json.RawMessage) 
 		if err != nil {
 			return err
 		}
+		// Authority and the task's own publication come first: a viewer, or a request naming another change, reads nothing.
+		if !mayOperatePausedResult(sub, t) || !maySettleDeliveredResult(sub, t, false) {
+			return nil
+		}
+		pub, err := sub.db().TaskLatestPublishedPR(sub.ctx(), t.ID)
+		if err != nil {
+			return nil
+		}
 		project = deref(t.ProjectID)
+		defer func() {
+			if c != nil && (!strings.EqualFold(c.Repo, pub.Repo) || c.Number != pub.Number) {
+				c = nil
+			}
+		}()
 		if name == "task_accept" {
 			if offer, ok := deliveredTaskResultOf(t); ok {
 				c = offer.PausedExternal
@@ -182,7 +195,24 @@ func (a *App) prefetchExternalForge(q *Request, name string, b json.RawMessage) 
 		args["owner"], args["repo"] = owner, repo
 		ctx, cancel := context.WithTimeout(q.ctx(), 20*time.Second)
 		defer cancel()
-		body, err := githubReadKeyed(ctx, a, project, tool, args)
+		// The read runs on its own goroutine: some steps (the token snapshot) ignore the deadline, the wait does not.
+		type result struct {
+			body []byte
+			err  error
+		}
+		done := make(chan result, 1)
+		go func() {
+			body, err := githubReadKeyed(ctx, a, project, tool, args)
+			done <- result{body, err}
+		}()
+		var body []byte
+		var err error
+		select {
+		case r := <-done:
+			body, err = r.body, r.err
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
 		out[externalForgeKey(tool, args)] = externalForgeReply{body, err}
 		if err != nil {
 			return nil
