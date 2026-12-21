@@ -247,7 +247,7 @@ SELECT id FROM telegram_work WHERE id = $1 FOR UPDATE;
 -- Where a work item's conversation stands: its newest run, its open questions and its recent runs (for delivery).
 SELECT coalesce((SELECT e.state::text FROM execution e WHERE e.session_id = @session_id ORDER BY e.seq DESC LIMIT 1), '')::text AS run_state,
   (SELECT coalesce(e.ended_at, e.started_at, e.updated_at) FROM execution e WHERE e.session_id = @session_id ORDER BY e.seq DESC LIMIT 1)::timestamptz AS run_at,
-  (SELECT count(*) FROM question q WHERE q.session_id = @session_id AND q.state = 'open')::bigint AS open_questions,
+  (SELECT count(*) FROM question q WHERE q.session_id = @session_id AND q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data))::bigint AS open_questions,
   coalesce((SELECT array_agg(r.id ORDER BY r.seq DESC) FROM (SELECT e.id, e.seq FROM execution e WHERE e.session_id = @session_id ORDER BY e.seq DESC LIMIT 20) r), '{}')::text[] AS execution_ids;
 
 -- name: TelegramWorkActive :many
@@ -368,7 +368,7 @@ CROSS JOIN LATERAL (VALUES (coalesce(
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || ':action-context'))) upgrade(action_context_due)
 WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::text IS NOT NULL)
   AND q.tombstoned_at IS NULL
-  AND (q.state<>'open' OR (q.class IN ('owner_action', 'owner_decision') AND NOT task_recovery_offer_retired(q.id)))
+  AND (q.state<>'open' OR (question_subject_live(q.id, q.task_id, q.data) AND q.class IN ('owner_action', 'owner_decision') AND NOT task_recovery_offer_retired(q.id)))
   AND (NOT sqlc.arg(stalls_only)::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
   AND (

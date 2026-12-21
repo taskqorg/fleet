@@ -460,7 +460,7 @@ SELECT s.id, q.open_questions, q.waiting_since,
 FROM session s
 CROSS JOIN LATERAL (
  SELECT count(*)::bigint AS open_questions, min(q.asked_at)::timestamptz AS waiting_since
- FROM question q WHERE q.session_id = s.id AND q.project_id IS NOT DISTINCT FROM s.project_id AND q.state = 'open'
+ FROM question q WHERE q.session_id = s.id AND q.project_id IS NOT DISTINCT FROM s.project_id AND q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data)
    AND (NOT $1::boolean OR q.kind <> 'secret')
 ) q
 WHERE s.id = ANY($2::text[])

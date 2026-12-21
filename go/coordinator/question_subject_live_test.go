@@ -24,6 +24,12 @@ func TestOpenQuestionsFollowTaskAndProblemState(t *testing.T) {
 			VALUES ($1,'operator_decision','open','Invented?','desiign','owner_decision','{}')`, "ql-q-p"+p.id)
 		lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE id=$1`, "ql-p-"+p.id, "ql-q-p"+p.id)
 	}
+	// A card with no task_id whose open problem points at a completed task is hidden too.
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,project_id,text,data,state,phase,note,work,count,misses,quiet_wakes,reopened,opened_at,seen_at,phase_at)
+		VALUES ('ql-p-task','ql:task','test','r','desiign','Invented','{"taskId":"ql-t-completed"}','open','new','','',1,0,0,0,now(),now(),now())`)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,class,data)
+		VALUES ('ql-q-ptask','operator_decision','open','Invented?','desiign','owner_decision','{}')`)
+	lifecycleSQL(t, e, `UPDATE problem SET question_id='ql-q-ptask' WHERE id='ql-p-task'`)
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,class,data)
 		VALUES ('ql-q-free','operator_decision','open','Invented?','desiign','owner_decision','{}')`)
 
@@ -37,7 +43,7 @@ func TestOpenQuestionsFollowTaskAndProblemState(t *testing.T) {
 	}
 	for id, want := range map[string]bool{
 		"ql-q-completed": false, "ql-q-cancelled": false, "ql-q-failed": false, "ql-q-in_progress": true,
-		"ql-q-pclosed": false, "ql-q-popen": true, "ql-q-free": true,
+		"ql-q-pclosed": false, "ql-q-popen": true, "ql-q-free": true, "ql-q-ptask": false,
 	} {
 		if got[id] != want {
 			t.Errorf("question %s shown=%v, want %v", id, got[id], want)

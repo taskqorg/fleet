@@ -1408,7 +1408,7 @@ BEGIN
  FOREACH sid IN ARRAY ARRAY[CASE WHEN TG_OP <> 'INSERT' THEN OLD.session_id END, CASE WHEN TG_OP <> 'DELETE' THEN NEW.session_id END] LOOP
   IF sid IS NOT NULL THEN
    INSERT INTO session_summary (session_id) SELECT sid WHERE EXISTS (SELECT 1 FROM session WHERE id = sid) ON CONFLICT (session_id) DO NOTHING;
-   UPDATE session_summary SET open_questions = (SELECT count(*) FROM question q WHERE q.session_id = sid AND q.state = 'open') WHERE session_id = sid;
+   UPDATE session_summary SET open_questions = (SELECT count(*) FROM question q WHERE q.session_id = sid AND q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data)) WHERE session_id = sid;
   END IF;
  END LOOP;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
@@ -2003,11 +2003,13 @@ $function$;
 CREATE OR REPLACE FUNCTION public.question_subject_live(qid text, qtask text, qdata jsonb)
  RETURNS boolean
  LANGUAGE sql
- STABLE
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
 AS $function$
- SELECT (qtask IS NULL OR qdata ? 'taskFailureTriage'
-   OR NOT EXISTS (SELECT 1 FROM task t WHERE t.id = qtask AND t.state IN ('completed', 'cancelled', 'failed')))
-  AND NOT EXISTS (SELECT 1 FROM problem p WHERE (p.question_id = qid OR p.id = qdata->>'problemId') AND p.state <> 'open')
+ SELECT NOT EXISTS (SELECT 1 FROM problem p WHERE (p.question_id = qid OR p.id = qdata->>'problemId') AND p.state <> 'open')
+  AND (qdata ? 'taskFailureTriage' OR NOT EXISTS (
+   SELECT 1 FROM task t WHERE t.state IN ('completed', 'cancelled', 'failed')
+    AND (t.id = qtask OR t.id IN (SELECT p.data->>'taskId' FROM problem p WHERE p.question_id = qid OR p.id = qdata->>'problemId'))))
 $function$;
 
 CREATE OR REPLACE FUNCTION public.resource_align_totals_owner()
