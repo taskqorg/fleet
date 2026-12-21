@@ -1211,8 +1211,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			scopedReviewCheckout = startRepo != "" && liveSess.ReviewHead != "" && liveSess.ReviewRecovery == nil
 			// A bound writer, or one startCommand binds now, starts only where the executor verifies its origin.
-			writerRequiresOrigin = writerRequiresOrigin || jsonGiven(liveSess.rest[taskWriterRepositoryField]) ||
-				liveSess.StartRepo == "" && startRepo != "" && taskWriterSession(liveSess, design)
+			writerRequiresOrigin = writerRequiresOrigin || writerVerifiesOrigin(q, deref(projectID), liveSess, design)
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.
@@ -3385,8 +3384,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			liveSession.rest[taskWriterRepositoryField] = s.rest[taskWriterRepositoryField]
 		}
 		// Every writer start of a project with repositories verifies the checkout origin, bound or not.
-		verify := d.VerifyCheckoutOrigin || jsonGiven(d.rest[taskWriterRepositoryField]) ||
-			writer && (jsonGiven(liveSession.rest[taskWriterRepositoryField]) || len(projectRepoSpecs(q, pid)) > 0)
+		verify := d.VerifyCheckoutOrigin || jsonGiven(d.rest[taskWriterRepositoryField]) || writerVerifiesOrigin(q, pid, liveSession, design)
 		if liveSession.ReviewHead != "" {
 			if liveSession.StartRepo != "" && liveSession.ReviewRecovery == nil {
 				if err := restrictReviewCheckout(q, pid, host, p, liveSession.StartRepo); err != nil {

@@ -193,3 +193,11 @@ func pinRepoSettings(settings *runSettings, pin string, unlabelled bool) bool {
 	}
 	return false
 }
+
+// writerVerifiesOrigin: whether a writer start asks the executor to check the checkout origin: always for a bound
+// writer, and for any task writer of a project with repositories (bound or not). Placement and start both read this,
+// so a host without the capability is never assigned a start that sets the flag.
+func writerVerifiesOrigin(q *Request, projectID string, s dispatchSession, design bool) bool {
+	return taskWriterSession(s, design) &&
+		(jsonGiven(s.rest[taskWriterRepositoryField]) || len(projectRepoSpecs(q, projectID)) > 0)
+}
