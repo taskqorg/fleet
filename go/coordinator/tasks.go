@@ -3628,7 +3628,7 @@ func init() {
 			}
 		}
 		siteTarget := r.SiteTargetId
-		if siteTarget == nil && r.CompletionRequirements != nil {
+		if siteTarget == nil && r.CompletionRequirements != nil && nestedSiteTargetGiven(q.body) { // an absent or null nested field decodes to "" and must not clear
 			siteTarget = &r.CompletionRequirements.SiteTargetId
 		}
 		if siteTarget != nil {
@@ -4556,4 +4556,14 @@ func (x holdOp) reason(r *contract.TaskHoldRequest) string {
 		return deref(r.Reason)
 	}
 	return ""
+}
+
+// nestedSiteTargetGiven: completionRequirements.siteTargetId is present as a string, so "" is an explicit clear.
+func nestedSiteTargetGiven(body []byte) bool {
+	var m struct {
+		C struct {
+			S *string `json:"siteTargetId"`
+		} `json:"completionRequirements"`
+	}
+	return json.Unmarshal(body, &m) == nil && m.C.S != nil
 }

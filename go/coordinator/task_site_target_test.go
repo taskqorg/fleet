@@ -180,6 +180,13 @@ func TestTaskSiteTarget(t *testing.T) {
 	if got := sessionTarget(); got != "" {
 		t.Errorf("session after clear: %q", got)
 	}
+	// An omitted nested field is not an explicit clear.
+	e.opInto(t, "task_update", doc{"taskId": task.Id, "siteTargetId": "agents-admin"}, owner, &task)
+	var kept contract.TaskDetail
+	e.opInto(t, "task_update", doc{"taskId": task.Id, "completionRequirements": doc{}}, owner, &kept)
+	if deref(kept.SiteTargetId) != "agents-admin" {
+		t.Errorf("empty completionRequirements cleared the target: %q", deref(kept.SiteTargetId))
+	}
 }
 
 // A settings-only revision that adds a second eligible target must not move a run that took the default
