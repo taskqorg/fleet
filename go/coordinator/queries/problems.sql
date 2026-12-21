@@ -890,3 +890,45 @@ WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL;
 SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
 ORDER BY b.id;
+
+-- name: ProblemsOpenOfWork :many
+-- The open problems linked to a task named by id or code (problem.work names either), oldest first: the brief, the
+-- retirement check and the start fence of Fleet's own reader-watch tasks. The link predicate is the one ProblemTasksIdle uses.
+SELECT p.id, p.seq, p.text, p.project_id FROM problem p
+JOIN task t ON t.id = @work::text OR t.code = @work::text
+WHERE p.state = 'open' AND p.work IN (t.id, coalesce(t.code, t.id)) ORDER BY p.seq;
+
+-- name: TaskProblemBriefSet :one
+-- Rewrites the brief of a task Fleet created for problems (created_by 'fleet', Reader watch), only while it is open.
+UPDATE task SET expected_outcome = @outcome::text
+WHERE (code = @code::text OR id = @code::text) AND created_by = 'fleet' AND tombstoned_at IS NULL
+  AND title LIKE 'Reader watch:%'
+  AND state NOT IN ('completed','cancelled','failed')
+RETURNING id;
+
+-- name: ProblemTasksIdle :many
+-- Fleet's reader-watch tasks with no open Problem linked that retirement may cancel (the ProblemTaskRetirable
+-- predicate): the sweep for tasks whose last close wake retired nothing. Tasks that were worked are left to their
+-- lifecycle, so they never fill the cohort.
+SELECT t.id FROM task t
+WHERE t.created_by = 'fleet' AND t.tombstoned_at IS NULL AND t.title LIKE 'Reader watch:%'
+  AND (t.state = 'queued' OR (t.state = 'paused' AND coalesce(t.state_before_pause, 'queued') IN ('queued','paused')))
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = t.id
+    AND (e.started_at IS NOT NULL OR e.state IN ('running','waiting','succeeded')))
+  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state = 'open' AND p.work IN (t.id, coalesce(t.code, t.id)))
+ORDER BY t.seq LIMIT @lim::int;
+
+-- name: ProblemTaskRetirable :one
+-- The task has not been worked: queued, or paused from queued, and no run of it ever started (none running, waiting
+-- for CI or artifacts, or with a result). Only such a task is retired or refused a start when its problems close;
+-- a worked task may hold a delivery or a result awaiting acceptance and settles through its normal lifecycle.
+SELECT ((t.state = 'queued' OR (t.state = 'paused' AND coalesce(t.state_before_pause, 'queued') IN ('queued','paused')))
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = t.id
+    AND (e.started_at IS NOT NULL OR e.state IN ('running','waiting','succeeded'))))::bool AS retirable
+FROM task t WHERE t.id = @id::text;
+
+-- name: TaskByRef :one
+-- The task a problem's work names, by id or code, tombstoned included (the caller shows deleted rows): reader-watch
+-- links a problem again only when its work names a tombstoned task or a closed reader-watch task.
+SELECT id, state, coalesce(created_by, '')::text AS created_by, title, (tombstoned_at IS NOT NULL)::bool AS tombstoned
+FROM task WHERE id = @ref::text OR code = @ref::text ORDER BY (id = @ref::text) DESC LIMIT 1;

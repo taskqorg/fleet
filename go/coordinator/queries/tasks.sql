@@ -635,7 +635,7 @@ SELECT id, coalesce(code, id)::text AS code FROM task
 WHERE project_id = @project_id::text AND tombstoned_at IS NULL
   AND state = 'paused' AND pause_reason = 'held' AND held_by IS NOT NULL
   AND normalized_title = lower(btrim(regexp_replace(@title::text, '[[:space:]]+', ' ', 'g')))
-ORDER BY created_at, seq LIMIT 1;
+ORDER BY created_at, seq LIMIT 1 FOR UPDATE;
 
 -- name: TaskInsert :exec
 -- A new task, queued, or with held paused before its first queue (fleet-pm-agent.md §4).

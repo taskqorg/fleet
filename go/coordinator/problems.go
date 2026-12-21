@@ -432,6 +432,14 @@ func problemsCloseIDsWithNote(q *Request, ids []string, reason, note string) err
 	if err != nil {
 		return err
 	}
+	if txHasLock(q.tx, DISPATCH) {
+		// The close already holds the dispatch fence: retire in the same transaction so no queued run starts in between.
+		for _, id := range closed {
+			if err := retireProblemTask(q, id); err != nil {
+				return err
+			}
+		}
+	}
 	if err := wakeFixedProblems(q, closed); err != nil {
 		return err
 	}
@@ -720,7 +728,8 @@ func init() {
 		interval := envMs("FLEET_PROBLEMS_WATCH_TICK_MS", 60_000)
 		every(ctx, "problems-watch", interval, func(ctx context.Context) error {
 			watchErr := a.store.Write(ctx, nil, []string{"problems:watch"}, problemsWatch)
-			return errors.Join(watchErr, assignDueProblemOwners(ctx, a, time.Now()), a.reconcileProjectSiteProblems(ctx))
+			return errors.Join(watchErr, assignDueProblemOwners(ctx, a, time.Now()), a.reconcileProjectSiteProblems(ctx),
+				retireIdleProblemTasks(ctx, a))
 		})
 		every(ctx, "accepted-review-problems", interval, func(ctx context.Context) error {
 			return reconcileAcceptedReviewProblems(ctx, a, taskWakeCohort)
