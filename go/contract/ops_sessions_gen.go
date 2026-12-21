@@ -205,6 +205,7 @@ type Change struct {
 	SessionId     *string    `json:"sessionId"`
 	SettingTarget *string    `json:"settingTarget,omitempty"`
 	TaskId        *string    `json:"taskId"`
+	TaskState     *string    `json:"taskState,omitempty"`
 	Touches       []string   `json:"touches"`
 }
 

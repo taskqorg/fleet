@@ -722,3 +722,7 @@ DELETE FROM telegram_menu_missing m WHERE m.bot_id = $1 AND EXISTS (
   WHERE u.menu_bot_id = m.bot_id AND u.chat_id = m.chat_id
     AND u.menu_evidence_before > m.rejected_at AND u.received_at > m.rejected_at
 );
+
+-- name: TelegramQuestionSubjectLive :one
+-- Whether a queued question card's task and problem are still live (question_subject_live, the Questions list predicate).
+SELECT coalesce((SELECT question_subject_live(q.id, q.task_id, q.data) FROM question q WHERE q.id = $1), true)::boolean AS live;

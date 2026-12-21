@@ -955,7 +955,7 @@ SELECT bt.bot_id, br.name AS bot_name, bt.task_id, bt.project_id, bt.session_id,
        t.code AS task_code, t.title,
        t.state::text AS state, t.wait_reason, t.pause_reason, t.priority,
        t.accepted_at, t.accepted_by, t.updated_at,
-       v.open_questions, v.execution_count, v.executions_by_state
+       (SELECT coalesce(jsonb_agg(a.e ORDER BY a.o), '[]') FROM jsonb_array_elements(v.open_questions) WITH ORDINALITY a(e, o) JOIN question lq ON lq.id = a.e->>'id' WHERE question_subject_live(lq.id, lq.task_id, lq.data))::jsonb AS open_questions, v.execution_count, v.executions_by_state
 FROM bot_task bt
 JOIN bot b ON b.id = bt.bot_id AND b.tombstoned_at IS NULL
 JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision

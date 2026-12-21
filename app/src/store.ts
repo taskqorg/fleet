@@ -702,7 +702,12 @@ export function touchedBy(c: Change, name: OpName, request: unknown): boolean {
   if (name === 'task_get' && c.kind === 'delivery' && !c.taskId) return true;
   if (name === 'questions_list' && c.kind !== 'question') {
     const task = c.kind === 'task' ? c.id : c.taskId;
-    return typeof r.questionId === 'string' && typeof r.taskId === 'string' && task === r.taskId;
+    if (typeof r.questionId === 'string') return typeof r.taskId === 'string' && task === r.taskId;
+    // An open question shows only while its task and problem are live (T-FLT-1223): a task's state move or a problem
+    // change can add or remove rows of a list of open questions without a question write.
+    if (r.state !== undefined && r.state !== 'open') return false;
+    if (c.kind === 'problem') return true;
+    return c.kind === 'task' && !!c.taskState && (typeof r.taskId !== 'string' || task === r.taskId);
   }
   if (name === 'session_view' && (c.kind === 'artifact' || c.kind === 'task')) {
     const task = c.kind === 'task' ? c.id : c.taskId;

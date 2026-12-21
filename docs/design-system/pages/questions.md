@@ -4,7 +4,9 @@
 
 **Queue.** The project focus scopes open questions for people, including questions with no session and questions outside the visible Conversations window. Problems retain their own workspace. Search and Asked order are in the URL. The idle pane summarizes the queue scope.
 
-Open terminal failure triage decisions appear in Questions and count toward its badge under the same project scope. The detail uses the existing Retry and Acknowledge actions when the current person is authorized to triage the failure.
+An open question shows only while its subject is live: its task (the question's task, its work-stall key's task or its Problem's task) is not completed, cancelled or failed, and its Problem is open. A question with neither keeps showing. Every list and count of open questions (Questions and its badge, Home, Needs you, task, conversation and project counts, task detail, the daily summary and Telegram cards) reads the one predicate `question_subject_live`, whatever the reader's project scope; nothing is withdrawn. An open list rereads when a task changes state or a Problem changes (T-FLT-1223).
+
+Open terminal failure triage decisions appear in Questions and count toward its badge under the same project scope; they stay while their task is failed and hide once it is completed or cancelled. The detail uses the existing Retry and Acknowledge actions when the current person is authorized to triage the failure.
 
 **Detail.** A named question resolves in the actor’s scope and reads independently by question ID. A direct link can show an open, read-only, answered or withdrawn question. It uses the shared [decision block](../controls/decision-block.md) and opens the related task or conversation when one exists. A refusal hides the record. Unavailable reads offer retry when supported. A stale authorized read keeps its freshness marker.
 

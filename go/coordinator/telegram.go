@@ -1543,6 +1543,17 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 			return err
 		}
 	}
+	// A queued room or /needs card whose task ended or whose problem closed is no longer in Questions: drop it before
+	// it is sent (T-FLT-1223). An attempt already in flight is settled below instead.
+	if o.Kind == "text" && (strings.HasPrefix(o.ID, "q:") || strings.HasPrefix(o.ID, "qn:")) && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
+		live, err := q.db().TelegramQuestionSubjectLive(q.ctx(), questionID)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+		}
+	}
 	if o.Kind == "text" && strings.HasPrefix(o.ID, "q:") {
 		restricted, allowed, err := telegramRoomQuestionSendAllowed(q, questionID, deref(o.WorkID), now)
 		if err != nil {

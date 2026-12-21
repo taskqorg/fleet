@@ -1498,7 +1498,7 @@ func (q *Queries) TaskLatestSucceededReportSummary(ctx context.Context, taskID *
 }
 
 const taskList = `-- name: TaskList :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.not_before, t.requirement_rows, t.repository_id,v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, t.hold_reason, t.not_before, t.requirement_rows, t.repository_id,v.execution_count,v.executions_by_state,(SELECT coalesce(jsonb_agg(a.e ORDER BY a.o), '[]') FROM jsonb_array_elements(v.open_questions) WITH ORDINALITY a(e, o) JOIN question lq ON lq.id = a.e->>'id' WHERE question_subject_live(lq.id, lq.task_id, lq.data))::jsonb AS open_questions FROM task t JOIN task_view v ON v.task_id=t.id
 WHERE ($1::text IS NULL OR t.project_id = $1)
  AND ($2::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END) = $2)
 ORDER BY t.seq
@@ -2738,7 +2738,7 @@ func (q *Queries) TaskUpdateFields(ctx context.Context, arg TaskUpdateFieldsPara
 }
 
 const taskView = `-- name: TaskView :one
-SELECT execution_count,executions_by_state,latest_result,open_questions FROM task_view WHERE task_id=$1
+SELECT v.execution_count,v.executions_by_state,v.latest_result,(SELECT coalesce(jsonb_agg(a.e ORDER BY a.o), '[]') FROM jsonb_array_elements(v.open_questions) WITH ORDINALITY a(e, o) JOIN question lq ON lq.id = a.e->>'id' WHERE question_subject_live(lq.id, lq.task_id, lq.data))::jsonb AS open_questions FROM task_view v WHERE v.task_id=$1
 `
 
 type TaskViewRow struct {
@@ -2748,6 +2748,7 @@ type TaskViewRow struct {
 	OpenQuestions     []byte
 }
 
+// open_questions keeps only questions whose task and problem are live (question_subject_live), as the Questions list.
 func (q *Queries) TaskView(ctx context.Context, taskID *string) (TaskViewRow, error) {
 	row := q.db.QueryRow(ctx, taskView, taskID)
 	var i TaskViewRow
