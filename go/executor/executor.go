@@ -560,19 +560,20 @@ var journalReadTimeout = 3 * time.Second
 
 // sweepOffPoll is the low-disk sweep. It queries the journal writer, so it never runs inside the poll that reports the
 // pressure: one sweep at a time, on its own goroutine.
-func (e *executor) sweepOffPoll() {
+func (e *executor) sweepOffPoll(gen int64) {
 	errtrack.Go("disk.sweep", func() {
 		for !e.sweeping.CompareAndSwap(false, true) { // another sweep runs: wait for it, the episode needs its own
-			if !urgentEpisode.Load() {
+			urgentMu.Lock()
+			current := gen == urgentGen
+			urgentMu.Unlock()
+			if !current {
 				return
 			}
 			time.Sleep(time.Second)
 		}
 		defer e.sweeping.Store(false)
 		e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", nil).record("disk-pressure")
-		if urgentEpisode.Load() {
-			urgentSweepAt.Store(time.Now().UnixMilli())
-		}
+		finishUrgentSweep(gen)
 	})
 }
 

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -100,26 +101,51 @@ func parseWindowsVolume(output string) (*float64, *float64) {
 	return new(float64(free)), new(float64(total))
 }
 
-// urgentSweepAt is when the urgent sweep finished in the current low-space episode (Unix ms), 0 outside one or while it
-// runs. The heartbeat carries it so the coordinator opens a disk problem only when the sweep did not restore the reserve.
+// The urgent sweep's evidence for the heartbeat. urgentGen names the low-space episode: a sweep records its completion
+// only if the episode it started in is still current, under urgentMu with the clear. urgentSweepAt is the completion
+// time (Unix ms), 0 outside an episode or while the sweep runs; the heartbeat loads it before it reads the volume, so a
+// marked reading was taken after the sweep.
 var (
+	urgentMu      sync.Mutex
+	urgentGen     int64
 	urgentSweepAt atomic.Int64
-	urgentEpisode atomic.Bool
 )
+
+// startUrgentEpisode opens a new episode and returns its generation.
+func startUrgentEpisode() int64 {
+	urgentMu.Lock()
+	defer urgentMu.Unlock()
+	urgentGen++
+	urgentSweepAt.Store(0)
+	return urgentGen
+}
+
+func endUrgentEpisode() {
+	urgentMu.Lock()
+	defer urgentMu.Unlock()
+	urgentGen++
+	urgentSweepAt.Store(0)
+}
+
+func finishUrgentSweep(gen int64) {
+	urgentMu.Lock()
+	defer urgentMu.Unlock()
+	if gen == urgentGen {
+		urgentSweepAt.Store(time.Now().UnixMilli())
+	}
+}
 
 // Perform one urgent pass when free space falls below twice the refusal floor (before placement refuses); the hourly
 // pass continues as usual if the disk remains low. A failed read leaves pressure unknown.
-func (e *executor) placementDisk(read func() (*float64, *float64), sweep func()) (*float64, *float64) {
+func (e *executor) placementDisk(read func() (*float64, *float64), sweep func(gen int64)) (*float64, *float64) {
 	free, total := read()
 	if contract.HostDiskReclaim(free, total) && !e.diskPressured {
-		urgentEpisode.Store(true)
-		sweep()
+		sweep(startUrgentEpisode())
 		free, total = read()
 	}
 	e.diskPressured = contract.HostDiskReclaim(free, total)
 	if !e.diskPressured {
-		urgentEpisode.Store(false)
-		urgentSweepAt.Store(0)
+		endUrgentEpisode()
 	}
 	return free, total
 }

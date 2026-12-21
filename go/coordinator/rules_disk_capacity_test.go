@@ -68,7 +68,7 @@ func TestDiskCapacityForecastIsTimeToRefusal(t *testing.T) {
 	if r.TotalBytes == nil || *r.TotalBytes != 500*GB || *r.RefusalFloorBytes != 30*GB {
 		t.Fatalf("total/floor = %v/%v", r.TotalBytes, r.RefusalFloorBytes)
 	}
-	if r.Warning == nil || *r.Warning != contract.HostDiskCapacityLevelWarning || len(findings) != 1 {
+	if r.Warning == nil || *r.Warning != contract.HostDiskCapacityLevelWarning || len(findings) != 0 {
 		t.Fatalf("warning = %v findings = %v", r.Warning, findings)
 	}
 }
@@ -101,5 +101,16 @@ func TestHoldDiskProblemWhenFloorUnknown(t *testing.T) {
 	r := contract.HostDiskCapacity{BurnBytesPerHour: ptr(1.0), FreeBytes: 25 * GB}
 	if holdDiskCapacityProblem("problem:host:h:disk-capacity", map[string]bool{"h": true}, map[string]contract.HostDiskCapacity{"h": r}) == nil {
 		t.Fatal("an open problem must not clear while the floor is unknown")
+	}
+}
+
+func TestHoldDiskProblemWhileSweepPending(t *testing.T) {
+	total := 500 * GB
+	for free, hold := range map[float64]bool{40 * GB: true, 150 * GB: false} {
+		r := contract.HostDiskCapacity{BurnBytesPerHour: ptr(1.0), FreeBytes: free, TotalBytes: &total, RefusalFloorBytes: ptr(30 * GB)}
+		got := holdDiskCapacityProblem("problem:host:h:disk-capacity", map[string]bool{"h": true}, map[string]contract.HostDiskCapacity{"h": r})
+		if (got != nil) != hold {
+			t.Fatalf("free %v: hold = %v, want %v", free, got != nil, hold)
+		}
 	}
 }

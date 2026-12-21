@@ -145,8 +145,10 @@ func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHea
 	case *level == contract.HostDiskCapacityLevelFailure:
 		title = "Disk space critical"
 	}
-	if current.Swept == 0 {
-		return contract.Finding{}, false // the executor's urgent sweep has not finished: self-healing may still restore the reserve
+	if diskLevel(current.Free, r.TotalBytes) == nil || current.Swept == 0 {
+		// A forecast alone escalates a low reserve and never opens a Problem; until the executor's urgent sweep has
+		// finished, self-healing may still restore the reserve.
+		return contract.Finding{}, false
 	}
 	f := contract.Finding{Rule: diskCapacityRule, Subject: current.HostID, HostId: ptr(current.HostID),
 		Cause: "problem:host:" + current.HostID + ":" + diskCapacityRule, Value: current.Free, Exemplars: []string{current.TraceID}}
@@ -179,13 +181,17 @@ func holdDiskCapacityProblem(cause string, active map[string]bool, readings map[
 		return nil
 	}
 	r, found := readings[host]
-	if found && !r.Stale && r.BurnBytesPerHour != nil && r.RefusalFloorBytes != nil {
-		return nil
+	low := found && diskLevel(r.FreeBytes, r.TotalBytes) != nil
+	if found && !r.Stale && r.BurnBytesPerHour != nil && r.RefusalFloorBytes != nil && !low {
+		return nil // clean: the reserve is above the warning line
 	}
 	data := ruleProblemData{HostID: &host}
 	text := fmt.Sprintf("Disk capacity on %s. Current free space and forecast are unavailable.", host)
 	if found && !r.Stale {
 		text = fmt.Sprintf("Disk capacity on %s. The Fleet data volume has %.3g GB available. Forecast unavailable.", host, r.FreeBytes/1e9)
+		if low {
+			text = fmt.Sprintf("Disk capacity on %s. The Fleet data volume has %.3g GB available and is still low; waiting for the urgent sweep's result.", host, r.FreeBytes/1e9)
+		}
 		data.Value = &r.FreeBytes
 		data.Exemplars = []string{deref(r.TraceId)}
 	}

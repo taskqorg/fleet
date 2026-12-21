@@ -174,8 +174,11 @@ func (b *sessionDiskBuckets) add(path string, size int64, dir bool) {
 
 // measureData: the executor's own data directory and releases root, added to a disk reading.
 func measureData(d *contract.HostDisk, root string, tmpOwned bool, roots ...string) {
-	sameVolume := true // "other" needs every measured root on the data volume
+	sameVolume := platform() != string(contract.PlatformWin32) // "other" needs every measured root on the data volume, and no WSL guest/host split
 	f := func(v int64) *float64 { x := float64(v); return &x }
+	for _, n := range []string{"run-tmp", "go-cache", "candidates", "spool", "spans"} {
+		sameVolume = sameVolume && onVolume(root, filepath.Join(root, n)) // a mount inside the data root splits the volume
+	}
 	d.RunTmp = f(treeSize(filepath.Join(root, "run-tmp")))
 	cache := filepath.Join(root, "go-cache")
 	if n, complete := measureTree(cache); complete {
