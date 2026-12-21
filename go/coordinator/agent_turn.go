@@ -907,7 +907,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	if source == "trigger" || source == "wake" || source == "transition" {
 		sender = "Fleet"
 	}
-	var botForHome *botFull
+	var botForHome *botExecutionContext
 	if s.BotID != "" && source == "" {
 		source = "web"
 		if q.agent != "" || q.caller != nil || (q.person != nil && (q.person.machine() || isManagedMachinePrincipal(q.person))) {
@@ -967,7 +967,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		var wait *botPermissionWait
 		switch {
 		case err == nil:
-			botForHome = &b
+			botForHome = b
 		case errors.As(err, &wait):
 			startNow, queueReason = false, wait.Error()
 		default:
@@ -1000,7 +1000,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		if botForHome != nil {
 			extra = struct {
 				BotContext *botExecutionContext `json:"botContext,omitempty"`
-			}{botContextOf(botForHome, "")}
+			}{botForHome}
 		}
 		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: sender == "Fleet" && strings.HasPrefix(requestID, "reply:"), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, AuthoritySender: authoritySender, SenderProject: senderProject})
 		switch {
@@ -1341,7 +1341,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				turn = append(turn, j)
 			}
 		}
-		var promotedBot *botFull
+		var promotedBot *botExecutionContext
 		var isBotHome bool
 		enqueueCtx, es := obs.Start(q.ctx(), "promote.enqueue", obs.KindInternal)
 		e, err := func() (agentExecution, error) {
@@ -1364,7 +1364,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				if err != nil {
 					return agentExecution{}, err
 				}
-				promotedBot = &b
+				promotedBot = b
 			} else if err := refreshProfile(q, &s); err != nil {
 				return agentExecution{}, err
 			}
@@ -1390,7 +1390,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			if promotedBot != nil {
 				extra = struct {
 					BotContext *botExecutionContext `json:"botContext,omitempty"`
-				}{botContextOf(promotedBot, "")}
+				}{promotedBot}
 			}
 			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
 			reply := false

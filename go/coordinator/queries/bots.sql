@@ -34,6 +34,15 @@ LEFT JOIN active_run ar ON true
 LEFT JOIN latest_run lr ON true
 WHERE b.id = $1;
 
+-- name: BotTurnInputs :one
+SELECT b.id, b.project_id, b.director, b.revision, b.memory_revision,
+       s.profile_id, s.name, s.purpose, s.instructions, s.soul, s.duty,
+       coalesce(m.memory, '')::text AS memory
+FROM bot b
+JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+LEFT JOIN bot_memory_revision m ON m.bot_id = b.id AND m.revision = b.memory_revision
+WHERE b.id = $1;
+
 -- name: BotAuthorityInputs :one
 SELECT b.director, b.project_id, s.profile_id
 FROM bot b
