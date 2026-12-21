@@ -258,7 +258,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&count); err != nil ||
-		count != 1 || !slices.Equal(options, []string{reviewReplanNarrow, reviewConvergenceCancel}) {
+		count != 1 || !slices.Equal(options, []string{reviewReplanNarrow, reviewReplanFinishOutside, reviewConvergenceCancel}) {
 		t.Fatalf("owner questions = %d, options %v, err %v", count, options, err)
 	}
 	code, response := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": questionID, "answer": reviewReplanNarrow}, e.ownerHeaders())
@@ -972,7 +972,7 @@ func TestReviewReplanPublishChoiceKeepsQuestionOpenOnMovedHead(t *testing.T) {
 		}
 		var options []string
 		if err := json.Unmarshal(row.Options, &options); err != nil ||
-			!slices.Equal(options, []string{reviewReplanNarrow, "Publish last passed head", reviewConvergenceCancel}) ||
+			!slices.Equal(options, []string{reviewReplanNarrow, reviewReplanFinishOutside, "Publish last passed head", reviewConvergenceCancel}) ||
 			!strings.Contains(row.Text, "Publishing the previous head is unavailable") {
 			t.Fatalf("the card must preserve its delivered button indices and explain the refusal: %v, %v", options, err)
 		}

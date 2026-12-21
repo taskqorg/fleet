@@ -218,13 +218,64 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 func hardHomeRefusal(cause string) bool {
 	code, _ := ClassifyCauseString(cause)
 	switch code {
-	case RefusalHostPathMissing, RefusalHostTool, RefusalHostCapabilityVersion,
+	case RefusalHostPathMissing, RefusalHostTool, RefusalHostCapabilityVersion, RefusalHostWorkspaceVersion, RefusalHostSubscriptionHarness, RefusalHostReviewHarness, RefusalHostDesignCheckout,
 		RefusalHostStartAccess, RefusalHostWorktreeReadOnly,
 		RefusalHostRoots, RefusalHostReviewCheckout, RefusalHostRequiredPlatform, RefusalHostAvoided:
 		return true
 	default:
 		return false
 	}
+}
+
+// staticRefusalLimit: how long a run waits while every candidate refuses for a static reason before it ends as blocked.
+const staticRefusalLimit = 15 * time.Minute
+
+// routeExcluded: the route is out by project placement or by the run's avoidHost, so it is not an eligible route.
+func routeExcluded(c *candidate) bool {
+	code, _ := ClassifyCauseString(c.Cause)
+	return code == RefusalPlacementOnlyHost || code == RefusalPlacementOnlySubscription || code == RefusalHostAvoided ||
+		code == RefusalPlacementHarness || code == RefusalHostHolder || code == RefusalHostTrust ||
+		code == RefusalSubscriptionNotTaken || code == RefusalDirectorSubscription ||
+		code == RefusalPlacementRequestedSubscription || code == RefusalHostRequested
+}
+
+// staticRefusal: there are eligible candidates and each one refuses for a reason no later pass can lift on its own.
+// Routes the project's placement excludes are not eligible and are not counted; an avoided host is a requested wait.
+func staticRefusal(cs []*candidate) bool {
+	eligible := 0
+	for _, c := range cs {
+		if routeExcluded(c) {
+			continue
+		}
+		// A missing tool (a browser, say) is installable or may exist on a host that is not registered yet: it waits.
+		if code, _ := ClassifyCauseString(c.Cause); c.Skipped == "" || !hardHomeRefusal(c.Cause) || code == RefusalHostTool {
+			return false
+		}
+		eligible++
+	}
+	return eligible > 0
+}
+
+// staticRefusalReason names each eligible host's refusal (not the excluded routes').
+func staticRefusalReason(cs []*candidate) string {
+	eligible := eligibleRoutes(cs)
+	if len(eligible) == 0 {
+		return ""
+	}
+	if detail := hostRefusalDetail(eligible); detail != "" {
+		return eligible[0].Skipped + detail
+	}
+	return eligible[0].Skipped
+}
+
+// eligibleRoutes: the candidates neither the project's placement nor the run's avoidHost excludes.
+func eligibleRoutes(cs []*candidate) []*candidate {
+	return slices.DeleteFunc(slices.Clone(cs), routeExcluded)
+}
+
+// staticRefusalExpired: the run has waited past staticRefusalLimit with every candidate refusing statically.
+func staticRefusalExpired(cs []*candidate, createdAtMs, nowMs int64) bool {
+	return createdAtMs > 0 && staticRefusal(cs) && nowMs-createdAtMs >= staticRefusalLimit.Milliseconds()
 }
 
 const hostRefusalSeparator = " · Host refusals: "

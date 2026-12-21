@@ -273,6 +273,17 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 UNION ALL
+-- An escalated replan whose decision question is no longer open can never be answered (T-FLT-1141).
+SELECT t.id, t.code, t.title, coalesce(p.seen_at,p.opened_at) AS stall_since,
+  'Review replan awaits an owner decision, but its question is not open'::text AS reason, 'review_replan'::text AS kind,
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 0 AS priority, NULL::timestamptz AS host_last_seen, ''::text AS host_name
+FROM problem p JOIN task t ON p.cause='review-nonconvergent:'||t.id
+WHERE p.data->>'escalated'='true' AND p.tombstoned_at IS NULL AND p.source='review-convergence'
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id=p.question_id AND q.state='open' AND q.tombstoned_at IS NULL)
+  AND t.tombstoned_at IS NULL
+  AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
+  AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
+UNION ALL
 SELECT t.id, t.code, t.title, x.since AS stall_since,
   coalesce(nullif(x.wait_reason,''),nullif(x.data->>'waitReason',''),'')::text AS reason,
   CASE WHEN x.host_offline THEN 'host_offline' ELSE x.state::text END AS kind, coalesce(x.host_id,'')::text AS host_id,
@@ -402,3 +413,12 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND (cardinality(@include::text[])=0 OR coalesce(t.project_id,'-')=ANY(@include::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY(@exclude::text[]))
 ORDER BY p.stall_since,t.id;
+
+-- name: ReviewReplanOrphanTasks :many
+-- Escalated replans whose decision question was withdrawn: the sweep wakes them so the task step ends the wait.
+SELECT t.id FROM problem p JOIN task t ON p.cause='review-nonconvergent:'||t.id
+WHERE p.data->>'escalated'='true' AND p.tombstoned_at IS NULL AND p.source='review-convergence'
+  AND p.question_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id=p.question_id AND q.state='open' AND q.tombstoned_at IS NULL)
+  AND t.tombstoned_at IS NULL
+ORDER BY t.id;

@@ -27,9 +27,11 @@ const (
 	// The option label of questions asked before the 2026-12-15 limit change; answering it grants the same rounds.
 	reviewConvergenceLegacyMoreRounds = "3 more rounds"
 	reviewConvergenceCancel           = "Cancel"
-	reviewConvergencePublishPrefix    = "Publish last passed head "
-	reviewConvergenceRefusalMessage   = "review not converging"
-	reviewConvergenceClosePrefix      = "review-convergence:close:"
+	// The owner keeps the whole expected outcome and finishes the work outside Fleet; Fleet names that owner.
+	reviewReplanFinishOutside       = "Keep the full outcome; finish outside Fleet"
+	reviewConvergencePublishPrefix  = "Publish last passed head "
+	reviewConvergenceRefusalMessage = "review not converging"
+	reviewConvergenceClosePrefix    = "review-convergence:close:"
 )
 
 type reviewConvergenceReportSlot struct {
@@ -140,7 +142,7 @@ func reviewConvergencePublishOption(head string) string {
 func reviewConvergenceOptions(rc reviewConvergenceData) []string {
 	opts := []string{reviewConvergenceNarrowScope, reviewConvergenceMoreRounds}
 	if rc.ReplanProblemID != "" {
-		opts = []string{reviewReplanNarrow}
+		opts = []string{reviewReplanNarrow, reviewReplanFinishOutside}
 	}
 	if publish := reviewConvergencePublishChoice(rc); publish != "" {
 		opts = append(opts, publish)

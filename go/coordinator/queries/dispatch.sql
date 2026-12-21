@@ -447,7 +447,7 @@ SELECT id FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='a
 SELECT e.id FROM execution e
 WHERE e.host_id IS NOT NULL AND e.state='preparing' AND e.kind='agent_run'
   AND EXISTS(SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.host_id=e.host_id AND c.kind='start'
-             AND c.handed_out=false AND c.status='pending')
+             AND c.handed_out=false AND c.status IN ('pending','stopped'))
 ORDER BY e.seq;
 
 -- name: DispLockOrphanedPreparing :one

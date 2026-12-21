@@ -285,6 +285,18 @@ func (q *Queries) QuestionOpenForCauseRedirect(ctx context.Context, arg Question
 	return i, err
 }
 
+const questionOpenLive = `-- name: QuestionOpenLive :one
+SELECT EXISTS (SELECT 1 FROM question WHERE id=$1 AND state='open' AND tombstoned_at IS NULL)
+`
+
+// The question can still be answered: open and not tombstoned.
+func (q *Queries) QuestionOpenLive(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, questionOpenLive, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const questionRestPut = `-- name: QuestionRestPut :exec
 UPDATE question SET data= $1, project_id=coalesce(project_id, $2) WHERE id= $3
 `
