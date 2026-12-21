@@ -77,7 +77,7 @@ type workerStartReply struct {
 
 type workerRecord struct {
 	Seq        uint64          `json:"seq"`
-	Kind       string          `json:"kind"` // "owned", "mcp_group", "native", "native_event", "fleet_event", "steer_result", "stopped"
+	Kind       string          `json:"kind"` // "owned", "mcp_group", "browser_call", "native", "native_event", "fleet_event", "steer_result", "stopped"
 	EventSeq   uint64          `json:"eventSeq,omitempty"`
 	ObservedAt int64           `json:"observedAt,omitempty"`
 	EventType  string          `json:"eventType,omitempty"`
@@ -86,6 +86,8 @@ type workerRecord struct {
 	Owned      map[int]string  `json:"owned,omitempty"`
 	Pid        int             `json:"pid,omitempty"`
 	Identity   string          `json:"identity,omitempty"`
+	Target     string          `json:"target,omitempty"` // "browser_call": the site target the run's browser used
+	Path       string          `json:"path,omitempty"`   // "browser_call": the target page it loaded successfully
 	CommandId  string          `json:"commandId,omitempty"`
 	Ok         bool            `json:"ok,omitempty"`
 }
@@ -504,6 +506,26 @@ func runWorker(args []string) error {
 			return err
 		}
 		mcp.browser = authority
+		if authority != nil && authority.Access.TargetId != nil {
+			target := *authority.Access.TargetId
+			var mu sync.Mutex
+			seen := map[string]bool{}
+			mcp.onBrowserCall = func(path string) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				if !validBrowserCallPath(path) {
+					return false
+				}
+				if seen[path] {
+					return true
+				}
+				if len(seen) >= maxVerifiedPaths || lw.emit(workerRecord{Kind: "browser_call", Target: target, Path: path}) != nil {
+					return false
+				}
+				seen[path] = true
+				return true
+			}
+		}
 		mcp.browserTools = spec.BrowserTools
 		defer func() {
 			_ = mcp.close()
@@ -1636,6 +1658,8 @@ func (e *executor) applyWorkerRecord(execution string, l *live, rec workerRecord
 			if _, err := e.ex.Exec("INSERT OR IGNORE INTO mcp_groups(execution,pid,identity) VALUES(?,?,?)", execution, rec.Pid, rec.Identity); err != nil {
 				return err
 			}
+		case "browser_call":
+			e.recordSiteCall(execution, rec.Target, rec.Path)
 		case "native":
 			sid, err := workOf(l.command)
 			if err != nil {

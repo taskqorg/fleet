@@ -75,7 +75,10 @@ func sanitizeBrowserTargets(observations []contract.BrowserTargetObservation, ac
 		digest, err := hex.DecodeString(v.Generation)
 		if !idPattern.MatchString(v.ProjectId) || !idPattern.MatchString(v.TargetId) || err != nil || len(digest) != 32 ||
 			v.StartedAt <= 0 || v.CheckedAt < v.StartedAt || v.CheckedAt > now ||
-			(active != nil && now-v.StartedAt >= contract.SiteAccessEvidenceAge.Milliseconds() && (v.ExecutionId == nil || !slices.Contains(active, *v.ExecutionId))) {
+			(active != nil && now-v.StartedAt >= contract.SiteAccessEvidenceAge.Milliseconds() && (v.ExecutionId == nil || !slices.Contains(active, *v.ExecutionId))) ||
+			len(v.VerifiedPaths) > 64 || slices.ContainsFunc(v.VerifiedPaths, func(p string) bool {
+			return !strings.HasPrefix(p, "/") || len(p) > 512 || strings.ContainsAny(p, "?#\x00\n\r")
+		}) {
 			continue
 		}
 		switch v.ReasonCode {
@@ -107,8 +110,11 @@ func mergeBrowserTargets(prior, current []contract.BrowserTargetObservation, act
 	return out
 }
 
+// newerSiteProbe: a later probe or check; for the same check, the report listing more loaded pages (a run's
+// verified paths only grow on the host).
 func newerSiteProbe(a, b contract.BrowserTargetObservation) bool {
-	return a.StartedAt > b.StartedAt || (a.StartedAt == b.StartedAt && a.CheckedAt > b.CheckedAt)
+	return a.StartedAt > b.StartedAt || (a.StartedAt == b.StartedAt &&
+		(a.CheckedAt > b.CheckedAt || (a.CheckedAt == b.CheckedAt && len(a.VerifiedPaths) > len(b.VerifiedPaths))))
 }
 
 func newestSiteObservation(host projectSetupHost, pid, target, generation, executionID string, now int64) *contract.BrowserTargetObservation {

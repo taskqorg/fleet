@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,6 +60,35 @@ func (e *executor) recordSiteProbe(project, execution string, reply contract.Bro
 	}
 	if prior, ok := health.proof[key]; !ok || observation.StartedAt >= prior.StartedAt {
 		health.proof[key] = observation
+	}
+}
+
+// maxVerifiedPaths bounds the pages one run reports per target.
+const maxVerifiedPaths = 64
+
+// validBrowserCallPath: a URL path as the browser reports it, absolute and bounded.
+func validBrowserCallPath(path string) bool {
+	return strings.HasPrefix(path, "/") && len(path) <= 512 && !strings.ContainsAny(path, "?#\x00\n\r")
+}
+
+// recordSiteCall: the run's browser loaded path on target, with a successful document response, after its
+// launch probe. Only a verified observation of that run records it; acceptance matches these paths against the
+// pages the task requested, so the launch probe alone or an unrelated or failed page proves nothing.
+func (e *executor) recordSiteCall(execution, target, path string) {
+	if !validBrowserCallPath(path) {
+		return
+	}
+	health := &e.siteHealth
+	health.mu.Lock()
+	defer health.mu.Unlock()
+	for key, proof := range health.proof {
+		if key.execution != execution || key.target != target || proof.ReasonCode != "verified" ||
+			slices.Contains(proof.VerifiedPaths, path) || len(proof.VerifiedPaths) >= maxVerifiedPaths {
+			continue
+		}
+		// CheckedAt stays in the coordinator's clock; the coordinator keeps the report with more paths.
+		proof.VerifiedPaths = append(slices.Clone(proof.VerifiedPaths), path)
+		health.proof[key] = proof
 	}
 }
 
