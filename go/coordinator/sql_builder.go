@@ -1286,7 +1286,7 @@ var sqlSessionListCols = "x.id,x.code,x.title,x.first_message,x.state,x.harness,
 // sqlSessionWork: a row's work facts (controls/work-facts.md), for the page's rows only like sqlSessionNow: since when
 // the oldest open question waits (question_session), the start of the current and of the latest run, and the failed
 // runs after the latest run that did not fail (execution_session). Tool calls are not runs of the conversation.
-var sqlSessionWork = sqlJSONTime("(SELECT min(q.asked_at) FROM question q WHERE q.session_id=x.id AND q.state='open')") + ` AS waiting_since,` +
+var sqlSessionWork = sqlJSONTime("(SELECT min(q.asked_at) FROM question q WHERE q.session_id=x.id AND q.state='open' AND question_subject_live(q.id, q.task_id, q.data))") + ` AS waiting_since,` +
 	sqlJSONTime("(SELECT e.started_at FROM execution e WHERE e.session_id=x.id AND e.kind<>'tool_run' AND e.state IN ('preparing','running') ORDER BY e.seq DESC LIMIT 1)") + ` AS run_started_at,` +
 	sqlJSONTime("(SELECT e.started_at FROM execution e WHERE e.session_id=x.id AND e.kind<>'tool_run' ORDER BY e.seq DESC LIMIT 1)") + ` AS last_started_at,
  (SELECT count(*) FROM execution e WHERE e.session_id=x.id AND e.kind<>'tool_run' AND e.state='failed'

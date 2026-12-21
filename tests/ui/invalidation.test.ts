@@ -32,6 +32,15 @@ test('an open questions list rereads when a task state moves or a problem change
  assert.equal(touchedBy(change('task','t1',['questions_list'],{taskId:'t1'}),'questions_list',{questionId:'q1',taskId:'t1'}),true,'its own task');
 });
 
+test('views that list or count open questions reread on a problem change (T-FLT-1223)',()=>{
+ const p=change('problem','p1',['project_view','projects_view','session_view','entity_card']);
+ assert.equal(touchedBy(p,'project_view',{projectId:'fleet'}),true,'project overview');
+ assert.equal(touchedBy(p,'projects_view',{}),true,'projects screen');
+ assert.equal(touchedBy(p,'session_view',{sessionId:'s1',questionSessions:['s1'],questionIds:[],questionTasks:[]}),true,'conversation screen');
+ for(const kind of ['task','conversation','project'])assert.equal(touchedBy(p,'entity_card',{kind,id:'x1'}),true,kind+' card');
+ assert.equal(touchedBy(p,'entity_card',{kind:'host',id:'h1'}),false,'a card without open questions');
+});
+
 test('task publishing status refreshes for its exact project delivery marker', () => {
   const scope = { projectId: 'fleet', taskId: 't1' };
   const marker = change('delivery', 'delivery-state:fleet', ['publishing_status', 'task_get', 'task_page']);

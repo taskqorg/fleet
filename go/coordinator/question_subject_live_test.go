@@ -175,6 +175,123 @@ func TestTelegramQueuedCardsDropWhenSubjectEnds(t *testing.T) {
 	}
 }
 
+// A queued private owner card (qp:) whose task ended is dropped at send time together with its media album, while the
+// same card on a live task reaches Telegram.
+func TestTelegramQueuedPrivateCardDropsWhenSubjectEnds(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO telegram_person (email, telegram_user_id, username, language) VALUES ($1, 1001, 'owner', 'en')
+		ON CONFLICT (email) DO UPDATE SET telegram_user_id = 1001`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO task(id,code,project_id,title,state) VALUES ('tp-t','T-TP-1','fleet','Live','in_progress')`)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,options,project_id,task_id,asked_by,addressed_to,data)
+		VALUES ('tp-q','operator_decision','open','Invented?','["Yes","No"]','fleet','tp-t','fleet',$1,'{}')`, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE question SET class='owner_decision' WHERE id='tp-q'`)
+	queue := func() {
+		lifecycleSQL(t, e, `DELETE FROM telegram_outbox WHERE id IN ('qp:tp-q','qalbum:tp-q')`)
+		lifecycleSQL(t, e, `INSERT INTO telegram_outbox (id,chat_id,kind,text,state) VALUES ('qp:tp-q',1001,'text','Queued card','pending'),
+			('qalbum:tp-q',1001,'photo','','pending')`)
+	}
+	send := func() *kitClaim {
+		c := &kitClaim{Key: "qp:tp-q"}
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error { return telegramSendStep(q, time.Now().UTC(), c) }); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	queue()
+	if c := send(); c.Call == nil {
+		t.Fatal("control: the owner card of a live task did not reach Telegram")
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state='completed' WHERE id='tp-t'`)
+	queue()
+	if c := send(); c.Call != nil {
+		t.Fatal("the owner card of a completed task was sent")
+	}
+	var n int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id IN ('qp:tp-q','qalbum:tp-q')`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("the card or its album of a completed task stayed queued: count=%d (%v)", n, err)
+	}
+
+	// A card of a closed problem whose sibling alert is still in flight is dropped too, not deferred behind the sibling.
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,project_id,text,data,state,phase,note,work,count,misses,quiet_wakes,reopened,opened_at,seen_at,phase_at)
+		VALUES ('tp-p','tp:p','test','r','fleet','Invented','{}','closed','new','','',1,0,0,0,now(),now(),now())`)
+	for _, id := range []string{"tp-q-p", "tp-q-sib"} {
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,options,project_id,asked_by,addressed_to,data)
+			VALUES ($1,'operator_decision','open','Invented?','["Yes","No"]','fleet','fleet',$2,'{"problemId":"tp-p"}')`, id, testOwnerEmail)
+	}
+	lifecycleSQL(t, e, `UPDATE question SET class='owner_decision' WHERE id LIKE 'tp-q-%'`)
+	lifecycleSQL(t, e, `INSERT INTO telegram_outbox (id,chat_id,kind,text,state,error) VALUES ('qp:tp-q-sib',1001,'text','Sibling','pending','send-in-flight:1'),
+		('qp:tp-q-p',1001,'text','Queued card','pending',NULL)`)
+	c := &kitClaim{Key: "qp:tp-q-p"}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error { return telegramSendStep(q, time.Now().UTC(), c) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id='qp:tp-q-p'`).Scan(&n); err != nil || n != 0 || c.Call != nil {
+		t.Errorf("the owner card of a closed problem stayed queued behind its sibling: count=%d call=%v (%v)", n, c.Call != nil, err)
+	}
+}
+
+// A deleted task or problem ends its question's subject like a terminal task or a closed problem, for every reader.
+func TestOpenQuestionsHideOnDeletedSubject(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	lifecycleSQL(t, e, `INSERT INTO task(id,code,project_id,title,state) VALUES ('td-t','T-TD-1','desiign','Live','in_progress')`)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,task_id,class,data)
+		VALUES ('td-q-task','operator_decision','open','Invented?','desiign','td-t','owner_decision','{}')`)
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,project_id,text,data,state,phase,note,work,count,misses,quiet_wakes,reopened,opened_at,seen_at,phase_at)
+		VALUES ('td-p','td:p','test','r','desiign','Invented','{}','open','new','','',1,0,0,0,now(),now(),now())`)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,class,data)
+		VALUES ('td-q-prob','operator_decision','open','Invented?','desiign','owner_decision','{"problemId":"td-p"}')`)
+	lifecycleSQL(t, e, `UPDATE question SET class='owner_decision' WHERE id LIKE 'td-q-%'`)
+	shown := func() map[string]bool {
+		var list contract.QuestionsListReply
+		e.opInto(t, "questions_list", doc{"state": "open"}, owner, &list)
+		got := map[string]bool{}
+		for _, q := range list.Questions {
+			got[q.Id] = true
+		}
+		return got
+	}
+	if got := shown(); !got["td-q-task"] || !got["td-q-prob"] {
+		t.Fatalf("control: questions on a live task and an open problem are hidden: %v", got)
+	}
+	// Deleted rows are visible only with fleet.deleted on; the questions themselves stay undeleted.
+	lifecycleSQL(t, e, `DO $$ BEGIN PERFORM set_config('fleet.deleted', 'on', true);
+		UPDATE task SET tombstoned_at=now() WHERE id='td-t'; UPDATE problem SET tombstoned_at=now() WHERE id='td-p';
+		UPDATE question SET tombstoned_at=NULL WHERE id LIKE 'td-q-%'; END $$`)
+	if got := shown(); got["td-q-task"] || got["td-q-prob"] {
+		t.Errorf("questions of a deleted task or problem are still shown: %v", got)
+	}
+}
+
+// The Conversations list shows no wait for a conversation whose only open question is hidden from Questions.
+func TestConversationWaitFollowsSubjectLiveness(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	lifecycleSQL(t, e, `INSERT INTO task(id,code,project_id,title,state) VALUES ('cw-t','T-CW-1','desiign','Live','in_progress')`)
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES ('cw-s','desiign','cw-t',$1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,task_id,session_id,class,data)
+		VALUES ('cw-q','operator_decision','open','Invented?','desiign','cw-t','cw-s','owner_decision','{}')`)
+	lifecycleSQL(t, e, `UPDATE question SET class='owner_decision' WHERE id='cw-q'`)
+	row := func() contract.SessionRow {
+		var out contract.SessionsListReply
+		e.opInto(t, "sessions_list", doc{"group": "none"}, owner, &out)
+		for _, r := range out.Sessions {
+			if r.Id == "cw-s" {
+				return r
+			}
+		}
+		t.Fatalf("conversation cw-s not listed")
+		return contract.SessionRow{}
+	}
+	if r := row(); r.WaitingSince == nil || r.OpenQuestions != 1 {
+		t.Fatalf("control: a live question shows no wait: waitingSince=%v open=%d", r.WaitingSince, r.OpenQuestions)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state='completed' WHERE id='cw-t'`)
+	if r := row(); r.WaitingSince != nil || r.OpenQuestions != 0 {
+		t.Errorf("a conversation whose only question is hidden still waits: waitingSince=%v open=%d", deref(r.WaitingSince), r.OpenQuestions)
+	}
+}
+
 // An open Questions tab rereads when a question's subject ends without a question write: the task change carries its new
 // state and a problem change touches questions_list (app/src/store.ts touchedBy).
 func TestSubjectChangesReachOpenQuestionsList(t *testing.T) {
@@ -205,13 +322,27 @@ func TestSubjectChangesReachOpenQuestionsList(t *testing.T) {
 		}
 	}
 	lifecycleSQL(t, e, `UPDATE task SET title='Renamed' WHERE id='ch-t'`)
-	await("task rename", func(c contract.Change) bool { return c.Kind == "task" && c.Id == "ch-t" })
+	await("task rename", func(c contract.Change) bool {
+		if c.Kind == "task" && c.Id == "ch-t" && c.TaskState != nil {
+			t.Fatalf("a rename that kept the state carries taskState %q: an open Questions list would reread on it", *c.TaskState)
+		}
+		return c.Kind == "task" && c.Id == "ch-t"
+	})
 	lifecycleSQL(t, e, `UPDATE task SET state='completed' WHERE id='ch-t'`)
 	await("task completed", func(c contract.Change) bool {
 		return c.Kind == "task" && c.Id == "ch-t" && deref(c.TaskState) == "completed" && slices.Contains(c.Touches, "questions_list")
 	})
 	lifecycleSQL(t, e, `UPDATE problem SET state='closed' WHERE id='ch-p'`)
 	await("problem closed", func(c contract.Change) bool {
-		return c.Kind == "problem" && c.Id == "ch-p" && slices.Contains(c.Touches, "questions_list") && slices.Contains(c.Touches, "nav_counts")
+		if c.Kind != "problem" || c.Id != "ch-p" {
+			return false
+		}
+		// Every read that lists or counts open questions through question_subject_live rereads on a problem change.
+		for _, op := range []string{"questions_list", "nav_counts", "project_view", "projects_view", "session_view", "entity_card"} {
+			if !slices.Contains(c.Touches, op) {
+				t.Fatalf("a problem change does not touch %s: %v", op, c.Touches)
+			}
+		}
+		return true
 	})
 }
