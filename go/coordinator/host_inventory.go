@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -109,11 +110,13 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		outputKeys = nil
 	}
 	err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
+		timing := beginHostInventoryHold(q, len(bytes))
 		scans = nil
 		if outputKeys != nil {
 			summary.PersonalOutputTraces = make(map[string][]string)
 		}
 		var prev inventorySummary
+		phaseStarted := time.Now()
 		if r, err := q.db().HostObservationOf(q.ctx(), host); err == nil {
 			var p struct {
 				Inventory inventorySummary  `json:"inventory"`
@@ -123,19 +126,27 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			prev = p.Inventory
 			windows = p.Platform == contract.PlatformWin32
 		}
+		timing.previous.record(time.Since(phaseStarted))
 		at = max(nowMs(), int64(prev.At)+1)
 		summary.At = float64(at)
 		// Retry after Git removal even if the host no longer reports a worktree.
+		phaseStarted = time.Now()
 		retries, err := q.db().InventoryReleaseRetrySessions(q.ctx(), &host)
+		timing.retrySelector.record(time.Since(phaseStarted))
 		if err != nil {
 			return err
 		}
+		timing.selectedRetries = len(retries)
 		for _, id := range retries {
 			if _, reported := bytes[id]; !reported {
 				ids = append(ids, id)
+				timing.addedRetries++
 			}
 		}
+		timing.batchIDs = len(ids)
+		phaseStarted = time.Now()
 		rows, err := q.db().InventorySessions(q.ctx(), ids)
+		timing.batch.record(time.Since(phaseStarted))
 		if err != nil {
 			return err
 		}
@@ -145,8 +156,11 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		closedComplete := measuredAll
 		closedWorktrees := map[string]int{}
 		for _, r := range rows {
+			rowStarted, freshBefore := time.Now(), timing.fresh.elapsed
 			if _, reported := bytes[r.ID]; !reported {
-				if _, err := inventoryTeardownOf(q, host, r, nil, false, nil); err != nil {
+				_, err := inventoryTeardownOf(q, host, r, nil, false, nil)
+				timing.recordRow(false, rowStarted, freshBefore)
+				if err != nil {
 					return err
 				}
 				continue
@@ -167,6 +181,7 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			}
 			verdict, err := inventoryTeardownOf(q, host, r, workspaces[r.ID], outputAbsent[r.ID], branchScans[r.ID])
 			if err != nil {
+				timing.recordRow(true, rowStarted, freshBefore)
 				return err
 			}
 			if verdict == inventoryKeep && r.AllTerminal {
@@ -185,14 +200,18 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 				out.Teardown = append(out.Teardown, r.ID)
 			case inventoryKept:
 				summary.Kept++
+				timing.reportedKept++
 			case inventoryUnknown:
 				out.Unknown = append(out.Unknown, r.ID)
 			case inventoryKeep:
 				out.Keep++
 			case inventoryDeferred:
 				summary.Deferred++
+				timing.reportedDeferred++
 			}
+			timing.recordRow(true, rowStarted, freshBefore)
 		}
+		phaseStarted = time.Now()
 		if measuredAll {
 			summary.TerminalKeep = &terminalKeep
 		}
@@ -244,7 +263,10 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 			}
 			return 0
 		})
+		timing.reported.record(time.Since(phaseStarted))
+		phaseStarted = time.Now()
 		n, err := q.db().HostInventorySet(q.ctx(), db.HostInventorySetParams{ID: host, Inventory: jsonBytes(summary)})
+		timing.save.record(time.Since(phaseStarted))
 		saved = n
 		return err
 	})
@@ -378,7 +400,20 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 		if busy, err := trySessionLock(q, r.ID); err != nil || busy {
 			return inventoryDeferred, err
 		}
+		var inventoryHold *hostInventoryHold
+		var readStarted time.Time
+		if host != "" {
+			if st, ok := txLockStates.Load(q.tx); ok {
+				inventoryHold = st.(*txLockState).hostInventory
+			}
+			if inventoryHold != nil {
+				readStarted = time.Now()
+			}
+		}
 		current, err := q.db().InventorySessions(q.ctx(), []string{r.ID})
+		if inventoryHold != nil {
+			inventoryHold.fresh.record(time.Since(readStarted))
+		}
 		if err != nil {
 			return inventoryKeep, err
 		}
