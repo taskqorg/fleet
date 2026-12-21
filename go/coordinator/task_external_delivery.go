@@ -182,6 +182,11 @@ func (a *App) prefetchExternalForge(q *Request, name string, b json.RawMessage) 
 	pq := *q
 	pq.tx, pq.accessTx, pq.externalForge = nil, nil, nil
 	_ = a.store.Read(withDBPoolOperation(q.ctx(), name), &pq, func(sub *Request) error {
+		// The operation's own authorization first (an app caller, a declared auth rule): the dispatcher would refuse the
+		// call after the reads otherwise.
+		if err := authorizeOp(sub, name); err != nil {
+			return nil
+		}
 		t, err := taskLoad(sub, raw.TaskID)
 		if err != nil {
 			return err
@@ -337,8 +342,11 @@ func githubPatchID(compareJSON, diffReply []byte) (string, bool) {
 		return "", false
 	}
 	text := replanDocumentText(diffReply)
-	if !utf8.ValidString(text) || strings.ContainsRune(text, utf8.RuneError) {
-		return "", false // the gateway replaces bytes that are not UTF-8: two different bytes would read the same
+	var flag struct {
+		NonUTF8 bool `json:"nonUtf8"`
+	}
+	if json.Unmarshal(diffReply, &flag) == nil && flag.NonUTF8 || !utf8.ValidString(text) {
+		return "", false // the gateway flags a reply whose bytes were not UTF-8 (it replaced them): never read whole
 	}
 	sections, ok := splitGitDiff(text)
 	if !ok || len(sections) != len(cmp.Files) {
@@ -348,7 +356,7 @@ func githubPatchID(compareJSON, diffReply []byte) (string, bool) {
 	for i, sec := range sections {
 		f := cmp.Files[i]
 		from := firstString(f.PreviousFilename, f.Filename)
-		if sec[0] != "diff --git a/"+from+" b/"+f.Filename || f.Additions == nil || f.Deletions == nil {
+		if sec[0] != "diff --git "+gitQuotePath("a/"+from)+" "+gitQuotePath("b/"+f.Filename) || f.Additions == nil || f.Deletions == nil {
 			return "", false
 		}
 		var added, removed int64
@@ -376,12 +384,18 @@ func githubPatchID(compareJSON, diffReply []byte) (string, bool) {
 			case line == "similarity index 100%":
 				whole = true
 			case strings.HasPrefix(line, "index "):
-				continue // blob ids and an unchanged mode: they move with the base
+				// Blob ids move with the base; the mode that follows them (present when it did not change) does not.
+				if parts := strings.Fields(line); len(parts) > 2 {
+					b.WriteString("index " + parts[2] + "\n")
+				}
+				continue
 			}
 			b.WriteString(line)
 			b.WriteByte('\n')
 		}
-		if moved && (!whole || inHunks) || added != *f.Additions || removed != *f.Deletions {
+		// ponytail: a section with no hunk (pure rename or copy, mode-only change, empty file) cannot be told from a binary
+		// file, which git prints the same way; it refuses and a person accepts. Upgrade path: a binary marker from the forge.
+		if !inHunks || moved && (!whole || inHunks) || added != *f.Additions || removed != *f.Deletions {
 			return "", false // a rename or copy that also changed content, or a diff that disagrees with the compare
 		}
 	}
@@ -405,4 +419,35 @@ func splitGitDiff(text string) ([][]string, bool) {
 		out[len(out)-1] = append(out[len(out)-1], line)
 	}
 	return out, len(out) > 0
+}
+
+// gitQuotePath is git's quoting of a path in a diff header (core.quotePath on): a path with a control character, a
+// quote, a backslash or a byte of 0x80 or more is wrapped in double quotes with C escapes and octal bytes.
+func gitQuotePath(p string) string {
+	plain := true
+	for i := 0; i < len(p); i++ {
+		if c := p[i]; c < 0x20 || c == '"' || c == '\\' || c >= 0x7f {
+			plain = false
+		}
+	}
+	if plain {
+		return p
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for i := 0; i < len(p); i++ {
+		switch c := p[i]; {
+		case c == '"' || c == '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c >= 7 && c <= 13:
+			b.WriteString(`\` + string("abtnvfr"[c-7]))
+		case c < 0x20 || c >= 0x7f:
+			fmt.Fprintf(&b, `\%03o`, c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }

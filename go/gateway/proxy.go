@@ -579,7 +579,11 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		}
 		// A text tool's reply (Bugsink's Markdown stacktrace) reaches the caller as {"text": ...}: callers read JSON only.
 		if t.TextReply != nil && *t.TextReply && status >= 200 && status <= 299 && !json.Valid(data) {
-			data, _ = json.Marshal(map[string]string{"text": strings.ToValidUTF8(string(data), "\ufffd")})
+			// nonUtf8: a literal U+FFFD in the text is not told from a replaced byte otherwise.
+			data, _ = json.Marshal(struct {
+				Text    string `json:"text"`
+				NonUTF8 bool   `json:"nonUtf8,omitempty"`
+			}{strings.ToValidUTF8(string(data), "\ufffd"), !utf8.Valid(data)})
 		}
 		a := &answer{status: status, body: data, retryAfter: retryAfter, outcome: "ok", key: id, attemptedAt: attemptedAt}
 		field := "usage." + t.Unit

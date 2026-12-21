@@ -93,7 +93,7 @@ func pausedTaskResult(q *Request, t db.Task, selectedIDs []string, external *ext
 	publication, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
 	noPublication := fail(409, "The latest managed publication does not match the installed head")
 	if errors.Is(err, pgx.ErrNoRows) {
-		return result, basis, noPublication
+		return result, basis, externalEarlyRefusal(q, t, pr, external, noPublication)
 	}
 	if err != nil {
 		return result, basis, err
@@ -104,7 +104,7 @@ func pausedTaskResult(q *Request, t db.Task, selectedIDs []string, external *ext
 	}
 	if publication.Provider != "github" || publication.Host != "github.com" || !strings.EqualFold(publication.Repo, pr.Repo) ||
 		publication.Number != pr.Number || publication.Branch != pr.Branch || publication.HeadSha != reviewHead || publication.SourceExecutionID == "" {
-		return result, basis, noPublication
+		return result, basis, externalEarlyRefusal(q, t, pr, external, noPublication)
 	}
 	publisher, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publication.SourceExecutionID})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (publisher.Kind != db.ExecutionKindAgentRun || publisher.SessionID == nil || deref(publisher.ProjectID) != deref(t.ProjectID)) {
@@ -397,22 +397,23 @@ func externalEarlyRefusal(q *Request, t db.Task, pr *deliveryMergedPR, external 
 	if external == nil || !errors.As(refusal, &he) || he.Code != 409 {
 		return refusal
 	}
+	missingProof := ""
 	if pr == nil {
 		proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return refusal
-		}
-		if err != nil {
+		switch {
+		case errors.Is(err, pgx.ErrNoRows), err == nil && deref(proof.ProjectID) != deref(t.ProjectID):
+			// No retained delivery to read: the other links are still named, next to this gap.
+			missingProof = "delivery: the task has no retained delivery proof"
+			pr = &deliveryMergedPR{}
+		case err != nil:
 			return err
+		default:
+			retained, err := scopedRetainedDelivery(q, proof)
+			if err != nil {
+				return err
+			}
+			pr = &retained
 		}
-		if deref(proof.ProjectID) != deref(t.ProjectID) {
-			return refusal
-		}
-		retained, err := scopedRetainedDelivery(q, proof)
-		if err != nil {
-			return err
-		}
-		pr = &retained
 	}
 	var pub db.TaskLatestPublishedPRRow
 	reviewFound := false
@@ -439,6 +440,9 @@ func externalEarlyRefusal(q *Request, t db.Task, pr *deliveryMergedPR, external 
 		return err
 	}
 	gaps := externalDeliveryGaps(*pr, pub, reviewFound, taskRequirementRowsOf(t), claimed, facts)
+	if missingProof != "" {
+		gaps = append([]string{missingProof}, gaps...)
+	}
 	if len(gaps) == 0 {
 		return refusal
 	}

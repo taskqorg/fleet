@@ -142,8 +142,24 @@ func TestGitHubPatchID(t *testing.T) {
 	}
 	id := func(files ...ghFile) (string, bool) { return githubPatchID(ghRange(files...)) }
 	pureRename := ghFile{from: "b.go", to: "c.go", header: []string{"similarity index 100%", "rename from b.go", "rename to c.go"}}
-	if _, ok := id(edit("@@ -1 +1 @@\n-a\n+b"), pureRename); !ok {
-		t.Error("pure rename refused")
+	// A headers-only section cannot be told from a byte-identical binary file: it refuses (review F3).
+	if _, ok := id(edit("@@ -1 +1 @@\n-a\n+b"), pureRename); ok {
+		t.Error("pure rename counted")
+	}
+	// The same edit under another file mode is another change (review F2).
+	exec := edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new")
+	exec.header = []string{"index 1111111..2222222 100755"}
+	plain, _ := id(edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new"))
+	if got, ok := id(exec); !ok || got == plain {
+		t.Error("file mode ignored")
+	}
+	// A path git quotes, and a literal U+FFFD, are whole diffs (review F4).
+	for _, name := range []string{"\u00e9.go", "a\"b.go"} {
+		cmp, diff := ghRange(ghFile{from: name, to: name, header: []string{"index 1111111..2222222 100644"}, hunks: "@@ -1 +1 @@\n-a\n+\ufffd"})
+		text := strings.Replace(replanDocumentText(diff), "a/"+name+" b/"+name, gitQuotePath("a/"+name)+" "+gitQuotePath("b/"+name), 1)
+		if _, ok := githubPatchID(cmp, jsonBytes(map[string]string{"text": text})); !ok {
+			t.Errorf("%q: quoted path or literal U+FFFD refused", name)
+		}
 	}
 	base, ok := id(edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new"))
 	if !ok {
@@ -191,7 +207,7 @@ func TestGitHubPatchID(t *testing.T) {
 		"text before the diff":   {cmp, jsonBytes(map[string]string{"text": "warning\n" + replanDocumentText(diff)})},
 		"unexpected hunk line":   {cmp, jsonBytes(map[string]string{"text": strings.Replace(replanDocumentText(diff), "+new", "?new", 1)})},
 		"compare unreadable":     {[]byte(`not json`), diff},
-		"bytes not UTF-8":        {cmp, jsonBytes(map[string]string{"text": strings.Replace(replanDocumentText(diff), "+new", "+n\ufffdw", 1)})},
+		"bytes not UTF-8":        {cmp, jsonBytes(map[string]any{"text": strings.Replace(replanDocumentText(diff), "+new", "+n\ufffdw", 1), "nonUtf8": true})},
 		"300 files":              {jsonBytes(map[string]any{"files": make([]githubCompareFile, 300)}), diff},
 	} {
 		if _, ok := githubPatchID(raw[0], raw[1]); ok {
