@@ -570,16 +570,17 @@ type Request struct {
 	wakeTerminal map[string]bool
 	caller       *appCaller // a project app on /api/apps (apps.go): person is its approver narrowed to the app's project
 	// unknownEmail: the email Access signed in for a person Fleet does not know, set only for boot (bootUnknownAllowed).
-	unknownEmail string
-	body         json.RawMessage
-	accessSplit  bool                 // live gateway confirmation sampled before the Access read transaction
-	taskYoutrack *taskYoutrackLink    // verified before the task_create write transaction
-	reviewLive   *reviewLiveHead      // provider observation of an unreceipted review head, taken before the lock (forge_review.go)
-	reviewQuota  *reviewQuotaSnapshot // quota links and readings loaded before session_start takes GLOBAL (reviewer_placement.go)
-	tx           pgx.Tx
-	streams      map[string]streamResult // read-only memo of streamText, set by thread_blocks only
-	accessTx     pgx.Tx                  // tx on which refreshRequestAccess already ran
-	stallsRead   *workStallsRead
+	unknownEmail  string
+	body          json.RawMessage
+	accessSplit   bool                          // live gateway confirmation sampled before the Access read transaction
+	taskYoutrack  *taskYoutrackLink             // verified before the task_create write transaction
+	reviewLive    *reviewLiveHead               // provider observation of an unreceipted review head, taken before the lock (forge_review.go)
+	externalForge map[string]externalForgeReply // external-delivery forge reads taken before the lock (task_external_delivery.go)
+	reviewQuota   *reviewQuotaSnapshot          // quota links and readings loaded before session_start takes GLOBAL (reviewer_placement.go)
+	tx            pgx.Tx
+	streams       map[string]streamResult // read-only memo of streamText, set by thread_blocks only
+	accessTx      pgx.Tx                  // tx on which refreshRequestAccess already ran
+	stallsRead    *workStallsRead
 
 	questionPublication    *questionPublicationRead // Scoped to one read-only eligibility calculation.
 	questionListTiming     *questionListTiming      // Owned by a traced questions_list request.

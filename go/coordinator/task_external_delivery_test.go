@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -106,14 +108,35 @@ func TestGitHubPatchID(t *testing.T) {
 		}
 	}
 	for name, raw := range map[string][]byte{
-		"binary":         cmp(`"@@ -1 +1 @@\n-a\n+b"`, `,{"filename":"img.png","status":"modified"}`),
-		"no files":       []byte(`{"files":[]}`),
-		"changed rename": cmp(`"@@ -1 +1 @@\n-a\n+b"`, `,{"filename":"c.bin","previous_filename":"b.bin","status":"renamed","changes":4}`),
-		"unsized rename": cmp(`"@@ -1 +1 @@\n-a\n+b"`, `,{"filename":"c.bin","previous_filename":"b.bin","status":"renamed"}`),
-		"garbage":        []byte(`not json`),
+		"binary":                   cmp(`"@@ -1 +1 @@\n-a\n+b"`, `,{"filename":"img.png","status":"modified"}`),
+		"no files":                 []byte(`{"files":[]}`),
+		"changed rename":           cmp(`"@@ -1 +1 @@\n-a\n+b"`, `,{"filename":"c.bin","previous_filename":"b.bin","status":"renamed","changes":4}`),
+		"edited rename with patch": cmp(`"@@ -1 +1 @@\n-a\n+b"`, `,{"filename":"c.go","previous_filename":"b.go","status":"renamed","changes":2,"patch":"@@ -1 +1 @@\n-x\n+y"}`),
+		"unsized rename":           cmp(`"@@ -1 +1 @@\n-a\n+b"`, `,{"filename":"c.bin","previous_filename":"b.bin","status":"renamed"}`),
+		"garbage":                  []byte(`not json`),
 	} {
 		if _, ok := githubPatchID(raw); ok {
 			t.Errorf("%s: incomplete compare counted", name)
 		}
+	}
+}
+
+// A keyed-lock waiter gives up with its context while the key is held.
+func TestKeyedLockCtxGivesUp(t *testing.T) {
+	var kl keyedLock
+	unlock := kl.lock("k")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := kl.lockCtx(ctx, "k"); err == nil {
+		t.Fatal("waiter was not released by its context")
+	}
+	unlock()
+	u, err := kl.lockCtx(context.Background(), "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u()
+	if len(kl.entries) != 0 {
+		t.Fatalf("entries leaked: %d", len(kl.entries))
 	}
 }

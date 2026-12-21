@@ -124,12 +124,83 @@ func externalDeliveryOf(rest map[string]json.RawMessage) *externalDeliveryConfir
 	return &c
 }
 
-// externalForgeRead reads one GitHub tool for the external delivery check. Tests replace it.
-// Each read is bounded: it runs while the task lifecycle lock is held.
+// externalForgeReply is one forge read taken before the write lock.
+type externalForgeReply struct {
+	Body []byte
+	Err  error
+}
+
+func externalForgeKey(tool string, args map[string]string) string {
+	return tool + " " + args["owner"] + "/" + args["repo"] + " " + args["number"] + " " + args["base"] + " " + args["head"]
+}
+
+// externalForgeRead answers one GitHub tool for the external delivery check from the reads taken before the lock
+// (prefetchExternalForge): a read here would run inside the write transaction, where the token mint waits for GLOBAL.
+// Tests replace it.
 var externalForgeRead = func(q *Request, project, tool string, args map[string]string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(q.ctx(), 20*time.Second)
-	defer cancel()
-	return githubReadKeyed(ctx, q.app, project, tool, args)
+	if r, ok := q.externalForge[externalForgeKey(tool, args)]; ok {
+		return r.Body, r.Err
+	}
+	return nil, fmt.Errorf("forge read %s was not taken before the lock", tool)
+}
+
+// prefetchExternalForge takes the forge reads of an external-delivery confirmation (the pull request, then both
+// compares) before the operation takes its write lock, each bounded to 20 s. Nothing here decides: refusals and
+// unreadable replies are kept and judged by the locked step.
+func (a *App) prefetchExternalForge(q *Request, name string, b json.RawMessage) map[string]externalForgeReply {
+	var raw struct {
+		TaskID string `json:"taskId"`
+	}
+	if json.Unmarshal(b, &raw) != nil || !idOK(raw.TaskID) {
+		return nil
+	}
+	var c *externalDeliveryConfirmation
+	var project string
+	pq := *q
+	pq.tx, pq.accessTx, pq.externalForge = nil, nil, nil
+	_ = a.store.Read(withDBPoolOperation(q.ctx(), name), &pq, func(sub *Request) error {
+		t, err := taskLoad(sub, raw.TaskID)
+		if err != nil {
+			return err
+		}
+		project = deref(t.ProjectID)
+		if name == "task_accept" {
+			if offer, ok := deliveredTaskResultOf(t); ok {
+				c = offer.PausedExternal
+			}
+		} else if rest := map[string]json.RawMessage{}; json.Unmarshal(b, &rest) == nil {
+			c = externalDeliveryOf(rest)
+		}
+		return nil
+	})
+	if c == nil || project == "" || !validCommitSHA(c.ReceiptHead) || !validCommitSHA(c.DeliveredHead) {
+		return nil
+	}
+	owner, repo, _ := strings.Cut(c.Repo, "/")
+	out := map[string]externalForgeReply{}
+	read := func(tool string, args map[string]string) []byte {
+		args["owner"], args["repo"] = owner, repo
+		ctx, cancel := context.WithTimeout(q.ctx(), 20*time.Second)
+		defer cancel()
+		body, err := githubReadKeyed(ctx, a, project, tool, args)
+		out[externalForgeKey(tool, args)] = externalForgeReply{body, err}
+		if err != nil {
+			return nil
+		}
+		return body
+	}
+	var pull struct {
+		Base struct {
+			SHA string `json:"sha"`
+		} `json:"base"`
+	}
+	if json.Unmarshal(read("pull_get", map[string]string{"number": strconv.FormatInt(c.Number, 10)}), &pull) != nil || !validCommitSHA(pull.Base.SHA) {
+		return out
+	}
+	for _, head := range []string{c.ReceiptHead, c.DeliveredHead} {
+		read("compare_commits", map[string]string{"base": pull.Base.SHA, "head": head})
+	}
+	return out
 }
 
 // readExternalDeliveryFacts reads every proof of the confirmation from Fleet's own sources: the retained
@@ -158,7 +229,7 @@ func readExternalDeliveryFacts(q *Request, project string, pr deliveryMergedPR, 
 		f.PatchError = "heads are not full commit SHAs"
 		return f, nil
 	}
-	owner, repo, _ := strings.Cut(pr.Repo, "/")
+	owner, repo, _ := strings.Cut(c.Repo, "/") // the prefetch reads the confirmation's repository; the gap check refuses a mismatch with pr.Repo
 	read := func(tool string, args map[string]string) ([]byte, error) {
 		args["owner"], args["repo"] = owner, repo
 		return externalForgeRead(q, project, tool, args)
@@ -218,6 +289,9 @@ func githubPatchID(raw []byte) (string, bool) {
 	for _, f := range files {
 		if f.Patch == nil && (f.Status != "renamed" || f.Changes == nil || *f.Changes != 0) {
 			return "", false // binary or too large (a changed rename too): GitHub omits the patch
+		}
+		if f.Status == "renamed" && (f.Patch != nil || f.Changes == nil || *f.Changes != 0) {
+			return "", false // a rename that also changed content, with or without a patch
 		}
 		fmt.Fprintf(&b, "file %q %q %s\n", f.PreviousFilename, f.Filename, f.Status)
 		for _, line := range strings.Split(deref(f.Patch), "\n") {
