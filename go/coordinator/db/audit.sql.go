@@ -210,7 +210,12 @@ SELECT EXISTS (
        AND c.payload->'payload'->>'action' IN ('publish_draft','republish_draft')
        AND c.payload->'payload'->>'branch' = $1::text
      WHERE pe.task_id = $2::text AND pe.project_id = 'fleet' AND pe.kind = 'agent_run'
-       AND (i.seq IS NOT NULL OR c.id IS NOT NULL)))
+       AND (i.seq IS NOT NULL OR c.id IS NOT NULL))
+     -- the PR is the first one recorded for the branch, not a replacement opened later
+     AND $3::text = (SELECT min((m.value->>'number')::bigint)::text FROM audit_log m
+       WHERE m.target = a.target AND m.project_id = 'fleet' AND m.field IN ('publish_draft', 'status')
+         AND m.value->>'error' IS NULL AND m.value->>'branch' = $1::text
+         AND coalesce(m.value->>'number', '0') <> '0'))
    AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
    AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = $3::text
    AND a.value->>'branch' = $1::text AND $1::text LIKE 'fleet/%'

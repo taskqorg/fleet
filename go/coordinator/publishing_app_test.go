@@ -331,7 +331,7 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	// A head pushed by someone else has provider status receipts at most, never an authorization, and is refused.
 	foreignHead := strings.Repeat("e", 40)
 	write(func(q *Request) error {
-		return audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
+		return audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
 			ExecutionId: &source, SourceExecutionId: &source, ProjectId: ptr("fleet"), Provider: "github",
 			Host: projectpublisher.Host, Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
 			State: "OPEN", IsDraft: true, HeadSha: foreignHead,
@@ -2034,6 +2034,9 @@ func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
 		if err := rec(ownExec, branch, 2310); err != nil {
 			return err
 		}
+		if err := rec(ownExec, branch, 2400); err != nil { // a replacement PR opened later on the same branch
+			return err
+		}
 		if err := rec(ownExec, strayBranch, 2312); err != nil { // a status read with no publishing history
 			return err
 		}
@@ -2054,6 +2057,7 @@ func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
 			{"other task, same PR", other, branch, "2310", false},
 			{"own task, foreign PR number", own, foreignBranch, "2311", false},
 			{"own task, wrong number for branch", own, branch, "2311", false},
+			{"replacement PR on the same branch", own, branch, "2400", false},
 			{"status read without publishing history", own, strayBranch, "2312", false},
 			{"non-fleet branch", own, "main", "2310", false},
 		} {
