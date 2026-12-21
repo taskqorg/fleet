@@ -745,6 +745,8 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 	}
 
 	lock := []string{GLOBAL, DISPATCH}
+	signalCtx := withWorkStallBranch(ctx, workStallSignalBranch)
+	advanceCtx := withWorkStallBranch(ctx, workStallAdvanceBranch)
 	active := make(map[string]string, len(signals))
 	ageBudget := limitPassCap
 	for _, s := range signals {
@@ -752,20 +754,20 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 			continue
 		}
 		active[s.TaskID] = s.StallKind
-		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
+		failed = errors.Join(failed, a.store.Write(signalCtx, nil, lock, func(q *Request) error {
 			q.limitBudget = &ageBudget
 			q.handoffRefreshFailed = failedTasks
 			return recordTaskStallSignal(q, s.TaskID, now, true)
 		}))
 	}
 	if system {
-		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
+		failed = errors.Join(failed, a.store.Write(withWorkStallBranch(ctx, workStallSystemBranch), nil, lock, func(q *Request) error {
 			return recordSystemWorkStall(q, now, open)
 		}))
 	}
 	budget := limitPassCap
 	for _, p := range open {
-		failed = errors.Join(failed, a.store.Write(ctx, nil, lock, func(q *Request) error {
+		failed = errors.Join(failed, a.store.Write(advanceCtx, nil, lock, func(q *Request) error {
 			q.limitBudget = &budget
 			q.handoffRefreshFailed = failedTasks
 			kind := active[p.TaskID]
@@ -776,7 +778,7 @@ func auditWorkStalls(ctx context.Context, a *App, now time.Time) error {
 }
 
 func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptRecovery bool) error {
-	current, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &taskID))
+	current, err := workStallSignals(q, taskID, now)
 	if err != nil || len(current) == 0 {
 		return err
 	}
@@ -1065,7 +1067,7 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		}
 	}
 	if signal && (previous.StallKind == handoffStall || previous.StallKind == silentStall) {
-		current, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &previous.TaskID))
+		current, err := workStallSignals(q, previous.TaskID, now)
 		if err != nil {
 			return err
 		}
