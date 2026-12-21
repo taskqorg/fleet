@@ -326,13 +326,16 @@ func (q *Queries) ThreadOpenStreams(ctx context.Context, ids []string) ([]Thread
 
 const threadPublishingResults = `-- name: ThreadPublishingResults :many
 WITH linked AS (
-  SELECT DISTINCT ON (e.id) e.id AS execution_id, p.project_id, p.publishing_request_key AS request_key,
-    jsonb_build_array(p.value->>'provider', lower(p.value->>'host'), lower(p.value->>'repo'), p.value->'number') AS identity
+  SELECT e.id AS execution_id, o.project_id, o.request_key, o.identity
   FROM execution e
-  JOIN audit_log p ON p.project_id=e.project_id
-    AND p.publishing_observed_source_key=md5(e.id) AND p.value->>'sourceExecutionId'=e.id
+  CROSS JOIN LATERAL (
+    SELECT p.project_id, p.publishing_request_key AS request_key,
+      jsonb_build_array(p.value->>'provider', lower(p.value->>'host'), lower(p.value->>'repo'), p.value->'number') AS identity
+    FROM audit_log p
+    WHERE p.project_id=e.project_id AND p.publishing_observed_source_key=md5(e.id) AND p.value->>'sourceExecutionId'=e.id
+    ORDER BY p.publishing_observed_source_key, p.project_id, p.seq DESC LIMIT 1
+  ) o
   WHERE e.id=ANY($2::text[])
-  ORDER BY e.id, p.seq DESC
 )
 SELECT l.execution_id, p.value FROM linked l
 CROSS JOIN LATERAL (

@@ -46,13 +46,13 @@ func TestThreadPublishingResultsAtProductionSize(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state)
 		SELECT 'pr-exec-' || i, (ARRAY['hello-world','specq','hello-world'])[1 + i % 3], 'agent_run', 'succeeded'
-		FROM generate_series(1, 600) i`)
+		FROM generate_series(1, 2100) i`)
 	lifecycleSQL(t, e, `INSERT INTO audit_log (id, target, field, value, actor, project_id)
 		SELECT 'pr-audit-' || i, 'publishing:o/r' || (i % 200), 'status',
 		 jsonb_build_object('provider','github','host','GitHub.com','repo','o/R' || (i % 200),'number', 1 + i % 200,
-		  'sourceExecutionId','pr-exec-' || (1 + (i % 600)), 'state','open') ||
+		  'sourceExecutionId','pr-exec-' || (1 + (i % 2100)), 'state','open') ||
 		 CASE WHEN i % 13 = 0 THEN '{"error":"invented"}'::jsonb ELSE '{}'::jsonb END,
-		 'invented', (ARRAY['hello-world','specq','hello-world'])[1 + (1 + (i % 600)) % 3]
+		 'invented', (ARRAY['hello-world','specq','hello-world'])[1 + (1 + (i % 2100)) % 3]
 		FROM generate_series(1, 17000) i`)
 	// Request identities the coarse key puts in one bucket but the old query kept apart (and one it merged): a missing
 	// host against an empty one, a missing provider, and the number 7 against 7.0.
@@ -165,12 +165,12 @@ func TestQuestionsListAtProductionSize(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state)
 		SELECT 'pr-exec-' || i, (ARRAY['hello-world','specq','hello-world'])[1 + i % 3], 'agent_run', 'succeeded'
-		FROM generate_series(1, 600) i`)
+		FROM generate_series(1, 2100) i`)
 	lifecycleSQL(t, e, `INSERT INTO audit_log (id, target, field, value, actor, project_id)
 		SELECT 'pr-audit-' || i, 'publishing:o/r' || (i % 200), 'status',
 		 jsonb_build_object('provider','github','host','github.com','repo','o/r' || (i % 200),'number', 1 + i % 200,
-		  'sourceExecutionId','pr-exec-' || (1 + (i % 600)), 'state','open'),
-		 'invented', (ARRAY['hello-world','specq','hello-world'])[1 + (1 + (i % 600)) % 3]
+		  'sourceExecutionId','pr-exec-' || (1 + (i % 2100)), 'state','open'),
+		 'invented', (ARRAY['hello-world','specq','hello-world'])[1 + (1 + (i % 2100)) % 3]
 		FROM generate_series(1, 17000) i`)
 	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, kind, state, text, asked_by, addressed_to, execution_id, data, options)
 		SELECT 'pr-acc-' || i, (ARRAY['hello-world','specq','hello-world'])[1 + i % 3], 'acceptance',
@@ -178,13 +178,46 @@ func TestQuestionsListAtProductionSize(t *testing.T) {
 		 'Invented', 'fleet', 'owner@trial.test', 'pr-exec-' || i, '{}', '["Accept","Rework"]'
 		FROM generate_series(1, 600) i`)
 	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, kind, state, text, asked_by, addressed_to, data, options)
-		SELECT 'pr-plain-' || i, 'hello-world', 'operator_decision', 'answered'::question_state, 'Invented', 'fleet', 'owner@trial.test', '{}', '["Yes"]'
-		FROM generate_series(1, 4500) i`)
-	lifecycleSQL(t, e, `ANALYZE audit_log, execution, question`)
+		SELECT 'pr-plain-' || i, 'hello-world', 'operator_decision', (CASE WHEN i <= 1600 THEN 'answered' ELSE 'withdrawn' END)::question_state,
+		 'Invented', 'fleet', 'owner@trial.test', '{}', '["Yes"]'
+		FROM generate_series(1, 4250) i`)
+	// Production history: about 1.9k answered, 2.7k withdrawn and 612 acceptance questions. It holds at most six open questions at once (48 h of history); each is a work-stall card whose
+	// eligibility runs its per-card reads on every unfiltered list.
+	const project = "specq"
+	bot := newID()
+	e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": project, "baseRevision": 0, "settings": doc{
+		"name": "Synthetic Problems duty", "purpose": "fixture", "profileId": "pm", "instructions": "fixture", "soul": "fixture",
+		"duty": doc{"problems": doc{"projects": []string{project}}},
+	}}, e.ownerHeaders(), &doc{})
+	choices := []string{"Retry task", "Diagnose and fix the cause", "Cancel task"}
+	for i := 0; i < 6; i++ {
+		task, sessionID, run := newID(), newID(), newID()
+		lifecycleTask(t, e, task, sessionID, run, "failed")
+		lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, task, project, awaitingRecovery)
+		lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sessionID, project)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,ended_at=now()-interval '15 minutes' WHERE id=$1`, run, project)
+		key := workStallKey{TaskID: task, ExecutionID: run, Kind: "blocked", Blocker: "failed", State: "waiting", WaitReason: awaitingRecovery}
+		card, problem := newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,stall_since,stall_stage,owner_bot_id)
+			VALUES($1,$2,'task-recovery',$3,'Synthetic blocked run',$4,now()-interval '10 minutes','owner',$5)`,
+			problem, taskRecoveryCause(task, "run_failed"), project,
+			jsonBytes(workStallEvidence{TaskID: task, ExecutionID: run, Kind: "blocked", Blocker: "failed", Key: &key}), bot)
+		decision := workStallDecision{ProblemID: problem, StallEscalation: true, Escalation: "work-stall", Key: &key, Actions: []string{"retry", "diagnose", "cancel"}}
+		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,kind,text,asked_by,addressed_to,data,options)
+			VALUES($1,$2,'operator_decision','Synthetic recovery','fleet',$3,$4,$5)`, card, project, testOwnerEmail, jsonBytes(decision), jsonBytes(choices))
+		lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE id=$1`, problem, card)
+	}
+	lifecycleSQL(t, e, `ANALYZE`)
 	var all contract.QuestionsListReply
 	e.opInto(t, "questions_list", map[string]any{}, e.ownerHeaders(), &all)
-	if len(all.Questions) < 5000 {
-		t.Fatalf("expected the full seeded list, got %d questions", len(all.Questions))
+	open := 0
+	for _, q := range all.Questions {
+		if q.State == "open" && deref(q.AnswerEligibility) == "eligible" {
+			open++
+		}
+	}
+	if len(all.Questions) < 4800 || open != 6 {
+		t.Fatalf("expected 6 eligible open cards among the seeded list, got %d of %d", open, len(all.Questions))
 	}
 	p95, err := checkInboxReadBudget(e.server.Config.Handler, e.ownerHeaders(), "questions_list", map[string]any{}, 100)
 	t.Logf("questions_list over %d questions: server p95 %s", len(all.Questions), p95)
