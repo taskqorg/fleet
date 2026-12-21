@@ -1100,12 +1100,32 @@ items AS MATERIALIZED (
     AND NOT (e.data ? 'nativeLaunchRejected')
 ),
 bounds AS (
-  SELECT (count(*) FILTER (WHERE NOT possibly_released) >= $1::bigint
-      AND count(*) <= $2::bigint)::boolean AS interval_noop
+  SELECT count(*) FILTER (WHERE NOT possibly_released) AS lower_count, count(*) AS upper_count
   FROM items
+),
+classified AS (
+  SELECT lower_count, upper_count, (lower_count >= $2::bigint AND upper_count <= $1::bigint)::boolean AS interval_noop,
+    (lower_count >= $2::bigint AND lower_count <= $1::bigint AND upper_count > $1::bigint)::boolean AS release_threshold_eligible
+  FROM bounds
 )
-SELECT interval_noop, (CASE WHEN interval_noop THEN true ELSE (
-  SELECT count(*) BETWEEN $1::bigint AND $2::bigint
+SELECT interval_noop, release_threshold_eligible, (CASE WHEN interval_noop THEN true
+ WHEN release_threshold_eligible THEN (
+  SELECT count(*) = upper_count - $1::bigint
+  FROM (
+    SELECT 1 FROM items e
+    WHERE NOT (CASE WHEN e.possibly_released AND (
+          (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
+           AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
+             AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
+          OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
+           AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
+             AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
+        THEN EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+        ELSE true END)
+    LIMIT greatest(0, upper_count - $1::bigint)
+  ) AS proven_releases
+ ) ELSE (
+  SELECT count(*) BETWEEN $2::bigint AND $1::bigint
   FROM items e
   WHERE CASE WHEN e.possibly_released AND (
     (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
@@ -1117,29 +1137,32 @@ SELECT interval_noop, (CASE WHEN interval_noop THEN true ELSE (
   THEN EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
   ELSE true END
 ) END)::boolean AS noop
-FROM bounds
+FROM classified
 `
 
 type TaskRunBudgetAuditedLiveNoopParams struct {
-	Budget  int64
 	Audited int64
+	Budget  int64
 	TaskID  string
 }
 
 type TaskRunBudgetAuditedLiveNoopRow struct {
-	IntervalNoop bool
-	Noop         bool
+	IntervalNoop             bool
+	ReleaseThresholdEligible bool
+	Noop                     bool
 }
 
 // Read-only audit for an enabled budget and an audited count at or above it.
 // Use TaskAgentRunCount's live attribution and exclusions. A run that could
 // release a slot widens the interval until the command and replacement checks
 // establish its exact contribution. An interval inside the unchanged-stop
-// range needs neither of those checks.
+// range needs neither of those checks. When the lower bound reaches the budget
+// and the upper bound exceeds the audited count, stop at the number of
+// releases needed to prove the count is within the audited range.
 func (q *Queries) TaskRunBudgetAuditedLiveNoop(ctx context.Context, arg TaskRunBudgetAuditedLiveNoopParams) (TaskRunBudgetAuditedLiveNoopRow, error) {
-	row := q.db.QueryRow(ctx, taskRunBudgetAuditedLiveNoop, arg.Budget, arg.Audited, arg.TaskID)
+	row := q.db.QueryRow(ctx, taskRunBudgetAuditedLiveNoop, arg.Audited, arg.Budget, arg.TaskID)
 	var i TaskRunBudgetAuditedLiveNoopRow
-	err := row.Scan(&i.IntervalNoop, &i.Noop)
+	err := row.Scan(&i.IntervalNoop, &i.ReleaseThresholdEligible, &i.Noop)
 	return i, err
 }
 

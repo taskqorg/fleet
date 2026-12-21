@@ -748,6 +748,14 @@ func taskRunBudgetAuditNoop(q *Request, id string) (bool, error) {
 		})
 		if err == nil {
 			span.Set("fleet.task.budget.interval_noop", strconv.FormatBool(result.IntervalNoop))
+			threshold := "ineligible"
+			switch {
+			case result.ReleaseThresholdEligible && result.Noop:
+				threshold = "proved"
+			case result.ReleaseThresholdEligible:
+				threshold = "insufficient"
+			}
+			span.Set("fleet.task.budget.release_threshold", threshold)
 		}
 		span.End(nil)
 		return result.Noop, err
