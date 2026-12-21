@@ -378,6 +378,28 @@ func parallel[T any](n, workers int, fn func(i int) (T, error)) ([]T, []error) {
 	return out, errs
 }
 
+// boundedCall runs fn inside the caller's call but stops waiting when ctx ends, answering ctx's error: a remote read
+// whose steps can block past their deadline (a token mint behind the gateway snapshot). fn may outlive the call; its
+// late result is dropped.
+func boundedCall[T any](ctx context.Context, fn func() (T, error)) (T, error) {
+	type result struct {
+		v   T
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		v, err := fn()
+		done <- result{v, err}
+	}()
+	select {
+	case r := <-done:
+		return r.v, r.err
+	case <-ctx.Done():
+		var zero T
+		return zero, ctx.Err()
+	}
+}
+
 // retryCall runs fn up to tries times inside the caller's call while retry holds for its error, waiting a full-jitter
 // pause of up to base*2^attempt (at most limit) between tries: a remote call's transient failure (an object store's
 // 5xx or a dropped connection), not item work that outlives the call (the work kit's).

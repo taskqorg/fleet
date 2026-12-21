@@ -18,6 +18,9 @@ type pausedAcceptanceRecord struct {
 	LiveProofID    string               `json:"liveProofId,omitempty"`
 	RequirementIDs []string             `json:"requirementIds,omitempty"`
 	Sources        *pausedResultSources `json:"sources,omitempty"`
+	// External is the separate confirmation of a delivery whose head differs from the Fleet receipt; Receipt is the receipt, unchanged.
+	External *externalDeliveryConfirmation `json:"externalDelivery,omitempty"`
+	Receipt  *fleetReceiptCopy             `json:"fleetReceipt,omitempty"`
 }
 
 type storedTaskAcceptance struct {
@@ -34,7 +37,7 @@ func mayOperatePausedResult(q *Request, t db.Task) bool {
 }
 
 // Both callers hold TaskLifecycleLock, the task row lock shared by admission and handout.
-func pausedTaskResult(q *Request, t db.Task, selectedIDs []string) (taskAcceptanceResult, acceptanceBasis, error) {
+func pausedTaskResult(q *Request, t db.Task, selectedIDs []string, external *externalDeliveryConfirmation) (taskAcceptanceResult, acceptanceBasis, error) {
 	var result taskAcceptanceResult
 	var basis acceptanceBasis
 	if !ordinaryPausedTask(t) || deref(t.WaitReason) == awaitingReviewReplan {
@@ -82,39 +85,62 @@ func pausedTaskResult(q *Request, t db.Task, selectedIDs []string) (taskAcceptan
 	}
 	pr, err := requestedAcceptanceDelivery(q, t, req, policy)
 	if err != nil {
-		return result, basis, err
+		return result, basis, externalEarlyRefusal(q, t, nil, external, err)
 	}
 	if pr == nil || !strings.EqualFold(pr.Repo, githubPublicRepo) || !installedSupersedingDelivery(*pr, policy) {
-		return result, basis, fail(409, "The task has no verified native release installation")
+		return result, basis, externalEarlyRefusal(q, t, pr, external, fail(409, "The task has no verified native release installation"))
 	}
 	publication, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
 	noPublication := fail(409, "The latest managed publication does not match the installed head")
 	if errors.Is(err, pgx.ErrNoRows) {
-		return result, basis, noPublication
+		return result, basis, externalEarlyRefusal(q, t, pr, external, noPublication)
 	}
 	if err != nil {
 		return result, basis, err
 	}
+	reviewHead := pr.HeadSHA
+	if external != nil && publication.HeadSha != pr.HeadSHA {
+		reviewHead = publication.HeadSha // the Fleet receipt stays the premise; the confirmation covers the delivered head
+	}
 	if publication.Provider != "github" || publication.Host != "github.com" || !strings.EqualFold(publication.Repo, pr.Repo) ||
-		publication.Number != pr.Number || publication.Branch != pr.Branch || publication.HeadSha != pr.HeadSHA || publication.SourceExecutionID == "" {
-		return result, basis, noPublication
+		publication.Number != pr.Number || publication.Branch != pr.Branch || publication.HeadSha != reviewHead || publication.SourceExecutionID == "" {
+		return result, basis, externalEarlyRefusal(q, t, pr, external, noPublication)
 	}
 	publisher, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publication.SourceExecutionID})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (publisher.Kind != db.ExecutionKindAgentRun || publisher.SessionID == nil || deref(publisher.ProjectID) != deref(t.ProjectID)) {
-		return result, basis, fail(409, "The exact publication has no primary publisher for this task")
+		return result, basis, externalEarlyRefusal(q, t, pr, external, fail(409, "The exact publication has no primary publisher for this task"))
 	}
 	if err != nil {
 		return result, basis, err
 	}
 	review, err := q.db().TaskPausedIndependentReview(q.ctx(), db.TaskPausedIndependentReviewParams{
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: publication.Host,
-		Branch: pr.Branch, HeadSha: pr.HeadSHA, SessionID: *publisher.SessionID,
+		Branch: pr.Branch, HeadSha: reviewHead, SessionID: *publisher.SessionID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return result, basis, fail(409, "No independent managed review matches the installed head")
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return result, basis, err
+	}
+	var receipt *fleetReceiptCopy
+	if reviewHead != pr.HeadSHA {
+		reviewFound := err == nil
+		claimed := *external
+		claimed.Verified = nil // only Fleet's own reads count, at the offer and again at acceptance
+		facts, err := readExternalDeliveryFacts(q, deref(t.ProjectID), *pr, claimed)
+		if err != nil {
+			return result, basis, err
+		}
+		claimed.Verified = &facts
+		external = &claimed
+		gaps := externalDeliveryGaps(*pr, publication, reviewFound, taskRequirementRowsOf(t), claimed, facts)
+		if len(gaps) > 0 {
+			return result, basis, fail(409, "External delivery is not proven: "+strings.Join(gaps, "; "))
+		}
+		c := receiptCopyOf(publication, review)
+		receipt = &c
+	} else if errors.Is(err, pgx.ErrNoRows) {
+		return result, basis, fail(409, "No independent managed review matches the installed head")
+	} else {
+		external = nil
 	}
 	if err := checkDeliveredImplementationReport(q, t, *pr); err != nil {
 		return result, basis, err
@@ -192,9 +218,12 @@ func pausedTaskResult(q *Request, t db.Task, selectedIDs []string) (taskAcceptan
 	slices.SortFunc(requirements, func(a, b requirementIdentity) int { return strings.Compare(a.ID, b.ID) })
 	state := []any{t.StateAt, t.ProjectID, t.Title, t.ExpectedOutcome, t.ResultDestination, rawJSON(t.CompletionRequirements),
 		requirements, delivery, result.id, slices.Sorted(slices.Values(result.required)), proof.VerificationKey, sources}
+	if external != nil { // an ordinary offer keeps its pre-existing hash
+		state = append(state, external, receipt)
+	}
 	selection := frameHash(state)
 	basis.paused = &pausedAcceptanceRecord{Proof: frameHash([]any{selection, rawJSON(t.RequirementRows), verified.id}), Selection: selection,
-		LiveProofID: verified.id, Sources: sources}
+		LiveProofID: verified.id, Sources: sources, External: external, Receipt: receipt}
 	basis.executionID = result.id
 	return result, basis, nil
 }
@@ -213,7 +242,7 @@ func offerPausedTaskResult(q *Request, t db.Task, r *contract.TaskRequestAccepta
 			return empty, err
 		}
 	}
-	result, basis, err := pausedTaskResult(q, t, r.ArtifactIds)
+	result, basis, err := pausedTaskResult(q, t, r.ArtifactIds, externalDeliveryOf(r.Rest))
 	if err != nil {
 		return empty, err
 	}
@@ -230,7 +259,7 @@ func offerPausedTaskResult(q *Request, t db.Task, r *contract.TaskRequestAccepta
 	if exists {
 		sameIDs := slices.Equal(before.ArtifactIds, ids)
 		if before.PausedProof == basis.paused.Proof && sameIDs {
-			return taskDetail(q, t.ID)
+			return settleVerifiedExternalOffer(q, t.ID, before, basis)
 		}
 		if before.PausedSelection != basis.paused.Selection || before.ExecutionID != result.id || !sameIDs ||
 			basis.paused.LiveProofID == "" || before.PausedLiveProof == basis.paused.LiveProofID {
@@ -242,14 +271,39 @@ func offerPausedTaskResult(q *Request, t db.Task, r *contract.TaskRequestAccepta
 	offer := deliveredTaskResult{questionData: questionData{ArtifactIds: append([]string{}, ids...), Delivery: basis.delivery},
 		ResultID: newID(), ExecutionID: result.id, OfferedBy: actor(q, "operator"), Summary: string([]rune(summary)[:min(len([]rune(summary)), 2000)]),
 		At: time.Now().UTC(), PausedProof: basis.paused.Proof, PausedSelection: basis.paused.Selection,
-		PausedLiveProof: basis.paused.LiveProofID, PausedSources: basis.paused.Sources}
+		PausedLiveProof: basis.paused.LiveProofID, PausedSources: basis.paused.Sources, PausedExternal: basis.paused.External}
 	if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: t.ID, Result: jsonBytes(offer)}); err != nil {
 		return empty, err
 	}
 	if err := audit(q, "task:"+t.ID, auditField, previous, offer, auditExtra{ProjectID: t.ProjectID}); err != nil {
 		return empty, err
 	}
-	return taskDetail(q, t.ID)
+	if basis.paused.External != nil && previous == nil { // separate append-only record, once per offer; the Fleet receipt copy is the original as stored
+		if err := audit(q, "task:"+t.ID, "external_delivery_confirmed", nil, struct {
+			Confirmation *externalDeliveryConfirmation `json:"confirmation"`
+			Receipt      *fleetReceiptCopy             `json:"fleetReceipt"`
+		}{basis.paused.External, basis.paused.Receipt}, auditExtra{ProjectID: t.ProjectID}); err != nil {
+			return empty, err
+		}
+	}
+	return settleVerifiedExternalOffer(q, t.ID, offer, basis)
+}
+
+// settleVerifiedExternalOffer accepts a fully verified external delivery in the same call, with no further click
+// (FLT-114 decision 3A), when the offering actor may settle it. A task whose acceptance is reserved to a person keeps
+// the offer for that person. Any refusal of the settle rolls the whole request back.
+func settleVerifiedExternalOffer(q *Request, taskID string, offer deliveredTaskResult, basis acceptanceBasis) (contract.TaskDetail, error) {
+	if basis.paused == nil || basis.paused.External == nil {
+		return taskDetail(q, taskID)
+	}
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return contract.TaskDetail{}, err
+	}
+	if taskRequiresHuman(t) || !maySettleDeliveredResult(q, t, false) {
+		return taskDetail(q, taskID) // a task reserved to a person keeps the offer for that person, whoever requested it
+	}
+	return settlePausedTaskResult(q, t, &contract.TaskSettleResultRequest{TaskId: taskID, ResultId: offer.ResultID}, false)
 }
 
 func settlePausedTaskResult(q *Request, t db.Task, r *contract.TaskSettleResultRequest, reopen bool) (contract.TaskDetail, error) {
@@ -270,7 +324,7 @@ func settlePausedTaskResult(q *Request, t db.Task, r *contract.TaskSettleResultR
 		}
 		return taskDetail(q, t.ID)
 	}
-	result, basis, err := pausedTaskResult(q, t, offer.ArtifactIds)
+	result, basis, err := pausedTaskResult(q, t, offer.ArtifactIds, offer.PausedExternal)
 	if err != nil {
 		return empty, err
 	}
@@ -332,4 +386,69 @@ func firstError(first, fallback error) error {
 		return first
 	}
 	return fallback
+}
+
+// externalEarlyRefusal names every external-delivery gap Fleet can read when the delivery, live-check or installation
+// check refuses before the chain is checked, so one refusal lists the review, patch, CI, queue and requirement gaps
+// too. The refusal stands whatever the gaps are; an ordinary request, or one with no retained delivery of the task,
+// keeps its refusal unchanged.
+func externalEarlyRefusal(q *Request, t db.Task, pr *deliveryMergedPR, external *externalDeliveryConfirmation, refusal error) error {
+	var he *HTTPError
+	if external == nil || !errors.As(refusal, &he) || he.Code != 409 {
+		return refusal
+	}
+	missingProof := ""
+	if pr == nil {
+		proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows), err == nil && deref(proof.ProjectID) != deref(t.ProjectID):
+			// No retained delivery to read: the other links are still named, next to this gap.
+			missingProof = "delivery: the task has no retained delivery proof"
+			pr = &deliveryMergedPR{}
+		case err != nil:
+			return err
+		default:
+			retained, err := scopedRetainedDelivery(q, proof)
+			if err != nil {
+				return err
+			}
+			pr = &retained
+		}
+	}
+	var pub db.TaskLatestPublishedPRRow
+	reviewFound := false
+	if p, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID); err == nil {
+		pub = p
+		publisher, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &p.SourceExecutionID})
+		if err == nil && publisher.SessionID != nil {
+			_, err = q.db().TaskPausedIndependentReview(q.ctx(), db.TaskPausedIndependentReviewParams{
+				ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: p.Repo, Host: p.Host,
+				Branch: p.Branch, HeadSha: p.HeadSha, SessionID: *publisher.SessionID,
+			})
+			reviewFound = err == nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	claimed := *external
+	claimed.Verified = nil
+	facts, err := readExternalDeliveryFacts(q, deref(t.ProjectID), *pr, claimed)
+	if err != nil {
+		return err
+	}
+	gaps := externalDeliveryGaps(*pr, pub, reviewFound, taskRequirementRowsOf(t), claimed, facts)
+	if missingProof != "" {
+		gaps = append([]string{missingProof}, gaps...)
+	}
+	// A required live check is verified on the installed delivery: without one it has nothing to be proven on.
+	if check, _ := taskLiveCheck(t); check != "" && (missingProof != "" || !pr.Delivered) {
+		gaps = append(gaps, "live check: the required check has no installed delivery to be verified on")
+	}
+	if len(gaps) == 0 {
+		return refusal
+	}
+	return fail(409, he.Msg+". External delivery is not proven: "+strings.Join(gaps, "; "))
 }
