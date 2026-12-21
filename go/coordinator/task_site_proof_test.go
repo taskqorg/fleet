@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -88,7 +90,18 @@ func TestTaskRequestedSurfaces(t *testing.T) {
 		{"live check names the page", "Ship the fix.", "dev-next /billing", map[string][]string{"dev-next": {"/billing"}}},
 		{"no page named", "Check dev-next in Chromium.", "", map[string][]string{}},
 		{"relative path without a target", "Edit /go/coordinator/tasks.go. Check dev-next in Chromium.", "", map[string][]string{}},
-		{"relative path naming two targets is ambiguous", "Compare /pricing on dev-next and www.example.test.", "", map[string][]string{}},
+		{"relative path naming two targets is requested on both", "Compare /pricing on dev-next and www.example.test.", "",
+			map[string][]string{"dev-next": {"/pricing"}, "prod": {"/pricing"}}},
+		{"target carries to the next sentence", "On dev-next, open /admin/orders. Then check /billing.", "",
+			map[string][]string{"dev-next": {"/admin/orders", "/billing"}}},
+		{"target carries across lines of a list", "Check on dev-next:\n- /admin/orders\n- /billing", "",
+			map[string][]string{"dev-next": {"/admin/orders", "/billing"}}},
+		{"a later target takes over", "On dev-next, open /admin/orders. On www.example.test, check /billing.", "",
+			map[string][]string{"dev-next": {"/admin/orders"}, "prod": {"/billing"}}},
+		{"target does not carry to the next paragraph", "On dev-next, open /admin/orders.\n\nEdit /go/coordinator/tasks.go.", "",
+			map[string][]string{"dev-next": {"/admin/orders"}}},
+		{"URL names the target for later sentences", "Open https://dev-next.example.test/admin/orders. Then check /billing.", "",
+			map[string][]string{"dev-next": {"/admin/orders", "/billing"}}},
 		{"URL on another origin", "Check https://elsewhere.test/admin on dev-next.", "", map[string][]string{}},
 	} {
 		got := taskRequestedSurfaces(task(tc.brief, tc.liveCheck), sites)
@@ -168,6 +181,31 @@ func TestRetainSiteProof(t *testing.T) {
 	if got := retained(); !slices.Equal(got, []string{"/api/me", "/admin/orders", "/billing"}) {
 		t.Fatalf("retained after re-probe = %v", got)
 	}
+	// A new grant generation replaces the pages: those loaded under the old grant prove nothing now.
+	changed := obs("/settings")
+	changed[0].Generation = "g2"
+	inTx(t, e, func(q *Request) error { return retainSiteProof(q, "sp-host", changed) })
+	if got := retained(); !slices.Equal(got, []string{"/settings"}) {
+		t.Fatalf("retained after a generation change = %v", got)
+	}
+	// The union stops at 64 pages, first seen first; a full list takes no more.
+	var many []string
+	for i := range 70 {
+		many = append(many, fmt.Sprintf("/page/%d", i))
+	}
+	full := obs(many...)
+	full[0].Generation = "g2"
+	inTx(t, e, func(q *Request) error { return retainSiteProof(q, "sp-host", full) })
+	got := retained()
+	if len(got) != 64 || got[0] != "/settings" || got[63] != "/page/62" {
+		t.Fatalf("retained at the cap = %d %v", len(got), got)
+	}
+	more := obs("/late")
+	more[0].Generation = "g2"
+	inTx(t, e, func(q *Request) error { return retainSiteProof(q, "sp-host", more) })
+	if after := retained(); !slices.Equal(after, got) {
+		t.Fatalf("a full list grew: %v", after)
+	}
 }
 
 func TestTaskNeedsSiteCheck(t *testing.T) {
@@ -182,5 +220,62 @@ func TestTaskNeedsSiteCheck(t *testing.T) {
 	}
 	if !taskNeedsSiteCheck(task("Check /admin on dev-next."), sites) {
 		t.Error("a browser task naming the target is not a site check")
+	}
+}
+
+// Requirement: a malformed, repeated or surplus loaded page is dropped on its own; the observation (and every valid
+// page) stays, so one bad path cannot hide a run's whole verified state.
+func TestSanitizeBrowserTargetsKeepsObservation(t *testing.T) {
+	run := "ex1"
+	valid := []string{}
+	for i := range 70 {
+		valid = append(valid, fmt.Sprintf("/page/%d", i))
+	}
+	o := contract.BrowserTargetObservation{ProjectId: "cs", TargetId: "dev-next", ExecutionId: &run,
+		Generation: strings.Repeat("ab", 32), ReasonCode: "verified", StartedAt: 1, CheckedAt: 2,
+		VerifiedPaths: append([]string{"/admin/orders", "relative", "/x?token=secret", "/admin/orders", "/" + strings.Repeat("a", 600)}, valid...)}
+	got := sanitizeBrowserTargets([]contract.BrowserTargetObservation{o}, nil, 10)
+	if len(got) != 1 {
+		t.Fatalf("observation dropped: %v", got)
+	}
+	want := append([]string{"/admin/orders"}, valid[:maxSiteProofPaths-1]...)
+	if !slices.Equal(got[0].VerifiedPaths, want) {
+		t.Fatalf("paths = %v", got[0].VerifiedPaths)
+	}
+}
+
+// Requirement: of two reports of the same check, the one listing more loaded pages wins, whichever arrives first.
+func TestNewerSiteProbeTieBreak(t *testing.T) {
+	few := contract.BrowserTargetObservation{StartedAt: 5, CheckedAt: 6, VerifiedPaths: []string{"/a"}}
+	more := few
+	more.VerifiedPaths = []string{"/a", "/b"}
+	later := few
+	later.CheckedAt = 7
+	later.VerifiedPaths = nil
+	for _, tc := range []struct {
+		name string
+		a, b contract.BrowserTargetObservation
+		want bool
+	}{
+		{"more pages over fewer", more, few, true},
+		{"fewer pages over more", few, more, false},
+		{"same pages", few, few, false},
+		{"a later check wins with fewer pages", later, more, true},
+		{"an older check loses with more pages", more, later, false},
+	} {
+		if got := newerSiteProbe(tc.a, tc.b); got != tc.want {
+			t.Errorf("%s: newer = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+	run := "ex1"
+	key := func(o contract.BrowserTargetObservation) contract.BrowserTargetObservation {
+		o.ProjectId, o.TargetId, o.ExecutionId, o.Generation, o.ReasonCode = "cs", "dev-next", &run, strings.Repeat("ab", 32), "verified"
+		return o
+	}
+	for _, order := range [][2]contract.BrowserTargetObservation{{key(few), key(more)}, {key(more), key(few)}} {
+		got := mergeBrowserTargets([]contract.BrowserTargetObservation{order[0]}, []contract.BrowserTargetObservation{order[1]}, nil, 10)
+		if len(got) != 1 || !slices.Equal(got[0].VerifiedPaths, []string{"/a", "/b"}) {
+			t.Errorf("merge kept %v", got)
+		}
 	}
 }

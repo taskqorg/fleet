@@ -84,11 +84,15 @@ var (
 	briefPath = regexp.MustCompile("(?:^|[\\s(\"'\x60])(/[A-Za-z0-9._~%!$&*+,;=:@/-]*)")
 	// pathTail: punctuation that ends a sentence or a quote, not the path.
 	pathTail = ".,;:!?)'\"\x60"
+	// blankLine: a paragraph break; a named target carries only within its paragraph.
+	blankLine = regexp.MustCompile(`\n[ \t]*\n`)
 )
 
 // taskRequestedSurfaces: the pages of each declared site target the task asks to check, by target id. A page is
-// a URL on the target's origin in the live check or the brief, or a root-relative path in a sentence that names
-// exactly that target. A task that names no page returns none, and its automatic acceptance waits for a person.
+// a URL on the target's origin in the live check or the brief, or a root-relative path in a sentence that names a
+// target or follows one in the same paragraph ("On dev-next, open /admin/orders. Then check /billing." requests
+// both). A path where several targets are named is requested on each of them, so every one needs its proof. A task
+// that names no page returns none, and its automatic acceptance waits for a person.
 func taskRequestedSurfaces(t db.Task, sites *contract.AgentSiteAccess) map[string][]string {
 	if sites == nil || len(sites.Targets) == 0 {
 		return nil
@@ -99,7 +103,7 @@ func taskRequestedSurfaces(t db.Task, sites *contract.AgentSiteAccess) map[strin
 	_ = json.Unmarshal(t.CompletionRequirements, &r)
 	text := deref(t.ExpectedOutcome)
 	if check, ok := r.LiveCheck.(string); ok {
-		text = check + "\n" + text
+		text = check + "\n\n" + text
 	}
 	requested := map[string][]string{}
 	add := func(target, path string) {
@@ -108,35 +112,43 @@ func taskRequestedSurfaces(t db.Task, sites *contract.AgentSiteAccess) map[strin
 			requested[target] = append(requested[target], path)
 		}
 	}
-	for _, line := range strings.Split(text, "\n") {
-		for _, sentence := range sentenceEnd.Split(line, -1) {
-			for _, raw := range briefURL.FindAllString(sentence, -1) {
-				raw = strings.TrimRight(raw, pathTail)
-				if !strings.Contains(raw, "://") {
-					raw = "https://" + raw
-				}
-				u, err := url.Parse(raw)
-				if err != nil {
-					continue
-				}
-				for _, target := range sites.Targets {
-					if o, err := url.Parse(target.Origin); err == nil && strings.EqualFold(o.Host, u.Host) {
-						add(target.Id, u.Path)
+	for _, paragraph := range blankLine.Split(text, -1) {
+		// named: the targets the latest sentence naming any target named; they carry to later sentences.
+		var named []string
+		for _, line := range strings.Split(paragraph, "\n") {
+			for _, sentence := range sentenceEnd.Split(line, -1) {
+				for _, raw := range briefURL.FindAllString(sentence, -1) {
+					raw = strings.TrimRight(raw, pathTail)
+					if !strings.Contains(raw, "://") {
+						raw = "https://" + raw
+					}
+					u, err := url.Parse(raw)
+					if err != nil {
+						continue
+					}
+					for _, target := range sites.Targets {
+						if o, err := url.Parse(target.Origin); err == nil && strings.EqualFold(o.Host, u.Host) {
+							add(target.Id, u.Path)
+						}
 					}
 				}
-			}
-			var named []string
-			for _, target := range sites.Targets {
-				if len(siteTargetRanges(sentence, &contract.AgentSiteAccess{Targets: []contract.AgentSiteTarget{target}})) != 0 {
-					named = append(named, target.Id)
+				var here []string
+				for _, target := range sites.Targets {
+					if len(siteTargetRanges(sentence, &contract.AgentSiteAccess{Targets: []contract.AgentSiteTarget{target}})) != 0 {
+						here = append(here, target.Id)
+					}
 				}
-			}
-			if len(named) != 1 {
-				continue
-			}
-			for _, m := range briefPath.FindAllStringSubmatch(sentence, -1) {
-				if path := strings.TrimRight(m[1], pathTail); len(path) > 1 {
-					add(named[0], path)
+				if len(here) != 0 {
+					named = here
+				}
+				// URLs are matched above; a path inside one is not a separate root-relative path.
+				prose := briefURL.ReplaceAllString(sentence, " ")
+				for _, m := range briefPath.FindAllStringSubmatch(prose, -1) {
+					if path := strings.TrimRight(m[1], pathTail); len(path) > 1 {
+						for _, target := range named {
+							add(target, path)
+						}
+					}
 				}
 			}
 		}
