@@ -1467,18 +1467,6 @@ func (q *Queries) TelegramQuestionMessage(ctx context.Context, arg TelegramQuest
 	return i, err
 }
 
-const telegramQuestionSubjectLive = `-- name: TelegramQuestionSubjectLive :one
-SELECT coalesce((SELECT question_subject_live(q.id, q.task_id, q.data) FROM question q WHERE q.id = $1), true)::boolean AS live
-`
-
-// Whether an open question's task and problem are still live (the Questions list predicate).
-func (q *Queries) TelegramQuestionSubjectLive(ctx context.Context, id string) (bool, error) {
-	row := q.db.QueryRow(ctx, telegramQuestionSubjectLive, id)
-	var live bool
-	err := row.Scan(&live)
-	return live, err
-}
-
 const telegramQuestionsEnded = `-- name: TelegramQuestionsEnded :many
 WITH sent_cards AS MATERIALIZED (
   SELECT o.id, o.chat_id, o.telegram_message_id, split_part(o.id, ':', 2) AS question_id
