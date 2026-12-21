@@ -44,7 +44,7 @@ LEFT JOIN bot_memory_revision m ON m.bot_id = b.id AND m.revision = b.memory_rev
 WHERE b.id = $1;
 
 -- name: BotAuthorityInputs :one
-SELECT b.director, b.project_id, s.profile_id
+SELECT b.director, b.project_id, s.profile_id, b.paused
 FROM bot b
 JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.id = $1;
