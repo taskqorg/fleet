@@ -124,7 +124,7 @@
       }
     },
     "BrowserTargetRef": {"type": "object", "properties": {"projectId": {"type": "string"}, "targetId": {"type": "string"}}, "required": ["projectId", "targetId"], "additionalProperties": false},
-    "BrowserTargetObservation": {"type": "object", "properties": {"projectId": {"type": "string"}, "targetId": {"type": "string"}, "generation": {"type": "string"}, "startedAt": {"type": "integer"}, "checkedAt": {"type": "integer"}, "reasonCode": {"type": "string"}, "executionId": {"type": "string"}}, "required": ["projectId", "targetId", "generation", "startedAt", "checkedAt", "reasonCode"], "additionalProperties": false},
+    "BrowserTargetObservation": {"type": "object", "properties": {"projectId": {"type": "string"}, "targetId": {"type": "string"}, "generation": {"type": "string"}, "startedAt": {"type": "integer"}, "checkedAt": {"type": "integer"}, "reasonCode": {"type": "string"}, "executionId": {"type": "string"}, "browserCalls": {"$comment": "Granted-browser tool calls the run completed on this target after its launch probe; 0 or absent: the run never used the browser", "type": "integer"}}, "required": ["projectId", "targetId", "generation", "startedAt", "checkedAt", "reasonCode"], "additionalProperties": false},
     "BrowserProductionAccess": {
       "type": "object",
       "required": ["origin", "headers", "readinessProbe"],

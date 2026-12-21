@@ -383,6 +383,17 @@ function ownerGeneration() {
     });
   });
 }
+let callReported=false;
+// One report per run: the browser completed a production tool call, so acceptance can tell use from launch.
+function reportCall() {
+  if(callReported||!cfg.checkGeneration)return;
+  callReported=true;
+  const socket=net.createConnection(process.env.FLEET_MCP_OWNER);
+  socket.setTimeout(timeout,()=>socket.destroy());
+  socket.on('connect',()=>socket.end(JSON.stringify({action:'browser-call',generation:process.env.FLEET_MCP_GENERATION})+'\n'));
+  socket.on('error',()=>{callReported=false;});
+  socket.resume();
+}
 async function requireGeneration() {
   if(!cfg.checkGeneration)return;
   const socket=control;
@@ -984,6 +995,7 @@ async function call(req, signal, progress = {}) {
     if (current !== page || !damPage(current.url()) ||
         (name === 'assert' && a.check !== 'openChecklist' && current.url() !== url))
       throw Error('DAM page changed');
+    reportCall();
     return textResult(result);
   }
   if(!tools.some(t=>t.name===name)) throw new BrowserProblem('deniedTool', true);
@@ -1011,6 +1023,7 @@ async function call(req, signal, progress = {}) {
   if(production)await requireGeneration();
   for (const cookie of await context.cookies()) if(cookie.value) secrets.add(cookie.value);
   requireScopedPage(current);
+  if(production)reportCall();
   return {content:[{type:'text',text:redactedJSON({result:name === 'read' ? undefined : evaluated ?? null,url:current.url(),title,text:body})}]};
 }
 function describeFailure(error, name, previousPage) {

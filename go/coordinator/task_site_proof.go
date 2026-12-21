@@ -10,7 +10,8 @@ const awaitingSiteProof = "awaiting browser-session proof (verified identity on 
 // siteSessionProven: whether a run that needed a site check holds the proof automatic acceptance requires.
 // The proof is the host's observation for that execution on a declared target: reason "verified" (the whoami
 // readback of the target's expected identity) and the grant generation the grant holds now, so a grant or
-// target changed since the run no longer proves. The target is the one the run resolved (the host reports it),
+// target changed since the run no longer proves. browserCalls >= 1 shows the run's browser completed a call on
+// the target: the launch probe alone (a worker that never opened the browser) is not a check. The target is the one the run resolved (the host reports it),
 // never the session override alone. current returns a target's present grant generation, "" when it has none.
 func siteSessionProven(observations []contract.BrowserTargetObservation, projectID, executionID string,
 	targets []contract.AgentSiteTarget, current func(contract.AgentSiteTarget) string) bool {
@@ -18,7 +19,7 @@ func siteSessionProven(observations []contract.BrowserTargetObservation, project
 		return false
 	}
 	for _, o := range observations {
-		if o.ProjectId != projectID || deref(o.ExecutionId) != executionID || o.ReasonCode != "verified" || o.Generation == "" {
+		if o.ProjectId != projectID || deref(o.ExecutionId) != executionID || o.ReasonCode != "verified" || o.Generation == "" || o.BrowserCalls == nil || *o.BrowserCalls < 1 {
 			continue
 		}
 		for _, target := range targets {

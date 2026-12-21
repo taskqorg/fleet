@@ -62,6 +62,25 @@ func (e *executor) recordSiteProbe(project, execution string, reply contract.Bro
 	}
 }
 
+// recordSiteCall: the run's browser completed a tool call on target after its launch probe. Only a verified
+// observation of that run counts; the observation then shows the browser was used, not just launched.
+func (e *executor) recordSiteCall(execution, target string) {
+	health := &e.siteHealth
+	health.mu.Lock()
+	defer health.mu.Unlock()
+	for key, proof := range health.proof {
+		if key.execution == execution && key.target == target && proof.ReasonCode == "verified" {
+			calls := int64(1)
+			if proof.BrowserCalls != nil {
+				calls += *proof.BrowserCalls
+			}
+			proof.BrowserCalls = &calls
+			proof.CheckedAt = max(proof.CheckedAt, time.Now().UnixMilli())
+			health.proof[key] = proof
+		}
+	}
+}
+
 func (e *executor) probeSiteTarget(ref contract.BrowserTargetRef) {
 	request := contract.BrowserAccessRequest{Managed: new(true), ProjectId: ref.ProjectId, TargetId: &ref.TargetId}
 	reply, status := requestBrowserAccess(e.baseCtx(), e.url, e.token, request)

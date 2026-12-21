@@ -13,9 +13,10 @@ func TestSiteSessionProven(t *testing.T) {
 	id := "agent-admin@dev-next.invalid"
 	run, other := "ex1", "ex2"
 	target := contract.AgentSiteTarget{Id: "dev-next", ExpectedIdentity: &id}
+	calls, none := int64(2), int64(0)
 	obs := func(mut func(*contract.BrowserTargetObservation)) []contract.BrowserTargetObservation {
 		o := contract.BrowserTargetObservation{ProjectId: "cs", TargetId: "dev-next", ExecutionId: &run,
-			Generation: "g", ReasonCode: "verified"}
+			Generation: "g", ReasonCode: "verified", BrowserCalls: &calls}
 		if mut != nil {
 			mut(&o)
 		}
@@ -31,6 +32,8 @@ func TestSiteSessionProven(t *testing.T) {
 		want    bool
 	}{
 		{"verified session on the run's resolved target", obs(nil), []contract.AgentSiteTarget{target}, gen("g"), true},
+		{"launch probe only, the browser was never used", obs(func(o *contract.BrowserTargetObservation) { o.BrowserCalls = nil }), []contract.AgentSiteTarget{target}, gen("g"), false},
+		{"zero browser calls", obs(func(o *contract.BrowserTargetObservation) { o.BrowserCalls = &none }), []contract.AgentSiteTarget{target}, gen("g"), false},
 		{"no observation (zero verified surfaces)", nil, []contract.AgentSiteTarget{target}, gen("g"), false},
 		{"target without expected identity", obs(nil), []contract.AgentSiteTarget{noIdentity}, gen("g"), false},
 		{"grant or identity changed since the run", obs(nil), []contract.AgentSiteTarget{target}, gen("g2"), false},

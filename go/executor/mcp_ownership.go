@@ -30,6 +30,7 @@ import (
 
 type mcpOwner struct {
 	browser                *browserAuthority
+	onBrowserCall          func() // the browser completed a tool call on a managed target (action browser-call)
 	browserTools           *browserToolTelemetry
 	db                     *sql.DB
 	local                  *workerMCPStore
