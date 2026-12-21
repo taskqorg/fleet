@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"fleet/contract"
@@ -110,5 +111,75 @@ func TestPrepareCodexHomeAndDiscoverBeforeLogin(t *testing.T) {
 			}
 		}
 		db.Close()
+	}
+}
+
+// Risk (FLT-114 emergency gate B1): a Codex home prepared for Fleet sign-in is reported ready, but its start is refused
+// with "unsupported credential authority" because the generated entry carries an empty credentialAuthority.
+func TestPreparedCodexHomeStartsCodex(t *testing.T) {
+	const name, host, account = "fleet-primary-windows", "windows", "fixture-subscription"
+	dir := privateCaptureTestRoot(t)
+	registry, executable := filepath.Join(dir, "registry.json"), filepath.Join(dir, "codex")
+	t.Setenv("FLEET_NATIVE_ACCOUNTS", registry)
+	t.Setenv("FLEET_CODEX_BIN", executable)
+	write(t, registry, `{}`)
+	write(t, executable, "#!/bin/sh\nexit 0\n")
+	if err := os.Chmod(executable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareCodexHome(registry, name, host, account, "codex"); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := readRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runnable(reg[name]); err != nil {
+		t.Fatalf("prepared home not runnable: %v", err)
+	}
+	work := filepath.Join(dir, "work")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := Harnesses["codex"].Command(work, "", M{"account": name, "text": "t"})
+	if err != nil {
+		t.Fatalf("start refused a binding that readiness reports runnable: %v", err)
+	}
+	if !slices.Contains(c.Env, "CODEX_HOME="+reg[name].NativeHome) {
+		t.Fatal("Codex did not start under the prepared home", c.Env)
+	}
+
+	// Homes prepared before the fix keep the empty fields on disk; new ones no longer write them.
+	raw, err := os.ReadFile(filepath.Join(registry+".homes", name, accountHomeEntry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored M
+	if err := json.Unmarshal(raw, &stored); err != nil || has(stored, "credentialAuthority") || has(stored, "credentialHome") {
+		t.Fatalf("generated binding writes credential authority fields: %s", raw)
+	}
+}
+
+// Risk: treating an empty authority as absent opens the start path to a real authority Codex cannot use.
+func TestCodexRefusesNamedCredentialAuthority(t *testing.T) {
+	root := t.TempDir()
+	mk := func(p string) string { d := filepath.Join(root, p); os.MkdirAll(d, 0o700); return d }
+	reg := filepath.Join(root, "accounts.json")
+	for authority, wantErr := range map[any]bool{"": false, "native-current": true, "other": true, false: true} {
+		entry := M{"harness": "codex", "home": mk("h"), "nativeHome": mk("nh"), "executable": "/bin/echo", "credentialAuthority": authority}
+		os.WriteFile(reg, []byte(enc(M{"cx": entry})), 0o600)
+		t.Setenv("FLEET_NATIVE_ACCOUNTS", reg)
+		_, _, err := Harnesses["codex"].Command(mk("w"), "", M{"account": "cx", "text": "t"})
+		if (err != nil) != wantErr || (wantErr && err.Error() != "unsupported credential authority") {
+			t.Fatalf("credentialAuthority %#v: %v", authority, err)
+		}
+		// Readiness (runnable) must refuse what the start path refuses, so placement never offers it.
+		if s, ok := authority.(string); ok {
+			x := registryEntry{Harness: "codex", Home: entry["home"].(string), NativeHome: entry["nativeHome"].(string),
+				Executable: "/bin/echo", Readiness: "ready", CredentialAuthority: s, CredentialHome: mk("ch")}
+			if err := runnable(x); (err != nil) != wantErr {
+				t.Fatalf("runnable with credentialAuthority %q: %v", s, err)
+			}
+		}
 	}
 }

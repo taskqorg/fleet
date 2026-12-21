@@ -328,7 +328,8 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 			return fail("native-current credential home must be owner-controlled")
 		}
 		credentialHome = ch
-	} else if has(a, "credentialAuthority") {
+	} else if v := jAt(a, "credentialAuthority"); v != nil && v != "" {
+		// As runnable: an empty authority is none. Generated Codex homes (account_home.go) wrote one until FLT-114 B1.
 		return fail("unsupported credential authority")
 	}
 	legacy, _ := str(jAt(a, "executable"))
