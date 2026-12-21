@@ -14,7 +14,8 @@ export function dependencyStatus(d: Pick<Dep, 'state' | 'waitReason' | 'ready' |
   if (d.ready) return d.accepted ? { text: 'Accepted', cls: 't-success' } : { text: 'Completed · nothing to accept', cls: 't-success' };
   if (d.state === 'waiting' && d.waitReason === 'delivered') return { text: 'Delivered · awaiting acceptance', cls: 't-attention' };
   if (d.state === 'failed' || d.state === 'cancelled') return { text: `${d.state === 'failed' ? 'Failed' : 'Cancelled'} · replace or remove the link`, cls: 't-danger' };
-  const s = (d.state ?? 'unknown').replace(/_/g, ' ');
+  if (!d.state) return { text: 'Not readable by you · still blocks until accepted', cls: 'muted' };
+  const s = d.state.replace(/_/g, ' ');
   return { text: s.charAt(0).toUpperCase() + s.slice(1), cls: 'muted' };
 }
 
@@ -26,12 +27,23 @@ export function TaskDependencies(props: { task: Task }) {
   const control = () => props.task.canLinkTasks === true && !['completed', 'failed', 'cancelled'].includes(props.task.state);
   const blocks = () => props.task.dependencies.filter(d => d.kind === 'blocks');
   const suggestions = () => props.task.dependencySuggestions ?? [];
-  const call = async (dependsOn: string, action: 'add' | 'remove') => {
+  // The link being replaced (its row id), while the replacement form is open.
+  const [replacing, setReplacing] = createSignal<Dep | undefined>();
+  let list: HTMLUListElement | undefined;
+  const replaceLabel = (d: Dep) => `Replace dependency ${d.code ?? d.id}`;
+  // Closing the form returns focus to the control that opened it, or to Add dependency once that row is gone.
+  const refocus = (label: string) => requestAnimationFrame(() => {
+    const section = list?.closest('section');
+    const el = section?.querySelector<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`) ?? section?.querySelector<HTMLElement>('[aria-label="Add dependency"]');
+    el?.focus();
+  });
+  const call = async (dependsOn: string, action: 'add' | 'remove' | 'replace', replaceWith = '') => {
     if (busy() || !online.value) return false;
     setBusy(true);
     setError('');
     try {
-      await op('task_dependency_set', { taskId: props.task.id, dependsOn, action });
+      if (action === 'replace') await op('task_update', { taskId: props.task.id, waiveDependencyId: dependsOn, replaceDependencyId: replaceWith });
+      else await op('task_dependency_set', { taskId: props.task.id, dependsOn, action });
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -40,28 +52,41 @@ export function TaskDependencies(props: { task: Task }) {
   };
   const submit = async () => {
     const v = code().trim();
-    if (!v) { setError('Enter the predecessor task code'); return; }
-    if (await call(v, 'add')) { setAdding(false); setCode(''); }
+    if (!v) { setError(replacing() ? 'Enter the replacement task code' : 'Enter the predecessor task code'); return; }
+    const old = replacing();
+    if (await (old ? call(old.id, 'replace', v) : call(v, 'add'))) { setAdding(false); setReplacing(undefined); setCode(''); refocus('Add dependency'); }
+  };
+  const closeForm = () => {
+    const r = replacing();
+    setAdding(false); setReplacing(undefined); setCode(''); setError('');
+    refocus(r ? replaceLabel(r) : 'Add dependency');
   };
   return (
     <Show when={blocks().length > 0 || suggestions().length > 0 || control()}>
       <DetailSection title="Dependencies" action={
         <Show when={control() && !adding()}>
-          <Button label="Add dependency" icon="plus" iconOnly onClick={() => { setError(''); setAdding(true); }} />
+          <Button label="Add dependency" icon="plus" iconOnly onClick={() => { setError(''); setReplacing(undefined); setAdding(true); }} />
         </Show>
       }>
-        <ul class="deps-list">
+        <ul class="deps-list" ref={list}>
           <For each={blocks()}>{d => {
             const st = () => dependencyStatus(d);
             return (
-              <li class="dep-row">
-                <EntityCode code={d.code} id={d.id} kind="task" cls="inline" />
-                <span class="dep-title">{d.title ?? 'Task not readable by you'}</span>
-                <span class="grow" />
-                <Show when={control()}>
-                  <Button label={`Remove dependency ${d.code ?? d.id}`} icon="x" iconOnly disabledReason={busy() ? 'Saving' : undefined} onClick={() => void call(d.code ?? d.id, 'remove')} />
-                </Show>
-                <span class={`dep-status ${st().cls}`}>{st().text}</span>
+              <li class="dep-row dep-linked">
+                <div class="dep-line">
+                  <span class="dep-info">
+                    <EntityCode code={d.code} id={d.id} kind="task" cls="inline" />
+                    <Show when={d.projectName ?? d.projectId}><span class="dep-project muted" title={d.projectName ?? d.projectId ?? undefined}>{d.projectName ?? d.projectId}</span></Show>
+                    <span class={`dep-status ${st().cls}`} title={st().text}>{st().text}</span>
+                  </span>
+                  <Show when={control()}>
+                    <span class="dep-actions">
+                      <Button label={replaceLabel(d)} icon="repeat" iconOnly disabledReason={busy() ? 'Saving' : undefined} onClick={() => { setError(''); setCode(''); setAdding(false); setReplacing(d); }} />
+                      <Button label={`Remove dependency ${d.code ?? d.id}`} icon="x" iconOnly disabledReason={busy() ? 'Saving' : undefined} onClick={() => void call(d.code ?? d.id, 'remove').then(ok => { if (ok) { setAdding(false); setReplacing(undefined); setCode(''); refocus('Add dependency'); } })} />
+                    </span>
+                  </Show>
+                </div>
+                <Show when={d.title}><span class="dep-title">{d.title}</span></Show>
               </li>
             );
           }}</For>
@@ -77,16 +102,17 @@ export function TaskDependencies(props: { task: Task }) {
             </li>
           )}</For>
         </ul>
-        <Show when={control() && adding()}>
+        <Show when={control() && (adding() || replacing())}>
           <div class="dep-add" onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); void submit(); } }}>
-            <TextField label="Predecessor task code" value={code()} onChange={v => { setCode(v); setError(''); }} error={error()} focus />
+            <Show when={replacing()}>{r => <p>Replace dependency <EntityCode code={r().code} id={r().id} kind="task" cls="inline" /></p>}</Show>
+            <TextField label={replacing() ? 'Replacement task code' : 'Predecessor task code'} value={code()} onChange={v => { setCode(v); setError(''); }} error={error()} focus />
             <div class="row">
-              <Button label="Add link" kind="primary" busy={busy()} onClick={() => void submit()} />
-              <Button label="Cancel" onClick={() => { setAdding(false); setCode(''); setError(''); }} />
+              <Button label={replacing() ? 'Replace link' : 'Add link'} kind="primary" busy={busy()} onClick={() => void submit()} />
+              <Button label="Cancel" onClick={closeForm} />
             </div>
           </div>
         </Show>
-        <Show when={!adding() && error()}><p class="t-danger" role="alert">{error()}</p></Show>
+        <Show when={!adding() && !replacing() && error()}><p class="t-danger" role="alert">{error()}</p></Show>
       </DetailSection>
     </Show>
   );

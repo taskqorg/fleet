@@ -18,7 +18,7 @@ func TestHostRefusalDetailNamesEveryHost(t *testing.T) {
 		{Host: "owner-mac", Skipped: "owner-mac is overloaded", Cause: "host:owner-mac:overloaded"},
 		missing("pds18-native"), missing("windows"),
 	}
-	detail := hostRefusalDetail(cs)
+	detail := hostRefusalDetail(cs, cs[0].Skipped)
 	for _, want := range []string{"owner-mac: owner-mac is overloaded", "pds18-native: The task names /x", "windows: The task names /x"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("the stall detail omits %q: %q", want, detail)

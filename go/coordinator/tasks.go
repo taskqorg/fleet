@@ -2761,6 +2761,12 @@ func insertTask(q *Request, v newTask) (string, error) {
 			return "", fail(409, "The dependent task is closed")
 		}
 	}
+	// A predecessor of another project needs read access to that project, as task_dependency_set does.
+	for _, d := range v.DependsOn {
+		if err := requireReadableDependency(q, v.ProjectID, d); err != nil {
+			return "", err
+		}
+	}
 	var heldBy, heldByName *string
 	if v.HoldReason != "" && (!v.Held || v.HoldReason != holdReasonFplan) {
 		return "", fail(400, "Expected held with holdReason fplan")
@@ -2869,7 +2875,8 @@ func dependencyCycle(q *Request, dependent string, prerequisites []string) error
 		return err
 	}
 	label := func(id string) string {
-		if code, err := q.db().TaskCodeByID(q.ctx(), id); err == nil && deref(code) != "" {
+		// Unscoped: a cycle may pass through another project; its codes are shown, as on the dependent's card.
+		if code, err := unscoped(q, func() (*string, error) { return q.db().TaskCodeByID(q.ctx(), id) }); err == nil && deref(code) != "" {
 			return *code
 		}
 		return id
@@ -2900,8 +2907,10 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 		return err
 	}
 	if replacement != "" {
-		// Resolved as task_create resolves dependsOn: any task id (another project's included, whatever the caller's project
-		// scope shows); a missing task fails the link's foreign key in addTaskDependency below.
+		// A predecessor may be in another project when the caller can read that project; the cycle check spans projects.
+		if err := requireReadableDependency(q, t.ProjectID, replacement); err != nil {
+			return err
+		}
 		if err := dependencyCycle(q, taskID, []string{replacement}); err != nil {
 			return err
 		}
@@ -3268,14 +3277,16 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 			}
 		}
 	}
-	deps, err := q.db().TaskDependencies(q.ctx(), id)
+	// Read outside the caller's project scope: a predecessor of another project shows by dependencyView, whatever the scope.
+	deps, err := unscoped(q, func() ([]db.TaskDependenciesRow, error) { return q.db().TaskDependencies(q.ctx(), id) })
 	if err != nil {
 		return none, err
 	}
 	d.Dependencies = make([]contract.TaskDependency, 0, len(deps))
 	for _, x := range deps {
-		d.Dependencies = append(d.Dependencies, contract.TaskDependency{Id: x.ID, Kind: x.Kind, Code: x.Code, Title: optStr(x.Title),
-			State: optStr(x.State), WaitReason: x.WaitReason, Ready: &x.Ready, Accepted: &x.Accepted})
+		if v, ok := dependencyView(q, x, t.ProjectID); ok {
+			d.Dependencies = append(d.Dependencies, v)
+		}
 	}
 	if d.DependencySuggestions, err = dependencySuggestions(q, t, deps); err != nil {
 		return none, err
@@ -3637,7 +3648,17 @@ func init() {
 			if !idOK(deref(r.WaiveDependencyId)) {
 				return none, fail(400, "Supply a dependency to waive and, if needed, a different replacement")
 			}
-			if err := resolveTaskDependency(q, id, deref(r.WaiveDependencyId), deref(r.ReplaceDependencyId)); err != nil {
+			waive, err := dependencyTaskID(q, deref(r.WaiveDependencyId))
+			if err != nil {
+				return none, err
+			}
+			replace := deref(r.ReplaceDependencyId)
+			if replace != "" {
+				if replace, err = dependencyTaskID(q, replace); err != nil {
+					return none, err
+				}
+			}
+			if err := resolveTaskDependency(q, id, waive, replace); err != nil {
 				return none, err
 			}
 		}

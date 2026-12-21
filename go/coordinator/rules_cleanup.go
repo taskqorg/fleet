@@ -35,10 +35,40 @@ func envFloat(k string, d float64) float64 {
 // diskKeys: the host.disk attributes that add up to Fleet's bytes on a host.
 var diskKeys = []string{"sessions_worktree", "sessions_other", "run_tmp", "tmp_owned", "releases", "harnesses", "journal", "candidates", "spool", "project_go_cache"}
 
+// diskGrowthKeys: disk-growth watches Fleet's categories and "other" (used bytes outside every Fleet category).
+var diskGrowthKeys = append(append([]string{}, diskKeys...), "other")
+
+// diskGrowthFinding: the host's watched bytes (Fleet's categories plus "other") grew past both limits over the window.
+func diskGrowthFinding(host string, evidence contract.DiskGrowthEvidence) (contract.Finding, bool) {
+	var before, current float64
+	_, hadBefore := evidence.Baseline.Values["other"]
+	_, hasNow := evidence.Current.Values["other"]
+	for _, k := range diskGrowthKeys {
+		if k == "other" && !(hadBefore && hasNow) {
+			continue // an unreadable or older sample is unknown, not zero
+		}
+		before += evidence.Baseline.Values[k]
+		current += evidence.Current.Values[k]
+	}
+	d := current - before
+	if d <= ruleDiskGrowthBytes || d <= ruleDiskGrowthShare*before {
+		return contract.Finding{}, false
+	}
+	evidence.Baseline.Start = chTime(evidence.Baseline.Start)
+	evidence.Current.Start = chTime(evidence.Current.Start)
+	f := contract.Finding{
+		Rule: "disk-growth", Subject: host, Value: d, Baseline: ptr(before),
+		Cause: "problem:host:" + host + ":disk-growth", HostId: ptr(host),
+		Exemplars: []string{evidence.Current.TraceId, evidence.Baseline.TraceId}, DiskGrowth: &evidence,
+	}
+	text(&f, fmt.Sprintf("Disk use on %s grew from %s to %s GB in a day, counting Fleet's categories and other files on the volume.", host, gb(before), gb(current)))
+	return f, true
+}
+
 // cleanupSpanRules: disk-growth and orphan over the span table.
 func cleanupSpanRules(ctx context.Context) ([]contract.Finding, error) {
 	var out []contract.Finding
-	names := append(append([]string{}, diskKeys...), "sessions_worktree_count", "sessions_other_count")
+	names := append(append([]string{}, diskGrowthKeys...), "sessions_worktree_count", "sessions_other_count")
 	keys, values := make([]string, len(names)), make([]string, len(names))
 	for i, k := range names {
 		keys[i] = "'" + k + "'"
@@ -62,21 +92,7 @@ func cleanupSpanRules(ctx context.Context) ([]contract.Finding, error) {
 		return nil, err
 	}
 	for _, g := range growth {
-		evidence := g.DiskGrowthEvidence
-		var before, current float64
-		for _, k := range diskKeys {
-			before += evidence.Baseline.Values[k]
-			current += evidence.Current.Values[k]
-		}
-		if d := current - before; d > ruleDiskGrowthBytes && d > ruleDiskGrowthShare*before {
-			evidence.Baseline.Start = chTime(evidence.Baseline.Start)
-			evidence.Current.Start = chTime(evidence.Current.Start)
-			f := contract.Finding{
-				Rule: "disk-growth", Subject: g.HostID, Value: d, Baseline: ptr(before),
-				Cause: "problem:host:" + g.HostID + ":disk-growth", HostId: ptr(g.HostID),
-				Exemplars: []string{evidence.Current.TraceId, evidence.Baseline.TraceId}, DiskGrowth: &evidence,
-			}
-			text(&f, fmt.Sprintf("Fleet's disk use on %s grew from %s to %s GB in a day.", g.HostID, gb(before), gb(current)))
+		if f, ok := diskGrowthFinding(g.HostID, g.DiskGrowthEvidence); ok {
 			out = append(out, f)
 		}
 	}
@@ -227,7 +243,7 @@ func telemetryDisk(q *Request, r *contract.TelemetryDiskRequest) (contract.Telem
 		params["host"] = *r.Host
 		where += " AND host_id = {host:String}"
 	}
-	names := append(append([]string{}, diskKeys...), "sessions_worktree_count", "sessions_other_count", "free", "total",
+	names := append(append([]string{}, diskGrowthKeys...), "sessions_worktree_count", "sessions_other_count", "free", "total",
 		"sessions_go_cache", "sessions_logs", "sessions_worktree_files", "sessions_egm", "sessions_input",
 		"session_go_cache_count", "sessions_without_worktree_older_than_two_hours")
 	cols := make([]string, 0, len(names))
@@ -266,7 +282,9 @@ func readDiskHeartbeats(ctx context.Context, now int64) ([]diskHeartbeat, error)
 	1 - ifNull(disk_free >= 0 AND isFinite(disk_free), 0) AS Unreadable
 SELECT host_id AS HostID, attrs['fleet.disk.source'] AS Source, toUnixTimestamp64Milli(max(start)) AS At,
 	Unreadable, argMax(if(Unreadable = 0, ifNull(disk_free, 0), 0), sample_order) AS Free,
-	argMax(trace_id, sample_order) AS TraceID
+	argMax(trace_id, sample_order) AS TraceID,
+	argMax(ifNull(toFloat64OrNull(attrs['fleet.disk_total']), 0), sample_order) AS Total,
+	argMax(attrs['fleet.disk.urgent_sweep_at'] != '', sample_order) AS Swept
 FROM span
 WHERE service = 'executor' AND name = 'host.heartbeat'
 	AND start >= fromUnixTimestamp64Milli({since:Int64}) AND start <= fromUnixTimestamp64Milli({now:Int64})

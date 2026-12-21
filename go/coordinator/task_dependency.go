@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -26,6 +27,56 @@ func taskIDByCode(q *Request, code string) (string, error) {
 	return "", err
 }
 
+// dependencyTaskID resolves a predecessor given as an id or a task code, in any project: a code is looked up outside the caller's
+// project scope so that an unreadable project is refused by resolveTaskDependency with its own message, not as "not found".
+func dependencyTaskID(q *Request, ref string) (string, error) {
+	if !taskCodeRef.MatchString(ref) {
+		return ref, nil
+	}
+	id, err := unscoped(q, func() (string, error) { return taskIDByCode(q, ref) })
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		return "", errTaskPrerequisiteNotFound
+	}
+	return id, nil
+}
+
+// requireReadableDependency refuses (403) a predecessor of another project that the caller cannot read; a missing task is 404.
+func requireReadableDependency(q *Request, dependentProject *string, id string) error {
+	other, err := unscoped(q, func() (db.Task, error) { return taskLoad(q, id) })
+	if errors.Is(err, errNotFound) {
+		return errTaskPrerequisiteNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if deref(other.ProjectID) != deref(dependentProject) && !mayAccessProjectID(q.person, deref(other.ProjectID)) {
+		return fail(403, "You cannot read the project of task "+deref(other.Code)+", so it cannot be linked as a dependency")
+	}
+	return nil
+}
+
+// dependencyView is how a predecessor shows on the dependent's card: another project's task the caller cannot read shows its code only.
+// A predecessor with no project is not shown at all to an operator without full access (ok false).
+func dependencyView(q *Request, x db.TaskDependenciesRow, own *string) (d contract.TaskDependency, ok bool) {
+	if deref(x.ProjectID) == "" && !fullAccess(q.person) {
+		return d, false
+	}
+	d = contract.TaskDependency{Id: x.ID, Kind: x.Kind, Code: x.Code, Ready: &x.Ready, Accepted: &x.Accepted}
+	if deref(x.ProjectID) != deref(own) && !mayAccessProjectID(q.person, deref(x.ProjectID)) {
+		return d, true
+	}
+	d.Title, d.State, d.WaitReason = optStr(x.Title), optStr(x.State), x.WaitReason
+	if x.ProjectID != nil {
+		var name string
+		_ = json.Unmarshal(projectSettingsOf(q, *x.ProjectID)["name"], &name)
+		d.ProjectId, d.ProjectName = x.ProjectID, optStr(name)
+	}
+	return d, true
+}
+
 // taskDependencySet adds or removes one blocks link on a live task: the single path behind the task card's control and the agent tool.
 func taskDependencySet(q *Request, r *contract.TaskDependencySetRequest) (contract.TaskDetail, error) {
 	var none contract.TaskDetail
@@ -35,18 +86,10 @@ func taskDependencySet(q *Request, r *contract.TaskDependencySetRequest) (contra
 	if r.Action != "add" && r.Action != "remove" {
 		return none, fail(400, "Expected action add or remove")
 	}
-	prerequisite := r.DependsOn
-	if taskCodeRef.MatchString(prerequisite) {
-		id, err := taskIDByCode(q, prerequisite)
-		if err != nil {
-			return none, err
-		}
-		if id == "" {
-			return none, errTaskPrerequisiteNotFound
-		}
-		prerequisite = id
+	prerequisite, err := dependencyTaskID(q, r.DependsOn)
+	if err != nil {
+		return none, err
 	}
-	var err error
 	if r.Action == "add" {
 		err = resolveTaskDependency(q, r.TaskId, "", prerequisite)
 	} else {
