@@ -231,11 +231,11 @@ function hostRuntime(build, signal, onUnconfirmed, observe) {
     } };
 }
 
-// Designer jobs are already inside the independently authenticated guest.
-// Their renderer always uses the local sandbox, without opening the issuer's VM socket.
-export function designerRuntime() {
+// Designer jobs never open the issuer's VM socket: they use the local OCI sandbox, or the host sandbox when the
+// environment selects the host backend (the guest's own entry, isolatedVMJob, always uses the local sandbox).
+export function designerRuntime(backend = process.env.FLEET_DESIGN_RENDERER_BACKEND) {
   const build = JSON.parse(readTrusted(resolve(releaseDir, 'build-inputs.json'), 8192));
-  return { build, ...localRuntime(build) };
+  return { build, ...(backend === 'host' ? hostRuntime(build) : localRuntime(build)) };
 }
 
 // Parse before opening the local runtime. The protocol exposes no command, path or binary selector.

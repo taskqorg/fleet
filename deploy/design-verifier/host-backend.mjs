@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { RendererUnavailable } from './provider.mjs';
@@ -94,11 +94,53 @@ export function checkToolPins(build, toolPins, { nodeVersion, chromiumVersion, p
   return { chromiumDir, playwrightDir: playwrightDir + '/package' };
 }
 
+// The updater records every cached tool payload in `<dir>/.fleet-checksums` (go/update/harnesses.go, harnessChecksums):
+// `<sha256> <octal perm> "<path>"` per file, `link "<target>" "<path>"` per symlink, in walk order. Recompute it the same
+// way: any changed, added or removed file, mode or link differs from what the updater verified at install.
+export function treeChecksums(dir, read = readFileSync) {
+  const lines = [];
+  const walk = (path, rel) => {
+    for (const name of readdirSync(path).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))) {
+      const full = join(path, name), at = rel ? rel + '/' + name : name, info = lstatSync(full);
+      if (info.isDirectory()) walk(full, at);
+      else if (at === '.fleet-checksums' || (!rel && name === '.fleet-checksums')) continue;
+      else if (info.isSymbolicLink()) lines.push(`link ${JSON.stringify(readlinkSync(full))} ${JSON.stringify(at)}\n`);
+      else if (info.isFile()) lines.push(`${sha256(read(full))} ${(info.mode & 0o777).toString(8)} ${JSON.stringify(at)}\n`);
+      else throw new HostPinMismatch(`${full} is not a regular file`);
+    }
+  };
+  walk(dir, '');
+  return lines.join('');
+}
+
+// The first line in which the installed tree differs from what the updater recorded, or undefined.
+export function firstChecksumDifference(recorded, actual) {
+  const a = recorded.split('\n'), b = actual.split('\n');
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) return (a[i] || b[i] || '').replace(/^\S+ \S+ /, '').slice(0, 120);
+  return undefined;
+}
+
+// The recorded sha256 of one file of a tool payload.
+export const recordedSha = (recorded, rel) => recorded.split('\n').map(l => l.match(/^([0-9a-f]{64}) [0-7]+ (".*")$/)).find(m => m && JSON.parse(m[2]) === rel)?.[1];
+
 const run = promisify(execFile);
 const out = async (file, args) => (await run(file, args, { env: {}, timeout: 10_000 })).stdout.trim();
 
 // Real-host observations for the checks above; tests pass their own.
 export const hostObservations = {
+  // Cached ten minutes per directory: the payloads are read-only and root-owned, and the full hash reads about 200 MiB.
+  recorded: dir => readFileSync(dir + '/.fleet-checksums', 'utf8'),
+  tree: (() => {
+    const seen = new Map();
+    return dir => {
+      const hit = seen.get(dir);
+      if (hit && Date.now() - hit.at < 600_000) return hit.value;
+      const value = treeChecksums(dir);
+      seen.set(dir, { at: Date.now(), value });
+      return value;
+    };
+  })(),
+  fileSha: path => sha256(readFileSync(path)),
   exists: path => { try { return lstatSync(path).isFile(); } catch { return false; } },
   nodeVersion: async () => (await out(hostPaths.node, ['--version'])).replace(/^v/, ''),
   chromiumVersion: dir => out(dir + '/chrome-headless-shell-linux64/chrome-headless-shell', ['--version']),
@@ -113,6 +155,23 @@ export async function verifyHost({ build, toolPins, fontPins, runtime, scripts, 
     ? { chromium: join(hostPaths.tools, 'chromium', t.chromium.sha256), playwright: join(hostPaths.tools, 'playwright', t.playwright.sha512) }
     : {};
   const found = { exists: observe.exists };
+  // Payload integrity first: nothing from a tool directory is executed before its files match the updater's record.
+  for (const [name, dir] of Object.entries(dirs)) {
+    if (!observe.exists(dir + (name === 'chromium' ? '/chrome-headless-shell-linux64/chrome-headless-shell' : '/package/package.json'))) continue;
+    let recorded;
+    try { recorded = observe.recorded(dir); } catch { throw mismatch(`${name} payload checksums`, dir + '/.fleet-checksums', undefined); }
+    const changed = firstChecksumDifference(recorded, await observe.tree(dir));
+    if (changed !== undefined) throw new HostPinMismatch(`${name} payload differs from the updater's checksums at ${changed}`);
+  }
+  // The system Node must be byte-identical to the pinned release Node recorded by the updater.
+  if (t?.node?.entry && hex(t.node.sha256, 64)) {
+    const nodeDir = join(hostPaths.tools, 'node', t.node.sha256);
+    let want;
+    try { want = recordedSha(observe.recorded(nodeDir), t.node.entry); } catch { /* reported below */ }
+    if (!want) throw mismatch('pinned Node payload checksums', nodeDir + '/.fleet-checksums', undefined);
+    const have = observe.fileSha(hostPaths.node);
+    if (have !== want) throw mismatch(`Node ${hostPaths.node} sha256`, want, have);
+  }
   if (dirs.chromium && observe.exists(dirs.chromium + '/chrome-headless-shell-linux64/chrome-headless-shell')) found.chromiumVersion = await observe.chromiumVersion(dirs.chromium);
   if (dirs.playwright && observe.exists(dirs.playwright + '/package/package.json')) found.playwrightVersion = observe.playwrightVersion(dirs.playwright);
   found.nodeVersion = await observe.nodeVersion();

@@ -16,8 +16,11 @@ The default backend renders on the host, with no VM, no container, no OCI base i
 - Read-only binds only: `/usr` (with `/bin`, `/lib`, `/lib64`, `/sbin` links) and the few `/etc` files fontconfig, the loader and the user lookup need, plus `/var/cache/fontconfig`. `/home`, `/root`, `/var/lib` (verifier state), `/etc/fleet-design-verifier`, credentials and `/opt/fleet-agent` are not visible. The release `worker/` is bound at `/trusted`, the pinned Chromium and Playwright at `/opt/fleet-design-runtime/{chromium,playwright}` (render job only), the npm tree at `/opt/fleet-design-runtime/node_modules` (build job only), the comparator at `/trusted-compare` (compare job only).
 - The only writable places are private tmpfs scratch: `/work` 256 MiB, `/tmp` 128 MiB, `/run` 4 MiB. Nested user namespaces stay available only to the render job, because Chromium's sandbox needs them.
 
+**Unit restrictions the sandbox needs.** `RestrictAddressFamilies` includes `AF_NETLINK` (bwrap brings up loopback in the job's private network namespace) and `ProtectKernelTunables` is off (it would make `/proc/sys` read-only, and bwrap writes `max_user_namespaces` for `--disable-userns`). The unit's other hardening stays.
+
 **Repeatable pixels.** Before every job the verifier refuses, with `Host renderer pin mismatch: <what> is <actual>, the release pins <expected>` (a `RendererUnavailable`: the probe fails, `status.json` carries the reason and the check asks for action), when any of these differs:
 
+- Payload integrity: Chromium and Playwright are recomputed file by file (sha256, mode, links; the updater's own `.fleet-checksums` format) and must equal the record the updater wrote at install, so a changed Playwright module or Chromium file under an unchanged version is refused before anything from it runs. The tree hash is cached ten minutes per directory. `/usr/bin/node` must be byte-identical to the pinned release Node recorded in `tools/node/<pin sha256>/.fleet-checksums`, so a same-version replacement is refused.
 - Chromium: the pinned directory is absent, or `chrome-headless-shell --version` is not the pinned version.
 - Playwright: the pinned directory is absent, or its `package.json` version differs from the pin.
 - Node: `/usr/bin/node --version` differs from the node pin of the release. The host therefore needs Node exactly at the release pin; a release that moves the node pin needs the host's Node moved first.
@@ -45,6 +48,7 @@ The runtime evidence keeps the same keys as every backend. On the host backend `
 
 ```sh
 systemd-run --quiet --wait --pipe -p User=fleet-render -p NoNewPrivileges=yes \
+  -p 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK' \
   -E FLEET_DESIGN_RENDERER_BACKEND=host /usr/bin/node "$(pwd -P)/deploy/design-verifier/renderer-probe.mjs"
 ```
 

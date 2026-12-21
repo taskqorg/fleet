@@ -1,20 +1,25 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fontInventory } from '../../deploy/design-verifier/worker/fonts.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { checkFonts, hostBwrapArgs, hostPaths, HostPinMismatch, validateFontPins, verifyHost } from '../../deploy/design-verifier/host-backend.mjs';
+import { checkFonts, firstChecksumDifference, hostBwrapArgs, recordedSha, treeChecksums, hostPaths, HostPinMismatch, validateFontPins, verifyHost } from '../../deploy/design-verifier/host-backend.mjs';
 import { RendererUnavailable } from '../../deploy/design-verifier/provider.mjs';
 
 const chromiumSha = 'a'.repeat(64), playwrightSha = 'b'.repeat(128), lock = 'c'.repeat(64);
 const build = { node: '26.13.1', chromium: '158.0.8127.88', playwright: '1.65.1', files: { 'pnpm-lock.yaml': '100644:' + lock } };
-const toolPins = { targets: { 'linux-amd64': { node: { version: build.node }, chromium: { version: build.chromium, sha256: chromiumSha },
+const nodeSha = '9'.repeat(64), nodeEntry = 'node-v26.13.1-linux-x64/bin/node';
+const toolPins = { targets: { 'linux-amd64': { node: { version: build.node, sha256: nodeSha, entry: nodeEntry }, chromium: { version: build.chromium, sha256: chromiumSha },
   playwright: { version: build.playwright, sha512: playwrightSha } } } };
 const fontPins = { version: 1, packages: { 'fonts-ubuntu': '0.869', 'fonts-liberation': '1:2.1.5-3' }, inventorySha256: 'd'.repeat(64) };
 const present = new Set([`${hostPaths.tools}/chromium/${chromiumSha}/chrome-headless-shell-linux64/chrome-headless-shell`,
   `${hostPaths.tools}/playwright/${playwrightSha}/package/index.mjs`, `${hostPaths.tools}/playwright/${playwrightSha}/package/package.json`]);
+const payloads = new Map([[`${hostPaths.tools}/chromium/${chromiumSha}`, 'c1 444 "x"\n'], [`${hostPaths.tools}/playwright/${playwrightSha}`, 'p1 444 "y"\n'],
+  [`${hostPaths.tools}/node/${nodeSha}`, `${'7'.repeat(64)} 555 "${nodeEntry}"\n`]]);
 const good = {
+  recorded: dir => payloads.get(dir) ?? (() => { throw new Error('absent'); })(), tree: dir => payloads.get(dir), fileSha: () => '7'.repeat(64),
   exists: path => present.has(path), nodeVersion: async () => build.node,
   chromiumVersion: async () => 'Google Chrome for Testing ' + build.chromium, playwrightVersion: () => build.playwright,
   fontVersion: name => fontPins.packages[name], fontInventory: () => fontPins.inventorySha256,
@@ -36,6 +41,11 @@ test('every pin difference is a loud refusal that names what differs', async () 
     [{ fontVersion: name => name === 'fonts-ubuntu' ? '0.870' : fontPins.packages[name] }, /font package fonts-ubuntu is 0\.870, the release pins 0\.869/],
     [{ fontVersion: name => name === 'fonts-liberation' ? undefined : fontPins.packages[name] }, /font package fonts-liberation is absent/],
     [{ fontInventory: () => 'e'.repeat(64) }, /font file inventory sha256/],
+    [{ tree: dir => dir.includes('/playwright/') ? 'p2 444 "y"\n' : payloads.get(dir) }, /playwright payload differs from the updater's checksums at "y"/],
+    [{ tree: dir => dir.includes('/chromium/') ? payloads.get(dir) + 'z 444 "extra"\n' : payloads.get(dir) }, /chromium payload differs.*extra/],
+    [{ recorded: dir => { if (dir.includes('/chromium/')) throw new Error('x'); return payloads.get(dir); } }, /chromium payload checksums is absent/],
+    [{ fileSha: () => '8'.repeat(64) }, /Node \/usr\/bin\/node sha256 is 8{64}, the release pins 7{64}/],
+    [{ recorded: dir => dir.includes('/node/') ? '' : payloads.get(dir) }, /pinned Node payload checksums is absent/],
   ];
   for (const [over, message] of cases) {
     const error = await verify(over).then(() => undefined, e => e);
@@ -145,4 +155,40 @@ test('the unit runs as fleet-render on the host backend and nothing disables the
   assert.doesNotMatch(unit, /DynamicUser=yes/);
   for (const file of ['worker/render.mjs', 'host-backend.mjs']) assert.doesNotMatch(readFileSync('deploy/design-verifier/' + file, 'utf8'), /['"]--no-sandbox['"]/);
   assert.match(readFileSync('deploy/design-verifier/worker/render.mjs', 'utf8'), /chromiumSandbox: true/);
+});
+
+test('the payload checksum is the updater\'s record format and detects any change', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'payload-'));
+  mkdirSync(join(dir, 'p')); writeFileSync(join(dir, 'p', 'a.bin'), 'a', { mode: 0o644 }); chmodSync(join(dir, 'p', 'a.bin'), 0o644); writeFileSync(join(dir, 'b.txt'), 'b'); chmodSync(join(dir, 'b.txt'), 0o444);
+  symlinkSync('b.txt', join(dir, 'l'));
+  const text = treeChecksums(dir);
+  assert.match(text, /^[0-9a-f]{64} 444 "b\.txt"\nlink "b\.txt" "l"\n[0-9a-f]{64} 644 "p\/a\.bin"\n$/);
+  writeFileSync(join(dir, '.fleet-checksums'), text);
+  assert.equal(treeChecksums(dir), text, 'the record itself is not part of the tree');
+  assert.equal(firstChecksumDifference(text, text), undefined);
+  assert.equal(recordedSha(text, 'b.txt'), text.slice(0, 64));
+  assert.equal(recordedSha(text, 'missing'), undefined);
+  for (const change of [() => writeFileSync(join(dir, 'p', 'a.bin'), 'changed'), () => chmodSync(join(dir, 'b.txt'), 0o755),
+    () => writeFileSync(join(dir, 'new'), 'n')]) {
+    change();
+    assert.ok(firstChecksumDifference(text, treeChecksums(dir)));
+  }
+});
+
+// Real bwrap: the same font root, present on the host and absent inside the sandbox, must change the inventory.
+const bwrapWorks = spawnSync('/usr/bin/bwrap', ['--unshare-all', '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin',
+  '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64', '/usr/bin/true']).status === 0;
+test('a symlinked font root is hashed as the sandbox sees it, not the host tree', { skip: !bwrapWorks }, () => {
+  const scripts = join(process.cwd(), 'deploy/design-verifier/worker');
+  const inSandbox = args => spawnSync('/usr/bin/bwrap', args, { env: {}, encoding: 'utf8' }).stdout.trim();
+  const args = hostBwrapArgs('fonts', { scripts, args: ['--print-font-inventory'] });
+  const normal = inSandbox(args);
+  assert.match(normal, /^[0-9a-f]{64}$/);
+  // Host layout: /etc/fonts is a link to a tree outside the binds (here the sandbox has no /var/lib/fleet-fonts at all).
+  const i = args.indexOf('/etc/fonts');
+  const moved = [...args.slice(0, i - 1), '--symlink', '/var/lib/fleet-fonts', '/etc/fonts', ...args.slice(i + 2)];
+  const hidden = inSandbox(moved);
+  assert.match(hidden, /^[0-9a-f]{64}$/);
+  assert.notEqual(hidden, normal, 'the sandbox lost the fonts the host still has');
+  assert.equal(inSandbox(args), normal, 'deterministic');
 });
