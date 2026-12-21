@@ -40,8 +40,8 @@ type registryEntry struct {
 	Executable     string `json:"executable"`
 	Readiness      string `json:"readiness"`
 	// CredentialAuthority native-current: the login lives in CredentialHome (HOME for Claude), as the start path uses it.
-	CredentialAuthority string `json:"credentialAuthority"`
-	CredentialHome      string `json:"credentialHome"`
+	CredentialAuthority string `json:"credentialAuthority,omitempty"`
+	CredentialHome      string `json:"credentialHome,omitempty"`
 }
 
 func readNativeRegistryFile(path string) ([]byte, error) {
@@ -93,7 +93,8 @@ func runnable(x registryEntry) error {
 		return errors.New("named host account is unprovisioned; operator login and readiness review required")
 	case !filepath.IsAbs(executable):
 		return errors.New("host executable must be absolute")
-	case x.CredentialAuthority != "" && x.CredentialAuthority != "native-current":
+	case x.CredentialAuthority != "" && (x.CredentialAuthority != "native-current" || !isACP(x.Harness) && x.Harness != "claude"):
+		// As commandRegistry: native-current is for ACP and Claude only; Codex reads its login from CODEX_HOME.
 		return errors.New("unsupported credential authority")
 	case x.CredentialAuthority == "native-current":
 		// The same check as commandRegistry: an owner-controlled directory.
