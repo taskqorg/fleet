@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "packages": {
+    "fontconfig-config": "2.15.0-1.1ubuntu2",
+    "fonts-dejavu-core": "2.37-8",
+    "fonts-dejavu-mono": "2.37-8",
+    "fonts-liberation": "1:2.1.5-3",
+    "fonts-liberation-sans-narrow": "1:1.07.6-4",
+    "fonts-ubuntu": "0.869+git20240321-0ubuntu1"
+  },
+  "inventorySha256": "30a82e6c39cac217058cbbdff839b7f99493b2ef6779a10297052b96261c4c0d"
+}

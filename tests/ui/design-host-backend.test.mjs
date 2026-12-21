@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { checkFonts, fontInventory, hostBwrapArgs, hostPaths, HostPinMismatch, validateFontPins, verifyHost } from '../../deploy/design-verifier/host-backend.mjs';
+import { RendererUnavailable } from '../../deploy/design-verifier/provider.mjs';
+
+const chromiumSha = 'a'.repeat(64), playwrightSha = 'b'.repeat(128), lock = 'c'.repeat(64);
+const build = { node: '26.13.1', chromium: '158.0.8127.88', playwright: '1.65.1', files: { 'pnpm-lock.yaml': '100644:' + lock } };
+const toolPins = { targets: { 'linux-amd64': { node: { version: build.node }, chromium: { version: build.chromium, sha256: chromiumSha },
+  playwright: { version: build.playwright, sha512: playwrightSha } } } };
+const fontPins = { version: 1, packages: { 'fonts-ubuntu': '0.869', 'fonts-liberation': '1:2.1.5-3' }, inventorySha256: 'd'.repeat(64) };
+const present = new Set([`${hostPaths.tools}/chromium/${chromiumSha}/chrome-headless-shell-linux64/chrome-headless-shell`,
+  `${hostPaths.tools}/playwright/${playwrightSha}/package/index.mjs`, `${hostPaths.tools}/playwright/${playwrightSha}/package/package.json`]);
+const good = {
+  exists: path => present.has(path), nodeVersion: async () => build.node,
+  chromiumVersion: async () => 'Google Chrome for Testing ' + build.chromium, playwrightVersion: () => build.playwright,
+  fontVersion: name => fontPins.packages[name], fontInventory: () => fontPins.inventorySha256,
+};
+const verify = (over = {}, extra = {}) => verifyHost({ build, toolPins, fontPins, runtime: { lockSha256: lock }, observe: { ...good, ...over }, ...extra });
+
+test('a matching host passes and names the pinned tool directories', async () => {
+  assert.deepEqual(await verify(), { chromiumDir: `${hostPaths.tools}/chromium/${chromiumSha}`,
+    playwrightDir: `${hostPaths.tools}/playwright/${playwrightSha}/package` });
+});
+
+test('every pin difference is a loud refusal that names what differs', async () => {
+  const cases = [
+    [{ nodeVersion: async () => '26.13.0' }, /Node .* is 26\.13\.0, the release pins 26\.13\.1/],
+    [{ chromiumVersion: async () => 'Google Chrome for Testing 158.0.1' }, /Chromium version/],
+    [{ playwrightVersion: () => '1.65.0' }, /Playwright version is 1\.65\.0/],
+    [{ exists: path => present.has(path) && !path.includes('/chromium/') }, /Chromium is absent/],
+    [{ exists: path => present.has(path) && !path.includes('/playwright/') }, /Playwright is absent/],
+    [{ fontVersion: name => name === 'fonts-ubuntu' ? '0.870' : fontPins.packages[name] }, /font package fonts-ubuntu is 0\.870, the release pins 0\.869/],
+    [{ fontVersion: name => name === 'fonts-liberation' ? undefined : fontPins.packages[name] }, /font package fonts-liberation is absent/],
+    [{ fontInventory: () => 'e'.repeat(64) }, /font file inventory sha256/],
+  ];
+  for (const [over, message] of cases) {
+    const error = await verify(over).then(() => undefined, e => e);
+    assert.ok(error instanceof HostPinMismatch && error instanceof RendererUnavailable, String(over));
+    assert.match(error.message, message);
+    assert.match(error.message, /^Host renderer pin mismatch: /);
+  }
+  await assert.rejects(verify({}, { runtime: { lockSha256: 'f'.repeat(64) } }), /toolchain lock sha256/);
+  await assert.rejects(verify({}, { build: { ...build, chromium: '159.0.0.1' } }), /tool-pins\.json does not match/);
+  await assert.rejects(verify({}, { toolPins: { targets: {} } }), HostPinMismatch);
+});
+
+test('the font pin list is validated and the inventory is a path-ordered content hash', () => {
+  for (const bad of [null, {}, { ...fontPins, version: 2 }, { ...fontPins, packages: {} }, { ...fontPins, inventorySha256: 'x' },
+    { ...fontPins, packages: { 'Bad Name': '1' } }]) assert.throws(() => validateFontPins(bad), HostPinMismatch);
+  assert.throws(() => checkFonts(fontPins, { inventory: () => 'e'.repeat(64), version: n => fontPins.packages[n] }), /inventory/);
+  const dir = mkdtempSync(join(tmpdir(), 'fonts-'));
+  mkdirSync(join(dir, 'b')); writeFileSync(join(dir, 'b', 'z.ttf'), 'z'); writeFileSync(join(dir, 'a.ttf'), 'a');
+  const first = fontInventory(dir);
+  assert.equal(first, fontInventory(dir));
+  writeFileSync(join(dir, 'a.ttf'), 'changed');
+  assert.notEqual(fontInventory(dir), first);
+});
+
+const paths = { scripts: '/rel/worker', compareFile: '/rel/compare-png', chromiumDir: '/t/chromium/x', playwrightDir: '/t/playwright/y/package', toolchainDir: '/opt/fleet-design-host' };
+const pairs = (args, flag) => args.flatMap((a, i) => a === flag ? [args.slice(i + 1, i + 3)] : []);
+
+test('bwrap arguments: read-only host binds, no network, own pid namespace, scratch only', () => {
+  for (const job of ['build', 'render', 'compare']) {
+    const args = hostBwrapArgs(job, { ...paths, args: ['--probe'] });
+    for (const flag of ['--unshare-all', '--new-session', '--die-with-parent', '--clearenv']) assert.ok(args.includes(flag), flag);
+    assert.ok(!args.includes('--share-net') && !args.includes('--bind') && !args.includes('--dev-bind'), 'no writable or shared host bind');
+    assert.deepEqual(args.slice(args.indexOf('--cap-drop'), args.indexOf('--cap-drop') + 2), ['--cap-drop', 'ALL']);
+    assert.deepEqual(pairs(args, '--ro-bind')[0], ['/usr', '/usr']);
+    assert.deepEqual(pairs(args, '--tmpfs').map(p => p[0]), ['/work', '/tmp', '/run']);
+    assert.ok(!args.some(a => ['/home', '/root', '/var/lib', '/opt/fleet-agent', '/etc/fleet-design-verifier'].includes(a)), 'no secret path');
+    assert.ok(!args.includes('--no-sandbox'));
+    assert.equal(args.includes('--disable-userns'), job !== 'render', 'only Chromium keeps nested user namespaces');
+  }
+  const render = hostBwrapArgs('render', { ...paths, args: ['--probe'] });
+  assert.deepEqual(render.slice(render.indexOf('--') + 1), ['/usr/bin/node', '/trusted/render.mjs', '--probe']);
+  assert.deepEqual(pairs(render, '--ro-bind').slice(-3), [['/rel/worker', '/trusted'], ['/t/chromium/x', '/opt/fleet-design-runtime/chromium'],
+    ['/t/playwright/y/package', '/opt/fleet-design-runtime/playwright']]);
+  const build_ = hostBwrapArgs('build', { ...paths, args: ['[]'] });
+  assert.deepEqual(pairs(build_, '--ro-bind').slice(-2), [['/rel/worker', '/trusted'], ['/opt/fleet-design-host/node_modules', '/opt/fleet-design-runtime/node_modules']]);
+  assert.ok(!build_.includes('/t/chromium/x'), 'the build sees no browser');
+  const compare = hostBwrapArgs('compare', paths);
+  assert.deepEqual(compare.slice(-5), ['--ro-bind', '/rel/compare-png', '/trusted-compare', '--', '/trusted-compare']);
+  assert.deepEqual(compare.slice(-2), ['--', '/trusted-compare']);
+});
+
+test('the unit runs as fleet-render on the host backend and nothing disables the browser sandbox', async () => {
+  const { readFileSync } = await import('node:fs');
+  const unit = readFileSync('deploy/design-verifier/fleet-design-verifier.service', 'utf8');
+  assert.match(unit, /^User=fleet-render$/m);
+  assert.match(unit, /^Environment=FLEET_DESIGN_RENDERER_BACKEND=host$/m);
+  assert.match(unit, /^MemoryMax=2G$/m);
+  assert.doesNotMatch(unit, /DynamicUser=yes/);
+  for (const file of ['worker/render.mjs', 'host-backend.mjs']) assert.doesNotMatch(readFileSync('deploy/design-verifier/' + file, 'utf8').replace(/'--no-sandbox'\)/g, ''), /--no-sandbox['"]/);
+  assert.match(readFileSync('deploy/design-verifier/worker/render.mjs', 'utf8'), /chromiumSandbox: true/);
+});

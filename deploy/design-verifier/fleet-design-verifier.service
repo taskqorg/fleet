@@ -5,10 +5,13 @@ After=network-online.target
 
 [Service]
 Type=exec
-DynamicUser=yes
+# The host decision creates this user. The host renderer runs as it, with no VM and no container.
+User=fleet-render
+Group=fleet-render
 StateDirectory=fleet-design-verifier
 StateDirectoryMode=0700
 UMask=0077
+Environment=FLEET_DESIGN_RENDERER_BACKEND=host
 Environment=FLEET_DESIGN_GITHUB_APP_ID=5962560
 Environment=FLEET_DESIGN_GITHUB_INSTALLATION_ID=186718702
 Environment=FLEET_DESIGN_GITHUB_APP_KEY_FILE=%d/github-app.pem

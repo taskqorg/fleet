@@ -10,6 +10,7 @@ import { proseApp, renderedApp } from '../../packages/ui/scripts/design-impact.m
 import { DesignBlocked, RendererBusy, RendererUnavailable, VerificationWait } from './provider.mjs';
 import { imageScenarioOK, isImageFlow, resolveImages, validateImages } from './worker/image-journey.mjs';
 import { vmBackend, validateVMConfig, validateVMProbe } from './vm-backend.mjs';
+import { hostBwrapArgs, hostIdentity, hostPaths, verifyHost } from './host-backend.mjs';
 import { historyCaseOK, isHistoryCase } from './designer-fixture.mjs';
 import { imageEvidence } from './designer-replay.mjs';
 
@@ -207,6 +208,29 @@ function localRuntime(build, signal, onUnconfirmed) {
     run: (job, args, bytes, max, timeout) => worker(where, job, args, bytes, max, timeout, signal, onUnconfirmed) };
 }
 
+// Host backend: bwrap over the host filesystem with the release-pinned Chromium and Playwright and the system Node.
+// Every job re-checks the pins and the pinned font list first and refuses loudly when anything differs.
+function hostRuntime(build, signal, onUnconfirmed, observe) {
+  const scripts = trustedPath(resolve(releaseDir, 'worker'), false);
+  const compareFile = trustedPath(resolve(releaseDir, 'compare-png'), true);
+  const toolPins = JSON.parse(readTrusted(resolve(releaseDir, '../../config/tool-pins.json'), 65536));
+  const fontPins = JSON.parse(readTrusted(resolve(releaseDir, 'host-fonts.json'), 8192));
+  const toolchain = JSON.parse(readTrusted(hostPaths.toolchain + '/runtime.json', 8192));
+  const runtime = { imageSha256: hostIdentity(toolPins, build), fontSha256: fontPins.inventorySha256, lockSha256: toolchain.lockSha256,
+    node: build.node, chromium: build.chromium, playwright: build.playwright };
+  const verify = () => verifyHost({ build, toolPins, fontPins, runtime, observe });
+  const runtimeBytes = Buffer.from(JSON.stringify(runtime));
+  return { runtime, runtimeSha256: sha256(runtimeBytes),
+    async run(job, args, bytes, max, timeout) {
+      const dirs = await verify();
+      const params = hostBwrapArgs(job, { scripts, compareFile, chromiumDir: dirs.chromiumDir, playwrightDir: dirs.playwrightDir,
+        toolchainDir: hostPaths.toolchain, args });
+      if (signal?.aborted) throw new VerificationWait('Isolated worker stopped', 'worker-stopped');
+      const child = spawn('/usr/bin/bwrap', params, { env: {}, cwd: '/', stdio: ['pipe', 'pipe', 'pipe'] });
+      return collectLocalWorker(child, { job, bytes, max, timeout, signal, onUnconfirmed });
+    } };
+}
+
 // Designer jobs are already inside the independently authenticated guest.
 // Their renderer always uses the local sandbox, without opening the issuer's VM socket.
 export function designerRuntime() {
@@ -327,11 +351,12 @@ export function rendererJobs(run, signal) {
   };
 }
 
-export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed } = {}) {
+export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed, backend = process.env.FLEET_DESIGN_RENDERER_BACKEND, observe } = {}) {
   const build = JSON.parse(readTrusted(resolve(releaseDir, 'build-inputs.json'), 8192));
   const configPath = '/etc/fleet-design-verifier/vm-backend.json';
   let configured;
-  try { lstatSync(configPath); configured = true; }
+  if (backend === 'host') configured = false;
+  else try { lstatSync(configPath); configured = true; }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   let runtime, run, vm = false, expectedRuntime, manifest;
   if (configured) {
@@ -347,6 +372,8 @@ export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed }
       catch (error) { if (error instanceof RendererUnavailable) onUnavailable(error); throw error; }
     };
     vm = true;
+  } else if (backend === 'host') {
+    ({ runtime, run } = hostRuntime(build, signal, onUnconfirmed, observe));
   } else {
     ({ runtime, run } = localRuntime(build, signal, onUnconfirmed));
   }

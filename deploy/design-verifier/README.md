@@ -1,8 +1,56 @@
 # Fleet design verifier
 
-Install this service independently of candidate CI, on a protected Linux systemd host with Git, OpenSSL 3, and Node.js 22 or newer at `/usr/bin/node`. The installer requires the operator's administrative account. The verifier uses a private systemd state directory and a dynamic service identity. It polls GitHub for open PRs targeting `main` and temporary merge queue branches, reads the exact Git objects in a bare repository, and runs only released code.
+Install this service independently of candidate CI, on a protected Linux systemd host with Git, OpenSSL 3, and Node.js 22 or newer at `/usr/bin/node`. The installer requires the operator's administrative account. The verifier uses a private systemd state directory and runs as the service user `fleet-render`. It polls GitHub for open PRs targeting `main` and temporary merge queue branches, reads the exact Git objects in a bare repository, and runs only released code.
 
 The service reports provider readiness independently of isolated renderer readiness. Leave the repository's existing rules in effect while qualifying the visual path. See the [design approval contract](../../docs/designs/fleet-delivery-pipeline.md#design-approval) for cutover requirements.
+
+## Host renderer backend (default)
+
+The default backend renders on the host, with no VM, no container, no OCI base image, no Podman and no KVM. `fleet-design-verifier.service` sets `FLEET_DESIGN_RENDERER_BACKEND=host` and runs as the service user `fleet-render`. The host decision creates that user; this repository only ships the unit change, and the master installs it through the tight repository.
+
+**Runtime.** Chromium and Playwright are the release pins in `config/tool-pins.json`, read from `/opt/fleet-agent/releases/tools/chromium/<pinned sha256>/` and `/opt/fleet-agent/releases/tools/playwright/<pinned sha512>/package/`. The directory name is the pin. Node is the system `/usr/bin/node`. Chromium keeps its own sandbox (`chromiumSandbox: true`); `--no-sandbox` is never passed. The frozen npm tree of the release `runtime-lock` (build job only) lives in `/opt/fleet-design-host/node_modules`, installed once per lock by `install-host-renderer.sh` as root (it needs the user `fleet-render`, corepack and `runuser`).
+
+**Isolation.** Each job is one `bwrap` over the host filesystem, built by `hostBwrapArgs` in `host-backend.mjs`:
+
+- `--unshare-all --unshare-user` (own user, mount, pid, ipc, uts, cgroup and **net** namespace: no network, only loopback), `--cap-drop ALL`, `--new-session --die-with-parent --clearenv`, uid/gid 1000 inside.
+- Read-only binds only: `/usr` (with `/bin`, `/lib`, `/lib64`, `/sbin` links) and the few `/etc` files fontconfig, the loader and the user lookup need, plus `/var/cache/fontconfig`. `/home`, `/root`, `/var/lib` (verifier state), `/etc/fleet-design-verifier`, credentials and `/opt/fleet-agent` are not visible. The release `worker/` is bound at `/trusted`, the pinned Chromium and Playwright at `/opt/fleet-design-runtime/{chromium,playwright}` (render job only), the npm tree at `/opt/fleet-design-runtime/node_modules` (build job only), the comparator at `/trusted-compare` (compare job only).
+- The only writable places are private tmpfs scratch: `/work` 256 MiB, `/tmp` 128 MiB, `/run` 4 MiB. Nested user namespaces stay available only to the render job, because Chromium's sandbox needs them.
+
+**Repeatable pixels.** Before every job the verifier refuses, with `Host renderer pin mismatch: <what> is <actual>, the release pins <expected>` (a `RendererUnavailable`: the probe fails, `status.json` carries the reason and the check asks for action), when any of these differs:
+
+- Chromium: the pinned directory is absent, or `chrome-headless-shell --version` is not the pinned version.
+- Playwright: the pinned directory is absent, or its `package.json` version differs from the pin.
+- Node: `/usr/bin/node --version` differs from the node pin of the release. The host therefore needs Node exactly at the release pin; a release that moves the node pin needs the host's Node moved first.
+- Toolchain: `/opt/fleet-design-host/runtime.json` `lockSha256` differs from the signed `pnpm-lock.yaml`.
+- Fonts: any package in `host-fonts.json` has another installed version (`dpkg-query`), or the sha256 over `<sha256>  <path>` lines of every regular file under `/usr/share/fonts` (byte-order of the path, the `find -type f | sort | sha256sum` rule) differs from `inventorySha256`.
+
+The font pin list shipped in this release, for the host to install exactly (Ubuntu 24.04):
+
+| Package | Version |
+|---|---|
+| `fontconfig-config` | `2.15.0-1.1ubuntu2` |
+| `fonts-dejavu-core` | `2.37-8` |
+| `fonts-dejavu-mono` | `2.37-8` |
+| `fonts-liberation` | `1:2.1.5-3` |
+| `fonts-liberation-sans-narrow` | `1:1.07.6-4` |
+| `fonts-ubuntu` | `0.869+git20240321-0ubuntu1` |
+
+`inventorySha256` is `30a82e6c39cac217058cbbdff839b7f99493b2ef6779a10297052b96261c4c0d` for these packages. A host with other font files, even from another package version, is refused.
+
+The runtime evidence keeps the same keys as every backend. On the host backend `imageSha256` is the sha256 of the pinned identity (`{chromium sha256, playwright sha512, node version}`), `fontSha256` is `inventorySha256`.
+
+**Memory.** The render job lives in the service cgroup, `MemoryMax=2G`. Measured on Ubuntu 24.04, sampling the process tree of one `bwrap` every 25 ms: the production build of the release app peaked at 719 MiB summed RSS (673 MiB PSS); a four-frame render of a static page peaked at 517 MiB (307 MiB PSS). The scratch tmpfs adds at most 388 MiB and the controller about 150 MiB, so the worst case stays under 1.3 GiB. The render of the real app with the protected fixtures on PDS18 is not measured here: take it from `memory.peak` of the unit after the first signed capture.
+
+**Check on a host.**
+
+```sh
+systemd-run --quiet --wait --pipe -p User=fleet-render -p NoNewPrivileges=yes \
+  -E FLEET_DESIGN_RENDERER_BACKEND=host /usr/bin/node "$(pwd -P)/deploy/design-verifier/renderer-probe.mjs"
+```
+
+Then read `/var/lib/fleet-design-verifier/status.json` as described below. Two consecutive captures of one scenario must give byte-identical PNGs (`originalSha256` equal in both receipts).
+
+**Parity references.** `/etc/fleet-design-verifier/parity-v2.json` keeps its format. Its references were taken on the VM backend; re-take them on the host backend with the parity flow below and list every difference from the VM references in the task. The host backend renders with the system's font stack (above) instead of the OCI image, so the first re-take may differ at glyph edges.
 
 ## Install a signed Fleet release
 
@@ -109,7 +157,7 @@ The release includes `install-renderer.sh`, two bundled controller entry points,
 
 The installer prepares the empty fixed `/trusted` directory and `/trusted-compare` file inside the renderer rootfs before it becomes read-only. For a rootfs installed by an earlier release, stop the verifier first and run the signed release's `deploy/design-verifier/prepare-renderer-mounts.sh /opt/fleet-design-renderer/rootfs` as the operator, then repeat the stock probe. The helper refuses symlinks and incompatible existing targets; it does not replace the image or alter any credentials.
 
-The existing local bwrap renderer remains the default. The optional [protected VM backend](VM-PROTOCOL.md) requires a separately qualified root-managed broker socket, immutable launch manifest and protected configuration. A missing configuration uses the existing local backend; a present but invalid configuration fails closed. Installing the configuration, granting the socket and enabling visual work require the independent VM integration and exact-head qualification; a signed package or protocol fixture test alone does not qualify them. The optional release files `fleet-design-verifier-vm.conf` and `fleet-design-vm-tmpfiles.conf` provide the scoped verifier group and a traversable `root:fleet-design-vm-client` socket directory. An operator installs them only after creating the dedicated static group with no account members and after qualifying the broker, manifest and guest; do not install either for the default local renderer. The socket's `DirectoryMode` alone does not set its parent group. Verify the group, directory and socket ownership/modes and denial for unrelated processes, including after verifier restart, before treating the binding as authorized.
+The OCI-rootfs bwrap renderer and the VM backend stay in code until the VM removal task and are selected only when `FLEET_DESIGN_RENDERER_BACKEND` is not `host`; the unit sets `host`. The OCI-rootfs bwrap renderer is the fallback. The optional [protected VM backend](VM-PROTOCOL.md) requires a separately qualified root-managed broker socket, immutable launch manifest and protected configuration. A missing configuration uses the existing local backend; a present but invalid configuration fails closed. Installing the configuration, granting the socket and enabling visual work require the independent VM integration and exact-head qualification; a signed package or protocol fixture test alone does not qualify them. The optional release files `fleet-design-verifier-vm.conf` and `fleet-design-vm-tmpfiles.conf` provide the scoped verifier group and a traversable `root:fleet-design-vm-client` socket directory. An operator installs them only after creating the dedicated static group with no account members and after qualifying the broker, manifest and guest; do not install either for the default local renderer. The socket's `DirectoryMode` alone does not set its parent group. Verify the group, directory and socket ownership/modes and denial for unrelated processes, including after verifier restart, before treating the binding as authorized.
 
 The signed Linux bundle contains `fleet-design-vm.socket`, `fleet-design-vm.service`, `vm-broker.py`, `vm-preflight.py`, `fleet-design-vm-guest.service`, `vm-guest.py`, `vm-guest-worker.py`, the bundled `vm-guest-worker.mjs`, and `fleet-design-vm-worker.socket` and `fleet-design-vm-worker.service`. Install the signed `vm-capture.py` next to the host broker and guest supervisor. For a separately approved installation, the operator stages the broker and preflight scripts as root-owned files in `/opt/fleet-render-vm/bin`, installs the socket and service under `/etc/systemd/system`, and supplies the separately reviewed golden, root-owned `/opt/fleet-render-vm/bin/launch.json`, bounded state filesystem and public-digest `/etc/fleet-render-vm/image.env`. The broker's launch manifest fields are `version`, `goldenSha256`, `biosSha256`, `releaseSha256`, `guestWorkerSha256`, `runtimeSha256` and `releaseCommit`. The operator must establish that the approved golden actually contains the verified signed release, guest worker and runtime named by that manifest; the broker verifies the golden and firmware bytes but does not inspect a guest filesystem. The verifier's protected VM config pins the exact manifest bytes and signed release/runtime; the guest probe reports its root-owned worker and runtime digests for comparison. This is a consistency check, not independent guest attestation. Install the three guest units together inside the reviewed golden. Enable only the supervisor. Its boot dependencies create a root-only Unix socket and start the fixed worker directly as `fleet-render-worker`. The supervisor reports ready after the worker handshake. It sends one validated protected operation and payload or selects the fixed capture staging paths. PID 1 powers off the guest when the supervisor finishes. The three units and their signed entrypoints must be qualified together. These operator steps are not performed by the ordinary verifier installer and must not be automated or enabled before qualification.
 
