@@ -48,8 +48,8 @@ class CacheTest(unittest.TestCase):
         os.utime(path, (access_time, 100))
         return path
 
-    def run_extra(self, caches, dry_run=False, active=False):
-        with patch.object(cache, "EXTRA_CACHES", caches), patch.object(cache, "workers_active", return_value=active):
+    def run_extra(self, caches, dry_run=False):
+        with patch.object(cache, "EXTRA_CACHES", caches):
             cache.prune_extra(dry_run=dry_run)
 
     def test_extra_plan_per_cache_kind(self):
@@ -110,25 +110,6 @@ class CacheTest(unittest.TestCase):
         for p in mod.iterdir():
             p.chmod(0o755)
 
-    def test_interrupted_extra_prune_finishes_toward_low(self):
-        store = self.root / "pnpm"
-        for i in range(1, 4):
-            self.blob(store / f"f{i}", 100 + i)  # 24: under high 30, above low 20
-        caches = (("pnpm", (str(store),), "file", 30, 20),)
-        self.trim.side_effect = None
-        self.run_extra(caches)
-        self.assertEqual(len(list(store.iterdir())), 3)
-        marker = next(cache.STATE.glob("extra-pnpm-*.state"))
-        marker.write_bytes(b"")  # an empty marker is pending, not idle
-        other = self.root / "pnpm2"
-        for i in range(1, 4):
-            self.blob(other / f"f{i}", 100 + i)
-        caches = (("pnpm", (str(store), str(other)), "file", 30, 20),)
-        self.run_extra(caches)
-        self.assertEqual(len(list(store.iterdir())), 2)
-        self.assertEqual(len(list(other.iterdir())), 3)  # another root never crossed the high mark
-        self.assertEqual(marker.read_bytes(), b"0")
-
     def test_symlinked_directory_is_not_followed_when_removing(self):
         outside = self.root / "outside"
         outside.mkdir()
@@ -140,26 +121,6 @@ class CacheTest(unittest.TestCase):
         cache.remove_unit(unit)
         self.assertFalse(unit.exists())
         self.assertEqual(outside.stat().st_mode & 0o777, 0o700)
-
-    def test_job_started_waits_for_a_running_prune(self):
-        ready = self.root / "ready"
-        ready.touch()
-        with patch.object(cache, "READY", ready):
-            with cache.cache_lock(exclusive=True):
-                # A thread opens its own lock descriptions, so it conflicts like another process.
-                p = threading.Thread(target=cache.job_started)
-                p.start()
-                p.join(0.5)
-                self.assertTrue(p.is_alive())
-            p.join(5)
-            self.assertFalse(p.is_alive())
-
-    def test_extra_prune_waits_while_a_job_runs(self):
-        store = self.root / "pnpm"
-        for i in range(1, 6):
-            self.blob(store / f"f{i}", 100 + i)
-        self.run_extra((("pnpm", (str(store),), "file", 30, 20),), active=True)
-        self.assertEqual(len(list(store.iterdir())), 5)
 
     def test_prune_empty_and_under_cap(self):
         cache.prune()

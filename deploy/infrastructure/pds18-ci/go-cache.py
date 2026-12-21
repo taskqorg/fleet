@@ -4,7 +4,6 @@
 from contextlib import contextmanager
 import fcntl
 import glob
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -188,11 +187,6 @@ EXTRA_CACHES = (
 )
 
 
-def workers_active():
-    # Setup actions and unwrapped steps use these caches without the cache lock, so prune only while no job runs.
-    return subprocess.run(["pgrep", "-f", "Runner.Worker"], stdout=subprocess.DEVNULL).returncode == 0
-
-
 def entries(unit):
     """Return (newest atime ns, [(inode key, blocks bytes, nlink)]) for a file or directory."""
     paths = [unit] if unit.is_symlink() or unit.is_file() else (
@@ -229,8 +223,8 @@ def extra_units(root, kind):
     return [(path, *entries(path)) for path in found if path.lstat()]
 
 
-def extra_plan(root, kind, high, low, pending=False):
-    """Return (path, bytes freed) units to remove, oldest access first. Empty at or under high, unless pending.
+def extra_plan(root, kind, high, low):
+    """Return (path, bytes freed) units to remove, oldest access first. Empty at or under high.
 
     Occupied space counts each inode once across the whole cache. An inode frees its blocks only when every link
     to it is inside the cache and all of them are removed (a store file hard-linked into node_modules stays)."""
@@ -242,7 +236,7 @@ def extra_plan(root, kind, high, low, pending=False):
             left[key] = left.get(key, 0) + 1
     inside = dict(left)
     used = sum(blocks.values())
-    if used <= high * GIB and not pending:
+    if used <= high * GIB:
         return []
     plan = []
     for path, _, found in sorted(units, key=lambda unit: (unit[1], str(unit[0]))):
@@ -272,50 +266,22 @@ def remove_unit(path):
         path.unlink()
 
 
-def set_marker(marker, value):
-    with marker.open("r+b", buffering=0) as handle:
-        os.pwrite(handle.fileno(), value, 0)
-        os.fsync(handle.fileno())
-
-
-def job_started():
-    # Runner job-started hook: wait out a prune holding the exclusive lock, so no setup step resolves a cached
-    # tool the prune is about to delete. Never fails a job.
-    if READY.is_file():
-        with cache_lock(exclusive=False):
-            pass
-
-
 def prune_extra(dry_run=False):
     # The same exclusive lock as the Go cache prune, so no cache wrapper runs while entries are removed.
     with prune_lock(STATE / "prune.state"):
-        if workers_active():
-            print("A runner job is active: the other caches are left alone until the next run.", flush=True)
-            return
         removed = 0
         for name, patterns, kind, high, low in EXTRA_CACHES:
             for root in sorted({Path(m) for pattern in patterns for m in glob.glob(pattern)}):
                 if not root.is_dir():
                     continue
-                # A prune interrupted above the high mark finishes toward the low mark on the next run. The
-                # marker is one byte overwritten in place; anything but "0" (even empty) means pending.
-                marker = STATE / f"extra-{name}-{hashlib.sha1(str(root).encode()).hexdigest()[:12]}.state"
-                if not marker.exists() and not dry_run:
-                    marker.write_bytes(b"0")
-                pending = marker.exists() and marker.read_bytes() != b"0"
-                plan = extra_plan(root, kind, high, low, pending)
-                if plan and not dry_run:
-                    set_marker(marker, b"1")
+                plan = extra_plan(root, kind, high, low)
+                freed = sum(size for _, size in plan)
+                print(f"{name} {root}: {'would remove' if dry_run else 'removing'} {len(plan)} units, {freed / GIB:.2f} GiB", flush=True)
                 for path, size in plan:
-                    print(f"{'Would remove' if dry_run else 'Removing'} {name} {path} ({size / GIB:.2f} GiB)", flush=True)
+                    print(f"  {path} ({size / GIB:.2f} GiB)", flush=True)
                     if not dry_run:
-                        if workers_active():
-                            print("A runner job started: stopping.", flush=True)
-                            return
                         remove_unit(path)
-                    removed += size
-                if not dry_run:
-                    set_marker(marker, b"0")
+                removed += freed
         print(f"{'Would free' if dry_run else 'Freed'} {removed / GIB:.2f} GiB from the other caches.", flush=True)
         if removed and not dry_run:
             trim_root()
@@ -353,8 +319,6 @@ def main():
             guard()
         case ["prune"]:
             prune()
-        case ["job-started"]:
-            job_started()
         case ["prune-extra"]:
             prune_extra()
         case ["prune-extra", "--dry-run"]:
@@ -362,7 +326,7 @@ def main():
         case ["run", *command] if command:
             return run_with_cache(command)
         case _:
-            raise RuntimeError("usage: fleet-ci-go-cache check | guard | prune | prune-extra [--dry-run] | job-started | run command [arg ...]")
+            raise RuntimeError("usage: fleet-ci-go-cache check | guard | prune | prune-extra [--dry-run] | run command [arg ...]")
     return 0
 
 

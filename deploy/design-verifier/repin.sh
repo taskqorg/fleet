@@ -188,7 +188,12 @@ for g in "$golden_dir"/*.qcow2; do
   [ -f "$g" ] || continue
   name=${g##*/}
   if [ "$name" = "$version.qcow2" ] || [ "$name" = "$previous.qcow2" ] || [ "$g" -ef "$opt/image.qcow2" ]; then continue; fi
-  if [ -z "$pinned" ] || [ "$(node "$here/repin.mjs" --sha "$g" "$hashes")" = "$pinned" ]; then continue; fi
+  if [ -z "$pinned" ]; then continue; fi
+  if [ "$(node "$here/repin.mjs" --sha "$g" "$hashes")" = "$pinned" ]; then
+    # Never deleted: report the extra image file so the operator sees why more than two remain.
+    echo "keeping golden $name: same digest as the pinned image" >&2
+    continue
+  fi
   echo "pruning golden $name" >&2
   rm -f "$g"
 done
