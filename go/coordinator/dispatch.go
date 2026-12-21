@@ -813,7 +813,7 @@ func placementDefectWait(cs []*candidate) bool {
 func staticPlacementRefusals(cs []*candidate) bool {
 	static := false
 	for _, c := range cs {
-		if c.Host == "" || c.Skipped == "" || c.Stop || c.shareless || strings.HasSuffix(c.Cause, ":tool:browser") {
+		if c.Host == "" || c.Skipped == "" || c.Stop || strings.HasSuffix(c.Cause, ":tool:browser") {
 			return false
 		}
 		code, _ := ClassifyCauseString(c.Cause)
@@ -821,6 +821,9 @@ func staticPlacementRefusals(cs []*candidate) bool {
 		case RefusalPlacementOnlyHost, RefusalPlacementOnlySubscription:
 			// A host or subscription the project's placement excludes is no route: the allowed routes decide (T-FLT-1142).
 		case RefusalHostPathMissing, RefusalHostRoots, RefusalHostRequiredPlatform, RefusalHostTool, RefusalHostCapabilityVersion, RefusalHostReviewCheckout, RefusalHostStartAccess, RefusalHostWorkspaceVersion:
+			if c.shareless {
+				return false // a zero-share kind waits on its share, whatever else refuses it
+			}
 			static = true
 		default:
 			return false
