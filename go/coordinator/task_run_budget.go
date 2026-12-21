@@ -775,6 +775,9 @@ func taskRunBudgetAuditNoop(q *Request, id string) (bool, error) {
 			if err != nil || !stopOpen {
 				return err == nil, err
 			}
+		} else if q.person == nil {
+			// The background audit reads the live count and stop Problem with the same visibility.
+			return taskRunBudgetUnauditedLiveNoop(q, id, budget)
 		}
 	}
 	count, err := taskRunBudgetCount(q, id, false)
@@ -790,6 +793,21 @@ func taskRunBudgetAuditNoop(q *Request, id string) (bool, error) {
 	// Pending rejected launches could preserve a stop, but cannot create one.
 	open, err := q.db().ProblemIsOpen(q.ctx(), taskRunBudgetCause(id))
 	return err == nil && !open, err
+}
+
+func taskRunBudgetUnauditedLiveNoop(q *Request, id string, budget int64) (bool, error) {
+	span := startCIAdmissionSpan(q.ctx(), "task.budget.count-live")
+	outcome, err := q.db().TaskRunBudgetUnauditedLiveNoop(q.ctx(), db.TaskRunBudgetUnauditedLiveNoopParams{
+		TaskID: id, Budget: budget,
+	})
+	if err != nil {
+		span.Set("fleet.task.budget.unaudited", "error")
+		span.End(nil)
+		return false, err
+	}
+	span.Set("fleet.task.budget.unaudited", outcome)
+	span.End(nil)
+	return outcome == "below_clear", nil
 }
 
 // auditTaskRunBudgets is the reconciler pass: it reconciles each candidate task's stop with its live count.
