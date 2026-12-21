@@ -208,7 +208,10 @@ func pausedTaskResult(q *Request, t db.Task, selectedIDs []string, external *ext
 	}
 	slices.SortFunc(requirements, func(a, b requirementIdentity) int { return strings.Compare(a.ID, b.ID) })
 	state := []any{t.StateAt, t.ProjectID, t.Title, t.ExpectedOutcome, t.ResultDestination, rawJSON(t.CompletionRequirements),
-		requirements, delivery, result.id, slices.Sorted(slices.Values(result.required)), proof.VerificationKey, sources, external, receipt}
+		requirements, delivery, result.id, slices.Sorted(slices.Values(result.required)), proof.VerificationKey, sources}
+	if external != nil { // an ordinary offer keeps its pre-existing hash
+		state = append(state, external, receipt)
+	}
 	selection := frameHash(state)
 	basis.paused = &pausedAcceptanceRecord{Proof: frameHash([]any{selection, rawJSON(t.RequirementRows), verified.id}), Selection: selection,
 		LiveProofID: verified.id, Sources: sources, External: external, Receipt: receipt}
