@@ -14,7 +14,7 @@ The default backend renders on the host, with no VM, no container, no OCI base i
 
 - `--unshare-all --unshare-user` (own user, mount, pid, ipc, uts, cgroup and **net** namespace: no network, only loopback), `--cap-drop ALL`, `--new-session --die-with-parent --clearenv`, uid/gid 1000 inside.
 - Read-only binds only: `/usr` (with `/bin`, `/lib`, `/lib64`, `/sbin` links) and the few `/etc` files fontconfig, the loader and the user lookup need, plus `/var/cache/fontconfig`. `/home`, `/root`, `/var/lib` (verifier state), `/etc/fleet-design-verifier`, credentials and `/opt/fleet-agent` are not visible. The release `worker/` is bound at `/trusted`, the pinned Chromium and Playwright at `/opt/fleet-design-runtime/{chromium,playwright}` (render job only), the npm tree at `/opt/fleet-design-runtime/node_modules` (build job only), the comparator at `/trusted-compare` (compare job only).
-- The only writable places are private tmpfs scratch: `/work` 256 MiB, `/tmp` 128 MiB, `/run` 4 MiB. Nested user namespaces stay available only to the render job, because Chromium's sandbox needs them.
+- The sandbox root is sealed with `--remount-ro /` after all mounts. The only writable places are private tmpfs scratch: `/work` 256 MiB, `/tmp` 128 MiB, `/run` 4 MiB. Nested user namespaces stay available only to the render job, because Chromium's sandbox needs them.
 
 **Unit restrictions the sandbox needs.** `RestrictAddressFamilies` includes `AF_NETLINK` (bwrap brings up loopback in the job's private network namespace) and `ProtectKernelTunables` is off (it would make `/proc/sys` read-only, and bwrap writes `max_user_namespaces` for `--disable-userns`). The unit's other hardening stays.
 
@@ -53,7 +53,7 @@ systemd-run --quiet --wait --pipe -p User=fleet-render -p NoNewPrivileges=yes \
   -E FLEET_DESIGN_RENDERER_BACKEND=host /usr/bin/node "$(pwd -P)/deploy/design-verifier/renderer-probe.mjs"
 ```
 
-Then read `/var/lib/fleet-design-verifier/status.json` as described below. Two consecutive captures of one scenario must give byte-identical PNGs (`originalSha256` equal in both receipts).
+Then read `/var/lib/fleet-design-verifier/status.json` as described below. Two consecutive parity runs of one scenario must give byte-identical PNGs: the per-frame `actualSha256` values of the two receipts are equal (`originalSha256` comes from the selected reference and proves nothing about the render).
 
 **Parity references.** `/etc/fleet-design-verifier/parity-v2.json` keeps its format. Its references were taken on the VM backend; re-take them on the host backend with the parity flow below and list every difference from the VM references in the task. The host backend renders with the system's font stack (above) instead of the OCI image, so the first re-take may differ at glyph edges.
 

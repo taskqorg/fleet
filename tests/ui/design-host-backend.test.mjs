@@ -16,6 +16,7 @@ const fontPins = { version: 1, packages: { 'fonts-ubuntu': '0.869', 'fonts-liber
 const present = new Set([`${hostPaths.tools}/chromium/${chromiumSha}/chrome-headless-shell-linux64/chrome-headless-shell`,
   `${hostPaths.tools}/playwright/${playwrightSha}/package/index.mjs`, `${hostPaths.tools}/playwright/${playwrightSha}/package/package.json`]);
 const good = {
+  real: path => path,
   exists: path => present.has(path), nodeVersion: async () => build.node,
   chromiumVersion: async () => 'Google Chrome for Testing ' + build.chromium, playwrightVersion: () => build.playwright,
   fontVersion: name => fontPins.packages[name], fontInventory: () => fontPins.inventorySha256,
@@ -37,6 +38,8 @@ test('every pin difference is a loud refusal that names what differs', async () 
     [{ fontVersion: name => name === 'fonts-ubuntu' ? '0.870' : fontPins.packages[name] }, /font package fonts-ubuntu is 0\.870, the release pins 0\.869/],
     [{ fontVersion: name => name === 'fonts-liberation' ? undefined : fontPins.packages[name] }, /font package fonts-liberation is absent/],
     [{ fontInventory: () => 'e'.repeat(64) }, /font file inventory sha256/],
+    [{ real: path => path.includes('/chromium/') ? path.replace(/^.*?\/chromium\//, '/elsewhere/chromium/') : path }, /Chromium release path is \/elsewhere\/chromium\/a{64}, the release pins .*\/chromium\/a{64}/],
+    [{ real: path => path.includes('/playwright/') ? '/elsewhere/pw' : path }, /Playwright release path is \/elsewhere\/pw/],
   ];
   for (const [over, message] of cases) {
     const error = await verify(over).then(() => undefined, e => e);
@@ -61,6 +64,8 @@ const pairs = (args, flag) => args.flatMap((a, i) => a === flag ? [args.slice(i 
 test('bwrap arguments: read-only host binds, no network, own pid namespace, scratch only', () => {
   for (const job of ['build', 'render', 'compare']) {
     const args = hostBwrapArgs(job, { ...paths, args: ['--probe'] });
+    const last = args.indexOf('--');
+    assert.deepEqual(args.slice(last - 2, last), ['--remount-ro', '/'], 'the sandbox root is sealed after every mount');
     for (const flag of ['--unshare-all', '--new-session', '--die-with-parent', '--clearenv']) assert.ok(args.includes(flag), flag);
     assert.ok(!args.includes('--share-net') && !args.includes('--bind') && !args.includes('--dev-bind'), 'no writable or shared host bind');
     assert.deepEqual(args.slice(args.indexOf('--cap-drop'), args.indexOf('--cap-drop') + 2), ['--cap-drop', 'ALL']);
@@ -78,7 +83,7 @@ test('bwrap arguments: read-only host binds, no network, own pid namespace, scra
   assert.deepEqual(pairs(build_, '--ro-bind').slice(-2), [['/rel/worker', '/trusted'], ['/opt/fleet-design-host/node_modules', '/opt/fleet-design-runtime/node_modules']]);
   assert.ok(!build_.includes('/t/chromium/x'), 'the build sees no browser');
   const compare = hostBwrapArgs('compare', paths);
-  assert.deepEqual(compare.slice(-5), ['--ro-bind', '/rel/compare-png', '/trusted-compare', '--', '/trusted-compare']);
+  assert.deepEqual(compare.slice(-7), ['--ro-bind', '/rel/compare-png', '/trusted-compare', '--remount-ro', '/', '--', '/trusted-compare']);
   assert.deepEqual(compare.slice(-2), ['--', '/trusted-compare']);
 });
 
@@ -164,4 +169,14 @@ test('a symlinked font root is hashed as the sandbox sees it, not the host tree'
   assert.match(hidden, /^[0-9a-f]{64}$/);
   assert.notEqual(hidden, normal, 'the sandbox lost the fonts the host still has');
   assert.equal(inSandbox(args), normal, 'deterministic');
+});
+
+test('the sealed sandbox root is read-only; scratch stays writable (real bwrap)', { skip: !bwrapWorks }, () => {
+  const scripts = join(process.cwd(), 'deploy/design-verifier/worker');
+  const args = hostBwrapArgs('fonts', { scripts, args: [] });
+  const cut = args.indexOf('--');
+  const probe = (target, ...rest) => spawnSync('/usr/bin/bwrap', [...args.slice(0, cut + 1), '/usr/bin/touch', target, ...rest], { env: {}, encoding: 'utf8' });
+  assert.notEqual(probe('/escape').status, 0, 'the root is not writable');
+  assert.equal(probe('/work/ok').status, 0);
+  assert.equal(probe('/tmp/ok').status, 0);
 });

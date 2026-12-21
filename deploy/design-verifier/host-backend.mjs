@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { RendererUnavailable } from './provider.mjs';
@@ -43,11 +43,13 @@ export function hostBwrapArgs(job, { scripts, compareFile, chromiumDir, playwrig
     '--chdir', '/work',
   ];
   if (job !== 'render') params.push('--disable-userns');
-  if (job === 'compare') return [...params, '--ro-bind', compareFile, '/trusted-compare', '--', '/trusted-compare'];
+  // The tmpfs root is created writable; after every mount it is made read-only, so only /work, /tmp and /run stay writable.
+  const sealed = () => ['--remount-ro', '/'];
+  if (job === 'compare') return [...params, '--ro-bind', compareFile, '/trusted-compare', ...sealed(), '--', '/trusted-compare'];
   params.push('--ro-bind', scripts, '/trusted');
   if (job === 'render') params.push('--ro-bind', chromiumDir, inside + '/chromium', '--ro-bind', playwrightDir, inside + '/playwright');
   else if (job === 'build') params.push('--ro-bind', toolchainDir + '/node_modules', inside + '/node_modules');
-  return [...params, '--', node, '/trusted/' + job + '.mjs', ...args];
+  return [...params, ...sealed(), '--', node, '/trusted/' + job + '.mjs', ...args];
 }
 
 // The inventory is computed inside the sandbox (worker/fonts.mjs), over the mounts Chromium gets.
@@ -80,7 +82,7 @@ export function checkFonts(pins, { inventory, version }) {
 
 // Refuse unless Chromium, Node and Playwright are exactly the release pins. `tools` is the release tool store
 // (<tools>/<tool>/<pinned sha>/…); the directory name is the pin, so a different download cannot sit under it.
-export function checkToolPins(build, toolPins, { nodeVersion, chromiumVersion, playwrightVersion, exists }) {
+export function checkToolPins(build, toolPins, { nodeVersion, chromiumVersion, playwrightVersion, exists, real }) {
   const t = toolPins?.targets?.['linux-amd64'];
   if (!t || t.chromium?.version !== build.chromium || t.playwright?.version !== build.playwright || t.node?.version !== build.node ||
       !hex(t.chromium?.sha256, 64) || !hex(t.playwright?.sha512, 128))
@@ -88,6 +90,12 @@ export function checkToolPins(build, toolPins, { nodeVersion, chromiumVersion, p
   const chromiumDir = join(hostPaths.tools, 'chromium', t.chromium.sha256), playwrightDir = join(hostPaths.tools, 'playwright', t.playwright.sha512);
   if (!exists(chromiumDir + '/chrome-headless-shell-linux64/chrome-headless-shell')) throw mismatch('Chromium', chromiumDir, undefined);
   if (!exists(playwrightDir + '/package/index.mjs')) throw mismatch('Playwright', playwrightDir, undefined);
+  // The pinned directory must be the real one: a symlinked digest directory or parent would mount another location.
+  const root = real(hostPaths.tools);
+  for (const [name, dir, tool, pin] of [['Chromium', chromiumDir, 'chromium', t.chromium.sha256], ['Playwright', playwrightDir, 'playwright', t.playwright.sha512]]) {
+    const actual = real(dir), want = join(root, tool, pin);
+    if (actual !== want) throw mismatch(`${name} release path`, want, actual);
+  }
   if (nodeVersion !== build.node) throw mismatch('Node ' + hostPaths.node, build.node, nodeVersion);
   if (!chromiumVersion?.endsWith(' ' + build.chromium)) throw mismatch('Chromium version', build.chromium, chromiumVersion);
   if (playwrightVersion !== build.playwright) throw mismatch('Playwright version', build.playwright, playwrightVersion);
@@ -99,6 +107,7 @@ const out = async (file, args) => (await run(file, args, { env: {}, timeout: 10_
 
 // Real-host observations for the checks above; tests pass their own.
 export const hostObservations = {
+  real: path => realpathSync(path),
   exists: path => { try { return lstatSync(path).isFile(); } catch { return false; } },
   nodeVersion: async () => (await out(hostPaths.node, ['--version'])).replace(/^v/, ''),
   chromiumVersion: dir => out(dir + '/chrome-headless-shell-linux64/chrome-headless-shell', ['--version']),
@@ -112,7 +121,7 @@ export async function verifyHost({ build, toolPins, fontPins, runtime, scripts, 
   const dirs = t && hex(t.chromium?.sha256, 64) && hex(t.playwright?.sha512, 128)
     ? { chromium: join(hostPaths.tools, 'chromium', t.chromium.sha256), playwright: join(hostPaths.tools, 'playwright', t.playwright.sha512) }
     : {};
-  const found = { exists: observe.exists };
+  const found = { exists: observe.exists, real: observe.real };
   if (dirs.chromium && observe.exists(dirs.chromium + '/chrome-headless-shell-linux64/chrome-headless-shell')) found.chromiumVersion = await observe.chromiumVersion(dirs.chromium);
   if (dirs.playwright && observe.exists(dirs.playwright + '/package/package.json')) found.playwrightVersion = observe.playwrightVersion(dirs.playwright);
   found.nodeVersion = await observe.nodeVersion();
