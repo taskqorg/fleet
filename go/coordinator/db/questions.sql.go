@@ -139,6 +139,12 @@ func (q *Queries) QuestionAnswer(ctx context.Context, arg QuestionAnswerParams) 
 }
 
 const questionAnswerReceipts = `-- name: QuestionAnswerReceipts :many
+WITH answered AS MATERIALIZED (
+ SELECT q.id, q.data, q.execution_id, 'reply:'||q.id AS reply_id,
+  (CASE WHEN q.session_id IS NOT NULL THEN ARRAY[q.session_id]
+   ELSE ARRAY(SELECT s.id FROM session s WHERE s.task_id=q.task_id) END)::text[] AS reply_sessions
+ FROM question q WHERE q.id=ANY($1::text[]) AND q.state='answered'
+)
 SELECT question.id, coalesce(question.data->>'reworkNote','')::text AS rework_note,
  e.started_at AS delivered_at,
  coalesce(nullif(e.profile_id,''),nullif(origin.profile_id,''),nullif(origin.harness,''),'agent')::text AS agent,
@@ -151,23 +157,20 @@ SELECT question.id, coalesce(question.data->>'reworkNote','')::text AS rework_no
   WHEN w.id IS NOT NULL THEN coalesce(w.wait_reason,w.disposition,w.last_error,'reply scheduling')
   ELSE 'decision recorded'
  END,'delivery state unavailable')::text AS status
-FROM question
-LEFT JOIN task_wake w ON w.id='reply:'||question.id
+FROM answered question
+LEFT JOIN task_wake w ON w.id=question.reply_id
 LEFT JOIN LATERAL (
- SELECT m.execution_id FROM message m WHERE m.request_id='reply:'||question.id AND m.source='wake' AND m.tombstoned_at IS NULL
- AND (question.session_id=m.session_id OR (question.session_id IS NULL AND EXISTS (
-  SELECT 1 FROM session s WHERE s.id=m.session_id AND s.task_id=question.task_id)))
+ SELECT m.execution_id FROM message m WHERE m.request_id=question.reply_id AND m.source='wake' AND m.tombstoned_at IS NULL
+ AND m.session_id=ANY(question.reply_sessions)
  ORDER BY m.seq LIMIT 1
 ) message ON true
 LEFT JOIN execution e ON e.id=message.execution_id AND e.tombstoned_at IS NULL
 LEFT JOIN execution origin ON origin.id=question.execution_id
 LEFT JOIN LATERAL (
- SELECT m.id,m.state,m.payload FROM queued_message m WHERE m.request_id='reply:'||question.id AND m.source='wake' AND m.tombstoned_at IS NULL
- AND (question.session_id=m.session_id OR (question.session_id IS NULL AND EXISTS (
-  SELECT 1 FROM session s WHERE s.id=m.session_id AND s.task_id=question.task_id)))
+ SELECT m.id,m.state,m.payload FROM queued_message m WHERE m.request_id=question.reply_id AND m.source='wake' AND m.tombstoned_at IS NULL
+ AND m.session_id=ANY(question.reply_sessions)
  ORDER BY m.seq LIMIT 1
 ) qm ON true
-WHERE question.id=ANY($1::text[]) AND question.state='answered'
 `
 
 type QuestionAnswerReceiptsRow struct {
@@ -178,6 +181,10 @@ type QuestionAnswerReceiptsRow struct {
 	Status      string
 }
 
+// The reply request id and the reply's sessions are columns of a materialized row set: an expression of question.id
+// ('reply:'||id is not leakproof) or a subquery in a join condition cannot become an index condition under RLS, so the
+// task_wake, message and queued_message reads would scan their tables once per answered question (P-4078: 46 s on
+// 1.9k answered questions).
 func (q *Queries) QuestionAnswerReceipts(ctx context.Context, ids []string) ([]QuestionAnswerReceiptsRow, error) {
 	rows, err := q.db.Query(ctx, questionAnswerReceipts, ids)
 	if err != nil {
