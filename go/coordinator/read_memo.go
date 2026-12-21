@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -33,6 +34,12 @@ func memoReads[T any](q *Request, fn func(*Request) (T, error)) (T, error) {
 var memoStatements = []string{
 	"-- name: TaskDeliveryProof ", "-- name: SystemSettingGet ", "-- name: TaskGet ", "-- name: TaskDeliveryForgeRefs ",
 	"-- name: DefProjectAccess ", "-- name: DefRows ", "-- name: TaskQuestion ", "-- name: TaskAcceptanceExecution ",
+	// The caller's identity reads each answer-authority check repeats per question (T-FLT-1199).
+	"-- name: DefPerson ", "-- name: DefMembershipVersion ", "-- name: DefGrants ", "-- name: DefInitialMemberships ",
+	"-- name: PersonGroupsForEmail ", "-- name: DefHeadTexts ",
+	// The stall cards' pairs of identical checks (pending work, queued messages, the run and its problem).
+	"-- name: TaskPendingWork ", "-- name: QueuedActiveMessages ", "-- name: ProblemIsOpen ", "-- name: ProblemGet ",
+	"-- name: ExecutionByID ", "-- name: ExecutionActiveOfSession ",
 }
 
 type memoResult struct {
@@ -44,8 +51,19 @@ type memoTx struct {
 	pgx.Tx
 	mu  sync.Mutex
 	hit map[string]*memoResult
+	// scope counts the scope changes this read made: a statement answered under another scope is another read.
+	scope int
 	// A pgtype.Map initializes lazily and is not safe to share, so each request owns one.
 	types *pgtype.Map
+}
+
+func (t *memoTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if strings.HasPrefix(sql, "-- name: TxSetScope ") {
+		t.mu.Lock()
+		t.scope++
+		t.mu.Unlock()
+	}
+	return t.Tx.Exec(ctx, sql, args...)
 }
 
 func (t *memoTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -53,7 +71,9 @@ func (t *memoTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, 
 	for _, p := range memoStatements {
 		if strings.HasPrefix(sql, p) {
 			if b, err := json.Marshal(args); err == nil {
-				key = sql + string(b)
+				t.mu.Lock()
+				key = strconv.Itoa(t.scope) + sql + string(b)
+				t.mu.Unlock()
 			}
 			break
 		}
