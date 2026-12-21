@@ -1474,6 +1474,36 @@ func (q *Queries) ProblemSweepEnd(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
+const problemTasksIdle = `-- name: ProblemTasksIdle :many
+SELECT t.id FROM task t
+WHERE t.created_by = 'fleet' AND t.tombstoned_at IS NULL AND t.title LIKE 'Reader watch:%'
+  AND t.state IN ('queued','in_progress','waiting','paused')
+  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state = 'open' AND p.work IN (t.id, coalesce(t.code, t.id)))
+ORDER BY t.seq LIMIT $1::int
+`
+
+// Fleet's reader-watch tasks still open with no open Problem linked (problem.work names the code or id): the
+// retirement sweep for tasks whose last close wake retired nothing (closed before T-FLT-1202, or a run was in flight).
+func (q *Queries) ProblemTasksIdle(ctx context.Context, lim int32) ([]string, error) {
+	rows, err := q.db.Query(ctx, problemTasksIdle, lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemUpdate = `-- name: ProblemUpdate :exec
 UPDATE problem SET phase = coalesce($1::text, phase),
  snoozed_until = CASE WHEN $1::text = 'snoozed' THEN $2::timestamptz
@@ -2951,6 +2981,18 @@ func (q *Queries) TaskRecoveryProblems(ctx context.Context, taskID string) ([]Ta
 		return nil, err
 	}
 	return items, nil
+}
+
+const taskRunInFlight = `-- name: TaskRunInFlight :one
+SELECT EXISTS (SELECT 1 FROM execution WHERE task_id = $1::text AND state = 'running')::bool
+`
+
+// A run of the task is working on a host now: retirement waits for it to end instead of cancelling it.
+func (q *Queries) TaskRunInFlight(ctx context.Context, taskID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskRunInFlight, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const taskStateShareNowait = `-- name: TaskStateShareNowait :one

@@ -2887,24 +2887,33 @@ func problemTaskBrief(open []db.ProblemsOpenOfWorkRow) string {
 // problemTaskBriefMax is the 4,000 code point limit of expectedOutcome.
 const problemTaskBriefMax = 4000
 
-// problemTaskOpen: the task a problem's work names is still open, so the problem is tracked.
-func problemTaskOpen(q *Request, code string) bool {
+// problemTaskOpen: the task a problem's work names is still open, so the problem is tracked. Work that names no
+// task (missing or tombstoned) leaves the problem untracked, so reader-watch links it again.
+func problemTaskOpen(q *Request, code string) (bool, error) {
 	id, err := q.db().TaskIDByCode(q.ctx(), code)
 	if errors.Is(err, pgx.ErrNoRows) {
 		id = code
 	} else if err != nil {
-		return true
+		return false, err
 	}
 	t, err := taskLoad(q, id)
-	if err != nil || deref(t.CreatedBy) != "fleet" || !problemTaskTitle(t.Title) {
-		return true
+	if errors.Is(err, errNotFound) || errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	return openTask[string(t.State)]
+	if err != nil {
+		return false, err
+	}
+	if t.TombstonedAt != nil {
+		return false, nil
+	}
+	if deref(t.CreatedBy) != "fleet" || !problemTaskTitle(t.Title) {
+		return true, nil
+	}
+	return openTask[string(t.State)], nil
 }
 
-// retireProblemTask runs when a problem closes (task wake, under GLOBAL and DISPATCH): the Fleet task it was linked
-// to is cancelled with a recorded reason once no open problem is linked to it, which also stops a queued run;
-// otherwise its brief is refreshed to the problems still open.
+// retireProblemTask runs when a problem closes (task wake, or inside a close that holds DISPATCH): the Fleet task it
+// was linked to is retired once no open problem is linked to it.
 func retireProblemTask(q *Request, problemID string) error {
 	p, err := q.db().ProblemGet(q.ctx(), problemID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (p.State == "open" || strings.TrimSpace(p.Work) == "") {
@@ -2919,8 +2928,16 @@ func retireProblemTask(q *Request, problemID string) error {
 	} else if err != nil {
 		return err
 	}
-	// The task row is the serialization point with reader-watch linking (TaskOpenHeldByTitle locks it): after this lock
-	// the open links are final until commit.
+	return retireProblemTaskID(q, id, "linked problem "+problemCode(p.Seq)+" closed and no open problem is linked")
+}
+
+// retireProblemTaskID cancels an open Fleet reader-watch task with a recorded reason when no open problem is linked to
+// it, which also stops its queued runs; with problems still open it refreshes the brief to them. A run working on a
+// host is left to finish: the start fence refuses the next run and retireIdleProblemTasks cancels the task after it.
+// Callers hold GLOBAL and DISPATCH; the task row lock comes after them, as in every other DISPATCH pass
+// (auditTaskLiveness, the terminal-links backlog), and is the serialization point with reader-watch linking
+// (TaskOpenHeldByTitle locks the same row).
+func retireProblemTaskID(q *Request, id, reason string) error {
 	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 		return err
 	}
@@ -2934,17 +2951,44 @@ func retireProblemTask(q *Request, problemID string) error {
 	if deref(t.CreatedBy) != "fleet" || !problemTaskTitle(t.Title) || !openTask[string(t.State)] {
 		return nil
 	}
-	if err := refreshProblemTaskBrief(q, p.Work); err != nil {
+	code := firstString(deref(t.Code), t.ID)
+	open, err := q.db().ProblemsOpenOfWork(q.ctx(), code)
+	if err != nil {
 		return err
 	}
-	open, err := q.db().ProblemsOpenOfWork(q.ctx(), p.Work)
-	if err != nil || len(open) > 0 {
+	if len(open) > 0 {
+		return refreshProblemTaskBrief(q, code)
+	}
+	if running, err := q.db().TaskRunInFlight(q.ctx(), id); err != nil || running {
+		return err
+	}
+	if err := refreshProblemTaskBrief(q, code); err != nil {
 		return err
 	}
 	if err := cancelTask(q, id); err != nil {
 		return err
 	}
-	return audit(q, "task:"+id, "cancel_reason", nil, "linked problem "+problemCode(p.Seq)+" closed and no open problem is linked", auditExtra{ProjectID: t.ProjectID})
+	return audit(q, "task:"+id, "cancel_reason", nil, reason, auditExtra{ProjectID: t.ProjectID})
+}
+
+// retireIdleProblemTasks retires the reader-watch tasks no close wake retired: closed before this change, or a run
+// was working when the last problem closed. Without it such a task, once released, is refused (errProblemTaskIdle)
+// forever. One transaction per task, under GLOBAL and DISPATCH.
+func retireIdleProblemTasks(ctx context.Context, a *App) error {
+	var ids []string
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		ids, err = q.db().ProblemTasksIdle(q.ctx(), taskWakeCohort)
+		return err
+	}); err != nil {
+		return err
+	}
+	var failed error
+	for _, id := range ids {
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			return retireProblemTaskID(q, id, "no open problem is linked")
+		}))
+	}
+	return failed
 }
 
 // problemTaskNoOpenLink: a Fleet problem task a run is about to start for has no open linked problem. Under the

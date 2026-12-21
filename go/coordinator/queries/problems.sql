@@ -902,3 +902,16 @@ WHERE (code = @code::text OR id = @code::text) AND created_by = 'fleet' AND tomb
   AND title LIKE 'Reader watch:%'
   AND state NOT IN ('completed','cancelled','failed')
 RETURNING id;
+
+-- name: ProblemTasksIdle :many
+-- Fleet's reader-watch tasks still open with no open Problem linked (problem.work names the code or id): the
+-- retirement sweep for tasks whose last close wake retired nothing (closed before T-FLT-1202, or a run was in flight).
+SELECT t.id FROM task t
+WHERE t.created_by = 'fleet' AND t.tombstoned_at IS NULL AND t.title LIKE 'Reader watch:%'
+  AND t.state IN ('queued','in_progress','waiting','paused')
+  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state = 'open' AND p.work IN (t.id, coalesce(t.code, t.id)))
+ORDER BY t.seq LIMIT @lim::int;
+
+-- name: TaskRunInFlight :one
+-- A run of the task is working on a host now: retirement waits for it to end instead of cancelling it.
+SELECT EXISTS (SELECT 1 FROM execution WHERE task_id = @task_id::text AND state = 'running')::bool;

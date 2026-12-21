@@ -3195,6 +3195,16 @@ func accountMoved(nativeAccount string, binding *resolvedAccount) bool {
 // A coordinator rolled back before activation must not reconstruct an unmarked start for a marked execution.
 const checkoutOriginPlacementWait = "Waiting for a coordinator that can prepare checkout origin verification"
 
+// taskWorkerOperationNames: the Fleet operations a task run without the profile's full set gets. A Fleet reader-watch
+// task also reads its linked problems and their delivery, under the run's own grants and RLS (T-FLT-1202).
+func taskWorkerOperationNames(q *Request, task string) []string {
+	names := []string{"questions_withdraw"}
+	if t, err := taskLoad(q, task); err == nil && deref(t.CreatedBy) == "fleet" && problemTaskTitle(t.Title) {
+		names = append(names, "problem_get", "delivery_status")
+	}
+	return names
+}
+
 func (a *App) startCommand(q *Request, e *dispatchExecution, host string, binding *resolvedAccount) (dispatchStartCommand, error) {
 	var none dispatchStartCommand
 	if e.Dispatch != nil && (e.Dispatch.VerifyCheckoutOrigin || jsonGiven(e.Dispatch.rest[taskWriterRepositoryField])) {
@@ -3406,11 +3416,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 			p.FleetOperations = rawList(opsList)
 		} else if toolPerson != nil && task != "" && deref(d.ProjectID) != "" {
-			names := []string{"questions_withdraw"}
-			if t, err := taskLoad(q, task); err == nil && deref(t.CreatedBy) == "fleet" && problemTaskTitle(t.Title) {
-				// A Fleet problem task reads its linked problems and their delivery under the run's own grants and RLS.
-				names = append(names, "problem_get", "delivery_status")
-			}
+			names := taskWorkerOperationNames(q, task)
 			ops := make([]agentOperation, 0, len(names))
 			for _, name := range names {
 				op := contract.Operations[name]
