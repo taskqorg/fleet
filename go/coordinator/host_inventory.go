@@ -454,32 +454,10 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 		}
 	}
 	subStarted = time.Now()
-	es, err := agentExecutions(q, r.ID)
+	candidates, ids, err := inventoryLastRuns(q, r.ID, host, workspaceDirs)
 	sub(func(s *hostInventorySplit) *hostInventoryPhase { return &s.runs })
 	if err != nil {
 		return inventoryKeep, err
-	}
-	var candidates []*agentExecution
-	var ids []string
-	seen := map[[2]string]bool{}
-	for i := len(es) - 1; i >= 0; i-- {
-		run := &es[i]
-		runHost := deref(run.HostID)
-		if runHost == "" || host != "" && runHost != host {
-			continue
-		}
-		var workspace string
-		if run.Dispatch != nil {
-			workspace = deref(run.Dispatch.WorkspaceKey)
-		}
-		dir := contract.WorkspaceDirectory(workspace)
-		key := [2]string{runHost, dir}
-		if seen[key] || workspaceDirs != nil && !slices.Contains(workspaceDirs, dir) {
-			continue
-		}
-		seen[key] = true
-		candidates = append(candidates, run)
-		ids = append(ids, run.ID)
 	}
 	if len(ids) == 0 {
 		return inventoryKept, nil
@@ -536,6 +514,38 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 		}
 	}
 	return verdict, nil
+}
+
+// inventoryLastRuns: the session's last run per (host, workspace directory), newest first, limited to the
+// reporting host and to workspaceDirs when given. It reads every run's host and workspace key but only the chosen
+// runs whole: a long bot session has thousands of runs, and reading them all whole held GLOBAL during inventory.
+func inventoryLastRuns(q *Request, sid, host string, workspaceDirs []string) ([]*agentExecution, []string, error) {
+	rs, err := q.db().ExecutionWorkspacesOfSession(q.ctx(), db.ExecutionWorkspacesOfSessionParams{SessionID: sid, HostID: host})
+	if err != nil {
+		return nil, nil, err
+	}
+	var candidates []*agentExecution
+	var ids []string
+	seen := map[[2]string]bool{}
+	for i := len(rs) - 1; i >= 0; i-- {
+		run := rs[i]
+		if run.HostID == "" || host != "" && run.HostID != host {
+			continue
+		}
+		dir := contract.WorkspaceDirectory(run.WorkspaceKey)
+		key := [2]string{run.HostID, dir}
+		if seen[key] || workspaceDirs != nil && !slices.Contains(workspaceDirs, dir) {
+			continue
+		}
+		seen[key] = true
+		e, err := getExecution(q, run.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		candidates = append(candidates, &e)
+		ids = append(ids, run.ID)
+	}
+	return candidates, ids, nil
 }
 
 // projectPersonal: the project's settings say data: personal (fleet-project-access.md#personal-data).
