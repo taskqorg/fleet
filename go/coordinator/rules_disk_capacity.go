@@ -181,17 +181,13 @@ func holdDiskCapacityProblem(cause string, active map[string]bool, readings map[
 		return nil
 	}
 	r, found := readings[host]
-	low := found && diskLevel(r.FreeBytes, r.TotalBytes) != nil
-	if found && !r.Stale && r.BurnBytesPerHour != nil && r.RefusalFloorBytes != nil && !low {
-		return nil // clean: the reserve is above the warning line
+	if found && !r.Stale && r.BurnBytesPerHour != nil {
+		return nil
 	}
 	data := ruleProblemData{HostID: &host}
 	text := fmt.Sprintf("Disk capacity on %s. Current free space and forecast are unavailable.", host)
 	if found && !r.Stale {
 		text = fmt.Sprintf("Disk capacity on %s. The Fleet data volume has %.3g GB available. Forecast unavailable.", host, r.FreeBytes/1e9)
-		if low {
-			text = fmt.Sprintf("Disk capacity on %s. The Fleet data volume has %.3g GB available and is still low; waiting for the urgent sweep's result.", host, r.FreeBytes/1e9)
-		}
 		data.Value = &r.FreeBytes
 		data.Exemplars = []string{deref(r.TraceId)}
 	}

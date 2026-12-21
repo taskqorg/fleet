@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -173,12 +172,8 @@ func (b *sessionDiskBuckets) add(path string, size int64, dir bool) {
 }
 
 // measureData: the executor's own data directory and releases root, added to a disk reading.
-func measureData(d *contract.HostDisk, root string, tmpOwned bool, roots ...string) {
-	sameVolume := platform() != string(contract.PlatformWin32) // "other" needs every measured root on the data volume, and no WSL guest/host split
+func measureData(d *contract.HostDisk, root string, tmpOwned bool) {
 	f := func(v int64) *float64 { x := float64(v); return &x }
-	for _, n := range []string{"run-tmp", "go-cache", "candidates", "spool", "spans"} {
-		sameVolume = sameVolume && onVolume(root, filepath.Join(root, n)) // a mount inside the data root splits the volume
-	}
 	d.RunTmp = f(treeSize(filepath.Join(root, "run-tmp")))
 	cache := filepath.Join(root, "go-cache")
 	if n, complete := measureTree(cache); complete {
@@ -199,14 +194,12 @@ func measureData(d *contract.HostDisk, root string, tmpOwned bool, roots ...stri
 		if exe, err = filepath.EvalSymlinks(exe); err == nil {
 			releases := filepath.Dir(filepath.Dir(exe))
 			if filepath.Base(releases) == "releases" {
-				sameVolume = sameVolume && onVolume(root, releases)
 				harness := treeSize(filepath.Join(releases, "harnesses"))
 				d.Releases, d.Harnesses = f(treeSize(releases)-harness), f(harness)
 			}
 		}
 	}
 	if tmpOwned {
-		sameVolume = sameVolume && onVolume(root, "/tmp")
 		var n int64
 		if list, err := os.ReadDir("/tmp"); err == nil {
 			for _, en := range list {
@@ -219,24 +212,7 @@ func measureData(d *contract.HostDisk, root string, tmpOwned bool, roots ...stri
 		d.TmpOwned = f(n)
 	}
 	d.Free, d.Total = readHostVolume(root)
-	if sameVolume && onVolume(root, roots...) {
-		d.Other = otherDiskBytes(*d)
-	}
-}
-
-// onVolume: every existing path is on the same device as root.
-func onVolume(root string, paths ...string) bool {
-	var base unix.Stat_t
-	if unix.Stat(root, &base) != nil {
-		return false
-	}
-	for _, p := range paths {
-		var st unix.Stat_t
-		if err := unix.Stat(p, &st); err == nil && st.Dev != base.Dev {
-			return false
-		}
-	}
-	return true
+	d.Other = otherDiskBytes(*d)
 }
 
 // otherDiskBytes: used bytes of the volume (total - free) minus every Fleet category, so growth outside Fleet's roots
@@ -286,7 +262,7 @@ func snake(s string) string {
 func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inventoryDiagnostic) cleanupLedger {
 	startedAt := nowMs()
 	entries, disk := takeInventory(roots, diagnostic)
-	measureData(&disk, e.root, tmpOwned, roots...)
+	measureData(&disk, e.root, tmpOwned)
 	diskSpan(disk)
 	if e.url == "" {
 		return cleanupLedger{}
