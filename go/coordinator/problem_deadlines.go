@@ -44,6 +44,12 @@ func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
 				return err
 			}
 			if err := withSavepoint(q, func(q *Request) error {
+				if held, err := answeredDeadlineCardHolds(q, p); err != nil || held {
+					if err != nil {
+						return err
+					}
+					return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "answered"})
+				}
 				return handOffDueProblem(q, p)
 			}); err != nil {
 				log.Printf("problem owner deadline %s: %v", problemCode(p.Seq), err)
@@ -196,4 +202,53 @@ func limitClockStart(progress time.Time) time.Time {
 		return coordinatorStart
 	}
 	return progress
+}
+
+// answeredDeadlineFingerprint: what the owner's answer to a deadline card was given on: the Problem's cause,
+// phase and note, and the actors a hand-off could reach (the Problems duty bot and the project's unpaused PM bots).
+func answeredDeadlineFingerprint(q *Request, p db.Problem) (string, error) {
+	duty, err := newProblemOwner(q, deref(p.ProjectID))
+	if err != nil {
+		return "", err
+	}
+	var pms []string
+	if p.ProjectID != nil {
+		if pms, err = q.db().ProjectPMBots(q.ctx(), *p.ProjectID); err != nil {
+			return "", err
+		}
+	}
+	return fmt.Sprintf("%q|%q|%q|%q|%q", p.Cause, p.Phase, p.Note, deref(duty), pms), nil
+}
+
+// markAnsweredDeadlineCard records that fingerprint on the Problem once its card is answered and the link stays.
+func markAnsweredDeadlineCard(q *Request, id string) error {
+	p, err := q.db().ProblemLock(q.ctx(), id)
+	if err != nil {
+		return err
+	}
+	fp, err := answeredDeadlineFingerprint(q, p)
+	if err != nil {
+		return err
+	}
+	_, err = q.tx.Exec(q.ctx(), `UPDATE problem SET data = data || jsonb_build_object('answeredDeadlineFingerprint', $2::text) WHERE id = $1`, id, fp)
+	return err
+}
+
+// answeredDeadlineCardHolds: the Problem's answered owner card still stands and nothing changed since the answer,
+// so the deadline does not ask again. New evidence or a changed actor state ends the hold; the next card re-marks it.
+func answeredDeadlineCardHolds(q *Request, p db.Problem) (bool, error) {
+	var want string
+	if p.QuestionID == nil {
+		return false, nil
+	}
+	err := q.tx.QueryRow(q.ctx(), `SELECT coalesce(p.data->>'answeredDeadlineFingerprint', '') FROM problem p
+		JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' WHERE p.id = $1`, p.ID).Scan(&want)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && want == "" {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	got, err := answeredDeadlineFingerprint(q, p)
+	return got == want, err
 }
