@@ -32,7 +32,7 @@ var errGitHubAppAuth = errors.New("GitHub App authentication failed")
 
 // keyedEntry holds the per-key mutex and active holder/waiter reference count for keyedLock.
 type keyedEntry struct {
-	mu   sync.Mutex
+	sem  chan struct{} // capacity 1: a held slot is the lock, so a waiter can give up with its context
 	refs int
 }
 
@@ -43,26 +43,40 @@ type keyedLock struct {
 }
 
 func (k *keyedLock) lock(key string) func() {
+	unlock, _ := k.lockCtx(context.Background(), key)
+	return unlock
+}
+
+// lockCtx waits for the key like lock, but gives up with ctx's error when ctx ends first.
+func (k *keyedLock) lockCtx(ctx context.Context, key string) (func(), error) {
 	k.mu.Lock()
 	if k.entries == nil {
 		k.entries = map[string]*keyedEntry{}
 	}
 	e := k.entries[key]
 	if e == nil {
-		e = &keyedEntry{}
+		e = &keyedEntry{sem: make(chan struct{}, 1)}
 		k.entries[key] = e
 	}
 	e.refs++
 	k.mu.Unlock()
-	e.mu.Lock()
-	return func() {
-		e.mu.Unlock()
+	release := func() {
 		k.mu.Lock()
 		if e.refs--; e.refs == 0 {
 			delete(k.entries, key)
 		}
 		k.mu.Unlock()
 	}
+	select {
+	case e.sem <- struct{}{}:
+	case <-ctx.Done():
+		release()
+		return nil, ctx.Err()
+	}
+	return func() {
+		<-e.sem
+		release()
+	}, nil
 }
 
 var (
@@ -81,8 +95,11 @@ func githubOnce(ctx context.Context, key string, ttl time.Duration, fetch func()
 	observedAt, _ := ctx.Value(forgeReadAtKey{}).(*time.Time)
 	startedAt, _ := ctx.Value(forgeStartedAtKey{}).(*time.Time)
 	_, wait := deliverySpan(ctx, "forge-cache-wait")
-	unlock := githubLocks.lock(key)
-	wait.End(nil)
+	unlock, err := githubLocks.lockCtx(ctx, key)
+	wait.End(err)
+	if err != nil {
+		return nil, err
+	}
 	defer unlock()
 	githubMu.Lock()
 	if len(githubCache) > 2000 {
@@ -442,8 +459,12 @@ func readTokenForActor(ctx context.Context, a *App, connection, project, system 
 	caller := gatewayReadCaller(ctx, system)
 	_, lockWait := gatewayTiming(ctx, "read-token-lock-wait", caller)
 	_, pollWait := telegramPollStage(ctx, "read-token-lock")
-	unlock := readTokLocks.lock(key) // concurrent reads of one key share its mint; other keys never wait
-	lockWait.End(nil)
+	unlock, err := readTokLocks.lockCtx(ctx, key) // concurrent reads of one key share its mint; other keys never wait
+	lockWait.End(err)
+	if err != nil {
+		pollWait.End(err)
+		return "", nil, err
+	}
 	defer unlock()
 	readTokMu.Lock()
 	pollWait.End(nil)

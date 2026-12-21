@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +30,9 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 		control             string
 		pilot               bool
 		humanOnly           bool
+		external            bool   // the delivered head differs from the Fleet receipt head (FLT-114)
+		personOffers        bool   // a person, not the site-agents machine, requests acceptance
+		refusal             string // text the refusal must name
 	}{
 		{name: "machine accepts when task permits"},
 		{name: "only person accepts a human-only task", humanOnly: true},
@@ -68,6 +73,19 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 		{name: "publisher rejected", before: "rejected"},
 		{name: "original belongs to earlier head", before: "different publisher"},
 		{name: "contradictory work report", before: "failed work"},
+		{name: "external delivery accepted in one call", external: true},
+		{name: "external delivery human-only keeps the offer", external: true, humanOnly: true},
+		{name: "external delivery human-only requested by a person keeps the offer", external: true, humanOnly: true, personOffers: true},
+		{name: "external delivery uninstalled names every gap", external: true, before: "external not installed without queue", refusal: "merge queue"},
+		{name: "external delivery undelivered names every gap", external: true, before: "external undelivered without queue", refusal: "merge queue"},
+		{name: "external delivery patch differs", external: true, before: "external patch differs"},
+		{name: "external delivery patch unreadable", external: true, before: "external patch unreadable"},
+		{name: "external delivery without queue run", external: true, before: "external no queue"},
+		{name: "external delivery queue run failed", external: true, before: "external queue failed"},
+		{name: "external delivery CI on another head", external: true, before: "external CI other head"},
+		{name: "external delivery open requirement", external: true, before: "external open requirement"},
+		{name: "external delivery without confirmation", external: true, before: "external unconfirmed"},
+		{name: "external delivery queue run removed after offer", external: true, humanOnly: true, after: "external no queue"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sql := func(query string, args ...any) {
@@ -75,7 +93,7 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 				lifecycleSQL(t, e, query, args...)
 			}
 			project := genericProject
-			if tc.pilot {
+			if tc.pilot || tc.external {
 				project = "fleet"
 			}
 			taskID, sessionID, publisherID, originalID := newID(), newID(), newID(), newID()
@@ -99,6 +117,10 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 			pr.Release = "v1.250203.7"
 			pr.InstalledOn[0].Version = "1.250203.7"
 			pr.DeliveredAt = "2025-02-03T10:00:00Z"
+			reviewedHead := pr.HeadSHA // the head of the Fleet receipt and its independent review
+			if tc.external {
+				reviewedHead = "000000000000000000000000000000000000a00f"
+			}
 			requirement := requirementID(liveCheck)
 			requirements := doc{"visualImpact": "nonvisual", "liveCheck": liveCheck, "artifacts": []string{artifactName}}
 			if tc.humanOnly {
@@ -132,7 +154,7 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 				addRun(newID(), "2025-02-03T08:14:00Z", doc{"report": doc{"outcome": "succeeded"}})
 			}
 			sql(`INSERT INTO session(id,project_id,directed_by,payload) VALUES($1,$2,$3,$4)`,
-				reviewSession, project, testOwnerEmail, jsonBytes(doc{"access": "read", "branch": false, "role": "reviewer", "reviewHead": pr.HeadSHA}))
+				reviewSession, project, testOwnerEmail, jsonBytes(doc{"access": "read", "branch": false, "role": "reviewer", "reviewHead": reviewedHead}))
 			sql(`INSERT INTO execution(id,kind,review_task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at)
 				VALUES($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7)`,
 				reviewerID, taskID, reviewSession, project, testOwnerEmail, merged.Add(-18*time.Minute), merged.Add(-17*time.Minute))
@@ -159,14 +181,15 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 			}
 			saveDelivery(pr)
 			publishing := doc{"provider": "github", "host": "github.com", "repo": pr.Repo, "taskId": taskID, "branch": pr.Branch,
-				"headSha": pr.HeadSHA, "number": pr.Number, "sourceExecutionId": finalPublisherID, "sessionId": sessionID, "url": pr.URL}
+				"headSha": reviewedHead, "number": pr.Number, "sourceExecutionId": finalPublisherID, "sessionId": sessionID, "url": pr.URL}
 			review := doc{"provider": "github", "host": "github.com", "repo": pr.Repo, "taskId": taskID, "branch": pr.Branch,
-				"headSha": pr.HeadSHA, "sourceExecutionId": reviewID, "sessionId": sessionID, "independent": true,
+				"headSha": reviewedHead, "sourceExecutionId": reviewID, "sessionId": sessionID, "independent": true,
 				"reviewExecutionId": reviewerID, "artifactId": reviewArtifact, "artifactSha256": reviewHash}
 			sql(`INSERT INTO audit_log(id,target,field,value,project_id,at,actor)
 				VALUES($8,$1,'publish_draft',$2,$3,$4,'fixture'),($9,$5,'code-review',$6,$3,$7,'fixture')`,
 				"publishing:"+pr.Repo, jsonBytes(publishing), project, merged.Add(-20*time.Minute),
-				"forge:"+pr.Repo+":"+pr.HeadSHA, jsonBytes(review), merged.Add(-16*time.Minute), newID(), reviewAudit)
+				"forge:"+pr.Repo+":"+reviewedHead, jsonBytes(review), merged.Add(-16*time.Minute), newID(), reviewAudit)
+			external := seedExternalDelivery(t, e, tc.external, pr, reviewedHead)
 			installedVersion := pr.Release
 			if tc.pilot {
 				installedVersion = seedPausedBackupGap(t, e, project, taskID, key, tc.before, pr, addRun)
@@ -190,6 +213,7 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 					t.Fatalf("fixture did not close the exact live requirement: %+v", detail.Requirements)
 				}
 			}
+			var offerInputExternal doc
 			savePublication := func(at time.Time) {
 				sql(`INSERT INTO audit_log(id,target,field,value,project_id,at,actor)
 					VALUES($5,$1,'republish_draft',$2,$3,$4,'fixture')`,
@@ -258,6 +282,19 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 					publishing["sourceExecutionId"] = reviewID
 					savePublication(merged.Add(-18 * time.Minute))
 					sql(`UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, reviewID)
+				case "external patch differs", "external patch unreadable", "external no queue", "external queue failed", "external CI other head":
+					external.alter(t, change)
+				case "external not installed without queue", "external undelivered without queue":
+					changed := pr
+					changed.Stage = "merged"
+					delivered := change == "external not installed without queue"
+					sql(`UPDATE task_delivery_result SET proof=$2 WHERE task_id=$1`, taskID,
+						jsonBytes(deliverySnapPR{deliveryMergedPR: changed, SnapDelivered: delivered}))
+					external.alter(t, "external no queue")
+				case "external open requirement":
+					sql(`UPDATE task SET requirement_rows=jsonb_set(requirement_rows,'{0,disposition}','"open"') WHERE id=$1`, taskID)
+				case "external unconfirmed":
+					delete(offerInputExternal, "externalDelivery")
 				case "failed work":
 					addRun(newID(), "2025-02-03T11:05:00Z", doc{"report": doc{"outcome": "failed", "liveCheck": key, "liveCheckGap": "unavailable_evidence"}})
 				}
@@ -300,6 +337,14 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 			}
 			req := doc{"taskId": taskID}
 			offerInput := doc{"taskId": taskID}
+			if tc.external {
+				offerInput["externalDelivery"] = doc{"repo": pr.Repo, "number": pr.Number, "receiptHead": reviewedHead,
+					"deliveredHead": pr.HeadSHA, "mergeSha": pr.MergeSHA, "release": pr.Release,
+					// Claimed facts are ignored: Fleet reads every proof itself.
+					"verified": doc{"receiptPatch": "x", "deliveredPatch": "x", "queueRun": 1}, "reviewedPatchId": "x", "deliveredPatchId": "x",
+					"ciRun": "1", "ciHead": pr.HeadSHA, "queueRun": "2", "queueHead": pr.MergeSHA, "requirements": doc{requirement: "claimed"}}
+			}
+			offerInputExternal = offerInput
 			if split {
 				offerInput["artifactIds"] = originals
 			}
@@ -310,6 +355,9 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 					t.Fatalf("%s with %s = %d %s, want conflict", path, change, status, body)
 				}
 				t.Logf("%s: %s", change, body)
+				if tc.refusal != "" && !strings.Contains(string(body), tc.refusal) {
+					t.Fatalf("%s refusal does not name %q: %s", change, tc.refusal, body)
+				}
 				var detail contract.TaskDetail
 				e.opInto(t, "task_get", req, e.ownerHeaders(), &detail)
 				if detail.State != "paused" || detail.AcceptedAt != nil {
@@ -329,8 +377,69 @@ func TestPausedAcceptanceRetainsInstalledDelivery(t *testing.T) {
 				return
 			}
 
+			if tc.external && !tc.humanOnly {
+				// Authority and the task's own publication come before any forge read (review F4, round 4).
+				outsider := e.ownerHeaders()
+				outsider["X-Fleet-Person"] = "outsider@trial.test"
+				if status, body := e.post(t, "/api/ops/task_request_acceptance", jsonBytes(offerInput), outsider); status != 403 && status != 404 {
+					t.Fatalf("external request without project access = %d %s", status, body)
+				}
+				other := doc{}
+				for k, v := range offerInput {
+					other[k] = v
+				}
+				named := doc{}
+				for k, v := range offerInput["externalDelivery"].(doc) {
+					named[k] = v
+				}
+				named["number"] = pr.Number + 1
+				other["externalDelivery"] = named
+				if status, body := e.post(t, "/api/ops/task_request_acceptance", jsonBytes(other), machine); status != 409 {
+					t.Fatalf("external request naming another change = %d %s", status, body)
+				}
+				if n := external.fetches.Load(); n != 0 {
+					t.Fatalf("forge read %d times before authority and task link", n)
+				}
+				// Forge reads that never answer cost one deadline for the whole prefetch, not one per read (review F5, round 4):
+				// the request refuses on the unread compares well before four deadlines.
+				external.hang = true
+				started := time.Now()
+				if status, body := e.post(t, "/api/ops/task_request_acceptance", jsonBytes(offerInput), machine); status != 409 ||
+					time.Since(started) > 3*externalForgeTimeout {
+					t.Fatalf("hung forge = %d after %s, want a refusal within one deadline: %s", status, time.Since(started), body)
+				}
+				external.hang = false
+				external.fetches.Store(0)
+			}
+			offerHeaders := machine
+			if tc.personOffers {
+				offerHeaders = e.ownerHeaders()
+			}
 			var offered contract.TaskDetail
-			e.opInto(t, "task_request_acceptance", offerInput, machine, &offered)
+			e.opInto(t, "task_request_acceptance", offerInput, offerHeaders, &offered)
+			if tc.external && external.fetches.Load() != 5 {
+				t.Fatalf("prefetch read the forge %d times, want the pull request and both heads' compare and diff", external.fetches.Load())
+			}
+			if tc.personOffers {
+				// A task reserved to a person keeps the offer for that person, even when that person requested it (review F4).
+				if offered.State != "paused" || offered.AcceptedAt != nil || offered.DeliveredResult == nil {
+					t.Fatalf("person-reserved external delivery settled on request: state=%s accepted=%v", offered.State, offered.AcceptedAt)
+				}
+				requireUnchanged(before)
+				return
+			}
+			if tc.external && !tc.humanOnly {
+				// A fully verified external delivery is accepted in the same call, with no further click.
+				if offered.State != "completed" || offered.AcceptedAt == nil || deref(offered.AcceptedBy) != siteAgentsTestActor ||
+					offered.AcceptanceEvidence == nil || !slices.ContainsFunc(offered.AcceptanceEvidence.Checked, func(c string) bool {
+					return strings.HasPrefix(c, "external delivery head "+pr.HeadSHA)
+				}) {
+					t.Fatalf("verified external delivery not accepted in one call: state=%s evidence=%+v", offered.State, offered.AcceptanceEvidence)
+				}
+				requireUnchanged(before)
+				external.requireAudit(t, taskID, reviewedHead)
+				return
+			}
 			offer := offered.DeliveredResult
 			if offered.State != "paused" || offered.AcceptedAt != nil || offer == nil || offer.ResultId == "" || offer.CanSettle == tc.humanOnly ||
 				deref(offer.ExecutionId) != finalPublisherID || !slices.Equal(offer.ArtifactIds, originals) {
@@ -529,5 +638,116 @@ func seedPausedLinkedWork(t *testing.T, e *testCoordEnv, project, task, kind str
 		if directTask != "" {
 			sql("DELETE FROM task WHERE id=$1", directTask)
 		}
+	}
+}
+
+type externalDeliveryFixture struct {
+	fetches atomic.Int64 // prefetch forge reads
+	hang    bool         // prefetch reads never answer
+	e       *testCoordEnv
+	pr      deliveryMergedPR
+	runID   int64
+	patchB  string // the delivered head's patch body
+	broken  bool
+}
+
+// seedExternalDelivery retains the delivery history of an externally delivered change (green PR CI on the delivered
+// head, a successful merge-queue run on the merge commit) and serves both heads' patches from a stub forge.
+func seedExternalDelivery(t *testing.T, e *testCoordEnv, on bool, pr deliveryMergedPR, receiptHead string) *externalDeliveryFixture {
+	t.Helper()
+	f := &externalDeliveryFixture{e: e, pr: pr, runID: 990000 + pr.Number%1000, patchB: "@@ -40,3 +40,3 @@\n ctx\n-old\n+new"}
+	if !on {
+		return f
+	}
+	lifecycleSQL(t, e, "DELETE FROM delivery_run WHERE (payload->>'pr')::bigint=$1", pr.Number)
+	f.putPR(t, pr.HeadSHA)
+	f.putRun(t, "success")
+	// The stub forge answers the prefetch only; the locked step reads what the prefetch kept (externalForgeRead).
+	previousFetch, previousTimeout := externalForgeFetch, externalForgeTimeout
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		externalForgeFetch, externalForgeTimeout = previousFetch, previousTimeout
+	})
+	externalForgeTimeout = time.Second
+	base := strings.Repeat("b", 40)
+	externalForgeFetch = func(_ context.Context, _ *App, _, tool string, args map[string]string) ([]byte, error) {
+		f.fetches.Add(1)
+		switch {
+		case tool == "pull_get" && args["number"] == fmt.Sprint(pr.Number):
+			return []byte(`{"base":{"sha":"` + base + `"}}`), nil
+		case f.hang:
+			<-release // ignores its context, like a snapshot publication holding its mutex
+			return nil, fmt.Errorf("released")
+		case (tool == "compare_commits" || tool == externalDiffTool) && args["base"] == base && f.broken:
+			return nil, fmt.Errorf("provider-404")
+		case (tool == "compare_commits" || tool == externalDiffTool) && args["base"] == base && (args["head"] == receiptHead || args["head"] == pr.HeadSHA):
+			file := ghFile{from: "a.go", to: "a.go", header: []string{"index 1111111..2222222 100644"}, hunks: "@@ -1,3 +1,3 @@\n ctx\n-old\n+new"}
+			if args["head"] == pr.HeadSHA {
+				file.header, file.hunks = []string{"index 3333333..4444444 100644"}, f.patchB
+			}
+			cmp, diff := ghRange(file)
+			if tool == externalDiffTool {
+				return diff, nil
+			}
+			return cmp, nil
+		}
+		return nil, fmt.Errorf("unexpected forge read %s %v", tool, args)
+	}
+	return f
+}
+
+func (f *externalDeliveryFixture) putPR(t *testing.T, head string) {
+	t.Helper()
+	done, release := "2025-02-03T08:25:00Z", f.pr.Release
+	f.write(t, "delivery-pr", "delivery-pr:"+fmt.Sprint(f.pr.Number), contract.DeliveryPr{Number: f.pr.Number, HeadSha: head,
+		MergeSha: f.pr.MergeSHA, Merged: "2025-02-03T08:30:00Z", PrCiDone: &done, Release: &release,
+		Installed: map[string]string{}, Durations: map[string]int64{}})
+}
+
+func (f *externalDeliveryFixture) putRun(t *testing.T, conclusion string) {
+	t.Helper()
+	number := f.pr.Number
+	f.write(t, "delivery-run", "delivery-run:"+fmt.Sprint(f.runID), contract.DeliveryRun{Id: f.runID, Attempt: 1, Pr: &number,
+		Sha: f.pr.MergeSHA, Conclusion: conclusion, Created: "2025-02-03T08:28:00Z", Url: "https://github.com/taskqorg/fleet/actions/runs/1",
+		Jobs: []contract.DeliveryJob{}})
+}
+
+func (f *externalDeliveryFixture) write(t *testing.T, kind, id string, v any) {
+	t.Helper()
+	if err := f.e.appStore.Write(f.e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return dhPut(q, kind, id, v) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *externalDeliveryFixture) alter(t *testing.T, change string) {
+	t.Helper()
+	switch change {
+	case "external patch differs":
+		f.patchB = "@@ -40,3 +40,3 @@\n ctx\n-old\n+changed after review"
+	case "external patch unreadable":
+		f.broken = true
+	case "external no queue":
+		lifecycleSQL(t, f.e, "DELETE FROM delivery_run WHERE (payload->>'pr')::bigint=$1", f.pr.Number)
+	case "external queue failed":
+		f.putRun(t, "failure")
+	case "external CI other head":
+		f.putPR(t, strings.Repeat("c", 40))
+	}
+}
+
+// requireAudit: the confirmation is a separate audit entry beside a copy of the receipt, and the receipt is unchanged.
+func (f *externalDeliveryFixture) requireAudit(t *testing.T, taskID, receiptHead string) {
+	t.Helper()
+	var confirmed, receipts int
+	var queueRun int64
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT count(*),max((value->'confirmation'->'verified'->>'queueRun')::bigint)
+		FROM audit_log WHERE target='task:'||$1 AND field='external_delivery_confirmed' AND value->'fleetReceipt'->>'headSha'=$2`,
+		taskID, receiptHead).Scan(&confirmed, &queueRun); err != nil || confirmed != 1 || queueRun != f.runID {
+		t.Fatalf("external confirmation audit = %d run %d, %v; want one entry on run %d", confirmed, queueRun, err, f.runID)
+	}
+	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT count(*) FROM audit_log
+		WHERE field='publish_draft' AND value->>'taskId'=$1 AND value->>'headSha'=$2`, taskID, receiptHead).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatalf("Fleet receipt changed: %d, %v", receipts, err)
 	}
 }
