@@ -33,7 +33,7 @@ func envFloat(k string, d float64) float64 {
 }
 
 // diskKeys: the host.disk attributes that add up to Fleet's bytes on a host.
-var diskKeys = []string{"sessions_worktree", "sessions_other", "run_tmp", "tmp_owned", "releases", "harnesses", "journal", "candidates", "spool", "project_go_cache"}
+var diskKeys = []string{"sessions_worktree", "sessions_other", "run_tmp", "tmp_owned", "releases", "harnesses", "journal", "candidates", "spool", "project_go_cache", "account_go_cache"}
 
 // cleanupSpanRules: disk-growth and orphan over the span table.
 func cleanupSpanRules(ctx context.Context) ([]contract.Finding, error) {

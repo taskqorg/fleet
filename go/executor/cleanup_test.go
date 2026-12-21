@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -227,26 +228,59 @@ func TestTrimSharedGoCaches(t *testing.T) {
 	}
 }
 
-// Requirement: T-FLT-1232 the legacy account-home Go cache is swept and counted.
-// Risk: a Claude account home keeps filling the disk (121 GB on 2026-12-21) unseen.
+// Requirement: T-FLT-1232 the legacy account-home Go cache is swept and counted by owner.
+// Risk: a Claude account home keeps filling the disk (121 GB on 2026-12-21) unseen, or a link makes the sweep delete elsewhere.
 func TestAccountGoCacheSweepAndCount(t *testing.T) {
-	home := t.TempDir()
-	cache := filepath.Join(home, ".cache", "go-build", "ab")
-	if err := os.MkdirAll(cache, 0o700); err != nil {
-		t.Fatal(err)
+	fill := func(home string) {
+		cache := filepath.Join(home, ".cache", "go-build", "ab")
+		if err := os.MkdirAll(cache, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(cache, "x-a"), []byte("12345678"), 0o600)
 	}
-	os.WriteFile(filepath.Join(cache, "x-a"), []byte("12345678"), 0o600)
-	if got := accountGoCacheBytes([]string{home, t.TempDir()}); got != 8 {
-		t.Fatalf("counted %v bytes, want 8", got)
+	a, b, cred := t.TempDir(), t.TempDir(), t.TempDir()
+	fill(a)
+	fill(b)
+	fill(cred) // a native-current login launches with HOME=credentialHome
+	linked, shared := t.TempDir(), t.TempDir()
+	fill(shared)
+	os.Symlink(filepath.Join(shared, ".cache"), filepath.Join(linked, ".cache"))
+	homes := []accountHome{{"claude", a}, {"claude", cred}, {"agy", b}, {"linked", linked}}
+	got := accountGoCacheBytes(homes)
+	if got["claude"] != 16 || got["agy"] != 8 || len(got) != 2 {
+		t.Fatalf("counted %v", got)
 	}
 	e := &executor{}
-	if c := e.sweepAccountGoCaches([]string{home}); c.bytes != 8 {
-		t.Fatalf("swept %d bytes, want 8", c.bytes)
+	if c := e.sweepAccountGoCaches(homes); c.bytes != 24 {
+		t.Fatalf("swept %d bytes, want 24", c.bytes)
 	}
-	if _, err := os.Lstat(filepath.Join(home, ".cache", "go-build")); !os.IsNotExist(err) {
-		t.Fatalf("legacy cache remains: %v", err)
+	for _, h := range []string{a, b, cred} {
+		if _, err := os.Lstat(filepath.Join(h, ".cache", "go-build")); !os.IsNotExist(err) {
+			t.Fatalf("legacy cache remains in %s: %v", h, err)
+		}
 	}
-	if got := accountGoCacheBytes([]string{home}); got != 0 {
-		t.Fatalf("counted %v after sweep", got)
+	if _, err := os.Lstat(filepath.Join(shared, ".cache", "go-build")); err != nil {
+		t.Fatalf("sweep followed a link out of the home: %v", err)
+	}
+	// The reading keeps what the sweep found, then the next one sees what remains.
+	r := e.accountGoCacheReading(homes)
+	if r["claude"] != 16 || r["agy"] != 8 {
+		t.Fatalf("reading after sweep = %v", r)
+	}
+	if r := e.accountGoCacheReading(homes); len(r) != 0 {
+		t.Fatalf("second reading = %v", r)
+	}
+}
+
+// Requirement: T-FLT-1232 Code Mode shells see the shared cache variables.
+func TestMCPChildEnvKeepsGoCache(t *testing.T) {
+	t.Setenv("GOCACHE", "/c/build")
+	t.Setenv("GOMODCACHE", "/c/modules")
+	t.Setenv("GOPATH", "/c/path")
+	env := mcpChildEnv("/bin")
+	for _, kv := range []string{"GOCACHE=/c/build", "GOMODCACHE=/c/modules", "GOPATH=/c/path"} {
+		if !slices.Contains(env, kv) {
+			t.Fatalf("missing %s in %v", kv, env)
+		}
 	}
 }

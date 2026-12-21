@@ -28,19 +28,18 @@ export function historyInterval(history: LiveHostHistoryReply | null, index?: nu
   return `${clock(from).slice(0, 5)}–${clock(from + history.bucketMs).slice(0, 5)}`;
 }
 
-function intake(host: HostRow | undefined, online: boolean) {
+function intake(host: HostRow | undefined, online: boolean, now: number) {
   if (!host || !host.lastSeenAt) return { text: 'No data', tone: 'neutral' };
   if (!online) return { text: 'Offline', tone: 'danger' };
   if (host.pollError) return { text: 'Polls failing', tone: 'danger' };
   if (host.problems.some(p => p.kind === 'updating')) return { text: 'Updating', tone: 'attention' };
   if (!host.intake || !host.executes) return { text: 'Intake unavailable', tone: 'neutral' };
+  // The poll sample placement refuses on (host_poll.go hostOverloadReason), read at server-adjusted time.
+  const load = host.load;
+  const disk = currentLiveDisk(now, load && {at: load.diskSampleAt ?? load.at, free: load.diskFree, total: load.diskTotal});
+  if (host.intake !== 'out' && hostDiskLow(disk.free, disk.total)) return { text: 'Refused: low disk', tone: 'danger' };
   if (host.intake === 'out') return { text: 'Paused', tone: 'attention' };
   if (host.intake === 'spare') return { text: 'Reserve', tone: 'neutral' };
-  const load = host.load, inventory = host.disk;
-  const disk = currentLiveDisk(Date.now(),
-    load && {at: load.diskSampleAt ?? load.at, free: load.diskFree, total: load.diskTotal},
-    inventory && {at: inventory.at, free: inventory.disk.free, total: inventory.disk.total});
-  if (hostDiskLow(disk.free, disk.total)) return { text: 'Refused: low disk', tone: 'danger' };
   if (host.slotLimit == null) return { text: 'Capacity unavailable', tone: 'neutral' };
   if (host.running >= host.slotLimit) return { text: 'Full', tone: 'attention' };
   if (host.concurrencyCap != null) return { text: `Limit ${host.concurrencyCap}`, tone: 'neutral' };
@@ -51,6 +50,7 @@ export function LiveIntake(p: {
   hosts: readonly HostRow[] | undefined;
   history: LiveHostHistoryReply | null;
   fresh: (host: HostRow) => boolean;
+  now: number;
   stale: boolean;
   historyStale: boolean;
   passive: boolean;
@@ -61,7 +61,7 @@ export function LiveIntake(p: {
     <For each={[...hostNames]}>{([id, name]) => {
       const host = () => p.hosts?.find(h => h.id === id);
       const online = () => !!host() && !p.stale && p.fresh(host()!);
-      const state = () => p.stale ? {text: 'Status unconfirmed', tone: 'neutral'} : intake(host(), online());
+      const state = () => p.stale ? {text: 'Status unconfirmed', tone: 'neutral'} : intake(host(), online(), p.now);
       const runs = () => p.history?.hosts.find(h => h.hostId === id)?.buckets;
       const count = (index?: number) => index == null ? runs()?.reduce((total, b) => total + b.starts, 0) : runs()?.[index]?.starts;
       const describe = (index?: number) => {

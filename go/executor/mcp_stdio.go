@@ -128,7 +128,7 @@ func namedMCPBinding(registry, account, name, root string) (M, error) {
 }
 func mcpChildEnv(path string) []string {
 	env := []string{"PATH=" + path}
-	for _, name := range []string{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMROOT"} {
+	for _, name := range []string{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMROOT", "GOCACHE", "GOMODCACHE", "GOPATH"} {
 		if value, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+value)
 		}
@@ -228,7 +228,7 @@ func wrapMCPServers(servers M, socket, root string, receiptDir ...string) (M, er
 			server["receiptPath"] = filepath.Join(receiptDir[0], "mcp-lifecycle-"+sha([]byte(name)))
 		}
 		// These are already authoritative runtime specs, not commands supplied by an agent profile.
-		wrapped[name] = M{"command": exe(), "args": []any{"mcp", "stdio", socket, enc(server), root}, "tools": launch.Tools.V, "env": []any{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "PATH"}, "toolTimeoutSec": launch.ToolTimeoutSec}
+		wrapped[name] = M{"command": exe(), "args": []any{"mcp", "stdio", socket, enc(server), root}, "tools": launch.Tools.V, "env": []any{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "PATH", "GOCACHE", "GOMODCACHE", "GOPATH"}, "toolTimeoutSec": launch.ToolTimeoutSec}
 	}
 	return wrapped, nil
 }

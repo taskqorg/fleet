@@ -261,18 +261,18 @@ func TestPsConsumer(t *testing.T) {
 	}
 }
 
-func TestMeasureDataReportsAccountGoCache(t *testing.T) {
+func TestInventoryReportsAccountGoCacheByOwner(t *testing.T) {
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, ".cache", "go-build"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(home, ".cache", "go-build", "f"), []byte("1234"), 0o600)
 	reg := filepath.Join(t.TempDir(), "accounts.json")
-	os.WriteFile(reg, []byte(`{"a":{"harness":"claude","home":"`+home+`"}}`), 0o600)
+	os.WriteFile(reg, []byte(`{"claude":{"harness":"claude","home":"`+home+`"}}`), 0o600)
 	t.Setenv("FLEET_NATIVE_ACCOUNTS", reg)
-	var d contract.HostDisk
-	measureData(&d, t.TempDir(), false)
-	if d.AccountGoCache == nil || *d.AccountGoCache != 4 {
-		t.Fatalf("accountGoCache = %v", d.AccountGoCache)
+	e := &executor{}
+	e.sweepAccountGoCaches(accountHomes()) // removes it; the reading still shows the size found
+	if r := e.accountGoCacheReading(accountHomes()); r["claude"] != 4 {
+		t.Fatalf("reading = %v", r)
 	}
 }

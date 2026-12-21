@@ -210,6 +210,7 @@ The same hourly pass measures what Fleet keeps on the host and writes one `check
 | `fleet.disk.sessions_worktree`, `fleet.disk.sessions_other` | bytes of session directories with and without a worktree; `_count` for each |
 | `fleet.disk.sessions_go_cache`, `fleet.disk.sessions_logs`, `fleet.disk.sessions_worktree_files`, `fleet.disk.sessions_egm`, `fleet.disk.sessions_input` | session bytes by kind, counted once in the session totals |
 | `fleet.disk.project_go_cache` | bytes of the shared project Go caches outside session directories |
+| `fleet.disk.account_go_cache` | bytes of the legacy `~/.cache/go-build` of the account launch homes, as found before the sweep removed them; `fleet.disk.account_go_cache.<account>` per owner |
 | `fleet.disk.session_go_cache_count`, `fleet.disk.sessions_without_worktree_older_than_two_hours` | counted directories in a complete session census |
 | `fleet.disk.projects` | bytes per project of worktree sessions, `project:MB` list, largest first |
 | `fleet.disk.run_tmp`, `fleet.disk.tmp_owned` | per-run temporary directories; `/tmp` entries of the executor's own user (dedicated user only) |

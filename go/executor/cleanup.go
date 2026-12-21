@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -366,46 +367,63 @@ func (e *executor) sweepLegacyGoCaches(roots []string) cleanupLedger {
 	return c
 }
 
-// legacyAccountGoCache: where a Go build without GOCACHE wrote under an account home.
-func legacyAccountGoCache(home string) string { return filepath.Join(home, ".cache", "go-build") }
+// legacyAccountGoCache: where a Go build without GOCACHE wrote under a launch home. The ".cache" parent and the
+// "go-build" leaf must both be real directories, so a link never leads the removal outside the home.
+func legacyAccountGoCache(home string) (string, bool) {
+	parent := filepath.Join(home, ".cache")
+	cache := filepath.Join(parent, "go-build")
+	return cache, realDirectory(parent) && realDirectory(cache)
+}
 
-// accountHomes: the home of every named host account; unknown (no registry) is none.
-func accountHomes() []string {
+// accountHome: one launch home of a named host account (the registry key is the owner).
+type accountHome struct{ owner, home string }
+
+// accountHomes: every launch home of every named host account: Home, and the CredentialHome a native-current login
+// launches with (HOME there). Unknown (no registry) is none.
+func accountHomes() []accountHome {
 	reg, err := readRegistry()
 	if err != nil {
 		return nil
 	}
-	var homes []string
-	for _, x := range reg {
-		if filepath.IsAbs(x.Home) {
-			homes = append(homes, x.Home)
+	var homes []accountHome
+	for _, name := range sortedKeysOf(reg) {
+		x := reg[name]
+		for _, h := range []string{x.Home, x.CredentialHome} {
+			if filepath.IsAbs(h) && !slices.Contains(homes, accountHome{name, h}) {
+				homes = append(homes, accountHome{name, h})
+			}
 		}
 	}
 	return homes
 }
 
-// accountGoCacheBytes: size of the legacy Go caches under the account homes, by owner of the home.
-func accountGoCacheBytes(homes []string) float64 {
-	var n int64
+// accountGoCacheBytes: size of the legacy Go cache of each owner, summed over its homes.
+func accountGoCacheBytes(homes []accountHome) map[string]float64 {
+	out := map[string]float64{}
 	for _, h := range homes {
-		if c := legacyAccountGoCache(h); realDirectory(c) {
-			n += treeSize(c)
+		if c, ok := legacyAccountGoCache(h.home); ok {
+			out[h.owner] += float64(treeSize(c))
 		}
 	}
-	return float64(n)
+	return out
 }
 
 // sweepAccountGoCaches removes the legacy ~/.cache/go-build of each account home: runs now use the per-project cache,
-// so it is disposable (a build still using it only rebuilds).
-func (e *executor) sweepAccountGoCaches(homes []string) cleanupLedger {
+// so it is disposable (a build still using it only rebuilds). The size found is kept per owner until the next
+// inventory reads it, so the reading shows the cache before the removal.
+func (e *executor) sweepAccountGoCaches(homes []accountHome) cleanupLedger {
 	var c cleanupLedger
 	e.cleanupMu.Lock()
 	defer e.cleanupMu.Unlock()
 	for _, h := range homes {
-		cache := legacyAccountGoCache(h)
-		if !realDirectory(cache) {
+		cache, ok := legacyAccountGoCache(h.home)
+		if !ok {
 			continue
 		}
+		if e.accountSeen == nil {
+			e.accountSeen = map[string]float64{}
+		}
+		e.accountSeen[h.owner] += float64(treeSize(cache))
 		if err := c.removeDir(cache); err != nil {
 			_, span := obs.Start(e.baseCtx(), "host.cleanup", obs.KindCheck)
 			span.Set("fleet.cleanup.trigger", "account-go-cache")
@@ -413,6 +431,18 @@ func (e *executor) sweepAccountGoCaches(homes []string) cleanupLedger {
 		}
 	}
 	return c
+}
+
+// accountGoCacheReading: per owner, the larger of what remains and what the sweeps found since the last reading.
+func (e *executor) accountGoCacheReading(homes []accountHome) map[string]float64 {
+	out := accountGoCacheBytes(homes)
+	e.cleanupMu.Lock()
+	for k, v := range e.accountSeen {
+		out[k] = max(out[k], v)
+	}
+	e.accountSeen = nil
+	e.cleanupMu.Unlock()
+	return out
 }
 
 // trimSharedGoCaches removes Go build-cache entries under <root>/go-cache/<hash>/build

@@ -63,9 +63,10 @@ type executor struct {
 	inventorySend atomic.Pointer[pendingInventoryDiagnostic]
 	startedAt     int64 // UTC microseconds, stable for this process image, including after an in-place exec
 	firstPollSent atomic.Bool
-	cleanupMu     sync.Mutex // guards sweep checks against accepting a command
-	diskPressured bool       // the load sampler's alone (refreshHostLoad, one at a time)
-	loadSampling  bool       // guarded by loadMu
+	cleanupMu     sync.Mutex         // guards sweep checks against accepting a command
+	accountSeen   map[string]float64 // legacy account Go cache found by sweeps since the last inventory, by owner (cleanupMu)
+	diskPressured bool               // the load sampler's alone (refreshHostLoad, one at a time)
+	loadSampling  bool               // guarded by loadMu
 	loadMu        sync.Mutex
 	loadMemAt     time.Time
 	loadMemFree   float64
