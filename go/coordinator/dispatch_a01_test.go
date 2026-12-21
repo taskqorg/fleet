@@ -328,3 +328,28 @@ func TestHostRefusalDetailHostNamePrefix(t *testing.T) {
 		t.Fatal("a refusal followed by a sentence end is named")
 	}
 }
+
+func TestReasonNamesBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		reason, refusal string
+		want            bool
+	}{
+		{"build-mac executor lacks start-access-v1", "mac executor lacks start-access-v1", false},
+		{"my_mac executor lacks x", "mac executor lacks x", false},
+		{"eu.mac executor lacks x", "mac executor lacks x", false},
+		{"checkout on mac-build", "checkout on mac", false},
+		{"checkout on mac2", "checkout on mac", false},
+		{"checkout on mac.local", "checkout on mac", false},
+		{"Waiting: mac executor lacks x. Fix it", "mac executor lacks x", true},
+		{"build-mac executor lacks x; mac executor lacks x", "mac executor lacks x", true},
+		{"mac executor lacks x", "mac executor lacks x", true},
+	} {
+		if got := reasonNames(tc.reason, tc.refusal); got != tc.want {
+			t.Errorf("reasonNames(%q, %q) = %v, want %v", tc.reason, tc.refusal, got, tc.want)
+		}
+	}
+	cs := []*candidate{{Host: "build-mac", Skipped: "build-mac executor lacks start-access-v1"}, {Host: "mac", Skipped: "mac executor lacks start-access-v1"}}
+	if got := hostRefusalDetail(cs, "build-mac executor lacks start-access-v1"); !strings.Contains(got, "mac: mac executor lacks") {
+		t.Errorf("mac refusal hidden: %q", got)
+	}
+}

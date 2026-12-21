@@ -263,21 +263,23 @@ func hostRefusalDetail(cs []*candidate, reason string) string {
 	return hostRefusalSeparator + strings.Join(reasons, " · ")
 }
 
-// reasonNames: the reason holds the refusal as a whole phrase, not as the start of a longer host name
-// ("... checkout on mac" inside "... checkout on mac-build").
+// reasonNames: the reason holds the refusal as a whole phrase, not inside a longer host name on either side
+// ("... checkout on mac" inside "... checkout on mac-build"; "mac executor lacks x" inside "build-mac executor lacks x").
 func reasonNames(reason, refusal string) bool {
+	word := func(b byte) bool {
+		return b == '-' || b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+	}
 	for from := 0; ; {
 		i := strings.Index(reason[from:], refusal)
 		if i < 0 {
 			return false
 		}
-		end := from + i + len(refusal)
-		if end == len(reason) {
+		start, end := from+i, from+i+len(refusal)
+		leftOK := start == 0 || !word(reason[start-1]) && !(reason[start-1] == '.' && start > 1 && word(reason[start-2]))
+		rightOK := end == len(reason) || !word(reason[end]) && !(reason[end] == '.' && end+1 < len(reason) && reason[end+1] != ' ')
+		if leftOK && rightOK {
 			return true
 		}
-		if r := reason[end]; !(r == '-' || r == '_' || r == '.' && end+1 < len(reason) && reason[end+1] != ' ' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
-			return true
-		}
-		from = end
+		from = start + 1
 	}
 }
