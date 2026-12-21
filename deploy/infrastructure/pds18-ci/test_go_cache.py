@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -40,6 +41,150 @@ class CacheTest(unittest.TestCase):
         path.write_bytes(b"x" * (8 * cache.GIB))
         os.utime(path, (access_time, 100))
         return path
+
+    def blob(self, path, access_time, units=8):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * (units * cache.GIB))
+        os.utime(path, (access_time, 100))
+        return path
+
+    def run_extra(self, caches, dry_run=False, active=False):
+        with patch.object(cache, "EXTRA_CACHES", caches), patch.object(cache, "workers_active", return_value=active):
+            cache.prune_extra(dry_run=dry_run)
+
+    def test_extra_plan_per_cache_kind(self):
+        # 5 units of 8 against high 30, low 20: the three oldest go (40 -> 16).
+        tool = self.root / "_tool"
+        for i in range(1, 6):
+            self.blob(tool / f"node/v{i}/bin", 100 + i)
+        pw = self.root / "ms-playwright"
+        for i in range(1, 6):
+            self.blob(pw / f"chromium-{i}/chrome", 100 + i)
+        self.blob(pw / ".links/old", 1)  # the registry is never a unit
+        mod = self.root / "gomod"
+        for i in range(1, 6):
+            self.blob(mod / f"example.com/m{i}@v1.0.0/a.go", 100 + i)
+        self.blob(mod / "cache/download/x.zip", 50, units=1)
+        pnpm = self.root / "pnpm"
+        for i in range(1, 6):
+            self.blob(pnpm / f"f{i}", 100 + i)
+        for root, kind, first in ((tool, "dir:2", "v1"), (pw, "dir:1", "chromium-1"), (mod, "gomod", "x.zip"), (pnpm, "file", "f1")):
+            plan = cache.extra_plan(root, kind, 30, 20)
+            self.assertEqual(plan[0][0].name, first, kind)
+            self.assertNotIn(".links", [p.name for p, _ in plan], kind)
+            self.assertEqual(cache.extra_plan(root, kind, 60, 20), [], kind)
+        # A module is removed whole, never file by file.
+        names = {p.name for p, _ in cache.extra_plan(mod, "gomod", 30, 20)}
+        self.assertTrue(all(n == "x.zip" or "@" in n for n in names))
+
+    def test_inodes_count_once_across_units_and_external_links_free_nothing(self):
+        tool = self.root / "_tool"
+        shared = self.blob(tool / "node/v1/big", 100, units=8)
+        (tool / "node/v2").mkdir(parents=True)
+        os.link(shared, tool / "node/v2/big")
+        # 8 occupied, not 16: under high 10, nothing to prune.
+        self.assertEqual(cache.extra_plan(tool, "dir:2", 10, 5), [])
+        store = self.root / "pnpm"
+        linked = self.blob(store / "linked", 100)
+        os.link(linked, self.root / "node_modules_copy")
+        self.blob(store / "a", 200)
+        self.blob(store / "b", 300)
+        plan = cache.extra_plan(store, "file", 12, 6)
+        # linked frees nothing, so the planner goes on to evict a and b.
+        self.assertEqual([(p.name, f > 0) for p, f in plan], [("linked", False), ("a", True), ("b", True)])
+
+    def test_prune_extra_dry_run_then_real_run_and_read_only_modules(self):
+        mod = self.root / "gomod"
+        for i in range(1, 6):
+            self.blob(mod / f"m{i}@v1/a.go", 100 + i)
+            (mod / f"m{i}@v1/a.go").chmod(0o444)
+            (mod / f"m{i}@v1").chmod(0o555)
+        caches = (("gomod", (str(mod),), "gomod", 30, 20),)
+        self.run_extra(caches, dry_run=True)
+        self.assertEqual(len(list(mod.iterdir())), 5)
+        self.trim.assert_not_called()
+        self.trim.side_effect = None
+        self.run_extra(caches)
+        self.assertEqual(sorted(p.name for p in mod.iterdir()), ["m4@v1", "m5@v1"])
+        self.trim.assert_called_once()
+        for p in mod.iterdir():
+            p.chmod(0o755)
+
+    def test_symlinked_directory_is_not_followed_when_removing(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        outside.chmod(0o700)
+        unit = self.root / "unit"
+        unit.mkdir()
+        (unit / "link").symlink_to(outside)
+        (unit / "dangling").symlink_to(self.root / "gone")
+        cache.remove_unit(unit)
+        self.assertFalse(unit.exists())
+        self.assertEqual(outside.stat().st_mode & 0o777, 0o700)
+
+    def test_symlinked_root_is_skipped(self):
+        real = self.root / "real"
+        for i in range(1, 6):
+            self.blob(real / f"f{i}", 100 + i)
+        link = self.root / "link"
+        link.symlink_to(real)
+        self.run_extra((("pnpm", (str(link),), "file", 30, 20),))
+        self.assertEqual(len(list(real.iterdir())), 5)
+
+    def test_vcs_repository_is_one_unit(self):
+        mod = self.root / "gomod"
+        self.blob(mod / "cache/vcs/abc/HEAD", 100, units=8)
+        self.blob(mod / "cache/vcs/abc/objects/pack", 900, units=8)
+        self.blob(mod / "cache/download/x.zip", 500, units=8)
+        paths = [p for p, _ in cache.extra_plan(mod, "gomod", 1, 0)]
+        self.assertIn(mod / "cache/vcs/abc", paths)
+        self.assertNotIn(mod / "cache/vcs/abc/HEAD", paths)
+
+    def test_vcs_sidecar_goes_with_its_repository_and_recency_ignores_links(self):
+        mod = self.root / "gomod"
+        self.blob(mod / "cache/vcs/abc/HEAD", 100)
+        self.blob(mod / "cache/vcs/abc.info", 50, units=1)
+        plan = cache.extra_plan(mod, "gomod", 1, 0)
+        self.assertEqual([p.name for p, _ in plan if p.parent.name == "vcs"], ["abc"])
+        cache.remove_unit(mod / "cache/vcs/abc")
+        self.assertFalse((mod / "cache/vcs/abc.info").exists())
+        tool = self.root / "_tool"
+        self.blob(tool / "node/v1/bin", 100)
+        (tool / "node/v1/link").symlink_to("bin")
+        os.utime(tool / "node/v1/link", (300, 100), follow_symlinks=False)
+        self.blob(tool / "node/v2/bin", 200)
+        (tool / "node/v3").mkdir()
+        os.utime(tool / "node/v3", (1000, 50))
+        order = [p.name for p, _ in cache.extra_plan(tool, "dir:2", 1, 0)]
+        self.assertEqual(order, ["v3", "v1", "v2"])
+
+    def test_cap_counts_directories_and_retained_paths(self):
+        pw = self.root / "ms-playwright"
+        self.blob(pw / ".links/x", 100, units=8)
+        self.blob(pw / "chromium-1/chrome", 100, units=8)
+        self.blob(pw / "chromium-2/chrome", 200, units=8)
+        # The root holds 24, the units only 16: a cap of 20 is exceeded only when .links counts.
+        self.assertNotEqual(cache.extra_plan(pw, "dir:1", 20, 8), [])
+        self.assertEqual(cache.extra_plan(pw, "dir:1", 30, 8), [])
+
+    def test_extra_prune_waits_while_a_job_runs(self):
+        store = self.root / "pnpm"
+        for i in range(1, 6):
+            self.blob(store / f"f{i}", 100 + i)
+        self.run_extra((("pnpm", (str(store),), "file", 30, 20),), active=True)
+        self.assertEqual(len(list(store.iterdir())), 5)
+
+    def test_job_started_waits_for_a_running_prune(self):
+        ready = self.root / "ready"
+        ready.touch()
+        with patch.object(cache, "READY", ready):
+            with cache.cache_lock(exclusive=True):
+                p = threading.Thread(target=cache.job_started)
+                p.start()
+                p.join(0.5)
+                self.assertTrue(p.is_alive())
+            p.join(5)
+            self.assertFalse(p.is_alive())
 
     def test_prune_empty_and_under_cap(self):
         cache.prune()

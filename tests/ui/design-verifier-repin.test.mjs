@@ -361,7 +361,7 @@ test('a successful swap prunes to the current and previous release: three releas
   writeFileSync(w.p('golden/cache/1.261218.0.qcow2'), 'golden of 1.261218.0');
   writeFileSync(w.p('golden/cache/1.261200.0.qcow2'), 'golden of 1.261218.0');
   w.deploy('1.261218.0');
-  { const r = w.repin(); assert.equal(r.status, 0, r.stderr); }
+  { const r = w.repin(); assert.equal(r.status, 0, r.stderr); assert.match(String(r.stderr), /keeping golden 1\.261200\.0\.qcow2: same digest as the pinned image/); }
   const listing = d => readdirSync(w.p(d)).sort();
   assert.deepEqual(listing('golden/cache').filter(f => f.endsWith('.qcow2')), ['1.261200.0.qcow2', '1.261217.0.qcow2', '1.261218.0.qcow2']);
   assert.deepEqual(listing('base/releases'), ['v1.261217.0', 'v1.261218.0']);

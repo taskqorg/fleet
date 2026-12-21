@@ -6,3 +6,4 @@ RequiresMountsFor=/srv/ci-cache/go-build
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/fleet-ci-go-cache prune
+ExecStart=/usr/local/bin/fleet-ci-go-cache prune-extra
