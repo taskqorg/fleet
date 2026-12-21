@@ -27,7 +27,7 @@ SELECT fleet_project_code_set(@project_id::text, @code::text);
 -- name: EntCardTask :one
 SELECT t.id, t.code, t.title, (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END)::text AS state,
  t.project_id, t.updated_at, t.wait_reason, t.priority, coalesce(d.agent,d.last_agent,'')::text AS agent, d.host,
- coalesce(d.open_questions,0)::bigint AS open_questions, coalesce(d.executions,0)::bigint AS runs
+ (SELECT count(*) FROM question oq WHERE oq.task_id=t.id AND oq.state='open' AND question_subject_live(oq.id, oq.task_id, oq.data))::bigint AS open_questions, coalesce(d.executions,0)::bigint AS runs
  FROM task t LEFT JOIN task_derived d ON d.task_id=t.id WHERE t.id=$1;
 
 -- name: EntCardQuestion :one

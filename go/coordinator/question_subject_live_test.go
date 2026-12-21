@@ -32,6 +32,11 @@ func TestOpenQuestionsFollowTaskAndProblemState(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE problem SET question_id='ql-q-ptask' WHERE id='ql-p-task'`)
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,class,data)
 		VALUES ('ql-q-stall','operator_decision','open','Invented?','desiign','owner_decision','{"stallKey":{"TaskID":"ql-t-failed"}}')`)
+	// Failure-triage cards stay on a failed task and are hidden on a completed one.
+	for _, st := range []string{"failed", "completed"} {
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,task_id,class,data)
+			VALUES ($1,'operator_decision','open','Invented?','desiign',$2,'owner_decision','{"taskFailureTriage":{}}')`, "ql-q-tri-"+st, "ql-t-"+st)
+	}
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,class,data)
 		VALUES ('ql-q-free','operator_decision','open','Invented?','desiign','owner_decision','{}')`)
 
@@ -45,7 +50,7 @@ func TestOpenQuestionsFollowTaskAndProblemState(t *testing.T) {
 	}
 	for id, want := range map[string]bool{
 		"ql-q-completed": false, "ql-q-cancelled": false, "ql-q-failed": false, "ql-q-in_progress": true,
-		"ql-q-pclosed": false, "ql-q-popen": true, "ql-q-free": true, "ql-q-ptask": false, "ql-q-stall": false,
+		"ql-q-pclosed": false, "ql-q-popen": true, "ql-q-free": true, "ql-q-ptask": false, "ql-q-stall": false, "ql-q-tri-failed": true, "ql-q-tri-completed": false,
 	} {
 		if got[id] != want {
 			t.Errorf("question %s shown=%v, want %v", id, got[id], want)
