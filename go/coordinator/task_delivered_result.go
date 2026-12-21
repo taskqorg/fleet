@@ -14,15 +14,16 @@ import (
 
 type deliveredTaskResult struct {
 	questionData
-	ResultID        string               `json:"resultId"`
-	ExecutionID     string               `json:"executionId"`
-	OfferedBy       string               `json:"offeredBy"`
-	Summary         string               `json:"summary"`
-	At              time.Time            `json:"at"`
-	PausedProof     string               `json:"pausedProof,omitempty"`
-	PausedSelection string               `json:"pausedSelection,omitempty"`
-	PausedLiveProof string               `json:"pausedLiveProof,omitempty"`
-	PausedSources   *pausedResultSources `json:"pausedSources,omitempty"`
+	ResultID        string                        `json:"resultId"`
+	ExecutionID     string                        `json:"executionId"`
+	OfferedBy       string                        `json:"offeredBy"`
+	Summary         string                        `json:"summary"`
+	At              time.Time                     `json:"at"`
+	PausedProof     string                        `json:"pausedProof,omitempty"`
+	PausedSelection string                        `json:"pausedSelection,omitempty"`
+	PausedLiveProof string                        `json:"pausedLiveProof,omitempty"`
+	PausedSources   *pausedResultSources          `json:"pausedSources,omitempty"`
+	PausedExternal  *externalDeliveryConfirmation `json:"pausedExternal,omitempty"`
 }
 
 type acceptanceBasis struct {
@@ -56,6 +57,10 @@ func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEv
 		out.Checked = append(out.Checked, "published head "+b.delivery.HeadSHA, "merged commit "+b.delivery.MergeSHA, "release commit "+b.delivery.ReleaseTarget)
 		if b.paused.LiveProofID != "" {
 			out.Checked = append(out.Checked, "live-check evidence "+b.paused.LiveProofID)
+		}
+		if ext := b.paused.External; ext != nil && b.paused.Receipt != nil {
+			out.Checked = append(out.Checked, "external delivery head "+ext.DeliveredHead+" confirmed apart from unchanged Fleet receipt head "+b.paused.Receipt.HeadSHA,
+				"CI run "+ext.CIRun, "merge queue run "+ext.QueueRun)
 		}
 		if src := b.paused.Sources; src != nil {
 			out.Checked = append(out.Checked, "publication execution "+src.PublisherID, "independent review artifact "+src.ReviewArtifactID)
