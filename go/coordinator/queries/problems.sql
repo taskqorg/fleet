@@ -234,6 +234,7 @@ UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
  phase_at = CASE WHEN coalesce(sqlc.narg(phase)::text, phase) <> phase OR (phase = 'stuck' AND
   (coalesce(sqlc.narg(note)::text, note) <> note OR coalesce(sqlc.narg(work)::text, work) <> work))
   THEN now() ELSE phase_at END,
+ note_at = CASE WHEN coalesce(sqlc.narg(note)::text, note) <> note THEN now() ELSE note_at END,
  note = coalesce(sqlc.narg(note)::text, note), work = coalesce(sqlc.narg(work)::text, work),
  watch_noisy_at = CASE WHEN sqlc.narg(phase)::text IN ('watching', 'escalated') THEN NULL ELSE watch_noisy_at END,
  quiet_wakes = CASE WHEN sqlc.narg(phase)::text IS NOT NULL OR sqlc.narg(note)::text IS NOT NULL OR sqlc.narg(work)::text IS NOT NULL THEN 0 ELSE quiet_wakes END,
@@ -890,3 +891,18 @@ WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL;
 SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
 ORDER BY b.id;
+
+-- name: ProblemAnsweredCardHolds :one
+-- True while the Problem's linked owner card is answered and nothing happened after the answer (T-FLT-1222): the
+-- phase and note did not change, and none of the given live actors was unpaused or created after
+-- answered_at, or became a PM by a saved revision after it (a save that leaves its role alone does not count).
+SELECT (p.phase_at <= qu.answered_at AND coalesce(p.note_at, p.phase_at) <= qu.answered_at AND NOT EXISTS (
+  SELECT 1 FROM bot b WHERE b.id = ANY(@actors::text[]) AND b.tombstoned_at IS NULL AND NOT b.paused
+   AND (b.resumed_at > qu.answered_at
+    OR NOT EXISTS (SELECT 1 FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at)
+    OR (EXISTS (SELECT 1 FROM bot_revision r WHERE r.bot_id = b.id AND r.revision = b.revision AND r.profile_id = 'pm')
+     AND coalesce((SELECT r.profile_id FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at
+       ORDER BY r.revision DESC LIMIT 1), '') <> 'pm'))
+))::bool
+FROM problem p JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' AND qu.answered_at IS NOT NULL
+WHERE p.id = @id;

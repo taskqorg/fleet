@@ -44,6 +44,12 @@ func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
 				return err
 			}
 			if err := withSavepoint(q, func(q *Request) error {
+				if held, err := answeredDeadlineCardHolds(q, p); err != nil || held {
+					if err != nil {
+						return err
+					}
+					return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "answered"})
+				}
 				return handOffDueProblem(q, p)
 			}); err != nil {
 				log.Printf("problem owner deadline %s: %v", problemCode(p.Seq), err)
@@ -196,4 +202,31 @@ func limitClockStart(progress time.Time) time.Time {
 		return coordinatorStart
 	}
 	return progress
+}
+
+// answeredDeadlineCardHolds: the Problem's owner card is answered and its link stands, so the deadline does not ask
+// again. Only evidence after the answer (the phase moved) or an actor that appeared or was unpaused after it ends the
+// hold; losing a bot never does. Every comparison is a timestamp against the card's answered_at.
+func answeredDeadlineCardHolds(q *Request, p db.Problem) (bool, error) {
+	actors := []string{}
+	duty, err := newProblemOwner(q, deref(p.ProjectID))
+	if err != nil {
+		return false, err
+	}
+	if duty != nil {
+		actors = append(actors, *duty)
+	}
+	// The ladder reaches PM bots only for a project Problem that is not task recovery (nextProblemActor).
+	if p.ProjectID != nil && p.Source != "task-recovery" {
+		pms, err := q.db().ProjectPMBots(q.ctx(), *p.ProjectID)
+		if err != nil {
+			return false, err
+		}
+		actors = append(actors, pms...)
+	}
+	held, err := q.db().ProblemAnsweredCardHolds(q.ctx(), db.ProblemAnsweredCardHoldsParams{ID: p.ID, Actors: actors})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return held, err
 }

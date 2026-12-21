@@ -1261,7 +1261,8 @@ CREATE TABLE problem (
   "severity" text NOT NULL,
   "snoozed_until" timestamp with time zone,
   "watch_noisy_at" timestamp with time zone,
-  "seen_read_at" timestamp with time zone
+  "seen_read_at" timestamp with time zone,
+  "note_at" timestamp with time zone
 );
 CREATE TABLE problem_dismissal (
   "execution_id" text NOT NULL,
