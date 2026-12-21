@@ -44,6 +44,8 @@ The runtime evidence keeps the same keys as every backend. On the host backend `
 
 **Memory.** The render job lives in the service cgroup, `MemoryMax=2G`. Measured on Ubuntu 24.04, sampling the process tree of one `bwrap` every 25 ms: the production build of the release app peaked at 719 MiB summed RSS (673 MiB PSS); a four-frame render of a static page peaked at 517 MiB (307 MiB PSS). The scratch tmpfs adds at most 388 MiB and the controller about 150 MiB, so the worst case stays under 1.3 GiB. The render of the real app with the protected fixtures on PDS18 is not measured here: take it from `memory.peak` of the unit after the first signed capture.
 
+**Scope: capture.** The host backend serves the probe and the parity flow. The signed designer capture socket (`fleet-design-capture.socket`) still activates the VM broker, and the designer entry uses the host sandbox only when `FLEET_DESIGN_RENDERER_BACKEND=host` is set in its environment. By owner decision (Q-FLT-2034) the host capture service is its own task, created by the master; the acceptance "one signed capture pass" moves to that task, and the VM and the capture socket stay in place and qualified until that task passes a signed capture on the host.
+
 **Check on a host.**
 
 ```sh
