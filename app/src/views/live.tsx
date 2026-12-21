@@ -507,7 +507,9 @@ export function Live(props: { wall: boolean }) {
       if (scroller) scroller.scrollTop = scroll;
       if (opener) opener.focus({preventScroll: true});
       else if (key?.startsWith('/tasks/')) {
-        const inWork = view.querySelector<HTMLElement>('.live-main .live-open');
+        // The opened task may have left In work and emptied the list: fall back to the first control of the page body.
+        const inWork = view.querySelector<HTMLElement>('.live-main .live-open')
+          ?? view.querySelector<HTMLElement>('.live-cols a[href], .live-cols button:not([disabled])');
         inWork?.scrollIntoView({block: 'nearest'});
         inWork?.focus({preventScroll: true});
       }
