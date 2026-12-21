@@ -147,9 +147,9 @@ func TestGitHubPatchID(t *testing.T) {
 		t.Error("pure rename refused")
 	}
 	// The same edit under another file mode is another change (review F2).
-	exec := edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new")
+	exec := edit("@@ -1,2 +1,2 @@\n ctx\n-old\n+new")
 	exec.header = []string{"index 1111111..2222222 100755"}
-	plain, _ := id(edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new"))
+	plain, _ := id(edit("@@ -1,2 +1,2 @@\n ctx\n-old\n+new"))
 	if got, ok := id(exec); !ok || got == plain {
 		t.Error("file mode ignored")
 	}
@@ -161,22 +161,22 @@ func TestGitHubPatchID(t *testing.T) {
 			t.Errorf("%q: quoted path or literal U+FFFD refused", name)
 		}
 	}
-	base, ok := id(edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new"))
+	base, ok := id(edit("@@ -1,2 +1,2 @@\n ctx\n-old\n+new"))
 	if !ok {
 		t.Fatal("complete diff unread")
 	}
 	// A rebase moves hunks and changes blob ids: the same change on another base is the same patch (review F7).
-	moved := edit("@@ -40,3 +40,3 @@ func f() {\n ctx\n-old\n+new")
+	moved := edit("@@ -40,2 +40,2 @@ func f() {\n ctx\n-old\n+new")
 	moved.header = []string{"index 3333333..4444444 100644"}
 	if got, ok := id(moved); !ok || got != base {
 		t.Fatalf("moved hunk changed the patch: %s %s", got, base)
 	}
 	// A mode change next to the same text edit is a different change (review F2).
-	modeChanged := edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new")
+	modeChanged := edit("@@ -1,2 +1,2 @@\n ctx\n-old\n+new")
 	modeChanged.header = []string{"old mode 100644", "new mode 100755", "index 1111111..2222222"}
 	for name, files := range map[string][]ghFile{
-		"changed line": {edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+newer")},
-		"added file":   {edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new"), {from: "b.go", to: "b.go", header: []string{"new file mode 100644", "index 0000000..5555555"}, hunks: "@@ -0,0 +1 @@\n+x"}},
+		"changed line": {edit("@@ -1,2 +1,2 @@\n ctx\n-old\n+newer")},
+		"added file":   {edit("@@ -1,2 +1,2 @@\n ctx\n-old\n+new"), {from: "b.go", to: "b.go", header: []string{"new file mode 100644", "index 0000000..5555555"}, hunks: "@@ -0,0 +1 @@\n+x"}},
 		"mode change":  {modeChanged},
 	} {
 		if got, ok := id(files...); !ok || got == base {
@@ -190,16 +190,18 @@ func TestGitHubPatchID(t *testing.T) {
 		"binary rename": {{from: "b.bin", to: "c.bin", header: []string{"similarity index 70%", "rename from b.bin", "rename to c.bin", "index 1111111..2222222 100644", "Binary files a/b.bin and b/c.bin differ"}}},
 		"changed copy":  {{from: "b.go", to: "c.go", header: []string{"similarity index 80%", "copy from b.go", "copy to c.go"}}},
 		"no files":      nil,
+		"cut mode pair": {{from: "a.go", to: "a.go", header: []string{"old mode 100644"}}},
+		"cut hunk":      {edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new")},
 	} {
 		if _, ok := id(files...); ok {
 			t.Errorf("%s: incomplete diff counted", name)
 		}
 	}
 	// The diff must agree with the compare of the same range, which proves it whole.
-	cmp, diff := ghRange(edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new"), pureRename)
-	_, oneFile := ghRange(edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new"))
-	_, cutHunk := ghRange(edit("@@ -1,3 +1,3 @@\n ctx\n-old"), pureRename)
-	_, renamed := ghRange(ghFile{from: "a.go", to: "z.go", header: []string{"index 1111111..2222222 100644"}, hunks: "@@ -1,3 +1,3 @@\n ctx\n-old\n+new"}, pureRename)
+	cmp, diff := ghRange(edit("@@ -1,2 +1,2 @@\n ctx\n-old\n+new"), pureRename)
+	_, oneFile := ghRange(edit("@@ -1,2 +1,2 @@\n ctx\n-old\n+new"))
+	_, cutHunk := ghRange(edit("@@ -1,2 +1,2 @@\n ctx\n-old"), pureRename)
+	_, renamed := ghRange(ghFile{from: "a.go", to: "z.go", header: []string{"index 1111111..2222222 100644"}, hunks: "@@ -1,2 +1,2 @@\n ctx\n-old\n+new"}, pureRename)
 	for name, raw := range map[string][2][]byte{
 		"file missing from diff": {cmp, oneFile},
 		"line counts differ":     {cmp, cutHunk},

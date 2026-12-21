@@ -108,7 +108,7 @@ func pausedTaskResult(q *Request, t db.Task, selectedIDs []string, external *ext
 	}
 	publisher, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publication.SourceExecutionID})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (publisher.Kind != db.ExecutionKindAgentRun || publisher.SessionID == nil || deref(publisher.ProjectID) != deref(t.ProjectID)) {
-		return result, basis, fail(409, "The exact publication has no primary publisher for this task")
+		return result, basis, externalEarlyRefusal(q, t, pr, external, fail(409, "The exact publication has no primary publisher for this task"))
 	}
 	if err != nil {
 		return result, basis, err
@@ -404,9 +404,6 @@ func externalEarlyRefusal(q *Request, t db.Task, pr *deliveryMergedPR, external 
 		case errors.Is(err, pgx.ErrNoRows), err == nil && deref(proof.ProjectID) != deref(t.ProjectID):
 			// No retained delivery to read: the other links are still named, next to this gap.
 			missingProof = "delivery: the task has no retained delivery proof"
-			if check, _ := taskLiveCheck(t); check != "" {
-				missingProof += "; live check: the required check has no delivery to be verified on"
-			}
 			pr = &deliveryMergedPR{}
 		case err != nil:
 			return err
@@ -445,6 +442,10 @@ func externalEarlyRefusal(q *Request, t db.Task, pr *deliveryMergedPR, external 
 	gaps := externalDeliveryGaps(*pr, pub, reviewFound, taskRequirementRowsOf(t), claimed, facts)
 	if missingProof != "" {
 		gaps = append([]string{missingProof}, gaps...)
+	}
+	// A required live check is verified on the installed delivery: without one it has nothing to be proven on.
+	if check, _ := taskLiveCheck(t); check != "" && (missingProof != "" || !pr.Delivered) {
+		gaps = append(gaps, "live check: the required check has no installed delivery to be verified on")
 	}
 	if len(gaps) == 0 {
 		return refusal

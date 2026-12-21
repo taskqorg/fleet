@@ -361,9 +361,19 @@ func githubPatchID(compareJSON, diffReply []byte) (string, bool) {
 		}
 		var added, removed int64
 		inHunks, moved, whole := false, false, false
+		var oldMode, newMode bool
+		var wantOld, wantNew, haveOld, haveNew int64 // the line counts each hunk header declares, and those it carries
+		closeHunk := func() bool { return haveOld == wantOld && haveNew == wantNew }
 		for _, line := range sec {
 			switch {
 			case strings.HasPrefix(line, "@@"):
+				if inHunks && !closeHunk() {
+					return "", false
+				}
+				if !hunkCounts(line, &wantOld, &wantNew) {
+					return "", false
+				}
+				haveOld, haveNew = 0, 0
 				inHunks = true
 				b.WriteString("@@\n")
 				continue
@@ -371,9 +381,14 @@ func githubPatchID(compareJSON, diffReply []byte) (string, bool) {
 				switch {
 				case strings.HasPrefix(line, "+"):
 					added++
+					haveNew++
 				case strings.HasPrefix(line, "-"):
 					removed++
-				case strings.HasPrefix(line, " "), strings.HasPrefix(line, "\\"):
+					haveOld++
+				case strings.HasPrefix(line, " "):
+					haveOld++
+					haveNew++
+				case strings.HasPrefix(line, "\\"):
 				default:
 					return "", false
 				}
@@ -381,6 +396,10 @@ func githubPatchID(compareJSON, diffReply []byte) (string, bool) {
 				return "", false // binary content is never read whole
 			case strings.HasPrefix(line, "rename from "), strings.HasPrefix(line, "copy from "):
 				moved = true
+			case strings.HasPrefix(line, "old mode "):
+				oldMode = true
+			case strings.HasPrefix(line, "new mode "):
+				newMode = true
 			case line == "similarity index 100%":
 				whole = true
 			case strings.HasPrefix(line, "index "):
@@ -395,6 +414,9 @@ func githubPatchID(compareJSON, diffReply []byte) (string, bool) {
 		}
 		// A section with no hunk (a pure rename or copy, a mode-only change, an empty file) changes no content: its headers
 		// are in the patch id, and a binary file prints the same way. Any content change of a binary file carries its marker.
+		if inHunks && !closeHunk() || oldMode != newMode {
+			return "", false // a hunk or a mode pair cut short
+		}
 		if moved && (!whole || inHunks) || added != *f.Additions || removed != *f.Deletions {
 			return "", false // a rename or copy that also changed content, or a diff that disagrees with the compare
 		}
@@ -450,4 +472,24 @@ func gitQuotePath(p string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+// hunkCounts reads the old and new line counts of a "@@ -a[,b] +c[,d] @@" header (a missing count is 1).
+func hunkCounts(line string, oldN, newN *int64) bool {
+	f := strings.Fields(line)
+	if len(f) < 3 || f[0] != "@@" || !strings.HasPrefix(f[1], "-") || !strings.HasPrefix(f[2], "+") {
+		return false
+	}
+	count := func(s string) (int64, bool) {
+		_, n, found := strings.Cut(s[1:], ",")
+		if !found {
+			return 1, true
+		}
+		v, err := strconv.ParseInt(n, 10, 64)
+		return v, err == nil && v >= 0
+	}
+	var ok1, ok2 bool
+	*oldN, ok1 = count(f[1])
+	*newN, ok2 = count(f[2])
+	return ok1 && ok2
 }
