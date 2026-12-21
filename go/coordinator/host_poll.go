@@ -1171,6 +1171,14 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			if blocked, err := wq.db().TaskStartPauseBlocked(wq.ctx(), cv.ExecutionID); err != nil || blocked {
 				return nil, err
 			}
+			// A command placed before the last linked Problem of a Fleet problem task closed is not handed out.
+			if run, err := getExecution(wq, cv.ExecutionID); err != nil {
+				return nil, err
+			} else if run.TaskID != "" {
+				if idle, err := problemTaskNoOpenLink(wq, run.TaskID); err != nil || idle {
+					return nil, err
+				}
+			}
 		}
 		allowed, deadline, err := taskAutomaticStartAllowed(wq, cv.ExecutionID)
 		if err != nil || !allowed {

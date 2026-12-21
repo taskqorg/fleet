@@ -2843,8 +2843,7 @@ func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, e
 func problemTaskTitle(title string) bool { return strings.HasPrefix(title, "Reader watch:") }
 
 // refreshProblemTaskBrief rewrites the brief of a Fleet problem task so it names the problems linked to it now, not
-// the first one it was created for. With none open the brief says so. Problems outside the Fleet project are counted,
-// not named: their rows stay behind their own policy.
+// the first one it was created for. With none open the brief says so. Only Fleet-project text is copied into it.
 func refreshProblemTaskBrief(q *Request, code string) error {
 	open, err := q.db().ProblemsOpenOfWork(q.ctx(), code)
 	if err != nil {
@@ -2862,28 +2861,31 @@ func problemTaskBrief(open []db.ProblemsOpenOfWorkRow) string {
 		return "No open Problem is linked to this task any more. Report that and stop."
 	}
 	const head = "Open Problems linked to this task (read each with problem_get and delivery_status; a Problem that closed since needs nothing):"
-	var named []db.ProblemsOpenOfWorkRow
-	hidden := 0
-	for _, p := range open {
-		if p.ProjectID != nil && *p.ProjectID == ciProject {
-			named = append(named, p)
-		} else {
-			hidden++
-		}
+	// Room for the heading and a closing "more" line; each listed Problem keeps its code and an equal share for text
+	// (only Fleet-project text is copied: another project's text is read with problem_get under its own policy).
+	const reserve = 60
+	listed := open
+	if most := (problemTaskBriefMax - len([]rune(head)) - reserve) / 12; len(listed) > most {
+		listed = listed[:most]
 	}
+	share := (problemTaskBriefMax - len([]rune(head)) - reserve) / len(listed)
 	var b strings.Builder
 	b.WriteString(head)
-	// Every named Problem keeps its code and an equal share of the room left for text.
-	share := (problemTaskBriefMax - len([]rune(head)) - 80) / max(len(named), 1)
-	for _, p := range named {
-		text := []rune(p.Text)
-		if room := share - len(problemCode(p.Seq)) - 5; len(text) > room {
-			text = append(text[:max(room, 0)], '…')
+	for _, p := range listed {
+		line := "\n- " + problemCode(p.Seq)
+		if p.ProjectID != nil && *p.ProjectID == ciProject {
+			text := []rune(p.Text)
+			if room := share - len([]rune(line)) - 2; room > 1 {
+				if len(text) > room {
+					text = append(text[:room-1], '…')
+				}
+				line += ": " + string(text)
+			}
 		}
-		fmt.Fprintf(&b, "\n- %s: %s", problemCode(p.Seq), string(text))
+		b.WriteString(line)
 	}
-	if hidden > 0 {
-		fmt.Fprintf(&b, "\n- %d more outside this project: ask your director", hidden)
+	if n := len(open) - len(listed); n > 0 {
+		fmt.Fprintf(&b, "\n- and %d more: list them with problems_list", n)
 	}
 	return b.String()
 }

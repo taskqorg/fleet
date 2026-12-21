@@ -3,8 +3,10 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // T-FLT-1202: a Fleet reader-watch task follows its problems. Its brief names the problems open now; when the last
@@ -53,7 +55,11 @@ func TestProblemTaskRetiresWithLastProblem(t *testing.T) {
 	}
 	retire := func(id string) {
 		t.Helper()
-		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { return retireProblemTask(q, id) }); err != nil {
+		// The production path: the close wake fans out and retires.
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			_, _, err := fanOutProblemWake(q, time.Now(), db.TaskWake{ID: "problem:" + id + ":0:closed", Kind: "problem", SourceID: id})
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -103,5 +109,28 @@ func TestProblemTaskRetiresWithLastProblem(t *testing.T) {
 	var reasons int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE field='cancel_reason' AND target LIKE 'task:%'`).Scan(&reasons); err != nil || reasons == 0 {
 		t.Fatalf("cancel reason not recorded: %d %v", reasons, err)
+	}
+}
+
+// The brief stays inside the 4,000 code point limit however many problems link, and every listed one keeps its code.
+func TestProblemTaskBriefFitsLimit(t *testing.T) {
+	var open []db.ProblemsOpenOfWorkRow
+	long := strings.Repeat("x", 3000)
+	other := "other-project"
+	for i := 0; i < 600; i++ {
+		p := db.ProblemsOpenOfWorkRow{Seq: int64(100000 + i), Text: long, ProjectID: ptr(ciProject)}
+		if i%2 == 1 {
+			p.ProjectID = &other
+		}
+		open = append(open, p)
+	}
+	for _, n := range []int{1, 2, 7, 600} {
+		b := problemTaskBrief(open[:n])
+		if len([]rune(b)) > problemTaskBriefMax || !strings.Contains(b, "P-100000") {
+			t.Fatalf("%d problems: %d code points", n, len([]rune(b)))
+		}
+	}
+	if b := problemTaskBrief(open[1:2]); !strings.Contains(b, "P-100001") || strings.Contains(b, "xxx") {
+		t.Fatalf("another project's problem is named by code only: %q", b)
 	}
 }
