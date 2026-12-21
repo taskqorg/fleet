@@ -56,7 +56,7 @@ func TestProjectBrowserLaunchFailureDiagnostics(t *testing.T) {
 			if !strings.Contains(reply.Error.Message, "[launch-failed]") ||
 				!strings.Contains(reply.Error.Message, "Cause: "+scenario.cause+".") ||
 				strings.Contains(reply.Error.Message, dir) ||
-				strings.Contains(reply.Error.Message, "invented-sensitive-stderr") {
+				(scenario.name == "exit") != strings.Contains(reply.Error.Message, "Chromium stderr (last 64 KiB, redacted): invented-sensitive-stderr") {
 				t.Fatalf("unexpected MCP launch message: %q", reply.Error.Message)
 			}
 			profiles, err := filepath.Glob(filepath.Join(dir, "fleet-browser-*"))

@@ -585,6 +585,10 @@ func startMCPChild(socket string, spec any, root string, input io.Reader, output
 	}
 	defer discard.Close()
 	cmd.Stderr = discard
+	if direct {
+		// An owned dependency's caller (the trusted browser adapter) keeps and redacts the tail of its stderr.
+		cmd.Stderr = os.Stderr
+	}
 	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd})
 	if err != nil {
 		return fail(err)

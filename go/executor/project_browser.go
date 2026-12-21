@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -338,7 +339,8 @@ func browserProbeCommand(ctx context.Context, cmd *exec.Cmd, managed bool) error
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if launch := browserLaunchProbeOutput.FindStringSubmatch(strings.TrimSpace(string(out))); launch != nil {
+		first, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n") // later lines hold the redacted stderr tail
+		if launch := browserLaunchProbeOutput.FindStringSubmatch(first); launch != nil {
 			return browserLaunchProbeError(launch[1])
 		}
 		if managed {
@@ -663,7 +665,83 @@ func probeLocalBrowser(ctx context.Context, runtime localBrowserRuntime) error {
 	cmd := browserNodeCommand(runtime.node, cfg, home, true)
 	// Runtime capability must never be evidence for a project grant or a managed generation.
 	cmd.Env = []string{"PATH=" + runtime.path, "HOME=" + home, "TMPDIR=" + os.TempDir()}
-	return browserProbeCommand(ctx, cmd, false)
+	if err := browserProbeCommand(ctx, cmd, false); err != nil {
+		return err
+	}
+	return ownedLaunchProbe(ctx, runtime.executable, home)
+}
+
+// ownedLaunchProbe is a variable so fixtures with a fake browser executable can stand in for the real launch.
+var ownedLaunchProbe = probeOwnedBrowserLaunch
+
+var chromiumOwnedFlags = []string{"--headless", "--password-store=basic", "--use-mock-keychain", "--disable-gpu", "--no-first-run", "--no-default-browser-check"}
+
+// probeOwnedBrowserLaunch starts the pinned Chromium from this process, as the owned path does: supervised, in its own
+// process group, with the MCP child environment and the sandbox on. A launchd job context that breaks Chromium fails here.
+func probeOwnedBrowserLaunch(ctx context.Context, executable, home string) error {
+	profile, err := os.MkdirTemp(home, "owned-")
+	if err != nil {
+		return errors.New("browser-check-failed")
+	}
+	defer os.RemoveAll(profile)
+	var stderr tailBuffer
+	cmd := exec.Command(executable, append(append([]string{}, chromiumOwnedFlags...), "--user-data-dir="+profile, "--dump-dom", "about:blank")...)
+	cmd.Args[0] = "fleet-browser-chromium"
+	cmd.Env, cmd.Dir = setHome(mcpChildEnv(os.Getenv("PATH")), home), home
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Stdout, cmd.Stderr = io.Discard, &stderr
+	err = boundedRunContext(ctx, cmd, probeWait)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	cause := "unknown"
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			cause = "signal " + ws.Signal().String()
+		} else if code := exit.ExitCode(); code >= 0 && code <= 255 {
+			cause = "exit " + strconv.Itoa(code)
+		}
+	}
+	// The readiness reason stays fixed; the redacted stderr tail goes to the executor log for the owner.
+	tail := strings.ReplaceAll(stderr.String(), home, "[home]")
+	fmt.Fprintf(os.Stderr, "owned browser probe failed (%s); Chromium stderr tail:\n%s\n", cause, tail)
+	return errors.New("browser-owned-launch-failed: " + cause)
+}
+
+func setHome(env []string, home string) []string {
+	out := []string{}
+	for _, e := range env {
+		if !strings.HasPrefix(e, "HOME=") {
+			out = append(out, e)
+		}
+	}
+	return append(out, "HOME="+home)
+}
+
+// tailBuffer keeps the last 64 KiB written to it.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > 64<<10 {
+		t.buf = t.buf[len(t.buf)-64<<10:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
 }
 
 type productionBrowserHealth struct {
