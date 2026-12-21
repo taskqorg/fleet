@@ -759,7 +759,7 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 		if !selecting {
 			return none, fail(409, "Execution active")
 		}
-		pending := agentTransitionArgs{SessionID: sid, ProfileID: pid, ProjectID: jsonBytes(project)}
+		pending := agentTransitionArgs{SessionID: sid, ProfileID: b.ProfileID, ProjectID: jsonBytes(project)}
 		if hasAcct {
 			pending.Account = b.Account
 		}
@@ -788,6 +788,9 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 	}
 	next := s
 	next.NativeSessions, next.PendingTransition = natives, nil
+	if b.ProfileID != "" {
+		next.RoleProfile = "" // an explicit profile choice, even the role's own, is never replaced by a later remap
+	}
 	if s.ModelBinding != nil && target.ID == current.ID && target.ModelClass == s.ModelBinding.Class.Id {
 		if err := retainSessionModel(q, &next, profile); err != nil {
 			var he *HTTPError
@@ -1485,6 +1488,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(400, unavailable)
 		}
 		role, profileID = r, id
+		if role != "" && presetSettingsOf(project).Roles[role] == id {
+			roleMapped = id // the role chose the profile: the first run follows a changed mapping
+		}
 		// An agent starts only the profiles its project maps to roles (agentArgs checks an explicit profileId the same
 		// way): a preset never gives it a system profile it could not request directly.
 		if q.agent != "" {

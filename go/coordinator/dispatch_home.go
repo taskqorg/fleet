@@ -82,14 +82,20 @@ type placementMove struct {
 	Note string `json:"note,omitempty"`
 }
 
-func pausedHomeCanMove(q *Request, e *dispatchExecution, d dispatchSpec, routes []*candidate, environments []projectEnvironment) (bool, error) {
+func temporaryHomeRefusal(host, cause string) bool {
+	prefix := "host:" + host + ":"
+	return cause == prefix+"paused" || cause == prefix+"overloaded" || cause == prefix+"concurrency"
+}
+
+func temporaryHomeCanMove(q *Request, e *dispatchExecution, d dispatchSpec, routes []*candidate, environments []projectEnvironment) (bool, error) {
 	home := deref(d.Last)
 	if home == "" || deref(d.Host) != "" || d.Reviewer != "" || e.PipelineRunID != nil ||
 		deref(d.WorkingDirectory) != "" || deref(d.WorkspaceKey) != "" {
 		return false, nil
 	}
-	if !slices.ContainsFunc(routes, func(c *candidate) bool { return c.Cause == "host:"+home+":paused" }) ||
-		!slices.ContainsFunc(routes, func(c *candidate) bool { return c.Host != home && c.Skipped == "" }) {
+	// A share skip is no refusal: dispatchChoice lifts it when nothing else can run, so such an alternate counts.
+	if !slices.ContainsFunc(routes, func(c *candidate) bool { return c.Host == home && temporaryHomeRefusal(home, c.Cause) }) ||
+		!slices.ContainsFunc(routes, func(c *candidate) bool { return c.Host != home && (c.Skipped == "" || routeShareLiftable(c)) }) {
 		return false, nil
 	}
 	s, err := dispatchSessionByID(q, e.SessionID)
@@ -123,7 +129,7 @@ func pausedHomeCanMove(q *Request, e *dispatchExecution, d dispatchSpec, routes 
 
 // placeContinuation either promotes the exact home, holds the turn there, or records why
 // it can use the regular order. Explicit choices can override home without relaxing eligibility.
-func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchSpec, requested *dispatchAccountRec, e *dispatchExecution, now int64, movePausedHome bool) []*candidate {
+func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchSpec, requested *dispatchAccountRec, e *dispatchExecution, now int64, moveTemporaryHome bool) []*candidate {
 	host := deref(x.Last)
 	if host == "" {
 		return cs
@@ -163,8 +169,8 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 		case home.Skipped == "":
 			home.isHome = true
 			return append([]*candidate{home}, cs...)
-		case home.Cause == "host:"+host+":paused":
-			forced = movePausedHome
+		case temporaryHomeRefusal(host, home.Cause):
+			forced = moveTemporaryHome
 		case home.Cause == "host:"+host+":offline":
 			since := e.CreatedAt
 			if seen := a.placementHostSeen(k.persistedSeen, host); seen > 0 {
@@ -201,14 +207,17 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 		move.Cause, move.Reason = home.Cause, home.Skipped
 		cs = append([]*candidate{home}, cs...)
 	}
-	for _, c := range cs {
-		if c.Skipped == "" {
-			if readOnly := deref(x.Access) == "read" && x.Branch != nil && !*x.Branch; c.Host != host && !readOnly {
-				move.Note = "Uncommitted or unpushed work may remain on " + host + " in the session worktree. It is not carried over."
-			}
-			c.move = move
-			break
+	// The move is recorded on the route that will start: the first eligible one, else the share skip dispatchChoice lifts.
+	to := slices.IndexFunc(cs, func(c *candidate) bool { return c.Skipped == "" })
+	if to < 0 {
+		to = slices.IndexFunc(cs, routeShareLiftable)
+	}
+	if to >= 0 {
+		c := cs[to]
+		if readOnly := deref(x.Access) == "read" && x.Branch != nil && !*x.Branch; c.Host != host && !readOnly {
+			move.Note = "Uncommitted or unpushed work may remain on " + host + " in the session worktree. It is not carried over."
 		}
+		c.move = move
 	}
 	return cs
 }
@@ -262,10 +271,8 @@ func staticRefusalReason(cs []*candidate) string {
 	if len(eligible) == 0 {
 		return ""
 	}
-	if detail := hostRefusalDetail(eligible); detail != "" {
-		return eligible[0].Skipped + detail
-	}
-	return eligible[0].Skipped
+	reason := eligible[0].Skipped
+	return reason + hostRefusalDetail(eligible, reason)
 }
 
 // eligibleRoutes: the candidates neither the project's placement nor the run's avoidHost excludes.
@@ -280,14 +287,20 @@ func staticRefusalExpired(cs []*candidate, createdAtMs, nowMs int64) bool {
 
 const hostRefusalSeparator = " · Host refusals: "
 
-func hostRefusalDetail(cs []*candidate) string {
+// hostRefusalDetail: the diagnostic appendix of a placement wait, one line per refusing host with every distinct reason.
+// It is added whenever it tells more than the wait's own reason: refusals that all repeat the reason add nothing, while a
+// single refusal the reason does not already name (a summary such as a harness mismatch or the checkout-origin wait) is
+// listed.
+func hostRefusalDetail(cs []*candidate, reason string) string {
 	byHost := map[string][]string{}
+	repeats := true
 	for _, c := range cs {
 		if c.Host != "" && c.Skipped != "" && !slices.Contains(byHost[c.Host], c.Skipped) {
 			byHost[c.Host] = append(byHost[c.Host], c.Skipped)
+			repeats = repeats && reasonNames(reason, c.Skipped)
 		}
 	}
-	if len(byHost) < 2 {
+	if repeats {
 		return ""
 	}
 	var reasons []string
@@ -297,4 +310,25 @@ func hostRefusalDetail(cs []*candidate) string {
 	}
 	slices.Sort(reasons)
 	return hostRefusalSeparator + strings.Join(reasons, " · ")
+}
+
+// reasonNames: the reason holds the refusal as a whole phrase, not inside a longer host name on either side
+// ("... checkout on mac" inside "... checkout on mac-build"; "mac executor lacks x" inside "build-mac executor lacks x").
+func reasonNames(reason, refusal string) bool {
+	word := func(b byte) bool {
+		return b == '-' || b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+	}
+	for from := 0; ; {
+		i := strings.Index(reason[from:], refusal)
+		if i < 0 {
+			return false
+		}
+		start, end := from+i, from+i+len(refusal)
+		leftOK := start == 0 || !word(reason[start-1]) && !(reason[start-1] == '.' && start > 1 && word(reason[start-2]))
+		rightOK := end == len(reason) || !word(reason[end]) && !(reason[end] == '.' && end+1 < len(reason) && reason[end+1] != ' ')
+		if leftOK && rightOK {
+			return true
+		}
+		from = start + 1
+	}
 }

@@ -289,8 +289,13 @@ func TestEligibilityWaitNamesHarnessNoAllowedHostOffers(t *testing.T) {
 	if cause != "director:d:tight:claude" || reason != "No Claude subscription is allowed for d in project tight" {
 		t.Fatalf("wait = %q %q", reason, cause)
 	}
-	if r, _, c := eligibilityWait([]*candidate{excluded}, "d", "tight"); r != "" || c != "" {
-		t.Fatalf("only excluded hosts must keep the placement wait: %q %q", r, c)
+	if r, fix, c := eligibilityWait([]*candidate{excluded}, "d", "tight"); c != "director:d:tight:claude" ||
+		!strings.Contains(r, "No host the project's placement allows offers a Claude subscription") || !strings.Contains(fix, "placement allows") {
+		t.Fatalf("only excluded hosts must name the harness mismatch with a fix: %q %q %q", r, fix, c)
+	}
+	// A run pinned to an excluded host says nothing about the allowed hosts: no project-wide shortage.
+	if r, _, c := eligibilityWaitFor([]*candidate{excluded}, "d", "tight", true); r != "" || c != "" {
+		t.Fatalf("a host pin must not raise the project-wide mismatch: %q %q", r, c)
 	}
 	// Every host allowed, the project's subscription list allows only another kind: a fixed Claude run.
 	listed := &candidate{Harness: "claude", Host: "pds18-native", Cause: "placement:only:subscription", Skipped: "Project placement excludes this subscription"}
@@ -319,7 +324,9 @@ func TestHarnessPlacementMismatchGivesNamedWait(t *testing.T) {
 	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(host_id,''), coalesce(wait_reason,''), coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, run).Scan(&host, &reason, &detail); err != nil {
 		t.Fatal(err)
 	}
-	if host != "" || reason == "" || !strings.Contains(detail, "Claude") || strings.Contains(detail, "excluded-host") {
+	// The diagnostic appendix lists every refused host, including those outside placement.
+	summary, _, _ := strings.Cut(detail, hostRefusalSeparator)
+	if host != "" || reason == "" || !strings.Contains(summary, "Claude") || strings.Contains(summary, "excluded-host") {
 		t.Fatalf("mismatch run: host %q wait %q %q", host, reason, detail)
 	}
 	cause := "director:" + testOwnerEmail + ":" + fleetReviewProject + ":claude"
@@ -495,8 +502,8 @@ func TestRoleRemapSkipsSessionWithNativeConversation(t *testing.T) {
 // Requirement (item 1): a session with an earlier run keeps its profile.
 func TestRoleRemapSkipsSessionWithEarlierRun(t *testing.T) {
 	before, after := retryRunAfterRemap(t, "remap-earlier", func(e *testCoordEnv, _, session string) {
-		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, session_id, directed_by, problem)
-		 VALUES ($1, 'agent_run', 'failed', 'confirmed', 'desiign', $2, $3, 'step:earlier')`, newID(), session, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, session_id, directed_by, problem, started_at)
+		 VALUES ($1, 'agent_run', 'failed', 'confirmed', 'desiign', $2, $3, 'step:earlier', now())`, newID(), session, testOwnerEmail)
 	})
 	if after != before {
 		t.Fatalf("profile %s replaced by %s in a session with an earlier run", before, after)
@@ -549,4 +556,93 @@ func TestAdoptedProjectKeepsEffectiveRoles(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// T-FLT-1142: an earlier turn that no host ever started is no evidence of a first run: the remap still applies.
+func TestRoleRemapIgnoresEarlierTurnThatNeverStarted(t *testing.T) {
+	before, after := retryRunAfterRemap(t, "remap-never-started", func(e *testCoordEnv, _, session string) {
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, session_id, directed_by, problem)
+		 VALUES ($1, 'agent_run', 'failed', 'confirmed', 'desiign', $2, $3, 'step:earlier')`, newID(), session, testOwnerEmail)
+	})
+	if after == before {
+		t.Fatalf("profile %s kept although no earlier turn started", before)
+	}
+}
+
+// T-FLT-1142: a profile chosen after the role (session_transition) is never replaced by the role mapping.
+func TestRoleRemapKeepsProfileChosenByTransition(t *testing.T) {
+	// The chosen profile differs from the role's, or is the role's own profile selected explicitly (same id).
+	for _, chosen := range []string{"codex-researcher", "coding-worker"} {
+		f := newHostFaultFixture(t, "transition-host")
+		var started contract.SessionStartReply
+		f.e.opInto(t, "session_start", doc{"projectId": fleetReviewProject, "role": "worker", "requestId": "transition-role"}, f.e.ownerHeaders(), &started)
+		f.e.opInto(t, "session_transition", doc{"sessionId": started.SessionId, "profileId": chosen}, f.e.ownerHeaders(), &doc{})
+		changeProject(t, f.e, fleetReviewProject, "transition-remap", func(s map[string]any) {
+			s["roles"] = map[string]any{"worker": "claude-worker"}
+		})
+		f.e.opInto(t, "message_send", doc{"sessionId": started.SessionId, "requestId": "transition-first", "text": "First message."}, f.e.ownerHeaders(), &doc{})
+		var run string
+		if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT id FROM execution WHERE session_id=$1`, started.SessionId).Scan(&run); err != nil {
+			t.Fatal(err)
+		}
+		f.dispatch()
+		if got := readRun(t, f.e, run).Profile; got != chosen {
+			t.Fatalf("profile %s chosen by transition replaced by %s", chosen, got)
+		}
+	}
+}
+
+// F1 (T-FLT-1142): a role-chosen session that is idle when its role is remapped sends its first message under the new
+// profile even though the snapshot taken at that enqueue is already current; a removed mapping makes the run wait.
+func TestIdleRoleSessionFollowsRemapOnFirstMessage(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		f := newHostFaultFixture(t, "idle-role-host")
+		var started contract.SessionStartReply
+		f.e.opInto(t, "session_start", doc{"projectId": fleetReviewProject, "role": "worker", "requestId": "idle-role"}, f.e.ownerHeaders(), &started)
+		changeProject(t, f.e, fleetReviewProject, "idle-role-remap", func(s map[string]any) {
+			if remove {
+				s["roles"] = map[string]any{"worker": "none"} // blocked: the system default no longer fills it in (T-FLT-1125)
+			} else {
+				s["roles"] = map[string]any{"worker": "claude-worker"}
+			}
+		})
+		var sent doc
+		f.e.opInto(t, "message_send", doc{"sessionId": started.SessionId, "requestId": "idle-role-first", "text": "First message."}, f.e.ownerHeaders(), &sent)
+		var run string
+		if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT id FROM execution WHERE session_id=$1`, started.SessionId).Scan(&run); err != nil {
+			t.Fatal(err)
+		}
+		f.dispatch()
+		if remove {
+			var detail string
+			if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(data->>'waitDetail','') FROM execution WHERE id=$1 AND host_id IS NULL`, run).Scan(&detail); err != nil || !strings.Contains(detail, "no longer maps the role worker") {
+				t.Fatalf("removed mapping: wait %q (%v)", detail, err)
+			}
+			continue
+		}
+		if got := readRun(t, f.e, run); got.Profile != "claude-worker" {
+			t.Fatalf("first message ran under %s, want the remapped claude-worker", got.Profile)
+		}
+	}
+}
+
+// A project-only queued transition preserves the role's implicit profile choice.
+func TestQueuedProjectTransitionPreservesImplicitRole(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		f := newHostFaultFixture(t, "transition-host")
+		var started contract.SessionStartReply
+		f.e.opInto(t, "session_start", doc{"projectId": fleetReviewProject, "role": "worker", "requestId": "queued-transition", "text": "First message"}, f.e.ownerHeaders(), &started)
+		args := doc{"sessionId": started.SessionId, "projectId": fleetReviewProject}
+		if explicit {
+			args["profileId"] = "coding-worker"
+		}
+		f.e.opInto(t, "session_transition", args, f.e.ownerHeaders(), &doc{})
+		var profile string
+		if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(payload#>>'{pendingTransition,profileId}','') FROM session WHERE id=$1`, started.SessionId).Scan(&profile); err != nil {
+			t.Fatal(err)
+		}
+		if explicit && profile != "coding-worker" || !explicit && profile != "" {
+			t.Fatalf("explicit=%v pending profile %q", explicit, profile)
+		}
+	}
 }
