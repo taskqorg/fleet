@@ -247,6 +247,9 @@ func linkAutoHeldTask(q *Request, problemID string, p Problem) error {
 	}); err != nil {
 		return err
 	}
+	if err := refreshProblemTaskBrief(q, code); err != nil {
+		return err
+	}
 	return audit(q, "problem:"+problemCode(fresh.Seq), "work", "", code, auditExtra{ProjectID: fresh.ProjectID})
 }
 

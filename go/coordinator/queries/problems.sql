@@ -890,3 +890,15 @@ WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL;
 SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
 ORDER BY b.id;
+
+-- name: ProblemsOpenOfWork :many
+-- The open problems linked to a held-task code (problem.work), oldest first: the brief and the retirement check of Fleet's own reader-watch and digest tasks.
+SELECT id, seq, text FROM problem WHERE state = 'open' AND work = @work::text ORDER BY seq;
+
+-- name: TaskProblemBriefSet :one
+-- Rewrites the brief of a task Fleet created for problems (created_by 'fleet', Reader watch / Digest rule), only while it is open.
+UPDATE task SET expected_outcome = @outcome::text
+WHERE (code = @code::text OR id = @code::text) AND created_by = 'fleet' AND tombstoned_at IS NULL
+  AND (title LIKE 'Reader watch:%' OR title LIKE 'Digest rule:%')
+  AND state NOT IN ('completed','cancelled','failed')
+RETURNING id;

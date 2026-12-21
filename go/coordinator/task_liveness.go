@@ -53,6 +53,11 @@ func wakeLandedProblemFixes(q *Request, projects []string, candidates []delivery
 }
 
 func fanOutProblemWake(q *Request, now time.Time, w db.TaskWake) (string, time.Time, error) {
+	if w.CursorID == nil {
+		if err := retireProblemTask(q, w.SourceID); err != nil {
+			return "", time.Time{}, err
+		}
+	}
 	ids, err := q.db().TaskProblemDependents(q.ctx(), db.TaskProblemDependentsParams{
 		ProblemID: w.SourceID, AfterID: deref(w.CursorID), BatchSize: taskWakeCohort,
 	})

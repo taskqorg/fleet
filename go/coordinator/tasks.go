@@ -2828,6 +2828,77 @@ func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, e
 	return firstString(deref(code), id), nil
 }
 
+// problemTaskTitle: the tasks Fleet itself holds for a reader-watch rule or a digest rule (ensureProblemHeldTask).
+func problemTaskTitle(title string) bool {
+	return strings.HasPrefix(title, "Reader watch:") || strings.HasPrefix(title, "Digest rule:")
+}
+
+// refreshProblemTaskBrief rewrites the brief of a Fleet problem task so it names the problems linked to it now, not
+// the first one it was created for. With none open the brief says so.
+func refreshProblemTaskBrief(q *Request, code string) error {
+	open, err := q.db().ProblemsOpenOfWork(q.ctx(), code)
+	if err != nil {
+		return err
+	}
+	var b strings.Builder
+	if len(open) == 0 {
+		b.WriteString("No open Problem is linked to this task any more. Report that and stop.")
+	} else {
+		b.WriteString("Open Problems linked to this task (read each with problem_get and delivery_status; a Problem that closed since needs nothing):")
+		for _, p := range open {
+			fmt.Fprintf(&b, "\n- %s: %s", problemCode(p.Seq), p.Text)
+		}
+	}
+	_, err = q.db().TaskProblemBriefSet(q.ctx(), db.TaskProblemBriefSetParams{Outcome: b.String(), Code: code})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
+// retireProblemTask runs when a problem closes (task wake, under GLOBAL and DISPATCH): the Fleet task it was linked
+// to is cancelled with a recorded reason once no open problem is linked to it, which also stops a queued run;
+// otherwise its brief is refreshed to the problems still open.
+func retireProblemTask(q *Request, problemID string) error {
+	p, err := q.db().ProblemGet(q.ctx(), problemID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (p.State == "open" || strings.TrimSpace(p.Work) == "") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	open, err := q.db().ProblemsOpenOfWork(q.ctx(), p.Work)
+	if err != nil {
+		return err
+	}
+	if len(open) > 0 {
+		return refreshProblemTaskBrief(q, p.Work)
+	}
+	id, err := q.db().TaskIDByCode(q.ctx(), p.Work)
+	if errors.Is(err, pgx.ErrNoRows) {
+		id = p.Work
+	} else if err != nil {
+		return err
+	}
+	t, err := taskLoad(q, id)
+	if errors.Is(err, errNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if deref(t.CreatedBy) != "fleet" || !problemTaskTitle(t.Title) || !openTask[string(t.State)] {
+		return nil
+	}
+	if err := refreshProblemTaskBrief(q, p.Work); err != nil {
+		return err
+	}
+	if err := cancelTask(q, id); err != nil {
+		return err
+	}
+	return audit(q, "task:"+id, "cancel_reason", nil, "linked problem "+problemCode(p.Seq)+" closed and no open problem is linked", auditExtra{ProjectID: t.ProjectID})
+}
+
 var errTaskPrerequisiteNotFound = fail(404, "Prerequisite task not found")
 
 // addTaskDependency reports whether it changed anything (false: the blocks link already existed).

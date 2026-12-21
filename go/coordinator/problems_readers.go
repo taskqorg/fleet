@@ -192,6 +192,9 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 					if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Work: &taskCode}); err != nil {
 						return nil, err
 					}
+					if err := refreshProblemTaskBrief(q, taskCode); err != nil {
+						return nil, err
+					}
 					if err := audit(q, "problem:"+code, "work", p.Work, taskCode, auditExtra{ProjectID: p.ProjectID}); err != nil {
 						return nil, err
 					}

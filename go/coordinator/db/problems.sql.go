@@ -2095,6 +2095,37 @@ func (q *Queries) ProblemsOpenOfSource(ctx context.Context, source string) ([]Pr
 	return items, nil
 }
 
+const problemsOpenOfWork = `-- name: ProblemsOpenOfWork :many
+SELECT id, seq, text FROM problem WHERE state = 'open' AND work = $1::text ORDER BY seq
+`
+
+type ProblemsOpenOfWorkRow struct {
+	ID   string
+	Seq  int64
+	Text string
+}
+
+// The open problems linked to a held-task code (problem.work), oldest first: the brief and the retirement check of Fleet's own reader-watch and digest tasks.
+func (q *Queries) ProblemsOpenOfWork(ctx context.Context, work string) ([]ProblemsOpenOfWorkRow, error) {
+	rows, err := q.db.Query(ctx, problemsOpenOfWork, work)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemsOpenOfWorkRow
+	for rows.Next() {
+		var i ProblemsOpenOfWorkRow
+		if err := rows.Scan(&i.ID, &i.Seq, &i.Text); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemsOwnedIDs = `-- name: ProblemsOwnedIDs :many
 SELECT id FROM problem WHERE state = 'open' AND owner_bot_id = $1::text
 `
@@ -2812,6 +2843,27 @@ func (q *Queries) TaskHasOwnedOpenProblem(ctx context.Context, arg TaskHasOwnedO
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const taskProblemBriefSet = `-- name: TaskProblemBriefSet :one
+UPDATE task SET expected_outcome = $1::text
+WHERE (code = $2::text OR id = $2::text) AND created_by = 'fleet' AND tombstoned_at IS NULL
+  AND (title LIKE 'Reader watch:%' OR title LIKE 'Digest rule:%')
+  AND state NOT IN ('completed','cancelled','failed')
+RETURNING id
+`
+
+type TaskProblemBriefSetParams struct {
+	Outcome string
+	Code    string
+}
+
+// Rewrites the brief of a task Fleet created for problems (created_by 'fleet', Reader watch / Digest rule), only while it is open.
+func (q *Queries) TaskProblemBriefSet(ctx context.Context, arg TaskProblemBriefSetParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskProblemBriefSet, arg.Outcome, arg.Code)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const taskRecoveryAuthorityDecision = `-- name: TaskRecoveryAuthorityDecision :one
