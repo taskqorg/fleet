@@ -129,6 +129,9 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		}
 	}
 
+	// A target named only inside completionRequirements counts as named: it is checked like the field.
+	siteTarget := firstString(deref(r.SiteTargetId), taskSiteTargetOf(r.CompletionRequirements))
+
 	var id string
 	var err error
 	if r.YoutrackIssue != nil {
@@ -155,6 +158,19 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 			Youtrack:   q.taskYoutrack, RequireVisualImpact: true})
 		if err != nil {
 			return none, err
+		}
+		if siteTarget != "" {
+			// A bot task takes its project from the bot, known only once the task exists; a refusal rolls it back.
+			t, err := taskLoad(q, id)
+			if err != nil {
+				return none, err
+			}
+			if err := checkTaskSiteTarget(q, deref(t.ProjectID), siteTarget); err != nil {
+				return none, err
+			}
+			if err := setTaskSiteTarget(q, t, siteTarget); err != nil {
+				return none, err
+			}
 		}
 	}
 	if r.RequestId != nil {

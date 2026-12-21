@@ -989,6 +989,7 @@ type dispatchExecution struct {
 	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
 	ID                    string               `json:"id"`
 	TaskID                *string              `json:"taskId,omitempty"`
+	SiteTargetID          string               `json:"siteTargetId,omitempty"` // frozen at queue time (runSiteTarget)
 	SessionID             string               `json:"sessionId,omitempty"`
 	ParentExecutionID     *string              `json:"parentExecutionId,omitempty"`
 	HostID                *string              `json:"hostId,omitempty"`
@@ -1200,7 +1201,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	needsBrowser := false
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
-			startRepo, siteTargetID, sessionRole = liveSess.StartRepo, liveSess.SiteTargetID, deref(liveSess.Role)
+			startRepo, siteTargetID, sessionRole = liveSess.StartRepo, firstString(e.SiteTargetID, liveSess.SiteTargetID), deref(liveSess.Role)
 			scopedReviewCheckout = startRepo != "" && liveSess.ReviewHead != "" && liveSess.ReviewRecovery == nil
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
 			writerRequiresOrigin = writerRequiresOrigin || jsonGiven(liveSess.rest[taskWriterRepositoryField])

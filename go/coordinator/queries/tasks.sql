@@ -808,3 +808,14 @@ SELECT EXISTS (
   SELECT 1 FROM task t WHERE t.id = sqlc.arg(task_id)::text AND t.project_id = sqlc.arg(project_id)::text
     AND t.tombstoned_at IS NULL AND t.repository_id <> ''
 )::boolean;
+
+-- name: TaskSetSiteTarget :exec
+UPDATE task SET completion_requirements=CASE
+ WHEN sqlc.arg(site_target_id)::text='' THEN
+  CASE WHEN jsonb_typeof(completion_requirements)='object' THEN completion_requirements-'siteTargetId' ELSE completion_requirements END
+ ELSE jsonb_set(
+  CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
+       WHEN jsonb_typeof(completion_requirements) = 'object' THEN completion_requirements
+       ELSE jsonb_build_object('legacyRequirements',completion_requirements) END,
+  '{siteTargetId}',to_jsonb(sqlc.arg(site_target_id)::text)) END,updated_at=now()
+WHERE id=sqlc.arg(task_id);

@@ -607,6 +607,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           <Show when={(!task().outcome || task().outcome!.delivery === 'not_delivered') && deliveryFact()}>{fact =>
             <KvRow label="Delivery" value={fact()} />
           }</Show>
+          <Show when={task().siteTargetId}>{target => <KvRow label="Site target" value={target()} />}</Show>
           <KvRow label="Executions" value={task().executions.length} />
           <KvRow label="Task controls" value={task().canControl === true ? 'Available to you' : task().canControl === false ? 'Read-only' : 'Unknown'} />
         </DetailSection>

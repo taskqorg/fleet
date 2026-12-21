@@ -2429,6 +2429,28 @@ func (q *Queries) TaskSetRequirementRows(ctx context.Context, arg TaskSetRequire
 	return err
 }
 
+const taskSetSiteTarget = `-- name: TaskSetSiteTarget :exec
+UPDATE task SET completion_requirements=CASE
+ WHEN $1::text='' THEN
+  CASE WHEN jsonb_typeof(completion_requirements)='object' THEN completion_requirements-'siteTargetId' ELSE completion_requirements END
+ ELSE jsonb_set(
+  CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
+       WHEN jsonb_typeof(completion_requirements) = 'object' THEN completion_requirements
+       ELSE jsonb_build_object('legacyRequirements',completion_requirements) END,
+  '{siteTargetId}',to_jsonb($1::text)) END,updated_at=now()
+WHERE id=$2
+`
+
+type TaskSetSiteTargetParams struct {
+	SiteTargetID string
+	TaskID       string
+}
+
+func (q *Queries) TaskSetSiteTarget(ctx context.Context, arg TaskSetSiteTargetParams) error {
+	_, err := q.db.Exec(ctx, taskSetSiteTarget, arg.SiteTargetID, arg.TaskID)
+	return err
+}
+
 const taskSetState = `-- name: TaskSetState :execrows
 UPDATE task SET state= $1,wait_reason=$2,state_before_pause=$3,
  pause_reason=$4,held_by=$5,held_by_name=$6,hold_reason=$7,updated_at=now() WHERE id= $8 AND state = $9::task_state
