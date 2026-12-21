@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { RendererUnavailable } from './provider.mjs';
@@ -11,7 +11,8 @@ export const hostPaths = {
   tools: '/opt/fleet-agent/releases/tools',
   node: '/usr/bin/node',
   toolchain: '/opt/fleet-design-host',
-  fonts: '/usr/share/fonts',
+  // Every place fontconfig reads fonts or configuration from inside the sandbox.
+  fontRoots: ['/usr/share/fonts', '/usr/local/share/fonts', '/usr/share/fontconfig', '/etc/fonts'],
 };
 // Where the unchanged worker scripts expect the runtime inside the sandbox.
 const inside = '/opt/fleet-design-runtime';
@@ -49,20 +50,24 @@ export function hostBwrapArgs(job, { scripts, compareFile, chromiumDir, playwrig
   return [...params, '--', node, '/trusted/' + job + '.mjs', ...args];
 }
 
-// Walk without following links; regular files only, in byte order of the absolute path (the `find -type f | LC_ALL=C sort` rule).
-function fontFiles(dir, out = []) {
-  for (const name of readdirSync(dir)) {
+// Walk without following links. A regular file is hashed by content, a symlink by its target text, so a retargeted
+// link or an added file anywhere under a font root changes the inventory. A missing root contributes nothing.
+function fontEntries(dir, out = []) {
+  let names;
+  try { names = readdirSync(dir); } catch (error) { if (error.code === 'ENOENT') return out; throw error; }
+  for (const name of names) {
     const path = join(dir, name), info = lstatSync(path);
-    if (info.isDirectory()) fontFiles(path, out);
-    else if (info.isFile()) out.push(path);
+    if (info.isDirectory()) fontEntries(path, out);
+    else if (info.isFile() || info.isSymbolicLink()) out.push([path, info.isSymbolicLink()]);
   }
   return out;
 }
 
-// sha256 over "<sha256>  <path>\n" lines of every regular file under the font root.
-export function fontInventory(root = hostPaths.fonts, read = readFileSync) {
-  const lines = fontFiles(root).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
-    .map(path => sha256(read(path)) + '  ' + path + '\n');
+// sha256 over "<sha256>  <path>\n" lines (regular file) or "link  <path> -> <target>\n" lines (symlink),
+// in byte order of the path, over every font root.
+export function fontInventory(roots = hostPaths.fontRoots, read = readFileSync) {
+  const lines = roots.flatMap(root => fontEntries(root)).sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+    .map(([path, link]) => link ? 'link  ' + path + ' -> ' + readlinkSync(path) + '\n' : sha256(read(path)) + '  ' + path + '\n');
   return sha256(lines.join(''));
 }
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -53,10 +53,10 @@ test('the font pin list is validated and the inventory is a path-ordered content
   assert.throws(() => checkFonts(fontPins, { inventory: () => 'e'.repeat(64), version: n => fontPins.packages[n] }), /inventory/);
   const dir = mkdtempSync(join(tmpdir(), 'fonts-'));
   mkdirSync(join(dir, 'b')); writeFileSync(join(dir, 'b', 'z.ttf'), 'z'); writeFileSync(join(dir, 'a.ttf'), 'a');
-  const first = fontInventory(dir);
-  assert.equal(first, fontInventory(dir));
+  const first = fontInventory([dir]);
+  assert.equal(first, fontInventory([dir]));
   writeFileSync(join(dir, 'a.ttf'), 'changed');
-  assert.notEqual(fontInventory(dir), first);
+  assert.notEqual(fontInventory([dir]), first);
 });
 
 const paths = { scripts: '/rel/worker', compareFile: '/rel/compare-png', chromiumDir: '/t/chromium/x', playwrightDir: '/t/playwright/y/package', toolchainDir: '/opt/fleet-design-host' };
@@ -95,4 +95,28 @@ test('the unit runs as fleet-render on the host backend and nothing disables the
   assert.doesNotMatch(unit, /DynamicUser=yes/);
   for (const file of ['worker/render.mjs', 'host-backend.mjs']) assert.doesNotMatch(readFileSync('deploy/design-verifier/' + file, 'utf8').replace(/'--no-sandbox'\)/g, ''), /--no-sandbox['"]/);
   assert.match(readFileSync('deploy/design-verifier/worker/render.mjs', 'utf8'), /chromiumSandbox: true/);
+});
+
+test('the inventory covers every font root, symlinks and fontconfig configuration', () => {
+  const make = () => {
+    const base = mkdtempSync(join(tmpdir(), 'roots-'));
+    const roots = ['usr-share-fonts', 'usr-local-fonts', 'etc-fonts'].map(name => { const d = join(base, name); mkdirSync(d); return d; });
+    writeFileSync(join(roots[0], 'a.ttf'), 'a'); writeFileSync(join(roots[2], 'fonts.conf'), 'conf');
+    symlinkSync('a.ttf', join(roots[0], 'link.ttf'));
+    return roots;
+  };
+  const roots = make(), first = fontInventory(roots);
+  assert.equal(first, fontInventory(roots));
+  const holes = {
+    'a font in the local root': r => writeFileSync(join(r[1], 'x.ttf'), 'x'),
+    'a changed fontconfig file': r => writeFileSync(join(r[2], 'fonts.conf'), 'alias'),
+    'a retargeted symlink': r => { symlinkSync('elsewhere', join(r[0], 'new.ttf')); },
+    'a new symlink': r => symlinkSync('a.ttf', join(r[1], 'l.ttf')),
+  };
+  for (const [name, change] of Object.entries(holes)) {
+    const r = make(), before = fontInventory(r);
+    change(r);
+    assert.notEqual(fontInventory(r), before, name);
+  }
+  assert.equal(fontInventory([join(roots[0], 'missing')]), fontInventory([]), 'a missing root contributes nothing');
 });
