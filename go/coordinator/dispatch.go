@@ -2620,7 +2620,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		}
 		// Failed on the pass after the one that recorded the same reason as the wait: a binding added just after the run
 		// was queued is read by then. A Lab trial keeps its own rule and wording.
-		pinned := deref(e.ExperimentID) == "" && deref(e.WaitDetail) == reason &&
+		pinned := deref(e.ExperimentID) == "" && strings.HasPrefix(deref(e.WaitDetail), reason) &&
 			(e.Dispatch == nil || e.Dispatch.Reviewer == "") && pinnedHostLacks(&e, cs)
 		if deref(e.ExperimentID) != "" && settingsRefuse(cs) || pinned {
 			// A Lab trial's step that no setting lets any host or subscription run fails now with the first candidate's
@@ -2728,6 +2728,33 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			return recordDecision(q, claimed, polling, cs, nil)
 		}
+		if deref(e.ExperimentID) == "" && staticRefusalExpired(cs, e.CreatedAt, nowMs()) {
+			// Every eligible host refuses for a reason only a change of the work or the host can lift (path-missing,
+			// capability, roots): end the run as blocked with that reason instead of preparing forever (T-FLT-1141).
+			claimed, err := claimRow(q, id)
+			if err != nil {
+				return err
+			}
+			if claimed == nil {
+				return nil
+			}
+			msg := "every eligible host refuses this work: " + staticRefusalReason(cs)
+			claimed.WaitReason, claimed.WaitDetail = nil, nil
+			delete(claimed.rest, "waitReason")
+			delete(claimed.rest, "waitDetail")
+			claimed.State, claimed.StopDetail = "failed", msg
+			claimed.rest["error"] = jsonBytes(map[string]string{"code": "unplaceable", "message": msg})
+			if err := recordExecutionProblem(q, id, msg); err != nil {
+				return err
+			}
+			if err := executionPut(q, claimed); err != nil {
+				return err
+			}
+			if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
+				return err
+			}
+			return recordDecision(q, claimed, polling, cs, nil)
+		}
 		// Nothing the director and project may use can start: name that, not the first skipped subscription, and raise
 		// it as one stall Problem (the subscription digest would blame a paused subscription instead).
 		eligibility, eligibilityCause, eligibilityFix := false, "", ""
@@ -2745,8 +2772,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				code = hostWait
 			}
 		}
-		if e.Dispatch != nil && (deref(e.Dispatch.Last) != "" || len(e.Dispatch.Homes) != 0) {
-			reason += hostRefusalDetail(cs)
+		// Every host's refusal belongs in the wait detail, not only the first candidate's (T-FLT-1141).
+		if detail := hostRefusalDetail(cs); detail != "" {
+			reason += detail
 			if quota != nil {
 				quota.Detail = reason
 			}

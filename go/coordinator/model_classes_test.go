@@ -508,7 +508,7 @@ func TestCodingModelClassPlacement(t *testing.T) {
 			t.Fatalf("the preferred unprobed login is not the wait reason: %q", detail)
 		}
 		set("harness", "antigravity", "preference", "default")
-		if detail, _ := stall(t); detail == "" || strings.Contains(detail, "probed") {
+		if detail, _ := stall(t); detail == "" || strings.Contains(strings.SplitN(detail, hostRefusalSeparator, 2)[0], "probed") {
 			t.Fatalf("the default order waits on another skip first: %q", detail)
 		}
 		set("harness", "antigravity", "preference", "prefer")

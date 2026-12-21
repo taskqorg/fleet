@@ -381,8 +381,8 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	set := db.TaskSetStateParams{ID: id, State: db.TaskState(to), FromState: t.State}
 	if to == "waiting" {
-		if reason == "" && trigger == "resume" && deref(t.WaitReason) == awaitingReviewReplan {
-			reason = awaitingReviewReplan
+		if reason == "" && trigger == "resume" && (deref(t.WaitReason) == awaitingReviewReplan || finishingOutside(t)) {
+			reason = deref(t.WaitReason)
 		} else if reason == "" {
 			if reason, err = waitReason(q, id); err != nil {
 				return "", err
@@ -395,7 +395,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	if trigger == "pause" || trigger == "hold" {
 		set.StateBeforePause = &t.State
-		if trigger == "pause" && deref(t.WaitReason) == awaitingReviewReplan {
+		if trigger == "pause" && (deref(t.WaitReason) == awaitingReviewReplan || finishingOutside(t)) {
 			set.WaitReason = t.WaitReason
 		}
 	}
@@ -678,7 +678,7 @@ func settleTask(q *Request, id, target string) (string, error) {
 		return "", err
 	}
 	state := string(t.State)
-	if !openTask[state] || state == "paused" || (target == "" && deref(t.WaitReason) == awaitingReviewReplan) {
+	if !openTask[state] || state == "paused" || (target == "" && (deref(t.WaitReason) == awaitingReviewReplan || finishingOutside(t))) {
 		return state, nil
 	}
 	reason, err := waitReason(q, id)

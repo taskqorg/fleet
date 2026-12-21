@@ -50,7 +50,7 @@ func TestDispatchEligibilityWaitNamesCause(t *testing.T) {
 	 coalesce(host_id,'') FROM execution WHERE id=$1`, run).Scan(&kind, &detail, &placed); err != nil {
 		t.Fatal(err)
 	}
-	if kind != "auth" || detail != want || placed != "" {
+	if kind != "auth" || !strings.HasPrefix(detail, want) || !strings.Contains(detail, hostRefusalSeparator+"eligibility-host:") || placed != "" {
 		t.Fatalf("wait = %q %q on %q, want auth %q", kind, detail, placed, want)
 	}
 	problem := func() (open int, text string) {
