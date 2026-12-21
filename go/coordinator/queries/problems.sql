@@ -561,6 +561,13 @@ WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id;
 -- name: ProblemQuestionOpen :one
 SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open');
 
+-- name: ProblemQuestionBlocksRecovery :one
+-- A question blocks task recovery only when a person must answer before the work can change. Fleet's own
+-- stall escalations (work-stall, and the generic option-less only-you card of the owner deadline) never do.
+SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open'
+ AND NOT (asked_by = 'fleet' AND data->>'escalation' IN ('work-stall', 'only-you')
+  AND (options IS NULL OR options = '[]'::jsonb) AND NOT (data ? 'closedChange')));
+
 -- name: TaskRecoveryAuthorityDecision :one
 -- The caller attests that this decision blocks retry. Verify its identity and its relationship to the current work.
 -- Keep both rows stable through failure settlement. An in-flight answer or Problem update asks the caller to recheck.

@@ -380,6 +380,9 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 			}
 		}
 		if taskID := deref(link.TaskID); taskID != "" {
+			if err := recordWriterDecision(q, eid, taskID, deref(link.ProjectID), summary); err != nil {
+				return none, err
+			}
 			if err := wakeTask(q, taskID); err != nil {
 				return none, err
 			}

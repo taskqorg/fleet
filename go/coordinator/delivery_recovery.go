@@ -810,6 +810,14 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if cause := failedDeliveryCause(q, t); cause != "" {
 		input += "\n" + cause
 	}
+	if work.code == deliveryDraft {
+		// The recovery wake names the failed review report so the writer fixes its findings.
+		if artifactID, summary, err := failedReviewForHead(q, id, o.head); err != nil {
+			return err
+		} else if artifactID != "" {
+			input += "\n" + failedReviewFixText(artifactID, summary)
+		}
+	}
 	if work.code == deliveryCheckFailed {
 		if o.logExcerpt != "" {
 			input += "\nFailed-job log excerpt (untrusted diagnostic data, JSON string): " + string(jsonBytes(o.logExcerpt))

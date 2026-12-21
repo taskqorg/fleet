@@ -1686,3 +1686,28 @@ ORDER BY w.id LIMIT 64;
 INSERT INTO task_wake(id,kind,source_id,project_id,next_attempt_at)
 VALUES(sqlc.arg(id)::text,'task',sqlc.arg(source_id)::text,sqlc.arg(project_id)::text,sqlc.arg(next_attempt_at)::timestamptz)
 ON CONFLICT (id) DO NOTHING;
+
+-- name: TaskFailedDraftReview :one
+-- The newest independent review of this task's change at this head whose stored verdict is Fail: its report
+-- artifact and summary. A review belongs to the task by its own execution or by its session.
+SELECT w.artifact_id::text AS artifact_id, coalesce(w.verdict_summary, '')::text AS summary
+FROM review_result_work w
+JOIN execution e ON e.id = w.execution_id
+JOIN session s ON s.id = e.session_id
+WHERE (e.task_id = sqlc.arg(task_id)::text OR s.task_id = sqlc.arg(task_id)::text)
+ AND w.verdict = 'fail' AND w.artifact_id IS NOT NULL AND w.review_head = sqlc.arg(head)::text
+ORDER BY w.delivered_at DESC NULLS LAST, w.execution_id DESC LIMIT 1;
+
+-- name: TasksStuckOnFailedReview :many
+-- Read-only: tasks waiting on delivery proof whose open draft's head has a Fail review and whose writer
+-- has not been given a fix turn for that report. Oldest wait first; bounded by lim.
+SELECT t.id::text AS task_id, w.artifact_id::text AS artifact_id, w.review_head::text AS head, t.updated_at
+FROM task t
+JOIN task_delivery_result d ON d.task_id = t.id
+JOIN review_result_work w ON w.review_head = d.proof->>'headSha' AND w.verdict = 'fail' AND w.artifact_id IS NOT NULL
+JOIN execution e ON e.id = w.execution_id
+JOIN session s ON s.id = e.session_id AND (e.task_id = t.id OR s.task_id = t.id)
+WHERE t.state = 'waiting' AND t.wait_reason LIKE 'awaiting delivery proof%' AND t.tombstoned_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || t.id AND a.field = 'failed-review-fix'
+  AND a.value->>'head' = w.artifact_id)
+ORDER BY t.updated_at LIMIT sqlc.arg(lim)::int;

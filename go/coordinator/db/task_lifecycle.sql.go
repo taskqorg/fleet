@@ -1329,6 +1329,35 @@ func (q *Queries) TaskFailedDeliveryWoken(ctx context.Context, arg TaskFailedDel
 	return column_1, err
 }
 
+const taskFailedDraftReview = `-- name: TaskFailedDraftReview :one
+SELECT w.artifact_id::text AS artifact_id, coalesce(w.verdict_summary, '')::text AS summary
+FROM review_result_work w
+JOIN execution e ON e.id = w.execution_id
+JOIN session s ON s.id = e.session_id
+WHERE (e.task_id = $1::text OR s.task_id = $1::text)
+ AND w.verdict = 'fail' AND w.artifact_id IS NOT NULL AND w.review_head = $2::text
+ORDER BY w.delivered_at DESC NULLS LAST, w.execution_id DESC LIMIT 1
+`
+
+type TaskFailedDraftReviewParams struct {
+	TaskID string
+	Head   string
+}
+
+type TaskFailedDraftReviewRow struct {
+	ArtifactID string
+	Summary    string
+}
+
+// The newest independent review of this task's change at this head whose stored verdict is Fail: its report
+// artifact and summary. A review belongs to the task by its own execution or by its session.
+func (q *Queries) TaskFailedDraftReview(ctx context.Context, arg TaskFailedDraftReviewParams) (TaskFailedDraftReviewRow, error) {
+	row := q.db.QueryRow(ctx, taskFailedDraftReview, arg.TaskID, arg.Head)
+	var i TaskFailedDraftReviewRow
+	err := row.Scan(&i.ArtifactID, &i.Summary)
+	return i, err
+}
+
 const taskFailureDecisions = `-- name: TaskFailureDecisions :one
 SELECT coalesce(array_agg(id),'{}')::text[] FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet'
@@ -4356,4 +4385,51 @@ type TaskWakeWaitParams struct {
 func (q *Queries) TaskWakeWait(ctx context.Context, arg TaskWakeWaitParams) error {
 	_, err := q.db.Exec(ctx, taskWakeWait, arg.ID, arg.Reason)
 	return err
+}
+
+const tasksStuckOnFailedReview = `-- name: TasksStuckOnFailedReview :many
+SELECT t.id::text AS task_id, w.artifact_id::text AS artifact_id, w.review_head::text AS head, t.updated_at
+FROM task t
+JOIN task_delivery_result d ON d.task_id = t.id
+JOIN review_result_work w ON w.review_head = d.proof->>'headSha' AND w.verdict = 'fail' AND w.artifact_id IS NOT NULL
+JOIN execution e ON e.id = w.execution_id
+JOIN session s ON s.id = e.session_id AND (e.task_id = t.id OR s.task_id = t.id)
+WHERE t.state = 'waiting' AND t.wait_reason LIKE 'awaiting delivery proof%' AND t.tombstoned_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || t.id AND a.field = 'failed-review-fix'
+  AND a.value->>'head' = w.artifact_id)
+ORDER BY t.updated_at LIMIT $1::int
+`
+
+type TasksStuckOnFailedReviewRow struct {
+	TaskID     string
+	ArtifactID string
+	Head       string
+	UpdatedAt  time.Time
+}
+
+// Read-only: tasks waiting on delivery proof whose open draft's head has a Fail review and whose writer
+// has not been given a fix turn for that report. Oldest wait first; bounded by lim.
+func (q *Queries) TasksStuckOnFailedReview(ctx context.Context, lim int32) ([]TasksStuckOnFailedReviewRow, error) {
+	rows, err := q.db.Query(ctx, tasksStuckOnFailedReview, lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TasksStuckOnFailedReviewRow
+	for rows.Next() {
+		var i TasksStuckOnFailedReviewRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.ArtifactID,
+			&i.Head,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
