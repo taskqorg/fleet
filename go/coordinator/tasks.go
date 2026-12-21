@@ -1050,6 +1050,17 @@ func wakeTaskBlockerPM(q *Request, botID string, row db.Question) error {
 	return nil
 }
 
+// actingQuestionKinds are the kinds whose answer is applied by a handler (answerQuestion and its
+// task, stall, acceptance, rating and secret branches). A question whose answer does nothing is refused.
+var actingQuestionKinds = []string{"operator_decision", "agent_question", "acceptance", "rating", "secret"}
+
+func checkActingQuestionKind(kind string) error {
+	if !slices.Contains(actingQuestionKinds, kind) {
+		return fail(400, "A question kind needs an answer handler that acts: "+kind)
+	}
+	return nil
+}
+
 // askQuestionAs asks a; a task's question (but an acceptance) settles its task.
 func askQuestionAs(q *Request, a questionAsk) (string, error) {
 	if a.TaskID == "" && deref(a.ExecutionID) != "" {
@@ -1063,6 +1074,9 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 				a.ProjectID = deref(e.ProjectID)
 			}
 		}
+	}
+	if err := checkActingQuestionKind(a.Kind); err != nil {
+		return "", err
 	}
 	if strings.TrimSpace(a.Text) == "" {
 		return "", refuseEmptyQuestion(q, a.Kind, a.TaskID, a.ProjectID, deref(a.AskedBy))

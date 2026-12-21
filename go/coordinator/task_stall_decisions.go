@@ -54,7 +54,7 @@ func workStallRecovery(q *Request, include, exclude []string) ([]contract.WorkSt
 				continue
 			}
 			switch action {
-			case "retry", "diagnose", "cancel":
+			case "retry", "diagnose", "master", "cancel":
 				item.Choices = append(item.Choices, contract.WorkStallChoice{
 					Action: action, Answer: options[i],
 				})
@@ -186,7 +186,7 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 
 	recipient := *q
 	recipient.person = q.peopleSnapshot().person(owner)
-	t, d.Actions, err = eligibleWorkStallActions(&recipient, p, d, []string{"retry", "diagnose", "cancel"})
+	t, d.Actions, err = eligibleWorkStallActions(&recipient, p, d, []string{"retry", "diagnose", "master", "cancel"})
 	if err != nil {
 		return "", err
 	}
@@ -386,12 +386,23 @@ func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, act
 		if preview && (action == "diagnose" || action == "recheck") {
 			return checkStallDiagnosticPreview(q, p)
 		}
+		if preview && action == "master" {
+			id, err := q.db().TaskManagingBot(q.ctx(), t.ID)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && id == "" {
+				return fail(409, "The recovery action is unavailable")
+			}
+			return checkStallBotPreview(q, &id)
+		}
 		if action == "retry" {
 			defer q.startQuestionListGenericStall(questionListGenericStallRetry)()
 		}
 		_, _, _, err := checkWorkStallAction(q, p, t, *d.Key, action)
 		return err
 	})
+	if slices.Contains(eligible, "diagnose") {
+		// The master is the fallback for a stall nobody on duty can take now.
+		eligible = slices.DeleteFunc(eligible, func(a string) bool { return a == "master" })
+	}
 	return t, eligible, err
 }
 
@@ -413,9 +424,20 @@ func checkWorkStallAction(q *Request, p db.Problem, t db.Task, key workStallKey,
 		}
 	case "diagnose", "recheck":
 		bot, err := stallDiagnosticBot(q, p)
-		if err != nil || bot != nil {
-			return latest, "", bot, err
+		if err != nil || bot == nil {
+			break
 		}
+		// A paused or disabled duty bot would not admit the wake: the action is not offered.
+		if err := stallWakeAdmitted(bot); err != nil {
+			return latest, "", nil, err
+		}
+		return latest, "", bot, nil
+	case "master":
+		bot, err := stallMasterBot(q, t)
+		if err != nil || bot == nil {
+			break
+		}
+		return latest, "", bot, stallWakeAdmitted(bot)
 	}
 	return latest, "", nil, fail(409, "The recovery action is unavailable")
 }
@@ -533,11 +555,31 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 
 const stallDiagnosisInstructions = "Use problem_get to inspect retained evidence for this Problem, including task, execution and delivery evidence where applicable. Check uncertain effects before retrying. Use problem_recover to apply an eligible recovery action, including failing idle work with an evidence-based reason if no safe continuation or offer remains. If a prerequisite still prevents settlement, record it with problem_update. Use problem_escalate only for a product choice, an owner-only act or an authority decision."
 
+// stallMasterBot is the task's managing bot (MASTER), when it may act.
+func stallMasterBot(q *Request, t db.Task) (*botFull, error) {
+	if t.ID == "" {
+		return nil, nil
+	}
+	id, err := q.db().TaskManagingBot(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && id == "" {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return readStallDutyBot(q, id)
+}
+
 func checkStallDiagnosticPreview(q *Request, p db.Problem) error {
 	id, err := problemOwner(q, deref(p.ProjectID))
 	if err != nil {
 		return err
 	}
+	return checkStallBotPreview(q, id)
+}
+
+// checkStallBotPreview is the read-only twin of the bot checks: authority and wake admission.
+func checkStallBotPreview(q *Request, id *string) error {
 	if id == nil {
 		return fail(409, "The recovery action is unavailable")
 	}
@@ -548,7 +590,18 @@ func checkStallDiagnosticPreview(q *Request, p db.Problem) error {
 	if err != nil {
 		return err
 	}
+	if inputs.Paused {
+		return fail(409, "The recovery action is unavailable") // a paused bot would not admit the wake
+	}
 	return checkBotAuthority(q, inputs.Director, inputs.ProjectID, inputs.ProfileID)
+}
+
+// stallWakeAdmitted refuses (409) when a paused bot would not admit a problem wake now.
+func stallWakeAdmitted(bot *botFull) error {
+	if bot.Paused {
+		return fail(409, "The recovery action is unavailable")
+	}
+	return nil
 }
 
 func stallDiagnosticBot(q *Request, p db.Problem) (*botFull, error) {
@@ -659,6 +712,19 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 		}
 		if !admitted {
 			return fail(409, "The diagnosis could not be queued")
+		}
+		return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true, Phase: ptr("working")})
+	case "master":
+		input := fmt.Sprintf("%s asked you to investigate %s. %s", actor(q, "Fleet"), problemCode(p.Seq), stallDiagnosisInstructions)
+		_, _, admitted, err := admitBotWake(q, bot, botWakeReq{
+			Cause: "work-stall", DedupKey: "stall-master:" + row.ID, Text: input, Addressed: true,
+			SentBy: director(q), Source: "problem", Thread: problemSubject(p.ID),
+		})
+		if err != nil {
+			return err
+		}
+		if !admitted {
+			return fail(409, "The investigation could not be queued")
 		}
 		return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true, Phase: ptr("working")})
 	}
@@ -772,6 +838,8 @@ func init() {
 		"stall_do_retry":           {"run the worker again on this task.", "запустить исполнителя заново."},
 		"stall_do_diagnose":        {"ask the duty bot to find and fix the cause.", "дежурный бот найдёт и исправит причину."},
 		"stall_do_cancel":          {"stop and cancel the task.", "остановить и отменить задачу."},
+		"stall_master":             {"Master investigates", "Мастер разберётся"},
+		"stall_do_master":          {"send the stall to the task's master as an addressed item.", "мастер задачи получит остановку адресным сообщением."},
 		"stall_cancel":             {"Cancel task", "Отменить задачу"},
 	} {
 		telegramWords["en"][name], telegramWords["ru"][name] = words[0], words[1]
