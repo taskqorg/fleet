@@ -92,7 +92,7 @@ func settleHandoffExpiry(q *Request, s db.TaskStallSignalsRow, now time.Time) (b
 	if err := q.db().DispExecLock(q.ctx(), run.ID); err != nil {
 		return false, "", err
 	}
-	current, err := q.db().TaskStallSignals(q.ctx(), taskStallSignalParams(now, &s.TaskID))
+	current, err := workStallSignals(q, s.TaskID, now)
 	if err != nil {
 		return false, "", err
 	}

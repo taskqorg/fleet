@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
+
+	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -160,5 +163,78 @@ func TestWorkStallHoldFollowsPhysicalWriteAttempts(t *testing.T) {
 	}
 	if len(records) != len(want) || untagged != 1 {
 		t.Fatal("work-stall timing bypassed the existing long-hold threshold")
+	}
+}
+
+func TestWorkStallHoldCountsDecisionAndHandoffRechecks(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	taskID, _, runID, _ := seedPlacedRun(t, e, false, now.Add(-20*time.Minute))
+
+	var signal db.TaskStallSignalsRow
+	var key workStallKey
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		rows, err := workStallSignals(q, taskID, now)
+		if err != nil {
+			return err
+		}
+		if len(rows) != 1 || rows[0].StallKind != handoffStall || rows[0].ExecutionID != runID {
+			return errors.New("expected the fixture's original handoff signal")
+		}
+		signal = rows[0]
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		evidence := workStallEvidence{
+			TaskID: taskID, ExecutionID: runID, QuestionID: signal.QuestionID, Kind: signal.StallKind, Blocker: signal.Blocker,
+		}
+		key = evidence.stallKey(task, signal.Since.Time)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	previousThreshold, previousLog := globalHoldLogThreshold, logGlobalHold
+	globalHoldLogThreshold = 0
+	t.Cleanup(func() { globalHoldLogThreshold, logGlobalHold = previousThreshold, previousLog })
+	var records []workStallHold
+	logGlobalHold = func(ctx context.Context, _, _ string, _, _ time.Duration, _ error) {
+		if timing, ok := workStallHoldFrom(ctx); ok {
+			records = append(records, timing)
+		}
+	}
+
+	locks := []string{GLOBAL, DISPATCH}
+	advance := withWorkStallBranch(e.ctx, workStallAdvanceBranch)
+	if err := e.appStore.Write(advance, nil, locks, func(q *Request) error {
+		_, err := observeWorkStall(q, key, false)
+		return err
+	}); err != nil {
+		t.Fatalf("current decision premise was refused: %v", err)
+	}
+
+	// A stale placement signal is refused under the execution lock. Its recheck still contributes to timing.
+	signal.Since.Time = signal.Since.Time.Add(-time.Millisecond)
+	handoff := withWorkStallBranch(e.ctx, workStallSignalBranch)
+	if err := e.appStore.Write(handoff, nil, locks, func(q *Request) error {
+		_, _, err := settleHandoffExpiry(q, signal, now)
+		if !errors.Is(err, errHandoffPlacementChanged) {
+			return fmt.Errorf("stale handoff: got %v, want placement changed", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(records) != 2 {
+		t.Fatalf("recorded %d tagged holds, want 2", len(records))
+	}
+	for i, branch := range []workStallBranch{workStallAdvanceBranch, workStallSignalBranch} {
+		h := records[i]
+		if !h.complete || h.branch != branch || h.signalReads != 1 || h.signalRead <= 0 {
+			t.Errorf("%s recheck timing = %+v, want one addressed signal read", branch, h)
+		}
 	}
 }
