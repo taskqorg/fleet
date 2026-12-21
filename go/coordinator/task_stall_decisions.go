@@ -382,7 +382,7 @@ func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, act
 	}
 	_, registered := txLockStates.Load(q.tx)
 	preview := registered && !txWrites(q.tx)
-	eligible, err := checkedRecoveryControls(actions, func(action string) error {
+	check := func(action string) error {
 		if preview && (action == "diagnose" || action == "recheck") {
 			return checkStallDiagnosticPreview(q, p)
 		}
@@ -405,7 +405,11 @@ func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, act
 		}
 		_, _, _, err := checkWorkStallAction(q, p, t, *d.Key, action)
 		return err
-	})
+	}
+	eligible, err := checkedRecoveryControls(actions, check)
+	if err == nil && len(eligible) == 0 && slices.Contains(actions, "cancel") && check("cancel") == nil {
+		eligible = []string{"cancel"} // Cancel stays when it is the only eligible choice
+	}
 	if slices.Contains(eligible, "diagnose") {
 		// The master is the fallback for a stall nobody on duty can take now.
 		eligible = slices.DeleteFunc(eligible, func(a string) bool { return a == "master" })
