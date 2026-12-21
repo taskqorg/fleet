@@ -319,6 +319,7 @@ func (e *executor) sweepLocal(roots []string, tmp bool, diagnostic *inventoryDia
 		return quarantineSweepDir(path, st, gone)
 	})
 	c.add(e.sweepLegacyGoCaches(roots))
+	c.add(e.sweepAccountGoCaches(accountHomes()))
 	c.add(trimSharedGoCaches(e.root, time.Duration(setting("FLEET_GO_CACHE_TRIM_AGE_HOURS", 24))*time.Hour, now))
 	c.add(e.sweepWorktreeRegistrations(roots))
 	if tmp {
@@ -360,6 +361,55 @@ func (e *executor) sweepLegacyGoCaches(roots []string) cleanupLedger {
 				}
 				e.cleanupMu.Unlock()
 			}
+		}
+	}
+	return c
+}
+
+// legacyAccountGoCache: where a Go build without GOCACHE wrote under an account home.
+func legacyAccountGoCache(home string) string { return filepath.Join(home, ".cache", "go-build") }
+
+// accountHomes: the home of every named host account; unknown (no registry) is none.
+func accountHomes() []string {
+	reg, err := readRegistry()
+	if err != nil {
+		return nil
+	}
+	var homes []string
+	for _, x := range reg {
+		if filepath.IsAbs(x.Home) {
+			homes = append(homes, x.Home)
+		}
+	}
+	return homes
+}
+
+// accountGoCacheBytes: size of the legacy Go caches under the account homes, by owner of the home.
+func accountGoCacheBytes(homes []string) float64 {
+	var n int64
+	for _, h := range homes {
+		if c := legacyAccountGoCache(h); realDirectory(c) {
+			n += treeSize(c)
+		}
+	}
+	return float64(n)
+}
+
+// sweepAccountGoCaches removes the legacy ~/.cache/go-build of each account home: runs now use the per-project cache,
+// so it is disposable (a build still using it only rebuilds).
+func (e *executor) sweepAccountGoCaches(homes []string) cleanupLedger {
+	var c cleanupLedger
+	e.cleanupMu.Lock()
+	defer e.cleanupMu.Unlock()
+	for _, h := range homes {
+		cache := legacyAccountGoCache(h)
+		if !realDirectory(cache) {
+			continue
+		}
+		if err := c.removeDir(cache); err != nil {
+			_, span := obs.Start(e.baseCtx(), "host.cleanup", obs.KindCheck)
+			span.Set("fleet.cleanup.trigger", "account-go-cache")
+			span.End(fmt.Errorf("account Go cache removal failed"))
 		}
 	}
 	return c

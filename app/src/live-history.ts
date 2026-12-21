@@ -35,3 +35,8 @@ export function currentLiveDisk(now: number, ...samples: (DiskSample | undefined
   const paired = fresh.find(s => typeof s.total === 'number' && Number.isFinite(s.total) && s.total > 0 && s.total >= s.free);
   return paired ? {free: paired.free, total: paired.total!} : {free: fresh[0]?.free};
 }
+
+/** Mirrors contract.HostDiskLow (go/contract/contract.go): the floor below which placement refuses the host. */
+export function hostDiskLow(free?: number, total?: number): boolean {
+  return free != null && total != null && free >= 0 && total > 0 && free <= total && (free < 30_000_000_000 || free < 0.05 * total);
+}

@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
-import { currentLiveDisk } from '../live-history.ts';
+import { currentLiveDisk, hostDiskLow } from '../live-history.ts';
 import type { HostRow, LiveHostBucket, LiveHostHistoryReply } from '../../../contracts/generated/ops.ts';
 import {
   Button, HarnessMark, LiveHistoryPlot, bytes, clock, harnesses, type Harness,
@@ -36,6 +36,11 @@ function intake(host: HostRow | undefined, online: boolean) {
   if (!host.intake || !host.executes) return { text: 'Intake unavailable', tone: 'neutral' };
   if (host.intake === 'out') return { text: 'Paused', tone: 'attention' };
   if (host.intake === 'spare') return { text: 'Reserve', tone: 'neutral' };
+  const load = host.load, inventory = host.disk;
+  const disk = currentLiveDisk(Date.now(),
+    load && {at: load.diskSampleAt ?? load.at, free: load.diskFree, total: load.diskTotal},
+    inventory && {at: inventory.at, free: inventory.disk.free, total: inventory.disk.total});
+  if (hostDiskLow(disk.free, disk.total)) return { text: 'Refused: low disk', tone: 'danger' };
   if (host.slotLimit == null) return { text: 'Capacity unavailable', tone: 'neutral' };
   if (host.running >= host.slotLimit) return { text: 'Full', tone: 'attention' };
   if (host.concurrencyCap != null) return { text: `Limit ${host.concurrencyCap}`, tone: 'neutral' };

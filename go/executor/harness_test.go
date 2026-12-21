@@ -634,7 +634,7 @@ func TestCodexGoCacheLaunch(t *testing.T) {
 	cache := filepath.Join(dir, "go-cache", hex.EncodeToString(sum[:]))
 	cmd := newCmd("/bin/echo", dir)
 	readOnly := M{"readOnly": true}
-	if _, err := codexLaunchProfile(cmd, dir, project, readOnly, nil); err != nil || len(cmd.Env) != 0 {
+	if _, err := goCacheLaunchProfile(cmd, dir, project, readOnly, nil); err != nil || len(cmd.Env) != 0 {
 		t.Fatalf("read-only launch changed the environment: %v, %v", cmd.Env, err)
 	}
 	if _, err := os.Lstat(cache); !errors.Is(err, os.ErrNotExist) {
@@ -647,7 +647,7 @@ func TestCodexGoCacheLaunch(t *testing.T) {
 			gitRoots = []any{filepath.Join(dir, "project.git")}
 		}
 		input := M{"gitNetwork": gitNetwork}
-		profile, err := codexLaunchProfile(cmd, dir, project, input, gitRoots)
+		profile, err := goCacheLaunchProfile(cmd, dir, project, input, gitRoots)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -670,11 +670,11 @@ func TestCodexGoCacheLaunch(t *testing.T) {
 		eq(t, jAt(s.turnRequest(), "params", "sandboxPolicy"), enc(policy))
 	}
 	second := newCmd("/bin/echo", t.TempDir())
-	own, err := codexLaunchProfile(second, dir, project, M{}, nil)
+	own, err := goCacheLaunchProfile(second, dir, project, M{}, nil)
 	if err != nil || !slices.Contains(jArr(own, "writableRoots"), any(cache)) {
 		t.Fatalf("another session of the same project did not reuse the cache: %v", err)
 	}
-	other, err := codexLaunchProfile(second, dir, "other-project", M{}, nil)
+	other, err := goCacheLaunchProfile(second, dir, "other-project", M{}, nil)
 	if err != nil || slices.Contains(jArr(other, "writableRoots"), any(cache)) {
 		t.Fatalf("another project reused the first project's cache: %v", err)
 	}
@@ -685,8 +685,32 @@ func TestCodexGoCacheLaunch(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), cache); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := codexLaunchProfile(newCmd("/bin/echo", dir), dir, project, M{}, nil); err == nil {
+	if _, err := goCacheLaunchProfile(newCmd("/bin/echo", dir), dir, project, M{}, nil); err == nil {
 		t.Fatal("accepted a cache symlink as a writable root")
+	}
+}
+
+// Requirement: T-FLT-1232 Claude and antigravity runs share the per-project Go cache.
+// Risk: they fall back to $HOME/.cache/go-build in the account home.
+func TestClaudeGoCacheLaunch(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("p"))
+	cache := filepath.Join(dir, "go-cache", hex.EncodeToString(sum[:]))
+	cmd := newCmd("/bin/echo", dir)
+	profile, err := goCacheLaunchProfile(cmd, dir, "p", M{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range []string{"GOCACHE=" + filepath.Join(cache, "build"), "GOMODCACHE=" + filepath.Join(cache, "modules"), "GOPATH=" + filepath.Join(cache, "path")} {
+		if !slices.Contains(cmd.Env, kv) {
+			t.Fatalf("missing %q", kv)
+		}
+	}
+	if !slices.Contains(jArr(profile, "writableRoots"), any(cache)) {
+		t.Fatal("cache not writable")
 	}
 }
 

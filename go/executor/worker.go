@@ -544,12 +544,10 @@ func runWorker(args []string) error {
 		}
 		h.WireMCP(cmd, spec.Profile, servers, spec.Extra)
 		pp := spec.Profile
-		if spec.Harness == "codex" {
-			pp, err = codexLaunchProfile(cmd, spec.DataDir, spec.ProjectID, spec.Profile, spec.GitRoots)
-			if err != nil {
-				sendReply(workerStartReply{Ok: false, FailReason: "Codex Go cache: " + err.Error()})
-				return err
-			}
+		pp, err = goCacheLaunchProfile(cmd, spec.DataDir, spec.ProjectID, spec.Profile, spec.GitRoots)
+		if err != nil {
+			sendReply(workerStartReply{Ok: false, FailReason: "Go cache: " + err.Error()})
+			return err
 		}
 		cmd, sess = h.Protocol(cmd, spec.Root, spec.Native, pp, servers)
 		if cs, ok := sess.(*codexSession); ok {

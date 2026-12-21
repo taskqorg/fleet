@@ -226,3 +226,27 @@ func TestTrimSharedGoCaches(t *testing.T) {
 		}
 	}
 }
+
+// Requirement: T-FLT-1232 the legacy account-home Go cache is swept and counted.
+// Risk: a Claude account home keeps filling the disk (121 GB on 2026-12-21) unseen.
+func TestAccountGoCacheSweepAndCount(t *testing.T) {
+	home := t.TempDir()
+	cache := filepath.Join(home, ".cache", "go-build", "ab")
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(cache, "x-a"), []byte("12345678"), 0o600)
+	if got := accountGoCacheBytes([]string{home, t.TempDir()}); got != 8 {
+		t.Fatalf("counted %v bytes, want 8", got)
+	}
+	e := &executor{}
+	if c := e.sweepAccountGoCaches([]string{home}); c.bytes != 8 {
+		t.Fatalf("swept %d bytes, want 8", c.bytes)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".cache", "go-build")); !os.IsNotExist(err) {
+		t.Fatalf("legacy cache remains: %v", err)
+	}
+	if got := accountGoCacheBytes([]string{home}); got != 0 {
+		t.Fatalf("counted %v after sweep", got)
+	}
+}

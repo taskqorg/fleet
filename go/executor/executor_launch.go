@@ -913,8 +913,8 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	return e.receiptWithSpawn(c, "started", native, l.nativeSpawn)
 }
 
-// codexLaunchProfile gives writable Codex turns the host project cache.
-func codexLaunchProfile(cmd *exec.Cmd, root, project string, p M, gitRoots []any) (M, error) {
+// goCacheLaunchProfile gives writable turns of every harness the host project cache.
+func goCacheLaunchProfile(cmd *exec.Cmd, root, project string, p M, gitRoots []any) (M, error) {
 	if jIsTrue(p, "readOnly") {
 		return p, nil
 	}
@@ -948,6 +948,9 @@ func codexLaunchProfile(cmd *exec.Cmd, root, project string, p M, gitRoots []any
 		}
 	}
 	profile := maps.Clone(p)
+	if profile == nil {
+		profile = M{}
+	}
 	profile["writableRoots"] = append([]any{cache}, gitRoots...)
 	return profile, nil
 }

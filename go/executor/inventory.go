@@ -181,6 +181,7 @@ func measureData(d *contract.HostDisk, root string, tmpOwned bool) {
 	} else if _, err := os.Lstat(cache); os.IsNotExist(err) {
 		d.ProjectGoCache = f(0)
 	}
+	d.AccountGoCache = new(accountGoCacheBytes(accountHomes()))
 	d.Candidates = f(treeSize(filepath.Join(root, "candidates")))
 	d.Spool = f(treeSize(filepath.Join(root, "spool")) + treeSize(filepath.Join(root, "spans")))
 	var journal int64

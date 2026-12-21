@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { currentLiveDisk, liveBuckets } from '../../app/src/live-history.ts';
+import { currentLiveDisk, hostDiskLow, liveBuckets } from '../../app/src/live-history.ts';
 
 test('live history distinguishes empty, missing, truncated and measured-zero buckets', () => {
   const timestamp = (x: {at: number}) => x.at;
@@ -31,4 +31,11 @@ test('disk Now uses the newest fresh pair and never combines sources', () => {
     {label: 'no samples', read: [], want: {free: undefined}},
   ];
   for (const row of cases) assert.deepEqual(currentLiveDisk(300_000, ...row.read), row.want, row.label);
+});
+
+test('hostDiskLow mirrors the placement floor', () => {
+  assert.equal(hostDiskLow(92e9, 2e12), true); // 4.6% free
+  assert.equal(hostDiskLow(29e9, 100e9), true);
+  assert.equal(hostDiskLow(500e9, 2e12), false);
+  assert.equal(hostDiskLow(undefined, 2e12), false);
 });
