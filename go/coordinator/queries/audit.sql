@@ -52,14 +52,17 @@ ORDER BY seq DESC;
 
 -- name: AuditFleetRepublishOwned :one
 -- Bind an existing App publication to the same task, repository, branch and PR.
+-- A status read by the task's own execution binds the same way when the publish_draft receipt was lost:
+-- status is bound to the caller's own branch, and the branch must be a fleet/ branch.
 SELECT EXISTS (
  SELECT 1 FROM audit_log a
  JOIN execution e ON e.id = coalesce(a.value->>'sourceExecutionId', a.value->>'executionId')
  WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
-   AND a.field = 'publish_draft' AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
+   AND a.field IN ('publish_draft', 'status') AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
    AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
    AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = @number::text
-   AND a.value->>'branch' = @branch::text AND e.project_id = 'fleet' AND e.task_id = @task_id::text
+   AND a.value->>'branch' = @branch::text AND @branch::text LIKE 'fleet/%'
+   AND e.project_id = 'fleet' AND e.task_id = @task_id::text
 );
 
 -- name: AuditDraftHeadAuthorized :one

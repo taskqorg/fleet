@@ -199,10 +199,11 @@ SELECT EXISTS (
  SELECT 1 FROM audit_log a
  JOIN execution e ON e.id = coalesce(a.value->>'sourceExecutionId', a.value->>'executionId')
  WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
-   AND a.field = 'publish_draft' AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
+   AND a.field IN ('publish_draft', 'status') AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
    AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
    AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = $1::text
-   AND a.value->>'branch' = $2::text AND e.project_id = 'fleet' AND e.task_id = $3::text
+   AND a.value->>'branch' = $2::text AND $2::text LIKE 'fleet/%'
+   AND e.project_id = 'fleet' AND e.task_id = $3::text
 )
 `
 

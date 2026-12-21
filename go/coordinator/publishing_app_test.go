@@ -331,7 +331,7 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	// A head pushed by someone else has provider status receipts at most, never an authorization, and is refused.
 	foreignHead := strings.Repeat("e", 40)
 	write(func(q *Request) error {
-		return audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
+		return audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
 			ExecutionId: &source, SourceExecutionId: &source, ProjectId: ptr("fleet"), Provider: "github",
 			Host: projectpublisher.Host, Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
 			State: "OPEN", IsDraft: true, HeadSha: foreignHead,
@@ -1989,5 +1989,72 @@ func TestPublishingTimedReplayPreservesStageSince(t *testing.T) {
 	pubMu.Unlock()
 	if initial != observed.Format(time.RFC3339) || replay != initial || restored != initial {
 		t.Fatalf("since changed: initial=%s replay=%s restored=%s", initial, replay, restored)
+	}
+}
+
+// Requirement: T-FLT-1211 — rebase recovery accepts a task's own PR when only status reads of its own executions record it, and refuses a foreign PR or branch.
+// Risk: a lost publish_draft receipt strands the task's own PR (P-4150), or the widened proof binds a PR another task published.
+func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	q := &Request{app: env.app, host: &authHost{HostID: projectpublisher.Executor, Holder: testOwnerEmail},
+		person: env.app.peopleSnapshot().person(testOwnerEmail)}
+	now := time.Now()
+	var project projectWriteResult
+	env.opInto(t, "project_create", doc{"requestId": "owned-project", "id": "fleet", "content": doc{
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
+			"execution":   doc{"forge": true, "profiles": []string{"coding-worker"}},
+			"repos":       []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
+			"integration": doc{"mode": "pr", "autoMerge": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented fixture."}},
+	}}, env.ownerHeaders(), &project)
+	var t1, t2 contract.TaskDetail
+	env.opInto(t, "task_create", doc{"title": "Own invented task", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &t1)
+	env.opInto(t, "task_create", doc{"title": "Other invented task", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &t2)
+	own, other := t1.Id, t2.Id
+	ownExec, otherExec := newID(), newID()
+	branch, foreignBranch := "fleet/"+newID(), "fleet/"+newID()
+	err := env.app.store.Write(env.ctx, q, []string{GLOBAL}, func(q *Request) error {
+		for _, e := range []struct{ id, task string }{{ownExec, own}, {otherExec, other}} {
+			sid := newID()
+			if err := sessionPut(q, &agentSession{ID: sid, ProjectID: "fleet", TaskID: e.task, Access: "write", Branch: ptr(true),
+				DirectedBy: testOwnerEmail}); err != nil {
+				return err
+			}
+			if err := executionWrite(q, &agentExecution{ID: e.id, SessionID: sid, ProjectID: "fleet", TaskID: e.task,
+				State: "running", CreatedAt: now.UnixMilli(), DirectedBy: testOwnerEmail}); err != nil {
+				return err
+			}
+		}
+		rec := func(exec, br string, n int64) error {
+			return audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
+				ExecutionId: &exec, SourceExecutionId: &exec, ProjectId: ptr("fleet"), Provider: "github", Host: projectpublisher.Host,
+				Branch: br, BaseBranch: ptr("main"), Number: n, State: "OPEN",
+			}, auditExtra{ProjectID: ptr("fleet")})
+		}
+		if err := rec(ownExec, branch, 2310); err != nil {
+			return err
+		}
+		if err := rec(otherExec, foreignBranch, 2311); err != nil {
+			return err
+		}
+		for _, c := range []struct {
+			name, task, branch, number string
+			want                       bool
+		}{
+			{"own PR with status receipt only", own, branch, "2310", true},
+			{"other task, same PR", other, branch, "2310", false},
+			{"own task, foreign PR number", own, foreignBranch, "2311", false},
+			{"own task, wrong number for branch", own, branch, "2311", false},
+			{"non-fleet branch", own, "main", "2310", false},
+		} {
+			got, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{TaskID: c.task, Branch: c.branch, Number: c.number})
+			if err != nil || got != c.want {
+				return fmt.Errorf("%s: owned=%v err=%v, want %v", c.name, got, err, c.want)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
