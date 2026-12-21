@@ -404,6 +404,9 @@ func externalEarlyRefusal(q *Request, t db.Task, pr *deliveryMergedPR, external 
 		case errors.Is(err, pgx.ErrNoRows), err == nil && deref(proof.ProjectID) != deref(t.ProjectID):
 			// No retained delivery to read: the other links are still named, next to this gap.
 			missingProof = "delivery: the task has no retained delivery proof"
+			if check, _ := taskLiveCheck(t); check != "" {
+				missingProof += "; live check: the required check has no delivery to be verified on"
+			}
 			pr = &deliveryMergedPR{}
 		case err != nil:
 			return err
@@ -422,8 +425,8 @@ func externalEarlyRefusal(q *Request, t db.Task, pr *deliveryMergedPR, external 
 		publisher, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &p.SourceExecutionID})
 		if err == nil && publisher.SessionID != nil {
 			_, err = q.db().TaskPausedIndependentReview(q.ctx(), db.TaskPausedIndependentReviewParams{
-				ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: p.Host,
-				Branch: pr.Branch, HeadSha: p.HeadSha, SessionID: *publisher.SessionID,
+				ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: p.Repo, Host: p.Host,
+				Branch: p.Branch, HeadSha: p.HeadSha, SessionID: *publisher.SessionID,
 			})
 			reviewFound = err == nil
 		}

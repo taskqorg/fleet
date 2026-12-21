@@ -393,9 +393,9 @@ func githubPatchID(compareJSON, diffReply []byte) (string, bool) {
 			b.WriteString(line)
 			b.WriteByte('\n')
 		}
-		// ponytail: a section with no hunk (pure rename or copy, mode-only change, empty file) cannot be told from a binary
-		// file, which git prints the same way; it refuses and a person accepts. Upgrade path: a binary marker from the forge.
-		if !inHunks || moved && (!whole || inHunks) || added != *f.Additions || removed != *f.Deletions {
+		// A section with no hunk (a pure rename or copy, a mode-only change, an empty file) changes no content: its headers
+		// are in the patch id, and a binary file prints the same way. Any content change of a binary file carries its marker.
+		if moved && (!whole || inHunks) || added != *f.Additions || removed != *f.Deletions {
 			return "", false // a rename or copy that also changed content, or a diff that disagrees with the compare
 		}
 	}

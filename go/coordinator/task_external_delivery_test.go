@@ -142,9 +142,9 @@ func TestGitHubPatchID(t *testing.T) {
 	}
 	id := func(files ...ghFile) (string, bool) { return githubPatchID(ghRange(files...)) }
 	pureRename := ghFile{from: "b.go", to: "c.go", header: []string{"similarity index 100%", "rename from b.go", "rename to c.go"}}
-	// A headers-only section cannot be told from a byte-identical binary file: it refuses (review F3).
-	if _, ok := id(edit("@@ -1 +1 @@\n-a\n+b"), pureRename); ok {
-		t.Error("pure rename counted")
+	// A headers-only section changes no content: a pure rename is a whole diff (review F6).
+	if _, ok := id(edit("@@ -1 +1 @@\n-a\n+b"), pureRename); !ok {
+		t.Error("pure rename refused")
 	}
 	// The same edit under another file mode is another change (review F2).
 	exec := edit("@@ -1,3 +1,3 @@\n ctx\n-old\n+new")
