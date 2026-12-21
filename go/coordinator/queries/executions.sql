@@ -310,13 +310,22 @@ SELECT EXISTS (
 -- as superseded before any handout (never started, confirmed, every start command unhanded, or unplaced - no host, only unhanded stop commands; missing
 -- command history is not provable); with with_released it still counts, as for an automatic admission (task-lifecycle.md#run-budget).
 -- Each branch of runs uses its own index (task_id, review_task_id, pipelineRunId; execution_data).
+-- Share visible string replacement keys across release checks in this count. The producer is read only when
+-- the command history could release a slot. Pending rejection has its own live-only replacement rule.
 WITH runs AS (
   SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
   UNION
   SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
   UNION
   SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
+    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
+),
+visible_replacement_keys AS MATERIALIZED (
+  SELECT CASE WHEN jsonb_typeof(r.data->'hostFaultOf') = 'string' THEN r.data->>'hostFaultOf' END AS host_fault_of,
+         CASE WHEN jsonb_typeof(r.data->'nativeResumeOf') = 'string' THEN r.data->>'nativeResumeOf' END AS native_resume_of
+  FROM execution r
+  WHERE jsonb_typeof(r.data->'hostFaultOf') = 'string' OR jsonb_typeof(r.data->'nativeResumeOf') = 'string'
+)
 SELECT count(*)::bigint
 FROM runs JOIN LATERAL (SELECT * FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
 WHERE e.kind = 'agent_run'
@@ -337,7 +346,7 @@ WHERE e.kind = 'agent_run'
       OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
        AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
          AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-    THEN NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+    THEN NOT EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
     ELSE false END))
   AND (CASE WHEN NOT (e.data ? 'nativeLaunchRejected') THEN true
     WHEN @with_pending_rejected::boolean
