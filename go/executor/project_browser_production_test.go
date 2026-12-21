@@ -359,6 +359,38 @@ func TestProjectBrowserManagedSiteProbe(t *testing.T) {
 			t.Fatalf("probe result %q, want %q", got, tc.want)
 		}
 	}
+	t.Run("only successfully loaded target pages are reported", func(t *testing.T) {
+		marker := filepath.Join(d, "calls")
+		cfg["checkGeneration"] = true
+		cfg["generationCheckMs"] = 60000
+		cfg["callMarker"] = marker
+		defer delete(cfg, "callMarker")
+		pipe, err := browserPipe(access)
+		noErr(t, err)
+		defer pipe.Close()
+		cmd := browserCommand(cfg, d, false)
+		cmd.Env = append(cmd.Env, "FLEET_MCP_OWNER="+filepath.Join(d, "owner.sock"))
+		cmd.ExtraFiles = []*os.File{pipe}
+		requests := []string{}
+		for i, url := range []string{damBrowserOrigin + "/admin/orders", damBrowserOrigin + "/missing",
+			damBrowserOrigin + "/broken", damBrowserOrigin + "/admin/orders"} {
+			requests = append(requests, enc(M{"id": i + 1, "method": "tools/call",
+				"params": M{"name": "navigate", "arguments": M{"url": url}}}))
+		}
+		cmd.Stdin = strings.NewReader(strings.Join(requests, "\n"))
+		out, err := cmd.CombinedOutput()
+		noErr(t, err)
+		if replies := strings.Split(strings.TrimSpace(string(out)), "\n"); len(replies) != 4 {
+			t.Fatalf("replies = %d: %s", len(replies), out)
+		}
+		calls, err := os.ReadFile(marker)
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if string(calls) != "/admin/orders\n" {
+			t.Fatalf("reported pages = %q, want only the 200 page once", calls)
+		}
+	})
 	t.Run("preview survives revoked production authority", func(t *testing.T) {
 		const preview = "http://127.0.0.1:4173"
 		cfg["checkGeneration"] = true
@@ -715,12 +747,19 @@ const expected = legacy
 let socket;
 let pageURL = origin + '/';
 let generationChecks = 0;
-if (cfg.revokeAfterProductionNavigation) {
+if (cfg.revokeAfterProductionNavigation || cfg.callMarker) {
   require('node:net').createConnection = () => {
     const connection = new EventEmitter();
     connection.setTimeout = () => {};
-    connection.write = () => {
-      connection.emit('data', JSON.stringify({registered: ++generationChecks <= 3}));
+    connection.write = line => {
+      const message = JSON.parse(line);
+      if (message.action === 'browser-call') {
+        // The owner records the loaded page; it is not a generation check.
+        if (cfg.callMarker) fs.appendFileSync(cfg.callMarker, message.path+'\n');
+        connection.emit('data', JSON.stringify({recorded: true}));
+      } else {
+        connection.emit('data', JSON.stringify({registered: !cfg.revokeAfterProductionNavigation || ++generationChecks <= 3}));
+      }
       connection.emit('close');
     };
     queueMicrotask(() => connection.emit('connect'));
@@ -854,6 +893,12 @@ const page = {
       fs.appendFileSync(cfg.navigationMarker, url+'\n');
       pageURL = url;
       return;
+    }
+    if (cfg.callMarker) {
+      await authenticated(url);
+      pageURL = url;
+      const status = url.endsWith('/missing') ? 404 : url.endsWith('/broken') ? 500 : 200;
+      return {ok: () => status < 300, status: () => status};
     }
     if (cfg.revokeAfterProductionNavigation) {
       pageURL = url;

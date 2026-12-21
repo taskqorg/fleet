@@ -66,7 +66,7 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 	request := ownerRequestOf(raw)
 	action := request.Action
 	executable := exe()
-	if action == "browser-generation" && o.browser != nil {
+	if (action == "browser-generation" || action == "browser-call") && o.browser != nil {
 		executable = o.browser.Node
 	}
 	peerID, err := o.allowedPeer(pid, executable)
@@ -108,7 +108,7 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 	if gen == nil {
 		return nil, false, nil, errors.New("MCP generation is stale or unknown")
 	}
-	if action == "browser-authority" || action == "browser-generation" || action == "browser-scene" {
+	if action == "browser-authority" || action == "browser-generation" || action == "browser-scene" || action == "browser-call" {
 		id, err := identity(gen.guardian)
 		target := gen.targets["fleet-browser-chromium"]
 		if o.browser == nil || err != nil || id != gen.guardianID || !descendant(pid, gen.guardian) ||
@@ -121,6 +121,15 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 			}
 			reply, err := o.browser.Scene.read(request.Scene, request.HTMLSHA)
 			return reply, false, nil, err
+		}
+		if action == "browser-call" {
+			if o.browser.Fence == nil || !o.browser.Fence.current() {
+				return nil, false, nil, errors.New("production browser authority changed")
+			}
+			if o.onBrowserCall == nil || !o.onBrowserCall(request.Path) {
+				return M{"recorded": false}, false, nil, nil
+			}
+			return M{"recorded": true}, false, nil, nil
 		}
 		if action == "browser-generation" {
 			if o.browser.Fence == nil || !o.browser.Fence.current() {

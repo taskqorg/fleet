@@ -494,6 +494,58 @@ func (q *Queries) ExecutionSessionHasOtherRun(ctx context.Context, arg Execution
 	return exists, err
 }
 
+const executionSiteProof = `-- name: ExecutionSiteProof :one
+SELECT coalesce(data->'siteProof', '{}')::jsonb AS site_proof FROM execution WHERE id = $1
+`
+
+// The browser-session observations ExecutionSiteProofRetain kept on the run, by target.
+func (q *Queries) ExecutionSiteProof(ctx context.Context, executionID string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, executionSiteProof, executionID)
+	var site_proof []byte
+	err := row.Scan(&site_proof)
+	return site_proof, err
+}
+
+const executionSiteProofRetain = `-- name: ExecutionSiteProofRetain :exec
+UPDATE execution SET data = jsonb_set(coalesce(data, '{}'), '{siteProof}',
+  coalesce(data->'siteProof', '{}') || jsonb_build_object($1::text,
+    $2::jsonb || jsonb_build_object('verifiedPaths',
+      CASE WHEN (data->'siteProof'->($1::text)->>'generation') = $3::text THEN
+        (SELECT coalesce(jsonb_agg(p ORDER BY first), '[]') FROM (SELECT p, min(o) AS first FROM (
+          SELECT a.p, a.o FROM jsonb_array_elements_text(data->'siteProof'->($1::text)->'verifiedPaths') WITH ORDINALITY AS a(p, o)
+          UNION ALL SELECT b.p, 1000 + b.o FROM jsonb_array_elements_text($2::jsonb->'verifiedPaths') WITH ORDINALITY AS b(p, o)
+        ) all_paths GROUP BY p ORDER BY first LIMIT 64) kept)
+      ELSE $2::jsonb->'verifiedPaths' END)))
+WHERE id = $4 AND project_id = $5 AND host_id = $6
+  AND ((data->'siteProof'->($1::text)->>'generation') IS DISTINCT FROM $3::text OR (
+    NOT ((data->'siteProof'->($1::text)->'verifiedPaths') @> ($2::jsonb->'verifiedPaths'))
+    AND coalesce(jsonb_array_length(data->'siteProof'->($1::text)->'verifiedPaths'), 0) < 64))
+`
+
+type ExecutionSiteProofRetainParams struct {
+	TargetID    string
+	Observation []byte
+	Generation  string
+	ExecutionID string
+	ProjectID   *string
+	HostID      *string
+}
+
+// Keeps a run's verified browser-session observation on the run (data.siteProof by target). Same grant generation:
+// the union of the retained and reported pages (first seen first, at most 64); a new generation replaces them. Only
+// the host running the execution writes it, and a report that adds no page (or meets a full list) writes nothing.
+func (q *Queries) ExecutionSiteProofRetain(ctx context.Context, arg ExecutionSiteProofRetainParams) error {
+	_, err := q.db.Exec(ctx, executionSiteProofRetain,
+		arg.TargetID,
+		arg.Observation,
+		arg.Generation,
+		arg.ExecutionID,
+		arg.ProjectID,
+		arg.HostID,
+	)
+	return err
+}
+
 const executionStateOf = `-- name: ExecutionStateOf :one
 SELECT coalesce(e.state::text,'')::text AS state, coalesce(e.observation::text,'')::text AS observation
 FROM (VALUES (1)) AS single(n) LEFT JOIN execution e ON e.id=$1

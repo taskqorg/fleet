@@ -507,6 +507,9 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 	if err != nil || !canAutoAcceptNonPRBotResult(t, run, bot, deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept) {
 		return false, err
 	}
+	if missing, err := taskSiteProofMissing(q, t, run.ID); err != nil || missing {
+		return false, err
+	}
 	var legacy []string
 	for _, offer := range open {
 		var data questionData
@@ -2371,8 +2374,13 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 	if _, err := settleTask(q, taskID, ""); err != nil {
 		return false, err
 	}
+	// A site check without browser-session proof goes to a person here, before offers are withdrawn.
+	proofMissing, err := taskSiteProofMissing(q, t, selected.id)
+	if err != nil {
+		return false, err
+	}
 	req, policyErr := taskAcceptancePolicy(t)
-	if !earlier && !selected.requireHuman && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
+	if !earlier && !selected.requireHuman && !proofMissing && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
 		designImpactOf(t.CompletionRequirements) != "visual" && (req.AutoAccept == nil || *req.AutoAccept) {
 		open, err := q.db().TaskOpenAcceptances(q.ctx(), &taskID)
 		if err != nil {

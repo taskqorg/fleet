@@ -1924,6 +1924,11 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 						return err
 					}
 				}
+				if siteAccessSupported {
+					if err := retainSiteProof(wq, host, row.BrowserTargets); err != nil {
+						return err
+					}
+				}
 				probe := row.AntigravitySandboxProbe
 				switch {
 				case probe == nil:

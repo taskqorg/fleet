@@ -354,6 +354,14 @@ func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, ch
 	if err != nil {
 		return false, err
 	}
+	if plan.autoAccept {
+		// A site check without browser-session proof is not accepted automatically: ordinary reconciliation asks a person.
+		missing, err := taskSiteProofMissing(q, t, plan.result.id)
+		if err != nil {
+			return false, err
+		}
+		plan.autoAccept = !missing
+	}
 	native, _ := deliveryCheckInstallation(pr)
 	if !native || !plan.autoAccept {
 		if plan.gap != contract.LiveCheckGapMissingFixture {

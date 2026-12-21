@@ -124,7 +124,7 @@
       }
     },
     "BrowserTargetRef": {"type": "object", "properties": {"projectId": {"type": "string"}, "targetId": {"type": "string"}}, "required": ["projectId", "targetId"], "additionalProperties": false},
-    "BrowserTargetObservation": {"type": "object", "properties": {"projectId": {"type": "string"}, "targetId": {"type": "string"}, "generation": {"type": "string"}, "startedAt": {"type": "integer"}, "checkedAt": {"type": "integer"}, "reasonCode": {"type": "string"}, "executionId": {"type": "string"}}, "required": ["projectId", "targetId", "generation", "startedAt", "checkedAt", "reasonCode"], "additionalProperties": false},
+    "BrowserTargetObservation": {"type": "object", "properties": {"projectId": {"type": "string"}, "targetId": {"type": "string"}, "generation": {"type": "string"}, "startedAt": {"type": "integer"}, "checkedAt": {"type": "integer"}, "reasonCode": {"type": "string"}, "executionId": {"type": "string"}, "verifiedPaths": {"$comment": "URL paths of the target the run's browser loaded with a successful (2xx) document response after its launch probe; acceptance matches them against the pages the task requested", "type": "array", "items": {"type": "string"}}}, "required": ["projectId", "targetId", "generation", "startedAt", "checkedAt", "reasonCode"], "additionalProperties": false},
     "BrowserProductionAccess": {
       "type": "object",
       "required": ["origin", "headers", "readinessProbe"],
