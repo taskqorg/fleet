@@ -312,17 +312,20 @@ func TestTaskDependencyAcrossProjects(t *testing.T) {
 	if !open() {
 		t.Fatal("an open cross-project predecessor did not block")
 	}
-	lifecycleSQL(t, e, `UPDATE task SET state='completed' WHERE id='xp-b'`)
+	// Start from no pending wake, then complete the predecessor through the lifecycle: its completion must wake the dependent.
+	lifecycleSQL(t, e, `DELETE FROM task_wake WHERE task_id='xp-dep' OR id IN ('blocker:xp-b','task:xp-dep')`)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		_, err := taskTransition(q, "xp-b", "accepted", "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if open() {
 		t.Fatal("a completed cross-project predecessor still blocks")
 	}
-	// The other project's completion wakes the dependent through the coordinator's blocker wake.
-	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { return wakeBlocker(q, "xp-b") }); err != nil {
-		t.Fatal(err)
-	}
 	var revision int64
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT revision FROM task_wake WHERE id='blocker:xp-b'`).Scan(&revision); err != nil {
-		t.Fatal(err)
+		t.Fatalf("completing the predecessor scheduled no blocker wake: %v", err)
 	}
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		return applyTaskWake(q, time.Now().Add(time.Second), &kitClaim{Key: "blocker:xp-b", Guard: []any{revision}})
@@ -336,7 +339,7 @@ func TestTaskDependencyAcrossProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	if disposition != "dependents scheduled" || !woken {
-		t.Fatalf("blocker wake = %q, dependent woken %v; want the cross-project dependent scheduled", disposition, woken)
+		t.Fatalf("blocker wake = %q, dependent woken %v; want the cross-project dependent woken by the predecessor's completion", disposition, woken)
 	}
 	if code, body := depSet(t, e, "xp-dep", b, "remove"); code != 200 {
 		t.Fatalf("remove across projects = %d %v", code, body)

@@ -73,15 +73,20 @@ export function TaskDependencies(props: { task: Task }) {
             const st = () => dependencyStatus(d);
             return (
               <li class="dep-row dep-linked">
-                <EntityCode code={d.code} id={d.id} kind="task" cls="inline" />
-                <Show when={d.projectName ?? d.projectId}><span class="dep-project muted">{d.projectName ?? d.projectId}</span></Show>
-                <span class={`dep-status ${st().cls}`}>{st().text}</span>
+                <div class="dep-line">
+                  <span class="dep-info">
+                    <EntityCode code={d.code} id={d.id} kind="task" cls="inline" />
+                    <Show when={d.projectName ?? d.projectId}><span class="dep-project muted">{d.projectName ?? d.projectId}</span></Show>
+                    <span class={`dep-status ${st().cls}`}>{st().text}</span>
+                  </span>
+                  <Show when={control()}>
+                    <span class="dep-actions">
+                      <Button label={replaceLabel(d)} icon="repeat" iconOnly disabledReason={busy() ? 'Saving' : undefined} onClick={() => { setError(''); setCode(''); setAdding(false); setReplacing(d); }} />
+                      <Button label={`Remove dependency ${d.code ?? d.id}`} icon="x" iconOnly disabledReason={busy() ? 'Saving' : undefined} onClick={() => void call(d.code ?? d.id, 'remove').then(ok => { if (ok) { setAdding(false); setReplacing(undefined); setCode(''); refocus('Add dependency'); } })} />
+                    </span>
+                  </Show>
+                </div>
                 <Show when={d.title}><span class="dep-title">{d.title}</span></Show>
-                <span class="grow" />
-                <Show when={control()}>
-                  <Button label={replaceLabel(d)} icon="repeat" iconOnly disabledReason={busy() ? 'Saving' : undefined} onClick={() => { setError(''); setCode(''); setAdding(false); setReplacing(d); }} />
-                  <Button label={`Remove dependency ${d.code ?? d.id}`} icon="x" iconOnly disabledReason={busy() ? 'Saving' : undefined} onClick={() => void call(d.code ?? d.id, 'remove').then(ok => { if (ok) { setAdding(false); setReplacing(undefined); setCode(''); refocus('Add dependency'); } })} />
-                </Show>
               </li>
             );
           }}</For>
