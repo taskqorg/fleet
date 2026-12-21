@@ -14,7 +14,8 @@ import (
 
 const botBreakerPause = `-- name: BotBreakerPause :exec
 UPDATE bot SET paused = $1, paused_at = CASE WHEN $1 THEN now() ELSE paused_at END,
- paused_by = CASE WHEN $1 THEN 'fleet:burst' ELSE paused_by END WHERE id = $2
+ paused_by = CASE WHEN $1 THEN 'fleet:burst' ELSE paused_by END,
+ unpaused_at = CASE WHEN NOT $1 AND paused THEN now() ELSE unpaused_at END WHERE id = $2
 `
 
 type BotBreakerPauseParams struct {
@@ -383,27 +384,32 @@ func (q *Queries) OpenPlacementDefectCauses(ctx context.Context) ([]OpenPlacemen
 
 const problemAnsweredCardHolds = `-- name: ProblemAnsweredCardHolds :one
 SELECT (p.phase_at <= qu.answered_at AND coalesce(p.note_at, p.phase_at) <= qu.answered_at AND NOT EXISTS (
-  SELECT 1 FROM bot b WHERE b.id = ANY($1::text[]) AND b.tombstoned_at IS NULL AND NOT b.paused
-   AND (b.resumed_at > qu.answered_at
-    OR NOT EXISTS (SELECT 1 FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at)
-    OR (EXISTS (SELECT 1 FROM bot_revision r WHERE r.bot_id = b.id AND r.revision = b.revision AND r.profile_id = 'pm')
-     AND coalesce((SELECT r.profile_id FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at
-       ORDER BY r.revision DESC LIMIT 1), '') <> 'pm'))
+  SELECT 1 FROM bot b
+  JOIN bot_revision cur ON cur.bot_id = b.id AND cur.revision = b.revision
+  LEFT JOIN LATERAL (SELECT r.profile_id, r.duty FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at
+    ORDER BY r.revision DESC LIMIT 1) was ON true
+  WHERE (b.id = ANY($1::text[]) OR b.id = $2::text) AND b.tombstoned_at IS NULL AND NOT b.paused
+   AND (b.unpaused_at > qu.answered_at OR was.profile_id IS NULL
+    OR (b.id = ANY($1::text[]) AND cur.profile_id = 'pm' AND was.profile_id <> 'pm')
+    OR (b.id = $2::text AND (cur.duty -> 'problems') IS DISTINCT FROM (was.duty -> 'problems')))
 ))::bool
 FROM problem p JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' AND qu.answered_at IS NOT NULL
-WHERE p.id = $2
+WHERE p.id = $3
 `
 
 type ProblemAnsweredCardHoldsParams struct {
-	Actors []string
-	ID     string
+	Pms  []string
+	Duty string
+	ID   string
 }
 
 // True while the Problem's linked owner card is answered and nothing happened after the answer (T-FLT-1222): the
-// phase and note did not change, and none of the given live actors was unpaused or created after
-// answered_at, or became a PM by a saved revision after it (a save that leaves its role alone does not count).
+// phase and note did not change, and none of the given live actors (the duty bot the ladder would pick, the project
+// PM bots) was unpaused (manual or breaker) or created after answered_at, or gained its role by a revision saved after
+// it: a PM bot whose revision at the answer was not a PM, a duty bot whose Problems duty differs from the one at the
+// answer. A save that leaves the role alone does not count; losing a bot never does.
 func (q *Queries) ProblemAnsweredCardHolds(ctx context.Context, arg ProblemAnsweredCardHoldsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, problemAnsweredCardHolds, arg.Actors, arg.ID)
+	row := q.db.QueryRow(ctx, problemAnsweredCardHolds, arg.Pms, arg.Duty, arg.ID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

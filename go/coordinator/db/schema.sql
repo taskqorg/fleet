@@ -310,7 +310,8 @@ CREATE TABLE bot (
   "avatar_still_artifact_id" text,
   "avatar_glow" text NOT NULL,
   "identity_color" text NOT NULL,
-  "identity_pattern" text NOT NULL
+  "identity_pattern" text NOT NULL,
+  "unpaused_at" timestamp with time zone
 );
 CREATE TABLE bot_automation (
   "id" text NOT NULL,

@@ -707,7 +707,8 @@ WHERE b.tombstoned_at IS NULL ORDER BY b.id;
 
 -- name: BotBreakerPause :exec
 UPDATE bot SET paused = @paused, paused_at = CASE WHEN @paused THEN now() ELSE paused_at END,
- paused_by = CASE WHEN @paused THEN 'fleet:burst' ELSE paused_by END WHERE id = @id;
+ paused_by = CASE WHEN @paused THEN 'fleet:burst' ELSE paused_by END,
+ unpaused_at = CASE WHEN NOT @paused AND paused THEN now() ELSE unpaused_at END WHERE id = @id;
 
 -- name: BotFailedSessions :many
 -- Open conversations of live bots whose latest run failed in the last day, by bot and stored cause.
@@ -894,15 +895,19 @@ ORDER BY b.id;
 
 -- name: ProblemAnsweredCardHolds :one
 -- True while the Problem's linked owner card is answered and nothing happened after the answer (T-FLT-1222): the
--- phase and note did not change, and none of the given live actors was unpaused or created after
--- answered_at, or became a PM by a saved revision after it (a save that leaves its role alone does not count).
+-- phase and note did not change, and none of the given live actors (the duty bot the ladder would pick, the project
+-- PM bots) was unpaused (manual or breaker) or created after answered_at, or gained its role by a revision saved after
+-- it: a PM bot whose revision at the answer was not a PM, a duty bot whose Problems duty differs from the one at the
+-- answer. A save that leaves the role alone does not count; losing a bot never does.
 SELECT (p.phase_at <= qu.answered_at AND coalesce(p.note_at, p.phase_at) <= qu.answered_at AND NOT EXISTS (
-  SELECT 1 FROM bot b WHERE b.id = ANY(@actors::text[]) AND b.tombstoned_at IS NULL AND NOT b.paused
-   AND (b.resumed_at > qu.answered_at
-    OR NOT EXISTS (SELECT 1 FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at)
-    OR (EXISTS (SELECT 1 FROM bot_revision r WHERE r.bot_id = b.id AND r.revision = b.revision AND r.profile_id = 'pm')
-     AND coalesce((SELECT r.profile_id FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at
-       ORDER BY r.revision DESC LIMIT 1), '') <> 'pm'))
+  SELECT 1 FROM bot b
+  JOIN bot_revision cur ON cur.bot_id = b.id AND cur.revision = b.revision
+  LEFT JOIN LATERAL (SELECT r.profile_id, r.duty FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at
+    ORDER BY r.revision DESC LIMIT 1) was ON true
+  WHERE (b.id = ANY(@pms::text[]) OR b.id = @duty::text) AND b.tombstoned_at IS NULL AND NOT b.paused
+   AND (b.unpaused_at > qu.answered_at OR was.profile_id IS NULL
+    OR (b.id = ANY(@pms::text[]) AND cur.profile_id = 'pm' AND was.profile_id <> 'pm')
+    OR (b.id = @duty::text AND (cur.duty -> 'problems') IS DISTINCT FROM (was.duty -> 'problems')))
 ))::bool
 FROM problem p JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' AND qu.answered_at IS NOT NULL
 WHERE p.id = @id;

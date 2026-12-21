@@ -205,26 +205,21 @@ func limitClockStart(progress time.Time) time.Time {
 }
 
 // answeredDeadlineCardHolds: the Problem's owner card is answered and its link stands, so the deadline does not ask
-// again. Only evidence after the answer (the phase moved) or an actor that appeared or was unpaused after it ends the
-// hold; losing a bot never does. Every comparison is a timestamp against the card's answered_at.
+// again. Only evidence after the answer (the phase or note moved) or an actor that appeared, was unpaused or gained
+// its role after it ends the hold; losing a bot never does. Every comparison is a timestamp against answered_at.
 func answeredDeadlineCardHolds(q *Request, p db.Problem) (bool, error) {
-	actors := []string{}
 	duty, err := newProblemOwner(q, deref(p.ProjectID))
 	if err != nil {
 		return false, err
 	}
-	if duty != nil {
-		actors = append(actors, *duty)
-	}
+	pms := []string{}
 	// The ladder reaches PM bots only for a project Problem that is not task recovery (nextProblemActor).
 	if p.ProjectID != nil && p.Source != "task-recovery" {
-		pms, err := q.db().ProjectPMBots(q.ctx(), *p.ProjectID)
-		if err != nil {
+		if pms, err = q.db().ProjectPMBots(q.ctx(), *p.ProjectID); err != nil {
 			return false, err
 		}
-		actors = append(actors, pms...)
 	}
-	held, err := q.db().ProblemAnsweredCardHolds(q.ctx(), db.ProblemAnsweredCardHoldsParams{ID: p.ID, Actors: actors})
+	held, err := q.db().ProblemAnsweredCardHolds(q.ctx(), db.ProblemAnsweredCardHoldsParams{ID: p.ID, Pms: pms, Duty: deref(duty)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

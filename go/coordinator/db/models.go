@@ -712,6 +712,7 @@ type Bot struct {
 	AvatarGlow            string
 	IdentityColor         string
 	IdentityPattern       string
+	UnpausedAt            *time.Time
 }
 
 type BotAutomation struct {
