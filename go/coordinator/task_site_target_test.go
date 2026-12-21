@@ -187,6 +187,11 @@ func TestTaskSiteTarget(t *testing.T) {
 	if deref(kept.SiteTargetId) != "agents-admin" {
 		t.Errorf("empty completionRequirements cleared the target: %q", deref(kept.SiteTargetId))
 	}
+	// Repeated keys: an earlier string, then null, then an object without the field, must not clear.
+	repeated := `{"taskId":"` + task.Id + `","completionRequirements":{"siteTargetId":"agents-admin"},"completionRequirements":null,"completionRequirements":{}}`
+	if status, reply := e.callJSON(t, "POST", "/api/ops/task_update", json.RawMessage(repeated), owner); status != http.StatusOK || fmt.Sprint(reply["siteTargetId"]) != "agents-admin" {
+		t.Errorf("repeated completionRequirements: %d %v", status, reply)
+	}
 }
 
 // A settings-only revision that adds a second eligible target must not move a run that took the default

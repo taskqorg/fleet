@@ -4561,9 +4561,9 @@ func (x holdOp) reason(r *contract.TaskHoldRequest) string {
 // nestedSiteTargetGiven: completionRequirements.siteTargetId is present as a string, so "" is an explicit clear.
 func nestedSiteTargetGiven(body []byte) bool {
 	var m struct {
-		C struct {
+		C *struct { // a pointer, so a repeated key with null resets it exactly as the typed request does
 			S *string `json:"siteTargetId"`
 		} `json:"completionRequirements"`
 	}
-	return json.Unmarshal(body, &m) == nil && m.C.S != nil
+	return json.Unmarshal(body, &m) == nil && m.C != nil && m.C.S != nil
 }
