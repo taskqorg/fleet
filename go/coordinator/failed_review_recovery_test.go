@@ -1,6 +1,10 @@
 package main
 
 import (
+	"context"
+	"time"
+
+	"fleet/contract"
 	"strings"
 	"testing"
 
@@ -16,6 +20,8 @@ func TestStallEscalationDoesNotBlockRecovery(t *testing.T) {
 	}{
 		{"work-stall escalation", `{"escalation":"work-stall","stallEscalation":true}`, `'["Retry","Diagnose","Cancel"]'`, false},
 		{"owner deadline only-you card", `{"escalation":"only-you"}`, `'null'`, false},
+		{"stall only-you card with actions", `{"escalation":"only-you","stallEscalation":true}`, `'["Cancel"]'`, false},
+		{"owner deadline card with object options", `{"escalation":"only-you"}`, `'{}'`, false},
 		{"owner deadline only-you card with empty options", `{"escalation":"only-you"}`, `NULL`, false},
 		{"authority decision with options", `{"escalation":"authority"}`, `'["Approve","Decline"]'`, true},
 		{"decision without escalation key", `{}`, `'["Approve"]'`, true},
@@ -88,20 +94,6 @@ func TestFailedReviewRoutesToWriter(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// A recovery turn admitted for this report removes the task from the stuck list.
-	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		return audit(q, "task:"+task, "delivery-recovery-admission", nil, deliveryRecoveryAdmission{FailedReview: artifact}, auditExtra{})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
-		if stuck, err := q.db().TasksStuckOnFailedReview(q.ctx(), 50); err != nil || len(stuck) != 0 {
-			t.Fatalf("after the fix turn: %+v, %v", stuck, err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 	// A later Pass on the same head clears the Fail.
 	later, laterSession := newID(), newID()
 	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)`, laterSession, task, testOwnerEmail)
@@ -151,5 +143,113 @@ func TestWriterDecisionRequestBecomesQuestion(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state='open' AND request_id=$2`,
 		task, "writer-decision:"+run).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("questions = %d, %v", n, err)
+	}
+}
+
+// T-FLT-1213 item 3 on the real path: worker_done during the active turn becomes a question.
+func TestActiveWorkerDoneDecisionBecomesQuestion(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, task, session, run, command = "wd-host", "wd-task", "wd-session", "wd-run", "wd-command"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES ($1,'specq','Invented decision','in_progress')`, task)
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES ($1,'specq',$2,$3)`, session, task, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,task_id,host_id,started_at,data)
+	 VALUES ($1,'agent_run','running','confirmed',$2,'specq',$3,$4,now(),'{}')`, run, session, task, host)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,project_id,kind,status,payload)
+	 VALUES ($1,$2,$3,$4,'specq','start','started','{}')`, command, run, session, host)
+	status, _ := e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+		HostId: host, CommandId: command, ExecutionId: ptr(run), AgentToolKey: ptr("decision"),
+		Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": "worker_done",
+			"arguments": doc{"executionId": run, "outcome": "succeeded", "summary": "Pushed.\nDecision needed: fix here or split?"}}}),
+	}, headers)
+	if status != 200 {
+		t.Fatalf("worker_done status %d", status)
+	}
+	var text, options string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text, options::text FROM question WHERE task_id=$1 AND state='open' AND request_id=$2`,
+		task, "writer-decision:"+run).Scan(&text, &options); err != nil {
+		t.Fatalf("no question for the active turn's decision request: %v", err)
+	}
+	if text != "fix here or split?" || !strings.Contains(options, "Split the work") {
+		t.Fatalf("question = %q %s", text, options)
+	}
+}
+
+// T-FLT-1213 item 2 on the real path: the delivery recovery pass gives the writer one fix turn per failed review
+// report, naming its artifact, and a new head gets a turn that asks for a re-review.
+func TestFailedReviewGetsOneWriterFixTurnPerReport(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, repo = "invented-failed-review", "invented/failed-review"
+	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+			"repos":     []doc{{"remote": "https://github.com/" + repo + ".git", "defaultBranch": "release"}},
+			"execution": doc{"forge": true}, "integration": doc{"mode": "pr"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
+	}}, e.ownerHeaders(), &doc{})
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting delivery proof' WHERE id=$1", id, project)
+	lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"access":"write","branch":true,"agentConfig":{"id":"coding-worker"}}' WHERE id=$1`, sid, project)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
+	lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
+	 VALUES($1,$2,now()-interval '1 minute',2,$3)`, id, project, run)
+	branch := "fleet/" + sid
+	head := strings.Repeat("a", 40)
+	ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: repo}
+	publish := func(head string) {
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return audit(q, "publishing:"+repo, "publish_draft", nil, contract.PublishingHostRecord{
+				ProjectId: ptr(project), SourceExecutionId: &run, Number: 42, State: "OPEN", IsDraft: true,
+				Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: head, Branch: branch, BaseBranch: ptr("release"),
+			}, auditExtra{ProjectID: ptr(project)})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(head string) deliveryRecoveryRead {
+		return func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			pr := ghPull{Number: 42, Draft: true, State: "open", URL: "https://github.com/" + repo + "/pull/42"}
+			pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, "release"
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			return jsonBytes(pr), nil
+		}
+	}
+	failReview := func(head string) string {
+		review, reviewSession, artifact := newID(), newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by) VALUES($1,$2)`, reviewSession, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id,session_id,directed_by,started_at,ended_at)
+			VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now()-interval '60 seconds',now())`, review, id, reviewSession, testOwnerEmail)
+		storeReviewArtifact(t, e, id, review, artifact)
+		lifecycleSQL(t, e, `INSERT INTO review_result_work(execution_id,status,artifact_id,delivered_at,attempts,next_attempt_at,review_head,verdict,verdict_summary)
+			VALUES($1,'delivered',$2,now(),0,now(),$3,'fail','Fail: F1 is open')`, review, artifact, head)
+		return artifact
+	}
+	inputs := func() (admissions int, last string) {
+		t.Helper()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), coalesce((SELECT x.data->'dispatch'->>'input' FROM execution x
+			WHERE x.id = (SELECT value->>'executionId' FROM audit_log WHERE target='task:'||$1 AND field='delivery-recovery-admission' ORDER BY seq DESC LIMIT 1)),'')
+			FROM audit_log WHERE target='task:'||$1 AND field='delivery-recovery-admission'`, id).Scan(&admissions, &last); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	publish(head)
+	artifact := failReview(head)
+	for range 3 {
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read(head))
+	}
+	n, input := inputs()
+	if n != 1 || !strings.Contains(input, artifact) {
+		t.Fatalf("admissions = %d, want one turn naming %s; input %q", n, artifact, input)
+	}
+	// The writer pushes a fix: a new head gets a turn that asks for an independent re-review.
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE task_id=$1 AND state NOT IN ('succeeded','failed','cancelled')`, id)
+	lifecycleSQL(t, e, `UPDATE queued_message SET state='delivered' WHERE task_id=$1 AND state='queued'`, id)
+	head2 := strings.Repeat("b", 40)
+	publish(head2)
+	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read(head2))
+	n, input = inputs()
+	if n != 2 || !strings.Contains(input, "start a new independent review") {
+		t.Fatalf("admissions = %d, want a second turn asking for a re-review; input %q", n, input)
 	}
 }

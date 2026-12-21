@@ -1703,13 +1703,13 @@ SELECT r.artifact_id::text AS artifact_id, coalesce(r.verdict_summary, '')::text
 WHERE r.verdict = 'fail' AND EXISTS (SELECT 1 FROM artifact a WHERE a.id = r.artifact_id AND a.state = 'stored');
 
 -- name: TasksStuckOnFailedReview :many
--- Read-only: tasks waiting on delivery proof whose retained open change has a newest delivered review of Fail
--- at its head and no delivery recovery turn admitted for that report. One row per task, oldest wait first, bounded by lim.
+-- Read-only: tasks whose retained open change has a newest delivered review of Fail at its head. One row per
+-- task, oldest first, bounded by lim.
 SELECT t.id::text AS task_id, r.artifact_id::text AS artifact_id, r.review_head::text AS head, t.updated_at
 FROM task t
 JOIN task_delivery_result d ON d.task_id = t.id AND d.proof->>'stage' = 'pr-open'
 CROSS JOIN LATERAL (
- SELECT w.artifact_id, w.review_head, w.verdict, w.delivered_at
+ SELECT w.artifact_id, w.review_head, w.verdict
  FROM review_result_work w
  JOIN execution e ON e.id = w.execution_id
  LEFT JOIN session s ON s.id = e.session_id
@@ -1717,8 +1717,6 @@ CROSS JOIN LATERAL (
   AND w.review_head = d.proof->>'headSha' AND w.verdict IN ('pass', 'fail') AND w.delivered_at IS NOT NULL
  ORDER BY w.delivered_at DESC, w.execution_id DESC LIMIT 1
 ) r
-WHERE t.state = 'waiting' AND t.wait_reason LIKE 'awaiting delivery proof%' AND t.tombstoned_at IS NULL
+WHERE t.state IN ('waiting', 'in_progress') AND t.tombstoned_at IS NULL
  AND r.verdict = 'fail' AND EXISTS (SELECT 1 FROM artifact a WHERE a.id = r.artifact_id AND a.state = 'stored')
- AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || t.id AND a.field = 'delivery-recovery-admission'
-  AND a.value->>'failedReview' = r.artifact_id)
 ORDER BY t.updated_at LIMIT sqlc.arg(lim)::int;
