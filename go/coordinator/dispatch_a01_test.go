@@ -28,6 +28,7 @@ func TestStaticPlacementRefusals(t *testing.T) {
 		{"no host", nil, false},
 		{"excluded host beside a static refusal", []*candidate{{Host: "owner-b", Cause: "placement:only:host", Skipped: "Project placement excludes owner-b"}, missing}, true},
 		{"only excluded hosts", []*candidate{{Host: "owner-b", Cause: "placement:only:host", Skipped: "Project placement excludes owner-b"}}, false},
+		{"excluded subscription beside a static refusal", []*candidate{{Host: "owner-b", Cause: "placement:only:subscription", Skipped: "Project placement excludes this subscription"}, missing}, true},
 		{"start access", []*candidate{{Host: "old", Cause: "host:old:start-access", Skipped: "old lacks start-access-v1"}}, true},
 		{"workspace key", []*candidate{{Host: "old", Cause: "host:old:workspace-version", Skipped: "old lacks workspace-key-v1"}}, true},
 	} {
@@ -314,5 +315,16 @@ func TestProjectAdoptionLocksTaskBeforeExecution(t *testing.T) {
 	}
 	if state, problem := runStateProblem(t, f.e, run); state != "failed" || !strings.Contains(problem, "/Users/nonexistent-fleet-fixture/lock-order") {
 		t.Fatalf("after the static bound: state=%q problem=%q", state, problem)
+	}
+}
+
+func TestHostRefusalDetailHostNamePrefix(t *testing.T) {
+	cs := []*candidate{{Host: "mac", Skipped: "No compatible repository checkout on mac"}, {Host: "mac-build", Skipped: "No compatible repository checkout on mac-build"}}
+	got := hostRefusalDetail(cs, "No compatible repository checkout on mac-build")
+	if !strings.Contains(got, "mac: No compatible repository checkout on mac") {
+		t.Fatalf("the refusal of mac is hidden by mac-build: %q", got)
+	}
+	if !reasonNames("Waiting: no checkout on mac. Fix it", "no checkout on mac") {
+		t.Fatal("a refusal followed by a sentence end is named")
 	}
 }

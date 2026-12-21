@@ -248,7 +248,7 @@ func hostRefusalDetail(cs []*candidate, reason string) string {
 	for _, c := range cs {
 		if c.Host != "" && c.Skipped != "" && !slices.Contains(byHost[c.Host], c.Skipped) {
 			byHost[c.Host] = append(byHost[c.Host], c.Skipped)
-			repeats = repeats && strings.Contains(reason, c.Skipped)
+			repeats = repeats && reasonNames(reason, c.Skipped)
 		}
 	}
 	if repeats {
@@ -261,4 +261,23 @@ func hostRefusalDetail(cs []*candidate, reason string) string {
 	}
 	slices.Sort(reasons)
 	return hostRefusalSeparator + strings.Join(reasons, " · ")
+}
+
+// reasonNames: the reason holds the refusal as a whole phrase, not as the start of a longer host name
+// ("... checkout on mac" inside "... checkout on mac-build").
+func reasonNames(reason, refusal string) bool {
+	for from := 0; ; {
+		i := strings.Index(reason[from:], refusal)
+		if i < 0 {
+			return false
+		}
+		end := from + i + len(refusal)
+		if end == len(reason) {
+			return true
+		}
+		if r := reason[end]; !(r == '-' || r == '_' || r == '.' && end+1 < len(reason) && reason[end+1] != ' ' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return true
+		}
+		from = end
+	}
 }

@@ -817,8 +817,8 @@ func staticPlacementRefusals(cs []*candidate) bool {
 		}
 		code, _ := ClassifyCauseString(c.Cause)
 		switch code {
-		case RefusalPlacementOnlyHost:
-			// A host the project's placement excludes is no route: the allowed hosts decide (T-FLT-1142).
+		case RefusalPlacementOnlyHost, RefusalPlacementOnlySubscription:
+			// A host or subscription the project's placement excludes is no route: the allowed routes decide (T-FLT-1142).
 		case RefusalHostPathMissing, RefusalHostRoots, RefusalHostRequiredPlatform, RefusalHostTool, RefusalHostCapabilityVersion, RefusalHostReviewCheckout, RefusalHostStartAccess, RefusalHostWorkspaceVersion:
 			static = true
 		default:
@@ -2670,7 +2670,26 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		staticBlocked := deref(e.ExperimentID) == "" && e.CreatedAt > 0 &&
 			nowMs()-e.CreatedAt >= int64((30*time.Minute)/time.Millisecond) &&
 			(e.Dispatch == nil || e.Dispatch.Reviewer == "") && !checkoutOriginMarked(&e) && staticPlacementRefusals(cs)
+		if staticBlocked {
+			// A review step is never ended by this rule, whether or not its reviewer choice is still pending: the
+			// session's role says so, a fixed profile or account override leaves Dispatch.Reviewer empty.
+			if s, err := sessionByID(q, e.SessionID); err != nil {
+				return err
+			} else if s.Role == "reviewer" {
+				staticBlocked = false
+			}
+		}
 		if staticBlocked && !pinned {
+			if e.PipelineRunID != nil {
+				// A paused primary task holds its pipeline's steps, the failure included.
+				taskID, err := q.db().PipelinePrimaryTaskForRun(q.ctx(), *e.PipelineRunID)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				if paused, err := primaryPipelineTaskPaused(q, deref(taskID)); err != nil || paused {
+					return err
+				}
+			}
 			if e.PipelineRunID != nil && !txHasLock(q.tx, GLOBAL) { // pipeline writes serialize under GLOBAL, as its start does
 				afterCommit(q, func() { a.wakeDispatch() })
 				return nil

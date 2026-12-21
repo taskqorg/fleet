@@ -549,7 +549,7 @@ func eligibilityRefusal(code RefusalCode) bool {
 // eligibilityDetailCandidates excludes routes removed by the installation's zero share.
 // Distinct refusals on the same eligible host still explain the wait.
 func eligibilityDetailCandidates(cs []*candidate) []*candidate {
-	return slices.DeleteFunc(slices.Clone(cs), func(c *candidate) bool { return c.noShare })
+	return slices.DeleteFunc(slices.Clone(cs), func(c *candidate) bool { return c.noShare && (routeShareSkipped(c) || c.Skipped == balanceSharesReason) })
 }
 
 // eligibilityWait names the real cause when no route is allowed for the director and project: every candidate is
