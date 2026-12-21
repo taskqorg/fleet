@@ -406,6 +406,11 @@ func requestedAutoAcceptance(q *Request, t db.Task) (bool, *deliveryMergedPR, er
 		taskRequiresHuman(t) || designImpactOf(t.CompletionRequirements) == "visual" || minorUITask(t) || req.AutoAccept != nil && !*req.AutoAccept {
 		return false, nil, nil
 	}
+	if latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID}); err == nil {
+		if missing, err := taskSiteProofMissing(q, t, latest.ID, latest.SessionID); err != nil || missing {
+			return false, nil, err
+		}
+	}
 	delivery, err := requestedAcceptanceDelivery(q, t, req, policy)
 	return err == nil, delivery, err
 }
@@ -505,6 +510,9 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 		return false, nil
 	}
 	if err != nil || !canAutoAcceptNonPRBotResult(t, run, bot, deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept) {
+		return false, err
+	}
+	if missing, err := taskSiteProofMissing(q, t, run.ID, run.SessionID); err != nil || missing {
 		return false, err
 	}
 	var legacy []string

@@ -1,0 +1,26 @@
+---
+name: site-verify
+description: Check a project's site through the managed browser: whoami first, the evidence to record, dev-target freedom, and never asking the owner to sign in. Use for any task whose acceptance needs a live site check (liveCheck, a declared site target, or a browser line in the brief).
+---
+
+# site-verify
+
+A site check is a standard procedure on every project. The project's declared site target, its grant and the browser tool are set up by the owner and placement; you do not ask for them.
+
+## Procedure
+
+1. Use the project-browser tools of your session. They are granted only when Fleet placed you on a host and profile that has the browser and a resolvable owner grant for your target (`siteTargetId`). If the tools are missing, the check is unmet: report it through `worker_done` as failed with the exact liveCheck key and `liveCheckGap`, never as passed.
+2. whoami first: read the target's identity (the project's identity probe, for example its `me` route) before any other step. The identity must equal the target's expected identity (for the cs `dev-next` target: `agent-admin@dev-next.invalid`). A different or missing identity stops the check: record it as failed.
+3. Do the check the task names. Use `read`, `evaluate` or `request_outcomes` for exact text, state and status; close the browser at the end.
+4. Record evidence in the worker report, and save a screenshot or response with `artifact_save`:
+   - the URL and the target id;
+   - the whoami result (identity read back);
+   - the release sha the page serves, when the site shows one;
+   - one screenshot or the response that proves each claimed surface.
+5. Report each verified surface by name. Zero verified surfaces is a failed check.
+
+## Rules
+
+- Fleet accepts a site-check task automatically only with browser-session proof on its target: a verified identity readback on your run and the grant generation. Prose alone does not accept it.
+- A target with scope `operator` (a dev target) allows any action with no confirmation (owner decision 2026-12-16). A `verify_read_only` target allows reads only.
+- Never ask the owner to sign in, to provide or select an account, or to grant the browser. A missing grant is a Problem `host_not_eligible` that Fleet shows; report the gap and stop.
