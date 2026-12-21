@@ -61,4 +61,19 @@ func TestOpenQuestionsFollowTaskAndProblemState(t *testing.T) {
 	if c := nav.Sections["questions"]; c.InFocus+c.Outside != int64(len(list.Questions)) {
 		t.Errorf("nav count %d+%d, list holds %d", c.InFocus, c.Outside, len(list.Questions))
 	}
+
+	// The conversation entity card counts the same questions as the list: none for a terminal task's conversation.
+	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,directed_by) VALUES ('ql-s-done','ql-t-completed',$1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,task_id,session_id,class,data)
+		VALUES ('ql-q-sess','operator_decision','open','Invented?','desiign','ql-t-completed','ql-s-done','owner_decision','{}')`)
+	var card contract.EntityCardReply
+	e.opInto(t, "entity_card", doc{"id": "ql-s-done"}, owner, &card)
+	if card.Id != "ql-s-done" {
+		t.Fatalf("conversation card not found: %+v", card)
+	}
+	for _, f := range card.Facts {
+		if f.Label == "Open questions" && f.Value != "0" {
+			t.Errorf("conversation card counts %s open questions, the list holds none", f.Value)
+		}
+	}
 }

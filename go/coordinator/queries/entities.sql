@@ -40,7 +40,7 @@ SELECT d.id, d.code, d.project_id, coalesce(d.payload->'agentConfig'->>'id',''):
  (SELECT state FROM fleet_conversation_state(d.id))::text AS state, coalesce(last.harness,d.payload->'agentConfig'->>'harness','')::text AS harness,
  coalesce((SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1),'')::text AS first_message,
  greatest(d.updated_at,(SELECT max(a.updated_at) FROM message a WHERE a.session_id=d.id),(SELECT max(a.updated_at) FROM event a WHERE a.session_id=d.id AND NOT a.delta),ex.last_at)::timestamptz AS activity_at,
- ex.n::bigint AS runs, (SELECT count(*) FROM question x WHERE x.session_id=d.id AND x.state='open')::bigint AS open_questions
+ ex.n::bigint AS runs, (SELECT count(*) FROM question x WHERE x.session_id=d.id AND x.state='open' AND question_subject_live(x.id, x.task_id, x.data))::bigint AS open_questions
  FROM session d LEFT JOIN task t ON t.id=d.task_id
  LEFT JOIN LATERAL (SELECT e.harness FROM execution e WHERE e.session_id=d.id ORDER BY e.seq DESC LIMIT 1) last ON true
  LEFT JOIN LATERAL (SELECT count(*) AS n, max(greatest(e.started_at,e.ended_at)) AS last_at FROM execution e WHERE e.session_id=d.id) ex ON true
@@ -70,7 +70,7 @@ SELECT x.id, x.code, x.state, x.project_id, x.pipeline_id, x.goal, x.decision, x
 SELECT coalesce((SELECT code FROM project_code WHERE project_id= @id::text AND current),'')::text AS code,
  (SELECT count(*) FROM task WHERE project_id= @id::text AND state IN ('queued','in_progress','waiting','paused'))::bigint AS open,
  (SELECT count(*) FROM execution WHERE project_id= @id::text AND state IN ('preparing','running'))::bigint AS running,
- (SELECT count(*) FROM question WHERE project_id= @id::text AND state='open')::bigint AS questions;
+ (SELECT count(*) FROM question WHERE project_id= @id::text AND state='open' AND question_subject_live(id, task_id, data))::bigint AS questions;
 
 -- name: EntDeliveryPr :one
 -- A delivered pull request (delivery_history.go).
