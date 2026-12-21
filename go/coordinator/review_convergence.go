@@ -767,6 +767,10 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 	if !slices.Contains(allowed, answer) {
 		return nil, fail(400, "Choose one of the listed review convergence options")
 	}
+	// A card opened before finish-outside existed keeps the choices it recorded.
+	if answer == reviewReplanFinishOutside && !slices.Contains(tgChoices(row.Options), answer) {
+		return nil, fail(400, "Choose one of the listed review convergence options")
+	}
 	t, err := taskLoad(q, tid)
 	if err != nil {
 		return nil, err

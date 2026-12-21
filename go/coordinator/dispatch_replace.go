@@ -56,6 +56,15 @@ func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dis
 	if err != nil || !never {
 		return false, err
 	}
+	// A poll that stopped the start for good (403, 404, 410) while its route still ranks eligible: block it past the
+	// limit with the stored refusal, since the fresh candidates below do not see the stopped command.
+	if starts, err := executionUnhandedStarts(q, []string{e.ID}); err != nil {
+		return false, err
+	} else if len(starts) > 0 && starts[0].Status == "stopped" && e.CreatedAt > 0 &&
+		nowMs()-e.CreatedAt >= staticRefusalLimit.Milliseconds() &&
+		(strings.HasPrefix(deref(starts[0].StopDetail), "refused:") || strings.HasPrefix(deref(starts[0].StopDetail), "handoff failed:")) {
+		return a.blockUnhandedStart(q, e, "the host refuses this start: "+deref(starts[0].StopDetail), false)
+	}
 	cs, err := a.placementProbe(q, e, k, false)
 	if err != nil {
 		return false, err
@@ -82,7 +91,8 @@ func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dis
 				e.WaitDetail = &reason
 				return false, executionPut(q, e)
 			}
-		} else if e.WaitDetail != nil {
+		} else if e.WaitDetail != nil && deref(e.WaitReason) != handoffStall && deref(e.WaitReason) != "permission" {
+			// A live hand-out blocker (account lock, permission) is kept; only a refusal this pass named is cleared.
 			// The assigned host takes the work again: an earlier refusal no longer explains the wait.
 			e.WaitDetail = nil
 			delete(e.rest, "waitDetail")
@@ -98,10 +108,16 @@ func (a *App) settleStaticUnhandedStart(q *Request, e *dispatchExecution, k *dis
 		}
 		return false, nil
 	}
-	msg := "every eligible host refuses this work: " + staticRefusalReason(cs)
-	detail := "blocked before hand-out: " + msg
-	if _, err := commandStop(q, commandStopFilter{executionID: &e.ID, hostID: e.HostID, kinds: []string{"start"}, detail: &detail}); err != nil {
-		return false, err
+	return a.blockUnhandedStart(q, e, "every eligible host refuses this work: "+staticRefusalReason(cs), true)
+}
+
+// blockUnhandedStart ends a placed, never handed-out start as blocked with msg; stopCmd also stops its pending command.
+func (a *App) blockUnhandedStart(q *Request, e *dispatchExecution, msg string, stopCmd bool) (bool, error) {
+	if stopCmd {
+		detail := "blocked before hand-out: " + msg
+		if _, err := commandStop(q, commandStopFilter{executionID: &e.ID, hostID: e.HostID, kinds: []string{"start"}, detail: &detail}); err != nil {
+			return false, err
+		}
 	}
 	e.WaitReason, e.WaitDetail = nil, nil
 	delete(e.rest, "waitReason")

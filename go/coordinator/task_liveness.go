@@ -207,6 +207,9 @@ func auditTaskLiveness(ctx context.Context, a *App, now time.Time) error {
 			if err != nil {
 				return err
 			}
+			if finishingOutside(t) {
+				return nil // the owner took the work outside Fleet: an idle task is expected
+			}
 			reason := "The task is idle with no execution, pending wake or human decision carrying its work."
 			if t.State == db.TaskStateWaiting && (deref(t.WaitReason) == awaitingRecovery || deref(t.WaitReason) == awaitingResult) {
 				problem, err := q.db().TaskRecoveryProblemFind(q.ctx(), t.ID)
