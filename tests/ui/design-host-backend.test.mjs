@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fontInventory } from '../../deploy/design-verifier/worker/fonts.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { checkFonts, fontInventory, hostBwrapArgs, hostPaths, HostPinMismatch, validateFontPins, verifyHost } from '../../deploy/design-verifier/host-backend.mjs';
+import { checkFonts, hostBwrapArgs, hostPaths, HostPinMismatch, validateFontPins, verifyHost } from '../../deploy/design-verifier/host-backend.mjs';
 import { RendererUnavailable } from '../../deploy/design-verifier/provider.mjs';
 
 const chromiumSha = 'a'.repeat(64), playwrightSha = 'b'.repeat(128), lock = 'c'.repeat(64);
@@ -47,16 +48,10 @@ test('every pin difference is a loud refusal that names what differs', async () 
   await assert.rejects(verify({}, { toolPins: { targets: {} } }), HostPinMismatch);
 });
 
-test('the font pin list is validated and the inventory is a path-ordered content hash', () => {
+test('the font pin list is validated', () => {
   for (const bad of [null, {}, { ...fontPins, version: 2 }, { ...fontPins, packages: {} }, { ...fontPins, inventorySha256: 'x' },
     { ...fontPins, packages: { 'Bad Name': '1' } }]) assert.throws(() => validateFontPins(bad), HostPinMismatch);
   assert.throws(() => checkFonts(fontPins, { inventory: () => 'e'.repeat(64), version: n => fontPins.packages[n] }), /inventory/);
-  const dir = mkdtempSync(join(tmpdir(), 'fonts-'));
-  mkdirSync(join(dir, 'b')); writeFileSync(join(dir, 'b', 'z.ttf'), 'z'); writeFileSync(join(dir, 'a.ttf'), 'a');
-  const first = fontInventory([dir]);
-  assert.equal(first, fontInventory([dir]));
-  writeFileSync(join(dir, 'a.ttf'), 'changed');
-  assert.notEqual(fontInventory([dir]), first);
 });
 
 const paths = { scripts: '/rel/worker', compareFile: '/rel/compare-png', chromiumDir: '/t/chromium/x', playwrightDir: '/t/playwright/y/package', toolchainDir: '/opt/fleet-design-host' };
@@ -97,40 +92,57 @@ test('the unit runs as fleet-render on the host backend and nothing disables the
   assert.match(readFileSync('deploy/design-verifier/worker/render.mjs', 'utf8'), /chromiumSandbox: true/);
 });
 
-test('the inventory covers every font root, symlinks and fontconfig configuration', () => {
-  const make = () => {
-    const base = mkdtempSync(join(tmpdir(), 'roots-'));
-    const roots = ['usr-share-fonts', 'usr-local-fonts', 'etc-fonts'].map(name => { const d = join(base, name); mkdirSync(d); return d; });
-    writeFileSync(join(roots[0], 'a.ttf'), 'a'); writeFileSync(join(roots[2], 'fonts.conf'), 'conf');
-    symlinkSync('a.ttf', join(roots[0], 'link.ttf'));
-    return roots;
-  };
-  const roots = make(), first = fontInventory(roots, undefined, [tmpdir()]);
-  assert.equal(first, fontInventory(roots, undefined, [tmpdir()]));
+
+const roots = () => {
+  const base = mkdtempSync(join(tmpdir(), 'roots-'));
+  const made = ['usr-share-fonts', 'usr-local-fonts', 'etc-fonts'].map(name => { const d = join(base, name); mkdirSync(d); return d; });
+  writeFileSync(join(made[0], 'a.ttf'), 'a'); writeFileSync(join(made[2], 'fonts.conf'), 'conf');
+  symlinkSync(join(made[0], 'a.ttf'), join(made[0], 'link.ttf'));
+  return { base, made };
+};
+
+test('the inventory covers every font root, links followed as the sandbox resolves them', () => {
+  const { made } = roots(), first = fontInventory(made);
+  assert.equal(first, fontInventory(made));
   const holes = {
     'a font in the local root': r => writeFileSync(join(r[1], 'x.ttf'), 'x'),
     'a changed fontconfig file': r => writeFileSync(join(r[2], 'fonts.conf'), 'alias'),
-    'a second symlink to another font': r => symlinkSync(join(r[2], 'fonts.conf'), join(r[0], 'new.ttf')),
-    'a new symlink': r => symlinkSync(join(r[0], 'a.ttf'), join(r[1], 'l.ttf')),
+    'a changed font behind a link': r => writeFileSync(join(r[0], 'a.ttf'), 'changed'),
+    'a dangling link': r => symlinkSync(join(r[0], 'nowhere'), join(r[1], 'l.ttf')),
   };
   for (const [name, change] of Object.entries(holes)) {
-    const r = make(), before = fontInventory(r, undefined, [tmpdir()]);
+    const { made: r } = roots(), before = fontInventory(r);
     change(r);
-    assert.notEqual(fontInventory(r, undefined, [tmpdir()]), before, name);
+    assert.notEqual(fontInventory(r), before, name);
   }
-  assert.equal(fontInventory([join(roots[0], 'missing')], undefined, []), fontInventory([], undefined, []), 'a missing root contributes nothing');
+  assert.equal(fontInventory([join(made[0], 'missing')]), fontInventory([]), 'an absent root contributes nothing');
 });
 
-test('a font root or link the sandbox cannot see is refused, not hashed', () => {
-  const base = mkdtempSync(join(tmpdir(), 'visible-')), seen = join(base, 'seen/'), real = join(base, 'seen', 'fonts'), moved = join(base, 'moved');
-  mkdirSync(real, { recursive: true }); mkdirSync(moved);
-  writeFileSync(join(real, 'a.ttf'), 'a'); writeFileSync(join(moved, 'b.ttf'), 'b');
-  assert.doesNotThrow(() => fontInventory([real], undefined, [seen]));
-  const root = join(base, 'root'); symlinkSync(moved, root);
-  assert.throws(() => fontInventory([root], undefined, [seen]), /is a symlink to/);
-  symlinkSync(join(moved, 'b.ttf'), join(real, 'out.ttf'));
-  assert.throws(() => fontInventory([real], undefined, [seen]), /outside the sandbox mounts/);
-  const dangling = join(base, 'seen', 'd'); mkdirSync(dangling); symlinkSync(join(base, 'nowhere'), join(dangling, 'x.ttf'));
-  assert.throws(() => fontInventory([dangling], undefined, [seen]), /dangling/);
-  assert.throws(() => fontInventory([real], undefined, [seen]), HostPinMismatch);
+test('a symlinked font root whose target the sandbox does not mount changes the inventory', () => {
+  // Host: /usr/share/fonts -> /var/lib/fleet-fonts. The sandbox binds /usr but not /var/lib, so there the link dangles.
+  const { base } = roots(), moved = join(base, 'moved');
+  mkdirSync(moved); writeFileSync(join(moved, 'b.ttf'), 'b');
+  const pinned = fontInventory([moved]);
+  // Inside the sandbox the same root path resolves to a missing /var/lib target: it dangles.
+  const dangling = join(base, 'dangling'); symlinkSync(join(base, 'gone'), dangling);
+  assert.notEqual(fontInventory([dangling]), pinned, 'the unmounted target gives another inventory, so the pin check refuses');
+  assert.notEqual(fontInventory([dangling]), fontInventory([]), 'it is a broken line, not silence');
+});
+
+test('the fonts job runs in the sandbox with only the read-only binds and no host font path of its own', () => {
+  const args = hostBwrapArgs('fonts', { ...paths, args: ['--print-font-inventory'] });
+  assert.deepEqual(args.slice(args.indexOf('--') + 1), ['/usr/bin/node', '/trusted/fonts.mjs', '--print-font-inventory']);
+  assert.ok(args.includes('--unshare-all') && args.includes('--disable-userns'));
+  assert.ok(!args.includes('/opt/fleet-design-runtime/node_modules') && !args.includes('/t/chromium/x'));
+});
+
+test('the unit runs as fleet-render on the host backend and nothing disables the browser sandbox', async () => {
+  const { readFileSync } = await import('node:fs');
+  const unit = readFileSync('deploy/design-verifier/fleet-design-verifier.service', 'utf8');
+  assert.match(unit, /^User=fleet-render$/m);
+  assert.match(unit, /^Environment=FLEET_DESIGN_RENDERER_BACKEND=host$/m);
+  assert.match(unit, /^MemoryMax=2G$/m);
+  assert.doesNotMatch(unit, /DynamicUser=yes/);
+  for (const file of ['worker/render.mjs', 'host-backend.mjs']) assert.doesNotMatch(readFileSync('deploy/design-verifier/' + file, 'utf8'), /['"]--no-sandbox['"]/);
+  assert.match(readFileSync('deploy/design-verifier/worker/render.mjs', 'utf8'), /chromiumSandbox: true/);
 });

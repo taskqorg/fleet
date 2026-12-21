@@ -218,7 +218,7 @@ function hostRuntime(build, signal, onUnconfirmed, observe) {
   const toolchain = JSON.parse(readTrusted(hostPaths.toolchain + '/runtime.json', 8192));
   const runtime = { imageSha256: hostIdentity(toolPins, build), fontSha256: fontPins.inventorySha256, lockSha256: toolchain.lockSha256,
     node: build.node, chromium: build.chromium, playwright: build.playwright };
-  const verify = () => verifyHost({ build, toolPins, fontPins, runtime, observe });
+  const verify = () => verifyHost({ build, toolPins, fontPins, runtime, scripts, observe });
   const runtimeBytes = Buffer.from(JSON.stringify(runtime));
   return { runtime, runtimeSha256: sha256(runtimeBytes),
     async run(job, args, bytes, max, timeout) {

@@ -22,7 +22,7 @@ The default backend renders on the host, with no VM, no container, no OCI base i
 - Playwright: the pinned directory is absent, or its `package.json` version differs from the pin.
 - Node: `/usr/bin/node --version` differs from the node pin of the release. The host therefore needs Node exactly at the release pin; a release that moves the node pin needs the host's Node moved first.
 - Toolchain: `/opt/fleet-design-host/runtime.json` `lockSha256` differs from the signed `pnpm-lock.yaml`.
-- Fonts: any package in `host-fonts.json` has another installed version (`dpkg-query`), or the inventory sha256 differs from `inventorySha256`. The inventory covers every place fontconfig reads inside the sandbox: `/usr/share/fonts`, `/usr/local/share/fonts`, `/usr/share/fontconfig` and `/etc/fonts`. Each regular file is a `<sha256>  <path>` line, each symlink a `link  <path> -> <target>` line, sorted by path bytes, so an added font, an edited alias or a retargeted link changes it. A font root that is itself a symlink, and any link that dangles or resolves outside the trees the sandbox binds (`/usr`, `/etc/fonts`), is refused, because the sandbox would not see the same fonts.
+- Fonts: any package in `host-fonts.json` has another installed version (`dpkg-query`), or the font inventory differs from `inventorySha256`. The inventory is computed **inside the sandbox** (`worker/fonts.mjs` run by the same `bwrap` with the same mounts), over every place fontconfig reads there: `/usr/share/fonts`, `/usr/local/share/fonts`, `/usr/share/fontconfig` and `/etc/fonts`. Symlinks are followed as the sandbox resolves them: a file is a `<sha256>  <path>` line, a link that does not resolve is a `broken  <path>` line, all sorted by path bytes. A font tree moved outside the bound trees (for example `/usr/share/fonts` symlinked to `/var/lib/…`) therefore changes the inventory and is refused, as is an added font, an edited alias or a changed font behind a link.
 
 The font pin list shipped in this release, for the host to install exactly (Ubuntu 24.04):
 
@@ -35,7 +35,7 @@ The font pin list shipped in this release, for the host to install exactly (Ubun
 | `fonts-liberation-sans-narrow` | `1:1.07.6-4` |
 | `fonts-ubuntu` | `0.869+git20240321-0ubuntu1` |
 
-`inventorySha256` is `33c511697b8a245c0c160e753bd4f0b5e23e7348e23033e8929db0eca3bf045a` for these packages on a stock Ubuntu 24.04 install. A host with other font files, even from another package version, is refused.
+`inventorySha256` is `531c53e4b2afa347cf123c2d3c88d9cf4fb1f5756e68df95bca9632b76449fe1` for these packages on a stock Ubuntu 24.04 install. A host with other font files, even from another package version, is refused.
 
 The runtime evidence keeps the same keys as every backend. On the host backend `imageSha256` is the sha256 of the pinned identity (`{chromium sha256, playwright sha512, node version}`), `fontSha256` is `inventorySha256`.
 
