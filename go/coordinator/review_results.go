@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -126,7 +127,7 @@ func reviewResultStep(q *Request, now time.Time, claim *kitClaim) error {
 			if review.Experiment != nil {
 				scope = "lab"
 			}
-			head, verdict, summary := reviewVerdictDetail(final)
+			head, verdict, summary := reviewVerdictDetail(reviewReportText(final))
 			if head == "" && verdict != reviewPass {
 				head = s.ReviewHead
 			}
@@ -344,4 +345,17 @@ func finishMissingReviewReport(q *Request, e *agentExecution, s *agentSession, r
 		return err
 	}
 	return q.db().ReviewResultDelivered(q.ctx(), e.ID)
+}
+
+// reviewReportText: the Markdown report of a final reply. A structured reply {"report": "..."} carries it in the
+// report field; any other reply is the report itself.
+func reviewReportText(final string) string {
+	var structured struct {
+		Report string `json:"report"`
+	}
+	if trimmed := strings.TrimSpace(final); strings.HasPrefix(trimmed, "{") &&
+		json.Unmarshal([]byte(trimmed), &structured) == nil && strings.TrimSpace(structured.Report) != "" {
+		return structured.Report
+	}
+	return final
 }

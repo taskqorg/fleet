@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 
+	"fleet/coordinator/db"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -33,6 +35,9 @@ func recordWriterDecision(q *Request, executionID, taskID, projectID string, sum
 	text, ok := writerDecisionRequest(deref(summary))
 	if !ok {
 		return nil
+	}
+	if exists, err := q.db().QuestionRequestExists(q.ctx(), db.QuestionRequestExistsParams{TaskID: taskID, RequestID: "writer-decision:" + executionID}); err != nil || exists {
+		return err // a repeated report of the same turn asks once
 	}
 	ask := questionAsk{
 		Kind: "operator_decision", Text: text, TaskID: taskID, ProjectID: projectID,

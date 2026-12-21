@@ -20,6 +20,7 @@ func TestStallEscalationDoesNotBlockRecovery(t *testing.T) {
 	}{
 		{"work-stall escalation", `{"escalation":"work-stall","stallEscalation":true}`, `'["Retry","Diagnose","Cancel"]'`, false},
 		{"owner deadline only-you card", `{"escalation":"only-you"}`, `'null'`, false},
+		{"deadline only-you card with options", `{"escalation":"only-you"}`, `'["Cancel"]'`, false},
 		{"stall only-you card with actions", `{"escalation":"only-you","stallEscalation":true}`, `'["Cancel"]'`, false},
 		{"owner deadline card with object options", `{"escalation":"only-you"}`, `'{}'`, false},
 		{"owner deadline only-you card with empty options", `{"escalation":"only-you"}`, `NULL`, false},
@@ -30,8 +31,8 @@ func TestStallEscalationDoesNotBlockRecovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			task, session, run, problem, question := newID(), newID(), newID(), newID(), newID()
 			lifecycleTask(t, e, task, session, run, "succeeded")
-			lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,text,options,asked_by,state,data,class)
-				VALUES($1,'operator_decision',$2,'q',`+tc.options+`::jsonb,'fleet','open',$3::jsonb,'only-you')`, question, task, tc.data)
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,options,asked_by,state,data,class)
+				VALUES($1,'operator_decision','q',`+tc.options+`::jsonb,'fleet','open',$2::jsonb,'owner_action')`, question, tc.data)
 			lifecycleSQL(t, e, `INSERT INTO problem(id,source,cause,state,text,question_id,data)
 				VALUES($1,'task-recovery',$2,'open','p',$3,$4::jsonb)`, problem, "c:"+problem, question, `{"taskId":"`+task+`"}`)
 			var refused string
@@ -50,6 +51,9 @@ func TestStallEscalationDoesNotBlockRecovery(t *testing.T) {
 				return nil
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if !tc.blocks && refused != "" {
+				t.Fatalf("a stall card refused recovery: %q", refused)
 			}
 			if got := strings.Contains(refused, "human decision is pending"); got != tc.blocks {
 				t.Fatalf("blocked by decision = %v (refusal %q), want %v", got, refused, tc.blocks)
@@ -74,7 +78,9 @@ func TestFailedReviewRoutesToWriter(t *testing.T) {
 	storeReviewArtifact(t, e, task, review, artifact)
 	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason=$2 WHERE id=$1`, task, awaitingDeliveryProof)
 	lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,proof,verification_key,stage_since)
-		VALUES($1,$2::jsonb,'k',now())`, task, `{"headSha":"`+head+`","stage":"pr-open"}`)
+		VALUES($1,$2::jsonb,'k',now())`, task, `{"headSha":"`+head+`","stage":"pr_open","repo":"invented/stuck","number":7}`)
+	lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,actor,project_id,value) VALUES($1,'publishing:invented/stuck','publish_draft','fixture','fleet',
+		jsonb_build_object('headSha',$2::text,'number','7','isDraft',true))`, newID(), head)
 	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 		row, err := q.db().TaskFailedDraftReview(q.ctx(), db.TaskFailedDraftReviewParams{TaskID: task, Head: head})
 		if err != nil {
@@ -146,32 +152,59 @@ func TestWriterDecisionRequestBecomesQuestion(t *testing.T) {
 	}
 }
 
-// T-FLT-1213 item 3 on the real path: worker_done during the active turn becomes a question.
+// T-FLT-1213 item 3 on the real path: worker_done during the active turn becomes a question for the project's PM
+// bot, also when the completion itself is refused because the writer's change is still a draft.
 func TestActiveWorkerDoneDecisionBecomesQuestion(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	const host, task, session, run, command = "wd-host", "wd-task", "wd-session", "wd-run", "wd-command"
-	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
-	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES ($1,'specq','Invented decision','in_progress')`, task)
-	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES ($1,'specq',$2,$3)`, session, task, testOwnerEmail)
-	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,task_id,host_id,started_at,data)
-	 VALUES ($1,'agent_run','running','confirmed',$2,'specq',$3,$4,now(),'{}')`, run, session, task, host)
-	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,project_id,kind,status,payload)
-	 VALUES ($1,$2,$3,$4,'specq','start','started','{}')`, command, run, session, host)
-	status, _ := e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
-		HostId: host, CommandId: command, ExecutionId: ptr(run), AgentToolKey: ptr("decision"),
-		Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": "worker_done",
-			"arguments": doc{"executionId": run, "outcome": "succeeded", "summary": "Pushed.\nDecision needed: fix here or split?"}}}),
-	}, headers)
-	if status != 200 {
-		t.Fatalf("worker_done status %d", status)
-	}
-	var text, options string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text, options::text FROM question WHERE task_id=$1 AND state='open' AND request_id=$2`,
-		task, "writer-decision:"+run).Scan(&text, &options); err != nil {
-		t.Fatalf("no question for the active turn's decision request: %v", err)
-	}
-	if text != "fix here or split?" || !strings.Contains(options, "Split the work") {
-		t.Fatalf("question = %q %s", text, options)
+	for _, draft := range []bool{false, true} {
+		name := "no change"
+		if draft {
+			name = "draft refused"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			bot := newID()
+			e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": "specq", "baseRevision": 0, "settings": doc{
+				"name": "Synthetic PM", "purpose": "fixture", "profileId": "pm", "instructions": "fixture", "soul": "fixture",
+			}}, e.ownerHeaders(), &doc{})
+			host, task, session, run, command := "wd-host", newID(), newID(), newID(), newID()
+			headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES ($1,'specq','Invented decision','in_progress')`, task)
+			lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by) VALUES ($1,'specq',$2,$3)`, session, task, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,task_id,host_id,started_at,data)
+			 VALUES ($1,'agent_run','running','confirmed',$2,'specq',$3,$4,now(),'{}')`, run, session, task, host)
+			lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,project_id,kind,status,payload)
+			 VALUES ($1,$2,$3,$4,'specq','start','started','{}')`, command, run, session, host)
+			if draft {
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return audit(q, "publishing:invented/decision", "publish_draft", nil, contract.PublishingHostRecord{
+						ProjectId: ptr("specq"), SourceExecutionId: &run, Number: 9, State: "OPEN", IsDraft: true,
+						Provider: "github", Host: "github.com", Repo: "invented/decision", HeadSha: strings.Repeat("c", 40),
+						Branch: "fleet/" + session, BaseBranch: ptr("main"),
+					}, auditExtra{ProjectID: ptr("specq")})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			status, rpc := e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+				HostId: host, CommandId: command, ExecutionId: ptr(run), AgentToolKey: ptr("decision"),
+				Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": "worker_done",
+					"arguments": doc{"executionId": run, "outcome": "succeeded", "summary": "Pushed.\nDecision needed: fix here or split?"}}}),
+			}, headers)
+			if status != 200 {
+				t.Fatalf("worker_done status %d %v", status, rpc)
+			}
+			if draft && !strings.Contains(string(jsonBytes(rpc)), "delivery-draft") {
+				t.Fatalf("the draft completion was not refused: %v", rpc)
+			}
+			var text, options, addressed string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text, options::text, coalesce(addressed_to,'') FROM question
+				WHERE task_id=$1 AND state='open' AND request_id=$2`, task, "writer-decision:"+run).Scan(&text, &options, &addressed); err != nil {
+				t.Fatalf("no question for the active turn's decision request: %v", err)
+			}
+			if text != "fix here or split?" || !strings.Contains(options, "Split the work") || addressed != "bot:"+bot {
+				t.Fatalf("question = %q %s addressed to %q, want the PM bot %s", text, options, addressed, bot)
+			}
+		})
 	}
 }
 
@@ -251,5 +284,17 @@ func TestFailedReviewGetsOneWriterFixTurnPerReport(t *testing.T) {
 	n, input = inputs()
 	if n != 2 || !strings.Contains(input, "start a new independent review") {
 		t.Fatalf("admissions = %d, want a second turn asking for a re-review; input %q", n, input)
+	}
+}
+
+// A structured review reply carries its report in the report field; its Fail must reach the stored verdict.
+func TestStructuredReviewReplyKeepsItsVerdict(t *testing.T) {
+	report := "head_sha: " + strings.Repeat("d", 40) + "\n\n## Verdict\n\nFail: F1 is open\n"
+	_, verdict, _ := reviewVerdictDetail(reviewReportText(string(jsonBytes(doc{"report": report}))))
+	if verdict != reviewFail {
+		t.Fatalf("verdict of a structured reply = %q", verdict)
+	}
+	if _, verdict, _ := reviewVerdictDetail(reviewReportText(report)); verdict != reviewFail {
+		t.Fatalf("verdict of a plain reply = %q", verdict)
 	}
 }

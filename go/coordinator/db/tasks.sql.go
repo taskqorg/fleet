@@ -12,6 +12,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const questionRequestExists = `-- name: QuestionRequestExists :one
+SELECT EXISTS(SELECT 1 FROM question WHERE task_id = $1::text AND request_id = $2::text)
+`
+
+type QuestionRequestExistsParams struct {
+	TaskID    string
+	RequestID string
+}
+
+func (q *Queries) QuestionRequestExists(ctx context.Context, arg QuestionRequestExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, questionRequestExists, arg.TaskID, arg.RequestID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const questionSetReworkNote = `-- name: QuestionSetReworkNote :exec
 UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb($1::text)) WHERE question.id = $2 AND question.state='open'
  AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=question.task_id AND t.state IN ('completed','cancelled'))

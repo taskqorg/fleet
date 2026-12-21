@@ -1703,11 +1703,18 @@ SELECT r.artifact_id::text AS artifact_id, coalesce(r.verdict_summary, '')::text
 WHERE r.verdict = 'fail' AND EXISTS (SELECT 1 FROM artifact a WHERE a.id = r.artifact_id AND a.state = 'stored');
 
 -- name: TasksStuckOnFailedReview :many
--- Read-only: tasks whose retained open change has a newest delivered review of Fail at its head. One row per
+-- Read-only: tasks whose retained open change is still a draft (newest publishing receipt) and has a newest delivered review of Fail at its head. One row per
 -- task, oldest first, bounded by lim.
 SELECT t.id::text AS task_id, r.artifact_id::text AS artifact_id, r.review_head::text AS head, t.updated_at
 FROM task t
-JOIN task_delivery_result d ON d.task_id = t.id AND d.proof->>'stage' = 'pr-open'
+JOIN task_delivery_result d ON d.task_id = t.id AND d.proof->>'stage' IN ('pr_open', 'pr_ci', 'pr_failed')
+-- The retained proof does not say draft: the newest publishing receipt of this head does.
+JOIN LATERAL (
+ SELECT a.value->>'isDraft' AS is_draft FROM audit_log a
+ WHERE a.target = 'publishing:' || (d.proof->>'repo') AND a.field IN ('publish_draft', 'republish_draft', 'mark_ready')
+  AND a.value->>'headSha' = d.proof->>'headSha' AND a.value->>'number' = d.proof->>'number'
+ ORDER BY a.seq DESC LIMIT 1
+) pub ON pub.is_draft = 'true'
 CROSS JOIN LATERAL (
  SELECT w.artifact_id, w.review_head, w.verdict
  FROM review_result_work w

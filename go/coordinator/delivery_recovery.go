@@ -826,7 +826,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if cause := failedDeliveryCause(q, t); cause != "" {
 		input += "\n" + cause
 	}
-	if work.code == deliveryDraft {
+	if work.code == deliveryDraft || work.code == deliveryRebase && o.draft {
 		// The recovery wake names the failed review report so the writer fixes its findings.
 		if artifactID, summary, err := failedReviewForHead(q, id, o.head); err != nil {
 			return err
