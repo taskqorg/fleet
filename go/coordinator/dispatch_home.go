@@ -245,7 +245,8 @@ func staticRefusal(cs []*candidate) bool {
 		if routeExcluded(c) {
 			continue
 		}
-		if c.Skipped == "" || !hardHomeRefusal(c.Cause) {
+		// A missing tool (a browser, say) is installable or may exist on a host that is not registered yet: it waits.
+		if code, _ := ClassifyCauseString(c.Cause); c.Skipped == "" || !hardHomeRefusal(c.Cause) || code == RefusalHostTool {
 			return false
 		}
 		eligible++
@@ -280,6 +281,9 @@ const hostRefusalSeparator = " · Host refusals: "
 func hostRefusalDetail(cs []*candidate) string {
 	byHost := map[string][]string{}
 	for _, c := range cs {
+		if routeExcluded(c) {
+			continue // a route the project or the run excludes is not a refusal worth naming
+		}
 		if c.Host != "" && c.Skipped != "" && !slices.Contains(byHost[c.Host], c.Skipped) {
 			byHost[c.Host] = append(byHost[c.Host], c.Skipped)
 		}

@@ -135,7 +135,7 @@ func TestCheckoutOriginHostFaultRequeuesMarkedTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !marked || started || state != "preparing" || currentHost != "" ||
-		waitDetail != checkoutOriginPlacementWait || counted != 1 || pending != 0 || f.attempts(run) != 1 {
+		!strings.HasPrefix(waitDetail, checkoutOriginPlacementWait) || counted != 1 || pending != 0 || f.attempts(run) != 1 {
 		t.Fatalf("marked checkout fault lost its requirement: mark=%t started=%t state=%q host=%q wait=%q counted=%d pending=%d attempts=%d",
 			marked, started, state, currentHost, waitDetail, counted, pending, f.attempts(run))
 	}
