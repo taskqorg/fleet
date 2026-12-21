@@ -212,6 +212,22 @@ func measureData(d *contract.HostDisk, root string, tmpOwned bool) {
 		d.TmpOwned = f(n)
 	}
 	d.Free, d.Total = readHostVolume(root)
+	d.Other = otherDiskBytes(*d)
+}
+
+// otherDiskBytes: used bytes of the volume (total - free) minus every Fleet category, so growth outside Fleet's roots
+// shows without walking the account home. Unknown when the volume or the Fleet categories are unreadable.
+func otherDiskBytes(d contract.HostDisk) *float64 {
+	if d.Free == nil || d.Total == nil || d.SessionsWorktree == nil || d.SessionsOther == nil {
+		return nil
+	}
+	other := *d.Total - *d.Free
+	for _, v := range []*float64{d.SessionsWorktree, d.SessionsOther, d.RunTmp, d.TmpOwned, d.Releases, d.Harnesses, d.Journal, d.Candidates, d.Spool, d.ProjectGoCache} {
+		if v != nil {
+			other -= *v
+		}
+	}
+	return new(max(other, 0))
 }
 
 // diskSpan writes the host.disk check span: every reading as fleet.disk.<name> plus the largest sessions by project
