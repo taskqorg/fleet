@@ -128,18 +128,9 @@ const out = async (file, args) => (await run(file, args, { env: {}, timeout: 10_
 
 // Real-host observations for the checks above; tests pass their own.
 export const hostObservations = {
-  // Cached ten minutes per directory: the payloads are read-only and root-owned, and the full hash reads about 200 MiB.
+  // Recomputed on every job: a cached result could outlive a changed payload.
+  tree: dir => treeChecksums(dir),
   recorded: dir => readFileSync(dir + '/.fleet-checksums', 'utf8'),
-  tree: (() => {
-    const seen = new Map();
-    return dir => {
-      const hit = seen.get(dir);
-      if (hit && Date.now() - hit.at < 600_000) return hit.value;
-      const value = treeChecksums(dir);
-      seen.set(dir, { at: Date.now(), value });
-      return value;
-    };
-  })(),
   fileSha: path => sha256(readFileSync(path)),
   exists: path => { try { return lstatSync(path).isFile(); } catch { return false; } },
   nodeVersion: async () => (await out(hostPaths.node, ['--version'])).replace(/^v/, ''),
@@ -164,7 +155,8 @@ export async function verifyHost({ build, toolPins, fontPins, runtime, scripts, 
     if (changed !== undefined) throw new HostPinMismatch(`${name} payload differs from the updater's checksums at ${changed}`);
   }
   // The system Node must be byte-identical to the pinned release Node recorded by the updater.
-  if (t?.node?.entry && hex(t.node.sha256, 64)) {
+  {
+    if (typeof t?.node?.entry !== 'string' || !t.node.entry || !hex(t.node.sha256, 64)) throw new HostPinMismatch('config/tool-pins.json has no pinned Node payload');
     const nodeDir = join(hostPaths.tools, 'node', t.node.sha256);
     let want;
     try { want = recordedSha(observe.recorded(nodeDir), t.node.entry); } catch { /* reported below */ }

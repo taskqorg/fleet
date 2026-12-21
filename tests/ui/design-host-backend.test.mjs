@@ -46,6 +46,7 @@ test('every pin difference is a loud refusal that names what differs', async () 
     [{ recorded: dir => { if (dir.includes('/chromium/')) throw new Error('x'); return payloads.get(dir); } }, /chromium payload checksums is absent/],
     [{ fileSha: () => '8'.repeat(64) }, /Node \/usr\/bin\/node sha256 is 8{64}, the release pins 7{64}/],
     [{ recorded: dir => dir.includes('/node/') ? '' : payloads.get(dir) }, /pinned Node payload checksums is absent/],
+    [{ recorded: dir => dir.includes('/node/') ? 'bad' : payloads.get(dir) }, /pinned Node payload checksums is absent/],
   ];
   for (const [over, message] of cases) {
     const error = await verify(over).then(() => undefined, e => e);
@@ -191,4 +192,17 @@ test('a symlinked font root is hashed as the sandbox sees it, not the host tree'
   assert.match(hidden, /^[0-9a-f]{64}$/);
   assert.notEqual(hidden, normal, 'the sandbox lost the fonts the host still has');
   assert.equal(inSandbox(args), normal, 'deterministic');
+});
+
+test('a missing Node pin is refused, and the payload is rechecked on every call', async () => {
+  const noEntry = { targets: { 'linux-amd64': { ...toolPins.targets['linux-amd64'], node: { version: build.node, sha256: nodeSha } } } };
+  await assert.rejects(verify({}, { toolPins: noEntry }), /no pinned Node payload/);
+  const noSha = { targets: { 'linux-amd64': { ...toolPins.targets['linux-amd64'], node: { version: build.node, entry: nodeEntry } } } };
+  await assert.rejects(verify({}, { toolPins: noSha }), /no pinned Node payload/);
+  let calls = 0, changed = false;
+  const observe = { tree: dir => { calls++; return changed && dir.includes('/chromium/') ? 'tampered 444 "x"\n' : payloads.get(dir); } };
+  await verify(observe); await verify(observe);
+  assert.ok(calls >= 4, 'every call hashes both payloads again');
+  changed = true;
+  await assert.rejects(verify(observe), /chromium payload differs/);
 });
