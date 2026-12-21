@@ -997,7 +997,6 @@ WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND (cardinality($1::text[])=0 OR coalesce(t.project_id,'-')=ANY($1::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY($2::text[]))
 UNION ALL
--- An escalated replan whose decision question is no longer open can never be answered (T-FLT-1141).
 SELECT t.id, t.code, t.title, coalesce(p.seen_at,p.opened_at) AS stall_since,
   'Review replan awaits an owner decision, but its question is not open'::text AS reason, 'review_replan'::text AS kind,
   ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 0 AS priority, NULL::timestamptz AS host_last_seen, ''::text AS host_name
@@ -1088,6 +1087,7 @@ type WorkStallsViewRow struct {
 }
 
 // Prefer the current preparing observation so a task has one stall with its start cause.
+// An escalated replan whose decision question is no longer open can never be answered (T-FLT-1141).
 func (q *Queries) WorkStallsView(ctx context.Context, arg WorkStallsViewParams) ([]WorkStallsViewRow, error) {
 	rows, err := q.db.Query(ctx, workStallsView,
 		arg.Include,
