@@ -567,6 +567,71 @@ SELECT c.id::text FROM (
 ) c
 ORDER BY c.id;
 
+-- name: TaskRunBudgetUnauditedLiveNoop :one
+-- Background read-only audit with an enabled budget and no recorded stop.
+-- Use the same live attribution and exclusions as TaskRunBudgetAuditedLiveNoop.
+-- Between the bounds, count only as many proven releases as are needed to put
+-- the live count below budget. Check the open stop only for a below-budget result.
+WITH runs AS (
+  SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
+    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
+),
+items AS MATERIALIZED (
+  SELECT e.id, e.host_id, (
+    e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL
+    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
+    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
+    AND NOT (e.data ? 'hostOfflineLost') AND NOT (e.data ? 'nativeResumeOf')
+  ) AS possibly_released
+  FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
+  WHERE e.kind = 'agent_run'
+    AND e.tombstoned_at IS NULL
+    AND NOT (e.data ? 'hostFaultOf')
+    AND NOT (e.data ? 'resumeReplacedBy')
+    AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
+    AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
+    AND NOT (e.data ? 'nativeLaunchRejected')
+),
+bounds AS (
+  SELECT count(*) FILTER (WHERE NOT possibly_released) AS lower_count, count(*) AS upper_count
+  FROM items
+),
+classified AS (
+  SELECT *,
+    upper_count < @budget::bigint AS upper_below_budget,
+    lower_count >= @budget::bigint AS lower_at_budget
+  FROM bounds
+)
+SELECT (CASE
+  WHEN lower_at_budget THEN 'at_or_over'
+  WHEN upper_below_budget THEN (CASE WHEN EXISTS (
+    SELECT 1 FROM problem WHERE cause = 'task-run-budget:' || @task_id::text AND state = 'open'
+  ) THEN 'below_open' ELSE 'below_clear' END)
+  WHEN EXISTS (
+    SELECT 1 FROM items e
+    WHERE CASE WHEN e.possibly_released AND (
+      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
+       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
+         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
+      OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
+       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
+         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
+    THEN NOT EXISTS (SELECT 1 FROM execution r
+      WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
+    ELSE false END
+    -- The zero-based offset selects the (upper count - budget + 1)th proven release.
+    LIMIT 1 OFFSET greatest(0, upper_count - @budget::bigint)
+  ) THEN (CASE WHEN EXISTS (
+    SELECT 1 FROM problem WHERE cause = 'task-run-budget:' || @task_id::text AND state = 'open'
+  ) THEN 'below_open' ELSE 'below_clear' END)
+  ELSE 'at_or_over'
+END)::text AS outcome
+FROM classified;
+
 -- name: ExecutionMarkNativeLaunchRejected :exec
 -- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
 UPDATE execution
