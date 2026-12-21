@@ -80,7 +80,7 @@ export function TaskDependencies(props: { task: Task }) {
                 <span class="grow" />
                 <Show when={control()}>
                   <Button label={replaceLabel(d)} icon="repeat" iconOnly disabledReason={busy() ? 'Saving' : undefined} onClick={() => { setError(''); setCode(''); setAdding(false); setReplacing(d); }} />
-                  <Button label={`Remove dependency ${d.code ?? d.id}`} icon="x" iconOnly disabledReason={busy() ? 'Saving' : undefined} onClick={() => void call(d.code ?? d.id, 'remove').then(ok => { if (ok) refocus('Add dependency'); })} />
+                  <Button label={`Remove dependency ${d.code ?? d.id}`} icon="x" iconOnly disabledReason={busy() ? 'Saving' : undefined} onClick={() => void call(d.code ?? d.id, 'remove').then(ok => { if (ok) { setAdding(false); setReplacing(undefined); setCode(''); refocus('Add dependency'); } })} />
                 </Show>
               </li>
             );

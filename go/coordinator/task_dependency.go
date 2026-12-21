@@ -59,18 +59,22 @@ func requireReadableDependency(q *Request, dependentProject *string, id string) 
 }
 
 // dependencyView is how a predecessor shows on the dependent's card: another project's task the caller cannot read shows its code only.
-func dependencyView(q *Request, x db.TaskDependenciesRow, own *string) contract.TaskDependency {
-	d := contract.TaskDependency{Id: x.ID, Kind: x.Kind, Code: x.Code, Ready: &x.Ready, Accepted: &x.Accepted}
+// A predecessor with no project is not shown at all to an operator without full access (ok false).
+func dependencyView(q *Request, x db.TaskDependenciesRow, own *string) (d contract.TaskDependency, ok bool) {
+	if deref(x.ProjectID) == "" && !fullAccess(q.person) {
+		return d, false
+	}
+	d = contract.TaskDependency{Id: x.ID, Kind: x.Kind, Code: x.Code, Ready: &x.Ready, Accepted: &x.Accepted}
 	if deref(x.ProjectID) != deref(own) && !mayAccessProjectID(q.person, deref(x.ProjectID)) {
-		return d
+		return d, true
 	}
 	d.Title, d.State, d.WaitReason = optStr(x.Title), optStr(x.State), x.WaitReason
-	if x.ProjectID != nil && deref(x.ProjectID) != deref(own) {
+	if x.ProjectID != nil {
 		var name string
 		_ = json.Unmarshal(projectSettingsOf(q, *x.ProjectID)["name"], &name)
 		d.ProjectId, d.ProjectName = x.ProjectID, optStr(name)
 	}
-	return d
+	return d, true
 }
 
 // taskDependencySet adds or removes one blocks link on a live task: the single path behind the task card's control and the agent tool.

@@ -3265,7 +3265,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	d.Dependencies = make([]contract.TaskDependency, 0, len(deps))
 	for _, x := range deps {
-		d.Dependencies = append(d.Dependencies, dependencyView(q, x, t.ProjectID))
+		if v, ok := dependencyView(q, x, t.ProjectID); ok {
+			d.Dependencies = append(d.Dependencies, v)
+		}
 	}
 	if d.DependencySuggestions, err = dependencySuggestions(q, t, deps); err != nil {
 		return none, err

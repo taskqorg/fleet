@@ -376,6 +376,9 @@ func TestTaskDependencyAcrossProjectsReadAccess(t *testing.T) {
 	if len(d.Dependencies) != 1 || deref(d.Dependencies[0].Code) != old {
 		t.Fatalf("a refused link changed the links: %+v", d.Dependencies)
 	}
+	if d.Dependencies[0].ProjectId == nil || deref(d.Dependencies[0].ProjectId) != "desiign" {
+		t.Fatalf("a same-project row omits its project: %+v", d.Dependencies[0])
+	}
 	if code, body := depSet(t, e, "xr-dep", old, "remove"); code != 200 {
 		t.Fatalf("remove old = %d %v", code, body)
 	}
@@ -399,8 +402,8 @@ func TestTaskDependencyAcrossProjectsReadAccess(t *testing.T) {
 	d = contract.TaskDetail{}
 	e.opInto(t, "task_get", doc{"taskId": "xr-dep"}, op, &d)
 	for _, x := range d.Dependencies {
-		if x.Id == "xr-global" && (x.Title != nil || x.State != nil || x.WaitReason != nil) {
-			t.Fatalf("projectless predecessor = %+v; want no text for a project-only operator", x)
+		if x.Id == "xr-global" {
+			t.Fatalf("projectless predecessor = %+v; want no row for a project-only operator", x)
 		}
 	}
 	if code, body := depSet(t, e, "xr-dep", "xr-global", "remove"); code != 200 {
