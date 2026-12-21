@@ -825,6 +825,13 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 		}
 		return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true, Phase: ptr("working")})
 	case "master":
+		// The master owns the Problem like a Diagnose bot, so the tools its instructions name (problem_update,
+		// problem_escalate, problem_recover as the assigned bot) admit it. The addressed item below is the wake.
+		if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
+			ID: p.ID, OwnerBotID: &bot.Id, Text: p.Text, Data: p.Data,
+		}); err != nil {
+			return err
+		}
 		input := fmt.Sprintf("%s asked you to investigate %s. %s", actor(q, "Fleet"), problemCode(p.Seq), stallDiagnosisInstructions)
 		_, _, admitted, err := admitBotWake(q, bot, botWakeReq{
 			Cause: "work-stall", DedupKey: "stall-master:" + row.ID, Text: input, Addressed: true,

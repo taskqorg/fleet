@@ -28,6 +28,13 @@ func TestQuestionAnswerActsAtCreation(t *testing.T) {
 		{"project decision without task, asker or action", questionAsk{Kind: "operator_decision", ProjectID: "specq", AskedBy: new("owner@test")}, false},
 		{"project decision with empty data", questionAsk{Kind: "operator_decision", ProjectID: "specq", Data: []byte(`{}`)}, false},
 		{"host override notice", questionAsk{Kind: "operator_decision", Options: jsonBytes([]string{"ok"}), Data: []byte(`{"notice":"owner-override"}`)}, false},
+		{"project-only product choice", questionAsk{Kind: "operator_decision", ProjectID: "specq", AskedBy: new("owner@test"),
+			Data: []byte(`{"productChoice":{"options":["A","B"]}}`)}, false},
+		{"project-only choice with same pictures", questionAsk{Kind: "operator_decision", ProjectID: "specq",
+			Data: []byte(`{"productChoice":{"options":["A"]},"samePicturesAs":"Q-1"}`)}, false},
+		{"task product choice", questionAsk{Kind: "operator_decision", TaskID: "task-1", Data: []byte(`{"productChoice":{"options":["A","B"]}}`)}, true},
+		{"product choice asked from a run", questionAsk{Kind: "agent_question", ExecutionID: &run, SessionID: &session, AskedBy: &asked,
+			Data: []byte(`{"productChoice":{"options":["A","B"]}}`)}, true},
 		{"taskless launch flag alone", questionAsk{Kind: "agent_question", ProjectID: "specq", Data: []byte(`{"taskLaunch":true}`)}, false},
 		{"session without its asking run", questionAsk{Kind: "agent_question", ProjectID: "specq", SessionID: &session, AskedBy: new("owner@test")}, false},
 		{"task decision", questionAsk{Kind: "operator_decision", TaskID: "task-1"}, true},
@@ -56,8 +63,14 @@ func TestQuestionAskRefusesAnswerThatDoesNothing(t *testing.T) {
 	if status != 400 {
 		t.Fatalf("a question whose answer does nothing was created: %d %v", status, reply)
 	}
+	// A product choice with no task and no asking run changes no work either (review of PR #2463, item 2).
+	status, reply = e.callJSON(t, "POST", "/api/ops/question_ask", doc{"projectId": "specq", "requestId": "no-target-choice", "text": "Which one?",
+		"choice": doc{"options": []string{"A", "B"}}}, e.ownerHeaders())
+	if status != 400 {
+		t.Fatalf("a project-only choice whose answer does nothing was created: %d %v", status, reply)
+	}
 	var n int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE request_id='no-target'`).Scan(&n); err != nil || n != 0 {
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE request_id IN ('no-target','no-target-choice')`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("refused question stored: %d (%v)", n, err)
 	}
 }
@@ -67,7 +80,7 @@ func TestQuestionAskRefusesAnswerThatDoesNothing(t *testing.T) {
 func TestStallCardChoicesFollowAdmission(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	headers := e.ownerHeaders()
-	const manager = "d1111111-2222-4333-8444-555555555556"
+	const manager = "d9999999-2222-4333-8444-555555555556" // sorts after the duty bots
 	const dutyA = "d2222222-2222-4333-8444-555555555556"
 	const dutyB = "d3333333-2222-4333-8444-555555555556"
 	for _, bot := range []struct{ id, name string }{{manager, "Fleet PM"}, {dutyA, "Duty A"}, {dutyB, "Duty B"}} {
@@ -183,6 +196,48 @@ func TestStallCardChoicesFollowAdmission(t *testing.T) {
 		e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": label}, headers, &doc{})
 	}
 	all := []string{"retry", "diagnose", "master", "cancel"}
+	// botRun: a request from a run of the bot, as the Problem tools see a bot caller (problemCaller).
+	botRun := func(bot string) *Request {
+		t.Helper()
+		session, run := newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO session (id, project_id, bot_id) VALUES ($1,'specq',$2)`, session, bot)
+		lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state, session_id, bot_id, data)
+		 VALUES ($1,'specq','agent_run','running',$2,$3,'{"botContext":{"cause":"problem"}}'::jsonb)`, run, session, bot)
+		req := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
+		req.agent = "execution:" + run
+		return req
+	}
+	ownerBot := func() string {
+		t.Helper()
+		var owner *string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT owner_bot_id FROM problem WHERE cause=$1 AND state='open'`,
+			taskRecoveryCause(id, "worker_incomplete")).Scan(&owner); err != nil {
+			t.Fatal(err)
+		}
+		return deref(owner)
+	}
+	problemID := func() string {
+		t.Helper()
+		var pid string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE cause=$1 AND state='open'`,
+			taskRecoveryCause(id, "worker_incomplete")).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pid
+	}
+	// acts: the bot may use problem_update and problem_escalate on the Problem (neither answers 403).
+	acts := func(bot, stage string) {
+		t.Helper()
+		if _, err := e.app.runOp(botRun(bot), "problem_update", jsonBytes(doc{"id": problemID(), "note": stage + ": investigating"}), nil); err != nil {
+			t.Fatalf("%s: problem_update by %s refused: %v", stage, bot, err)
+		}
+		// An empty text is refused after the owner check: a 403 means the bot does not own the Problem.
+		_, err := e.app.runOp(botRun(bot), "problem_escalate", jsonBytes(doc{"id": problemID(), "kind": "only-you", "text": ""}), nil)
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code == 403 {
+			t.Fatalf("%s: problem_escalate by %s refused as not the owner: %v", stage, bot, err)
+		}
+	}
 
 	// Every bot admitted: Diagnose, no master choice.
 	if got := choices(all...); !slices.Contains(got, "diagnose") || slices.Contains(got, "master") {
@@ -209,6 +264,30 @@ func TestStallCardChoicesFollowAdmission(t *testing.T) {
 		t.Fatalf("Diagnose queued to %s, want the admitted duty bot %s", bot, second)
 	}
 
+	// Both duty bots paused, the project's own PM bot active: Diagnose goes to the PM rung, which then owns the Problem
+	// and acts on it with problem_update and problem_recover's duty check (review of PR #2463, item 3).
+	pause(true, second)
+	qid, actions = card()
+	if !slices.Contains(actions, "diagnose") || slices.Contains(actions, "master") {
+		t.Fatalf("an active project PM bot offers Diagnose, got %v", actions)
+	}
+	answer(qid, say("en", "stall_diagnose", ""))
+	if bot := queuedTo("stall-diagnose:" + qid); bot != manager {
+		t.Fatalf("Diagnose queued to %s, want the project PM %s", bot, manager)
+	}
+	if owner := ownerBot(); owner != manager {
+		t.Fatalf("Diagnose by the PM rung left the Problem owned by %q", owner)
+	}
+	acts(manager, "pm diagnose")
+	write(func(q *Request) error {
+		p, err := problem(q)
+		if err != nil {
+			return err
+		}
+		return checkRecoveryDuty(q, p, manager) // problem_recover's duty check for the assigned (owner) bot
+	})
+	pause(false, second)
+
 	// Every bot paused: no Diagnose; Master investigates is offered on Home and Live, and its answer queues an addressed
 	// item to the paused master.
 	pause(true, second, manager)
@@ -230,27 +309,44 @@ func TestStallCardChoicesFollowAdmission(t *testing.T) {
 			t.Fatalf("%s recovery lacks Master investigates: %+v", name, rows)
 		}
 	}
+	// The Problem was last owned by a duty bot (as after Diagnose by duty), not by the master.
+	lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id=$1 WHERE id=$2`, first, problemID())
 	answer(qid, master)
 	if bot := queuedTo("stall-master:" + qid); bot != manager {
 		t.Fatalf("Master investigates queued to %s, want the paused master %s", bot, manager)
 	}
+	// The master owns the Problem, so the tools its instructions name admit it (review of PR #2463, item 1).
+	if owner := ownerBot(); owner != manager {
+		t.Fatalf("Master investigates left the Problem owned by %q, want the master %s", owner, manager)
+	}
+	acts(manager, "master")
 
-	// Duty resumes: the stored Master investigates card is regenerated with Diagnose.
+	// Duty resumes: a young Master investigates card keeps its choices (a flapping bot does not re-ask it each audit);
+	// once the card is old enough it is regenerated with Diagnose (review of PR #2463, item 5).
 	qid, _ = card()
 	pause(false, second)
-	write(func(q *Request) error {
-		p, err := problem(q)
-		if err != nil {
+	repair := func() string {
+		t.Helper()
+		write(func(q *Request) error {
+			p, err := problem(q)
+			if err != nil {
+				return err
+			}
+			return repairLegacyStallCard(q, p)
+		})
+		var current string
+		write(func(q *Request) error {
+			p, err := problem(q)
+			current = deref(p.QuestionID)
 			return err
-		}
-		return repairLegacyStallCard(q, p)
-	})
-	var current string
-	write(func(q *Request) error {
-		p, err := problem(q)
-		current = deref(p.QuestionID)
-		return err
-	})
+		})
+		return current
+	}
+	if current := repair(); current != qid {
+		t.Fatalf("a young master card was re-asked when duty resumed: %q, want %q", current, qid)
+	}
+	lifecycleSQL(t, e, `UPDATE question SET asked_at=now()-interval '11 minutes' WHERE id=$1`, qid)
+	current := repair()
 	if current == "" || current == qid {
 		t.Fatalf("the master card was not regenerated after duty resumed: %q", current)
 	}
@@ -281,8 +377,8 @@ func TestStallCardChoicesFollowAdmission(t *testing.T) {
 		t.Fatalf("a task without a managing bot offers its project's PM as master, got %v", actions)
 	}
 	answer(qid, master)
-	if bot := queuedTo("stall-master:" + qid); !slices.Contains([]string{manager, dutyA, dutyB}, bot) {
-		t.Fatalf("Master investigates queued to %s, not a project PM", bot)
+	if bot := queuedTo("stall-master:" + qid); bot != manager {
+		t.Fatalf("Master investigates queued to %s, want the project's own PM %s before the duty bots", bot, manager)
 	}
 
 	// Nobody to diagnose and no master: Cancel stays alone.

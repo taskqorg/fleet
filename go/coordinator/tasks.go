@@ -1054,9 +1054,11 @@ func wakeTaskBlockerPM(q *Request, botID string, row db.Question) error {
 // acceptance, rating and secret branches). A question whose answer does nothing is refused (T-FLT-1224).
 var actingQuestionKinds = []string{"operator_decision", "agent_question", "acceptance", "rating", "secret"}
 
-// inertQuestionData: data keys no answer handler acts on. A notice ("notice", the holder notice retired by
-// T-FLT-1224) or a launch flag alone gives the answer nothing to change.
-var inertQuestionData = []string{"notice", "taskLaunch"}
+// inertQuestionData: data keys no answer handler acts on by themselves. A notice ("notice", the holder notice retired
+// by T-FLT-1224) or a launch flag alone gives the answer nothing to change. A product choice ("productChoice",
+// "samePicturesAs") acts only through its task or its asking run (wakeTask, wakeQuestionReply), which
+// checkQuestionAnswerActs admits before it reads the data.
+var inertQuestionData = []string{"notice", "taskLaunch", "productChoice", "samePicturesAs"}
 
 // checkQuestionAnswerActs refuses a question whose answer would change no work. Acceptance, rating and secret
 // questions have their own handlers. A decision or agent question acts through its task (wakeTask, settleTask),
@@ -1084,7 +1086,7 @@ func checkQuestionAnswerActs(a questionAsk) error {
 			return nil
 		}
 	}
-	return fail(400, "A question needs an answer that changes work: give it a task, ask it from a run, or use a typed decision")
+	return fail(400, "A question needs an answer that changes work: give it a task or ask it from a run. A choice acts only through its task or asking run.")
 }
 
 // askQuestionAs asks a; a task's question (but an acceptance) settles its task.

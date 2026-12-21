@@ -2343,11 +2343,13 @@ func (q *Queries) ProblemsWoken(ctx context.Context, ids []string) error {
 const projectMasterBots = `-- name: ProjectMasterBots :many
 SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
 WHERE b.project_id = $1::text AND b.tombstoned_at IS NULL AND r.profile_id = 'pm'
-ORDER BY b.id
+ORDER BY coalesce(r.duty ? 'problems', false), b.id
 `
 
-// The project's live PM bots, paused ones included, in stable order: the master of a task without a managing-bot link.
-// An addressed item waits for a paused master until it resumes; admission checks each candidate's current authority.
+// The project's live PM bots, paused ones included: the master of a task without a managing-bot link. The project's
+// own PM bots (no Problems duty) come first, then the duty bots, each in stable order: a duty bot is the master only
+// when the project has no other PM. An addressed item waits for a paused master until it resumes; admission checks
+// each candidate's current authority.
 func (q *Queries) ProjectMasterBots(ctx context.Context, projectID string) ([]string, error) {
 	rows, err := q.db.Query(ctx, projectMasterBots, projectID)
 	if err != nil {

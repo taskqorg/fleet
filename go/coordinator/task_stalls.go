@@ -668,6 +668,9 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 			if len(eligible) == 0 {
 				return recoveryCardFault(q, p, row.ID)
 			}
+			if !staleFailedCopy && !stallCardLostChoice(d.Actions, eligible) && time.Since(row.AskedAt) < stallCardMinAge {
+				return nil // only a new choice appeared: a young card waits, so a flapping bot does not re-ask it each audit
+			}
 		}
 		// Withdraw before recomputing the choices so older messages retain their
 		// original choices and cannot submit them against different terms.
@@ -689,6 +692,18 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 	}
 	_, err = askWorkStallDecision(q, p, row.ID)
 	return err
+}
+
+// stallCardMinAge: a work-stall card younger than this keeps its choices when a choice only became available (a duty
+// bot resumed). A stored choice that no longer acts regenerates the card at once (T-FLT-1224).
+const stallCardMinAge = 10 * time.Minute
+
+// stallCardLostChoice: a stored choice the owner can no longer use. Master investigates is still answerable while
+// Diagnose took its place on the card, so that swap alone is not a loss.
+func stallCardLostChoice(stored, eligible []string) bool {
+	return slices.ContainsFunc(stored, func(a string) bool {
+		return !slices.Contains(eligible, a) && !(a == "master" && slices.Contains(eligible, "diagnose"))
+	})
 }
 
 // workStallCardCandidates: the stored card's choices plus the bot choices, which follow who would take the turn now:
