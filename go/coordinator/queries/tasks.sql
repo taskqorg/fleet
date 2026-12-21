@@ -377,6 +377,8 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  -- Keep the literal open predicate available for the partial index under RLS.
  AND (sqlc.narg(state)::text IS DISTINCT FROM 'open' OR state = 'open')
  AND (sqlc.narg(state)::text IS NULL OR sqlc.narg(state)::text = 'open' OR state::text = sqlc.narg(state))
+ -- An open question shows only while its task and problem are live (an id lookup still finds it).
+ AND (sqlc.narg(id)::text IS NOT NULL OR state <> 'open' OR question_subject_live(id, task_id, data))
  AND (sqlc.narg(kind)::text IS NULL OR kind::text = sqlc.narg(kind))
  AND (sqlc.narg(outside_project)::text IS NULL OR (
   kind <> 'secret' AND coalesce(project_id,

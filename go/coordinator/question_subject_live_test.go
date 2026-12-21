@@ -1,0 +1,51 @@
+package main
+
+import (
+	"testing"
+
+	"fleet/contract"
+)
+
+// An open question shows only while its task is not completed, cancelled or failed and its problem is open; the
+// Questions list and the nav count read the same predicate (question_subject_live).
+func TestOpenQuestionsFollowTaskAndProblemState(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	for _, st := range []string{"completed", "cancelled", "failed", "in_progress"} {
+		lifecycleSQL(t, e, `INSERT INTO task(id,code,project_id,title,state) VALUES ($1,$2,'desiign',$1,$3::task_state)`, "ql-t-"+st, "T-QL-"+st, st)
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,task_id,class,data)
+			VALUES ($1,'operator_decision','open','Invented?','desiign',$2,'owner_decision','{}')`, "ql-q-"+st, "ql-t-"+st)
+	}
+	// Cards without a task: one on a closed problem, one on an open problem, one with no link at all.
+	for _, p := range []struct{ id, state string }{{"closed", "closed"}, {"open", "open"}} {
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,project_id,text,data,state,phase,note,work,count,misses,quiet_wakes,reopened,opened_at,seen_at,phase_at)
+			VALUES ($1,$2,'test','r','desiign','Invented','{}',$3,'new','','',1,0,0,0,now(),now(),now())`, "ql-p-"+p.id, "ql:"+p.id, p.state)
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,class,data)
+			VALUES ($1,'operator_decision','open','Invented?','desiign','owner_decision','{}')`, "ql-q-p"+p.id)
+		lifecycleSQL(t, e, `UPDATE problem SET question_id=$2 WHERE id=$1`, "ql-p-"+p.id, "ql-q-p"+p.id)
+	}
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,class,data)
+		VALUES ('ql-q-free','operator_decision','open','Invented?','desiign','owner_decision','{}')`)
+
+	// The classifier derives class from data; pin the rows the owner sees.
+	lifecycleSQL(t, e, `UPDATE question SET class='owner_decision' WHERE id LIKE 'ql-q-%'`)
+	var list contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"state": "open"}, owner, &list)
+	got := map[string]bool{}
+	for _, q := range list.Questions {
+		got[q.Id] = true
+	}
+	for id, want := range map[string]bool{
+		"ql-q-completed": false, "ql-q-cancelled": false, "ql-q-failed": false, "ql-q-in_progress": true,
+		"ql-q-pclosed": false, "ql-q-popen": true, "ql-q-free": true,
+	} {
+		if got[id] != want {
+			t.Errorf("question %s shown=%v, want %v", id, got[id], want)
+		}
+	}
+	var nav contract.NavCountsReply
+	e.opInto(t, "nav_counts", doc{}, owner, &nav)
+	if c := nav.Sections["questions"]; c.InFocus+c.Outside != int64(len(list.Questions)) {
+		t.Errorf("nav count %d+%d, list holds %d", c.InFocus, c.Outside, len(list.Questions))
+	}
+}

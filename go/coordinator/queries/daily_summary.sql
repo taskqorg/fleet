@@ -132,7 +132,7 @@ ORDER BY
 SELECT q.*
 FROM question q
 WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision')
-  AND q.tombstoned_at IS NULL
+  AND q.tombstoned_at IS NULL AND question_subject_live(q.id, q.task_id, q.data)
   AND (NOT @exclude_secret::boolean OR q.kind <> 'secret')
   AND (q.addressed_to IS NULL OR q.addressed_to = @owner_email::text)
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)

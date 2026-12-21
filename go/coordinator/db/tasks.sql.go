@@ -2106,6 +2106,8 @@ WHERE ($2::text IS NULL OR id = $2)
  -- Keep the literal open predicate available for the partial index under RLS.
  AND ($5::text IS DISTINCT FROM 'open' OR state = 'open')
  AND ($5::text IS NULL OR $5::text = 'open' OR state::text = $5)
+ -- An open question shows only while its task and problem are live (an id lookup still finds it).
+ AND ($2::text IS NOT NULL OR state <> 'open' OR question_subject_live(id, task_id, data))
  AND ($6::text IS NULL OR kind::text = $6)
  AND ($7::text IS NULL OR (
   kind <> 'secret' AND coalesce(project_id,

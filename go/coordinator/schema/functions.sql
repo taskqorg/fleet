@@ -2000,6 +2000,16 @@ BEGIN
 END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.question_subject_live(qid text, qtask text, qdata jsonb)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+ SELECT (qtask IS NULL OR qdata ? 'taskFailureTriage'
+   OR NOT EXISTS (SELECT 1 FROM task t WHERE t.id = qtask AND t.state IN ('completed', 'cancelled', 'failed')))
+  AND NOT EXISTS (SELECT 1 FROM problem p WHERE (p.question_id = qid OR p.id = qdata->>'problemId') AND p.state <> 'open')
+$function$;
+
 CREATE OR REPLACE FUNCTION public.resource_align_totals_owner()
  RETURNS trigger
  LANGUAGE plpgsql
