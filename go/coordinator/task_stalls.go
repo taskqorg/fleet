@@ -661,7 +661,11 @@ func repairLegacyStallCard(q *Request, p db.Problem) error {
 		if d.Escalation == "work-stall" {
 			recipient := *q
 			recipient.person = q.peopleSnapshot().person(deref(row.AddressedTo))
-			_, eligible, err := eligibleWorkStallActions(&recipient, p, d, d.Actions)
+			candidates := d.Actions
+			if slices.Contains(candidates, "master") && !slices.Contains(candidates, "diagnose") {
+				candidates = append(slices.Clone(candidates), "diagnose") // duty resumed: Diagnose replaces the master choice
+			}
+			_, eligible, err := eligibleWorkStallActions(&recipient, p, d, candidates)
 			if err != nil || (!staleFailedCopy && slices.Equal(eligible, d.Actions)) {
 				return err
 			}

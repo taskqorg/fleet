@@ -54,7 +54,7 @@ func workStallRecovery(q *Request, include, exclude []string) ([]contract.WorkSt
 				continue
 			}
 			switch action {
-			case "retry", "diagnose", "master", "cancel":
+			case "retry", "diagnose", "cancel": // the view schema has no master action; its card keeps the choice
 				item.Choices = append(item.Choices, contract.WorkStallChoice{
 					Action: action, Answer: options[i],
 				})
@@ -391,7 +391,10 @@ func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, act
 			if errors.Is(err, pgx.ErrNoRows) || err == nil && id == "" {
 				return fail(409, "The recovery action is unavailable")
 			}
-			return checkStallBotPreview(q, &id)
+			if _, err := q.db().BotAuthorityInputs(q.ctx(), id); err != nil {
+				return fail(409, "The recovery action is unavailable")
+			}
+			return nil
 		}
 		if action == "retry" {
 			defer q.startQuestionListGenericStall(questionListGenericStallRetry)()
@@ -437,7 +440,7 @@ func checkWorkStallAction(q *Request, p db.Problem, t db.Task, key workStallKey,
 		if err != nil || bot == nil {
 			break
 		}
-		return latest, "", bot, stallWakeAdmitted(bot)
+		return latest, "", bot, nil // an addressed item waits for a paused master until resume
 	}
 	return latest, "", nil, fail(409, "The recovery action is unavailable")
 }
