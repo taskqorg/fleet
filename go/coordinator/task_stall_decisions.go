@@ -391,14 +391,7 @@ func eligibleWorkStallActions(q *Request, p db.Problem, d workStallDecision, act
 			if errors.Is(err, pgx.ErrNoRows) || err == nil && id == "" {
 				return fail(409, "The recovery action is unavailable")
 			}
-			in, err := q.db().BotAuthorityInputs(q.ctx(), id)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return fail(409, "The recovery action is unavailable")
-			}
-			if err != nil {
-				return err
-			}
-			return checkBotAuthority(q, in.Director, in.ProjectID, in.ProfileID) // as the answer path; a pause only delays the item
+			return checkStallBotPreview(q, &id, problemSubject(p.ID), true) // a pause only delays the item
 		}
 		if action == "retry" {
 			defer q.startQuestionListGenericStall(questionListGenericStallRetry)()
@@ -442,11 +435,17 @@ func checkWorkStallAction(q *Request, p db.Problem, t db.Task, key workStallKey,
 		if err := stallWakeAdmitted(bot); err != nil {
 			return latest, "", nil, err
 		}
+		if err := stallConversationReady(q, bot.Id, bot.ProjectId, bot.Settings.ProfileId, problemSubject(p.ID)); err != nil {
+			return latest, "", nil, err
+		}
 		return latest, "", bot, nil
 	case "master":
 		bot, err := stallMasterBot(q, t)
 		if err != nil || bot == nil {
 			break
+		}
+		if err := stallConversationReady(q, bot.Id, bot.ProjectId, bot.Settings.ProfileId, problemSubject(p.ID)); err != nil {
+			return latest, "", nil, err
 		}
 		return latest, "", bot, nil // an addressed item waits for a paused master until resume
 	}
@@ -566,6 +565,26 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 
 const stallDiagnosisInstructions = "Use problem_get to inspect retained evidence for this Problem, including task, execution and delivery evidence where applicable. Check uncertain effects before retrying. Use problem_recover to apply an eligible recovery action, including failing idle work with an evidence-based reason if no safe continuation or offer remains. If a prerequisite still prevents settlement, record it with problem_update. Use problem_escalate only for a product choice, an owner-only act or an authority decision."
 
+// stallConversationReady refuses (409) when the bot's Problem conversation holds a pending profile or project
+// change the bot does not match: admitting the wake would fail before it queues (syncBotSessionCompatibility).
+func stallConversationReady(q *Request, botID, project, profile, subject string) error {
+	id, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: &botID, Subject: &subject})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s, err := sessionMaybe(q, id)
+	if err != nil || s == nil {
+		return err
+	}
+	if !botTransitionMatches(s, &botFull{BotRecord: contract.BotRecord{ProjectId: project, Settings: contract.BotSettings{ProfileId: profile}}}) {
+		return fail(409, "The recovery action is unavailable")
+	}
+	return nil
+}
+
 // stallMasterBot is the task's managing bot (MASTER), when it may act.
 func stallMasterBot(q *Request, t db.Task) (*botFull, error) {
 	if t.ID == "" {
@@ -586,11 +605,11 @@ func checkStallDiagnosticPreview(q *Request, p db.Problem) error {
 	if err != nil {
 		return err
 	}
-	return checkStallBotPreview(q, id)
+	return checkStallBotPreview(q, id, problemSubject(p.ID), false)
 }
 
 // checkStallBotPreview is the read-only twin of the bot checks: authority and wake admission.
-func checkStallBotPreview(q *Request, id *string) error {
+func checkStallBotPreview(q *Request, id *string, subject string, pausedOK bool) error {
 	if id == nil {
 		return fail(409, "The recovery action is unavailable")
 	}
@@ -601,10 +620,13 @@ func checkStallBotPreview(q *Request, id *string) error {
 	if err != nil {
 		return err
 	}
-	if inputs.Paused {
+	if inputs.Paused && !pausedOK {
 		return fail(409, "The recovery action is unavailable") // a paused bot would not admit the wake
 	}
-	return checkBotAuthority(q, inputs.Director, inputs.ProjectID, inputs.ProfileID)
+	if err := checkBotAuthority(q, inputs.Director, inputs.ProjectID, inputs.ProfileID); err != nil {
+		return err
+	}
+	return stallConversationReady(q, *id, inputs.ProjectID, inputs.ProfileID, subject)
 }
 
 // stallWakeAdmitted refuses (409) when a paused bot would not admit a problem wake now.
