@@ -140,9 +140,11 @@ func TestWorkStallQuestionListReadsPublicationOncePerCard(t *testing.T) {
 				return fmt.Errorf("active linked execution query count = %d, want %d", linkedCalls, wantLinkedCalls)
 			}
 			if eligibility && !write {
+				// The linked-execution gate and the retry authority ask the same question of the same task: a list
+				// read answers it once (T-FLT-1199).
 				wantPending := wantLinkedCalls
-				if slices.Contains(wantChoices, allChoices[0]) {
-					wantPending++
+				if wantPending == 0 && slices.Contains(wantChoices, allChoices[0]) {
+					wantPending = 1
 				}
 				if got := c17StatementCalls(rec, "TaskPendingWork"); got != wantPending {
 					return fmt.Errorf("pending work query count = %d, want %d", got, wantPending)

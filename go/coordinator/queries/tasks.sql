@@ -395,6 +395,10 @@ LIMIT sqlc.narg(lim)::bigint;
 
 -- name: TaskAcceptanceContext :many
 -- Read context by visible question ID. Use the offered execution and artifacts even when later work exists.
+-- The artifact read starts from the question's own artifactIds (primary and legacy id indexes): the task/execution
+-- conditions alone let the planner bitmap-scan every stored and task-less artifact once per question (P-4078: 16 s on
+-- 612 acceptance questions and 190k artifacts under RLS). artifactIds is a JSON array of ids (every writer); another shape
+-- names no artifact.
 SELECT qu.id, t.code AS task_code,
  qu.project_id,
  coalesce(e.data->'report'->>'summary','')::text AS report,
@@ -404,9 +408,13 @@ SELECT qu.id, t.code AS task_code,
 FROM question qu
 LEFT JOIN task t ON t.id=qu.task_id AND t.tombstoned_at IS NULL
 LEFT JOIN execution e ON e.id=qu.execution_id AND e.task_id=qu.task_id
+CROSS JOIN LATERAL (
+ SELECT ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(qu.data->'artifactIds')='array' THEN qu.data->'artifactIds' ELSE '[]'::jsonb END))::text[] AS ids
+) listed
 LEFT JOIN LATERAL (
  SELECT a.summary FROM artifact a
- WHERE a.state='stored' AND a.role='original' AND a.tombstoned_at IS NULL AND a.summary <> ''
+ WHERE (a.id=ANY(listed.ids) OR a.legacy_id=ANY(listed.ids))
+ AND a.state='stored' AND a.role='original' AND a.tombstoned_at IS NULL AND a.summary <> ''
  AND ((qu.execution_id IS NULL AND a.task_id=qu.task_id)
       OR ((a.execution_id=qu.execution_id OR (e.kind='pipeline_run' AND a.id=e.data->'canonicalResult'->'artifact'->>'artifactId'))
           AND (a.task_id IS NULL OR a.task_id=qu.task_id)))
@@ -463,7 +471,7 @@ LIMIT sqlc.narg(lim)::int;
 SELECT execution_count,executions_by_state,latest_result,open_questions FROM task_view WHERE task_id=$1;
 
 -- name: TaskDependencies :many
-SELECT d.depends_on_task_id AS id,d.kind,t.code,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(d.depends_on_task_id),false)::boolean AS ready,(t.accepted_at IS NOT NULL)::boolean AS accepted FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1;
+SELECT d.depends_on_task_id AS id,d.kind,t.code,t.project_id,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(d.depends_on_task_id),false)::boolean AS ready,(t.accepted_at IS NOT NULL)::boolean AS accepted FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1;
 
 -- name: TaskAcceptedResult :one
 -- A completed task's first accepted result in selection order ($2, a JSON array of ids), among the stored artifacts of
@@ -808,3 +816,14 @@ SELECT EXISTS (
   SELECT 1 FROM task t WHERE t.id = sqlc.arg(task_id)::text AND t.project_id = sqlc.arg(project_id)::text
     AND t.tombstoned_at IS NULL AND t.repository_id <> ''
 )::boolean;
+
+-- name: TaskSetSiteTarget :exec
+UPDATE task SET completion_requirements=CASE
+ WHEN sqlc.arg(site_target_id)::text='' THEN
+  CASE WHEN jsonb_typeof(completion_requirements)='object' THEN completion_requirements-'siteTargetId' ELSE completion_requirements END
+ ELSE jsonb_set(
+  CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
+       WHEN jsonb_typeof(completion_requirements) = 'object' THEN completion_requirements
+       ELSE jsonb_build_object('legacyRequirements',completion_requirements) END,
+  '{siteTargetId}',to_jsonb(sqlc.arg(site_target_id)::text)) END,updated_at=now()
+WHERE id=sqlc.arg(task_id);

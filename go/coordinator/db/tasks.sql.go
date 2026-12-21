@@ -112,9 +112,13 @@ SELECT qu.id, t.code AS task_code,
 FROM question qu
 LEFT JOIN task t ON t.id=qu.task_id AND t.tombstoned_at IS NULL
 LEFT JOIN execution e ON e.id=qu.execution_id AND e.task_id=qu.task_id
+CROSS JOIN LATERAL (
+ SELECT ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(qu.data->'artifactIds')='array' THEN qu.data->'artifactIds' ELSE '[]'::jsonb END))::text[] AS ids
+) listed
 LEFT JOIN LATERAL (
  SELECT a.summary FROM artifact a
- WHERE a.state='stored' AND a.role='original' AND a.tombstoned_at IS NULL AND a.summary <> ''
+ WHERE (a.id=ANY(listed.ids) OR a.legacy_id=ANY(listed.ids))
+ AND a.state='stored' AND a.role='original' AND a.tombstoned_at IS NULL AND a.summary <> ''
  AND ((qu.execution_id IS NULL AND a.task_id=qu.task_id)
       OR ((a.execution_id=qu.execution_id OR (e.kind='pipeline_run' AND a.id=e.data->'canonicalResult'->'artifact'->>'artifactId'))
           AND (a.task_id IS NULL OR a.task_id=qu.task_id)))
@@ -135,6 +139,10 @@ type TaskAcceptanceContextRow struct {
 }
 
 // Read context by visible question ID. Use the offered execution and artifacts even when later work exists.
+// The artifact read starts from the question's own artifactIds (primary and legacy id indexes): the task/execution
+// conditions alone let the planner bitmap-scan every stored and task-less artifact once per question (P-4078: 16 s on
+// 612 acceptance questions and 190k artifacts under RLS). artifactIds is a JSON array of ids (every writer); another shape
+// names no artifact.
 func (q *Queries) TaskAcceptanceContext(ctx context.Context, ids []string) ([]TaskAcceptanceContextRow, error) {
 	rows, err := q.db.Query(ctx, taskAcceptanceContext, ids)
 	if err != nil {
@@ -694,13 +702,14 @@ func (q *Queries) TaskDeliverySessions(ctx context.Context, taskIds []string) ([
 }
 
 const taskDependencies = `-- name: TaskDependencies :many
-SELECT d.depends_on_task_id AS id,d.kind,t.code,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(d.depends_on_task_id),false)::boolean AS ready,(t.accepted_at IS NOT NULL)::boolean AS accepted FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
+SELECT d.depends_on_task_id AS id,d.kind,t.code,t.project_id,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(d.depends_on_task_id),false)::boolean AS ready,(t.accepted_at IS NOT NULL)::boolean AS accepted FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1
 `
 
 type TaskDependenciesRow struct {
 	ID         string
 	Kind       string
 	Code       *string
+	ProjectID  *string
 	Title      string
 	State      string
 	WaitReason *string
@@ -721,6 +730,7 @@ func (q *Queries) TaskDependencies(ctx context.Context, taskID string) ([]TaskDe
 			&i.ID,
 			&i.Kind,
 			&i.Code,
+			&i.ProjectID,
 			&i.Title,
 			&i.State,
 			&i.WaitReason,
@@ -2426,6 +2436,28 @@ type TaskSetRequirementRowsParams struct {
 
 func (q *Queries) TaskSetRequirementRows(ctx context.Context, arg TaskSetRequirementRowsParams) error {
 	_, err := q.db.Exec(ctx, taskSetRequirementRows, arg.Rows, arg.ID)
+	return err
+}
+
+const taskSetSiteTarget = `-- name: TaskSetSiteTarget :exec
+UPDATE task SET completion_requirements=CASE
+ WHEN $1::text='' THEN
+  CASE WHEN jsonb_typeof(completion_requirements)='object' THEN completion_requirements-'siteTargetId' ELSE completion_requirements END
+ ELSE jsonb_set(
+  CASE WHEN completion_requirements = '[]'::jsonb THEN '{}'::jsonb
+       WHEN jsonb_typeof(completion_requirements) = 'object' THEN completion_requirements
+       ELSE jsonb_build_object('legacyRequirements',completion_requirements) END,
+  '{siteTargetId}',to_jsonb($1::text)) END,updated_at=now()
+WHERE id=$2
+`
+
+type TaskSetSiteTargetParams struct {
+	SiteTargetID string
+	TaskID       string
+}
+
+func (q *Queries) TaskSetSiteTarget(ctx context.Context, arg TaskSetSiteTargetParams) error {
+	_, err := q.db.Exec(ctx, taskSetSiteTarget, arg.SiteTargetID, arg.TaskID)
 	return err
 }
 

@@ -706,6 +706,50 @@ func (q *Queries) ExecutionUpdate(ctx context.Context, arg ExecutionUpdateParams
 	return err
 }
 
+const executionWorkspacesOfSession = `-- name: ExecutionWorkspacesOfSession :many
+SELECT e.id, coalesce(e.host_id, '')::text AS host_id,
+  (CASE WHEN jsonb_typeof(x.dispatch->'workspaceKey') = 'string' THEN x.dispatch->>'workspaceKey' ELSE '' END)::text AS workspace_key
+FROM execution e, jsonb_to_record(e.data) AS x(dispatch jsonb)
+WHERE e.kind IN ('agent_run','host_job') AND e.session_id=$1::text
+ AND ($2::text = '' OR e.host_id=$2::text)
+ORDER BY e.seq
+`
+
+type ExecutionWorkspacesOfSessionParams struct {
+	SessionID string
+	HostID    string
+}
+
+type ExecutionWorkspacesOfSessionRow struct {
+	ID           string
+	HostID       string
+	WorkspaceKey string
+}
+
+// The session's runs and host jobs in order, with only the host and the workspace key inventoryTeardownOf needs
+// to pick the last run per workspace; it reads only those runs whole. It runs under GLOBAL during a host's
+// inventory, and reading every run's whole record there held GLOBAL for 29-36 s per inventory (A11, 2026-12-21:
+// 12-26 long bot sessions, 1.2-2.6 s each). A blank host reads every host's runs.
+func (q *Queries) ExecutionWorkspacesOfSession(ctx context.Context, arg ExecutionWorkspacesOfSessionParams) ([]ExecutionWorkspacesOfSessionRow, error) {
+	rows, err := q.db.Query(ctx, executionWorkspacesOfSession, arg.SessionID, arg.HostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExecutionWorkspacesOfSessionRow
+	for rows.Next() {
+		var i ExecutionWorkspacesOfSessionRow
+		if err := rows.Scan(&i.ID, &i.HostID, &i.WorkspaceKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const executions = `-- name: Executions :many
 SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution
 WHERE kind IN ('agent_run','host_job')

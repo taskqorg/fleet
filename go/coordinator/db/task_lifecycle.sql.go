@@ -2608,7 +2608,7 @@ func (q *Queries) TaskProgressReconsiderationArm(ctx context.Context, id string)
 }
 
 const taskProgressReconsiderationAudit = `-- name: TaskProgressReconsiderationAudit :one
-SELECT id, target, field, previous, value, actor, on_behalf_of, holder, project_id, at, payload, seq, publishing_target, publishing_number, publishing_command_key, publishing_receipt_source_key FROM audit_log WHERE id=$1::text AND field='run-budget-progress-pending'
+SELECT id, target, field, previous, value, actor, on_behalf_of, holder, project_id, at, payload, seq, publishing_target, publishing_number, publishing_command_key, publishing_receipt_source_key, publishing_observed_source_key, publishing_request_key FROM audit_log WHERE id=$1::text AND field='run-budget-progress-pending'
 `
 
 func (q *Queries) TaskProgressReconsiderationAudit(ctx context.Context, id string) (AuditLog, error) {
@@ -2631,6 +2631,8 @@ func (q *Queries) TaskProgressReconsiderationAudit(ctx context.Context, id strin
 		&i.PublishingNumber,
 		&i.PublishingCommandKey,
 		&i.PublishingReceiptSourceKey,
+		&i.PublishingObservedSourceKey,
+		&i.PublishingRequestKey,
 	)
 	return i, err
 }
@@ -3916,6 +3918,8 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
      AND p.question_id IS NULL AND coalesce(p.data->>'executionId','')='')
    ) OR (
     NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+    -- A task its owner finishes outside Fleet has nothing to reconcile (T-FLT-1141).
+    AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
     -- The exact withdrawn replan decision already settled this wake. A different
     -- decision or a new event can still wake the task through its normal path.
     AND NOT EXISTS (

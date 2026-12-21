@@ -759,7 +759,7 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 		if !selecting {
 			return none, fail(409, "Execution active")
 		}
-		pending := agentTransitionArgs{SessionID: sid, ProfileID: pid, ProjectID: jsonBytes(project)}
+		pending := agentTransitionArgs{SessionID: sid, ProfileID: b.ProfileID, ProjectID: jsonBytes(project)}
 		if hasAcct {
 			pending.Account = b.Account
 		}
@@ -788,6 +788,9 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 	}
 	next := s
 	next.NativeSessions, next.PendingTransition = natives, nil
+	if b.ProfileID != "" {
+		next.RoleProfile = "" // an explicit profile choice, even the role's own, is never replaced by a later remap
+	}
 	if s.ModelBinding != nil && target.ID == current.ID && target.ModelClass == s.ModelBinding.Class.Id {
 		if err := retainSessionModel(q, &next, profile); err != nil {
 			var he *HTTPError
@@ -1485,6 +1488,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(400, unavailable)
 		}
 		role, profileID = r, id
+		if role != "" && presetSettingsOf(project).Roles[role] == id {
+			roleMapped = id // the role chose the profile: the first run follows a changed mapping
+		}
 		// An agent starts only the profiles its project maps to roles (agentArgs checks an explicit profileId the same
 		// way): a preset never gives it a system profile it could not request directly.
 		if q.agent != "" {
@@ -1734,6 +1740,13 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(400, "Expected profileId, a role mapped to a profile, or a preset")
 		}
 	}
+	siteTargetID := deref(r.SiteTargetId)
+	if reviewer == "" && !mappedReviewer && role != "reviewer" && siteTargetID != "" {
+		// A task that names a site target binds its runs to it (runSiteTarget); a session cannot ask for another.
+		if inherited := taskNamedSiteTarget(q, taskID); inherited != "" && siteTargetID != inherited {
+			return none, fail(409, "The task binds its runs to site target "+inherited+"; update the task to use another")
+		}
+	}
 	startBase, startRepo := "", ""
 	if isTrue(r.StartFresh) {
 		if taskID == "" || access != "write" || !branch || design || role == "reviewer" || r.ReviewRecovery != nil {
@@ -1763,7 +1776,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 	}
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
-		SiteTargetID: deref(r.SiteTargetId),
+		SiteTargetID: siteTargetID,
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewTaskID: reviewTaskID, ReviewRecovery: recovery}
 	s.StartBaseBranch, s.StartRepo = startBase, firstString(reviewRepo, startRepo)

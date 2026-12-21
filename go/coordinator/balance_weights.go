@@ -182,6 +182,7 @@ func orderBalanceDraw(id string, weights []int64, candidates []*candidate) []*ca
 			continue
 		}
 		c.zeroShare = c.Skipped == "" || passingCause(c.Cause)
+		c.shareless = true
 		if takeOver && (c.Skipped == "" || routeShareSkipped(c)) {
 			c.shareOverride = true // a ready route of a zero-share kind takes the start: nothing with a share can
 			continue
@@ -300,6 +301,7 @@ func excludeZeroShare(e *dispatchExecution, installation contract.PersonSettings
 		i := slices.Index(balanceWeightKinds[:], firstString(c.Harness, fixed))
 		if i >= 0 && (*installation.Weights)[i] == 0 {
 			c.zeroShare = c.Skipped == "" || passingCause(c.Cause)
+			c.shareless = true
 			if shareExcludable(c) {
 				excludeShare(c)
 			}

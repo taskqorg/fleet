@@ -137,3 +137,12 @@ FROM (
 -- Hours older than the screens' last day are dropped with their done marks.
 WITH gone AS (DELETE FROM runner_call_hour WHERE hour < now() - interval '26 hours')
 DELETE FROM runner_call_hour_done WHERE hour < now() - interval '26 hours';
+
+-- name: LiveHostStarts :many
+-- Real starts on visible hosts. RLS applies before counting. A queued run without a start contributes nothing.
+SELECT host_id, date_bin(interval '5 minutes', started_at, @from_at::timestamptz)::timestamptz AS bucket,
+ count(*)::bigint AS starts
+FROM execution
+WHERE started_at >= @from_at::timestamptz AND started_at < @until_at::timestamptz
+ AND host_id = ANY(@hosts::text[]) AND kind NOT IN ('pipeline_run', 'pipeline_step', 'tool_run')
+GROUP BY host_id, bucket;

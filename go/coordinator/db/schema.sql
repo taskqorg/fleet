@@ -271,7 +271,9 @@ CREATE TABLE audit_log (
   "publishing_target" text,
   "publishing_number" text,
   "publishing_command_key" text,
-  "publishing_receipt_source_key" text
+  "publishing_receipt_source_key" text,
+  "publishing_observed_source_key" text,
+  "publishing_request_key" text
 );
 CREATE TABLE board_message (
   "id" text NOT NULL,

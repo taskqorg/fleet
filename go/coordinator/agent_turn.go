@@ -319,6 +319,7 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 	if runBudget != nil && runBudget.count+1 >= runBudget.budget {
 		e.ReviewLastSlot = true
 	}
+	e.SiteTargetID, e.SiteTargetFromTask = runSiteTarget(q, *s)
 	if s.ReviewPending && s.ProjectID != "" && s.Access == "read" && s.Branch != nil && !*s.Branch {
 		e.Dispatch.Reviewer = s.ReviewChoice
 		if !hasProfile {
@@ -374,6 +375,7 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 			}
 		}
 		e.ProjectSnapshot = snapRaw
+		freezeRunSiteBinding(q, &e, *s)
 		version := agentView[struct {
 			Revision   json.RawMessage `json:"revision"`
 			ContentSha json.RawMessage `json:"contentSha"`

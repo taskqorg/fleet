@@ -614,3 +614,57 @@ func TestInventoryUnblocksStrandedStartReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Inventory picks the last run per (host, workspace) from a slim read of the session's runs and reads only those runs
+// whole (A11): the reporting host's runs only, newest first, limited to the workspaces it still holds when given.
+func TestInventoryLastRuns(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const a, b = "last-runs-a", "last-runs-b"
+	e.registerHost(t, a)
+	e.registerHost(t, b)
+	task, sid, first := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, first, "succeeded")
+	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2, data='{"dispatch":{"workspaceKey":"w1"}}' WHERE id=$1`, first, a)
+	run := func(host, data string) string {
+		id := newID()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,host_id,directed_by,data)
+			VALUES($1,'agent_run','succeeded','confirmed',$2,$3,NULLIF($4,''),$5,$6::jsonb)`, id, task, sid, host, testOwnerEmail, data)
+		return id
+	}
+	w1a := run(a, `{"dispatch":{"workspaceKey":"w1"}}`)
+	w2a := run(a, `{"dispatch":{"workspaceKey":"w2"}}`)
+	noKeyA := run(a, `{"dispatch":{"workspaceKey":7}}`)
+	run("", `{"dispatch":{"workspaceKey":"w1"}}`)
+	w1b := run(b, `{"dispatch":{"workspaceKey":"w1"}}`)
+	dir := contract.WorkspaceDirectory
+	for _, tc := range []struct {
+		name, host string
+		dirs       []string
+		want       []string
+	}{
+		{"reporting host, every workspace", a, nil, []string{noKeyA, w2a, w1a}},
+		{"reporting host, held workspaces", a, []string{dir("w1")}, []string{w1a}},
+		{"other host", b, nil, []string{w1b}},
+		{"no host reads every host", "", []string{dir("w1")}, []string{w1b, w1a}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				runs, ids, err := inventoryLastRuns(q, sid, tc.host, tc.dirs)
+				if err != nil {
+					return err
+				}
+				if !slices.Equal(ids, tc.want) || len(runs) != len(ids) {
+					t.Fatalf("last runs = %v (%d whole), want %v", ids, len(runs), tc.want)
+				}
+				for i, r := range runs {
+					if r.ID != ids[i] || r.SessionID != sid || deref(r.HostID) == "" {
+						t.Fatalf("whole run %d = %+v, want %s", i, r, ids[i])
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

@@ -254,6 +254,10 @@ func projectSiteSetup(q *Request, pid string, project siteAccessProject, hosts [
 func projectSiteCaller(caller *contract.ProjectSiteAccessCaller, pid string, view contract.ProjectSiteAccessTarget, grant siteGrantStatus,
 	hosts []projectSetupHost, run agentExecution, now int64) {
 	caller.TargetId = &view.TargetId
+	if siteGrantForRun(run, grant).reason == "grant_changed" {
+		caller.ReasonCode = "grant_changed"
+		return
+	}
 	if view.State == contract.ProjectSetupCheckStateMissing || grant.reason != "" {
 		caller.ReasonCode, caller.NextAction = view.ReasonCode, view.NextAction
 		return

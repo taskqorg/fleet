@@ -1647,15 +1647,17 @@ func (v *HostDiagnosisRequest) Validate() error {
 }
 
 type HostDiskCapacity struct {
-	At               int64                   `json:"at"`
-	BaselineTraceId  *string                 `json:"baselineTraceId,omitempty"`
-	BurnBytesPerHour *float64                `json:"burnBytesPerHour,omitempty"`
-	FreeBytes        float64                 `json:"freeBytes"`
-	HoursToFull      *float64                `json:"hoursToFull,omitempty"`
-	Points           []HostDiskCapacityPoint `json:"points"`
-	Stale            bool                    `json:"stale"`
-	TraceId          *string                 `json:"traceId,omitempty"`
-	Warning          *HostDiskCapacityLevel  `json:"warning,omitempty"`
+	At                int64                   `json:"at"`
+	BaselineTraceId   *string                 `json:"baselineTraceId,omitempty"`
+	BurnBytesPerHour  *float64                `json:"burnBytesPerHour,omitempty"`
+	FreeBytes         float64                 `json:"freeBytes"`
+	HoursToRefusal    *float64                `json:"hoursToRefusal,omitempty"`
+	Points            []HostDiskCapacityPoint `json:"points"`
+	RefusalFloorBytes *float64                `json:"refusalFloorBytes,omitempty"`
+	Stale             bool                    `json:"stale"`
+	TotalBytes        *float64                `json:"totalBytes,omitempty"`
+	TraceId           *string                 `json:"traceId,omitempty"`
+	Warning           *HostDiskCapacityLevel  `json:"warning,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1759,6 +1761,8 @@ type HostLoadReading struct {
 	At            float64           `json:"at"`
 	Cpus          *int64            `json:"cpus,omitempty"`
 	DiskFree      *float64          `json:"diskFree,omitempty"`
+	DiskSampleAt  *int64            `json:"diskSampleAt,omitempty"`
+	DiskTotal     *float64          `json:"diskTotal,omitempty"`
 	Load1         *float64          `json:"load1,omitempty"`
 	MemCompressed *float64          `json:"memCompressed,omitempty"`
 	MemFree       *float64          `json:"memFree,omitempty"`
@@ -1965,11 +1969,14 @@ func (v *HostRecord) Validate() error {
 type HostRow struct {
 	AutoUpdate        json.RawMessage      `json:"autoUpdate"`
 	Capabilities      []string             `json:"capabilities"`
+	ConcurrencyCap    *int64               `json:"concurrencyCap,omitempty"`
 	Configured        bool                 `json:"configured"`
 	Disk              *HostDiskReading     `json:"disk,omitempty"`
 	DiskCapacity      *HostDiskCapacity    `json:"diskCapacity,omitempty"`
+	Executes          *bool                `json:"executes,omitempty"`
 	HarnessVersions   []HostHarnessVersion `json:"harnessVersions,omitempty"`
 	Id                string               `json:"id"`
+	Intake            *string              `json:"intake,omitempty"`
 	LastSeenAt        *float64             `json:"lastSeenAt"`
 	Load              *HostLoadReading     `json:"load,omitempty"`
 	Pacing            *HostUpdatePacing    `json:"pacing,omitempty"`

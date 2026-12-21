@@ -245,29 +245,27 @@ FROM event WHERE delta AND execution_id= @execution_id::text AND payload->'data'
 -- name: ThreadPublishingResults :many
 -- The newest observed request linked to each execution, refreshed from observations of that exact request.
 -- A live read restricts the result to requests affected by the supplied publishing audit rows.
-WITH observations AS (
-  SELECT p.id, p.seq, p.project_id, p.value,
-    p.value->>'sourceExecutionId' AS source_id,
-    jsonb_build_array(p.value->>'provider', lower(p.value->>'host'),
-      lower(p.value->>'repo'), p.value->'number') AS request_key
-  FROM audit_log p
-  WHERE split_part(p.target, ':', 1)='publishing'
-    AND jsonb_typeof(p.value->'number')='number' AND p.value->'number' > '0'::jsonb
-    AND coalesce(p.value->>'error','')=''
-    AND p.project_id IN (SELECT e.project_id FROM execution e WHERE e.id=ANY(@ids::text[]))
-), linked AS (
-  SELECT DISTINCT ON (e.id) e.id AS execution_id, p.project_id, p.request_key
-  FROM execution e JOIN observations p ON p.project_id=e.project_id AND p.source_id=e.id
+WITH linked AS (
+  SELECT e.id AS execution_id, o.project_id, o.request_key, o.identity
+  FROM execution e
+  CROSS JOIN LATERAL (
+    SELECT p.project_id, p.publishing_request_key AS request_key,
+      jsonb_build_array(p.value->>'provider', lower(p.value->>'host'), lower(p.value->>'repo'), p.value->'number') AS identity
+    FROM audit_log p
+    WHERE p.project_id=e.project_id AND p.publishing_observed_source_key=md5(e.id) AND p.value->>'sourceExecutionId'=e.id
+    ORDER BY p.publishing_observed_source_key, p.project_id, p.seq DESC LIMIT 1
+  ) o
   WHERE e.id=ANY(@ids::text[])
-  ORDER BY e.id, p.seq DESC
 )
 SELECT l.execution_id, p.value FROM linked l
 CROSS JOIN LATERAL (
-  SELECT x.value FROM observations x
-  WHERE x.project_id=l.project_id AND x.request_key=l.request_key
+  SELECT x.value FROM audit_log x
+  WHERE x.project_id=l.project_id AND x.publishing_request_key=l.request_key
+    AND jsonb_build_array(x.value->>'provider', lower(x.value->>'host'), lower(x.value->>'repo'), x.value->'number')=l.identity
   ORDER BY x.seq DESC LIMIT 1
 ) p
 WHERE cardinality(@changed::text[])=0 OR EXISTS (
-  SELECT 1 FROM observations c WHERE c.id=ANY(@changed::text[])
-    AND c.project_id=l.project_id AND c.request_key=l.request_key
+  SELECT 1 FROM audit_log c WHERE c.id=ANY(@changed::text[])
+    AND c.project_id=l.project_id AND c.publishing_request_key=l.request_key
+    AND jsonb_build_array(c.value->>'provider', lower(c.value->>'host'), lower(c.value->>'repo'), c.value->'number')=l.identity
 );
