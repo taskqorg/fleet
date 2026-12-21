@@ -1025,6 +1025,8 @@ type dispatchExecution struct {
 	WaitDetail            *string              `json:"waitDetail,omitempty"`
 	QuotaWait             *dispatchQuotaWait   `json:"dispatchQuotaWait,omitempty"`
 	PlacementWait         *placementWait       `json:"dispatchPlacementWait,omitempty"`
+	// HostRefusals: host -> its distinct refusals while placement waits; hosts_list derives "refuses starts" from it.
+	HostRefusals          map[string]string    `json:"dispatchHostRefusals,omitempty"`
 	DeliveryID            string               `json:"deliveryId,omitempty"`
 	DirectedBy            *string              `json:"directedBy,omitempty"`
 	TakenFrom             json.RawMessage      `json:"takenFrom,omitempty"`
@@ -2530,7 +2532,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
-			claimed.PlacementDefect, claimed.QuotaWait, claimed.PlacementWait = nil, nil, nil
+			claimed.PlacementDefect, claimed.QuotaWait, claimed.PlacementWait, claimed.HostRefusals = nil, nil, nil, nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
@@ -2832,6 +2834,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if quota != nil {
 			quota.Detail = reason
 		}
+		refused := hostRefusalMap(eligibleRoutes(details))
 		var observedPlacement *placementWait
 		if placementStallLabel(code) != "" {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
@@ -2844,7 +2847,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		defect := placementDefectWait(blocked)
 		waitChanged := func(cur *dispatchExecution) bool {
 			return deref(cur.WaitDetail) != reason || valueOr(cur.QuotaWait) != valueOr(quota) ||
-				valueOr(cur.PlacementWait) != valueOr(observedPlacement) ||
+				valueOr(cur.PlacementWait) != valueOr(observedPlacement) || !maps.Equal(cur.HostRefusals, refused) ||
 				probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect)
 		}
 		if waitChanged(cur) {
@@ -2861,7 +2864,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if changed {
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
-			cur.QuotaWait, cur.PlacementWait = quota, observedPlacement
+			cur.QuotaWait, cur.PlacementWait, cur.HostRefusals = quota, observedPlacement, refused
 			cur.PlacementDefect = nil
 			if defect {
 				cur.PlacementDefect = new(true)

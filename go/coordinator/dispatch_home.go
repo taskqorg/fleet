@@ -287,6 +287,26 @@ func staticRefusalExpired(cs []*candidate, createdAtMs, nowMs int64) bool {
 
 const hostRefusalSeparator = " · Host refusals: "
 
+// hostRefusalMap: each refusing host with its distinct refusals, sorted: the structured form of hostRefusalDetail's
+// appendix, recorded even when the summary already names every refusal.
+func hostRefusalMap(cs []*candidate) map[string]string {
+	byHost := map[string][]string{}
+	for _, c := range cs {
+		if c.Host != "" && c.Skipped != "" && !slices.Contains(byHost[c.Host], c.Skipped) {
+			byHost[c.Host] = append(byHost[c.Host], c.Skipped)
+		}
+	}
+	out := make(map[string]string, len(byHost))
+	for host, refused := range byHost {
+		slices.Sort(refused)
+		out[host] = strings.Join(refused, ", ")
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // hostRefusalDetail: the diagnostic appendix of a placement wait, one line per refusing host with every distinct reason.
 // It is added whenever it tells more than the wait's own reason: refusals that all repeat the reason add nothing, while a
 // single refusal the reason does not already name (a summary such as a harness mismatch or the checkout-origin wait) is

@@ -155,7 +155,7 @@ export function Live(props: { wall: boolean }) {
 
   let view!: HTMLDivElement;
   const recovery = useRecoveryPage(scopeIds);
-  const stallReturn = useStallReturn(() => view, () => !!stalls.data && !stalls.restored && !!(hostsOp.data || hostsOp.error), () => prefsRead.value ? recovery.scope() : null);
+  const stallReturn = useStallReturn(() => view, () => (!!stalls.data && !stalls.restored || !!stalls.error) && !!(hostsOp.data || hostsOp.error), () => prefsRead.value ? recovery.scope() : null);
 
   const nav = window.navigation;
   const entry = nav?.currentEntry;

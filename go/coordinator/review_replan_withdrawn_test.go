@@ -235,20 +235,22 @@ func TestWorkStallCause(t *testing.T) {
 }
 
 func TestRefusingHosts(t *testing.T) {
-	a := "No host assigned · Eligible hosts are overloaded" + hostRefusalSeparator + "mac: Overloaded: load 13 · windows: Overloaded: disk · pds: no Claude"
-	b := "No host assigned · Eligible hosts are overloaded" + hostRefusalSeparator + "mac: Overloaded: load 13 · windows: Overloaded: disk"
-	got := refusingHosts([]string{a, b})
+	a := map[string]string{"mac": "Overloaded: load 13", "windows": "Overloaded: disk", "pds": "no Claude"}
+	b := map[string]string{"mac": "Overloaded: load 13", "windows": "Overloaded: disk"}
+	got := refusingHosts([]map[string]string{a, b})
 	if len(got) != 2 || got["mac"] != "Overloaded: load 13" || got["windows"] != "Overloaded: disk" {
 		t.Fatalf("hosts listed in every wait: %v", got)
 	}
-	// A start with no host list (gated before placement, or a summary-only wait) is not refused by a named host.
-	if got := refusingHosts([]string{a, "Waiting for permission"}); len(got) != 0 {
+	// A start with no host list (gated before placement) is not refused by a named host.
+	if got := refusingHosts([]map[string]string{a, nil}); len(got) != 0 {
 		t.Fatalf("a start without a host list clears the state: %v", got)
-	}
-	if got := refusingHosts([]string{"Eligible hosts are overloaded"}); len(got) != 0 {
-		t.Fatalf("no listed host, no refusing host: %v", got)
 	}
 	if got := refusingHosts(nil); len(got) != 0 {
 		t.Fatalf("no waiting start, no refusing host: %v", got)
+	}
+	// The sole eligible host refusing the only start is recorded even when the summary names it (no appendix).
+	one := hostRefusalMap([]*candidate{{Host: "mac", Skipped: "mac is at concurrency limit (8/8 active)"}})
+	if got := refusingHosts([]map[string]string{one}); got["mac"] == "" {
+		t.Fatalf("summary-only refusal lost: %v", got)
 	}
 }

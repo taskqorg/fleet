@@ -116,9 +116,9 @@ SELECT e.host_id::text AS host_id, e.id, e.state::text AS state, e.started_at, e
  ORDER BY e.host_id, e.started_at NULLS LAST, e.seq;
 
 -- name: HostStartRefusalWaits :many
--- The recorded placement wait of every agent run that waits for a host (preparing, none assigned), under row-level security:
+-- The recorded per-host placement refusals of every agent run that waits for a host (preparing, none assigned), under row-level security:
 -- hosts_list derives from it which hosts refuse every start.
-SELECT coalesce(e.data->>'waitDetail','')::text AS wait_detail
+SELECT coalesce(e.data->'dispatchHostRefusals','{}'::jsonb)::jsonb AS refusals
 FROM execution e
 WHERE e.kind='agent_run' AND e.state='preparing' AND e.host_id IS NULL AND e.tombstoned_at IS NULL AND task_primary_attempt(e);
 

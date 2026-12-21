@@ -791,33 +791,33 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 // qualifies when each waiting run's recorded placement wait lists it among its host refusals (hostRefusalDetail); with
 // no waiting run, or a run without refusal detail, no host qualifies.
 func hostsRefusingStarts(q *Request) (map[string]string, error) {
-	waits, err := q.db().HostStartRefusalWaits(q.ctx())
+	rows, err := q.db().HostStartRefusalWaits(q.ctx())
 	if err != nil {
 		return nil, err
+	}
+	waits := make([]map[string]string, len(rows))
+	for i, raw := range rows {
+		if err := json.Unmarshal(raw, &waits[i]); err != nil {
+			return nil, nil // an unreadable record is unknown, never "refuses"
+		}
 	}
 	return refusingHosts(waits), nil
 }
 
-// refusingHosts: the hosts listed in the host refusals of every wait, with their refusal text.
-func refusingHosts(waits []string) map[string]string {
+// refusingHosts: the hosts listed in the refusals of every wait, with their refusal text. A start with no host list
+// (gated before placement) clears the state: it is not refused by a named host.
+func refusingHosts(waits []map[string]string) map[string]string {
 	var out map[string]string
 	for _, w := range waits {
-		_, list, ok := strings.Cut(w, hostRefusalSeparator)
-		if !ok {
-			return nil // a start with no host list (summary-only or gated before placement) is not refused by a named host
-		}
-		now := map[string]string{}
-		for _, part := range strings.Split(list, " · ") {
-			if host, why, ok := strings.Cut(part, ": "); ok {
-				now[host] = why
-			}
+		if len(w) == 0 {
+			return nil
 		}
 		if out == nil {
-			out = now
+			out = maps.Clone(w)
 			continue
 		}
 		for host := range out {
-			if _, ok := now[host]; !ok {
+			if _, ok := w[host]; !ok {
 				delete(out, host)
 			}
 		}
