@@ -348,6 +348,7 @@ type candidate struct {
 	drawnKind        string
 	reviewWriter     string
 	reviewRank       int
+	shareless        bool // its kind has a zero share: a static refusal of it is not the whole answer, the share wait is
 	zeroShare        bool // its kind has no share: it waits on the share whatever else holds it
 	stopBudget       *budgetStop
 	noShare          bool                   // the installation's shares give this agent kind zero
@@ -812,7 +813,7 @@ func placementDefectWait(cs []*candidate) bool {
 func staticPlacementRefusals(cs []*candidate) bool {
 	static := false
 	for _, c := range cs {
-		if c.Host == "" || c.Skipped == "" || c.Stop || strings.HasSuffix(c.Cause, ":tool:browser") {
+		if c.Host == "" || c.Skipped == "" || c.Stop || c.shareless || strings.HasSuffix(c.Cause, ":tool:browser") {
 			return false
 		}
 		code, _ := ClassifyCauseString(c.Cause)

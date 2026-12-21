@@ -330,11 +330,15 @@ func roleMappingRemoved(q *Request, e *dispatchExecution) (string, error) {
 	if err != nil || s.RoleProfile == "" || s.Role == "" || s.ReviewChoice != "" || s.NativeSessionID != "" {
 		return "", err
 	}
-	if presetSettingsOf(projectSettingsOf(q, s.ProjectID)).Roles[s.Role] != "" {
+	to := presetSettingsOf(projectSettingsOf(q, s.ProjectID)).Roles[s.Role]
+	if to != "" && (to == s.RoleProfile || roleProfile(q, to) != nil) {
 		return "", nil
 	}
 	if ok, err := roleChosenAndUnstarted(q, &s, e); err != nil || !ok {
 		return "", err
+	}
+	if to != "" {
+		return "Project " + s.ProjectID + " maps the role " + s.Role + " to profile " + to + ", which cannot be read; map the role to an existing profile or start the work with an explicit profile", nil
 	}
 	return "Project " + s.ProjectID + " no longer maps the role " + s.Role + " to a profile; map the role again or start the work with an explicit profile", nil
 }
