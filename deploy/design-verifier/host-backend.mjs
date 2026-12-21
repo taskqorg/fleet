@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { RendererUnavailable } from './provider.mjs';
@@ -12,6 +12,8 @@ export const hostPaths = {
   node: '/usr/bin/node',
   toolchain: '/opt/fleet-design-host',
   // Every place fontconfig reads fonts or configuration from inside the sandbox.
+  // The only host trees the sandbox binds, so the only places a font or its link target can be seen from inside.
+  visible: ['/usr/', '/etc/fonts/', '/etc/ld.so.conf.d/'],
   fontRoots: ['/usr/share/fonts', '/usr/local/share/fonts', '/usr/share/fontconfig', '/etc/fonts'],
 };
 // Where the unchanged worker scripts expect the runtime inside the sandbox.
@@ -52,21 +54,29 @@ export function hostBwrapArgs(job, { scripts, compareFile, chromiumDir, playwrig
 
 // Walk without following links. A regular file is hashed by content, a symlink by its target text, so a retargeted
 // link or an added file anywhere under a font root changes the inventory. A missing root contributes nothing.
-function fontEntries(dir, out = []) {
-  let names;
-  try { names = readdirSync(dir); } catch (error) { if (error.code === 'ENOENT') return out; throw error; }
-  for (const name of names) {
+// A root reached through a symlink, or a link that leaves the bound trees or dangles, shows other fonts inside the
+// sandbox than on the host: refuse it instead of hashing what the sandbox cannot see.
+function fontEntries(dir, visible, out = []) {
+  let real;
+  try { real = realpathSync(dir); } catch (error) { if (error.code === 'ENOENT') return out; throw error; }
+  if (real !== dir) throw new HostPinMismatch(`font root ${dir} is a symlink to ${real}; the sandbox does not see that target`);
+  for (const name of readdirSync(dir)) {
     const path = join(dir, name), info = lstatSync(path);
-    if (info.isDirectory()) fontEntries(path, out);
-    else if (info.isFile() || info.isSymbolicLink()) out.push([path, info.isSymbolicLink()]);
+    if (info.isDirectory()) fontEntries(path, visible, out);
+    else if (info.isSymbolicLink()) {
+      let target;
+      try { target = realpathSync(path); } catch { throw new HostPinMismatch(`font link ${path} is dangling`); }
+      if (!visible.some(prefix => target.startsWith(prefix))) throw new HostPinMismatch(`font link ${path} points to ${target}, outside the sandbox mounts`);
+      out.push([path, true]);
+    } else if (info.isFile()) out.push([path, false]);
   }
   return out;
 }
 
 // sha256 over "<sha256>  <path>\n" lines (regular file) or "link  <path> -> <target>\n" lines (symlink),
 // in byte order of the path, over every font root.
-export function fontInventory(roots = hostPaths.fontRoots, read = readFileSync) {
-  const lines = roots.flatMap(root => fontEntries(root)).sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+export function fontInventory(roots = hostPaths.fontRoots, read = readFileSync, visible = hostPaths.visible) {
+  const lines = roots.flatMap(root => fontEntries(root, visible)).sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
     .map(([path, link]) => link ? 'link  ' + path + ' -> ' + readlinkSync(path) + '\n' : sha256(read(path)) + '  ' + path + '\n');
   return sha256(lines.join(''));
 }

@@ -105,18 +105,32 @@ test('the inventory covers every font root, symlinks and fontconfig configuratio
     symlinkSync('a.ttf', join(roots[0], 'link.ttf'));
     return roots;
   };
-  const roots = make(), first = fontInventory(roots);
-  assert.equal(first, fontInventory(roots));
+  const roots = make(), first = fontInventory(roots, undefined, [tmpdir()]);
+  assert.equal(first, fontInventory(roots, undefined, [tmpdir()]));
   const holes = {
     'a font in the local root': r => writeFileSync(join(r[1], 'x.ttf'), 'x'),
     'a changed fontconfig file': r => writeFileSync(join(r[2], 'fonts.conf'), 'alias'),
-    'a retargeted symlink': r => { symlinkSync('elsewhere', join(r[0], 'new.ttf')); },
+    'a second symlink to another font': r => symlinkSync(join(r[2], 'fonts.conf'), join(r[0], 'new.ttf')),
     'a new symlink': r => symlinkSync('a.ttf', join(r[1], 'l.ttf')),
   };
   for (const [name, change] of Object.entries(holes)) {
-    const r = make(), before = fontInventory(r);
+    const r = make(), before = fontInventory(r, undefined, [tmpdir()]);
     change(r);
-    assert.notEqual(fontInventory(r), before, name);
+    assert.notEqual(fontInventory(r, undefined, [tmpdir()]), before, name);
   }
-  assert.equal(fontInventory([join(roots[0], 'missing')]), fontInventory([]), 'a missing root contributes nothing');
+  assert.equal(fontInventory([join(roots[0], 'missing')], undefined, []), fontInventory([], undefined, []), 'a missing root contributes nothing');
+});
+
+test('a font root or link the sandbox cannot see is refused, not hashed', () => {
+  const base = mkdtempSync(join(tmpdir(), 'visible-')), seen = join(base, 'seen/'), real = join(base, 'seen', 'fonts'), moved = join(base, 'moved');
+  mkdirSync(real, { recursive: true }); mkdirSync(moved);
+  writeFileSync(join(real, 'a.ttf'), 'a'); writeFileSync(join(moved, 'b.ttf'), 'b');
+  assert.doesNotThrow(() => fontInventory([real], undefined, [seen]));
+  const root = join(base, 'root'); symlinkSync(moved, root);
+  assert.throws(() => fontInventory([root], undefined, [seen]), /is a symlink to/);
+  symlinkSync(join(moved, 'b.ttf'), join(real, 'out.ttf'));
+  assert.throws(() => fontInventory([real], undefined, [seen]), /outside the sandbox mounts/);
+  const dangling = join(base, 'seen', 'd'); mkdirSync(dangling); symlinkSync(join(base, 'nowhere'), join(dangling, 'x.ttf'));
+  assert.throws(() => fontInventory([dangling], undefined, [seen]), /dangling/);
+  assert.throws(() => fontInventory([real], undefined, [seen]), HostPinMismatch);
 });

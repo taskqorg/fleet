@@ -22,7 +22,7 @@ The default backend renders on the host, with no VM, no container, no OCI base i
 - Playwright: the pinned directory is absent, or its `package.json` version differs from the pin.
 - Node: `/usr/bin/node --version` differs from the node pin of the release. The host therefore needs Node exactly at the release pin; a release that moves the node pin needs the host's Node moved first.
 - Toolchain: `/opt/fleet-design-host/runtime.json` `lockSha256` differs from the signed `pnpm-lock.yaml`.
-- Fonts: any package in `host-fonts.json` has another installed version (`dpkg-query`), or the inventory sha256 differs from `inventorySha256`. The inventory covers every place fontconfig reads inside the sandbox: `/usr/share/fonts`, `/usr/local/share/fonts`, `/usr/share/fontconfig` and `/etc/fonts`. Each regular file is a `<sha256>  <path>` line, each symlink a `link  <path> -> <target>` line, sorted by path bytes, so an added font, an edited alias or a retargeted link changes it.
+- Fonts: any package in `host-fonts.json` has another installed version (`dpkg-query`), or the inventory sha256 differs from `inventorySha256`. The inventory covers every place fontconfig reads inside the sandbox: `/usr/share/fonts`, `/usr/local/share/fonts`, `/usr/share/fontconfig` and `/etc/fonts`. Each regular file is a `<sha256>  <path>` line, each symlink a `link  <path> -> <target>` line, sorted by path bytes, so an added font, an edited alias or a retargeted link changes it. A font root that is itself a symlink, and any link that dangles or resolves outside the trees the sandbox binds (`/usr`, `/etc/fonts`), is refused, because the sandbox would not see the same fonts.
 
 The font pin list shipped in this release, for the host to install exactly (Ubuntu 24.04):
 
