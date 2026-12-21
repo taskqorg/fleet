@@ -504,11 +504,11 @@ func TestCodingModelClassPlacement(t *testing.T) {
 			return detail, text
 		}
 		// Antigravity is still preferred here: the unprobed login is the wait reason.
-		if detail, _ := stall(t); !strings.Contains(detail, "has no probed model list, so Fleet cannot tell whether it offers "+models["antigravity"]) {
+		if detail, _ := stall(t); !strings.Contains(strings.SplitN(detail, hostRefusalSeparator, 2)[0], "has no probed model list, so Fleet cannot tell whether it offers "+models["antigravity"]) {
 			t.Fatalf("the preferred unprobed login is not the wait reason: %q", detail)
 		}
 		set("harness", "antigravity", "preference", "default")
-		if detail, _ := stall(t); detail == "" || strings.Contains(detail, "probed") {
+		if detail, _ := stall(t); detail == "" || strings.Contains(strings.SplitN(detail, hostRefusalSeparator, 2)[0], "probed") {
 			t.Fatalf("the default order waits on another skip first: %q", detail)
 		}
 		set("harness", "antigravity", "preference", "prefer")

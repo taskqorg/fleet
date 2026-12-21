@@ -546,6 +546,12 @@ func eligibilityRefusal(code RefusalCode) bool {
 	return false
 }
 
+// eligibilityDetailCandidates excludes routes removed by the installation's zero share.
+// Distinct refusals on the same eligible host still explain the wait.
+func eligibilityDetailCandidates(cs []*candidate) []*candidate {
+	return slices.DeleteFunc(slices.Clone(cs), func(c *candidate) bool { return c.noShare && (routeShareSkipped(c) || c.Skipped == balanceSharesReason) })
+}
+
 // eligibilityWait names the real cause when no route is allowed for the director and project: every candidate is
 // refused for eligibility, apart from subscriptions the director may use that are Paused. The first skip would name
 // such a paused subscription (canary 2026-12-09: "Subscription fleet-secondary is Paused" while no other Codex
@@ -555,11 +561,17 @@ func eligibilityRefusal(code RefusalCode) bool {
 // some route can still start or clear by itself. A host the project's placement excludes is no route: the allowed hosts
 // decide, so a harness none of them offers is named rather than left in an unnamed placement wait (T-FLT-1132).
 func eligibilityWait(cs []*candidate, director, project string) (reason, fix, cause string) {
+	return eligibilityWaitFor(cs, director, project, false)
+}
+
+// eligibilityWaitFor: pinned is a run that names its host. Its candidate list holds only that host, so an excluded pin
+// says nothing about the allowed hosts and is never reported as a project-wide harness shortage (T-FLT-1142).
+func eligibilityWaitFor(cs []*candidate, director, project string, pinned bool) (reason, fix, cause string) {
 	if director == "" || len(cs) == 0 {
 		return "", "", ""
 	}
-	var harnesses, paused []string
-	refused, projectList := false, false
+	var harnesses, paused, excluded []string
+	refused, projectList, hostList := false, false, false
 	for _, c := range cs {
 		if c.noShare { // a kind the installation gives no share is not a route to wait for
 			continue
@@ -572,6 +584,9 @@ func eligibilityWait(cs []*candidate, director, project string) (reason, fix, ca
 		case code == RefusalPlacementOnlyHost:
 			// The project's placement excludes this host: it is no route to wait for. A harness that none of the
 			// allowed hosts offers must still be named (T-FLT-1132), so the allowed hosts decide below.
+			if c.Harness != "" && !slices.Contains(excluded, c.Harness) {
+				excluded = append(excluded, c.Harness)
+			}
 			continue
 		case code == RefusalPlacementOnlySubscription:
 			// The project's own subscription list leaves the director no subscription of this kind: for a fixed harness
@@ -591,6 +606,11 @@ func eligibilityWait(cs []*candidate, director, project string) (reason, fix, ca
 			harnesses = append(harnesses, c.Harness)
 		}
 	}
+	if !pinned && !refused && len(harnesses) == 0 && len(excluded) > 0 {
+		// Every route this run could take is on a host the project's placement excludes: name the mismatch rather
+		// than leave an unnamed placement wait (T-FLT-1142). The exclusions themselves stay as they are.
+		harnesses, refused, hostList = excluded, true, true
+	}
 	slices.Sort(harnesses) // the draw orders kinds per run; one cause per set of kinds
 	if !refused || len(harnesses) == 0 {
 		return "", "", ""
@@ -606,6 +626,10 @@ func eligibilityWait(cs []*candidate, director, project string) (reason, fix, ca
 	}
 	reason = fmt.Sprintf("No %s subscription is allowed for %s%s", harness, director, where)
 	ways := []string{"add " + take + " to the take rule of a " + harness + " subscription", "give " + director + " a " + harness + " subscription of its own"}
+	if hostList {
+		reason = fmt.Sprintf("No host the project's placement allows offers a %s subscription for %s%s", harness, director, where)
+		ways = []string{"add a host with a " + harness + " subscription to the hosts " + take + "'s placement allows", "start the work with a profile an allowed host offers"}
+	}
 	if projectList {
 		ways = append([]string{"add a " + harness + " subscription to the subscriptions " + take + "'s placement allows"}, ways...)
 	}
