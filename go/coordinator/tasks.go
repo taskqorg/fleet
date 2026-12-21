@@ -357,9 +357,6 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if trigger == "release" && deref(t.PauseReason) != "held" {
 		return "", fail(409, "Paused by a person: resume it")
 	}
-	if (trigger == "release" || trigger == "resume") && deref(t.HoldReason) == holdReasonFplan && (q.person == nil || !q.person.Owner) {
-		return "", fail(403, "Held for the agreement round (fplan): only the owner releases it")
-	}
 	if trigger == "hold" && state == "waiting" && deref(t.WaitReason) == awaitingReviewReplan {
 		return "", fail(409, "Task waiting for its review replan cannot hold")
 	}
@@ -496,7 +493,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 // taskHolder: who holds a task now and the name to show for it (fleet-pm-agent.md §4): the calling agent execution
 // (its bot's name, else its profile, else its harness), else the request person; nil for the coordinator. Any other
 // transition clears both with pause_reason (TaskSetState).
-// holdReasonFplan: the named hold gate for the agreement round; only the owner releases it (fleet-pm-agent.md §4).
+// holdReasonFplan: the named hold gate for the agreement round; released like any other hold (fleet-pm-agent.md §4).
 const holdReasonFplan = "fplan"
 
 func taskHolder(q *Request) (*string, *string, error) {
