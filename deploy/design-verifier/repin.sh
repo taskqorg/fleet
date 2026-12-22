@@ -10,6 +10,12 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 mode=${1:-}
+# The host capture service retires the VM pin (install-host-capture.sh writes this marker first): nothing may move `current`
+# or the coordinator's capture installation again, whoever starts the timer or the service.
+if [ -e "${HOST_CAPTURE_ETC:-/etc/fleet-design-capture}/repin-retired" ]; then
+  echo 'VM re-pin retired by the host capture service; nothing to do'
+  exit 0
+fi
 repin_env=${REPIN_ENV:-/etc/fleet-render-vm/repin.env}
 if [ -r "$repin_env" ]; then . "$repin_env"; fi
 : "${CLIENT_UID:?}" "${PUBLIC_KEY:?}" "${BASE_IMAGE:?}"

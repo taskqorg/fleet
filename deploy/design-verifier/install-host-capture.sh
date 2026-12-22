@@ -40,6 +40,13 @@ install -m 0644 "$dv/fleet-design-host-capture.socket" "$dv/fleet-design-host-ca
 install -m 0644 "$dv/fleet-design-capture-tmpfiles.conf" /etc/tmpfiles.d/fleet-design-capture-tmpfiles.conf
 systemctl daemon-reload
 systemd-tmpfiles --create /etc/tmpfiles.d/fleet-design-capture-tmpfiles.conf
+# The re-pin timer maintains the VM pin and the VM capture installation the cutover retires; a later release would move
+# `current` away from launch.json and the host would refuse every capture. Run this installer after every install.sh of a new release.
+# The marker makes repin.sh exit at once, so a run that install.sh or the timer starts later changes nothing. Then stop the timer and
+# any run in progress (it is stopped before the host socket takes the path, and a failure here stops the installer).
+: > "$etc/repin-retired"
+systemctl disable --now fleet-design-repin.timer 2>/dev/null || true
+systemctl stop fleet-design-repin.service
 # The VM capture socket owns the same path: the host socket replaces it. The VM service's capture drop-in requires that socket and goes with it.
 rm -f /etc/systemd/system/fleet-design-vm.service.d/capture.conf
 systemctl daemon-reload
@@ -48,7 +55,4 @@ systemctl enable fleet-design-host-capture.socket
 # Stop the listener service with the socket: RemoveOnStop unlinks the path, and systemd refuses to start a socket whose service is active.
 systemctl stop fleet-design-host-capture.socket fleet-design-host-capture.service
 systemctl start fleet-design-host-capture.socket
-# The re-pin timer maintains the VM pin and the VM capture installation the cutover retires; a later release would move
-# `current` away from launch.json and the host would refuse every capture. Run this installer after every install.sh of a new release.
-systemctl disable --now fleet-design-repin.timer 2>/dev/null || true
 ls -ld /run/fleet-design-capture /run/fleet-design-capture/broker.sock
