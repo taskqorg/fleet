@@ -355,12 +355,6 @@ func runExecutor() error {
 	for {
 		if shutdown.Load() {
 			// Detached run-workers survive SIGTERM/SIGINT and reattach on restart.
-			for _, l := range e.live {
-				if l.worker == nil {
-					l.cleanup()
-					<-l.exited
-				}
-			}
 			status("done", "")
 			return nil
 		}
@@ -427,12 +421,7 @@ func runExecutor() error {
 func (e *executor) stopRemovedHost() {
 	fmt.Fprintln(os.Stderr, "executor: this host was removed from Fleet; stopping its runs")
 	for _, l := range e.live {
-		if l.worker != nil {
-			_ = workerStop(l.worker.sock, "")
-		} else {
-			l.cleanup()
-			<-l.exited
-		}
+		_ = workerStop(l.worker.sock, "")
 	}
 	status("done", "")
 }
@@ -931,9 +920,7 @@ func (e *executor) tickProcesses() error {
 				if err := e.release(execution); err != nil {
 					return err
 				}
-				if l.worker != nil {
-					removeWorkerDir(e.root, execution)
-				}
+				removeWorkerDir(e.root, execution)
 			}
 			delete(e.live, execution)
 		}

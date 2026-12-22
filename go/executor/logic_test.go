@@ -60,6 +60,7 @@ func TestOutbox(t *testing.T) {
 		ownLane              bool // moves to its own lane so that the completion does not wait
 	}{
 		{name: "event or tool result", behind: true, limit: true, aging: true}, // held a completion for two hours (2026-11-26)
+		{name: "run's completion", row: outboxRow{completion: true}},
 		{name: "completion report", row: outboxRow{workerDone: true}},
 		{name: "publishing receipt", row: outboxRow{durable: true}, ownLane: true}, // set aside for good (2026-12-21)
 	} {
@@ -74,9 +75,6 @@ func TestOutbox(t *testing.T) {
 		if once || behind != c.behind || limit != c.limit || aging != c.aging {
 			t.Errorf("%s set aside: once %t, completion behind %t, timeout limit %t, 30 minutes %t", c.name, once, behind, limit, aging)
 		}
-	}
-	if r := (outboxRow{n: 1, completion: true, timeoutStreak: timeoutAttemptLimit, lastIndividualRetry: "delivery timed out"}); r.expired(true) != "" {
-		t.Error("a completion was set aside without an answer")
 	}
 	// One slow row held 435 rows of other executions (2026-11-16).
 	if a, b := (outboxRow{route: "/r", execution: "a"}), (outboxRow{route: "/r", execution: "b"}); a.lane() == b.lane() {

@@ -714,7 +714,6 @@ func runWorker(args []string) error {
 	}
 
 	l := &live{
-		mcp:       mcp,
 		cmd:       cmd,
 		proc:      proc,
 		exited:    proc.Done(),
