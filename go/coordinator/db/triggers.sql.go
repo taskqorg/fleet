@@ -26,7 +26,8 @@ WITH t AS (
     OR (NOT EXISTS (SELECT 1 FROM t) AND e.bot_id = $1::text AND e.updated_at >= $2::timestamptz))
 ), receipt AS (
   SELECT a.field FROM run JOIN audit_log a ON a.publishing_receipt_source_key = md5(run.id)
-  WHERE a.value->>'sourceExecutionId' = run.id AND a.target LIKE 'publishing:%' AND coalesce(a.value->>'error', '') = ''
+  WHERE a.value->>'sourceExecutionId' = run.id AND a.target LIKE 'publishing:%'
+    AND a.field IN ('publish_draft', 'record_code_review') AND coalesce(a.value->>'error', '') = ''
 )
 SELECT coalesce((SELECT id FROM t), '')::text AS task_id, coalesce((SELECT code FROM t), '')::text AS code,
   EXISTS (SELECT 1 FROM t WHERE accepted_at IS NOT NULL) AS accepted,
