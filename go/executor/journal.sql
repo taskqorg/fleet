@@ -93,11 +93,5 @@ END;
 
 -- version 13
 -- Whether a command's terminal receipt carried a clean end of its run (no unconfirmed cleanup, no unresolved processes),
--- so a stop that arrives after the run ended is settled from that record. Receipts still queued by an earlier version
--- are read for it; a command without one stays not clean (its late stop reads unknown).
+-- so a stop that arrives after the run ended is settled from that record. Earlier commands read not clean (unknown).
 ALTER TABLE commands ADD COLUMN finish_clean INTEGER NOT NULL DEFAULT 0;
-UPDATE commands SET finish_clean=1 WHERE terminal=1 AND EXISTS (
-  SELECT 1 FROM outbox o WHERE o.route='/api/hosts/receipts' AND json_extract(o.body,'$.commandId')=commands.id
-    AND json_extract(o.body,'$.status')<>'unknown'
-    AND json_extract(o.body,'$.processClosed.data.cleanupUnknown')=0
-    AND json_extract(o.body,'$.processClosed.data.observedOwnedProcessesRemaining')=0);
