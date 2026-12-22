@@ -287,6 +287,59 @@ func staticRefusalExpired(cs []*candidate, createdAtMs, nowMs int64) bool {
 
 const hostRefusalSeparator = " · Host refusals: "
 
+// capacityCode: a placement cause that is normal operation, not a fault: the host is full or at its configured limit,
+// the account's quota or budget is spent, a share or a recovering route takes the turn, an owner paused the host or
+// account, or the host drains for an update. Such a host works as intended (OR-56).
+func capacityCode(code RefusalCode) bool {
+	switch code {
+	case RefusalHostConcurrency, RefusalSubscriptionLimit, RefusalBudgetReached, RefusalPlacementBalanceShares,
+		RefusalRouteShare, RefusalHostPaused, RefusalSubscriptionPaused, RefusalHostUpdating:
+		return true
+	}
+	return false
+}
+
+// capacityRefusal: a candidate's skip that is not the host refusing work for a fault: capacity (capacityCode), an
+// intended setting (the host is not eligible for this run: platform, path, model, harness, authority), a readiness
+// verification or a sandbox measurement in progress. An overloaded host refuses only for low disk or unreported memory
+// (hostOverloadWithMemory, placementMemory.wait): CPU load, the memory reservation of its own runs and a stale reading
+// at its limit are a busy host, never "refuses starts".
+func capacityRefusal(cause, skipped string) bool {
+	code, _ := ClassifyCauseString(cause)
+	switch code {
+	case RefusalHostOverloaded:
+		return !strings.Contains(skipped, "(free disk ") && !strings.Contains(skipped, "free memory is unknown")
+	case RefusalHostPreparation:
+		return strings.HasPrefix(skipped, "Waiting for project readiness verification")
+	case RefusalHostAntigravitySandboxMeasuring:
+		return strings.HasPrefix(skipped, "sandbox write: measuring")
+	}
+	if def, ok := LookupRefusalCause(code); ok && def.Class == ClassIntendedSetting {
+		return true
+	}
+	return capacityCode(code)
+}
+
+// hostRefusalMap: each host that refused for a fault (capacityRefusal excluded) with its distinct refusals, sorted:
+// the structured form of hostRefusalDetail's appendix, recorded even when the summary already names every refusal.
+func hostRefusalMap(cs []*candidate) map[string]string {
+	byHost := map[string][]string{}
+	for _, c := range cs {
+		if c.Host != "" && c.Skipped != "" && !capacityRefusal(c.Cause, c.Skipped) && !slices.Contains(byHost[c.Host], c.Skipped) {
+			byHost[c.Host] = append(byHost[c.Host], c.Skipped)
+		}
+	}
+	out := make(map[string]string, len(byHost))
+	for host, refused := range byHost {
+		slices.Sort(refused)
+		out[host] = strings.Join(refused, ", ")
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // hostRefusalDetail: the diagnostic appendix of a placement wait, one line per refusing host with every distinct reason.
 // It is added whenever it tells more than the wait's own reason: refusals that all repeat the reason add nothing, while a
 // single refusal the reason does not already name (a summary such as a harness mismatch or the checkout-origin wait) is

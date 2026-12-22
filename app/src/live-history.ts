@@ -55,6 +55,9 @@ export function liveIntake(host: HostRow | undefined, online: boolean, now: numb
   const load = host.load;
   const disk = currentLiveDisk(now, load && {at: load.diskSampleAt ?? load.at, free: load.diskFree, total: load.diskTotal});
   if (host.intake !== 'out' && hostDiskLow(disk.free, disk.total)) return { text: 'Refused: low disk', tone: 'danger' };
+  // A host that refuses every waiting start for a fault (hosts.go refusingHosts) says so where intake is read; a host
+  // that is only full or at its limit never carries refuses_starts and stays Full or Limit below.
+  if (host.problems.some(p => p.kind === 'refuses_starts')) return { text: 'Refuses starts', tone: 'danger' };
   if (host.intake === 'out') return { text: 'Paused', tone: 'attention' };
   if (host.intake === 'spare') return { text: 'Reserve', tone: 'neutral' };
   if (host.slotLimit == null) return { text: 'Capacity unavailable', tone: 'neutral' };

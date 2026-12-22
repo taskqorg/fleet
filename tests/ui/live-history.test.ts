@@ -61,3 +61,13 @@ test('Live intake shows the low-disk refusal of the placement poll sample', () =
   ];
   for (const [label, h, now, want] of cases) assert.equal(liveIntake(h, true, now).text, want, label);
 });
+
+// Requirement: T-FLT-1233 review finding 1. A full host works as intended: it reads Full (attention), never "Refuses
+// starts" (danger); only a host the server marks refuses_starts for a fault does (OR-56).
+test('Live intake: a full host is Full, a faulting host refuses starts', () => {
+  const host = (running: number, problems: HostRow['problems']) => ({
+    id: 'mac', lastSeenAt: 1, intake: 'in', executes: true, problems, running, slotLimit: 8,
+  }) as unknown as HostRow;
+  assert.deepEqual(liveIntake(host(8, []), true, 1), {text: 'Full', tone: 'attention'});
+  assert.deepEqual(liveIntake(host(2, [{kind: 'refuses_starts', detail: 'mac is missing claude'} as HostRow['problems'][number]]), true, 1), {text: 'Refuses starts', tone: 'danger'});
+});

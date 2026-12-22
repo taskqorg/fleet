@@ -267,6 +267,7 @@ export function LiveIndices(p: {
     for (let i = index(); i >= 0 && stalled(flow().get(hours()[i])); i--) n++;
     return n;
   };
+  const hourOnly = () => `${time(at())}–${time(at() + HOUR)}`;
   const formatHour = () => `${day(at())} · ${time(at())}–${time(at() + HOUR)}`;
   const atPointer = (e: MouseEvent & {currentTarget: HTMLElement}) => {
     const {left, width} = e.currentTarget.getBoundingClientRect();
@@ -412,7 +413,7 @@ export function LiveIndices(p: {
       <article class="li-card">
         <header class="li-head">
           <div><h2 ref={flowHeading} tabindex="-1">Flow</h2><p>Share of open tasks that moved in the hour</p></div>
-          <div class="li-stat"><strong>{flowSummary()}</strong></div>
+          <div class="li-stat"><strong>{flowSummary()}</strong><span class="li-hour">{hourOnly()}</span></div>
         </header>
         <div class="li-body">
           <div class="li-chart">
@@ -447,7 +448,7 @@ export function LiveIndices(p: {
       <article class="li-card">
         <header class="li-head">
           <div><h2>{leadTitle()}<Show when={compact()}><span class="li-quantile"> · p50</span></Show></h2><p>{releasesOnly() ? 'Task creation to release on site' : 'Task creation to milestone'} · Log scale</p></div>
-          <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span>
+          <div class="li-stat"><strong>{leadSummary()}</strong><span>Total p50</span><span class="li-hour">{hourOnly()}</span>
             <Show when={closes()}>{label => <span class="li-closed">{label()}</span>}</Show>
             <Show when={leadSamples()}>{count => <span class="li-samples">{count()}</span>}</Show>
           </div>
@@ -496,7 +497,7 @@ export function LiveIndices(p: {
       <article class="li-card">
         <header class="li-head">
           <div><h2>Cost &amp; Waste</h2><p>Spend accrued in the hour</p></div>
-          <div class="li-stat"><strong>{spendSummary()}</strong></div>
+          <div class="li-stat"><strong>{spendSummary()}</strong><span class="li-hour">{hourOnly()}</span></div>
         </header>
         <div class="li-body">
           <div class="li-chart">{plotArea('cost',
