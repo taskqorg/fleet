@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { currentLiveDisk, liveBuckets } from '../../app/src/live-history.ts';
+import type { HostRow } from '../../contracts/generated/ops.ts';
+import { currentLiveDisk, hostDiskLow, liveBuckets, liveIntake } from '../../app/src/live-history.ts';
 
 test('live history distinguishes empty, missing, truncated and measured-zero buckets', () => {
   const timestamp = (x: {at: number}) => x.at;
@@ -31,4 +32,32 @@ test('disk Now uses the newest fresh pair and never combines sources', () => {
     {label: 'no samples', read: [], want: {free: undefined}},
   ];
   for (const row of cases) assert.deepEqual(currentLiveDisk(300_000, ...row.read), row.want, row.label);
+});
+
+test('hostDiskLow mirrors the placement floor', () => {
+  assert.equal(hostDiskLow(92e9, 2e12), true); // 4.6% free
+  assert.equal(hostDiskLow(29e9, 100e9), true);
+  assert.equal(hostDiskLow(500e9, 2e12), false);
+  assert.equal(hostDiskLow(undefined, 2e12), false);
+});
+
+// Requirement: T-FLT-1232 the Live intake shows the disk refusal placement applies (review F5).
+// Risk: Windows read "Available" while every start there was refused for low disk.
+test('Live intake shows the low-disk refusal of the placement poll sample', () => {
+  const serverNow = 1_000_000;
+  const host = (intake: string, load: Partial<NonNullable<HostRow['load']>>) => ({
+    id: 'windows', lastSeenAt: serverNow, intake, executes: true, problems: [], running: 0, slotLimit: 4,
+    load: {at: serverNow - 100, ...load},
+  }) as unknown as HostRow;
+  const low = {diskFree: 92e9, diskTotal: 2e12, diskSampleAt: serverNow - 100};
+  const cases: [string, HostRow, number, string][] = [
+    ['available host under the floor', host('in', low), serverNow, 'Refused: low disk'],
+    ['reserve host under the floor', host('spare', low), serverNow, 'Refused: low disk'],
+    ['paused host stays paused', host('out', low), serverNow, 'Paused'],
+    ['sample 100 ms before server now, read at the arrival of the reply', host('in', low), serverNow - 100, 'Refused: low disk'],
+    ['stale sample', host('in', low), serverNow + 130_000, 'Available'],
+    ['enough free space', host('in', {...low, diskFree: 500e9}), serverNow, 'Available'],
+    ['reserve with enough space', host('spare', {...low, diskFree: 500e9}), serverNow, 'Reserve'],
+  ];
+  for (const [label, h, now, want] of cases) assert.equal(liveIntake(h, true, now).text, want, label);
 });

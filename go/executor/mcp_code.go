@@ -1323,6 +1323,6 @@ func addCodeServer(servers M, mode string, fleet *codeFleet, conns []any, runFil
 	if err := writeCodeSpec(specFile, enc(spec)); err != nil {
 		return err
 	}
-	servers["code"] = M{"command": exe(), "args": []any{"mcp", "code", specFile}, "tools": mcpToolNames(M{"tools": codeTools}), "env": []any{"HOME", "PATH"}}
+	servers["code"] = M{"command": exe(), "args": []any{"mcp", "code", specFile}, "tools": mcpToolNames(M{"tools": codeTools}), "env": append([]any{"HOME", "PATH"}, anyStrings(projectCacheVars())...)}
 	return nil
 }

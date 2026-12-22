@@ -260,3 +260,19 @@ func TestPsConsumer(t *testing.T) {
 		t.Fatal("short row parsed")
 	}
 }
+
+func TestInventoryReportsAccountGoCacheByOwner(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".cache", "go-build"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(home, ".cache", "go-build", "f"), []byte("1234"), 0o600)
+	reg := filepath.Join(t.TempDir(), "accounts.json")
+	os.WriteFile(reg, []byte(`{"claude":{"harness":"claude","home":"`+home+`"}}`), 0o600)
+	t.Setenv("FLEET_NATIVE_ACCOUNTS", reg)
+	e := &executor{}
+	e.sweepAccountGoCaches(accountHomes()) // removes it; the reading still shows the size found
+	if r := e.accountGoCacheReading(accountHomes()); r["claude"] != 4 {
+		t.Fatalf("reading = %v", r)
+	}
+}

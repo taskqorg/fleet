@@ -1,3 +1,5 @@
+import type { HostRow } from '../../contracts/generated/ops.ts';
+
 /** Known values over a moving time window. A missing read or an unobserved bucket in a truncated read is a gap.
  * Positive observations in a partial bucket remain lower bounds. A confirmed zero remains zero. */
 export function liveBuckets<T>(
@@ -34,4 +36,29 @@ export function currentLiveDisk(now: number, ...samples: (DiskSample | undefined
     .toSorted((a, b) => b.at - a.at);
   const paired = fresh.find(s => typeof s.total === 'number' && Number.isFinite(s.total) && s.total > 0 && s.total >= s.free);
   return paired ? {free: paired.free, total: paired.total!} : {free: fresh[0]?.free};
+}
+
+/** Mirrors contract.HostDiskLow (go/contract/contract.go): the floor below which placement refuses the host. */
+export function hostDiskLow(free?: number, total?: number): boolean {
+  return free != null && total != null && free >= 0 && total > 0 && free <= total && (free < 30_000_000_000 || free < 0.05 * total);
+}
+
+/** The Live intake state of a host. A host placement refuses for low disk (host_poll.go hostOverloadReason, the poll
+ * sample at server-adjusted `now`) shows the refusal, not Available or Reserve; a paused host stays Paused. */
+export function liveIntake(host: HostRow | undefined, online: boolean, now: number): {text: string; tone: string} {
+  if (!host || !host.lastSeenAt) return { text: 'No data', tone: 'neutral' };
+  if (!online) return { text: 'Offline', tone: 'danger' };
+  if (host.pollError) return { text: 'Polls failing', tone: 'danger' };
+  if (host.problems.some(p => p.kind === 'updating')) return { text: 'Updating', tone: 'attention' };
+  if (!host.intake || !host.executes) return { text: 'Intake unavailable', tone: 'neutral' };
+  // The poll sample placement refuses on (host_poll.go hostOverloadReason), read at server-adjusted time.
+  const load = host.load;
+  const disk = currentLiveDisk(now, load && {at: load.diskSampleAt ?? load.at, free: load.diskFree, total: load.diskTotal});
+  if (host.intake !== 'out' && hostDiskLow(disk.free, disk.total)) return { text: 'Refused: low disk', tone: 'danger' };
+  if (host.intake === 'out') return { text: 'Paused', tone: 'attention' };
+  if (host.intake === 'spare') return { text: 'Reserve', tone: 'neutral' };
+  if (host.slotLimit == null) return { text: 'Capacity unavailable', tone: 'neutral' };
+  if (host.running >= host.slotLimit) return { text: 'Full', tone: 'attention' };
+  if (host.concurrencyCap != null) return { text: `Limit ${host.concurrencyCap}`, tone: 'neutral' };
+  return { text: host.running === 0 ? 'Available' : 'Accepting', tone: 'success' };
 }

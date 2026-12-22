@@ -250,7 +250,7 @@ func TestSpecBoundaryWithEmptyEnv(t *testing.T) {
 		t.Errorf("a surface did not use the spec's list")
 	}
 	for _, root := range []string{filepath.Join(home, "releases", "v1", ".git"), home} { // Codex's writable Git roots
-		if _, err := codexLaunchProfile(newCmd("/bin/echo", dir), dir, "p", M{}, []any{root}); err == nil || !strings.Contains(err.Error(), "trusted install paths") {
+		if _, err := goCacheLaunchProfile(newCmd("/bin/echo", dir), dir, "p", M{}, []any{root}); err == nil || !strings.Contains(err.Error(), "trusted install paths") {
 			t.Errorf("git root %s: %v", root, err)
 		}
 	}
