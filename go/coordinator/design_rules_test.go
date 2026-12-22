@@ -237,13 +237,13 @@ var (
 	designPyTestDef  = regexp.MustCompile(`(?m)^\s*def test_`)
 )
 
-// designCountUITests: the test cases of the files scripts/check.sh app runs (tests/ui/*.test.ts, *.test.mjs, *.test.py),
-// counted in their source.
+// designCountUITests: the test cases of tests/ui/*.test.ts, *.test.mjs, *.test.py (scripts/check.sh app) and of the
+// smoke tests/trial/*.test.ts (scripts/check.sh go-build), counted in their source, and one per tests/ui/*.check.ts.
 func designCountUITests(t *testing.T) int {
 	t.Helper()
 	n := 0
-	for _, glob := range []string{"*.test.ts", "*.test.mjs", "*.test.py"} {
-		paths, err := filepath.Glob(filepath.Join("..", "..", "tests", "ui", glob))
+	for _, glob := range []string{"ui/*.test.ts", "ui/*.test.mjs", "ui/*.test.py", "trial/*.test.ts", "ui/*.check.ts"} {
+		paths, err := filepath.Glob(filepath.Join("..", "..", "tests", glob))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -253,6 +253,10 @@ func designCountUITests(t *testing.T) int {
 				t.Fatal(err)
 			}
 			re := designUITestCall
+			if strings.HasSuffix(p, ".check.ts") {
+				n++
+				continue
+			}
 			if strings.HasSuffix(p, ".py") {
 				re = designPyTestDef
 			}
@@ -260,6 +264,13 @@ func designCountUITests(t *testing.T) int {
 		}
 	}
 	return n
+}
+
+// designBelowFails: a count below its number fails in a pull request and locally, where the change that removed the
+// tests lowers the number. In the merge queue, on main and in the release gate it is a notice: two pull requests that
+// each remove tests, checked apart, must not turn main red.
+func designBelowFails() bool {
+	return os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("GITHUB_EVENT_NAME") == "pull_request"
 }
 
 // S12: the tests stay within tests/limits.txt. Each count equals its number: a change that removes tests lowers the
@@ -280,7 +291,7 @@ func designCheckTestLimits(t *testing.T, files []designFile) {
 	}{
 		"go-tests":         {designCountGoTests(t), "top-level Go test functions"},
 		"go-pg-test-files": {len(designPGTestFiles(files)), "go/coordinator test files that reach the test PostgreSQL (" + strings.Join(designPGSeeds, ", ") + ")"},
-		"ui-tests":         {designCountUITests(t), "test cases in tests/ui/*.test.ts, *.test.mjs and *.test.py"},
+		"ui-tests":         {designCountUITests(t), "test cases in tests/ui/*.test.ts, *.test.mjs, *.test.py and tests/trial/*.test.ts, and tests/ui/*.check.ts files"},
 	}
 	for kind, c := range counts {
 		limit, ok := limits[kind]
@@ -289,8 +300,10 @@ func designCheckTestLimits(t *testing.T, files []designFile) {
 			t.Errorf("tests/limits.txt has no %s line (%d %s)", kind, c.n, c.what)
 		case c.n > limit.n:
 			t.Errorf("%d %s, over the limit of %d in tests/limits.txt. Replace an old test instead of adding one, or get the owner's answer in Fleet and raise the number with the question code on its line: %s %d # Q-FLT-<n> (fleet.md#tests)", c.n, c.what, limit.n, kind, c.n)
-		case c.n < limit.n:
+		case c.n < limit.n && designBelowFails():
 			t.Errorf("%d %s, below the limit of %d: lower the number in tests/limits.txt to %s %d in this change", c.n, c.what, limit.n, kind, c.n)
+		case c.n < limit.n:
+			t.Logf("notice: %d %s, below the limit of %d: the next change lowers tests/limits.txt to %s %d", c.n, c.what, limit.n, kind, c.n)
 		}
 	}
 	for kind := range limits {
