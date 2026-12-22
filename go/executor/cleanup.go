@@ -52,7 +52,7 @@ type markedProc struct {
 // markedProcesses reads live processes carrying this executor's run marker and their incarnations.
 // An empty execution includes all runs. An unreadable identity leaves matching live work unconfirmed.
 func markedProcesses(root, execution string) ([]markedProc, error) {
-	table, err := processes()
+	table, err := settledProcesses()
 	if err != nil {
 		return nil, err
 	}

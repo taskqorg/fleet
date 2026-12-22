@@ -328,8 +328,10 @@ func (l *live) account(table []proc, at time.Time) {
 }
 
 // observe adds descendants of owned processes, each with its incarnation, confirming the parent link after capture.
-func (l *live) observe() error {
-	table, err := processes()
+func (l *live) observe() error { return l.observeFrom(processes) }
+
+func (l *live) observeFrom(snapshot func() ([]proc, error)) error {
+	table, err := snapshot()
 	if err != nil {
 		return err
 	}
@@ -351,7 +353,7 @@ func (l *live) observe() error {
 			if err != nil {
 				continue
 			}
-			again, err := processes()
+			again, err := snapshot()
 			if err != nil {
 				return err
 			}
@@ -382,7 +384,7 @@ func (u identityUnknown) Error() string {
 }
 
 func (l *live) aliveOwned() (bool, error) {
-	table, err := processes()
+	table, err := settledProcesses()
 	if err != nil {
 		return false, err
 	}
@@ -414,7 +416,7 @@ func (l *live) aliveOwned() (bool, error) {
 // gone checks whether a failed signal raced with exit. A zombie can still hold
 // its PID even when libproc can no longer read its identity.
 func gone(pid int, ident string) bool {
-	return goneWithSnapshot(pid, ident, processes)
+	return goneWithSnapshot(pid, ident, settledProcesses)
 }
 
 func goneWithSnapshot(pid int, ident string, snapshot func() ([]proc, error)) bool {
@@ -463,10 +465,10 @@ func (l *live) cleanup() error {
 	}
 	frozen := map[int]bool{}
 	for {
-		if err := l.observe(); err != nil {
+		if err := l.observeFrom(settledProcesses); err != nil {
 			return err
 		}
-		table, err := processes()
+		table, err := settledProcesses()
 		if err != nil {
 			return err
 		}
@@ -486,7 +488,7 @@ func (l *live) cleanup() error {
 			break
 		}
 	}
-	table, err := processes()
+	table, err := settledProcesses()
 	if err != nil {
 		return err
 	}

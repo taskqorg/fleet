@@ -406,6 +406,47 @@ func TestWorkerUnresolvedExitReleasesCommandAndKeepsOwnership(t *testing.T) {
 	}
 }
 
+// Requirement: one failed process snapshot does not decide a run's outcome; every read of the final cleanup is retried,
+// and snapshots that keep failing still report an error. Risk: on a loaded host one slow ps turned a successful job
+// into the receipt unknown (main run 51084969160).
+func TestFinalCleanupRereadsFailedSnapshot(t *testing.T) {
+	snapshot := processes
+	t.Cleanup(func() { processes = snapshot })
+	child, err := supervise.Spawn(supervise.Spec{Cmd: exec.Command("sleep", "60")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(child.Kill)
+	ident, err := identity(child.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &live{group: child.Pid, owned: map[int]string{child.Pid: ident}}
+	settle := func() []error {
+		_, aliveErr := l.aliveOwned()
+		_, runErr := cleanupRun(t.TempDir(), "fixture")
+		return []error{aliveErr, runErr, l.cleanup()}
+	}
+	reads := 0
+	processes = func() ([]proc, error) {
+		if reads++; reads%2 == 1 { // the first read of every snapshot fails
+			return nil, errors.New("fixture snapshot failed")
+		}
+		return snapshot()
+	}
+	for i, err := range settle() {
+		if err != nil {
+			t.Errorf("step %d: one failed snapshot decided the outcome: %v", i, err)
+		}
+	}
+	processes = func() ([]proc, error) { return nil, errors.New("fixture snapshot failed") }
+	for i, err := range settle() {
+		if err == nil {
+			t.Errorf("step %d: a persistent snapshot failure was hidden", i)
+		}
+	}
+}
+
 func TestScopedWorkerExitKeepsUnconfirmedCleanup(t *testing.T) {
 	for _, tc := range []struct {
 		name, status string

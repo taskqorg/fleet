@@ -58,6 +58,17 @@ func snapshotProcesses() ([]proc, error) {
 	return ps, nil
 }
 
+// settledProcesses is the snapshot behind a final outcome. On a loaded host ps can miss its deadline once, which says
+// nothing about the run, so a failed snapshot is read again, up to three reads. If all fail the caller gets the error
+// and the outcome stays unknown.
+func settledProcesses() ([]proc, error) {
+	table, err := processes()
+	for i := 1; err != nil && i < 3; i++ {
+		table, err = processes()
+	}
+	return table, err
+}
+
 // psTime: ps "time" as seconds: [[dd-]hh:]mm:ss[.cc] (procps prints hh:mm:ss, macOS mm:ss.cc).
 func psTime(t string) float64 {
 	days := 0.0

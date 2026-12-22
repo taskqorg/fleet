@@ -114,7 +114,7 @@ An explicit empty host active-execution list is evidence that the executor owns 
 
 A worker completion and its host tool acknowledgement commit together, serialized on the reporting execution and its task. Completion checks and writes run outside the coordinator's global write lock. The host retains a timed-out completion report for idempotent retry.
 
-A missed process snapshot while observing a running turn does not invalidate later cleanup and settlement evidence. If the terminal output or process cleanup remains unconfirmed, the executor retains the uncertainty and its observed cause. A replacement executor uses the same detached worker exit record and journal to deliver the receipt.
+A missed process snapshot while observing a running turn does not invalidate later cleanup and settlement evidence. Final cleanup and settlement read a failed snapshot again, up to three reads. If the terminal output or process cleanup remains unconfirmed, the executor retains the uncertainty and its observed cause. A replacement executor uses the same detached worker exit record and journal to deliver the receipt.
 
 Workspace teardown reuses a run's execution ID. Its receipt settles the cleanup command only. Lost-run reconciliation uses a teardown event only when it confirms workspace removal. A rejected teardown receipt provides no evidence that the run ended.
 
