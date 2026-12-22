@@ -32,7 +32,7 @@ type designCaptureInstallation struct {
 	LaunchSHA256 string                         `json:"launchSha256"`
 }
 
-// designCaptureBaseBundle is the depth-one source bundle the signed release carries at the producer commit. The release build
+// designCaptureBaseBundle is the depth-one source bundle the signed release carries at the producer commit. host-capture-admin.py
 // names it; the coordinator retains it as the base artifact on first use, so no
 // release needs a hand-made artifact.
 type designCaptureBaseBundle struct {
