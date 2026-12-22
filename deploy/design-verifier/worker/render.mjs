@@ -1,6 +1,7 @@
 // The browser job receives the release build output and protected synthetic fixtures.
 import { chromium, selectors } from '/opt/fleet-design-runtime/playwright/index.mjs';
 import { readFileSync } from 'node:fs';
+import { pixelFlags } from './chromium-flags.mjs';
 import { openSite, visualReady } from './site.mjs';
 import { imageJourney, isImageFlow, registerImageOpenSelector } from './image-journey.mjs';
 
@@ -12,6 +13,7 @@ const historySteps = [
 const options = {
   executablePath: '/opt/fleet-design-runtime/chromium/chrome-headless-shell-linux64/chrome-headless-shell',
   chromiumSandbox: true,
+  args: pixelFlags,
   timeout: 15_000,
 };
 

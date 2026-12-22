@@ -12,6 +12,8 @@ const damOrigin = cfg.damVerification && cfg.production?.origin === 'https://rev
 let browser, context, page, launched;
 const viewports = {desktop:{width:1440,height:900}, mobile:{width:390,height:844}, 'nav-open':{width:1176,height:506}, '2k':{width:2560,height:1440}};
 let activeScene;
+// Repeats deploy/design-verifier/worker/chromium-flags.mjs: a picture taken here can become a design original.
+const pixelFlags = ['--disable-partial-raster'];
 const timeout=cfg.timeoutMs || 60000;
 const problems = {
   deniedOrigin: ['denied', 'origin-denied', 'Use a granted URL. Close the private scene first if one is open.'],
@@ -161,7 +163,7 @@ async function openScene(args, signal) {
   usedProduction = false;
   const isolated = await chromium.launch({
     executablePath:path.join(process.env.PATH.split(path.delimiter)[0],'fleet-scene-chromium'),
-    chromiumSandbox:true, timeout,
+    chromiumSandbox:true, args:pixelFlags, timeout,
   });
   if (activeScene !== scene) {
     await isolated.close();
@@ -615,7 +617,7 @@ async function open(production = false) {
   const executable=owned ? cfg.ownedExecutor : cfg.executable;
   if(!executable)throw Error('browser-owned-dependency-unready');
   // Match Playwright's credential-store isolation; macOS must not open the user's Keychain.
-  launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profileDir,'about:blank'],{stdio:['ignore','ignore','pipe'],...(owned?{argv0:'fleet-browser-chromium'}:{})});
+  launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1',...pixelFlags,'--user-data-dir='+profileDir,'about:blank'],{stdio:['ignore','ignore','pipe'],...(owned?{argv0:'fleet-browser-chromium'}:{})});
   launched.on('error',()=>failClosed('launch'));
   stderrChunks=[];stderrSize=0;launchDir=profileDir;
   launched.stderr?.on('data',collectStderr);

@@ -187,6 +187,19 @@ test('the unit runs as fleet-render on the host backend and nothing disables the
   assert.match(readFileSync('deploy/design-verifier/worker/render.mjs', 'utf8'), /chromiumSandbox: true/);
 });
 
+test('every Chromium launch that takes or checks a design original passes the shared pixel flags', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { pixelFlags } = await import('../../deploy/design-verifier/worker/chromium-flags.mjs');
+  const render = readFileSync('deploy/design-verifier/worker/render.mjs', 'utf8');
+  assert.match(render, /const options = \{[^}]*\bargs: pixelFlags,/);
+  assert.deepEqual(render.match(/chromium\.launch\([^)]*\)/g), ['chromium.launch(options)']);
+  const browser = readFileSync('go/executor/project_browser.cjs', 'utf8');
+  assert.ok(browser.includes(`const pixelFlags = [${pixelFlags.map(flag => `'${flag}'`).join(', ')}];`), 'the project browser repeats the list');
+  const launches = browser.match(/chromium\.launch\(\{[^}]*\}|spawn\(executable,\[[^\]]*\]/g);
+  assert.equal(launches.length, 2);
+  for (const launch of launches) assert.match(launch, /args:pixelFlags,|\.\.\.pixelFlags,/);
+});
+
 // The verifier's own bwrap (tight.md D4, owner option A 2026-12-22): pinned, root-owned, never /usr/bin/bwrap.
 const fakeStat = (over = {}) => path => {
   const entry = { uid: 0, mode: path === hostPaths.bwrap ? 0o100750 : 0o40755, file: path === hostPaths.bwrap, ...over[path] };
