@@ -14,6 +14,20 @@ import (
 
 const budgetReviewRequestField = "run-budget-review-request"
 
+// The sentences that end the 409 of a retained review request.
+const (
+	budgetReviewKeptProgress = ". Your review request is kept and will start by itself once Fleet sees a fresh forge observation; do not send it again."
+	budgetReviewKeptApproval = ". Your review request is kept and will start by itself once the owner approves the exact-head review; do not send it again."
+)
+
+// keptReviewRefusal is the 409 of a review request Fleet retained. The executor passes requestKept on to the agent's
+// tool result, where config/agent-gaps.json skips it; the sentence is for the agent only.
+func keptReviewRefusal(msg, notice string) *HTTPError {
+	return &HTTPError{Code: 409, Msg: msg + notice, Extra: struct {
+		RequestKept bool `json:"requestKept"`
+	}{true}}
+}
+
 type budgetReviewRequest struct {
 	Body     json.RawMessage `json:"body"`
 	Director string          `json:"director"`
@@ -55,23 +69,24 @@ func budgetReviewRequestShape(q *Request, executionID string) bool {
 }
 
 // Called only when normal session_start refused at its budget, after rolling back the attempted start.
-func retainBudgetReviewRequest(q *Request) error {
+func retainBudgetReviewRequest(q *Request) (bool, error) {
 	var r contract.SessionStartRequest
 	if err := json.Unmarshal(q.body, &r); err != nil {
-		return err
+		return false, err
 	}
 	writer, err := executionMaybe(q, deref(r.CallerExecutionId))
 	if err != nil || writer == nil || writer.TaskID == "" || writer.SessionID != deref(r.CallerSessionId) {
-		return err
+		return false, err
 	}
 	pid := deref(r.ProjectId)
 	task, writerID, _ := resolveSessionStartReviewTask(q, "", "", pid, writer.ID, writer.SessionID)
 	if writerID != writer.ID || task != writer.TaskID {
-		return nil
+		return false, nil
 	}
 	request := budgetReviewRequest{Body: q.body, Director: q.person.Email, Grants: budgetReviewGrantVersion(q.person)}
-	return audit(q, "task:"+task, budgetReviewRequestField, nil, request,
+	err = audit(q, "task:"+task, budgetReviewRequestField, nil, request,
 		auditExtra{ProjectID: &pid, Reason: "Authenticated managed review request reached the task run budget"})
+	return err == nil, err
 }
 
 // Include the credential binding and project restrictions of the original authenticated request.

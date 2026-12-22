@@ -146,12 +146,27 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 				return err
 			}
 			refusal = err
-			if err := retainBudgetReviewRequest(w); err != nil {
+			kept, err := retainBudgetReviewRequest(w)
+			if err != nil {
 				return err
 			}
+			if !kept {
+				return nil // not retained: the plain refusal stands, with no promise
+			}
 			var pending *progressObservationPending
+			notice := budgetReviewKeptApproval
 			if errors.As(refusal, &pending) {
-				return retainProgressReconsideration(w, *pending)
+				parked, err := retainProgressReconsideration(w, *pending)
+				if err != nil {
+					return err
+				}
+				if parked {
+					notice = budgetReviewKeptProgress
+				}
+			}
+			var he *HTTPError
+			if errors.As(refusal, &he) {
+				refusal = keptReviewRefusal(he.Msg, notice)
 			}
 			return nil
 		})

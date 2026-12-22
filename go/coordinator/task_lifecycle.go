@@ -542,7 +542,7 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		}
 		if strings.HasPrefix(w.ID, "progress-review:") {
 			disposition, err = evaluateProgressReconsideration(q, w)
-			if err == nil && disposition != "progress observation pending" && w.TaskID != nil {
+			if err == nil && disposition != progressObservationWait && w.TaskID != nil {
 				err = problemClose(q, progressObservationCause(*w.TaskID, w.ID))
 			}
 			break
