@@ -84,6 +84,9 @@ func TestDeliveryRecovery(t *testing.T) {
 	if !(changeObservation{other, contract.DeliveryStagePrOpen, true, ended}).supersedesFailedHead(head, slow.formedAt()) {
 		t.Error("a head published during the read does not end the failure of its answer")
 	}
+	if lists := (deliveryEvidence{OpenListStartedAt: at(0), ClosedListStartedAt: at(-1), OpenListReadAt: at(1), ReadAt: at(1)}); !lists.formedAt().Equal(at(-1)) || !lists.openListFormedAt().Equal(at(0)) {
+		t.Error("the lists of a slow read do not count from its start")
+	}
 	for _, c := range []struct {
 		name string
 		o    facts
