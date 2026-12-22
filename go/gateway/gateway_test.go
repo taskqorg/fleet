@@ -322,10 +322,14 @@ func TestInvalidSnapshotKeepsLastValidAndPausedIntakeRefuses(t *testing.T) {
 	if s, _, _ := gw.call("web_search", testToken); s != 200 {
 		t.Fatal(s)
 	}
-	gw.write(testSnapshot(gw.url, []keyState{{"invented-key-a", "active"}}, []string{testToken}, "paused"))
+	paused := testSnapshot(gw.url, []keyState{{"invented-key-a", "active"}}, []string{testToken}, "paused")
+	paused["connections"].(map[string]any)["tavily"].(map[string]any)["tools"] = []string{"web_search"}
+	gw.write(paused)
 	gw.adoptWritten()
 	_, _, body := gw.call("web_search", testToken)
 	expect(t, body["error"], "intake-paused", "intake")
+	_, _, body = gw.call("submit", testToken)
+	expect(t, body["error"], "unknown-tool", "a provider tool the connection does not grant")
 	_, _, body = gw.raw("POST", "/v1/call/other/web_search", "Bearer "+testToken, "{}")
 	expect(t, body["error"], "not-granted", "grant")
 	if _, err := os.Stat(filepath.Join(gw.dir, "state/snapshot.good.json")); err != nil {

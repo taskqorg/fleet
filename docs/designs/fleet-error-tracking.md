@@ -101,7 +101,7 @@ Bugsink alerts (new issue, regression, unmute; [alerts](https://www.bugsink.com/
 
 ## Verification
 
-`go test ./gateway -run 'TestBugsinkCatalogue|TestTextReply'` (each catalogue tool's path, bearer and id checks against a fake Bugsink) and `go test ./errtrack` (no DSN no events; pass errors and panics as events). The tunnel, the alert webhook, source maps and browser errors reaching Bugsink are checked live on the deployed site.
+`go test ./gateway -run TestBugsinkCatalogue` checks each catalogue tool's path, bearer and ids against a fake Bugsink. That events arrive, the tunnel, the alert webhook, source maps and browser errors are checked live on the deployed site.
 
 ## Not built
 
