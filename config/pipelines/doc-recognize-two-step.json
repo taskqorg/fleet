@@ -41,7 +41,7 @@
       "arguments": {
         "max_tokens": "${steps.extract-request.output.body.max_tokens}",
         "messages": "${steps.extract-request.output.body.messages}",
-        "model": "claude-sonnet-5-5"
+        "model": "claude-sonnet-5-6"
       },
       "connection": "anthropic-cyprus",
       "description": "reads those files closely",
