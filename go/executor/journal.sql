@@ -67,3 +67,26 @@ UPDATE outbox SET timeout_streak=1 WHERE last_error='delivery timed out';
 -- Exact project readiness waits survive executor replacement without a new host wire field.
 ALTER TABLE commands ADD COLUMN readiness_deadline_ms INTEGER;
 CREATE INDEX commands_readiness_pending ON commands(readiness_deadline_ms) WHERE readiness_deadline_ms IS NOT NULL;
+
+-- version 12
+-- An outbox row ID is never used again: a late answer to a removed row can never touch a newer one. Queued rows keep
+-- their IDs, so their delivery order stays.
+CREATE TABLE outbox_ids(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  route TEXT NOT NULL,
+  body TEXT NOT NULL,
+  tool_queued_at INTEGER,
+  tool_queued_behind INTEGER,
+  enqueued_at INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  timeout_streak INTEGER NOT NULL DEFAULT 0,
+  last_individual_retry TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO outbox_ids(id,route,body,tool_queued_at,tool_queued_behind,enqueued_at,attempts,last_error,timeout_streak,last_individual_retry)
+  SELECT rowid,route,body,tool_queued_at,tool_queued_behind,enqueued_at,attempts,last_error,timeout_streak,last_individual_retry FROM outbox;
+DROP TABLE outbox;
+ALTER TABLE outbox_ids RENAME TO outbox;
+CREATE TRIGGER outbox_enqueued AFTER INSERT ON outbox WHEN new.enqueued_at IS NULL BEGIN
+  UPDATE outbox SET enqueued_at=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE rowid=new.rowid;
+END;

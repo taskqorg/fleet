@@ -676,8 +676,7 @@ func scanOutbox(db *sql.DB, visit func(outboxRow)) error {
 			return err
 		}
 		if r.route == contract.RoutePublishingRecord.Path {
-			// A merge retry may replace this rowid with a different preflight.
-			// Use the same immutable body that bodies checks before dispatch.
+			// The retry state belongs to this row and its immutable body.
 			r.publishingRetry = fmt.Sprintf("%s%d:%x", publishingRetryPrefix(db), r.n, sha256.Sum256([]byte(r.body)))
 			r.durable = durableReceipt(r.route, r.body)
 		}
@@ -799,29 +798,25 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 	}, nil
 }
 
-// bodies loads a claim only while its row still matches the scan. A publishing row may have been
-// removed by a merge retry, and SQLite can give a different request the same rowid.
+// bodies loads the claimed rows that are still queued: a merge retry may have removed a publishing row since the scan.
 func bodies(db *sql.DB, rows []outboxRow) error {
 	ids := make([]int64, len(rows))
 	at := map[int64]int{}
 	for i, r := range rows {
 		ids[i], at[r.n] = r.n, i
 	}
-	rs, err := db.Query("SELECT rowid,route,body FROM outbox WHERE rowid IN (SELECT value FROM json_each(?))", enc(ids))
+	rs, err := db.Query("SELECT rowid,body FROM outbox WHERE rowid IN (SELECT value FROM json_each(?))", enc(ids))
 	if err != nil {
 		return err
 	}
 	defer rs.Close()
 	for rs.Next() {
 		var n int64
-		var route, body string
-		if err := rs.Scan(&n, &route, &body); err != nil {
+		var body string
+		if err := rs.Scan(&n, &body); err != nil {
 			return err
 		}
 		row := &rows[at[n]]
-		if route != row.route || route == contract.RoutePublishingRecord.Path && body != row.body {
-			continue
-		}
 		row.body, row.loaded = body, true
 	}
 	return rs.Err()
@@ -1241,7 +1236,7 @@ func recordOutboxFailure(db *sql.DB, rowID int64, a answer, individual, localRet
 	return streak, err
 }
 
-// A preflight sender may finish after its row was removed and SQLite reused its rowid.
+// The row may be gone: a merge retry removes the preflight that it replaces while its sender still waits.
 func recordOutboxFailureForRow(db *sql.DB, row outboxRow, a answer, individual, localRetry bool) (int, bool, error) {
 	reason := outboxFailure(a)
 	var streak int
