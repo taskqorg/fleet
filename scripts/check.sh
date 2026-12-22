@@ -12,10 +12,11 @@ pg=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | tail -1 || true)
 [ -z "$pg" ] || PATH=$pg:$PATH
 step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 # The go test budget (docs/designs/fleet-delivery-pipeline.md#checks-per-change): the wall time of go_test on the go
-# job's runner (ubuntu-24.04, 4 vCPU). The target is 60 s. The interim default lets today's suite pass with a margin and
-# drops to 60 when the suite cuts of T-FLT-1241 land; never raise it to fit new tests. The package timeout is twice the
-# budget: a stalled test fails with a goroutine dump before the job limit in ci.yml (twice the budget plus the other steps).
-budget=${FLEET_GO_TEST_BUDGET:-600}
+# job's runner (ubuntu-24.04, 4 vCPU). The target is 60 s. After the suite cuts of T-FLT-1241 the sharded run took 52 to
+# 70 s on CI, so the default is 84 s (70 s plus 20 %); it only goes down, towards 60, and is never raised to fit new
+# tests. The package timeout is twice the budget: a stalled test fails with a goroutine dump before the job limit in
+# ci.yml (twice the budget plus the other steps).
+budget=${FLEET_GO_TEST_BUDGET:-84}
 gotimeout=$((2 * budget))s
 # go test -json of every package into $FLEET_GO_TEST_OUT (cost.json and the PR comment: scripts/go-test-cost.ts).
 # fleet/coordinator runs through go_test_coordinator; the other packages run alongside it as one go test.
@@ -29,7 +30,8 @@ go_test() {
   wait "$rest" || failed=1
   return "$failed"
 }
-# Interim (T-FLT-1241 item 6, until the suite fits the budget): one coordinator test binary in 4 processes, split by a
+# Interim (T-FLT-1241 item 6, until the suite fits the 60 s target; one go test ./... took 106 s against 52 s sharded on
+# 2026-12-22): one coordinator test binary in 4 processes, split by a
 # stable hash of the top-level test name. The processes share the test PostgreSQL: the template is built once under an
 # advisory lock and every test database name carries the process id (go/coordinator/pg_fixture_test.go). The summary
 # fails unless every listed test ran in a shard. To remove the sharding, delete this function and its call, keep the
