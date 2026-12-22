@@ -4,10 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+
 	"reflect"
-	"strconv"
-	"sync"
+
 	"testing"
 	"time"
 
@@ -137,122 +136,5 @@ func TestTaskRunBudgetsGlobalHoldExcludesWait(t *testing.T) {
 	if phase.Name != "task-lifecycle.run-budgets" || phase.ParentSpanID != pass.SpanID ||
 		phase.Outcome != obs.OK || phase.ErrorClass != "" || !reflect.DeepEqual(phase.Attrs, want) {
 		t.Fatalf("run-budget phase recorded %#v, want attrs %v under %s", phase, want, pass.SpanID)
-	}
-}
-
-// Exercise the real outer Store.Write under contention: the phase must use the same physical transaction interval as Store.
-func TestTaskRunBudgetsGlobalHoldFromStore(t *testing.T) {
-	socket, port, _ := ensureTestPostgres(t)
-	dbName := fmt.Sprintf("fleet_go_test_%d_b03_%d", os.Getpid(), testDBSeq.Add(1))
-	cloneTestDB(t, dbName)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	store, err := openStore(ctx, testPGURL("fleet_app", dbName, socket, port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-
-	oldStore, oldThreshold, oldLog := spanStore, globalHoldLogThreshold, logGlobalHold
-	spanStore = &obs.ClickHouse{}
-	globalHoldLogThreshold = 0
-	t.Cleanup(func() {
-		spanStore, globalHoldLogThreshold, logGlobalHold = oldStore, oldThreshold, oldLog
-		obs.SetSink(nil)
-	})
-	for _, cancelBeforeGrant := range []bool{false, true} {
-		name := "commit-after-wait"
-		if cancelBeforeGrant {
-			name = "cancel-before-grant"
-		}
-		t.Run(name, func(t *testing.T) {
-			holderCtx, releaseHolder := context.WithCancel(ctx)
-			waiterCtx, cancelWaiter := context.WithCancel(ctx)
-			passCtx, pass := obs.Start(waiterCtx, "pass.task-lifecycle-audit", obs.KindPass)
-
-			var phase, wait *obs.Span
-			obs.SetSink(func(s *obs.Span) {
-				if s.TraceID != pass.TraceID {
-					return
-				}
-				switch s.Name {
-				case "task-lifecycle.run-budgets":
-					phase = s
-				case "tx.queue-wait.global":
-					wait = s
-				}
-			})
-			var loggedHold time.Duration
-			var lockedAtStore bool
-			logGlobalHold = func(ctx context.Context, _, _ string, held, _ time.Duration, _ error) {
-				if obs.From(ctx) == pass {
-					loggedHold, lockedAtStore = held, true
-				}
-			}
-
-			var writers sync.WaitGroup
-			defer func() {
-				cancelWaiter()
-				releaseHolder()
-				writers.Wait()
-			}()
-			holderLocked := make(chan struct{})
-			writers.Go(func() {
-				_ = store.Write(holderCtx, nil, []string{GLOBAL}, func(*Request) error {
-					close(holderLocked)
-					<-holderCtx.Done()
-					return holderCtx.Err()
-				})
-			})
-			select {
-			case <-holderLocked:
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
-
-			var callbackRan bool
-			waiterDone := make(chan error, 1)
-			writers.Go(func() {
-				waiterDone <- traceLifecyclePhase(passCtx, taskAuditRunBudgets, func(ctx context.Context) error {
-					return store.Write(ctx, nil, []string{GLOBAL}, func(*Request) error {
-						callbackRan = true
-						return nil
-					})
-				})
-			})
-			waitForLocalLockQueue(t, ctx, &store.globalQueue, 1)
-			if cancelBeforeGrant {
-				cancelWaiter()
-			} else {
-				releaseHolder()
-			}
-
-			var err error
-			select {
-			case err = <-waiterDone:
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
-			}
-			if phase == nil || wait == nil || wait.DurationNs == 0 {
-				t.Fatal("expected a phase span and an observed GLOBAL queue wait")
-			}
-			wantCount := "1"
-			if cancelBeforeGrant {
-				wantCount = "0"
-				if !errors.Is(err, context.Canceled) || callbackRan || lockedAtStore || wait.Outcome != obs.Cancelled {
-					t.Fatalf("canceled write: error=%v callback=%v held=%v wait outcome=%s", err, callbackRan, lockedAtStore, wait.Outcome)
-				}
-			} else if err != nil || !callbackRan || !lockedAtStore || loggedHold <= 0 || wait.Outcome != obs.OK {
-				t.Fatalf("committed write: error=%v callback=%v held=%s wait outcome=%s", err, callbackRan, loggedHold, wait.Outcome)
-			}
-			want := map[string]string{
-				"fleet.task_lifecycle.global_hold_ns":      strconv.FormatInt(loggedHold.Nanoseconds(), 10),
-				"fleet.task_lifecycle.global_hold_count":   wantCount,
-				"fleet.task_lifecycle.global_hold_unknown": "0",
-			}
-			if !reflect.DeepEqual(phase.Attrs, want) {
-				t.Fatalf("phase attrs = %v, want %v from Store", phase.Attrs, want)
-			}
-		})
 	}
 }

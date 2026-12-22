@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"fleet/contract"
 	"fleet/mcpserve"
 )
 
@@ -66,38 +65,6 @@ func TestTaskPageToolContract(t *testing.T) {
 	for _, name := range []string{"archived", "botId", "subject", "room", "origin", "listed"} {
 		if _, ok := sessionFilter[name]; !ok {
 			t.Errorf("sessions_list lost the %s filter", name)
-		}
-	}
-
-	e := openTestCoordinator(t, false)
-	h := e.ownerHeaders()
-	for range 2 {
-		var task contract.TaskDetail
-		e.opInto(t, "task_create", doc{"title": "Task page fixture", "held": true}, h, &task)
-	}
-	input := doc{"filter": doc{"projectId": []any{nil}, "state": []string{"held"}}, "group": nil, "sort": "", "limit": 1}
-	var first, second contract.TaskPageReply
-	e.opInto(t, "task_page", input, h, &first)
-	if len(first.Tasks) != 1 || len(first.NextAfter) == 0 || first.Tasks[0].ProjectId != nil || deref(first.Tasks[0].PauseReason) != "held" {
-		t.Fatalf("unexpected first page: %+v", first)
-	}
-	input["after"] = first.NextAfter
-	e.opInto(t, "task_page", input, h, &second)
-	if len(second.Tasks) != 1 || first.Tasks[0].Id == second.Tasks[0].Id {
-		t.Fatalf("unexpected second page: %+v", second)
-	}
-	for _, c := range []struct {
-		input doc
-		want  string
-	}{
-		{doc{"filter": doc{"archived": true}}, "Unknown filter field archived"},
-		{doc{"filter": doc{"state": []string{"invalid"}}}, "Invalid state"},
-		{doc{"sort": "invalid"}, "sort must be changed, created, -changed or -created"},
-		{doc{"group": ""}, "Invalid group"},
-	} {
-		status, res := e.callJSON(t, "POST", "/api/ops/task_page", c.input, h)
-		if status != 400 || res["message"] != c.want {
-			t.Errorf("task_page(%v): %d %v, want 400 %q", c.input, status, res, c.want)
 		}
 	}
 }

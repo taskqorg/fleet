@@ -107,6 +107,35 @@ func requirementReadback(t db.Task, id string) string {
 // reconcileTaskRequirements computes the task's rows for a closure and stores them. It never removes a row.
 func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]contract.TaskRequirement, error) {
 	at := timeText(reqTime(c.At, time.Now().UTC()))
+	rows, settled, changed, err := applyRequirementClosure(t, c, at, func(r contract.TaskRequirement) ([]contract.TaskRequirementEvidence, error) {
+		return carryRequirement(q, *c.Successor, t, r)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		if err := q.db().TaskSetRequirementRows(q.ctx(), db.TaskSetRequirementRowsParams{ID: t.ID, Rows: jsonBytes(rows)}); err != nil {
+			return nil, err
+		}
+	}
+	// A successor's proof settles the predecessors' linked rows only.
+	for _, o := range settled {
+		pred, err := taskLoad(q, o.TaskId)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := reconcileTaskRequirements(q, pred, requirementClosure{Trigger: "settle", At: c.At,
+			Settle: map[string][]contract.TaskRequirementEvidence{o.RowId: o.evidence}}); err != nil {
+			return nil, err
+		}
+	}
+	return rows, nil
+}
+
+// applyRequirementClosure is the store-free part of reconcileTaskRequirements: the task's rows after closure c, the
+// predecessor rows a proof settles, and whether anything changed. carry moves one open row to c.Successor (transfer
+// only) and answers the successor's proof when it already has one.
+func applyRequirementClosure(t db.Task, c requirementClosure, at string, carry func(contract.TaskRequirement) ([]contract.TaskRequirementEvidence, error)) ([]contract.TaskRequirement, []requirementSettled, bool, error) {
 	rows := taskRequirementRowsOf(t)
 	index := map[string]bool{}
 	for _, r := range rows {
@@ -146,9 +175,9 @@ func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]c
 				settled = append(settled, requirementSettled{o, r.Evidence})
 			}
 		case c.Trigger == "transfer" && c.Successor != nil:
-			by, err := carryRequirement(q, *c.Successor, t, *r)
+			by, err := carry(*r)
 			if err != nil {
-				return nil, err
+				return nil, nil, false, err
 			}
 			if len(by) > 0 { // the successor already proved this requirement
 				requirementSettle(r, by, at)
@@ -174,23 +203,7 @@ func reconcileTaskRequirements(q *Request, t db.Task, c requirementClosure) ([]c
 			changed = true
 		}
 	}
-	if changed {
-		if err := q.db().TaskSetRequirementRows(q.ctx(), db.TaskSetRequirementRowsParams{ID: t.ID, Rows: jsonBytes(rows)}); err != nil {
-			return nil, err
-		}
-	}
-	// A successor's proof settles the predecessors' linked rows only.
-	for _, o := range settled {
-		pred, err := taskLoad(q, o.TaskId)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := reconcileTaskRequirements(q, pred, requirementClosure{Trigger: "settle", At: c.At,
-			Settle: map[string][]contract.TaskRequirementEvidence{o.RowId: o.evidence}}); err != nil {
-			return nil, err
-		}
-	}
-	return rows, nil
+	return rows, settled, changed, nil
 }
 
 type requirementSettled struct {
