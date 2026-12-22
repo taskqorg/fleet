@@ -182,7 +182,14 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 					return nil, err
 				}
 				// D4: a Problem with no eligible action becomes one held task against its rule.
-				if strings.TrimSpace(p.Work) == "" {
+				tracked := false
+				if strings.TrimSpace(p.Work) != "" {
+					var err error
+					if tracked, err = problemTaskOpen(q, p.Work); err != nil {
+						return nil, err
+					}
+				}
+				if !tracked {
 					ruleKey := readerWatchNoActionRuleKey(p)
 					taskCode, err := ensureProblemHeldTask(q, "Reader watch: no eligible action for "+ruleKey,
 						fmt.Sprintf("Resolve blocked rule %s (%s): %s", ruleKey, code, note))
@@ -190,6 +197,9 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 						return nil, err
 					}
 					if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Work: &taskCode}); err != nil {
+						return nil, err
+					}
+					if err := refreshProblemTaskBrief(q, taskCode); err != nil {
 						return nil, err
 					}
 					if err := audit(q, "problem:"+code, "work", p.Work, taskCode, auditExtra{ProjectID: p.ProjectID}); err != nil {
