@@ -30,6 +30,9 @@ func TestMergeGate(t *testing.T) {
 		if err := passingReview(reviewReportText(c.report), head); (err == nil) != c.want {
 			t.Errorf("review, %s: %v, want a pass %t", c.name, err, c.want)
 		}
+		if got := passingRepublishReview(reviewReportText(c.report), head); got != c.want {
+			t.Errorf("review for a republish, %s: %t, want a pass %t", c.name, got, c.want)
+		}
 	}
 	for session, want := range map[string]bool{"writer": false, "reviewer": true, "": false} {
 		if got := independentReviewIdentity(agentExecution{ID: "x", SessionID: session}, "", "writer"); got != want {

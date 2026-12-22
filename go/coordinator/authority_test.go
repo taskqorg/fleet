@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"fleet/contract"
@@ -87,6 +88,8 @@ func TestAuthority(t *testing.T) {
 		check("an answer to a "+string(authority)+" question grants rights", err == nil, want)
 	}
 
+	check("a design is approved without a person", designChoiceAuthority(&Request{}), false)
+
 	// Tools: what an agent does not see, it does not call.
 	machine := *operator
 	machine.MachineProjects = []string{project}
@@ -107,6 +110,15 @@ func TestAuthority(t *testing.T) {
 		{"a designer", owner, true, "recommendation_set", false},
 	} {
 		check(c.tool+" offered to "+c.name, slices.Contains(agentTools(c.person, c.designer), c.tool), c.want)
+	}
+
+	// The text of a failed call or run, which every reader of the project sees, shows no credential, cut or whole.
+	secret := "sk-" + strings.Repeat("x", 40)
+	for what, text := range map[string]string{
+		"a failed call": callErrorDetail(jsonBytes(strings.Repeat("a", callErrorDetailMax-10) + " " + secret)),
+		"a failed run":  eventProblemDetail(string(contract.FleetEventTypeProtocolFailed), doc{"detail": strings.Repeat("a", 170) + " " + secret}),
+	} {
+		check("the text of "+what+" shows a credential", text == "" || strings.Contains(text, "sk-x"), false)
 	}
 
 	// Machine callers use only the profiles that the project names.
@@ -173,6 +185,7 @@ func TestAuthority(t *testing.T) {
 		{"a comment without an assignment", reviewed, db.YoutrackTask{}, []youtrackActivity{comment("reviewer")}, ""},
 		{"the reviewer comments", reviewed, started, []youtrackActivity{comment("reviewer")}, "comment"},
 		{"the bot comments", reviewed, started, []youtrackActivity{comment("bot")}, ""},
+		{"a stranger comments", reviewed, started, []youtrackActivity{comment("stranger")}, ""},
 		{"a stranger took the issue over", reviewed, started, []youtrackActivity{assign("stranger", 110), comment("reviewer")}, ""},
 	} {
 		last, _ := youtrackLatestAssignment(c.binding, c.events)
