@@ -1091,11 +1091,6 @@ func replanTaskScopeHash(t db.Task) string {
 	return sha256hex(jsonBytes([]string{deref(t.ExpectedOutcome), check}))
 }
 
-func replanCloseRequestID(problemID string, rc reviewConvergenceData) string {
-	binding := jsonBytes([]any{rc.PRProvider, rc.PRHost, rc.PRRepo, rc.PRNumber, rc.PRBranch, rc.PRHead})
-	return reviewReplanClosePrefix + problemID + ":" + sha256hex(binding)
-}
-
 type reviewReplanAudit struct {
 	Task, Theme, Level, Change, OldTextHash, NewTextHash string
 	OriginalTextHash                                     string `json:",omitempty"`
@@ -1552,16 +1547,6 @@ func withdrawReplanRetirement(q *Request, t db.Task, p db.Problem, r *reviewRepl
 }
 
 const replanAdmissionPrefix = "The exact PR retirement could not be admitted"
-
-// A refusal names its failed precondition. Other failures name their class;
-// the coordinator log carries their text.
-func replanAdmissionReason(err error) string {
-	var refusal *HTTPError
-	if errors.As(err, &refusal) && refusal.Code < 500 && refusal.Msg != "" {
-		return fmt.Sprintf("%s (refusal %d)", strings.TrimRight(refusal.Msg, "."), refusal.Code)
-	}
-	return obs.Classify(err) + " error"
-}
 
 func replanAdmissionBackoff(attempts int) time.Duration {
 	wait := 30 * time.Second

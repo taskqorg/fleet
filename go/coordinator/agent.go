@@ -613,13 +613,6 @@ func harnessOfProfile(raw json.RawMessage) string {
 	return firstString(p.Harness, "codex")
 }
 
-// harnessOf: the harness of a session or execution record another area holds open.
-func harnessOf(s any) string {
-	return harnessOfProfile(agentView[struct {
-		AgentConfig json.RawMessage `json:"agentConfig"`
-	}](s).AgentConfig)
-}
-
 func (s *agentSession) harness() string { return harnessOfProfile(s.AgentConfig) }
 
 func (s *agentSession) continuationKey() string {

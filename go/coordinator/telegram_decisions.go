@@ -651,11 +651,6 @@ func telegramDecisionChoices(row db.TelegramPrivateDecisionsRow, data telegramDe
 	return choices, labels, numbered
 }
 
-func telegramFirstLine(text string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-	return line
-}
-
 func telegramFleetLink(path, id string) string {
 	if browserOrigin == "" {
 		return ""

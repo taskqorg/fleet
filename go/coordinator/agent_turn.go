@@ -1680,31 +1680,6 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 	return err
 }
 
-// agentDecorate: agentDecorateStart for dispatch.go, which holds the session and execution as open records: the fields
-// it changes are written back into them.
-func agentDecorate(q *Request, s, e rawObject, payload *contract.StartPayload) error {
-	sess, err := asT[agentSession](s)
-	if err != nil {
-		return err
-	}
-	ex, err := asT[agentExecution](e)
-	if err != nil {
-		return err
-	}
-	err = agentDecorateStart(q, &sess, &ex, payload)
-	e["continuationKey"] = jsonBytes(ex.ContinuationKey)
-	if ex.ForkOfNativeSessionID != "" {
-		e["forkOfNativeSessionId"] = jsonBytes(ex.ForkOfNativeSessionID)
-	}
-	if ex.HandoffID != "" {
-		e["handoffId"] = jsonBytes(ex.HandoffID)
-	}
-	if sess.PendingHandoffID == "" {
-		delete(s, "pendingHandoffId")
-	}
-	return err
-}
-
 // agentDecorateStart: inline handoff delivery and the native fork request on a start command (call before storing it).
 func agentDecorateStart(q *Request, s *agentSession, e *agentExecution, payload *contract.StartPayload) error {
 	e.ContinuationKey = s.continuationKey()

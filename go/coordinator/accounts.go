@@ -389,14 +389,6 @@ func bindingsIn(raw []json.RawMessage) []accountBinding {
 // sameText: both absent, or the same text.
 func sameText(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
 
-// bindingsOf: a subscription record's bindings (dispatch.go reads binding and hostId).
-func bindingsOf(a any) []accountBinding {
-	rec, _ := asT[struct {
-		Bindings []json.RawMessage `json:"bindings"`
-	}](a)
-	return bindingsIn(rec.Bindings)
-}
-
 // takeProjectsOf: the projects of a take rule; an entry that is not text is left out.
 func takeProjectsOf(take json.RawMessage) []string {
 	t, _ := jsonAs[struct {

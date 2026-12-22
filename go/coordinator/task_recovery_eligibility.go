@@ -294,10 +294,6 @@ func recoveryEligibilityRefusal(state string, err error) (*contract.ProblemRecov
 	return &contract.ProblemRecoveryEligibility{State: state, Reason: &refusal.Msg}, nil
 }
 
-func previewTaskRecoveryRetry(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, operatorRetry bool) error {
-	return previewTaskRecoveryRetryFor(q, t, latest, kind, operatorRetry, false)
-}
-
 func previewTaskRecoveryRetryFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, operatorRetry, closedProblem bool) error {
 	s, err := taskRecoveryRetrySessionFor(q, t, latest, kind, false, true, operatorRetry, closedProblem)
 	if err != nil {

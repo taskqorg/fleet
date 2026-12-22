@@ -1250,18 +1250,6 @@ func artifactLocations(a *App, projectID *string) []string {
 
 // Small project and agent lookups shared across domains.
 
-func projectSetting(q *Request, projectID any, key string) any {
-	p, ok := projectID.(string)
-	if !ok || p == "" {
-		return nil
-	}
-	st, err := projectSettingsByID(q, p)
-	if err != nil {
-		return nil
-	}
-	return rawAny(st[key])
-}
-
 // agentReady: agent.ready(command) in the poll's ready filter (a steer of a finished execution waits forever).
 func agentReady(q *Request, kind, executionID string) (bool, error) {
 	if kind != "steer" {

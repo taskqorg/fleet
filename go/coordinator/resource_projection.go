@@ -4,7 +4,6 @@ package main
 import (
 	"bytes"
 	"compress/zlib"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -667,21 +666,6 @@ func kitSpanError(err error) error {
 	return err
 }
 
-// resourceReplace runs one execution's replacement as a pass does (a failure is written), waiting for its locks. A
-// recorded ownership mismatch, its totals repaired, is no error.
-func resourceReplace(ctx context.Context, a *App, id string) error {
-	cs, err := resourceWorkClaims(ctx, a, []string{id})
-	if err != nil {
-		return err
-	}
-	k := kitOf(a)
-	stepErr, bookErr := k.one(ctx, k.queue("resource-work"), k.now(), cs[0])
-	if errors.Is(stepErr, errResourceOwnership) && bookErr == nil {
-		return nil
-	}
-	return errors.Join(stepErr, bookErr)
-}
-
 // A cohort may hold every same-project leaf of one pass (the pass selects at most 100 due IDs): each extra transaction
 // costs a lock set, scope hint, summary lock, publication and COMMIT, which dominated burst publication age at 16.
 const resourceCohortSize = 100
@@ -719,11 +703,6 @@ func resourceWorkClaimsQ(q *Request, ids []string) ([]*kitClaim, error) {
 		cs[i] = &kitClaim{Key: id, Group: hints[id], Attempts: attempts[id], Guard: []any{[]string(nil)}}
 	}
 	return cs, nil
-}
-
-func resourceWorkClaims(ctx context.Context, a *App, ids []string) (cs []*kitClaim, err error) {
-	err = kitOf(a).read(ctx, func(q *Request) error { cs, err = resourceWorkClaimsQ(q, ids); return err })
-	return cs, err
 }
 
 // resourceReplaceBatchStep (work queue cohorts): same-project executions in one transaction: the complete sorted lock
@@ -788,27 +767,6 @@ func resourceReplaceBatchStep(q *Request, now time.Time, cs []*kitClaim) (err er
 		return resourcePublish(q, project)
 	}
 	return nil
-}
-
-// resourceReplaceBatch: one cohort transaction attempt of the given executions, waiting for its locks.
-func resourceReplaceBatch(ctx context.Context, a *App, ids []string) error {
-	cs, err := resourceWorkClaims(ctx, a, ids)
-	if err != nil {
-		return err
-	}
-	k := kitOf(a)
-	return k.tx(ctx, func(q *Request) error { return resourceReplaceBatchStep(q, k.now(), cs) })
-}
-
-// resourceReplaceCandidates runs the given executions as a pass runs its selected work: cohorts, halves, single steps.
-func resourceReplaceCandidates(ctx context.Context, a *App, ids []string) error {
-	cs, err := resourceWorkClaims(ctx, a, ids)
-	if err != nil {
-		return err
-	}
-	k := kitOf(a)
-	stepErr, bookErr := k.run(ctx, k.queue("resource-work"), k.now(), cs)
-	return errors.Join(stepErr, bookErr)
 }
 
 func resourceErrorClass(err error) string {
@@ -1034,20 +992,6 @@ func resourceBuildStep(q *Request, now time.Time, c *kitClaim) error {
 	return buildTransition(q, c.Key, buildPage)
 }
 
-// resourceBuildPage runs one build step as a pass does, without writing a failure, waiting for its lock.
-func resourceBuildPage(ctx context.Context, a *App, p string) error {
-	k := kitOf(a)
-	return k.step(ctx, k.queue("resource-build"), k.now(), &kitClaim{Key: p})
-}
-
-// resourceRebuild is internal maintenance, never called by a reader: a new generation and epoch start clearing; no
-// frozen valuation or source work is erased.
-func resourceRebuild(ctx context.Context, a *App, p string) error {
-	return kitOf(a).restart(ctx, "resource-build", p, []string{"project:" + p}, func(q *Request) error {
-		return buildTransition(q, p, buildRebuild)
-	})
-}
-
 func resourceSeedWork(q *Request, ids []string, origin string, generation, repair *string) error {
 	// One SQL statement seeds identities AND all known old/current project scopes.
 	return q.db().ResourceSeedWork(q.ctx(), db.ResourceSeedWorkParams{Ids: ids, Origin: origin, Generation: generation, Repair: repair})
@@ -1056,12 +1000,6 @@ func resourceSeedWork(q *Request, ids []string, origin string, generation, repai
 // resourceRepairStep (repair queue): one transition of a metadata repair (repairTransition).
 func resourceRepairStep(q *Request, now time.Time, c *kitClaim) error {
 	return repairTransition(q, c.Key)
-}
-
-// resourceMetadataPage runs one repair step as a pass does, without writing a failure.
-func resourceMetadataPage(ctx context.Context, a *App, repair string) error {
-	k := kitOf(a)
-	return k.step(ctx, k.queue("resource-repair"), k.now(), &kitClaim{Key: repair})
 }
 
 // The resource queues in pass order: project builds (a missing build row is due too), metadata repairs, execution
@@ -1117,9 +1055,6 @@ func resourceWorkDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) 
 	}
 	return resourceWorkClaimsQ(q, ids)
 }
-
-// resourceProcessorPass runs one pass of every queue.
-func resourceProcessorPass(ctx context.Context, a *App) error { return kitOf(a).pass(ctx) }
 
 // resourcePreparedState is an INTERNAL read seam. The caller must authorize a non-null project
 // before calling it in its scoped read transaction. It never reconstructs history or starts work.

@@ -50,14 +50,6 @@ func (s *watchSession) task() string {
 	return firstString(s.DeliveryID)
 }
 
-// taskOrEmpty: task for a session that may be nil.
-func (s *watchSession) taskOrEmpty() string {
-	if s == nil {
-		return ""
-	}
-	return s.task()
-}
-
 // focus: the projects of the session's focus, nil for every project (no focus, or projectIds "*"), as focusIDs (agent.go).
 func (s *watchSession) focus() []string {
 	raw := bytes.TrimSpace(s.Focus)

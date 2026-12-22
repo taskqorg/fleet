@@ -552,7 +552,7 @@ type EntResolveCodesRow struct {
 
 // Entity codes, entity cards and search (entity_codes.go, entity_card.go, search.go): read paths over the entity tables
 // under the caller's row-level security. Search conditions mirror the lists' own (task_page, sessions_list,
-// artifact_list: tasks.go taskWhere, sessions.go sessionWhere, search.go artifactSearch), so a count opens a list of as
+// artifact_list: tasks.go taskWhere, sessions.go sessionWhere), so a count opens a list of as
 // many rows. Free-text words come as LIKE patterns (likePattern), each to be found in one of the text columns; field terms
 // (agent, host, project: contains; state: exact) are optional.
 // The entities codes name: a current code, or an alias superseded by a rename, with the entity's current code.

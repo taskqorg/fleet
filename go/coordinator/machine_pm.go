@@ -1,23 +1,10 @@
 package main
 
 import (
-	"errors"
 	"strings"
 
 	"fleet/contract"
 )
-
-func currentMachineTaskDirector(q *Request, name, project string) (bool, error) {
-	p, err := resolveAccessTx(q.ctx(), q.tx, name)
-	var denied *HTTPError
-	if errors.As(err, &denied) && denied.Code == 403 {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return p != nil && p.MachineProjects != nil && hasRole(p, "operator") && mayAccessProjectID(p, project), nil
-}
 
 // The host agent route overwrites the caller fields through agentBoundArguments.
 // The resolved reviewer role and checkout are checked by sessionStart.

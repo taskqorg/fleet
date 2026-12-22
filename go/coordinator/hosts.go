@@ -62,7 +62,7 @@ type hostPayload struct {
 }
 
 // hostRecord: a row of table host with its bare id. As JSON it is the host record as the record API shows it, the id
-// bare (hostList).
+// bare.
 type hostRecord struct {
 	ID                string  `json:"id"`
 	State             string  `json:"-"`

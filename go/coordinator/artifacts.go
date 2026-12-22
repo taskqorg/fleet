@@ -108,12 +108,6 @@ func txCtx(ctx context.Context, a *App, fn func(pgx.Tx) error) error {
 	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error { return fn(q.tx) })
 }
 
-// execCtx: an untyped write of the files not yet on the typed queries; this file reads and writes through
-// queries/artifacts.sql (artDB, txCtx).
-func execCtx(ctx context.Context, a *App, sql string, args ...any) error {
-	return txCtx(ctx, a, func(tx pgx.Tx) error { _, err := tx.Exec(ctx, sql, args...); return err })
-}
-
 // artWrite: typed writes in the context's transaction, else in a short one of their own.
 func artWrite(ctx context.Context, a *App, fn func(*db.Queries) error) error {
 	return txCtx(ctx, a, func(tx pgx.Tx) error { return fn(db.New(tx)) })
