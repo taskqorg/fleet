@@ -297,3 +297,48 @@ func TestMergePreflightReplacementBeforeBodyLoad(t *testing.T) {
 		})
 	}
 }
+
+// SQLite reuses a row id: the late answer to a deleted row must not delete or fail the receipt that took its id.
+func TestMergePreflightLateAnswerKeepsReplacementRow(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			resetRetryRows(t)
+			db := journal(t)
+			defer db.Close()
+			insert := func(key string) (id int64, body string) {
+				body = `{"agentToolKey":"` + key + `","action":"merge_scope_check"}`
+				r, err := db.Exec("INSERT INTO outbox(route,body) VALUES(?,?)", contract.RoutePublishingRecord.Path, body)
+				noErr(t, err)
+				id, err = r.LastInsertId()
+				noErr(t, err)
+				return id, body
+			}
+			oldID, _ := insert("old")
+			started, release := make(chan struct{}), make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				<-release
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				json.NewEncoder(w).Encode(contract.PublishingHostRecordReply{Ok: true, MergeScopeChecked: new(true)})
+			}))
+			defer srv.Close()
+			done := make(chan error, 1)
+			go func() { done <- flush(db, srv.URL, "invented-token", "fixture-host") }()
+			<-started
+			_, err := db.Exec("DELETE FROM outbox WHERE rowid=?", oldID)
+			noErr(t, err)
+			newID, want := insert("new")
+			if newID != oldID {
+				t.Fatalf("fixture did not reuse rowid: %d != %d", newID, oldID)
+			}
+			close(release)
+			noErr(t, <-done)
+			var body string
+			var attempts int
+			if err := db.QueryRow("SELECT body,attempts FROM outbox WHERE rowid=?", newID).Scan(&body, &attempts); err != nil || body != want || attempts != 0 {
+				t.Fatalf("replacement lost or failed: %q attempts=%d err=%v", body, attempts, err)
+			}
+		})
+	}
+}

@@ -125,3 +125,16 @@ func TestSessionBusy(t *testing.T) {
 		t.Fatalf("closed journal: guard = %q, want journal-read-error and busy", got)
 	}
 }
+
+// The account cache sweep must not follow a link out of the home and delete files that belong to something else.
+func TestAccountGoCacheSweepStaysInHome(t *testing.T) {
+	outside, linked := t.TempDir(), t.TempDir()
+	noErr(t, os.MkdirAll(filepath.Join(outside, ".cache", "go-build"), 0o700))
+	noErr(t, os.Symlink(filepath.Join(outside, ".cache"), filepath.Join(linked, ".cache")))
+	home := filepath.Join(t.TempDir(), "home")
+	noErr(t, os.Symlink(outside, home))
+	(&executor{}).sweepAccountGoCaches([]accountHome{{"claude", linked}, {"claude", home}})
+	if !exists(filepath.Join(outside, ".cache", "go-build")) {
+		t.Fatal("the sweep followed a link out of the home")
+	}
+}
