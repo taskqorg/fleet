@@ -140,9 +140,10 @@ export function useStallReturn(root: () => HTMLElement, ready: () => boolean, sc
         focus(fallback);
       };
       restoreOpener();
-      // Live can replace the stalled opener with the active row after its separate task read settles.
+      // Live can replace the stalled opener with the active row after its separate task read settles, and a row that
+      // leaves its stall group for ordinary work moves without changing the page's height: re-anchor on every change.
       if (rowReturn) {
-        rows = new MutationObserver(restoreOpener);
+        rows = new MutationObserver(() => { if (opener?.isConnected) restore(); else restoreOpener(); });
         rows.observe(page, { childList: true, subtree: true });
       } else if (!opener) { cancel(); return; }
       layout = new ResizeObserver(restore);
