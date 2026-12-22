@@ -26,18 +26,30 @@ const (
 )
 
 // ciPendingStall reports the stall reason when the change's CI has stayed pending, with no
-// result, for ciPendingStallAfter since the worker's run ended.
+// result, for ciPendingStallAfter. The wait starts when the worker's run ended or when this CI
+// attempt or queue entry started, whichever is later: a rerun hours after the run is a new wait.
 func ciPendingStall(o deliveryRecoveryObservation, latest db.TaskAcceptanceExecutionRow) (since time.Time, reason string, ok bool) {
-	if !(o.running || o.queued) || o.draft || o.rebase || o.closed || o.merged ||
-		latest.EndedAt == nil || o.readAt.IsZero() || o.readAt.Sub(*latest.EndedAt) < ciPendingStallAfter {
+	if !(o.running || o.queued || len(o.absentCI) > 0 || o.missingCI != nil) || o.draft || o.rebase || o.closed || o.merged ||
+		latest.EndedAt == nil || o.readAt.IsZero() {
 		return time.Time{}, "", false
 	}
-	state := "still running or queued"
-	if o.queued {
-		state = "queued in the merge queue"
+	since = *latest.EndedAt
+	if o.pendingSince.After(since) {
+		since = o.pendingSince
 	}
-	return *latest.EndedAt, fmt.Sprintf("CI for %s at %s has not reported a result %d minutes after the worker ended its run: the pipeline is %s. Checks: %s",
-		o.url, o.head, int(o.readAt.Sub(*latest.EndedAt)/time.Minute), state, firstString(o.checkURL, o.url+"/checks")), true
+	waited := o.readAt.Sub(since)
+	if waited < ciPendingStallAfter {
+		return time.Time{}, "", false
+	}
+	state := "required CI has not started"
+	switch {
+	case o.queued:
+		state = "the change is queued in the merge queue"
+	case o.running:
+		state = "the pipeline is still running or queued"
+	}
+	return since, fmt.Sprintf("CI for %s at %s has been pending for %d minutes without a result: %s. Checks: %s",
+		o.url, o.head, int(waited/time.Minute), state, firstString(o.checkURL, o.url+"/checks")), true
 }
 
 type deliveryCIAlert struct {
@@ -116,6 +128,27 @@ type deliveryCIJob struct {
 	RunID      int64  `json:"run_id"`
 	RunAttempt int64  `json:"run_attempt"`
 	Steps      []struct{ Name, Conclusion string }
+}
+
+// missingRequiredCI is the alert for a ready head in any project whose required checks never appeared. It needs
+// a complete list read, begun after the threshold, and no other check on the head that moved within it: a
+// required check can depend on a job that has only just finished.
+func missingRequiredCI(w db.DeliveryCIWorkersRow, o deliveryRecoveryObservation, startedAt time.Time, page string) *deliveryCIAlert {
+	threshold := w.ReadyAt.Time.Add(prCIMissingAfter)
+	if len(o.absentCI) == 0 || o.check != "" || o.running || len(o.cancelledChecks) > 0 ||
+		!w.ReadyObserved || !w.ReadyAt.Valid || w.Head != o.head || !o.requiredCIComplete ||
+		!startedAt.After(threshold) || !o.readAt.After(threshold) || o.readAt.Before(startedAt) ||
+		o.otherCIAt.Add(prCIMissingAfter).After(o.readAt) {
+		return nil
+	}
+	return &deliveryCIAlert{Head: o.head, URL: o.url + page,
+		Check: "Required CI did not start within ten minutes of readiness. Missing: " + strings.Join(o.absentCI, ", ")}
+}
+
+// forgeTime reads a forge timestamp. Zero: absent or unreadable.
+func forgeTime(s string) time.Time {
+	at, _ := time.Parse(time.RFC3339Nano, s)
+	return at
 }
 
 func deliveryCIEligible(pr ghPull) bool {
