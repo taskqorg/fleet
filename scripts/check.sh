@@ -11,51 +11,61 @@ cd "$(dirname "$0")/.."
 pg=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | tail -1 || true)
 [ -z "$pg" ] || PATH=$pg:$PATH
 step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
-# The go test budget (docs/designs/fleet-delivery-pipeline.md#checks-per-change): the wall time of go_test on the go
-# job's runner (ubuntu-24.04, 4 vCPU). The target is 60 s. With fleet/coordinator and fleet/executor sharded the run took
-# 30 to 57 s on CI (2026-12-22), too close to 60 s, so the default stays 84 s for now; it goes to 60 s once the worst of 5
-# runs is 40 s or less. It only goes down and is never raised to fit new tests. The package timeout is twice the budget: a
-# stalled test fails with a goroutine dump before the job limit in ci.yml.
-budget=${FLEET_GO_TEST_BUDGET:-84}
-gotimeout=$((2 * budget))s
-# go test -json of every package into $FLEET_GO_TEST_OUT (cost.json and the PR comment: scripts/go-test-cost.ts).
-# fleet/coordinator and fleet/executor run through go_test_shards; the other packages run alongside them as one go test.
-go_test() {
-  local out=$1 pids=() p failed=0
-  (cd go && FLEET_REQUIRE_PG=1 go test -json -timeout "$gotimeout" $(go list ./... | grep -vx -e fleet/coordinator -e fleet/executor) > "$out/rest.json") &
+# The go test budget (docs/designs/fleet-delivery-pipeline.md#checks-per-change; owner decision 2026-12-22, T-FLT-1241):
+# the wall time of running the Go tests on the go-test runner (ubuntu-24.04, 4 vCPU) is at most 45 s. Compiling the test
+# binaries happens first, is printed on its own and has no limit, so no compile runs inside the measured part or competes
+# with it for CPU. The budget is never raised to fit new tests. The package timeout is four times the budget: a stalled
+# test fails with a goroutine dump before the job limit in ci.yml.
+budget=${FLEET_GO_TEST_BUDGET:-45}
+gotimeout=$((4 * budget))s
+# go_test_build compiles every package's test binary into $out/bin, lists the tests of fleet/coordinator and
+# fleet/executor and splits them into shards; go_test_run then only runs binaries, writing go test -json events (through
+# test2json) into $out (cost.json and the PR comment: scripts/go-test-cost.ts).
+go_test_build() {
+  local out=$1 pkg pids=() p failed=0 rest
+  mkdir -p "$out/bin"
+  rest=$(cd go && go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... | grep -vx -e fleet/coordinator -e fleet/executor)
+  echo "$rest" > "$out/bin/rest.packages"
+  # go test -c -o <dir>/ names each binary after the last element of its package path.
+  [ -z "$(echo "$rest" | sed 's,.*/,,' | sort | uniq -d)" ] || { echo "check: two test packages share a last path element"; return 1; }
+  (cd go && go test -c -o "$out/bin/" $rest) &
   pids+=($!)
-  go_test_shards "$out" coordinator 4 &
-  pids+=($!)
-  go_test_shards "$out" executor 4 &
-  pids+=($!)
+  for pkg in coordinator executor; do (cd go && go test -c -o "$out/bin/$pkg.test" "./$pkg") & pids+=($!); done
+  for p in "${pids[@]}"; do wait "$p" || failed=1; done
+  [ "$failed" = 0 ] || return 1
+  for pkg in coordinator executor; do
+    (cd "go/$pkg" && "$out/bin/$pkg.test" -test.list '.*') | grep -E '^(Test|Example|Fuzz)' > "$out/$pkg.list"
+    node scripts/go-test-cost.ts shards "$out/$pkg.list" 4 "$out" "$pkg" || return 1
+    for ((p = 0; p < 4; p++)); do [ -s "$out/$pkg-shard-$p.regex" ] || { echo "check: $pkg shard $p has no test list"; return 1; }; done
+  done
+}
+# fleet/coordinator and fleet/executor run in 4 processes each, split by a stable hash of the top-level test name
+# (T-FLT-1241 item 6). Each package runs its tests one after another, so the processes are what use the runner's 4 vCPU:
+# one go test ./... took 106 s against 52 s with fleet/coordinator sharded (2026-12-22). The coordinator processes share
+# the test PostgreSQL: the cluster start tolerates a race, the template is built once under an advisory lock and every
+# test database name carries the process id (go/coordinator/pg_fixture_test.go). The summary fails unless every listed
+# test ran in a shard. The other packages run as one process each, as go test runs them. FLEET_REQUIRE_PG: the schema
+# drift checks (TestMigrationSqlcSchema, TestMigrationSchemaFiles) never skip unnoticed. go test's own vet subset is not
+# repeated here: the go-build job runs the full go vet ./... .
+go_test_run() {
+  local out=$1 pkg i pids=() p failed=0 bin
+  for pkg in coordinator executor; do
+    for ((i = 0; i < 4; i++)); do
+      (cd "go/$pkg" && FLEET_REQUIRE_PG=1 go tool test2json -t -p "fleet/$pkg" "$out/bin/$pkg.test" -test.v=test2json -test.paniconexit0 \
+        -test.timeout "$gotimeout" -test.run "$(cat "$out/$pkg-shard-$i.regex")" > "$out/$pkg-$i.json") &
+      pids+=($!)
+    done
+  done
+  for pkg in $(cat "$out/bin/rest.packages"); do
+    bin=$out/bin/${pkg##*/}.test
+    [ -x "$bin" ] || { echo "check: no test binary for $pkg"; failed=1; continue; }
+    (cd "go/${pkg#fleet/}" && FLEET_REQUIRE_PG=1 go tool test2json -t -p "$pkg" "$bin" -test.v=test2json -test.paniconexit0 \
+      -test.timeout "$gotimeout" > "$out/${pkg##*/}.json") &
+    pids+=($!)
+  done
   for p in "${pids[@]}"; do wait "$p" || failed=1; done
   return "$failed"
 }
-# Interim (T-FLT-1241 item 6, until the suite fits the 60 s target): one test binary of the package in n processes, split
-# by a stable hash of the top-level test name. Each package runs its tests one after another, so the processes are what
-# use the runner's 4 vCPU: one go test ./... took 106 s against 52 s with fleet/coordinator sharded (2026-12-22), and
-# fleet/executor alone took 43 to 62 s until it was sharded too. The coordinator processes share the test PostgreSQL: the
-# cluster start tolerates a race, the template is built once under an advisory lock and every test database name carries
-# the process id (go/coordinator/pg_fixture_test.go). The summary fails unless every listed test ran in a shard. To
-# remove the sharding, delete this function and its calls and the exclusions in go_test.
-go_test_shards() (
-  local out=$1 pkg=$2 n=$3 bin=$1/$2.test i pids=() failed=0 t=$SECONDS
-  (cd go && go test -c -o "$bin" "./$pkg") || exit 1
-  echo "check: $pkg test binary built ($((SECONDS - t)) s)"
-  cd "go/$pkg"
-  "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' > "$out/$pkg.list"
-  node ../../scripts/go-test-cost.ts shards "$out/$pkg.list" "$n" "$out" "$pkg" || exit 1
-  for ((i = 0; i < n; i++)); do [ -s "$out/$pkg-shard-$i.regex" ] || { echo "check: $pkg shard $i has no test list"; exit 1; }; done
-  for ((i = 0; i < n; i++)); do
-    # FLEET_REQUIRE_PG: the schema drift checks (TestMigrationSqlcSchema, TestMigrationSchemaFiles) never skip unnoticed.
-    FLEET_REQUIRE_PG=1 go tool test2json -t -p "fleet/$pkg" "$bin" -test.v=test2json -test.timeout "$gotimeout" \
-      -test.run "$(cat "$out/$pkg-shard-$i.regex")" > "$out/$pkg-$i.json" &
-    pids+=($!)
-  done
-  for i in "${pids[@]}"; do wait "$i" || failed=1; done
-  echo "check: $pkg shards done ($((SECONDS - t)) s)"
-  exit "$failed"
-)
 # go_build_checks and go_test_checks share no state: CI runs them as separate jobs on their own runners (ci.yml go-build
 # and go-test), and scripts/check.sh go runs both.
 go_build_checks() {
@@ -69,16 +79,19 @@ go_build_checks() {
   step node tests/trial/run.ts
 }
 go_test_checks() {
-  local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall
+  local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall compile
   [ -n "$out" ] || out=$(mktemp -d)
-  mkdir -p "$out" && out=$(cd "$out" && pwd) && rm -f "$out"/*.json "$out"/*.regex "$out"/*.list
-  go_test "$out" || failed=1
+  mkdir -p "$out" && out=$(cd "$out" && pwd) && rm -rf "$out"/*.json "$out"/*.regex "$out"/*.list "$out/bin"
+  go_test_build "$out" || { echo "check: the Go test binaries did not build"; exit 1; }
+  compile=$((SECONDS - t))
+  t=$SECONDS
+  go_test_run "$out" || failed=1
   wall=$((SECONDS - t))
-  echo "check: go test ($wall s, budget $budget s)"
-  node scripts/go-test-cost.ts summary "$out" "$wall" "$budget" || failed=1
+  echo "check: go test compile $compile s (no limit), run $wall s (budget $budget s)"
+  node scripts/go-test-cost.ts summary "$out" "$wall" "$budget" "$compile" || failed=1
   [ "$failed" = 0 ] || { echo "check: go test failed (output above; go test -json files in $out)"; exit 1; }
   if [ "$wall" -gt "$budget" ]; then
-    echo "check: go test took $wall s, over the budget of $budget s (FLEET_GO_TEST_BUDGET, docs/designs/fleet-delivery-pipeline.md#checks-per-change)."
+    echo "check: running the Go tests took $wall s, over the budget of $budget s (FLEET_GO_TEST_BUDGET, docs/designs/fleet-delivery-pipeline.md#checks-per-change)."
     echo "check: delete tests or convert full-app/PostgreSQL tests to pure logic; the budget is not raised to fit tests."
     exit 1
   fi
