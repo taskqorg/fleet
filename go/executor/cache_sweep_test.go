@@ -31,7 +31,6 @@ func withFree(t *testing.T, free float64) {
 	t.Cleanup(func() { hostVolumeRead = old })
 }
 
-
 func newJournalExecutor(t *testing.T) *executor {
 	t.Helper()
 	db, err := openJournal(filepath.Join(t.TempDir(), "journal.sqlite"))
