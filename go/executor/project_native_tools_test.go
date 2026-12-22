@@ -244,6 +244,9 @@ func TestNativeBunStartKeepsHostPollingDuringPreparation(t *testing.T) {
 	t.Cleanup(server.Close)
 	e.url, e.token = server.URL, "fixture"
 	e.firstPollSent.Store(true) // distinguish the held command poll from the short heartbeat
+	prevEvery := commandHeartbeatEvery
+	commandHeartbeatEvery = 20 * time.Millisecond
+	t.Cleanup(func() { commandHeartbeatEvery = prevEvery })
 	const harness = "test-bun-heartbeat"
 	Harnesses[harness] = heartbeatNativeBunHarness{heartbeat: heartbeat}
 	t.Cleanup(func() { delete(Harnesses, harness) })

@@ -63,7 +63,8 @@ func (b *boundedCall[T]) isBusy() bool {
 	return b.busy
 }
 
-const pollProbeBound = time.Second
+// pollProbeBound: the longest a probe on the poll may run. A variable only so tests can shorten it.
+var pollProbeBound = time.Second
 
 var (
 	captureBrokerCall = &boundedCall[bool]{name: "capture-broker"}

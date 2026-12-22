@@ -26,6 +26,7 @@ func TestWorkerClaudeFinalResultSettlement(t *testing.T) {
 		{"lingering leader with a background child is torn down", "sleep 60 &\nsleep 60\n", "completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // each case owns its executor, journal and worker process
 			e, root := scriptExecutor(t)
 			defer e.db.Close()
 			const execution, cid, sid = "claude-final-result", "start", "session"

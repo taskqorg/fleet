@@ -157,6 +157,7 @@ func assertAttemptSourceStartBlocked(t *testing.T, p M, source string) {
 		t.Fatal("missing actionable source failure")
 	}
 	e.host = "h"
+	offlineLsRemote(t)
 	ready := e.readiness(M{"projectId": "fixture", "project": p}, registry, e.forbidden())
 	found = false
 	for _, check := range ready.Checks {

@@ -1023,9 +1023,6 @@ func runWorker(args []string) error {
 		l.eof = true
 	}
 	exitedSent := false
-	// A protocol turn can finish while its server stays open. Give EOF on stdin
-	// time to shut it down before forcing an unconfirmed process outcome.
-	const shutdownGrace = 5 * time.Second
 	var shutdownC <-chan time.Time
 	stdoutForcedClosed := false
 	processesSettled, processesUnresolved := false, false
@@ -1046,7 +1043,7 @@ func runWorker(args []string) error {
 		exitCleaned = true
 		// Descendants can keep stdout open after the leader exits; the leader's own exit status stays its own.
 		processesUnresolved = !cleanup()
-		shutdownC = time.After(shutdownGrace)
+		shutdownC = time.After(workerShutdownGrace)
 	}
 	checkProcesses := func() {
 		mu.Lock()
@@ -1082,7 +1079,7 @@ func runWorker(args []string) error {
 				continue
 			}
 			if handleLine(line) && !exitedSent && shutdownC == nil {
-				shutdownC = time.After(shutdownGrace)
+				shutdownC = time.After(workerShutdownGrace)
 			}
 			if exitedSent {
 				// The result can be read after the leader exited; owned descendants that were never sampled
@@ -1095,7 +1092,7 @@ func runWorker(args []string) error {
 			if protocol {
 				// Descendants can keep stdout open or await their MCP owner.
 				processesUnresolved = !cleanup()
-				shutdownC = time.After(shutdownGrace)
+				shutdownC = time.After(workerShutdownGrace)
 			}
 			settleCompleted()
 			checkProcesses()
@@ -1497,6 +1494,10 @@ func reapReattachedWorker(workerDir string) {
 }
 
 const workerControlTimeout = 5 * time.Second
+
+// A protocol turn can finish while its server stays open. Give EOF on stdin time to shut it down before forcing an
+// unconfirmed process outcome. A variable only so the test binary, when it runs as the worker, can shorten the wait.
+var workerShutdownGrace = 5 * time.Second
 
 func lockWorker(workerDir string) (*os.File, error) {
 	f, err := os.OpenFile(filepath.Join(workerDir, "worker.lock"), os.O_CREATE|os.O_RDWR, 0o600)

@@ -917,7 +917,7 @@ func TestRepositoryProbeStopDuringPauseKeepsVerdict(t *testing.T) {
 		t.Skip("shell fixture")
 	}
 	old := forgeProbeRetryWait
-	forgeProbeRetryWait = time.Second
+	forgeProbeRetryWait = 300 * time.Millisecond
 	defer func() { forgeProbeRetryWait = old }()
 	bin := t.TempDir()
 	count := filepath.Join(bin, "count")
@@ -946,7 +946,7 @@ esac
 	stop, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	e.stopCtx = stop
-	time.AfterFunc(200*time.Millisecond, cancel)
+	time.AfterFunc(100*time.Millisecond, cancel)
 	project := M{"repos": []any{M{"remote": "https://github.example.test/invented/project.git", "forge": "github"}}, "execution": M{"forge": true}}
 	if err := e.run(M{"id": "stop-ready", "executionId": "stop-ready-x", "kind": "readiness", "payload": M{"project": project}}); err != nil {
 		t.Fatal(err)

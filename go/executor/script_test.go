@@ -158,7 +158,7 @@ func TestPersonalScriptRetiresStaging(t *testing.T) {
 	}{
 		{"completed", "exit 0", "completed", 0},
 		{"failed", "exit 2", "failed", 0},
-		{"timed out", "exec sleep 60", "failed", 1500},
+		{"timed out", "exec sleep 60", "failed", 600},
 		{"stopped", "exec sleep 60", "stopped", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

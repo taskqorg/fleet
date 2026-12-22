@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -132,6 +133,7 @@ func TestReadinessPreparationDefectClasses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("FLEET_FORGE_REPOSITORIES", tc.forgeList)
 			t.Setenv("FLEET_CONNECTIONS_DIR", "")
+			offlineLsRemote(t)
 			e := &executor{host: "h1"}
 			r := e.readiness(M{"projectId": "fixture", "project": tc.project}, "")
 			found := false
@@ -148,4 +150,20 @@ func TestReadinessPreparationDefectClasses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// offlineLsRemote puts a git first on PATH that refuses ls-remote, as an unreachable remote does, and runs every other
+// git command unchanged: a readiness check in a test never reaches the network.
+func offlineLsRemote(t *testing.T) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\nfor a; do [ \"$a\" = ls-remote ] && { echo 'fatal: unable to access: Could not resolve host' >&2; exit 128; }; done\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

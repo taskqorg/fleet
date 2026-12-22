@@ -38,14 +38,40 @@ checkFixture(fixture);
 console.log(JSON.stringify(fixture));`).Output()
 })
 
+// replayVerdicts: the verifier's answer per replay digest. The same replay is validated by several tests; the verifier is
+// one Node start each time, and its answer for the same bytes does not change within a run.
+var replayVerdicts sync.Map
+
 func validateReplayFixture(raw []byte) error {
+	key := captureTestSHA(raw)
+	if v, ok := replayVerdicts.Load(key); ok {
+		err, _ := v.(error)
+		return err
+	}
 	cmd := exec.Command("node", "--experimental-strip-types", "../../deploy/design-verifier/designer.mjs", "validate-replay")
 	cmd.Stdin = bytes.NewReader(raw)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("replay fixture rejected: %w (%s)", err, out)
+		err = fmt.Errorf("replay fixture rejected: %w (%s)", err, out)
 	}
-	return nil
+	replayVerdicts.Store(key, err)
+	return err
+}
+
+// captureTestPNGs: a blank frame per size, encoded once per test binary (encoding dominated these tests' time).
+var captureTestPNGs sync.Map
+
+func captureTestPNG(w, h int) ([]byte, error) {
+	key := [2]int{w, h}
+	if b, ok := captureTestPNGs.Load(key); ok {
+		return bytes.Clone(b.([]byte)), nil
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, w, h))); err != nil {
+		return nil, err
+	}
+	captureTestPNGs.Store(key, encoded.Bytes())
+	return bytes.Clone(encoded.Bytes()), nil
 }
 
 func captureTestFixture(t *testing.T) (appCaptureRequest, appCaptureManifest, map[string][]byte) {
@@ -66,11 +92,10 @@ func captureTestFixture(t *testing.T) (appCaptureRequest, appCaptureManifest, ma
 		viewport, theme string
 		w, h            int
 	}{{"desktop", "dark", 1440, 900}, {"mobile", "dark", 390, 844}, {"desktop", "light", 1440, 900}, {"mobile", "light", 390, 844}} {
-		var encoded bytes.Buffer
-		if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, v.w, v.h))); err != nil {
+		imageBytes, err := captureTestPNG(v.w, v.h)
+		if err != nil {
 			t.Fatal(err)
 		}
-		imageBytes := encoded.Bytes()
 		name := "case-1-" + v.viewport + "-" + v.theme + ".png"
 		files[name] = imageBytes
 		c.Frames = append(c.Frames, appCaptureFrame{Viewport: v.viewport, Theme: v.theme, Width: v.w, Height: v.h, File: name, SHA256: captureTestSHA(imageBytes), Bytes: int64(len(imageBytes)), Routes: []string{"/projects/TST/tasks/T-TST-1"}})
@@ -125,6 +150,36 @@ func measuredCaptureFixture(t *testing.T) (designerCaptureScope, designerCapture
 			t.Fatal(err)
 		}
 	}
+	raw, archive, err := measuredCaptureOutput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt designerCaptureReceipt
+	if err := json.Unmarshal(raw, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	job := designerCaptureStoredJob{Request: request, RequestSHA256: receipt.RequestSHA256, ReceiptSHA256: captureTestSHA(raw),
+		Producer: receipt.Producer, Runtime: receipt.Runtime, Capture: receipt.Capture}
+
+	return scope, job, receipt, archive, len(files) + 1
+}
+
+// measuredCaptureOutput runs the real producer once per test binary: its inputs are the same fixed files every time.
+// Each caller gets its own copy of the bytes.
+func measuredCaptureOutput(dir string) (receipt, archive []byte, err error) {
+	measuredCaptureOnce.Do(func() {
+		measuredCaptureReceipt, measuredCaptureArchive, measuredCaptureErr = produceMeasuredCapture(dir)
+	})
+	return bytes.Clone(measuredCaptureReceipt), bytes.Clone(measuredCaptureArchive), measuredCaptureErr
+}
+
+var (
+	measuredCaptureOnce                            sync.Once
+	measuredCaptureReceipt, measuredCaptureArchive []byte
+	measuredCaptureErr                             error
+)
+
+func produceMeasuredCapture(dir string) ([]byte, []byte, error) {
 	cmd := exec.Command("node", "--experimental-strip-types", "--input-type=module", "-e", `
 import { readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -141,24 +196,14 @@ mkdirSync(out);
 await writeCaptureResult(out, dir, request, requestBytes, option, source);
 `, dir)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("producer could not make the capture archive: %v\n%s", err, out)
+		return nil, nil, fmt.Errorf("producer could not make the capture archive: %v\n%s", err, out)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "output/receipt.json"))
 	if err != nil {
-		t.Fatal(err)
-	}
-	var receipt designerCaptureReceipt
-	if err := json.Unmarshal(raw, &receipt); err != nil {
-		t.Fatal(err)
+		return nil, nil, err
 	}
 	archive, err := os.ReadFile(filepath.Join(dir, "output/capture.tar"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	job := designerCaptureStoredJob{Request: request, RequestSHA256: receipt.RequestSHA256, ReceiptSHA256: captureTestSHA(raw),
-		Producer: receipt.Producer, Runtime: receipt.Runtime, Capture: receipt.Capture}
-
-	return scope, job, receipt, archive, len(files) + 1
+	return raw, archive, err
 }
 
 func TestStageDesignerCaptureBindsStoredJobAndActiveDesigner(t *testing.T) {
@@ -309,6 +354,7 @@ func TestAppCaptureStagesOnlyBoundCompleteOutput(t *testing.T) {
 		{"unexpected path", func(_ *appCaptureRequest, _ *appCaptureManifest, _ map[string][]byte) {}, "../escape"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel() // each case builds its own fixture
 			r, m, f := captureTestFixture(t)
 			test.mutate(&r, &m, f)
 			parent := t.TempDir()
@@ -399,6 +445,7 @@ func TestAppCaptureRejectsCancellationAndWrongArchiveDigest(t *testing.T) {
 func TestAppCaptureRejectsDigestBoundTruncatedPNGAndInvalidRecipe(t *testing.T) {
 	for _, kind := range []string{"truncated PNG", "empty recipe", "missing app digest", "missing paths", "empty synthetic fixture"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel() // each case builds its own fixture
 			req, manifest, files := captureTestFixture(t)
 			c := &manifest.Cases[0]
 			if kind == "truncated PNG" {

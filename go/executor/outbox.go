@@ -871,8 +871,8 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		var readAttempt time.Duration
 		if r.queuedAt.Valid && (r.route == contract.RouteAgentTools.Path || r.route == contract.RouteProjectOperations.Path) &&
 			contract.Operations[typed[journaledRequest](value).operation()].Read {
-			readDeadline = time.UnixMilli(r.queuedAt.Int64).Add(time.Duration(toolReplySeconds(r.route, true)+r.boardWait) * time.Second)
-			readAttempt = time.Duration(toolReplySeconds(r.route, false)+r.boardWait) * time.Second
+			readDeadline = time.UnixMilli(r.queuedAt.Int64).Add(time.Duration(toolReplySeconds(r.route, true)+r.boardWait) * replyWaitSecond)
+			readAttempt = time.Duration(toolReplySeconds(r.route, false)+r.boardWait) * replyWaitSecond
 			if !time.Now().Before(readDeadline) {
 				if r.timeoutStreak >= 2 {
 					a := answer{kind: answerRetry, timeout: true}

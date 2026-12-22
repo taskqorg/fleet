@@ -30,6 +30,7 @@ func TestMain(m *testing.M) {
 			os.Chmod(self, st.Mode().Perm()&^0022)
 		}
 	}
+	journalSynchronous = "OFF" // the test binary and its worker children: no fsync, see journalSynchronous
 	if mcpDependencyInvocation() {
 		main()
 		os.Exit(0)
@@ -45,6 +46,10 @@ func TestMain(m *testing.M) {
 					}
 					return snapshotProcesses()
 				}
+			}
+			if os.Args[1] == "run-worker" {
+				// The grace only bounds a wait for an exit that the fixtures never make: shorten it, keep its order.
+				workerShutdownGrace = 750 * time.Millisecond
 			}
 			if os.Args[1] == "run-worker" && len(os.Args) > 2 && filepath.Base(os.Args[2]) == "quota-stop" {
 				// TestWorkerReportsAntigravityQuotaStop tests the ACP protocol, not the guard: no bwrap needed on the runner.

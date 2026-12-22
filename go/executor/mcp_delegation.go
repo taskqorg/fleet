@@ -385,8 +385,12 @@ func readReply(raw string) (*hostReply, error) {
 }
 
 // wait returns the host's reply for key once the executor settles it (wake.go), nil after seconds.
+// replyWaitSecond is one second of a stored-reply wait. A variable only so tests can run a timeout without waiting
+// seconds; the waits keep their sizes in seconds.
+var replyWaitSecond = time.Second
+
 func wait(db *sql.DB, table, key string, seconds int, artifact bool) (*hostReply, error) {
-	end := time.Now().Add(time.Duration(seconds) * time.Second)
+	end := time.Now().Add(time.Duration(seconds) * replyWaitSecond)
 	w := listen(db, key) // before the first read: a reply written after it signals this FIFO
 	defer w.close()
 	for {

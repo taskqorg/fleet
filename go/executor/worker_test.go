@@ -70,6 +70,7 @@ read -r line
 printf '%s\n' '{"id":3,"error":{"code":-32602}}'`, "unknown", "native protocol request failed: -32602"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // each case owns its executor, journal and worker process
 			testWorkerCodexPreTurnFailure(t, tc.native, tc.reply, tc.status, tc.reason)
 		})
 	}
