@@ -332,13 +332,12 @@
   .dep-project { font-size: var(--font-size-sm); }
   .dep-title { min-inline-size: 0; overflow-wrap: anywhere; }
   .dep-status { order: 1; flex-basis: 100%; font-size: var(--font-size-sm); }
-  /* A linked predecessor: code, project, state and actions on the first line, its title on the second. */
+  /* A linked predecessor: code, project, state and actions on the first line, its title on the second, the reason for the state on the third. */
   .dep-linked { display: block; }
   .dep-line { display: flex; align-items: flex-start; gap: var(--space-3); }
   .dep-info { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-3); flex: 1; min-inline-size: 0; }
   .dep-info > * { flex: none; }
-  .dep-info > .dep-project, .dep-info > .dep-status { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .dep-linked .dep-status { order: 0; flex-basis: auto; }
+  .dep-info > .dep-project { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dep-actions { display: inline-flex; flex: none; gap: var(--space-1); }
   .dep-linked .dep-title { display: block; margin-block-start: var(--space-1); }
   .dep-add { display: grid; gap: var(--space-2); padding-block: var(--space-2); }

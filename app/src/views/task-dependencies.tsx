@@ -12,6 +12,7 @@ type Dep = Task['dependencies'][number];
 /** What the predecessor's state means for this task: only an accepted one unblocks it. A hidden predecessor has no state. */
 export function dependencyStatus(d: Pick<Dep, 'state' | 'waitReason' | 'ready' | 'accepted'>): { state?: StateOf<'task'>; label?: string; reason?: string } {
   if (d.ready) return d.accepted ? { state: 'completed', label: 'Accepted' } : { state: 'completed', reason: 'Nothing to accept' };
+  if (d.state === 'completed') return { state: 'waiting', label: 'Not accepted', reason: 'Completed without acceptance · still blocks' };
   if (d.state === 'waiting' && d.waitReason === 'delivered') return { state: 'waiting', label: 'Delivered', reason: 'Awaiting acceptance' };
   if (d.state === 'failed' || d.state === 'cancelled') return { state: d.state, reason: 'Replace or remove the link' };
   if (!d.state) return { reason: 'Not readable by you · still blocks until accepted' };
