@@ -23,12 +23,18 @@ gotimeout=$((2 * budget))s
 # test PostgreSQL on 4 vCPU took 47 s, against 17 s for the coordinator shards alone (CI, 2026-12-22). The other packages
 # run as one go test alongside the executor shards.
 go_test() {
-  local out=$1 rest failed=0
+  local out=$1 rest warmup failed=0 warm=TestMigrationSqlcSchema
   (t=$SECONDS; cd go && FLEET_REQUIRE_PG=1 go test -json -timeout "$gotimeout" $(go list ./... | grep -vx -e fleet/coordinator -e fleet/executor) > "$out/rest.json"; r=$?; echo "check: other packages done ($((SECONDS - t)) s)"; exit $r) &
   rest=$!
+  # The first coordinator test that needs PostgreSQL starts the test cluster and builds the template, which every shard
+  # would wait for; one such test runs alongside the executor shards instead and is left out of the coordinator shards.
+  (cd go/coordinator && FLEET_REQUIRE_PG=1 go tool test2json -t -p fleet/coordinator "$out/coordinator.test" -test.v=test2json \
+    -test.timeout "$gotimeout" -test.run "^$warm\$" > "$out/coordinator-warm.json") &
+  warmup=$!
   go_test_shards "$out" executor 4 || failed=1
+  wait "$warmup" || failed=1
   wait "$rest" || failed=1
-  go_test_shards "$out" coordinator 4 || failed=1
+  WARM=$warm go_test_shards "$out" coordinator 4 || failed=1
   return "$failed"
 }
 # Interim (T-FLT-1241 item 6, until the suite fits the 60 s target): one test binary of the package in n processes, split
@@ -43,7 +49,7 @@ go_test_shards() (
   local t=$SECONDS
   [ -x "$bin" ] || { echo "check: $bin was not built (go_test_build)"; exit 1; }
   cd "go/$pkg"
-  "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' > "$out/$pkg.list"
+  "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' | grep -vx "${WARM:-}" > "$out/$pkg.list"
   # Balanced by the measured seconds in scripts/go-test-durations.json (refresh it from the durations.json of a main run's
   # go-test-cost artifact when the shards drift apart).
   node ../../scripts/go-test-cost.ts shards "$out/$pkg.list" "$n" "$out" "$pkg" ../../scripts/go-test-durations.json || exit 1
