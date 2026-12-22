@@ -28,6 +28,7 @@ func TestQuestionHoldsWorkFlag(t *testing.T) {
 		{"30-minute owner card", "operator_decision", `{"escalation":"only-you"}`, "in_progress", "open", false, true},
 		{"agent only-you question", "operator_decision", `{"escalation":"only-you"}`, "in_progress", "open", true, true},
 		{"watchdog rule card", "operator_decision", `{"cause":"c","rule":"r","source":"watchdog"}`, "in_progress", "open", false, true},
+		{"failure triage on a failed task", "operator_decision", `{"taskFailureTriage":{}}`, "failed", "open", true, true},
 		{"flagged on a completed task", "operator_decision", `{"blocker":"product"}`, "completed", "open", true, false},
 		{"flagged on a cancelled task", "operator_decision", `{"blocker":"product"}`, "cancelled", "open", true, false},
 		{"flagged on a closed problem", "operator_decision", `{"blocker":"product"}`, "in_progress", "closed", true, false},
@@ -76,7 +77,7 @@ func TestQuestionHoldsWorkFlag(t *testing.T) {
 				t.Errorf("blocks recovery = %v, want %v", blocks, wantRecovery)
 			}
 			// An open acceptance offer is the acceptance wait itself, not the "question" wait reason.
-			if (wait == "question") != (want && tc.kind != "acceptance") {
+			if (wait == "question") != (want && tc.kind != "acceptance" && tc.taskState != "failed") {
 				t.Errorf("wait reason %q, want question = %v", wait, want)
 			}
 			if tc.problemState == "open" && ladderStopped != want {
