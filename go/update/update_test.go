@@ -296,7 +296,7 @@ func installedMigrationKeepsItsDump(t *testing.T) {
 
 // Requirement: persist the first decisive coordinator failure before trying another start.
 func TestCoordinatorFailureRetainedAcrossRollback(t *testing.T) {
-	const old, candidate, next = "1.261204.8", "1.261204.12", "1.261204.14"
+	const old, candidate, next = "1.261204.8", "1.261204.12", "1.261205.0"
 	const inventedSecret = "invented-secret-from-health"
 	const healthy = `{"database":"ok","version":"` + candidate + `"}`
 	for _, c := range []struct {
