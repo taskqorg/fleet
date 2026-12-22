@@ -221,12 +221,13 @@ func TestOverdueKitClaimCancelIsRecordedFailure(t *testing.T) {
 	cancelWaiter := func() bool {
 		var n int
 		err := e.appStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks l, LATERAL pg_cancel_backend(l.pid) c
-			WHERE l.locktype='advisory' AND NOT l.granted AND c`).Scan(&n)
+			WHERE l.locktype='advisory' AND NOT l.granted AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND c`).Scan(&n)
 		return err == nil && n > 0
 	}
 	waitUntil(t, "the claim waiting on GLOBAL", func() bool {
 		var n int
-		_ = e.appStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted`).Scan(&n)
+		_ = e.appStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&n)
 		return n > 0
 	})
 	time.Sleep(300 * time.Millisecond) // the pass starts long before the failure
@@ -278,11 +279,12 @@ func TestOverdueGrantResultWaitCancelIsRecordedFailure(t *testing.T) {
 	}()
 	waitUntil(t, "the result recording waiting on GLOBAL", func() bool {
 		var n int
-		_ = e.appStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted`).Scan(&n)
+		_ = e.appStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&n)
 		return n > 0
 	})
 	if err := e.appStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks l, LATERAL pg_cancel_backend(l.pid) c
-		WHERE l.locktype='advisory' AND NOT l.granted AND c`).Scan(new(int)); err != nil {
+		WHERE l.locktype='advisory' AND NOT l.granted AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND c`).Scan(new(int)); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err == nil {
