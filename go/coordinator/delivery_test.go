@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"testing"
 
 	"fleet/contract"
@@ -28,5 +29,20 @@ func TestDeliveryReplyScoped(t *testing.T) {
 	}
 	if r := deliveryReply(last, func(string) bool { return false }); len(r.Items)+len(r.Samples) != 0 || r.Landing != 0 || r.Error != nil {
 		t.Fatalf("no access sees %+v", r)
+	}
+	// The card of a pull request (entity-card.md) follows the same rule.
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryLast = last
+	deliveryMu.Unlock()
+	t.Cleanup(func() { deliveryMu.Lock(); deliveryLast = saved; deliveryMu.Unlock() })
+	var member Person
+	if err := json.Unmarshal([]byte(`{"email":"m@x","roles":["operator"],"grants":[{"kind":"project","id":"p1"}]}`), &member); err != nil {
+		t.Fatal(err)
+	}
+	for id, seen := range map[string]bool{"o/a#1": true, "o/b#2": false} {
+		if c, err := cardPullRequest(&Request{person: &member}, id); err != nil || (c != nil) != seen {
+			t.Fatalf("p1 opens the card %s: %+v %v", id, c, err)
+		}
 	}
 }
