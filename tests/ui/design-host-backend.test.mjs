@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { checkFonts, hashTree, hostBwrapArgs, hostSourceArgs, hostPaths, HostPinMismatch, pinnedNodeDir, trustedBwrap, validateFontPins, verifyHost, verifyPayload, PayloadCache } from '../../deploy/design-verifier/host-backend.mjs';
+import { batchBlobs } from '../../deploy/design-verifier/designer-source.mjs';
 import { RendererUnavailable } from '../../deploy/design-verifier/provider.mjs';
 
 // A real tool store in a temp dir: the host check reads and hashes every payload byte (T-FLT-1217).
@@ -302,7 +303,8 @@ test('a payload with one byte changed is refused, before any pinned binary runs'
   assert.equal(ran, 0);
 });
 
-test('a changed file of the same size with its mtime reset is refused, even after a cache hit', () => {
+// The rewrite can land in the same ctime tick as the first write; the cache must not have kept a digest that fresh.
+test('a changed file of the same size with its mtime reset is refused, even right after it was verified', () => {
   const root = tree(), manifest = manifestOf(root), cache = new PayloadCache(), file = root + '/bin/tool';
   utimesSync(file, 1_700_000_000, 1_700_000_000); // whole seconds, so the reset below is exact
   verifyPayload(manifest, { node: root }, cache);
@@ -311,6 +313,24 @@ test('a changed file of the same size with its mtime reset is refused, even afte
   utimesSync(file, 1_700_000_000, 1_700_000_000);
   assert.equal(statSync(file).size, before.size);
   assert.equal(statSync(file).mtimeMs, before.mtimeMs);
+  assert.throws(() => verifyPayload(manifest, { node: root }, cache), /node file bin\/tool/);
+});
+
+test('a cached file rewritten with its size and mtime kept is hashed again and refused', t => {
+  const root = tree(), manifest = manifestOf(root), cache = new PayloadCache(), file = root + '/bin/tool';
+  utimesSync(file, 1_700_000_000, 1_700_000_000);
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 60_000); // the fresh files count as settled, so they are cached
+  verifyPayload(manifest, { node: root }, cache);
+  assert.equal(verifyPayload(manifest, { node: root }, cache).hits, 2);
+  const before = statSync(file, { bigint: true });
+  // Rewrite until the kernel's ctime clock has moved on: a settled file is always older than one tick.
+  do {
+    writeFileSync(file, 'TOOL BYTES');
+    utimesSync(file, 1_700_000_000, 1_700_000_000);
+  } while (statSync(file, { bigint: true }).ctimeNs === before.ctimeNs);
+  const after = statSync(file, { bigint: true });
+  assert.deepEqual([after.ino, after.size, after.mtimeNs], [before.ino, before.size, before.mtimeNs]);
   assert.throws(() => verifyPayload(manifest, { node: root }, cache), /node file bin\/tool/);
 });
 
@@ -328,12 +348,14 @@ test('extra, missing and symlinked files are refused', () => {
 });
 
 test('an unchanged payload passes and the second pass is served by the cache', () => {
-  const root = tree(), manifest = manifestOf(root), cache = new PayloadCache();
+  // Checked-in files: a digest is cached only once the file has been unchanged for a second.
+  const root = 'deploy/design-verifier/worker', manifest = manifestOf(root), cache = new PayloadCache();
+  const files = Object.keys(manifest.trees.node).length;
   const first = { ...verifyPayload(manifest, { node: root }, cache) };
-  assert.deepEqual([first.files, first.hits, first.hashed], [2, 0, 2]);
+  assert.deepEqual([first.files, first.hits, first.hashed], [files, 0, files]);
   const second = verifyPayload(manifest, { node: root }, cache);
-  assert.equal(second.files - first.files, 2);
-  assert.equal(second.hits, 2, 'every file is a cache hit');
+  assert.equal(second.files - first.files, files);
+  assert.equal(second.hits, files, 'every file is a cache hit');
   assert.equal(second.hashed, first.hashed, 'no byte was hashed again');
   assert.equal(second.bytes, first.bytes);
 });
@@ -344,6 +366,15 @@ test('nothing disables the payload check: no flag, no environment, no observe ho
   assert.match(body, /verifyPayload\(payload,/);
   assert.doesNotMatch(src.slice(src.indexOf('class PayloadCache'), src.indexOf('const run = promisify')), /process\.env|skip/i);
   assert.match(readFileSync('deploy/design-verifier/parity.mjs', 'utf8'), /payload: loadPayload\(\)/);
+});
+
+test('a blob batch is split by its declared sizes and anything else is refused', () => {
+  const a = 'a'.repeat(40), b = 'b'.repeat(40);
+  const out = Buffer.from(`${a} blob 3\nx\ny\n${b} blob 0\n\n`);
+  assert.deepEqual(batchBlobs(out, [a, b]).map(String), ['x\ny', '']);
+  assert.deepEqual(batchBlobs(Buffer.alloc(0), []), []);
+  for (const [bytes, ids] of [[out, [a]], [out, [b, a]], [out.subarray(0, -1), [a, b]], [Buffer.from(`${a} missing\n`), [a]], [Buffer.from(`${a} tree 1\nx\n`), [a]], [Buffer.from(`${a} blob 9\nx\n`), [a]]])
+    assert.throws(() => batchBlobs(bytes, ids), /unexpected blob batch/);
 });
 
 test('source import runs in a sealed bwrap: read-only system, no network, only the scratch writable', () => {

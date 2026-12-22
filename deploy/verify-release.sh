@@ -22,6 +22,16 @@ fi
 if [ -f "$new/deploy/design-verifier/fleet-design-capture.socket" ]; then
   node --test --test-concurrency=1 "$new/tests/ui/vm-transport.test.mjs"
 fi
+# The host design renderer refuses every job without the payload manifest for exactly these pins and these scripts.
+if [ -f "$new/deploy/design-verifier/host-capture-admin.py" ]; then
+  (cd "$new/deploy/design-verifier" && node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { checkPayloadPins, verifyPayload } from "./host-backend.mjs";
+    const read = path => JSON.parse(readFileSync(path, "utf8")), manifest = read("host-payload.json");
+    checkPayloadPins(manifest, read("../../config/tool-pins.json"));
+    verifyPayload(manifest, { scripts: "worker" });
+    for (const name of ["node", "chromium", "playwright"]) if (Object.keys(manifest.trees[name] ?? {}).length < 2) throw new Error("host-payload.json lists no " + name + " files");')
+fi
 # The capture base the re-pin uses: a depth-one bundle whose one head is this release's commit.
 if [ -f "$new/deploy/design-verifier/service.mjs" ]; then
   commit=$(sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' "$new/release.json")

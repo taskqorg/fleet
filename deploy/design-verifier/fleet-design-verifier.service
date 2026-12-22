@@ -30,7 +30,8 @@ ProtectSystem=strict
 ProtectKernelTunables=no
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictSUIDSGID=yes
+# Not RestrictSUIDSGID: it answers openat2 with ENOSYS, and the GNU tar of the sandboxed app build (worker/build.mjs) has no fallback.
+RestrictSUIDSGID=no
 # AF_NETLINK: bwrap brings up loopback in each job's private network namespace.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # The controller and its one disposable worker share this cgroup. The browser

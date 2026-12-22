@@ -55,6 +55,21 @@ export function packOverlay(checkout, base, paths) {
   return { version: 1, base, files };
 }
 
+// Pure: splits `git cat-file --batch` output into the bytes of the requested blobs, in order; any other shape refuses.
+export function batchBlobs(output, ids) {
+  let at = 0;
+  const blobs = ids.map(id => {
+    const end = output.indexOf(10, at);
+    const match = end < 0 ? null : /^([a-f0-9]{40}) blob (0|[1-9][0-9]*)$/.exec(output.toString('latin1', at, end));
+    const start = end + 1, stop = start + Number(match?.[2]);
+    if (match?.[1] !== id || stop >= output.length || output[stop] !== 10) throw new Error('Git returned an unexpected blob batch');
+    at = stop + 1;
+    return output.subarray(start, stop);
+  });
+  if (at !== output.length) throw new Error('Git returned an unexpected blob batch');
+  return blobs;
+}
+
 // The input bundle and overlay are bounded byte strings. Git only runs in this
 // new private repository; neither checkout config nor checkout object/index data
 // are consulted, and no candidate executable runs on the host.
@@ -126,11 +141,15 @@ export function designerSource(baseBundle, overlay, signedFiles, replay, scratch
     validateArchiveTree((...args) => git(args), tree, signedFiles);
     const fingerprints = Object.create(null);
     const entries = git(['ls-tree', '-r', '-z', '--full-tree', tree]).toString().split('\0').filter(Boolean);
-    for (const entry of entries) {
+    const listed = entries.map(entry => {
       const match = /^(100(?:644|755)) blob ([a-f0-9]{40})\t(.*)$/.exec(entry);
       if (!match || !sourcePath(match[3])) throw new Error('Unsupported source tree entry');
-      const bytes = git(['cat-file', 'blob', match[2]]);
-      fingerprints[match[3]] = hash(bytes);
+      return match;
+    });
+    // One git process for every blob: on the host backend each git call is its own sandbox.
+    const blobs = batchBlobs(git(['cat-file', '--batch'], listed.map(match => match[2] + '\n').join('')), listed.map(match => match[2]));
+    for (const [i, match] of listed.entries()) {
+      fingerprints[match[3]] = hash(blobs[i]);
       if (Object.hasOwn(signedFiles, match[3]) && match[1] + ':' + fingerprints[match[3]] !== signedFiles[match[3]])
         throw new Error('The base differs from the signed build pin: ' + match[3]);
     }

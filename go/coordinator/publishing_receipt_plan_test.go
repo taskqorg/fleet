@@ -67,6 +67,8 @@ func checkPublishingReceiptAuditPlansUnderRLS(t *testing.T, e *testCoordEnv) {
 		}{
 			{"auditOtherPublications", []any{"fleet", "publishing:taskqorg/fleet", int64(12), "github", "github.com", "taskqorg/fleet", []byte(`{"headSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}`)}, 2},
 			{"auditClosePublications", []any{"fleet", "publishing:taskqorg/fleet", int64(12), "github", "github.com", "taskqorg/fleet"}, 1},
+			{"auditMergeReceipt", []any{"fleet", "publishing:taskqorg/fleet", []byte(`{"number":12}`)}, 1},
+			{"auditLaterPublishingRecords", []any{"fleet", "publishing:taskqorg/fleet", int64(12), time.Unix(0, 0), "github", "github.com", []byte(`{}`)}, 1},
 		} {
 			rows, err := q.tx.Query(q.ctx(), "EXPLAIN (ANALYZE, BUFFERS, COSTS OFF, TIMING OFF) "+statement(tc.name), tc.args...)
 			if err != nil {

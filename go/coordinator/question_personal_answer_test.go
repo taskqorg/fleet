@@ -8,7 +8,7 @@ import (
 )
 
 // Some decisions belong to the signed-in owner in person. An agent that acts with the owner's access, by any of its
-// ways in, does not answer them; other questions stay open to it.
+// ways in, does not answer or withdraw them; other questions stay open to it.
 func TestPersonalDecisionsRefuseAgents(t *testing.T) {
 	project := "p"
 	all := []personGrant{{Kind: "*", ID: "*"}}
@@ -47,6 +47,12 @@ func TestPersonalDecisionsRefuseAgents(t *testing.T) {
 			}()
 			if refused != c.refused {
 				t.Fatalf("refused %v, want %v", refused, c.refused)
+			}
+			if c.data == choice {
+				return
+			}
+			if may, err := mayWithdrawQuestion(&c.q, row); err != nil || may == c.refused {
+				t.Fatalf("may withdraw %v (%v), want %v", may, err, !c.refused)
 			}
 		})
 	}

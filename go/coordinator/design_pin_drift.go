@@ -22,7 +22,7 @@ func designPinDrift(pin contract.DesignCaptureProducer, deployed releaseInfo) st
 		return ""
 	}
 	return fmt.Sprintf("The design verifier is pinned to Fleet %s but %s is deployed (previous %s). Visual PR design approval waits on the pin. "+
-		"Run deploy/design-verifier/repin.sh on pds18 (see deploy/design-verifier/README.md).", pin.Version, deployed.Version, deployed.Previous)
+		"On pds18 install the deployed release (its install.sh) and run host-capture-admin.py qualify, install and verify, or repin.sh while the VM still serves captures (see deploy/design-verifier/README.md).", pin.Version, deployed.Version, deployed.Previous)
 }
 
 // designPinDriftPass syncs the drift Problem from one reading of the installation file. An unreadable, malformed

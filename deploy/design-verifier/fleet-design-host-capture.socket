@@ -6,11 +6,14 @@ Conflicts=fleet-design-capture.socket
 
 [Socket]
 ListenStream=/run/fleet-design-capture/broker.sock
-# Root owns the listener, so the executor sees a root server peer (design-capture-broker-v2). fleet-agent reaches it through the ACL group.
+# Root owns the listener, so the executor sees a root server peer (design-capture-broker-v2).
 SocketUser=root
 SocketGroup=fleet-design-capture-client
 SocketMode=0660
 DirectoryMode=0710
+# The executor account's ACL on the directory and the socket (host-capture-admin.py writes the file). A running executor does not
+# pick up a new group membership, and the socket is a new file on every start, so the ACL is set again after each start.
+ExecStartPost=/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/fleet-design-host-capture.conf
 Accept=no
 Backlog=2
 RemoveOnStop=yes

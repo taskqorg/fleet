@@ -963,13 +963,19 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			return contract.ProblemUpdateReply{}, fail(409, "This task still depends on the review replan. Use Restart replan when it is eligible.")
 		}
 	}
-	if r.Close != nil && p.Source == ruleWatchSource && p.QuestionID != nil {
-		open, err := q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID)
-		if err != nil {
+	if r.Close != nil && p.QuestionID != nil {
+		row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return contract.ProblemUpdateReply{}, err
 		}
-		if open {
-			return contract.ProblemUpdateReply{}, fail(409, "The owner has not answered the linked question yet. Leave this problem open.")
+		if err == nil && row.State == db.QuestionStateOpen {
+			personal, err := personalDecisionOf(row)
+			if err != nil {
+				return contract.ProblemUpdateReply{}, err
+			}
+			if jsonGiven(personal.RuleWatch) || personal.any() && !personal.mayDecide(q) {
+				return contract.ProblemUpdateReply{}, fail(409, "The owner has not answered the linked question yet. Leave this problem open.")
+			}
 		}
 	}
 	if r.Close != nil && p.Source == stuckClusterSource {
@@ -1289,16 +1295,17 @@ func sameQuestionOptions(a, b []byte) bool {
 
 // sameDeliveryAuthorityTerms ensures in-place reuse and answer redirection never change
 // the consent-bearing terms (delivery authority, choice labels/consequences, recommendation,
-// policy binding, target, site-access target keys, or coverage reset) of an already-delivered decision,
+// policy binding, target, site-access target keys, watched merge, or coverage reset) of an already-delivered decision,
 // while permitting evidence-only refreshes.
 func sameDeliveryAuthorityTerms(existingData, nextData []byte) bool {
 	var prevSite, nextSite struct {
 		Keys            []string `json:"siteAccessKeys"`
 		CoverageResetAt int64    `json:"coverageResetAt"`
+		RuleWatch       int64    `json:"ruleWatch"`
 	}
 	_ = json.Unmarshal(existingData, &prevSite)
 	_ = json.Unmarshal(nextData, &nextSite)
-	if prevSite.CoverageResetAt != nextSite.CoverageResetAt {
+	if prevSite.CoverageResetAt != nextSite.CoverageResetAt || prevSite.RuleWatch != nextSite.RuleWatch {
 		return false
 	}
 	if len(prevSite.Keys) > 0 || len(nextSite.Keys) > 0 {

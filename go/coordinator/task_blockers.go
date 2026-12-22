@@ -19,6 +19,11 @@ func mayWithdrawQuestion(q *Request, row db.Question) (bool, error) {
 	if q.person == nil || isViewer(q.person) || !mayAccessProjectID(q.person, deref(row.ProjectID)) && row.ProjectID != nil {
 		return false, nil
 	}
+	if personal, err := personalDecisionOf(row); err != nil {
+		return false, err
+	} else if personal.any() {
+		return personal.mayDecide(q), nil
+	}
 	eid, bound := strings.CutPrefix(q.agent, "execution:")
 	if !bound && fullAccess(q.person) {
 		return true, nil
@@ -93,6 +98,23 @@ func answersInPerson(q *Request) bool {
 	return entry == nil || !entry.machine()
 }
 
+// personalDecision: the fields of a question that a signed-in person decides in person (fleet-people-access.md#question-answer-authority).
+type personalDecision struct {
+	SiteAccessKeys json.RawMessage `json:"siteAccessKeys"`
+	RuleWatch      json.RawMessage `json:"ruleWatch"`
+}
+
+func personalDecisionOf(row db.Question) (d personalDecision, err error) {
+	return d, lenientDecode(row.Data, &d)
+}
+
+func (d personalDecision) any() bool { return jsonGiven(d.SiteAccessKeys) || jsonGiven(d.RuleWatch) }
+
+// mayDecide: site access needs the owner, a change of the test rule Fleet owner authority; both in person.
+func (d personalDecision) mayDecide(q *Request) bool {
+	return designChoiceAuthority(q) && (!jsonGiven(d.SiteAccessKeys) || q.person.Owner) && answersInPerson(q)
+}
+
 func questionAnswerAuthority(q *Request, row db.Question) error {
 	project := deref(row.ProjectID)
 	if project == "" && (row.TaskID != nil || row.SessionID != nil) && (q.hubFleet != nil || !fullAccess(q.person)) {
@@ -142,17 +164,14 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 	if ownerActionOf(row.Options) != nil && !q.person.Owner && !fullAccess(q.person) {
 		return fail(403, "This action requires Fleet owner authority")
 	}
-	var personal struct {
-		SiteAccessKeys json.RawMessage `json:"siteAccessKeys"`
-		RuleWatch      json.RawMessage `json:"ruleWatch"`
-	}
-	if err := lenientDecode(row.Data, &personal); err != nil {
+	personal, err := personalDecisionOf(row)
+	if err != nil {
 		return err
 	}
-	if jsonGiven(personal.SiteAccessKeys) && (!q.person.Owner || !answersInPerson(q)) {
+	if jsonGiven(personal.SiteAccessKeys) && !personal.mayDecide(q) {
 		return fail(403, "Installation in the owner-managed browser store requires Fleet owner consent")
 	}
-	if jsonGiven(personal.RuleWatch) && (!designChoiceAuthority(q) || !answersInPerson(q)) {
+	if jsonGiven(personal.RuleWatch) && !personal.mayDecide(q) {
 		return fail(403, "A person with Fleet owner authority accepts or reverts a change of the PostgreSQL test rule, not an agent")
 	}
 	if jsonGiven(data["designOffer"]) && !designChoiceAuthority(q) {

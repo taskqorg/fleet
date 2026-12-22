@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"net/url"
 	"slices"
 	"strconv"
@@ -17,21 +16,70 @@ import (
 // time. Confirm a competing head with a new uncached read that begins after
 // both observations were visible to this transaction.
 type recoveryHeadBinding struct {
-	Project, Task, Provider, Host, Repo, Branch, Base, Head, ProofHash, Connection string
-	Number                                                                         int64
-	Stage                                                                          contract.DeliveryStage
-	ObservedAt                                                                     time.Time
+	Project, Task, Provider, Host, Repo, Branch, Base, Head, Failed, ProofHash, Connection string
+	Number                                                                                 int64
+	Stage                                                                                  contract.DeliveryStage
+	ObservedAt                                                                             time.Time
 }
 type recoveryHeadResult struct {
 	Binding   recoveryHeadBinding
 	Started   time.Time
-	Matches   bool
+	Outcome   recoveryHeadOutcome
 	UsedTools []string
 }
 
-func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult, old deliveryMergedPR, now time.Time) (recoveryHeadBinding, bool, error) {
+// recoveryHeadOutcome is what the forge says about an older failed head of the same change.
+type recoveryHeadOutcome string
+
+const (
+	recoveryHeadUnread     recoveryHeadOutcome = ""            // no usable answer
+	recoveryHeadDeferred   recoveryHeadOutcome = "deferred"    // the forge read can succeed on the next pass
+	recoveryHeadSuperseded recoveryHeadOutcome = "superseded"  // the change merged, or its head moved on without a failure
+	recoveryHeadBlocked    recoveryHeadOutcome = "blocked"     // the newer head has its own failure, needs a rebase or is closed
+	recoveryHeadStillOld   recoveryHeadOutcome = "still-older" // the failed head is the live head
+)
+
+// changeObservation is one observation of a published change.
+type changeObservation struct {
+	head  string
+	stage contract.DeliveryStage
+	open  bool
+	at    time.Time
+}
+
+func deliveryLanded(stage contract.DeliveryStage) bool {
+	switch stage {
+	case contract.DeliveryStageMerged, contract.DeliveryStageReleasing, contract.DeliveryStageInstalling, contract.DeliveryStageInstalled:
+		return true
+	}
+	return false
+}
+
+// supersedesFailedHead is the one rule of the managed and the lifecycle recovery for a failure of an older head. A
+// change merges once, so a merge ends every failure recorded before it. Another open head seen after the failure
+// replaces it; its own failure is judged by its own observation.
+func (o changeObservation) supersedesFailedHead(failed string, seen time.Time) bool {
+	return deliveryLanded(o.stage) || o.open && validCommitSHA(o.head) && o.head != failed && o.at.After(seen)
+}
+
+// publishedHeadSupersedes: whether a publishing record of the change, newer than the forge read, supersedes its head.
+func publishedHeadSupersedes(target deliveryRecoveryTarget, head string, readAt time.Time) bool {
+	pubMu.Lock()
+	defer pubMu.Unlock()
+	rec, ok := pubRecords[publishingRecordKey(deref(target.worker.ProjectID), contract.PublishingRecord{
+		Provider: contract.PublishingProvider(target.ref.Provider), Host: target.ref.Host, Repo: target.ref.Slug,
+		Number: workerNumber(target.worker.Number),
+	})]
+	return ok && deref(rec.Branch) == target.worker.Branch && changeObservation{
+		head: deref(rec.HeadSha), stage: contract.DeliveryStage(rec.Stage),
+		open: strings.EqualFold(deref(rec.State), "open"), at: rec.observedAt,
+	}.supersedesFailedHead(head, readAt)
+}
+
+// recoveryPendingCandidate finds a newer observation of the failed change. A merge is final; every other candidate
+// needs confirmRecoveryHead. An open head without CI activity counts only when idle is set.
+func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult, old deliveryMergedPR, idle bool) (recoveryHeadBinding, bool, error) {
 	var none recoveryHeadBinding
-	_ = now
 	project := deref(t.ProjectID)
 	if project == "" || deref(proof.ProjectID) != project || !deliveryRepositoryAllowed(deliveryPolicyForProject(q, project), old) {
 		return none, false, nil
@@ -46,6 +94,19 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 	}
 	if provider == "github" && ref.Hostname() != "github.com" {
 		return none, false, nil
+	}
+	current, err := taskRecoveryDeliveryChange(q, t, proof, old)
+	if err != nil {
+		return none, false, err
+	}
+	if current.retainedSuccessor != nil {
+		current = *current.retainedSuccessor
+	}
+	sameChange := current.repoKey == (deliveryBlocker{Provider: provider, Host: ref.Hostname(), Repo: old.Repo}).repositoryKey() &&
+		current.number == old.Number && current.branch == old.Branch
+	if sameChange && deliveryLanded(current.stage) {
+		return recoveryHeadBinding{Project: project, Task: t.ID, Provider: provider, Host: ref.Hostname(), Repo: old.Repo,
+			Number: old.Number, Branch: old.Branch, Head: current.head, Stage: current.stage, ObservedAt: current.observedAt}, true, nil
 	}
 	pubMu.Lock()
 	rows := make([]cachedPublishingRecord, 0, len(pubRecords))
@@ -69,23 +130,18 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 		}
 	}
 	if picked == nil {
-		current, err := taskRecoveryDeliveryChange(q, t, proof, old)
-		if err != nil {
-			return none, false, err
-		}
-		if current.retainedSuccessor != nil {
-			current = *current.retainedSuccessor
-		}
-		expected := deliveryBlocker{Provider: provider, Host: ref.Hostname(), Repo: old.Repo}.repositoryKey()
-		if current.repoKey != expected || current.number != old.Number || current.branch != old.Branch || !validCommitSHA(current.head) || current.head == old.HeadSHA || !deliveryHeadInFlight(current.stage) {
+		if !sameChange || !validCommitSHA(current.head) || current.head == old.HeadSHA ||
+			!deliveryHeadInFlight(current.stage) && (!idle || current.stage != contract.DeliveryStagePrOpen) {
 			return none, false, nil
 		}
 		rec := cachedPublishingRecord{PublishingRecord: contract.PublishingRecord{ProjectId: project, Provider: contract.PublishingProvider(provider), Host: ref.Hostname(), Repo: old.Repo, Number: old.Number, Branch: ptr(old.Branch), BaseBranch: ptr(current.base), HeadSha: ptr(current.head), Stage: string(current.stage), State: ptr("open")}, observedAt: current.observedAt}
 		picked = &rec
 	}
+	// Without a way to ask the forge, only observed CI activity casts doubt on the failure.
+	unverified := deliveryHeadInFlight(contract.DeliveryStage(picked.Stage))
 	owner, _, ok := strings.Cut(old.Repo, "/")
 	if !ok {
-		return none, true, nil
+		return none, unverified, nil
 	}
 	var name string
 	var conn *apiConnection
@@ -104,7 +160,7 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 		configured := repos[index].Connection
 		name, conn, keyed, err = gitlabConnectionOf(q, ref.Hostname(), owner, configured)
 		if err == nil && configured != "" && name != configured {
-			return none, true, nil
+			return none, unverified, nil
 		}
 	}
 	if err != nil {
@@ -116,7 +172,7 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 	}
 	system := "coordinator"
 	if !keyed || conn == nil || !runConnectionAllowed(q, *conn, mintRun{ProjectID: &project, Step: true, SystemActor: &system}) {
-		return none, true, nil
+		return none, unverified, nil
 	}
 	// Internal coordinator methods are granted through their declared public
 	// prerequisite. Use the same check again after the provider read.
@@ -125,12 +181,12 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 		return none, false, err
 	}
 	if !granted {
-		return none, true, nil
+		return none, unverified, nil
 	}
 	r := picked.PublishingRecord
 	base := deref(r.BaseBranch)
 	if base == "" {
-		return none, true, nil
+		return none, unverified, nil
 	}
 	if src := deref(r.SourceExecutionId); src != "" {
 		found, err := sourceTasks(q, []string{src})
@@ -156,7 +212,7 @@ func recoveryPendingCandidate(q *Request, t db.Task, proof db.TaskDeliveryResult
 	if !retired.IsZero() {
 		return none, false, nil
 	}
-	return recoveryHeadBinding{Project: project, Task: t.ID, Provider: provider, Host: ref.Hostname(), Repo: old.Repo, Number: old.Number, Branch: old.Branch, Base: base, Head: deref(r.HeadSha), Stage: contract.DeliveryStage(r.Stage), ObservedAt: picked.observedAt, Connection: name, ProofHash: sha256Text(string(proof.Proof) + "\x00" + proof.VerificationKey)}, true, nil
+	return recoveryHeadBinding{Project: project, Task: t.ID, Provider: provider, Host: ref.Hostname(), Repo: old.Repo, Number: old.Number, Branch: old.Branch, Base: base, Head: deref(r.HeadSha), Failed: old.HeadSHA, Stage: contract.DeliveryStage(r.Stage), ObservedAt: picked.observedAt, Connection: name, ProofHash: sha256Text(string(proof.Proof) + "\x00" + proof.VerificationKey)}, true, nil
 }
 
 func confirmRecoveryHead(ctx context.Context, app *App, b recoveryHeadBinding) recoveryHeadResult {
@@ -172,54 +228,45 @@ func confirmRecoveryHead(ctx context.Context, app *App, b recoveryHeadBinding) r
 	}
 	number := strconv.FormatInt(b.Number, 10)
 	target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: b.Provider, Host: b.Host, Slug: b.Repo}, worker: db.DeliveryCIWorkersRow{Number: number, Branch: b.Branch, Head: b.Head, BaseBranch: b.Base, ProjectID: &b.Project, TaskID: &b.Task}}
-	var observation deliveryRecoveryObservation
-	var err error
-	switch b.Provider {
-	case "github":
-		read := func(c context.Context, tool string, args map[string]string) ([]byte, error) {
-			out.UsedTools = append(out.UsedTools, tool)
+	read := func(c context.Context, tool string, args map[string]string) ([]byte, error) {
+		out.UsedTools = append(out.UsedTools, tool)
+		if b.Provider == "github" {
 			args["owner"], args["repo"] = owner, repo
 			return readGitHubKeyed(c, app, b.Project, tool, args, 0)
 		}
-		observation, err = observeGitHubRecovery(ctx, target, read)
-		if err != nil || observation.head != b.Head || observation.closed || observation.merged || observation.draft || observation.rebase || observation.check != "" || len(observation.cancelledChecks) > 0 || (!observation.running && !observation.queued) {
-			return out
-		}
-		raw, e := read(ctx, "pull_get", map[string]string{"number": number})
-		var pr ghPull
-		out.Matches = e == nil && json.Unmarshal(raw, &pr) == nil && pr.Number == b.Number && pr.State == "open" && pr.Head.SHA == b.Head && pr.Head.Ref == b.Branch && pr.Base.Ref == b.Base && strings.EqualFold(pr.Head.Repo.FullName, b.Repo) && strings.EqualFold(pr.Base.Repo.FullName, b.Repo)
-	case "gitlab":
-		read := func(c context.Context, tool string, args map[string]string) ([]byte, error) {
-			out.UsedTools = append(out.UsedTools, tool)
-			args["project_id"] = url.PathEscape(b.Repo)
-			return readForgeGateway(c, app, b.Provider, b.Connection, b.Project, tool, args)
-		}
-		observation, err = observeGitLabRecovery(ctx, target, read)
-		if err != nil || observation.head != b.Head || observation.closed || observation.merged || observation.draft || observation.rebase || observation.check != "" || (!observation.running && !observation.queued) {
-			return out
-		}
-		raw, e := read(ctx, "delivery_mr", map[string]string{"mr_iid": number})
-		var mr glMR
-		out.Matches = e == nil && json.Unmarshal(raw, &mr) == nil && gitLabRecoveryHeadMatches(b, mr)
+		args["project_id"] = url.PathEscape(b.Repo)
+		return readForgeGateway(c, app, b.Provider, b.Connection, b.Project, tool, args)
+	}
+	observation, err := observeDeliveryRecovery(ctx, target, nil, read)
+	switch {
+	case isDeferredDeliveryReadError(err) || isTransientForgeReadError(err):
+		out.Outcome = recoveryHeadDeferred
+	case err == nil:
+		out.Outcome = observation.recoveryOutcome(b.Failed, out.Started)
 	}
 	return out
 }
 
-func gitLabRecoveryHeadMatches(b recoveryHeadBinding, mr glMR) bool {
-	ref, err := url.Parse(mr.WebURL)
-	if err != nil || ref.Scheme != "https" || ref.User != nil || !strings.EqualFold(ref.Host, b.Host) ||
-		ref.Path != "/"+b.Repo+"/-/merge_requests/"+strconv.FormatInt(b.Number, 10) ||
-		mr.IID != b.Number || mr.State != "opened" || mr.Draft || mr.WorkInProgress || mr.HasConflicts ||
-		mr.SourceProjectID <= 0 || mr.SourceProjectID != mr.TargetProjectID ||
-		mr.SHA != b.Head || mr.SourceBranch != b.Branch || mr.TargetBranch != b.Base {
-		return false
+// recoveryOutcome classifies a live forge observation, begun at started, against an older failed head. Uncached reads
+// leave readAt empty, so the start of the read is its time.
+func (o deliveryRecoveryObservation) recoveryOutcome(failed string, started time.Time) recoveryHeadOutcome {
+	stage := contract.DeliveryStagePrOpen
+	if o.merged {
+		stage = contract.DeliveryStageMerged
 	}
-	pipeline := mr.HeadPipeline
-	if pipeline == nil || pipeline.ID <= 0 || pipeline.SHA != b.Head {
-		return false
+	switch live := (changeObservation{head: o.head, stage: stage, open: !o.closed, at: started}); {
+	case o.head == "":
+		return recoveryHeadUnread
+	case o.closed && !o.merged:
+		return recoveryHeadBlocked
+	case !live.supersedesFailedHead(failed, time.Time{}):
+		return recoveryHeadStillOld
+	case o.merged:
+		return recoveryHeadSuperseded
+	case o.check != "" || len(o.cancelledChecks) > 0 || o.base.Class == baseStateConflict || o.rebase && !o.draft:
+		return recoveryHeadBlocked
 	}
-	return gitLabRecoveryPipelineInFlight(pipeline.Status) ||
-		pipeline.Status == "success" && mr.MergeWhenPipelineSucceeds && mr.DetailedMergeStatus == "mergeable"
+	return recoveryHeadSuperseded
 }
 
 func recoveryObservationToolsGranted(q *Request, b recoveryHeadBinding, tools []string) (bool, error) {
