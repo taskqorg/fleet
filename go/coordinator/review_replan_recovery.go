@@ -347,6 +347,9 @@ func reopenedReplanReady(q *Request, p db.Problem, t db.Task) (db.Problem, revie
 	if t.State != db.TaskStateWaiting || deref(t.WaitReason) == awaitingReviewReplan || t.HeldBy != nil {
 		return db.Problem{}, reviewReplan{}, fail(409, "The task is not waiting outside its review replan")
 	}
+	if taskStopped(t) {
+		return db.Problem{}, reviewReplan{}, errOutsideTaskTurn
+	}
 	rp, r, ok, err := reopenedReplan(q, t)
 	if err != nil {
 		return db.Problem{}, reviewReplan{}, err

@@ -877,7 +877,11 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "task closed", time.Time{}, nil
 	}
 	if scheduledAhead(t, now) {
-		return "scheduled", *t.NotBefore, nil
+		due, err := stopTaskMerges(q, t, now)
+		if due.IsZero() || t.NotBefore.Before(due) {
+			due = *t.NotBefore
+		}
+		return "scheduled", due, err
 	}
 	if err := withdrawUnsupportedAcceptanceOffers(q, t.ID); err != nil {
 		return "", time.Time{}, err

@@ -147,6 +147,12 @@ func stopTaskMerges(q *Request, t db.Task, now time.Time) (time.Time, error) {
 			continue
 		}
 		seen[key] = true
+		if owner, err := q.db().PublishedChangeTask(q.ctx(), db.PublishedChangeTaskParams{
+			ProjectID: project, Target: "publishing:" + r.Repo, Number: strconv.FormatInt(r.Number, 10)}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return due, err
+		} else if owner != "" && owner != t.ID {
+			continue // another task delivers this change now
+		}
 		stop, err := q.db().ChangeMergeStop(q.ctx(), db.ChangeMergeStopParams{
 			TaskTarget: "task:" + t.ID, ProjectID: project, Target: "publishing:" + r.Repo, Number: strconv.FormatInt(r.Number, 10)})
 		if err != nil {

@@ -595,7 +595,7 @@ func recordReviewConvergenceRefusal(ctx context.Context, a *App, ref *reviewConv
 		if err != nil {
 			return err
 		}
-		if currentRef == nil || !openTask[string(t.State)] || t.State == db.TaskStatePaused {
+		if currentRef == nil || !openTask[string(t.State)] || taskStopped(t) {
 			return audit(wq, "task:"+ref.TaskID, "review-not-converging", nil, reviewConvergenceAudit{
 				Path:               ref.Path,
 				FailCount:          ref.FailCount,

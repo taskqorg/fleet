@@ -112,12 +112,13 @@ SELECT e.host_id::text AS host_id, e.id, e.state::text AS state, e.started_at, e
 
 -- name: HostStartRefusalWaits :many
 -- The recorded per-host placement refusals of every agent run that waits for a host (preparing, none assigned), under row-level security:
--- hosts_list derives from it which hosts refuse every start. A paused or held task's run is not dispatched: its last
+-- hosts_list derives from it which hosts refuse every start. A stopped task's run (paused, held, finishing outside Fleet) is not dispatched: its last
 -- refusals are stale and it is no stall in work_stalls_view, so it neither marks nor clears a host.
 SELECT coalesce(e.data->'dispatchHostRefusals','{}'::jsonb)::jsonb AS refusals
 FROM execution e
 WHERE e.kind='agent_run' AND e.state='preparing' AND e.host_id IS NULL AND e.tombstoned_at IS NULL AND task_primary_attempt(e)
-  AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=e.task_id AND (t.state='paused' OR t.held_by IS NOT NULL));
+  AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=e.task_id AND (t.state='paused' OR t.held_by IS NOT NULL
+   OR coalesce(t.wait_reason,'') LIKE 'finishing outside Fleet%'));
 
 -- name: PendingCommandsByHost :many
 SELECT host_id::text AS host_id, count(*)::int AS n FROM command WHERE status='pending' AND host_id IS NOT NULL GROUP BY 1;

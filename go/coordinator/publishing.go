@@ -1893,7 +1893,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			decision = "merge_resume"
 		}
 	}
-	if !p.taskStop && q.agent == "" && q.person != nil && contract.DeclaresNoMergeQueue(projectID, chosenRef, defBranch) {
+	if q.agent == "" && q.person != nil && contract.DeclaresNoMergeQueue(projectID, chosenRef, defBranch) {
 		switch p.action {
 		case "cancel_merge_request":
 			if payload.Number != nil || branch != "" {
@@ -1928,7 +1928,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		return projectID, targetHost, cmdID, err
 	}
 	cmdID, err = queuePublishingCommand(q, targetHost, payload)
-	if err == nil && decision != "" {
+	if err == nil && decision != "" && !p.taskStop {
 		scope := struct {
 			Branch    *string `json:"branch,omitempty"`
 			Number    *int64  `json:"number,omitempty"`
