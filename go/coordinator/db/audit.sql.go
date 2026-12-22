@@ -48,7 +48,7 @@ func (q *Queries) AuditAppPackResult(ctx context.Context, commandID string) ([]b
 const auditBranchHeadPublished = `-- name: AuditBranchHeadPublished :one
 SELECT EXISTS (
  SELECT 1 FROM audit_log
- WHERE project_id = $1::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'republish_draft')
+ WHERE project_id = $1::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft')
    AND value->>'error' IS NULL AND value->>'branch' = $2::text AND value->>'headSha' = $3::text
 )
 `
@@ -378,7 +378,7 @@ func (q *Queries) AuditInsert(ctx context.Context, arg AuditInsertParams) error 
 }
 
 const auditLaterPublishingRecords = `-- name: AuditLaterPublishingRecords :many
-SELECT field, value, at FROM audit_log
+SELECT value, at FROM audit_log
 WHERE project_id = $1::text AND publishing_target = lower($2::text)
  AND publishing_number = ($3::bigint)::text AND at >= $4::timestamptz
  AND field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review', 'cancel_merge_request', 'close_pr')
@@ -398,7 +398,6 @@ type AuditLaterPublishingRecordsParams struct {
 }
 
 type AuditLaterPublishingRecordsRow struct {
-	Field string
 	Value []byte
 	At    time.Time
 }
@@ -421,7 +420,7 @@ func (q *Queries) AuditLaterPublishingRecords(ctx context.Context, arg AuditLate
 	var items []AuditLaterPublishingRecordsRow
 	for rows.Next() {
 		var i AuditLaterPublishingRecordsRow
-		if err := rows.Scan(&i.Field, &i.Value, &i.At); err != nil {
+		if err := rows.Scan(&i.Value, &i.At); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -766,7 +765,7 @@ SELECT EXISTS (
  CROSS JOIN LATERAL (
   SELECT a.value FROM audit_log a
   WHERE a.publishing_receipt_source_key = md5(source.id) AND a.project_id = source.project_id
-    AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft', 'republish_draft')
+    AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft')
    AND (NOT $1::boolean OR a.target = 'publishing:' || $2::text)
   OFFSET 0
  ) receipt

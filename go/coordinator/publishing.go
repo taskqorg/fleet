@@ -1189,21 +1189,17 @@ func publishingReceiptSupersededInHistory(q *Request, rec contract.PublishingRec
 	return false, nil
 }
 
-// newestLaterObservation picks the newest record that observed the change after since. A record without a source time,
-// or with one after its own commit (a host clock ahead of ours), cannot establish order.
-func newestLaterObservation(since time.Time, rows []db.AuditLaterPublishingRecordsRow) *db.AuditLaterPublishingRecordsRow {
-	var newest *db.AuditLaterPublishingRecordsRow
-	latest := since
-	for i, row := range rows {
+// publishingReceiptOvertaken: whether a later observation of the change is already on record. A record without a source
+// time, or with one after its own commit (a host clock ahead of ours), cannot establish order.
+func publishingReceiptOvertaken(since time.Time, rows []db.AuditLaterPublishingRecordsRow) bool {
+	return slices.ContainsFunc(rows, func(row db.AuditLaterPublishingRecordsRow) bool {
 		var r contract.PublishingHostRecord
 		if json.Unmarshal(row.Value, &r) != nil {
-			continue
+			return false
 		}
-		if observed := publishingObservationTime(r.Result); observed.After(latest) && !observed.After(row.At) {
-			newest, latest = &rows[i], observed
-		}
-	}
-	return newest
+		observed := publishingObservationTime(r.Result)
+		return observed.After(since) && !observed.After(row.At)
+	})
 }
 
 func laterPublishingRecords(q *Request, rec contract.PublishingRecord, value []byte, since time.Time) ([]db.AuditLaterPublishingRecordsRow, error) {
@@ -1383,7 +1379,6 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		// Only the identical record for the same publishing command is idempotent.
 		// A native publish_draft receipt travels under the agent's start command, so the command kind does not decide.
 		superseded := false
-		var restated *db.AuditLaterPublishingRecordsRow
 		if cmdID != "" && action == "publish_draft" {
 			value := auditValue(b)
 			committed, err := wq.db().AuditPublishingReceiptAt(wq.ctx(), db.AuditPublishingReceiptAtParams{
@@ -1441,10 +1436,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 					if err != nil {
 						return err
 					}
-					// Cancellations and closures have their own readers; the rest state the change.
-					restated = newestLaterObservation(observationTime, slices.DeleteFunc(later, func(r db.AuditLaterPublishingRecordsRow) bool {
-						return r.Field == "cancel_merge_request" || r.Field == projectpublisher.ClosePR
-					}))
+					superseded = publishingReceiptOvertaken(observationTime, later)
 				}
 			}
 			if committed.Valid {
@@ -1508,7 +1500,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 					if err != nil {
 						return err
 					}
-					superseded = newestLaterObservation(observationTime, later) != nil
+					superseded = publishingReceiptOvertaken(observationTime, later)
 				}
 			}
 			if receipt.Committed {
@@ -1538,17 +1530,6 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 			Holder:    wq.host.Holder,
 		}); err != nil {
 			return err
-		}
-		if restated != nil {
-			// The late receipt stays the proof of who published the head. State readers take the newest row, so the
-			// newer observation goes after it again.
-			if err := audit(wq, "publishing:"+b.Repo, restated.Field, nil, json.RawMessage(restated.Value), auditExtra{
-				ProjectID: b.ProjectId,
-				Holder:    wq.host.Holder,
-				Reason:    "Newest observation, written again after a late publish_draft receipt",
-			}); err != nil {
-				return err
-			}
 		}
 		if verifiedConvergenceClose {
 			if outcome == "completed" {
