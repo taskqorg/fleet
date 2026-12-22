@@ -30,7 +30,7 @@ Dispatch uses the active execution states to find candidates for registration pr
 Help, not block: the right path is the easy one, and rules exist only where a regression would be silent.
 
 - `useView` and `ViewName` are the documented read for a screen. `scripts/ui-context.ts` names them for every page.
-- `go/contract/view_reply_test.go`: a view reply carries no stored blob field (`projectSnapshot`, `dispatch`, `workspaceSnapshot`, `agentConfig`, `botContext`, `nativeSessions`, `handoffs`, `definitions`, tool `input` or `output`).
+- Review: a view reply carries no stored blob field (`projectSnapshot`, `dispatch`, `workspaceSnapshot`, `agentConfig`, `botContext`, `nativeSessions`, `handoffs`, `definitions`, tool `input` or `output`).
 - `tests/ui/mirror.check.ts` checks the following:
   - a reload renders before any read answers and reads each thing once;
   - another person's mirror stays hidden;

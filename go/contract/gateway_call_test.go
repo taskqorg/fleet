@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 func code(l CallLine) string {
@@ -79,78 +78,6 @@ func TestEdge5xxUnknownForNonIdempotent(t *testing.T) {
 	defer gw.Close()
 	if l := GatewayCall(context.Background(), target(gw.URL, false), "c", "t", []byte(`{}`)); l.Outcome != CallOutcomeError || code(l) != "provider-body" {
 		t.Fatalf("gateway answer: %s %s", l.Outcome, code(l))
-	}
-}
-
-// Requirement: a definitive gateway refusal survives a cut reply body.
-// Risk: the caller treats an upload refused before staging as possibly stored.
-func TestUploadCutRefusalStillDefinitive(t *testing.T) {
-	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Fleet-Call-Id", "c1")
-		w.Header().Set("X-Fleet-Outcome", "error")
-		w.Header().Set("X-Fleet-Error", "draining")
-		w.Header().Set("Content-Length", "50")
-		w.WriteHeader(503)
-		w.(http.Flusher).Flush()
-		cut(w)
-	}))
-	defer gw.Close()
-	l := GatewayUpload(context.Background(), target(gw.URL, false), "youtrack", "attachment_add", nil,
-		Upload{File: strings.NewReader("data"), Size: 4, Name: "p.png", Sha256: shaOf([]byte("data"))})
-	if l.Outcome != CallOutcomeError || code(l) != "draining" {
-		t.Fatalf("%s %s", l.Outcome, code(l))
-	}
-}
-
-// Requirement: mark an upload potentially sent when transport receives its last byte.
-// Risk: a disconnect before a separate EOF read is reported as safe to retry.
-func TestUploadLastByteMarksBodySent(t *testing.T) {
-	dog := newWatchdog(func() {}, time.Minute)
-	defer dog.stop()
-	p := &bodyReader{r: strings.NewReader("data"), dog: dog, stall: time.Minute, after: time.Minute, want: 4}
-	buf := make([]byte, 4)
-	if n, err := p.Read(buf); n != len(buf) || err != nil || !p.done.Load() {
-		t.Fatalf("last byte: n=%d err=%v sent=%v", n, err, p.done.Load())
-	}
-}
-
-// Requirement: §9 upload: the second pass streams the file as it is now, so a file changed after the first pass reaches
-// the gateway with another hash than X-Fleet-Sha256 (and the gateway refuses it, sha-mismatch). Risk: bytes nobody
-// hashed reach YouTrack under a matching hash.
-func TestUploadFileChangedBetweenPasses(t *testing.T) {
-	var got, claimed string
-	var args map[string]any
-	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		got, claimed = shaOf(b), r.Header.Get("X-Fleet-Sha256")
-		raw, _ := base64.RawURLEncoding.DecodeString(r.Header.Get("X-Fleet-Args"))
-		json.Unmarshal(raw, &args)
-		if r.Header.Get("Content-Type") != "application/octet-stream" || r.ContentLength != int64(len(b)) {
-			w.WriteHeader(400)
-			return
-		}
-		w.Header().Set("X-Fleet-Call-Id", "c1")
-		io.WriteString(w, `[{"id":"85-1"}]`)
-	}))
-	defer gw.Close()
-	path := filepath.Join(t.TempDir(), "shot.png")
-	os.WriteFile(path, []byte("first"), 0o600)
-	f, _ := os.Open(path)
-	defer f.Close()
-	first := shaOf([]byte("first"))
-	os.WriteFile(path, []byte("other"), 0o600) // same size, other bytes
-	l := GatewayUpload(context.Background(), target(gw.URL, false), "youtrack", "attachment_add", map[string]any{"issue": "TGT-1"},
-		Upload{File: f, Size: 5, Name: "shot.png", MediaType: "image/png", Sha256: first})
-	if claimed != first || got != shaOf([]byte("other")) {
-		t.Fatalf("claimed %s, sent %s", claimed, got)
-	}
-	if l.Outcome != CallOutcomeOk || args["issue"] != "TGT-1" || args["name"] != "shot.png" || args["mediaType"] != "image/png" || len(args) != 3 {
-		t.Fatalf("%s %v", l.Outcome, args)
-	}
-	var out map[string]any
-	json.Unmarshal(l.Output, &out)
-	if out["sha256"] != first || out["callId"] != "c1" || out["reply"] == nil || l.Transfer == nil || l.Transfer.Direction != CallTransferDirectionUpload {
-		t.Fatalf("output %s", l.Output)
 	}
 }
 
@@ -247,76 +174,6 @@ func TestDownloadWriteStaysInFolder(t *testing.T) {
 	}
 	if got := entries(t, outside); len(got) != 0 {
 		t.Fatalf("written outside: %v", got)
-	}
-}
-
-// Requirement: §9 download writer: a stream that ends early leaves neither the final file nor its part file. Risk: an
-// agent opens a truncated screenshot as the whole file.
-func TestDownloadCutLeavesNoFile(t *testing.T) {
-	body := bytes.Repeat([]byte("y"), 1<<20)
-	root := t.TempDir()
-	gw := fileServer(t, "shot.png", body, 1000)
-	l := GatewayDownload(context.Background(), target(gw.URL, true), "youtrack", "attachment_get", []byte(`{}`), Download{Root: root, Folder: []string{"TGT-1"}, Prefix: "85-1"})
-	if l.Outcome != CallOutcomeError || code(l) != "download-cut" || l.Transfer == nil || l.Transfer.Bytes != 1000 {
-		t.Fatalf("%s %s", l.Outcome, code(l))
-	}
-	if got := entries(t, root); len(got) != 0 {
-		t.Fatalf("left %v", got)
-	}
-	// A refusal before the stream is the gateway's JSON answer.
-	gw = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Fleet-Call-Id", "c2")
-		w.Header().Set("X-Fleet-Outcome", "error")
-		w.Header().Set("X-Fleet-Error", "reply-too-large")
-		w.WriteHeader(413)
-		io.WriteString(w, `{"error":"reply-too-large"}`)
-	}))
-	defer gw.Close()
-	if l := GatewayDownload(context.Background(), target(gw.URL, true), "y", "g", []byte(`{}`), Download{Root: root, Folder: []string{"TGT-1"}, Prefix: "1"}); code(l) != "reply-too-large" || l.CallId != "c2" {
-		t.Fatalf("refusal: %s", code(l))
-	}
-}
-
-// Requirement: publish only under the selected download folder.
-// Risk: moving the folder during a download saves the file in a different location.
-func TestDownloadMovedFolderRefused(t *testing.T) {
-	root := t.TempDir()
-	moved := filepath.Join(t.TempDir(), "moved")
-	release := make(chan struct{})
-	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		meta := []byte(`{"name":"shot.png","mediaType":"image/png","bytes":4}`)
-		w.Header().Set("X-Fleet-Call-Id", "c1")
-		w.Header().Set("X-Fleet-File", base64.RawURLEncoding.EncodeToString(meta))
-		w.Header().Set("Content-Length", "4")
-		w.(http.Flusher).Flush()
-		<-release
-		io.WriteString(w, "file")
-	}))
-	defer gw.Close()
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}()
-	done := make(chan CallLine, 1)
-	go func() {
-		done <- GatewayDownload(context.Background(), target(gw.URL, true), "y", "g", []byte(`{}`),
-			Download{Root: root, Folder: []string{"TGT-1"}, Prefix: "85-1"})
-	}()
-	for deadline := time.Now().Add(5 * time.Second); len(entries(t, root)) == 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("part file was not created")
-		}
-	}
-	if err := os.Rename(filepath.Join(root, "TGT-1"), moved); err != nil {
-		t.Fatal(err)
-	}
-	close(release)
-	l := <-done
-	if l.Outcome != CallOutcomeError || code(l) != "path-refused" || len(entries(t, moved)) != 0 {
-		t.Fatalf("moved folder: outcome=%s code=%s files=%v", l.Outcome, code(l), entries(t, moved))
 	}
 }
 

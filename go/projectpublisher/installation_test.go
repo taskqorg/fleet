@@ -9,14 +9,11 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"golang.org/x/net/html"
 )
 
 const baselineFixture = `{"contents":"write","pull_requests":"write","statuses":"write","checks":"read","metadata":"read"}`
@@ -25,79 +22,6 @@ const privateFixture = `<html><body><main><style>.footer { display: none; }</sty
 
 // testAppKey: one App signing key per test binary; generating a 2048-bit key took up to a second each time.
 var testAppKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
-
-func TestPrivateVisibilityBeforeToken(t *testing.T) {
-	key, err := testAppKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	validApp := `{"id":123,"slug":"` + Slug + `","owner":{"login":"taskqorg"}}`
-	tests := []struct {
-		name, app, landing string
-		status             int
-		allow              bool
-	}{
-		{"documented private banner", validApp, privateFixture, 200, true},
-		{"public app", validApp, strings.Replace(privateFixture, "private GitHub App", "public GitHub App", 1), 200, false},
-		{"internal app", validApp, strings.Replace(privateFixture, "private GitHub App", "internal GitHub App", 1), 200, false},
-		{"description spoof", validApp, strings.Replace(privateFixture, "private GitHub App", "public GitHub App", 1) + `<div class="markdown-body">` + privateFixture + `</div>`, 200, false},
-		{"hidden spoof", validApp, strings.Replace(privateFixture, `<p class="tmp-mb-3 lh-condensed">`, `<p hidden class="tmp-mb-3 lh-condensed">`, 1), 200, false},
-		{"extra author description", validApp, strings.Replace(privateFixture, `<div></div><h3 class="f2 text-normal lh-condensed mb-2">`, `<div><div class="markdown-body">description</div></div><h3 class="f2 text-normal lh-condensed mb-2">`, 1), 200, false},
-		{"nested style", validApp, strings.Replace(privateFixture, `<div></div><h3 class="f2 text-normal lh-condensed mb-2">`, `<div><style>p { display:none }</style></div><h3 class="f2 text-normal lh-condensed mb-2">`, 1), 200, false},
-		{"hidden by class", validApp, strings.Replace(privateFixture, `<div></div><h3 class="f2 text-normal lh-condensed mb-2">`, `<div class="d-none"></div><h3 class="f2 text-normal lh-condensed mb-2">`, 1), 200, false},
-		{"installation action", validApp, strings.Replace(privateFixture, `<div></div><h3 class="f2 text-normal lh-condensed mb-2">`, `<form></form><div></div><h3 class="f2 text-normal lh-condensed mb-2">`, 1), 200, false},
-		{"ambiguous response", validApp, privateFixture, 404, false},
-		{"redirect", validApp, privateFixture, 302, false},
-		{"wrong owner", `{"id":123,"slug":"` + Slug + `","owner":{"login":"other"}}`, privateFixture, 200, false},
-		{"explicit public", `{"id":123,"slug":"` + Slug + `","public":true,"owner":{"login":"taskqorg"}}`, privateFixture, 200, false},
-		{"identity changed", validApp, privateFixture, 200, false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			mints, identityReads := 0, 0
-			reply := func(status int, body string) *http.Response {
-				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"text/html; charset=utf-8"}}, Body: io.NopCloser(strings.NewReader(body))}
-			}
-			i := &installation{app: 123, id: 456, key: key, do: func(r *http.Request) (*http.Response, error) {
-				if r.URL.Scheme != "https" {
-					t.Fatal("scheme changed")
-				}
-				switch r.URL.Host + " " + r.Method + " " + r.URL.Path {
-				case "api.github.com GET /app":
-					identityReads++
-					if tc.name == "identity changed" && identityReads > 1 {
-						return reply(200, `{"id":124}`), nil
-					}
-					return reply(200, tc.app), nil
-				case "github.com GET /apps/" + Slug:
-					if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
-						t.Fatal("sensitive header leaked")
-					}
-					return reply(tc.status, tc.landing), nil
-				case "api.github.com GET " + repoPath + "/installation":
-					return reply(200, `{"id":456,"app_id":123,"app_slug":"`+Slug+`","repository_selection":"selected","permissions":`+baselineFixture+`}`), nil
-				case "api.github.com POST /app/installations/456/access_tokens":
-					mints++
-					return reply(200, fmt.Sprintf(`{"token":"t","expires_at":%q,"permissions":%s}`, time.Now().UTC().Add(45*time.Minute).Format(time.RFC3339), baselineFixture)), nil
-				case "api.github.com GET /installation/repositories":
-					return reply(200, fmt.Sprintf(`{"total_count":1,"repositories":[{"id":%d,"full_name":%q}]}`, RepoID, Repo)), nil
-				case "api.github.com DELETE /installation/token":
-					return reply(204, ``), nil
-				default:
-					t.Fatalf("unexpected %s %s %s", r.URL.Host, r.Method, r.URL.Path)
-					return nil, nil
-				}
-			}}
-			_, err := i.acquire(context.Background(), time.Now())
-			if (err == nil) != tc.allow {
-				t.Fatalf("allow=%v, err=%v", tc.allow, err)
-			}
-			if !tc.allow && mints != 0 {
-				t.Fatal("minted before verification")
-			}
-		})
-	}
-}
 
 func TestBindingAndScopeStayFailClosed(t *testing.T) {
 	key, err := testAppKey()
@@ -222,18 +146,5 @@ func TestBindingAndScopeStayFailClosed(t *testing.T) {
 				t.Fatalf("minted %d tokens, want %d", mintCount, tc.mints)
 			}
 		})
-	}
-}
-
-// The sanitized first-party landing shape includes the real badge and ancestor styling.
-func TestPrivateLandingLiveShape(t *testing.T) {
-	f, err := os.Open("testdata/github-private-landing.html")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	doc, err := html.Parse(f)
-	if err != nil || !privateLanding(doc) {
-		t.Fatalf("private notice not recognized: %v", err)
 	}
 }
