@@ -231,18 +231,20 @@ func designCountGoTests(t *testing.T) int {
 }
 
 // designUITestCall: a node:test case in a tests/ui test file (test( or it( at the start of a statement or line); a case
-// built in a loop counts once. designPyTestDef: a Python test function.
+// built in a loop counts once. designPyTestDef: a Python test function. designSmokeStep: a step of the smoke tests/trial/run.ts.
 var (
 	designUITestCall = regexp.MustCompile(`(?m)(?:^|[\s;)\]}])(?:test|it)\(`)
 	designPyTestDef  = regexp.MustCompile(`(?m)^\s*def test_`)
+	designSmokeStep  = regexp.MustCompile(`(?m)^\s*await step\(`)
 )
 
 // designCountUITests: the test cases of tests/ui/*.test.ts, *.test.mjs, *.test.py (scripts/check.sh app) and of the
-// smoke tests/trial/*.test.ts (scripts/check.sh go-build), counted in their source, and one per tests/ui/*.check.ts.
+// smoke (tests/trial/*.test.ts and each step of tests/trial/run.ts, scripts/check.sh smoke), counted in their source, and
+// one per tests/ui/*.check.ts.
 func designCountUITests(t *testing.T) int {
 	t.Helper()
 	n := 0
-	for _, glob := range []string{"ui/*.test.ts", "ui/*.test.mjs", "ui/*.test.py", "trial/*.test.ts", "ui/*.check.ts"} {
+	for _, glob := range []string{"ui/*.test.ts", "ui/*.test.mjs", "ui/*.test.py", "trial/*.test.ts", "trial/run.ts", "ui/*.check.ts"} {
 		paths, err := filepath.Glob(filepath.Join("..", "..", "tests", glob))
 		if err != nil {
 			t.Fatal(err)
@@ -259,6 +261,9 @@ func designCountUITests(t *testing.T) int {
 			}
 			if strings.HasSuffix(p, ".py") {
 				re = designPyTestDef
+			}
+			if filepath.Base(p) == "run.ts" {
+				re = designSmokeStep
 			}
 			n += len(re.FindAllIndex(src, -1))
 		}
@@ -291,7 +296,7 @@ func designCheckTestLimits(t *testing.T, files []designFile) {
 	}{
 		"go-tests":         {designCountGoTests(t), "top-level Go test functions"},
 		"go-pg-test-files": {len(designPGTestFiles(files)), "go/coordinator test files that reach the test PostgreSQL (" + strings.Join(designPGSeeds, ", ") + ")"},
-		"ui-tests":         {designCountUITests(t), "test cases in tests/ui/*.test.ts, *.test.mjs, *.test.py and tests/trial/*.test.ts, and tests/ui/*.check.ts files"},
+		"ui-tests":         {designCountUITests(t), "test cases in tests/ui/*.test.ts, *.test.mjs, *.test.py and tests/trial/*.test.ts, steps of tests/trial/run.ts, and tests/ui/*.check.ts files"},
 	}
 	for kind, c := range counts {
 		limit, ok := limits[kind]

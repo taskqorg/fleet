@@ -52,7 +52,7 @@ The coordinator was rewritten in Go in one pass (owner direction 2026-11-11: no 
 
 - Four areas worked in parallel in `go/coordinator`. Each area's files are named `<area>_*.go`. Routes register from `init()` through `registry.go`: `route`, `longRoute` (no surrounding transaction), `publicRoute` (before the credential check), `rawRoute` (its own credential check and body, for the Sentry tunnel and the Bugsink webhook), `operation` (`/api/ops/{name}`) and `onStart` (background tickers).
 - The seams were `packages/coordinator/db/schema.sql` and `contracts/*.schema.json`; both stayed unchanged.
-- The smoke `tests/trial/slice.test.ts` starts the binary through `tests/harness.ts` on a fresh database with the PDS18 roles and checks it over HTTP and SSE.
+- The smoke `tests/trial/run.ts` starts the binaries through `tests/harness.ts` on a fresh database with the PDS18 roles and checks them from outside.
 - The cutover deleted `packages/coordinator` (except `db/schema.sql`), PGlite, `pg`, Fastify, the esbuild server bundle and `tests/coordinator`. The release is the Go binaries plus `dist/app`.
 
 Not built: delivery (`delivery_create`, `delivery_generate`, `delivery_step`, `delivery_get`, `delivery_history`, `session_deliver` and the delivery worker). The TypeScript coordinator never completed a delivery: no executor handled `delivery-step` commands, and nothing launched the worker. It was meant to do the following:

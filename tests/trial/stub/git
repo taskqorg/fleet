@@ -1,0 +1,12 @@
+#!/bin/sh
+# git, with https://github.com served from the bare repository beside this folder. Only commands that talk to a remote
+# get the rewrite: the executor refuses to publish from a checkout whose configuration rewrites URLs.
+here=$(dirname "$0")
+for a in "$@"; do
+  case "$a" in
+    push|fetch|ls-remote|clone)
+      [ "$a" = push ] && echo "$*" >> "$here/push.log"
+      exec "$(cat "$here/real-git")" -c "url.$here/../remote.git.insteadOf=https://github.com/trial/example.git" "$@" ;;
+  esac
+done
+exec "$(cat "$here/real-git")" "$@"

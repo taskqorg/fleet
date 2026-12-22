@@ -1,44 +1,322 @@
-// Trial slice runner (docs/designs/fleet-stack-trial.md#trial-slice-l1). One command: a fresh Postgres database for this worktree
-// on one local server, the coordinator under test started against it, the outside tests, teardown. Node standard library
-// and the PostgreSQL client programs only.
+// The smoke: the real coordinator, executor and gateway once through the paths whose failure costs most
+// (tests/README.md). One fresh database on the machine's test PostgreSQL, a stub harness and a stub forge (world.ts); the
+// steps run in order, share their data, and the first failure ends the run.
 //
-//   node tests/trial/run.ts      the Go coordinator (go/bin/fleet-coordinator; FLEET_TRIAL_SERVER for another command)
+//   node tests/trial/run.ts      needs go/bin/fleet-{coordinator,executor,gateway}, the app bundle (pnpm run app:bundle)
+//                                and Playwright's Chromium (S9)
 //
-// Environment (all optional):
-//   FLEET_TRIAL_SERVER   shell command that starts the coordinator; default go/bin/fleet-coordinator (tests/harness.ts).
-//   FLEET_TEST_PGDATA    data directory of the machine's one test server, shared with the Go tests; default
-//                        ~/.cache/fleet-test/pg. Created with initdb (trust authentication, Unix socket only) and started on
-//                        first use; left running for other worktrees. FLEET_TRIAL_PGDATA, the older name, overrides it.
-//   FLEET_TEST_PGPORT    its port number on the socket; default 54339 (FLEET_TRIAL_PGPORT overrides it).
-//   FLEET_TRIAL_TESTS    test files; default tests/trial/*.test.ts.
-//   FLEET_TRIAL_NAME     database name suffix (startCoordinator name); default none, one database per checkout.
-// Prints one line `trial-run setup_ms=… tests_ms=… teardown_ms=… total_ms=… server_peak_rss_kb=… result=pass|fail`;
-// server_peak_rss_kb is the largest summed resident size of the server's process group, sampled every 100 ms.
-import {execFileSync, spawn} from 'node:child_process';
-import {readdirSync} from 'node:fs';
+// Environment (all optional): FLEET_TRIAL_SERVER, FLEET_TEST_PGDATA and FLEET_TEST_PGPORT as in tests/harness.ts;
+// FLEET_TRIAL_NAME, a database of its own when several runs share one checkout; FLEET_TRIAL_VERBOSE=1 shows the
+// executor's log.
+// Prints the time of each step and one line `trial-run setup_ms=… tests_ms=… teardown_ms=… total_ms=… result=pass|fail`.
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {root, startCoordinator} from '../harness.ts';
+import {hostCommand, lit} from '../harness.ts';
+import {readGrant} from './grant.ts';
+import {reads} from './reads.ts';
+import {HOST, MEMBER, OWNER, REPO, startWorld} from './world.ts';
 
 const t0 = performance.now();
-const sh = (cmd: string, args: string[]) => execFileSync(cmd, args, {encoding: 'utf8'});
-// FLEET_TRIAL_NAME: a database of its own when several runs share one checkout.
-const c = await startCoordinator({name: process.env.FLEET_TRIAL_NAME || undefined});
-const {base, secret} = c, server = {pid: c.pid};
-
+const w = await startWorld();
+const {c, op, ask, until} = w;
 const t1 = performance.now();
-let peakRss = 0;
-const rss = () => { try { const sum = sh('ps', ['-A', '-o', 'pgid=,rss=']).split('\n').map(l => l.trim().split(/\s+/)).filter(([g]) => Number(g) === server.pid).reduce((a, [, r]) => a + Number(r), 0); peakRss = Math.max(peakRss, sum); } catch {} };
-rss(); const sampler = setInterval(rss, 100);
+let failed = false;
+async function step(name: string, fn: () => Promise<void>) {
+  if (failed) return;
+  const at = performance.now();
+  try { await fn(); console.log(`ok   ${name} ${Math.round(performance.now() - at)} ms`); }
+  catch (e) { failed = true; console.log(`FAIL ${name} ${Math.round(performance.now() - at)} ms\n`, e); }
+}
 
-// 4. The outside tests: they get only the base URL and the credentials, never the database.
-const files = process.env.FLEET_TRIAL_TESTS?.split(' ') ?? readdirSync(join(root, 'tests/trial')).filter(f => f.endsWith('.test.ts')).map(f => join('tests/trial', f));
-const code = await new Promise<number>(r => spawn(process.execPath, ['--test', '--test-concurrency=1', ...files], {cwd: root, stdio: 'inherit',
-  env: {...process.env, FLEET_TRIAL_URL: base, FLEET_TRIAL_BROWSER_SECRET: secret}}).on('exit', c => r(c ?? 1)));
+// Project B is not granted to MEMBER; every text of it holds MARK, so a reply that holds MARK shows B.
+const B = 'trial-b', MARK = 'zebrawood';
+const sql = (query: string) => c.sql(query).trim();
+const state = (executionId: string) => sql(`SELECT state FROM execution WHERE id=${lit(executionId)}`);
+// succeeds: the run ended, and well; else the error says why it did not.
+const succeeds = async (executionId: string) => {
+  const end = await until(`the end of run ${executionId}`, 60_000, () => /^(succeeded|failed|unknown|cancelled)$/.exec(state(executionId))?.[0]);
+  assert.equal(end, 'succeeded', end === 'succeeded' ? '' : sql(`SELECT data FROM execution WHERE id=${lit(executionId)}`).replace(/.*("problem|"error|"report)/s, '$1').slice(0, 2000));
+};
+const count = (query: string) => Number(sql(`SELECT count(*) FROM ${query}`));
+// What the executor really sent, and the start commands it was given, for S5 to send once more.
+const sent: {path: string, executionId: string, raw: Buffer}[] = [], given = new Map<string, any>(), again: any[] = [];
+w.hooks.add((path, body, raw) => {
+  if (/\/(events|receipts)$/.test(path)) sent.push({path: path.replace('/api/hosts/', ''), executionId: body.executionId, raw});
+  if (path === '/api/hosts/poll') return reply => { for (const x of reply.commands ?? []) if (x.kind === 'start') given.set(x.executionId, x); reply.commands = [...reply.commands ?? [], ...again.splice(0)]; return reply; };
+});
+let first = {taskId: '', code: '', sessionId: '', executionId: '', artifactId: ''};
+
+await step('S1 start: health while the startup work waits on a lock, a stop within 10 s, and a second start on the same database', async () => {
+  const health = async () => { const r = await fetch(c.base + '/api/health', {signal: AbortSignal.timeout(3_000)}); return [r.status, (await r.json()).database]; };
+  assert.deepEqual(await health(), [200, 'ok']);
+  await until('the stream and a held poll', 10_000, () => w.changes.ready());
+  await w.halt('SIGTERM', 10_000);
+  const locker = w.session();
+  try {
+    await locker.query('BEGIN; LOCK TABLE task IN ACCESS EXCLUSIVE MODE;');
+    const start = w.start(); start.catch(() => {});
+    await locker.query(`DO $$ BEGIN
+      WHILE NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND query LIKE '-- name: TaskStartupSettlementIDs%' AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))
+      LOOP PERFORM pg_sleep(0.02), pg_stat_clear_snapshot(); END LOOP; END $$;`);
+    assert.deepEqual(await health(), [200, 'ok']);
+    await locker.query('ROLLBACK;');
+    await start;
+  } finally { await locker.end(); }
+});
+
+await step('S4 main chain: a queued task is started, run by the executor, returns a file, is accepted, and the stream reports it', async () => {
+  await op('project_create', {id: B, requestId: randomUUID(), content: {
+    settings: {id: B, name: 'Zebrawood', contextFiles: ['rules.md'], execution: {forge: true}, integration: {mode: 'pr'},
+      repos: [{id: 'main', remote: `https://github.com/${REPO}.git`, forge: 'github'}], environments: [{hostId: HOST, checkoutPath: w.at('checkout')}]},
+    contextFiles: [{path: 'rules.md', text: MARK}]}});
+  // Fleet starts a queued task by itself; a session_start beside it would be a second run of the task.
+  const task = await op('task_create', {projectId: B, title: `Make a ${MARK} file, smoke:file`, expectedOutcome: 'One file.'});
+  const turn = await w.turn('smoke:file');
+  const [executionId, sessionId] = sql(`SELECT id, session_id FROM execution WHERE kind='agent_run' AND task_id=${lit(task.id)}`).split('|');
+  writeFileSync(join(turn.output, 'result.txt'), `invented ${MARK} result`);
+  await turn.tool('fleet', 'worker_done', {outcome: 'succeeded', summary: `The ${MARK} file is ready.`});
+  turn.finish(`The ${MARK} file is ready.`);
+  await succeeds(executionId);
+  const artifactId = await until('the returned file in the store', 20_000, async () => (await op('artifact_list', {executionId})).artifacts?.find((a: any) => a.state === 'stored')?.id);
+  const {deliveredResult, code} = await until('the delivered result', 20_000, async () => { const t = await op('task_get', {taskId: task.id}); return t.deliveredResult && t; });
+  assert.deepEqual(deliveredResult.artifactIds, [artifactId]);
+  assert.equal((await op('task_accept', {taskId: task.id, resultId: deliveredResult.resultId})).state, 'completed');
+  await until('the accepted task and its run on the stream', 5_000, () => [task.id, executionId, sessionId].every(id => w.changes.seen.some(e => e.id === id)));
+  const at = w.changes.seen.find(e => e.id === executionId).seq, resumed = w.stream(OWNER, at);
+  await until('the changes after a cursor', 5_000, () => resumed.seen.some(e => e.id === task.id));
+  await resumed.close();
+  assert.ok(!resumed.seen.some(e => e.seq === w.changes.seen[0].seq), 'a resumed stream does not start over');
+  first = {taskId: task.id, code, sessionId, executionId, artifactId};
+});
+
+let second = {taskId: '', sessionId: '', executionId: ''};
+await step('S5 repeat: the same start, event batch, receipt, answer and finished command, sent again, change nothing', async () => {
+  const newest = sql(`SELECT max(event_seq) FROM event WHERE execution_id=${lit(first.executionId)}`); // a later event of the run may still come
+  const rows = () => sql(`SELECT (SELECT md5(string_agg(concat(id, event_seq, type, payload), '' ORDER BY event_seq)) FROM event WHERE execution_id=${lit(first.executionId)} AND event_seq <= ${newest}), state, started_at, ended_at, data->>'report' FROM execution WHERE id=${lit(first.executionId)}`);
+  const before = rows(), repeats = sent.filter(x => x.executionId === first.executionId);
+  assert.ok(['events', 'receipts'].every(p => repeats.some(x => x.path === p)));
+  const last = repeats.findLast(x => x.path === 'receipts');
+  for (const x of repeats) { // a receipt the run has passed is refused; the last one and every event batch are taken again
+    const {status} = await w.host(x.path, x.raw);
+    assert.ok(status === 200 || status === 409 && x.path === 'receipts' && x !== last, `${x.path} again: ${status}`);
+  }
+  const {commandId} = JSON.parse(last!.raw.toString()), event = {seq: Number(newest), type: 'x', timestamp: 1, data: {}};
+  assert.deepEqual([
+    (await w.host('receipts', {commandId, executionId: first.executionId, status: 'invented'})).status,
+    (await w.host('events', {executionId: first.executionId, events: [{...event, id: 'other'}]})).status,
+  ], [400, 409], 'an unknown status, and another event under a stored number');
+  assert.equal(rows(), before);
+  again.push(given.get(first.executionId)); // the executor finds it finished: w.turns is counted at the end
+
+  const requestId = randomUUID(), title = `Repeat ${MARK}`;
+  const same = async (name: string, body: object, id: string) => { const all = [...await Promise.all(Array.from({length: 8}, () => op(name, body))), await op(name, body)]; assert.equal(new Set(all.map(x => x[id])).size, 1, name); return all.find(x => x.executionId) ?? all[0]; };
+  const {id: taskId} = await same('task_create', {projectId: B, requestId, title, held: true}, 'id');
+  assert.equal(count(`task WHERE title=${lit(title)}`), 1);
+  const {sessionId, executionId} = await same('session_start', {requestId, projectId: B, profileId: 'coding-worker', text: 'smoke:repeat'}, 'sessionId');
+  const turn = await w.turn('smoke:repeat');
+  const {id: questionId} = await turn.tool('fleet', 'question_ask', {requestId: randomUUID(), text: `May the ${MARK} work be published?`});
+  turn.finish('Waiting for the answer.');
+  await succeeds(executionId);
+  await Promise.all([1, 2].map(() => op('question_answer', {questionId, answer: 'smoke:publish now'})));
+  await w.turn('smoke:publish');
+  assert.equal(count(`execution WHERE kind='agent_run' AND session_id=${lit(sessionId)}`), 2, 'one run for nine starts, one for two answers');
+  second = {taskId, sessionId, executionId: sql(`SELECT id FROM execution WHERE kind='agent_run' AND session_id=${lit(sessionId)} AND id<>${lit(executionId)}`)};
+});
+
+await step('S7 publish: the first receipt is lost; one push, one pull request, one receipt that names the remote head', async () => {
+  const turn = await w.turn('smoke:publish');
+  writeFileSync(join(turn.cwd, 'work.txt'), 'invented\n');
+  w.git(turn.cwd, 'add', 'work.txt'); w.git(turn.cwd, 'commit', '-qm', 'work');
+  let receipts = 0;
+  const lose = (path: string) => path !== '/api/hosts/publishing/record' ? undefined : (reply: any) => ++receipts === 1 ? undefined : reply;
+  w.hooks.add(lose);
+  await turn.tool('project-publishing', 'publish_draft', {requestId: 'smoke-publish', title: `The ${MARK} change`, body: 'Invented.'});
+  await until('the receipt sent again', 30_000, () => receipts >= 2);
+  w.hooks.delete(lose);
+  turn.finish('Published.');
+  await succeeds(second.executionId);
+  const branch = 'fleet/' + second.sessionId, head = w.git(w.at('remote.git'), 'rev-parse', 'refs/heads/' + branch);
+  assert.equal(head, w.git(turn.cwd, 'rev-parse', 'HEAD'), 'the remote has the commit of the run\'s own worktree');
+  assert.equal(w.git(w.at('checkout'), 'status', '--porcelain'), '', 'the checkout is untouched');
+  assert.equal(readFileSync(w.at('bin/push.log'), 'utf8').trim().split('\n').length, 1, 'one push');
+  assert.equal(JSON.parse(readFileSync(w.at('bin/pulls.json'), 'utf8')).length, 1, 'one pull request');
+  const records = (await op('publishing_status', {projectId: B})).records;
+  assert.deepEqual(records.map((r: any) => [r.branch, r.number, r.headSha]), [[branch, 1, head]]);
+});
+
+let ids: Record<string, unknown> = {};
+await step('S2 read sweep: every read operation of the contracts answers on the data of the run, none with a server error', async () => {
+  const now = Date.now(), iso = (ms: number) => new Date(ms).toISOString(), botId = randomUUID();
+  await op('bot_settings_save', {botId, projectId: B, baseRevision: 0, settings: {name: `${MARK} manager`, purpose: MARK, profileId: 'pm'}});
+  c.sql(`INSERT INTO telegram_room(id,chat_id,kind,title,project_hint) VALUES('trial-room',-1,'group',${lit(MARK + ' room')},${lit(B)});
+    INSERT INTO telegram_link(code,email) VALUES(${lit(MARK + '-link')},${lit(OWNER)})`);
+  ids = {projectId: B, taskId: first.taskId, code: first.code, sessionId: first.sessionId, conversationId: first.sessionId, executionId: first.executionId, previous: first.executionId, artifactId: first.artifactId,
+    botId, hostId: HOST, host: HOST, key: {session: first.sessionId}, scopeId: first.taskId, rowIds: [first.taskId], messageId: sql(`SELECT id FROM message WHERE session_id=${lit(first.sessionId)} LIMIT 1`),
+    questionId: sql('SELECT id FROM question LIMIT 1'), roomId: 'trial-room', window: {from: now - 864e5, to: now + 1}, from: iso(now - 864e5), until: iso(now + 1), query: MARK, q: MARK, text: 'see ' + first.code, harness: 'codex', view: 'home_view', number: 1, branch: 'main'};
+  const all = reads(ids), wrong: string[] = []; let answered = 0, held = 0;
+  await Promise.all(all.map(async ({name, body}) => {
+    const r = await ask(name, body), text = JSON.stringify(r.body);
+    if (r.status >= 500) wrong.push(`${name} ${JSON.stringify(body)}: ${r.status} ${text}`);
+    if (r.status === 200) { answered++; if (text.toLowerCase().includes(MARK)) held++; } else if (process.env.FLEET_TRIAL_VERBOSE) console.log(`     ${name}: ${r.status} ${text.slice(0, 160)}`);
+  }));
+  console.log(`     ${all.length} reads, ${answered} answered 200, ${held} show project B`);
+  assert.deepEqual(wrong, []);
+  assert.ok(answered >= all.length * 0.75, 'the sweep reads real rows, not refusals');
+  assert.ok(held >= 20, 'the sweep reaches project B, or S3 proves nothing');
+});
+
+await step('S3 separation: no credentials, another host and a person without project B get and change nothing of it; a read grant cannot write', async () => {
+  const all = reads(ids), status = async (path: string, body: unknown, headers: Record<string, string>) => (await w.call(path, body, headers)).status;
+  const mine = await op('task_create', {projectId: 'desiign', title: 'Depends on a hidden task', dependsOn: [first.taskId], held: true});
+  const wrong: string[] = [];
+  await Promise.all(all.map(async ({name, body}) => {
+    const r = await ask(name, body, MEMBER);
+    if (r.status >= 500 || JSON.stringify(r.body).toLowerCase().includes(MARK)) wrong.push(`${name}: ${r.status} ${JSON.stringify(r.body).slice(0, 400)}`);
+    const bare = await status('/api/ops/' + name, body, {});
+    if (bare !== 401) wrong.push(`${name} without credentials: ${bare}`);
+  }));
+  const seen = JSON.stringify(await op('task_get', {taskId: mine.id}, MEMBER));
+  if (seen.toLowerCase().includes(MARK)) wrong.push('the dependency shows the hidden task: ' + seen);
+  assert.deepEqual(wrong, []);
+  const outside = w.stream(MEMBER);
+  await until('the member stream', 5_000, () => outside.ready());
+
+  const rows = () => sql(`SELECT md5(string_agg(t::text, '' ORDER BY t.id)) FROM task t WHERE project_id=${lit(B)}`) + count(`message WHERE project_id=${lit(B)}`) + count(`session WHERE project_id=${lit(B)}`);
+  const before = rows();
+  for (const [name, body] of Object.entries({
+    task_create: {projectId: B, title: 'x'}, task_update: {taskId: second.taskId, title: 'x'}, task_cancel: {taskId: second.taskId},
+    session_start: {requestId: randomUUID(), projectId: B, profileId: 'pm', text: 'x'}, message_send: {sessionId: first.sessionId, requestId: randomUUID(), text: 'x'},
+    question_answer: {questionId: ids.questionId, answer: 'x'}, publishing_publish_draft: {projectId: B, requestId: 'x', title: 'x', body: 'x', sourceExecutionId: second.executionId},
+  })) { const r = await ask(name, body, MEMBER); assert.ok([403, 404].includes(r.status), `${name} by a person without the project: ${r.status} ${JSON.stringify(r.body)}`); }
+  assert.equal(rows(), before);
+  await op('task_update', {taskId: second.taskId, priority: 'background'});
+  const last = await op('task_update', {taskId: mine.id, priority: 'background'});
+  await until('the member\'s own change', 5_000, () => outside.seen.some(e => e.id === last.id));
+  await outside.close();
+  assert.ok(!outside.seen.some(e => e.id === second.taskId || e.projectId === B), 'the stream of a person without the project');
+
+  const browser = w.as(OWNER), get = {sessionId: first.sessionId};
+  assert.deepEqual(await Promise.all([
+    {'x-fleet-person': OWNER}, {...browser, authorization: browser.authorization.slice(0, -1)}, {...browser, authorization: browser.authorization.replace('Bearer', 'Basic')}, {authorization: browser.authorization}, w.as('nobody@trial.test'),
+  ].map(h => status('/api/ops/session_get', get, h as any))), [401, 401, 401, 401, 403]);
+  const other = (await op('hosts_register', {id: 'other-host'})).secret, poll = {platform: 'linux', capabilities: [], stores: [], problems: []};
+  const receipt = {commandId: given.get(first.executionId).id, executionId: first.executionId, status: 'failed'};
+  assert.deepEqual([
+    (await w.host('poll', poll, 'wrong')).status, (await w.host('poll', poll, c.secret)).status, (await w.host('events', {executionId: first.executionId, events: []}, 'wrong')).status, // 401 keeps the executor's outbox rows
+    (await w.host('poll', {...poll, hostId: HOST}, other)).status, (await w.host('receipts', receipt, other)).status,
+    (await w.host('events', {executionId: first.executionId, events: [{id: 'x', seq: 99, type: 'x', timestamp: 1, data: {}}]}, other)).status,
+    await status('/api/hosts/poll', poll, {authorization: 'Bearer ' + other, 'x-fleet-person': OWNER}),
+  ], [401, 401, 401, 403, 403, 403, 403]);
+
+  const db = w.session();
+  await db.query(`CREATE TABLE smoke_note(id int); DO $$ BEGIN CREATE ROLE fleet_smoke_grant LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
+    GRANT USAGE ON SCHEMA public TO fleet_smoke_grant; GRANT SELECT, INSERT ON smoke_note TO fleet_smoke_grant;`);
+  const database = await db.query('SELECT current_database();');
+  await db.query(`GRANT CONNECT ON DATABASE ${database} TO fleet_smoke_grant;`);
+  const grant = await readGrant(w.dir, database, 'fleet_smoke_grant');
+  try {
+    assert.deepEqual((await grant.query('SELECT count(*) FROM smoke_note')).body, {columns: ['count'], rows: [[0]], rowCount: 1, rowsAffected: 0});
+    const {status, state} = await grant.query('WITH x AS (INSERT INTO smoke_note VALUES (1) RETURNING id) SELECT id FROM x');
+    assert.deepEqual([status, state], [400, '25006']);
+    assert.equal(await db.query('SELECT count(*) FROM smoke_note;'), '0');
+  } finally { await grant.stop(); await db.query('DROP TABLE smoke_note;'); await db.end(); }
+});
+
+await step('subscription: a conversation whose subscription is paused goes on under another one, but never under one the project excludes', async () => {
+  // This host is the smoke itself: it polls and answers, no executor runs.
+  const hostId = 'subscription-host', secret = (await op('hosts_register', {id: hostId})).secret, project = 'hello-world';
+  const post = async (path: string, body: object) => w.ok(path, await w.host(path, body, secret));
+  const command = (pick: (x: any) => boolean) => hostCommand(q => post('poll' + q, {platform: 'darwin', load: {memFree: 15 * 2 ** 30, memTotal: 30 * 2 ** 30}, capabilities: ['native-fork'], stores: [], problems: []}), pick);
+  const [preferred, other] = [await op('account_create', {name: 'trial-preferred', harness: 'codex'}), await op('account_create', {name: 'trial-other', harness: 'codex'})];
+  for (const a of [preferred, other]) await post('accounts', {accountId: a.id, binding: a.name + '-login', platform: 'darwin', readiness: 'ready', nativeLoginObserved: true, quota: 'unknown', reason: 'auth-verified'});
+  const start = () => op('session_start', {requestId: randomUUID(), text: 'smoke:none', projectId: project, profileId: 'pm', hostId, account: preferred.name});
+  const run = await start(), first = await command(x => x.executionId === run.executionId);
+  assert.equal(first?.payload.account, preferred.name + '-login');
+  for (const status of ['started', 'completed']) await post('receipts', {commandId: first.id, executionId: run.executionId, status, nativeSessionId: 'invented-thread'});
+  await op('account_update', {accountId: preferred.id, intake: 'paused'});
+  const {id: next} = await op('message_send', {sessionId: run.sessionId, requestId: randomUUID(), text: 'smoke:none'});
+  const second = await command(x => x.executionId === next);
+  assert.deepEqual([second?.payload.account, second?.payload.nativeSessionId ?? null], [other.name + '-login', null]);
+  for (const status of ['started', 'completed']) await post('receipts', {commandId: second.id, executionId: next, status});
+  await op('balance_set', {item: {kind: 'project', id: project}, field: 'only', value: {subscriptions: [preferred.id]}});
+  const {executionId} = await start();
+  const decision = await until('the decision to wait', 20_000, async () => (await op('route_decisions', {executionId})).decisions.at(-1));
+  assert.equal(decision.winner ?? null, null);
+  assert.match(decision.candidates.find((x: any) => x.subscription?.id === other.id)?.skipped, /Project placement excludes/);
+});
+
+await step('S8 contention: more writers than connections wait on one lock; health and the host poll answer, then all finish', async () => {
+  const deadlocks = () => Number(sql('SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()')), before = deadlocks();
+  const wake = randomUUID();
+  const holder = w.session();
+  await holder.query("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('fleet:write', 0));");
+  let writers: Promise<any[]>;
+  try {
+    writers = Promise.all([
+      ...Array.from({length: 24}, (_, i) => op('task_create', {projectId: B, title: `Contention ${i}`, held: true})),
+      ...Array.from({length: 12}, (_, i) => w.host('events', {executionId: second.executionId, events: [{id: 'c' + i, seq: 1000 + i, type: 'item.completed', timestamp: i, data: {item: {text: String(i)}}}]}).then(r => w.ok('events', r))),
+    ]);
+    writers.catch(() => {});
+    c.sql(`INSERT INTO task_wake(id,kind,source_id,task_id,project_id) VALUES(${lit(wake)},'task',${lit(second.taskId)},${lit(second.taskId)},${lit(B)})`);
+    await holder.query(`DO $$ BEGIN WHILE (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) = 0
+      LOOP PERFORM pg_sleep(0.02), pg_stat_clear_snapshot(); END LOOP; END $$;`);
+    const r = await fetch(c.base + '/api/health', {signal: AbortSignal.timeout(3_000)});
+    assert.deepEqual([r.status, (await r.json()).database], [200, 'ok']);
+    w.ok('poll', await w.host('poll', {platform: 'linux', capabilities: [], stores: [], problems: []}));
+  } finally { await holder.query('COMMIT;'); await holder.end(); }
+  await writers;
+  await until('the due task wake', 20_000, () => count(`task_wake WHERE id=${lit(wake)} AND disposition IS NULL AND next_attempt_at <= now()`) === 0);
+  assert.equal(count(`event WHERE execution_id=${lit(second.executionId)} AND event_seq BETWEEN 1000 AND 1011`), 12);
+  assert.equal(deadlocks(), before, 'no deadlock');
+});
+
+await step('S9 page: Home and Tasks open in Chromium with data and without a page error', async () => {
+  const {chromium} = await import('playwright');
+  const chrome = await chromium.launch();
+  try {
+    const page = await chrome.newPage(), errors: string[] = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    page.on('response', r => { if (r.status() >= 500) errors.push(`${r.status()} ${r.url()}`); });
+    await page.goto(w.site + '/home');
+    await page.getByText(MARK, {exact: false}).first().waitFor({timeout: 20_000});
+    await page.goto(w.site + '/tasks');
+    await page.getByText('Contention 1', {exact: false}).first().waitFor({timeout: 20_000});
+    assert.deepEqual(errors, []);
+    assert.equal((await (await fetch(w.site + '/ui-release.json')).json()).kind, 'bundled', 'the page is the app of this build');
+  } finally { await chrome.close(); }
+});
+
+await step('S6 kill: coordinator and executor die during a run; it ends once, a run that ended meanwhile is known, and the queued message starts', async () => {
+  const start = (text: string) => op('session_start', {requestId: randomUUID(), projectId: B, profileId: 'pm', text});
+  const [held, short] = [await start('smoke:held'), await start('smoke:short')];
+  const [turn, brief] = [await w.turn('smoke:held'), await w.turn('smoke:short')];
+  await until('both runs started', 20_000, () => [held, short].every(x => state(x.executionId) === 'running'));
+  await op('message_send', {sessionId: held.sessionId, requestId: randomUUID(), text: 'smoke:next', delivery: 'queue'});
+  await Promise.all([w.halt('SIGKILL', 5_000), w.killExecutor()]);
+  brief.finish('Ended while Fleet was down.');
+  await w.start();
+  let listed = false;
+  const watch = (path: string, body: any) => { if (path === '/api/hosts/poll') listed ||= JSON.stringify(body.activeExecutions ?? []).includes(held.executionId); };
+  w.hooks.add(watch);
+  w.startExecutor();
+  await until('the live run in the host poll', 30_000, () => listed);
+  w.hooks.delete(watch);
+  await succeeds(short.executionId);
+  assert.equal(state(held.executionId), 'running');
+  turn.finish('Ended after the restart.');
+  await succeeds(held.executionId);
+  (await w.turn('smoke:next')).finish();
+  const next = sql(`SELECT id FROM execution WHERE kind='agent_run' AND session_id=${lit(held.sessionId)} AND id<>${lit(held.executionId)}`);
+  await succeeds(next);
+  await until('the changes after the restart on the stream', 5_000, () => w.changes.seen.some(e => e.id === next));
+  const turns = w.turns.map(t => /smoke:\w+/.exec(t.text.slice(t.text.lastIndexOf('smoke:')))?.[0]).sort();
+  assert.deepEqual(turns, ['smoke:file', 'smoke:held', 'smoke:next', 'smoke:publish', 'smoke:repeat', 'smoke:short'], 'each turn ran once');
+});
+
 const t2 = performance.now();
-clearInterval(sampler); rss();
-
-// 5. Teardown.
-await c.stop();
+await w.stop();
 const t3 = performance.now();
-console.log(`trial-run setup_ms=${Math.round(t1 - t0)} tests_ms=${Math.round(t2 - t1)} teardown_ms=${Math.round(t3 - t2)} total_ms=${Math.round(t3 - t0)} server_peak_rss_kb=${peakRss} result=${code ? 'fail' : 'pass'}`);
-process.exit(code);
+console.log(`trial-run setup_ms=${Math.round(t1 - t0)} tests_ms=${Math.round(t2 - t1)} teardown_ms=${Math.round(t3 - t2)} total_ms=${Math.round(t3 - t0)} result=${failed ? 'fail' : 'pass'}`);
+process.exit(failed ? 1 : 0);
