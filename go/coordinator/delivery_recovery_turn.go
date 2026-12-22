@@ -206,12 +206,8 @@ func workerDeliveryCompletion(q *Request, eid string) (deliveryRecoveryWork, err
 	checks, _ := publishingChecks(record, facts)
 	if record.Provider == "github" && record.Repo == githubPublicRepo {
 		checks = contract.ThreadDeliveryStageUnknown
-		for _, check := range facts.StatusCheckRollup {
-			stage, _ := observedPublishingCheck(firstString(check.Conclusion, check.State, check.Status))
-			if (check.Name == "go" || check.Name == "app") && stage == contract.ThreadDeliveryStageChecksFailed {
-				checks = stage
-				break
-			}
+		if rollupRequiredCIFailed(facts.StatusCheckRollup) {
+			checks = contract.ThreadDeliveryStageChecksFailed
 		}
 	}
 	if checks == contract.ThreadDeliveryStageChecksFailed {
