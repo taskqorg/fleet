@@ -79,6 +79,11 @@ func TestDeliveryRecovery(t *testing.T) {
 			t.Errorf("%s: ends the older failure %t, want %t", c.name, got, c.want)
 		}
 	}
+	// An answer of the forge counts from the start of its read, so a head published during a slow read is newer.
+	slow := facts{startedAt: at(-1), readAt: at(1)}
+	if !(changeObservation{other, contract.DeliveryStagePrOpen, true, ended}).supersedesFailedHead(head, slow.formedAt()) {
+		t.Error("a head published during the read does not end the failure of its answer")
+	}
 	for _, c := range []struct {
 		name string
 		o    facts
@@ -99,16 +104,13 @@ func TestDeliveryRecovery(t *testing.T) {
 		return facts{head: other, check: "go", firstLine: line}.fingerprint(deliveryCheckFailed)
 	}
 	last := deliveryRecoveryAdmission{Fingerprint: facts{head: head, check: "go", firstLine: "job 41 failed after 93s"}.fingerprint(deliveryCheckFailed), Rung: deliverySameSession}
-	if got := nextDeliveryRung(last, failure("job 52 failed after 101s")); got != deliveryOtherHost {
-		t.Errorf("the same failure goes to step %d, want %d", got, deliveryOtherHost)
-	}
 	if got := nextDeliveryRung(last, failure("another error")); got != deliverySameSession {
 		t.Errorf("another failure goes to step %d, want %d", got, deliverySameSession)
 	}
-	for _, rung := range []deliveryRecoveryRung{deliveryOtherAgent, deliveryPerson} {
-		last.Rung = rung
-		if got := nextDeliveryRung(last, last.Fingerprint); got != deliveryPerson {
-			t.Errorf("after step %d the same failure goes to step %d, want %d", rung, got, deliveryPerson)
+	for _, want := range []deliveryRecoveryRung{deliveryOtherHost, deliveryStrongerClass, deliveryOtherAgent, deliveryPerson, deliveryPerson} {
+		if got := nextDeliveryRung(last, failure("job 52 failed after 101s")); got != want {
+			t.Errorf("after step %d the same failure goes to step %d, want %d", last.Rung, got, want)
 		}
+		last.Rung = want
 	}
 }

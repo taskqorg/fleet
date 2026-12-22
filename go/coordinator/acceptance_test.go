@@ -141,8 +141,12 @@ func TestAcceptance(t *testing.T) {
 		{"another page", otherPage, "agent@example.test", "g1", []string{"/orders"}, false},
 		{"the task names no page", page, "agent@example.test", "g1", nil, false},
 	} {
+		requested := map[string][]string{}
+		if c.asked != nil {
+			requested["dev"] = c.asked
+		}
 		if got := siteSessionProven([]contract.BrowserTargetObservation{c.seen}, "a", run, []contract.AgentSiteTarget{{Id: "dev", ExpectedIdentity: &c.identity}},
-			func(contract.AgentSiteTarget) string { return c.grant }, map[string][]string{"dev": c.asked}); got != c.want {
+			func(contract.AgentSiteTarget) string { return c.grant }, requested); got != c.want {
 			t.Errorf("site check, %s: proves the task %t, want %t", c.name, got, c.want)
 		}
 	}
