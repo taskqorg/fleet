@@ -2,7 +2,6 @@ package cidiagnostics
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -78,73 +77,6 @@ func TestCILogsUnsafeDownloads(t *testing.T) {
 
 const ciFixtureToken = "invented-mediator-credential-value"
 
-func readCIFixture(t *testing.T, provider string, traceStatus int, trace io.Reader, annotations string) contract.PublishingCILogsReply {
-	t.Helper()
-	sha := strings.Repeat("a", 40)
-	ref := contract.RepoRef{Provider: provider, Host: "gitlab.example.test", Slug: "invented/project"}
-	if provider == "github" {
-		ref.Host = "github.com"
-	}
-	const ghBase = "https://api.github.com/repos/invented/project"
-	do := func(req *http.Request) (*http.Response, error) {
-		path := req.URL.Path
-		var body string
-		switch {
-		case strings.HasSuffix(path, "/jobs/7") && provider == "gitlab":
-			body = fmt.Sprintf(`{"id":7,"name":"Tests","ref":"fleet/fixture","stage":"test","failure_reason":"script_failure","pipeline":{"id":24,"sha":%q},"commit":{"id":%q},"status":"failed"}`, sha, sha)
-		case strings.HasSuffix(path, "/actions/jobs/7"):
-			body = fmt.Sprintf(`{"id":7,"name":"Go","run_id":9,"run_attempt":2,"run_url":%q,"check_run_url":%q,"head_sha":%q,
-				"status":"completed","conclusion":"failure","steps":[{"number":1,"name":"Checkout","conclusion":"success"},
-				{"number":6,"name":"Run tests","conclusion":"failure"}]}`, ghBase+"/actions/runs/9", ghBase+"/check-runs/16", sha)
-		case strings.HasSuffix(path, "/actions/runs/9"):
-			body = fmt.Sprintf(`{"id":9,"head_sha":%q,"head_branch":"fleet/fixture","head_repository":{"full_name":"invented/project"}}`, sha)
-		case strings.HasSuffix(path, "/branches/fleet/fixture"):
-			body = fmt.Sprintf(`{"name":"fleet/fixture","commit":{"id":%q,"sha":%q}}`, sha, sha)
-		case strings.HasSuffix(path, "/trace"), strings.HasSuffix(path, "/logs"):
-			return ciTestResponse(traceStatus, trace), nil
-		case req.URL.String() == ghBase+"/check-runs/16/annotations?per_page=30" && annotations != "":
-			body = annotations
-		default:
-			t.Fatal("unexpected CI request")
-		}
-		return ciTestResponse(http.StatusOK, strings.NewReader(body)), nil
-	}
-	got, err := Read(ref, "fleet/fixture", contract.PublishingCILogsRequest{ExpectedHeadSha: sha, JobId: 7}, ciFixtureToken, do)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := got.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	return got
-}
-
 func ciTestResponse(status int, body io.Reader) *http.Response {
 	return &http.Response{StatusCode: status, Body: io.NopCloser(body)}
-}
-
-func ciWindowText(reply contract.PublishingCILogsReply, window *contract.PublishingCIWindow) string {
-	if window == nil {
-		return ""
-	}
-	return reply.Excerpt[window.StartByte:window.EndByte]
-}
-
-type ciShortReader struct{ io.Reader }
-
-func (r ciShortReader) Read(p []byte) (int, error) {
-	return r.Reader.Read(p[:min(3, len(p))])
-}
-
-type ciInterruptedReader struct{ text string }
-
-func (r ciInterruptedReader) Read(p []byte) (int, error) {
-	return copy(p, r.text), io.ErrUnexpectedEOF
-}
-
-func str0(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
 }

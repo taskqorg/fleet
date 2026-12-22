@@ -12,6 +12,8 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+
+	"fleet/contract"
 )
 
 // Logic check L6: each coordinator answer sends, retries or sets aside a row, and a completion or publishing receipt is
@@ -42,6 +44,11 @@ func TestOutbox(t *testing.T) {
 		t.Errorf("no answer: answer kind %d, want a retry", a.kind)
 	}
 
+	for _, action := range []string{"publish_draft", "republish_draft", "request_merge"} {
+		if !durableReceipt(contract.RoutePublishingRecord.Path, enc(M{"action": action, "commandId": "c"})) {
+			t.Errorf("%s is not a publishing receipt", action)
+		}
+	}
 	holdMu.Lock()
 	holds[rowKey(-1)] = &hold{firstAt: nowMs() - serverFailLimit}
 	holdMu.Unlock()
@@ -104,8 +111,8 @@ func TestRunOutcome(t *testing.T) {
 		return event, done, err
 	}
 	// A refused resume read as unknown left 52 runs without a restart (2026-12-09).
-	_, _, err := codex("thread", `{"id":2,"error":{"code":-32603,"message":"rollout store busy"}}`)
-	if ev := decM(protocolFailed("", "", err)); err == nil || !preTurnRejected(ev) || jStr(ev, "detail") != "rollout store busy" {
+	_, _, err := codex("thread", `{"id":2,"error":{"code":-32603,"message":"rollout store busy token=invented"}}`)
+	if ev := decM(protocolFailed("", "", err)); err == nil || !preTurnRejected(ev) || jStr(ev, "detail") != "rollout store busy token=[REDACTED]" {
 		t.Errorf("refused resume: %v", ev)
 	}
 	const thread, turn = `{"id":2,"result":{"thread":{"id":"t"}}}`, `{"id":3,"result":{"turn":{"id":"u"}}}`

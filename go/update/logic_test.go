@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -76,6 +78,19 @@ func TestUpdater(t *testing.T) {
 				t.Fatal("a refused release was tried again")
 			}
 		})
+	}
+	// A start is healthy only when the new release itself answers.
+	f := newFixture(t)
+	f.files["/health"], f.files["/gateway"] = []byte(`{"database":"ok","version":"`+next+`"}`), nil
+	f.u.coordURL, f.u.gatewayURL, f.u.guardURL = f.u.base+"/health", f.u.base+"/gateway", ""
+	signal := filepath.Join(t.TempDir(), "update.json")
+	if err := os.WriteFile(signal, []byte(`{"running":"`+next+`","pollOk":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for ver, want := range map[string]probe{next: up, old: down} {
+		if got, _ := executorHealth(signal, ver); got != want || (f.u.coordinatorHealth(ver) == nil) != (want == up) {
+			t.Errorf("%s expected while %s answers: executor %v, coordinator %v", ver, next, got, f.u.coordinatorHealth(ver))
+		}
 	}
 	sum := sha256.Sum256(nil)
 	var ref refusal
