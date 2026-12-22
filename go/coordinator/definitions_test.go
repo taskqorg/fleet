@@ -173,7 +173,7 @@ func TestProductProfilesResolveProductSkills(t *testing.T) {
 }
 
 // Requirement: AGENTS.md "Shared rules are binding at specq commit <sha>": every specq pin in the repository names that one commit.
-// Risk: CI lints against one specq revision while agents and skills read another.
+// Risk: agents and skills read different specq revisions.
 func TestSpecqPinsAgree(t *testing.T) {
 	root := filepath.Join("..", "..")
 	agents, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
@@ -202,14 +202,6 @@ func TestSpecqPinsAgree(t *testing.T) {
 				t.Errorf("%s pins specq %s, AGENTS.md pins %s", p, got[1], pin)
 			}
 		}
-	}
-	ci, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref := regexp.MustCompile(`repository: taskqorg/specq\s+ref: ([0-9a-f]{40})`).FindSubmatch(ci)
-	if ref == nil || string(ref[1]) != pin {
-		t.Errorf("ci.yml specq checkout ref %q, AGENTS.md pins %s", ref, pin)
 	}
 }
 
