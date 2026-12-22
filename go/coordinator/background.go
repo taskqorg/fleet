@@ -1,7 +1,7 @@
 // Background scheduling (docs/designs/fleet-standard.md S6): the coordinator's periodic passes run only through every()
 // (everyWake when a wake also runs them) and its coalesced after-commit effects only through coalesced(); retried item work is the work kit's (work_kit.go).
 // Inside one call, a bounded fan-out runs only through parallel() and a bounded retry of one remote call only through
-// retryCall(). This file owns the goroutines and timers those need (designRulesOwned).
+// retryCall(). This file owns the goroutines and timers those need (TestGoroutineRule in go/errtrack).
 package main
 
 import (

@@ -148,7 +148,7 @@ func (a *App) authenticateHubBearer(w http.ResponseWriter, r *http.Request) (*hu
 	}, true
 }
 
-// JSON-RPC request/response wire types (typed, no map[string]any per DESIGN_RULES R-MAP).
+// JSON-RPC request/response wire types (typed, no map[string]any).
 type hubRPCRequest struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`

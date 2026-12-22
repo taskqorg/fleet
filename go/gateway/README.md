@@ -18,7 +18,7 @@
 - [telegram_media.go](telegram_media.go): protected private Telegram photo and album multipart, using the staged file and the existing photo grant.
 - [upload_resume.go](upload_resume.go): resumable chunked upload staging, commit durability, discard recovery, and disk space reservations.
 - [guard.go](guard.go): Caddy forward-auth verifier (`/verify`) for Cloudflare Access RS256 assertions.
-- [design_rules_test.go](design_rules_test.go): S10 AST design-rule scan (`TestDesignRules`: `G-MAP`, `G-GO`, `G-PROC`) across non-test, non-generated `go/gateway/*.go` against `designGatewayOwned`.
+- [design_rules_test.go](design_rules_test.go): `G-PROC` (S10), no non-test gateway file imports `os/exec`. Goroutines follow `TestGoroutineRule` in [`go/errtrack`](../errtrack/README.md).
 
 ## Interface
 
