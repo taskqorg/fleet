@@ -34,8 +34,6 @@ Architecture standard: [docs/designs/fleet-standard.md](../../docs/designs/fleet
 
 `project_prepare_checkout` dispatches durable host jobs under project edit authority, records the initiating actor, and applies a successful checkout receipt to the current project revision before queuing readiness. `project_create` (with a valid primary repository) and `project_update` (adding a repository, changing the primary remote, or enabling `execution.forge`) automatically start the same preparation wave across eligible online executors, queue readiness on both checkout success and failure, expose per-host readiness in `ProjectSetup.hosts`, and maintain one deduplicated `owner_action` question per project for owner-actionable host access gaps (`project_preparation.go`).
 
-`design_renderer_readiness` reads the PDS18 updater's typed, point-in-time renderer qualification receipt for project `fleet`. Agent reads are fenced to executions assigned to PDS18. The read starts no renderer work.
-
 `design_review_get` confirms absence only after resolving a visible task and finding no sealed offer row. Missing and hidden tasks return the same opaque 404. See the [visual delivery contract](../../docs/contracts/operator-interface.md#visual-delivery).
 
 `host_diagnosis` and `host_diagnose` expose the existing retained report's executor log and first decisive executor update probe. For PDS18, [`host_diagnose.go`](host_diagnose.go) associates the probe in local updater state with the authenticated report for that host.

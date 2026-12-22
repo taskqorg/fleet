@@ -195,11 +195,6 @@ func TestDesignerPicturesReachOwnerChoiceWithoutRenderer(t *testing.T) {
 	t.Cleanup(func() { pds18StateFile = old })
 	e := openTestCoordinator(t, false)
 	fleetDesignProject(t, e)
-	var readiness contract.DesignRendererReadinessReply
-	e.opInto(t, "design_renderer_readiness", doc{}, e.ownerHeaders(), &readiness)
-	if readiness.State != contract.RendererQualificationStateUnconfirmed {
-		t.Fatalf("the fixture has a qualified renderer: %+v", readiness)
-	}
 	task, _, designer, picture := designStageTask(t, e, "Choose from the designer's pictures")
 	// A sealed offer answered with rework before this change must not refuse the owner's later choice.
 	lifecycleSQL(t, e, `INSERT INTO question (id,kind,state,project_id,task_id,text,asked_by,addressed_to,answer,answered_by,answered_at,data)

@@ -128,7 +128,6 @@ type part struct {
 }
 
 type updater struct {
-	rendererSyncDir func(string) error // durable renderer stage and claim publication
 	base            string             // releases URL: <base>/download/v<ver>/<file>, <base>/latest/download/latest.json
 	repoURL         string             // git smart HTTP URL of the repository, for latestUI
 	key             ed25519.PublicKey
@@ -149,7 +148,7 @@ type updater struct {
 }
 
 func newUpdater(key ed25519.PublicKey) *updater {
-	return &updater{rendererSyncDir: syncRendererDir, base: releasesURL, repoURL: repoURL, key: key, target: runtime.GOOS + "-" + runtime.GOARCH,
+	return &updater{base: releasesURL, repoURL: repoURL, key: key, target: runtime.GOOS + "-" + runtime.GOARCH,
 		client: httpClient(10 * time.Minute), now: time.Now, window: 30 * time.Second, tick: time.Second,
 		coordURL: "http://127.0.0.1:9470/api/health", gatewayURL: "http://127.0.0.1:8742/healthz",
 		guardURL: "http://127.0.0.1:9471/verify", bugsinkDir: "/etc/fleet/bugsink",

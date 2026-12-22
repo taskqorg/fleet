@@ -35,7 +35,7 @@ test('provider can proceed while one probe waits and execution failure invalidat
   assert.equal(manager.current, undefined); assert.equal(state.visualParity, 'unavailable');
 });
 
-test('one-shot waits for local or VM probe and never succeeds with an unavailable renderer', async () => {
+test('one-shot waits for the host probe and never succeeds with an unavailable renderer', async () => {
   const { rendererController, rendererPoll } = await import('../../deploy/design-verifier/renderer-state.mjs');
   for (const ready of [true, false]) {
     let finish, polled = false;

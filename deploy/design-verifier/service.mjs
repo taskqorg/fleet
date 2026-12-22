@@ -38,7 +38,7 @@ catch { fleetAccess = 'unknown'; }
 const service = { appId, installationId, repositoryId, revision: release.commit };
 for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => stop.abort(new Error('Service stopped')));
 const ensureRunning = () => { if (stop.signal.aborted) throw new Error('Verifier stopped'); };
-const renderer = rendererController(service, onUnavailable => parityRunner({ signal: stop.signal, onUnavailable,
+const renderer = rendererController(service, () => parityRunner({ signal: stop.signal,
   onUnconfirmed: () => failCleanup('Local isolated worker cleanup unconfirmed') }), stop.signal);
 
 // The coordinator accepts success, failure and pending; action_required is a non-success conclusion.

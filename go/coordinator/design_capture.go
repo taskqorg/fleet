@@ -32,8 +32,8 @@ type designCaptureInstallation struct {
 	LaunchSHA256 string                         `json:"launchSha256"`
 }
 
-// designCaptureBaseBundle is the depth-one source bundle the signed release carries at the producer commit. The re-pin
-// names it (deploy/design-verifier/repin.mjs); the coordinator retains it as the base artifact on first use, so no
+// designCaptureBaseBundle is the depth-one source bundle the signed release carries at the producer commit. The release build
+// names it; the coordinator retains it as the base artifact on first use, so no
 // release needs a hand-made artifact.
 type designCaptureBaseBundle struct {
 	Path   string `json:"path"`
@@ -58,7 +58,7 @@ func designCaptureJobID(execution string) string {
 	return id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
 }
 
-// designCaptureInstallationFile is written by the verifier re-pin (deploy/design-verifier/repin.mjs). It is read
+// designCaptureInstallationFile is written by the retired verifier re-pin. It is read
 // on every use, so a new pin applies without restarting the coordinator. A present file replaces the environment
 // value; an unreadable present file is unconfigured, never a fallback to a stale pin.
 const designCaptureInstallationFile = "/etc/fleet-render-vm/capture-installation.json"

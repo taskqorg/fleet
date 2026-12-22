@@ -219,9 +219,6 @@ func (u *updater) runPDS18() error {
 			// A refused or failed later release leaves the last successfully deployed one in place.
 			ver = strings.TrimSpace(string(b))
 		}
-		if err := u.rendererPass(s, sig.HostId, ver); err != nil {
-			log.Print("renderer qualification: ", err)
-		}
 	}()
 	stage := filepath.Join(s, "stage")
 	if err := os.MkdirAll(stage, 0o700); err != nil {
