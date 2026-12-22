@@ -222,6 +222,7 @@ func TestRequiredCIThatNeverStartsInAnyProject(t *testing.T) {
 		after                 time.Duration
 		checks                []byte
 		unready               bool
+		pipeline              string
 		want                  deliveryRecoveryCode
 	}{
 		{name: "nothing started after two minutes", state: "blocked", after: 2 * time.Minute},
@@ -237,6 +238,9 @@ func TestRequiredCIThatNeverStartsInAnyProject(t *testing.T) {
 		{name: "forge calls it mergeable", state: "clean", after: 11 * time.Minute, want: deliveryMerge},
 		{name: "GitLab pipeline absent after two minutes", provider: "gitlab", state: "ci_must_pass", after: 2 * time.Minute},
 		{name: "GitLab pipeline absent after eleven minutes", provider: "gitlab", state: "ci_must_pass", after: 11 * time.Minute, want: deliveryCheckFailed},
+		{name: "GitLab pipeline skipped by the commit after two minutes", provider: "gitlab", state: "ci_must_pass", pipeline: "skipped", after: 2 * time.Minute},
+		{name: "GitLab pipeline skipped by the commit after eleven minutes", provider: "gitlab", state: "ci_must_pass", pipeline: "skipped",
+			after: 11 * time.Minute, want: deliveryCheckFailed},
 		{name: "GitLab does not require a pipeline", provider: "gitlab", state: "mergeable", after: 11 * time.Minute, want: deliveryMerge},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -259,8 +263,12 @@ func TestRequiredCIThatNeverStartsInAnyProject(t *testing.T) {
 					return []byte(`{"name":"main"}`), nil
 				case "delivery_mr":
 					*ctx.Value(forgeReadAtKey{}).(*time.Time), *ctx.Value(forgeStartedAtKey{}).(*time.Time) = f.finish, f.start
-					return jsonBytes(doc{"iid": number, "source_project_id": 1, "target_project_id": 1, "source_branch": branch,
-						"target_branch": "main", "sha": head, "state": "opened", "detailed_merge_status": tc.state, "web_url": "https://forge.test/mr"}), nil
+					mr := doc{"iid": number, "source_project_id": 1, "target_project_id": 1, "source_branch": branch,
+						"target_branch": "main", "sha": head, "state": "opened", "detailed_merge_status": tc.state, "web_url": "https://forge.test/mr"}
+					if tc.pipeline != "" {
+						mr["head_pipeline"] = doc{"id": 7, "sha": head, "status": tc.pipeline}
+					}
+					return jsonBytes(mr), nil
 				}
 				return f.read(ctx, op, args)
 			}
@@ -273,5 +281,41 @@ func TestRequiredCIThatNeverStartsInAnyProject(t *testing.T) {
 				t.Fatalf("the wake does not give the true reason: %q", work.evidence)
 			}
 		})
+	}
+}
+
+// The declared CI of lead-assistant follows the same rule. A commit status, such as the recorded review, is not a check.
+func TestDeclaredCIThatNeverStarts(t *testing.T) {
+	head, project := strings.Repeat("a", 40), "lead-assistant"
+	ready := time.Now().UTC().Add(-time.Hour)
+	target := deliveryRecoveryTarget{
+		ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/lead-assistant"},
+		worker: db.DeliveryCIWorkersRow{Number: "2379003", Branch: "fleet/invented", BaseBranch: "main", Head: head,
+			ReadyAt: pgtype.Timestamptz{Time: ready, Valid: true}, ReadyObserved: true, ProjectID: &project, State: "open"},
+	}
+	isolateMissingCIBaseObservation(t, project, target.ref, 2379003)
+	for _, tc := range []struct {
+		name   string
+		rollup any
+		after  time.Duration
+		want   deliveryRecoveryCode
+	}{
+		{"no check at all, two minutes", nil, 2 * time.Minute, ""},
+		{"no check at all, eleven minutes", nil, 11 * time.Minute, deliveryCheckFailed},
+		{"only a commit status, eleven minutes", doc{"contexts": doc{"pageInfo": doc{"hasNextPage": false}, "nodes": []doc{{}}}}, 11 * time.Minute, deliveryCheckFailed},
+	} {
+		f := newGitHubAbsentCIFixture(head, target.worker.Branch, 2379003, ready.Add(tc.after))
+		f.pull.Head.Repo.FullName = target.ref.Slug
+		o, err := observeDeliveryRecovery(t.Context(), target, nil, func(ctx context.Context, op string, args map[string]string) ([]byte, error) {
+			if op != "delivery_declared_ci" {
+				return f.read(ctx, op, args)
+			}
+			*ctx.Value(forgeReadAtKey{}).(*time.Time), *ctx.Value(forgeStartedAtKey{}).(*time.Time) = f.finish, f.start
+			return jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": doc{"number": 2379003, "baseRefName": "main", "headRefOid": head,
+				"commits": doc{"nodes": []doc{{"commit": doc{"oid": head, "statusCheckRollup": tc.rollup}}}}}}}}), nil
+		})
+		if work := o.work(true); err != nil || work.code != tc.want {
+			t.Fatalf("%s: work %+v, error %v, want %q", tc.name, work, err, tc.want)
+		}
 	}
 }

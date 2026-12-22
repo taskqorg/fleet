@@ -164,6 +164,8 @@ type deliveryRecoveryObservation struct {
 	absentCI []string
 	// otherCIAt is the last sign of life of any check on this head. A pending one counts as the time of the read.
 	otherCIAt time.Time
+	// headSince is when this head became ready (deliveryHeadSince).
+	headSince time.Time
 	// pendingSince is when the pending check, pipeline or queue entry started. Zero: the forge did not say.
 	pendingSince           time.Time
 	check, firstLine       string

@@ -35,8 +35,15 @@ func ciPendingStall(o deliveryRecoveryObservation, latest db.TaskAcceptanceExecu
 		return time.Time{}, "", false
 	}
 	since = *latest.EndedAt
-	if o.pendingSince.After(since) {
-		since = o.pendingSince
+	starts := []time.Time{o.pendingSince}
+	if !o.running && !o.queued {
+		// CI that never started waits from this head's readiness, and not while another check may still lead to it.
+		starts = []time.Time{o.headSince, o.otherCIAt}
+	}
+	for _, start := range starts {
+		if start.After(since) {
+			since = start
+		}
 	}
 	waited := o.readAt.Sub(since)
 	if waited < ciPendingStallAfter {
@@ -144,6 +151,15 @@ func missingRequiredCI(w db.DeliveryCIWorkersRow, o deliveryRecoveryObservation,
 	}
 	return &deliveryCIAlert{Head: o.head, URL: o.url + page,
 		Check: "Required CI did not start within ten minutes of readiness. Missing: " + strings.Join(o.absentCI, ", ")}
+}
+
+// deliveryHeadSince is the readiness of the observed head. For a head no managed receipt proves ready, such as an
+// outside push, it is the forge's last change of the request: a wait never counts from another head.
+func deliveryHeadSince(w db.DeliveryCIWorkersRow, head, updatedAt string) time.Time {
+	if w.ReadyObserved && w.ReadyAt.Valid && w.Head == head {
+		return w.ReadyAt.Time
+	}
+	return forgeTime(updatedAt)
 }
 
 // forgeTime reads a forge timestamp. Zero: absent or unreadable.
