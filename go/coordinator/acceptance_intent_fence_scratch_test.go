@@ -94,7 +94,7 @@ func TestPromotionHostRouteSerializesAcceptance(t *testing.T) {
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			var blocked int
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&blocked); err != nil {
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&blocked); err != nil {
 				t.Fatal(err)
 			}
 			queued, _ := e.appStore.globalQueue.waiting()
