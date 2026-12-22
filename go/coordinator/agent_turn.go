@@ -175,6 +175,14 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	return agentEnqueueTurn(q, s, input, requestID, payload, execution, host, prov)
 }
 
+// yieldsToOwnerInput: whether owner input that arrives before a host claims this turn may start first
+// (supersedePreparingWake). A yielding turn is its message and nothing else, so the queue can hold it. These keep their
+// place: a person's message, the reply to a decision, a replan's writer turn (its context and its decision are spent at
+// admission) and a direct start with its own record (pipeline step, delegation, child result, native resume).
+func yieldsToOwnerInput(prov *agentProvenance, replanTurn bool) bool {
+	return automaticTurn(prov) && prov.AutomationSource == "" && !replanTurn
+}
+
 // The next coordinator stores the frozen writer scope under this key in the session and dispatch.
 const taskWriterRepositoryField = "taskWriterRepo"
 
@@ -315,7 +323,8 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), AvoidHost: agentOpt(q.avoidHost), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
 			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
-		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshReviewContext: freshReviewContext}
+		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshReviewContext: freshReviewContext,
+		YieldsToOwnerInput: yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID)}
 	if runBudget != nil && runBudget.count+1 >= runBudget.budget {
 		e.ReviewLastSlot = true
 	}
