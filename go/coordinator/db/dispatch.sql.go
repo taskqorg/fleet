@@ -1175,7 +1175,7 @@ SELECT DISTINCT sid::text FROM (
  SELECT m.session_id AS sid FROM queued_message m
  LEFT JOIN session s ON s.id=m.session_id
  LEFT JOIN task t ON t.id=coalesce(nullif(s.payload->>'deliveryId',''),s.task_id)
- WHERE m.state='queued' AND (t.state IS DISTINCT FROM 'paused'
+ WHERE m.state='queued' AND (t.state IS DISTINCT FROM 'paused' AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
   OR m.sent_by IS NOT DISTINCT FROM 'Fleet' OR coalesce(m.source,'') NOT IN ('','agent','web','telegram'))
  UNION ALL
  SELECT session_id AS sid FROM execution WHERE host_id IS NULL AND state='preparing' AND kind='agent_run' AND session_id IS NOT NULL
@@ -1987,6 +1987,7 @@ WITH bound AS MATERIALIZED (
 )
 SELECT (EXISTS (SELECT 1 FROM bound) AND NOT EXISTS (
  SELECT 1 FROM task t JOIN bound b ON b.id=t.id WHERE t.state<>'paused'
+  AND coalesce(t.wait_reason,'') NOT LIKE 'finishing outside Fleet%'
  FOR SHARE OF t SKIP LOCKED))::boolean
 `
 

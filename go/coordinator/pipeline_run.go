@@ -294,6 +294,11 @@ func admitPrimaryPipeline(q *Request, taskID, rerunOf string) error {
 	if state == db.TaskStatePaused || !openTask[string(state)] {
 		return fail(409, "The task must be open and unpaused")
 	}
+	if t, err := taskLoad(q, taskID); err != nil {
+		return err
+	} else if taskStopped(t) {
+		return errOutsideTaskTurn
+	}
 	if rerunOf != "" {
 		ids, err := q.db().TaskPipelineRerunIdleDecisions(q.ctx(), db.TaskPipelineRerunIdleDecisionsParams{TaskID: &taskID, ExecutionID: &rerunOf})
 		if err != nil {
@@ -325,7 +330,7 @@ func (run *runRecord) primaryTask() string {
 	return firstString(run.DeliveryID, run.TaskID)
 }
 
-// primaryTaskPaused fences new dispatch under the same task-row lock as work admission.
+// primaryTaskPaused (paused, held or finishing outside Fleet) fences new dispatch under the same task-row lock as work admission.
 func (run *runRecord) primaryTaskPaused(q *Request) (bool, error) {
 	return primaryPipelineTaskPaused(q, run.primaryTask())
 }
@@ -334,8 +339,11 @@ func primaryPipelineTaskPaused(q *Request, id string) (bool, error) {
 	if id == "" {
 		return false, nil
 	}
-	state, err := q.db().TaskStateForShare(q.ctx(), id)
-	return state == db.TaskStatePaused, err
+	if _, err := q.db().TaskStateForShare(q.ctx(), id); err != nil {
+		return false, err
+	}
+	t, err := taskLoad(q, id)
+	return err == nil && taskStopped(t), err
 }
 
 func wakePrimaryTaskPipelines(q *Request, taskID string) error {

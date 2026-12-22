@@ -112,6 +112,15 @@ func taskAllowsSessionTurn(q *Request, s *agentSession, task string, starting bo
 	if starting && state == db.TaskStatePaused {
 		return errPausedTaskTurn
 	}
+	if starting && err == nil {
+		t, err := taskLoad(q, task)
+		if err != nil {
+			return err
+		}
+		if taskStopped(t) {
+			return errOutsideTaskTurn
+		}
+	}
 	if s.Access != "read" && q.reviewReplanTask != task {
 		t, err := taskLoad(q, task)
 		if err != nil {

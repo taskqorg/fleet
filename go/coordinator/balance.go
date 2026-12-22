@@ -782,7 +782,7 @@ func balanceQueueAuthority(q *Request, e *dispatchExecution) (bool, error) {
 			if errors.Is(err, errNotFound) {
 				return false, nil
 			}
-			return task.State != db.TaskStatePaused, err
+			return !taskStopped(task), err
 		}
 	}
 	return true, nil

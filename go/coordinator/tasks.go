@@ -80,6 +80,7 @@ var taskRules = map[string]taskRule{
 	"pause":                 {[]string{"queued", "in_progress", "waiting"}, "paused"},
 	"hold":                  {[]string{"queued", "waiting"}, "paused"},
 	"release":               {[]string{"paused"}, "previous"},
+	"given_back":            {[]string{"waiting"}, "in_progress"},
 	"resume":                {[]string{"paused"}, "previous"},
 	"retry":                 {[]string{"failed"}, "queued"},
 	"cancel":                {[]string{"queued", "in_progress", "waiting", "paused"}, "cancelled"},
@@ -432,7 +433,14 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if changed != 1 {
 		return "", fail(409, "Task state changed concurrently")
 	}
-	if trigger == "pause" || trigger == "hold" || trigger == "resume" || trigger == "release" {
+	stops := trigger == "pause" || trigger == "hold" || trigger == "blocked" && strings.HasPrefix(reason, finishingOutsideFleet)
+	if stops {
+		// The task's next wake switches off a merge Fleet has in flight (stopTaskMerges).
+		if err := audit(q, "task:"+id, mergeStopRequested, nil, trigger, auditExtra{ProjectID: t.ProjectID}); err != nil {
+			return "", err
+		}
+	}
+	if stops || trigger == "resume" || trigger == "release" {
 		// The task update and first handout serialize on the task row. Fence the old placement now;
 		// dispatch restores session state under its normal session-before-task lock order.
 		// Resume/Release also fence a placement held by a pause predating this code.
@@ -449,6 +457,10 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	switch trigger {
 	case "blocked":
+		if stops {
+			wakeDispatchAfter(q)
+			err = wakeTask(q, id)
+		}
 		if reason == awaitingRecovery {
 			var needed bool
 			needed, err = q.db().TaskNeedsRecoveryWake(q.ctx(), id)
@@ -496,7 +508,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		if err == nil && rule.to == "failed" {
 			err = deliveredTeardown(q, id)
 		}
-	case "resume", "release":
+	case "resume", "release", "given_back":
 		if err := wakePrimaryTaskPipelines(q, id); err != nil {
 			return "", err
 		}
@@ -4052,6 +4064,13 @@ func init() {
 		op(x.name, func(q *Request, r *contract.TaskHoldRequest) (contract.TaskDetail, error) {
 			if !idOK(r.TaskId) {
 				return contract.TaskDetail{}, fail(400, "Expected taskId")
+			}
+			if x.trig == "release" {
+				if given, err := giveTaskBack(q, r.TaskId); err != nil {
+					return contract.TaskDetail{}, err
+				} else if given {
+					return taskDetail(q, r.TaskId)
+				}
 			}
 			if x.trig == "cancel" {
 				if err := cancelTask(q, r.TaskId); err != nil {

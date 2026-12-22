@@ -273,7 +273,7 @@ const auditForgeMergeVeto = `-- name: AuditForgeMergeVeto :one
 WITH history AS (
  SELECT seq, field, value FROM audit_log
  WHERE target = $1::text AND project_id = $2::text
-   AND field IN ('publish_draft', 'republish_draft', 'status', 'merge_veto', 'merge_veto_legacy', 'merge_resume', 'cancel_merge_request')
+   AND field IN ('publish_draft', 'republish_draft', 'status', 'merge_veto', 'merge_veto_legacy', 'merge_resume', 'cancel_merge_request', 'merge_stopped')
    AND value->>'error' IS NULL
 ), binding AS (
  SELECT value->>'number' AS number, value->>'branch' AS branch
@@ -305,7 +305,8 @@ WITH history AS (
       WHERE c.id = h.value->>'commandId' AND c.execution_id = h.value->>'executionId'
         AND c.kind = 'publishing' AND c.payload->'payload'->>'action' = 'cancel_merge_request'
     ) AND NOT EXISTS (
-      SELECT FROM history i WHERE i.field IN ('merge_veto', 'merge_veto_legacy')
+      -- merge_stopped: the stopped task is the gate, not a veto (task_stop.go).
+      SELECT FROM history i WHERE i.field IN ('merge_veto', 'merge_veto_legacy', 'merge_stopped')
         AND i.value->>'commandId' = h.value->>'commandId'
     ))
 )
@@ -834,6 +835,48 @@ func (q *Queries) AuditTriggerAuthor(ctx context.Context, arg AuditTriggerAuthor
 	return i, err
 }
 
+const changeMergeStop = `-- name: ChangeMergeStop :one
+WITH reason AS (
+ SELECT greatest(
+  (SELECT max(seq) FROM audit_log WHERE target = $4::text AND field = 'merge_stop_requested'),
+  (SELECT max(seq) FROM audit_log WHERE project_id = $1::text AND publishing_target = lower($2::text)
+    AND publishing_number = $3::text AND field IN ('request_merge', 'request_merge_superseded')
+    AND coalesce(value->>'error', '') = ''), 0) AS seq
+)
+SELECT reason.seq::bigint AS requested, count(a.seq)::bigint AS attempts,
+ coalesce((array_agg(a.value->>'commandId' ORDER BY a.seq DESC))[1], '')::text AS command_id
+FROM reason LEFT JOIN audit_log a ON a.project_id = $1::text AND a.publishing_target = lower($2::text)
+ AND a.publishing_number = $3::text AND a.field = 'merge_stopped' AND a.seq > reason.seq
+GROUP BY reason.seq
+`
+
+type ChangeMergeStopParams struct {
+	ProjectID  string
+	Target     string
+	Number     string
+	TaskTarget string
+}
+
+type ChangeMergeStopRow struct {
+	Requested int64
+	Attempts  int64
+	CommandID string
+}
+
+// The newest reason to switch a change's merge off (its task stopped, or Fleet requested a merge) and the commands
+// queued for it since.
+func (q *Queries) ChangeMergeStop(ctx context.Context, arg ChangeMergeStopParams) (ChangeMergeStopRow, error) {
+	row := q.db.QueryRow(ctx, changeMergeStop,
+		arg.ProjectID,
+		arg.Target,
+		arg.Number,
+		arg.TaskTarget,
+	)
+	var i ChangeMergeStopRow
+	err := row.Scan(&i.Requested, &i.Attempts, &i.CommandID)
+	return i, err
+}
+
 const fleetGarageRestoreProofs = `-- name: FleetGarageRestoreProofs :many
 SELECT value FROM audit_log
 WHERE target LIKE 'backup:%' AND field='garage-restore' AND value->>'status'='ok'
@@ -892,6 +935,39 @@ func (q *Queries) PeopleCloudflareAudit(ctx context.Context) ([]PeopleCloudflare
 		return nil, err
 	}
 	return items, nil
+}
+
+const publishedChangeTask = `-- name: PublishedChangeTask :one
+SELECT coalesce(e.task_id, s.task_id)::text AS task_id
+FROM audit_log a JOIN execution e ON e.id = a.value->>'sourceExecutionId'
+LEFT JOIN session s ON s.id = e.session_id
+WHERE a.project_id = $1::text AND a.publishing_target = lower($2::text)
+  AND a.field IN ('publish_draft', 'republish_draft', 'mark_ready', 'request_merge')
+  AND coalesce(a.value->>'error', '') = ''
+  AND CASE WHEN $3::text <> '' THEN a.publishing_number = $3::text
+      ELSE a.value->>'branch' = $4::text END
+  AND coalesce(e.task_id, s.task_id) IS NOT NULL
+ORDER BY a.seq DESC LIMIT 1
+`
+
+type PublishedChangeTaskParams struct {
+	ProjectID string
+	Target    string
+	Number    string
+	Branch    string
+}
+
+// The task whose execution made the newest receipt of a change, found by number or, without one, by branch.
+func (q *Queries) PublishedChangeTask(ctx context.Context, arg PublishedChangeTaskParams) (string, error) {
+	row := q.db.QueryRow(ctx, publishedChangeTask,
+		arg.ProjectID,
+		arg.Target,
+		arg.Number,
+		arg.Branch,
+	)
+	var task_id string
+	err := row.Scan(&task_id)
+	return task_id, err
 }
 
 const retainedPublishingDisplayHistory = `-- name: RetainedPublishingDisplayHistory :many

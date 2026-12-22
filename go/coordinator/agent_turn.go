@@ -1010,7 +1010,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			return agentSubmitted{execution: &e}, nil
 		case errors.Is(err, errBotAutomationsPaused) && addressedBotRequest(triggerID, requestID, wake):
 			queueReason = err.Error()
-		case errors.Is(err, errSessionTransitionPermission), errors.Is(err, errTaskMessagePermission), errors.Is(err, errPausedTaskTurn):
+		case errors.Is(err, errSessionTransitionPermission), errors.Is(err, errTaskMessagePermission), taskTurnStopped(err):
 			queueReason = err.Error()
 		default:
 			return none, err
@@ -1431,7 +1431,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			if pgCode(err) != "" {
 				return err
 			}
-			if errors.Is(err, errPausedTaskTurn) || !isBotHome && m.Error == err.Error() {
+			if taskTurnStopped(err) || !isBotHome && m.Error == err.Error() {
 				continue
 			}
 			// Only the oldest wake takes the failure: the others stay queued and a later pass tries them.

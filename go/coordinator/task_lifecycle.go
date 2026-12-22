@@ -877,7 +877,11 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "task closed", time.Time{}, nil
 	}
 	if scheduledAhead(t, now) {
-		return "scheduled", *t.NotBefore, nil
+		due, err := stopTaskMerges(q, t, now)
+		if due.IsZero() || !scheduledAhead(t, due) {
+			due = *t.NotBefore
+		}
+		return "scheduled", due, err
 	}
 	if err := withdrawUnsupportedAcceptanceOffers(q, t.ID); err != nil {
 		return "", time.Time{}, err
@@ -898,7 +902,8 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if finishingOutside(t) && t.State == db.TaskStateWaiting {
 		// The owner finishes this outside Fleet: no recovery or restart touches it (T-FLT-1141).
-		return deref(t.WaitReason), time.Time{}, nil
+		due, err := stopTaskMerges(q, t, now)
+		return deref(t.WaitReason), due, err
 	}
 	deadlineWake, err := reconcileAutomaticTurns(q, now, t, recovery, proof)
 	if err != nil {
@@ -916,6 +921,13 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 					return "", time.Time{}, err
 				}
 			}
+		}
+		due, err := stopTaskMerges(q, t, now)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if deadlineWake.IsZero() || !due.IsZero() && due.Before(deadlineWake) {
+			deadlineWake = due
 		}
 		return "operator pause", deadlineWake, rerouteTechnicalTaskQuestions(q, t)
 	}

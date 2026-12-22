@@ -144,7 +144,7 @@ SELECT EXISTS (
 WITH history AS (
  SELECT seq, field, value FROM audit_log
  WHERE target = @target::text AND project_id = @project_id::text
-   AND field IN ('publish_draft', 'republish_draft', 'status', 'merge_veto', 'merge_veto_legacy', 'merge_resume', 'cancel_merge_request')
+   AND field IN ('publish_draft', 'republish_draft', 'status', 'merge_veto', 'merge_veto_legacy', 'merge_resume', 'cancel_merge_request', 'merge_stopped')
    AND value->>'error' IS NULL
 ), binding AS (
  SELECT value->>'number' AS number, value->>'branch' AS branch
@@ -176,7 +176,8 @@ WITH history AS (
       WHERE c.id = h.value->>'commandId' AND c.execution_id = h.value->>'executionId'
         AND c.kind = 'publishing' AND c.payload->'payload'->>'action' = 'cancel_merge_request'
     ) AND NOT EXISTS (
-      SELECT FROM history i WHERE i.field IN ('merge_veto', 'merge_veto_legacy')
+      -- merge_stopped: the stopped task is the gate, not a veto (task_stop.go).
+      SELECT FROM history i WHERE i.field IN ('merge_veto', 'merge_veto_legacy', 'merge_stopped')
         AND i.value->>'commandId' = h.value->>'commandId'
     ))
 )
@@ -187,6 +188,35 @@ SELECT coalesce((
    AND (s.branch IS NULL OR d.branch IS NULL OR d.branch = s.branch)
  ORDER BY d.seq DESC LIMIT 1
 ), 0)::bigint AS veto_seq;
+
+-- name: PublishedChangeTask :one
+-- The task whose execution made the newest receipt of a change, found by number or, without one, by branch.
+SELECT coalesce(e.task_id, s.task_id)::text AS task_id
+FROM audit_log a JOIN execution e ON e.id = a.value->>'sourceExecutionId'
+LEFT JOIN session s ON s.id = e.session_id
+WHERE a.project_id = @project_id::text AND a.publishing_target = lower(@target::text)
+  AND a.field IN ('publish_draft', 'republish_draft', 'mark_ready', 'request_merge')
+  AND coalesce(a.value->>'error', '') = ''
+  AND CASE WHEN @number::text <> '' THEN a.publishing_number = @number::text
+      ELSE a.value->>'branch' = @branch::text END
+  AND coalesce(e.task_id, s.task_id) IS NOT NULL
+ORDER BY a.seq DESC LIMIT 1;
+
+-- name: ChangeMergeStop :one
+-- The newest reason to switch a change's merge off (its task stopped, or Fleet requested a merge) and the commands
+-- queued for it since.
+WITH reason AS (
+ SELECT greatest(
+  (SELECT max(seq) FROM audit_log WHERE target = @task_target::text AND field = 'merge_stop_requested'),
+  (SELECT max(seq) FROM audit_log WHERE project_id = @project_id::text AND publishing_target = lower(@target::text)
+    AND publishing_number = @number::text AND field IN ('request_merge', 'request_merge_superseded')
+    AND coalesce(value->>'error', '') = ''), 0) AS seq
+)
+SELECT reason.seq::bigint AS requested, count(a.seq)::bigint AS attempts,
+ coalesce((array_agg(a.value->>'commandId' ORDER BY a.seq DESC))[1], '')::text AS command_id
+FROM reason LEFT JOIN audit_log a ON a.project_id = @project_id::text AND a.publishing_target = lower(@target::text)
+ AND a.publishing_number = @number::text AND a.field = 'merge_stopped' AND a.seq > reason.seq
+GROUP BY reason.seq;
 
 -- name: AuditMergeAdmission :one
 SELECT field, at, value FROM audit_log

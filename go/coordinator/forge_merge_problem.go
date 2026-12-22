@@ -169,6 +169,21 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 	}
 	binding := mergeReceiptBinding(project, c.ID, b)
 	if preflight {
+		var sourceTask string
+		if source != "" {
+			e, err := getExecution(q, source)
+			if err != nil {
+				return "", err
+			}
+			s, err := sessionByID(q, e.SessionID)
+			if err != nil {
+				return "", err
+			}
+			sourceTask = publishingTask(e, s)
+		}
+		if err := checkTaskMerge(q, project, ref.Slug, b.Number, b.Branch, sourceTask); err != nil {
+			return "", err
+		}
 		code, err := openMergePermissionCode(q, project, d)
 		if err != nil {
 			return "", err

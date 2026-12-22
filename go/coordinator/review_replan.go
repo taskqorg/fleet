@@ -132,7 +132,8 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 		return "", time.Time{}, err
 	}
 	if reason, done, err := reviewReplanWithdrawn(q, t); err != nil || done {
-		return reason, time.Time{}, err
+		// The same wake runs again and switches off a merge in flight (stopTaskMerges).
+		return reason, now, err
 	}
 	if reason, err := waitReason(q, t.ID); err != nil || reason != "" {
 		return reason, time.Time{}, err
