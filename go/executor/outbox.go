@@ -521,6 +521,8 @@ func (r outboxRow) retryKey() string {
 	return rowKey(r.n)
 }
 
+const receiptLane = "receipt "
+
 // outlivesLane: a durable receipt that keeps failing leaves its execution's lane for its own, under the conditions that
 // set any other row aside, so the run's completion never waits for it.
 func (r outboxRow) outlivesLane(completionBehind bool) bool {
@@ -732,7 +734,7 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 			}
 			if r.durable {
 				// Its own lane may still be sending it after the completion that moved it there has left.
-				own := "receipt " + r.publishingRetry
+				own := receiptLane + r.publishingRetry
 				if laneBusy[laneID{db, own}] {
 					continue
 				}
@@ -871,7 +873,8 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			if route {
 				p.routes[r.route] = true
 			}
-			p.held = true
+			// A stuck receipt in its own lane must not slow the scans that other rows wait for.
+			p.held = p.held || !strings.HasPrefix(r.ln, receiptLane)
 			p.mu.Unlock()
 		}
 		if !setAside && (p.routeHeld(r.route) || edgeWait(r.route)) {

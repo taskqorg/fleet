@@ -302,7 +302,7 @@ WHERE project_id = @project_id::text AND publishing_target = lower(@target::text
 
 -- name: AuditLaterPublishingRecords :many
 -- Other records of the same change that were committed after an observation. The caller compares their source times.
-SELECT value, at FROM audit_log
+SELECT field, value, at FROM audit_log
 WHERE project_id = @project_id::text AND publishing_target = lower(@target::text)
  AND publishing_number = (@number::bigint)::text AND at >= @since::timestamptz
  AND field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review', 'cancel_merge_request', 'close_pr')

@@ -378,7 +378,7 @@ func (q *Queries) AuditInsert(ctx context.Context, arg AuditInsertParams) error 
 }
 
 const auditLaterPublishingRecords = `-- name: AuditLaterPublishingRecords :many
-SELECT value, at FROM audit_log
+SELECT field, value, at FROM audit_log
 WHERE project_id = $1::text AND publishing_target = lower($2::text)
  AND publishing_number = ($3::bigint)::text AND at >= $4::timestamptz
  AND field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review', 'cancel_merge_request', 'close_pr')
@@ -398,6 +398,7 @@ type AuditLaterPublishingRecordsParams struct {
 }
 
 type AuditLaterPublishingRecordsRow struct {
+	Field string
 	Value []byte
 	At    time.Time
 }
@@ -420,7 +421,7 @@ func (q *Queries) AuditLaterPublishingRecords(ctx context.Context, arg AuditLate
 	var items []AuditLaterPublishingRecordsRow
 	for rows.Next() {
 		var i AuditLaterPublishingRecordsRow
-		if err := rows.Scan(&i.Value, &i.At); err != nil {
+		if err := rows.Scan(&i.Field, &i.Value, &i.At); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
