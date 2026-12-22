@@ -10,14 +10,25 @@ import (
 	"time"
 )
 
-const streamChangeXid = `-- name: StreamChangeXid :one
+const streamActivityCopy = `-- name: StreamActivityCopy :exec
 
-SELECT xid::text FROM change WHERE seq=$1
+SELECT count(*) FROM pg_catalog.pg_stat_activity
 `
 
 // Live change feed (stream.go, stream_shared.go; docs/designs/fleet-operator-app.md, sections 3-4). The horizon subquery
 // (stream.go, since) is repeated in every query that reads up to it: the lowest xid of the statement's snapshot that
 // may still commit change rows in this database.
+// Takes this transaction's copy of pg_stat_activity (held until the transaction ends) before the horizon statement's
+// snapshot, so a running xid of another database is still listed with its database (stream.go, since).
+func (q *Queries) StreamActivityCopy(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, streamActivityCopy)
+	return err
+}
+
+const streamChangeXid = `-- name: StreamChangeXid :one
+SELECT xid::text FROM change WHERE seq=$1
+`
+
 func (q *Queries) StreamChangeXid(ctx context.Context, seq int64) (string, error) {
 	row := q.db.QueryRow(ctx, streamChangeXid, seq)
 	var xid string

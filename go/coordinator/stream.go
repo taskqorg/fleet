@@ -153,9 +153,13 @@ type change struct {
 // xid, so the cursor must not pass it. pg_snapshot_xmin alone spans the whole server: a transaction in another database
 // (pg_dump, another service's session, another test file's database) would hold the stream back. So a running xid is
 // left out when pg_stat_activity shows its backend in another database; a backend never changes database, so that xid
-// can never write here. An xid that has ended since the snapshot, a prepared transaction or an unlisted backend still
-// counts (the next look passes it). Uncorrelated, so one InitPlan per statement, an index bound on change_order;
-// pg_stat_activity is read only while xids run (about 0.1 ms, a copy of the backend table once per transaction).
+// can never write here. The transaction's copy of pg_stat_activity is taken first (StreamActivityCopy): a copy taken
+// after the snapshot missed an xid of another database that ended in between, so that xid counted and held this
+// stream behind a transaction that could never write here (a busy shared cluster, T-FLT-1241). In a read committed
+// transaction each statement takes a new snapshot, so an xid older than the copy is listed with its database while it
+// runs. A prepared transaction, an xid that started after the copy, or one that ended before the copy of a repeatable
+// read transaction whose snapshot is older still counts (the next look passes it). Uncorrelated, so one InitPlan per
+// statement, an index bound on change_order; the copy of the backend table is made once per transaction (about 0.1 ms).
 // Visible rows are those of transactions older than the horizon; no later commit can sort before them.
 
 // since: changes after cursor in (xid, seq) order, only from transactions older than every one of this database still
@@ -163,6 +167,9 @@ type change struct {
 func since(ctx context.Context, tx pgx.Tx, cursor int64, limit int) (out []change, next int64, resync, held bool, err error) {
 	next = cursor
 	d := db.New(tx)
+	if err = d.StreamActivityCopy(ctx); err != nil {
+		return
+	}
 	var rows []db.StreamChangesFirstRow
 	if cursor > 0 {
 		xid, err := d.StreamChangeXid(ctx, cursor)

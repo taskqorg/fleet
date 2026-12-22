@@ -2,6 +2,11 @@
 -- (stream.go, since) is repeated in every query that reads up to it: the lowest xid of the statement's snapshot that
 -- may still commit change rows in this database.
 
+-- name: StreamActivityCopy :exec
+-- Takes this transaction's copy of pg_stat_activity (held until the transaction ends) before the horizon statement's
+-- snapshot, so a running xid of another database is still listed with its database (stream.go, since).
+SELECT count(*) FROM pg_catalog.pg_stat_activity;
+
 -- name: StreamChangeXid :one
 SELECT xid::text FROM change WHERE seq=$1;
 

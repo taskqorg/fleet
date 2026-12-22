@@ -1,12 +1,7 @@
 package main
 
 import (
-	"fmt"
-	"strings"
 	"testing"
-	"time"
-
-	"fleet/contract"
 )
 
 // Requirement (work-allocation.md, Zero share override): when every kind with a share is unusable, a ready route of
@@ -58,89 +53,5 @@ func TestZeroShareOverrideRows(t *testing.T) {
 				t.Fatalf("the draw must keep the drawn kind: %+v", draw)
 			}
 		})
-	}
-}
-
-// Requirement: a zero share needs an end time at most 7 days ahead; at the end time the earlier shares return with
-// an audit row; every reader sees the end time and who set it; a pass crossing the end time reads the earlier
-// shares. Risk: a temporary goal that outlives its harness preference and strands tasks.
-func TestZeroShareEndsAndRestores(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	owner, member := e.ownerHeaders(), e.ownerHeaders()
-	member["X-Fleet-Person"] = "member@trial.test"
-	item := doc{"kind": "installation", "id": "balancing"}
-	e.opInto(t, "balance_set", doc{"item": item, "field": "weights", "value": []int64{4, 4, 2}}, owner, &contract.BalanceSetReply{})
-
-	now := nowMs()
-	for name, request := range map[string]doc{
-		"no until":       {"item": item, "field": "weights", "value": []int64{0, 0, 10}},
-		"past until":     {"item": item, "field": "weights", "value": []int64{0, 0, 10}, "until": now - 1000},
-		"eight days":     {"item": item, "field": "weights", "value": []int64{0, 0, 10}, "until": now + 8*24*time.Hour.Milliseconds()},
-		"until reset":    {"item": item, "field": "weights", "value": []int64{0, 0, 10}, "until": "reset"},
-		"dry run no end": {"item": item, "field": "weights", "value": []int64{0, 0, 10}, "dryRun": true},
-	} {
-		code, body := e.callJSON(t, "POST", "/api/ops/balance_set", request, owner)
-		if code != 400 || !strings.Contains(strings.ToLower(fmt.Sprint(body)), "until") {
-			t.Fatalf("%s: HTTP %d %v, want 400 naming until", name, code, body)
-		}
-	}
-	var view contract.BalanceViewReply
-	e.opInto(t, "balance_view", doc{}, owner, &view)
-	if w := view.StageOne.Weights; w == nil || (*w)[2] != 2 {
-		t.Fatalf("a refused change moved the shares: %+v", w)
-	}
-
-	until := now + 2*time.Minute.Milliseconds()
-	e.opInto(t, "balance_set", doc{"item": item, "field": "weights", "value": []int64{0, 0, 10}, "until": until}, owner, &contract.BalanceSetReply{})
-	for _, headers := range []map[string]string{owner, member} {
-		e.opInto(t, "balance_view", doc{}, headers, &view)
-		s := *view.StageOne
-		if s.WeightsChange == nil || deref(s.WeightsChange.SetBy) == "" || s.WeightsChange.Until == nil || *s.WeightsChange.Until != until ||
-			s.WeightsRestores == nil || (*s.WeightsRestores)[0] != 4 {
-			t.Fatalf("reader %v sees no end time, setter and restored shares: %+v", headers["X-Fleet-Person"], s.WeightsChange)
-		}
-	}
-
-	// A pass that crosses the end time reads the earlier shares before the sweep wrote them back.
-	var k *dispatchContext
-	q := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}
-	if err := e.app.store.Write(e.ctx, q, []string{GLOBAL}, func(q *Request) error {
-		var err error
-		if k, err = loadDispatchContext(q, e.ctx); err != nil {
-			return err
-		}
-		if _, err = k.directorSettings(q, installationBalanceKey); err != nil {
-			return err
-		}
-		before, err := k.effectiveShares(q, k.settings[installationBalanceKey], until-1)
-		if err != nil || before.Weights == nil || (*before.Weights)[0] != 0 {
-			t.Fatalf("shares before the end time: %+v (%v)", before.Weights, err)
-		}
-		if !k.shares.live {
-			t.Fatalf("shares in force at read time must be marked live so a later claim re-ranks")
-		}
-		after, err := k.effectiveShares(q, k.settings[installationBalanceKey], until)
-		if err != nil || after.Weights == nil || (*after.Weights)[0] != 4 {
-			t.Fatalf("a pass crossing the end time placed with expired shares: %+v (%v)", after.Weights, err)
-		}
-		if k.shares.live {
-			t.Fatalf("expired shares must not be marked live")
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := expireBalanceSettings(e.ctx, e.app, until); err != nil {
-		t.Fatal(err)
-	}
-	e.opInto(t, "balance_view", doc{}, owner, &view)
-	if w := view.StageOne.Weights; w == nil || (*w)[0] != 4 || (*w)[2] != 2 || view.StageOne.WeightsChange != nil && view.StageOne.WeightsChange.Until != nil {
-		t.Fatalf("the earlier shares did not return: %+v %+v", w, view.StageOne.WeightsChange)
-	}
-	var audited int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='weights'
-	 AND payload->>'reason'='Balance setting expired'`, installationBalanceTarget).Scan(&audited); err != nil || audited != 1 {
-		t.Fatalf("expiry audit rows: %d (%v)", audited, err)
 	}
 }

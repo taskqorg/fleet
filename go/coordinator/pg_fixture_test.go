@@ -306,6 +306,26 @@ func cloneTestDB(t *testing.T, name string) {
 	t.Cleanup(func() { dropTestDB(sock, port, name) })
 }
 
+// openTestDB: a migrated database and its owner store, without the coordinator (no people, definitions or HTTP
+// server), for a test whose assertion reads only the schema or SQL.
+func openTestDB(t *testing.T) *testCoordEnv {
+	t.Helper()
+	sockDir, port, binDir := ensureTestPostgres(t)
+	name := fmt.Sprintf("fleet_go_test_%d_%d", os.Getpid(), testDBSeq.Add(1))
+	cloneTestDB(t, name)
+	ctx, cancel := context.WithCancel(context.Background())
+	owner, err := openStore(ctx, fmt.Sprintf("postgresql://fleet@/%s?host=%s&port=%d", name, sockDir, port))
+	if err != nil {
+		cancel()
+		t.Fatalf("open owner store: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		owner.Close()
+	})
+	return &testCoordEnv{ownerStore: owner, dbName: name, sockDir: sockDir, pgPort: port, binDir: binDir, ctx: ctx, cancel: cancel}
+}
+
 func dropTestDB(sock string, port int, name string) {
 	ctx := context.Background()
 	if c, err := pgx.Connect(ctx, testPGURL("postgres", "postgres", sock, port)); err == nil {
