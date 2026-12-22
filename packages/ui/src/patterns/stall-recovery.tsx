@@ -5,7 +5,7 @@ import { Button } from '../controls/primitives.tsx';
 import { RowCheck, SelectBar } from '../controls/lists.tsx';
 import type { IconName } from '../registry.ts';
 
-export type RecoveryAction = 'retry' | 'diagnose' | 'cancel';
+export type RecoveryAction = 'retry' | 'diagnose' | 'master' | 'cancel';
 export type RecoveryItem = { decisionId: string; taskCode: string; title: string; actions: RecoveryAction[] };
 export type RecoveryResult = {
   decisionId: string;
@@ -26,6 +26,8 @@ export const newRecoveryView = (): RecoveryView => ({ open: false, busy: false, 
 const actionInfo: { id: RecoveryAction; label: string; icon: IconName; done: string }[] = [
   { id: 'retry', label: 'Retry', icon: 'rotate-ccw', done: 'Continuation admitted' },
   { id: 'diagnose', label: 'Diagnose', icon: 'activity', done: 'Diagnosis queued' },
+  // Offered instead of Diagnose when no duty or PM bot can take the turn: the task's master gets an addressed item.
+  { id: 'master', label: 'Master investigates', icon: 'bot', done: 'Master notified' },
   { id: 'cancel', label: 'Cancel', icon: 'circle-x', done: 'Cancellation applied' },
 ];
 
@@ -92,7 +94,9 @@ export function StallRecovery(p: {
       focus('[aria-label="Keep working"]');
     } else void run(action, target);
   };
-  const mixed = () => actionInfo.filter(action => eligible(action.id).length < checked().length);
+  // Master investigates replaces Diagnose on a card; it is shown only while some task offers it.
+  const shown = createMemo(() => actionInfo.filter(action => action.id !== 'master' || available().some(row => row.actions.includes('master'))));
+  const mixed = () => shown().filter(action => eligible(action.id).length < checked().length);
   const labelFor = (status: RecoveryResult['status']) =>
     status === 'applied' ? actionInfo.find(x => x.id === receipt()?.action)?.done :
       status === 'refused' ? 'Refused' : 'Unconfirmed';
@@ -113,7 +117,7 @@ export function StallRecovery(p: {
               onAll={() => { if (!protectedChange()) update({ selection: available().map(row => row.decisionId) }); }}
               onNone={() => { if (!protectedChange()) update({ selection: [] }); }}
               onExit={exit}
-              actions={actionInfo.map(({ id, label, icon }) => ({
+              actions={shown().map(({ id, label, icon }) => ({
                 label: label + ' ' + eligible(id).length,
                 icon,
                 disabledReason: protectedChange() ? 'Finish the current action' : eligible(id).length ? undefined : 'No selected task is eligible',
@@ -159,7 +163,7 @@ export function StallRecovery(p: {
                     <RowCheck disabled={protectedChange()} checked={selection().includes(row().decisionId)} label={'Select ' + row().taskCode + ' ' + row().title}
                       onToggle={() => { if (!protectedChange()) toggle(row().decisionId); }} />
                     <span>{row().taskCode} · {row().title}
-                      <Show when={row().actions.length < actionInfo.length}>
+                      <Show when={row().actions.length < shown().length}>
                         <small class="recovery-detail">{actionInfo.filter(action => row().actions.includes(action.id))
                           .map((action, index) => index ? action.label.toLowerCase() : action.label).join(' or ')}</small>
                       </Show>

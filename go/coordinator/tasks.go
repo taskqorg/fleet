@@ -1061,6 +1061,45 @@ func wakeTaskBlockerPM(q *Request, botID string, row db.Question) error {
 	return nil
 }
 
+// actingQuestionKinds are the kinds whose answer is applied by a handler (answerQuestion and its task, stall,
+// acceptance, rating and secret branches). A question whose answer does nothing is refused (T-FLT-1224).
+var actingQuestionKinds = []string{"operator_decision", "agent_question", "acceptance", "rating", "secret"}
+
+// inertQuestionData: data keys no answer handler acts on by themselves. A notice ("notice", the holder notice retired
+// by T-FLT-1224) or a launch flag alone gives the answer nothing to change. A product choice ("productChoice",
+// "samePicturesAs") acts only through its task or its asking run (wakeTask, wakeQuestionReply), which
+// checkQuestionAnswerActs admits before it reads the data.
+var inertQuestionData = []string{"notice", "taskLaunch", "productChoice", "samePicturesAs"}
+
+// checkQuestionAnswerActs refuses a question whose answer would change no work. Acceptance, rating and secret
+// questions have their own handlers. A decision or agent question acts through its task (wakeTask, settleTask),
+// its asking session (wakeQuestionReply), an owner action in its options, or a typed action in its data (Problem,
+// stall, approval, delivery, design, triage, review convergence, budget, Lab and the other answer handlers).
+func checkQuestionAnswerActs(a questionAsk) error {
+	if !slices.Contains(actingQuestionKinds, a.Kind) {
+		return fail(400, "A question kind needs an answer handler that acts: "+a.Kind)
+	}
+	if a.Kind != "operator_decision" && a.Kind != "agent_question" {
+		return nil
+	}
+	if a.TaskID != "" || ownerActionOf(a.Options) != nil {
+		return nil
+	}
+	if eid := deref(a.ExecutionID); eid != "" && deref(a.SessionID) != "" && deref(a.AskedBy) == "execution:"+eid {
+		return nil // questionAskerSession: the answer wakes the asking session
+	}
+	var data map[string]json.RawMessage
+	if len(a.Data) > 0 && json.Unmarshal(a.Data, &data) != nil {
+		return nil // not an object: a typed handler reads it
+	}
+	for key, value := range data {
+		if !slices.Contains(inertQuestionData, key) && !isNull(value) {
+			return nil
+		}
+	}
+	return fail(400, "A question needs an answer that changes work: give it a task or ask it from a run. A choice acts only through its task or asking run.")
+}
+
 // askQuestionAs asks a; a task's question (but an acceptance) settles its task.
 func askQuestionAs(q *Request, a questionAsk) (string, error) {
 	if a.TaskID == "" && deref(a.ExecutionID) != "" {
@@ -1074,6 +1113,9 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 				a.ProjectID = deref(e.ProjectID)
 			}
 		}
+	}
+	if err := checkQuestionAnswerActs(a); err != nil {
+		return "", err
 	}
 	if strings.TrimSpace(a.Text) == "" {
 		return "", refuseEmptyQuestion(q, a.Kind, a.TaskID, a.ProjectID, deref(a.AskedBy))

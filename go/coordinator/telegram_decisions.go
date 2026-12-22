@@ -540,7 +540,7 @@ func telegramOptionEffect(data telegramDecisionData, card *contract.ProductChoic
 		}
 	}
 	if data.StallEscalation || data.Escalation == "work-stall" {
-		for _, action := range []string{"retry", "diagnose", "recheck", "cancel"} {
+		for _, action := range []string{"retry", "diagnose", "master", "recheck", "cancel"} {
 			if index < len(data.StallActions) && action == data.StallActions[index] ||
 				value == say("en", "stall_"+action, "") || value == say("ru", "stall_"+action, "") {
 				return say(lang, "effectStall_"+action, "")
@@ -997,6 +997,7 @@ func init() {
 		"designOfferReworkEffect":    {"The designer makes another round with your note.", "Дизайнер подготовит новый вариант с учётом вашего комментария."},
 		"designOfferWaiting":         {"The task waits until you answer.", "До ответа задача ждёт."},
 		"effectStall_retry":          {"Start a new worker attempt on this task.", "Исполнитель запустится повторно."},
+		"effectStall_master":         {"Send the stall to the task's master as an addressed item.", "Мастер задачи получит остановку адресным сообщением."},
 		"effectStall_diagnose":       {"Send the stall to the duty bot for diagnosis and repair.", "Дежурный бот получит задачу найти и устранить причину остановки."},
 		"effectStall_recheck":        {"Ask the duty bot to recheck the problem.", "Дежурный бот повторно проверит проблему."},
 		"effectStall_cancel":         {"Stop work and close the task as canceled.", "Работа остановится, задача будет отменена."},

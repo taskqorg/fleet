@@ -158,11 +158,14 @@ func TestTelegramDesignPhotoCard(t *testing.T) {
 		e.telegramPass(t, "telegram-send")
 	}
 	for i, ids := range [][]string{{first}, {first, second, missing}, {missing}, {first, missing}} {
+		// A choice acts through its task (T-FLT-1224), and a task holds one open decision: one task per card.
+		taskID := fmt.Sprintf("photo-card-task-%d", i)
+		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id) VALUES ($1,'Warning placement','hello-world')`, taskID)
 		uploads, captions = nil, nil
 		refusePhoto = i == 3
 		var question contract.QuestionAskReply
 		e.opInto(t, "question_ask", doc{
-			"projectId": "hello-world", "requestId": fmt.Sprintf("photo-card-%d", i), "text": "Choose the warning placement.",
+			"projectId": "hello-world", "requestId": fmt.Sprintf("photo-card-%d", i), "text": "Choose the warning placement.", "taskId": taskID,
 			"choice": doc{"decision": "Where should the warning appear?", "onSilence": "The design stays open.",
 				"options": []string{"sidebar", "header"}, "optionDetails": doc{
 					"sidebar": doc{"label": "Sidebar", "effect": "Show the warning below the inventory.", "imageArtifactIds": ids},

@@ -39,7 +39,7 @@ export default function Scene(props: SceneProps) {
           <SessionCard name="HAL0" project="fixture-project" state="waiting" avatar={{ letter: 'H' }}
             now="Asks you to decide."
             question={<QuestionCard question={'Choose recovery for ' + item.title + '.'}
-              choices={item.actions.map(action => ({ label: action === 'retry' ? 'Retry' : action === 'diagnose' ? 'Diagnose' : 'Cancel task' }))}
+              choices={item.actions.map(action => ({ label: action === 'retry' ? 'Retry' : action === 'diagnose' ? 'Diagnose' : action === 'master' ? 'Master investigates' : 'Cancel task' }))}
               onAnswer={choice => setAnswered(prev => ({ ...prev, [item.decisionId]: choice }))}
               answered={answered()[item.decisionId] ? { answer: answered()[item.decisionId], at: NOW } : undefined} />}
           />
