@@ -22,7 +22,7 @@ gotimeout=$((2 * budget))s
 # fleet/coordinator and fleet/executor run through go_test_shards; the other packages run alongside them as one go test.
 go_test() {
   local out=$1 pids=() p failed=0
-  (cd go && FLEET_REQUIRE_PG=1 go test -json -timeout "$gotimeout" $(go list ./... | grep -vx -e fleet/coordinator -e fleet/executor) > "$out/rest.json") &
+  (t=$SECONDS; cd go && FLEET_REQUIRE_PG=1 go test -json -timeout "$gotimeout" $(go list ./... | grep -vx -e fleet/coordinator -e fleet/executor) > "$out/rest.json"; r=$?; echo "check: other packages done ($((SECONDS - t)) s)"; exit $r) &
   pids+=($!)
   go_test_shards "$out" coordinator 4 &
   pids+=($!)
@@ -40,7 +40,9 @@ go_test() {
 # remove the sharding, delete this function and its calls and the exclusions in go_test.
 go_test_shards() (
   local out=$1 pkg=$2 n=$3 bin=$1/$2.test i pids=() failed=0
+  local t=$SECONDS
   (cd go && go test -c -o "$bin" "./$pkg") || exit 1
+  echo "check: $pkg test binary built ($((SECONDS - t)) s)"
   cd "go/$pkg"
   "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' > "$out/$pkg.list"
   # Balanced by the measured seconds in scripts/go-test-durations.json (refresh it from the durations.json of a main run's
@@ -54,6 +56,7 @@ go_test_shards() (
     pids+=($!)
   done
   for i in "${pids[@]}"; do wait "$i" || failed=1; done
+  echo "check: $pkg shards done ($((SECONDS - t)) s)"
   exit "$failed"
 )
 go_checks() {
