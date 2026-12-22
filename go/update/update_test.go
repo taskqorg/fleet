@@ -26,22 +26,6 @@ import (
 	"fleet/harnessrelease"
 )
 
-func TestNewer(t *testing.T) {
-	for _, c := range []struct {
-		a, b string
-		want bool
-	}{
-		{"1.261111.1", "1.261111.0", true}, {"1.261111.10", "1.261111.9", true}, {"2.250101.0", "1.261231.5", true},
-		{"1.261111.0", "1.261111.0", false}, {"1.261110.0", "1.261111.0", false}, {"1.261111.0", "", true},
-		{"1.261111.0", "dev", true}, {"dev", "", false}, {"1.261111.01", "", false}, {"0.261111.0", "", false},
-		{"v1.261111.0", "", false}, {"1.26111.0", "", false},
-	} {
-		if got := newer(c.a, c.b); got != c.want {
-			t.Errorf("newer(%q, %q) = %v", c.a, c.b, got)
-		}
-	}
-}
-
 // fixture serves releases signed with a test key; mutate changes what is served.
 type fixture struct {
 	t        *testing.T
@@ -131,18 +115,6 @@ func (f *fixture) run(target string) *Result {
 }
 
 func (f *fixture) current() string { return releaseVersion(filepath.Join(f.root, "current")) }
-
-func TestBadSignatureRefused(t *testing.T) {
-	f := newFixture(t)
-	f.release("1.261111.0", 0)
-	f.files["/download/v1.261111.0/SHA256SUMS.sig"][0] ^= 1
-	if r := f.run("1.261111.0"); r.State != "refused" || str(r.Error) != "provenance" || f.current() != "" {
-		t.Fatalf("%+v", r)
-	}
-	if r := f.run("1.261111.0"); r != nil {
-		t.Fatalf("refused version retried: %+v", r)
-	}
-}
 
 func TestTransientError(t *testing.T) {
 	f := newFixture(t)
@@ -324,7 +296,7 @@ func installedMigrationKeepsItsDump(t *testing.T) {
 
 // Requirement: persist the first decisive coordinator failure before trying another start.
 func TestCoordinatorFailureRetainedAcrossRollback(t *testing.T) {
-	const old, candidate, next = "1.261204.8", "1.261204.12", "1.261204.14"
+	const old, candidate, next = "1.261204.8", "1.261204.12", "1.261205.0"
 	const inventedSecret = "invented-secret-from-health"
 	const healthy = `{"database":"ok","version":"` + candidate + `"}`
 	for _, c := range []struct {

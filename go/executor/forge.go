@@ -1663,15 +1663,21 @@ func publishingStatusList(cmd *exec.Cmd) ([]any, error) {
 	return list, nil
 }
 
+// errPublishingEnded comes with the closed or merged request itself.
+var errPublishingEnded = errors.New("pull/merge request is not open for this execution branch")
+
 func publishingLiveOpen(ctx forgeContext, adapter publishingAdapter, expectedHeadSha string) (pubView, error) {
 	pr, _, err := adapter.liveStatus(ctx, false)
 	if err != nil {
 		return pubView{}, err
 	}
-	if pr.State != "OPEN" || pr.Number <= 0 {
+	if pr.Number <= 0 || ctx.Branch != "" && pr.HeadRefName != "" && pr.HeadRefName != ctx.Branch {
 		return pubView{}, errors.New("pull/merge request is not open for this execution branch")
 	}
-	if ctx.Branch != "" && pr.HeadRefName != "" && pr.HeadRefName != ctx.Branch {
+	if pr.State == "CLOSED" || pr.State == "MERGED" {
+		return pr, errPublishingEnded
+	}
+	if pr.State != "OPEN" {
 		return pubView{}, errors.New("pull/merge request is not open for this execution branch")
 	}
 	if expectedHeadSha != "" && pr.HeadRefOid != expectedHeadSha {
@@ -2106,8 +2112,11 @@ func checkExpectedHeadAndSource(ctx forgeContext, expectedHeadSha, sourceExecID 
 		}
 	}
 	src := ctx.ExecutionId
+	if ctx.requestAppPublishing != nil {
+		src = "" // a host command runs as its own execution; the coordinator checked the source it names
+	}
 	if sourceExecID != nil && *sourceExecID != "" {
-		if ctx.ExecutionId != "" && *sourceExecID != ctx.ExecutionId {
+		if src != "" && *sourceExecID != src {
 			return "", "", errors.New("sourceExecutionId does not match current execution")
 		}
 		src = *sourceExecID
@@ -2519,12 +2528,14 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 
 	case "cancel_merge_request":
 		pr, err := publishingLiveOpen(ctx, adapter, expectedSha)
-		if err != nil {
-			return nil, err
-		}
-		cancelled, alreadyInactive, err := adapter.cancelMergeRequest(ctx, pr)
-		if err != nil {
-			return nil, err
+		cancelled, alreadyInactive := false, true // a closed or merged request has no merge left to cancel
+		if !errors.Is(err, errPublishingEnded) {
+			if err != nil {
+				return nil, err
+			}
+			if cancelled, alreadyInactive, err = adapter.cancelMergeRequest(ctx, pr); err != nil {
+				return nil, err
+			}
 		}
 		pr.AutoMergeEnabled = false
 		pr.MergeQueued = false
@@ -2533,7 +2544,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			"branch": firstStr(pr.HeadRefName, ctx.Branch), "kind": adapter.kind(),
 			"cancelled": cancelled, "alreadyInactive": alreadyInactive, "autoMergeEnabled": false,
 			"prNumber": pr.Number, "number": pr.Number, "prUrl": pr.URL, "url": pr.URL,
-			"headSha": pr.HeadRefOid,
+			"headSha": pr.HeadRefOid, "state": pr.State,
 		}
 		if reqID != "" {
 			out["requestId"] = reqID

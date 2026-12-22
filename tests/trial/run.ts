@@ -56,11 +56,12 @@ await step('S1 start: health while the startup work waits on a lock, a stop with
   const health = async () => { const r = await fetch(c.base + '/api/health', {signal: AbortSignal.timeout(3_000)}); return [r.status, (await r.json()).database]; };
   assert.deepEqual(await health(), [200, 'ok']);
   await until('the stream', 10_000, () => w.changes.ready());
-  idlePoll('?wait=25s').catch(() => {}); // the stop ends it
+  const held = idlePoll('?wait=25s'); held.catch(() => {});
   await until('the held poll', 10_000, () => count(`host_observation WHERE id='idle-host'`) === 1);
   w.ok('poll', await idlePoll()); // a whole poll later the first one is past its reads and waits
   assert.deepEqual(await health(), [200, 'ok']);
   await w.halt('SIGTERM', 10_000);
+  w.ok('the poll that was held at the stop', await held);
   const locker = w.session();
   try {
     await locker.query('BEGIN; LOCK TABLE task IN ACCESS EXCLUSIVE MODE;');
