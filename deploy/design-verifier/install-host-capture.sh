@@ -21,9 +21,10 @@ getent group fleet-design-capture-client >/dev/null || { echo 'The group fleet-d
 node=$(sed -n 's/^Environment=FLEET_DESIGN_NODE=//p' "$dv/fleet-design-host-capture.service")
 [ "$node" = "$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' "$dv/fleet-design-verifier.service")" ] || { echo 'The capture unit and the verifier unit pin different Node' >&2; exit 1; }
 [ -x "$node" ] || { echo "The pinned Node $node is absent" >&2; exit 1; }
-[ -f "$etc/capture.json" ] && [ "$(stat -c %u "$etc/capture.json")" = 0 ] && [ $(( 0$(stat -c %a "$etc/capture.json") & 022 )) = 0 ] ||
-  { echo "$etc/capture.json is absent, not root-owned or writable by others (fields: README, Host capture)" >&2; exit 1; }
-commit=$("$node" -p 'require(process.argv[1]).commit' "$release/release.json")
+[ -f "$etc/capture.json" ] && [ "$(stat -c %u "$etc/capture.json")" = 0 ] && [ $(( 0$(stat -c %a "$etc/capture.json") & 022 )) = 0 ] &&
+  runuser -u fleet-render -- test -r "$etc/capture.json" ||
+  { echo "$etc/capture.json is absent, not root-owned, writable by others or unreadable by fleet-render (fields: README, Host capture)" >&2; exit 1; }
+commit=$(sed -n 's/.*"commit": *"\([0-9a-f]*\)".*/\1/p' "$release/release.json")
 printf '%s' "$commit" | grep -Eqx '[0-9a-f]{40}' || { echo 'release.json has no exact commit' >&2; exit 1; }
 
 install -d -m 0755 -o root -g root "$etc"
@@ -44,5 +45,10 @@ rm -f /etc/systemd/system/fleet-design-vm.service.d/capture.conf
 systemctl daemon-reload
 systemctl disable --now fleet-design-capture.socket 2>/dev/null || true
 systemctl enable fleet-design-host-capture.socket
-systemctl restart fleet-design-host-capture.socket
+# Stop the listener service with the socket: RemoveOnStop unlinks the path, and systemd refuses to start a socket whose service is active.
+systemctl stop fleet-design-host-capture.socket fleet-design-host-capture.service
+systemctl start fleet-design-host-capture.socket
+# The re-pin timer maintains the VM pin and the VM capture installation the cutover retires; a later release would move
+# `current` away from launch.json and the host would refuse every capture. Run this installer after every install.sh of a new release.
+systemctl disable --now fleet-design-repin.timer 2>/dev/null || true
 ls -ld /run/fleet-design-capture /run/fleet-design-capture/broker.sock

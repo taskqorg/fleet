@@ -352,5 +352,6 @@ test('source import runs in a sealed bwrap: read-only system, no network, only t
   assert.deepEqual(args.slice(args.indexOf('--ro-bind'), args.indexOf('--ro-bind') + 3), ['--ro-bind', '/usr', '/usr']);
   const binds = args.flatMap((a, i) => a === '--bind' ? [args[i + 1]] : []);
   assert.deepEqual(binds, ['/tmp/job']);
+  assert.ok(args.indexOf('--remount-ro') > args.indexOf('--bind'), 'the root is sealed after the last mount');
   assert.deepEqual(args.slice(-2), ['/usr/bin/git', 'init']);
 });

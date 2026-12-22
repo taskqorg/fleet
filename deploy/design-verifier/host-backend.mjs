@@ -72,7 +72,7 @@ export function hostSourceArgs(scratch, command, env = {}) {
     '--new-session', '--die-with-parent', '--clearenv',
     '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
     ...['/etc/passwd', '/etc/group', '/etc/nsswitch.conf', '/etc/alternatives', '/etc/ld.so.cache'].flatMap(path => ['--ro-bind-try', path, path]),
-    '--proc', '/proc', '--dev', '/dev', '--bind', scratch, scratch, '--chdir', scratch,
+    '--proc', '/proc', '--dev', '/dev', '--bind', scratch, scratch, '--remount-ro', '/', '--chdir', scratch,
     ...Object.entries(env).flatMap(([key, value]) => ['--setenv', key, value]),
     '--', ...command];
 }
