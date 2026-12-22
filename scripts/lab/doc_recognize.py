@@ -191,6 +191,9 @@ def answer_of(step):
             sys.exit('the model reply is incomplete: stop_reason=' + str(stop))
         if raw.get('status') not in (None, 'completed'):  # openai responses
             sys.exit('the model reply is incomplete: status=%s %s' % (raw.get('status'), (raw.get('incomplete_details') or {}).get('reason') or ''))
+        block = (raw.get('promptFeedback') or {}).get('blockReason')  # gemini
+        if block:
+            sys.exit('the model reply is blocked: blockReason=' + str(block))
         for cand in raw.get('candidates') or []:  # gemini
             if cand.get('finishReason') not in (None, 'STOP'):
                 sys.exit('the model reply is incomplete: finishReason=' + str(cand.get('finishReason')))
@@ -199,6 +202,8 @@ def answer_of(step):
                 texts.append(c.get('text', ''))
         for o in raw.get('output') or []:  # openai responses
             for c in (o.get('content') or []) if isinstance(o, dict) else []:
+                if isinstance(c, dict) and c.get('type') == 'refusal':
+                    sys.exit('the model refused: ' + str(c.get('refusal'))[:300])
                 if isinstance(c, dict) and c.get('type') in ('output_text', 'text'):
                     texts.append(c.get('text', ''))
         for cand in raw.get('candidates') or []:  # gemini
