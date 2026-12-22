@@ -26,6 +26,7 @@ func TestQuestionHoldsWorkFlag(t *testing.T) {
 		{"work-stall card", "operator_decision", `{"escalation":"work-stall","stallEscalation":true}`, "in_progress", "open", true, true},
 		{"plain information question", "operator_decision", `{}`, "in_progress", "open", false, true},
 		{"30-minute owner card", "operator_decision", `{"escalation":"only-you"}`, "in_progress", "open", false, true},
+		{"agent only-you question", "operator_decision", `{"escalation":"only-you"}`, "in_progress", "open", true, true},
 		{"watchdog rule card", "operator_decision", `{"cause":"c","rule":"r","source":"watchdog"}`, "in_progress", "open", false, true},
 		{"flagged on a completed task", "operator_decision", `{"blocker":"product"}`, "completed", "open", true, false},
 		{"flagged on a cancelled task", "operator_decision", `{"blocker":"product"}`, "cancelled", "open", true, false},
@@ -33,9 +34,13 @@ func TestQuestionHoldsWorkFlag(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, problem, question := newID(), newID(), newID()
+			askedBy := "fleet"
+			if tc.name == "agent only-you question" {
+				askedBy = "execution:" + newID()
+			}
 			lifecycleSQL(t, e, `INSERT INTO task(id,title,state,directed_by) VALUES($1,$1,$2::task_state,$3)`, task, tc.taskState, testOwnerEmail)
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,asked_by,state,data,task_id)
-				VALUES($1,$2::question_kind,'q','fleet','open',$3::jsonb,$4)`, question, tc.kind, tc.data, task)
+				VALUES($1,$2::question_kind,'q',$5,'open',$3::jsonb,$4)`, question, tc.kind, tc.data, task, askedBy)
 			lifecycleSQL(t, e, `INSERT INTO problem(id,source,cause,state,text,question_id,phase,phase_at,data)
 				VALUES($1,'test',$2,$3,'p',$4,'new','2000-01-01',$5::jsonb)`, problem, "c:"+problem, tc.problemState, question, `{"taskId":"`+task+`"}`)
 			defer lifecycleSQL(t, e, `UPDATE problem SET state='closed' WHERE id=$1`, problem)
