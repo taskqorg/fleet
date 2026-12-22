@@ -487,7 +487,7 @@ class BrowserWatch(threading.Thread):
             return 'no Chromium browser and renderer process was seen'
         if any(state[0] for state in self.seen.values()):
             return 'a Chromium process ran with --no-sandbox'
-        if any(seccomp != '2' or depth <= max(browsers) or not label.startswith('fleet-design-') for _, seccomp, depth, label in renderers):
+        if any(seccomp != '2' or depth <= max(browsers) or not label.endswith('fleet-design-sandbox (enforce)') for _, seccomp, depth, label in renderers):
             return 'a renderer ran without its seccomp filter, its own namespace or the AppArmor profile'
         return None
 
