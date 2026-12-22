@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -81,6 +82,25 @@ func telegramWatchRecordCtx(ctx context.Context, index int, start time.Time, err
 	timings.stages[index].record(start, err)
 }
 
+type telegramWatchStep struct {
+	stage int
+	run   func(*Request) error
+}
+
+// telegramWatchStages runs every step, whatever became of the earlier ones, and joins their errors by stage name.
+func telegramWatchStages(ctx context.Context, steps []telegramWatchStep, run func(context.Context, telegramWatchStep) error) error {
+	var errs []error
+	for _, step := range steps {
+		if ctx.Err() != nil {
+			return errors.Join(append(errs, ctx.Err())...)
+		}
+		if err := run(ctx, step); err != nil {
+			errs = append(errs, fmt.Errorf("telegram watch %s: %w", telegramWatchStageNames[step.stage], err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func telegramWatchStageRun(q *Request, index int, fn func() error) error {
 	stage := telegramWatchStageOf(q, index)
 	if stage == nil {
@@ -139,7 +159,7 @@ func (s *telegramWatchTimings) setAttrs(span *obs.Span) {
 	}
 }
 
-// Only the main watch write holds this lock with watch timings. Follow-up
+// Only the watch stage writes hold this lock with watch timings. Follow-up
 // writes started by afterCommit hooks can inherit the context.
 func telegramWatchAdmission(ctx context.Context, locks []string) *obs.Span {
 	if len(locks) == 1 && locks[0] == telegramWatchLock && ctx.Value(telegramWatchTimingsKey{}) != nil {

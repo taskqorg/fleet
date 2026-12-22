@@ -14,6 +14,14 @@ import (
 )
 
 func telegramCheckDecisionDelivery(q *Request, now time.Time) error {
+	// The rows below are open questions: one answered or withdrawn since needs no card, so its problem is over.
+	ended, err := q.db().TelegramCardProblemsEnded(q.ctx())
+	if err != nil {
+		return err
+	}
+	if err := problemsClose(q, ended); err != nil {
+		return err
+	}
 	rows, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{
 		DeliveryCheck: true, CheckBefore: tsOf(new(now.Add(-5 * time.Minute))),
 	})
@@ -128,7 +136,7 @@ func telegramRecoverDecisionDelivery(q *Request, row db.TelegramPrivateDecisions
 			}
 			if telegramActionableCard(card, row.ID, deliveryKind, tp.Language, len(choices), blocked...) ||
 				len(numbered.options) > 0 && len(blocked) == 0 && data.answerButtons() && telegramActionableCard(card, row.ID, kind, tp.Language, 0) {
-				if data.StallEscalation && row.DeliveryReported {
+				if row.DeliveryReported {
 					return problemClose(q, "telegram-card:"+deref(row.Code))
 				}
 				return nil
