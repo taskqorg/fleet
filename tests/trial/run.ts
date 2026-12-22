@@ -58,6 +58,7 @@ await step('S1 start: health while the startup work waits on a lock, a stop with
   await until('the stream', 10_000, () => w.changes.ready());
   idlePoll('?wait=25s').catch(() => {}); // the stop ends it
   await until('the held poll', 10_000, () => count(`host_observation WHERE id='idle-host'`) === 1);
+  w.ok('poll', await idlePoll()); // a whole poll later the first one is past its reads and waits
   assert.deepEqual(await health(), [200, 'ok']);
   await w.halt('SIGTERM', 10_000);
   const locker = w.session();
