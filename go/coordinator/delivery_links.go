@@ -314,6 +314,10 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 			} else if recordOpen && openRecoveryDeliveryStage(existing.stage) && !sameRevision {
 				// Activity from the older revision cannot supersede a newer open observation.
 				keepProviderStage = !cached.observedAt.After(existing.openObservedAt)
+				if r := providerRepos[repoKey]; r != nil && head == recovery.retainedHead && !cached.observedAt.After(r.ci.OpenListReadAt) {
+					// A record made while the list was read is not surely newer: the failed head never wins such a tie.
+					keepProviderStage = true
+				}
 			}
 			if existing.branch != "" && keepProviderStage {
 				newerOpen := recordOpen && sameRevision && openRecoveryDeliveryStage(existing.stage) &&
