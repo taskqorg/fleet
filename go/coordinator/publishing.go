@@ -1661,7 +1661,6 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		}
 		sourceExec = &se
 		sourceSession = s
-		sourceSessionBranch = prefix + "/" + se.SessionID
 		for _, co := range settings.Environments {
 			if co.HostID == deref(se.HostID) && co.Repo != nil {
 				preferredRepoID = co.Repo
@@ -1732,12 +1731,22 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			return "", "", "", err
 		}
 	}
-	if app && sourceExec != nil {
+	if sourceExec != nil {
 		sourceSessionBranch = publicationExecutionBranch(prefix, *sourceExec)
 	}
 	branch := deref(p.branch)
 	if branch == "" && sourceSessionBranch != "" {
 		branch = sourceSessionBranch
+	}
+	// The receipt gives the change to the source's task, so only the writer that owns the branch can be the source. The
+	// App callback checks this for its repository.
+	if !app && sourceExec != nil && p.action != projectpublisher.ClosePR {
+		if sourceSession.Access == "read" || sourceSession.Branch != nil && !*sourceSession.Branch {
+			return "", "", "", fail(403, "A read-only or branchless session cannot be the source of a publication")
+		}
+		if branch != sourceSessionBranch {
+			return "", "", "", fail(403, "Source execution does not own branch "+branch+". Name the execution that published it as sourceExecutionId")
+		}
 	}
 	if branch == "" && p.number != nil && *p.number > 0 {
 		pubMu.Lock()
