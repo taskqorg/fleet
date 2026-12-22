@@ -227,7 +227,7 @@ func TestPublishingResultsAndQuestionsListPlans(t *testing.T) {
 	if len(explained.Statements) == 0 || len(explained.Statements) == dbExplainMax {
 		t.Fatalf("explained %d statements: none, or more than db_explain covers", len(explained.Statements))
 	}
-	publishing := 0
+	publishing, openReads := 0, 0
 	for _, st := range explained.Statements {
 		if st.Error != nil {
 			t.Fatalf("%s\n%s", *st.Error, st.Sql)
@@ -257,8 +257,8 @@ func TestPublishingResultsAndQuestionsListPlans(t *testing.T) {
 		if st.Calls > 50 {
 			t.Errorf("statement runs %d times in one list of %d questions:\n%s", st.Calls, len(all.Questions), st.Sql)
 		}
-		if strings.Contains(st.Sql, "name: TaskQuestionsByID ") && st.Calls != 1 {
-			t.Errorf("the open questions are read %d times in one list, want once", st.Calls)
+		if strings.Contains(st.Sql, "name: TaskQuestionsByID ") {
+			openReads += int(st.Calls)
 		}
 		if strings.Contains(st.Sql, "name: ThreadPublishingResults ") {
 			publishing++
@@ -271,6 +271,9 @@ func TestPublishingResultsAndQuestionsListPlans(t *testing.T) {
 				}
 			}
 		}
+	}
+	if openReads != 1 {
+		t.Errorf("the open questions are read together %d times in one list, want once", openReads)
 	}
 	if publishing != 1 {
 		t.Fatalf("explained %d publishing result reads, want one for the whole list", publishing)
