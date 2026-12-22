@@ -644,6 +644,10 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 	if err != nil {
 		return reply, err
 	}
+	refused, err := hostsRefusingStarts(q)
+	if err != nil {
+		return reply, err
+	}
 	online, onlineErr := publishingOnlineHosts(q) // route rows read the publisher's state, not the host's own
 	now := nowMs()
 	out := make([]contract.HostRow, 0, len(ids))
@@ -701,6 +705,13 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 			if polling && o.Problems != nil {
 				h.Problems = o.Problems
 			}
+			if why, ok := refused[id]; ok && polling {
+				// The raw refusal text can name host-local paths: scoped viewers get the state without it, as in work_stalls_view.
+				if scopeOf(q.person) != nil {
+					why = ""
+				}
+				h.Problems = append(slices.Clone(h.Problems), contract.HostProblem{Kind: "refuses_starts", Detail: why})
+			}
 			if polling {
 				h.Pacing = o.Pacing
 				if o.AntigravitySandboxProbeCurrent {
@@ -738,6 +749,44 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 		out = append(out, h)
 	}
 	return contract.HostsListReply{StaleAfterMs: hostStaleMs, OfflineRunAfterMs: ptr(hostOfflineRunLimit.Milliseconds()), ServerNow: now, Hosts: out}, nil
+}
+
+// hostsRefusingStarts: the hosts that refuse every start now waiting for a host, with their refusals in words. A host
+// qualifies when each waiting run's recorded placement wait lists it among its host refusals (hostRefusalDetail); with
+// no waiting run, or a run without refusal detail, no host qualifies.
+func hostsRefusingStarts(q *Request) (map[string]string, error) {
+	rows, err := q.db().HostStartRefusalWaits(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	waits := make([]map[string]string, len(rows))
+	for i, raw := range rows {
+		if err := json.Unmarshal(raw, &waits[i]); err != nil {
+			return nil, nil // an unreadable record is unknown, never "refuses"
+		}
+	}
+	return refusingHosts(waits), nil
+}
+
+// refusingHosts: the hosts listed in the refusals of every wait, with their refusal text. A start with no host list
+// (gated before placement) clears the state: it is not refused by a named host.
+func refusingHosts(waits []map[string]string) map[string]string {
+	var out map[string]string
+	for _, w := range waits {
+		if len(w) == 0 {
+			return nil
+		}
+		if out == nil {
+			out = maps.Clone(w)
+			continue
+		}
+		for host := range out {
+			if _, ok := w[host]; !ok {
+				delete(out, host)
+			}
+		}
+	}
+	return out
 }
 
 // hostRuns: the runs the caller may see per host, oldest start first. Slot identity is this order, not a stored slot:

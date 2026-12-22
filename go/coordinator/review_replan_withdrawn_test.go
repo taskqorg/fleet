@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -196,5 +197,95 @@ func TestFinishingOutsideAcceptsResultAndRelease(t *testing.T) {
 	var t0 db.Task
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { t0, err = taskLoad(q, taskID); return err }); err != nil || !taskCanReviewResult(t0) {
 		t.Fatalf("a task finishing outside Fleet must accept its result: %v", err)
+	}
+}
+
+// A finished task is never a stall (T-FLT-1130, T-FLT-1132 showed review_replan stalls while Done).
+func TestWorkStallsViewOmitsFinishedTasks(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	h := e.ownerHeaders()
+	live, _ := replanEscalatedWithQuestion(t, e, "Open replan")
+	done, _ := replanEscalatedWithQuestion(t, e, "Finished replan")
+	for _, id := range []string{live, done} {
+		lifecycleSQL(t, e, `UPDATE question SET state='withdrawn' WHERE task_id=$1`, id)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state='completed', wait_reason=NULL WHERE id=$1`, done)
+	var stalls struct {
+		Stalls []struct{ TaskId, Kind, Cause string }
+	}
+	e.opInto(t, "work_stalls_view", doc{}, h, &stalls)
+	if len(stalls.Stalls) != 1 || stalls.Stalls[0].TaskId != live || stalls.Stalls[0].Cause != "review_replan" {
+		t.Fatalf("want only the open task as review_replan: %+v", stalls)
+	}
+}
+
+func TestWorkStallCause(t *testing.T) {
+	for _, c := range []struct {
+		kind, observation, host, wait, want string
+		placed                              bool
+	}{
+		{"preparing", "preparing", "", "placement", "start_refused", true}, {"preparing", "preparing", "", "placement", "start_pending", false},
+		{"preparing", "preparing", "mac", "placement", "start_handout", true},
+		// A gate before placement is named for what it waits on, never a host refusal, even with an appended refusal text.
+		{"preparing", "preparing", "", "permission", "start_permission", true}, {"preparing", "preparing", "", "auth", "start_access", true},
+		{"waiting", "waiting", "mac", "", "run_waiting", false}, {"host_offline", "host_offline", "mac", "", "host_offline", false},
+		{"idle", "", "", "", "idle", false}, {"delivery_proof", "", "", "", "delivery_proof", false}, {"made_up", "", "", "", "other", false},
+	} {
+		if got := workStallCause(c.kind, c.observation, c.host, c.wait, c.placed); got != c.want {
+			t.Errorf("%+v: got %s", c, got)
+		}
+	}
+}
+
+func TestRefusingHosts(t *testing.T) {
+	a := map[string]string{"mac": "Overloaded: load 13", "windows": "Overloaded: disk", "pds": "no Claude"}
+	b := map[string]string{"mac": "Overloaded: load 13", "windows": "Overloaded: disk"}
+	got := refusingHosts([]map[string]string{a, b})
+	if len(got) != 2 || got["mac"] != "Overloaded: load 13" || got["windows"] != "Overloaded: disk" {
+		t.Fatalf("hosts listed in every wait: %v", got)
+	}
+	// A start with no host list (gated before placement) is not refused by a named host.
+	if got := refusingHosts([]map[string]string{a, nil}); len(got) != 0 {
+		t.Fatalf("a start without a host list clears the state: %v", got)
+	}
+	if got := refusingHosts(nil); len(got) != 0 {
+		t.Fatalf("no waiting start, no refusing host: %v", got)
+	}
+	// The sole eligible host refusing the only start is recorded even when the summary names it (no appendix).
+	one := hostRefusalMap([]*candidate{{Host: "mac", Skipped: "mac is at concurrency limit (8/8 active)"}})
+	if got := refusingHosts([]map[string]string{one}); got["mac"] == "" {
+		t.Fatalf("summary-only refusal lost: %v", got)
+	}
+}
+
+// Starts without a host, read by work_stalls_view: a refusal the summary alone names (no appendix, no placement code) is
+// still "start_refused" once dispatch recorded the refusing hosts; a permission gate is its own cause; a start with
+// neither waits for a prerequisite (T-FLT-1233 review: summary-only refusals, gated waits).
+func TestWorkStallsViewStartCauses(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	since := nowMs() - time.Hour.Milliseconds()
+	cases := []struct{ id, wait, data, want string }{
+		{"cause-summary", "placement", `{"waitDetail":"mac is at concurrency limit (8/8 active)","dispatchHostRefusals":{"mac":"mac is at concurrency limit (8/8 active)"}}`, "start_refused"},
+		{"cause-permission", "permission", `{"waitDetail":"Waiting for forge merge permission check on mac"}`, "start_permission"},
+		{"cause-gated", "placement", `{"waitDetail":"Waiting for a coordinator that can prepare checkout origin verification"}`, "start_pending"},
+	}
+	for _, c := range cases {
+		lifecycleSQL(t, e, `INSERT INTO task(id, title, state) VALUES ($1, $1, 'in_progress')`, c.id)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, task_id, wait_reason, data)
+			VALUES ($1 || '-run', 'agent_run', 'preparing', $1, $2, $3::jsonb || jsonb_build_object('createdAt', $4::bigint))`,
+			c.id, c.wait, c.data, since)
+	}
+	var stalls contract.WorkStallsViewReply
+	e.opInto(t, "work_stalls_view", doc{}, h, &stalls)
+	got := map[string]string{}
+	for _, s := range stalls.Stalls {
+		got[s.TaskId] = s.Cause
+	}
+	for _, c := range cases {
+		if got[c.id] != c.want {
+			t.Errorf("%s: cause %q, want %q (all: %v)", c.id, got[c.id], c.want, got)
+		}
 	}
 }

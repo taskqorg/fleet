@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/live.md",
+  "route": "/live",
+  "states": {
+    "default": "/live/stall-groups",
+    "before": "/live/stall-groups-before",
+    "lead": "/live/stall-groups-lead",
+    "clear": "/live/stall-groups-clear",
+    "unconfirmed": "/live/stall-groups-unconfirmed"
+  },
+  "landmark": "[data-fd]"
+}

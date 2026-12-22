@@ -752,3 +752,12 @@ The owner selected Spend Concept B with defaults Q1 b, Q2 b, Q3 a, Q4 a and Q5 a
 ## 2026-12-13: A zero share excludes the kind
 
 The owner set the goal that Fleet can run all task work on one agent kind by a balancing setting, without tasks failing or waiting. A zero share therefore excludes its kind from every new conversation, not only from class-backed draws, and review independence is a different conversation and a different model or profile, with a different kind preferred. [Work allocation](../work-allocation.md#owner-set-shares-and-account-lines) and [Fleet Review placement](../designs/fleet-conversations.md#fleet-review-placement) specify the behavior.
+
+## 2026-12-21: Live groups stalls by cause and puts the charts at the top
+
+In the fdesign round 2 for Live ([T-FLT-1233](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-1233)) the owner chose option B, replying "B" in the master's chat. It continues the approved compact Live 2.1 ([Q-FLT-2036](https://fleet.ufobe.com/questions/Q-FLT-2036)); the pictures are the owner's selection of the designer's pictures ([Q-FLT-2088](https://fleet.ufobe.com/questions/Q-FLT-2088)).
+
+* **Charts at the top.** Figures, then Flow, Lead Time and Cost & Waste. The line "Preparing stalls show their reason and age above the charts" is removed. Each chart headline names its hour in compact Live too.
+* **Stalls by cause lead In work (B, not a full-width band).** The oldest cause first; each cause once in words with `×N` (OR-58); per-host refusals behind a disclosure; each task a short row with attempts and age. A completed task is never a stall. Section counts add up to the status pill.
+* **Red only for trouble (OR-56).** The status pill names the cause with a count ("Starts refused ×5 · 3 more"). A host band that refuses starts glows red and says what fails and what still works. Intake reads "Refuses starts" instead of "Available" when every start there is refused.
+* **Reason.** Option A (a band under the charts) split the cause from the work it blocks and repeated the cause on every row. [Live](pages/live.md#task-and-host-diagnostics) and the [live row](controls/live-row.md) record the result.

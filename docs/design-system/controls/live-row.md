@@ -15,6 +15,10 @@
 | Route | dot in the route state's tone (danger down, attention suspect or recovering, success healthy), `host · kind · account · project` | state, last cause and next check, in mono; it opens nothing |
 | Event | the shared [state dot](state-badge.md#dot-and-word) of the event's state (OR-55; the word for screen readers only), the event in words: the task's code and title, else the conversation's title | [work facts](work-facts.md): `×N` repeats and the agent, then the age in mono, last ([OR-2](number.md#rules-kept-here), [OR-64](work-facts.md#rules-kept-here)) |
 
+### Cause heading
+
+A task row's variant for grouped stalls: the existing list subheading (`live-h`) in the cause's tone, not a new component. It holds the cause once in words, `×N` when more than one task shares it (OR-58) and the newest age, with the server's main reason beside it as passive text and the per-host refusals of a start in a disclosure (passive text in wall mode); the task rows follow with attempts and age only. [Live](../pages/live.md#task-and-host-diagnostics) uses it.
+
 **States.** *Normal*; *trouble* (the dot and the right-hand fact in `danger-fg`, [OR-56](../owner-rules.md)); *stale* (dimmed with the [offline marker](offline-marker.md)).
 
 **Behaviour.**

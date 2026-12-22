@@ -79,9 +79,9 @@ export function LiveRow(p: LiveRowProps) {
 }
 
 
-export function LiveStallCount(p: { count: number }) {
+export function LiveStallCount(p: { count: number; tone?: 'danger' | 'attention' }) {
   return <Show when={p.count > 0}>
-    <span class="stall-count t-danger">
+    <span class={['stall-count', 't-' + (p.tone ?? 'danger')]}>
       <Icon name="circle-alert" />
       <span class="mono">{p.count}</span>
       <span>{p.count === 1 ? 'stalled task' : 'stalled tasks'}</span>
