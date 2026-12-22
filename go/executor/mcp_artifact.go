@@ -151,6 +151,7 @@ type artifactArgs struct {
 	Cursor      jsonValue `json:"cursor"`
 }
 
+// artifactFile opens the file a path names and gives its name below its root, also with a refusal of that file.
 func artifactFile(ctx *delegationContext, path string) (*os.File, string, error) {
 	if ctx.Workdir == nil {
 		return nil, "", refusal("workdir")
@@ -186,19 +187,19 @@ func artifactFile(ctx *delegationContext, path string) (*os.File, string, error)
 	}
 	f, err := openInside(workdir, parts)
 	if err != nil && rooted {
-		return nil, "", refusal("path must be a regular file inside your working area " + *ctx.Workdir + ", your temporary directory $TMPDIR or your input folder $FLEET_INPUT_DIR (relative to the working area, or absolute), not a link")
+		return nil, strings.Join(parts, "/"), refusal("path must be a regular file inside your working area " + *ctx.Workdir + ", your temporary directory $TMPDIR or your input folder $FLEET_INPUT_DIR (relative to the working area, or absolute), not a link")
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, strings.Join(parts, "/"), err
 	}
 	st, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, "", err
+		return nil, strings.Join(parts, "/"), err
 	}
 	if !st.Mode().IsRegular() || st.Sys().(*syscall.Stat_t).Nlink != 1 {
 		f.Close()
-		return nil, "", refusal("path must be a regular file with one link")
+		return nil, strings.Join(parts, "/"), refusal("path must be a regular file with one link")
 	}
 	return f, strings.Join(parts, "/"), nil
 }
@@ -300,82 +301,88 @@ func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error
 }
 
 // refuseRequired journals a required file that artifact_save refused, so that the run cannot end without it unnoticed
-// (reportRefusedFiles), and tells the agent the name that settles it.
+// (reportRefusedFiles), and tells the agent the name that settles it: the name given, or the one its path has.
 func refuseRequired(ctx *delegationContext, q artifactArgs, db dbExec, err error) error {
 	why := notLink
 	var rf refusal
 	if errors.As(err, &rf) {
 		why = string(rf)
 	}
-	file := filepath.Base(deref(q.Path))
-	if slices.Contains([]string{".", "..", "/"}, file) {
-		file = "" // inline text, or a path that names no file
-	}
 	name, _ := valStr(q.Name)
 	if strings.TrimSpace(name) == "" {
-		name = file
+		name = ""
+		if q.Path != nil {
+			var f *os.File
+			if f, name, _ = artifactFile(ctx, *q.Path); f != nil {
+				f.Close()
+			}
+		}
 	}
-	key, execution := newID(), ctx.ExecutionId.V
-	if _, err := db.Exec("INSERT INTO transfers(id,kind,body,state,response,created_at) VALUES(?,'upload',?,'failed',?,?)", key,
-		enc(M{"name": name, "path": file, "executionId": execution, "required": true, "hostRefusal": why}), enc(M{"state": "failed", "error": why}), nowMs()); err != nil {
+	if _, err := db.Exec("INSERT INTO transfers(id,kind,body,state,response,created_at) VALUES(?,'upload',?,'failed',?,?)", newID(),
+		enc(M{"name": name, "executionId": ctx.ExecutionId.V, "required": true, "hostRefusal": why}), enc(M{"state": "failed", "error": why}), nowMs()); err != nil {
 		return dbe(err)
 	}
 	if name == "" {
-		return refusal(why + "; the file is required: save it before the run ends, or the run fails")
+		return refusal(why + "; the file is required: save it with required=true before the run ends, or the run fails")
 	}
-	return refusal(why + "; the file is required: save it under the name " + enc(name) + " before the run ends, or the run fails")
+	return refusal(why + "; the file is required: save it with the name " + enc(name) + " before the run ends, or the run fails")
 }
 
-// reportRefusedFiles gives the outbox rows of an ending run for the required files that artifact_save refused: the
-// declaration and the refusal of each file that no later save of the run supplied, and only the declaration of a file
-// that an optional save supplied. A save supplies the file when it has the refused name or the same file name in any
-// folder; a refusal that named nothing takes any save.
-func reportRefusedFiles(db *sql.DB, host, execution string) (func(execer) error, error) {
-	rows, err := db.Query("SELECT id,body FROM transfers WHERE kind='upload' AND json_extract(body,'$.executionId')=? ORDER BY rowid", execution)
-	if err != nil {
-		return nil, err
+// reportRefusedFiles queues, for an ending run, the declaration and the refusal of each required file that
+// artifact_save refused and no later save of that name supplied. A refusal that named nothing takes any later required
+// save. A file that an optional save supplied is only declared. It reads through x: the caller's transaction holds the
+// journal's one connection.
+func reportRefusedFiles(x execer, host, execution string) error {
+	var raw string
+	if err := x.QueryRow(`SELECT json_group_array(json_object('id',id,'job',json(body))) FROM (SELECT id,body FROM transfers
+		WHERE kind='upload' AND json_extract(body,'$.executionId')=? ORDER BY rowid)`, execution).Scan(&raw); err != nil {
+		return err
 	}
-	defer rows.Close()
-	type file struct{ id, name, path, why string }
-	var open []file
+	type upload struct {
+		ID  string `json:"id"`
+		Job struct {
+			Name        string `json:"name"`
+			Role        string `json:"role"`
+			DerivedFrom string `json:"derivedFrom"`
+			Required    bool   `json:"required"`
+			HostRefusal string `json:"hostRefusal"`
+		} `json:"job"`
+	}
+	var uploads, open []upload
+	if err := json.Unmarshal([]byte(raw), &uploads); err != nil {
+		return err
+	}
 	var declare []string
-	for rows.Next() {
-		var id, body string
-		if err := rows.Scan(&id, &body); err != nil {
-			return nil, err
-		}
-		job := readJob(body)
-		if job.Role != "" || job.DerivedFrom != "" {
+	for _, u := range uploads {
+		if u.Job.Role != "" || u.Job.DerivedFrom != "" {
 			continue
 		}
 		before := len(open)
-		open = slices.DeleteFunc(open, func(f file) bool {
-			return f.name == "" || job.Name == f.name || f.path != "" && filepath.Base(job.Name) == f.path
+		open = slices.DeleteFunc(open, func(f upload) bool {
+			return f.Job.Name == u.Job.Name || f.Job.Name == "" && u.Job.Required
 		})
-		if job.HostRefusal != "" {
-			open = append(open, file{id, job.Name, job.Path, job.HostRefusal})
-		} else if len(open) < before && !job.Required {
-			declare = append(declare, job.Name)
+		if u.Job.HostRefusal != "" {
+			open = append(open, u)
+		} else if len(open) < before && !u.Job.Required {
+			declare = append(declare, u.Job.Name)
 		}
 	}
-	return func(x execer) error {
-		for _, f := range open {
-			declare = append(declare, cmp.Or(f.name, "artifact"))
+	for _, f := range open {
+		declare = append(declare, cmp.Or(f.Job.Name, "artifact"))
+	}
+	for _, name := range declare {
+		if err := queueTo(x, contract.RouteArtifactsDeclare, contract.ArtifactDeclareRequest{HostId: host, ExecutionId: execution, Name: name}); err != nil {
+			return err
 		}
-		for _, name := range declare {
-			if err := queueTo(x, contract.RouteArtifactsDeclare, contract.ArtifactDeclareRequest{HostId: host, ExecutionId: execution, Name: name}); err != nil {
-				return err
-			}
+	}
+	for _, f := range open {
+		name := cmp.Or(f.Job.Name, "artifact")
+		if err := queueTo(x, contract.RouteArtifactsFailed, contract.ArtifactFailedRequest{HostId: host, ArtifactId: f.ID,
+			ExecutionId: &execution, Name: &name, Error: f.Job.HostRefusal, Refused: &yes}); err != nil {
+			return err
 		}
-		for _, f := range open {
-			name := cmp.Or(f.name, "artifact")
-			if err := queueTo(x, contract.RouteArtifactsFailed, contract.ArtifactFailedRequest{HostId: host, ArtifactId: f.id,
-				ExecutionId: &execution, Name: &name, Error: f.why, Refused: &yes}); err != nil {
-				return err
-			}
-		}
-		return nil
-	}, rows.Err()
+	}
+	return nil
 }
 
 func artifactCall(context any, name string, q any, db dbExec) (any, error) {
@@ -396,10 +403,15 @@ func artifactCall(context any, name string, q any, db dbExec) (any, error) {
 		_, in := keys[k]
 		bad = bad || !in
 	}
+	args := typed[artifactArgs](q)
+	// A diagnostic is optional evidence, also when the call marks it required.
+	required := name == "artifact_save" && (args.Required || keys["required"] == "true") && args.Role != contract.BlockedDiagnosticRole
 	if bad {
+		if required {
+			return mcpText(M{"error": "artifact tool refused: " + refuseRequired(ctx, args, db, refusal("invalid arguments")).Error()}, &yes), nil
+		}
 		return nil, errors.New("Invalid artifact tool arguments")
 	}
-	args := typed[artifactArgs](q)
 	var result any
 	var err error
 	if name == "artifact_save" {
@@ -413,7 +425,7 @@ func artifactCall(context any, name string, q any, db dbExec) (any, error) {
 		}
 		var de dbError
 		var ur unreadReply
-		if err != nil && args.Required && args.Role == "" && !errors.As(err, &de) && !errors.As(err, &ur) {
+		if err != nil && required && !errors.As(err, &de) && !errors.As(err, &ur) {
 			err = refuseRequired(ctx, args, db, err)
 		}
 	} else {

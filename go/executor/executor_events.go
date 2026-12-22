@@ -513,16 +513,11 @@ func (e *executor) finishReceipt(c contract.Command, status, native string, spaw
 			return err
 		}
 	}
-	report := func(execer) error { return nil }
-	if closed != nil { // the run ended: before its receipt, the outbox tells which required files are missing
-		var err error
-		if report, err = reportRefusedFiles(e.db, e.host, execution); err != nil {
-			return err
-		}
-	}
 	return e.inTx(func() error {
-		if err := report(e.ex); err != nil {
-			return err
+		if closed != nil { // the run ended: before its receipt, the outbox tells which required files are missing
+			if err := reportRefusedFiles(e.ex, e.host, execution); err != nil {
+				return err
+			}
 		}
 		if err := e.queueReceipt(c, status, native, spawn, closed, reason); err != nil {
 			return err

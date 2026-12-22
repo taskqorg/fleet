@@ -148,12 +148,15 @@ func TestArtifactSaveAbsolutePath(t *testing.T) {
 		args M
 		ok   bool
 	}{
-		{M{"path": "gone.md", "name": "Lost review", "required": true}, false},
-		{M{"path": "gone.md", "name": "optional"}, false},
-		{M{"path": "/tmp/absent/report.md", "required": true}, false},
-		{M{"path": "output/report.md"}, true}, // supplies report.md, but was not marked required
+		{M{"text": "notes", "media_type": "text/plain", "required": true}, false}, // names nothing: the next required save settles it
 		{M{"path": "gone.txt", "name": "Notes", "required": true}, false},
 		{M{"text": "notes", "name": "Notes", "media_type": "text/plain", "required": true}, true},
+		{M{"path": "gone.md", "name": "optional"}, false},
+		{M{"path": "/tmp/absent.md", "name": "output/report.md", "required": true}, false},
+		{M{"path": "output/report.md"}, true},                // the file, but not marked required
+		{M{"path": "fr/report.md", "required": true}, false}, // another folder's file of that name does not settle it
+		{M{"path": "output/report.md", "required": true}, true},
+		{M{"path": "output/report.md", "name": "Extra", "required": true, "mediaType": "text/plain"}, false},
 	} {
 		r, err := artifactCall(ctx, "artifact_save", c.args, dbExec{db})
 		noErr(t, err)
@@ -163,10 +166,13 @@ func TestArtifactSaveAbsolutePath(t *testing.T) {
 	}
 	noErr(t, func() error { _, err := db.Exec("DELETE FROM outbox"); return err }())
 	e := &executor{db: db, host: "h"}
-	noErr(t, e.finishClosed(typedCommand(M{"id": "c", "executionId": "r"}), "completed", "", 1, contract.ProcessClosed{}, ""))
+	noErr(t, e.inTx(func() error { // a personal script ends inside a transaction
+		return e.finishClosed(typedCommand(M{"id": "c", "executionId": "r"}), "completed", "", 1, contract.ProcessClosed{}, "")
+	}))
 	var sent string
 	noErr(t, db.QueryRow(`SELECT group_concat(route||' '||coalesce(json_extract(body,'$.name'),''),'; ') FROM (SELECT * FROM outbox ORDER BY rowid)`).Scan(&sent))
-	if want := "/api/hosts/artifacts/declare output/report.md; /api/hosts/artifacts/declare Lost review; /api/hosts/artifacts/failed Lost review; " +
+	declare, failed := contract.RouteArtifactsDeclare.Path, contract.RouteArtifactsFailed.Path
+	if want := declare + " output/report.md; " + declare + " fr/report.md; " + declare + " Extra; " + failed + " fr/report.md; " + failed + " Extra; " +
 		contract.RouteReceipts.Path + " "; sent != want {
 		t.Fatalf("the ending run sent %q, want %q", sent, want)
 	}
