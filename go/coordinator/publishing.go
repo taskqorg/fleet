@@ -52,7 +52,6 @@ var (
 	pubRecords     = map[string]cachedPublishingRecord{}
 	pubCmdOutcomes = map[string]publishingCmdOutcome{}
 	pubCmdWaiters  = map[string][]chan struct{}{}
-	pubIdempotent  = map[string]json.RawMessage{}
 )
 
 type cachedPublishingRecord struct {
@@ -69,10 +68,6 @@ func pubItemKey(project, provider, host, repo string, number int64) string {
 
 func publishingRecordKey(projectID string, r contract.PublishingRecord) string {
 	return fmt.Sprintf("%s|%s|%s|%s#%d", projectID, r.Provider, strings.ToLower(r.Host), strings.ToLower(r.Repo), r.Number)
-}
-
-func publishingIdempotencyKey(projectID, action, requestID string) string {
-	return projectID + "|" + action + "|" + requestID
 }
 
 func publishingRegisterWaiter(cmdID string) (chan struct{}, func()) {
@@ -1314,9 +1309,6 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				result:   b.Result,
 			}
 		}
-		if action != projectpublisher.ClosePR && outcome == "completed" && b.RequestId != nil && *b.RequestId != "" && len(b.Result) > 0 {
-			pubIdempotent[publishingIdempotencyKey(rec.ProjectId, action, *b.RequestId)] = b.Result
-		}
 		pubMu.Unlock()
 		if outcome == "completed" && action != projectpublisher.ClosePR && rec.Number > 0 && hasBase && !superseded {
 			if replay && observationTime.IsZero() {
@@ -2057,22 +2049,12 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 	if strings.TrimSpace(p.requestID) == "" {
 		return none, fail(400, "Expected requestId")
 	}
-	if p.action != projectpublisher.ClosePR && deref(p.projectID) != "" {
-		pubMu.Lock()
-		cached, ok := pubIdempotent[publishingIdempotencyKey(*p.projectID, p.action, p.requestID)]
-		pubMu.Unlock()
-		if ok && len(cached) > 0 {
-			if err := json.Unmarshal(cached, &none); err == nil {
-				return none, nil
-			}
-		}
-	}
 	tried := map[string]bool{}
 	p.excludeHosts = tried
 	var lastMsg string
 	for {
-		var projectID, targetHost, cmdID string
-		var cachedReply json.RawMessage
+		var targetHost, cmdID string
+		var earlier json.RawMessage
 		var permissionHold *mergeAdmissionHold
 		runWrite := func(wq *Request) error {
 			pid := deref(p.projectID)
@@ -2082,16 +2064,16 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 				}
 			}
 			if p.action != projectpublisher.ClosePR && pid != "" {
-				pubMu.Lock()
-				cached, ok := pubIdempotent[publishingIdempotencyKey(pid, p.action, p.requestID)]
-				pubMu.Unlock()
-				if ok && len(cached) > 0 {
-					cachedReply = cached
-					return nil
+				var err error
+				earlier, err = wq.db().PublishingRequestResult(wq.ctx(), db.PublishingRequestResultParams{
+					ProjectID: pid, Action: p.action, RequestID: p.requestID, SourceExecutionID: deref(p.sourceExecutionID),
+				})
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return err
 				}
 			}
 			var err error
-			projectID, targetHost, cmdID, err = resolvePublishingTarget(wq, p)
+			_, targetHost, cmdID, err = resolvePublishingTarget(wq, p)
 			if errors.As(err, &permissionHold) {
 				return associateMergePermission(wq, permissionHold.source, permissionHold.code)
 			}
@@ -2115,10 +2097,11 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 		if permissionHold != nil {
 			return none, fail(403, permissionHold.Error())
 		}
-		if len(cachedReply) > 0 {
-			if err := json.Unmarshal(cachedReply, &none); err == nil {
-				return none, nil
+		if len(earlier) > 0 {
+			if err := json.Unmarshal(earlier, &none); err != nil {
+				return none, fail(502, "Invalid publishing result payload: "+err.Error())
 			}
+			return none, nil
 		}
 		if q.app != nil && targetHost != "" {
 			q.app.wakeHost(targetHost)
@@ -2160,11 +2143,6 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 		}
 		if err := json.Unmarshal(out.result, &none); err != nil {
 			return none, fail(502, "Invalid publishing result payload: "+err.Error())
-		}
-		if p.action != projectpublisher.ClosePR && projectID != "" {
-			pubMu.Lock()
-			pubIdempotent[publishingIdempotencyKey(projectID, p.action, p.requestID)] = out.result
-			pubMu.Unlock()
 		}
 		return none, nil
 	}

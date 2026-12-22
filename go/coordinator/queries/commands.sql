@@ -86,3 +86,15 @@ UNION ALL
 SELECT id FROM command
 WHERE session_id = ANY(@session_ids::text[]) AND kind IN ('start', 'input')
   AND id <> @current_id::text;
+
+-- name: PublishingRequestResult :one
+-- The result of a publishing request that completed before, read from its command and the host's record of it. A request
+-- is the same only from the same run: agents use one id ('t-1-publish-1') again in a later run, for another change.
+SELECT (a.value->'result')::jsonb AS result FROM command c
+JOIN audit_log a ON a.project_id = c.project_id AND a.publishing_target = lower('publishing:' || (c.payload->'payload'->>'repo'))
+ AND a.publishing_command_key = md5(c.id) AND a.field IN (@action::text, @action::text || '_superseded')
+WHERE c.project_id = @project_id::text AND c.kind = 'publishing' AND c.status = 'completed'
+ AND c.payload->'payload'->>'action' = @action::text AND c.payload->'payload'->>'requestId' = @request_id::text
+ AND coalesce(c.payload->'payload'->>'sourceExecutionId', '') = @source_execution_id::text
+ AND coalesce(a.value->>'error', '') = '' AND a.value ? 'result'
+ORDER BY a.at DESC LIMIT 1;

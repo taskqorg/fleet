@@ -42,7 +42,8 @@ func executionEnds(state string) bool {
 	return ok && executionTransitions[state] == nil
 }
 
-// executionInsert: the one insert of an execution row, in any state; false when its id or request_id exists.
+// executionInsert: the one insert of an execution row, in any state; false when its id or request_id exists. An agent run
+// whose conversation already has an open one is refused (index execution_one_open_run).
 func executionInsert(q *Request, row db.ExecutionInsertParams) (bool, error) {
 	if row.State == "" {
 		row.State = db.ExecutionStatePreparing
@@ -52,6 +53,13 @@ func executionInsert(q *Request, row db.ExecutionInsertParams) (bool, error) {
 	}
 	_, err := q.db().ExecutionInsert(q.ctx(), row)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if row.Kind == db.ExecutionKindAgentRun {
+			if have, err := q.db().ExecutionStateOf(q.ctx(), row.ID); err != nil {
+				return false, err
+			} else if have.State == "" {
+				return false, fail(409, "This conversation already has an open run")
+			}
+		}
 		return false, nil
 	}
 	return err == nil, err
