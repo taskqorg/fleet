@@ -77,10 +77,14 @@ func TestOutbox(t *testing.T) {
 			t.Errorf("%s set aside: once %t, completion behind %t, timeout limit %t, 30 minutes %t", c.name, once, behind, limit, aging)
 		}
 	}
-	// The poll names a finished run until its completion is delivered, else the coordinator settles it as lost.
+	// The poll names a finished run until its completion is delivered: without it the coordinator settles the run as lost,
+	// and a run named for longer never settles.
 	e := &executor{obsDB: journal(t)}
+	_, err := e.obsDB.Exec(`INSERT INTO commands(id,body,terminal) VALUES('c','{"executionId":"done"}',1)`)
+	noErr(t, err)
+	noErr(t, queue(e.obsDB, contract.RouteEvents.Path, M{"executionId": "done"}))
 	noErr(t, queue(e.obsDB, contract.RouteReceipts.Path, M{"executionId": "waits", "status": "completed"}))
-	if s, err := outboxSnapshot(t.Context(), e.obsDB); err != nil || !slices.Equal(e.activeExecutions(), []string{"waits"}) || len(s.Executions) != 1 || !s.Executions[0].TerminalQueued {
+	if s, err := outboxSnapshot(t.Context(), e.obsDB); err != nil || !slices.Equal(e.activeExecutions(), []string{"waits"}) || len(s.Executions) != 2 || s.Executions[0].TerminalQueued || !s.Executions[1].TerminalQueued {
 		t.Errorf("a waiting completion is reported as %v, %+v, %v", e.activeExecutions(), s, err)
 	}
 	// One slow row held 435 rows of other executions (2026-11-16).
