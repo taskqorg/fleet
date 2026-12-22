@@ -227,7 +227,6 @@ func queueSpanBatches(db *sql.DB, batches []contract.SpanBatchRequest, maxBatche
 		return err
 	}
 	defer tx.Rollback()
-	// Insert first so SQLite cannot reuse an evicted row ID while the delivery lane still holds it.
 	for i := len(newest) - 1; i >= 0; i-- {
 		if _, err := tx.Exec("INSERT INTO outbox(route,body) VALUES(?,?)", spansRoute, newest[i]); err != nil {
 			return err
