@@ -316,6 +316,24 @@ test('a changed file of the same size with its mtime reset is refused, even righ
   assert.throws(() => verifyPayload(manifest, { node: root }, cache), /node file bin\/tool/);
 });
 
+test('a cached file rewritten with its size and mtime kept is hashed again and refused', t => {
+  const root = tree(), manifest = manifestOf(root), cache = new PayloadCache(), file = root + '/bin/tool';
+  utimesSync(file, 1_700_000_000, 1_700_000_000);
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 60_000); // the fresh files count as settled, so they are cached
+  verifyPayload(manifest, { node: root }, cache);
+  assert.equal(verifyPayload(manifest, { node: root }, cache).hits, 2);
+  const before = statSync(file, { bigint: true });
+  // Rewrite until the kernel's ctime clock has moved on: a settled file is always older than one tick.
+  do {
+    writeFileSync(file, 'TOOL BYTES');
+    utimesSync(file, 1_700_000_000, 1_700_000_000);
+  } while (statSync(file, { bigint: true }).ctimeNs === before.ctimeNs);
+  const after = statSync(file, { bigint: true });
+  assert.deepEqual([after.ino, after.size, after.mtimeNs], [before.ino, before.size, before.mtimeNs]);
+  assert.throws(() => verifyPayload(manifest, { node: root }, cache), /node file bin\/tool/);
+});
+
 test('extra, missing and symlinked files are refused', () => {
   const root = tree(), manifest = manifestOf(root);
   put(root + '/extra', 'x');

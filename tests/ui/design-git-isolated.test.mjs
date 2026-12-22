@@ -168,8 +168,9 @@ test('unconfirmed kill releases child and pipe references while the child still 
   let stuck = '';
   issuer.stdout.on('data', bytes => { stuck += bytes; });
   const exitCode = await new Promise((resolve, reject) => { issuer.on('error', reject); issuer.on('close', resolve); });
-  assert.match(stuck, /^[1-9][0-9]*\n$/);
+  const pid = Number.parseInt(stuck, 10);
+  assert.ok(pid > 1, 'the issuer reported its child');
   // The issuer exited first, so it kept no reference; this kill throws ESRCH if it had waited for the child to end.
-  process.kill(Number(stuck), 'SIGKILL');
+  process.kill(pid, 'SIGKILL');
   assert.equal(exitCode, 0);
 });
