@@ -46,7 +46,9 @@ ProtectKernelTunables=no
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 ProtectClock=yes
-RestrictSUIDSGID=yes
+# Not RestrictSUIDSGID: it answers openat2 with ENOSYS, and the GNU tar of the source import has no fallback. NoNewPrivileges, the
+# empty capability set, the nosuid scratch and the 0700 state directory leave a set-id file without effect.
+RestrictSUIDSGID=no
 LockPersonality=yes
 # The job's own scratch: one private 256 MiB tmpfs (the designer's scratch check requires a bounded tmpfs of its own).
 TemporaryFileSystem=/tmp:size=256M,mode=1777,nosuid,nodev,noexec
