@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,8 +23,11 @@ const baselineFixture = `{"contents":"write","pull_requests":"write","statuses":
 const workflowFixture = `{"contents":"write","pull_requests":"write","statuses":"write","checks":"read","metadata":"read","workflows":"write"}`
 const privateFixture = `<html><body><main><style>.footer { display: none; }</style><div class="container-sm"><div class="Box"><div></div><h3 class="f2 text-normal lh-condensed mb-2">` + Slug + `</h3><p class="tmp-mb-3 lh-condensed"><svg class="octicon-lock" aria-hidden="true"></svg>` + Slug + ` is a private GitHub App.</p><div><div><a href="https://docs.github.com/apps/building-integrations/setting-up-and-registering-github-apps/">Learn more about GitHub Apps</a></div></div></div></div></main></body></html>`
 
+// testAppKey: one App signing key per test binary; generating a 2048-bit key took up to a second each time.
+var testAppKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
+
 func TestPrivateVisibilityBeforeToken(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := testAppKey()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +100,7 @@ func TestPrivateVisibilityBeforeToken(t *testing.T) {
 }
 
 func TestBindingAndScopeStayFailClosed(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := testAppKey()
 	if err != nil {
 		t.Fatal(err)
 	}

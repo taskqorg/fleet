@@ -346,7 +346,7 @@ func (t retirementTarget) readClosureActor(observed retirementRequest) (string, 
 		}
 		select {
 		case <-readback.Done():
-		case <-time.After(time.Second):
+		case <-time.After(readbackPoll):
 		}
 	}
 	return "", closureActorPending

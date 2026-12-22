@@ -219,6 +219,10 @@ func (s pullStatus) autoMerge() bool {
 
 const draftReadbackTime = 10 * time.Second
 
+// readbackPoll: the pause between provider reads while a readback waits for the provider to show a change. A
+// variable only so tests can read again without waiting a second.
+var readbackPoll = time.Second
+
 var publicationHeadUnconfirmed = errors.New("pull request is not open on the reviewed head")
 
 func (g github) draft(ctx context.Context, op Operation, push func(context.Context) error) (map[string]any, error) {
@@ -372,7 +376,7 @@ func (g github) readUpdatedPullAfter(ctx context.Context, op Operation, before p
 		select {
 		case <-readback.Done():
 			return nil, publicationHeadUnconfirmed
-		case <-time.After(time.Second):
+		case <-time.After(readbackPoll):
 		}
 	}
 }
