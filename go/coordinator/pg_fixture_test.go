@@ -38,7 +38,7 @@ func pgUnavailable(t *testing.T, format string, args ...any) {
 
 // The test PostgreSQL (docs/designs/fleet-host-cleanup.md#8-test-postgresql): one cluster per machine in
 // FLEET_TEST_PGDATA (default ~/.cache/fleet-test/pg) on FLEET_TEST_PGPORT (default 54339), Unix socket in the data
-// directory, started on first use and left running; tests/harness.ts uses the same one. A test database is a file copy
+// directory, started on first use and left running; tests/harness.ts uses the same one. A test database is a WAL-logged copy
 // of fleet_tmpl_<schema hash>, migrated once per schema version.
 const (
 	testPGDefaultPort = 54339
@@ -296,7 +296,7 @@ func cloneTestDB(t *testing.T, name string) {
 		t.Fatal(err)
 	}
 	defer admin.Close(ctx)
-	for _, s := range []string{`CREATE DATABASE ` + name + ` TEMPLATE ` + tmpl + ` OWNER fleet STRATEGY FILE_COPY`,
+	for _, s := range []string{`CREATE DATABASE ` + name + ` TEMPLATE ` + tmpl + ` OWNER fleet STRATEGY WAL_LOG`,
 		`REVOKE ALL ON DATABASE ` + name + ` FROM PUBLIC`, `GRANT CONNECT ON DATABASE ` + name + ` TO fleet_app`,
 		`ALTER DATABASE ` + name + ` SET synchronous_commit = off`} {
 		if _, err := admin.Exec(ctx, s); err != nil {
