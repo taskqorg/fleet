@@ -1642,10 +1642,14 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 			args = append(args, "-f", "sha="+pr.HeadRefOid)
 		}
 	}
-	if response, stderr, err := forgeRun(forgeCommand(ctx, "glab", args...)); err != nil {
-		// glab writes the HTTP response to stdout with --include. Its diagnostic text is not a receipt.
-		if reply, parseErr := http.ReadResponse(bufio.NewReader(bytes.NewReader(response)), nil); parseErr == nil {
-			_ = reply.Body.Close()
+	response, stderr, err := forgeRun(forgeCommand(ctx, "glab", args...))
+	// glab writes the HTTP response to stdout with --include. Its diagnostic text is not a receipt.
+	reply, parseErr := http.ReadResponse(bufio.NewReader(bytes.NewReader(response)), nil)
+	if parseErr == nil {
+		defer reply.Body.Close()
+	}
+	if err != nil {
+		if parseErr == nil {
 			switch reply.StatusCode {
 			case http.StatusUnauthorized, http.StatusForbidden:
 				base := firstStr(pr.BaseRefName, ctx.Base)
@@ -1660,6 +1664,14 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 		return forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
 	}
 	pr.MergeQueued = queue
+	var answer gitlabMRView
+	if !queue && parseErr == nil && json.NewDecoder(reply.Body).Decode(&answer) == nil && answer.IID == pr.Number {
+		// GitLab merges at once when the pipeline has passed. It also answers 200 when it could not set auto-merge.
+		pr.State = gitlabMRState(answer.State)
+		if pr.State != "MERGED" && !answer.MergeWhenPipelineSucceeds {
+			return errors.New("project-delivery-unconfirmed: GitLab neither merged nor set auto-merge. Inspect exact-head status before retry")
+		}
+	}
 	return nil
 }
 
