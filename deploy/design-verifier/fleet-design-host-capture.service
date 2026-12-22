@@ -9,7 +9,7 @@ Group=fleet-render
 StateDirectory=fleet-design-capture
 StateDirectoryMode=0700
 UMask=0077
-# The release-pinned Node, the same line as fleet-design-verifier.service (install-host-capture.sh checks they match).
+# The release-pinned Node, the same line as fleet-design-verifier.service (a test keeps the two equal).
 Environment=FLEET_DESIGN_NODE=/opt/fleet-agent/releases/tools/node/518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778/node-v26.13.1-linux-x64/bin/node
 Environment=PATH=/usr/bin:/bin HOME=/nonexistent LANG=C.UTF-8
 ExecStart=/usr/bin/python3 -I /opt/fleet-design-verifier/current/deploy/design-verifier/host-capture.py
@@ -32,19 +32,24 @@ AmbientCapabilities=
 # 127.0.0.1 (worker/site.mjs); AF_NETLINK: bwrap brings up that loopback.
 PrivateNetwork=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+PrivateIPC=yes
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes
-# Not ProtectKernelTunables: bwrap writes max_user_namespaces for --disable-userns.
+# The verifier runs as the same user: its credentials, state and processes stay out of reach. Without the PID namespace
+# /proc/<verifier pid>/root would lead around InaccessiblePaths.
+PrivatePIDs=yes
+InaccessiblePaths=-/run/credentials -/etc/credstore -/etc/credstore.encrypted -/var/lib/fleet-design-verifier -/etc/fleet-design-verifier
+# Not ProtectKernelTunables and not ProtectKernelLogs: both mount over parts of /proc. bwrap writes max_user_namespaces for
+# --disable-userns, and the kernel refuses a job's own /proc while the outer one is partly covered.
 ProtectKernelTunables=no
 ProtectKernelModules=yes
-ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 # The job's own scratch: one private 256 MiB tmpfs (the designer's scratch check requires a bounded tmpfs of its own).
-TemporaryFileSystem=/tmp:size=256M,mode=1777
+TemporaryFileSystem=/tmp:size=256M,mode=1777,nosuid,nodev,noexec
 InaccessiblePaths=-/dev/shm
 StandardInput=null
 StandardOutput=journal

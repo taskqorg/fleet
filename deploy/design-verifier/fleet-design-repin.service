@@ -1,6 +1,8 @@
 [Unit]
 Description=Re-pin the Fleet design verifier VM to the deployed release
 After=fleet-update.service
+# The host capture service retires the VM pin (host-capture-admin.py install); then neither the timer nor install.sh starts it again.
+ConditionPathExists=!/etc/fleet-design-capture/repin-retired
 
 [Service]
 Type=oneshot

@@ -22,7 +22,8 @@ esac
 "$node" --check deploy/design-verifier/service.mjs
 install -m 0644 deploy/design-verifier/fleet-design-repin.service deploy/design-verifier/fleet-design-repin.timer "$units/"
 systemctl daemon-reload
-systemctl enable --now fleet-design-repin.timer
+# The host capture service retires the VM re-pin (host-capture-admin.py install); an upgrade must not bring it back.
+[ -e "${HOST_CAPTURE_ETC:-/etc/fleet-design-capture}/repin-retired" ] || systemctl enable --now fleet-design-repin.timer
 # repin.sh switches the release first and writes the pin after it: it sets FLEET_REPIN and restarts the verifier itself.
 # The host backend never reads the VM config, so its release pin does not hold the switch.
 grep -qx 'Environment=FLEET_DESIGN_RENDERER_BACKEND=host' "$unit" || [ -n "${FLEET_REPIN:-}" ] ||
