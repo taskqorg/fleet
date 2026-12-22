@@ -317,7 +317,7 @@ those reads went to the keyless public GitHub API, which answered 403 for hours.
 grants with uses (`go/coordinator/grants.go`).
 
 *   **Uses.** A tool is needed on a connection when coordinator code calls it there (`gatewayUses`: the code path,
-    the provider and the connection that serves it; `TestGatewayUsesListed` keeps the table in step with the code),
+    the provider and the connection that serves it; a new coordinator call adds its row by hand),
     when an agent profile lists the connection (its eligible catalogue tools), or when a coordinator call on it was
     refused with `unknown-tool` (the calling file and line). `project-access` counts for project access connections.
     For PostgreSQL, the ready, unexpired grant determines eligibility across these sources. A read grant needs

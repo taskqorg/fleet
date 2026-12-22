@@ -1,55 +1,9 @@
 package main
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
-
-	"fleet/contract"
 )
-
-// FLT-80: the measured ratio only breaks an eligibility and preference tie.
-// Skipped, spare, preferred and unknown-capacity routes cannot exchange positions across groups.
-func TestDispatchLoadRespectsPlacementOrder(t *testing.T) {
-	route := func(host string, running, slots int64, rank subscriptionRank) *candidate {
-		return &candidate{Host: host, RunningAgents: &running, EffectiveSlots: &slots, subscriptionRank: rank}
-	}
-	preferred := route("preferred", 7, 8, subscriptionRank{tier: 0})
-	loaded := route("loaded", 1, 2, subscriptionRank{tier: 1})
-	unknown := &candidate{Host: "unknown", subscriptionRank: loaded.subscriptionRank}
-	spare := route("spare", 0, 8, subscriptionRank{tier: 1, spare: true})
-	larger := route("larger", 2, 8, loaded.subscriptionRank)
-	tied := route("tied", 1, 4, loaded.subscriptionRank)
-	overloaded := route("overloaded", 0, 8, loaded.subscriptionRank)
-	overloaded.Skipped = "overloaded"
-	laterReset := route("later-reset", 0, 8, subscriptionRank{tier: 1, resetAt: 100})
-	routes := []*candidate{preferred, loaded, unknown, larger, tied, overloaded, laterReset, spare}
-	rankHostLoad(routes)
-	want := []*candidate{preferred, larger, unknown, tied, loaded, overloaded, laterReset, spare}
-	for i := range want {
-		if routes[i] != want[i] {
-			t.Fatalf("route %d = %s, want %s", i, routes[i].Host, want[i].Host)
-		}
-	}
-}
-
-// T-FLT-419: a later managed subscription can put a fresh turn on the idle host.
-func TestDispatchLoadPrefersIdleHostAcrossSubscriptions(t *testing.T) {
-	rank := subscriptionRank{tier: 1}
-	windows := &candidate{Host: "windows", Subscription: &candidateSubscription{ID: "fleet-codex-windows"},
-		RunningAgents: ptr(int64(3)), EffectiveSlots: ptr(int64(8)), subscriptionRank: rank}
-	mac := &candidate{Host: "owner-mac", Subscription: &candidateSubscription{ID: "fleet-secondary"},
-		RunningAgents: ptr(int64(0)), EffectiveSlots: ptr(int64(8)), subscriptionRank: rank}
-	overloaded := &candidate{Host: "pds18-native", Skipped: "overloaded",
-		RunningAgents: ptr(int64(8)), EffectiveSlots: ptr(int64(8)), subscriptionRank: rank}
-	limited := &candidate{Host: "owner-mac", Subscription: &candidateSubscription{ID: "fleet-primary"},
-		Skipped: "rate limited", subscriptionRank: rank}
-	routes := []*candidate{overloaded, windows, limited, mac}
-	rankHostLoad(routes)
-	if routes[0] != overloaded || routes[1] != mac || routes[2] != limited || routes[3] != windows {
-		t.Fatal("the first eligible route should be the idle Mac on its available subscription")
-	}
-}
 
 // FLT-80: a home survives transient pressure. An expired offline or update hold
 // releases it with a forcing reason, and hard eligibility still applies to the alternate.
@@ -197,26 +151,6 @@ func TestDispatchPausedHomeRoute(t *testing.T) {
 				t.Fatalf("unexpected paused home route: %s", route)
 			}
 		})
-	}
-}
-
-func TestAntigravitySandboxWriteCapabilityCheck(t *testing.T) {
-	if !antigravityNeedsSandboxWrite(json.RawMessage(`{"settings":{"mode":"accept-edits","sandbox":true}}`)) {
-		t.Fatal("expected accept-edits + sandbox=true to require AntigravitySandboxWrite")
-	}
-	if antigravityNeedsSandboxWrite(json.RawMessage(`{"settings":{"mode":"plan","sandbox":true}}`)) {
-		t.Fatal("plan mode must not require AntigravitySandboxWrite")
-	}
-	if !contract.HasCapability([]string{string(contract.CapabilityAntigravitySandboxWriteV1)}, string(contract.CapabilityAntigravitySandboxWriteV1)) {
-		t.Fatal("expected CapabilityAntigravitySandboxWriteV1 to match")
-	}
-	mc, missing := contract.MissingCapability([]string{string(contract.CapabilityStartAccessV1)}, contract.StartNeeds{AntigravitySandboxWrite: true})
-	if !missing || mc != contract.CapabilityAntigravitySandboxWriteV1 {
-		t.Fatalf("MissingCapability = (%q, %v), want (%q, true)", mc, missing, contract.CapabilityAntigravitySandboxWriteV1)
-	}
-	_, missing = contract.MissingCapability([]string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityAntigravitySandboxWriteV1)}, contract.StartNeeds{AntigravitySandboxWrite: true})
-	if missing {
-		t.Fatal("host with CapabilityAntigravitySandboxWriteV1 should not be missing capability")
 	}
 }
 

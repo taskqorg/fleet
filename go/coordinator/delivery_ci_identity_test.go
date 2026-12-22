@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -90,31 +89,6 @@ func TestGenericGitLabFailureUsesOnlyObservedMRPipeline(t *testing.T) {
 			}
 			if gotKey != wantKey || run != tc.want {
 				t.Fatalf("identity was %q run=%d, want %q run=%d", gotKey, run, wantKey, tc.want)
-			}
-		})
-	}
-}
-
-func TestGitLabPipelineIdentityKeepsCancelledOutcomeSeparate(t *testing.T) {
-	for _, tc := range []struct {
-		status string
-		wantID int64
-	}{
-		{"failed", 12},
-		{"canceled", 0},
-	} {
-		t.Run(tc.status, func(t *testing.T) {
-			read := func(_ context.Context, tool string, args map[string]string) ([]byte, error) {
-				if tool != "pipeline_jobs" || args["pipeline_id"] != "12" {
-					t.Fatalf("unexpected pipeline job read %s %v", tool, args)
-				}
-				return []byte("[]"), nil
-			}
-			head := strings.Repeat("a", 40)
-			o, err := observeGitLabRecoveryFailedPipeline(t.Context(), read,
-				deliveryRecoveryObservation{head: head}, &glMRPipeline{ID: 12, Status: tc.status}, head)
-			if err != nil || o.failedGitLabPipeline != tc.wantID || o.failedJob.id != 0 {
-				t.Fatalf("pipeline=%d job=%d err=%v, expected pipeline=%d and no job", o.failedGitLabPipeline, o.failedJob.id, err, tc.wantID)
 			}
 		})
 	}

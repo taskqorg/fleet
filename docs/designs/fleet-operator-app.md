@@ -182,7 +182,7 @@ Browser windows (one origin)                          Coordinator (Go)
 * It takes `r := CASE TG_OP WHEN 'DELETE' THEN OLD ELSE NEW END` and inserts one change row.
 * It calls `pg_notify('fleet_change','')`. The payload is constant, so Postgres folds duplicate notifies within one transaction: one wake per commit, not per row.
 
-**Kind map.** Written by the trigger. The kinds are `ChangeKind` in `contracts/ops.schema.json`; `go/coordinator/change_kind_test.go` fails when the triggers and that list differ, and the app's subscribers are typed by it.
+**Kind map.** Written by the trigger. The kinds are `ChangeKind` in `contracts/ops.schema.json`; a new kind is added to the triggers and to that list together, and the app's subscribers are typed by it.
 
 | Source | `kind` | `id` | Parent ids filled | Client effect |
 |---|---|---|---|---|

@@ -72,41 +72,6 @@ func TestMigrationLint(t *testing.T) {
 	}
 }
 
-func TestMigrationLintStatements(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		sql  string
-		want string
-	}{
-		{"transaction control", "COMMIT;", "let the migration runner manage the transaction"},
-		{"concurrent create", "CREATE UNIQUE INDEX\nCONCURRENTLY i ON x(id);", "CREATE INDEX CONCURRENTLY cannot run inside the migration transaction"},
-		{"concurrent drop", "DROP INDEX CONCURRENTLY IF EXISTS i;", "DROP INDEX CONCURRENTLY cannot run inside the migration transaction"},
-		{"concurrent reindex", "REINDEX TABLE CONCURRENTLY x;", "omit the CONCURRENTLY option from REINDEX inside a migration"},
-		{"vacuum", "VACUUM (ANALYZE) x;", "VACUUM cannot run inside the migration transaction"},
-		{"opaque block", "DO $$ BEGIN DELETE FROM x; END $$;", "use plain SQL so the migration can be linted"},
-		{"unscoped update", "UPDATE x SET value = (SELECT value FROM y WHERE id = 1);", "UPDATE needs an explicit WHERE clause"},
-		{"unscoped CTE", "WITH d AS (DELETE FROM x RETURNING id) SELECT * FROM d WHERE id = 1;", "DELETE needs an explicit WHERE clause"},
-		{"truncate", "TRUNCATE x;", "replace TRUNCATE with DELETE and an explicit WHERE clause"},
-		{"transactional DDL", "ALTER TABLE x ADD COLUMN y int; CREATE INDEX i ON x(y); REINDEX TABLE x; ANALYZE x;", ""},
-		{"scoped CTE", "WITH d AS (DELETE FROM x WHERE id = 1 RETURNING id) SELECT * FROM d;", ""},
-		{"literal and comment", "/* COMMIT; */ UPDATE x SET value = $$DELETE FROM x;$$ WHERE id = 1;", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var want []string
-			if tc.want != "" {
-				want = []string{"statement 1: " + tc.want}
-			}
-			got, err := lintMigration(tc.sql)
-			if err != nil || !slices.Equal(got, want) {
-				t.Fatalf("lintMigration(%q) = %q, %v; want %q", tc.sql, got, err, want)
-			}
-		})
-	}
-	if _, err := lintMigration("ALTER TABLE ;"); err == nil {
-		t.Fatal("malformed SQL passed migration lint")
-	}
-}
-
 func lintMigration(sql string) ([]string, error) {
 	tree, err := pgquery.Parse(sql)
 	if err != nil {

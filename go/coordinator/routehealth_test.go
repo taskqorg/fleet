@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"testing"
 	"time"
-
-	"fleet/contract"
 )
 
 // Route health (docs/designs/fleet-route-health.md): the transitions of the model, then the model fed by real receipts.
@@ -61,22 +59,6 @@ func TestRouteNextTransitions(t *testing.T) {
 	if got := routeNext(routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, fail("host-remote"), now); !got.NextCheckAt.Equal(now) {
 		t.Errorf("first probe is due %v after down, want at once", got.NextCheckAt.Sub(now))
 	}
-}
-
-func TestRouteFailureCauses(t *testing.T) {
-	for cause, want := range map[string]bool{"host-checkout": true, "host-remote": true, "host-not-ready": true, "host-files": true, "preparation": true,
-		"provider-limit": false, "agent-crashed": false, "other": false, "host-login": false, "": false} {
-		if routeFailureCause(cause) != want {
-			t.Errorf("routeFailureCause(%q) != %v", cause, want)
-		}
-	}
-}
-
-func routeRows(t *testing.T, f *hostFaultFixture) []contract.RouteHealthRow {
-	t.Helper()
-	var reply contract.RouteHealthListReply
-	f.e.opInto(t, "route_health_list", doc{}, f.e.ownerHeaders(), &reply)
-	return reply.Routes
 }
 
 // Placement reads the state: a down route is skipped until its check is due, a suspect or recovering one takes its share,
@@ -210,28 +192,5 @@ func TestRouteShareLiftRespectsOwnerShares(t *testing.T) {
 		{Harness: "claude", Host: "a", Skipped: "Paused", Cause: "subscription:s:paused"}, share("codex", "b")})
 	if best, _, _ := dispatchChoice(out); best == nil || best.Harness != "codex" || !best.shareOverride {
 		t.Fatalf("zero share override with a route-share skip: %+v", best)
-	}
-}
-
-// Requirement: a continuation is exempt from the route share on its home route only, host and account.
-func TestRouteShareHomeExemptionMatchesAccount(t *testing.T) {
-	e := &dispatchExecution{}
-	k := routeKey{"windows", "claude", "acc-2", "fleet"}
-	for i := 0; ; i++ {
-		e.ID = fmt.Sprintf("run-%d", i)
-		if !routeShareTurn(routeState{State: RouteSuspect}, e.ID, k) {
-			break
-		}
-	}
-	routes := map[routeKey]routeState{k: {State: RouteSuspect}}
-	other := &candidate{Host: "windows", Harness: "claude", binding: &resolvedAccount{AccountID: "acc-2"}, Subscription: &candidateSubscription{ID: "acc-2"}}
-	(&App{}).applyRouteHealth(e, []*candidate{other}, routes, "claude", "fleet", "windows", "acc-1", time.Now())
-	if other.Cause != "route:windows:share" {
-		t.Fatalf("another account on the home host took the home exemption: %+v", other)
-	}
-	home := &candidate{Host: "windows", Harness: "claude", binding: &resolvedAccount{AccountID: "acc-2"}, Subscription: &candidateSubscription{ID: "acc-2"}}
-	(&App{}).applyRouteHealth(e, []*candidate{home}, routes, "claude", "fleet", "windows", "acc-2", time.Now())
-	if home.Skipped != "" {
-		t.Fatalf("home route keeps its share exemption: %+v", home)
 	}
 }

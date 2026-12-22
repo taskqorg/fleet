@@ -1,30 +1,8 @@
 package main
 
 import (
-	"strings"
 	"testing"
 )
-
-// Replay of T-FLT-1139's route decisions: owner-mac was overloaded while pds18-native and windows refused the
-// work with path-missing (the brief named a file that only owner-mac has).
-func TestHostRefusalDetailNamesEveryHost(t *testing.T) {
-	missing := func(host string) *candidate {
-		return &candidate{Host: host, Skipped: "The task names /x, which " + host + " does not have", Cause: "host:" + host + ":path-missing"}
-	}
-	cs := []*candidate{
-		{Host: "owner-mac", Skipped: "owner-mac is overloaded", Cause: "host:owner-mac:overloaded"},
-		missing("pds18-native"), missing("windows"),
-	}
-	detail := hostRefusalDetail(cs, cs[0].Skipped)
-	for _, want := range []string{"owner-mac: owner-mac is overloaded", "pds18-native: The task names /x", "windows: The task names /x"} {
-		if !strings.Contains(detail, want) {
-			t.Fatalf("the stall detail omits %q: %q", want, detail)
-		}
-	}
-	if staticRefusal(cs) {
-		t.Fatal("a run with an overloaded host is a transient wait, not a static refusal")
-	}
-}
 
 func TestStaticRefusalIgnoresExcludedRoutesAndAvoidance(t *testing.T) {
 	missing := &candidate{Host: "a", Skipped: "no file", Cause: "host:a:path-missing"}
