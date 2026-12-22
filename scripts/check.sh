@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Every check a change must pass, the same in CI (ci.yml jobs go and app) and locally
+# Every check a change must pass, the same in CI (ci.yml jobs go-build, go-test and app) and locally
 # (docs/designs/fleet-delivery-pipeline.md#checks-per-change). Run from anywhere:
 #   scripts/check.sh go    generated code unchanged, vet, binary builds, the smoke on the real coordinator, go test
 #                          (with the schema drift checks on the test PostgreSQL); go-build and go-test run the two halves
@@ -39,8 +39,11 @@ go_test() {
 # the process id (go/coordinator/pg_fixture_test.go). The summary fails unless every listed test ran in a shard. To
 # remove the sharding, delete this function and its calls and the exclusions in go_test.
 go_test_shards() (
-  local out=$1 pkg=$2 n=$3 bin=$1/$2.test i pids=() failed=0
-  (cd go && go test -c -o "$bin" "./$pkg") || exit 1
+  local out=$1 pkg=$2 n=$3 bin=$1/$2.test i pids=() failed=0 t=$SECONDS
+  # The test binary only: no optimization or inlining of the package itself (its dependencies keep theirs), no symbol
+  # table. It compiles faster; a failing test still names its file and line.
+  (cd go && go test -c -gcflags="fleet/$pkg=-N -l" -ldflags="-s -w" -o "$bin" "./$pkg") || exit 1
+  echo "check: $pkg test binary built ($((SECONDS - t)) s)"
   cd "go/$pkg"
   "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' > "$out/$pkg.list"
   node ../../scripts/go-test-cost.ts shards "$out/$pkg.list" "$n" "$out" "$pkg" || exit 1
@@ -52,6 +55,7 @@ go_test_shards() (
     pids+=($!)
   done
   for i in "${pids[@]}"; do wait "$i" || failed=1; done
+  echo "check: $pkg shards done ($((SECONDS - t)) s)"
   exit "$failed"
 )
 # go_build_checks and go_test_checks share no state: CI runs them as separate jobs on their own runners (ci.yml go-build
