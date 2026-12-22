@@ -298,7 +298,7 @@ For behavior changes, the task names the check (`Landing: wait — live check: <
 
 This rule binds whoever asks for a test: the task brief, the review, the master and the worker. It overrides specq testing.
 
-- A requested test is a design rule, pure logic or a smoke step, and it fits the 45 s budget for running the Go tests (owner 2026-12-22; compiling them is not counted) ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
+- A requested test is a design rule, pure logic or a smoke step, and it fits the 45 s budget for running the Go tests (owner decision; compiling them is not counted) ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
 - A full-app or PostgreSQL test (`openTestCoordinator`, `cloneTestDB`, `ensureTestPostgres`) is allowed only in a file on [the list](go/coordinator/testdata/pg-test-files.txt) of design rule [S12](go/coordinator/DESIGN_RULES.md).
 - The list only shrinks. An entry is added only on the owner's answer to a Fleet question; CI compares the list with the base, the reviewer checks the answer.
 - Proof of a fix lives in the PR, as the same check run on base and on head, not in the permanent suite.
