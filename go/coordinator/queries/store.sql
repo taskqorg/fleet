@@ -18,6 +18,12 @@ SELECT set_config('fleet.actor', @actor::text, true);
 -- name: TxSetScope :exec
 SELECT set_config('fleet.project_ids', @project_ids::text, true), set_config('fleet.person', @person::text, true);
 
+-- name: TxSetScopeFirstRead :exec
+-- A read transaction's first statement: its scope, and its copy of pg_stat_activity taken with its snapshot, so the
+-- stream horizon (stream.go, since) lists a running xid of another database that was in the snapshot.
+SELECT set_config('fleet.project_ids', @project_ids::text, true), set_config('fleet.person', @person::text, true),
+  (SELECT count(*) FROM pg_catalog.pg_stat_activity);
+
 -- name: TxScope :one
 SELECT coalesce(current_setting('fleet.project_ids', true), '')::text AS project_ids,
   coalesce(current_setting('fleet.person', true), '')::text AS person;

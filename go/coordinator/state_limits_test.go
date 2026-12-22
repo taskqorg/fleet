@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -31,7 +32,7 @@ var stateChecks = map[string]string{
 // TestStateLimitsCoverEveryState is the guard of the state deadlines registry:
 // a new non-terminal state without a limit, action and actor fails here.
 func TestStateLimitsCoverEveryState(t *testing.T) {
-	e := openTestCoordinator(t, false)
+	e := openTestDB(t)
 	values := map[string][]string{}
 	rows, err := e.ownerStore.pool.Query(e.ctx, `SELECT t.typname, en.enumlabel FROM pg_type t
 		JOIN pg_enum en ON en.enumtypid=t.oid JOIN pg_namespace n ON n.oid=t.typnamespace
@@ -191,9 +192,18 @@ func TestStateLimitsNumbers(t *testing.T) {
 // Exclude stateLimits so its inventory cannot prove that an owner uses a limit.
 func packageFuncs(t *testing.T) map[string]map[string]bool {
 	t.Helper()
-	entries, err := os.ReadDir(".")
+	out, err := parsedPackageFuncs()
 	if err != nil {
 		t.Fatal(err)
+	}
+	return out
+}
+
+// parsedPackageFuncs parses the package once per test binary; the guards share the result.
+var parsedPackageFuncs = sync.OnceValues(func() (map[string]map[string]bool, error) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		return nil, err
 	}
 	out := map[string]map[string]bool{}
 	idents := func(n ast.Node) map[string]bool {
@@ -214,7 +224,7 @@ func packageFuncs(t *testing.T) map[string]map[string]bool {
 		}
 		f, err := parser.ParseFile(fset, n, nil, parser.SkipObjectResolution)
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		for _, d := range f.Decls {
 			switch d := d.(type) {
@@ -239,8 +249,8 @@ func packageFuncs(t *testing.T) map[string]map[string]bool {
 			}
 		}
 	}
-	return out
-}
+	return out, nil
+})
 
 // readsLimitDepth: how many helper or variable hops the guard follows from
 // the owner function to its limit constant.

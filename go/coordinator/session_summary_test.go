@@ -9,7 +9,7 @@ import (
 // recount would give them, after every write that changes them. Risk: a list shows a session as running after its run
 // ended, misses new activity, or counts runs or questions wrong.
 func TestSessionSummaryMatchesRecount(t *testing.T) {
-	e := openTestCoordinator(t, false)
+	e := openTestDB(t)
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
