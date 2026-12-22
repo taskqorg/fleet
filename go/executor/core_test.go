@@ -158,52 +158,49 @@ func TestOneStatusTable(t *testing.T) {
 	}
 }
 
-// Requirement: the journal schema has one source (journal.sql) applied by user_version, once per section, also when
-// several processes open one journal (C20). Risk: a new column is a silent no-op on an existing journal, or a section
-// runs twice and fails startup.
-func TestJournalVersioned(t *testing.T) {
-	// An existing pre-version journal (user_version 0, tables present): the first section applies over it.
+// A host's existing journal must open under the new release, also when several processes open it at once, and keep its
+// queued rows. A queued row's ID is never used again, so a late answer cannot remove or fail a newer receipt.
+func TestJournalUpgrade(t *testing.T) {
+	sections, err := journalSections()
+	noErr(t, err)
 	path := filepath.Join(t.TempDir(), "journal.sqlite")
 	old, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)")
-	if err != nil {
-		t.Fatal(err)
+	noErr(t, err)
+	for _, section := range sections[:11] {
+		_, err := old.Exec(section)
+		noErr(t, err)
 	}
-	if _, err := old.Exec("CREATE TABLE outbox(route TEXT NOT NULL,body TEXT NOT NULL)"); err != nil {
-		t.Fatal(err)
-	}
-	old.Close()
-	var wg sync.WaitGroup
+	_, err = old.Exec(`PRAGMA user_version=11;
+		INSERT INTO outbox(rowid,route,body,attempts,last_error) VALUES(3,'/a','{"n":3}',2,'cut'),(7,'/b','{"n":7}',0,NULL)`)
+	noErr(t, err)
+	noErr(t, old.Close())
 	errs := make(chan error, 4)
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
+	for range cap(errs) {
 		go func() {
-			defer wg.Done()
 			db, err := openJournal(path)
 			if err == nil {
-				db.Close()
+				err = db.Close()
 			}
 			errs <- err
 		}()
 	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
+	for range cap(errs) {
+		noErr(t, <-errs)
 	}
 	db, err := openJournal(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	noErr(t, err)
 	defer db.Close()
-	var v, tables int
-	db.QueryRow("PRAGMA user_version").Scan(&v)
-	if want := strings.Count(journalSQL, "\n-- version "); v != want {
-		t.Fatalf("user_version %d, want %d", v, want)
+	var rows string
+	noErr(t, db.QueryRow(`SELECT group_concat(rowid||route||body||attempts||coalesce(last_error,'')||(enqueued_at>0),' ') FROM (SELECT rowid,* FROM outbox ORDER BY rowid)`).Scan(&rows))
+	if want := `3/a{"n":3}2cut1 7/b{"n":7}01`; rows != want {
+		t.Fatalf("queued rows %q, want %q", rows, want)
 	}
-	db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('commands','sessions','delegation_requests','outbox','outbox_failed','transfers')").Scan(&tables)
-	if tables != 6 {
-		t.Fatalf("%d of 6 journal tables", tables)
+	_, err = db.Exec("DELETE FROM outbox")
+	noErr(t, err)
+	var id, queued int64
+	noErr(t, db.QueryRow("INSERT INTO outbox(route,body) VALUES('/c','{}') RETURNING rowid").Scan(&id))
+	noErr(t, db.QueryRow("SELECT enqueued_at FROM outbox").Scan(&queued))
+	if id != 8 || queued == 0 {
+		t.Fatalf("new row: id %d, want 8 (never a used one), enqueued at %d", id, queued)
 	}
 }
