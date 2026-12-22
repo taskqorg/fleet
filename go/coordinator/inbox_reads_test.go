@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
+	"fleet/coordinator/db"
+
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type deliveryPublicationTracer struct {
@@ -42,3 +46,44 @@ func (p *deliveryPublicationTracer) TraceQueryStart(ctx context.Context, _ *pgx.
 }
 
 func (*deliveryPublicationTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestDeliveryPublicationReadReleasesGlobalAndRevalidates(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const task, session, run = "delivery-inbox-task", "delivery-inbox-session", "delivery-inbox-run"
+	lifecycleTask(t, e, task, session, run, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world' WHERE id=$1", task)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world' WHERE id=$1", run)
+	const repo = "invented/inbox"
+	params := db.DeliveryTaskNewerChangeParams{
+		TaskID: task, ProjectID: "hello-world", Repo: repo, Provider: "github", Host: "github.com", Number: 1,
+	}
+	store := e.appStore
+	for _, ptr := range []**pgxpool.Pool{&store.readPool, &store.pool} {
+		original := *ptr
+		cfg := original.Config()
+		cfg.ConnConfig.Tracer = &deliveryPublicationTracer{t: t, store: store, write: func(q *Request) error {
+			return audit(q, "publishing:"+repo, "status", nil, doc{
+				"sourceExecutionId": run, "provider": "github", "host": "github.com", "number": 2, "state": "open",
+			}, auditExtra{ProjectID: &params.ProjectID})
+		}}
+		// Keep a second checkout available for the lock assertion.
+		cfg.MaxConns = 4
+		pool, err := pgxpool.NewWithConfig(e.ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*ptr = pool
+		t.Cleanup(func() { *ptr = original; pool.Close() })
+	}
+	var admitted []bool
+	err := store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		newer, err := deliveryTaskNewerChange(q, params)
+		if err == nil {
+			admitted = append(admitted, newer)
+		}
+		return err
+	})
+	if err != nil || !slices.Equal(admitted, []bool{true}) {
+		t.Fatalf("write admitted a stale publication observation: %v, %v", admitted, err)
+	}
+}

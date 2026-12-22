@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,13 +28,22 @@ func TestGithubOnce(t *testing.T) {
 		t.Fatal("a read of another path waited for the slow one")
 	}
 	close(release)
-	var calls atomic.Int32
+	// The first fetch holds until every caller has entered githubOnce, so without the key lock the others fetch too.
+	var calls, entered atomic.Int32
 	var wg sync.WaitGroup
+	fetch := func() ([]byte, error) {
+		calls.Add(1)
+		for entered.Load() < 5 {
+			runtime.Gosched()
+		}
+		return nil, nil
+	}
 	for range 5 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			githubOnce(context.Background(), "test same"+run, time.Minute, func() ([]byte, error) { calls.Add(1); return nil, nil }, func(error) bool { return true })
+			entered.Add(1)
+			githubOnce(context.Background(), "test same"+run, time.Minute, fetch, func(error) bool { return true })
 		}()
 	}
 	wg.Wait()

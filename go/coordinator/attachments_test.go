@@ -78,15 +78,15 @@ func TestUploadMemory(t *testing.T) {
 	got := make(chan error, 1)
 	go func() { got <- b.acquire(ctx, 5) }()
 	for queued := false; !queued; {
+		select {
+		case <-got:
+			t.Fatal("a waiter went before memory was released")
+		default:
+		}
 		runtime.Gosched()
 		b.mu.Lock()
 		queued = len(b.queue) == 1
 		b.mu.Unlock()
-	}
-	select {
-	case <-got:
-		t.Fatal("a waiter went before memory was released")
-	default:
 	}
 	b.release(8)
 	if err := <-got; err != nil {
