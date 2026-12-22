@@ -2330,6 +2330,11 @@ CREATE FUNCTION fleet_write_model(eid text) RETURNS void LANGUAGE sql AS $$ SELE
 CREATE FUNCTION fleet_write_native_observations(eid text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_write_tokens(eid text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION host_offline_facts(p_host text) RETURNS TABLE(last_seen timestamp with time zone, name text) LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION migration_save_changes(source regclass) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION migration_save_finish() RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION migration_save_key(source oid) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION migration_save_table(source regclass) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION migration_saved_row_prune() RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_holds_work_at_creation(kind text, data jsonb, asked_by text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_subject_live(qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;

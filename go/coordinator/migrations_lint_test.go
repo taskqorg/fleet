@@ -1,9 +1,11 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
@@ -11,6 +13,13 @@ import (
 	"google.golang.org/protobuf/reflect/protopath"
 	"google.golang.org/protobuf/reflect/protorange"
 	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+// The check for lost data (migration_backup.go) reads every migration named from dataCheckFrom on. The ones before it are
+// released and stay as they are; their count and the digest of their names keep a new file from hiding among them.
+const (
+	dataCheckFrom   = "20261222T1430Z"
+	dataCheckBefore = "145 fb7433fb73eae56a97ba4fe65b28c363cb1be92a8a5f27ffc326b40fbd177810"
 )
 
 // Requirement: migration SQL obeys the runner's transaction and visibility rules.
@@ -28,7 +37,19 @@ func TestMigrationLint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var before []string
 	for _, m := range ms[timestampedMigrationStart(t, ms):] {
+		if m.id < dataCheckFrom {
+			before = append(before, m.id)
+		} else if !fullCopyDeclared.MatchString(m.body) {
+			lost, err := migrationDataFindings(m.body)
+			if err != nil {
+				t.Errorf("migrations/%s.sql: %v", m.id, err)
+			}
+			for _, finding := range lost {
+				t.Errorf("migrations/%s.sql: %s (migrations/README.md, \"Existing data\")", m.id, finding)
+			}
+		}
 		findings, err := lintMigration(m.body)
 		if err != nil {
 			t.Errorf("migrations/%s.sql: %v", m.id, err)
@@ -42,6 +63,9 @@ func TestMigrationLint(t *testing.T) {
 			}
 			t.Errorf("migrations/%s.sql: %s", m.id, finding)
 		}
+	}
+	if got := fmt.Sprintf("%d %x", len(before), sha256.Sum256([]byte(strings.Join(before, "\n")))); got != dataCheckBefore {
+		t.Errorf("migrations named before %s are %s, want %s: give a new migration the current UTC time, so that the check for lost data reads it", dataCheckFrom, got, dataCheckBefore)
 	}
 	if len(exceptions) > 0 {
 		t.Errorf("stale migration lint exceptions: %v", slices.Sorted(maps.Keys(exceptions)))

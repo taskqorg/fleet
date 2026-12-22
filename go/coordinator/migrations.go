@@ -120,8 +120,13 @@ func migrationIDs(backupMode, applied string, pinnedIndexTyped bool) (string, er
 		case backupMode == "1" && firstLine == "-- fleet: event-independent":
 			ids[i] += " event-independent"
 		case backupMode == "2" && !have[m.id]:
-			if migrationReusesBackup(m.body) ||
-				(!priorPending && pinnedIndexTyped && m.id == pinnedIndexMigrationID && shippedPinnedIndex(m.body)) {
+			reuse := false
+			if m.id == pinnedIndexMigrationID {
+				reuse = !priorPending && pinnedIndexTyped && shippedPinnedIndex(m.body)
+			} else {
+				reuse = migrationReusesBackup(m.body)
+			}
+			if reuse {
 				ids[i] += " reuse-safe"
 			}
 			priorPending = true
@@ -155,6 +160,18 @@ CREATE TABLE IF NOT EXISTS schema_file(
  name text PRIMARY KEY,
  sha256 text NOT NULL,
  applied_at timestamptz NOT NULL DEFAULT now()
+);
+-- The old rows a migration saved (migrations/README.md, "Existing data"). They can hold anything their tables hold, so
+-- they are in a schema of their own that only the owner role may use: no default privilege and no read grant on the
+-- tables of public reaches them.
+CREATE SCHEMA IF NOT EXISTS fleet_saved;
+CREATE TABLE IF NOT EXISTS fleet_saved.migration_row(
+ migration text NOT NULL,
+ table_name text NOT NULL,
+ row_key jsonb NOT NULL,
+ old_row jsonb NOT NULL,
+ saved_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY (migration, table_name, row_key)
 );`
 
 const (
@@ -269,7 +286,11 @@ func applyMigrations(ctx context.Context, url string, ms []migration) error {
 
 func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) error {
 	if err := migrateLocked(ctx, conn, "", func(_ *db.Queries, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, migrationLedgerDDL, pgx.QueryExecModeSimpleProtocol)
+		saving, err := migrationSaveFunctions()
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, migrationLedgerDDL+saving, pgx.QueryExecModeSimpleProtocol)
 		return err
 	}); err != nil {
 		return fmt.Errorf("migration ledgers: %w", err)
@@ -290,7 +311,7 @@ func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) er
 			// Full visibility, local to this transaction: all projects (fleet.project_ids='*') and tombstoned rows
 			// (fleet.deleted=on). Tables with FORCE ROW LEVEL SECURITY apply their policies to the owner role too, so
 			// without it a data migration's UPDATE or DELETE silently matches no row (20261126T1249Z_unpurge_dam_pages).
-			if err := q.MigrationScope(ctx); err != nil {
+			if err := q.MigrationScope(ctx, m.id); err != nil {
 				return err
 			}
 			if pinnedIndex {
@@ -307,6 +328,9 @@ func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) er
 				if err := installTaskSiteReleaseSchema(ctx, tx); err != nil {
 					return err
 				}
+			}
+			if err := q.MigrationSaveFinish(ctx); err != nil {
+				return err
 			}
 			return q.MigrationRecord(ctx, m.id)
 		})
@@ -382,7 +406,7 @@ func applySchemaFiles(ctx context.Context, conn *pgx.Conn, files []schemaFile) e
 				return err
 			}
 			if file.name == "functions.sql" {
-				if err := q.MigrationScope(ctx); err != nil {
+				if err := q.MigrationScope(ctx, "schema/"+file.name); err != nil {
 					return err
 				}
 				if err := q.ResourceReconcileTombstones(ctx); err != nil {
@@ -396,6 +420,26 @@ func applySchemaFiles(ctx context.Context, conn *pgx.Conn, files []schemaFile) e
 		}
 	}
 	return nil
+}
+
+// migrationSaveFunctions: the row-saving helpers of schema/functions.sql. That file is applied after the migrations, and
+// they call the helpers, so the runner installs them first.
+func migrationSaveFunctions() (string, error) {
+	raw, err := schemaFS.ReadFile("schema/functions.sql")
+	if err != nil {
+		return "", err
+	}
+	const create = "\nCREATE OR REPLACE FUNCTION "
+	var out strings.Builder
+	for _, block := range strings.Split(string(raw), create)[1:] {
+		if strings.HasPrefix(block, "public.migration_save") {
+			out.WriteString(create + block)
+		}
+	}
+	if out.Len() == 0 {
+		return "", errors.New("row-saving functions missing from functions.sql")
+	}
+	return out.String(), nil
 }
 
 const taskSiteReleaseMigration = "20261202T1049Z_task_site_releases"

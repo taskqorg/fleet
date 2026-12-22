@@ -89,13 +89,37 @@ func (q *Queries) MigrationRecord(ctx context.Context, id string) error {
 	return err
 }
 
+const migrationSaveFinish = `-- name: MigrationSaveFinish :exec
+SELECT public.migration_save_finish()
+`
+
+// Removes the row-saving triggers a migration installed.
+func (q *Queries) MigrationSaveFinish(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, migrationSaveFinish)
+	return err
+}
+
+const migrationSavedRowPrune = `-- name: MigrationSavedRowPrune :one
+SELECT migration_saved_row_prune()::bigint AS pruned
+`
+
+// The application role may only drop saved rows past their 7 days, never read them.
+func (q *Queries) MigrationSavedRowPrune(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, migrationSavedRowPrune)
+	var pruned int64
+	err := row.Scan(&pruned)
+	return pruned, err
+}
+
 const migrationScope = `-- name: MigrationScope :exec
-SELECT set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true)
+SELECT set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true),
+ set_config('fleet.migration', $1::text, true)
 `
 
 // Every migration sees every row: all projects and tombstoned rows (FORCE ROW LEVEL SECURITY applies to the owner too).
-func (q *Queries) MigrationScope(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, migrationScope)
+// fleet.migration names the migration in the rows it saves.
+func (q *Queries) MigrationScope(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, migrationScope, id)
 	return err
 }
 

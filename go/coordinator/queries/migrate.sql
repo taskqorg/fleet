@@ -24,7 +24,17 @@ ON CONFLICT (name) DO UPDATE SET sha256 = excluded.sha256, applied_at = now();
 
 -- name: MigrationScope :exec
 -- Every migration sees every row: all projects and tombstoned rows (FORCE ROW LEVEL SECURITY applies to the owner too).
-SELECT set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
+-- fleet.migration names the migration in the rows it saves.
+SELECT set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true),
+ set_config('fleet.migration', @id::text, true);
+
+-- name: MigrationSaveFinish :exec
+-- Removes the row-saving triggers a migration installed.
+SELECT public.migration_save_finish();
+
+-- name: MigrationSavedRowPrune :one
+-- The application role may only drop saved rows past their 7 days, never read them.
+SELECT migration_saved_row_prune()::bigint AS pruned;
 
 -- name: MigrationSearchPath :one
 SELECT pg_catalog.current_setting('search_path')::pg_catalog.text;

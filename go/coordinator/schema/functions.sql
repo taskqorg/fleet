@@ -2004,6 +2004,112 @@ BEGIN
 END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.migration_save_changes(source regclass)
+ RETURNS void
+ LANGUAGE plpgsql
+AS $function$
+-- From here to the end of the migration, every row of source that a statement changes or deletes is saved first, in the
+-- same transaction (migrations/README.md, "Existing data"). A foreign key with an action carries a change on to
+-- the referencing tables, so their rows are saved too.
+DECLARE r record;
+BEGIN
+ FOR r IN
+  WITH RECURSIVE touched(id) AS (
+   SELECT source::oid
+   UNION
+   SELECT c.conrelid FROM touched t JOIN pg_constraint c ON c.confrelid = t.id AND c.contype = 'f'
+   WHERE c.confdeltype IN ('c', 'n', 'd') OR c.confupdtype IN ('c', 'n', 'd'))
+  SELECT id::regclass AS name, migration_save_key(id) AS key FROM touched
+ LOOP
+  EXECUTE format('CREATE OR REPLACE TRIGGER migration_save_update AFTER UPDATE ON %s REFERENCING OLD TABLE AS old_rows
+   FOR EACH STATEMENT EXECUTE FUNCTION migration_save_old_rows(%s)', r.name, r.key);
+  EXECUTE format('CREATE OR REPLACE TRIGGER migration_save_delete AFTER DELETE ON %s REFERENCING OLD TABLE AS old_rows
+   FOR EACH STATEMENT EXECUTE FUNCTION migration_save_old_rows(%s)', r.name, r.key);
+ END LOOP;
+END $function$;
+REVOKE ALL ON FUNCTION migration_save_changes(source regclass) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION public.migration_save_finish()
+ RETURNS void
+ LANGUAGE plpgsql
+AS $function$
+DECLARE r record;
+BEGIN
+ FOR r IN SELECT tgname, tgrelid::regclass AS source FROM pg_trigger WHERE tgfoid = 'migration_save_old_rows()'::regprocedure LOOP
+  -- A trigger cannot be dropped while its table waits for a deferred check.
+  SET CONSTRAINTS ALL IMMEDIATE;
+  EXECUTE format('DROP TRIGGER %I ON %s', r.tgname, r.source);
+ END LOOP;
+END $function$;
+REVOKE ALL ON FUNCTION migration_save_finish() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION public.migration_save_key(source oid)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+-- The primary key columns of source as quoted literals: they name a saved row.
+DECLARE key text;
+BEGIN
+ SELECT string_agg(quote_literal(a.attname), ', ' ORDER BY a.attnum) INTO key
+ FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+ WHERE i.indrelid = source AND i.indisprimary;
+ IF key IS NULL THEN
+  RAISE EXCEPTION '% has no primary key, so its rows cannot be saved: declare a full copy', source::regclass;
+ END IF;
+ RETURN key;
+END $function$;
+REVOKE ALL ON FUNCTION migration_save_key(source oid) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION public.migration_save_old_rows()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+-- A row changed twice keeps its first copy: the value before the migration.
+BEGIN
+ INSERT INTO fleet_saved.migration_row(migration, table_name, row_key, old_row)
+ SELECT current_setting('fleet.migration'), TG_TABLE_NAME, (SELECT jsonb_object_agg(k, s.j->k) FROM unnest(TG_ARGV) k), s.j
+ FROM (SELECT to_jsonb(migration_old) AS j FROM old_rows migration_old) s
+ ON CONFLICT DO NOTHING;
+ RETURN NULL;
+END $function$;
+REVOKE ALL ON FUNCTION migration_save_old_rows() FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION public.migration_save_table(source regclass)
+ RETURNS void
+ LANGUAGE plpgsql
+AS $function$
+-- Saves every row of source now, for a statement that no row trigger sees: DROP TABLE, DROP COLUMN, a new column type.
+-- Forced row-level security would hide rows from the owner here, and some policies do not read fleet.project_ids.
+DECLARE forced boolean;
+BEGIN
+ SELECT relforcerowsecurity INTO forced FROM pg_class WHERE oid = source;
+ IF forced THEN
+  SET CONSTRAINTS ALL IMMEDIATE;
+  EXECUTE format('ALTER TABLE %s NO FORCE ROW LEVEL SECURITY', source);
+ END IF;
+ EXECUTE format('INSERT INTO fleet_saved.migration_row(migration, table_name, row_key, old_row)
+  SELECT current_setting(''fleet.migration''), %L, (SELECT jsonb_object_agg(k, s.j->k) FROM unnest(ARRAY[%s]) k), s.j
+  FROM (SELECT to_jsonb(migration_old) AS j FROM %s migration_old) s
+  ON CONFLICT DO NOTHING', (SELECT relname FROM pg_class WHERE oid = source), migration_save_key(source), source);
+ IF forced THEN
+  EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', source);
+ END IF;
+END $function$;
+REVOKE ALL ON FUNCTION migration_save_table(source regclass) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION public.migration_saved_row_prune()
+ RETURNS bigint
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public'
+AS $function$
+ WITH gone AS (DELETE FROM fleet_saved.migration_row WHERE saved_at < now() - interval '7 days' RETURNING 1)
+ SELECT count(*) FROM gone
+$function$;
+REVOKE ALL ON FUNCTION migration_saved_row_prune() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION migration_saved_row_prune() TO fleet_app;
+
 CREATE OR REPLACE FUNCTION public.question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb)
  RETURNS boolean
  LANGUAGE plpgsql
