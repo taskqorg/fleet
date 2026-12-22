@@ -126,6 +126,11 @@ func newFixture(t *testing.T, url string, keys ...string) *fixture {
 func (f *fixture) write(v any) {
 	data, _ := json.Marshal(v)
 	f.revision = sha(string(data))[:12]
+	f.replace(data)
+}
+
+// replace swaps the snapshot file by rename, as the coordinator does: a write in place can be read half done.
+func (f *fixture) replace(data []byte) {
 	os.WriteFile(filepath.Join(f.dir, "snapshot.tmp"), data, 0o600)
 	os.Rename(filepath.Join(f.dir, "snapshot.tmp"), filepath.Join(f.dir, "snapshot.json"))
 }
@@ -296,7 +301,7 @@ func tokenKeyAndSnapshot(t *testing.T) {
 	keys, tokens := []keyState{{"invented-key-a", "active"}}, []string{testToken, "fresh-token"}
 	gw.write(testSnapshot(gw.url, keys, tokens, "all"))
 	served("tavily/web_search", "fresh-token", "{}", "", "a new run's first call")
-	os.WriteFile(filepath.Join(gw.dir, "snapshot.json"), []byte("not json"), 0o600)
+	gw.replace([]byte("not json"))
 	gw.adopt(func(h map[string]any) bool { return field(h, "snapshot", "rejected") == 1.0 })
 	served("tavily/web_search", testToken, "{}", "", "a bad snapshot")
 	gw.halt()

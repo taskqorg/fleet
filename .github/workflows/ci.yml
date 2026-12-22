@@ -159,10 +159,18 @@ jobs:
         if: needs.reuse.outputs.evidence == ''
         with:
           node-version: 22
+      # The sandbox tests of go/executor need bwrap. The runner image has none, and Ubuntu 24.04 denies it user
+      # namespaces. The setting ends with the runner.
+      - name: Install bubblewrap
+        if: needs.reuse.outputs.evidence == ''
+        run: |
+          sudo apt-get install -y -qq bubblewrap || { sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap; }
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run scripts/check.sh go-test (build cache ${{ steps.go.outputs.build-outcome == 'failure' && 'restore failed' || steps.go.outputs.build-matched != '' && 'restored' || 'miss' }})
         if: needs.reuse.outputs.evidence == ''
         env:
           FLEET_GO_TEST_OUT: ${{ runner.temp }}/go-test
+          FLEET_REQUIRE_CODE_MODE: 1 # a sandbox that does not start fails its tests instead of skipping them
         run: scripts/check.sh go-test
       - uses: actions/cache/save@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.build-outcome == 'success'

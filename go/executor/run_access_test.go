@@ -366,7 +366,7 @@ func emptyInstallSetRefuses(t *testing.T) {
 // The one proof with a real sandbox: a shell, and on Linux also the guarded harness command.
 func sandboxRefusesInstallWrites(t *testing.T) {
 	if runtime.GOOS == "linux" && !bwrapGuardOK() {
-		t.Skip("no bwrap")
+		sandboxMissing(t, "the shell guard does not start")
 	}
 	home, work := installFixture(t)
 	noErr(t, ensureInstallPaths())
