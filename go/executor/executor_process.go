@@ -552,8 +552,11 @@ func (e *executor) releaseLaunchWindow(execution, session string) error {
 
 // redeliverStops sends the stops accepted before an executor restart to the surviving worker: acceptance is journaled
 // before the request is sent, so the request may never have left. A failure other than a reply timeout ends the stop
-// unknown, as a first delivery does.
+// unknown, as a first delivery does. A worker that already wrote its exit gets none: the exit settles them.
 func (e *executor) redeliverStops(execution string, l *live) {
+	if _, found, err := readWorkerExit(l.worker.dir); err != nil || found {
+		return // the worker has ended: its exit settles the stops
+	}
 	rs, err := e.db.Query("SELECT id, body FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind')='stop' AND terminal=0", execution)
 	if err != nil {
 		return
