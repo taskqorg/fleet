@@ -341,7 +341,7 @@ func checkQuestionsListReadsAtProductionShape(t *testing.T, e *testCoordEnv) {
 		// A scan repeated per question must look rows up by a condition. With sequential scans off, a read the
 		// index cannot serve shows as a full index scan, not a Seq Scan (the P-4078 receipt read did).
 		for _, scan := range unboundScans(st.Plan) {
-			if scan.loops > 1 {
+			if scan.loops > 1 || (scan.seq && scan.table != "question") {
 				t.Errorf("plan reads %s whole per question:\n%s", scan.table, st.Plan)
 			}
 		}
