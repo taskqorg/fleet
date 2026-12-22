@@ -32,8 +32,8 @@ type designCaptureInstallation struct {
 	LaunchSHA256 string                         `json:"launchSha256"`
 }
 
-// designCaptureBaseBundle is the depth-one source bundle the signed release carries at the producer commit. The re-pin
-// names it (deploy/design-verifier/repin.mjs); the coordinator retains it as the base artifact on first use, so no
+// designCaptureBaseBundle is the depth-one source bundle the signed release carries at the producer commit. The release build
+// names it; the coordinator retains it as the base artifact on first use, so no
 // release needs a hand-made artifact.
 type designCaptureBaseBundle struct {
 	Path   string `json:"path"`
@@ -58,25 +58,21 @@ func designCaptureJobID(execution string) string {
 	return id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
 }
 
-// designCaptureInstallationFiles in order: the host capture service (deploy/design-verifier/host-capture-admin.py), then
-// the VM re-pin (deploy/design-verifier/repin.mjs). The first present file is read on every use, so a new pin applies
-// without restarting the coordinator, and it replaces the environment value; an unreadable present file is unconfigured,
-// never a fallback to a stale pin.
-var designCaptureInstallationFiles = []string{"/etc/fleet-design-capture/capture-installation.json", "/etc/fleet-render-vm/capture-installation.json"}
+// designCaptureInstallationFile is written by deploy/design-verifier/host-capture-admin.py. It is read on every use, so a
+// new pin applies without restarting the coordinator. A present file replaces the environment value; an unreadable
+// present file is unconfigured, never a fallback to a stale pin.
+const designCaptureInstallationFile = "/etc/fleet-design-capture/capture-installation.json"
 
 func designCaptureInstallationJSON() (string, error) {
-	files := designCaptureInstallationFiles
-	if path := os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION_FILE"); path != "" {
-		files = []string{path}
+	path := os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION_FILE")
+	if path == "" {
+		path = designCaptureInstallationFile
 	}
-	for _, path := range files {
-		raw, err := os.ReadFile(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		return string(raw), err
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION"), nil
 	}
-	return os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION"), nil
+	return string(raw), err
 }
 
 func loadDesignCaptureInstallation() (designCaptureInstallation, error) {

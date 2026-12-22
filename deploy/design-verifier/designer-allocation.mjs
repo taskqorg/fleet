@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, resolve, sep } from 'node:path';
 
 // A designer CLI has no implicit systemd unit. Its own unified cgroup must be
-// bounded before launching any guest; no environment variable can assert this.
+// bounded before launching any job; no environment variable can assert this.
 export function validateAllocation(cgroup, read) {
   const match = /^0::(\/[^\n]*)$/m.exec(cgroup);
   if (!match || match[1].split('/').some(part => part === '..')) throw new Error('A unified cgroup allocation is required');

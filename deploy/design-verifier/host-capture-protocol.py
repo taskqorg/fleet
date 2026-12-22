@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Fixed designer capture framing shared by the host broker and VM supervisor."""
+"""Fixed designer capture framing, request and permit forms of the host capture service."""
 import hashlib
 import json
 import re
@@ -11,14 +11,14 @@ FILES = (('request.json', 8192, None), ('base.bundle', 60 << 20, 'baseSha256'),
          ('overlay.json', 3 << 20, 'overlaySha256'), ('fixture.json', 256 << 10, 'fixtureSha256'))
 FRAME = struct.Struct('>I')
 REPLY = struct.Struct('>4sII')
-GUEST_TOOLCHAIN_STATUS = 3
+TOOLCHAIN_STATUS = 3
 # Fixed FDE1 codes on the host capture socket.
-FAIL_GUEST, FAIL_TOOLCHAIN, FAIL_TRANSPORT, FAIL_RESULT = (1, 2, 3, 4)
+FAIL_DESIGNER, FAIL_TOOLCHAIN, FAIL_TRANSPORT, FAIL_RESULT = (1, 2, 3, 4)
 RECEIPT_MAX = 8192
-DIAGNOSTIC_MAX = (64 << 10) + 64  # Redacted tail of the designer's output, only with a guest failure.
+DIAGNOSTIC_MAX = (64 << 10) + 64  # Redacted tail of the designer's output, only with a designer failure.
 ARCHIVE_MAX = 100 << 20
 INPUT_MAX = sum(size + FRAME.size for _, size, _ in FILES)
-OUTPUT_MAX = REPLY.size + RECEIPT_MAX + ARCHIVE_MAX  # a guest failure body is far smaller
+OUTPUT_MAX = REPLY.size + RECEIPT_MAX + ARCHIVE_MAX  # a failure body is far smaller
 WORK_SECONDS = 620
 PERMIT_SECONDS = 900
 HOST = 'pds18-native'
@@ -26,10 +26,6 @@ HASH = re.compile(r'[0-9a-f]{64}')
 COMMIT = re.compile(r'[0-9a-f]{40}')
 UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 CHUNK = 65536
-
-
-def guest_status(op, status):
-    return status in (0, 2) or status == 1 and op == 2 or status == GUEST_TOOLCHAIN_STATUS and op == OPERATION
 
 
 def exact_json(raw):

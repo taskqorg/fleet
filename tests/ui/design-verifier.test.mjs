@@ -743,7 +743,7 @@ test('a cause key names no line number, so a redeploy that moves code keeps the 
 
 test('every wait site in the verifier names its cause key', () => {
   const root = new URL('../../deploy/design-verifier/', import.meta.url);
-  for (const file of ['provider.mjs', 'git.mjs', 'git-isolated.mjs', 'parity.mjs', 'vm-backend.mjs', 'verifier.mjs', 'renderer-state.mjs']) {
+  for (const file of ['provider.mjs', 'git.mjs', 'git-isolated.mjs', 'parity.mjs', 'verifier.mjs', 'renderer-state.mjs']) {
     const text = readFileSync(new URL(file, root), 'utf8');
     for (const match of text.matchAll(/new (?:VerificationWait|RendererUnavailable|ImpactUnmapped|QueueModeUnconfirmed)\(([^;]*?)\)[;)]/gs)) {
       if (match[0].includes('VerificationWait(message, key)')) continue;

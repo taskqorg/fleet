@@ -2,8 +2,8 @@
 """Signed designer capture on the host, no VM (tight.md D4, T-FLT-1210).
 
 Systemd owns the socket (fleet-design-host-capture.socket) and starts this service as fleet-render. The wire protocol,
-the permit check, the spent-permit ledger and the receipt check are the ones of vm-capture.py and vm-capture-host.py,
-unchanged: only the runner differs. The runner stages the four admitted inputs, runs the designer with the host
+the permit check, the spent-permit ledger and the receipt check are in
+host-capture-protocol.py and host-capture-permit.py. The runner stages the four admitted inputs, runs the designer with the host
 renderer (every build, render and compare job in bwrap: read-only binds, no network, own scratch tmpfs) and returns
 the same FDR1 reply."""
 import hashlib
@@ -33,7 +33,7 @@ NODE = os.environ.get('FLEET_DESIGN_NODE', '')
 SCRATCH = '/tmp'  # the unit mounts a private 256 MiB tmpfs here
 CGROUP = '/sys/fs/cgroup'
 ENV = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8', 'FLEET_DESIGN_RENDERER_BACKEND': 'host'}
-DESIGNER_SECONDS = 595  # as in the guest: the job ends before the 620 s broker work limit
+DESIGNER_SECONDS = 595  # the client waits 620 s
 CHUNK = 65536
 
 
@@ -44,10 +44,9 @@ def load_sibling(name):
     return module
 
 
-capture = load_sibling('vm-capture')
-capture_host = load_sibling('vm-capture-host')
-capture_guest = load_sibling('vm-capture-guest')
-guest_worker = load_sibling('vm-guest-worker')  # diagnostic(): the redacted tail of a failed designer run
+capture = load_sibling('host-capture-protocol')
+capture_permit = load_sibling('host-capture-permit')
+capture_output = load_sibling('host-capture-output')
 
 
 class CleanupUnconfirmed(Exception):
@@ -189,7 +188,7 @@ def release_commit(release=RELEASE):
 
 def manifest_loader(_client, *, expected_identity, expected_commit, launch=LAUNCH, release=RELEASE):
     """The host's launch manifest: the root-owned launch.json whose bytes the signed installation pins by digest, and the
-    installed release, which must be the signed producer. The service holds no image and no firmware."""
+    installed release, which must be the signed producer."""
     fd = trusted_file(launch)
     try:
         raw = os.read(fd, 8193)
@@ -199,7 +198,6 @@ def manifest_loader(_client, *, expected_identity, expected_commit, launch=LAUNC
         raise ValueError('host launch manifest differs from the signed installation')
     if capture.exact_json(raw).get('releaseCommit') != expected_commit or release_commit(os.path.realpath(release)) != expected_commit:
         raise ValueError('installed release differs from the signed producer')
-    return expected_identity, None, None
 
 
 def split_inputs(payload, directory):
@@ -247,8 +245,8 @@ def run_designer(args, env, seconds, alive=lambda: None):
         process.wait()
 
 
-def run_host(client, op, nonce, request_hash, payload, _image, _bios, root, *, designer=run_designer):
-    """Same contract as the VM runner: (0, FDR1 output) or (status 2 or 3, diagnostic)."""
+def run_host(client, op, nonce, request_hash, payload, root, *, designer=run_designer):
+    """(0, FDR1 output) or (status 2 or 3, diagnostic)."""
     if op != capture.OPERATION:
         raise ValueError('host capture runs only the capture operation')
     for executable in ('/usr/bin/git', '/usr/bin/tar'):
@@ -256,7 +254,7 @@ def run_host(client, op, nonce, request_hash, payload, _image, _bios, root, *, d
             subprocess.run([executable, '--version'], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, env=ENV, timeout=5)
         except (OSError, subprocess.SubprocessError):
-            return capture.GUEST_TOOLCHAIN_STATUS, b''
+            return capture.TOOLCHAIN_STATUS, b''
     job = Path(tempfile.mkdtemp(prefix='job.', dir=root))
     scratch = Path(tempfile.mkdtemp(prefix='scratch.', dir=SCRATCH))
     try:
@@ -268,8 +266,8 @@ def run_host(client, op, nonce, request_hash, payload, _image, _bios, root, *, d
         code, output = designer(designer_args(job), {**ENV, 'TMPDIR': str(scratch)}, DESIGNER_SECONDS, lambda: client_alive(client))
         with output:
             if code != 0:
-                return 2, guest_worker.diagnostic(output, code, code is None)
-        return 0, capture_guest.collect_output(capture, job / 'results', os.getuid())
+                return 2, capture_output.diagnostic(output, code, code is None)
+        return 0, capture_output.collect_output(capture, job / 'results', os.getuid())
     finally:
         shutil.rmtree(job, ignore_errors=True)
         shutil.rmtree(scratch, ignore_errors=True)
@@ -278,7 +276,7 @@ def run_host(client, op, nonce, request_hash, payload, _image, _bios, root, *, d
 
 
 class Shim:
-    """The slice of the VM broker that vm-capture-host.py asks for."""
+    """What host-capture-permit.py asks of its service."""
     capture = capture
     STATE = STATE
     trusted_file = staticmethod(trusted_file)
@@ -291,8 +289,8 @@ class Shim:
 
 
 def serve(client, root=STATE):
-    capture_host.serve_capture(Shim, client, root, runner=run_host, manifest_loader=manifest_loader,
-                               config_loader=lambda broker: capture_host.configuration(broker, CONFIG))
+    capture_permit.serve_capture(Shim, client, root, runner=run_host, manifest_loader=manifest_loader,
+                               config_loader=lambda broker: capture_permit.configuration(broker, CONFIG))
 
 
 def main():

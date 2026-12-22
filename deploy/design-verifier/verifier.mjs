@@ -152,7 +152,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
           const measured = await outage.impact(event, paths, git, visual);
           policy = measured.policy;
           if (Object.values(measured.paths).some(cases => cases.length)) {
-            if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable', 'renderer-unavailable');
+            if (rendererPending) throw new VerificationWait('Protected renderer is temporarily unavailable', 'renderer-unavailable');
             throw new VerificationWait('Protected normal-route impact review is unconfigured for this change', 'impact-unconfigured');
           }
           return measured;
@@ -166,7 +166,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
               throw new RendererUnavailable(`Visual parity is unavailable: ${rendererFailure}`, 'renderer-failed');
             return measured;
           }
-          if (rendererPending) throw new VerificationWait('Protected VM renderer is temporarily unavailable', 'renderer-unavailable');
+          if (rendererPending) throw new VerificationWait('Protected renderer is temporarily unavailable', 'renderer-unavailable');
           throw new VerificationWait('Protected normal-route impact review is unconfigured for this change', 'impact-unconfigured');
         }
         const measured = await runner.impact(event, paths, git, visual);

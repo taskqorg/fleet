@@ -27,12 +27,12 @@ corepack pnpm install --frozen-lockfile
 node app/build.mjs
 if [ -f deploy/design-verifier/service.mjs ]; then
   corepack pnpm exec esbuild deploy/design-verifier/service.mjs deploy/design-verifier/renderer-probe.mjs \
-    deploy/design-verifier/vm-guest-worker.mjs deploy/design-verifier/git-worker.mjs deploy/design-verifier/designer.mjs deploy/design-verifier/host-capture-identity.mjs \
+    deploy/design-verifier/git-worker.mjs deploy/design-verifier/designer.mjs deploy/design-verifier/host-capture-identity.mjs \
     --bundle --platform=node --format=esm --target=node22 \
     --banner:js="import { createRequire as __fleetRequire } from 'node:module'; const require = __fleetRequire(import.meta.url);" --out-extension:.js=.mjs --outdir="$work/verifier"
   node deploy/design-verifier/build-pins.mjs > "$work/verifier/build-inputs.json"
-  # The depth-one source bundle at the release commit (deploy/design-verifier/README.md): the design capture base the
-  # re-pin hands to the coordinator, so no release needs a hand-made base artifact. Capture accepts at most 60 MiB.
+  # The depth-one source bundle at the release commit: the design capture base host-capture-admin.py hands to the
+  # coordinator. Capture accepts at most 60 MiB.
   sh deploy/design-verifier/base-bundle.sh "$repo" "$commit" "$work/base.bundle"
 fi
 step=0
@@ -48,9 +48,7 @@ for target in "$@"; do
     cp "$work/verifier/"* "$stage/deploy/design-verifier/"
     if [ "$target" = linux/amd64 ]; then
       mkdir -p "$stage/tests/ui"
-      cp tests/ui/design-image-parity.test.mjs tests/ui/vm-transport.test.mjs \
-        tests/ui/vm-transport.test.py tests/ui/design-capture-vm.test.py "$stage/tests/ui/"
-      cp tests/ui/host-capture.test.py "$stage/tests/ui/"
+      cp tests/ui/design-image-parity.test.mjs "$stage/tests/ui/"
       cp "$work/base.bundle" "$stage/deploy/design-verifier/base.bundle"
       # The payload manifest the host backend checks before every job (T-FLT-1217). The updater's own installer unpacks the
       # pinned archives after checking their digests, so the trees are the ones it installs on the host. It runs each tool's

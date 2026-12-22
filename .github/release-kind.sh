@@ -10,8 +10,7 @@ while IFS= read -r -d '' path; do
   case "$path" in
     # Shipped prompts, project rules and verifier test programs are runtime inputs.
     config/lab/rubrics/*.md|config/skills/*/SKILL.md|\
-    tests/ui/design-image-parity.test.mjs|tests/ui/vm-transport.test.mjs|\
-    tests/ui/vm-transport.test.py|tests/ui/design-capture-vm.test.py|tests/ui/host-capture.test.py)
+    tests/ui/design-image-parity.test.mjs)
       echo native
       exit 0 ;;
     docs/*|*.md|.github/*|.claude/*|.gitignore|evidence/*|packages/ui/book/*|\

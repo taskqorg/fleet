@@ -9,7 +9,7 @@ const sha256 = /^[a-f0-9]{64}$/;
 export const maxCaptureWire = 100 * 1024 * 1024;
 
 // Fleet supplies these identities from the durable job and its originating
-// designer execution. A guest result still needs the owning host's job receipt.
+// designer execution. A result still needs the owning host's job receipt.
 export function captureRequest(raw) {
   const request = JSON.parse(raw);
   if (!request || Object.keys(request).sort().join(',') !==
@@ -35,7 +35,7 @@ export function checkCaptureInputs(request, baseBundle, overlayBytes, fixtureByt
 }
 
 // The paths come only from the checked producer handoff. Run in the isolated
-// guest's private job directory, after source reconstruction has succeeded.
+// service's private job directory, after source reconstruction has succeeded.
 export async function writeCaptureResult(out, produced, request, requestBytes, option, source) {
   const file = join(out, 'capture.tar');
   const members = ['handoff.json', 'source.tar'];

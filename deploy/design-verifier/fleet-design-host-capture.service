@@ -1,5 +1,5 @@
 [Unit]
-Description=Fleet design capture on the host renderer (signed permit, spent-permit ledger, designer; no VM)
+Description=Fleet design capture on the host renderer (signed permit, spent-permit ledger, designer)
 RequiresMountsFor=/var/lib/fleet-design-capture /opt/fleet-design-verifier /opt/fleet-design-host
 
 [Service]

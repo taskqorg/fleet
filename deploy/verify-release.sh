@@ -18,10 +18,6 @@ for b in fleet-coordinator fleet-gateway fleet-executor fleet-update; do (cd /tm
 if [ -f "$new/deploy/design-verifier/worker/image-journey.mjs" ]; then
   node --test "$new/tests/ui/design-image-parity.test.mjs"
 fi
-# The isolated capture endpoint and authored tests ship together once available.
-if [ -f "$new/deploy/design-verifier/fleet-design-capture.socket" ]; then
-  node --test --test-concurrency=1 "$new/tests/ui/vm-transport.test.mjs"
-fi
 # The host design renderer refuses every job without the payload manifest for exactly these pins and these scripts.
 if [ -f "$new/deploy/design-verifier/host-capture-admin.py" ]; then
   (cd "$new/deploy/design-verifier" && node --input-type=module -e '
@@ -32,9 +28,13 @@ if [ -f "$new/deploy/design-verifier/host-capture-admin.py" ]; then
     verifyPayload(manifest, { scripts: "worker" });
     for (const name of ["node", "chromium", "playwright"]) if (Object.keys(manifest.trees[name] ?? {}).length < 2) throw new Error("host-payload.json lists no " + name + " files");')
 fi
-# The capture base the re-pin uses: a depth-one bundle whose one head is this release's commit.
+# The design capture base: a depth-one bundle whose one head is this release's commit.
 if [ -f "$new/deploy/design-verifier/service.mjs" ]; then
   commit=$(sed -n 's/.*"commit":"\([0-9a-f]*\)".*/\1/p' "$new/release.json")
   heads=$(git bundle list-heads "$new/deploy/design-verifier/base.bundle")
   [ "$heads" = "$commit refs/heads/release" ] || { echo "base.bundle does not hold release commit $commit" >&2; exit 1; }
 fi
+# The host renderer is the only backend: the release ships no VM or OCI renderer file.
+retired="(^|/)(vm-[^/]*|[^/]*-vm[^/]*|VM-[^/]*|repin\.[^/]*|[^/]*-repin\.[^/]*|build-golden\.sh|install-renderer\.sh|prepare-renderer-mounts\.sh|fleet-design-capture[^/]*|readiness\.mjs|check-pin\.mjs)$"
+stale=$(for a in "$out"/fleet-*.tgz; do tar -tzf "$a" | grep -E "$retired" | grep -v 'deploy/infrastructure/pds18-ci/fleet-ci-vm\.service$'; done || true)
+[ -z "$stale" ] || { echo "release ships retired VM or OCI renderer files: $stale" >&2; exit 1; }

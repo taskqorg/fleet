@@ -1,4 +1,4 @@
-// This guest sees PNGs only. It never receives candidate code or protected credentials.
+// This job sees PNGs only. It never receives candidate code or protected credentials.
 package main
 
 import (

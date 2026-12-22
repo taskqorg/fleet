@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Host-only permit validation and reply on the dedicated capture socket."""
+"""Permit validation, spent-permit ledger and reply on the capture socket."""
 import hashlib
 import os
 from pathlib import Path
@@ -11,12 +11,11 @@ import subprocess
 import tempfile
 import time
 
-CONFIG = '/app/capture.json'
 PEERCRED = struct.Struct('3i')
 MAX_PERMIT = 1024
 
 
-def configuration(broker, path=CONFIG):
+def configuration(broker, path):
     schema = broker.capture
     fd = broker.trusted_file(path)
     try:
@@ -164,10 +163,7 @@ def accepted_result(broker, result, request, request_hash, config):
         raise ValueError('capture output differs from the admitted request, release or archive')
 
 
-def serve_capture(broker, client, root=None, *, runner=None, manifest_loader=None, config_loader=configuration):
-    root = broker.STATE if root is None else root
-    runner = broker.run_vm if runner is None else runner
-    manifest_loader = broker.load_manifest if manifest_loader is None else manifest_loader
+def serve_capture(broker, client, root, *, runner, manifest_loader, config_loader):
     config = config_loader(broker)
     _, uid, _ = PEERCRED.unpack(client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEERCRED.size))
     if uid != config['clientUid']:
@@ -177,23 +173,21 @@ def serve_capture(broker, client, root=None, *, runner=None, manifest_loader=Non
         payload = tempfile.TemporaryFile(dir=root)
         handles.append(payload)
         request, request_hash, payload_hash, expires = receive_request(broker, client, root, config, payload)
-        _, image, bios = manifest_loader(client, expected_identity=bytes.fromhex(config['launchSha256']),
-                                         expected_commit=config['producer']['commit'])
-        handles.extend(handle for handle in (image, bios) if handle is not None)  # the host service holds no image or firmware
+        manifest_loader(client, expected_identity=bytes.fromhex(config['launchSha256']), expected_commit=config['producer']['commit'])
         broker.client_alive(client)
         if time.time() >= expires:
             raise ValueError('capture permit expired before launch')
         phase, diagnostic = 0, b''
         try:
-            status, result = runner(client, schema.OPERATION, os.urandom(32), payload_hash, payload, image, bios, root)
+            status, result = runner(client, schema.OPERATION, os.urandom(32), payload_hash, payload, root)
         except (OSError, ValueError, EOFError, RuntimeError, subprocess.SubprocessError):
             # CleanupUnconfirmed still escapes to the broker's fence handler.
             phase = schema.FAIL_TRANSPORT
         else:
-            if status == schema.GUEST_TOOLCHAIN_STATUS:
+            if status == schema.TOOLCHAIN_STATUS:
                 phase = schema.FAIL_TOOLCHAIN
             elif status != 0:
-                phase, diagnostic = schema.FAIL_GUEST, result[:schema.DIAGNOSTIC_MAX]
+                phase, diagnostic = schema.FAIL_DESIGNER, result[:schema.DIAGNOSTIC_MAX]
             else:
                 try:
                     accepted_result(broker, result, request, request_hash, config)

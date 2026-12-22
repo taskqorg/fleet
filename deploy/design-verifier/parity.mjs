@@ -9,7 +9,6 @@ import { sourcePath } from './git.mjs';
 import { proseApp, renderedApp } from '../../packages/ui/scripts/design-impact.mjs';
 import { DesignBlocked, ImpactUnmapped, RendererBusy, RendererUnavailable, VerificationWait } from './provider.mjs';
 import { imageScenarioOK, isImageFlow, resolveImages, validateImages } from './worker/image-journey.mjs';
-import { vmBackend, validateVMConfig, validateVMProbe } from './vm-backend.mjs';
 import { hostBwrapArgs, hostIdentity, hostPaths, HostPinMismatch, trustedBwrap, verifyHost } from './host-backend.mjs';
 import { historyCaseOK, isHistoryCase } from './designer-fixture.mjs';
 import { imageEvidence } from './designer-replay.mjs';
@@ -17,8 +16,6 @@ import { imageEvidence } from './designer-replay.mjs';
 import { dependencyWire } from './worker/dependencies.mjs';
 
 const releaseDir = fileURLToPath(new URL('./', import.meta.url));
-const rootfs = '/opt/fleet-design-renderer/rootfs';
-const runtimeDir = '/opt/fleet-design-runtime';
 const legacyPolicyFile = '/etc/fleet-design-verifier/parity.json';
 const imagePolicyFile = '/etc/fleet-design-verifier/parity-v2.json';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -122,27 +119,6 @@ export function selectedCase(policy, key, entry) {
   return s;
 }
 
-function worker({ directory, scripts, compareFile }, job, args, bytes, max, timeout, signal, onUnconfirmed) {
-  const params = [
-    '--unshare-all', '--unshare-user', '--uid', '1000', '--gid', '1000', '--cap-drop', 'ALL',
-    '--new-session', '--die-with-parent', '--clearenv',
-    '--ro-bind', directory, '/', '--proc', '/proc', '--dev', '/dev',
-    '--size', '268435456', '--tmpfs', '/work', '--chmod', '01777', '/work',
-    '--size', '134217728', '--tmpfs', '/tmp', '--chmod', '01777', '/tmp',
-    '--size', '4194304', '--tmpfs', '/run', '--chmod', '0755', '/run',
-    '--setenv', 'HOME', '/tmp', '--setenv', 'TMPDIR', '/tmp', '--setenv', 'TZ', 'UTC',
-    '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'PATH', '/usr/local/bin:/usr/bin:/bin',
-    '--chdir', '/work',
-  ];
-  if (job !== 'render') params.push('--disable-userns');
-  if (job === 'compare') params.push('--ro-bind', compareFile, '/trusted-compare', '--', '/trusted-compare');
-  else params.push('--ro-bind', scripts, '/trusted', '--', runtimeDir + '/node/bin/node', '/trusted/' + job + '.mjs', ...args);
-
-  if (signal?.aborted) return Promise.reject(new VerificationWait('Isolated worker stopped', 'worker-stopped'));
-  const child = spawn('/usr/bin/bwrap', params, { env: {}, cwd: '/', stdio: ['pipe', 'pipe', 'pipe'] });
-  return collectLocalWorker(child, { job, bytes, max, timeout, signal, onUnconfirmed });
-}
-
 export function collectLocalWorker(child, { job, bytes, max, timeout, signal, onUnconfirmed, cleanupTimeout = 3000 }) {
   return new Promise((accept, reject) => {
     let failure, cleanupTimer, startError;
@@ -193,21 +169,6 @@ export function collectLocalWorker(child, { job, bytes, max, timeout, signal, on
   });
 }
 
-function localRuntime(build, signal, onUnconfirmed) {
-  const directory = trustedPath(rootfs, false);
-  const scripts = trustedPath(resolve(releaseDir, 'worker'), false);
-  const compareFile = trustedPath(resolve(releaseDir, 'compare-png'), true);
-  const runtimeBytes = readTrusted(directory + runtimeDir + '/runtime.json', 8192);
-  const runtime = JSON.parse(runtimeBytes);
-  if (!digest(runtime.imageSha256) || !digest(runtime.fontSha256) ||
-      runtime.lockSha256 !== build.files?.['pnpm-lock.yaml']?.split(':')[1] ||
-      runtime.chromium !== build.chromium || runtime.playwright !== build.playwright || runtime.node !== build.node)
-    throw new Error('The renderer runtime does not match the signed release');
-  const where = { directory, scripts, compareFile };
-  return { runtime, runtimeSha256: sha256(runtimeBytes),
-    run: (job, args, bytes, max, timeout) => worker(where, job, args, bytes, max, timeout, signal, onUnconfirmed) };
-}
-
 // Host backend: bwrap over the host filesystem with the release-pinned Node, Chromium and Playwright.
 // Every job re-checks the pins and the pinned font list first and refuses loudly when anything differs.
 function hostRuntime(build, signal, onUnconfirmed, observe) {
@@ -234,57 +195,10 @@ function hostRuntime(build, signal, onUnconfirmed, observe) {
     } };
 }
 
-// Designer jobs are already inside the independently authenticated guest.
-// Their renderer always uses the local sandbox, without opening the issuer's VM socket.
-// On a host-backend machine (the host capture service) it is the host renderer: bwrap over the host, release pins checked per job.
-export function designerRuntime(backend = process.env.FLEET_DESIGN_RENDERER_BACKEND) {
+// The designer's renderer: bwrap over the host, release pins checked per job.
+export function designerRuntime() {
   const build = JSON.parse(readTrusted(resolve(releaseDir, 'build-inputs.json'), 8192));
-  return { build, ...(backend === 'host' ? hostRuntime(build) : localRuntime(build)) };
-}
-
-// Parse before opening the local runtime. The protocol exposes no command, path or binary selector.
-export function decodeVMJob(operation, bytes) {
-  if (!Buffer.isBuffer(bytes)) throw new VerificationWait('Invalid isolated worker input', 'worker-input');
-  const MiB = 1024 * 1024;
-  if (operation === 1 && bytes.length === 0)
-    return { job: 'render', args: ['--probe'], bytes: undefined, max: 1024, timeout: 25_000 };
-  if (operation === 2 && bytes.length >= 4) {
-    const n = bytes.readUInt32BE(0);
-    if (n > 96 * 1024 || n > bytes.length - 4 || bytes.length - 4 - n > 96 * MiB)
-      throw new VerificationWait('Invalid isolated build input', 'build-input');
-    let dependencies;
-    try { dependencies = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(4, 4 + n));
-      if (!Array.isArray(JSON.parse(dependencies))) throw new Error('not an array');
-    } catch { throw new VerificationWait('Invalid isolated build dependencies', 'build-dependencies'); }
-    return { job: 'build', args: [dependencies], bytes: bytes.subarray(4 + n), max: 24 * MiB, timeout: 60_000 };
-  }
-  if (operation === 3 && bytes.length <= 32 * MiB)
-    return { job: 'render', args: [], bytes, max: 32 * MiB, timeout: 65_000 };
-  if (operation === 4 && bytes.length <= 64 * MiB + 2048)
-    return { job: 'compare', args: [], bytes, max: 1024, timeout: 10_000 };
-  throw new VerificationWait('Unsupported or oversized isolated worker operation', 'worker-operation');
-}
-
-// Guest supervisor entry: always the existing local bwrap, regardless of VM config.
-export async function isolatedVMJob(operation, bytes) {
-  const input = decodeVMJob(operation, bytes);
-  const build = JSON.parse(readTrusted(resolve(releaseDir, 'build-inputs.json'), 8192));
-  const { runtime, runtimeSha256, run } = localRuntime(build);
-  const result = await run(input.job, input.args, input.bytes, input.max, input.timeout);
-  if (operation !== 1) return result;
-  const probe = JSON.parse(result);
-  if (probe.chromium !== runtime.chromium || probe.node !== runtime.node)
-    throw new VerificationWait('Isolated Chromium or Node did not match the release pin', 'runtime-pin');
-  const release = JSON.parse(readTrusted(resolve(releaseDir, '../../release.json'), 8192));
-  if (!/^[a-f0-9]{40}$/.test(release.commit)) throw new VerificationWait('Guest release identity unavailable', 'guest-release');
-  const workerSha256 = sha256(readTrusted(fileURLToPath(import.meta.url), 2 * 1024 * 1024));
-  return Buffer.from(JSON.stringify({ node: probe.node, chromium: probe.chromium, runtime,
-    guest: { releaseCommit: release.commit, workerSha256, runtimeSha256 } }));
-}
-
-export function vmBackendConfigured() {
-  try { lstatSync('/etc/fleet-design-verifier/vm-backend.json'); return true; }
-  catch (error) { if (error.code === 'ENOENT') return false; return true; }
+  return { build, ...hostRuntime(build) };
 }
 
 export async function measureImpact(event, paths, git, evidence, read = readTrusted) {
@@ -355,37 +269,14 @@ export function rendererJobs(run, signal) {
   };
 }
 
-export function parityRunner({ signal, onUnavailable = () => {}, onUnconfirmed, backend = process.env.FLEET_DESIGN_RENDERER_BACKEND, observe } = {}) {
+export function parityRunner({ signal, onUnconfirmed, observe } = {}) {
   const build = JSON.parse(readTrusted(resolve(releaseDir, 'build-inputs.json'), 8192));
-  const configPath = '/etc/fleet-design-verifier/vm-backend.json';
-  let configured;
-  if (backend === 'host') configured = false;
-  else try { lstatSync(configPath); configured = true; }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
-  let runtime, run, vm = false, expectedRuntime, manifest;
-  if (configured) {
-    const release = JSON.parse(readTrusted(resolve(releaseDir, '../../release.json'), 8192));
-    const config = validateVMConfig(JSON.parse(readTrusted(configPath, 8192)), build, release);
-    expectedRuntime = config.runtime;
-    manifest = config.manifest;
-    runtime = { ...expectedRuntime, vm: { launchSha256: config.launchSha256, issuerReleaseCommit: config.releaseCommit,
-      guestReleaseCommit: manifest.releaseCommit, guestWorkerSha256: manifest.guestWorkerSha256, guestRuntimeSha256: manifest.runtimeSha256 } };
-    const backend = vmBackend(config, { signal });
-    run = async (job, args, bytes) => {
-      try { return await backend.run(job, args, bytes); }
-      catch (error) { if (error instanceof RendererUnavailable) onUnavailable(error); throw error; }
-    };
-    vm = true;
-  } else if (backend === 'host') {
-    ({ runtime, run } = hostRuntime(build, signal, onUnconfirmed, observe));
-  } else {
-    ({ runtime, run } = localRuntime(build, signal, onUnconfirmed));
-  }
-  run = rendererJobs(run, signal);
+  const host = hostRuntime(build, signal, onUnconfirmed, observe);
+  const { runtime } = host;
+  const run = rendererJobs(host.run, signal);
   return {
     async probe() {
       const result = await run('render', ['--probe'], undefined, 1024, 25_000);
-      if (vm) { validateVMProbe(result, expectedRuntime, manifest); return runtime; }
       const probe = JSON.parse(result);
       if (probe.chromium !== runtime.chromium || probe.node !== runtime.node)
         throw new VerificationWait('Isolated Chromium or Node did not match the release pin', 'runtime-pin');

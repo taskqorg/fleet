@@ -82,7 +82,7 @@ app_checks() {
   step pnpm run app:build
   step node packages/ui/scripts/design-sources.mjs
   step node --test tests/ui/*.test.ts tests/ui/*.test.mjs
-  # The design VM guest and broker are Python on Linux (/dev/shm staging); their tests run with the CI app job.
+  # The host capture service is Python on Linux (/dev/shm staging); their tests run with the CI app job.
   if [ "$(uname -s)" = Linux ]; then
     local t; for t in tests/ui/*.test.py; do step python3 "$t"; done
   fi
