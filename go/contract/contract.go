@@ -218,10 +218,19 @@ func HostDiskLow(free, total *float64) bool {
 	return ok && free != nil && *free >= 0 && *free <= *total && *free < floor
 }
 
-// HostDiskReclaim: free space below twice the refusal floor, where the executor sweeps before placement refuses.
-func HostDiskReclaim(free, total *float64) bool {
+// HostDiskReserveFactor: the free-space reserve is the refusal floor times this (the floor plus a margin of one floor).
+const HostDiskReserveFactor = 2
+
+// HostDiskReserve is the free-byte level the executor's cache sweeper restores: the floor plus a margin derived from it.
+func HostDiskReserve(total *float64) (reserve float64, ok bool) {
 	floor, ok := HostDiskFloor(total)
-	return ok && free != nil && *free >= 0 && *free <= *total && *free < 2*floor
+	return HostDiskReserveFactor * floor, ok
+}
+
+// HostDiskReclaim: free space below the reserve, where the executor sweeps before placement refuses.
+func HostDiskReclaim(free, total *float64) bool {
+	reserve, ok := HostDiskReserve(total)
+	return ok && free != nil && *free >= 0 && *free <= *total && *free < reserve
 }
 
 // StartNeeds: what a start or input asks of the executor that runs it.

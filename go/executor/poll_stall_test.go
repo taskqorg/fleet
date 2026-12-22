@@ -144,7 +144,7 @@ func TestPollPathInputsDoNotWaitOnWriter(t *testing.T) {
 	bounded("drain blocker, unknown reports", func() { e.updateDrainBlocker(context.Background(), e.pollDB()) })
 	e.drainLaunchProblems.Store(&[]drainLaunchProblem{{execution: "x1", detail: "d"}})
 	bounded("drain blocker, reports", func() { e.updateDrainBlocker(context.Background(), e.pollDB()) })
-	bounded("disk sweep", func() { e.sweepOffPoll(startUrgentEpisode()) })
+	bounded("disk sweep", func() { e.sweepOffPoll(startUrgentEpisode(), 0) })
 	if e.updateDrainBlocker(context.Background(), nil) != nil {
 		t.Fatal("drain blocker without a reader must be omitted")
 	}

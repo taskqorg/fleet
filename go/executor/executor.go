@@ -65,6 +65,7 @@ type executor struct {
 	firstPollSent atomic.Bool
 	cleanupMu     sync.Mutex              // guards sweep checks against accepting a command
 	accountSeen   map[accountHome]float64 // legacy account Go cache found by sweeps since the last inventory, by owner (cleanupMu)
+	urgent        urgentTier              // escalation of the urgent sweep while pressure lasts (host_volume.go)
 	diskPressured bool                    // the load sampler's alone (refreshHostLoad, one at a time)
 	loadSampling  bool                    // guarded by loadMu
 	loadMu        sync.Mutex
@@ -561,7 +562,7 @@ var journalReadTimeout = 3 * time.Second
 
 // sweepOffPoll is the low-disk sweep. It queries the journal writer, so it never runs inside the poll that reports the
 // pressure: one sweep at a time, on its own goroutine.
-func (e *executor) sweepOffPoll(gen int64) {
+func (e *executor) sweepOffPoll(gen int64, tier int) {
 	errtrack.Go("disk.sweep", func() {
 		for !e.sweeping.CompareAndSwap(false, true) { // another sweep runs: wait for it, the episode needs its own
 			urgentMu.Lock()
@@ -573,7 +574,7 @@ func (e *executor) sweepOffPoll(gen int64) {
 			time.Sleep(time.Second)
 		}
 		defer e.sweeping.Store(false)
-		e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", nil).record("disk-pressure")
+		e.sweepLocal(e.sessionSweepRoots(), os.Getenv("FLEET_TMP_SWEEP") == "owned", nil, tier).record("disk-pressure")
 		finishUrgentSweep(gen)
 	})
 }
