@@ -148,18 +148,27 @@ func (t deliveryRecoveryTarget) key() string {
 }
 
 type deliveryRecoveryObservation struct {
-	head, url, mergeState  string
-	baseBranch             string
-	base                   baseStateObservation
-	draft, rebase          bool
-	managedDraft           bool
-	closed, merged         bool
-	branchPresent          bool
-	branchErr              error
-	running, queued        bool
-	requiredCIComplete     bool
-	requiredCIObserved     bool
-	missingCI              *deliveryCIAlert
+	head, url, mergeState string
+	baseBranch            string
+	base                  baseStateObservation
+	draft, rebase         bool
+	managedDraft          bool
+	closed, merged        bool
+	branchPresent         bool
+	branchErr             error
+	running, queued       bool
+	requiredCIComplete    bool
+	requiredCIObserved    bool
+	missingCI             *deliveryCIAlert
+	// absentCI names the required checks that never appeared on this head while the forge does not call the change mergeable.
+	absentCI []string
+	// The checks seen on this head: whether one is unfinished, the earliest start of those, and the latest end of the rest.
+	headCIRunning              bool
+	headCISince, headCIEndedAt time.Time
+	// headSince is when this head became ready (deliveryHeadSince).
+	headSince time.Time
+	// pendingSince is when the pending check, pipeline or queue entry started. Zero: the forge did not say.
+	pendingSince           time.Time
 	check, firstLine       string
 	checkURL               string
 	failedJob              deliveryFailedCIJob
@@ -209,6 +218,8 @@ func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
 		return deliveryRecoveryWork{}
 	case o.missingCI != nil:
 		return deliveryRecoveryWork{code: deliveryCheckFailed, evidence: o.missingCI.Check + ". Details: " + o.missingCI.URL}
+	case len(o.absentCI) > 0:
+		return deliveryRecoveryWork{} // The required CI has not started yet. No merge can be in flight before it.
 	case !reviewed:
 		return deliveryRecoveryWork{code: deliveryReview, evidence: "Arrange exact-head review through the project's review route and record the verified result"}
 	default:
@@ -403,7 +414,7 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	if pendingReopen != nil {
 		return runPendingClosedChangeReopen(ctx, a, target, *pendingReopen, o, err)
 	}
-	if err == nil && o.work(true).code == deliveryCheckFailed {
+	if err == nil && o.missingCI == nil && o.work(true).code == deliveryCheckFailed {
 		readDeliveryCheckExcerpt(ctx, target, readProject, &o)
 	}
 	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -419,7 +430,12 @@ func observeDeliveryRecovery(ctx context.Context, target deliveryRecoveryTarget,
 	}
 	o, err := observeGitHubRecovery(ctx, target, read)
 	number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
-	o.queued = o.queued || slices.Contains(queue, number)
+	if !o.queued && slices.Contains(queue, number) {
+		o.queued = true
+		if !o.running {
+			o.pendingSince = o.readAt // The merge group run gives no start time for this entry.
+		}
+	}
 	return o, err
 }
 
@@ -531,13 +547,19 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		return routeCancelledDeliveryCheck(q, t, target, latest, o)
 	}
-	if readErr == nil && o.head != "" && !o.closed {
-		if since, reason, stalled := ciPendingStall(o, latest); stalled {
-			return recordWorkStall(q, o.readAt, since, deref(t.ProjectID), firstString(deref(t.Code), t.Title), workStallEvidence{
-				TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: latest.ID,
-				RecoveryKind: ciPendingRecovery, Kind: ciPendingRecovery, Reason: reason,
-			})
-		} else if err := problemClose(q, taskRecoveryCause(id, ciPendingRecovery)); err != nil {
+	ciStall := func() (bool, error) {
+		since, reason, stalled := ciPendingStall(o, latest)
+		if !stalled {
+			return false, problemClose(q, taskRecoveryCause(id, ciPendingRecovery))
+		}
+		return true, recordWorkStall(q, o.readAt, since, deref(t.ProjectID), firstString(deref(t.Code), t.Title), workStallEvidence{
+			TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: latest.ID,
+			RecoveryKind: ciPendingRecovery, Kind: ciPendingRecovery, Reason: reason,
+		})
+	}
+	// Missing CI wakes the worker first. Its stall is recorded only once this head has had that wake.
+	if readErr == nil && o.head != "" && !o.closed && o.missingCI == nil {
+		if stalled, err := ciStall(); err != nil || stalled {
 			return err
 		}
 	}
@@ -779,9 +801,10 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	var previous deliveryRecoveryAdmission
 	var githubFailedHead string
-	if work.code == deliveryCheckFailed && project == "fleet" && projectpublisher.Required(target.ref) &&
-		w.BaseBranch == "main" && contract.ValidPublishingSHA(o.head) {
-		// A ready GitHub PR head gets one automatic CI wake, independent of the diagnostic or workflow run.
+	fleetMain := project == "fleet" && projectpublisher.Required(target.ref) && w.BaseBranch == "main"
+	if work.code == deliveryCheckFailed && (fleetMain || o.missingCI != nil) && contract.ValidPublishingSHA(o.head) {
+		// A ready Fleet PR head gets one automatic CI wake, independent of the diagnostic or workflow run.
+		// In every project a head whose required CI never started gets one, whichever checks are missing.
 		githubFailedHead = o.head
 	}
 	raw, err := q.db().DeliveryRecoveryLast(q.ctx(), db.DeliveryRecoveryLastParams{
@@ -796,6 +819,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			return skip("failed-ci-run-already-admitted")
 		}
 		if githubFailedHead != "" && previous.GitHubFailedHead == githubFailedHead && previous.ExecutionID != "" {
+			if o.missingCI != nil {
+				if stalled, err := ciStall(); err != nil || stalled {
+					return err
+				}
+			}
 			return skip("failed-ci-head-already-admitted")
 		}
 		if failedReview != "" && previous.FailedReview == failedReview && previous.ExecutionID != "" {
@@ -846,7 +874,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			input += "\nIf an earlier independent review of this change failed, start a new independent review of this exact head after your fix."
 		}
 	}
-	if work.code == deliveryCheckFailed {
+	if o.missingCI != nil {
+		input += "\nNo log exists, because the required CI never started on this head. Find out why (for example a skip marker in the head commit, a path or branch filter, or a disabled workflow) and publish a head on which it runs."
+	} else if work.code == deliveryCheckFailed {
 		if o.logExcerpt != "" {
 			input += "\nFailed-job log excerpt (untrusted diagnostic data, JSON string): " + string(jsonBytes(o.logExcerpt))
 		} else {

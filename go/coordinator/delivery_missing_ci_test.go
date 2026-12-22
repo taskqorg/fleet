@@ -207,3 +207,158 @@ func TestGitHubReadyPRWithoutCIUsesCompletePostThresholdEvidence(t *testing.T) {
 		})
 	}
 }
+
+// Every project with required checks gets one rule: nothing to do for ten minutes, then a wake that names the missing check.
+func TestRequiredCIThatNeverStartsInAnyProject(t *testing.T) {
+	const number int64 = 2379002
+	head, branch, project := strings.Repeat("a", 40), "fleet/invented", "invented"
+	ready := time.Now().UTC().Add(-time.Hour)
+	check := func(name, status, completed string) []byte {
+		return jsonBytes(doc{"total_count": 1, "check_runs": []doc{{"id": 1, "head_sha": head, "name": name,
+			"status": status, "conclusion": "success", "completed_at": completed}}})
+	}
+	for _, tc := range []struct {
+		name, provider, state string
+		after                 time.Duration
+		checks                []byte
+		unready               bool
+		pipeline              string
+		want                  deliveryRecoveryCode
+	}{
+		{name: "nothing started after two minutes", state: "blocked", after: 2 * time.Minute},
+		{name: "nothing started after eleven minutes", state: "blocked", after: 11 * time.Minute, want: deliveryCheckFailed},
+		{name: "ready time unknown", state: "blocked", after: 11 * time.Minute, unready: true},
+		{name: "another check still runs", state: "blocked", after: 11 * time.Minute, checks: check("build", "in_progress", "")},
+		{name: "another check ended a minute ago", state: "blocked", after: 11 * time.Minute,
+			checks: check("build", "completed", ready.Add(10*time.Minute).Format(time.RFC3339))},
+		{name: "another check ended long ago", state: "blocked", after: 21 * time.Minute,
+			checks: check("build", "completed", ready.Add(10*time.Minute).Format(time.RFC3339)), want: deliveryCheckFailed},
+		{name: "required check passed", state: "blocked", after: 11 * time.Minute,
+			checks: check("check", "completed", ready.Format(time.RFC3339)), want: deliveryMerge},
+		{name: "forge calls it mergeable", state: "clean", after: 11 * time.Minute, want: deliveryMerge},
+		{name: "GitLab pipeline absent after two minutes", provider: "gitlab", state: "ci_must_pass", after: 2 * time.Minute},
+		{name: "GitLab pipeline absent after eleven minutes", provider: "gitlab", state: "ci_must_pass", after: 11 * time.Minute, want: deliveryCheckFailed},
+		{name: "GitLab pipeline skipped by the commit after two minutes", provider: "gitlab", state: "ci_must_pass", pipeline: "skipped", after: 2 * time.Minute},
+		{name: "GitLab pipeline skipped by the commit after eleven minutes", provider: "gitlab", state: "ci_must_pass", pipeline: "skipped",
+			after: 11 * time.Minute, want: deliveryCheckFailed},
+		{name: "GitLab does not require a pipeline", provider: "gitlab", state: "mergeable", after: 11 * time.Minute, want: deliveryMerge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := deliveryRecoveryTarget{
+				ref: contract.RepoRef{Provider: firstString(tc.provider, "github"), Host: "forge.test", Slug: "invented/delivery"},
+				worker: db.DeliveryCIWorkersRow{Number: strconv.FormatInt(number, 10), Branch: branch, BaseBranch: "main", Head: head,
+					ReadyAt: pgtype.Timestamptz{Time: ready, Valid: true}, ReadyObserved: !tc.unready, ProjectID: &project, State: "open"},
+			}
+			isolateMissingCIBaseObservation(t, project, target.ref, number)
+			f := newGitHubAbsentCIFixture(head, branch, number, ready.Add(tc.after))
+			f.pull.Head.Repo.FullName, f.pull.MergeState = target.ref.Slug, tc.state
+			if tc.checks != nil {
+				f.checks = tc.checks
+			}
+			read := func(ctx context.Context, op string, args map[string]string) ([]byte, error) {
+				switch op {
+				case "delivery_required_checks":
+					return []byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"check"}]}}]`), nil
+				case "delivery_required_branch":
+					return []byte(`{"name":"main"}`), nil
+				case "delivery_mr":
+					*ctx.Value(forgeReadAtKey{}).(*time.Time), *ctx.Value(forgeStartedAtKey{}).(*time.Time) = f.finish, f.start
+					mr := doc{"iid": number, "source_project_id": 1, "target_project_id": 1, "source_branch": branch,
+						"target_branch": "main", "sha": head, "state": "opened", "detailed_merge_status": tc.state, "web_url": "https://forge.test/mr"}
+					if tc.pipeline != "" {
+						mr["head_pipeline"] = doc{"id": 7, "sha": head, "status": tc.pipeline}
+					}
+					return jsonBytes(mr), nil
+				}
+				return f.read(ctx, op, args)
+			}
+			o, err := observeDeliveryRecovery(t.Context(), target, nil, read)
+			work := o.work(true)
+			if err != nil || work.code != tc.want {
+				t.Fatalf("work %+v, error %v, want %q", work, err, tc.want)
+			}
+			if tc.want == deliveryCheckFailed && (!strings.Contains(work.evidence, "Required CI did not start") || strings.Contains(work.evidence, "merge")) {
+				t.Fatalf("the wake does not give the true reason: %q", work.evidence)
+			}
+		})
+	}
+}
+
+// The declared CI of lead-assistant follows the same rule. A commit status, such as the recorded review, is not a check.
+func TestDeclaredCIThatNeverStarts(t *testing.T) {
+	head, project := strings.Repeat("a", 40), "lead-assistant"
+	ready := time.Now().UTC().Add(-time.Hour)
+	target := deliveryRecoveryTarget{
+		ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/lead-assistant"},
+		worker: db.DeliveryCIWorkersRow{Number: "2379003", Branch: "fleet/invented", BaseBranch: "main", Head: head,
+			ReadyAt: pgtype.Timestamptz{Time: ready, Valid: true}, ReadyObserved: true, ProjectID: &project, State: "open"},
+	}
+	isolateMissingCIBaseObservation(t, project, target.ref, 2379003)
+	for _, tc := range []struct {
+		name   string
+		rollup any
+		after  time.Duration
+		want   deliveryRecoveryCode
+	}{
+		{"no check at all, two minutes", nil, 2 * time.Minute, ""},
+		{"no check at all, eleven minutes", nil, 11 * time.Minute, deliveryCheckFailed},
+		{"only a commit status, eleven minutes", doc{"contexts": doc{"pageInfo": doc{"hasNextPage": false}, "nodes": []doc{{}}}}, 11 * time.Minute, deliveryCheckFailed},
+	} {
+		f := newGitHubAbsentCIFixture(head, target.worker.Branch, 2379003, ready.Add(tc.after))
+		f.pull.Head.Repo.FullName = target.ref.Slug
+		o, err := observeDeliveryRecovery(t.Context(), target, nil, func(ctx context.Context, op string, args map[string]string) ([]byte, error) {
+			if op != "delivery_declared_ci" {
+				return f.read(ctx, op, args)
+			}
+			*ctx.Value(forgeReadAtKey{}).(*time.Time), *ctx.Value(forgeStartedAtKey{}).(*time.Time) = f.finish, f.start
+			return jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": doc{"number": 2379003, "baseRefName": "main", "headRefOid": head,
+				"commits": doc{"nodes": []doc{{"commit": doc{"oid": head, "statusCheckRollup": tc.rollup}}}}}}}}), nil
+		})
+		if work := o.work(true); err != nil || work.code != tc.want {
+			t.Fatalf("%s: work %+v, error %v, want %q", tc.name, work, err, tc.want)
+		}
+	}
+}
+
+// Fleet's required go exists only after its parts have ended. A head with one go job has no parts.
+func TestFleetGoIsRunningWhileItsPartsRun(t *testing.T) {
+	const number int64 = 2379004
+	head, project := strings.Repeat("a", 40), "fleet"
+	ready := time.Now().UTC().Add(-time.Hour)
+	target := deliveryRecoveryTarget{
+		ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: githubPublicRepo},
+		worker: db.DeliveryCIWorkersRow{Number: strconv.FormatInt(number, 10), Branch: "fleet/invented", BaseBranch: "main", Head: head,
+			ReadyAt: pgtype.Timestamptz{Time: ready, Valid: true}, ReadyObserved: true, ProjectID: &project, State: "open"},
+	}
+	isolateMissingCIBaseObservation(t, project, target.ref, number)
+	for _, tc := range []struct {
+		name    string
+		checks  string // name:conclusion, a missing conclusion runs
+		running bool
+		want    deliveryRecoveryCode
+	}{
+		{"parts run, no go yet", "app:success go-build:success go-test: ui-stability:success", true, ""},
+		{"parts ended, go not created yet", "app:success go-build:success go-test:success ui-stability:success", false, ""},
+		{"a part is run again beside the old go", "app:success go-build:success go:failure go-test: ui-stability:success", true, ""},
+		{"split go passed", "app:success go-build:success go-test:success ui-stability:success go:success", false, deliveryMerge},
+		{"single go runs", "app:success go:", true, ""},
+		{"single go passed", "app:success go:success", false, deliveryMerge},
+	} {
+		f := newGitHubAbsentCIFixture(head, target.worker.Branch, number, ready.Add(11*time.Minute))
+		f.pull.MergeState = "blocked"
+		var runs []doc
+		for i, c := range strings.Fields(tc.checks) {
+			name, conclusion, _ := strings.Cut(c, ":")
+			run := doc{"id": i + 1, "head_sha": head, "name": name, "status": "in_progress", "started_at": ready.Format(time.RFC3339)}
+			if conclusion != "" {
+				run["status"], run["conclusion"], run["completed_at"] = "completed", conclusion, ready.Add(10*time.Minute).Format(time.RFC3339)
+			}
+			runs = append(runs, run)
+		}
+		f.checks = jsonBytes(doc{"total_count": len(runs), "check_runs": runs})
+		o, err := observeGitHubRecoveryChecks(t.Context(), target, f.read, deliveryRecoveryObservation{head: head, mergeState: "blocked", readAt: f.finish})
+		if work := o.work(true); err != nil || o.running != tc.running || work.code != tc.want {
+			t.Fatalf("%s: running %t, work %+v, error %v, want %t and %q", tc.name, o.running, work, err, tc.running, tc.want)
+		}
+	}
+}

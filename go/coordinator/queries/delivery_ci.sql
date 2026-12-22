@@ -35,8 +35,7 @@ LEFT JOIN LATERAL (
  SELECT min(receipts.at) AS ready_at
  FROM (
   SELECT h.at, h.seq,
-   h.field IN ('status', 'mark_ready', 'request_merge')
-    AND lower(h.value->>'state') = 'open' AND h.value->>'isDraft' = 'false'
+   h.field <> 'record_code_review' AND lower(h.value->>'state') IN ('open', 'opened') AND h.value->>'isDraft' = 'false'
     AND h.value #> '{result,isDraft}' = 'false'::jsonb AS ready,
    max(h.seq) FILTER (WHERE h.value->>'headSha' IS DISTINCT FROM latest.head
      OR h.value->>'branch' IS DISTINCT FROM latest.branch
@@ -45,8 +44,7 @@ LEFT JOIN LATERAL (
      OR lower(h.value->>'state') IN ('closed', 'merged')) OVER () AS boundary
   -- This lookup uses the per-project publishing identity, not the repository-wide history.
   FROM audit_log h
-  WHERE latest.project_id = 'fleet' AND sqlc.arg(provider)::text = 'github'
-   AND latest.state = 'open' AND latest.base_branch = 'main'
+  WHERE latest.state IN ('open', 'opened')
    AND h.project_id = latest.project_id AND h.publishing_target = lower('publishing:' || sqlc.arg(repo)::text)
    AND h.publishing_number = latest.number AND h.seq <= latest.seq
    AND h.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
