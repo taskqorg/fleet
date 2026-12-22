@@ -212,7 +212,7 @@ ORDER BY seq DESC LIMIT 1;
 -- A publish_draft or republish_draft of the project pushed this branch at this head (a reviewer's checkout).
 SELECT EXISTS (
  SELECT 1 FROM audit_log
- WHERE project_id = @project_id::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft')
+ WHERE project_id = @project_id::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'republish_draft')
    AND value->>'error' IS NULL AND value->>'branch' = @branch::text AND value->>'headSha' = @head_sha::text
 );
 
@@ -229,7 +229,7 @@ SELECT EXISTS (
  CROSS JOIN LATERAL (
   SELECT a.value FROM audit_log a
   WHERE a.publishing_receipt_source_key = md5(source.id) AND a.project_id = source.project_id
-    AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft')
+    AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft', 'republish_draft')
    AND (NOT @require_successful::boolean OR a.target = 'publishing:' || @repo::text)
   OFFSET 0
  ) receipt

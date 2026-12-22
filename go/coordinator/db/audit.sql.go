@@ -48,7 +48,7 @@ func (q *Queries) AuditAppPackResult(ctx context.Context, commandID string) ([]b
 const auditBranchHeadPublished = `-- name: AuditBranchHeadPublished :one
 SELECT EXISTS (
  SELECT 1 FROM audit_log
- WHERE project_id = $1::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft')
+ WHERE project_id = $1::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'republish_draft')
    AND value->>'error' IS NULL AND value->>'branch' = $2::text AND value->>'headSha' = $3::text
 )
 `
@@ -765,7 +765,7 @@ SELECT EXISTS (
  CROSS JOIN LATERAL (
   SELECT a.value FROM audit_log a
   WHERE a.publishing_receipt_source_key = md5(source.id) AND a.project_id = source.project_id
-    AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft')
+    AND a.target LIKE 'publishing:%' AND a.field IN ('publish_draft', 'republish_draft')
    AND (NOT $1::boolean OR a.target = 'publishing:' || $2::text)
   OFFSET 0
  ) receipt
