@@ -122,30 +122,6 @@ type mintRun struct {
 	Step                                                                                   bool
 }
 
-// mintRunOf: a run record's fields (dispatch.go passes the execution's); a field that is not text is
-// absent.
-func mintRunOf(run any) mintRun {
-	r, _ := asT[struct {
-		ExecutionID   json.RawMessage `json:"executionId"`
-		DirectedBy    json.RawMessage `json:"directedBy"`
-		ProjectID     json.RawMessage `json:"projectId"`
-		ExperimentID  json.RawMessage `json:"experimentId"`
-		PipelineRunID json.RawMessage `json:"pipelineRunId"`
-		Personal      json.RawMessage `json:"personal"`
-		SystemActor   json.RawMessage `json:"systemActor"`
-		Step          json.RawMessage `json:"step"`
-	}](run)
-	text := func(v json.RawMessage) *string {
-		if s, ok := jsonAs[string](v); ok {
-			return &s
-		}
-		return nil
-	}
-	step, _ := jsonAs[bool](r.Step)
-	return mintRun{ExecutionID: text(r.ExecutionID), DirectedBy: text(r.DirectedBy), ProjectID: text(r.ProjectID), ExperimentID: text(r.ExperimentID),
-		PipelineRunID: text(r.PipelineRunID), Personal: text(r.Personal), SystemActor: text(r.SystemActor), Step: step}
-}
-
 // coordinatorOnlyAllowed: the pin write connection (pins_publish.go) goes only to the coordinator's own read token,
 // never to an agent, a pipeline or a person's run, whatever its access lists (owner's restriction, 2026-11-26).
 func coordinatorOnlyAllowed(connection string, run mintRun) bool {
@@ -218,12 +194,6 @@ func connectionToolSpec(name string, tool contract.GatewayTool) toolSpec {
 type connWaits struct {
 	StallMs  *int64 `json:"stallMs,omitempty"`
 	AnswerMs *int64 `json:"answerMs,omitempty"`
-}
-
-// mint and mintFor: mintGrantFor as the map their callers read (token text or nil, refused as []string, connections).
-// mint: mintGrantFor a run given as its record's fields (mintRunOf).
-func mint(q *Request, run any, requested []string) (mintGrant, error) {
-	return mintGrantFor(q, mintRunOf(run), requested)
 }
 
 func mintGrantFor(q *Request, run mintRun, requested []string) (mintGrant, error) {

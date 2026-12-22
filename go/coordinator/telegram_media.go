@@ -103,15 +103,6 @@ func telegramDecisionFrameName(name, lang string) string {
 	return device + ", " + theme + " · " + strings.NewReplacer("-", " ", "_", " ").Replace(stem[:at])
 }
 
-func appendDecisionArtifactLinks(lines []string, frames []telegramDecisionFrame, lang string) []string {
-	for _, frame := range frames {
-		if line := telegramDecisionFrameLink(frame, lang); line != "" {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
 func telegramDecisionFrameLink(frame telegramDecisionFrame, lang string) string {
 	link := telegramFleetLink("/results/", frame.ID)
 	if link == "" {

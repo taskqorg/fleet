@@ -147,3 +147,15 @@ WHERE s.migration = '`+saved+`' AND s.table_name = 'probe' ON CONFLICT (id) DO N
 	}
 	expect("rows still inside their 7 days", `SELECT count(*)::text FROM fleet_saved.migration_row`, "1")
 }
+
+// applyMigrations applies the migrations schema_migration does not list yet, in the order given.
+func applyMigrations(ctx context.Context, url string, ms []migration) error {
+	ctx, cancel := context.WithTimeout(ctx, migrationRunTimeout)
+	defer cancel()
+	conn, err := connectMigration(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer closeMigration(conn)
+	return applyMigrationSteps(ctx, conn, ms)
+}

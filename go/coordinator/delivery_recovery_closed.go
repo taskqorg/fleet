@@ -20,9 +20,8 @@ import (
 )
 
 const (
-	closedChangeStartFresh = "Start fresh from main"
-	closedChangeReopen     = "Reopen the closed change"
-	closedChangeCancel     = "Cancel the task"
+	closedChangeReopen = "Reopen the closed change"
+	closedChangeCancel = "Cancel the task"
 
 	closedActionStartFresh = "start_fresh"
 	closedActionReopen     = "reopen"

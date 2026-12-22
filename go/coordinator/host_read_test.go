@@ -67,7 +67,7 @@ func checkHostReadDBActivity(t *testing.T, e *testCoordEnv) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target = 'coordinator:host-read' AND field = 'db-activity' AND actor = $1`, testOwnerEmail).Scan(&n); err != nil || n < 2 {
 		t.Fatalf("db-activity audit rows %d: %v", n, err)
 	}
-	// A run is admitted by its execution row's project: the read the pure TestHostReadAuthority cannot make.
+	// A run is admitted by its execution row's project: a read of the database.
 	run, other := newID(), newID()
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id) VALUES ($1,'agent_run','running','fleet'),($2,'agent_run','running',NULL)`, run, other)
 	for _, tc := range []struct {

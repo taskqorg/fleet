@@ -781,11 +781,6 @@ func accountHarness(a dispatchAccountRec) string {
 	return "codex"
 }
 
-// Wait reasons, one list for tasks and executions (waitReason; the free text is waitDetail). The first three are the
-// "waits for a person" kinds of OSC 7501 blocked (go/executor/status.go): a grant or decision (permission), an answer
-// (question), a login or subscription (auth). The others wait on Fleet itself.
-var waitReasons = []string{"permission", "question", "auth", "dependency", "artifacts", "placement", noWorkerRole, workerStartRefused}
-
 // placementDefectCode: a defect-class refusal (placement_causes.go) needs a fix rather than time. Passing causes
 // (offline, concurrency, overloaded, subscription limit, budget) and intended settings are not defects.
 func placementDefectCode(code RefusalCode) bool {
@@ -3314,10 +3309,6 @@ func accountMoved(nativeAccount string, binding *resolvedAccount) bool {
 	return nativeAccount != "" && binding != nil && binding.AccountID != "" && binding.AccountID != nativeAccount
 }
 
-// startCommand: the start command of a claimed execution, from the session as it is now and the chosen binding.
-// A marked execution (verifyCheckoutOrigin) or a bound task writer (taskWriterRepo) starts with the flag and its one
-// repository; the compatibility coordinator before this one holds such starts with checkoutOriginPlacementWait.
-const checkoutOriginPlacementWait = "Waiting for a coordinator that can prepare checkout origin verification"
 const checkoutOriginRepositoryWait = "Checkout origin verification needs exactly one repository of the project"
 
 // taskWorkerOperationNames: the Fleet operations a task run without the profile's full set gets. A Fleet reader-watch
@@ -3335,6 +3326,9 @@ func checkoutOriginMarked(e *dispatchExecution) bool {
 	return e.Dispatch != nil && (e.Dispatch.VerifyCheckoutOrigin || jsonGiven(e.Dispatch.rest[taskWriterRepositoryField]))
 }
 
+// startCommand: the start command of a claimed execution, from the session as it is now and the chosen binding.
+// A marked execution (verifyCheckoutOrigin) or a bound task writer (taskWriterRepo) starts with the flag and its one
+// repository.
 func (a *App) startCommand(q *Request, e *dispatchExecution, host string, binding *resolvedAccount) (dispatchStartCommand, error) {
 	var none dispatchStartCommand
 	liveSession, err := dispatchSessionByID(q, e.SessionID)

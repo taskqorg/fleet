@@ -33,7 +33,7 @@ import (
 
 const (
 	// bugsinkBodyMax bounds a tunnelled envelope and an alert body, like every other request body (readBody).
-	bugsinkBodyMax = 1 << 20
+	bugsinkBodyMax       = 1 << 20
 	bugsinkCause         = "problem:bugsink:"
 	bugsinkConn          = "bugsink"
 	bugsinkQuiet         = 7 * 24 * time.Hour
@@ -887,12 +887,6 @@ var bugsinkIssueRead = func(ctx context.Context, a *App, project, issue string) 
 	}
 	defer release()
 	return issueState(gatewayCall(ctx, token, bugsinkConn, "issue_get", map[string]string{"issue": issue}, gatewayProviders[bugsinkConn].Tools["issue_get"].Idempotent), issue)
-}
-
-// issueClosed: issueState decides whether to close the issue's Fleet problem.
-func issueClosed(line contract.CallLine, issue string) (bool, error) {
-	is, err := issueState(line, issue)
-	return err == nil && is.closed(), err
 }
 
 // issueState accepts an issue_get answer and Bugsink's own 404 ({"detail": ...}) as a missing issue.

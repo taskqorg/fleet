@@ -1100,19 +1100,3 @@ func writeConnectionCost(q *Request, id string, cost any) error {
 	}
 	return q.db().ConnectionCostWrite(q.ctx(), db.ConnectionCostWriteParams{Cost: c, Basis: basis, ID: id})
 }
-
-func sortedKeysOf[V any](m map[string]V) []string {
-	k := make([]string, 0, len(m))
-	for x := range m {
-		k = append(k, x)
-	}
-	sort.Strings(k)
-	return k
-}
-
-func msOf(t any) any {
-	if tt, ok := t.(time.Time); ok {
-		return tt.UnixMilli()
-	}
-	return nil
-}

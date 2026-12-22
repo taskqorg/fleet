@@ -171,17 +171,6 @@ type labLoopVariant struct {
 	ProposalLabel string                     `json:"proposalLabel"`
 }
 
-// loopVariants: the experiment's variants and the proposed ones, validated and labelled for iteration.
-func loopVariants(e *labExperiment, proposed []any, iteration int64) ([]json.RawMessage, error) {
-	var s labLoopState
-	json.Unmarshal(e.Strategy, &s)
-	ps := []labProposal{}
-	for _, x := range proposed {
-		ps = append(ps, labProposalOf(x))
-	}
-	return loopVariantsOf(labLoopBase{PipelineID: e.PipelineID, Variants: e.storedVariants(), OwnerOverrides: s.OwnerOverrides}, ps, iteration)
-}
-
 // storedVariants: the experiment's variants as stored, each its JSON.
 func (e *labExperiment) storedVariants() []json.RawMessage {
 	out := []json.RawMessage{}

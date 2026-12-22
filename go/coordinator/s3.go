@@ -377,12 +377,6 @@ func (s *S3) listInventory(ctx context.Context, bucket, prefix string, visit fun
 	}
 }
 
-// Head: size of the object, -1 when it does not exist. A proxy may compress text and drop Content-Length from HEAD: ask for
-// identity, and when the length is still missing read it from the Content-Range of a one-byte GET.
-func (s *S3) Head(bucket, key string) (int64, error) {
-	return s.objectSize(context.Background(), bucket, key, s.sendContext)
-}
-
 func (s *S3) objectSize(ctx context.Context, bucket, key string, send func(context.Context, string, string, map[string]string, map[string]string, []byte) (*http.Response, error)) (int64, error) {
 	p := s.path(bucket, key)
 	headers := map[string]string{"accept-encoding": "identity"}
@@ -422,11 +416,6 @@ func (s *S3) objectSize(ctx context.Context, bucket, key string, send func(conte
 func s3Status(err error, status int) bool {
 	var se *S3Error
 	return errors.As(err, &se) && se.Status == status
-}
-
-// Get streams the object; rng is an inclusive byte range [start, end] or nil.
-func (s *S3) Get(bucket, key string, rng []int64) (io.ReadCloser, error) {
-	return s.get(context.Background(), bucket, key, rng)
 }
 
 func readHeaders(rng []int64) map[string]string {

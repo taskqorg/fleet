@@ -57,16 +57,6 @@ func snapshotProviders() map[string]contract.GatewayProvider {
 	return out
 }
 
-// providerTools: a provider's tools by name, each an open object (method, idempotent); none for an unknown one.
-func providerTools(name string) rawObject {
-	p, ok := gatewayProviders[name]
-	if !ok {
-		return nil
-	}
-	t, _ := openObject(jsonBytes(p.Tools))
-	return t
-}
-
 const providersJSON = `
 {
  "anthropic": {

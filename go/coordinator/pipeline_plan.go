@@ -40,14 +40,6 @@ func dispatchPhase(e *contract.PipelinePlanEntry) contract.PipelineDispatchPhase
 	return e.Dispatch.Phase
 }
 
-// optString: *p, nil when absent (as a record's field compares).
-func optString(p *string) any {
-	if p == nil {
-		return nil
-	}
-	return *p
-}
-
 // initPlan creates no execution. Static and guarded definitions share
 // this same persisted model; there is no historical-row reconstruction path.
 func (run *runRecord) initPlan() error {
@@ -928,12 +920,6 @@ func materializePipelineOutput(ctx context.Context, a *App, run *runRecord, inde
 		step.OutputArtifactID = id
 	}
 	return err
-}
-
-// pipelineLineage: a finalizer output's result lineage.
-type pipelineLineage struct {
-	FleetLineage  json.RawMessage `json:"fleetLineage"`
-	ProjectResult json.RawMessage `json:"projectResult"`
 }
 
 func bindPipelineResult(q *Request, run *runRecord) error {

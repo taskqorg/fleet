@@ -29,14 +29,12 @@ const (
 type OwnerOnlyReason string
 
 const (
-	ownerOnlyNone            OwnerOnlyReason = ""
-	ownerOnlyProduct         OwnerOnlyReason = "product"
-	ownerOnlyBilling         OwnerOnlyReason = "billing"
+	ownerOnlyNone OwnerOnlyReason = ""
+
 	ownerOnlyAccess          OwnerOnlyReason = "access"
 	ownerOnlyConnectionGrant OwnerOnlyReason = "connection_grant"
-	ownerOnlySecurity        OwnerOnlyReason = "security"
+
 	ownerOnlyHumanAcceptance OwnerOnlyReason = "human_acceptance"
-	ownerOnlyDutyEscalation  OwnerOnlyReason = "duty_escalation"
 )
 
 type workStallEvidence struct {

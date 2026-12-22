@@ -53,12 +53,3 @@ func threadGroups(parts []threadPart) (keys []string, lines map[string][]string)
 	}
 	return keys, lines
 }
-
-// texts: the change lines alone.
-func texts(parts []threadPart) []string {
-	out := make([]string, len(parts))
-	for i, p := range parts {
-		out[i] = p.Text
-	}
-	return out
-}

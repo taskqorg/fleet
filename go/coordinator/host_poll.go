@@ -1515,12 +1515,6 @@ func (w *commandWaits) forget(id string) {
 	w.mu.Unlock()
 }
 
-func (w *commandWaits) size() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return len(w.m)
-}
-
 // errorClass: a stable class of err (its HTTP status and reason code, or its SQLSTATE), never its text.
 func errorClass(err error) string {
 	var he *HTTPError
@@ -2250,28 +2244,6 @@ func projectEnvironments(q *Request) (map[string][]string, error) {
 		envs[p] = hs
 	}
 	return envs, nil
-}
-
-func safeInt(v any) any {
-	f, ok := v.(float64)
-	if ok && f == float64(int64(f)) && f >= -(1<<53-1) && f <= 1<<53-1 {
-		return int64(f)
-	}
-	return nil
-}
-
-// hostList: every host that is not removed, as its open record with the bare id (dispatch.go reads it).
-func hostList(q *Request) ([]rawObject, error) {
-	hs, err := hostsLive(q)
-	out := make([]rawObject, 0, len(hs))
-	for _, h := range hs {
-		var r rawObject
-		if err := json.Unmarshal(jsonBytes(h), &r); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, err
 }
 
 // hostPollObservationPayload holds the payload fields of a host observation (host_observation.payload).
