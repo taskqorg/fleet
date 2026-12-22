@@ -1468,7 +1468,7 @@ func (q *Queries) TaskRunBudgetUpperBoundBelowLimit(ctx context.Context, arg Tas
 }
 
 const taskSingleRunApprovals = `-- name: TaskSingleRunApprovals :many
-SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class FROM question q
+SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class, q.holds_work FROM question q
 WHERE q.task_id = $1::text
   AND q.kind = 'operator_decision'
   AND q.state = 'answered'
@@ -1553,6 +1553,7 @@ func (q *Queries) TaskSingleRunApprovals(ctx context.Context, arg TaskSingleRunA
 			&i.Code,
 			&i.TombstonedAt,
 			&i.Class,
+			&i.HoldsWork,
 		); err != nil {
 			return nil, err
 		}

@@ -250,7 +250,7 @@ func (q *Queries) TaskStallBotRoutedQuestion(ctx context.Context, taskID *string
 }
 
 const taskStallExternalDecisions = `-- name: TaskStallExternalDecisions :many
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
 WHERE task_id=$1::text AND project_id=$2::text AND tombstoned_at IS NULL
   AND kind='operator_decision' AND state IN ('open','answered')
   AND data->'deliveryAuthority'->>'authority' IN ('external_authority','project_policy','project_grant')
@@ -295,6 +295,7 @@ func (q *Queries) TaskStallExternalDecisions(ctx context.Context, arg TaskStallE
 			&i.Code,
 			&i.TombstonedAt,
 			&i.Class,
+			&i.HoldsWork,
 		); err != nil {
 			return nil, err
 		}

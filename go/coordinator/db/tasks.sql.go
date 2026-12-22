@@ -1243,10 +1243,11 @@ func (q *Queries) TaskHasLinkedExecution(ctx context.Context, taskID *string) (b
 }
 
 const taskHasOpenBlockingQuestion = `-- name: TaskHasOpenBlockingQuestion :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind IN ('operator_decision','agent_question','secret')
- AND NOT (data ? 'taskFailureTriage') AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND holds_work AND kind <> 'acceptance' AND question_subject_live(id, task_id, data))::boolean
 `
 
+// A question holds work when its flag is set at creation and its task and problem are still live (T-FLT-1221). An open
+// acceptance offer is the task's acceptance wait itself, never the "question" wait reason.
 func (q *Queries) TaskHasOpenBlockingQuestion(ctx context.Context, taskID *string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskHasOpenBlockingQuestion, taskID)
 	var column_1 bool
@@ -1255,8 +1256,7 @@ func (q *Queries) TaskHasOpenBlockingQuestion(ctx context.Context, taskID *strin
 }
 
 const taskHasOpenBlockingQuestionExcept = `-- name: TaskHasOpenBlockingQuestionExcept :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND kind IN ('operator_decision','agent_question','secret')
- AND NOT (data ? 'taskFailureTriage') AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND holds_work AND kind <> 'acceptance' AND question_subject_live(id, task_id, data))::boolean
 `
 
 type TaskHasOpenBlockingQuestionExceptParams struct {
@@ -1990,7 +1990,7 @@ func (q *Queries) TaskPriorDesignWriterSessions(ctx context.Context, taskID *str
 }
 
 const taskQuestion = `-- name: TaskQuestion :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question WHERE id=$1
 `
 
 func (q *Queries) TaskQuestion(ctx context.Context, id string) (Question, error) {
@@ -2020,12 +2020,13 @@ func (q *Queries) TaskQuestion(ctx context.Context, id string) (Question, error)
 		&i.Code,
 		&i.TombstonedAt,
 		&i.Class,
+		&i.HoldsWork,
 	)
 	return i, err
 }
 
 const taskQuestionForAnswer = `-- name: TaskQuestionForAnswer :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1 FOR UPDATE
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question WHERE id=$1 FOR UPDATE
 `
 
 // Serialize acceptance authority checks with an in-place change of addressee.
@@ -2056,6 +2057,7 @@ func (q *Queries) TaskQuestionForAnswer(ctx context.Context, id string) (Questio
 		&i.Code,
 		&i.TombstonedAt,
 		&i.Class,
+		&i.HoldsWork,
 	)
 	return i, err
 }
@@ -2301,7 +2303,7 @@ func (q *Queries) TaskResultReportSummary(ctx context.Context, arg TaskResultRep
 }
 
 const taskReusableDecision = `-- name: TaskReusableDecision :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
 WHERE task_id = $1::text AND tombstoned_at IS NULL
  AND project_id IS NOT DISTINCT FROM $2::text
  AND kind IN ('agent_question', 'operator_decision')
@@ -2360,6 +2362,7 @@ func (q *Queries) TaskReusableDecision(ctx context.Context, arg TaskReusableDeci
 		&i.Code,
 		&i.TombstonedAt,
 		&i.Class,
+		&i.HoldsWork,
 	)
 	return i, err
 }

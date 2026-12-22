@@ -1028,7 +1028,7 @@ func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, er
 }
 
 const problemOpenQuestions = `-- name: ProblemOpenQuestions :many
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
 WHERE state = 'open' AND tombstoned_at IS NULL
   AND (data->>'problemId' = $1::text OR id = $2::text)
 ORDER BY asked_at ASC, seq ASC FOR UPDATE
@@ -1072,6 +1072,7 @@ func (q *Queries) ProblemOpenQuestions(ctx context.Context, arg ProblemOpenQuest
 			&i.Code,
 			&i.TombstonedAt,
 			&i.Class,
+			&i.HoldsWork,
 		); err != nil {
 			return nil, err
 		}
@@ -1115,14 +1116,15 @@ func (q *Queries) ProblemOwnerName(ctx context.Context, id string) (string, erro
 }
 
 const problemQuestionBlocksRecovery = `-- name: ProblemQuestionBlocksRecovery :one
-SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open'
+SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open' AND holds_work AND question_subject_live(id, task_id, data)
  AND NOT coalesce(asked_by = 'fleet' AND NOT (data ?| ARRAY['closedChange', 'deliveryAuthority']) AND (
   (data->>'escalation' = 'work-stall' AND data->>'stallEscalation' = 'true')
   OR data->>'escalation' = 'only-you'), false))
 `
 
-// A question blocks task recovery only when a person must answer before the work can change. Fleet's own
-// stall escalations never do: Fleet's work-stall card and its only-you card, whatever their options.
+// A question blocks task recovery when it holds work (its flag, set at creation) and its task and problem are live
+// (T-FLT-1221). Fleet's own stall escalation keeps its T-FLT-1213 exemption: its Retry/Cancel answer is the recovery,
+// so while it is open the recovery path itself must stay available.
 func (q *Queries) ProblemQuestionBlocksRecovery(ctx context.Context, id string) (bool, error) {
 	row := q.db.QueryRow(ctx, problemQuestionBlocksRecovery, id)
 	var exists bool
@@ -1399,7 +1401,7 @@ func (q *Queries) ProblemRunEditDiagnostic(ctx context.Context, arg ProblemRunEd
 }
 
 const problemSiteAccessDecision = `-- name: ProblemSiteAccessDecision :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
 WHERE project_id = $1::text AND kind = 'operator_decision'
   AND tombstoned_at IS NULL AND data ? 'siteAccessKeys'
   AND (
@@ -1452,6 +1454,7 @@ func (q *Queries) ProblemSiteAccessDecision(ctx context.Context, arg ProblemSite
 		&i.Code,
 		&i.TombstonedAt,
 		&i.Class,
+		&i.HoldsWork,
 	)
 	return i, err
 }
@@ -2293,7 +2296,9 @@ WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bo
   AND GREATEST(p.phase_at, $1::timestamptz) <= $2::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
   AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= $2::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+  -- Only an open question that holds work stops the ladder; an informational card (the 30-minute one) does not.
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open' AND q.holds_work
+    AND question_subject_live(q.id, q.task_id, q.data))
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId'
     AND e.state IN ('preparing', 'running', 'waiting'))
 ORDER BY p.phase_at, p.seq
@@ -2694,8 +2699,20 @@ func (q *Queries) PublishingProblemsForTechnicalAsk(ctx context.Context, arg Pub
 	return items, nil
 }
 
+const questionHoldsWorkForTest = `-- name: QuestionHoldsWorkForTest :one
+SELECT holds_work FROM question WHERE id = $1
+`
+
+// The flag as stored (T-FLT-1221); read by the tests that pin what creation sets.
+func (q *Queries) QuestionHoldsWorkForTest(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, questionHoldsWorkForTest, id)
+	var holds_work bool
+	err := row.Scan(&holds_work)
+	return holds_work, err
+}
+
 const questionOpenByCause = `-- name: QuestionOpenByCause :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE cause = $1::text AND state = 'open' AND tombstoned_at IS NULL FOR UPDATE
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question WHERE cause = $1::text AND state = 'open' AND tombstoned_at IS NULL FOR UPDATE
 `
 
 func (q *Queries) QuestionOpenByCause(ctx context.Context, cause string) (Question, error) {
@@ -2725,6 +2742,7 @@ func (q *Queries) QuestionOpenByCause(ctx context.Context, cause string) (Questi
 		&i.Code,
 		&i.TombstonedAt,
 		&i.Class,
+		&i.HoldsWork,
 	)
 	return i, err
 }

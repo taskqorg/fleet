@@ -567,9 +567,10 @@ WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id;
 SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open');
 
 -- name: ProblemQuestionBlocksRecovery :one
--- A question blocks task recovery only when a person must answer before the work can change. Fleet's own
--- stall escalations never do: Fleet's work-stall card and its only-you card, whatever their options.
-SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open'
+-- A question blocks task recovery when it holds work (its flag, set at creation) and its task and problem are live
+-- (T-FLT-1221). Fleet's own stall escalation keeps its T-FLT-1213 exemption: its Retry/Cancel answer is the recovery,
+-- so while it is open the recovery path itself must stay available.
+SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open' AND holds_work AND question_subject_live(id, task_id, data)
  AND NOT coalesce(asked_by = 'fleet' AND NOT (data ?| ARRAY['closedChange', 'deliveryAuthority']) AND (
   (data->>'escalation' = 'work-stall' AND data->>'stallEscalation' = 'true')
   OR data->>'escalation' = 'only-you'), false));
@@ -883,7 +884,9 @@ WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bo
   AND GREATEST(p.phase_at, @started::timestamptz) <= @before::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
   AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= @before::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+  -- Only an open question that holds work stops the ladder; an informational card (the 30-minute one) does not.
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open' AND q.holds_work
+    AND question_subject_live(q.id, q.task_id, q.data))
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId'
     AND e.state IN ('preparing', 'running', 'waiting'))
 ORDER BY p.phase_at, p.seq
@@ -974,3 +977,7 @@ SELECT (p.phase_at <= qu.answered_at AND coalesce(p.note_at, p.phase_at) <= qu.a
 ))::bool
 FROM problem p JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' AND qu.answered_at IS NOT NULL
 WHERE p.id = @id;
+
+-- name: QuestionHoldsWorkForTest :one
+-- The flag as stored (T-FLT-1221); read by the tests that pin what creation sets.
+SELECT holds_work FROM question WHERE id = $1;
