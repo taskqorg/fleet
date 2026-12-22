@@ -24,8 +24,15 @@ export function hostProblemTitle(p: HostProblem): string {
   switch (p.kind) {
     case 'browser-production-unready': return 'Production browser readiness';
     case 'version-behind': return 'Executor version behind';
+    case 'refuses_starts': return 'Refuses starts';
     default: return `Edge answers ${p.route} with ${p.status}`;
   }
+}
+
+/** The facts beside a host problem. A start refusal without its words (a scoped viewer) still says what it means. */
+export function hostProblemFacts(p: HostProblem): string {
+  if (p.detail || p.location) return p.detail || p.location || '';
+  return p.kind === 'refuses_starts' ? 'Every waiting start lists this host among its refusals' : '';
 }
 
 type ReadinessCheck = {
@@ -81,7 +88,7 @@ function readiness(input: {
       title: `${h.id}: not seen`, facts: 'never polled' });
     if (!input.fresh(h)) continue;
     for (const p of h.problems) out.push({ severity: 'failure', count: 1, open,
-      title: `${h.id}: ${hostProblemTitle(p)}`, facts: p.detail || p.location || '' });
+      title: `${h.id}: ${hostProblemTitle(p)}`, facts: hostProblemFacts(p) });
     const outdated = (h.harnessVersions ?? []).filter(v => v.observed && v.observed !== v.expected);
     if (outdated.length) out.push({ severity: 'warning', count: 1, open,
       title: `${h.id}: agent CLI drift`, facts: outdated.map(v => `${v.harness} ${v.observed}, expected ${v.expected}`).join(' · ') });

@@ -32,7 +32,7 @@ import { AgentGaps } from './agent-gaps.tsx';
 import { Problems } from './problems.tsx';
 import { Triggers } from './triggers.tsx';
 import { restorePane } from '../route-return.ts';
-import { FINDING, SystemIdle, SystemReadiness, hostFailures, hostProblemTitle } from './system-idle.tsx';
+import { FINDING, SystemIdle, SystemReadiness, hostFailures, hostProblemFacts, hostProblemTitle } from './system-idle.tsx';
 import { modelsText, useCompatProfiles } from './accounts.tsx';
 import { ConnectionAdd, HostAdd } from './system-add.tsx';
 import { HostUpdates } from './host-updates.tsx';
@@ -605,7 +605,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
         facts={<>{f.text.split('. ').slice(1).join('. ')} <AgeChip t={f.at} clockOffsetMs={props.clockOffsetMs} /></>} />
     )}</For>
     <For each={props.live ? h().problems : []}>{p => (
-      <ProblemRow title={hostProblemTitle(p)} severity="failure" actions={[]} facts={p.detail || p.location || ''} />
+      <ProblemRow title={hostProblemTitle(p)} severity="failure" actions={[]} facts={hostProblemFacts(p)} />
     )}</For>
     <For each={findings()}>{f => <ProblemRow title={f.text ?? FINDING} code={f.cause} severity="warning" actions={[]} facts={<AgeChip t={ms(f.since)} clockOffsetMs={props.clockOffsetMs} />} />}</For>
     <For each={gaps()}>{g => (
