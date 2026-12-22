@@ -1705,8 +1705,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					checkout = fallbackCheckout
 				}
 			}
-			if startRepo != "" && deref(x.WorkingDirectory) != "" && len(settings.Repos) > 0 && !design {
-				// An explicit working directory must be a checkout of the task's repository on this host.
+			if (startRepo != "" || x.VerifyCheckoutOrigin || writerRequiresOrigin) && deref(x.WorkingDirectory) != "" &&
+				len(settings.Repos) > 0 && !design {
+				// An explicit working directory must be a checkout of the task's repository on this host, the same
+				// rule startCommand applies to every start that verifies its origin (restrictTaskCheckout).
 				inRepo := false
 				for _, co := range cos {
 					if co.HostID == id && explicitDirServesRepo(checkout, co.CheckoutPath, co.Repo, settings.Repos[0].ID, primaryRepoID) {

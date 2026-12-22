@@ -550,3 +550,73 @@ func TestOriginVerifyingWriterNeedsConfiguredCheckout(t *testing.T) {
 		t.Fatalf("roots-only host: placed=%q commands=%d wait=%q detail=%q", placed, commands, reason, detail)
 	}
 }
+
+// Requirement: placement and startCommand apply one rule to an explicit working directory of a start that verifies
+// its checkout origin, the single-repository writer that names no repository included.
+// Risk: placement accepts a working directory that is not a configured checkout (a subfolder), and startCommand's
+// restrictTaskCheckout then refuses the placed run with 409 on every attempt ("placed then waits").
+func TestSingleRepoWriterWorkingDirectoryMatchesStart(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
+	h := e.ownerHeaders()
+	const project, host, checkout = "invented-single-repo-dir", "single-repo-dir-host", "/src/single-app"
+	e.opInto(t, "project_create", doc{"requestId": project, "id": project, "content": doc{
+		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+			"repos": []doc{{"id": "app", "remote": "https://gitlab.example.com/invented/single-app.git",
+				"forge": "gitlab", "host": "gitlab.example.com"}},
+			"environments": []doc{{"hostId": host, "checkoutPath": checkout}},
+			"roles":        doc{"worker": "coding-worker"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented single-repository fixture."}},
+	}}, h, &doc{})
+	var registered contract.HostWriteReply
+	e.opInto(t, "hosts_register", doc{"id": host, "holder": testOwnerEmail}, h, &registered)
+	if code, _ := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+		HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(),
+		Capabilities: []string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityCheckoutOriginV1), "codex"},
+	}, map[string]string{"Authorization": "Bearer " + deref(registered.Secret)}); code != 200 {
+		t.Fatalf("poll: %d", code)
+	}
+	profile := jsonBytes(agentProfile{ID: "coding-worker", Harness: "codex"})
+	for _, c := range []struct {
+		name, dir string
+		placed    bool
+	}{{"subfolder of the checkout", checkout + "/sub", false}, {"the configured checkout", checkout, true}} {
+		var task contract.TaskDetail
+		e.opInto(t, "task_create", doc{"title": "single-repo dir " + c.name, "projectId": project}, h, &task)
+		var id string
+		if err := e.app.store.Write(e.ctx, q0(e), []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			s := &agentSession{ID: newID(), ProjectID: project, TaskID: task.Id, Access: "write", Branch: ptr(true),
+				DirectedBy: testOwnerEmail, AgentConfig: profile, WorkingDirectory: c.dir}
+			if err := sessionPut(q, s); err != nil {
+				return err
+			}
+			turn, err := agentEnqueue(q, s, "Work.", newID(), nil, nil, host, nil)
+			if err != nil {
+				return err
+			}
+			id = turn.ID
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		var placed, reason, detail string
+		var commands int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(host_id,''),coalesce(wait_reason,''),coalesce(data->>'waitDetail',''),
+			(SELECT count(*) FROM command WHERE execution_id=$1 AND kind='start') FROM execution WHERE id=$1`, id).
+			Scan(&placed, &reason, &detail, &commands); err != nil {
+			t.Fatal(err)
+		}
+		if c.placed {
+			if placed != host || commands != 1 {
+				t.Errorf("%s: placed=%q commands=%d wait=%q detail=%q, want a start on %s", c.name, placed, commands, reason, detail, host)
+			}
+			continue
+		}
+		if placed != "" || commands != 0 || reason != "placement" || !strings.Contains(detail, "working directory is not a checkout") {
+			t.Errorf("%s: placed=%q commands=%d wait=%q detail=%q, want a placement refusal", c.name, placed, commands, reason, detail)
+		}
+	}
+}
