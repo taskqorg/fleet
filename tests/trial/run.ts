@@ -46,7 +46,7 @@ w.hooks.add((path, body, raw) => {
   if (/\/(events|receipts)$/.test(path)) sent.push({path: path.replace('/api/hosts/', ''), executionId: body.executionId, raw});
   if (path === '/api/hosts/poll') return reply => { for (const x of reply.commands ?? []) if (x.kind === 'start') given.set(x.executionId, x); reply.commands = [...reply.commands ?? [], ...again.splice(0)]; return reply; };
 });
-// A second host that never gets work: it holds a poll while the coordinator stops, and sees no other host's command.
+// A second host: it holds a poll while the coordinator stops, and has a command of its own beside the subscription host's.
 const IDLE = {platform: 'darwin', load: {memFree: 15 * 2 ** 30, memTotal: 30 * 2 ** 30}, capabilities: ['native-fork'], stores: [], problems: []};
 const idleSecret = (await op('hosts_register', {id: 'idle-host'})).secret;
 const idlePoll = (query = '') => w.host('poll' + query, IDLE, idleSecret);
@@ -57,6 +57,7 @@ await step('S1 start: health while the startup work waits on a lock, a stop with
   assert.deepEqual(await health(), [200, 'ok']);
   await until('the stream', 10_000, () => w.changes.ready());
   idlePoll('?wait=25s').catch(() => {}); // the stop ends it
+  await until('the held poll', 10_000, () => count(`host_observation WHERE id='idle-host'`) === 1);
   assert.deepEqual(await health(), [200, 'ok']);
   await w.halt('SIGTERM', 10_000);
   const locker = w.session();
@@ -237,11 +238,17 @@ await step('subscription: a conversation whose subscription is paused goes on un
   const poll = (query = '') => post('poll' + query, IDLE), command = (pick: (x: any) => boolean) => hostCommand(poll, pick);
   await poll(); // Fleet starts a run on a host it has heard from
   const [preferred, other] = [await op('account_create', {name: 'trial-preferred', harness: 'codex'}), await op('account_create', {name: 'trial-other', harness: 'codex'})];
-  for (const a of [preferred, other]) await post('accounts', {accountId: a.id, binding: a.name + '-login', platform: 'darwin', readiness: 'ready', nativeLoginObserved: true, quota: 'unknown', reason: 'auth-verified'});
-  const start = () => op('session_start', {requestId: randomUUID(), text: 'smoke:none', projectId: project, profileId: 'pm', hostId, account: preferred.name});
-  const run = await start();
-  await until('the start command', 20_000, () => count(`command WHERE kind='start' AND execution_id=${lit(run.executionId)}`) === 1);
-  assert.deepEqual(w.ok('poll', await idlePoll()).commands, [], 'a poll of another host gets no command of this one');
+  const login = (a: any) => ({accountId: a.id, binding: a.name + '-login', platform: 'darwin', readiness: 'ready', nativeLoginObserved: true, quota: 'unknown', reason: 'auth-verified'});
+  for (const a of [preferred, other]) await post('accounts', login(a));
+  w.ok('accounts', await w.host('accounts', login(preferred), idleSecret));
+  const start = (on = hostId) => op('session_start', {requestId: randomUUID(), text: 'smoke:none', projectId: project, profileId: 'pm', hostId: on, account: preferred.name});
+  w.ok('poll', await idlePoll());
+  const run = await start(), beside = await start('idle-host');
+  await until('a start command for each host', 20_000, () => count(`command WHERE kind='start' AND status='pending' AND execution_id IN (${lit(run.executionId)}, ${lit(beside.executionId)})`) === 2);
+  const got: any[] = [];
+  const own = await hostCommand(async q => { const reply = w.ok('poll', await idlePoll(q)); got.push(...reply.commands); return reply; }, x => x.executionId === beside.executionId);
+  assert.ok(own && got.every(x => x.executionId === beside.executionId), 'a host gets its own command and none of another host');
+  for (const status of ['started', 'completed']) w.ok('receipts', await w.host('receipts', {commandId: own.id, executionId: beside.executionId, status}, idleSecret));
   const first = await command(x => x.executionId === run.executionId);
   assert.equal(first?.payload.account, preferred.name + '-login');
   for (const status of ['started', 'completed']) await post('receipts', {commandId: first.id, executionId: run.executionId, status, nativeSessionId: 'invented-thread'});
