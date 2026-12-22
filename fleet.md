@@ -302,7 +302,7 @@ This rule binds whoever asks for a test: the task brief, the review, the master 
 - A full-app or PostgreSQL test (`openTestCoordinator`, `cloneTestDB`, `ensureTestPostgres`) is allowed only in a file on the frozen list of the design rule "test files reaching PostgreSQL".
 - Proof of a fix lives in the PR, as the same check run on base and on head, not in the permanent suite.
 - There is no test for a fixed bug.
-- A worker adds a test only when the task asks for one within this rule. A test that fails and then passes on the same head is deleted in the next change.
+- A worker adds a test only when the task or the review asks for one within this rule. A test that fails and then passes on the same head is deleted in the next change.
 
 ## Subsystem contracts
 
