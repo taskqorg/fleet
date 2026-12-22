@@ -16,18 +16,12 @@ func TestPersonalDecisionsRefuseAgents(t *testing.T) {
 	full := &Person{Email: "full@example.com", Roles: []string{"operator"}, Grants: all}
 	service := &Person{Email: "site-agents", Roles: []string{"operator"}, Grants: all}
 	people := &peopleSnapshot{byEmail: map[string]*Person{owner.Email: owner, full.Email: full, service.Email: service}}
-	const rule, site, choice = `{"ruleWatch":1}`, `{"siteAccessKeys":["k"]}`, `{"productChoice":{"options":["A","B"]}}`
+	const site, choice = `{"siteAccessKeys":["k"]}`, `{"productChoice":{"options":["A","B"]}}`
 	for _, c := range []struct {
 		name, data string
 		q          Request
 		refused    bool
 	}{
-		{"test rule, the owner", rule, Request{person: owner}, false},
-		{"test rule, a full-access person", rule, Request{person: full}, false},
-		{"test rule, the owner's outside agent", rule, Request{person: owner, hubFleet: &hubFleetCall{}, hubProject: project}, true},
-		{"test rule, a full-access person's outside agent", rule, Request{person: full, hubFleet: &hubFleetCall{}, hubProject: project}, true},
-		{"test rule, the owner's run", rule, Request{person: owner, agent: "execution:x"}, true},
-		{"test rule, a service credential", rule, Request{person: service}, true},
 		{"site access, the owner", site, Request{person: owner}, false},
 		{"site access, a full-access person", site, Request{person: full}, true},
 		{"site access, the owner's outside agent", site, Request{person: owner, hubFleet: &hubFleetCall{}, hubProject: project}, true},

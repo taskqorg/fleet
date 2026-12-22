@@ -973,7 +973,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			if err != nil {
 				return contract.ProblemUpdateReply{}, err
 			}
-			if jsonGiven(personal.RuleWatch) || personal.any() && !personal.mayDecide(q) {
+			if personal.any() && !personal.mayDecide(q) {
 				return contract.ProblemUpdateReply{}, fail(409, "The owner has not answered the linked question yet. Leave this problem open.")
 			}
 		}
@@ -1295,17 +1295,16 @@ func sameQuestionOptions(a, b []byte) bool {
 
 // sameDeliveryAuthorityTerms ensures in-place reuse and answer redirection never change
 // the consent-bearing terms (delivery authority, choice labels/consequences, recommendation,
-// policy binding, target, site-access target keys, watched merge, or coverage reset) of an already-delivered decision,
+// policy binding, target, site-access target keys, or coverage reset) of an already-delivered decision,
 // while permitting evidence-only refreshes.
 func sameDeliveryAuthorityTerms(existingData, nextData []byte) bool {
 	var prevSite, nextSite struct {
 		Keys            []string `json:"siteAccessKeys"`
 		CoverageResetAt int64    `json:"coverageResetAt"`
-		RuleWatch       int64    `json:"ruleWatch"`
 	}
 	_ = json.Unmarshal(existingData, &prevSite)
 	_ = json.Unmarshal(nextData, &nextSite)
-	if prevSite.CoverageResetAt != nextSite.CoverageResetAt || prevSite.RuleWatch != nextSite.RuleWatch {
+	if prevSite.CoverageResetAt != nextSite.CoverageResetAt {
 		return false
 	}
 	if len(prevSite.Keys) > 0 || len(nextSite.Keys) > 0 {
@@ -1725,9 +1724,6 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	}
 	if p.Source == loginCoverageSource && answer == coverageWaitOption {
 		return snoozeLoginCoverage(q, p, d.CoverageResetAt)
-	}
-	if p.Source == ruleWatchSource {
-		return ruleWatchAnswered(q, p, answer)
 	}
 	var phase *string
 	if p.Phase != "snoozed" {

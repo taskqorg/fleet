@@ -101,16 +101,15 @@ func answersInPerson(q *Request) bool {
 // personalDecision: the fields of a question that a signed-in person decides in person (fleet-people-access.md#question-answer-authority).
 type personalDecision struct {
 	SiteAccessKeys json.RawMessage `json:"siteAccessKeys"`
-	RuleWatch      json.RawMessage `json:"ruleWatch"`
 }
 
 func personalDecisionOf(row db.Question) (d personalDecision, err error) {
 	return d, lenientDecode(row.Data, &d)
 }
 
-func (d personalDecision) any() bool { return jsonGiven(d.SiteAccessKeys) || jsonGiven(d.RuleWatch) }
+func (d personalDecision) any() bool { return jsonGiven(d.SiteAccessKeys) }
 
-// mayDecide: site access needs the owner, a change of the test rule Fleet owner authority; both in person.
+// mayDecide: site access needs the owner, in person.
 func (d personalDecision) mayDecide(q *Request) bool {
 	return designChoiceAuthority(q) && (!jsonGiven(d.SiteAccessKeys) || q.person.Owner) && answersInPerson(q)
 }
@@ -170,9 +169,6 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 	}
 	if jsonGiven(personal.SiteAccessKeys) && !personal.mayDecide(q) {
 		return fail(403, "Installation in the owner-managed browser store requires Fleet owner consent")
-	}
-	if jsonGiven(personal.RuleWatch) && !personal.mayDecide(q) {
-		return fail(403, "A person with Fleet owner authority accepts or reverts a change of the PostgreSQL test rule, not an agent")
 	}
 	if jsonGiven(data["designOffer"]) && !designChoiceAuthority(q) {
 		return fail(403, "Fleet design approval requires Fleet owner authority")

@@ -1818,7 +1818,6 @@ UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text,
    ELSE data
  END
 WHERE id = ANY($3::text[]) AND state = 'open'
- AND NOT (source = 'rule-watch' AND EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open'))
 RETURNING id
 `
 
@@ -1828,7 +1827,6 @@ type ProblemsCloseParams struct {
 	Ids       []string
 }
 
-// A merge of the PostgreSQL test rule stays open while its question is (rule_watch.go).
 func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, problemsClose, arg.Reason, arg.CloseNote, arg.Ids)
 	if err != nil {
@@ -2932,83 +2930,6 @@ func (q *Queries) ReviewReplanRecoveryCard(ctx context.Context, arg ReviewReplan
 		arg.ID,
 	)
 	return err
-}
-
-const ruleWatchMerges = `-- name: RuleWatchMerges :many
-SELECT p.data, (CASE WHEN p.close_reason = 'tracked' THEN p.work ELSE '' END)::text AS revert_task,
- coalesce(q.state = 'open' OR q.state = 'answered' AND q.answer = 'Revert'
-  OR q.state = 'withdrawn' AND q.data->'withdrawal'->>'actor' = 'fleet', false)::boolean AS undoing
-FROM problem p LEFT JOIN question q ON q.id = p.question_id WHERE p.source = 'rule-watch' ORDER BY p.seq DESC LIMIT 50
-`
-
-type RuleWatchMergesRow struct {
-	Data       []byte
-	RevertTask string
-	Undoing    bool
-}
-
-// The merges asked about, newest first. undoing: the question is open, was answered Revert, or was ended by Fleet itself
-// (no answer in time, or the change left main).
-func (q *Queries) RuleWatchMerges(ctx context.Context) ([]RuleWatchMergesRow, error) {
-	rows, err := q.db.Query(ctx, ruleWatchMerges)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []RuleWatchMergesRow
-	for rows.Next() {
-		var i RuleWatchMergesRow
-		if err := rows.Scan(&i.Data, &i.RevertTask, &i.Undoing); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const ruleWatchPending = `-- name: RuleWatchPending :many
-SELECT q.id AS question_id, p.id AS problem_id, p.data, (q.state = 'withdrawn')::boolean AS withdrawn, coalesce((q.data->>'revertAt')::bigint, 0)::bigint AS revert_at
-FROM problem p JOIN question q ON q.id = p.question_id
-WHERE p.source = 'rule-watch' AND p.state = 'open' AND q.state IN ('open', 'withdrawn') ORDER BY p.seq
-`
-
-type RuleWatchPendingRow struct {
-	QuestionID string
-	ProblemID  string
-	Data       []byte
-	Withdrawn  bool
-	RevertAt   int64
-}
-
-// The open merges of the PostgreSQL test rule whose question is open or withdrawn, with the merge and the time Fleet
-// reverts it without an answer (0: never).
-func (q *Queries) RuleWatchPending(ctx context.Context) ([]RuleWatchPendingRow, error) {
-	rows, err := q.db.Query(ctx, ruleWatchPending)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []RuleWatchPendingRow
-	for rows.Next() {
-		var i RuleWatchPendingRow
-		if err := rows.Scan(
-			&i.QuestionID,
-			&i.ProblemID,
-			&i.Data,
-			&i.Withdrawn,
-			&i.RevertAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const rulesReaderWatch = `-- name: RulesReaderWatch :many

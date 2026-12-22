@@ -1090,8 +1090,6 @@ const providersJSON = `
     },
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "path": "^config/[a-z-]+\\.json$", "ref": "^[0-9a-f]{40}$"}
    },
-   "merged_commit": {"method": "GET", "path": "/repos/{owner}/{repo}/commits/{sha}?per_page=100&page={page}", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "description": "One commit: its parents and the files it changes against the first one, 100 a page.", "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "sha": "^[0-9a-f]{40}$", "page": "^[0-9]+$"}},
-   "merged_rule_file": {"method": "GET", "path": "/repos/{owner}/{repo}/contents/{path}?ref={ref}", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "textReply": true, "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github.raw+json", "User-Agent": "fleet-gateway"}, "description": "A file of the PostgreSQL test rule at an exact commit (go/coordinator/rule_watch.go).", "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "path": "^(go/coordinator/testdata/pg-test-files\\.txt|go/coordinator/design_rules_test\\.go|go/coordinator/DESIGN_RULES\\.md|\\.github/workflows/ci\\.yml|(\\.github/|docs/)?CODEOWNERS)$", "ref": "^[0-9a-f]{40}$"}},
    "review_replan_document": {
     "coordinatorRequires": "pull_get",
     "serviceActor": "coordinator",
