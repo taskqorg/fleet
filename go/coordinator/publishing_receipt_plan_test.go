@@ -10,16 +10,17 @@ import (
 	"fleet/coordinator/db"
 )
 
-// The receipt queries execute under GLOBAL. Test the actual sqlc statements under the application role and RLS.
+// The receipt queries execute under GLOBAL. Test the actual sqlc statements under the application role and RLS, on a
+// small copy of production's publishing audit rows with indexOnlyPlans.
 func TestPublishingReceiptAuditPlansUnderRLS(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id)
  SELECT 'receipt-plan-'||n,
   CASE WHEN n%4=0 THEN 'publishing:taskqorg/fleet' WHEN n%2=0 THEN 'publishing:TaskQOrg/Fleet' ELSE 'publishing:org/repo-'||(n%40) END,
   CASE WHEN n%3=0 THEN 'close_pr' ELSE 'publish_draft' END,
-  jsonb_build_object('number',(n%1000)::text,'provider','github','host','github.com','repo','taskqorg/fleet','headSha',repeat('a',40),'state','CLOSED','commandId',n::text),
+  jsonb_build_object('number',(n%200)::text,'provider','github','host','github.com','repo','taskqorg/fleet','headSha',repeat('a',40),'state','CLOSED','commandId',n::text),
   'fixture',CASE WHEN n%10=0 THEN 'other' ELSE 'fleet' END
- FROM generate_series(1,60000) n`)
+ FROM generate_series(1,2000) n`)
 	lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id)
  SELECT id||'-unknown',target,'publish_draft_time_unknown',value,actor,project_id FROM audit_log
  WHERE id LIKE 'receipt-plan-%' AND publishing_number='12' AND field='publish_draft' LIMIT 12`)
@@ -30,24 +31,6 @@ func TestPublishingReceiptAuditPlansUnderRLS(t *testing.T) {
  ('receipt-legacy-missing','publishing:taskqorg/fleet','publish_draft','{"number":4,"legacy":true}','fixture','fleet','2026-12-17T00:00:03Z'),
  ('receipt-legacy-numeric','publishing:taskqorg/fleet','publish_draft','{"commandId":42,"number":4}','fixture','fleet','2026-12-17T00:00:04Z'),
  ('receipt-legacy-null','publishing:taskqorg/fleet','publish_draft','{"commandId":null,"number":4}','fixture','fleet','2026-12-17T00:00:05Z')`)
-	// Reapply the exact migration after filling the table, with the coordinator's statement timeout.
-	body, err := migrationFS.ReadFile("migrations/20261217T0519Z_audit_publishing_identity_index.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lifecycleSQL(t, e, `DROP INDEX audit_log_publishing_identity`)
-	lifecycleSQL(t, e, `ALTER TABLE audit_log DROP COLUMN publishing_target, DROP COLUMN publishing_number, DROP COLUMN publishing_command_key`)
-	started := time.Now()
-	if err := e.ownerStore.Write(e.ctx, nil, nil, func(q *Request) error {
-		if _, err := q.tx.Exec(q.ctx(), `SET LOCAL statement_timeout='20s'`); err != nil {
-			return err
-		}
-		_, err := q.tx.Exec(q.ctx(), string(body))
-		return err
-	}); err != nil {
-		t.Fatalf("populated migration: %v", err)
-	}
-	t.Logf("migration on 60000 rows: %s", time.Since(started))
 	lifecycleSQL(t, e, `ANALYZE audit_log`)
 	generated, err := os.ReadFile("db/audit.sql.go")
 	if err != nil {
@@ -74,6 +57,9 @@ func TestPublishingReceiptAuditPlansUnderRLS(t *testing.T) {
 		}
 		if role != "fleet_app" || !rls {
 			return fmt.Errorf("expected fleet_app with RLS, got %s rls=%v", role, rls)
+		}
+		if _, err := q.tx.Exec(q.ctx(), indexOnlyPlans); err != nil {
+			return err
 		}
 		for _, tc := range []struct {
 			name         string

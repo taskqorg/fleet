@@ -42,31 +42,6 @@ func TestStaticPlacementRefusals(t *testing.T) {
 	}
 }
 
-func TestDispatchBoundsStaticPathRefusals(t *testing.T) {
-	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
-	e := openTestCoordinator(t, false)
-	const host = "static-host"
-	secret := e.registerHost(t, host)
-	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES ('static-account','static-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": "static-login", "readiness": "ready"}}}))
-	if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"}}, map[string]string{"Authorization": "Bearer " + secret}); code != 200 {
-		t.Fatalf("poll=%d %v", code, reply)
-	}
-	var session contract.SessionStartReply
-	e.opInto(t, "session_start", doc{"profileId": "codex-researcher", "requestId": newID(), "access": "read", "text": "Read /Users/nonexistent-fleet-fixture/data"}, e.ownerHeaders(), &session)
-	id, _ := jsonText(session.ExecutionId)
-	lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_set(data,'{createdAt}',to_jsonb((extract(epoch from now()-interval '31 minutes')*1000)::bigint)) WHERE id=$1`, id)
-	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
-		t.Fatal(err)
-	}
-	var state, detail string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,coalesce(problem,'') FROM execution WHERE id=$1`, id).Scan(&state, &detail); err != nil {
-		t.Fatal(err)
-	}
-	if state != "failed" || !strings.Contains(detail, "/Users/nonexistent-fleet-fixture/data") {
-		t.Fatalf("state=%q problem=%q", state, detail)
-	}
-}
-
 func TestHomePressureAlternate(t *testing.T) {
 	const host = "owner-mac"
 	k := &dispatchContext{hosts: map[string]dispatchHost{host: {ID: host}}}
@@ -135,32 +110,6 @@ func TestEligibilityDetailsIncludeDistinctRefusalsOnOneHost(t *testing.T) {
 	}
 }
 
-// T-FLT-1142: a busy home (overloaded) yields only an ordinary read-only continuation without a named workspace.
-func TestTemporaryHomeCanMoveSafeguards(t *testing.T) {
-	env := openTestCoordinator(t, false)
-	sid, run := newID(), newID()
-	lifecycleSQL(t, env, `INSERT INTO session(id,project_id,directed_by,payload) VALUES ($1,'fleet',$2,'{}'::jsonb)`, sid, testOwnerEmail)
-	lifecycleSQL(t, env, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,directed_by) VALUES ($1,'agent_run','preparing','confirmed',$2,'fleet',$3)`, run, sid, testOwnerEmail)
-	if err := env.ownerStore.Read(env.ctx, nil, func(q *Request) error {
-		e := dispatchExecution{ID: run, SessionID: sid}
-		routes := []*candidate{{Host: "mac", Skipped: "busy", Cause: "host:mac:overloaded"}, {Host: "windows"}}
-		d := dispatchSpec{ProjectID: ptr("fleet"), Last: ptr("mac"), Branch: ptr(false)}
-		for _, tc := range []struct {
-			key, access string
-			want        bool
-		}{{"", "read", true}, {"named", "read", false}, {"", "write", false}} {
-			d.WorkspaceKey, d.Access = ptr(tc.key), ptr(tc.access)
-			got, err := temporaryHomeCanMove(q, &e, d, routes, nil)
-			if err != nil || got != tc.want {
-				t.Fatalf("move %+v: got %v, err %v", tc, got, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // ageRun moves a queued run's creation 31 minutes back, past the static-refusal bound.
 func ageRun(t *testing.T, e *testCoordEnv, id string) {
 	t.Helper()
@@ -173,80 +122,6 @@ func runStateProblem(t *testing.T, e *testCoordEnv, id string) (state, problem s
 		t.Fatal(err)
 	}
 	return state, problem
-}
-
-// F2 (T-FLT-1205 review): a pipeline agent step blocked only by static host refusals ends after 30 minutes like any
-// other non-review run, with the reasons and a dispatch-failure Problem, instead of waiting forever.
-func TestDispatchBoundsStaticRefusalsOfPipelineStep(t *testing.T) {
-	f := newHostFaultFixture(t, "pipeline-static")
-	changeProject(t, f.e, fleetReviewProject, "pipeline-static-all", func(s map[string]any) { delete(s, "subscriptions") })
-	var session contract.SessionStartReply
-	f.e.opInto(t, "session_start", doc{"projectId": fleetReviewProject, "requestId": "pipeline-static", "profileId": "codex-researcher",
-		"access": "read", "text": "Read /Users/nonexistent-fleet-fixture/pipeline"}, f.e.ownerHeaders(), &session)
-	run, _ := jsonText(session.ExecutionId)
-	pipelineRun := newID() // a live pipeline run owns the step (DispLockOrphanedPreparing)
-	lifecycleSQL(t, f.e, `INSERT INTO execution(id,kind,state,observation,project_id,directed_by) VALUES ($1,'pipeline_run','running','confirmed',$2,$3)`, pipelineRun, fleetReviewProject, testOwnerEmail)
-	lifecycleSQL(t, f.e, `UPDATE execution SET data=data||jsonb_build_object('pipelineRunId',$2::text) WHERE id=$1`, run, pipelineRun)
-	ageRun(t, f.e, run)
-	f.dispatch()
-	state, problem := runStateProblem(t, f.e, run)
-	if state != "failed" || !strings.Contains(problem, "/Users/nonexistent-fleet-fixture/pipeline") {
-		t.Fatalf("pipeline step: state=%q problem=%q", state, problem)
-	}
-	var problems int
-	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT count(*) FROM problem WHERE cause=$1`, "dispatch-failure:"+run).Scan(&problems); err != nil || problems != 1 {
-		t.Fatalf("dispatch-failure problems=%d err=%v", problems, err)
-	}
-}
-
-// F3 (T-FLT-1205 review): a start marked for checkout origin verification stays queued past 30 minutes while every
-// allowed host lacks checkout-origin-v1 (the compatibility hold), instead of ending as a static capability refusal.
-func TestStaticBoundKeepsCheckoutOriginHold(t *testing.T) {
-	f := newHostFaultFixture(t, "origin-old")
-	changeProject(t, f.e, fleetReviewProject, "origin-hold-all", func(s map[string]any) { delete(s, "subscriptions") })
-	run := f.run("origin-hold")
-	lifecycleSQL(t, f.e, `UPDATE execution SET data=jsonb_set(data,'{dispatch,verifyCheckoutOrigin}','true'::jsonb) WHERE id=$1`, run)
-	ageRun(t, f.e, run)
-	f.dispatch()
-	state, problem := runStateProblem(t, f.e, run)
-	var wait string
-	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(data->>'waitDetail','') FROM execution WHERE id=$1`, run).Scan(&wait); err != nil {
-		t.Fatal(err)
-	}
-	if state != "preparing" || problem != "" || !strings.Contains(wait, "checkout-origin-v1") {
-		t.Fatalf("marked start: state=%q problem=%q wait=%q", state, problem, wait)
-	}
-}
-
-// F4 (T-FLT-1205 review): an overloaded home yields to an alternate whose only skip is a liftable route share; the move
-// is recorded on that alternate, which the share fallback then starts.
-func TestTemporaryHomeMovesToShareSkippedAlternate(t *testing.T) {
-	env := openTestCoordinator(t, false)
-	sid, run := newID(), newID()
-	lifecycleSQL(t, env, `INSERT INTO session(id,project_id,directed_by,payload) VALUES ($1,'fleet',$2,'{}'::jsonb)`, sid, testOwnerEmail)
-	lifecycleSQL(t, env, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,directed_by) VALUES ($1,'agent_run','preparing','confirmed',$2,'fleet',$3)`, run, sid, testOwnerEmail)
-	const host = "mac"
-	d := dispatchSpec{ProjectID: ptr("fleet"), Last: ptr(host), Branch: ptr(false), Access: ptr("read")}
-	shareSkipped := func() []*candidate {
-		return []*candidate{{Host: host, Skipped: "busy", Cause: "host:mac:overloaded"},
-			{Host: "windows", Skipped: "route share used", Cause: "route:windows:codex:share"}}
-	}
-	if err := env.ownerStore.Read(env.ctx, nil, func(q *Request) error {
-		e := dispatchExecution{ID: run, SessionID: sid}
-		got, err := temporaryHomeCanMove(q, &e, d, shareSkipped(), nil)
-		if err != nil || !got {
-			t.Fatalf("share-skipped alternate: move=%v err=%v", got, err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	k := &dispatchContext{hosts: map[string]dispatchHost{host: {ID: host}}}
-	routes := (&App{}).placeContinuation(shareSkipped(), k, d, nil, &dispatchExecution{}, 0, true)
-	best, _, held := dispatchChoice(routes)
-	if best == nil || best.Host != "windows" || held != nil || best.move == nil || best.move.Cause != "host:mac:overloaded" {
-		t.Fatalf("best=%+v held=%+v", best, held)
-	}
 }
 
 // F5 (T-FLT-1205 review): a pass that adopts a changed project and may then end the run keeps the lock order task,

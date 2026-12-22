@@ -135,7 +135,7 @@ read -r line
 		t.Fatalf("protocol failure without a native message has detail %q", detail.String)
 	}
 	if strings.HasPrefix(wantReason, "thread/resume") {
-		// The close the coordinator's fresh-thread restart reads (go/coordinator TestTaskResumeRejectionContinuesVerification).
+		// The close the coordinator's fresh-thread restart reads.
 		var stdoutClosed, turnCompleted, cleanupUnknown, remaining, exitCode int
 		if err := e.db.QueryRow(`SELECT json_extract(body,'$.processClosed.data.stdoutClosed'),
 		 json_extract(body,'$.processClosed.data.turnCompleted'), json_extract(body,'$.processClosed.data.cleanupUnknown'),

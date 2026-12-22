@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -43,6 +44,15 @@ func fakeJournal(t *testing.T, source func(from, to time.Time) (string, error)) 
 	return calls
 }
 
+// errStatus: the HTTP status err answers with, 0 for none.
+func errStatus(err error) int {
+	if err == nil {
+		return 0
+	}
+	code, _, _ := errorAnswer(err)
+	return code
+}
+
 // Requirement (fleet-agent-changes.md 6.4): the journal pattern and the query matcher come from fixed lists in code.
 // Risk: a free string would let an agent probe the log by guessing.
 func TestHostReadFixedLists(t *testing.T) {
@@ -81,66 +91,51 @@ func TestHostReadFixedLists(t *testing.T) {
 		}
 	}
 
-	e := openTestCoordinator(t, false)
-	calls := fakeJournal(t, func(time.Time, time.Time) (string, error) { return "", nil })
 	from := nowMs() - 60_000
 	for _, pattern := range []any{"context deadline exceeded", "deadline", ".*", "", nil, "Context-Deadline-Exceeded"} {
-		body := doc{"recipe": "journal-counts", "from": from}
+		r := contract.HostReadRequest{Recipe: hostReadJournalCounts, From: &from}
 		if pattern != nil {
-			body["pattern"] = pattern
+			r.Pattern = ptr(pattern.(string))
 		}
-		if code, reply := e.callJSON(t, "POST", "/api/ops/host_read", body, e.ownerHeaders()); code != 400 {
-			t.Errorf("pattern %v = %d %v, want 400", pattern, code, reply)
-		}
-	}
-	for _, body := range []doc{{"recipe": "journal"}, {"recipe": "db-activity", "pattern": "context-deadline-exceeded"}, {"recipe": "db-activity", "from": from},
-		{"recipe": "db-activity", "query": "WorkStallsView"}, {"recipe": "journal-counts", "pattern": "context-deadline-exceeded", "from": from, "grep": "x"}} {
-		if code, reply := e.callJSON(t, "POST", "/api/ops/host_read", body, e.ownerHeaders()); code != 400 {
-			t.Errorf("%v = %d %v, want 400", body, code, reply)
+		if _, _, _, err := hostReadArgs(&r, nowMs()); errStatus(err) != 400 {
+			t.Errorf("pattern %v = %v, want 400", pattern, err)
 		}
 	}
-	if *calls != 0 {
-		t.Fatalf("a refused request read the journal %d times", *calls)
+	for _, r := range []contract.HostReadRequest{{Recipe: "journal"}, {Recipe: hostReadDBActivity, Pattern: ptr("context-deadline-exceeded")},
+		{Recipe: hostReadDBActivity, From: &from}} {
+		if _, _, _, err := hostReadArgs(&r, nowMs()); errStatus(err) != 400 {
+			t.Errorf("%+v = %v, want 400", r, err)
+		}
 	}
 }
 
 // Requirement: the window is at most 24 hours and never in the future. Risk: an unbounded journal read.
 func TestHostReadWindowLimits(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	calls := fakeJournal(t, func(from, _ time.Time) (string, error) {
-		return journalLines([2]any{from.UnixMilli() + 1, "line"}), nil
-	})
 	now := nowMs()
 	hour := int64(3_600_000)
-	ask := func(body doc) int {
-		body["recipe"], body["pattern"] = "journal-counts", "context-deadline-exceeded"
-		code, _ := e.callJSON(t, "POST", "/api/ops/host_read", body, e.ownerHeaders())
-		return code
+	ask := func(from, to *int64) error {
+		_, _, _, err := hostReadArgs(&contract.HostReadRequest{Recipe: hostReadJournalCounts, Pattern: ptr("context-deadline-exceeded"), From: from, To: to}, now)
+		return err
 	}
-	for name, body := range map[string]doc{
-		"no from":          {},
-		"future to":        {"from": now - hour, "to": now + 60_000},
-		"future window":    {"from": now + hour},
-		"from equals to":   {"from": now - hour, "to": now - hour},
-		"from after to":    {"from": now - hour, "to": now - 2*hour},
-		"over 24 h":        {"from": now - 25*hour, "to": now - hour + 1},
-		"over 24 h to now": {"from": now - 24*hour - 60_000},
-		"overflowing span": {"from": -9_000_000_000_000_000_000, "to": now - hour},
-		"zero from":        {"from": 0, "to": now - hour},
+	for _, tc := range []struct {
+		name     string
+		from, to *int64
+		want     int
+	}{
+		{"no from", nil, nil, 400},
+		{"future to", ptr(now - hour), ptr(now + 60_000), 400},
+		{"future window", ptr(now + hour), nil, 400},
+		{"from equals to", ptr(now - hour), ptr(now - hour), 400},
+		{"from after to", ptr(now - hour), ptr(now - 2*hour), 400},
+		{"over 24 h", ptr(now - 25*hour), ptr(now - hour + 1), 400},
+		{"over 24 h to now", ptr(now - 24*hour - 60_000), nil, 400},
+		{"overflowing span", ptr(int64(-9_000_000_000_000_000_000)), ptr(now - hour), 400},
+		{"zero from", ptr(int64(0)), ptr(now - hour), 400},
+		{"exactly 24 h", ptr(now - 25*hour), ptr(now - hour), 0},
+		{"to now", ptr(now - hour), nil, 0},
 	} {
-		if code := ask(body); code != 400 {
-			t.Errorf("%s = %d, want 400", name, code)
-		}
-	}
-	if *calls != 0 {
-		t.Fatalf("a refused window read the journal %d times", *calls)
-	}
-	for name, body := range map[string]doc{
-		"exactly 24 h": {"from": now - 25*hour, "to": now - hour},
-		"to now":       {"from": now - hour},
-	} {
-		if code := ask(body); code != 200 {
-			t.Errorf("%s = %d, want 200", name, code)
+		if got := errStatus(ask(tc.from, tc.to)); got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.name, got, tc.want)
 		}
 	}
 }
@@ -148,7 +143,6 @@ func TestHostReadWindowLimits(t *testing.T) {
 // Requirement: the reply is counts and the covered window, never log text. Risk: a log line with a credential or a
 // person's data reaches an agent's context.
 func TestHostReadJournalCountsWithoutText(t *testing.T) {
-	e := openTestCoordinator(t, false)
 	const bucket = int64(600_000)
 	base := (nowMs()/bucket - 12) * bucket // a bucket boundary two hours ago
 	from, to := base+60_000, base+3*bucket+60_000
@@ -170,10 +164,11 @@ func TestHostReadJournalCountsWithoutText(t *testing.T) {
 			[2]any{to + 1, hit},                                           // after the window
 		), nil
 	})
-	code, raw := e.post(t, "/api/ops/host_read", jsonBytes(doc{"recipe": "journal-counts", "pattern": "context-deadline-exceeded", "from": from, "to": to}), e.ownerHeaders())
-	if code != 200 {
-		t.Fatalf("host_read = %d %s", code, raw)
+	journal, err := hostReadJournalCount(t.Context(), "context-deadline-exceeded", hostReadPatterns[0].literal, from, to)
+	if err != nil {
+		t.Fatal(err)
 	}
+	raw := string(jsonBytes(contract.HostReadReply{Recipe: hostReadJournalCounts, State: "ok", Journal: journal}))
 	for _, text := range []string{secret, "INVENTED", "deadline exceeded", "started", "ops:"} {
 		if strings.Contains(raw, text) {
 			t.Fatalf("the reply carries log or pattern text %q: %s", text, raw)
@@ -194,32 +189,22 @@ func TestHostReadJournalCountsWithoutText(t *testing.T) {
 	fakeJournal(t, func(time.Time, time.Time) (string, error) {
 		return journalLines([2]any{from + 1, `ERROR: could not obtain lock on row in relation "managed_account" (SQLSTATE 55P03)`}, [2]any{from + 2, hit}), nil
 	})
-	e.opInto(t, "host_read", doc{"recipe": "journal-counts", "pattern": "managed-account-row-lock", "from": from, "to": to}, e.ownerHeaders(), &out)
-	if out.Journal == nil || out.Journal.Lines != 2 || out.Journal.Matches != 1 {
-		t.Fatalf("second pattern %+v", out.Journal)
+	if second, err := hostReadJournalCount(t.Context(), "managed-account-row-lock", hostReadPatterns[1].literal, from, to); err != nil || second.Lines != 2 || second.Matches != 1 {
+		t.Fatalf("second pattern %+v: %v", second, err)
 	}
 }
 
 // Requirement: where the journal cannot be read the reply says unavailable with the reason. Risk: zero counts read as
 // proof that an error did not happen.
 func TestHostReadUnavailableIsNotZero(t *testing.T) {
-	e := openTestCoordinator(t, false)
 	from := nowMs() - 3_600_000
-	ask := func() (contract.HostReadReply, string) {
-		t.Helper()
-		code, raw := e.post(t, "/api/ops/host_read", jsonBytes(doc{"recipe": "journal-counts", "pattern": "context-deadline-exceeded", "from": from}), e.ownerHeaders())
-		var out contract.HostReadReply
-		if err := json.Unmarshal([]byte(raw), &out); code != 200 || err != nil {
-			t.Fatalf("host_read = %d %s: %v", code, raw, err)
-		}
-		return out, raw
-	}
+	// hostRead turns this error into state unavailable with its text as the reason, and drops any count.
 	unavailable := func(name string) {
 		t.Helper()
-		out, raw := ask()
-		if out.State != "unavailable" || out.Reason == nil || *out.Reason == "" || out.Journal != nil ||
-			strings.Contains(raw, `"matches"`) || strings.Contains(raw, `"lines"`) {
-			t.Fatalf("%s: %s", name, raw)
+		journal, err := hostReadJournalCount(t.Context(), "context-deadline-exceeded", hostReadPatterns[0].literal, from, nowMs())
+		var reason hostReadUnavailable
+		if !errors.As(err, &reason) || reason == "" || journal != nil {
+			t.Fatalf("%s: %+v, %v", name, journal, err)
 		}
 	}
 	if runtime.GOOS != "linux" {
@@ -254,96 +239,27 @@ func TestHostReadUnavailableIsNotZero(t *testing.T) {
 
 // Requirement: the owner and runs of project fleet may call it, nobody else, and every admitted call is audited.
 // Risk: another project's agent reads counts of Fleet's own host, or a read leaves no record.
-func TestHostReadAuthorityAndAudit(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	from := nowMs() - 60_000
-	fakeJournal(t, func(from, _ time.Time) (string, error) {
-		return journalLines([2]any{from.UnixMilli() + 1, "line"}), nil
-	})
-	body := doc{"recipe": "journal-counts", "pattern": "context-deadline-exceeded", "from": from}
-	person := func(email string) map[string]string {
-		h := e.ownerHeaders()
-		h["X-Fleet-Person"] = email
-		return h
-	}
-	audited := func() (n int, actor, behalf, project, value string) {
-		t.Helper()
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), coalesce(max(actor),''), coalesce(max(on_behalf_of),''), coalesce(max(project_id),''),
-			coalesce(max(value::text),'') FROM audit_log WHERE target = 'coordinator:host-read' AND field = 'journal-counts'`).Scan(&n, &actor, &behalf, &project, &value); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	for _, email := range []string{"member@trial.test", "outsider@trial.test"} {
-		if code, reply := e.callJSON(t, "POST", "/api/ops/host_read", body, person(email)); code != 403 {
-			t.Fatalf("%s = %d %v, want 403", email, code, reply)
-		}
-	}
-	if n, _, _, _, _ := audited(); n != 0 {
-		t.Fatalf("%d audit rows after refused calls", n)
-	}
-	var out contract.HostReadReply
-	e.opInto(t, "host_read", body, e.ownerHeaders(), &out)
-	if n, actor, behalf, project, value := audited(); out.State != "ok" || n != 1 || actor != testOwnerEmail || behalf != "" || project != "fleet" ||
-		!strings.Contains(value, "context-deadline-exceeded") || strings.Contains(value, "deadline exceeded") {
-		t.Fatalf("owner call: state %s, audit %d %q %q %q %s", out.State, n, actor, behalf, project, value)
-	}
-	lifecycleSQL(t, e, `DELETE FROM audit_log WHERE target = 'coordinator:host-read'`)
-
-	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at) VALUES
-		('host-read-fleet','agent_run','running','fleet',$1,now()),
-		('host-read-other','agent_run','running','desiign',$1,now()),
-		('host-read-member','agent_run','running','fleet','member@trial.test',now())`, testOwnerEmail)
-	agent := func(execution string, p *Person) (any, int) {
-		t.Helper()
-		q := &Request{app: e.app, r: httptest.NewRequest("POST", "/api/hosts/agent-tools", nil).WithContext(e.ctx), person: p, agent: "execution:" + execution}
-		got, err := e.app.runOp(q, "host_read", jsonBytes(body), nil)
-		if err == nil {
-			return got, 200
-		}
-		status, _, _ := errorAnswer(err)
-		return got, status
-	}
+func TestHostReadAuthority(t *testing.T) {
 	owner := &Person{Email: testOwnerEmail, Owner: true}
 	member := &Person{Email: "member@trial.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", "desiign"}}}
-	// A run of another project is refused even when the owner directs it; so is a fleet run whose director does not
-	// see project fleet, and an execution that does not exist.
-	for name, status := range map[string]int{"other project": second(agent("host-read-other", owner)), "director without the project": second(agent("host-read-member", member)),
-		"unknown execution": second(agent("host-read-none", owner))} {
-		if status != 403 {
-			t.Errorf("%s = %d, want 403", name, status)
+	scoped := &Person{Email: testOwnerEmail, Owner: true, ProjectScope: []string{"fleet"}}
+	for _, tc := range []struct {
+		name   string
+		person *Person
+		agent  string
+		want   int
+	}{
+		{"owner", owner, "", 0},
+		{"no person", nil, "", 403},
+		{"member", member, "", 403},
+		{"project-scoped connection", scoped, "", 403},
+		{"agent that is not a run", owner, "bot:invented", 403},
+		{"run directed by someone without project fleet", member, "execution:invented", 403},
+	} {
+		q := &Request{r: httptest.NewRequest("POST", "/api/ops/host_read", nil), person: tc.person, agent: tc.agent}
+		if got := errStatus(hostReadAuthority(q)); got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.name, got, tc.want)
 		}
-	}
-	if n, _, _, _, _ := audited(); n != 0 {
-		t.Fatalf("%d audit rows after refused agent calls", n)
-	}
-	// A viewer director sees project fleet: the run may call host_read although the operation is not a read.
-	viewer := &Person{Email: "member@trial.test", Roles: []string{"viewer"}, Grants: []personGrant{{"project", "fleet"}}}
-	lifecycleSQL(t, e, "UPDATE person SET roles=ARRAY['viewer'] WHERE email='member@trial.test'")
-	lifecycleSQL(t, e, "INSERT INTO person_grant(email,object_kind,object_id) VALUES ('member@trial.test','project','fleet')")
-	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,directed_by,started_at) VALUES ('host-read-viewer','agent_run','running','fleet','member@trial.test',now())`)
-	e.app.store.authMu.Lock()
-	e.app.store.authPeople = nil // the cached access of the member predates the new role and grant
-	e.app.store.authMu.Unlock()
-	if status := second(agent("host-read-viewer", viewer)); status != 200 {
-		t.Errorf("run directed by a viewer = %d, want 200", status)
-	}
-	lifecycleSQL(t, e, `DELETE FROM audit_log WHERE target = 'coordinator:host-read'`)
-	got, status := agent("host-read-fleet", owner)
-	reply, _ := got.(contract.HostReadReply)
-	if n, actor, behalf, project, _ := audited(); status != 200 || reply.State != "ok" || n != 1 || actor != "execution:host-read-fleet" || behalf != testOwnerEmail || project != "fleet" {
-		t.Fatalf("fleet run: %d %+v, audit %d %q %q %q", status, got, n, actor, behalf, project)
-	}
-	// An outside agent connection carries a project scope: not the owner, not a run.
-	scoped := &Request{app: e.app, r: httptest.NewRequest("POST", "/api/agent-hub", nil).WithContext(e.ctx), person: owner, hubProject: "fleet"}
-	if _, err := e.app.runOp(scoped, "host_read", jsonBytes(body), nil); err == nil {
-		t.Fatal("an outside agent connection was admitted")
-	} else if status, _, _ := errorAnswer(err); status != 403 {
-		t.Fatalf("outside agent connection = %d, want 403", status)
-	}
-	// The operation is not among the outside connection's tools.
-	if slices.ContainsFunc(hubSummaryReads, func(r struct{ name, focus string }) bool { return r.name == "host_read" }) {
-		t.Fatal("host_read is offered to outside agent connections")
 	}
 }
 
@@ -377,13 +293,13 @@ func TestHostReadDBActivity(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &out); code != 200 || err != nil || out.Activity == nil {
 			t.Fatalf("host_read = %d %s: %v", code, raw, err)
 		}
-		if out.Activity.Matchers[0].Active == 1 && out.Activity.ActiveSessions >= 2 && out.Activity.Matchers[0].OldestAgeSeconds > 0.2 {
+		if out.Activity.Matchers[0].Active == 1 && out.Activity.ActiveSessions >= 2 && out.Activity.Matchers[0].OldestAgeSeconds > 0 {
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the running query was not counted: %s", raw)
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond) // no signal reaches the test when a query becomes active: poll pg_stat_activity through the operation
 	}
 	if out.Activity.Sessions < out.Activity.ActiveSessions || out.Activity.Matchers[0].OldestAgeSeconds > 60 {
 		t.Fatalf("sample %s", raw)

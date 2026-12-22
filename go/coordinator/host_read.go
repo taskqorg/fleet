@@ -68,43 +68,9 @@ func hostRead(q *Request, r *contract.HostReadRequest) (contract.HostReadReply, 
 	if err := hostReadAuthority(q); err != nil {
 		return out, err
 	}
-	now := nowMs()
-	var literal string
-	var from, to int64
-	switch r.Recipe {
-	case hostReadJournalCounts:
-		i := slices.IndexFunc(hostReadPatterns, func(p struct{ id, literal string }) bool { return p.id == deref(r.Pattern) })
-		if i < 0 {
-			ids := []string{}
-			for _, p := range hostReadPatterns {
-				ids = append(ids, p.id)
-			}
-			return out, fail(400, "pattern must be one of: "+strings.Join(ids, ", "))
-		}
-		literal = hostReadPatterns[i].literal
-		if r.From == nil {
-			return out, fail(400, "Expected from")
-		}
-		from, to = *r.From, now
-		if r.To != nil {
-			to = *r.To
-		}
-		switch {
-		case from <= 0:
-			return out, fail(400, "from must be a positive epoch time")
-		case to > now:
-			return out, fail(400, "to is in the future")
-		case from >= to:
-			return out, fail(400, "from must be before to")
-		case to-from > hostReadMaxWindow.Milliseconds():
-			return out, fail(400, "The window is at most 24 hours")
-		}
-	case hostReadDBActivity:
-		if r.Pattern != nil || r.From != nil || r.To != nil {
-			return out, fail(400, "db-activity takes no pattern, from or to")
-		}
-	default:
-		return out, fail(400, "recipe must be one of: "+hostReadJournalCounts+", "+hostReadDBActivity)
+	literal, from, to, err := hostReadArgs(r, nowMs())
+	if err != nil {
+		return out, err
 	}
 	// The record commits before anything is read, so no read goes unrecorded.
 	args := struct {
@@ -120,7 +86,6 @@ func hostRead(q *Request, r *contract.HostReadRequest) (contract.HostReadReply, 
 	}); err != nil {
 		return out, err
 	}
-	var err error
 	if r.Recipe == hostReadJournalCounts {
 		out.Journal, err = hostReadJournalCount(q.ctx(), *r.Pattern, literal, from, to)
 	} else {
@@ -132,6 +97,47 @@ func hostRead(q *Request, r *contract.HostReadRequest) (contract.HostReadReply, 
 		return out, nil
 	}
 	return out, err
+}
+
+// hostReadArgs checks a request against the fixed lists and the window limits: the literal of its journal pattern and
+// its window [from, to] in epoch milliseconds, to defaulting to now.
+func hostReadArgs(r *contract.HostReadRequest, now int64) (literal string, from, to int64, err error) {
+	switch r.Recipe {
+	case hostReadJournalCounts:
+		i := slices.IndexFunc(hostReadPatterns, func(p struct{ id, literal string }) bool { return p.id == deref(r.Pattern) })
+		if i < 0 {
+			ids := []string{}
+			for _, p := range hostReadPatterns {
+				ids = append(ids, p.id)
+			}
+			return "", 0, 0, fail(400, "pattern must be one of: "+strings.Join(ids, ", "))
+		}
+		literal = hostReadPatterns[i].literal
+		if r.From == nil {
+			return "", 0, 0, fail(400, "Expected from")
+		}
+		from, to = *r.From, now
+		if r.To != nil {
+			to = *r.To
+		}
+		switch {
+		case from <= 0:
+			return "", 0, 0, fail(400, "from must be a positive epoch time")
+		case to > now:
+			return "", 0, 0, fail(400, "to is in the future")
+		case from >= to:
+			return "", 0, 0, fail(400, "from must be before to")
+		case to-from > hostReadMaxWindow.Milliseconds():
+			return "", 0, 0, fail(400, "The window is at most 24 hours")
+		}
+	case hostReadDBActivity:
+		if r.Pattern != nil || r.From != nil || r.To != nil {
+			return "", 0, 0, fail(400, "db-activity takes no pattern, from or to")
+		}
+	default:
+		return "", 0, 0, fail(400, "recipe must be one of: "+hostReadJournalCounts+", "+hostReadDBActivity)
+	}
+	return literal, from, to, nil
 }
 
 // hostReadAuthority: the coordinator installation belongs to project fleet (fleet-project-access.md, Fleet's own
