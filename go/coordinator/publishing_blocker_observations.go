@@ -58,6 +58,26 @@ type deliveryRevision struct {
 	Pipeline *glMRPipeline `json:"pipeline,omitempty"`
 }
 
+// openListFormedAt is the earliest time at which the forge can have formed the open list. The answer can show the state
+// before a publication that was recorded while the read was in flight.
+func (o deliveryEvidence) openListFormedAt() time.Time {
+	if o.OpenListStartedAt.IsZero() {
+		return o.OpenListReadAt
+	}
+	return o.OpenListStartedAt
+}
+
+// formedAt is the same for all lists together: evidence about a report must come from reads that started after it.
+func (o deliveryEvidence) formedAt() time.Time {
+	at := o.ReadAt
+	for _, started := range []time.Time{o.OpenListStartedAt, o.ClosedListStartedAt} {
+		if !started.IsZero() && started.Before(at) {
+			at = started
+		}
+	}
+	return at
+}
+
 func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 	e := deliveryEvidence{ReadAt: readAt, Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
 	for _, p := range g.closed {
@@ -128,7 +148,7 @@ func (d deliveryBlocker) repositoryKey() string {
 	return ""
 }
 
-func (o deliveryEvidence) conflicts(d deliveryBlocker, afterReport bool) bool {
+func (o deliveryEvidence) conflicts(d deliveryBlocker) bool {
 	if d.isFleetRelease() {
 		return false // PR-head CI evidence cannot settle a post-merge release.
 	}
@@ -141,7 +161,7 @@ func (o deliveryEvidence) conflicts(d deliveryBlocker, afterReport bool) bool {
 			(p.ID > d.Run || p.ID == d.Run && p.Status == "success" && d.isCI()) {
 			return true
 		}
-	} else if afterReport && d.Number > 0 && o.OpenListComplete {
+	} else if d.Number > 0 && o.OpenListComplete {
 		return true
 	}
 	if d.Number == 0 && d.Head != "" {
@@ -280,7 +300,7 @@ func observeDeliveryProblems(q *Request, s deliveryState) error {
 		}
 		d := data.Delivery
 		repo := s.repos[d.repositoryKey()]
-		if repo == nil || !slices.Contains(repo.projects, deref(p.ProjectID)) || repo.ci.ReadAt.Before(p.SeenAt) {
+		if repo == nil || !slices.Contains(repo.projects, deref(p.ProjectID)) || repo.ci.formedAt().Before(p.SeenAt) {
 			continue
 		}
 		reason := ""
@@ -288,7 +308,7 @@ func observeDeliveryProblems(q *Request, s deliveryState) error {
 			if tag := repo.releaseCovered[p.ID]; tag != "" {
 				reason = "Published native release " + tag + " covers the merged change"
 			}
-		} else if repo.ci.conflicts(d, !repo.ci.OpenListReadAt.Before(p.SeenAt)) {
+		} else if repo.ci.conflicts(d) {
 			reason = "The delivery head or CI run changed"
 		}
 		if reason != "" {

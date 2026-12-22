@@ -189,7 +189,7 @@ func validateReportedDelivery(q *Request, project string, d deliveryBlocker, rep
 		if change, ok := repo.CI.Changes[d.Number]; ok && change.Branch != "" && change.Branch != d.Branch {
 			return fail(409, "The reported delivery belongs to another branch")
 		}
-		if !reportedAt.IsZero() && repo.CI.conflicts(d, !repo.CI.OpenListReadAt.Before(reportedAt)) {
+		if !reportedAt.IsZero() && !repo.CI.formedAt().Before(reportedAt) && repo.CI.conflicts(d) {
 			return fail(409, "The reported delivery head or run is stale")
 		}
 	}

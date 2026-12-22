@@ -327,7 +327,7 @@ func checkOwnerCIRerun(q *Request, p db.Problem, d deliveryBlocker, questionID s
 	repository := snap.Repos[d.repositoryKey()]
 	change := repository.CI.Changes[d.Number]
 	if !slices.Contains(repository.Projects, project) || change.Closed || change.Head != d.Head || change.Branch != d.Branch ||
-		repository.CI.conflicts(d, false) {
+		repository.CI.conflicts(d) {
 		return empty, fail(409, "Fleet has no current observation of this change and run")
 	}
 	payload, err := ciSource(q, project, d.Execution, firstString(questionID, "pending-owner-answer"), false)
@@ -356,7 +356,7 @@ func checkOwnerCIRerun(q *Request, p db.Problem, d deliveryBlocker, questionID s
 		observed = run
 	}
 	d.Run, d.Attempt = observed.ID, observed.Attempt
-	if d.Run == 0 || repository.CI.conflicts(d, false) {
+	if d.Run == 0 || repository.CI.conflicts(d) {
 		return empty, fail(409, "Fleet has no current failed attempt for the granted workflow")
 	}
 	payload.Target.CiRecovery.RunId, payload.Target.CiRecovery.Attempt = d.Run, d.Attempt
