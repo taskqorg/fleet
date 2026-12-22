@@ -33,7 +33,7 @@ func resetRetryRows(t *testing.T) {
 // is delivered again unchanged and leaves once the coordinator confirms it. Risk (21 Dec 2026): it was set aside for
 // good, so Fleet never learned of the pushed head or the merge request.
 func TestPublishingReceiptOutlivesCompletion(t *testing.T) {
-	for _, action := range []string{"publish_draft", "request_merge"} {
+	for _, action := range []string{"publish_draft", "republish_draft", "request_merge"} {
 		t.Run(action, func(t *testing.T) {
 			resetRetryRows(t)
 			var mu sync.Mutex

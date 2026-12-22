@@ -1482,10 +1482,10 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 			}
 			return nil
 		}
-		if cmdID != "" && action == "request_merge" {
+		if cmdID != "" && (action == "request_merge" || action == projectpublisher.RepublishDraft) {
 			value := auditValue(b)
-			receipt, err := wq.db().AuditMergeReceipt(wq.ctx(), db.AuditMergeReceiptParams{
-				ProjectID: rec.ProjectId, Target: "publishing:" + b.Repo, Value: value,
+			receipt, err := wq.db().AuditActionReceipt(wq.ctx(), db.AuditActionReceiptParams{
+				Action: action, ProjectID: rec.ProjectId, Target: "publishing:" + b.Repo, Value: value,
 			})
 			if err != nil {
 				return err
@@ -1523,7 +1523,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		}
 		auditAction := action
 		if superseded {
-			auditAction += "_superseded" // publish_draft or request_merge: on record, never the newest state
+			auditAction += "_superseded" // publish_draft, republish_draft or request_merge: on record, never the newest state
 		}
 		if err := audit(wq, "publishing:"+b.Repo, auditAction, nil, b, auditExtra{
 			ProjectID: b.ProjectId,

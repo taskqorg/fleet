@@ -457,7 +457,7 @@ FROM audit_log a
 JOIN sources ON sources.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
 WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='publishing'
  AND a.publishing_target=lower('publishing:' || sqlc.arg(repo)::text)
- AND a.field IN ('publish_draft','publish_draft_superseded','republish_draft') AND coalesce(a.value->>'error','')=''
+ AND a.field IN ('publish_draft','publish_draft_superseded','republish_draft','republish_draft_superseded') AND coalesce(a.value->>'error','')=''
  AND lower(coalesce(a.value->>'host',''))=lower(sqlc.arg(host)::text)
  AND a.value->>'branch'=sqlc.arg(branch)::text AND a.value->>'headSha'=sqlc.arg(head_sha)::text
  AND a.publishing_number=sqlc.arg(number)::text

@@ -12,6 +12,40 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const auditActionReceipt = `-- name: AuditActionReceipt :one
+SELECT (count(*) > 0)::boolean AS committed, coalesce(bool_or(field <> $1::text), false)::boolean AS superseded
+FROM audit_log
+WHERE project_id = $2::text AND publishing_target = lower($3::text)
+ AND publishing_number = $4::jsonb->>'number'
+ AND field IN ($1::text, $1::text || '_superseded') AND target = $3::text AND value = $4::jsonb
+`
+
+type AuditActionReceiptParams struct {
+	Action    string
+	ProjectID string
+	Target    string
+	Value     []byte
+}
+
+type AuditActionReceiptRow struct {
+	Committed  bool
+	Superseded bool
+}
+
+// Whether this identical receipt of a merge request or a rebase republication is on record, and whether it was filed as
+// historical.
+func (q *Queries) AuditActionReceipt(ctx context.Context, arg AuditActionReceiptParams) (AuditActionReceiptRow, error) {
+	row := q.db.QueryRow(ctx, auditActionReceipt,
+		arg.Action,
+		arg.ProjectID,
+		arg.Target,
+		arg.Value,
+	)
+	var i AuditActionReceiptRow
+	err := row.Scan(&i.Committed, &i.Superseded)
+	return i, err
+}
+
 const auditAnyMergeAdmission = `-- name: AuditAnyMergeAdmission :one
 SELECT EXISTS(
   SELECT 1 FROM audit_log WHERE target = ANY($1::text[]) AND project_id = $2::text
@@ -467,33 +501,6 @@ func (q *Queries) AuditMergeAdmission(ctx context.Context, arg AuditMergeAdmissi
 	return i, err
 }
 
-const auditMergeReceipt = `-- name: AuditMergeReceipt :one
-SELECT (count(*) > 0)::boolean AS committed, coalesce(bool_or(field = 'request_merge_superseded'), false)::boolean AS superseded
-FROM audit_log
-WHERE project_id = $1::text AND publishing_target = lower($2::text)
- AND publishing_number = $3::jsonb->>'number'
- AND field IN ('request_merge', 'request_merge_superseded') AND target = $2::text AND value = $3::jsonb
-`
-
-type AuditMergeReceiptParams struct {
-	ProjectID string
-	Target    string
-	Value     []byte
-}
-
-type AuditMergeReceiptRow struct {
-	Committed  bool
-	Superseded bool
-}
-
-// Whether this identical merge receipt is on record, and whether it was filed as historical.
-func (q *Queries) AuditMergeReceipt(ctx context.Context, arg AuditMergeReceiptParams) (AuditMergeReceiptRow, error) {
-	row := q.db.QueryRow(ctx, auditMergeReceipt, arg.ProjectID, arg.Target, arg.Value)
-	var i AuditMergeReceiptRow
-	err := row.Scan(&i.Committed, &i.Superseded)
-	return i, err
-}
-
 const auditOfKind = `-- name: AuditOfKind :many
 SELECT target, (payload || jsonb_strip_nulls(jsonb_build_object('id', id, 'target', target, 'field', field, 'actor', actor,
  'onBehalfOf', on_behalf_of, 'holder', holder, 'projectId', project_id, 'at', (extract(epoch FROM at) * 1000)::bigint))
@@ -532,7 +539,7 @@ SELECT DISTINCT ON (a.value) a.value, a.at, EXISTS(SELECT 1 FROM audit_log m WHE
  AND m.publishing_number=a.publishing_number AND m.target=a.target
  AND m.field='publish_draft_time_unknown' AND m.value=a.value)::boolean AS time_unknown FROM audit_log a
 WHERE a.project_id = $1::text AND a.publishing_target = lower($2::text)
- AND a.field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft') AND a.value->>'error' IS NULL
+ AND a.field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft', 'republish_draft_superseded') AND a.value->>'error' IS NULL
  AND a.publishing_number=($3::bigint)::text
  AND lower(a.value->>'provider')=lower($4::text)
  AND lower(a.value->>'host')=lower($5::text) AND lower(a.value->>'repo')=lower($6::text)
@@ -985,7 +992,7 @@ FROM candidates k CROSS JOIN LATERAL (
  )::boolean AS time_unknown
  FROM audit_log a
  WHERE a.project_id=k.project_id AND a.publishing_target=lower('publishing:' || k.repo)
-   AND a.publishing_number=k.number AND a.field IN ('publish_draft','publish_draft_superseded','republish_draft')
+   AND a.publishing_number=k.number AND a.field IN ('publish_draft','publish_draft_superseded','republish_draft','republish_draft_superseded')
    AND a.value->>'error' IS NULL
    AND lower(a.value->>'provider')=lower(k.provider)
    AND lower(a.value->>'host')=lower(k.host) AND lower(a.value->>'repo')=lower(k.repo)
