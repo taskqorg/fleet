@@ -178,6 +178,7 @@ type deliveryRecoveryObservation struct {
 	logGap                 string
 	cancelledChecks        []deliveryCancelledCheck
 	cancelledRun           ghRun
+	startedAt              time.Time // when the read of the change started
 	readAt, closedAt       time.Time
 }
 
@@ -193,6 +194,15 @@ type deliveryRecoveryWork struct {
 	code     deliveryRecoveryCode
 	evidence string
 	advisory bool
+}
+
+// formedAt is the earliest time at which the forge can have formed the observation. An answer that arrives after a
+// publication or the end of a run can still show the state before it, so only a read that started later is newer.
+func (o deliveryRecoveryObservation) formedAt() time.Time {
+	if !o.startedAt.IsZero() && o.startedAt.Before(o.readAt) {
+		return o.startedAt
+	}
+	return o.readAt
 }
 
 func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
@@ -509,7 +519,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		return skip("finishing-outside-fleet")
 	}
-	if readErr == nil && o.head != "" && publishedHeadSupersedes(target, o.head, o.readAt) {
+	if readErr == nil && o.head != "" && publishedHeadSupersedes(target, o.head, o.formedAt()) {
 		return skip("head-superseded") // the next poll reads the newer head
 	}
 	if decision, err := q.db().DeliveryClosedDecision(q.ctx(), db.DeliveryClosedDecisionParams{
@@ -535,7 +545,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if t.HeldBy != nil {
 		return problem(deliveryHeld, "The task is Held")
 	}
-	freshObserved := readErr == nil && !retainedUnread && o.head != "" && (o.readAt.IsZero() || latest.EndedAt == nil || !o.readAt.Before(*latest.EndedAt))
+	freshObserved := readErr == nil && !retainedUnread && o.head != "" && (o.readAt.IsZero() || latest.EndedAt == nil || !o.formedAt().Before(*latest.EndedAt))
 	if freshObserved {
 		if err := retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), "Fresh forge observation succeeded for "+target.key()); err != nil {
 			return err
@@ -638,7 +648,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if readErr != nil {
 		return problem(deliveryUnread, readErr.Error())
 	}
-	if latest.EndedAt != nil && o.readAt.Before(*latest.EndedAt) {
+	if latest.EndedAt != nil && o.formedAt().Before(*latest.EndedAt) {
 		return skip("observation-predates-worker-completion")
 	}
 	if o.closed {
