@@ -101,6 +101,12 @@ trigger or bot reads Paused. Manual triggers read Manual. Missing or stale sched
   them after the standard consecutive clean observations. The monitor does not change a trigger's settings,
   schedule, or ability to fire.
 
+## Nightly check
+
+A trigger made from the `nightly-check` preset proves each night that a task goes through Fleet: the bot creates it, and Fleet starts, writes, reviews, merges and accepts it on its normal placement. The project needs `integration.autoMerge` and `integration.autoAccept` true, and a repository that deletes merged branches.
+
+The trigger monitor reads the outcome from the task's own records. Two hours after the firing without an accepted task it opens one Problem per trigger, which names the step (not started, task creation by the bot, write and publish, review, merge, acceptance) and, when the newest run waits or failed, its reason. A paused subscription or one at its limit reads as the reason of the wait; the check pauses and resumes nothing. The Problem stays open while the next night runs and clears when a task is accepted, also a late one. A task that is still open the next night stays the one under check. A disabled trigger or a paused bot has no nightly Problem.
+
 ## Automation accounting
 
 Owner decision, 2026-12-09 (T-FLT-772). Keep every automation visible on the existing trigger surfaces. System › Triggers pairs each rule's reporting-period run count, no-action count and share, model API time and subscription-equivalent USD with its Enable switch and the last setter. The switch uses the existing target authority and revision check. A person who turns a rule off keeps it off across agent saves. Disabling ends automatic admission by the next scheduler pass and leaves already started turns intact. Run now remains explicit.
@@ -119,6 +125,7 @@ A preset is a JSON file `config/triggers/<id>.json` with the trigger fields exce
 | `focus-changes` | every 15 s (each pass) | task, question, execution | none beyond the change list |
 | `daily-reconciliation` | daily 09:00 UTC | none | Reconcile your project: open tasks, Needs you, runs since the last reconciliation. |
 | `needs-you` | every 15 s (each pass), bot target | question, execution, problem | Handle new Needs you entries in your project and the problems you own. |
+| `nightly-check` | daily 01:30 UTC, bot target | none | Create and release one task that rewrites `lines/nightly.txt`; stop when one is still open. |
 
 ## Operations
 

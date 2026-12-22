@@ -12,6 +12,60 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const nightlyCheck = `-- name: NightlyCheck :one
+WITH t AS (
+  SELECT t.id, t.code, t.accepted_at FROM bot_task b JOIN task t ON t.id = b.task_id AND t.tombstoned_at IS NULL
+  WHERE b.bot_id = $1::text AND b.link_kind = 'created'
+    AND (t.created_at >= $2::timestamptz OR t.state NOT IN ('completed', 'failed', 'cancelled'))
+  ORDER BY t.created_at DESC LIMIT 1
+), run AS (
+  SELECT e.id, e.seq, e.state, e.started_at, e.problem, e.data->>'waitDetail' AS wait FROM execution e
+  WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND (e.task_id = (SELECT id FROM t) OR e.review_task_id = (SELECT id FROM t)
+    OR (NOT EXISTS (SELECT 1 FROM t) AND e.bot_id = $1::text AND e.updated_at >= $2::timestamptz))
+), receipt AS (
+  SELECT a.field FROM run JOIN audit_log a ON a.value->>'sourceExecutionId' = run.id
+  WHERE a.target LIKE 'publishing:%' AND coalesce(a.value->>'error', '') = ''
+)
+SELECT coalesce((SELECT id FROM t), '')::text AS task_id, coalesce((SELECT code FROM t), '')::text AS code,
+  EXISTS (SELECT 1 FROM t WHERE accepted_at IS NOT NULL) AS accepted,
+  EXISTS (SELECT 1 FROM run WHERE started_at IS NOT NULL) AS started,
+  EXISTS (SELECT 1 FROM receipt WHERE field = 'publish_draft') AS published,
+  EXISTS (SELECT 1 FROM receipt WHERE field = 'record_code_review') AS reviewed,
+  coalesce((SELECT CASE WHEN state = 'preparing' THEN wait ELSE problem END FROM run ORDER BY seq DESC LIMIT 1), '')::text AS reason
+`
+
+type NightlyCheckParams struct {
+	BotID   string
+	FiredAt pgtype.Timestamptz
+}
+
+type NightlyCheckRow struct {
+	TaskID    string
+	Code      string
+	Accepted  bool
+	Started   bool
+	Published bool
+	Reviewed  bool
+	Reason    string
+}
+
+// The task a nightly check's bot made for the firing (or an older one still open), the steps its runs reached, and why
+// its newest run waits or failed. Without a task the runs are the bot's own turns since the firing.
+func (q *Queries) NightlyCheck(ctx context.Context, arg NightlyCheckParams) (NightlyCheckRow, error) {
+	row := q.db.QueryRow(ctx, nightlyCheck, arg.BotID, arg.FiredAt)
+	var i NightlyCheckRow
+	err := row.Scan(
+		&i.TaskID,
+		&i.Code,
+		&i.Accepted,
+		&i.Started,
+		&i.Published,
+		&i.Reviewed,
+		&i.Reason,
+	)
+	return i, err
+}
+
 const triggerCreate = `-- name: TriggerCreate :execrows
 INSERT INTO trigger(id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time,
                     daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, delivery_watch, shadow, enabled_by)

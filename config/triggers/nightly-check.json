@@ -1,0 +1,15 @@
+{
+  "id": "nightly-check",
+  "name": "Nightly check",
+  "description": "Once a night the bot creates one small task that Fleet writes, reviews, merges and accepts. Fleet opens a Problem that names the step when the task is not accepted in two hours.",
+  "target": "bot",
+  "settings": {
+    "name": "Nightly check",
+    "text": "Nightly check of this project. Do only these steps, then end your turn with one sentence.\n1. List the open tasks of this project titled \"Nightly check\". If there is one, stop here.\n2. Call task_create once: title \"Nightly check\", expectedOutcome \"Replace the whole content of lines/nightly.txt with the one line 'nightly <today's UTC date>' and commit. Change no other file. Publish the draft, get an independent review of the exact pushed head, mark the PR ready and request the merge.\" with the date filled in, completionRequirements {\"visualImpact\": \"nonvisual\"}, requestId \"nightly-<date>\".\n3. Call task_release for this task.\nIf a call is refused, say which one and why, and end your turn. Do not start a session, wait for the task, or pause, resume or change anything else.",
+    "when": "daily",
+    "dailyTime": "01:30",
+    "dailyZone": "UTC",
+    "ifChanged": [],
+    "enabled": true
+  }
+}

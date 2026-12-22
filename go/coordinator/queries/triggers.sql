@@ -192,3 +192,26 @@ SELECT fleet_enqueue_wake('fleet_change', '') WHERE EXISTS (SELECT 1 FROM publis
 INSERT INTO trigger_log(trigger_id, request_id, project_id, reason, cause, trigger_revision, bot_id)
 VALUES (@trigger_id, @request_id, sqlc.narg(project_id), 'shadow', @cause, @trigger_revision, sqlc.narg(bot_id))
 ON CONFLICT (trigger_id, request_id) DO NOTHING;
+
+-- name: NightlyCheck :one
+-- The task a nightly check's bot made for the firing (or an older one still open), the steps its runs reached, and why
+-- its newest run waits or failed. Without a task the runs are the bot's own turns since the firing.
+WITH t AS (
+  SELECT t.id, t.code, t.accepted_at FROM bot_task b JOIN task t ON t.id = b.task_id AND t.tombstoned_at IS NULL
+  WHERE b.bot_id = @bot_id::text AND b.link_kind = 'created'
+    AND (t.created_at >= @fired_at::timestamptz OR t.state NOT IN ('completed', 'failed', 'cancelled'))
+  ORDER BY t.created_at DESC LIMIT 1
+), run AS (
+  SELECT e.id, e.seq, e.state, e.started_at, e.problem, e.data->>'waitDetail' AS wait FROM execution e
+  WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND (e.task_id = (SELECT id FROM t) OR e.review_task_id = (SELECT id FROM t)
+    OR (NOT EXISTS (SELECT 1 FROM t) AND e.bot_id = @bot_id::text AND e.updated_at >= @fired_at::timestamptz))
+), receipt AS (
+  SELECT a.field FROM run JOIN audit_log a ON a.value->>'sourceExecutionId' = run.id
+  WHERE a.target LIKE 'publishing:%' AND coalesce(a.value->>'error', '') = ''
+)
+SELECT coalesce((SELECT id FROM t), '')::text AS task_id, coalesce((SELECT code FROM t), '')::text AS code,
+  EXISTS (SELECT 1 FROM t WHERE accepted_at IS NOT NULL) AS accepted,
+  EXISTS (SELECT 1 FROM run WHERE started_at IS NOT NULL) AS started,
+  EXISTS (SELECT 1 FROM receipt WHERE field = 'publish_draft') AS published,
+  EXISTS (SELECT 1 FROM receipt WHERE field = 'record_code_review') AS reviewed,
+  coalesce((SELECT CASE WHEN state = 'preparing' THEN wait ELSE problem END FROM run ORDER BY seq DESC LIMIT 1), '')::text AS reason;
