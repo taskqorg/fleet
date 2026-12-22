@@ -63,21 +63,26 @@ ORDER BY (e.kind='pipeline_run') DESC,e.seq FOR UPDATE;
 
 -- name: TaskHasActiveLinkedExecutions :one
 -- Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
--- Split the disjoint roots so PostgreSQL can use task and session indexes without scanning unrelated taskless executions.
+-- One EXISTS per way a run is linked to the task, each reached through an index, as in TaskPendingWork: with the ways
+-- joined by OR the planner could read every execution instead (4 to 6 s on production, T-FLT-1199). Only a pipeline
+-- run's children have no usable index under row security; they are looked for only when the task has a pipeline run.
 WITH roots AS (
  SELECT r.id,r.kind FROM execution r WHERE r.task_id= @task_id
  UNION ALL
  SELECT r.id,r.kind FROM session s JOIN execution r ON r.session_id=s.id
  WHERE s.task_id= @task_id AND r.task_id IS NULL
 )
-SELECT EXISTS (
-SELECT 1 FROM execution e
-WHERE e.state IN ('preparing','running','waiting')
-AND NOT (e.data ? 'receiptHistoryOnly')
-AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
- (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
- e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
-))) AND e.kind IN ('pipeline_run','agent_run','host_job')
+SELECT (
+ EXISTS (SELECT 1 FROM execution e WHERE e.task_id= @task_id
+  AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job') AND NOT (e.data ? 'receiptHistoryOnly'))
+ OR EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id=s.id WHERE s.task_id= @task_id AND e.task_id IS NULL
+  AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job') AND NOT (e.data ? 'receiptHistoryOnly'))
+ OR EXISTS (SELECT 1 FROM roots r JOIN execution e ON e.parent_execution_id=r.id WHERE e.task_id IS NULL AND e.delegation IS NOT NULL
+  AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job') AND NOT (e.data ? 'receiptHistoryOnly'))
+ OR (EXISTS (SELECT 1 FROM roots r WHERE r.kind='pipeline_run')
+  AND EXISTS (SELECT 1 FROM execution e WHERE e.task_id IS NULL
+   AND e.data->>'pipelineRunId' IN (SELECT r.id FROM roots r WHERE r.kind='pipeline_run')
+   AND e.state IN ('preparing','running','waiting') AND e.kind IN ('pipeline_run','agent_run','host_job') AND NOT (e.data ? 'receiptHistoryOnly')))
 )::boolean;
 
 -- name: TaskActiveLinkedExecutionCount :one

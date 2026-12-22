@@ -220,6 +220,17 @@ func (q *Queries) TryAdvisoryXactLock(ctx context.Context, lock string) (bool, e
 	return pg_try_advisory_xact_lock, err
 }
 
+const txPlanMode = `-- name: TxPlanMode :one
+SELECT current_setting('plan_cache_mode')::text
+`
+
+func (q *Queries) TxPlanMode(ctx context.Context) (string, error) {
+	row := q.db.QueryRow(ctx, txPlanMode)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const txResetLockTimeout = `-- name: TxResetLockTimeout :exec
 SET LOCAL lock_timeout = DEFAULT
 `
@@ -261,6 +272,16 @@ SELECT set_config('lock_timeout', $1::text, true)
 
 func (q *Queries) TxSetLockTimeout(ctx context.Context, timeout string) error {
 	_, err := q.db.Exec(ctx, txSetLockTimeout, timeout)
+	return err
+}
+
+const txSetPlanMode = `-- name: TxSetPlanMode :exec
+SELECT set_config('plan_cache_mode', $1::text, true)
+`
+
+// force_generic_plan: a prepared statement keeps one plan, made once per connection.
+func (q *Queries) TxSetPlanMode(ctx context.Context, mode string) error {
+	_, err := q.db.Exec(ctx, txSetPlanMode, mode)
 	return err
 }
 

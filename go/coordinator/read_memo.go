@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -30,6 +29,29 @@ func memoReads[T any](q *Request, fn func(*Request) (T, error)) (T, error) {
 	return fn(&sub)
 }
 
+// genericPlans runs fn with the generic plans of its prepared statements. PostgreSQL otherwise plans a statement again on
+// each of its first five runs on a connection, and TaskStallSignals on every run, which cost more than the reads
+// themselves (T-FLT-1199). Use it only around reads of one task, run or card, whose plan does not depend on the values: a
+// statement with optional filters over a whole table needs its custom plan. A write transaction runs fn unchanged.
+func genericPlans[T any](q *Request, fn func() (T, error)) (T, error) {
+	if _, registered := txLockStates.Load(q.tx); !registered || txWrites(q.tx) {
+		return fn()
+	}
+	var none T
+	was, err := q.db().TxPlanMode(q.ctx())
+	if err != nil {
+		return none, err
+	}
+	if err := q.db().TxSetPlanMode(q.ctx(), "force_generic_plan"); err != nil {
+		return none, err
+	}
+	out, err := fn()
+	if rerr := q.db().TxSetPlanMode(q.ctx(), was); rerr != nil && err == nil {
+		err = rerr
+	}
+	return out, err
+}
+
 // memoStatements: the pure reads eligibility repeats per question (measured in T-FLT-1190).
 var memoStatements = []string{
 	"-- name: TaskDeliveryProof ", "-- name: SystemSettingGet ", "-- name: TaskGet ", "-- name: TaskDeliveryForgeRefs ",
@@ -51,16 +73,21 @@ type memoTx struct {
 	pgx.Tx
 	mu  sync.Mutex
 	hit map[string]*memoResult
-	// scope counts the scope changes this read made: a statement answered under another scope is another read.
-	scope int
+	// scope is the row scope this read set last, empty while it still has its first one: a statement answered under
+	// another scope is another read, and one asked again under the same scope is not.
+	scope string
 	// A pgtype.Map initializes lazily and is not safe to share, so each request owns one.
 	types *pgtype.Map
 }
 
 func (t *memoTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	if strings.HasPrefix(sql, "-- name: TxSetScope ") {
+	if strings.HasPrefix(sql, "-- name: TxSetScope ") || strings.HasPrefix(sql, "-- name: DefSetScope ") {
+		scope, err := json.Marshal(args)
+		if err != nil {
+			return pgconn.CommandTag{}, err
+		}
 		t.mu.Lock()
-		t.scope++
+		t.scope = string(scope)
 		t.mu.Unlock()
 	}
 	return t.Tx.Exec(ctx, sql, args...)
@@ -72,7 +99,7 @@ func (t *memoTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, 
 		if strings.HasPrefix(sql, p) {
 			if b, err := json.Marshal(args); err == nil {
 				t.mu.Lock()
-				key = strconv.Itoa(t.scope) + sql + string(b)
+				key = t.scope + sql + string(b)
 				t.mu.Unlock()
 			}
 			break
