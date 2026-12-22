@@ -10,7 +10,7 @@ What a change must pass is [checks per change](../docs/designs/fleet-delivery-pi
   * S2 read sweep: every read operation of the contracts is called on the data of the run, and none answers 500. A new operation needs no change here.
   * S3 separation: requests without credentials, another host, and a person without the project see and change nothing of it, in every read operation and on the stream; a PostgreSQL read grant refuses a write by a role that may write.
   * Subscription: a conversation whose subscription is paused goes on under another one, but never under one the project excludes.
-  * S8 contention: more writers than connections wait on one lock while health and a host poll answer; then all finish without a deadlock.
+  * S8 contention: more writers than connections wait on one lock while health and a host poll answer; health also answers while every write connection is taken; then all finish without a deadlock.
   * S9 page: Home and Tasks open in Chromium with data and without a page error.
   * S6 kill: coordinator and executor are killed during a run; the run ends once, a run that ended meanwhile is known, and the queued message starts.
 * `harness.ts`: starts the coordinator on a fresh database with the PDS18 roles; `s3-fake.ts` is a fake object store.
