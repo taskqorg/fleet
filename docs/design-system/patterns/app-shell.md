@@ -41,7 +41,7 @@ At phone width (760 px and below) the toggle hides, the section actions, the foc
 * The navigation collapses to icons by its button; the choice is the person setting `navCollapsed`, so it follows the person to every device. Below 760 px the bottom bar takes its place. It never disappears.
 * A click anywhere on a list row opens it (OR-26). The shell handles this once for every row that has a row link, in virtual lists and in key-value lists.
 * Routes are stable URLs (`#/tasks/9989` in mockups, real paths in the app; specq F7): the target routes of the [route consolidation map](../../designs/fleet-ia-and-journeys.md#route-consolidation-map), to which every earlier route redirects. A screen opened from another section highlights the section that owns it (OR-57). An unknown path shows the app's not-found page inside the shell. Back restores the list position and selection.
-* Every page renders `AppShell`. The traceability check in `pnpm run check:design` reports any page that does not.
+* Every page renders `AppShell`.
 
 **Private transient state.** Access invalidation removes Spotlight results as well as routed/focus data. `AppShell` keeps its non-private geometry, but closes private search content while validation is pending and keys Spotlight by access generation. The palette's kept query, results, highlighted row and recent items ([Spotlight](../controls/spotlight.md)) belong to one access generation: a new generation starts them empty. The caller also clears its shared search-result cache before identity validation.
 

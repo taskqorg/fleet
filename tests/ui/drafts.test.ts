@@ -19,7 +19,7 @@ test('a draft outlives its component, waits for the backend, and clears on send'
   a.dispose();
   const b = mount('question:q1');
   assert.equal(b.d[0](), 'typed before the person is known', 'a remount keeps the text (memory)');
-  // (Node runs Solid's server build, where effects do not run: the refresh on refreshDrafts is checked in the browser.)
+  // (Node runs Solid's server build, where effects do not run: tests/ui/app.check.ts sees a draft again after a reload.)
   known = true; b.d[1]('typed after');
   assert.equal(store.get('question:q1'), 'typed after', 'once the backend answers, typed text is stored');
   b.dispose();

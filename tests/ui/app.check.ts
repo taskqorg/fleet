@@ -20,13 +20,14 @@ try {
     await field.fill('Typed before the update');
     const node = await field.elementHandle();
     seed.sql(`UPDATE session SET title='Fixture after' WHERE id=${lit(session)}`);
-    await page.getByText('Fixture after').first().waitFor();
+    // The conversation's own heading, not its row in the list: the view that holds the field has then reread.
+    await page.locator('.session-view .sv-name').filter({ hasText: 'Fixture after' }).waitFor();
     assert.ok(await node!.evaluate(n => n.isConnected && document.activeElement === n), 'a live update keeps the field and its focus');
     assert.equal(await field.inputValue(), 'Typed before the update');
 
     await page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
     assert.ok((await page.goto(url))?.fromServiceWorker(), 'the next start uses the shell worker');
-    await field.waitFor();
+    await page.waitForFunction(() => [...document.querySelectorAll('textarea')].some(t => t.value === 'Typed before the update'));
     assert.equal((await page.goto(url + '?_fleet_update=1'))?.fromServiceWorker(), false, 'an update reload takes the new release from the network');
     await field.waitFor();
     console.log('app smoke: opened, live update, shell worker and update reload passed');

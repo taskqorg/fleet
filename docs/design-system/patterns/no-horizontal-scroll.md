@@ -1,6 +1,6 @@
 # No horizontal scroll
 
-Nothing in Fleet scrolls sideways ([OR-66](#rules-kept-here)): on a Mac trackpad a sideways swipe over a scroller turns into browser Back or Forward. Content reflows to the width it has, at every window width and in every column. Board: [patterns.bl](../board/patterns.bl), approved 2026-11-26. Code: `packages/ui`; check: `tests/ui/hscroll.ts` (the built app in `tests/ui/app.check.ts`, the deployed site in `scripts/hscroll.ts`).
+Nothing in Fleet scrolls sideways ([OR-66](#rules-kept-here)): on a Mac trackpad a sideways swipe over a scroller turns into browser Back or Forward. Content reflows to the width it has, at every window width and in every column. Board: [patterns.bl](../board/patterns.bl), approved 2026-11-26. Code: `packages/ui`; check: `tests/ui/hscroll.ts`, run by `scripts/hscroll.ts` on the deployed site.
 
 ## Patterns
 
@@ -21,7 +21,7 @@ One pattern for each kind of wide content; a screen picks the pattern and adds n
 
 ## Check
 
-`hscrollScan` lists every element that overflows sideways: the page itself, a box with `overflow-x: auto` or `scroll` whose content is wider, and content that sticks out past the viewport. The app check runs it on every route at 1440, 1100, 768 and 390 px and puts each case in the design report (`pnpm run check:design`, run on request). `scripts/hscroll.ts` walks the deployed site at the same widths, every section route and the first details it links to.
+`hscrollScan` lists every element that overflows sideways: the page itself, a box with `overflow-x: auto` or `scroll` whose content is wider, and content that sticks out past the viewport. `scripts/hscroll.ts` walks the deployed site at 1440, 1100, 768 and 390 px: every section route and the first details it links to.
 
 ## Rules kept here
 
