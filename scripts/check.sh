@@ -12,11 +12,10 @@ pg=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | tail -1 || true)
 [ -z "$pg" ] || PATH=$pg:$PATH
 step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 # The go test budget (docs/designs/fleet-delivery-pipeline.md#checks-per-change): the wall time of go_test on the go
-# job's runner (ubuntu-24.04, 4 vCPU). The target is 60 s. After the suite cuts of T-FLT-1241 the sharded run took 52 to
-# 70 s on CI, so the default is 84 s (70 s plus 20 %); it only goes down, towards 60, and is never raised to fit new
-# tests. The package timeout is twice the budget: a stalled test fails with a goroutine dump before the job limit in
-# ci.yml (twice the budget plus the other steps).
-budget=${FLEET_GO_TEST_BUDGET:-84}
+# job's runner (ubuntu-24.04, 4 vCPU): 60 s. With fleet/coordinator and fleet/executor sharded the run took 30 to 41 s on
+# CI (2026-12-22). The budget only goes down and is never raised to fit new tests. The package timeout is twice the
+# budget: a stalled test fails with a goroutine dump before the job limit in ci.yml (twice the budget plus the other steps).
+budget=${FLEET_GO_TEST_BUDGET:-60}
 gotimeout=$((2 * budget))s
 # go test -json of every package into $FLEET_GO_TEST_OUT (cost.json and the PR comment: scripts/go-test-cost.ts).
 # fleet/coordinator and fleet/executor run through go_test_shards; the other packages run alongside them as one go test.
