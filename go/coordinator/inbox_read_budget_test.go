@@ -135,6 +135,18 @@ func TestInboxReadBudget(t *testing.T) {
 }
 
 func checkInboxReadBudget(server http.Handler, headers map[string]string, op string, args map[string]any, count int) (time.Duration, error) {
+	p95, err := serverTimingP95(server, headers, op, args, count)
+	if err != nil {
+		return p95, err
+	}
+	if p95 > inboxReadBudgets[op] {
+		return p95, fmt.Errorf("%s server p95 %s exceeds %s across %d calls", op, p95, inboxReadBudgets[op], count)
+	}
+	return p95, nil
+}
+
+// serverTimingP95: the p95 of the operation's Server-Timing total over count calls.
+func serverTimingP95(server http.Handler, headers map[string]string, op string, args map[string]any, count int) (time.Duration, error) {
 	body := []byte("{}")
 	if len(args) > 0 {
 		var err error
@@ -166,11 +178,7 @@ func checkInboxReadBudget(server http.Handler, headers map[string]string, op str
 	slices.Sort(samples)
 	// ClickHouse quantileExact selects the element at floor(level * count)
 	// in the zero-based sorted array.
-	p95 := samples[95*count/100]
-	if p95 > inboxReadBudgets[op] {
-		return p95, fmt.Errorf("%s server p95 %s exceeds %s across %d calls", op, p95, inboxReadBudgets[op], count)
-	}
-	return p95, nil
+	return samples[95*count/100], nil
 }
 
 func TestInboxReadBudgetPercentileBoundary(t *testing.T) {
