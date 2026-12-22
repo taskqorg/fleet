@@ -11,8 +11,7 @@ import (
 // Requirement: SilentNativeTurns (1h stop) and RulesStuckExecutions (30m stuck rule) share fleet_run_activity,
 // keep identical clocks for old cases, count ACP thought deltas, exclude protocol.write/limit_reading/steer.result/resource.observation,
 // and an open action does not delay the 1-hour stop.
-func TestFleetRunActivitySharedStallRules(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkFleetRunActivitySharedStallRules(t *testing.T, e *testCoordEnv) {
 	now := time.Now().UTC()
 	old := now.Add(-2 * time.Hour)
 	recent := now.Add(-5 * time.Minute)
@@ -137,8 +136,7 @@ func TestFleetRunActivitySharedStallRules(t *testing.T) {
 }
 
 // Requirement: the activity read query uses the event_execution index.
-func TestExecutionActivityQueryUsesEventExecutionIndex(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkExecutionActivityQueryUsesEventExecutionIndex(t *testing.T, e *testCoordEnv) {
 	now := time.Now().UTC()
 	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, started_at, data)
 		VALUES ('target-exec', 'agent_run', 'running', 'confirmed', 'specq', $1, '{}')`, now)

@@ -42,8 +42,7 @@ func TestDesignVerifierReadinessBoundary(t *testing.T) {
 }
 
 // An upgrade seeds live state and removes only repeated provider observations from History.
-func TestDesignVerifierStateMigration(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkDesignVerifierStateMigration(t *testing.T, e *testCoordEnv) {
 	ms, err := migrations()
 	if err != nil {
 		t.Fatal(err)

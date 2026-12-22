@@ -4,8 +4,7 @@ import "testing"
 
 // A host job takes a slot once it runs; a script step handed to its host and queued there does not (work-allocation
 // B7). An agent run takes one while it prepares.
-func TestHostJobSlotsCountOnceRunning(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkHostJobSlotsCountOnceRunning(t *testing.T, e *testCoordEnv) {
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		for i, st := range []string{"preparing", "preparing", "running"} {
 			id := "job-" + string(rune('a'+i))

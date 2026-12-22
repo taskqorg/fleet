@@ -12,8 +12,7 @@ import (
 
 // The receipt queries execute under GLOBAL. Test the actual sqlc statements under the application role and RLS, on a
 // small copy of production's publishing audit rows with indexOnlyPlans.
-func TestPublishingReceiptAuditPlansUnderRLS(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkPublishingReceiptAuditPlansUnderRLS(t *testing.T, e *testCoordEnv) {
 	lifecycleSQL(t, e, `INSERT INTO audit_log(id,target,field,value,actor,project_id)
  SELECT 'receipt-plan-'||n,
   CASE WHEN n%4=0 THEN 'publishing:taskqorg/fleet' WHEN n%2=0 THEN 'publishing:TaskQOrg/Fleet' ELSE 'publishing:org/repo-'||(n%40) END,

@@ -267,8 +267,7 @@ func second(_ any, status int) int { return status }
 
 // Requirement: the activity sample counts the coordinator role's sessions and, per fixed matcher, the active queries
 // and the oldest one's age, without query text. Risk: a slow query cannot be proven or disproven without a monitor role.
-func TestHostReadDBActivity(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkHostReadDBActivity(t *testing.T, e *testCoordEnv) {
 	var out contract.HostReadReply
 	e.opInto(t, "host_read", doc{"recipe": "db-activity"}, e.ownerHeaders(), &out)
 	if out.State != "ok" || out.Activity == nil || out.Journal != nil || len(out.Activity.Matchers) != 1 ||

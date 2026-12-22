@@ -40,8 +40,7 @@ func TestClassifyInventory(t *testing.T) {
 
 // Inventory picks the last run per (host, workspace) from a slim read of the session's runs and reads only those runs
 // whole (A11): the reporting host's runs only, newest first, limited to the workspaces it still holds when given.
-func TestInventoryLastRuns(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkInventoryLastRuns(t *testing.T, e *testCoordEnv) {
 	const a, b = "last-runs-a", "last-runs-b"
 	e.registerHost(t, a)
 	e.registerHost(t, b)

@@ -14,8 +14,7 @@ import (
 	"fleet/coordinator/db"
 )
 
-func TestWorkReceiptCommitsProcessCloseAtomically(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkWorkReceiptCommitsProcessCloseAtomically(t *testing.T, e *testCoordEnv) {
 	const host = "windows"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,host_id)
@@ -58,16 +57,15 @@ func TestWorkReceiptCommitsProcessCloseAtomically(t *testing.T) {
 
 // These standalone jobs settle independently of shared writes. A replay under
 // the same contention must leave the first terminal transition intact.
-func TestStandaloneJobTerminalReceiptUnderSharedLocks(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	const host = "windows"
+func checkStandaloneJobTerminalReceiptUnderSharedLocks(t *testing.T, e *testCoordEnv) {
+	const host = "receipts-shared"
 	secret := e.registerHost(t, host)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,data) VALUES
-		('verify-job','host_job','running','windows','{"actor":"program-worker"}'),
-		('status-job','host_job','running','windows','{"actor":"program-worker"}');
+		('verify-job','host_job','running','receipts-shared','{"actor":"program-worker"}'),
+		('status-job','host_job','running','receipts-shared','{"actor":"program-worker"}');
 		INSERT INTO command(id,execution_id,host_id,kind,status,payload) VALUES
-		('verify-command','verify-job','windows','artifact-verify','started','{}'),
-		('status-command','status-job','windows','account-inspect','started','{"payload":{"mode":"status"}}')`)
+		('verify-command','verify-job','receipts-shared','artifact-verify','started','{}'),
+		('status-command','status-job','receipts-shared','account-inspect','started','{"payload":{"mode":"status"}}')`)
 
 	blocker, err := e.ownerStore.pool.Begin(e.ctx)
 	if err != nil {
@@ -115,15 +113,14 @@ func TestStandaloneJobTerminalReceiptUnderSharedLocks(t *testing.T) {
 	}
 }
 
-func TestDispatchWakeBurstDuringTerminalReceipt(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	const host, run = "windows", "finishing-run"
+func checkDispatchWakeBurstDuringTerminalReceipt(t *testing.T, e *testCoordEnv) {
+	const host, run = "receipts-burst", "finishing-run"
 	secret := e.registerHost(t, host)
 	lifecycleSQL(t, e, `INSERT INTO session(id) VALUES ('finishing-session');
 		INSERT INTO execution(id,kind,state,host_id,session_id)
-		VALUES ('finishing-run','agent_run','running','windows','finishing-session');
+		VALUES ('finishing-run','agent_run','running','receipts-burst','finishing-session');
 		INSERT INTO command(id,execution_id,host_id,kind,status)
-		VALUES ('finishing-start','finishing-run','windows','start','started')`)
+		VALUES ('finishing-start','finishing-run','receipts-burst','start','started')`)
 	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
 		SELECT 'wake-'||i,'Wake '||i,'desiign','queued',$1,$1 FROM generate_series(1,3) i`, testOwnerEmail)
 
@@ -194,9 +191,8 @@ func TestDispatchWakeBurstDuringTerminalReceipt(t *testing.T) {
 // A receipt plans its locks before its transaction. When what decided the plan changed meanwhile (the session's creator,
 // the run's session or pipeline, an account-status command's mode), the receipt changes nothing and answers a retryable
 // 503, and a fresh receipt plans again.
-func TestReceiptRejectsStaleLockPlan(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	const host = "windows"
+func checkReceiptRejectsStaleLockPlan(t *testing.T, e *testCoordEnv) {
+	const host = "receipts-stale"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	for _, tc := range []struct {
 		name   string
@@ -210,9 +206,9 @@ func TestReceiptRejectsStaleLockPlan(t *testing.T) {
 			lifecycleSQL(t, e, `INSERT INTO session(id) VALUES ('old-parent'), ('new-parent') ON CONFLICT DO NOTHING;
 				INSERT INTO session(id,created_by_session_id) VALUES ('receipt-session','old-parent')
 				ON CONFLICT (id) DO UPDATE SET created_by_session_id='old-parent';
-				INSERT INTO execution(id,kind,state,host_id,session_id) VALUES ('receipt-run','agent_run','running','windows','receipt-session')
+				INSERT INTO execution(id,kind,state,host_id,session_id) VALUES ('receipt-run','agent_run','running','receipts-stale','receipt-session')
 				ON CONFLICT (id) DO UPDATE SET state='running',session_id='receipt-session',data='{}';
-				INSERT INTO command(id,execution_id,host_id,kind,status) VALUES ('receipt-start','receipt-run','windows','start','started')
+				INSERT INTO command(id,execution_id,host_id,kind,status) VALUES ('receipt-start','receipt-run','receipts-stale','start','started')
 				ON CONFLICT (id) DO UPDATE SET status='started'`)
 			b := contract.Receipt{HostId: host, ExecutionId: "receipt-run", CommandId: "receipt-start", Status: contract.ReceiptStatusCompleted}
 			q := &Request{app: e.app, host: &authHost{HostID: host}, r: httptest.NewRequest(http.MethodPost, contract.RouteReceipts.Path, nil).WithContext(e.ctx)}
@@ -244,16 +240,16 @@ func TestReceiptRejectsStaleLockPlan(t *testing.T) {
 	// An account-status receipt's plan depends on its command's mode: a changed mode is a stale plan too.
 	t.Run("command mode", func(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,data)
-			VALUES ('status-job','host_job','running','windows','{"actor":"program-worker"}');
+			VALUES ('mode-job','host_job','running','receipts-stale','{"actor":"program-worker"}');
 			INSERT INTO command(id,execution_id,host_id,kind,status,payload)
-			VALUES ('inspect','status-job','windows','account-inspect','started','{"payload":{"mode":"status"}}')`)
-		b := contract.Receipt{HostId: "windows", ExecutionId: "status-job", CommandId: "inspect", Status: contract.ReceiptStatusFailed}
+			VALUES ('mode-inspect','mode-job','receipts-stale','account-inspect','started','{"payload":{"mode":"status"}}')`)
+		b := contract.Receipt{HostId: "receipts-stale", ExecutionId: "mode-job", CommandId: "mode-inspect", Status: contract.ReceiptStatusFailed}
 		q := &Request{app: e.app, host: &authHost{HostID: b.HostId}, r: httptest.NewRequest(http.MethodPost, contract.RouteReceipts.Path, nil).WithContext(e.ctx)}
 		locks, err := hostReceiptLocks(q, &b)
-		if err != nil || len(locks) != 1 || locks[0] != "execution:status-job" {
+		if err != nil || len(locks) != 1 || locks[0] != "execution:mode-job" {
 			t.Fatalf("status lock plan: %v, %v", locks, err)
 		}
-		lifecycleSQL(t, e, `UPDATE command SET payload='{"payload":{"mode":"limits"}}' WHERE id='inspect'`)
+		lifecycleSQL(t, e, `UPDATE command SET payload='{"payload":{"mode":"limits"}}' WHERE id='mode-inspect'`)
 		err = e.appStore.Write(e.ctx, q, locks, func(q *Request) error {
 			_, _, err := e.app.statusReceiptIn(q, &b, locks)
 			return err
@@ -267,4 +263,20 @@ func TestReceiptRejectsStaleLockPlan(t *testing.T) {
 			t.Fatalf("quota probe lock plan: %v, %v", locks, err)
 		}
 	})
+}
+
+// Host receipts under locks share one database: each check seeds executions and commands of its own ids.
+func TestHostReceiptsUnderLocks(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, c := range []struct {
+		name  string
+		check func(*testing.T, *testCoordEnv)
+	}{
+		{"process close commits with the receipt", checkWorkReceiptCommitsProcessCloseAtomically},
+		{"standalone job receipt under shared locks", checkStandaloneJobTerminalReceiptUnderSharedLocks},
+		{"stale lock plan", checkReceiptRejectsStaleLockPlan},
+		{"dispatch while a terminal receipt waits", checkDispatchWakeBurstDuringTerminalReceipt},
+	} {
+		t.Run(c.name, func(t *testing.T) { c.check(t, e) })
+	}
 }

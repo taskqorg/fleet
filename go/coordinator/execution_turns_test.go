@@ -12,8 +12,7 @@ import (
 // Risk: the narrow read (ExecutionTurnsOfSession) used under DISPATCH disagrees with the record: a run that never
 // started or a host command counts as the last host, a turn is listed under the wrong project or harness, and a run
 // resumes a native session on a host that does not hold it.
-func TestExecutionTurnsMatchWholeRecords(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkExecutionTurnsMatchWholeRecords(t *testing.T, e *testCoordEnv) {
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
@@ -78,5 +77,26 @@ func TestExecutionTurnsMatchWholeRecords(t *testing.T) {
 	}
 	if rows[0].Harness != "claude" || rows[0].EffectiveAccountID != "acc-1" || rows[1].DispatchProjectID != "dam" || rows[2].Started || rows[3].Actor != "program-worker" {
 		t.Fatalf("narrow rows: %+v", rows)
+	}
+}
+
+// The narrow reads, SQL functions, plans and the one migration of the execution and host family share one database:
+// each check seeds rows of its own ids and reads only those.
+func TestExecutionAndHostReadQueries(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, c := range []struct {
+		name  string
+		check func(*testing.T, *testCoordEnv)
+	}{
+		{"activity read uses the event_execution index", checkExecutionActivityQueryUsesEventExecutionIndex},
+		{"stall rules share fleet_run_activity", checkFleetRunActivitySharedStallRules},
+		{"narrow turns match whole records", checkExecutionTurnsMatchWholeRecords},
+		{"inventory last runs", checkInventoryLastRuns},
+		{"execution_offline_reclaimable", checkOfflineReclaimableRunStates},
+		{"host job slots", checkHostJobSlotsCountOnceRunning},
+		{"host_read db-activity", checkHostReadDBActivity},
+		{"design verifier state migration", checkDesignVerifierStateMigration},
+	} {
+		t.Run(c.name, func(t *testing.T) { c.check(t, e) })
 	}
 }

@@ -39,9 +39,11 @@ WHERE cardinality($1::text[])=0 OR EXISTS (
 );`
 
 // Publishing history in production's proportions (a tenth of its 17k audit rows and 600 acceptance executions), as a
-// questions_list of every acceptance question reads it. The reply must equal the reference query's, and the plan reads
-// the history through its two publishing indexes. Clock budgets are production's alert, not this test's.
-func TestThreadPublishingResultsAtProductionSize(t *testing.T) {
+// questions_list of every acceptance question reads it. ThreadPublishingResults must equal the reference query's reply
+// and read the history through its two publishing indexes. Then the whole questions_list operation over that history:
+// the question read, acceptance contexts, answer receipts and encoding, under RLS, with no statement once per listed
+// question. Clock budgets are production's alert, not this test's.
+func TestPublishingResultsAndQuestionsListPlans(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state)
 		SELECT 'pr-exec-' || i, (ARRAY['hello-world','specq','hello-world'])[1 + i % 3], 'agent_run', 'succeeded'
@@ -147,26 +149,6 @@ func TestThreadPublishingResultsAtProductionSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-// The whole questions_list operation: the question read, acceptance contexts for the acceptance questions, answer
-// receipts and encoding, under RLS on the same history in production's proportions (a tenth of its size).
-func TestQuestionsListAtProductionSize(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state)
-		SELECT 'pr-exec-' || i, (ARRAY['hello-world','specq','hello-world'])[1 + i % 3], 'agent_run', 'succeeded'
-		FROM generate_series(1, 210) i`)
-	lifecycleSQL(t, e, `INSERT INTO audit_log (id, target, field, value, actor, project_id)
-		SELECT 'pr-audit-' || i, 'publishing:o/r' || (i % 20), 'status',
-		 jsonb_build_object('provider','github','host','github.com','repo','o/r' || (i % 20),'number', 1 + i % 20,
-		  'sourceExecutionId','pr-exec-' || (1 + (i % 210)), 'state','open'),
-		 'invented', (ARRAY['hello-world','specq','hello-world'])[1 + (1 + (i % 210)) % 3]
-		FROM generate_series(1, 1700) i`)
-	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, kind, state, text, asked_by, addressed_to, execution_id, data, options)
-		SELECT 'pr-acc-' || i, (ARRAY['hello-world','specq','hello-world'])[1 + i % 3], 'acceptance',
-		 (CASE WHEN i % 2 = 0 THEN 'answered' ELSE 'withdrawn' END)::question_state,
-		 'Invented', 'fleet', 'owner@trial.test', 'pr-exec-' || i, '{}', '["Accept","Rework"]'
-		FROM generate_series(1, 60) i`)
 	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, kind, state, text, asked_by, addressed_to, data, options)
 		SELECT 'pr-plain-' || i, 'hello-world', 'operator_decision', (CASE WHEN i <= 160 THEN 'answered' ELSE 'withdrawn' END)::question_state,
 		 'Invented', 'fleet', 'owner@trial.test', '{}', '["Yes"]'
@@ -260,6 +242,9 @@ func TestQuestionsListAtProductionSize(t *testing.T) {
 	if publishing != 1 {
 		t.Fatalf("explained %d publishing result reads, want one for the whole list", publishing)
 	}
+	// The receipt reads of the same audit table, after the reads above, which they would change.
+	t.Run("receipt audit plans under RLS", func(t *testing.T) { checkPublishingReceiptAuditPlansUnderRLS(t, e) })
+	t.Run("questions_list per-question reads at production shape", func(t *testing.T) { checkQuestionsListReadsAtProductionShape(t, e) })
 }
 
 // questions_list over the production shape behind its per-question reads (P-4078 after #2434, 504 at 21 s), in a smaller
@@ -267,8 +252,7 @@ func TestQuestionsListAtProductionSize(t *testing.T) {
 // tasks), and 1.9k answered questions with reply wakes, messages and queued messages. In production the acceptance read took 16 s and
 // the answer receipts 46 s under RLS: an expression of the question row in a join condition is not leakproof, and the
 // artifact condition matched every stored task-less artifact, so each scanned its table once per question.
-func TestQuestionsListReadsAtProductionShape(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkQuestionsListReadsAtProductionShape(t *testing.T, e *testCoordEnv) {
 	projects := `(ARRAY['hello-world','specq','hello-world'])[1 + i % 3]`
 	lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state)
 		SELECT 'ps-task-' || i, `+projects+`, 'Invented', 'completed' FROM generate_series(1, 60) i`)
@@ -313,8 +297,12 @@ func TestQuestionsListReadsAtProductionShape(t *testing.T) {
 
 	var all contract.QuestionsListReply
 	e.opInto(t, "questions_list", map[string]any{}, e.ownerHeaders(), &all)
-	summaries, delivered := 0, 0
+	listed, summaries, delivered := 0, 0, 0
 	for _, q := range all.Questions {
+		if !strings.HasPrefix(q.Id, "ps-") {
+			continue // seeded by the checks before this one
+		}
+		listed++
 		if q.Acceptance != nil && deref(q.Acceptance.Summary) == "Invented summary" {
 			summaries++
 		}
@@ -322,8 +310,8 @@ func TestQuestionsListReadsAtProductionShape(t *testing.T) {
 			delivered++
 		}
 	}
-	if len(all.Questions) != 460 || summaries == 0 || delivered == 0 {
-		t.Fatalf("seeded reads are not exercised: %d questions, %d summaries, %d receipts", len(all.Questions), summaries, delivered)
+	if listed != 460 || summaries == 0 || delivered == 0 {
+		t.Fatalf("seeded reads are not exercised: %d questions, %d summaries, %d receipts", listed, summaries, delivered)
 	}
 	// The plans as the app runs them, under RLS: every per-question read goes through an index.
 	explained := explainIndexed(t, e, "questions_list")

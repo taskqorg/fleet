@@ -33,8 +33,7 @@ func seedPlacedRunOnHost(t *testing.T, e *testCoordEnv, host string, handedOut b
 	return taskID, sid, run
 }
 
-func TestExecutionHandoffExpiryHonorsConcurrentHostHandout(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkExecutionHandoffExpiryHonorsConcurrentHostHandout(t *testing.T, e *testCoordEnv) {
 	sinceDeploy(t)
 	now := time.Now().UTC()
 	_, _, run, _ := seedPlacedRun(t, e, false, now.Add(-20*time.Minute))
@@ -72,8 +71,7 @@ func TestExecutionHandoffExpiryHonorsConcurrentHostHandout(t *testing.T) {
 	}
 }
 
-func TestExecutionHandoffExpiryRereadsConcurrentBlocker(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkExecutionHandoffExpiryRereadsConcurrentBlocker(t *testing.T, e *testCoordEnv) {
 	sinceDeploy(t)
 	now := time.Now().UTC()
 	task, sid, run, _ := seedPlacedRun(t, e, false, now.Add(-20*time.Minute))
@@ -158,4 +156,11 @@ func TestTelegramStallSummaryKeepsCause(t *testing.T) {
 			t.Errorf("%s summary = %q", lang, got)
 		}
 	}
+}
+
+// The handoff expiry rereads what a concurrent host poll committed. Both checks share one database.
+func TestExecutionHandoffExpiryUnderConcurrentPoll(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Run("a concurrent handout keeps the start", func(t *testing.T) { checkExecutionHandoffExpiryHonorsConcurrentHostHandout(t, e) })
+	t.Run("a concurrent blocker reaches the stall", func(t *testing.T) { checkExecutionHandoffExpiryRereadsConcurrentBlocker(t, e) })
 }

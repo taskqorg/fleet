@@ -5,8 +5,7 @@ import (
 )
 
 // One definition of an offline-reclaimable run serves reclaim, stop and Live (execution_offline_reclaimable).
-func TestOfflineReclaimableRunStates(t *testing.T) {
-	e := openTestCoordinator(t, false)
+func checkOfflineReclaimableRunStates(t *testing.T, e *testCoordEnv) {
 	const host = "owner-mac"
 	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now()-interval '11 minutes','{}')`, host)
 	for _, tc := range []struct {
