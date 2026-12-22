@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"regexp"
@@ -753,10 +754,21 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 
 // hostsRefusingStarts: the hosts that refuse every start now waiting for a host, with their refusals in words. A host
 // qualifies when each waiting run's recorded placement wait lists it among its host refusals (hostRefusalDetail); with
-// no waiting run, or a run without refusal detail, no host qualifies.
+// no waiting run, or a run without refusal detail, no host qualifies. A failed read is unknown, never "refuses", and
+// never fails hosts_list: it runs inside a savepoint so the rest of the read goes on.
 func hostsRefusingStarts(q *Request) (map[string]string, error) {
+	if err := exec(q, "SAVEPOINT host_refusals"); err != nil {
+		return nil, err
+	}
 	rows, err := q.db().HostStartRefusalWaits(q.ctx())
 	if err != nil {
+		if rerr := exec(q, "ROLLBACK TO SAVEPOINT host_refusals"); rerr != nil {
+			return nil, rerr
+		}
+		slog.Warn("hosts_list: start refusals unreadable", "err", err)
+		return nil, nil
+	}
+	if err := exec(q, "RELEASE SAVEPOINT host_refusals"); err != nil {
 		return nil, err
 	}
 	waits := make([]map[string]string, len(rows))

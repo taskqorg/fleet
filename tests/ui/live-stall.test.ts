@@ -53,9 +53,18 @@ test('a gated start is not a host refusal', () => {
   assert.deepEqual(groups[0].reasons, ['No host assigned · Waiting for permission to start']);
 });
 
-// The main reason (a quota reset time) is kept for each refused start beside the host refusals.
+// The main reason is kept for each refused start beside the host refusals.
 test('a refused start keeps its main reason beside the refusals', () => {
+  const main = 'No host assigned · Eligible hosts are overloaded';
+  const [group] = groupStalls([row('r', 'start_refused', 1, main + ' · Host refusals: mac: disk 12 GB free')]);
+  assert.deepEqual([group.cause.text, group.cause.tone, group.reasons, group.refusals], ['Starts refused', 'danger', [main], ['mac: disk 12 GB free']]);
+});
+
+// T-FLT-1233 review finding 1: full hosts or spent quota are a fleet at its limit. The start waits for capacity in the
+// attention tone with its main reason (the quota reset time), never "Starts refused" in danger (OR-56).
+test('a start waiting for capacity is amber, not a refusal', () => {
   const quota = 'Waiting for quota: claude resets at 14:00 UTC';
-  const [group] = groupStalls([row('q', 'start_refused', 1, quota + ' · Host refusals: mac: quota')]);
-  assert.deepEqual([group.cause.text, group.reasons, group.refusals], ['Starts refused', [quota], ['mac: quota']]);
+  const groups = groupStalls([row('q', 'start_capacity', 1, quota), row('f', 'start_capacity', 2, 'No host assigned · Eligible hosts are full')]);
+  assert.deepEqual(groups.map(g => [g.cause.text, g.cause.tone, g.rows.length, g.refusals.length]), [['Starts wait for a free slot', 'attention', 2, 0]]);
+  assert.deepEqual(groups[0].reasons, [quota, 'No host assigned · Eligible hosts are full']);
 });

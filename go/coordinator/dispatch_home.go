@@ -287,12 +287,25 @@ func staticRefusalExpired(cs []*candidate, createdAtMs, nowMs int64) bool {
 
 const hostRefusalSeparator = " · Host refusals: "
 
-// hostRefusalMap: each refusing host with its distinct refusals, sorted: the structured form of hostRefusalDetail's
-// appendix, recorded even when the summary already names every refusal.
+// capacityRefusal: a skip that is normal operation, not a host refusing work: the host is full or at its configured
+// limit, the account's quota or budget is spent, a share or a recovering route takes the turn, or an owner paused the
+// host or account. Such a host works as intended; hosts_list never marks it "refuses starts" (OR-56).
+func capacityRefusal(cause string) bool {
+	code, _ := ClassifyCauseString(cause)
+	switch code {
+	case RefusalHostConcurrency, RefusalSubscriptionLimit, RefusalBudgetReached, RefusalPlacementBalanceShares,
+		RefusalRouteShare, RefusalHostPaused, RefusalSubscriptionPaused:
+		return true
+	}
+	return false
+}
+
+// hostRefusalMap: each host that refused for a fault (capacityRefusal excluded) with its distinct refusals, sorted:
+// the structured form of hostRefusalDetail's appendix, recorded even when the summary already names every refusal.
 func hostRefusalMap(cs []*candidate) map[string]string {
 	byHost := map[string][]string{}
 	for _, c := range cs {
-		if c.Host != "" && c.Skipped != "" && !slices.Contains(byHost[c.Host], c.Skipped) {
+		if c.Host != "" && c.Skipped != "" && !capacityRefusal(c.Cause) && !slices.Contains(byHost[c.Host], c.Skipped) {
 			byHost[c.Host] = append(byHost[c.Host], c.Skipped)
 		}
 	}

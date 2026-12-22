@@ -24,6 +24,7 @@ const WORDS: Record<string, string> = {
   start_refused: 'Starts refused',
   start_permission: 'Starts wait for permission',
   start_access: 'Starts wait for access',
+  start_capacity: 'Starts wait for a free slot',
   start_pending: 'Starts wait for a prerequisite',
   start_handout: 'Starts not taken by the host',
   host_offline: 'Host offline',
@@ -36,8 +37,9 @@ const WORDS: Record<string, string> = {
   review_replan: 'Replan awaits an owner decision, question not open',
 };
 
-/** Causes that wait on a person or a prerequisite rather than trouble: an overdue answer, a permission decision, a gate. */
-const WAITS = new Set(['question', 'start_permission', 'start_pending']);
+/** Causes that wait on a person, a prerequisite or capacity rather than trouble: an overdue answer, a permission decision,
+ * a gate, or full hosts and spent quota (a fleet working at its limit is healthy, OR-56). */
+const WAITS = new Set(['question', 'start_permission', 'start_pending', 'start_capacity']);
 
 // `cause` is missing on a row restored from a snapshot saved before the field existed.
 export const isStartStall = (stall: { cause?: string }) => !!stall.cause?.startsWith('start_');

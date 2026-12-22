@@ -551,10 +551,12 @@ export function Live(props: { wall: boolean }) {
     return () => cancelAnimationFrame(frame);
   });
   // A stalled task: a short row with its attempts and age; its cause is the heading above it (pages/live.md).
-  const stallRow = (stall: () => WorkStallRow, start: boolean) => {
+  const stallRow = (stall: () => WorkStallRow) => {
     const key = () => stall().code ?? stall().taskId;
     const task = () => taskById().get(stall().taskId);
-    return <LiveRow kind="task" state={start ? 'waiting' : taskWorkLife(task() ?? { state: 'waiting' })} stateLabel={start ? 'Start stalled' : undefined}
+    // Read per row and reactively: the row's own typed cause says whether its start stalled.
+    const start = () => isStartStall(stall());
+    return <LiveRow kind="task" state={start() ? 'waiting' : taskWorkLife(task() ?? { state: 'waiting' })} stateLabel={start() ? 'Start stalled' : undefined}
       code={stall().code ?? undefined} title={stall().title}
       workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))}
       stale={stale() || kept(liveTasks)} returnKey={!stall().code ? undefined : `/tasks/${encodeURIComponent(stall().code!)}`}
@@ -566,7 +568,6 @@ export function Live(props: { wall: boolean }) {
   /** One heading per cause: the existing list subheading in the cause's tone, the cause once with ×N (OR-58), its newest age,
    * the server's main reasons beside it, the per-host refusals in a disclosure, then one short row per task. */
   const stallGroup = (group: () => StallGroup) => {
-    const start = group().rows.every(isStartStall);
     const id = () => 'stall:' + group().cause.key;
     return <div class="stall-group" data-tone={group().cause.tone}>
       <h3 class="live-h stall-cause">
@@ -585,7 +586,7 @@ export function Live(props: { wall: boolean }) {
           <ul class="stall-refusals"><For each={group().refusals}>{line => <li>{line}</li>}</For></ul>
         </Disclosure>
       </Show>
-      <ul class="live-list"><For each={group().rows} keyed={r => r.taskId}>{row => stallRow(row, start)}</For></ul>
+      <ul class="live-list"><For each={group().rows} keyed={r => r.taskId}>{row => stallRow(row)}</For></ul>
     </div>;
   };
 

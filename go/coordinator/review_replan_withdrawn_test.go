@@ -223,16 +223,18 @@ func TestWorkStallsViewOmitsFinishedTasks(t *testing.T) {
 func TestWorkStallCause(t *testing.T) {
 	for _, c := range []struct {
 		kind, observation, host, wait, want string
-		placed                              bool
+		placed, capacity                    bool
 	}{
-		{"preparing", "preparing", "", "placement", "start_refused", true}, {"preparing", "preparing", "", "placement", "start_pending", false},
-		{"preparing", "preparing", "mac", "placement", "start_handout", true},
+		{"preparing", "preparing", "", "placement", "start_refused", true, false}, {"preparing", "preparing", "", "placement", "start_pending", false, false},
+		// Full hosts or spent quota are a fleet at its limit: a wait for capacity, never a refusal (OR-56).
+		{"preparing", "preparing", "", "placement", "start_capacity", true, true}, {"preparing", "preparing", "mac", "placement", "start_handout", true, true},
+		{"preparing", "preparing", "mac", "placement", "start_handout", true, false},
 		// A gate before placement is named for what it waits on, never a host refusal, even with an appended refusal text.
-		{"preparing", "preparing", "", "permission", "start_permission", true}, {"preparing", "preparing", "", "auth", "start_access", true},
-		{"waiting", "waiting", "mac", "", "run_waiting", false}, {"host_offline", "host_offline", "mac", "", "host_offline", false},
-		{"idle", "", "", "", "idle", false}, {"delivery_proof", "", "", "", "delivery_proof", false}, {"made_up", "", "", "", "other", false},
+		{"preparing", "preparing", "", "permission", "start_permission", true, true}, {"preparing", "preparing", "", "auth", "start_access", true, false},
+		{"waiting", "waiting", "mac", "", "run_waiting", false, false}, {"host_offline", "host_offline", "mac", "", "host_offline", false, false},
+		{"idle", "", "", "", "idle", false, false}, {"delivery_proof", "", "", "", "delivery_proof", false, false}, {"made_up", "", "", "", "other", false, false},
 	} {
-		if got := workStallCause(c.kind, c.observation, c.host, c.wait, c.placed); got != c.want {
+		if got := workStallCause(c.kind, c.observation, c.host, c.wait, c.placed, c.capacity); got != c.want {
 			t.Errorf("%+v: got %s", c, got)
 		}
 	}
@@ -253,9 +255,60 @@ func TestRefusingHosts(t *testing.T) {
 		t.Fatalf("no waiting start, no refusing host: %v", got)
 	}
 	// The sole eligible host refusing the only start is recorded even when the summary names it (no appendix).
-	one := hostRefusalMap([]*candidate{{Host: "mac", Skipped: "mac is at concurrency limit (8/8 active)"}})
+	one := hostRefusalMap([]*candidate{{Host: "mac", Skipped: "mac is overloaded: disk 12 GB free", Cause: "host:mac:overloaded"}})
 	if got := refusingHosts([]map[string]string{one}); got["mac"] == "" {
 		t.Fatalf("summary-only refusal lost: %v", got)
+	}
+}
+
+// A host that is full, at its limit, out of quota or budget, or paused works as intended: placement skips it, but it
+// never refuses starts (T-FLT-1233 review: a saturated fleet read red "Refuses starts"). Only host faults are recorded.
+func TestHostRefusalMapSkipsCapacity(t *testing.T) {
+	got := hostRefusalMap([]*candidate{
+		{Host: "mac", Skipped: "mac is at concurrency limit (8/8 active)", Cause: "host:mac:concurrency"},
+		{Host: "pds", Skipped: "Subscription fleet-primary quota: resets 15:10", Cause: "subscription:s1:limit"},
+		{Host: "pds", Skipped: "Budget reached", Cause: "budget:b1:reached"},
+		{Host: "win", Skipped: "win is Paused", Cause: "host:win:paused"},
+		{Host: "lin", Skipped: "lin is overloaded: disk 12 GB free", Cause: "host:lin:overloaded"},
+		{Host: "lin", Skipped: "lin is at concurrency limit (4/4 active)", Cause: "host:lin:concurrency"},
+	})
+	if len(got) != 1 || got["lin"] != "lin is overloaded: disk 12 GB free" {
+		t.Fatalf("only the host fault is a refusal, without its capacity skip: %v", got)
+	}
+	if got := hostRefusalMap([]*candidate{{Host: "mac", Skipped: "mac is at concurrency limit (8/8 active)", Cause: "host:mac:concurrency"}}); got != nil {
+		t.Fatalf("a full host records no refusal: %v", got)
+	}
+}
+
+// hosts_list: a polling host that is full while a start waits stays without "refuses starts"; a host that refused the
+// same start for low disk has it (T-FLT-1233 review finding 1).
+func TestHostsListFullHostDoesNotRefuseStarts(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	now := time.Now().UTC()
+	for _, id := range []string{"full-host", "disk-host"} {
+		lifecycleSQL(t, e, `INSERT INTO host (id, host_id, state, payload, updated_at) VALUES ($1, $1, 'active', '{}', $2)`, id, now)
+		lifecycleSQL(t, e, `INSERT INTO host_observation (id, last_seen_at, payload) VALUES ($1, $2, '{"platform":"linux"}')`, id, now)
+	}
+	refused := hostRefusalMap([]*candidate{
+		{Host: "full-host", Skipped: "full-host is at concurrency limit (8/8 active)", Cause: "host:full-host:concurrency"},
+		{Host: "disk-host", Skipped: "disk-host is overloaded: disk 12 GB free", Cause: "host:disk-host:overloaded"},
+	})
+	lifecycleSQL(t, e, `INSERT INTO task(id, title, state) VALUES ('full-wait', 'full-wait', 'in_progress')`)
+	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, task_id, wait_reason, data)
+		VALUES ('full-wait-run', 'agent_run', 'preparing', 'full-wait', 'placement', jsonb_build_object('dispatchHostRefusals', $1::jsonb))`, jsonBytes(refused))
+	var reply contract.HostsListReply
+	e.opInto(t, "hosts_list", map[string]any{}, h, &reply)
+	refuses := map[string]bool{}
+	for _, host := range reply.Hosts {
+		for _, p := range host.Problems {
+			if p.Kind == "refuses_starts" {
+				refuses[host.Id] = true
+			}
+		}
+	}
+	if refuses["full-host"] || !refuses["disk-host"] {
+		t.Fatalf("a full host never refuses starts, a low-disk host does: %v", refuses)
 	}
 }
 
@@ -267,7 +320,10 @@ func TestWorkStallsViewStartCauses(t *testing.T) {
 	h := e.ownerHeaders()
 	since := nowMs() - time.Hour.Milliseconds()
 	cases := []struct{ id, wait, data, want string }{
-		{"cause-summary", "placement", `{"waitDetail":"mac is at concurrency limit (8/8 active)","dispatchHostRefusals":{"mac":"mac is at concurrency limit (8/8 active)"}}`, "start_refused"},
+		{"cause-summary", "placement", `{"waitDetail":"mac is overloaded: disk 12 GB free","dispatchHostRefusals":{"mac":"mac is overloaded: disk 12 GB free"}}`, "start_refused"},
+		// Full hosts and spent quota: the fleet works at its limit, the start waits for capacity (OR-56).
+		{"cause-full", "placement", `{"waitDetail":"Eligible hosts are full","dispatchPlacementWait":{"code":"host_concurrency","detail":"Eligible hosts are full"}}`, "start_capacity"},
+		{"cause-quota", "placement", `{"waitDetail":"Waiting for quota availability","dispatchQuotaWait":{"harness":"claude","resetAt":4102444800000,"detail":"Waiting for quota availability"}}`, "start_capacity"},
 		{"cause-permission", "permission", `{"waitDetail":"Waiting for forge merge permission check on mac"}`, "start_permission"},
 		{"cause-gated", "placement", `{"waitDetail":"Waiting for a coordinator that can prepare checkout origin verification"}`, "start_pending"},
 	}
