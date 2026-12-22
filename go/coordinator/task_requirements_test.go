@@ -124,10 +124,12 @@ func TestRequirementClosureRows(t *testing.T) {
 					t.Fatalf("waived row: %+v", r)
 				}
 			}},
-		{name: "settled and waived rows never change", rows: with(1, func(r *contract.TaskRequirement) {
-			r.Disposition, r.Assignee, r.Readback = reqWaived, nil, nil
-		}), c: requirementClosure{Trigger: "transfer", Successor: &successor, Settle: map[string][]contract.TaskRequirementEvidence{b: {proof}}},
-			want: map[string]string{a: reqTransferred, b: reqWaived}},
+		{name: "settled and waived rows never change", rows: func() []contract.TaskRequirement {
+			rows := with(1, func(r *contract.TaskRequirement) { r.Disposition, r.Assignee, r.Readback = reqWaived, nil, nil })
+			rows[0].Disposition, rows[0].Assignee, rows[0].Readback = reqSatisfied, nil, nil
+			return rows
+		}(), c: requirementClosure{Trigger: "transfer", Successor: &successor, Settle: map[string][]contract.TaskRequirementEvidence{b: {proof}}},
+			want: map[string]string{a: reqSatisfied, b: reqWaived}, unchanged: true},
 		{name: "a transfer tracks the successor", rows: recorded, c: requirementClosure{Trigger: "transfer", Successor: &successor},
 			want: map[string]string{a: reqTransferred, b: reqTransferred},
 			check: func(t *testing.T, rows []contract.TaskRequirement) {

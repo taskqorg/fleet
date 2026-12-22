@@ -12,8 +12,8 @@ import (
 // Risk: finding the latest attempt for each open task scans unrelated agent runs.
 func TestWorkStallsViewProductionHistory(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	// PDS18 had about 134,000 executions, including 19,000 agent runs, at the incident. A tenth of that history, in the
-	// same proportions, gives the same plan shape (lookups by task and by session) in a fifth of the time.
+	// PDS18 had about 134,000 executions, including 19,000 agent runs, at the incident. A tenth of those executions (tasks
+	// and sessions as at the incident) gives the same plan shape (lookups by task and by session) in a fifth of the time.
 	lifecycleSQL(t, e, `
 		SET CONSTRAINTS ALL IMMEDIATE;
 		ALTER TABLE task DISABLE TRIGGER USER;
