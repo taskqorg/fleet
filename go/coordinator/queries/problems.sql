@@ -4,6 +4,10 @@
 -- name: ProblemOpenByCause :one
 SELECT id, misses, project_id FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE;
 
+-- name: ProblemCauseSeen :one
+-- Whether a Problem of this cause was ever opened, whatever became of it.
+SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1);
+
 -- name: ProblemRecentClosed :one
 -- The newest closed row of cause closed after since (after quiet_since for a quiet-watch close): a returning cause reopens it.
 SELECT id FROM problem WHERE cause = @cause AND state = 'closed'

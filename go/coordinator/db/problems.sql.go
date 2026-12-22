@@ -481,6 +481,18 @@ func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) 
 	return i, err
 }
 
+const problemCauseSeen = `-- name: ProblemCauseSeen :one
+SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1)
+`
+
+// Whether a Problem of this cause was ever opened, whatever became of it.
+func (q *Queries) ProblemCauseSeen(ctx context.Context, cause string) (bool, error) {
+	row := q.db.QueryRow(ctx, problemCauseSeen, cause)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const problemClearReaderWatchOwner = `-- name: ProblemClearReaderWatchOwner :exec
 UPDATE problem SET owner_bot_id = NULL, wake_reason = NULL
 WHERE id = $1 AND state = 'open' AND source = 'reader-watch'

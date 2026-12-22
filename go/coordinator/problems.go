@@ -1710,6 +1710,9 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	if p.Source == loginCoverageSource && answer == coverageWaitOption {
 		return snoozeLoginCoverage(q, p, d.CoverageResetAt)
 	}
+	if p.Source == ruleWatchSource && answer == ruleWatchAccept {
+		return problemsCloseIDsWithNote(q, []string{p.ID}, "cleared", "The owner accepted the change")
+	}
 	var phase *string
 	if p.Phase != "snoozed" {
 		phase = ptr("working")
