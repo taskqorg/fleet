@@ -264,6 +264,8 @@ func TestReplanDroppedReason(t *testing.T) {
 			want: droppedLineReason + " " + decision},
 		{name: "labelled drop names the label", stored: old, proposed: &narrowed, ownerDecision: label("expected-outcome"),
 			want: "The proposal identifies an owner decision: expected-outcome. " + droppedLineReason + " " + decision},
+		{name: "answered-decision on a dropped line asks", stored: old, proposed: &narrowed, ownerDecision: label("answered-decision"),
+			want: "The proposal identifies an owner decision: answered-decision. " + droppedLineReason + " " + decision},
 		{name: "answered-decision on a live check applies", stored: old, liveCheck: label("Verify public access"),
 			ownerDecision: label("answered-decision")},
 		{name: "false-premise on a live check applies", stored: old, liveCheck: label("Verify public access"),
