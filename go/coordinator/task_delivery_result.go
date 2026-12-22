@@ -2042,6 +2042,14 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 				return "delivery observation stale", time.Time{}, deliveredTaskDecision(q, t, e, "The delivery observation is stale; its current status is unknown. Inspect the current linked change before continuing.")
 			}
 		}
+		current, err := taskRecoveryDeliveryChange(q, t, proof, pr)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if current.replaces(pr) {
+			// The next delivery pass retains the new change. The delivery proof stall limit still bounds the wait.
+			return "delivery in progress", now.Add(time.Minute), problemClose(q, taskRecoveryCause(t.ID, "delivery"))
+		}
 		switch pr.Stage {
 		case "ambiguous", "closed", string(contract.DeliveryStagePrFailed), string(contract.DeliveryStageMqFailed):
 			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,

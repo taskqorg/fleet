@@ -50,6 +50,13 @@ func failedRecoveryDeliveryStage(stage contract.DeliveryStage) bool {
 	return stage == contract.DeliveryStagePrFailed || stage == contract.DeliveryStageMqFailed
 }
 
+// replaces: whether c is the task's newer change on the branch of the retained failed or closed one. A forge keeps one
+// open change per branch and target, so the retained change has ended and its proof says nothing about c.
+func (c selectedDeliveryChange) replaces(old deliveryMergedPR) bool {
+	return (old.Stage == "closed" || failedRecoveryDeliveryStage(contract.DeliveryStage(old.Stage))) &&
+		taskDeliveryPending(c.stage) && c.number > old.Number && c.branch == old.Branch && strings.EqualFold(c.repo, old.Repo)
+}
+
 func openRecoveryDeliveryStage(stage contract.DeliveryStage) bool {
 	switch stage {
 	case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi,
