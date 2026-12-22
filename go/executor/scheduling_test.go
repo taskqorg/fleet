@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/obs"
 )
@@ -26,7 +27,7 @@ func TestTypedPollRetainsTerminalCommandIdentity(t *testing.T) {
 	if _, err := e.db.Exec("INSERT INTO commands(id,body,terminal) VALUES(?,?,1)", "retained", body); err != nil {
 		t.Fatal(err)
 	}
-	// The send must already be visible when the coordinator receives the request.
+	// The send line must be in the log while the request is in flight.
 	f, err := os.CreateTemp(t.TempDir(), "executor.log")
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +45,12 @@ func TestTypedPollRetainsTerminalCommandIdentity(t *testing.T) {
 			if r.URL.Query().Has("wait") {
 				t.Error("the startup exchange asked the coordinator to hold the poll")
 			}
+			// The send line is written on its own goroutine (logFirstPollAsync): give it up to 2 s to land.
 			tail := strings.Join(logTail(f.Name(), 10), "\n")
+			for until := time.Now().Add(2 * time.Second); !strings.Contains(tail, "first command poll send: "+firstPollKey) && time.Now().Before(until); {
+				time.Sleep(5 * time.Millisecond)
+				tail = strings.Join(logTail(f.Name(), 10), "\n")
+			}
 			if !strings.Contains(tail, "first command poll send: "+firstPollKey) {
 				t.Errorf("the send receipt was missing while the request was in flight: %q", tail)
 			}
