@@ -95,14 +95,21 @@ func startTestPG(bin string) (string, error) {
 	return dir, nil
 }
 
+// parserWarm closes when TestMain's first parse has compiled the parser. Tests that parse wait for it: a first
+// compile racing another one is a data race inside wazero (internal/version).
+var parserWarm = make(chan struct{})
+
 // TestMain starts the shared cluster and compiles the SQL parser (a WebAssembly module, about a second) while the
 // other tests run; the tests that need them run in parallel at the end.
 func TestMain(m *testing.M) {
 	if bin := testPGBin(); bin != "" && os.Geteuid() != 0 {
 		go sharedPG.once.Do(func() { sharedPG.dir, sharedPG.err = startTestPG(bin) })
 	}
-	go func() { _, _ = writeStatement("select 1", nil) }()
+	go func() { _, _ = writeStatement("select 1", nil); close(parserWarm) }()
 	code := m.Run()
+	// Wait for a start still under way, so its cluster is stopped too. A panicking test exits before this line and
+	// leaves the cluster running, as a -timeout panic always did.
+	sharedPG.once.Do(func() {})
 	if sharedPG.dir != "" {
 		_, _ = testPGRun(testPGBin(), "pg_ctl", "-D", filepath.Join(sharedPG.dir, "d"), "-m", "immediate", "stop")
 		_ = os.RemoveAll(sharedPG.dir)
@@ -168,6 +175,7 @@ func testSSHForwarder(t *testing.T, key ssh.PublicKey, sock string) (addr, hostK
 // excluded table and a write are refused by the database, and every call carries its SQL as the audit detail.
 func TestAccessPostgresReadGrant(t *testing.T) {
 	t.Parallel() // after the serial tests, when TestMain has the cluster and the parser ready
+	<-parserWarm
 	sock, psql := testPGCluster(t)
 	psql("postgres", "DROP DATABASE IF EXISTS fleet WITH (FORCE)") // the cluster outlives one run under -count
 	psql("postgres", "CREATE DATABASE fleet")
@@ -277,9 +285,9 @@ func testPGWriteGateway(t *testing.T) (call func(tool, sql, actor string) *answe
 		CREATE TABLE app_users(id int PRIMARY KEY, email text, banned_until text, password_hash text);
 		INSERT INTO app_users VALUES (1, 'a@x', NULL, 'hash');
 		DO $r$ BEGIN CREATE ROLE fleet_app_abc123 LOGIN NOINHERIT BYPASSRLS PASSWORD 'pw0123456789abcdefghijkl';
-			EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $r$; -- the fixtures share the cluster
-		ALTER ROLE fleet_app_abc123 SET default_transaction_read_only = off;
-		ALTER ROLE fleet_app_abc123 SET standard_conforming_strings = off;
+			ALTER ROLE fleet_app_abc123 SET default_transaction_read_only = off;
+			ALTER ROLE fleet_app_abc123 SET standard_conforming_strings = off;
+			EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $r$; -- parallel fixtures share the role: one creates and sets it
 		REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 		GRANT USAGE ON SCHEMA public TO fleet_app_abc123;
 		GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO fleet_app_abc123;
@@ -323,6 +331,7 @@ func testPGWriteGateway(t *testing.T) (call func(tool, sql, actor string) *answe
 // statement, count and person as the call's audit detail; sql_query on the same grant stays read-only.
 func TestAccessPostgresWriteCommits(t *testing.T) {
 	t.Parallel() // after the serial tests, when TestMain has the cluster and the parser ready
+	<-parserWarm
 	call, _ := testPGWriteGateway(t)
 	a := call("sql_execute", "INSERT INTO events(name) VALUES ('concert') RETURNING id, actor, current_setting('fleet.actor'), current_setting('standard_conforming_strings')", "simon@x")
 	var out sqlReply
@@ -371,6 +380,7 @@ func TestAccessPostgresWriteCommits(t *testing.T) {
 // database; the role's privileges refuse the deny list's tables (no access, read only) and enforce the column grant.
 func TestAccessPostgresWriteRefusals(t *testing.T) {
 	t.Parallel() // after the serial tests, when TestMain has the cluster and the parser ready
+	<-parserWarm
 	call, psql := testPGWriteGateway(t)
 	for _, sql := range []string{
 		"CREATE TABLE x(id int)", "DROP TABLE events", "ALTER TABLE events ADD COLUMN y int", "TRUNCATE events",
@@ -415,6 +425,7 @@ func TestAccessPostgresWriteRefusals(t *testing.T) {
 // Requirement: the write guard reads literals, quoted identifiers, dollar quotes and comments as the database does.
 func TestWriteStatementGuard(t *testing.T) {
 	t.Parallel() // after the serial tests, when TestMain has the cluster and the parser ready
+	<-parserWarm
 	ok := []string{
 		"insert into t(a) values ('x')", "UPDATE t SET a = 1 WHERE b = 'select into'", "with x as (delete from t returning *) select * from x",
 		"DELETE FROM t WHERE a = $$set_config($$", "select e'it\\'s into' as v", "INSERT INTO t SELECT * FROM u", "select 1 -- set role\n",
