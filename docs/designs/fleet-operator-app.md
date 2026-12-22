@@ -31,7 +31,7 @@ Each goal is measured as described in §9. The numbers are targets that are repo
   * Hosts: health and workers.
 * **G2. Lists stay live without moving.**
   * A committed change reaches the screen within 1 s on a local or LAN connection. The `app.check.mjs` change-to-screen check measures this.
-  * The first visible row keeps its position when rows arrive. The `tests/ui/scroll.check.mjs` method applies, run against app routes.
+  * The first visible row keeps its position when rows arrive.
   * After each applied membership batch, an open list holds exactly the ids the server's filter returns.
 * **G3. Offline reopening shows the last data, honestly labelled.**
   * A reopened view shows its last-read data at once, with its age.

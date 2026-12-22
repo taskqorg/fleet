@@ -195,7 +195,7 @@ The register covers 248 stable scenario IDs reconciled across the November ledge
 
 - **Book evidence.** Each `#/` locator identifies a state in the private v67 reference. Angle-bracket parameters stand for private values. Fleet retains the exact locator by scenario ID. A fixture locator identifies a simulated state. A related fixture leaves the exact state or action open. “Rendered in v67” applies to the sampled state. “Uncovered” means the register has no qualifying v67 binding.
 - **Live evidence.** The read-only 1 December walk used managed Linux Chromium with a site-agent grant. The page badge and `/ui-release.json` identified dispatch release `1.261201.13` and later release `1.261201.14`. New observations name the release and what was seen. Fleet retains the exact dated and scoped historical evidence by scenario ID. The current state remains unknown where the row has no later observation. Redacted live routes show the path shape, with the observed instance retained in Fleet.
-- **Remaining proof.** Fixture frames, deployed route reads, actual interaction and authorization, mutation outcomes, and protected parity each require their own evidence.
+- **Remaining proof.** Fixture frames, deployed route reads, actual interaction and authorization, and mutation outcomes each require their own evidence.
 
 ### Shell, conversation entry and ordinary Questions
 

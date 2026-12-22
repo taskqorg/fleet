@@ -1,6 +1,6 @@
 # Formats
 
-One way to show each kind of value, everywhere ([OR-28](owner-rules.md)). The formatter is `packages/ui/src/format.ts` (OR-2); a page never formats a value itself. Checks: `tests/ui/layout.check.ts` (prose in mono, wrapped column headers) on the mockups and the built app.
+One way to show each kind of value, everywhere ([OR-28](owner-rules.md)). The formatter is `packages/ui/src/format.ts` (OR-2); a page never formats a value itself.
 
 ## Type
 
@@ -50,7 +50,7 @@ Copying one message or a selection writes two formats ([conversations](pages/con
 * `text/plain`, light markdown: one header line per message, `**alex · 11 Nov 14:03**` or `**codex gpt-6.1-sol low · 11 Nov 14:04**`, then the body unchanged; code blocks stay fenced. Times are in the reader's zone.
 * `text/html` with only `b`, `i`, `code`, `pre`, `a` and `br`, which Telegram, other chat apps, documents and editors keep.
 
-Code: `packages/ui/src/clip.ts`; export of a selection: `thread_export` with `tz`. Test: `tests/ui/clip.test.ts`.
+Code: `packages/ui/src/clip.ts`; export of a selection: `thread_export` with `tz`.
 
 ## What each screen answers
 

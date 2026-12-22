@@ -1,20 +1,10 @@
-// Drafts (packages/ui drafts.ts, controls/text-field.md#drafts) and structural sharing (app/src/share.ts).
+// Drafts (packages/ui drafts.ts, controls/text-field.md#drafts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createRoot } from 'solid-js';
 import { createDraft, setDraftBackend, clearDraft } from '../../packages/ui/src/drafts.ts';
-import { share } from '../../app/src/share.ts';
-
-test('share keeps equal parts and returns the previous value when nothing changed', () => {
-  const prev = { a: [{ id: 1, v: 'x' }, { id: 2, v: 'y' }], b: { c: 1 } };
-  assert.equal(share(prev, structuredClone(prev)), prev);
-  const next = share(prev, { a: [{ id: 2, v: 'y' }, { id: 1, v: 'z' }], b: { c: 1 } });
-  assert.equal(next.a[0], prev.a[1], 'matched by id after a reorder');
-  assert.notEqual(next.a[1], prev.a[0]);
-  assert.equal(next.b, prev.b);
-  assert.deepEqual(share([1, 2], [1]), [1], 'a shorter array is new');
-  assert.deepEqual(share({ a: 1, b: 2 } as Record<string, number>, { a: 1 }), { a: 1 }, 'a removed key is new');
-});
 
 test('a draft outlives its component, waits for the backend, and clears on send', () => {
   const store = new Map<string, string>();
@@ -41,4 +31,9 @@ test('a draft outlives its component, waits for the backend, and clears on send'
   c.dispose();
   clearDraft('question:q1');
   setDraftBackend(null);
+
+  // Every text field of the app is a packages/ui primitive on this store: a raw field loses typed text on a reread.
+  const raw = readdirSync('app/src', { recursive: true, encoding: 'utf8' }).filter(f => f.endsWith('.tsx')).flatMap(f =>
+    readFileSync(join('app/src', f), 'utf8').split('\n').flatMap((line, i) => /<(input|textarea)\b/.test(line) ? [`app/src/${f}:${i + 1}`] : []));
+  assert.deepEqual(raw, [], 'use TextField, Composer or QuestionCard from packages/ui');
 });

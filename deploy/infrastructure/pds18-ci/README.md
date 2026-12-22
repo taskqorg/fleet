@@ -107,4 +107,4 @@ Preparation installs packages, creates a service user, image/overlay/seed, manag
 
 ## Verification
 
-README edits: `git diff --check` and relative-link validation. Run `python3 deploy/infrastructure/pds18-ci/test_go_cache.py` for the cache eviction, guard and lock checks. Provisioning and guest probes require the dedicated host/guest and the runbook's capacity, admission and network readbacks; do not run them on a developer machine as bootstrap checks.
+README edits: `git diff --check` and relative-link validation. Provisioning and guest probes require the dedicated host/guest and the runbook's capacity, admission and network readbacks; do not run them on a developer machine as bootstrap checks.
