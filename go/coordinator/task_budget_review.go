@@ -41,6 +41,11 @@ func budgetReviewRequestShape(q *Request, executionID string) bool {
 		switch key {
 		case "projectId", "callerSessionId", "callerExecutionId", "requestId", "role", "reviewer",
 			"reviewHeadSha", "reviewBranch", "access", "branch", "text", "attachments":
+		case "taskId":
+			// Naming the caller's own task repeats what the caller binding already resolves.
+			if q.agentRunTask == "" || jsonPathString(q.body, "taskId") != q.agentRunTask {
+				return false
+			}
 		default:
 			return false
 		}
