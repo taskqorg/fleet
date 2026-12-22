@@ -1667,16 +1667,27 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 	if queue {
 		return nil
 	}
+	if parseErr != nil {
+		return errUnreadableMergeAnswer
+	}
+	pr.State, err = gitlabMergeAnswer(reply.Body, pr.Number)
+	return err
+}
+
+var errUnreadableMergeAnswer = errors.New("project-delivery-unconfirmed: GitLab's answer to the merge request is unreadable. Inspect exact-head status before retry")
+
+// gitlabMergeAnswer reads the state of the change from GitLab's 200 answer to a merge call. GitLab merges at once when
+// the pipeline has passed. It also answers 200 when it could not set auto-merge.
+func gitlabMergeAnswer(body io.Reader, number int64) (string, error) {
 	var answer gitlabMRView
-	if parseErr != nil || json.NewDecoder(reply.Body).Decode(&answer) != nil || answer.IID != pr.Number {
-		return errors.New("project-delivery-unconfirmed: GitLab's answer to the merge request is unreadable. Inspect exact-head status before retry")
+	if json.NewDecoder(body).Decode(&answer) != nil || answer.IID != number {
+		return "", errUnreadableMergeAnswer
 	}
-	// GitLab merges at once when the pipeline has passed. It also answers 200 when it could not set auto-merge.
-	pr.State = gitlabMRState(answer.State)
-	if pr.State != "MERGED" && !answer.MergeWhenPipelineSucceeds {
-		return errors.New("project-delivery-unconfirmed: GitLab neither merged nor set auto-merge. Inspect exact-head status before retry")
+	state := gitlabMRState(answer.State)
+	if state != "MERGED" && !answer.MergeWhenPipelineSucceeds {
+		return state, errors.New("project-delivery-unconfirmed: GitLab neither merged nor set auto-merge. Inspect exact-head status before retry")
 	}
-	return nil
+	return state, nil
 }
 
 func (a gitlabAdapter) cancelMergeRequest(ctx forgeContext, pr pubView) (bool, bool, error) {
