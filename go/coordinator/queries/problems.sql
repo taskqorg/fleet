@@ -181,7 +181,25 @@ UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::
      ), true)
    ELSE data
  END
-WHERE id = ANY(@ids::text[]) AND state = 'open' RETURNING id;
+-- A merge of the PostgreSQL test rule stays open while its question is (rule_watch.go).
+WHERE id = ANY(@ids::text[]) AND state = 'open'
+ AND NOT (source = 'rule-watch' AND EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open'))
+RETURNING id;
+
+-- name: RuleWatchPending :many
+-- The open questions about merged changes of the PostgreSQL test rule, with the merge and the time Fleet reverts it
+-- without an answer (0: never).
+SELECT q.id AS question_id, p.id AS problem_id, p.data, coalesce((q.data->>'revertAt')::bigint, 0)::bigint AS revert_at
+FROM problem p JOIN question q ON q.id = p.question_id
+WHERE p.source = 'rule-watch' AND p.state = 'open' AND q.state = 'open' ORDER BY p.seq;
+
+-- name: RuleWatchMerges :many
+-- The merges asked about, newest first. undoing: the question is open, was answered Revert, or was ended by Fleet itself
+-- (no answer in time, or the change left main).
+SELECT p.data, (CASE WHEN p.close_reason = 'tracked' THEN p.work ELSE '' END)::text AS revert_task,
+ coalesce(q.state = 'open' OR q.state = 'answered' AND q.answer = 'Revert'
+  OR q.state = 'withdrawn' AND q.data->'withdrawal'->>'actor' = 'fleet', false)::boolean AS undoing
+FROM problem p LEFT JOIN question q ON q.id = p.question_id WHERE p.source = 'rule-watch' ORDER BY p.seq DESC LIMIT 50;
 
 -- name: ProblemClearReaderWatchOwner :exec
 UPDATE problem SET owner_bot_id = NULL, wake_reason = NULL

@@ -60,11 +60,48 @@ func TestRuleWatchCard(t *testing.T) {
 	pr := ghPull{Number: 123456, URL: "https://github.com/taskqorg/fleet/pull/123456"}
 	c := ruleWatchChoice(pr, ruleWatchChanges(
 		map[string]string{ruleWatchTest: "package a\n\nvar designPGSeeds = 1\n", ruleWatchCI: "  go:\n    a: 1\n"},
-		map[string]string{ruleWatchList: "one_long_name_of_a_test_file_test.go\n", ruleWatchOwners[0]: "changed"}))
+		map[string]string{ruleWatchList: "one_long_name_of_a_test_file_test.go\n", ruleWatchOwners[0]: "changed"}), 1798000000000)
 	if err := validateProductChoiceDetails(nil, ciProject, c); err != nil {
 		t.Fatal(err)
 	}
 	if c.Options[0] != ruleWatchRevert || c.Recommendation.Option != ruleWatchRevert || !strings.Contains(*c.Decision, pr.URL) || strings.HasSuffix(*c.Decision, "…") {
 		t.Fatalf("%+v", c)
+	}
+	if !strings.Contains(*c.OnSilence, "2026 at") {
+		t.Fatalf("the card does not say when silence reverts the change: %s", *c.OnSilence)
+	}
+	never := ruleWatchChoice(pr, []string{"x"}, 0)
+	if err := validateProductChoiceDetails(nil, ciProject, never); err != nil || !strings.Contains(*never.OnSilence, "stays on main") {
+		t.Fatalf("%v %s", err, *never.OnSilence)
+	}
+}
+
+// TestRuleWatchUndone: when the change of a merge is gone from main, and which later merge only takes it back.
+func TestRuleWatchUndone(t *testing.T) {
+	const strict, loose, other = "  go:\n    a: 1\n", "  go:\n    a: 2\n", "  go:\n    a: 3\n"
+	before := map[string]string{ruleWatchList: "a_test.go\n", ruleWatchCI: strict}
+	after := map[string]string{ruleWatchList: "a_test.go\nb_test.go\n", ruleWatchCI: loose}
+	for name, c := range map[string]struct {
+		list, ci   string
+		gone, undo bool
+	}{
+		"still there":         {after[ruleWatchList], loose, false, false},
+		"entry left":          {after[ruleWatchList], strict, false, true},
+		"all back":            {before[ruleWatchList], strict, true, true},
+		"back, list shrunk":   {"", strict + "  app:\n    b: 1\n", true, true},
+		"another change":      {before[ruleWatchList], other, false, false},
+		"back with new entry": {after[ruleWatchList] + "c_test.go\n", strict, false, false},
+	} {
+		now := map[string]string{ruleWatchList: c.list, ruleWatchCI: c.ci}
+		if got := ruleWatchGone(before, after, now); got != c.gone {
+			t.Errorf("%s: gone %v", name, got)
+		}
+		if got := ruleWatchUndoes(before, after, after, now) && c.ci != loose; got != c.undo {
+			t.Errorf("%s: undo %v", name, got)
+		}
+	}
+	rules := map[string]string{ruleWatchRules: "| S12 | a |\n"}
+	if ruleWatchUndoes(before, after, rules, map[string]string{ruleWatchRules: "| S12 | b |\n"}) {
+		t.Error("a merge that changes another part takes nothing back")
 	}
 }
