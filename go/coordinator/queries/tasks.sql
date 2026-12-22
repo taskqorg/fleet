@@ -556,7 +556,8 @@ UPDATE task SET title=coalesce(sqlc.narg(title),title),expected_outcome=coalesce
    WHEN sqlc.narg(live_check)::text = '' THEN completion_requirements - 'liveCheck'
    ELSE jsonb_set(completion_requirements,'{liveCheck}',to_jsonb(sqlc.narg(live_check)::text))
  END,
- not_before=CASE WHEN sqlc.arg(set_not_before)::boolean THEN sqlc.narg(not_before)::timestamptz ELSE not_before END,updated_at=now()
+ not_before=CASE WHEN sqlc.arg(set_not_before)::boolean THEN sqlc.narg(not_before)::timestamptz ELSE not_before END,
+ repository_id=CASE WHEN sqlc.arg(set_repository)::boolean THEN sqlc.narg(repository_id)::text ELSE repository_id END,updated_at=now()
 WHERE id = @id;
 
 -- name: TaskRegisterLiveCheck :exec
@@ -643,12 +644,12 @@ ORDER BY created_at, seq LIMIT 1 FOR UPDATE;
 -- name: TaskInsert :exec
 -- A new task, queued, or with held paused before its first queue (fleet-pm-agent.md §4).
 INSERT INTO task(id,project_id,title,expected_outcome,completion_requirements,result_destination,created_by,created_by_execution_id,created_by_session_id,
- state,state_before_pause,pause_reason,held_by,held_by_name,hold_reason,directed_by,requested_by,priority,not_before)
+ state,state_before_pause,pause_reason,held_by,held_by_name,hold_reason,directed_by,requested_by,priority,not_before,repository_id)
 VALUES(@id,sqlc.narg(project_id),@title,sqlc.narg(expected_outcome),@completion_requirements,sqlc.narg(result_destination),sqlc.narg(created_by),
  sqlc.narg(created_by_execution_id),sqlc.narg(created_by_session_id),
  CASE WHEN @held::boolean THEN 'paused' ELSE 'queued' END::task_state,CASE WHEN @held::boolean THEN 'queued' END::task_state,
  CASE WHEN @held::boolean THEN 'held' END,CASE WHEN @held::boolean THEN sqlc.narg(held_by)::text END,
- CASE WHEN @held::boolean THEN sqlc.narg(held_by_name)::text END,CASE WHEN @held::boolean THEN sqlc.narg(hold_reason)::text END,sqlc.narg(directed_by),sqlc.narg(directed_by),@priority,sqlc.narg(not_before)::timestamptz);
+ CASE WHEN @held::boolean THEN sqlc.narg(held_by_name)::text END,CASE WHEN @held::boolean THEN sqlc.narg(hold_reason)::text END,sqlc.narg(directed_by),sqlc.narg(directed_by),@priority,sqlc.narg(not_before)::timestamptz,sqlc.narg(repository_id)::text);
 
 -- name: TaskDependencyAdd :execrows
 -- Rows changed: 0 when the blocks link already exists; a revision_of link on the pair becomes blocks.

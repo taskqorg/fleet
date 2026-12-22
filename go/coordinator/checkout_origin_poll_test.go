@@ -66,8 +66,8 @@ func TestCheckoutOriginPollRequiresCurrentCapability(t *testing.T) {
 	}
 }
 
-// An expanded coordinator may run after activation was rolled back. If an old command's project revision is stale,
-// it must retire that command without preparing a replacement that loses the checkout-origin requirement.
+// If an old marked command's project revision is stale, the coordinator retires it without preparing a replacement that
+// loses the checkout-origin requirement. A project without exactly one repository to verify waits for one.
 func TestCheckoutOriginRequeuePreservesVerification(t *testing.T) {
 	const host = "checkout-origin-requeue"
 	f := newHostFaultFixture(t, host)
@@ -95,7 +95,7 @@ func TestCheckoutOriginRequeuePreservesVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !marked || handedOut || started || state != "preparing" || currentHost != "" || oldStatus != "stopped" ||
-		!strings.HasPrefix(waitDetail, checkoutOriginPlacementWait) || commands != 1 {
+		!strings.Contains(waitDetail, checkoutOriginRepositoryWait) || commands != 1 {
 		t.Fatalf("marked start was not preserved while waiting: mark=%t handed=%t started=%t state=%q host=%q old=%q wait=%q commands=%d",
 			marked, handedOut, started, state, currentHost, oldStatus, waitDetail, commands)
 	}
@@ -135,7 +135,7 @@ func TestCheckoutOriginHostFaultRequeuesMarkedTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !marked || started || state != "preparing" || currentHost != "" ||
-		!strings.HasPrefix(waitDetail, checkoutOriginPlacementWait) || counted != 1 || pending != 0 || f.attempts(run) != 1 {
+		!strings.Contains(waitDetail, checkoutOriginRepositoryWait) || counted != 1 || pending != 0 || f.attempts(run) != 1 {
 		t.Fatalf("marked checkout fault lost its requirement: mark=%t started=%t state=%q host=%q wait=%q counted=%d pending=%d attempts=%d",
 			marked, started, state, currentHost, waitDetail, counted, pending, f.attempts(run))
 	}

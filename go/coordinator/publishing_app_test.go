@@ -28,9 +28,10 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	var project projectWriteResult
 	env.opInto(t, "project_create", doc{"requestId": "app-publishing-project", "id": "fleet", "content": doc{
 		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
-			"execution":   doc{"forge": true, "profiles": []string{"coding-worker"}},
-			"repos":       []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
-			"integration": doc{"mode": "pr", "autoMerge": true}},
+			"execution":    doc{"forge": true, "profiles": []string{"coding-worker"}},
+			"repos":        []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
+			"environments": []doc{{"hostId": host, "checkoutPath": "/srv/fleet"}},
+			"integration":  doc{"mode": "pr", "autoMerge": true}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented publishing fixture."}},
 	}}, env.ownerHeaders(), &project)
 	var task contract.TaskDetail

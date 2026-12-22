@@ -373,7 +373,7 @@ Fleet owns closure for linked issues. Task acceptance and the final YouTrack not
 
 Pass a `requestId` of up to 200 characters once per intended task. The same directing identity can retry the same body after a timeout, cut reply or 5xx. A replay reads the original task in the caller's current scope and returns `created: false`. Reusing the ID with a different body returns 409 with “Request identity conflict” and the original task code. A new task returns `created: true`. Omit the ID to create without retry protection.
 
-A rollback coordinator that cannot apply an explicit `repositoryId` refuses a new request before creating a task or contacting YouTrack. An exact retry with a committed receipt still returns the original task. Requests that omit the selection keep the normal default-repository behavior.
+An explicit `repositoryId` is checked before a task is created or YouTrack is contacted ([task repository](#task-repository)). An exact retry with a committed receipt still returns the original task.
 
 A `youtrackIssue` already linked to an open task the caller can see returns that task with `created: false`. If its task is closed or outside the caller's scope, the 409 names the task code.
 
@@ -426,6 +426,16 @@ Show review, merge and deployment as operations or stages alongside task state. 
 Projects define operations and transition conditions; shared state meanings do not change with the project or its providers.
 
 After execution failure, retain the error and follow project rules: continue automatically where safe and authorized, wait for a required decision, or mark the task failed when work ends without a result or a retained installation. A historical failed task can leave Failed only through the installed-delivery recovery control.
+
+### Task repository
+
+A task of a project with several repositories names the one its work is in with an optional `repositoryId` (an id from the project settings `repos`) on `task_create` or `task_update`; an empty `repositoryId` in `task_update` returns to the default. Omitted, the task uses the project's primary repository (the first in `repos`).
+
+- An unknown id is refused with 400 and the valid ids; a refused update leaves the selection unchanged. A project without repositories refuses any id.
+- One function (`dispatchRepoPin`) decides the repository of every dispatched session: its own pin (a closed change, a detached review bound to the repository its head was published to, or a writer's frozen binding), else the task's repository, else the primary repository of a project with several. An exact-head reviewer never takes the task's current selection. Placement, the start payload and the explicit working directory all read it; forge authorization reads a bound writer's frozen repository. A failure follow-up of a task keeps its repository.
+- A writer conversation freezes the task's repository when it opens (`taskWriterRepo`, [readiness and placement](execution-and-dispatch.md#readiness-and-placement)): continuation and forge authorization stay with it, and a later change of the task's repository applies to the task's next writer. Its starts carry only that repository and `verifyCheckoutOrigin`, so the executor refuses a checkout or retained worktree of another repository before the agent starts.
+- A named repository the project no longer has refuses the start with 409; Fleet never falls back to the primary one. An environment without `repo` stands for the primary repository only, so a task naming another repository is never placed on it, and an explicit working directory must be a checkout of the task's repository. `task_create` checks `repositoryId` even when `youtrackIssue` returns an existing task.
+- `task_get` returns `repository` (`id`, `slug`, `defaulted`, `resolved`; absent when the project has no repositories), and the task detail shows it as a read-only Repository row above the tabs ([tasks page](../design-system/pages/tasks.md)).
 
 ### Scheduled start
 

@@ -100,6 +100,7 @@ func TestDispatchTaskWaitsForWriteGrant(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
 	const member, project, host = "member@trial.test", "desiign", "permission-host"
+	addTestCheckout(t, e, project, host, "/srv/desiign") // a writer start verifies its origin against this checkout
 	var registered contract.HostWriteReply
 	e.opInto(t, "hosts_register", doc{"id": host, "holder": member}, e.ownerHeaders(), &registered)
 	headers := map[string]string{"Authorization": "Bearer " + deref(registered.Secret)}
@@ -107,7 +108,7 @@ func TestDispatchTaskWaitsForWriteGrant(t *testing.T) {
 		t.Helper()
 		if code, _ := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
 			HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), ProjectRoots: []string{project},
-			Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+			Capabilities: []string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityCheckoutOriginV1), "codex"},
 		}, headers); code != 200 {
 			t.Fatalf("poll: %d", code)
 		}

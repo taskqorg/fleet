@@ -75,7 +75,7 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 		t.Fatalf("linked replay during outage %+v", linked)
 	}
 
-	t.Run("repository selection on compatibility coordinator", func(t *testing.T) {
+	t.Run("unknown repository selection refused before YouTrack", func(t *testing.T) {
 		prior := doc{"projectId": project, "title": "Pinned task replay", "youtrackIssue": first.ID,
 			"requestId": "activated-pinned-task-replay", "repositoryId": "beta"}
 		canonical, err := canonicalText(jsonBytes(prior))
@@ -101,8 +101,9 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 		} {
 			code, body := e.callJSON(t, "POST", "/api/ops/task_create", request, memberHeaders)
 			message, _ := body["message"].(string)
-			if code != 409 || !strings.Contains(message, "repositoryId") {
-				t.Errorf("new selected-repository request returned %d %v", code, body)
+			// The project has no repositories: the id is refused with the reason before any task or provider call.
+			if code != 400 || !strings.Contains(message, "Unknown repository \"beta\"") {
+				t.Errorf("unknown selected-repository request returned %d %v", code, body)
 			}
 		}
 		for range 2 {
@@ -121,7 +122,7 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		if count != 0 {
-			t.Errorf("persisted %d tasks with silently ignored repository selections", count)
+			t.Errorf("persisted %d tasks with refused repository selections", count)
 		}
 	})
 

@@ -1447,12 +1447,12 @@ func (q *Queries) TaskIdleDecisions(ctx context.Context, taskID *string) ([]stri
 
 const taskInsert = `-- name: TaskInsert :exec
 INSERT INTO task(id,project_id,title,expected_outcome,completion_requirements,result_destination,created_by,created_by_execution_id,created_by_session_id,
- state,state_before_pause,pause_reason,held_by,held_by_name,hold_reason,directed_by,requested_by,priority,not_before)
+ state,state_before_pause,pause_reason,held_by,held_by_name,hold_reason,directed_by,requested_by,priority,not_before,repository_id)
 VALUES($1,$2,$3,$4,$5,$6,$7,
  $8,$9,
  CASE WHEN $10::boolean THEN 'paused' ELSE 'queued' END::task_state,CASE WHEN $10::boolean THEN 'queued' END::task_state,
  CASE WHEN $10::boolean THEN 'held' END,CASE WHEN $10::boolean THEN $11::text END,
- CASE WHEN $10::boolean THEN $12::text END,CASE WHEN $10::boolean THEN $13::text END,$14,$14,$15,$16::timestamptz)
+ CASE WHEN $10::boolean THEN $12::text END,CASE WHEN $10::boolean THEN $13::text END,$14,$14,$15,$16::timestamptz,$17::text)
 `
 
 type TaskInsertParams struct {
@@ -1472,6 +1472,7 @@ type TaskInsertParams struct {
 	DirectedBy             *string
 	Priority               string
 	NotBefore              pgtype.Timestamptz
+	RepositoryID           *string
 }
 
 // A new task, queued, or with held paused before its first queue (fleet-pm-agent.md §4).
@@ -1493,6 +1494,7 @@ func (q *Queries) TaskInsert(ctx context.Context, arg TaskInsertParams) error {
 		arg.DirectedBy,
 		arg.Priority,
 		arg.NotBefore,
+		arg.RepositoryID,
 	)
 	return err
 }
@@ -2723,8 +2725,9 @@ UPDATE task SET title=coalesce($1,title),expected_outcome=coalesce($2,expected_o
    WHEN $5::text = '' THEN completion_requirements - 'liveCheck'
    ELSE jsonb_set(completion_requirements,'{liveCheck}',to_jsonb($5::text))
  END,
- not_before=CASE WHEN $6::boolean THEN $7::timestamptz ELSE not_before END,updated_at=now()
-WHERE id = $8
+ not_before=CASE WHEN $6::boolean THEN $7::timestamptz ELSE not_before END,
+ repository_id=CASE WHEN $8::boolean THEN $9::text ELSE repository_id END,updated_at=now()
+WHERE id = $10
 `
 
 type TaskUpdateFieldsParams struct {
@@ -2735,6 +2738,8 @@ type TaskUpdateFieldsParams struct {
 	LiveCheck         *string
 	SetNotBefore      bool
 	NotBefore         pgtype.Timestamptz
+	SetRepository     bool
+	RepositoryID      *string
 	ID                string
 }
 
@@ -2748,6 +2753,8 @@ func (q *Queries) TaskUpdateFields(ctx context.Context, arg TaskUpdateFieldsPara
 		arg.LiveCheck,
 		arg.SetNotBefore,
 		arg.NotBefore,
+		arg.SetRepository,
+		arg.RepositoryID,
 		arg.ID,
 	)
 	return err
