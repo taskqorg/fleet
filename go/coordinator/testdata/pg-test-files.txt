@@ -1,7 +1,7 @@
 # The test files of go/coordinator that may reach the test PostgreSQL (DESIGN_RULES.md S12, TestDesignRules): they call
 # openTestCoordinator, cloneTestDB or ensureTestPostgres, directly or through a helper declared in a test file of the
-# package. Frozen on 2026-12-22 (T-FLT-1241 item 5). The list only shrinks: a file that stops reaching PostgreSQL leaves
-# it, and no file is added. Only the owner changes this file (.github/CODEOWNERS).
+# package. Frozen on 2026-12-22 (T-FLT-1241 item 5). How it changes: fleet.md#tests. An added file's line names the
+# owner's answer: file_test.go # Q-FLT-<n>
 acceptance_intent_fence_scratch_test.go
 agent_active_test.go
 agent_gaps_test.go

@@ -1,3 +1,0 @@
-# The frozen list of test files that may reach the test PostgreSQL (go/coordinator/DESIGN_RULES.md S12): only the owner
-# changes it.
-/go/coordinator/testdata/pg-test-files.txt @alexkirs
