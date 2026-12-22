@@ -169,4 +169,4 @@ The Hermes Telegram rooms (pds18 `~/.hermes/channel_directory.json`, sessions in
 
 ## Verification
 
-`go test ./coordinator -run TestTelegram` (DM delivery once, stranger silence, receipt, typing; conductor open, ask, tap). Live: a DM to the bot reaches the private chat's current conversation on fleet.ufobe.com and the reply comes back.
+`go test ./coordinator -run TestTelegramRowsFollowScope` (a person reads only the Telegram rows of the own projects). Live: a DM to the bot reaches the private chat's current conversation on fleet.ufobe.com and the reply comes back.

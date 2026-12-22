@@ -2728,24 +2728,6 @@ func openQuestionRows(q *Request, rs []db.TaskQuestionsRow, includeEligibility b
 	return out, nil
 }
 
-// projectIn: the condition "project in ids" ('-' is no project) appended to c and p; none when ids is empty. The bare
-// column keeps the project_id indexes usable.
-func projectIn(c []string, p []any, ids []string) ([]string, []any) {
-	if c == nil {
-		c, p = []string{}, []any{}
-	}
-	if len(ids) == 0 {
-		return c, p
-	}
-	named := slices.DeleteFunc(slices.Clone(ids), func(x string) bool { return x == "-" })
-	p = append(p, named)
-	cond := fmt.Sprintf("project_id=ANY($%d)", len(p))
-	if len(named) < len(ids) {
-		cond = "(" + cond + " OR project_id IS NULL)"
-	}
-	return append(c, cond), p
-}
-
 // newTask: task_create's fields; CreatedBy "execution:<id>" also records that execution and its session.
 type newTask struct {
 	ProjectID, ExpectedOutcome, Priority, ResultDestination *string
@@ -4436,14 +4418,7 @@ func questionRow(q *Request, taskID, id string) (contract.QuestionRow, error) {
 // idOK: a record id argument: non-empty, at most 200 characters (strArg's rule).
 func idOK(id string) bool { return id != "" && len([]rune(id)) <= 200 }
 
-// optAny and rawAny: optional request fields as record values (nil when absent).
-func optAny(s *string) any {
-	if s == nil {
-		return nil
-	}
-	return *s
-}
-
+// rawAny: an optional request field as a record value (nil when absent).
 func rawAny(m json.RawMessage) any {
 	if len(m) == 0 {
 		return nil
@@ -4465,11 +4440,9 @@ func findQuestion(q *Request, taskID, id string) (any, error) {
 const deliveryActor = "fleet:delivery"
 
 var (
-	ghPRRefPattern          = regexp.MustCompile(`(?i)https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)`)
-	ghShortRefPattern       = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b`)
-	landingWaitPattern      = regexp.MustCompile(`(?im)^\s*(?:[-*]\s*)?landing:\s*wait\b`)
-	closingRefLinePattern   = regexp.MustCompile(`(?i)(?:closes?|fixes?|resolves?|implements?|completes?)`)
-	nonClosingPrefixPattern = regexp.MustCompile(`(?i)\b(?:follow[- ]up|unlike|previous|prior|see also|related|supersedes|replaces|earlier)\b`)
+	ghPRRefPattern     = regexp.MustCompile(`(?i)https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)`)
+	ghShortRefPattern  = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b`)
+	landingWaitPattern = regexp.MustCompile(`(?im)^\s*(?:[-*]\s*)?landing:\s*wait\b`)
 )
 
 type deliveryProjectPolicy struct {
@@ -4839,42 +4812,6 @@ func prMatchesTask(
 		}
 	}
 	return false
-}
-
-func prTextMatchesTask(taskID, code, title, body string) bool {
-	if containsTaskRef(title, taskID, code) {
-		return true
-	}
-	if body == "" {
-		return false
-	}
-	taskLink := strings.ToLower("/tasks/" + taskID)
-	for _, line := range strings.Split(body, "\n") {
-		if nonClosingPrefixPattern.MatchString(line) {
-			continue
-		}
-		if strings.Contains(strings.ToLower(line), taskLink) {
-			return true
-		}
-		if closingRefLinePattern.MatchString(line) && containsTaskRef(line, taskID, code) {
-			return true
-		}
-	}
-	return false
-}
-
-func containsTaskRef(text, taskID, code string) bool {
-	if text == "" {
-		return false
-	}
-	if taskID != "" && strings.Contains(strings.ToLower(text), strings.ToLower(taskID)) {
-		return true
-	}
-	if code == "" {
-		return false
-	}
-	pat := regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9-])` + regexp.QuoteMeta(code) + `(?:$|[^A-Za-z0-9-])`)
-	return pat.MatchString(text)
 }
 
 func explicitPRRefs(text string) []deliveryPRRef {

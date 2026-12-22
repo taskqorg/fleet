@@ -43,15 +43,6 @@ func routeShare(state string, step int) int {
 	return 100
 }
 
-// routeFailureCause: a registered cause that is a failure input of the model (a pre-agent host fault).
-func routeFailureCause(cause string) bool {
-	switch cause {
-	case "host-checkout", "host-remote", "host-not-ready", "host-files", "preparation":
-		return true
-	}
-	return false
-}
-
 // routeEvent is one observation of a route. Cause is set for a failure and empty for a success; Started says an
 // outcome that is neither came from a real run that ended after the agent started; Probe says a probe run made it; Trial says
 // it is the outcome of the one run placement admitted to a due down route (routeClaimTrial).

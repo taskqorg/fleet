@@ -92,19 +92,6 @@ func (s searchQuery) focusOf() []string {
 	return append([]string{}, s.focus...)
 }
 
-// nullProjects: project ids with '-' (no project) as null, the list filter's form.
-func nullProjects(ids []string) []any {
-	ps := []any{}
-	for _, x := range ids {
-		if x == "-" {
-			ps = append(ps, nil)
-		} else {
-			ps = append(ps, x)
-		}
-	}
-	return ps
-}
-
 // focused: a hit is in the focus. Every hit is without a focus, and so is a kind that has no project (host, agent, pipeline).
 func (s searchQuery) focused(h contract.Found) bool {
 	switch {
@@ -124,7 +111,7 @@ var searchProviders = []searchProvider{searchCodes, searchTasks, searchQuestions
 	searchDefinitions(contract.FoundKindAgent), searchDefinitions(contract.FoundKindPipeline)}
 
 // searchCounters: the kinds whose list section takes the query (Tasks, Conversations, Results). Each counts its matches
-// in the focus with its list's own conditions (taskWhere, sessionWhere, artifactSearch, mirrored in queries/entities.sql),
+// in the focus with its list's own conditions (taskWhere, sessionWhere and artifact_list's, mirrored in queries/entities.sql),
 // so "All N" opens a list of N rows.
 var searchCounters = map[contract.FoundKind]func(q *Request, s searchQuery) (int64, error){
 	contract.FoundKindTask: func(q *Request, s searchQuery) (int64, error) {
@@ -274,12 +261,6 @@ func searchConversations(q *Request, s searchQuery, limit int) ([]contract.Found
 	rs, err := q.db().EntSearchSessions(q.ctx(), db.EntSearchSessionsParams{Words: t.words, Agent: t.agent, Host: t.host, Project: t.project, State: t.state,
 		Ignored: named, IgnoreNone: none, Focus: s.focusOf(), Lim: int32(limit)})
 	return sessionHits(rs, s.text), err
-}
-
-// artifactSearch: the conditions of a results search as artifact_list applies them: deleted ones left out; results have
-// no agent or host column.
-func artifactSearch(raw string, p *[]any) []string {
-	return append([]string{"tombstoned_at IS NULL"}, searchWhere(raw, p, []string{"name"}, map[string]string{"project": "project_id", "state": "state::text"}, true)...)
 }
 
 // searchResults: results (artifacts) by name, the focus first, then newest. Only project and state terms apply.

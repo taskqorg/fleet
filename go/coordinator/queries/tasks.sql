@@ -494,7 +494,7 @@ SELECT d.depends_on_task_id AS id,d.kind,t.code,t.project_id,coalesce(t.title,''
 
 -- name: TaskAcceptedResult :one
 -- A completed task's first accepted result in selection order ($2, a JSON array of ids), among the stored artifacts of
--- its own and delegated runs (the lineage of analytics.go taskLineageCTEs).
+-- its own and delegated runs (the lineage of AnalyticsTaskLineage).
 WITH RECURSIVE
  candidate_sessions AS (
   SELECT DISTINCT x.session_id FROM execution x WHERE x.task_id = $1 AND x.session_id IS NOT NULL

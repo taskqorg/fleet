@@ -188,14 +188,6 @@ func forgeSelectedRepo(settings runSettings, hostID string) *projectRepo {
 	return nil
 }
 
-func forgeSelectedRepoSlug(settings runSettings, hostID string) string {
-	ref, ok := forgeSelectedRepoRef(settings, hostID)
-	if !ok {
-		return ""
-	}
-	return ref.Slug
-}
-
 func forgeResolveActor(q *Request, e agentExecution, projectID, holder string) (*Person, error) {
 	sub := *q
 	sub.host = &authHost{HostID: deref(e.HostID), Holder: holder}

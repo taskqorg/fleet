@@ -1300,12 +1300,6 @@ type agentOperation struct {
 	Name        string          `json:"name"`
 }
 
-// fleetOperations: name and description of every tool the director may call, for the
-// executor's tool list of a profile with fleetOperations (its MCP server forwards them to /api/hosts/agent-tools).
-func fleetOperations(p *Person) []agentOperation {
-	return fleetOperationsFor(p, false)
-}
-
 func fleetOperationsFor(p *Person, designer bool) []agentOperation {
 	out := []agentOperation{}
 	for _, t := range mcpserve.List(agentTools(p, designer), true) { // the agent table too: the executor's own list predates focus_set and watch_*

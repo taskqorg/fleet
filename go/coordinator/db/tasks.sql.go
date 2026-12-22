@@ -401,7 +401,7 @@ type TaskAcceptedResultParams struct {
 }
 
 // A completed task's first accepted result in selection order ($2, a JSON array of ids), among the stored artifacts of
-// its own and delegated runs (the lineage of analytics.go taskLineageCTEs).
+// its own and delegated runs (the lineage of AnalyticsTaskLineage).
 func (q *Queries) TaskAcceptedResult(ctx context.Context, arg TaskAcceptedResultParams) ([]byte, error) {
 	row := q.db.QueryRow(ctx, taskAcceptedResult, arg.TaskID, arg.Column2)
 	var result []byte
