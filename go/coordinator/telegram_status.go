@@ -535,7 +535,8 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 	}
 }
 
-// telegramWatch: one pass of questions and milestones.
+// telegramWatch: one pass of questions and milestones. Each stage commits on its own, so a stage that fails or meets
+// its statement timeout keeps the cards the other stages queued.
 func telegramWatch(ctx context.Context, a *App) error {
 	_, readiness := obs.Start(ctx, "telegram.watch.readiness", obs.KindCheck)
 	ready, err := telegramReady(ctx, a)
@@ -553,36 +554,25 @@ func telegramWatch(ctx context.Context, a *App) error {
 	ctx, write := obs.Start(ctx, "telegram.watch.write", obs.KindCheck)
 	var timings telegramWatchTimings
 	ctx = context.WithValue(ctx, telegramWatchTimingsKey{}, &timings)
-	err = a.store.Write(ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
-		now := time.Now()
-		if err := telegramWatchStageRun(q, telegramWatchRoomDecisions, func() error { return telegramQueueRoomDecisions(q, now) }); err != nil {
-			return err
-		}
-		if err := telegramWatchStageRun(q, telegramWatchRepairCards, func() error { return telegramRepairCollapsedCards(q) }); err != nil {
-			return err
-		}
-		if err := telegramWatchStageRun(q, telegramWatchCheckDelivery, func() error { return telegramCheckDecisionDelivery(q, now) }); err != nil {
-			return err
-		}
-		if err := telegramWatchStageRun(q, telegramWatchPrivateDecisions, func() error { return telegramPrivateDecisions(q, now) }); err != nil {
-			return err
-		}
-		if err := telegramWatchStageRun(q, telegramWatchLocalizeAnswered, func() error { return telegramLocalizeAnsweredDecisions(q) }); err != nil {
-			return err
-		}
-		if err := telegramWatchStageRun(q, telegramWatchCloseDecisions, func() error { return telegramCloseDecisions(q) }); err != nil {
-			return err
-		}
-		if err := telegramWatchStageRun(q, telegramWatchClearLegacyNotices, func() error { return telegramClearLegacyDecisionNotices(q) }); err != nil {
-			return err
-		}
-		if err := telegramWatchStageRun(q, telegramWatchMilestones, func() error { return telegramMilestones(q, now) }); err != nil {
-			return err
-		}
-		if err := telegramWatchStageRun(q, telegramWatchDailySummary, func() error { return telegramDailySummary(q, now) }); err != nil {
-			return err
-		}
-		return telegramWatchStageRun(q, telegramWatchOverlaps, func() error { return telegramOverlaps(q) })
+	now := time.Now()
+	atNow := func(run func(*Request, time.Time) error) func(*Request) error {
+		return func(q *Request) error { return run(q, now) }
+	}
+	err = telegramWatchStages(ctx, []telegramWatchStep{
+		{telegramWatchRoomDecisions, atNow(telegramQueueRoomDecisions)},
+		{telegramWatchRepairCards, telegramRepairCollapsedCards},
+		{telegramWatchCheckDelivery, atNow(telegramCheckDecisionDelivery)},
+		{telegramWatchPrivateDecisions, atNow(telegramPrivateDecisions)},
+		{telegramWatchLocalizeAnswered, telegramLocalizeAnsweredDecisions},
+		{telegramWatchCloseDecisions, telegramCloseDecisions},
+		{telegramWatchClearLegacyNotices, telegramClearLegacyDecisionNotices},
+		{telegramWatchMilestones, atNow(telegramMilestones)},
+		{telegramWatchDailySummary, atNow(telegramDailySummary)},
+		{telegramWatchOverlaps, telegramOverlaps},
+	}, func(ctx context.Context, step telegramWatchStep) error {
+		return a.store.Write(ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
+			return telegramWatchStageRun(q, step.stage, func() error { return step.run(q) })
+		})
 	})
 	timings.setAttrs(write)
 	write.End(err)

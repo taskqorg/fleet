@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -413,4 +414,72 @@ func unboundScans(plan string) []unboundScan {
 		}
 	}
 	return out
+}
+
+// The Telegram watch reads under RLS. TelegramQuestionsToPush compared every question with every outbox card, once per
+// open question (13.7M pairs each, over the 120 s statement limit): a card id computed from question.id is no index
+// condition of a join under RLS. TelegramQuestionsEnded read every run per answered card.
+func TestTelegramWatchReadPlans(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO session (id, project_id) SELECT 'tw-sess-' || i, 'hello-world' FROM generate_series(1, 5) i`)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, session_id, kind, state, started_at)
+		SELECT 'tw-exec-' || i, 'hello-world', 'tw-sess-' || (1 + i % 5), 'agent_run', 'succeeded', clock_timestamp() FROM generate_series(1, 300) i`)
+	lifecycleSQL(t, e, `INSERT INTO telegram_room (id, chat_id, kind, title) VALUES ('tw-room', -1, 'group', 'Invented')`)
+	lifecycleSQL(t, e, `INSERT INTO telegram_work (id, room_id, session_id, title, created_by)
+		SELECT 'tw-work-' || i, 'tw-room', 'tw-sess-' || i, 'Invented', 'owner@trial.test' FROM generate_series(1, 5) i`)
+	// Questions 1 to 300 were sent and answered; 301 to 305 are open: 301 repeats the problem of 1.
+	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, session_id, kind, state, text, asked_by, data, options)
+		SELECT 'tw-q-' || i, 'hello-world', 'tw-sess-' || (1 + i % 5), 'operator_decision',
+		 (CASE WHEN i <= 300 THEN 'answered' ELSE 'open' END)::question_state, 'Invented', 'fleet',
+		 '{"escalation":"only-you"}'::jsonb || CASE WHEN i <= 300 THEN jsonb_build_object('problemId', 'tw-p-' || i)
+		  WHEN i = 301 THEN jsonb_build_object('problemId', 'tw-p-1') ELSE '{}' END, '["Yes"]'
+		FROM generate_series(1, 305) i`)
+	lifecycleSQL(t, e, `INSERT INTO telegram_outbox (id, chat_id, kind, text, state, telegram_message_id)
+		SELECT CASE WHEN i % 2 = 0 THEN 'qp:tw-q-' || i ELSE 'qp:tw-q-' || i || ':resend' END, -1, 'text', 'Invented', 'sent', i FROM generate_series(1, 300) i`)
+	lifecycleSQL(t, e, `INSERT INTO telegram_outbox (id, chat_id, kind, text, state, telegram_message_id)
+		SELECT 'qlog:' || substr(o.id, 4), -1, 'edit', 'Invented · waiting: T-1', 'sent', o.telegram_message_id FROM telegram_outbox o WHERE o.id LIKE 'qp:tw-q-%'`)
+	lifecycleSQL(t, e, `INSERT INTO message (id, project_id, session_id, execution_id, request_id, source, text)
+		SELECT 'tw-msg-' || i, 'hello-world', 'tw-sess-' || (1 + i % 5), 'tw-exec-' || i,
+		 CASE WHEN i <= 10 THEN 'reply:tw-q-' || i ELSE 'tw-req-' || i END, 'wake', 'Invented' FROM generate_series(1, 300) i`)
+	lifecycleSQL(t, e, `ANALYZE`)
+
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		if _, err := q.tx.Exec(q.ctx(), indexOnlyPlans); err != nil {
+			return err
+		}
+		rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
+		push, err := db.New(rec).TelegramQuestionsToPush(q.ctx())
+		if err != nil {
+			return err
+		}
+		if len(push) != 4 || slices.ContainsFunc(push, func(r db.TelegramQuestionsToPushRow) bool { return r.ID == "tw-q-301" }) {
+			t.Errorf("questions to push: %+v, want 302 to 305", push)
+		}
+		ended, err := db.New(rec).TelegramQuestionsEnded(q.ctx())
+		if err != nil {
+			return err
+		}
+		if len(ended) != 10 {
+			t.Errorf("%d delivered answers to show, want 10", len(ended))
+		}
+		pushPlan, err := explainOne(q, rec.order[0], nil)
+		if err != nil {
+			return err
+		}
+		for _, m := range regexp.MustCompile(`Rows Removed by Join Filter: (\d+)`).FindAllStringSubmatch(pushPlan, -1) {
+			if n, _ := strconv.Atoi(m[1]); n > 10000 {
+				t.Errorf("questions and cards are compared pairwise (%d pairs):\n%s", n, pushPlan)
+			}
+		}
+		endedPlan, err := explainOne(q, rec.order[1], nil)
+		if err != nil {
+			return err
+		}
+		if !regexp.MustCompile(`Index Cond: .*session_id = ANY`).MatchString(endedPlan) {
+			t.Errorf("the reply of an answered card is not looked up by its sessions:\n%s", endedPlan)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

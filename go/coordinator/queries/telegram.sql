@@ -286,6 +286,23 @@ SELECT coalesce((
 -- name: TelegramQuestionsToPush :many
 -- Open questions of a work item's conversation (a private chat's current one included) not yet sent to Telegram, with
 -- where they go. The caller limits the batch after checking delivery preferences.
+-- alerted: problem questions already sent, read from the outbox side. A card id computed from question.id cannot use the
+-- outbox key under RLS (|| is not leakproof): every question was compared with every outbox row, for each open question.
+WITH alert_card AS MATERIALIZED (
+  SELECT CASE WHEN o.id LIKE 'qp:%:resend' THEN substr(o.id, 4, length(o.id) - 10)
+    WHEN starts_with(o.id, 'qp:') THEN substr(o.id, 4) ELSE substr(o.id, 3) END AS question_id
+  FROM telegram_outbox o
+  WHERE (starts_with(o.id, 'q:') OR starts_with(o.id, 'qp:'))
+    AND (o.state IN ('sent', 'unknown') OR (o.state = 'pending' AND coalesce(o.error, '') LIKE 'send-in-flight:%'))
+), alerted AS MATERIALIZED (
+  SELECT prev.id, prev.data->>'problemId' AS problem_id, prev.data->>'notifyCycle' AS cycle,
+    coalesce(prev.data->>'notifySeverity', '') AS severity, prev.data->>'notifyRiseSeq' AS rise_seq
+  FROM alert_card c
+  JOIN question prev ON prev.id = c.question_id
+  WHERE prev.data ? 'problemId'
+    AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
+    AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
+)
 SELECT q.id, q.kind::text AS kind, q.text, q.options, w.session_id::text AS session_id, w.id AS work_id, r.chat_id, r.thread_id
 FROM question q
 JOIN telegram_work w ON w.session_id = coalesce(q.session_id, q.data #>> '{taskFailureTriage,roomSessionId}') AND w.closed_at IS NULL
@@ -298,25 +315,13 @@ WHERE q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data) AND (q
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))
   AND NOT EXISTS (
-    SELECT 1 FROM question prev
-    JOIN telegram_outbox o ON o.id IN ('q:' || prev.id, 'qp:' || prev.id, 'qp:' || prev.id || ':resend')
+    SELECT 1 FROM alerted prev
     WHERE q.data ? 'problemId'
       AND prev.id <> q.id
-      AND prev.data->>'problemId' = q.data->>'problemId'
-      AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
-      AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
-      AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
-      AND (
-        coalesce(q.data->>'notifySeverity', '') <> 'critical'
-        OR (
-          coalesce(prev.data->>'notifySeverity', '') = 'critical'
-          AND coalesce((prev.data->>'notifyRiseSeq')::int, 0) >= coalesce((q.data->>'notifyRiseSeq')::int, 0)
-        )
-      )
-      AND (
-        o.state IN ('sent', 'unknown')
-        OR (o.state = 'pending' AND coalesce(o.error, '') LIKE 'send-in-flight:%')
-      )
+      AND prev.problem_id = q.data->>'problemId'
+      AND coalesce(prev.cycle::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
+      AND (coalesce(q.data->>'notifySeverity', '') <> 'critical'
+        OR prev.severity = 'critical' AND coalesce(prev.rise_seq::int, 0) >= coalesce((q.data->>'notifyRiseSeq')::int, 0))
   )
 ORDER BY q.seq;
 
@@ -427,6 +432,14 @@ WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::te
             AND w.closed_at IS NULL))))
 ORDER BY q.seq;
 
+-- name: TelegramCardProblemsEnded :many
+-- Causes of open card delivery problems whose question is no longer open.
+WITH reported AS MATERIALIZED (
+  SELECT p.cause, substr(p.cause, length('telegram-card:') + 1) AS code FROM problem p
+  WHERE p.state='open' AND p.source='telegram-delivery' AND starts_with(p.cause, 'telegram-card:')
+)
+SELECT r.cause FROM reported r JOIN question q ON q.code=r.code WHERE q.state <> 'open';
+
 -- name: TelegramCardDeliveries :many
 -- Latest accepted version of each original in the intended chat. Non-accepted edits never change what the person sees.
 SELECT o.id, o.state, o.telegram_message_id, coalesce(e.id, o.id)::text AS visible_id,
@@ -519,10 +532,11 @@ CROSS JOIN LATERAL (VALUES (CASE
       WHERE sent.id IN (base_history.id, base_history.id || ':ru',
         base_history.id || ':context', base_history.id || ':context:ru', base_history.id || ':recommendation:ru')
       AND sent.state='sent' AND sent.chat_id=o.chat_id AND sent.telegram_message_id=o.telegram_message_id AND position(' · waiting: ' in sent.text)>0)
+    -- The reply's sessions as one array lead the message read: with an OR over them every run was read per answered card.
     AND EXISTS (SELECT 1 FROM message m JOIN execution x ON x.id=m.execution_id
-      WHERE m.request_id='reply:'||q.id AND m.source='wake' AND m.tombstoned_at IS NULL
-        AND (m.session_id=q.session_id OR (q.session_id IS NULL AND EXISTS (
-          SELECT 1 FROM session s WHERE s.id=m.session_id AND s.task_id=q.task_id)))
+      WHERE m.session_id=ANY(ARRAY(SELECT q.session_id WHERE q.session_id IS NOT NULL
+          UNION ALL SELECT s.id FROM session s WHERE q.session_id IS NULL AND s.task_id=q.task_id))
+        AND m.request_id='reply:'||q.id AND m.source='wake' AND m.tombstoned_at IS NULL
         AND x.started_at IS NOT NULL AND x.tombstoned_at IS NULL)
   THEN base_history.id || ':delivered'
   WHEN starts_with(o.id, 'qp:') AND prior_history.state='sent'
