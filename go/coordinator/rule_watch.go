@@ -363,8 +363,8 @@ func ruleWatchAsk(q *Request, pr ghPull, changes []string) error {
 }
 
 // ruleWatchAnswered: Accept closes the Problem. Revert makes the Problem's text the instruction to revert, which its
-// owner bot is woken with. Without an active owner bot it stays unowned and unlinked, so the owner deadline
-// (assignDueProblemOwners) hands it to the next agent.
+// owner bot is woken with; a paused one keeps the wake until it resumes. A Problem without an owner bot is unlinked
+// from its question, so the owner deadline (assignDueProblemOwners) hands it to the next agent.
 func ruleWatchAnswered(q *Request, p db.Problem, answer string) error {
 	if answer == ruleWatchAccept {
 		return problemsCloseIDsWithNote(q, []string{p.ID}, "cleared", "The owner accepted the change")
@@ -378,12 +378,5 @@ func ruleWatchAnswered(q *Request, p db.Problem, answer string) error {
 		ruleWatchRevert, merge.MergeSHA, merge.Number, merge.URL))}); err != nil {
 		return err
 	}
-	active := false
-	if p.OwnerBotID != nil {
-		var err error
-		if active, err = botUnpaused(q, *p.OwnerBotID); err != nil {
-			return err
-		}
-	}
-	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true, WakeOwner: active, AnswerReceived: active})
+	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true, AnswerReceived: p.OwnerBotID != nil})
 }
