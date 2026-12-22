@@ -33,7 +33,7 @@ When the same task explicitly authorizes implementation and live verification, r
 
 Read the linked writer’s execution state and `waitDetail` with `session_get`. Before the first card, confirm the writer is pending behind native admission. When placement is available, `waitDetail` names who acts: `Waiting for design pictures from the designer`, then `Waiting for the owner to choose a design` once the designer’s decision card is open. The owner’s tap on the card records the selection; read it with `design_unsealed_get`. With an existing selection, check the writer’s execution separately for admission or its concrete wait. Fleet supplies the selected sources on admission. Check the task’s open questions separately and verify that any superseded generic recovery question clears. Keep delivery open through the live check.
 
-While the writer waits for design pictures, check the linked designer's progress. Fleet asks the designer once for its decision card when its last run succeeded without one. No task waits for a sealed offer: `design_review_get` reads only offers stored before the protected renderer was retired.
+While the writer waits for design pictures, check the linked designer's progress. Fleet asks the designer once for its decision card when its last run succeeded without one. No task waits for a sealed offer: `design_review_get` reads only offers stored before the sealed path was retired.
 
 If `design_unsealed_get` succeeds with `state: "absent"`, the owner has not chosen yet. Read again when a decision or another selection-state change is reported. A 404 leaves selection state unknown.
 

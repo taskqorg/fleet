@@ -1,6 +1,6 @@
 // The design selection is the Fleet owner's recorded choice of pictures the designer took in its own run (owner
 // decisions of 2026-11-30 and 2026-12-09). It admits one implementation writer and is the one path of a visual task.
-// The stored record keeps its "unsealed" names. A sealed offer of the retired renderer path still reads and admits.
+// The stored record keeps its "unsealed" names. A sealed offer of the retired sealed path still reads and admits.
 package main
 
 import (
