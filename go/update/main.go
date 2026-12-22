@@ -265,6 +265,7 @@ func (u *updater) runPDS18() error {
 		}
 	}
 	if err := startPredeployProof(filepath.Join(backupRoot, "pre-deploy")); err != nil {
+		errtrack.Capture(err, map[string]string{"span": "pre-deploy-restore"})
 		log.Printf("start the pre-deploy restore check: %v", err)
 	}
 	save := func() error { return writeJSON(stateFile, st, 0o644) }

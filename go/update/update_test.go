@@ -268,6 +268,40 @@ func TestPruneDumpsWithUnobservedReleaseHealth(t *testing.T) {
 	}
 }
 
+// Requirement: archives that failed their restore check do not push out the last verified one, and an archive stays while
+// its check reads it.
+func TestPruneDumpsKeepsVerified(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for ver, mark := range map[string]string{"1.261111.1": provingMark, "1.261111.2": ".verified", "1.261111.3": ".verified", "1.261111.4": "", "1.261111.5": ""} {
+		name := "fleet-pre-" + ver + ".dump"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("archive"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := root.Lstat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mark != "" {
+			if err := writeIdentity(root, info, name+mark); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := pruneDumps(dir, &State{}, "1.261111.5"); err != nil {
+		t.Fatal(err)
+	}
+	for ver, want := range map[string]bool{"1": true, "2": false, "3": true, "4": false, "5": true} {
+		if exists(filepath.Join(dir, "fleet-pre-1.261111."+ver+".dump")) != want {
+			t.Errorf("retained .%s, want %t", ver, want)
+		}
+	}
+}
+
 func TestPruneDumps(t *testing.T) {
 	dumps := t.TempDir()
 	names := []string{

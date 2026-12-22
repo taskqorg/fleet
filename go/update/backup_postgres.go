@@ -27,6 +27,10 @@ func installPostgresBackup() {
 // installPostgresJob installs the service and, with a schedule, its timer.
 func installPostgresJob(unit, description, subcommand, schedule string, firstRun bool) {
 	service := "/etc/systemd/system/" + unit + ".service"
+	limit := ""
+	if schedule == "" {
+		limit = "TimeoutStartSec=3h\n" // a hung check would keep the lock from the nightly dump
+	}
 	loadTrigger(&trigger{
 		file: service,
 		body: []byte(`[Unit]
@@ -40,7 +44,7 @@ WorkingDirectory=/
 UMask=0077
 Nice=19
 IOSchedulingClass=idle
-`),
+` + limit),
 		load: []step{{argv: []string{"systemctl", "daemon-reload"}}},
 	})
 	if schedule == "" || !exists(service) {

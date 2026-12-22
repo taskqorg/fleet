@@ -83,7 +83,7 @@ func TestLateRestoreCheck(t *testing.T) {
 		{name: "release not healthy yet", mark: unprovedMark, pending: true},
 		{name: "passes", mark: unprovedMark, report: "ok rows=1", verified: true},
 		{name: "fails", mark: unprovedMark, report: "failed reason=broken_archive", restoreErr: errors.New("broken archive")},
-		{name: "interrupted", mark: provingMark, report: "failed reason=interrupted"},
+		{name: "interrupted", mark: provingMark, report: "failed reason=interrupted_or_not_reported"},
 		{name: "an older release's dump without a mark"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

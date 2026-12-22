@@ -393,7 +393,7 @@ func provePredeployDumps(dir, lockFile string, restore func(*os.File, int64) (st
 		if _, err := root.Lstat(name + provingMark); err == nil {
 			// The mark also stays when only the report failed.
 			if !holdsIdentity(root, name, ".verified") {
-				failure = errors.New("interrupted")
+				failure = errors.New("interrupted or not reported")
 			}
 		} else {
 			if err := errors.Join(root.Rename(name+unprovedMark, name+provingMark), syncDir(root)); err != nil {
@@ -437,7 +437,10 @@ func proveDump(root *os.Root, name string, restore func(*os.File, int64) (string
 	if !holdsIdentity(root, name, provingMark) {
 		return "", errors.New("the archive changed during the check")
 	}
-	return strings.TrimSpace(proof), errors.Join(writeIdentity(root, info, name+".verified"), syncDir(root))
+	if err := errors.Join(writeIdentity(root, info, name+".verified"), syncDir(root)); err != nil {
+		return "", errors.Join(err, root.Remove(name+".verified"))
+	}
+	return strings.TrimSpace(proof), nil
 }
 
 func restoreDump(f *os.File, size int64) (string, error) {
@@ -478,7 +481,11 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 	}
 	pending := map[string]bool{}
 	unknown := map[string]bool{}
+	proving := map[string]bool{}
 	for _, entry := range entries {
+		if archive, ok := strings.CutSuffix(entry.Name(), provingMark); ok {
+			proving[preDeployVersion(archive)] = true
+		}
 		if archive, ok := strings.CutSuffix(entry.Name(), ".pending"); ok {
 			pending[preDeployVersion(archive)] = true
 		}
@@ -516,8 +523,19 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 		}
 	}
 	sort.Slice(versions, func(i, j int) bool { return newer(versions[i], versions[j]) })
+	// Two restore points stay. While the newest is unproved, the second one is the newest verified, as in the nightly
+	// rotation: archives that failed their check must not push out the last good one.
+	verified := func(ver string) bool { return holdsIdentity(root, "fleet-pre-"+ver+".dump", ".verified") }
+	if len(versions) > 2 && !verified(versions[0]) {
+		if i := slices.IndexFunc(versions, verified); i > 1 {
+			good := versions[i]
+			versions = slices.Insert(slices.Delete(versions, i, i+1), 1, good)
+		}
+	}
 	for _, ver := range versions[min(2, len(versions)):] {
-		delete(keep, ver)
+		if !proving[ver] { // its restore check is reading it
+			delete(keep, ver)
+		}
 	}
 	var freed int64
 	var errs []error
@@ -540,6 +558,9 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 			}
 		}
 		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // the restore check moved its mark
+		}
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -547,7 +568,7 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		if err := root.Remove(name); err != nil {
+		if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 			continue
 		}
