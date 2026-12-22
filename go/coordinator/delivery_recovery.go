@@ -486,6 +486,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		return closeDeliveryProblemForChange(q, id, target.key())
 	}
+	if readErr == nil && o.head != "" && publishedHeadSupersedes(target, o.head, o.readAt) {
+		return skip("head-superseded") // the next poll reads the newer head
+	}
 	if decision, err := q.db().DeliveryClosedDecision(q.ctx(), db.DeliveryClosedDecisionParams{
 		TaskTarget: "task:" + id, Change: target.key(),
 	}); err != nil {
