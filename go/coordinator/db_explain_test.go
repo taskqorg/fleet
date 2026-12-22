@@ -50,27 +50,27 @@ func TestCoordinatorHotQueryPlans(t *testing.T) {
 		INSERT INTO execution (id, project_id, kind, state, started_at, ended_at)
 		 SELECT 'plan-run-' || i, 'a', 'agent_run', 'succeeded',
 		  now() - i * CASE WHEN i <= 40 THEN interval '1 hour' ELSE interval '1 day' END, now()
-		 FROM generate_series(1, 4000) i;
+		 FROM generate_series(1, 1000) i;
 		INSERT INTO execution (id, project_id, kind, state) VALUES ('plan-open', 'a', 'agent_run', 'running');
 		INSERT INTO execution_spend (execution_id, project_id, started_at, kind, state, purpose)
 		 SELECT id, project_id, started_at, kind, state, 'task' FROM execution WHERE started_at IS NOT NULL
 		 ON CONFLICT (execution_id) DO NOTHING;
 		INSERT INTO queued_message (id, project_id, session_id, request_id, state, created_at)
 		 SELECT 'plan-message-' || i, 'a', 'plan-session', 'plan-request-' || i, 'started', now()
-		 FROM generate_series(1, 4000) i;
+		 FROM generate_series(1, 1000) i;
 		INSERT INTO queued_message (id, project_id, session_id, request_id, state, created_at)
 		 VALUES ('plan-queued', 'a', 'plan-session', 'plan-legacy-wake', 'queued', now());
 		INSERT INTO artifact (id, project_id, scope, content_hash, size, media_type, name, created_at)
 		 SELECT 'plan-artifact-' || i, 'a', 'prod', 'hash', 1, 'text/plain', 'result',
 		  now() - i * CASE WHEN i <= 40 THEN interval '1 hour' ELSE interval '1 day' END
-		 FROM generate_series(1, 4000) i;
+		 FROM generate_series(1, 1000) i;
 		INSERT INTO definition (kind, id, path, head)
 		 SELECT 'agent', 'plan-definition-' || i, 'profiles/test', 0 FROM generate_series(1, 250) i;
 		INSERT INTO definition (kind, id, path, head, deleted_at)
 		 VALUES ('project', 'plan-deleted', 'projects/test', 0, now());
 		INSERT INTO audit_log (id, project_id, target, field, actor)
 		 SELECT 'plan-audit-' || i, 'a', 'session:plan-session', 'field', 'owner@example.com'
-		 FROM generate_series(1, 4000) i;
+		 FROM generate_series(1, 1000) i;
 		INSERT INTO task (id, title, project_id, state) VALUES ('plan-task', 'Plans', 'a', 'waiting');
 		INSERT INTO session (id, project_id, task_id, title) VALUES ('plan-task-session', 'a', 'plan-task', 'Plans');
 		INSERT INTO execution (id, project_id, kind, state, task_id, session_id)

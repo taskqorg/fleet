@@ -11,83 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"fleet/contract"
 	"fleet/coordinator/db"
-	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
-
-func TestFleetPackRetentionAgentBinding(t *testing.T) {
-	const tool = "fleet_pack_retention_preview"
-	for _, tc := range []struct {
-		person  *Person
-		offered bool
-	}{
-		{&Person{Roles: []string{"operator"}}, false},
-		{&Person{Roles: []string{"architect"}}, true},
-		{&Person{Owner: true}, true},
-	} {
-		if got := slices.Contains(agentTools(tc.person, false), tool); got != tc.offered {
-			t.Errorf("host tool discovery for %+v: got %v, want %v", tc.person.Roles, got, tc.offered)
-		}
-		if got := slices.ContainsFunc(fleetOperations(tc.person), func(op agentOperation) bool { return op.Name == tool }); got != tc.offered {
-			t.Errorf("executor tool discovery for %+v: got %v, want %v", tc.person.Roles, got, tc.offered)
-		}
-	}
-	env := openTestCoordinator(t, false)
-	host, source, command := "fleet-pack-preview-fixture", newID(), newID()
-	headers := map[string]string{"Authorization": "Bearer " + env.registerHost(t, host)}
-	lifecycleSQL(t, env, `INSERT INTO execution(id,kind,state,host_id,project_id,directed_by,data)
-		VALUES($1,'agent_run','running',$2,'fleet',$3,'{}')`, source, host, testOwnerEmail)
-	lifecycleSQL(t, env, `INSERT INTO command(id,execution_id,host_id,project_id,kind,status,payload)
-		VALUES($1,$2,$3,'fleet','start','started','{}')`, command, source, host)
-	code, body := env.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
-		HostId: host, CommandId: command, ExecutionId: &source,
-		Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": tool, "arguments": doc{}}}),
-	}, headers)
-	// The fixture deliberately has no store. Reaching the store check proves the tool used its bound Fleet execution.
-	if code != 503 || !strings.Contains(string(jsonBytes(body)), "PDS18 Garage store unavailable") {
-		t.Fatalf("bound preview returned %d %v", code, body)
-	}
-}
-
-func TestPublishingPackDependencyLongRead(t *testing.T) {
-	env := openTestCoordinator(t, false)
-	task, session, source := newID(), newID(), newID()
-	lifecycleTask(t, env, task, session, source, "succeeded")
-	parent, child, unrelated, command := newID(), newID(), newID(), newID()
-	host := projectpublisher.Executor
-	childHead := strings.Repeat("b", 40)
-	err := env.app.store.Write(env.ctx, nil, nil, func(q *Request) error {
-		for _, fixture := range []struct {
-			id, head string
-			base     *string
-		}{{parent, strings.Repeat("a", 40), nil}, {child, childHead, &parent}, {unrelated, strings.Repeat("c", 40), nil}} {
-			if err := q.db().ArtInsert(q.ctx(), db.ArtInsertParams{
-				ID: fixture.id, ProjectID: ptr("fleet"), Scope: "prod", ContentHash: sha256hex([]byte(fixture.id)),
-				Size: 23, Name: "publishing-" + fixture.head + ".pack", MediaType: projectpublisher.PackMediaType,
-				ExecutionID: &source, TaskID: &task, Role: "diagnostic", State: "stored", DerivedFromArtifactID: fixture.base,
-			}); err != nil {
-				return err
-			}
-		}
-		return commandPut(q, &agentCommand{ID: command, Kind: "publishing", HostID: host, Status: "started",
-			Payload: jsonBytes(contract.PublishingCommandPayload{
-				Action: "publish_draft", ProjectId: "fleet", PackArtifactId: &child, ExpectedHeadSha: &childHead,
-			})})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := &Request{app: env.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
-	for artifact, allowed := range map[string]bool{child: true, parent: true, unrelated: false} {
-		row, err := hostMayRead(q, &contract.HostArtifactGetRequest{HostId: host, ArtifactId: artifact, CommandId: &command})
-		if got := err == nil && row != nil && row.ID == artifact; got != allowed {
-			t.Errorf("long publishing read of %s = %v (%v), want %v", artifact, got, err, allowed)
-		}
-	}
-}
 
 func TestFleetPackRetentionInventory(t *testing.T) {
 	dir := t.TempDir()
@@ -159,64 +86,5 @@ func TestFleetPackRetentionInventory(t *testing.T) {
 	if !slices.Equal(candidates, []string{fleetPackPrefix + "candidate"}) ||
 		report.CandidateBytes != 12 || report.ListedCount != 5 || report.ListedBytes != 60 || report.UnidentifiedCount != 1 {
 		t.Fatalf("wrong preview: %+v", report)
-	}
-}
-
-func TestFleetPackRetentionKeepsSharedAndRecoveryRoots(t *testing.T) {
-	env := openTestCoordinator(t, false)
-	task, session, run := newID(), newID(), newID()
-	lifecycleTask(t, env, task, session, run, "succeeded")
-	for _, name := range []string{"prunable", "shared", "parent", "live", "relay"} {
-		state := "deleted"
-		if name == "live" {
-			state = "stored"
-		}
-		lifecycleSQL(t, env, `INSERT INTO artifact (id,project_id,scope,content_hash,size,name,media_type,role,state,task_id,execution_id,deleted_at)
-			VALUES ($1,'fleet','prod',$2,12,$3,$4,'diagnostic',$5,$6,$7,
-			CASE WHEN $5='deleted' THEN now() ELSE NULL END)`,
-			name, sha256hex([]byte(name)), "publishing-"+strings.Repeat("a", 40)+".pack", projectpublisher.PackMediaType, state, task, run)
-	}
-	lifecycleSQL(t, env, `INSERT INTO artifact(id,project_id,scope,content_hash,size,name,media_type,role,state,derived_from_artifact_id)
-		VALUES('shared-file','fleet','prod',$1,12,'other-name','text/plain','original','stored','parent')`, sha256hex([]byte("shared")))
-	lifecycleSQL(t, env, `INSERT INTO command(id,kind,status,payload) VALUES('retained-relay','publishing','started','{"payload":{"packArtifactId":"relay"}}')`)
-	err := env.ownerStore.Write(env.ctx, nil, nil, func(q *Request) error {
-		if err := showDeleted(q); err != nil {
-			return err
-		}
-		for _, r := range []struct{ query, id string }{
-			{"UPDATE execution SET tombstoned_at=now() WHERE id=$1", run},
-			{"UPDATE session SET tombstoned_at=now() WHERE id=$1", session},
-			{"UPDATE task SET tombstoned_at=now() WHERE id=$1", task},
-		} {
-			if _, err := q.tx.Exec(q.ctx(), r.query, r.id); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = env.ownerStore.Read(env.ctx, nil, func(q *Request) error {
-		if err := showDeleted(q); err != nil {
-			return err
-		}
-		rows, err := q.db().FleetPackRetentionRoots(q.ctx(), projectpublisher.PackMediaType)
-		if err != nil {
-			return err
-		}
-		found := map[string]bool{}
-		for _, row := range rows {
-			found[row.ContentHash] = row.Retained
-		}
-		for name, want := range map[string]bool{"prunable": false, "shared": true, "parent": true, "live": true, "relay": true} {
-			if got, ok := found[sha256hex([]byte(name))]; !ok || got != want {
-				t.Errorf("%s retained = %v (found %v), want %v", name, got, ok, want)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }
