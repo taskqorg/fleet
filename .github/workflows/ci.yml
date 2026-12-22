@@ -138,7 +138,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The compile of the test binaries (about 1 minute cold), the package timeout in scripts/check.sh (four times the 45 s
     # budget, 3 minutes) and the setup: a stalled test fails by its package timeout with a goroutine dump before this limit.
-    timeout-minutes: 8
+    timeout-minutes: 30
     permissions:
       contents: read
     outputs:
@@ -173,6 +173,10 @@ jobs:
         env:
           FLEET_GO_TEST_OUT: ${{ runner.temp }}/go-test
         run: scripts/check.sh go-test
+      - name: TEMPORARY per-test CPU profile
+        if: always() && needs.reuse.outputs.evidence == ''
+        continue-on-error: true
+        run: scripts/test-cpu.sh "$RUNNER_TEMP/go-test"
       # Per-package test counts and seconds for the PR comment (job test-cost); a push to main keeps the baseline.
       - uses: actions/upload-artifact@v4
         if: always() && needs.reuse.outputs.evidence == ''
@@ -183,6 +187,7 @@ jobs:
             ${{ runner.temp }}/go-test/cost.json
             ${{ runner.temp }}/go-test/*.json
             ${{ runner.temp }}/go-test/vmstat.txt
+            ${{ runner.temp }}/go-test/cpu.tsv
           retention-days: 14
           overwrite: true
           if-no-files-found: warn
