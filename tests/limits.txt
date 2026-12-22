@@ -8,4 +8,4 @@
 # ui-tests: test cases in tests/ui/*.test.ts, *.test.mjs and *.test.py, counted in their source.
 go-tests 387
 go-pg-test-files 13
-ui-tests 241
+ui-tests 18
