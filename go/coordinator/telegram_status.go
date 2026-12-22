@@ -554,9 +554,8 @@ func telegramWatch(ctx context.Context, a *App) error {
 	ctx, write := obs.Start(ctx, "telegram.watch.write", obs.KindCheck)
 	var timings telegramWatchTimings
 	ctx = context.WithValue(ctx, telegramWatchTimingsKey{}, &timings)
-	now := time.Now()
 	atNow := func(run func(*Request, time.Time) error) func(*Request) error {
-		return func(q *Request) error { return run(q, now) }
+		return func(q *Request) error { return run(q, time.Now()) }
 	}
 	err = telegramWatchStages(ctx, []telegramWatchStep{
 		{telegramWatchRoomDecisions, atNow(telegramQueueRoomDecisions)},

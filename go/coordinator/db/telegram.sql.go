@@ -1540,12 +1540,14 @@ CROSS JOIN LATERAL (VALUES (CASE
       WHERE sent.id IN (base_history.id, base_history.id || ':ru',
         base_history.id || ':context', base_history.id || ':context:ru', base_history.id || ':recommendation:ru')
       AND sent.state='sent' AND sent.chat_id=o.chat_id AND sent.telegram_message_id=o.telegram_message_id AND position(' · waiting: ' in sent.text)>0)
-    -- The reply's sessions as one array lead the message read: with an OR over them every run was read per answered card.
-    AND EXISTS (SELECT 1 FROM message m JOIN execution x ON x.id=m.execution_id
-      WHERE m.session_id=ANY(ARRAY(SELECT q.session_id WHERE q.session_id IS NOT NULL
-          UNION ALL SELECT s.id FROM session s WHERE q.session_id IS NULL AND s.task_id=q.task_id))
-        AND m.request_id='reply:'||q.id AND m.source='wake' AND m.tombstoned_at IS NULL
-        AND x.started_at IS NOT NULL AND x.tombstoned_at IS NULL)
+    -- OFFSET 0 keeps the message lookup first, by its sessions: joined freely, every run was read per answered card.
+    AND EXISTS (SELECT 1 FROM (
+        SELECT m.execution_id FROM message m
+        WHERE m.session_id=ANY(ARRAY(SELECT q.session_id WHERE q.session_id IS NOT NULL
+            UNION ALL SELECT s.id FROM session s WHERE q.session_id IS NULL AND s.task_id=q.task_id))
+          AND m.request_id='reply:'||q.id AND m.source='wake' AND m.tombstoned_at IS NULL OFFSET 0
+      ) reply JOIN execution x ON x.id=reply.execution_id
+      WHERE x.started_at IS NOT NULL AND x.tombstoned_at IS NULL)
   THEN base_history.id || ':delivered'
   WHEN starts_with(o.id, 'qp:') AND prior_history.state='sent'
     AND prior_history.telegram_message_id=o.telegram_message_id AND (
