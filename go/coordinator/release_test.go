@@ -71,4 +71,3 @@ func TestMergeUpdateWorseWins(t *testing.T) {
 		t.Fatalf("%v", m)
 	}
 }
-

@@ -58,15 +58,13 @@ func designCaptureJobID(execution string) string {
 	return id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
 }
 
-// designCaptureInstallationFile is written by the retired verifier re-pin. It is read
-// on every use, so a new pin applies without restarting the coordinator. A present file replaces the environment
-// value; an unreadable present file is unconfigured, never a fallback to a stale pin.
-const designCaptureInstallationFile = "/etc/fleet-render-vm/capture-installation.json"
-
+// designCaptureInstallationJSON reads the installation from FLEET_DESIGN_CAPTURE_INSTALLATION_FILE, else
+// FLEET_DESIGN_CAPTURE_INSTALLATION. The retired VM re-pin file under /etc/fleet-render-vm is never read, so a stale
+// one cannot configure the removed backend. An unreadable named file is unconfigured.
 func designCaptureInstallationJSON() (string, error) {
 	path := os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION_FILE")
 	if path == "" {
-		path = designCaptureInstallationFile
+		return os.Getenv("FLEET_DESIGN_CAPTURE_INSTALLATION"), nil
 	}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
