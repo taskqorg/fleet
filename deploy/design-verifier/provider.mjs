@@ -36,7 +36,10 @@ export class RendererBusy extends VerificationWait {
 export class QueueModeUnconfirmed extends VerificationWait {}
 export class DesignBlocked extends Error {}
 // The protected renderer is down for a reason waiting will not fix: the check asks for action instead of hanging.
-export class RendererUnavailable extends VerificationWait {}
+export class ActionRequired extends VerificationWait {}
+export class RendererUnavailable extends ActionRequired {}
+// A protected path with no policy line has no owner to decide it: the check concludes naming the path, never waits.
+export class ImpactUnmapped extends ActionRequired {}
 export class DesignAbsent extends DesignBlocked {}
 const requireFact = (key, value, message) => { if (!value) throw new VerificationWait(message, key); };
 
