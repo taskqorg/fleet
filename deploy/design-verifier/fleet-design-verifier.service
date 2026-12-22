@@ -5,7 +5,7 @@ After=network-online.target
 
 [Service]
 Type=exec
-# The host decision creates this user. The host renderer runs as it, with no VM and no container.
+# Static user, created by install-host-renderer.sh. The host renderer runs as it, with no VM and no container.
 User=fleet-render
 Group=fleet-render
 StateDirectory=fleet-design-verifier
@@ -16,7 +16,9 @@ Environment=FLEET_DESIGN_GITHUB_APP_ID=5962560
 Environment=FLEET_DESIGN_GITHUB_INSTALLATION_ID=186718702
 Environment=FLEET_DESIGN_GITHUB_APP_KEY_FILE=%d/github-app.pem
 LoadCredentialEncrypted=github-app.pem:/etc/credstore.encrypted/fleet-design-verifier.github-app.pem
-ExecStart=/usr/bin/node /opt/fleet-design-verifier/current/deploy/design-verifier/service.mjs
+# The release-pinned Node (config/tool-pins.json, linux-amd64 node) from the release tool store. The system
+# /usr/bin/node stays for Fleet code mode. A release that moves the node pin changes this line with it.
+ExecStart=/opt/fleet-agent/releases/tools/node/518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778/node-v26.13.1-linux-x64/bin/node /opt/fleet-design-verifier/current/deploy/design-verifier/service.mjs
 Restart=on-failure
 RestartSec=30s
 NoNewPrivileges=yes

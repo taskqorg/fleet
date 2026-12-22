@@ -208,7 +208,7 @@ function localRuntime(build, signal, onUnconfirmed) {
     run: (job, args, bytes, max, timeout) => worker(where, job, args, bytes, max, timeout, signal, onUnconfirmed) };
 }
 
-// Host backend: bwrap over the host filesystem with the release-pinned Chromium and Playwright and the system Node.
+// Host backend: bwrap over the host filesystem with the release-pinned Node, Chromium and Playwright.
 // Every job re-checks the pins and the pinned font list first and refuses loudly when anything differs.
 function hostRuntime(build, signal, onUnconfirmed, observe) {
   const scripts = trustedPath(resolve(releaseDir, 'worker'), false);
@@ -223,8 +223,8 @@ function hostRuntime(build, signal, onUnconfirmed, observe) {
   return { runtime, runtimeSha256: sha256(runtimeBytes),
     async run(job, args, bytes, max, timeout) {
       const dirs = await verify();
-      const params = hostBwrapArgs(job, { scripts, compareFile, chromiumDir: dirs.chromiumDir, playwrightDir: dirs.playwrightDir,
-        toolchainDir: hostPaths.toolchain, args });
+      const params = hostBwrapArgs(job, { scripts, compareFile, nodeDir: dirs.nodeDir, chromiumDir: dirs.chromiumDir,
+        playwrightDir: dirs.playwrightDir, toolchainDir: hostPaths.toolchain, args });
       if (signal?.aborted) throw new VerificationWait('Isolated worker stopped', 'worker-stopped');
       const child = spawn('/usr/bin/bwrap', params, { env: {}, cwd: '/', stdio: ['pipe', 'pipe', 'pipe'] });
       return collectLocalWorker(child, { job, bytes, max, timeout, signal, onUnconfirmed });

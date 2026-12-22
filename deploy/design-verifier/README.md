@@ -1,19 +1,19 @@
 # Fleet design verifier
 
-Install this service independently of candidate CI, on a protected Linux systemd host with Git, OpenSSL 3, and Node.js 22 or newer at `/usr/bin/node`. The installer requires the operator's administrative account. The verifier uses a private systemd state directory and runs as the service user `fleet-render`. It polls GitHub for open PRs targeting `main` and temporary merge queue branches, reads the exact Git objects in a bare repository, and runs only released code.
+Install this service independently of candidate CI, on a protected Linux systemd host with Git, OpenSSL 3, and the Fleet release tool store at `/opt/fleet-agent/releases/tools` (filled by the Fleet agent release). The service runs the release-pinned Node from that store, not the system `/usr/bin/node`, which stays for Fleet code mode. The installer requires the operator's administrative account. The verifier uses a private systemd state directory and runs as the static service user `fleet-render`. It polls GitHub for open PRs targeting `main` and temporary merge queue branches, reads the exact Git objects in a bare repository, and runs only released code.
 
 The service reports provider readiness independently of isolated renderer readiness. Leave the repository's existing rules in effect while qualifying the visual path. See the [design approval contract](../../docs/designs/fleet-delivery-pipeline.md#design-approval) for cutover requirements.
 
 ## Host renderer backend (default)
 
-The default backend renders on the host, with no VM, no container, no OCI base image, no Podman and no KVM. `fleet-design-verifier.service` sets `FLEET_DESIGN_RENDERER_BACKEND=host` and runs as the service user `fleet-render`. The host decision creates that user; this repository only ships the unit change, and the master installs it through the tight repository.
+The default backend renders on the host, with no VM, no container, no OCI base image, no Podman and no KVM. `fleet-design-verifier.service` sets `FLEET_DESIGN_RENDERER_BACKEND=host` and runs as the static service user `fleet-render` (not `DynamicUser`). `install-host-renderer.sh` creates that user; the host decision in the tight repository records it.
 
-**Runtime.** Chromium and Playwright are the release pins in `config/tool-pins.json`, read from `/opt/fleet-agent/releases/tools/chromium/<pinned sha256>/` and `/opt/fleet-agent/releases/tools/playwright/<pinned sha512>/package/`. The directory name is the pin. Node is the system `/usr/bin/node`. Chromium keeps its own sandbox (`chromiumSandbox: true`); `--no-sandbox` is never passed. The frozen npm tree of the release `runtime-lock` (build job only) lives in `/opt/fleet-design-host/node_modules`, installed once per lock by `install-host-renderer.sh` as root (it needs the user `fleet-render`, corepack and `runuser`).
+**Runtime.** Chromium and Playwright are the release pins in `config/tool-pins.json`, read from `/opt/fleet-agent/releases/tools/chromium/<pinned sha256>/` and `/opt/fleet-agent/releases/tools/playwright/<pinned sha512>/package/`. The directory name is the pin. Node is the release pin as well, `/opt/fleet-agent/releases/tools/node/<pinned sha256>/node-v<version>-linux-x64/`; the unit's `ExecStart` names the same path, and a test keeps the two equal. The system `/usr/bin/node` is never used by the verifier. Chromium keeps its own sandbox (`chromiumSandbox: true`); `--no-sandbox` is never passed. The frozen npm tree of the release `runtime-lock` (build job only) lives in `/opt/fleet-design-host/node_modules`, installed once per lock by `install-host-renderer.sh` as root (it needs corepack and `runuser`).
 
 **Isolation.** Each job is one `bwrap` over the host filesystem, built by `hostBwrapArgs` in `host-backend.mjs`:
 
 - `--unshare-all --unshare-user` (own user, mount, pid, ipc, uts, cgroup and **net** namespace: no network, only loopback), `--cap-drop ALL`, `--new-session --die-with-parent --clearenv`, uid/gid 1000 inside.
-- Read-only binds only: `/usr` (with `/bin`, `/lib`, `/lib64`, `/sbin` links) and the few `/etc` files fontconfig, the loader and the user lookup need, plus `/var/cache/fontconfig`. `/home`, `/root`, `/var/lib` (verifier state), `/etc/fleet-design-verifier`, credentials and `/opt/fleet-agent` are not visible. The release `worker/` is bound at `/trusted`, the pinned Chromium and Playwright at `/opt/fleet-design-runtime/{chromium,playwright}` (render job only), the npm tree at `/opt/fleet-design-runtime/node_modules` (build job only), the comparator at `/trusted-compare` (compare job only).
+- Read-only binds only: `/usr` (with `/bin`, `/lib`, `/lib64`, `/sbin` links) and the few `/etc` files fontconfig, the loader and the user lookup need, plus `/var/cache/fontconfig`. `/home`, `/root`, `/var/lib` (verifier state), `/etc/fleet-design-verifier`, credentials and `/opt/fleet-agent` are not visible. The release `worker/` is bound at `/trusted` and the pinned Node directory at `/opt/fleet-design-runtime/node` (every job but compare), the pinned Chromium and Playwright at `/opt/fleet-design-runtime/{chromium,playwright}` (render job only), the npm tree at `/opt/fleet-design-runtime/node_modules` (build job only), the comparator at `/trusted-compare` (compare job only).
 - The sandbox root is sealed with `--remount-ro /` after all mounts. The only writable places are private tmpfs scratch: `/work` 256 MiB, `/tmp` 128 MiB, `/run` 4 MiB. Nested user namespaces stay available only to the render job, because Chromium's sandbox needs them.
 
 **Unit restrictions the sandbox needs.** `RestrictAddressFamilies` includes `AF_NETLINK` (bwrap brings up loopback in the job's private network namespace) and `ProtectKernelTunables` is off (it would make `/proc/sys` read-only, and bwrap writes `max_user_namespaces` for `--disable-userns`). The unit's other hardening stays.
@@ -22,22 +22,32 @@ The default backend renders on the host, with no VM, no container, no OCI base i
 
 - Chromium: the pinned release directory (`tools/chromium/<pinned sha256>/`) is absent, or `chrome-headless-shell --version` is not the pinned version.
 - Playwright: the pinned directory is absent, or its `package.json` version differs from the pin.
-- Node: `/usr/bin/node --version` differs from the node pin of the release. The host therefore needs Node exactly at the release pin; a release that moves the node pin needs the host's Node moved first.
+- Node: the pinned release directory (`tools/node/<pinned sha256>/`) is absent or is not the real path, or its `bin/node --version` differs from the node pin of the release.
 - Toolchain: `/opt/fleet-design-host/runtime.json` `lockSha256` differs from the signed `pnpm-lock.yaml`.
 - Fonts: any package in `host-fonts.json` has another installed version (`dpkg-query`), or the font inventory differs from `inventorySha256`. The inventory is computed **inside the sandbox** (`worker/fonts.mjs` run by the same `bwrap` with the same mounts), over every place fontconfig reads there: `/usr/share/fonts`, `/usr/local/share/fonts`, `/usr/share/fontconfig` and `/etc/fonts`. Symlinks are followed as the sandbox resolves them: a file is a `<sha256>  <path>` line, a link that does not resolve is a `broken  <path>` line, all sorted by path bytes. A font tree moved outside the bound trees (for example `/usr/share/fonts` symlinked to `/var/lib/…`) therefore changes the inventory and is refused, as is an added font, an edited alias or a changed font behind a link.
 
-The font pin list shipped in this release, for the host to install exactly (Ubuntu 24.04):
+The font pin list shipped in this release, for the host to install exactly (Ubuntu 26.04, as installed on PDS18):
 
 | Package | Version |
 |---|---|
-| `fontconfig-config` | `2.15.0-1.1ubuntu2` |
-| `fonts-dejavu-core` | `2.37-8` |
-| `fonts-dejavu-mono` | `2.37-8` |
-| `fonts-liberation` | `1:2.1.5-3` |
-| `fonts-liberation-sans-narrow` | `1:1.07.6-4` |
-| `fonts-ubuntu` | `0.869+git20240321-0ubuntu1` |
+| `fontconfig-config` | `2.17.1-3ubuntu1` |
+| `fonts-dejavu-core` | `2.37-8build1` |
+| `fonts-dejavu-mono` | `2.37-8build1` |
+| `fonts-freefont-ttf` | `20211204+svn4273-4build1` |
+| `fonts-ipafont-gothic` | `00303-23ubuntu1` |
+| `fonts-liberation` | `1:2.1.5-3build1` |
+| `fonts-noto-color-emoji` | `2.051-1build1` |
+| `fonts-tlwg-loma-otf` | `1:0.7.3-1build1` |
+| `fonts-unifont` | `1:16.0.04-1build1` |
+| `fonts-wqy-zenhei` | `0.9.45-8build1` |
+| `xfonts-cyrillic` | `1:1.0.5+nmu1build1` |
+| `xfonts-encodings` | `1:1.0.5-0ubuntu3` |
+| `xfonts-scalable` | `1:1.0.3-1.3build1` |
+| `xfonts-utils` | `1:7.7+7build1` |
 
-`inventorySha256` is `531c53e4b2afa347cf123c2d3c88d9cf4fb1f5756e68df95bca9632b76449fe1` for these packages on a stock Ubuntu 24.04 install. A host with other font files, even from another package version, is refused.
+These are all the packages that own a file under the inventory roots on PDS18 (`dpkg -S`, 2026-12-22). The rest are generated from them: the `fonts-japanese-gothic.ttf` alternative and the `fonts.dir`, `fonts.scale` and `encodings.dir` files of the X11 font directories. The fonts are Playwright's Chromium font set (`install-deps`: `fonts-freefont-ttf`, `fonts-ipafont-gothic`, `fonts-liberation`, `fonts-noto-color-emoji`, `fonts-tlwg-loma-otf`, `fonts-unifont`, `fonts-wqy-zenhei`, `xfonts-cyrillic`, `xfonts-scalable`) plus Ubuntu's base DejaVu and fontconfig configuration. The earlier Ubuntu 24.04 list also had `fonts-ubuntu` and `fonts-liberation-sans-narrow`. Both exist in 26.04 but are not installed on PDS18, and the UI font stack (`packages/ui/tokens.json`: `system-ui`, Roboto, Arial, `sans-serif`, Noto Color Emoji and platform names) names neither, so they are not pinned: adding them would only change fontconfig's fallback choices.
+
+`inventorySha256` is `4072a98eaaca4112d69b82e365e12bb59a0988c7d42fe153ef7d4b1264773f65` for these packages on PDS18, computed inside the sandbox with the release-pinned Node. A host with other font files, even from another package version, is refused.
 
 The runtime evidence keeps the same keys as every backend. On the host backend `imageSha256` is the sha256 of the pinned identity (`{chromium sha256, playwright sha512, node version}`), `fontSha256` is `inventorySha256`.
 
@@ -48,9 +58,10 @@ The runtime evidence keeps the same keys as every backend. On the host backend `
 **Check on a host.**
 
 ```sh
+node=$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' deploy/design-verifier/fleet-design-verifier.service)
 systemd-run --quiet --wait --pipe -p User=fleet-render -p NoNewPrivileges=yes \
   -p 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK' \
-  -E FLEET_DESIGN_RENDERER_BACKEND=host /usr/bin/node "$(pwd -P)/deploy/design-verifier/renderer-probe.mjs"
+  -E FLEET_DESIGN_RENDERER_BACKEND=host "$node" "$(pwd -P)/deploy/design-verifier/renderer-probe.mjs"
 ```
 
 Then read `/var/lib/fleet-design-verifier/status.json` as described below. Two consecutive parity runs of one scenario must give byte-identical PNGs: the per-frame `actualSha256` values of the two receipts are equal (`originalSha256` comes from the selected reference and proves nothing about the render).
@@ -79,8 +90,13 @@ Then read `/var/lib/fleet-design-verifier/status.json` as described below. Two c
    install -d -m 0755 /opt/fleet-design-verifier/releases
    mkdir -m 0755 "$release"
    tar -xzf "$asset" -C "$release" --no-same-owner
+   sh "$release/deploy/design-verifier/install-host-renderer.sh"
    sh "$release/deploy/design-verifier/install.sh"
    ```
+
+   `install-host-renderer.sh` is idempotent. It creates the static user `fleet-render` when it is missing, checks that the release-pinned Node is in the release tool store and that every package of `host-fonts.json` is installed at its pinned version, and installs the toolchain and `/opt/fleet-design-host/runtime.json` when the lock changed. A missing font package fails with its name and pinned version; install it with `apt-get install <package>=<version>` and run the script again. `install.sh` installs the unit (`User=fleet-render`, `FLEET_DESIGN_RENDERER_BACKEND=host`, the pinned Node), switches `current` and restarts the service. With the host backend the VM configuration's release pin (`check-pin.mjs`) does not hold the switch, because the host backend never reads it.
+
+   On a host that ran the VM backend before, remove the verifier drop-in `fleet-design-verifier.service.d/vm-identity.conf` before `install.sh`: the host backend needs no VM socket group. The broker units and the VM stay until the VM removal task retires them.
 
 3. Read the service and its latest provider observation. These commands display no credential values.
 
