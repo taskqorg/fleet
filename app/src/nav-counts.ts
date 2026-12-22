@@ -15,7 +15,7 @@ const TONES: Record<string, Tone> = { questions: 'attention', hosts: 'attention'
 
 /** Each section's counter by section id, none while unread; ready: access is open and the person's settings are read. */
 export function useNavCounts(ready: MaybeAccessor<boolean>): { sections: Accessor<Record<string, NavCount>>; outside: Accessor<number> } {
-  const doc = useOp('nav_counts', () => (readValue(ready) && prefsRead.value ? {} : null), { quiet: 500, every: 30_000 });
+  const doc = useOp('nav_counts', () => (readValue(ready) && prefsRead.value ? {} : null), { quiet: 5_000, every: 30_000 });
   const inbox = useOp('questions_list', () => readValue(ready) && prefsRead.value ? inboxRequest() : null, { storedOnly: true });
   // The last counters stay while a changed setting is read (OR-23: nothing blinks out); none once access closes, so the
   // next person never sees them.

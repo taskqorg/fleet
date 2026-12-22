@@ -28,6 +28,20 @@ let unloadAskedAt: number | undefined;
  */
 const leaving = () => departure.signal.aborted || (unloadAskedAt !== undefined && performance.now() - unloadAskedAt < LEAVING_MS);
 
+/**
+ * A coordinator restart answers 502 or 503 for a while. Bugsink bursts of such failures from restarts lasted 6-32 s
+ * (nav_counts events of 2026-12-04..07), so a failure run shorter than this is not reported; a longer one is reported once.
+ */
+const RESTART_WINDOW_MS = 45_000;
+let outage: { since: number; reported: boolean } | undefined;
+/** Whether this 502/503 is to be reported: only the first one after the restart window, once per outage. */
+function outageReportable() {
+  const now = performance.now();
+  outage ??= { since: now, reported: false };
+  if (outage.reported || now - outage.since < RESTART_WINDOW_MS) return false;
+  return outage.reported = true;
+}
+
 let ignored: (e: unknown) => boolean = () => false;
 const enabled = typeof window !== 'undefined' && !!bugsink.web;
 /** A URL without query and fragment. */
@@ -148,6 +162,7 @@ export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: 
   }
   if (objectReply(data) && data.statusCode === r.status
       && typeof data.error === 'string' && typeof data.message === 'string') return;
+  if ((r.status === 502 || r.status === 503) && !outageReportable()) return;
   captureEdge({ target, kind: 'http', status: r.status, traceId });
 }
 
@@ -173,6 +188,7 @@ export async function fleetFetch(target: RequestTarget, url: string, init: Reque
   try {
     const response = await fetch(url, departureSignal ? { ...init, signal: departureSignal } : init);
     if (traceId) responseTraces.set(response, { traceId, observesPagehide, departureSignal });
+    if (response.ok) outage = undefined;
     return response;
   } catch (error) {
     const departed = departureSignal?.reason === departureReason && error === departureReason;
