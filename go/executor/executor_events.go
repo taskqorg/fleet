@@ -491,9 +491,13 @@ func newHostEvent(command string, seq uint64, kind string, data any) contract.Ho
 		Timestamp: nowMs(), Data: json.RawMessage(enc(data))}
 }
 
-func (e *executor) finishClosed(c contract.Command, status, native string, seq uint64, data contract.ProcessClosed, reason string) error {
+// finishClosed: clean says the run's end is confirmed clean (no unconfirmed cleanup, no unresolved process); only then
+// does the journal answer a later stop of the run as stopped.
+func (e *executor) finishClosed(c contract.Command, status, native string, seq uint64, data contract.ProcessClosed, reason string, clean bool) error {
 	data.ReceiptJournalPosition = new(int64)
 	closed := newHostEvent(c.Id(), seq, string(contract.FleetEventTypeProcessClosed), data)
+	e.finishClean = clean && status != "unknown" && !data.CleanupUnknown && data.ObservedOwnedProcessesRemaining != nil && !*data.ObservedOwnedProcessesRemaining
+	defer func() { e.finishClean = false }()
 	return e.finishReceipt(c, status, native, nil, &closed, reason)
 }
 
@@ -525,7 +529,7 @@ func (e *executor) finishReceipt(c contract.Command, status, native string, spaw
 		if err := e.queueReceipt(c, status, native, spawn, closed, reason); err != nil {
 			return err
 		}
-		_, err = e.ex.Exec("UPDATE commands SET terminal=1, finish_status=? WHERE id=?", status, cid)
+		_, err = e.ex.Exec("UPDATE commands SET terminal=1, finish_clean=? WHERE id=?", e.finishClean, cid)
 		return err
 	})
 }

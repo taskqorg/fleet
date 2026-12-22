@@ -1443,10 +1443,16 @@ func workerCall(sock string, req workerControlReq) (workerControlResp, error) {
 		return resp, err
 	}
 	if err := json.NewDecoder(c).Decode(&resp); err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return resp, fmt.Errorf("%w: %v", errWorkerReplyTimeout, err)
+		}
 		return resp, err
 	}
 	return resp, nil
 }
+
+// errWorkerReplyTimeout: the request was delivered and the reply did not come in time.
+var errWorkerReplyTimeout = errors.New("worker reply timed out")
 
 func workerStop(sock, cid string) error {
 	resp, err := workerCall(sock, workerControlReq{Action: "stop", CommandId: cid})
@@ -1791,7 +1797,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 		if l.trial != nil {
 			removeTrial(l.trial[0], l.trial[1])
 		}
-		if err := e.finishClosed(l.command, "failed", l.native, ex.Seq, closed, ex.failureReason()); err != nil {
+		if err := e.finishClosed(l.command, "failed", l.native, ex.Seq, closed, ex.failureReason(), false); err != nil {
 			return false, err
 		}
 		return e.finishWorkerStops(execution, l)
@@ -1806,7 +1812,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 			return false, err
 		}
 	}
-	if err := e.finishClosed(l.command, ex.Status, l.native, ex.Seq, closed, ex.failureReason()); err != nil {
+	if err := e.finishClosed(l.command, ex.Status, l.native, ex.Seq, closed, ex.failureReason(), !ex.CleanupUnknown && !ex.ProcessesUnresolved); err != nil {
 		return false, err
 	}
 	return e.finishWorkerStops(execution, l)

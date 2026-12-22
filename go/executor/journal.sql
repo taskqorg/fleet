@@ -92,6 +92,12 @@ CREATE TRIGGER outbox_enqueued AFTER INSERT ON outbox WHEN new.enqueued_at IS NU
 END;
 
 -- version 13
--- The status of a command's terminal receipt, so a stop that arrives after its run ended is settled from that record.
--- NULL: the command is not terminal or ended without a receipt status.
-ALTER TABLE commands ADD COLUMN finish_status TEXT;
+-- Whether a command's terminal receipt carried a clean end of its run (no unconfirmed cleanup, no unresolved processes),
+-- so a stop that arrives after the run ended is settled from that record. Receipts still queued by an earlier version
+-- are read for it; a command without one stays not clean (its late stop reads unknown).
+ALTER TABLE commands ADD COLUMN finish_clean INTEGER NOT NULL DEFAULT 0;
+UPDATE commands SET finish_clean=1 WHERE terminal=1 AND EXISTS (
+  SELECT 1 FROM outbox o WHERE o.route='/api/hosts/receipts' AND json_extract(o.body,'$.commandId')=commands.id
+    AND json_extract(o.body,'$.status')<>'unknown'
+    AND json_extract(o.body,'$.processClosed.data.cleanupUnknown')=0
+    AND json_extract(o.body,'$.processClosed.data.observedOwnedProcessesRemaining')=0);

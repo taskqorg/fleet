@@ -550,11 +550,12 @@ func (e *executor) releaseLaunchWindow(execution, session string) error {
 	return nil
 }
 
-// runFinishJournaled: the run's launching command has a confirmed (not unknown) terminal receipt in the journal.
+// runFinishJournaled: the run's launching command has a terminal receipt that confirms a clean end.
 func (e *executor) runFinishJournaled(execution string) bool {
-	var n int
-	err := e.db.QueryRow("SELECT COUNT(*) FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind') IN ('start','input','script') AND terminal=1 AND finish_status IS NOT NULL AND finish_status<>'unknown'", execution).Scan(&n)
-	return err == nil && n > 0
+	var clean bool
+	// The latest launching command decides: an earlier failed preparation never masks a later end.
+	err := e.db.QueryRow("SELECT finish_clean FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind') IN ('start','input','script') AND terminal=1 ORDER BY rowid DESC LIMIT 1", execution).Scan(&clean)
+	return err == nil && clean
 }
 
 func (e *executor) release(execution string) error {

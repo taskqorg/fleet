@@ -121,14 +121,17 @@ func (e *executor) run(c M) error {
 		result := "unknown"
 		if l, ok := e.live[execution]; ok {
 			l.stopped = true
-			if workerStop(l.worker.sock, cid) == nil ||
+			stopErr := workerStop(l.worker.sock, cid)
+			if stopErr == nil ||
 				l.worker.scoped && stopWorkerScope(e.baseCtx(), l.worker.dir) == nil ||
 				!l.worker.scoped && workerStoppedOnDisk(l.worker.dir, l.commandID()) {
 				result = "accepted"
-			} else {
-				// The worker answers only after the kill, so a control timeout is not a failed stop: the stop stays
-				// open and the worker's exit settles it (finishWorkerStops, or unknown when the worker is gone).
+			} else if errors.Is(stopErr, errWorkerReplyTimeout) {
+				// Delivered, and the worker answers only after the kill: the stop stays open and the worker's exit
+				// settles it (finishWorkerStops, or unknown when the worker is gone). Any other failure ends unknown.
 				return nil
+			} else {
+				l.cleanupUnknown = true
 			}
 		} else if handled, err := e.stopNativeBunStart(cmd, execution, session); handled {
 			return err
