@@ -141,6 +141,63 @@ func TestLateRestoreCheck(t *testing.T) {
 	}
 }
 
+// Requirement: a check without a result is reported once as failed proofLimit after the install, also when its unit cannot
+// start or was killed, and a check that passes later reports ok. Risk: the dump of a data-deleting release is never
+// checked and nobody hears of it.
+func TestMissingRestoreCheckIsReported(t *testing.T) {
+	const name = "fleet-pre-1.261111.7.dump"
+	for _, mark := range []string{unprovedMark, provingMark} {
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		if err := root.WriteFile(name, []byte("archive"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := root.Lstat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeIdentity(root, info, name+mark); err != nil {
+			t.Fatal(err)
+		}
+		var reports []string
+		var reportErr error
+		report := func(_, status, _ string) error {
+			reports = append(reports, status)
+			return reportErr
+		}
+		pass := func(after time.Duration) {
+			watchPredeployProofs(dir, time.Now().Add(after), func() error { return errors.New("the unit cannot start") }, report)
+		}
+		expect := func(when, want string) {
+			t.Helper()
+			if got := strings.Join(reports, " "); got != want {
+				t.Fatalf("%s %s: reports %q, want %q", mark, when, got, want)
+			}
+		}
+		pass(0)
+		pass(proofLimit - time.Minute)
+		expect("before the limit", "")
+		reportErr = errors.New("spool full")
+		pass(proofLimit + time.Minute)
+		reportErr = nil
+		pass(proofLimit + time.Minute)
+		pass(proofLimit + 2*time.Minute)
+		expect("after the limit", "failed failed") // the first report did not arrive
+		if mark == provingMark {
+			continue
+		}
+		if err := provePredeployDumps(dir, filepath.Join(t.TempDir(), "lock"), func(*os.File, int64) (string, error) { return "", nil }, report); err != nil {
+			t.Fatal(err)
+		}
+		pass(2 * proofLimit)
+		expect("after a late check", "failed failed ok")
+	}
+}
+
 func TestNightlyRetentionWhenRestoresFail(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the PDS18 backup uses GNU filesystem tools")

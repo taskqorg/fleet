@@ -264,8 +264,8 @@ func (u *updater) runPDS18() error {
 			log.Printf("report pre-deploy retention: %v", err)
 		}
 	}
-	if err := startPredeployProof(filepath.Join(backupRoot, "pre-deploy")); err != nil {
-		log.Printf("start the pre-deploy restore check: %v", err)
+	if err := watchPredeployProofs(filepath.Join(backupRoot, "pre-deploy"), time.Now(), startPredeployProof, reportBackup); err != nil {
+		log.Printf("pre-deploy restore check: %v", err)
 	}
 	save := func() error { return writeJSON(stateFile, st, 0o644) }
 	coord := &part{r: coordR, name: "coordinator", root: coordRoot, stage: stage, dump: true, app: "dist/app", uiPool: "/home/fleet/ui",
