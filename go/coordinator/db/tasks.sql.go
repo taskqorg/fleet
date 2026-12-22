@@ -873,7 +873,7 @@ SELECT DISTINCT coalesce(refused->>'name','')::text AS name,
   AND NOT EXISTS (
    SELECT 1 FROM artifact a JOIN execution saved ON saved.id=a.execution_id
    WHERE saved.task_id=prior.task_id AND saved.project_id IS NOT DISTINCT FROM prior.project_id
-    AND saved.tombstoned_at IS NULL AND task_primary_attempt(saved) AND a.name=refused->>'name'
+    AND saved.tombstoned_at IS NULL AND (saved.id=prior.id OR task_primary_attempt(saved)) AND a.name=refused->>'name'
     AND a.role='original' AND a.state='stored' AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL
     AND a.created_at>(refused->>'at')::timestamptz)
 `
