@@ -620,7 +620,7 @@ func eventProblemDetail(kind string, data any) string {
 	}
 	var d rawObject
 	jsonRoundTrip(data, &d)
-	return compactProblemDetail(secretShapes.ReplaceAllString(d.text("detail"), "[redacted]"), 180)
+	return compactProblemDetail(contract.RedactSecrets(d.text("detail")), 180)
 }
 
 // eventCause: the classified cause an event records, without the harness's display detail.
