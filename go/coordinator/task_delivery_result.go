@@ -2610,7 +2610,9 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		mergedAt, err := time.Parse(time.RFC3339, pr.MergedAt)
 		if err == nil && run.EndedAt != nil && !run.EndedAt.Before(mergedAt) && run.TombstonedAt == nil &&
 			run.Kind == db.ExecutionKindAgentRun && deref(run.ProjectID) == deref(t.ProjectID) && deref(run.TaskID) == t.ID {
-			return earlier, true, nil
+			// Fleet, not a person, chose this earlier result, so the merge guard applies to it too.
+			earlier, err := guardMergedSelection(q, t.ID, earlier)
+			return earlier, err == nil, err
 		}
 	} else if !errors.As(err, &conflict) || conflict.Code != 409 {
 		return taskAcceptanceResult{}, false, err
