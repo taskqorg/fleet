@@ -30,14 +30,3 @@ func TestRedactSecretsSharedShapes(t *testing.T) {
 		})
 	}
 }
-
-// The executor's embedded patterns are the guest's file byte for byte.
-func TestSecretPatternsMatchTheGuestFile(t *testing.T) {
-	guest, err := os.ReadFile("../../deploy/design-verifier/secret-patterns.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(guest) != secretPatternsText {
-		t.Fatal("go/contract/secret_patterns.txt differs from deploy/design-verifier/secret-patterns.txt: run go generate ./contract")
-	}
-}

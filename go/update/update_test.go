@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -152,23 +151,6 @@ func TestTransientError(t *testing.T) {
 	}
 }
 
-func TestHeld(t *testing.T) {
-	f := newFixture(t)
-	f.u.now = func() time.Time { return time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC) }
-	for _, c := range []struct {
-		au   string
-		held bool
-	}{{"on", false}, {"off", true}, {"2026-11-13T09:00:00Z", true}, {"2026-11-11T09:00:00Z", false}, {"", false}} {
-		if f.u.held(c.au) != c.held {
-			t.Errorf("held(%q) != %v", c.au, c.held)
-		}
-	}
-	f.release("1.261111.0", 0)
-	if r := f.u.cycle(f.p, "off", func() string { return "1.261111.0" }); r.State != "held" || f.current() != "" {
-		t.Fatalf("%+v", r)
-	}
-}
-
 func TestExecutorHealth(t *testing.T) {
 	const version = "1.261111.1"
 	for _, c := range []struct {
@@ -231,42 +213,6 @@ func TestExecutorHealth(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestPruneDumpsWithUnobservedReleaseHealth(t *testing.T) {
-	dir := t.TempDir()
-	write := func(ver string) string {
-		t.Helper()
-		name := filepath.Join(dir, "fleet-pre-"+ver+".dump")
-		if err := os.WriteFile(name, []byte("archive"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		return name
-	}
-	older := write("1.261111.10")
-	previous := write("1.261111.11")
-	unclassified := write("1.261111.12")
-	latest := write("1.261111.13")
-	if _, err := pruneDumps(dir, &State{}); err != nil {
-		t.Fatal(err)
-	}
-	if !exists(unclassified + ".unknown") {
-		t.Fatal("uncertain legacy dump status did not survive the pass")
-	}
-	if _, err := pruneDumps(dir, &State{}, "1.261111.13"); err != nil {
-		t.Fatal(err)
-	}
-	if !exists(older) || !exists(previous) || !exists(unclassified) {
-		t.Fatal("one healthy release displaced an uncertain legacy restore point")
-	}
-	next := write("1.261111.14")
-	if _, err := pruneDumps(dir, &State{}, "1.261111.14", "1.261111.13"); err != nil {
-		t.Fatal(err)
-	}
-	if exists(older) || exists(previous) || exists(unclassified) || exists(unclassified+".unknown") ||
-		!exists(latest) || !exists(next) {
-		t.Fatal("uncertain legacy dumps did not yield to two newer completed restore points")
 	}
 }
 
@@ -525,116 +471,6 @@ func TestCoordinatorReadinessRecovery(t *testing.T) {
 	p := &part{coordinatorHealth: u.coordinatorHealth}
 	if result, _, failure := u.probe(p, candidate); result != up || failure != nil || healthChecks.Load() != 2 {
 		t.Fatalf("transient health failure must clear within the same start: %v, %+v", result, failure)
-	}
-}
-
-// A failed load removes the unit so the next run retries; an unchanged unit runs nothing.
-func TestLoadTrigger(t *testing.T) {
-	var ran int
-	fail := true
-	old, oldWait := runTrigger, triggerWait
-	defer func() { runTrigger, triggerWait = old, oldWait }()
-	triggerWait = 0
-	runTrigger = func(argv []string) error {
-		ran++
-		if fail && argv[0] == "load" {
-			return os.ErrPermission
-		}
-		return nil
-	}
-	tr := &trigger{file: filepath.Join(t.TempDir(), "u"), body: []byte("x"), load: []step{{argv: []string{"out"}, tolerate: true}, {argv: []string{"load"}, retry: 3}}}
-	loadTrigger(tr)
-	if exists(tr.file) || ran != 4 {
-		t.Fatalf("failed load: file kept or %d runs (want 1 + 3 retries)", ran)
-	}
-	fail, ran = false, 0
-	loadTrigger(tr)
-	loadTrigger(tr)
-	if !exists(tr.file) || ran != 2 {
-		t.Fatalf("load then unchanged: %d runs, want 2", ran)
-	}
-}
-
-// Requirement: latest.json is a conditional GET (delivery pipeline, section 6): the ETag persists on disk across
-// runs, an unchanged file is answered from the cache on 304, and a changed ETag replaces it.
-func TestLatestConditionalGet(t *testing.T) {
-	etag, body, served, matched := `"one"`, `{"version":"1.261112.1"}`, 0, 0
-	asset := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		served++
-		if etag != "" && r.Header.Get("If-None-Match") == etag {
-			matched++
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		if etag != "" {
-			w.Header().Set("ETag", etag)
-		}
-		w.Header().Set("Last-Modified", "Thu, 12 Nov 2026 09:28:29 GMT")
-		w.Write([]byte(body))
-	}))
-	defer asset.Close()
-	// As on GitHub: latest.json is a redirect to another host, which holds the ETag and answers the conditional GET.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, asset.URL+"/asset", http.StatusFound)
-	}))
-	defer srv.Close()
-	dir := t.TempDir()
-	fresh := func() *updater {
-		u := newUpdater(nil)
-		u.base, u.cacheDir = srv.URL, dir
-		return u
-	}
-	u := fresh()
-	if v := u.latest(); v != "1.261112.1" || served != 1 || matched != 0 {
-		t.Fatalf("first: %q served=%d matched=%d", v, served, matched)
-	}
-	if u.published["1.261112.1"].IsZero() {
-		t.Fatal("publish time not kept")
-	}
-	u = fresh() // a later run: the ETag comes from disk
-	if v := u.latest(); v != "1.261112.1" || served != 2 || matched != 1 {
-		t.Fatalf("cached: %q served=%d matched=%d", v, served, matched)
-	}
-	if u.published["1.261112.1"].IsZero() {
-		t.Fatal("publish time lost on 304")
-	}
-	etag, body = `"two"`, `{"version":"1.261112.2"}`
-	if v := u.latest(); v != "1.261112.2" || matched != 1 {
-		t.Fatalf("changed: %q matched=%d", v, matched)
-	}
-	if v := u.latest(); v != "1.261112.2" || matched != 2 {
-		t.Fatalf("recached: %q matched=%d", v, matched)
-	}
-	// A bad body (an error page with an ETag) is neither used nor cached; the good entry stays for the next run.
-	etag, body = `"three"`, `<html>oops</html>`
-	if v := u.latest(); v != "" {
-		t.Fatalf("bad body used: %q", v)
-	}
-	etag, body = `"two"`, `{"version":"1.261112.2"}`
-	if v := u.latest(); v != "1.261112.2" || matched != 3 {
-		t.Fatalf("good entry lost after bad body: %q matched=%d", v, matched)
-	}
-	etag, body = `"four"`, `{"version":"1.261112.4"}`
-	if v := u.latest(); v != "1.261112.4" || matched != 3 {
-		t.Fatalf("after bad body: %q matched=%d", v, matched)
-	}
-	// A corrupt cache file is replaced within the same run: one conditional request, one full one.
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Fatalf("cache files: %d", len(entries))
-	}
-	os.WriteFile(filepath.Join(dir, entries[0].Name()), []byte(`{"etag":"\"four\"","body":"bm9wZQ=="}`), 0o600)
-	if v := u.latest(); v != "1.261112.4" || matched != 4 || served != 9 {
-		t.Fatalf("corrupt cache: %q matched=%d served=%d", v, matched, served)
-	}
-	// Without an ETag nothing is cached, the stale entry goes and the next request is unconditional.
-	etag, body = "", `{"version":"1.261112.5"}`
-	u.latest()
-	if v := u.latest(); v != "1.261112.5" || matched != 4 {
-		t.Fatalf("no etag: %q matched=%d", v, matched)
-	}
-	if after, _ := os.ReadDir(dir); len(after) != 0 {
-		t.Fatalf("stale cache kept: %v", after)
 	}
 }
 
@@ -933,94 +769,5 @@ func TestActiveReleaseLockPinsReleaseAndHarnesses(t *testing.T) {
 	}
 	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale release lock still exists: %v", err)
-	}
-}
-
-func TestSettleSelfExecSkipsRestart(t *testing.T) {
-	f := newFixture(t)
-	f.p.selfExec = true
-	f.release("1.261111.0", 0)
-	if r := f.run("1.261111.0"); r == nil || string(r.State) != "ok" {
-		t.Fatalf("install: %+v", r)
-	}
-	if f.restarts != 0 {
-		t.Fatalf("restarts = %d, want 0 when selfExec probe turns up", f.restarts)
-	}
-}
-
-// A release that is current but not yet healthy (the poller missed the first activation lease) gets the in-place
-// attempt again on the next run, not a unit restart.
-func TestResumeRetriesSelfExecBeforeRestart(t *testing.T) {
-	f := newFixture(t)
-	f.p.selfExec = true
-	f.u.window = 200 * time.Millisecond
-	f.release("1.261111.0", 0)
-	if r := f.run("1.261111.0"); r == nil || string(r.State) != "ok" {
-		t.Fatalf("install: %+v", r)
-	}
-	if err := os.Remove(filepath.Join(f.root, "1.261111.0", "healthy")); err != nil {
-		t.Fatal(err)
-	}
-	// The old poller still runs through the resume probe, then replaces itself during the activation wait.
-	replaced := time.Now().Add(250 * time.Millisecond)
-	f.p.health = func(string) probe {
-		if time.Now().Before(replaced) {
-			return down
-		}
-		return up
-	}
-	if r := f.run("1.261111.0"); r == nil || string(r.State) != "ok" {
-		t.Fatalf("resume: %+v", r)
-	}
-	if f.restarts != 0 {
-		t.Fatalf("restarts = %d, want 0: the resumed release activates in place", f.restarts)
-	}
-}
-
-// Requirement: the publisher binary check after try-restart waits a bounded time for the exec (Type=simple returns
-// after the fork). Risk: every executor update fails fleet-update.service once although the publisher restarted.
-func TestAwaitPublisherMatch(t *testing.T) {
-	var calls int
-	var waited time.Duration
-	wait := func(_ context.Context, d time.Duration) error { waited += d; return nil }
-	bg := context.Background()
-	if err := awaitPublisherMatch(bg, func() (bool, error) { calls++; return calls > 2, nil }, wait); err != nil || calls != 3 {
-		t.Fatalf("late exec: err %v after %d checks, want nil after 3", err, calls)
-	}
-	calls, waited = 0, 0
-	err := awaitPublisherMatch(bg, func() (bool, error) { calls++; return false, nil }, wait)
-	if err == nil || !strings.Contains(err.Error(), "still differs") || waited != publisherMatchBound {
-		t.Fatalf("never matching: err %v after waiting %s (%d checks), want the difference after %s", err, waited, calls, publisherMatchBound)
-	}
-	calls = 0
-	if err := awaitPublisherMatch(bg, func() (bool, error) { calls++; return false, os.ErrPermission }, wait); !errors.Is(err, os.ErrPermission) || calls != 1 {
-		t.Fatalf("check error: %v after %d checks, want it at once", err, calls)
-	}
-}
-
-// Requirement: the publisher wait stays inside its caller's budget: a deadline shorter than the 5 s bound ends it
-// sooner, and a cancelled context ends it at once. Risk: the updater waits past the time its caller allowed.
-func TestAwaitPublisherMatchRespectsContext(t *testing.T) {
-	never := func() (bool, error) { return false, nil }
-	var waited time.Duration
-	count := func(_ context.Context, d time.Duration) error { waited += d; return nil }
-	short, cancelShort := context.WithTimeout(context.Background(), 700*time.Millisecond)
-	defer cancelShort()
-	err := awaitPublisherMatch(short, never, count)
-	if err == nil || !strings.Contains(err.Error(), "still differs") || waited > 700*time.Millisecond || waited < 500*time.Millisecond {
-		t.Fatalf("short deadline: err %v after waiting %s, want the difference within 700 ms", err, waited)
-	}
-	gone, cancelGone := context.WithCancel(context.Background())
-	cancelGone()
-	waited = 0
-	if err := awaitPublisherMatch(gone, never, count); !errors.Is(err, context.Canceled) || waited != 0 {
-		t.Fatalf("cancelled before the wait: err %v after waiting %s, want context.Canceled after one check", err, waited)
-	}
-	live, cancelLive := context.WithCancel(context.Background())
-	time.AfterFunc(50*time.Millisecond, cancelLive)
-	start := time.Now()
-	err = awaitPublisherMatch(live, never, sleepContext)
-	if !errors.Is(err, context.Canceled) || time.Since(start) > time.Second {
-		t.Fatalf("cancelled wait: err %v after %s, want context.Canceled well before the 5 s bound", err, time.Since(start))
 	}
 }

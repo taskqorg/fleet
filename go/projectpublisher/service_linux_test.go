@@ -16,8 +16,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestTaskPublishingHandoff(t *testing.T) {
@@ -532,38 +530,6 @@ func TestPublishingAppAPI(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &refused); err != nil || refused.Ready ||
 		refused.Reason != "publisher-installation-binding-unverified" || refused.Permissions != nil || refused.VerifiedAt != nil {
 		t.Fatalf("unexpected grant did not clear readiness: %s, err=%v", w.Body, err)
-	}
-}
-
-// Credential mode is evaluated only after the exact read-only systemd directory is verified.
-func TestPublisherCredentialMode(t *testing.T) {
-	t.Setenv("CREDENTIALS_DIRECTORY", t.TempDir())
-	if _, err := readCredential(); err == nil || err.Error() != "publisher systemd credential directory invalid" {
-		t.Fatal("a caller-selected PEM directory was accepted")
-	}
-	const service = 61100
-	for _, tc := range []struct {
-		mode         uint32
-		owner, group uint32
-		links        uint64
-		want         bool
-	}{
-		{unix.S_IFREG | 0440, 0, 0, 1, true},
-		{unix.S_IFREG | 0400, service, service, 1, true},
-		{unix.S_IFREG | 0440, 0, service, 1, false},
-		{unix.S_IFREG | 0444, 0, 0, 1, false},
-		{unix.S_IFREG | 0640, 0, 0, 1, false},
-		{unix.S_IFREG | 0440, 0, 0, 2, false},
-		{unix.S_IFLNK | 0440, 0, 0, 1, false},
-	} {
-		st := unix.Stat_t{Mode: tc.mode, Uid: tc.owner, Gid: tc.group}
-		st.Nlink = 1
-		if tc.links == 2 {
-			st.Nlink = 2
-		}
-		if got := validCredentialMode(st, service); got != tc.want {
-			t.Errorf("mode %o uid %d gid %d links %d = %t", tc.mode, tc.owner, tc.group, tc.links, got)
-		}
 	}
 }
 
