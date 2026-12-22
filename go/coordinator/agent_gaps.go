@@ -163,8 +163,8 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 	}
 	if f.Source == "gateway" {
 		subject := gapKey(f.Connection) + "/" + gapKey(f.Tool)
-		if f.SQLState != "" && f.Text != "caller-cancelled" {
-			return "database-error:" + subject, f.SQLState, true // the database's own error (unknown column, no grant, constraint): its own class, never a gateway refusal or provider failure
+		if f.SQLState != "" && f.Text != "caller-cancelled" && !databaseOutage(f.Text, f.SQLState) {
+			return "database-error:" + subject, f.SQLState, true // the database refused the statement (unknown column, no grant, constraint): never a gateway refusal
 		}
 		switch contract.RecordedCallErrorClass(f.Text, f.FailureClasses) {
 		case contract.CallCaller:
@@ -220,6 +220,17 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 		return "", "", false
 	}
 	return "other", decisiveLine(f.Text), true
+}
+
+// databaseOutage: a SQL call that failed because the database is unavailable or broken, not because it refused the
+// statement. The gateway names most of these (access-db-unavailable, access-unreachable); access-failed is its rest,
+// where the state tells: operator intervention (57), system error (58), internal error (XX), MySQL's general HY000.
+// Such a call stays a provider failure.
+func databaseOutage(code, state string) bool {
+	if code != "access-failed" {
+		return strings.HasPrefix(code, "access-")
+	}
+	return state == "HY000" || strings.HasPrefix(state, "57") || strings.HasPrefix(state, "58") || strings.HasPrefix(state, "XX")
 }
 
 // harnessFailure: a failed block that is the run's own lifecycle (blocks.own in the executor: unparsed, *.failed, a
