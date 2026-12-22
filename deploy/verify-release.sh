@@ -23,7 +23,7 @@ if [ -f "$new/deploy/design-verifier/fleet-design-capture.socket" ]; then
   node --test --test-concurrency=1 "$new/tests/ui/vm-transport.test.mjs"
 fi
 # The host design renderer refuses every job without the payload manifest for exactly these pins and these scripts.
-if [ -f "$new/deploy/design-verifier/host-capture.py" ]; then
+if [ -f "$new/deploy/design-verifier/host-capture-admin.py" ]; then
   (cd "$new/deploy/design-verifier" && node --input-type=module -e '
     import { readFileSync } from "node:fs";
     import { checkPayloadPins, verifyPayload } from "./host-backend.mjs";
