@@ -550,6 +550,31 @@ func (e *executor) releaseLaunchWindow(execution, session string) error {
 	return nil
 }
 
+// redeliverStops sends the stops accepted before an executor restart to the surviving worker: acceptance is journaled
+// before the request is sent, so the request may never have left. A failure other than a reply timeout ends the stop
+// unknown, as a first delivery does.
+func (e *executor) redeliverStops(execution string, l *live) {
+	rs, err := e.db.Query("SELECT id, body FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind')='stop' AND terminal=0", execution)
+	if err != nil {
+		return
+	}
+	type stop struct{ id, body string }
+	var stops []stop
+	for rs.Next() {
+		var s stop
+		if rs.Scan(&s.id, &s.body) == nil {
+			stops = append(stops, s)
+		}
+	}
+	rs.Close()
+	for _, s := range stops {
+		if err := workerStop(l.worker.sock, s.id); err != nil && !errors.Is(err, errWorkerReplyTimeout) {
+			l.cleanupUnknown = true
+			_ = e.finish(commandOf(s.body), "unknown", l.native)
+		}
+	}
+}
+
 // runFinishJournaled: the run's launching command has a terminal receipt that confirms a clean end.
 func (e *executor) runFinishJournaled(execution string) bool {
 	var clean bool
@@ -812,6 +837,7 @@ func (e *executor) reconcileProcesses() (int, time.Duration, error) {
 			}
 			unresolved[x.execution] = true
 			reapReattachedWorker(wdir)
+			e.redeliverStops(x.execution, e.live[x.execution])
 			continue
 		}
 		if _, err := e.db.Exec("UPDATE launches SET mcp_fenced=1 WHERE execution=?", x.execution); err != nil {

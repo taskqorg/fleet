@@ -1797,7 +1797,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 		if l.trial != nil {
 			removeTrial(l.trial[0], l.trial[1])
 		}
-		if err := e.finishClosed(l.command, "failed", l.native, ex.Seq, closed, ex.failureReason(), false); err != nil {
+		if err := e.finishClosed(l.command, "failed", l.native, ex.Seq, closed, ex.failureReason(), !ex.CleanupUnknown && !ex.ProcessesUnresolved); err != nil {
 			return false, err
 		}
 		return e.finishWorkerStops(execution, l)
