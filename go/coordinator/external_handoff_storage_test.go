@@ -10,9 +10,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func TestExternalHandoffStorageCASAndReceipts(t *testing.T) {
+// The external_handoff tables themselves, on one database: the generation compare-and-set and the request receipt's
+// unique key, row-level security by project, and two concurrent reopens of one generation (one wins, one reads no row).
+func TestExternalHandoffStorage(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	project := installedRecoveryTestProject(t, e)
+	t.Run("cas and receipts", func(t *testing.T) { externalHandoffCASAndReceipts(t, e, project) })
+	t.Run("project rls", func(t *testing.T) { externalHandoffProjectRLS(t, e, project) })
+	t.Run("concurrent reopen", func(t *testing.T) { externalHandoffReopenConcurrentCAS(t, e, project) })
+}
+
+func externalHandoffCASAndReceipts(t *testing.T, e *testCoordEnv, project string) {
 	task, session, run := newID(), newID(), newID()
 	lifecycleSQL(t, e, "INSERT INTO task(id,title,state,project_id,directed_by) VALUES($1,$1,'waiting',$2,$3)", task, project, testOwnerEmail)
 	lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", session, task, project, testOwnerEmail)
@@ -166,9 +174,7 @@ func TestExternalHandoffStorageCASAndReceipts(t *testing.T) {
 	}
 }
 
-func TestExternalHandoffProjectRLS(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	project := installedRecoveryTestProject(t, e)
+func externalHandoffProjectRLS(t *testing.T, e *testCoordEnv, project string) {
 	task, session, run := newID(), newID(), newID()
 	lifecycleSQL(t, e, "INSERT INTO task(id,title,state,project_id,directed_by) VALUES($1,$1,'waiting',$2,$3)", task, project, testOwnerEmail)
 	lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", session, task, project, testOwnerEmail)
@@ -203,9 +209,7 @@ func TestExternalHandoffProjectRLS(t *testing.T) {
 	}
 }
 
-func TestExternalHandoffReopenConcurrentCAS(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	project := installedRecoveryTestProject(t, e)
+func externalHandoffReopenConcurrentCAS(t *testing.T, e *testCoordEnv, project string) {
 	task, session, first, a, b := newID(), newID(), newID(), newID(), newID()
 	lifecycleSQL(t, e, "INSERT INTO task(id,title,state,project_id,directed_by) VALUES($1,$1,'waiting',$2,$3)", task, project, testOwnerEmail)
 	lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", session, task, project, testOwnerEmail)
