@@ -35,6 +35,7 @@ func TestContinuationPlace(t *testing.T) {
 		{name: "sandbox probe failed", cause: antigravitySandboxWriteCause(host), change: func(_ *dispatchExecution, k *dispatchContext) { k.sandboxRefused = map[string]bool{host: true} }},
 		{name: "checkout gone", cause: cause("path-missing"), change: func(e *dispatchExecution, _ *dispatchContext) { e.TaskID = ptr("t") }},
 		{name: "checkout gone, no other route", cause: cause("path-missing"), change: func(e *dispatchExecution, _ *dispatchContext) { e.TaskID = ptr("t") }, noOther: true},
+		{name: "tool gone", cause: cause("tool:codex"), change: func(e *dispatchExecution, _ *dispatchContext) { e.TaskID = ptr("t") }},
 		{name: "lost its last run", cause: hostLostPlacementCause(host)},
 		{name: "host removed", cause: cause("offline"), change: func(_ *dispatchExecution, k *dispatchContext) { delete(k.hosts, host) }},
 	} {
@@ -76,6 +77,19 @@ func TestContinuationPlace(t *testing.T) {
 			k, dispatchSpec{Last: ptr(host), LastAccount: ptr("b")}, nil, &dispatchExecution{}, now, false)
 		if got[0].Host != host || got[0].Subscription.ID != "b" {
 			t.Fatalf("first route %s/%s, want the last one", got[0].Host, got[0].Subscription.ID)
+		}
+	})
+
+	// Dispatch keeps the start of the wait only while probeWaits; without the start the wait never ends.
+	t.Run("a pending probe is timed beside a budget stop", func(t *testing.T) {
+		for _, failed := range []bool{false, true} {
+			k := &dispatchContext{hosts: map[string]dispatchHost{host: {ID: host}}, sandboxRefused: map[string]bool{host: failed}}
+			home := &candidate{Host: host, Subscription: &candidateSubscription{ID: "a"}, Cause: antigravitySandboxWriteCause(host), Skipped: "no proof"}
+			stopped := &candidate{Host: "other", Cause: "budget:b1:reached", Skipped: "budget reached", Stop: true}
+			routes := (&App{}).placeContinuation([]*candidate{stopped, home}, k, dispatchSpec{Last: ptr(host), LastAccount: ptr("a")}, nil, &dispatchExecution{}, now, false)
+			if timed := probeWaits(routes); timed == failed {
+				t.Errorf("probe failed %v: the wait is timed %v", failed, timed)
+			}
 		}
 	})
 

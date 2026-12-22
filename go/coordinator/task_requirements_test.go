@@ -37,6 +37,7 @@ func TestOwnerRequirementsSurvive(t *testing.T) {
 			{keep, "Check the route.", "Keep the receipt."},
 			{keep, "Check the route.\nRetain the receipt.", "Keep the receipt."},
 			{keep, "Check the route.\n# Keep the receipt.", "Keep the receipt."}, // a heading requires nothing
+			{keep, "Check the route.\n\nKeep the receipt.\n====", "Keep the receipt."},
 			{"#Tests\nKeep it.", "Keep it.", "#Tests"},
 			{"Tests: retain these receipts:\nKeep it.", "Keep it.", "Tests: retain these receipts:"},
 			{"Tests:\n- Extra test\n## Receipt handling\nKeep the receipt.", "Tests:\n- Extra test", "Keep the receipt."},
@@ -85,6 +86,18 @@ func TestOwnerRequirementsSurvive(t *testing.T) {
 					t.Errorf("%s: %q is %s with %q, want %s with a person", c.name, r.Text, r.Disposition, deref(r.Assignee), c.want[r.Id])
 				}
 			}
+		}
+		// A later close reopens neither a proved nor a waived row.
+		first := requirementClosure{Trigger: "gap", Settle: map[string][]contract.TaskRequirementEvidence{a: proof}, Waive: map[string]string{b: "question:q"}}
+		rows, _, _, err := applyRequirementClosure(task, first, "2026-12-22T10:00:00Z", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task.RequirementRows = jsonBytes(rows)
+		none := func(contract.TaskRequirement) ([]contract.TaskRequirementEvidence, error) { return nil, nil }
+		rows, _, changed, err := applyRequirementClosure(task, requirementClosure{Trigger: "transfer", Successor: &next}, "2026-12-23T10:00:00Z", none)
+		if err != nil || changed || len(rows) != 2 || rows[0].Disposition != reqSatisfied || rows[1].Disposition != reqWaived {
+			t.Errorf("a transfer changed settled rows: changed %v, %+v, %v", changed, rows, err)
 		}
 	})
 }
