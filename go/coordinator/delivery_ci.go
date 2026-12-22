@@ -204,13 +204,22 @@ func rollupRequiredCIFailed(rollup []struct{ Status, Conclusion, State, Name str
 	split := slices.ContainsFunc(rollup, func(c struct{ Status, Conclusion, State, Name string }) bool {
 		return slices.Contains(ciGoParts, c.Name)
 	})
+	gateFailed, partsPassed := false, true
 	for _, check := range rollup {
-		stage, _ := observedPublishingCheck(firstString(check.Conclusion, check.State, check.Status))
+		state := firstString(check.Conclusion, check.State, check.Status)
+		stage, _ := observedPublishingCheck(state)
 		if requiredCIJobName(check.Name, split) && stage == contract.ThreadDeliveryStageChecksFailed {
 			return true
 		}
+		if check.Name == "go" && stage == contract.ThreadDeliveryStageChecksFailed {
+			gateFailed = true
+		}
+		if slices.Contains(ciGoParts, check.Name) && !strings.EqualFold(state, "success") {
+			partsPassed = false
+		}
 	}
-	return false
+	// go failed on its own (its tree check) while every part passed.
+	return gateFailed && partsPassed
 }
 
 func requiredCIJobName(name string, split bool) bool {

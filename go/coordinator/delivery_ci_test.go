@@ -84,6 +84,9 @@ func TestDeliveryCIObservation(t *testing.T) {
 		!rollupRequiredCIFailed([]rollupCheck{{Name: "go", Conclusion: "FAILURE"}, {Name: "go-test", Conclusion: "FAILURE"}}) {
 		t.Fatal("rollup: go failed only by a cancelled part must not count as a failed check")
 	}
+	if !rollupRequiredCIFailed([]rollupCheck{{Name: "go", Conclusion: "FAILURE"}, {Name: "go-test", Conclusion: "SUCCESS"}}) {
+		t.Fatal("rollup: go failed with every part passed must count as a failed check")
+	}
 	if got := deliveryCIObservation(pr, ready, now, ghRun{}, nil); got != nil {
 		t.Fatalf("alert at exactly ten minutes: %+v", got)
 	}
