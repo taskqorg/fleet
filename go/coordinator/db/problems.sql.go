@@ -1062,6 +1062,22 @@ func (q *Queries) ProblemOwnerName(ctx context.Context, id string) (string, erro
 	return name, err
 }
 
+const problemQuestionBlocksRecovery = `-- name: ProblemQuestionBlocksRecovery :one
+SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open'
+ AND NOT coalesce(asked_by = 'fleet' AND NOT (data ?| ARRAY['closedChange', 'deliveryAuthority']) AND (
+  (data->>'escalation' = 'work-stall' AND data->>'stallEscalation' = 'true')
+  OR data->>'escalation' = 'only-you'), false))
+`
+
+// A question blocks task recovery only when a person must answer before the work can change. Fleet's own
+// stall escalations never do: Fleet's work-stall card and its only-you card, whatever their options.
+func (q *Queries) ProblemQuestionBlocksRecovery(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, problemQuestionBlocksRecovery, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const problemQuestionIDs = `-- name: ProblemQuestionIDs :many
 SELECT q.id FROM problem p JOIN question q ON q.id=p.question_id
 WHERE p.id=ANY($1::text[]) AND q.state='open'

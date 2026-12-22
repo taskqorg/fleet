@@ -69,7 +69,9 @@ type deliveryRecoveryAdmission struct {
 	GitHubFailedHead      string               `json:"githubFailedHead,omitempty"`
 	GitLabPipelineOutcome string               `json:"gitLabPipelineOutcome,omitempty"`
 	// The lost (unknown:abandoned) run this turn continues, and whether its host had stopped polling.
-	LostWriter      string `json:"lostWriter,omitempty"`
+	LostWriter string `json:"lostWriter,omitempty"`
+	// FailedReview: the failed review report this turn answers (one turn per report).
+	FailedReview    string `json:"failedReview,omitempty"`
 	LostHostOffline bool   `json:"lostHostOffline,omitempty"`
 }
 
@@ -736,6 +738,17 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return problem(deliveryAuthority, "A project operator must restore the published branch's repository, target or publishing grant")
 	}
 	key, fingerprint := target.key(), o.fingerprint(work.code)
+	failedReview := ""
+	if work.code == deliveryDraft || work.code == deliveryRebase && o.draft {
+		// A failed review of this head is its own recovery identity: one fix turn per report, and a new Fail
+		// gets a fresh ladder even when generic draft recovery has run out.
+		if artifactID, _, err := failedReviewForHead(q, id, o.head); err != nil {
+			return err
+		} else if artifactID != "" {
+			failedReview = artifactID
+			fingerprint = sha256hex(jsonBytes([]string{string(work.code), "failed-review", o.head, artifactID}))
+		}
+	}
 	if work.code == deliveryCheckFailed && (o.failedGitLabPipeline > 0 || o.canceledGitLabPipeline > 0) {
 		legacyFingerprint := ""
 		if o.canceledGitLabPipeline > 0 {
@@ -775,6 +788,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		if githubFailedHead != "" && previous.GitHubFailedHead == githubFailedHead && previous.ExecutionID != "" {
 			return skip("failed-ci-head-already-admitted")
 		}
+		if failedReview != "" && previous.FailedReview == failedReview && previous.ExecutionID != "" {
+			return skip("failed-review-fix-already-admitted")
+		}
 	} else if errors.Is(err, pgx.ErrNoRows) {
 		if work.code == deliveryRebase {
 			latestRow, lerr := q.db().DeliveryRecoveryLatest(q.ctx(), db.DeliveryRecoveryLatestParams{
@@ -809,6 +825,16 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		o.url, o.head, w.BaseBranch, work.evidence, w.Branch)
 	if cause := failedDeliveryCause(q, t); cause != "" {
 		input += "\n" + cause
+	}
+	if work.code == deliveryDraft || work.code == deliveryRebase && o.draft {
+		// The recovery wake names the failed review report so the writer fixes its findings.
+		if artifactID, summary, err := failedReviewForHead(q, id, o.head); err != nil {
+			return err
+		} else if artifactID != "" {
+			input += "\n" + failedReviewFixText(artifactID, summary)
+		} else {
+			input += "\nIf an earlier independent review of this change failed, start a new independent review of this exact head after your fix."
+		}
 	}
 	if work.code == deliveryCheckFailed {
 		if o.logExcerpt != "" {
@@ -862,6 +888,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		admission := deliveryRecoveryAdmission{
 			Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID, GitHubFailedHead: githubFailedHead,
+			FailedReview: failedReview,
 		}
 		if work.code == deliveryCheckFailed {
 			switch {

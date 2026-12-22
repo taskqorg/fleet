@@ -3092,3 +3092,23 @@ func newerActiveSameDelivery(current selectedDeliveryChange, old deliveryMergedP
 func deliveryObservationFresh(now, observed time.Time) bool {
 	return !observed.IsZero() && !now.Before(observed) && now.Before(observed.Add(deliveryProofStallLimit))
 }
+
+// failedReviewFixText: the writer's fix turn for a failed review, naming its artifact and findings. The delivery
+// recovery wake (delivery_recovery.go) owns the turn; its ladder and recovery turn limit bound the run budget.
+func failedReviewFixText(artifactID, summary string) string {
+	text := "The independent review of your pushed head failed. Read the review report (artifact " + artifactID +
+		") and fix every blocking finding in it, push the fix, then start an independent re-review of the new head."
+	if summary != "" {
+		text += " Verdict: " + summary
+	}
+	return text
+}
+
+// failedReviewForHead: the newest failed review report of the task's change at this exact head, if any.
+func failedReviewForHead(q *Request, taskID, head string) (artifactID, summary string, err error) {
+	row, err := q.db().TaskFailedDraftReview(q.ctx(), db.TaskFailedDraftReviewParams{TaskID: taskID, Head: head})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", nil
+	}
+	return row.ArtifactID, row.Summary, err
+}

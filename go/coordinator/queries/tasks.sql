@@ -827,3 +827,6 @@ UPDATE task SET completion_requirements=CASE
        ELSE jsonb_build_object('legacyRequirements',completion_requirements) END,
   '{siteTargetId}',to_jsonb(sqlc.arg(site_target_id)::text)) END,updated_at=now()
 WHERE id=sqlc.arg(task_id);
+
+-- name: QuestionRequestExists :one
+SELECT EXISTS(SELECT 1 FROM question WHERE task_id = @task_id::text AND request_id = @request_id::text);

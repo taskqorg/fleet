@@ -1688,3 +1688,44 @@ ORDER BY w.id LIMIT 64;
 INSERT INTO task_wake(id,kind,source_id,project_id,next_attempt_at)
 VALUES(sqlc.arg(id)::text,'task',sqlc.arg(source_id)::text,sqlc.arg(project_id)::text,sqlc.arg(next_attempt_at)::timestamptz)
 ON CONFLICT (id) DO NOTHING;
+
+-- name: TaskFailedDraftReview :one
+-- The task's newest delivered independent review at this head, when its verdict is Fail and its report is stored:
+-- the report artifact and summary. A later Pass on the head clears it. A review belongs to the task by its own
+-- execution, its review binding or its session.
+SELECT r.artifact_id::text AS artifact_id, coalesce(r.verdict_summary, '')::text AS summary FROM (
+ SELECT w.artifact_id, w.verdict, w.verdict_summary
+ FROM review_result_work w
+ JOIN execution e ON e.id = w.execution_id
+ LEFT JOIN session s ON s.id = e.session_id
+ WHERE (e.task_id = sqlc.arg(task_id)::text OR e.review_task_id = sqlc.arg(task_id)::text OR s.task_id = sqlc.arg(task_id)::text)
+  AND w.review_head = sqlc.arg(head)::text AND w.verdict IN ('pass', 'fail') AND w.delivered_at IS NOT NULL
+ ORDER BY w.delivered_at DESC, w.execution_id DESC LIMIT 1
+) r
+WHERE r.verdict = 'fail' AND EXISTS (SELECT 1 FROM artifact a WHERE a.id = r.artifact_id AND a.state = 'stored');
+
+-- name: TasksStuckOnFailedReview :many
+-- Read-only: tasks whose retained open change is still a draft (newest publishing receipt) and has a newest delivered review of Fail at its head. One row per
+-- task, oldest first, bounded by lim.
+SELECT t.id::text AS task_id, r.artifact_id::text AS artifact_id, r.review_head::text AS head, t.updated_at
+FROM task t
+JOIN task_delivery_result d ON d.task_id = t.id AND d.proof->>'stage' IN ('pr_open', 'pr_ci', 'pr_failed')
+-- The retained proof does not say draft: the newest publishing receipt of this head does.
+JOIN LATERAL (
+ SELECT a.value->>'isDraft' AS is_draft FROM audit_log a
+ WHERE a.target = 'publishing:' || (d.proof->>'repo') AND a.field IN ('publish_draft', 'republish_draft', 'mark_ready', 'status')
+  AND a.value->>'headSha' = d.proof->>'headSha' AND a.value->>'number' = d.proof->>'number'
+ ORDER BY a.seq DESC LIMIT 1
+) pub ON pub.is_draft = 'true'
+CROSS JOIN LATERAL (
+ SELECT w.artifact_id, w.review_head, w.verdict
+ FROM review_result_work w
+ JOIN execution e ON e.id = w.execution_id
+ LEFT JOIN session s ON s.id = e.session_id
+ WHERE (e.task_id = t.id OR e.review_task_id = t.id OR s.task_id = t.id)
+  AND w.review_head = d.proof->>'headSha' AND w.verdict IN ('pass', 'fail') AND w.delivered_at IS NOT NULL
+ ORDER BY w.delivered_at DESC, w.execution_id DESC LIMIT 1
+) r
+WHERE t.state IN ('waiting', 'in_progress') AND t.tombstoned_at IS NULL
+ AND r.verdict = 'fail' AND EXISTS (SELECT 1 FROM artifact a WHERE a.id = r.artifact_id AND a.state = 'stored')
+ORDER BY t.updated_at LIMIT sqlc.arg(lim)::int;
