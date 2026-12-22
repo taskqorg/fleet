@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -166,7 +167,7 @@ func browserHidesPrivatePages(t *testing.T) {
 	}
 }
 
-// The browser asks this fence before each page of a managed production site.
+// The browser asks the run's owner before it opens a managed production site, and the owner asks the coordinator.
 func browserStopsAfterRevocation(t *testing.T) {
 	generation, status := "current", http.StatusOK
 	coordinator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -174,17 +175,58 @@ func browserStopsAfterRevocation(t *testing.T) {
 		noErr(t, json.NewEncoder(w).Encode(contract.BrowserAccessReply{Managed: new(true), Generation: &generation}))
 	}))
 	defer coordinator.Close()
-	fence := &siteBrowserFence{Coordinator: coordinator.URL, Request: contract.BrowserAccessRequest{
-		Managed: new(true), ProjectId: "dam", TargetId: new("dev-next"), Generation: new("current")}}
-	if !fence.current() {
-		t.Error("a current grant was refused")
+	dir := browserFixture(t, browserSiteFixture+`page.goto = async url => sends(await paused(url), expected);`, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
+	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
+	noErr(t, err)
+	access := browserTestAccess(browserTestOrigin)
+	cfg["production"], access["production"].(M)["managed"] = M{"origin": browserTestOrigin, "managed": true}, true
+	cfg["timeoutMs"], cfg["checkGeneration"], cfg["generationCheckMs"], cfg["ownedExecutor"] = 3000, true, 60_000, exe()
+
+	// This process stands for the run, its guardian and its browser.
+	pid := os.Getpid()
+	id, err := identity(pid)
+	noErr(t, err)
+	owner := &mcpOwner{local: &workerMCPStore{root: pid, rootID: id}, onBrowserCall: func(string) bool { return true },
+		browser: &browserAuthority{Config: cfg, Node: exe(), Fence: &siteBrowserFence{Coordinator: coordinator.URL, Request: contract.BrowserAccessRequest{
+			Managed: new(true), ProjectId: "site", TargetId: new("dev-next"), Generation: new("current")}}},
+		generations: map[string]*mcpGeneration{"g": {guardian: pid, guardianID: id,
+			targets: map[string]mcpTarget{"fleet-browser-chromium": {path: cfg["executable"].(string)}}}}}
+	root, err := os.MkdirTemp("/tmp", "fleet-browser-") // short: a socket path is limited to about 100 bytes
+	noErr(t, err)
+	defer os.RemoveAll(root)
+	socket := filepath.Join(root, "owner.sock")
+	listener, err := net.Listen("unix", socket)
+	noErr(t, err)
+	defer listener.Close()
+	go func() {
+		for {
+			c, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if raw, err := decodeObject(json.NewDecoder(c)); err == nil {
+				_, _, _, err = owner.generationRequest(nil, pid, raw)
+				json.NewEncoder(c).Encode(M{"registered": err == nil})
+			}
+			c.Close()
+		}
+	}()
+	t.Setenv("FLEET_MCP_OWNER", socket)
+	t.Setenv("FLEET_MCP_GENERATION", "g")
+	check := func(name, reply string) {
+		t.Helper()
+		for _, action := range []string{"browser-authority", "browser-generation", "browser-call"} {
+			if _, _, _, err := owner.generationRequest(nil, pid, M{"action": action, "generation": "g", "path": "/"}); (err == nil) != (reply != "") {
+				t.Errorf("%s, %s: %v", name, action, err)
+			}
+		}
+		browserReplies(t, cfg, dir, access, []browserStep{{"navigate", M{"url": browserTestOrigin}, reply}})
 	}
-	if generation = "next"; fence.current() {
-		t.Error("a replaced grant still opens production")
-	}
-	if generation, status = "current", http.StatusForbidden; fence.current() {
-		t.Error("a revoked grant still opens production")
-	}
+	check("current grant", `{"result":null,"url":"https://dam.invalid/","title":"[redacted]"}`)
+	generation = "next"
+	check("replaced grant", "")
+	generation, status = "current", http.StatusForbidden
+	check("revoked grant", "")
 }
 
 // browserSiteFixture replaces Chromium and the site: it checks which requests carry the credentials.

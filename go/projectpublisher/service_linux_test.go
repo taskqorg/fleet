@@ -2,9 +2,12 @@ package projectpublisher
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +17,36 @@ import (
 // Own test O6: the publishing service, which runs only on Linux, pushes only for the current writer of a task and only
 // the authorized commit.
 func TestPublishingService(t *testing.T) {
+	t.Run("caller", eachCallerHasItsOperations)
 	t.Run("handoff", earlierWriterCannotPush)
 	t.Run("commit", onlyAuthorizedCommitIsImported)
+}
+
+// Only the coordinator authorizes an operation; the executor only redeems what was authorized.
+func eachCallerHasItsOperations(t *testing.T) {
+	const coordinator, executor, stranger = 1, 2, 3
+	p := &publisher{coordinator: coordinator, executor: executor, tickets: map[string]pushTicket{}}
+	const fence = `{"action":"fence_task_pushes","base":"main","taskId":"invented-task"}`
+	for _, tc := range []struct {
+		uid          uint32
+		method, path string
+		admitted     bool
+	}{
+		{coordinator, http.MethodPost, "/operation", true}, {executor, http.MethodPost, "/operation", false}, {stranger, http.MethodPost, "/operation", false},
+		{executor, http.MethodPost, "/push", true}, {coordinator, http.MethodPost, "/push", false}, {stranger, http.MethodPost, "/push", false},
+		{executor, http.MethodPost, "/ci/dispatch", true}, {stranger, http.MethodPost, "/ci/dispatch", false},
+		{stranger, http.MethodGet, "/readiness", false},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(fence))
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), peerKey{}, tc.uid)))
+		if (w.Code == http.StatusOK) != tc.admitted {
+			t.Errorf("user %d, %s: status %d, want admitted %t", tc.uid, tc.path, w.Code, tc.admitted)
+		}
+		if tc.path == "/operation" && tc.admitted && !strings.Contains(w.Body.String(), `"fenced":true`) {
+			t.Errorf("the coordinator's operation: %s", w.Body)
+		}
+	}
 }
 
 func earlierWriterCannotPush(t *testing.T) {
