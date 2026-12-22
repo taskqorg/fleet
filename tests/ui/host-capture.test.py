@@ -412,6 +412,17 @@ class AdminTests(unittest.TestCase):
         order = [self.calls.index(c) for c in (f'stop {admin.SOCKET_UNIT} {admin.SERVICE_UNIT}', f'enable {admin.SOCKET_UNIT}', f'start {admin.SOCKET_UNIT}')]
         self.assertEqual(order, sorted(order))
 
+    def test_rollback_refuses_a_backup_of_the_retired_vm_path(self):
+        folder = self.paths.backups / '20261222T000000Z'
+        folder.mkdir(parents=True)
+        self.paths.launch.parent.mkdir(parents=True)
+        self.paths.launch.write_text('live')
+        units = {'fleet-design-capture.socket': {'active': True, 'enabled': False}, admin.SOCKET_UNIT: {'active': False, 'enabled': False}}
+        (folder / 'state.json').write_text(json.dumps({'files': {str(self.paths.launch): None}, 'units': units}))
+        with patch.object(admin, 'run', lambda *a, **k: self.calls.append(a)), self.assertRaisesRegex(SystemExit, 'fleet-design-capture.socket'):
+            admin.rollback(self.paths)
+        self.assertEqual((self.paths.launch.read_text(), self.calls), ('live', []))
+
 
 class OutputTests(unittest.TestCase):
     def test_a_failed_run_keeps_a_redacted_tail(self):

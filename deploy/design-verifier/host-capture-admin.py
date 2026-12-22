@@ -256,6 +256,9 @@ def rollback(paths, folder=None):
     if folder is None:
         raise SystemExit('no backup to restore')
     state = json.loads((folder / 'state.json').read_text())
+    gone = [unit for unit, was in state['units'].items() if unit != SOCKET_UNIT and was['active']]
+    if gone:
+        raise SystemExit(f'refused: {folder} was saved while {", ".join(gone)} served captures; this release has no such unit')
     if busy(SERVICE_UNIT):
         raise SystemExit('a capture is running on the host service: retry when it ends')
     for name in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):  # a restore runs to its end, also when the terminal goes away

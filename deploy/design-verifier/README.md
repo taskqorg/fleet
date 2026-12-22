@@ -97,6 +97,39 @@ After every later release run its `install.sh`, then `qualify`, `install` and `v
 
 Creating `fleet-render` and the font, bwrap and AppArmor setup stay in `install-host-renderer.sh`. Tests: `tests/ui/host-capture.test.py` covers the permit, ledger, refusal and rollback paths.
 
+**Remove the retired VM from PDS18.** Once, as root, after `verify` and one real capture through the coordinator have passed and `install.sh` of a release without the VM path has run. Nothing here can be undone: the VM path cannot come back, and `rollback` refuses a backup that was saved while the VM served captures. Leave QEMU and the `kvm` group in place, because the CI guest uses them.
+
+```sh
+set -eu
+systemctl is-active --quiet fleet-design-host-capture.socket
+! systemctl is-active --quiet fleet-design-capture.socket
+# 1. Stop the broker, its sockets and the re-pin timer.
+systemctl disable --now fleet-design-repin.timer fleet-design-capture.socket fleet-design-vm.socket
+systemctl stop fleet-design-vm.service
+# 2. Unmount the scratch volume; this also frees its loop device.
+systemctl stop 'var-lib-fleet\x2drender\x2dvm.mount'
+! mountpoint -q /var/lib/fleet-render-vm
+# 3. Units, drop-ins and tmpfiles entries.
+cd /etc/systemd/system
+rm -rf fleet-design-vm.service fleet-design-vm.service.d fleet-design-vm.socket fleet-design-capture.socket \
+  fleet-design-capture.socket.d fleet-design-repin.service fleet-design-repin.timer fleet-render-vm.service \
+  fleet-render-prepare.service fleet-render-guest-prepare.service fleet-render-guest-diagnostic.service \
+  'var-lib-fleet\x2drender\x2dvm.mount' fleet-design-verifier.service.d/vm-identity.conf
+rm -f /etc/tmpfiles.d/fleet-design-vm.conf /etc/tmpfiles.d/fleet-design-capture.conf \
+  /etc/tmpfiles.d/fleet-design-capture-executor-acl.conf /etc/fleet-design-verifier/vm-backend.json
+systemctl daemon-reload
+# 4. Images, scratch volume, configuration and the old VM backup.
+rm -rf /opt/fleet-render-vm /opt/fleet-design-renderer /etc/fleet-render-vm /run/fleet-design-vm
+rm -f /var/lib/fleet-render-vm-volume.img
+rmdir /var/lib/fleet-render-vm
+rm -rf /var/backups/fleet-design-verifier/20261216T073607Z
+# 5. The VM account and the client group of its socket.
+userdel fleet-render-vm
+groupdel fleet-design-vm-client
+# 6. Captures still work.
+/opt/fleet-design-verifier/current/deploy/design-verifier/host-capture-admin.py verify
+```
+
 **Check on a host.**
 
 ```sh
@@ -139,7 +172,7 @@ Then read `/var/lib/fleet-design-verifier/status.json` as described below. Two c
 
    `install-host-renderer.sh` is idempotent. It creates the static user `fleet-render` when it is missing, checks that the release-pinned Node is in the release tool store and that every package of `host-fonts.json` is installed at its pinned version, copies `/usr/bin/bwrap` to `/opt/fleet-design-host/bin/bwrap` (`root:fleet-render`, 0750) when it differs, installs `/etc/apparmor.d/fleet-design-bwrap` when it differs and reloads it with `apparmor_parser -r` on every run, and installs the toolchain and `/opt/fleet-design-host/runtime.json` when the lock changed. A missing font package fails with its name and pinned version; install it with `apt-get install <package>=<version>` and run the script again. Run the script again after an apt upgrade of `bubblewrap`, so the copy follows the system package. Check the profile with `grep fleet-design /sys/kernel/security/apparmor/profiles`: both `fleet-design-bwrap (enforce)` and `fleet-design-sandbox (enforce)`. `install.sh` installs the unit (`User=fleet-render`, `FLEET_DESIGN_RENDERER_BACKEND=host`, the pinned Node), switches `current` and restarts the service.
 
-   On a host that ran the VM backend before, first install the host capture service, then remove the verifier drop-in `fleet-design-verifier.service.d/vm-identity.conf`, the units and sockets `fleet-design-vm*`, `fleet-design-repin.*` and `fleet-design-capture.socket`, and the directories `/etc/fleet-render-vm`, `/opt/fleet-render-vm`, `/opt/fleet-design-renderer` and `/var/lib/fleet-render-vm*`. Nothing reads them any more, and a backup made while the VM served captures can no longer be restored.
+   On a host that ran the VM backend before, follow "Remove the retired VM from PDS18" below once the host capture service is accepted.
 
 3. Read the service and its latest provider observation. These commands display no credential values.
 
