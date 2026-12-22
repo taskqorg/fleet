@@ -102,13 +102,13 @@ Creating `fleet-render` and the font, bwrap and AppArmor setup stay in `install-
 ```sh
 set -eu
 systemctl is-active --quiet fleet-design-host-capture.socket
-! systemctl is-active --quiet fleet-design-capture.socket
+if systemctl is-active --quiet fleet-design-capture.socket; then echo 'the VM still serves captures' >&2; exit 1; fi
 # 1. Stop the broker, its sockets and the re-pin timer.
 systemctl disable --now fleet-design-repin.timer fleet-design-capture.socket fleet-design-vm.socket
 systemctl stop fleet-design-vm.service
 # 2. Unmount the scratch volume; this also frees its loop device.
 systemctl stop 'var-lib-fleet\x2drender\x2dvm.mount'
-! mountpoint -q /var/lib/fleet-render-vm
+if mountpoint -q /var/lib/fleet-render-vm; then echo 'the scratch volume is still mounted' >&2; exit 1; fi
 # 3. Units, drop-ins and tmpfiles entries.
 cd /etc/systemd/system
 rm -rf fleet-design-vm.service fleet-design-vm.service.d fleet-design-vm.socket fleet-design-capture.socket \
