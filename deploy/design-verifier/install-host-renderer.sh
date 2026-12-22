@@ -1,24 +1,56 @@
 #!/bin/sh
-# Host renderer toolchain: the frozen npm tree of the release's runtime-lock in /opt/fleet-design-host.
-# Run as root from a verified release. No OCI image, Podman or VM is involved; Chromium, Playwright and Node
-# are the release's pinned tools under /opt/fleet-agent/releases/tools and the system /usr/bin/node.
-# FLEET_HOST_TOOLCHAIN defaults to the PDS18 path.
+# Host renderer prerequisites, run as root from a verified release before install.sh. Idempotent: a second run
+# with the same release changes nothing.
+#   1. The static service user fleet-render (system user, own group, no home, no login shell).
+#   2. The release-pinned Node, the path the unit runs, must already be in the release tool store
+#      (/opt/fleet-agent/releases/tools, filled by the Fleet agent release); this script checks it.
+#      Chromium and Playwright come from the same store; the verifier checks them before every job.
+#   3. The font packages of host-fonts.json at their exact versions; this script checks them.
+#   4. The frozen npm tree of the release runtime-lock in /opt/fleet-design-host/node_modules and its runtime.json.
+#      Same lock: nothing changes. Another lock: the new tree is staged, then swapped in; stop the verifier first.
+# No OCI image, Podman or VM is involved. FLEET_HOST_TOOLCHAIN defaults to the PDS18 path.
 set -eu
 umask 022
 cd "$(dirname "$0")/../.."
 release=$(pwd -P)
 base=${FLEET_HOST_TOOLCHAIN:-/opt/fleet-design-host}
+dv=$release/deploy/design-verifier
 case "$release" in
   /opt/fleet-design-verifier/releases/v*) ;;
   *) echo 'Use a verified Fleet release directory' >&2; exit 1 ;;
 esac
-[ "$(id -u)" = 0 ] && [ -d deploy/design-verifier/runtime-lock ] || { echo 'Run as root from a complete verified release' >&2; exit 1; }
-id fleet-render >/dev/null 2>&1 || { echo 'The host decision creates the service user fleet-render first' >&2; exit 1; }
-[ ! -e "$base/node_modules" ] || { echo "Move the previous $base aside while the verifier is stopped" >&2; exit 1; }
+[ "$(id -u)" = 0 ] && [ -d "$dv/runtime-lock" ] || { echo 'Run as root from a complete verified release' >&2; exit 1; }
+
+# 1. Service user.
+if ! id fleet-render >/dev/null 2>&1; then
+  useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin fleet-render
+fi
+
+# 2. Pinned Node.
+node=$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' "$dv/fleet-design-verifier.service")
+[ -x "$node" ] || { echo "The pinned Node $node is absent: install the Fleet agent release tools first" >&2; exit 1; }
+want=$("$node" -p 'require(process.argv[1]).targets["linux-amd64"].node.version' "$release/config/tool-pins.json")
+[ "$(runuser -u fleet-render -- "$node" --version)" = "v$want" ] || { echo "$node is not Node $want" >&2; exit 1; }
+
+# 3. Pinned fonts: every package at its exact version. The verifier also checks the font file inventory.
+fonts=$("$node" -e 'for (const [n, v] of Object.entries(require(process.argv[1]).packages)) console.log(n + " " + v)' "$dv/host-fonts.json")
+[ -n "$fonts" ] || { echo 'host-fonts.json lists no package' >&2; exit 1; }
+printf '%s\n' "$fonts" | while read -r name version; do
+  have=$(dpkg-query -W -f='${db:Status-Abbrev}${Version}' "$name" 2>/dev/null || true)
+  [ "$have" = "ii $version" ] || { echo "Font package $name is ${have:-absent}, host-fonts.json pins installed $version" >&2; exit 1; }
+done
+
+# 4. Toolchain for the build job.
+lock=$(sha256sum "$dv/runtime-lock/pnpm-lock.yaml" | cut -d ' ' -f 1)
+if [ -f "$base/runtime.json" ] && [ -d "$base/node_modules" ] &&
+   [ "$("$node" -p 'require(process.argv[1]).lockSha256' "$base/runtime.json")" = "$lock" ]; then
+  echo "Toolchain $base already matches lock $lock"
+  exit 0
+fi
 install -d -m 0755 "$base"
 stage=$(mktemp -d "$base/.stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-cp "$release"/deploy/design-verifier/runtime-lock/* "$stage/"
+cp "$dv"/runtime-lock/* "$stage/"
 chmod 0711 "$stage"
 chown -R nobody "$stage"
 # Only the release manifest is installed, with lifecycle scripts disabled, as an unprivileged user with an empty environment.
@@ -27,8 +59,13 @@ chown -R nobody "$stage"
   runuser -u nobody -- env -i PATH=/usr/bin:/bin HOME="$stage" COREPACK_HOME="$stage/corepack" \
     corepack pnpm install --frozen-lockfile --ignore-scripts --package-import-method=copy --store-dir "$stage/store"
 )
-lock=$(sha256sum "$stage/pnpm-lock.yaml" | cut -d ' ' -f 1)
+[ "$(sha256sum "$stage/pnpm-lock.yaml" | cut -d ' ' -f 1)" = "$lock" ] || { echo 'pnpm changed the lockfile' >&2; exit 1; }
+chown -hR root:root "$stage/node_modules"
+chmod -R a+rX,go-w "$stage/node_modules"
+# Swap: the new tree goes in place, then runtime.json names its lock.
+rm -rf "$base/node_modules.previous"
+[ ! -e "$base/node_modules" ] || mv "$base/node_modules" "$base/node_modules.previous"
 mv "$stage/node_modules" "$base/node_modules"
-chown -hR root:root "$base/node_modules"
-chmod -R a+rX,go-w "$base/node_modules"
-printf '{"lockSha256":"%s"}\n' "$lock" > "$base/runtime.json"
+printf '{"lockSha256":"%s"}\n' "$lock" > "$base/runtime.json.new"
+mv -f "$base/runtime.json.new" "$base/runtime.json"
+rm -rf "$base/node_modules.previous"
