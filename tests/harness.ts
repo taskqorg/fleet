@@ -4,7 +4,7 @@
 // Used by tests/trial/run.ts and the app checks in tests/ui. Node standard library and the PostgreSQL client programs only;
 // seed data goes in through sql().
 //
-// Environment (all optional): FLEET_TRIAL_SERVER (shell command, default go/bin/fleet-coordinator), FLEET_TEST_PGDATA
+// Environment (all optional): FLEET_TRIAL_SERVER (one program with its arguments, default go/bin/fleet-coordinator), FLEET_TEST_PGDATA
 // (default ~/.cache/fleet-test/pg; created with initdb and started on first use, left running), FLEET_TEST_PGPORT (default
 // 54339). FLEET_TRIAL_PGDATA and FLEET_TRIAL_PGPORT, the older names, override them for one run (tests/performance/interface.ts
 // runs its own server); both pairs are set to the values in use, for tests and their children that read them.
@@ -93,7 +93,8 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
   let server: ReturnType<typeof spawn>, exited = false, gone: Promise<void> = Promise.resolve();
   const launch = async () => {
     exited = false;
-    const child = server = spawn(process.env.FLEET_TRIAL_SERVER || 'go/bin/fleet-coordinator', {cwd: root, shell: true, detached: true, stdio: ['ignore', 'inherit', 'pipe'], env: {...process.env,
+    // exec: a signal and an exit are the coordinator's own, not those of a shell in front of it.
+    const child = server = spawn('exec ' + (process.env.FLEET_TRIAL_SERVER || 'go/bin/fleet-coordinator'), {cwd: root, shell: true, detached: true, stdio: ['ignore', 'inherit', 'pipe'], env: {...process.env,
       PORT: String(port), FLEET_DATABASE_URL: url('fleet_app'), FLEET_MIGRATION_DATABASE_URL: url('fleet'),
       FLEET_PEOPLE_FILE: people, FLEET_BROWSER_SECRET: secret, FLEET_HOST_ID: 'trial-host', FLEET_PROJECT_CONFIG_DIRECTORY: config,
       // Never the host's own span store (~/.config/fleet/clickhouse.env): a test names its ClickHouse.
