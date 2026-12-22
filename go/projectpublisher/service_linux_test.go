@@ -3,8 +3,6 @@ package projectpublisher
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -50,7 +48,10 @@ func TestTaskPublishingHandoff(t *testing.T) {
 // The operator service admits only scoped operations. Its provider path verifies repository scope,
 // refreshes its installation identity, and fences delivery against the pull request's exact head.
 func TestPublishingAppAPI(t *testing.T) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	prevPoll := readbackPoll
+	readbackPoll = 10 * time.Millisecond // the readbacks below poll a fake provider: no second between reads
+	t.Cleanup(func() { readbackPoll = prevPoll })
+	key, err := testAppKey()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,8 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +42,8 @@ func testPGBin() string {
 	return ""
 }
 
-// testPGCluster starts a throwaway PostgreSQL on a Unix socket only and answers the socket path.
+// testPGCluster answers the socket of a throwaway PostgreSQL on a Unix socket only, shared by the package's tests and
+// stopped by TestMain: starting a cluster per test was most of this package's time. Each test makes its own database.
 func testPGCluster(t *testing.T) (sock string, psql func(db, sql string)) {
 	t.Helper()
 	bin := testPGBin()
@@ -50,30 +53,61 @@ func testPGCluster(t *testing.T) (sock string, psql func(db, sql string)) {
 		}
 		t.Skip("postgres unavailable (FLEET_REQUIRE_PG=1 fails instead)")
 	}
-	dir, err := os.MkdirTemp("/tmp", "fgw-pg-") // a Unix socket path must stay short
-	if err != nil {
-		t.Fatal(err)
+	sharedPG.once.Do(func() { sharedPG.dir, sharedPG.err = startTestPG(bin) })
+	if sharedPG.err != nil {
+		t.Fatal(sharedPG.err)
 	}
-	env := append(os.Environ(), "LC_ALL=C.UTF-8", "LANG=C.UTF-8")
-	data := filepath.Join(dir, "d")
-	t.Cleanup(func() {
-		cmd := osexec.Command(filepath.Join(bin, "pg_ctl"), "-D", data, "-m", "immediate", "stop")
-		cmd.Env = env
-		_ = cmd.Run()
-		_ = os.RemoveAll(dir)
-	})
-	run := func(name string, args ...string) {
-		cmd := osexec.Command(filepath.Join(bin, name), args...)
-		cmd.Env = env
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v: %s", name, err, out)
+	dir := sharedPG.dir
+	return filepath.Join(dir, ".s.PGSQL.5432"), func(db, sql string) {
+		t.Helper()
+		if out, err := testPGRun(bin, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", dir, "-p", "5432", "-U", "postgres", "-d", db, "-c", sql); err != nil {
+			t.Fatalf("psql: %v: %s", err, out)
 		}
 	}
-	run("initdb", "-D", data, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--no-instructions", "--no-sync")
-	run("pg_ctl", "-D", data, "-l", filepath.Join(dir, "log"), "-w", "-o", fmt.Sprintf("-k %s -p 5432 -c listen_addresses=", dir), "start")
-	return filepath.Join(dir, ".s.PGSQL.5432"), func(db, sql string) {
-		run("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-h", dir, "-p", "5432", "-U", "postgres", "-d", db, "-c", sql)
+}
+
+var sharedPG struct {
+	once sync.Once
+	dir  string
+	err  error
+}
+
+func testPGRun(bin, name string, args ...string) ([]byte, error) {
+	cmd := osexec.Command(filepath.Join(bin, name), args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C.UTF-8", "LANG=C.UTF-8")
+	return cmd.CombinedOutput()
+}
+
+func startTestPG(bin string) (string, error) {
+	dir, err := os.MkdirTemp("/tmp", "fgw-pg-") // a Unix socket path must stay short
+	if err != nil {
+		return "", err
 	}
+	data := filepath.Join(dir, "d")
+	if out, err := testPGRun(bin, "initdb", "-D", data, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--no-instructions", "--no-sync"); err != nil {
+		os.RemoveAll(dir)
+		return "", fmt.Errorf("initdb: %v: %s", err, out)
+	}
+	if out, err := testPGRun(bin, "pg_ctl", "-D", data, "-l", filepath.Join(dir, "log"), "-w", "-o", fmt.Sprintf("-k %s -p 5432 -c listen_addresses= -c fsync=off", dir), "start"); err != nil {
+		os.RemoveAll(dir)
+		return "", fmt.Errorf("pg_ctl start: %v: %s", err, out)
+	}
+	return dir, nil
+}
+
+// TestMain starts the shared cluster and compiles the SQL parser (a WebAssembly module, about a second) while the
+// other tests run; the tests that need them run in parallel at the end.
+func TestMain(m *testing.M) {
+	if bin := testPGBin(); bin != "" && os.Geteuid() != 0 {
+		go sharedPG.once.Do(func() { sharedPG.dir, sharedPG.err = startTestPG(bin) })
+	}
+	go func() { _, _ = writeStatement("select 1", nil) }()
+	code := m.Run()
+	if sharedPG.dir != "" {
+		_, _ = testPGRun(testPGBin(), "pg_ctl", "-D", filepath.Join(sharedPG.dir, "d"), "-m", "immediate", "stop")
+		_ = os.RemoveAll(sharedPG.dir)
+	}
+	os.Exit(code)
 }
 
 // testSSHForwarder: an SSH server that accepts key and forwards every direct-tcpip channel to the Unix socket sock,
@@ -133,12 +167,15 @@ func testSSHForwarder(t *testing.T, key ssh.PublicKey, sock string) (addr, hostK
 // Requirement: a project-postgres read grant answers sql_query and sql_schema through the grant's SSH login; an
 // excluded table and a write are refused by the database, and every call carries its SQL as the audit detail.
 func TestAccessPostgresReadGrant(t *testing.T) {
+	t.Parallel() // after the serial tests, when TestMain has the cluster and the parser ready
 	sock, psql := testPGCluster(t)
+	psql("postgres", "DROP DATABASE IF EXISTS fleet WITH (FORCE)") // the cluster outlives one run under -count
 	psql("postgres", "CREATE DATABASE fleet")
 	psql("fleet", `CREATE TABLE schema_migration(id text); INSERT INTO schema_migration VALUES ('a'), ('b');
 		CREATE TABLE run_token(sha256 text); ALTER TABLE schema_migration ENABLE ROW LEVEL SECURITY; ALTER TABLE schema_migration FORCE ROW LEVEL SECURITY;
 		CREATE POLICY none ON schema_migration USING (false);
-		CREATE ROLE fleet_fleet_abc123 LOGIN BYPASSRLS PASSWORD 'pw0123456789abcdefghijkl';
+		DO $r$ BEGIN CREATE ROLE fleet_fleet_abc123 LOGIN BYPASSRLS PASSWORD 'pw0123456789abcdefghijkl';
+			EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $r$; -- the fixtures share the cluster
 		ALTER ROLE fleet_fleet_abc123 SET default_transaction_read_only = on;
 		GRANT USAGE ON SCHEMA public TO fleet_fleet_abc123; GRANT SELECT ON schema_migration TO fleet_fleet_abc123`)
 
@@ -216,26 +253,31 @@ func TestAccessPostgresReadGrant(t *testing.T) {
 	if a := call("sql_query", "WITH x AS (INSERT INTO schema_migration VALUES ('x') RETURNING id) SELECT * FROM x"); a.err != "bad-query" {
 		t.Fatalf("write in WITH: %+v", a)
 	}
+	g.config.requestTimeout = 50 * time.Millisecond // the call's time (four of these) stops the statement; no need to wait seconds
 	if a := call("sql_query", "SELECT pg_sleep(30)"); a.status == 200 {
 		t.Fatalf("statement past the call's time ran: %+v", a)
 	}
 }
 
-// testPGWriteGateway: a throwaway cluster with an application database shaped like a deny-list write grant (a role with
+var writeGatewayDBs atomic.Int32
+
+// testPGWriteGateway: a fresh application database on the shared cluster, shaped like a deny-list write grant (a role with
 // the privileges fleet-provision's pg-user write recipe gives for tables ["*"] with exclude, readOnly and columns), and
 // a gateway request for its write connection. actor is the token's person ("" for none).
-func testPGWriteGateway(t *testing.T) (call func(tool, sql, actor string) *answer, psql func(db, sql string)) {
+func testPGWriteGateway(t *testing.T) (call func(tool, sql, actor string) *answer, psqlApp func(sql string)) {
 	t.Helper()
 	sock, psql := testPGCluster(t)
-	psql("postgres", "CREATE DATABASE app")
-	psql("app", `CREATE TABLE events(id serial PRIMARY KEY, name text NOT NULL, actor text);
+	db := fmt.Sprintf("app%d", writeGatewayDBs.Add(1)) // the cluster is shared: one database per fixture
+	psql("postgres", "CREATE DATABASE "+db)
+	psql(db, `CREATE TABLE events(id serial PRIMARY KEY, name text NOT NULL, actor text);
 		CREATE FUNCTION stamp() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.actor := current_setting('app.actor_email', true); RETURN NEW; END $$;
 		CREATE TRIGGER stamp BEFORE INSERT OR UPDATE ON events FOR EACH ROW EXECUTE FUNCTION stamp();
 		CREATE TABLE sessions(token text); INSERT INTO sessions VALUES ('secret');
 		CREATE TABLE email_sends(id int); INSERT INTO email_sends VALUES (1);
 		CREATE TABLE app_users(id int PRIMARY KEY, email text, banned_until text, password_hash text);
 		INSERT INTO app_users VALUES (1, 'a@x', NULL, 'hash');
-		CREATE ROLE fleet_app_abc123 LOGIN NOINHERIT BYPASSRLS PASSWORD 'pw0123456789abcdefghijkl';
+		DO $r$ BEGIN CREATE ROLE fleet_app_abc123 LOGIN NOINHERIT BYPASSRLS PASSWORD 'pw0123456789abcdefghijkl';
+			EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $r$; -- the fixtures share the cluster
 		ALTER ROLE fleet_app_abc123 SET default_transaction_read_only = off;
 		ALTER ROLE fleet_app_abc123 SET standard_conforming_strings = off;
 		REVOKE CREATE ON SCHEMA public FROM PUBLIC;
@@ -264,7 +306,7 @@ func testPGWriteGateway(t *testing.T) (call func(tool, sql, actor string) *answe
 	q := &request{connection: "app-postgres", p: provider{Transport: &tr}, c: connection{Access: &contract.GatewayAccess{
 		Grant: "grant:w", Level: contract.GatewayAccessLevelWrite, User: "fleet-app", Key: "app@pds20/id_ed25519",
 		Hops: []contract.GatewayHop{{Address: addr, HostKey: hostKey}}, DbUser: new("fleet_app_abc123"), Password: new("app@pds20/u.pw"),
-		Database: new("app"), ActorSettings: []string{"app.actor_email"}, DenyFunctions: []string{"merge_events"}}}}
+		Database: new(db), ActorSettings: []string{"app.actor_email"}, DenyFunctions: []string{"merge_events"}}}}
 	return func(tool, sql, actor string) *answer {
 		q.tool, q.run = tool, nil
 		if actor != "" {
@@ -273,13 +315,14 @@ func testPGWriteGateway(t *testing.T) (call func(tool, sql, actor string) *answe
 		args := map[string]json.RawMessage{}
 		args["sql"], _ = json.Marshal(sql)
 		return g.serveAccess(nil, context.Background(), q, args, "application/json")
-	}, psql
+	}, func(sql string) { psql(db, sql) }
 }
 
 // Requirement: a PostgreSQL write grant's sql_execute commits one allowed DML statement for the caller's Fleet person
 // (the application's actor setting and fleet.actor carry the person), answers the rows it changed, and records the
 // statement, count and person as the call's audit detail; sql_query on the same grant stays read-only.
 func TestAccessPostgresWriteCommits(t *testing.T) {
+	t.Parallel() // after the serial tests, when TestMain has the cluster and the parser ready
 	call, _ := testPGWriteGateway(t)
 	a := call("sql_execute", "INSERT INTO events(name) VALUES ('concert') RETURNING id, actor, current_setting('fleet.actor'), current_setting('standard_conforming_strings')", "simon@x")
 	var out sqlReply
@@ -327,6 +370,7 @@ func TestAccessPostgresWriteCommits(t *testing.T) {
 // Requirement: sql_execute refuses DDL, role and setting changes, COPY, SELECT INTO and refused functions before the
 // database; the role's privileges refuse the deny list's tables (no access, read only) and enforce the column grant.
 func TestAccessPostgresWriteRefusals(t *testing.T) {
+	t.Parallel() // after the serial tests, when TestMain has the cluster and the parser ready
 	call, psql := testPGWriteGateway(t)
 	for _, sql := range []string{
 		"CREATE TABLE x(id int)", "DROP TABLE events", "ALTER TABLE events ADD COLUMN y int", "TRUNCATE events",
@@ -365,11 +409,12 @@ func TestAccessPostgresWriteRefusals(t *testing.T) {
 	if a.status != 200 || out.RowsAffected != 1 || out.Rows[0][1] != "2027-01-01" {
 		t.Fatalf("column update: %d %s", a.status, a.body)
 	}
-	psql("app", "SELECT 1 FROM app_users WHERE banned_until = '2027-01-01'") // committed
+	psql("SELECT 1 FROM app_users WHERE banned_until = '2027-01-01'") // committed
 }
 
 // Requirement: the write guard reads literals, quoted identifiers, dollar quotes and comments as the database does.
 func TestWriteStatementGuard(t *testing.T) {
+	t.Parallel() // after the serial tests, when TestMain has the cluster and the parser ready
 	ok := []string{
 		"insert into t(a) values ('x')", "UPDATE t SET a = 1 WHERE b = 'select into'", "with x as (delete from t returning *) select * from x",
 		"DELETE FROM t WHERE a = $$set_config($$", "select e'it\\'s into' as v", "INSERT INTO t SELECT * FROM u", "select 1 -- set role\n",
