@@ -74,9 +74,11 @@ func TestProblemObservationPreservesOwnerDeadlineCooldown(t *testing.T) {
 	} else {
 		t.Log("the answered working phase still prevents a repeat inside 30 minutes")
 	}
+	// T-FLT-1222: the answered card keeps holding after the answered phase reaches its deadline; the refresh above
+	// brought no new evidence and no actor appeared.
 	runOwnerDeadlines(t, e, answered.phaseAt.Add(problemOwnerLimit+time.Minute))
-	if later := read(); later.questionID == before.questionID || later.questionState != "open" {
-		t.Error("expected the ordinary owner hand-off after the answered phase reaches its deadline")
+	if later := read(); later.questionID != before.questionID || later.questionState != "answered" || later.rung != "answered" {
+		t.Errorf("the answered card did not hold past the deadline: %+v", later)
 	}
 }
 
