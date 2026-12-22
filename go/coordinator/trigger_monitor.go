@@ -297,6 +297,9 @@ func nightlyFailure(q *Request, t db.Trigger, now time.Time) (*Problem, error) {
 			step = "merge"
 		}
 	}
+	if n.Waiting && n.Started {
+		step = "not started (next: " + step + ")"
+	}
 	p.Text = strings.TrimSpace(t.Name+" "+n.Code) + ": no accepted task two hours after the start. Step: " + step + "."
 	if n.Reason != "" {
 		p.Text += " Reason: " + n.Reason
