@@ -110,7 +110,11 @@ function summaryCmd(out: string, wall: number, budget: number): number {
   for (const f of readdirSync(out).filter(f => f.endsWith('.json') && f !== 'cost.json').sort())
     for (const line of readFileSync(join(out, f), 'utf8').split('\n')) {
       if (!line.startsWith('{')) { if (line.trim()) console.log(`${f}: ${line}`); continue; }
-      try { events.push(JSON.parse(line)); } catch { console.log(`${f}: ${line}`); }
+      let e: Event;
+      try { e = JSON.parse(line); } catch { console.log(`${f}: ${line}`); continue; }
+      // A compile error has no package event of its own: print the compiler output as it comes.
+      if (e.Action === 'build-output') process.stdout.write(e.Output ?? '');
+      events.push(e);
     }
   const listFile = join(out, 'coordinator.list');
   const listed = existsSync(listFile) ? readFileSync(listFile, 'utf8').split('\n').filter(Boolean) : null;

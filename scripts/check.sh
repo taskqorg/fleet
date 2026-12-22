@@ -15,7 +15,7 @@ step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 # job's runner (ubuntu-24.04, 4 vCPU). The target is 60 s. The interim default lets today's suite pass with a margin and
 # drops to 60 when the suite cuts of T-FLT-1241 land; never raise it to fit new tests. The package timeout is twice the
 # budget: a stalled test fails with a goroutine dump before the job limit in ci.yml (twice the budget plus the other steps).
-budget=${FLEET_GO_TEST_BUDGET:-600}
+budget=${FLEET_GO_TEST_BUDGET:-480}
 gotimeout=$((2 * budget))s
 # go test -json of every package into $FLEET_GO_TEST_OUT (cost.json and the PR comment: scripts/go-test-cost.ts).
 # fleet/coordinator runs through go_test_coordinator; the other packages run alongside it as one go test.
@@ -43,6 +43,7 @@ go_test_coordinator() (
   FLEET_REQUIRE_PG=1 "$bin" -test.v -test.timeout "$gotimeout" -test.run '^TestWebAgentOperationParity$' || exit 1
   "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' | grep -vx TestWebAgentOperationParity > "$out/coordinator.list"
   node ../../scripts/go-test-cost.ts shards "$out/coordinator.list" "$n" "$out" || exit 1
+  for ((i = 0; i < n; i++)); do [ -s "$out/shard-$i.regex" ] || { echo "check: shard $i has no test list"; exit 1; }; done
   for ((i = 0; i < n; i++)); do
     FLEET_REQUIRE_PG=1 go tool test2json -t -p fleet/coordinator "$bin" -test.v=test2json -test.timeout "$gotimeout" \
       -test.run "$(cat "$out/shard-$i.regex")" > "$out/coordinator-$i.json" &
