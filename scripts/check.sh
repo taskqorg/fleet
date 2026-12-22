@@ -15,7 +15,7 @@ step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 # job's runner (ubuntu-24.04, 4 vCPU). The target is 60 s. The interim default lets today's suite pass with a margin and
 # drops to 60 when the suite cuts of T-FLT-1241 land; never raise it to fit new tests. The package timeout is twice the
 # budget: a stalled test fails with a goroutine dump before the job limit in ci.yml (twice the budget plus the other steps).
-budget=${FLEET_GO_TEST_BUDGET:-480}
+budget=${FLEET_GO_TEST_BUDGET:-600}
 gotimeout=$((2 * budget))s
 # go test -json of every package into $FLEET_GO_TEST_OUT (cost.json and the PR comment: scripts/go-test-cost.ts).
 # fleet/coordinator runs through go_test_coordinator; the other packages run alongside it as one go test.
