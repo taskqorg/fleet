@@ -920,7 +920,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		return err
 	}
 	return ingestCallGap(q, id, nil, out.projectID, &startedAtMs, contract.CallLine{
-		Connection: out.connection, Tool: tool, ErrorCode: out.errorCode, Outcome: out.outcome, CallFailureClasses: out.failureClasses,
+		Connection: out.connection, Tool: tool, ErrorCode: out.errorCode, Outcome: out.outcome, CallFailureClasses: out.failureClasses, SqlState: out.sqlState,
 	})
 }
 
