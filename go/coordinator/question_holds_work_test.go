@@ -75,8 +75,8 @@ func TestQuestionHoldsWorkFlag(t *testing.T) {
 			if blocks != wantRecovery {
 				t.Errorf("blocks recovery = %v, want %v", blocks, wantRecovery)
 			}
-			// An open acceptance offer is the acceptance wait itself, not the "question" wait reason.
-			if (wait == "question") != (want && tc.kind != "acceptance") {
+			// An acceptance offer and a failure triage card are not the "question" wait reason.
+			if (wait == "question") != (want && tc.kind != "acceptance" && tc.name != "failure triage") {
 				t.Errorf("wait reason %q, want question = %v", wait, want)
 			}
 			if tc.problemState == "open" && ladderStopped != want {
