@@ -91,12 +91,14 @@ func TestDeliveryRecovery(t *testing.T) {
 	for _, c := range []struct {
 		stage, branch string
 		number        int64
+		after         time.Duration
 		want          bool
 	}{
-		{"pr_failed", newer.branch, 7, true}, {"closed", newer.branch, 7, true}, {"ambiguous", newer.branch, 7, false},
-		{"pr_failed", "fleet/other", 7, false}, {"pr_failed", newer.branch, 8, false},
+		{"pr_failed", newer.branch, 7, 0, true}, {"closed", newer.branch, 7, 0, true}, {"ambiguous", newer.branch, 7, 0, false},
+		{"pr_failed", "fleet/other", 7, 0, false}, {"pr_failed", newer.branch, 8, 0, false},
+		{"closed", newer.branch, 7, deliveryProofStallLimit, false}, // the wait ends, also when no pass retains the new change
 	} {
-		if got := newer.replaces(deliveryMergedPR{Stage: c.stage, Repo: newer.repo, Branch: c.branch, Number: c.number}); got != c.want {
+		if got := newer.replaces(deliveryMergedPR{Stage: c.stage, Repo: newer.repo, Branch: c.branch, Number: c.number}, &ended, ended.Add(c.after)); got != c.want {
 			t.Errorf("%+v: replaced %t", c, got)
 		}
 	}
