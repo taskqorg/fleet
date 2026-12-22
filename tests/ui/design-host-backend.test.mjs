@@ -5,7 +5,7 @@ import { fontInventory } from '../../deploy/design-verifier/worker/fonts.mjs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { checkFonts, hashTree, hostBwrapArgs, hostPaths, HostPinMismatch, pinnedNodeDir, trustedBwrap, validateFontPins, verifyHost, verifyPayload, PayloadCache } from '../../deploy/design-verifier/host-backend.mjs';
+import { checkFonts, hashTree, hostBwrapArgs, hostSourceArgs, hostPaths, HostPinMismatch, pinnedNodeDir, trustedBwrap, validateFontPins, verifyHost, verifyPayload, PayloadCache } from '../../deploy/design-verifier/host-backend.mjs';
 import { RendererUnavailable } from '../../deploy/design-verifier/provider.mjs';
 
 // A real tool store in a temp dir: the host check reads and hashes every payload byte (T-FLT-1217).
@@ -344,4 +344,16 @@ test('nothing disables the payload check: no flag, no environment, no observe ho
   assert.match(body, /verifyPayload\(payload,/);
   assert.doesNotMatch(src.slice(src.indexOf('class PayloadCache'), src.indexOf('const run = promisify')), /process\.env|skip/i);
   assert.match(readFileSync('deploy/design-verifier/parity.mjs', 'utf8'), /payload: loadPayload\(\)/);
+});
+
+test('source import runs in a sealed bwrap: read-only system, no network, only the scratch writable', () => {
+  const args = hostSourceArgs('/tmp/job', ['/usr/bin/git', 'init'], { PATH: '/usr/bin' });
+  for (const flag of ['--unshare-all', '--unshare-user', '--disable-userns', '--clearenv', '--die-with-parent'])
+    assert.ok(args.includes(flag), flag);
+  assert.ok(!args.includes('--share-net'));
+  assert.deepEqual(args.slice(args.indexOf('--ro-bind'), args.indexOf('--ro-bind') + 3), ['--ro-bind', '/usr', '/usr']);
+  const binds = args.flatMap((a, i) => a === '--bind' ? [args[i + 1]] : []);
+  assert.deepEqual(binds, ['/tmp/job']);
+  assert.ok(args.indexOf('--remount-ro') > args.indexOf('--bind'), 'the root is sealed after the last mount');
+  assert.deepEqual(args.slice(-2), ['/usr/bin/git', 'init']);
 });

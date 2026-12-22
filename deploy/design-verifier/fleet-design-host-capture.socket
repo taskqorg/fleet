@@ -1,0 +1,20 @@
+[Unit]
+Description=Fleet design capture socket (host renderer, no VM)
+ConditionPathExists=/etc/fleet-design-capture/capture.json
+# The same path and group as the VM capture socket: the executor client is unchanged. Both must not run together.
+Conflicts=fleet-design-capture.socket
+
+[Socket]
+ListenStream=/run/fleet-design-capture/broker.sock
+# Root owns the listener, so the executor sees a root server peer (design-capture-broker-v2). fleet-agent reaches it through the ACL group.
+SocketUser=root
+SocketGroup=fleet-design-capture-client
+SocketMode=0660
+DirectoryMode=0710
+Accept=no
+Backlog=2
+RemoveOnStop=yes
+Service=fleet-design-host-capture.service
+
+[Install]
+WantedBy=sockets.target

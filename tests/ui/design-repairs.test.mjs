@@ -143,6 +143,12 @@ test('import scratch requires a private bounded tmpfs mount', async () => {
   assert.throws(() => validateScratch('/job', '/job/link', info, fs, mounts, 123), /tmpfs/);
   assert.throws(() => validateScratch('/job', '/job', info, fs, mounts.replace('0:35 / /job', '0:35 /shared /job'), 123), /tmpfs/);
   assert.throws(() => validateScratch('/job', '/job', info, fs, mounts + '51 1 0:35 / /other rw - tmpfs tmpfs rw\n', 123), /tmpfs/);
+  // Host capture service: the 0700 job directory sits on the unit's private tmpfs, which must hold nothing else.
+  const hostMounts = '50 1 0:35 / /tmp rw - tmpfs tmpfs rw,size=262144k\n';
+  assert.equal(validateScratch('/tmp/job', '/tmp/job', info, fs, hostMounts, 123, true), '/tmp/job');
+  assert.throws(() => validateScratch('/tmp/job', '/tmp/job', info, fs, hostMounts, 123), /tmpfs/);
+  assert.throws(() => validateScratch('/tmp/job', '/tmp/job', info, fs, hostMounts.replace('tmpfs tmpfs', 'ext4 ext4'), 123, true), /tmpfs/);
+  assert.throws(() => validateScratch('/tmp/job', '/tmp/job', { ...info, uid: 5 }, fs, hostMounts, 123, true), /tmpfs/);
 });
 
 test('Conversation fixture binds its route, resolution and returned head', async () => {

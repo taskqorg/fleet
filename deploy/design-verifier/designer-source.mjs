@@ -4,6 +4,7 @@ import { constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, read
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { sourcePath, validateArchiveTree } from './git.mjs';
+import { hostSourceArgs, trustedBwrap } from './host-backend.mjs';
 
 const maxArchive = 96 * 1024 * 1024;
 export const maxOverlay = 2 * 1024 * 1024;
@@ -67,7 +68,12 @@ export function designerSource(baseBundle, overlay, signedFiles, replay, scratch
     GIT_AUTHOR_NAME: 'Fleet design capture', GIT_AUTHOR_EMAIL: 'capture@example.invalid',
     GIT_COMMITTER_NAME: 'Fleet design capture', GIT_COMMITTER_EMAIL: 'capture@example.invalid',
     GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z' };
-  const git = (args, input, maxBuffer = maxArchive) => execFileSync('/usr/bin/git',
+  // Host backend (the host capture service): git and tar run in bwrap over the uploaded bundle, never directly on the host.
+  const sandboxed = process.env.FLEET_DESIGN_RENDERER_BACKEND === 'host';
+  const git = (args, input, maxBuffer = maxArchive) => sandboxed
+    ? execFileSync(trustedBwrap(), hostSourceArgs(scratch, ['/usr/bin/git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.attributesFile=/dev/null', ...args], env),
+      { cwd: '/', env: {}, input, stdio: ['pipe', 'pipe', 'pipe'], timeout: 20_000, maxBuffer })
+    : execFileSync('/usr/bin/git',
     ['-c', 'core.hooksPath=/dev/null', '-c', 'core.attributesFile=/dev/null', ...args],
     { cwd: scratch, env, input, stdio: ['pipe', 'pipe', 'pipe'], timeout: 20_000, maxBuffer });
   try {
@@ -138,8 +144,9 @@ export function designerSource(baseBundle, overlay, signedFiles, replay, scratch
     // attribute or archive behavior differs on the operator host.
     const exported = join(scratch, 'exported');
     mkdirSync(exported, { mode: 0o700 });
-    execFileSync('/usr/bin/tar', ['-xf', '-', '-C', exported, '--no-same-owner', '--no-same-permissions'],
-      { input: archive, env: {}, stdio: ['pipe', 'ignore', 'pipe'], timeout: 20_000 });
+    const untar = ['/usr/bin/tar', '-xf', '-', '-C', exported, '--no-same-owner', '--no-same-permissions'];
+    if (sandboxed) execFileSync(trustedBwrap(), hostSourceArgs(scratch, untar), { cwd: '/', input: archive, env: {}, stdio: ['pipe', 'ignore', 'pipe'], timeout: 20_000 });
+    else execFileSync(untar[0], untar.slice(1), { input: archive, env: {}, stdio: ['pipe', 'ignore', 'pipe'], timeout: 20_000 });
     const remaining = new Set(Object.keys(fingerprints));
     function verifyExport(dir, prefix = '') {
       for (const name of readdirSync(dir)) {

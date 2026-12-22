@@ -65,6 +65,18 @@ export function hostBwrapArgs(job, { scripts, compareFile, chromiumDir, playwrig
   return [...params, ...sealed(), '--', inside + '/node/bin/node', '/trusted/' + job + '.mjs', ...args];
 }
 
+// Pure: bwrap arguments for the designer's source import (git and tar over the uploaded bundle): read-only system, no network,
+// only the job's scratch directory writable, and the user namespace sealed.
+export function hostSourceArgs(scratch, command, env = {}) {
+  return ['--unshare-all', '--unshare-user', '--uid', '1000', '--gid', '1000', '--cap-drop', 'ALL', '--disable-userns',
+    '--new-session', '--die-with-parent', '--clearenv',
+    '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
+    ...['/etc/passwd', '/etc/group', '/etc/nsswitch.conf', '/etc/alternatives', '/etc/ld.so.cache'].flatMap(path => ['--ro-bind-try', path, path]),
+    '--proc', '/proc', '--dev', '/dev', '--bind', scratch, scratch, '--remount-ro', '/', '--chdir', scratch,
+    ...Object.entries(env).flatMap(([key, value]) => ['--setenv', key, value]),
+    '--', ...command];
+}
+
 // The pinned bwrap, checked before every use: a regular file at its real path, owned by root, not writable by group or
 // others and not usable by others (root:fleet-render 0750: the profile attaches to the path, so no other user may run it),
 // with every parent directory root-owned and not writable by group or others. `stat` is lstat; tests pass their own.
