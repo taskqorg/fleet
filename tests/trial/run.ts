@@ -266,33 +266,40 @@ await step('subscription: a conversation whose subscription is paused goes on un
   assert.match(decision.candidates.find((x: any) => x.subscription?.id === other.id)?.skipped, /Project placement excludes/);
 });
 
-await step('S8 contention: more writers than connections wait on one lock; health and the host poll answer, then all finish', async () => {
+await step('S8 contention: more writers than connections wait on one lock; health and the host poll answer, health also with every connection taken, then all finish', async () => {
   const deadlocks = () => Number(sql('SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()')), before = deadlocks();
   const wake = randomUUID();
   const holder = w.session();
-  await holder.query("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('fleet:write', 0));");
-  let writers: Promise<any[]>;
+  await holder.query(`BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('fleet:write', 0)), pg_advisory_xact_lock(hashtextextended(${lit('execution:' + second.executionId)}, 0));`);
+  const event = (i: number) => w.host('events', {executionId: second.executionId, events: [{id: 'c' + i, seq: 1000 + i, type: 'item.completed', timestamp: i, data: {item: {text: String(i)}}}]}).then(r => w.ok('events', r));
+  let writers: Promise<any[]>, events: Promise<any[]> = Promise.resolve([]);
   try {
     writers = Promise.all([
       ...Array.from({length: 24}, (_, i) => op('task_create', {projectId: B, title: `Contention ${i}`, held: true})),
-      ...Array.from({length: 12}, (_, i) => w.host('events', {executionId: second.executionId, events: [{id: 'c' + i, seq: 1000 + i, type: 'item.completed', timestamp: i, data: {item: {text: String(i)}}}]}).then(r => w.ok('events', r))),
+      ...Array.from({length: 8}, (_, i) => event(i)),
     ]);
     writers.catch(() => {});
     c.sql(`INSERT INTO task_wake(id,kind,source_id,task_id,project_id) VALUES(${lit(wake)},'task',${lit(second.taskId)},${lit(second.taskId)},${lit(B)})`);
     await holder.query(`DO $$ BEGIN WHILE (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) = 0
       LOOP PERFORM pg_sleep(0.02), pg_stat_clear_snapshot(); END LOOP; END $$;`);
-    for (let end = Date.now() + 20_000, waiters = 0; waiters <= 16;) { // the coordinator has 16 write connections
-      const r = await fetch(c.base + '/api/health', {signal: AbortSignal.timeout(3_000)}), {database, writes} = await r.json();
-      assert.deepEqual([r.status, database], [200, 'ok']);
-      waiters = writes.waiters;
-      assert.ok(Date.now() < end, `${waiters} writers wait`);
-    }
+    const healthy = async (enough: (writes: {waiters: number, poolInUse: number}) => boolean) => {
+      for (const end = Date.now() + 20_000; ;) {
+        const r = await fetch(c.base + '/api/health', {signal: AbortSignal.timeout(3_000)}), {database, writes} = await r.json();
+        assert.deepEqual([r.status, database], [200, 'ok'], JSON.stringify(writes));
+        if (enough(writes)) return;
+        assert.ok(Date.now() < end, JSON.stringify(writes));
+      }
+    };
+    await healthy(x => x.waiters > 16); // the coordinator has 16 write connections
     w.ok('poll', await w.host('poll', {platform: 'linux', capabilities: [], stores: [], problems: []}));
+    events = Promise.all(Array.from({length: 16}, (_, i) => event(8 + i))); // each waits for the run's lock on a connection of its own
+    events.catch(() => {});
+    await healthy(x => x.poolInUse === 16);
   } finally { await holder.query('COMMIT;'); await holder.end(); }
-  await writers;
+  await writers; await events;
   await until('the due task wake', 20_000, () => count(`task_wake WHERE id=${lit(wake)} AND disposition IS NULL AND next_attempt_at <= now()`) === 0);
   assert.equal(count(`task_wake WHERE id=${lit(wake)} AND attempts > 0`), 0, 'the wake did not fail');
-  assert.equal(count(`event WHERE execution_id=${lit(second.executionId)} AND event_seq BETWEEN 1000 AND 1011`), 12);
+  assert.equal(count(`event WHERE execution_id=${lit(second.executionId)} AND event_seq BETWEEN 1000 AND 1023`), 24);
   assert.equal(deadlocks(), before, 'no deadlock');
 });
 
