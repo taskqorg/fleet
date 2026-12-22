@@ -215,8 +215,8 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 				if revision.Closed && r.ci.ReadAt.After(closedAt) {
 					closedAt = r.ci.ReadAt
 				}
-				if !listed && r.ci.OpenListComplete && r.ci.OpenListReadAt.After(closedAt) {
-					closedAt = r.ci.OpenListReadAt
+				if !listed && r.ci.OpenListComplete && r.ci.openListFormedAt().After(closedAt) {
+					closedAt = r.ci.openListFormedAt()
 				}
 				if openRecoveryDeliveryStage(retainedStage) && r.problem != "" && !r.checkedAt.Before(retainedObservedAt) {
 					retainedStage = contract.DeliveryStagePrOpen
@@ -238,11 +238,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 				}
 				openObservedAt := observedAt
 				if openRecoveryDeliveryStage(stage) && !r.ci.OpenListReadAt.IsZero() {
-					openObservedAt = r.ci.OpenListReadAt
-					if !r.ci.OpenListStartedAt.IsZero() {
-						// The answer can show the state before a publication that was recorded while the read was in flight.
-						openObservedAt = r.ci.OpenListStartedAt
-					}
+					openObservedAt = r.ci.openListFormedAt()
 				}
 				head := deref(it.HeadSha)
 				if recovery != nil && openRecoveryDeliveryStage(stage) && !r.ci.OpenListReadAt.IsZero() &&
@@ -298,7 +294,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 			if r := providerRepos[repoKey]; r != nil && (recovery == nil || recovery.includesRepository(repoKey, r)) {
 				revision, listed := r.ci.Changes[rec.Number]
 				closed := revision.Closed && !cached.observedAt.After(r.ci.ReadAt)
-				omitted := !listed && r.ci.OpenListComplete && !cached.observedAt.After(r.ci.OpenListReadAt)
+				omitted := !listed && r.ci.OpenListComplete && !cached.observedAt.After(r.ci.openListFormedAt())
 				if (closed || omitted) && (recovery == nil || !deliveryLanded(stage)) { // the open list has no merged change
 					continue
 				}
