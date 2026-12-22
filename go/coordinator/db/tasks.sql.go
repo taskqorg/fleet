@@ -1243,12 +1243,11 @@ func (q *Queries) TaskHasLinkedExecution(ctx context.Context, taskID *string) (b
 }
 
 const taskHasOpenBlockingQuestion = `-- name: TaskHasOpenBlockingQuestion :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND holds_work AND kind <> 'acceptance' AND NOT (data ? 'taskFailureTriage') AND question_subject_live(id, task_id, data))::boolean
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND holds_work AND kind <> 'acceptance' AND question_subject_live(id, task_id, data))::boolean
 `
 
 // A question holds work when its flag is set at creation and its task and problem are still live (T-FLT-1221). An open
-// acceptance offer is the task's acceptance wait itself and a failure-triage card follows a failed task; neither is the
-// "question" wait reason.
+// acceptance offer is the task's acceptance wait itself, never the "question" wait reason.
 func (q *Queries) TaskHasOpenBlockingQuestion(ctx context.Context, taskID *string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskHasOpenBlockingQuestion, taskID)
 	var column_1 bool
@@ -1257,7 +1256,7 @@ func (q *Queries) TaskHasOpenBlockingQuestion(ctx context.Context, taskID *strin
 }
 
 const taskHasOpenBlockingQuestionExcept = `-- name: TaskHasOpenBlockingQuestionExcept :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND holds_work AND kind <> 'acceptance' AND NOT (data ? 'taskFailureTriage') AND question_subject_live(id, task_id, data))::boolean
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND holds_work AND kind <> 'acceptance' AND question_subject_live(id, task_id, data))::boolean
 `
 
 type TaskHasOpenBlockingQuestionExceptParams struct {
