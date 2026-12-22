@@ -211,4 +211,17 @@ func TestTaskWakeOverdueWaitsOnLocks(t *testing.T) {
 			}
 		})
 	}
+	// The wait's lock_timeout ends once the locks are held, so later statements keep the connection's own.
+	var before, after string
+	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+		if err := q.tx.QueryRow(e.ctx, "SHOW lock_timeout").Scan(&before); err != nil {
+			return err
+		}
+		if err := kitLockWait(q, 5*time.Second, GLOBAL, DISPATCH); err != nil {
+			return err
+		}
+		return q.tx.QueryRow(e.ctx, "SHOW lock_timeout").Scan(&after)
+	}); err != nil || after != before {
+		t.Fatalf("lock_timeout after the wait %q, want %q: %v", after, before, err)
+	}
 }
