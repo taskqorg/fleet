@@ -16,8 +16,6 @@ For Fleet visual QA, follow the [browser rule in the shipped Design-first UI ski
 
 EGM artifact directory: .egm
 
-Docs work: before editing `docs/`, read the [current open docs-order issue](https://github.com/taskqorg/fleet/issues?q=is%3Aissue+is%3Aopen+label%3Adocs+fleet-docs-order) and fix its findings in the files you touch. If the issue is unavailable, report that and check the same files with `node scripts/docs-report.ts --base origin/main`. Working papers (briefs, review reports, handoffs, screenshots) belong in the pull request description or ignored scratch ([docs governance](docs/designs/fleet-docs-governance.md)).
-
 ## EGM project context
 
 - After the required attempt bootstrap above, when exploring, explaining, reviewing, debugging, or modifying this repository, start with the root [README.md](README.md).

@@ -63,7 +63,7 @@ Every file in the repository that is `fleet.md`, `AGENTS.md`, or under `docs/` o
 
 ## Report
 
-`scripts/docs-report.ts`: Node standard library only, no LLM, about one second. It writes `design-report/docs-report.txt` in the `check-design.mjs` line format (`path:line id message`) and ends with "This report never fails the build." CI runs it as a step with `if: always()` and `continue-on-error: true`, like the three existing report steps. The build job's first checkout gets `fetch-depth: 0` so the merge base and `HEAD^` exist. A file is linked when a Markdown link, `src` or `href` in another file resolves to it from that file's directory.
+`scripts/docs-report.ts`: Node standard library only, no LLM, about one second. It writes `design-report/docs-report.txt` in the `check-design.mjs` line format (`path:line id message`) and ends with "This report never fails the build." It runs on request; CI does not run it.
 
 | ID | Finding |
 |---|---|
@@ -77,21 +77,11 @@ Every file in the repository that is `fleet.md`, `AGENTS.md`, or under `docs/` o
 | `docs.size` | Bytes of each specification, largest first, and its change against the merge base. A measurement, no threshold. |
 | `docs.delta` | Files added and removed under `docs/` and `evidence/`, and byte change, against the merge base on a pull request or `HEAD^` on a push. |
 
-The comment job adds a second fenced block, `Docs report`, under the design report, cut to 40 lines with a link to the artifact; the design report keeps its own 60 lines. These are display limits, not budgets.
-
-The informational PR comment job has a three-minute limit. It gives the main artifact lookup and PR description read 15 seconds each and the baseline download 45 seconds before termination. If the baseline lookup or download fails, the comment includes the full PR report without a comparison. If the description read fails, keep the drift findings visible.
-
 Size gets no threshold. The specq budget covers the root contract only, and extending it to every specification would be a new limit; whether to do so is an [owner decision](#open-owner-decisions). `fleet.md` stays covered by the existing contract lint.
 
 ## From warning to work
 
-The report copies the specq compaction mechanism: one open item carries the work, and a second never opens while the first is open.
-
-- A new job `docs-order` runs with `needs: browser` and `if: always() && github.event_name == 'push'`, with `permissions: issues: write`. It downloads the `design-report` artifact and uses `actions/github-script@v7` exactly as the design-report comment job does: it finds the open issue whose body contains `<!-- fleet-docs-order -->`, updates its body with the findings, or creates it with label `docs`, creating the label if missing. When the report has no finding except `docs.size` and `docs.delta`, the job closes the issue.
-- `AGENTS.md` gets a second line: an agent that edits `docs/` reads the open `docs-order` issue first and fixes the findings in the files it touches. The docs report block in each pull request comment links the issue. Fleet has no GitHub-issue intake today; when the coordinator gains one, the issue becomes a Fleet task with no change here.
-- Step 0 of the rework is done only when this job has opened the issue once on `main`.
-
-Nothing blocks a merge.
+The docs report runs on request (`node scripts/docs-report.ts`); CI runs no docs job and no document blocks a merge.
 
 ## Drift between specification and code
 
@@ -104,15 +94,14 @@ Nothing blocks a merge.
 
 - The specq shared core is injected each attempt; the shared Project documents rule is in `principles.md`, a core file, so every agent receives it.
 - The attempt index lists every specification with its summary.
-- `AGENTS.md` carries the EGM artifact line and the `docs-order` line.
+- `AGENTS.md` carries the EGM artifact line.
 - `fleet.md` R1 links this specification for Fleet's paths.
-- The report reaches agents through the design-report comment and the `docs-order` issue.
 
 ## Shared rule (specq)
 
 The canonical shared home is [Project documents in principles.md](https://github.com/taskqorg/specq/blob/99b735d52fbd65d578859e8068a02de6775efc71/engineering/principles.md#project-documents), published in [specq PR140](https://github.com/taskqorg/specq/pull/140). Fleet adopts that exact revision through its agent entrypoint, contract references and CI checkout; it does not copy the shared rule here.
 
-Fleet-specific rules remain the document paths and kinds above, the EGM artifact directory, report IDs, CI steps and the single docs-order issue. The accepted-reference-picture exception in the shared rule preserves pictures used by a specification or check; it does not turn review screenshots into permanent records merely because they exist.
+Fleet-specific rules remain the document paths and kinds above, the EGM artifact directory, and the report IDs. The accepted-reference-picture exception in the shared rule preserves pictures used by a specification or check; it does not turn review screenshots into permanent records merely because they exist.
 
 ## Measurement
 

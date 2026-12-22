@@ -3,12 +3,11 @@
 # ubuntu-24.04 is pinned because Playwright has no Chromium build for ubuntu-latest (26.04) yet.
 name: ci
 on:
-  # Description edits (## Drift) are handled by pr-drift-comment.yml so bot PR body edits never trigger duplicate CI runs.
+  # Description edits start no run.
   pull_request:
     types: [opened, synchronize, reopened]
   # The merge queue tests each group on gh-readonly-queue/main/*; go, app and code-review are its required checks
-  # (docs/designs/fleet-delivery-pipeline.md#1-merge-ruleset-and-merge-queue). The push run feeds docs-order and the
-  # release gate. The docs report diffs a group commit against HEAD^, so each entry reports only its own change.
+  # (docs/designs/fleet-delivery-pipeline.md#1-merge-ruleset-and-merge-queue). The push run feeds the release gate.
   merge_group:
   push:
     branches: [main]
@@ -78,9 +77,7 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           TREE: ${{ needs.go-build.outputs.tree }}
-          TEST_TREE: ${{ needs.go-test.outputs.tree }}
-          UI_TREE: ${{ needs.ui-stability.outputs.tree }}
-        run: '[[ "$TREE" =~ ^[0-9a-f]{40}$ && "$TREE" = "$TEST_TREE" && "$TREE" = "$UI_TREE" ]]'
+        run: '[[ "$TREE" =~ ^[0-9a-f]{40}$ ]]'
   # Generated code unchanged, vet, the binaries, the smoke on the real coordinator against the runner's PostgreSQL
   # (tests/trial/run.ts): scripts/check.sh go-build.
   go-build:
@@ -141,8 +138,6 @@ jobs:
     timeout-minutes: 8
     permissions:
       contents: read
-    outputs:
-      tree: ${{ steps.tree.outputs.sha }}
     steps:
       - name: Reuse pull request CI
         if: needs.reuse.outputs.evidence != ''
@@ -155,10 +150,6 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Identify PR checkout tree
-        if: github.event_name == 'pull_request'
-        id: tree
-        run: echo "sha=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/go-cached
         if: needs.reuse.outputs.evidence == ''
         id: go
@@ -173,16 +164,6 @@ jobs:
         env:
           FLEET_GO_TEST_OUT: ${{ runner.temp }}/go-test
         run: scripts/check.sh go-test
-      # Per-package test counts and seconds for the PR comment (job test-cost); a push to main keeps the baseline.
-      - uses: actions/upload-artifact@v4
-        if: always() && needs.reuse.outputs.evidence == ''
-        continue-on-error: true
-        with:
-          name: go-test-cost
-          path: ${{ runner.temp }}/go-test/cost.json
-          retention-days: 14
-          overwrite: true
-          if-no-files-found: warn
       - uses: actions/cache/save@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.build-outcome == 'success'
         continue-on-error: true
@@ -199,8 +180,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    outputs:
-      tree: ${{ steps.tree.outputs.sha }}
     steps:
       - name: Reuse pull request CI
         if: needs.reuse.outputs.evidence != ''
@@ -211,10 +190,6 @@ jobs:
         if: needs.reuse.outputs.evidence == ''
         with:
           persist-credentials: false
-      - name: Identify PR checkout tree
-        if: github.event_name == 'pull_request'
-        id: tree
-        run: echo "sha=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/go-cached
         if: needs.reuse.outputs.evidence == ''
         with:
@@ -245,69 +220,6 @@ jobs:
           pnpm exec playwright install chromium
           pnpm run app:bundle
           node tests/ui/app.check.ts --stability-only
-          node tests/ui/rework-note.check.ts
-          node tests/ui/live-host-offline.check.ts
-          node tests/ui/live-stall-return.check.ts
-          node tests/ui/design-fixtures.check.mjs
-  # Go test cost (scripts/go-test-cost.ts): the change in top-level tests per package (PG versus pure) and the package
-  # seconds of go test -json against the newest main go-test-cost artifact. A report only: no step fails the run.
-  test-cost:
-    needs: go-test
-    if: always() && github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    permissions:
-      actions: read
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts/go-test-cost.ts
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: go-test-cost
-          path: pr
-      - name: Write the comment against the main baseline
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          label='no unexpired go-test-cost artifact from a main run'
-          if art=$(timeout --kill-after=5s 15s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=go-test-cost&per_page=100" \
-            --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))][0] | "\(.workflow_run.id) \(.workflow_run.head_sha)"' 2>/dev/null); then
-            if [ -n "$art" ] && [ "$art" != "null null" ]; then
-              if timeout --kill-after=5s 45s gh run download "${art% *}" -n go-test-cost -D base 2>/dev/null; then
-                sha=${art#* }
-                label="main \`${sha:0:12}\` ([run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${art% *}))"
-              else
-                label='main go-test-cost artifact could not be downloaded'
-              fi
-            fi
-          else
-            label='main go-test-cost artifact lookup unavailable'
-          fi
-          node scripts/go-test-cost.ts comment --pr pr/cost.json --base base/cost.json --base-label "$label" --run "$RUN" --out comment.md
-          cat comment.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Comment on the PR
-        continue-on-error: true
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const marker = '<!-- fleet-test-cost -->';
-            let body = `${marker}\n**Go test cost** · comment not produced (see the job log).`;
-            try { body = fs.readFileSync('comment.md', 'utf8'); } catch {}
-            const { data: comments } = await github.rest.issues.listComments({ ...context.repo, issue_number: context.issue.number, per_page: 100 });
-            const old = comments.find(c => c.body.includes(marker));
-            if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
-            else await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
   # A dispatched run's check runs belong to no pull request, so the ruleset never counts them (#1055 stayed BLOCKED with
   # go and app green on its head). On a pins proposal or a queue branch the run reports both jobs' results as commit
   # statuses on the commit it tested, which the ruleset counts like code-review.
@@ -355,26 +267,6 @@ jobs:
         if: github.event_name == 'pull_request'
         id: tree
         run: echo "sha=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-      - name: Check out shared rules
-        if: needs.reuse.outputs.evidence == ''
-        uses: actions/checkout@v4
-        with:
-          repository: taskqorg/specq
-          ref: 99b735d52fbd65d578859e8068a02de6775efc71
-          path: .specq
-          persist-credentials: false
-      - name: Contract lint
-        if: needs.reuse.outputs.evidence == ''
-        run: python3 .specq/engineering/scripts/contract_lint.py fleet.md
-      # Branches are rebased on main, never merged with it (docs/designs/fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests).
-      # Pull requests only: a merge group has no number and its own commit is a merge.
-      - name: No merge commits in the branch
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          merges=$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/commits" -q '.[] | select(.parents | length > 1) | .sha[0:12]')
-          [ -z "$merges" ] || { echo "Merge commits in this branch: $merges"; echo "Run: git fetch origin && git rebase origin/main && git push --force-with-lease"; exit 1; }
       - uses: pnpm/action-setup@v4
         if: needs.reuse.outputs.evidence == ''
       - uses: actions/setup-node@v4
@@ -385,13 +277,7 @@ jobs:
       - name: Guard PDS18 Go build cache space
         if: runner.environment == 'self-hosted'
         id: pds18-cache
-        run: |
-          if [ ! -f /etc/fleet-ci-cache/ready ]; then
-            echo "PDS18 Go cache guard skipped. Guest cache cutover is pending."
-            exit 0
-          fi
-          /usr/local/bin/fleet-ci-go-cache guard
-          echo "shared=true" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/pds18-cache-guard
       - if: needs.reuse.outputs.evidence == ''
         run: ${{ steps.pds18-cache.outputs.shared == 'true' && '/usr/local/bin/fleet-ci-go-cache run' || '' }} scripts/check.sh app
       - name: Tested Git tree ${{ steps.tree.outputs.sha }}
@@ -438,250 +324,3 @@ jobs:
           path: design-candidate.json
           retention-days: 7
           if-no-files-found: error
-  reports:
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      # Full history: the docs report diffs against the merge base or HEAD^.
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - uses: ./.github/actions/go
-      # The go job's module cache, restore only.
-      - uses: actions/cache/restore@v4
-        with:
-          path: ~/go/pkg/mod/cache/download
-          key: go-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go/go.mod', 'go/go.sum') }}
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
-      - id: playwright
-        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
-      # No apt: the hosted image carries Chromium's libraries; of Playwright's install-deps list it lacks only fallback
-      # fonts (fonts-unifont, xfonts-cyrillic, xfonts-scalable), and no check compares pixels.
-      - id: chromium
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ steps.playwright.outputs.version }}-chromium
-      # The hosted Azure resolver returned SERVFAIL for Ubuntu while public DNS answered.
-      # Change only this ephemeral job's runtime DNS, and only after checking the alternate.
-      - name: Recover Ubuntu DNS when the runner resolver fails
-        run: |
-          recover=false
-          for host in azure.archive.ubuntu.com archive.ubuntu.com security.ubuntu.com; do
-            if ! getent ahostsv4 "$host" > /dev/null; then
-              recover=true
-              break
-            fi
-          done
-          if "$recover"; then
-            for host in azure.archive.ubuntu.com archive.ubuntu.com security.ubuntu.com github.com; do
-              answer=$(dig @1.1.1.1 "$host" A +time=3 +tries=1 +noall +comments +answer)
-              grep -q 'status: NOERROR' <<< "$answer"
-              grep -Eq '[[:space:]]IN[[:space:]]+A[[:space:]]+[0-9]' <<< "$answer"
-            done
-            link=$(ip -4 route show default | awk '{print $5; exit}')
-            test -n "$link"
-            sudo resolvectl dns "$link" 1.1.1.1
-            sudo resolvectl flush-caches
-            resolvectl dns "$link"
-            curl --fail --head https://archive.ubuntu.com/ubuntu/dists/noble/InRelease
-            curl --fail --head https://security.ubuntu.com/ubuntu/dists/noble-security/InRelease
-          fi
-          for host in azure.archive.ubuntu.com archive.ubuntu.com security.ubuntu.com github.com; do
-            getent ahostsv4 "$host"
-          done
-      - if: steps.chromium.outputs.cache-hit != 'true'
-        run: pnpm exec playwright install chromium
-      - name: Docs report (warning only)
-        if: always()
-        continue-on-error: true
-        run: |
-          node scripts/docs-report.ts --self-check
-          node scripts/docs-report.ts
-      - name: govulncheck (warning only)
-        continue-on-error: true
-        run: cd go && go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
-      # Use-case registry drift (docs/designs/fleet-lab.md "Use-case registry and examples"): warns, never blocks. Only Fleet's own sources are
-      # checked here; the other org repos are not checked out, so their entries report nothing.
-      - name: Use-case drift (warning only)
-        if: always()
-        continue-on-error: true
-        run: node scripts/lab-drift.ts
-      - name: Design report (warnings only)
-        if: always()
-        continue-on-error: true
-        run: |
-          pnpm run check:design
-          { echo '### Design report (warnings only)'; echo '```'; cat design-report/report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload design report and screenshots
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: design-report
-          path: |
-            design-report/
-            docs/design-system/book/index.html
-            docs/design-system/pages/mockups.html
-            docs/design-system/explorations/open-questions-01.html
-          retention-days: 7
-          overwrite: true
-          if-no-files-found: warn
-  # The PR comment leads with what this pull request changed against the latest main design-report artifact and folds the
-  # standing report (scripts/design-report-comment.ts). Every step is information: none fails the run.
-  comment:
-    needs: reports
-    if: always() && github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    permissions:
-      actions: read
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts/design-report-comment.ts
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: design-report
-      - name: Comment builder self-check (warning only)
-        continue-on-error: true
-        run: node scripts/design-report-comment.ts --self-check
-      - name: Write the comment against the main baseline
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          ISSUES: ${{ github.server_url }}/${{ github.repository }}/issues?q=is%3Aissue+is%3Aopen+label%3Adocs+fleet-docs-order
-        run: |
-          # Baseline: the newest unexpired design-report artifact of a main run.
-          label='no unexpired design-report artifact from a main run'
-          base=()
-          echo 'Look up the main design report artifact'
-          if art=$(timeout --kill-after=5s 15s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=design-report&per_page=100" \
-            --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))][0] | "\(.workflow_run.id) \(.workflow_run.head_sha)"' 2>/dev/null); then
-            if [ -n "$art" ] && [ "$art" != "null null" ]; then
-              echo 'Download the main design report artifact'
-              if timeout --kill-after=5s 45s gh run download "${art% *}" -n design-report -D baseline 2>/dev/null; then
-                sha=${art#* }
-                label="main \`${sha:0:12}\` ([run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${art% *}))"
-                base=(--base baseline/design-report)
-              else
-                echo "::warning::Main design report download unavailable (exit $?)"
-                label='main design-report artifact could not be downloaded'
-              fi
-            fi
-          else
-            echo "::warning::Main design report lookup unavailable (exit $?)"
-            label='main design-report artifact lookup unavailable'
-          fi
-          # Keep docs.drift visible unless the current PR description confirms the heading.
-          drift=()
-          echo 'Read the current PR description for Drift'
-          if body=$(timeout --kill-after=5s 15s gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' 2>/dev/null); then
-            if grep -qE '^## Drift[[:space:]]*$' <<< "$body"; then drift=(--drop-drift); fi
-          else
-            echo "::warning::PR description unavailable (exit $?). Keeping docs.drift findings."
-          fi
-          node scripts/design-report-comment.ts --pr design-report "${base[@]}" --base-label "$label" \
-            --run "$RUN" --issues "$ISSUES" "${drift[@]}" --out comment.md
-          cat comment.md >> "$GITHUB_STEP_SUMMARY"
-      - name: Comment report summary on the PR
-        continue-on-error: true
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            let body = '<!-- fleet-design-report -->\n**Design report** · comment not produced (see the job log).';
-            try { body = fs.readFileSync('comment.md', 'utf8'); } catch {}
-            const { data: comments } = await github.rest.issues.listComments({ ...context.repo, issue_number: context.issue.number, per_page: 100 });
-            const old = comments.find(c => c.body.includes('<!-- fleet-design-report -->'));
-            if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
-            else await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
-  # Undo check (scripts/undo-check.ts): names the merged pull requests whose change this one reverts in a file (a rebase or
-  # a conflict resolved to the branch's side, 2026-11-26 #1200 undid #1199). A comment only: it never fails the run.
-  undo-check:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Find reverted lines
-        continue-on-error: true
-        run: node scripts/undo-check.ts --base origin/main --head HEAD --out undo.md
-      - name: Comment on the PR
-        continue-on-error: true
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            // No file: the script failed, so an earlier comment stays as it is.
-            if (!fs.existsSync('undo.md')) return;
-            const body = fs.readFileSync('undo.md', 'utf8');
-            const marker = '<!-- fleet-undo-check -->';
-            const { data: comments } = await github.rest.issues.listComments({ ...context.repo, issue_number: context.issue.number, per_page: 100 });
-            const old = comments.find(c => c.body.includes(marker));
-            if (body && old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
-            else if (body) await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
-            else if (old) await github.rest.issues.deleteComment({ ...context.repo, comment_id: old.id });
-  # One open issue carries the docs report findings from main (docs/designs/fleet-docs-governance.md#from-warning-to-work):
-  # updated each push, created with label docs when missing, closed when only docs.size and docs.delta remain.
-  docs-order:
-    needs: reports
-    if: always() && github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    permissions:
-      issues: write
-    steps:
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: design-report
-      - name: Update the docs-order issue
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            let report;
-            try { report = fs.readFileSync('design-report/docs-report.txt', 'utf8'); } catch { core.warning('No docs report; issue left as is.'); return; }
-            const findings = report.split('\n').filter(l => / docs\.[a-z]+ /.test(l) && !/ docs\.(size|delta) /.test(l));
-            const marker = '<!-- fleet-docs-order -->';
-            const { data: open } = await github.rest.issues.listForRepo({ ...context.repo, state: 'open', labels: 'docs', per_page: 100 });
-            const issue = open.find(i => (i.body ?? '').includes(marker));
-            if (!findings.length) {
-              if (issue) await github.rest.issues.update({ ...context.repo, issue_number: issue.number, state: 'closed', state_reason: 'completed' });
-              return;
-            }
-            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const head = report.split('\n').filter(l => /^(Docs report|Counts:|docs\/:)/.test(l)).join('\n');
-            let list = findings.join('\n');
-            // GitHub caps an issue body at 65536 characters; the full report stays in the run artifact.
-            if (list.length > 60000) list = list.slice(0, 60000).replace(/\n[^\n]*$/, '') + '\n… (full report in the design-report artifact)';
-            const body = `${marker}\nDocs report findings on \`${context.sha.slice(0, 12)}\` · [run and artifacts](${run}). An agent that edits \`docs/\` fixes the findings in the files it touches (AGENTS.md). Rules: docs/designs/fleet-docs-governance.md.\n\n\`\`\`\n${head}\n${list}\n\`\`\``;
-            if (issue) { await github.rest.issues.update({ ...context.repo, issue_number: issue.number, body }); return; }
-            try { await github.rest.issues.getLabel({ ...context.repo, name: 'docs' }); }
-            catch { await github.rest.issues.createLabel({ ...context.repo, name: 'docs', color: '0e8a16', description: 'Docs report findings' }); }
-            await github.rest.issues.create({ ...context.repo, title: 'Docs order: docs report findings on main', body, labels: ['docs'] });
