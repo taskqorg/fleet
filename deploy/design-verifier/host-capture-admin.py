@@ -281,6 +281,8 @@ def rollback(paths, folder=None):
             run('systemctl', 'stop', SOCKET_UNIT, SERVICE_UNIT, check=False)
     run('systemctl', 'daemon-reload')
     units = state['units']
+    # A unit that failed, or that was restarted too often, must not refuse the restore.
+    run('systemctl', 'reset-failed', *units, check=False)
     for unit in (SOCKET_UNIT, VM_SOCKET, REPIN_TIMER):
         if units[unit]['enabled']:
             run('systemctl', 'enable', unit)
@@ -359,6 +361,7 @@ def cutover(paths, files, producer):
         paths.dropin.unlink(missing_ok=True)
         paths.repin_blocked.unlink(missing_ok=True)  # only a re-pin would clear this record and its Problem
         run('systemctl', 'daemon-reload')
+        run('systemctl', 'reset-failed', VM_SOCKET, VM_SERVICE, SOCKET_UNIT, SERVICE_UNIT, check=False)
         # The VM socket owns the same path. Its broker still holds the old listener, so an active broker restarts without it.
         if show(VM_SOCKET, 'LoadState') == 'loaded':
             run('systemctl', 'disable', '--now', VM_SOCKET)
