@@ -399,7 +399,7 @@ func (m *migrationData) checkNode(node *pg.Node) {
 	switch n := node.Node.(type) {
 	case *pg.Node_SelectStmt:
 		if n.SelectStmt.IntoClause != nil {
-			m.find("SELECT INTO is not a statement the check knows: use CREATE TABLE and INSERT")
+			m.find("the check does not know SELECT INTO: use CREATE TABLE and INSERT")
 		}
 	case *pg.Node_FuncCall:
 		name := lastName(n.FuncCall.Funcname)
