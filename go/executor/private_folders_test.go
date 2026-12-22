@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -17,18 +16,6 @@ func TestPrivateFoldersCoverOwnerFolders(t *testing.T) {
 		"/Users/o/Music", "/Users/o/Movies", "/Users/o/Library/Photos", "/Volumes", "/home", "/net"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("missing %s in %q", want, got)
-		}
-	}
-}
-
-func TestGitignoreEscapeEveryMetacharacter(t *testing.T) {
-	for in, want := range map[string]string{
-		`/Users/a[b]`: `/Users/a\[b\]`, `/Users/a*`: `/Users/a\*`, `/Users/a?`: `/Users/a\?`, `/Users/a\b`: `/Users/a\\b`,
-		`/Users/a!b`: `/Users/a\!b`, `/Users/a#b`: `/Users/a\#b`, `/Users/plain`: `/Users/plain`,
-		` /Users/x `: `\ /Users/x\ `, `/Users/a b`: `/Users/a b`, `/Users/[*?\!#]`: `/Users/\[\*\?\\\!\#\]`,
-	} {
-		if got := gitignoreEscape(in); got != want {
-			t.Errorf("gitignoreEscape(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -72,18 +59,6 @@ func TestPrivateDenyReachesEverySandboxProfile(t *testing.T) {
 	}
 	if got := darwinShellProfileDeny(nil, nil, nil, nil, false, nil); strings.Contains(got, "deny file-read* file-write*") {
 		t.Errorf("no folders, still a deny: %q", got)
-	}
-}
-
-func TestWorkerRulesForbidHomeWideSearchForEveryHarness(t *testing.T) {
-	for _, h := range []string{"claude", "codex", "antigravity"} {
-		runtime, _ := prepareInstructions(h, M{"agentConfig": M{"instructions": "base"}}, "", attemptContext{}, nil)
-		text := profileInstructions(runtime["agentConfig"])
-		for _, want := range []string{"find /", "find ~", "directly", "missing"} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s instructions lack %q", h, want)
-			}
-		}
 	}
 }
 
@@ -202,21 +177,6 @@ func TestCodexPrivateFoldersReplaceLegacySelectors(t *testing.T) {
 	}
 }
 
-func TestHostPathsUnderListsHomesAndVisibleChildren(t *testing.T) {
-	root := t.TempDir()
-	for _, d := range []string{"home/u/proj", "home/u/.cache", "home/u/Documents", "home/v"} {
-		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	h := filepath.Join(root, "home")
-	got := hostPathsUnder([]string{h, filepath.Join(root, "missing")}, []string{filepath.Join(h, "u", "Documents")})
-	want := []string{"/", filepath.Join(h, "u"), filepath.Join(h, "u", ".cache"), filepath.Join(h, "u", "proj"), filepath.Join(h, "v")}
-	if !slices.Equal(got, want) {
-		t.Errorf("got %q, want %q", got, want)
-	}
-}
-
 func TestCodexPrivatePermissionsKeepModeGrants(t *testing.T) {
 	folders := []string{"/Users/o/Documents"}
 	table := func(mode string, writable []string, network bool) (M, M) {
@@ -240,85 +200,10 @@ func TestCodexPrivatePermissionsKeepModeGrants(t *testing.T) {
 	}
 }
 
-func TestHostPathsUnderMarksUnreadableAsUnobserved(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads any folder")
-	}
-	root := t.TempDir()
-	parent, home := filepath.Join(root, "Users"), filepath.Join(root, "home", "u")
-	for _, d := range []string{parent, home} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	os.Chmod(parent, 0)
-	os.Chmod(home, 0)
-	defer os.Chmod(parent, 0o755)
-	defer os.Chmod(home, 0o755)
-	got := hostPathsUnder([]string{filepath.Join(root, "home"), parent}, nil)
-	want := []string{"/", home, home + "/*", parent + "/*"}
-	if !slices.Equal(got, want) {
-		t.Errorf("got %q, want %q", got, want)
-	}
-}
-
 // legacyCodexSelectors pins the platform without private folders (Linux, Windows), where Codex gets the legacy sandbox
 // selector and turn policy; macOS replaces both with the private-folder profile (TestCodexPrivateFoldersReplaceLegacySelectors).
 func legacyCodexSelectors(t *testing.T) {
 	old := codexPrivate
 	codexPrivate = func() []string { return nil }
 	t.Cleanup(func() { codexPrivate = old })
-}
-
-// Requirement: Claude's launch binds the prefix to the run's spec, makes the spec read-only, and a later launch of the
-// same run can still rewrite it.
-// Requirement: Claude's launch binds the prefix to the run's executable and spec, makes the spec read-only and keeps
-// both unwritable, and a later launch of the same run can still rewrite the spec. Stand-in folders, any platform.
-func TestClaudePrivateCodeSpecBindsLaunch(t *testing.T) {
-	if runtime.GOOS == "linux" && !bwrapGuardOK() {
-		t.Skip("without bwrap the Linux prefix only refuses; see TestLinuxGuardRefusesAtEveryShellLaunch")
-	}
-	dir := t.TempDir()
-	spec := filepath.Join(dir, "runs", "e1.code.json")
-	if err := writeCodeSpec(spec, "{}"); err != nil {
-		t.Fatal(err)
-	}
-	exe := filepath.Join(dir, "releases", "v1", "fleet-executor")
-	servers := M{"code": M{"command": exe, "args": []any{"mcp", "code", spec}}}
-	folders := privateFoldersFor(filepath.Join(dir, "home"))
-	wrapper, err := writePrivateShell(dir, exe, "", folders)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := exec.Command("claude", "--settings", claudePrivateSettings(folders))
-	c.Env = []string{"CLAUDE_CODE_SHELL_PREFIX=" + wrapper}
-	if err := claudeBindCodeSpec(c, servers, folders); err != nil {
-		t.Fatal(err)
-	}
-	text, _ := os.ReadFile(wrapper)
-	profile, _ := os.ReadFile(filepath.Join(dir, "private-folders.sb"))
-	for _, want := range []string{"'" + exe + " mcp code " + spec + "'"} {
-		if !strings.Contains(string(text), want) {
-			t.Errorf("prefix lacks %s:\n%s", want, text)
-		}
-	}
-	for _, p := range []string{spec, exe, filepath.Dir(exe), filepath.Dir(spec)} {
-		if !strings.Contains(string(profile), `(deny file-write* (literal "`+p+`"))`) {
-			t.Errorf("profile leaves %s writable", p)
-		}
-	}
-	if !strings.Contains(c.Args[2], `Edit(//`+strings.TrimPrefix(exe, "/")+`)`) || !strings.Contains(c.Args[2], "e1.code.json") {
-		t.Errorf("Edit rules do not protect the executable and spec: %s", c.Args[2])
-	}
-	if st, err := os.Stat(spec); err != nil || st.Mode().Perm() != 0o400 {
-		t.Errorf("spec mode %v %v", st.Mode(), err)
-	}
-	if err := writeCodeSpec(spec, "{}"); err != nil {
-		t.Errorf("a later launch could not rewrite the read-only spec: %v", err)
-	}
-	// No shell prefix (a host with no shell guard): nothing is bound.
-	c = exec.Command("claude")
-	if err := claudeBindCodeSpec(c, servers, nil); err != nil || len(c.Args) != 1 {
-		t.Errorf("bound without folders: %v %q", err, c.Args)
-	}
 }

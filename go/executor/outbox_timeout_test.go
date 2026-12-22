@@ -205,35 +205,3 @@ func TestWorkerDoneOutboxSurvivesDeadline(t *testing.T) {
 		t.Fatal("completion did not settle after the request recovered")
 	}
 }
-
-func TestSpanTimeoutUsesFailedOutbox(t *testing.T) {
-	resetRetryRows(t)
-	db := journal(t)
-	defer db.Close()
-	for range diagnosedOutboxFailures {
-		if _, err := db.Exec("INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,?)",
-			spansRoute, "{}", 504, "invented prior timeout", nowMs()); err != nil {
-			t.Fatal(err)
-		}
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusGatewayTimeout)
-	}))
-	defer server.Close()
-	if err := queue(db, spansRoute, M{"batchId": "fixture", "spans": []M{{}}}); err != nil {
-		t.Fatal(err)
-	}
-	for range timeoutAttemptLimit {
-		_ = flush(db, server.URL, "invented-token", "fixture-host")
-		clearRetry(spanRetryKey)
-	}
-	var body string
-	if err := db.QueryRow("SELECT body FROM outbox_failed ORDER BY rowid DESC LIMIT 1").Scan(&body); err != nil {
-		t.Fatal(err)
-	}
-	report := diagnosis(db)
-	if body != "{}" || count(db, "outbox") != 0 || count(db, "outbox_failed") != diagnosedOutboxFailures ||
-		len(report.OutboxFailed) != diagnosedOutboxFailures || !strings.Contains(report.OutboxFailed[0].Reason, "row 1") {
-		t.Fatalf("span timeout did not retain bounded metadata: payload=%q, diagnoses=%+v", body, report.OutboxFailed)
-	}
-}

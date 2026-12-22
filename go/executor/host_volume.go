@@ -144,8 +144,6 @@ type urgentTier struct {
 
 const urgentEscalationEvery = time.Hour
 
-var sweepClock = time.Now
-
 // next: the tier of this pass.
 func (u *urgentTier) next(now time.Time) int {
 	switch {
@@ -168,7 +166,7 @@ func (e *executor) placementDisk(read func() (*float64, *float64), sweep func(ge
 		if !e.diskPressured {
 			gen = startUrgentEpisode()
 		}
-		sweep(gen, e.urgent.next(sweepClock()))
+		sweep(gen, e.urgent.next(time.Now()))
 		free, total = read()
 	}
 	e.diskPressured = contract.HostDiskReclaim(free, total)

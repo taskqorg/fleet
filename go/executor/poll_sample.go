@@ -14,7 +14,7 @@ import (
 // probes them; boundedCall bounds a probe that needs the poll's own inputs.
 
 // probeSlowAfter: a probe still running after this long is logged once.
-var probeSlowAfter = 10 * time.Second
+const probeSlowAfter = 10 * time.Second
 
 // slowProbe logs name once if the probe has not finished after probeSlowAfter; call the result when it finishes.
 func slowProbe(name string) func() bool {
@@ -63,19 +63,17 @@ func (b *boundedCall[T]) isBusy() bool {
 	return b.busy
 }
 
-// pollProbeBound: the longest a probe on the poll may run. A variable only so tests can shorten it.
-var pollProbeBound = time.Second
+// pollProbeBound: the longest a probe on the poll may run.
+const pollProbeBound = time.Second
 
 var (
 	captureBrokerCall = &boundedCall[bool]{name: "capture-broker"}
 	captureStageCall  = &boundedCall[[]string]{name: "capture-stages"}
-	// captureBrokerProbe is the broker socket check (a var so a test can hang it).
-	captureBrokerProbe = captureBrokerReady
 )
 
 // captureBrokerReadyBounded: the broker socket check, unknown (false: not advertised) when it does not answer in time.
 func captureBrokerReadyBounded() bool {
-	v, _ := captureBrokerCall.run(pollProbeBound, captureBrokerProbe)
+	v, _ := captureBrokerCall.run(pollProbeBound, captureBrokerReady)
 	return v
 }
 

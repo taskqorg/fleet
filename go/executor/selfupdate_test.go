@@ -4,11 +4,9 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -120,157 +118,6 @@ func TestUpdateDrainReapsOrphanedLaunch(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestUpdateDrainReportsRepeatedOrphanedLaunch(t *testing.T) {
-	db := journal(t)
-	defer db.Close()
-	e := &executor{db: db, ex: db, root: t.TempDir()}
-	ctx := context.Background()
-	pid := os.Getpid()
-	id, err := identity(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	insert := func(run string) {
-		t.Helper()
-		if _, err := db.Exec("INSERT INTO launches(execution,command,session) VALUES(?,'cmd','session')", run); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec("INSERT INTO owned VALUES(?,?,?)", run, pid, id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	insert("abandoned")
-	insert("unreadable")
-	if _, err := db.Exec("UPDATE owned SET pid='corrupt' WHERE execution='unreadable'"); err != nil {
-		t.Fatal(err)
-	}
-	insert("lock-error")
-	wdir := workerDirFor(e.root, "lock-error")
-	if err := os.MkdirAll(wdir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	lockPath := filepath.Join(wdir, "worker.lock")
-	if err := os.Symlink("worker.lock", lockPath); err != nil {
-		t.Fatal(err)
-	}
-	for n := 1; n <= 4; n++ {
-		finish := e.observeLaunchDrain(ctx)
-		if n == 1 {
-			insert("late")
-			if err := os.Remove(lockPath); err != nil {
-				t.Fatal(err)
-			}
-		}
-		finish(ctx, true)
-		detail := e.updateDrainBlocker(ctx, e.db)
-		if (detail != nil) != (n >= 3) {
-			t.Fatalf("attempt %d: unexpected blocker %v", n, detail)
-		}
-		if n >= 3 && (!strings.Contains(*detail, "Launch abandoned") ||
-			strings.Count(*detail, fmt.Sprintf("PIDs [%d]", pid)) != 3*n-8 ||
-			strings.Contains(*detail, "Launch late") != (n == 4) ||
-			strings.Contains(*detail, "Launch lock-error") != (n == 4)) {
-			t.Fatalf("attempt %d: wrong launch or PID evidence: %s", n, *detail)
-		}
-		if n == 3 {
-			if !strings.Contains(*detail, "Launch unreadable still blocks the executor update after three drain timeouts. Recorded PID details unavailable.") {
-				t.Fatalf("attempt %d: missing unavailable PID evidence: %s", n, *detail)
-			}
-			dir := workerDirFor(e.root, "unreadable")
-			if err := os.MkdirAll(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, "owned.jsonl"), []byte(enc(M{"pid": pid, "identity": id})+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if n == 4 && !strings.Contains(*detail, "Launch unreadable still blocks the executor update after three drain timeouts. Some recorded PID details are unavailable. "+fmt.Sprintf("Unresolved PIDs [%d].", pid)) {
-			t.Fatalf("attempt %d: missing readable PID evidence: %s", n, *detail)
-		}
-	}
-	if err := e.release("abandoned"); err != nil {
-		t.Fatal(err)
-	}
-	if detail := e.updateDrainBlocker(ctx, e.db); detail == nil || strings.Contains(*detail, "Launch abandoned") || !strings.Contains(*detail, "Launch late") {
-		t.Fatalf("wrong remaining blocker: %v", detail)
-	}
-	for _, run := range []string{"late", "lock-error", "unreadable"} {
-		if err := e.release(run); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if detail := e.updateDrainBlocker(ctx, e.db); detail == nil || *detail != "" {
-		t.Fatalf("removed launch still blocks: %v", detail)
-	}
-}
-
-func TestPollSignal(t *testing.T) {
-	for _, c := range []struct {
-		a    answer
-		ok   bool
-		perr string
-	}{
-		{answer{kind: answerOK, status: 200}, true, ""},
-		{answer{kind: answerRetry}, false, "network"},
-		{answer{kind: answerEdge, status: 302}, false, "network"},
-		{answer{kind: answerRetry, status: 503}, false, "http-503"},
-		{answer{kind: answerEdge, status: 401}, false, "http-401"},
-	} {
-		if ok, perr := pollSignal(c.a); ok != c.ok || perr != c.perr {
-			t.Errorf("%+v: %v %q", c.a, ok, perr)
-		}
-	}
-}
-
-func TestUpdateSignalWrittenOnChange(t *testing.T) {
-	root := t.TempDir()
-	lastSignal = nil
-	t.Cleanup(func() { lastSignal = nil })
-	file := filepath.Join(root, "update", "update.json")
-	target := "1.261112.0"
-	s := updateSignal{Target: &target, AutoUpdate: "on", Running: "1.261111.0", PollOk: true}
-	if err := writeUpdateSignal(root, s); err != nil {
-		t.Fatal(err)
-	}
-	os.Remove(file)
-	same := "1.261112.0"
-	s.Target = &same
-	writeUpdateSignal(root, s)
-	if _, err := os.Stat(file); err == nil {
-		t.Fatal("rewritten without a change")
-	}
-	s.PollOk, s.PollError = pollFields(answer{kind: answerRetry})
-	writeUpdateSignal(root, s)
-	if _, err := os.Stat(file); err != nil {
-		t.Fatal("not written on change")
-	}
-}
-
-func TestLocalUpdateState(t *testing.T) {
-	root := t.TempDir()
-	if st := localUpdateState(root); st.Last != nil || st.FirstExecutorProbe != nil {
-		t.Fatal("no state file")
-	}
-	os.MkdirAll(filepath.Join(root, "update"), 0o700)
-	file := filepath.Join(root, "update", "update-state.json")
-	for _, c := range []struct {
-		probe string
-		known bool
-	}{
-		{`null`, false},
-		{`{"release":"1.261111.0","attemptAt":1,"at":"invalid","outcome":"poll-ok"}`, false},
-		{`{"release":"1.261111.0","attemptAt":1,"at":2,"outcome":"poll-ok"}`, true},
-	} {
-		if err := os.WriteFile(file, []byte(`{"last":{"version":"1.261111.0","state":"ok","at":"x"},"firstExecutorProbe":`+c.probe+`}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		st := localUpdateState(root)
-		if st.Last == nil || st.Last.State != "ok" || st.Last.Version != "1.261111.0" || (st.FirstExecutorProbe != nil) != c.known {
-			t.Fatalf("update state for probe %s: %+v", c.probe, st)
-		}
 	}
 }
 

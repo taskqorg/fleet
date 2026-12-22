@@ -46,12 +46,10 @@ func init() {
 	}
 }
 
-var sysctlKinfoProc = unix.SysctlKinfoProc
-
 // kern.proc.pid also exposes the start time of processes owned by other users.
 // Keep the same seconds-microseconds identity as PROC_PIDTBSDINFO for existing journals.
 func processIdentity(pid int) (string, error) {
-	info, err := sysctlKinfoProc("kern.proc.pid", pid)
+	info, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	if err != nil {
 		return "", err
 	}
@@ -72,7 +70,7 @@ func processGroupReused(group int, expected string) bool {
 	if expected == "" {
 		return false
 	}
-	info, err := sysctlKinfoProc("kern.proc.pid", group)
+	info, err := unix.SysctlKinfoProc("kern.proc.pid", group)
 	if err != nil || int(info.Eproc.Pgid) != group {
 		return false
 	}

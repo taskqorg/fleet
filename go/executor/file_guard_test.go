@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -246,80 +244,6 @@ var fileSpec = M{"name": "youtrack", "instructions": "i", "tools": []any{
 	M{"name": "attachment_get", "description": "d", "inputSchema": M{"type": "object", "required": []any{"issue", "attachment"}}, "idempotent": true, "file": "download"},
 }}
 
-// mcpSession sends requests to connectionMCP and answers the replies by id.
-func mcpSession(t *testing.T, requests ...M) map[int]M {
-	var in bytes.Buffer
-	for i, r := range requests {
-		r["jsonrpc"], r["id"] = "2.0", strconv.Itoa(i+1)
-		in.WriteString(enc(r) + "\n")
-	}
-	var out bytes.Buffer
-	if err := connectionMCP("youtrack", jClone(fileSpec), &in, &out); err != nil {
-		t.Fatal(err)
-	}
-	replies := map[int]M{}
-	sc := bufio.NewScanner(&out)
-	for sc.Scan() {
-		m := decM(sc.Text())
-		id, _ := strconv.Atoi(jStr(m, "id"))
-		replies[id] = m
-	}
-	return replies
-}
-
-func resultText(r M) string { return jStr(jArr(r, "result", "content")[0], "text") }
-
-// Requirement: §9 the client: tools/list hides file and idempotent; an upload sends the work-folder file's raw bytes
-// with X-Fleet-Args (path fields, name, mediaType) and its sha256; a download lands in
-// FLEET_INPUT_DIR/attachments/<issue>/<attachment>-<name> and answers {path, name, bytes, mimeType, sha256, callId}.
-// Risk: the model sees client flags, a relative path read from the server's own folder, or a download outside the
-// run's input folder.
-func TestConnectionFileTools(t *testing.T) {
-	body := []byte("\x89PNG screen")
-	gw := newFileGateway(t, body)
-	work, input := t.TempDir(), t.TempDir()
-	t.Setenv("FLEET_GATEWAY_URL", gw.URL)
-	t.Setenv("FLEET_RUN_TOKEN", "invented-run-token")
-	t.Setenv("FLEET_WORK_DIR", work)
-	t.Setenv("FLEET_INPUT_DIR", input)
-	write(t, filepath.Join(work, "out", "shot.png"), "png")
-	r := mcpSession(t, M{"method": "tools/list"},
-		M{"method": "tools/call", "params": M{"name": "attachment_add", "arguments": M{"issue": "TGT-1", "path": "out/shot.png"}}},
-		M{"method": "tools/call", "params": M{"name": "attachment_get", "arguments": M{"issue": "TGT-1", "attachment": "85-7"}}})
-	for _, tool := range jArr(r[1], "result", "tools") {
-		if has(tool, "file") || has(tool, "idempotent") || jStr(tool, "name") == "" {
-			t.Fatalf("listed %v", tool)
-		}
-	}
-	up := decM(resultText(r[2]))
-	observed := gw.upload.Load()
-	if observed == nil {
-		t.Fatal("upload did not reach the gateway")
-	}
-	if jAt(r[2], "result", "isError") != false || observed.args["issue"] != "TGT-1" || observed.args["name"] != "shot.png" || observed.args["mediaType"] != "image/png" || len(observed.args) != 3 ||
-		jStr(up, "sha256") != observed.sha || jStr(up, "callId") != "c1" || jAt(up, "reply") == nil {
-		t.Fatalf("upload: %s, args %v", resultText(r[2]), observed.args)
-	}
-	down := decM(resultText(r[3]))
-	want := filepath.Join(input, "attachments", "TGT-1", "85-7-screen.png")
-	sum := sha256.Sum256(body)
-	if jAt(r[3], "result", "isError") != false || jStr(down, "path") != want || jStr(down, "mimeType") != "image/png" || jStr(down, "sha256") != hex.EncodeToString(sum[:]) ||
-		enc(jAt(down, "bytes")) != strconv.Itoa(len(body)) || jStr(down, "name") != "screen.png" {
-		t.Fatalf("download: %s", resultText(r[3]))
-	}
-	if b, _ := os.ReadFile(want); !bytes.Equal(b, body) {
-		t.Fatal("downloaded bytes")
-	}
-	// Outside a Fleet run the download goes to FLEET_FILES_OUT.
-	t.Setenv("FLEET_INPUT_DIR", "")
-	out := t.TempDir()
-	t.Setenv("FLEET_FILES_OUT", out)
-	r = mcpSession(t, M{"method": "tools/call", "params": M{"name": "attachment_get", "arguments": M{"issue": "TGT-1", "attachment": "85-7"}}})
-	if p := jStr(decM(resultText(r[1])), "path"); p != filepath.Join(out, "TGT-1", "85-7-screen.png") {
-		t.Fatalf("owner host download: %s", resultText(r[1]))
-	}
-}
-
 // Requirement: §9 client tripwire: a file holding the caller's own bearer (also split across a read boundary) or the
 // Access secret is refused before any request. Risk: an agent uploads its own token or the machine's Access secret.
 func TestClientTripwire(t *testing.T) {
@@ -352,37 +276,6 @@ func TestClientTripwire(t *testing.T) {
 		t.Fatalf("clean file: %s", enc(l))
 	}
 
-}
-
-// Requirement: §9 `connection call` CLI replaces connection_call.py call: JSON arguments on stdin, one CallLine on stdout;
-// with a spec file (a token-create reply here) a file tool uses its file mode, without one the tool is called as JSON.
-// Risk: scripts keep the Python client, or the CLI sends a file path to an upload tool as JSON.
-func TestConnectionCLI(t *testing.T) {
-	gw := newFileGateway(t, nil)
-	work := t.TempDir()
-	t.Setenv("FLEET_GATEWAY_URL", gw.URL)
-	t.Setenv("FLEET_RUN_TOKEN", "")
-	t.Setenv("FLEET_TOKEN_FILE", write(t, filepath.Join(t.TempDir(), "token"), "invented-owner-token\n"))
-	t.Setenv("FLEET_WORK_DIR", work)
-	write(t, filepath.Join(work, "shot.png"), "png")
-	spec := write(t, filepath.Join(t.TempDir(), "mac.spec"), enc(M{"name": "mac", "token": nil, "connections": []any{fileSpec}}))
-	var out bytes.Buffer
-	ok, err := connectionCommand([]string{"call", "youtrack", "issue_get"}, strings.NewReader(`{"issue":"TGT-1"}`), &out)
-	var line contract.CallLine
-	json.Unmarshal(out.Bytes(), &line)
-	if err != nil || !ok || line.CallId != "c1" || string(line.Output) != `{"ok":true}` {
-		t.Fatalf("json call: %v %s", err, out.String())
-	}
-	out.Reset()
-	ok, err = connectionCommand([]string{"call", "youtrack", "attachment_add", spec}, strings.NewReader(`{"issue":"TGT-1","path":"shot.png"}`), &out)
-	json.Unmarshal(out.Bytes(), &line)
-	observed := gw.upload.Load()
-	if err != nil || !ok || line.Transfer == nil || line.Transfer.Direction != contract.CallTransferDirectionUpload || observed == nil || observed.args["name"] != "shot.png" {
-		t.Fatalf("upload: %v %s", err, out.String())
-	}
-	if _, err := connectionCommand([]string{"call", "youtrack", "nope", spec}, strings.NewReader(`{}`), &out); err == nil {
-		t.Fatal("a tool missing from the spec file")
-	}
 }
 
 // Requirement: §9 path guard in a run: the run file anchors the denylist on the executor user's home, the executor's

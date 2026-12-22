@@ -350,7 +350,7 @@ If it returns None, use an available alternative allowed by the project or repor
 		evidence = M{"requested": base, "applied": M{"harness": harness}, "profileSha256": profileHash(base)}
 	}
 	evidence["selection"] = M{"harness": harness, "account": p["account"], "authority": "trusted host account reference; native observation follows"}
-	applied, _ := evidence["applied"].(M) // built by profilePrepare or above
+	applied, _ := evidence["applied"].(M) // built by profilePrepareParsed or above
 	if applied == nil {
 		applied = M{}
 		evidence["applied"] = applied

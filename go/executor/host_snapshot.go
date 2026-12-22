@@ -20,9 +20,8 @@ const (
 	snapshotStale = 2 * time.Minute
 )
 
-// snapshotBound: the longest one probe may run before its field is sent as unknown. A variable only so tests can
-// shorten it.
-var snapshotBound = 2 * time.Second
+// snapshotBound: the longest one probe may run before its field is sent as unknown.
+const snapshotBound = 2 * time.Second
 
 type snapField[T any] struct {
 	v    T

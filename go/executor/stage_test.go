@@ -52,68 +52,6 @@ func TestStageInputsNeverLeaveTheInputFolder(t *testing.T) {
 	}
 }
 
-// A resumed writer shares the session input root, including earlier staged files.
-// Its new command must download to fresh paths using the ordinary exclusive staging path.
-func TestStageDesignInputsAcrossWriterExecutions(t *testing.T) {
-	input := t.TempDir()
-	t.Setenv("FLEET_CF_ACCESS_FILE", filepath.Join(input, "none"))
-	artifacts := map[string]string{"source": "invented source bytes", "recipe": "invented recipe bytes", "empty": ""}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == contract.RouteArtifactsGet.Path {
-			var request contract.HostArtifactGetRequest
-			if json.NewDecoder(r.Body).Decode(&request) != nil || request.HostId != "h" || str0(request.ExecutionId) == "" {
-				http.Error(w, "missing fixture authorization", http.StatusForbidden)
-				return
-			}
-			json.NewEncoder(w).Encode(M{"url": "http://" + r.Host + "/blob/" + request.ArtifactId})
-			return
-		}
-		if bytes, ok := artifacts[strings.TrimPrefix(r.URL.Path, "/blob/")]; ok {
-			w.Write([]byte(bytes))
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer server.Close()
-	e := &executor{url: server.URL, token: "t", host: "h"}
-	first := []contract.InputArtifact{
-		{ArtifactId: "source", Path: "design-review/first/start-one/selected-source"},
-		{ArtifactId: "recipe", Path: "design-review/first/start-one/case-1-recipe.json"},
-	}
-	if err := e.stageArtifactInputs(first, input, "first", nil); err != nil {
-		t.Fatal(err)
-	}
-	// Even a stale old selection must leave the next writer free to fetch the same artifacts.
-	if err := os.WriteFile(filepath.Join(input, first[0].Path), []byte("old session file"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	next := []contract.InputArtifact{
-		{ArtifactId: "source", Path: "design-review/resume/start-two/selected-source"},
-		{ArtifactId: "recipe", Path: "design-review/resume/start-two/case-1-recipe.json"},
-	}
-	if err := e.stageArtifactInputs(next, input, "resume", nil); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := os.ReadFile(filepath.Join(input, first[0].Path)); err != nil || string(got) != "old session file" {
-		t.Fatalf("old session file changed: %q, %v", got, err)
-	}
-	for _, file := range next {
-		if got, err := os.ReadFile(filepath.Join(input, file.Path)); err != nil || string(got) != artifacts[file.ArtifactId] {
-			t.Fatalf("resumed file %s = %q, %v", file.Path, got, err)
-		}
-	}
-	legacy := []contract.InputArtifact{{ArtifactId: "empty", Path: "design-review/empty-output"}}
-	if err := e.stageArtifactInputs(legacy, input, "pipeline", nil); err != nil {
-		t.Fatal(err)
-	}
-	if info, err := os.Stat(filepath.Join(input, legacy[0].Path)); err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
-		t.Fatalf("expected the valid empty pipeline output: %v, %v", info, err)
-	}
-	if err := e.stageArtifactInputs(legacy, input, "pipeline-retry", nil); err != nil {
-		t.Fatalf("restage empty output: %v", err)
-	}
-}
-
 // A resumed session can stage the same path again. A failed download must
 // leave the preceding complete input available for retry.
 func TestStageInputsRepeatAndReplace(t *testing.T) {

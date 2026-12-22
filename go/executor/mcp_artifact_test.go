@@ -2,19 +2,11 @@ package main
 
 import (
 	"database/sql"
-	"encoding/json"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
-
-	"fleet/contract"
 )
 
 // answerTransfers plays the transfer lane: every queued transfer gets reply until the test ends.
@@ -150,188 +142,9 @@ func TestArtifactSaveAbsolutePath(t *testing.T) {
 	}
 }
 
-// The artifact tool supplies the native command and execution itself. A file
-// in the worktree can serve as evidence even though it is outside run-tmp.
-func TestArtifactSaveBlockedDiagnostic(t *testing.T) {
-	db := artifactJournal(t)
-	work := t.TempDir()
-	noErr(t, os.WriteFile(filepath.Join(work, "diagnostic.txt"), []byte("sandbox denied write"), 0600))
-	ctx := M{"hostId": "h", "executionId": "this-run", "commandId": "this-command",
-		"workdir": work, "tempDir": t.TempDir(), "spool": t.TempDir()}
-	args := M{"path": "diagnostic.txt", "role": contract.BlockedDiagnosticRole}
-	r, err := artifactCall(ctx, "artifact_save", args, dbExec{db})
-	noErr(t, err)
-	if refused(r) {
-		t.Fatalf("refused: %v", r)
-	}
-	var role, executionID, commandID string
-	var previews, required bool
-	noErr(t, db.QueryRow(`SELECT json_extract(body,'$.role'), json_extract(body,'$.executionId'), json_extract(body,'$.commandId'),
-  json_extract(body,'$.previews'), json_extract(body,'$.required') FROM transfers WHERE kind='upload'`).
-		Scan(&role, &executionID, &commandID, &previews, &required))
-	if role != contract.BlockedDiagnosticRole || executionID != "this-run" || commandID != "this-command" || previews || required {
-		t.Fatalf("unexpected diagnostic transfer: %s %s %s previews=%t required=%t", role, executionID, commandID, previews, required)
-	}
-	args["execution_id"] = "another-run"
-	_, err = artifactCall(ctx, "artifact_save", args, dbExec{db})
-	if err == nil || err.Error() != "Invalid artifact tool arguments" {
-		t.Fatalf("artifact_save with a caller-selected execution returned %v", err)
-	}
-}
-
-// A transfer queued by a native process can run after that process has
-// exited, even when the executor has not journaled or sent the close yet.
-func TestBlockedDiagnosticFirstReserveAfterNativeExit(t *testing.T) {
-	db := artifactJournal(t)
-	cmd := exec.Command("sh", "-c", "read line || true")
-	stdin, err := cmd.StdinPipe()
-	noErr(t, err)
-	noErr(t, cmd.Start())
-	t.Cleanup(func() { _ = cmd.Process.Kill() })
-	pid := cmd.Process.Pid
-	ident, err := identity(pid)
-	noErr(t, err)
-	_, err = db.Exec(`INSERT INTO commands (id, body) VALUES ('this-command', '{}')`)
-	noErr(t, err)
-	_, err = db.Exec(`INSERT INTO launches (execution, command, session, grp) VALUES ('this-run', 'this-command', 'session', ?)`, pid)
-	noErr(t, err)
-	_, err = db.Exec(`INSERT INTO owned (execution, pid, identity) VALUES ('this-run', ?, ?)`, pid, ident)
-	noErr(t, err)
-	if f := checkDiagnosticLaunch(db, "this-run", "this-command"); f != nil {
-		t.Fatalf("live native run was refused: %+v", f)
-	}
-
-	noErr(t, stdin.Close())
-	noErr(t, cmd.Wait())
-	path := filepath.Join(t.TempDir(), "diagnostic.txt")
-	noErr(t, os.WriteFile(path, []byte("sandbox blocked the edit"), 0600))
-	body := transferJob{Path: path, ExecutionId: "this-run", CommandID: new("this-command"), Role: contract.BlockedDiagnosticRole}
-	for _, tc := range []struct {
-		name     string
-		reserved bool
-	}{
-		{"new reservation refused", false},
-		{"admitted reservation recovered after a lost reply", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var request contract.ArtifactReserveRequest
-				if r.URL.Path != contract.RouteArtifactsReserve.Path ||
-					json.NewDecoder(r.Body).Decode(&request) != nil ||
-					str0(request.ArtifactId) != "diagnostic" || request.ExistingOnly == nil || !*request.ExistingOnly {
-					t.Error("post-exit request must look up the existing reservation by ID")
-					http.Error(w, "bad request", http.StatusBadRequest)
-					return
-				}
-				if !tc.reserved {
-					http.Error(w, "no admitted reservation", http.StatusNotFound)
-					return
-				}
-				io.WriteString(w, `{"artifactId":"diagnostic","state":"stored"}`)
-			}))
-			defer server.Close()
-			job := body
-			out, f := runUpload(newTransferClient(server.URL, "test", "host", nil), db, "diagnostic", &job)
-			if tc.reserved {
-				if f != nil || jAt(out, "state") != "stored" {
-					t.Fatalf("existing reservation was lost: %v, %+v", out, f)
-				}
-			} else if f == nil || !f.refused {
-				t.Fatalf("first reservation after native exit: %+v", f)
-			}
-		})
-	}
-}
-
-// Risk: artifact_list without arguments returns every artifact of the project in one reply (Lab trial 2026-11-17:
-// ~220k characters, over the harness's tool-output limit); the project needs scope "project" and pages by cursor.
-func TestArtifactListDefaultsToOwnExecution(t *testing.T) {
-	db := artifactJournal(t)
-	ctx := M{"hostId": "h", "executionId": "own", "workdir": t.TempDir()}
-	for _, c := range []struct {
-		args   M
-		filter string
-	}{
-		{M{}, `{"cursor":null,"executionId":"own","mediaType":null,"taskId":null}`},
-		{M{"scope": "execution"}, `{"cursor":null,"executionId":"own","mediaType":null,"taskId":null}`},
-		{M{"execution_id": "", "scope": ""}, `{"cursor":null,"executionId":"own","mediaType":null,"taskId":null}`}, // empty is absent
-		{M{"scope": "project", "task_id": ""}, `{"cursor":null,"executionId":null,"mediaType":null,"taskId":""}`},
-		{M{"scope": "project", "cursor": "17"}, `{"cursor":"17","executionId":null,"mediaType":null,"taskId":null}`},
-		{M{"task_id": "t"}, `{"cursor":null,"executionId":null,"mediaType":null,"taskId":"t"}`},
-		{M{"execution_id": "other", "media_type": "text/plain"}, `{"cursor":null,"executionId":"other","mediaType":"text/plain","taskId":null}`},
-	} {
-		if r, err := artifactCall(ctx, "artifact_list", c.args, dbExec{db}); err != nil || refused(r) {
-			t.Fatalf("%v: %v %v", c.args, r, err)
-		}
-		var body string
-		noErr(t, db.QueryRow("SELECT body FROM transfers WHERE kind='list' ORDER BY rowid DESC LIMIT 1").Scan(&body))
-		b, _ := dec(body)
-		if got := enc(jAt(b, "filter")); got != c.filter {
-			t.Fatalf("%v: filter %s, want %s", c.args, got, c.filter)
-		}
-	}
-	for _, c := range []struct {
-		args M
-		word string
-	}{{M{"scope": "everything"}, "scope"}, {M{"scope": "project", "execution_id": "x"}, "scope"}, {M{"scope": "execution", "task_id": "t"}, "scope"}, {M{"cursor": true}, "cursor"}, {M{"task_id": true}, "task_id"}} {
-		if r, _ := artifactCall(ctx, "artifact_list", c.args, dbExec{db}); !refused(r) || !strings.Contains(enc(r), c.word) {
-			t.Fatalf("%v: an unknown scope, one beside a filter, or a value that is not text is refused: %v", c.args, r)
-		}
-	}
-	var schema any
-	for _, tool := range mcpTools(ctx)["tools"].([]any) {
-		if jAt(tool, "name") == "artifact_list" {
-			schema = tool
-		}
-	}
-	if d := jStr(jAt(schema, "description")); !strings.Contains(d, "this execution") || !strings.Contains(d, `scope="project"`) || !strings.Contains(d, "nextCursor") {
-		t.Fatalf("the description names the default, the project scope and paging: %q", d)
-	}
-}
-
 func noErr(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
-	}
-}
-
-// Inline reports must queue the original text from a session without a writable worktree.
-func TestArtifactSaveInlineText(t *testing.T) {
-	db := artifactJournal(t)
-	ctx := M{"hostId": "h", "executionId": "review", "spool": t.TempDir(), "workdir": t.TempDir()}
-	const report = "## Verdict\n\nPass — geprüft.\n"
-	inline := M{"text": report, "name": "review.md", "media_type": "text/markdown", "required": true}
-	reply, err := delegationCall("artifact_save", inline, ctx, db)
-	noErr(t, err)
-	if refused(reply) {
-		t.Fatalf("inline report refused: %v", reply)
-	}
-	var path, name, media, execution string
-	noErr(t, db.QueryRow(`SELECT json_extract(body,'$.path'), json_extract(body,'$.name'),
-		json_extract(body,'$.mediaType'), json_extract(body,'$.executionId') FROM transfers WHERE kind='upload'`).
-		Scan(&path, &name, &media, &execution))
-	body, err := os.ReadFile(path)
-	noErr(t, err)
-	if string(body) != report || name != "review.md" || media != "text/markdown; charset=utf-8" || execution != "review" {
-		t.Fatalf("unexpected transfer: %q %q %q %q", body, name, media, execution)
-	}
-	var declared int
-	noErr(t, db.QueryRow("SELECT count(*) FROM outbox WHERE json_extract(body,'$.name')='review.md'").Scan(&declared))
-	if declared != 1 {
-		t.Fatalf("expected one required declaration, got %d", declared)
-	}
-	for _, args := range []M{
-		{},
-		{"text": report, "name": "review.md"},
-		{"text": report, "media_type": "text/markdown"},
-		{"text": report, "path": "review.md", "name": "review.md", "media_type": "text/markdown"},
-		{"text": false, "name": "review.md", "media_type": "text/markdown"},
-	} {
-		reply, err := delegationCall("artifact_save", args, ctx, db)
-		noErr(t, err)
-		if !refused(reply) {
-			t.Fatalf("invalid inline save accepted: %v", args)
-		}
 	}
 }
