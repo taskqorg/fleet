@@ -40,9 +40,7 @@ go_test() {
 # remove the sharding, delete this function and its calls and the exclusions in go_test.
 go_test_shards() (
   local out=$1 pkg=$2 n=$3 bin=$1/$2.test i pids=() failed=0 t=$SECONDS
-  # The test binary only: no optimization or inlining of the package itself (its dependencies keep theirs), no symbol
-  # table. It compiles faster; a failing test still names its file and line.
-  (cd go && go test -c -gcflags="fleet/$pkg=-N -l" -ldflags="-s -w" -o "$bin" "./$pkg") || exit 1
+  (cd go && go test -c -o "$bin" "./$pkg") || exit 1
   echo "check: $pkg test binary built ($((SECONDS - t)) s)"
   cd "go/$pkg"
   "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' > "$out/$pkg.list"
