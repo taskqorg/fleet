@@ -507,15 +507,25 @@ func (x *Artifact) view() json.RawMessage {
 var shaPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func checkName(s string) (string, error) {
-	if s == "" || len(s) > 1000 {
-		return "", fail(400, "Invalid artifact name")
-	}
-	for _, p := range strings.Split(s, "/") {
-		if p == "" || p == "." || p == ".." {
-			return "", fail(400, "Invalid artifact name")
-		}
+	if name := savableName(s); name != s || s == "" {
+		return "", fail(400, "Invalid artifact name; save the file again as "+name)
 	}
 	return s, nil
+}
+
+// savableName: a valid name as it is, and for an invalid one the valid name that replaces it. A required declaration
+// and a refusal are recorded under this name, so a later save can supply the file (Refused save).
+func savableName(s string) string {
+	parts := slices.DeleteFunc(strings.Split(s, "/"), func(p string) bool { return p == "" || p == "." || p == ".." })
+	name := strings.Join(parts, "/")
+	if len(name) > 1000 {
+		// The end keeps the file name and its extension.
+		return savableName(strings.ToValidUTF8(name[len(name)-1000:], ""))
+	}
+	if name == "" {
+		return "file"
+	}
+	return name
 }
 
 type execInfo struct {
@@ -918,6 +928,13 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	}
 	file, err := checkName(b.Name)
 	if err != nil {
+		if !diagnostic {
+			// Recorded now: the host's report can arrive after the agent's corrected save.
+			if _, rerr := refusedReservation(q, &contract.ArtifactFailedRequest{HostId: b.HostId, ArtifactId: id,
+				ExecutionId: &b.ExecutionId, Name: &b.Name, Error: "400 " + err.Error()}); rerr != nil {
+				return nil, rerr
+			}
+		}
 		return nil, err
 	}
 	e, err := execGet(ctx, a, b.ExecutionId)
@@ -1915,11 +1932,9 @@ func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c 
 // artifactDeclare: an agent's required declaration (artifact_save required=true), recorded on the execution.
 func artifactDeclare(q *Request, b *contract.ArtifactDeclareRequest) (any, error) {
 	a, ctx := q.app, q.ctx()
-	file, err := checkName(b.Name)
-	if err != nil {
-		return nil, err
-	}
-	err = a.store.Write(ctx, nil, []string{GLOBAL}, func(w *Request) error {
+	// The save with an invalid name is refused; its declaration still says that the file is required.
+	file := savableName(b.Name)
+	err := a.store.Write(ctx, nil, []string{GLOBAL}, func(w *Request) error {
 		// A declaration can turn an existing optional intent into a required one.
 		// Serialize task-bound promotion with acceptance, and fence concurrent late attribution.
 		run, err := executionMaybe(w, b.ExecutionId)
@@ -2428,6 +2443,9 @@ type ArtifactRequirement struct {
 type artifactFailure struct {
 	Name  string  `json:"name"`
 	Error *string `json:"error"`
+	// A refused save: its transfer, and when Fleet recorded the refusal.
+	ArtifactID string     `json:"artifactId,omitempty"`
+	At         *time.Time `json:"at,omitempty"`
 }
 
 func (r *ArtifactRequirement) stillUploading() bool {
@@ -2746,7 +2764,7 @@ func executionArtifacts(q *Request, executionID string) ([]executionArtifact, er
 // upload, and waiting a day for it helps nobody.
 func refusedReservation(q *Request, b *contract.ArtifactFailedRequest) (any, error) {
 	a, ctx, id := q.app, q.ctx(), *b.ExecutionId
-	why := truncate(firstString(b.Error, "unknown reason"), 500)
+	why, name := truncate(firstString(b.Error, "unknown reason"), 500), savableName(*b.Name)
 	err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(w *Request) error {
 		if err := lockExecutionTask(w, id); err != nil {
 			return err
@@ -2760,12 +2778,12 @@ func refusedReservation(q *Request, b *contract.ArtifactFailedRequest) (any, err
 		}
 		var refused []artifactFailure
 		json.Unmarshal(e["refusedArtifacts"], &refused)
-		for _, f := range refused {
-			if f.Name == *b.Name {
-				return nil
-			}
+		// A repeated report keeps the time of the refusal: only a save after it supplies the file
+		// (TaskEarlierArtifactRefusals).
+		if slices.ContainsFunc(refused, func(f artifactFailure) bool { return f.ArtifactID == b.ArtifactId }) {
+			return nil
 		}
-		e["refusedArtifacts"] = jsonBytes(append(refused, artifactFailure{Name: *b.Name, Error: &why}))
+		e["refusedArtifacts"] = jsonBytes(append(refused, artifactFailure{Name: name, Error: &why, ArtifactID: b.ArtifactId, At: ptr(time.Now().UTC())}))
 		return executionPut(w, &e)
 	})
 	if err != nil {
