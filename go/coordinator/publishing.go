@@ -1189,6 +1189,26 @@ func publishingReceiptSupersededInHistory(q *Request, rec contract.PublishingRec
 	return false, nil
 }
 
+// publishingReceiptOvertaken: whether a later observation of the change is already on record. A record without a source
+// time, or with one after its own commit (a host clock ahead of ours), cannot establish order.
+func publishingReceiptOvertaken(since time.Time, rows []db.AuditLaterPublishingRecordsRow) bool {
+	return slices.ContainsFunc(rows, func(row db.AuditLaterPublishingRecordsRow) bool {
+		var r contract.PublishingHostRecord
+		if json.Unmarshal(row.Value, &r) != nil {
+			return false
+		}
+		observed := publishingObservationTime(r.Result)
+		return observed.After(since) && !observed.After(row.At)
+	})
+}
+
+func laterPublishingRecords(q *Request, rec contract.PublishingRecord, value []byte, since time.Time) ([]db.AuditLaterPublishingRecordsRow, error) {
+	return q.db().AuditLaterPublishingRecords(q.ctx(), db.AuditLaterPublishingRecordsParams{
+		ProjectID: rec.ProjectId, Target: "publishing:" + rec.Repo, Provider: string(rec.Provider), Host: rec.Host,
+		Number: rec.Number, Since: pgtype.Timestamptz{Time: since, Valid: true}, Value: value,
+	})
+}
+
 func publishingReceiptSuperseded(q *Request, rec contract.PublishingRecord, value []byte, since time.Time) (bool, error) {
 	if newer, err := publishingReceiptSupersededInHistory(q, rec, value, since); err != nil || newer {
 		return newer, err
@@ -1411,6 +1431,13 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 						return err
 					}
 				}
+				if !superseded && !committed.Valid && !observationTime.IsZero() {
+					later, err := laterPublishingRecords(wq, rec, value, observationTime)
+					if err != nil {
+						return err
+					}
+					superseded = publishingReceiptOvertaken(observationTime, later)
+				}
 			}
 			if committed.Valid {
 				if !observationTime.IsZero() {
@@ -1455,6 +1482,32 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 			}
 			return nil
 		}
+		if cmdID != "" && action == "request_merge" {
+			value := auditValue(b)
+			receipt, err := wq.db().AuditMergeReceipt(wq.ctx(), db.AuditMergeReceiptParams{
+				ProjectID: rec.ProjectId, Target: "publishing:" + b.Repo, Value: value,
+			})
+			if err != nil {
+				return err
+			}
+			superseded = receipt.Superseded
+			if !superseded && outcome == "completed" && !observationTime.IsZero() {
+				if superseded, err = publishingReceiptSuperseded(wq, rec, value, observationTime); err != nil {
+					return err
+				}
+				if !superseded {
+					later, err := laterPublishingRecords(wq, rec, value, observationTime)
+					if err != nil {
+						return err
+					}
+					superseded = publishingReceiptOvertaken(observationTime, later)
+				}
+			}
+			if receipt.Committed {
+				afterCommit(wq, func() { publishDerived(true, superseded) })
+				return nil
+			}
+		}
 		mayObserve := true
 		if action == "request_merge" && outcome == "completed" {
 			var err error
@@ -1469,8 +1522,8 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 			}
 		}
 		auditAction := action
-		if action == "publish_draft" && superseded {
-			auditAction = "publish_draft_superseded"
+		if superseded {
+			auditAction += "_superseded" // publish_draft or request_merge: on record, never the newest state
 		}
 		if err := audit(wq, "publishing:"+b.Repo, auditAction, nil, b, auditExtra{
 			ProjectID: b.ProjectId,

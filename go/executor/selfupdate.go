@@ -219,13 +219,15 @@ func (e *executor) drainedExecTarget() string {
 
 // updateIdle reads one journal snapshot, including terminal receipts which
 // still need delivery. The process loop reaps orphaned launches during drain.
-// Best-effort telemetry cannot hold the drain.
+// Best-effort telemetry cannot hold the drain, nor can a durable publishing
+// receipt that failed before: it stays queued for the next executor.
 func (e *executor) updateIdle(ctx context.Context) (bool, error) {
 	var busy bool
 	err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands WHERE terminal=0)
 		OR EXISTS(SELECT 1 FROM launches)
-		OR EXISTS(SELECT 1 FROM outbox WHERE route<>?)
-		OR EXISTS(SELECT 1 FROM transfers WHERE state IN ('queued','running') AND COALESCE(json_extract(body,'$.required'),1)=1)`, contract.RouteSpans.Path).Scan(&busy)
+		OR EXISTS(SELECT 1 FROM outbox WHERE route<>? AND NOT CASE WHEN route=? AND last_individual_retry<>'' AND json_valid(body)
+			THEN `+durableReceiptSQL+` ELSE false END)
+		OR EXISTS(SELECT 1 FROM transfers WHERE state IN ('queued','running') AND COALESCE(json_extract(body,'$.required'),1)=1)`, contract.RouteSpans.Path, contract.RoutePublishingRecord.Path).Scan(&busy)
 	return !busy, err
 }
 

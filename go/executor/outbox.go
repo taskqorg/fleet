@@ -40,17 +40,30 @@ func requeueUnauthorized(db *sql.DB) error {
 	// An event batch refused for its size (400 "Invalid JSON body" before the coordinator said 413) goes again: it is cut
 	// to the cap when sent (shrinkEvents).
 	oversize := `route='/api/hosts/events' AND (status=413 OR status=400 AND reason LIKE '%Invalid JSON body%' AND length(CAST(body AS BLOB))>` + fmt.Sprint(maxRequestBytes) + `)`
-	// A publishing result set aside after a timeout is an immutable host receipt,
-	// not a request to push again. The coordinator deduplicates this exact body.
-	publishTimeout := `route='/api/hosts/publishing/record' AND status IN (0,504) AND reason LIKE 'Set aside outbox row %' AND (reason LIKE '%delivery timed out%' OR reason LIKE '%Consecutive delivery timeouts%') AND json_valid(body) AND json_extract(body,'$.action')='publish_draft' AND coalesce(json_extract(body,'$.commandId'),'')<>''`
-	condition := `status=401 OR ` + oversize
-	if os.Getenv("FLEET_REPLAY_PUBLISHING_RECEIPTS") == "1" {
-		condition += ` OR (` + publishTimeout + `)`
-	}
+	// An earlier release set a durable publishing receipt (durableReceipt) aside with an unknown outcome. It goes again:
+	// it reports a finished push or merge request, and the coordinator records this exact body once.
+	setAsideReceipt := `route='/api/hosts/publishing/record' AND reason LIKE '` + contract.OutboxSetAsideReasonPrefix + `%' AND CASE WHEN json_valid(body) THEN ` + durableReceiptSQL + ` ELSE false END`
+	condition := `status=401 OR ` + oversize + ` OR (` + setAsideReceipt + `)`
 	if _, err := tx.Exec(`INSERT INTO outbox(route,body) SELECT route,body FROM outbox_failed WHERE ` + condition + ` ORDER BY rowid; DELETE FROM outbox_failed WHERE ` + condition + `;`); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// durableReceiptSQL and durableReceipt name the publishing receipts that are never set aside while their outcome is
+// unknown. Each states a finished provider mutation, carries its command identity, and is recorded once by the
+// coordinator, so delivering it again repeats nothing. Only a coordinator refusal (4xx) ends one.
+const durableReceiptSQL = `(json_extract(body,'$.action') IN ('publish_draft','request_merge') AND coalesce(json_extract(body,'$.commandId'),'')<>'')`
+
+func durableReceipt(route, body string) bool {
+	if route != contract.RoutePublishingRecord.Path {
+		return false
+	}
+	r := typedRaw[struct {
+		Action    string `json:"action"`
+		CommandID string `json:"commandId"`
+	}]([]byte(body))
+	return r.CommandID != "" && (r.Action == "publish_draft" || r.Action == "request_merge")
 }
 
 // Answer kinds: one classification of a coordinator answer, shared by the outbox and the transfer client. Edge is a
@@ -484,11 +497,14 @@ func clearRetry(key string) {
 // contracts/host-protocol.schema.json HostEvents), so an agent tool, delegation or project request waits only behind
 // its own execution's earlier rows, never behind other executions' event backlog (17 Nov 2026: with 10-20 executions
 // per host their event rows interleaved, went one request each, and agent tool calls waited minutes behind them).
-// Each waiting board read has its own lane so it cannot delay a matching post or another read.
+// Each waiting board read has its own lane so it cannot delay a matching post or another read. A failing durable
+// publishing receipt moves to its own lane (outlivesLane).
 type outboxRow struct {
 	n                          int64
 	route, body, execution, ln string
 	publishingRetry            string // immutable, even before the lazy body read
+	durable                    bool   // durableReceipt
+	enqueuedAt                 int64
 	boardWait                  int
 	timeoutStreak              int
 	lastIndividualRetry        string
@@ -503,6 +519,15 @@ func (r outboxRow) retryKey() string {
 		return r.publishingRetry
 	}
 	return rowKey(r.n)
+}
+
+const receiptLane = "receipt "
+
+// outlivesLane: a durable receipt that keeps failing leaves its execution's lane for its own, under the conditions that
+// set any other row aside, so the run's completion never waits for it.
+func (r outboxRow) outlivesLane(completionBehind bool) bool {
+	return r.durable && r.lastIndividualRetry != "" &&
+		(completionBehind || r.timeoutStreak >= timeoutAttemptLimit || nowMs()-r.enqueuedAt >= serverFailLimit)
 }
 
 func publishingRetryPrefix(db *sql.DB) string {
@@ -642,7 +667,7 @@ func scanOutbox(db *sql.DB, visit func(outboxRow)) error {
 		CASE WHEN route=? AND json_valid(body) THEN
 			coalesce(json_extract(body,'$.status') IN ('completed','failed','stopped','unknown')
 			OR json_type(body,'$.processClosed')='object',false) ELSE false END,
-		CASE WHEN route=? THEN body ELSE '' END
+		CASE WHEN route=? THEN body ELSE '' END, coalesce(enqueued_at,0)
 		FROM outbox ORDER BY rowid`, contract.RouteSpans.Path, contract.RouteAgentTools.Path, contract.BoardReadMaxWaitSeconds,
 		contract.RouteAgentTools.Path, contract.RouteReceipts.Path, contract.RoutePublishingRecord.Path)
 	if err != nil {
@@ -651,13 +676,14 @@ func scanOutbox(db *sql.DB, visit func(outboxRow)) error {
 	defer rs.Close()
 	for rs.Next() {
 		var r outboxRow
-		if err := rs.Scan(&r.n, &r.route, &r.execution, &r.boardWait, &r.queuedAt, &r.queuedBehind, &r.timeoutStreak, &r.lastIndividualRetry, &r.workerDone, &r.completion, &r.body); err != nil {
+		if err := rs.Scan(&r.n, &r.route, &r.execution, &r.boardWait, &r.queuedAt, &r.queuedBehind, &r.timeoutStreak, &r.lastIndividualRetry, &r.workerDone, &r.completion, &r.body, &r.enqueuedAt); err != nil {
 			return err
 		}
 		if r.route == contract.RoutePublishingRecord.Path {
 			// A merge retry may replace this rowid with a different preflight.
 			// Use the same immutable body that bodies checks before dispatch.
 			r.publishingRetry = fmt.Sprintf("%s%d:%x", publishingRetryPrefix(db), r.n, sha256.Sum256([]byte(r.body)))
+			r.durable = durableReceipt(r.route, r.body)
 		}
 		visit(r)
 	}
@@ -678,6 +704,8 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 	laneMu.Lock()
 	lanes := map[string][]outboxRow{}
 	var order []string
+	var rows []outboxRow
+	completions := map[string]int64{} // the last completion row of each execution lane
 	var queuedPublishing map[string]struct{}
 	empty := true
 	err = scanOutbox(db, func(r outboxRow) {
@@ -693,16 +721,32 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 			r.ln = "board read " + rowKey(r.n)
 		} else if r.execution != "" {
 			r.ln = "execution " + r.execution
+			if r.completion || r.workerDone {
+				completions[r.ln] = r.n
+			}
 		}
-		if laneBusy[laneID{db, r.ln}] {
-			return
-		}
-		if _, ok := lanes[r.ln]; !ok {
-			order = append(order, r.ln)
-		}
-		lanes[r.ln] = append(lanes[r.ln], r)
+		rows = append(rows, r)
 	})
 	if err == nil {
+		for _, r := range rows {
+			if laneBusy[laneID{db, r.ln}] {
+				continue
+			}
+			if r.durable {
+				// Its own lane may still be sending it after the completion that moved it there has left.
+				own := receiptLane + r.publishingRetry
+				if laneBusy[laneID{db, own}] {
+					continue
+				}
+				if r.outlivesLane(completions[r.ln] > r.n) {
+					r.ln = own
+				}
+			}
+			if _, ok := lanes[r.ln]; !ok {
+				order = append(order, r.ln)
+			}
+			lanes[r.ln] = append(lanes[r.ln], r)
+		}
 		prunePublishingRetries(db, queuedPublishing)
 		for _, key := range order {
 			laneBusy[laneID{db, key}] = true
@@ -821,15 +865,16 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		r := rows[i]
 		protected := r.completion || r.workerDone
 		releaseCompletion := i < lastCompletion && !protected
-		setAside := !protected && r.timeoutStreak >= timeoutAttemptLimit ||
-			releaseCompletion && r.lastIndividualRetry != ""
+		setAside := !r.durable && (!protected && r.timeoutStreak >= timeoutAttemptLimit ||
+			releaseCompletion && r.lastIndividualRetry != "")
 		// hold ends the lane; route also holds the route for this pass's other lanes.
 		hold := func(route bool) {
 			p.mu.Lock()
 			if route {
 				p.routes[r.route] = true
 			}
-			p.held = true
+			// A stuck receipt in its own lane must not slow the scans that other rows wait for.
+			p.held = p.held || !strings.HasPrefix(r.ln, receiptLane)
 			p.mu.Unlock()
 		}
 		if !setAside && (p.routeHeld(r.route) || edgeWait(r.route)) {
@@ -1009,7 +1054,19 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				return nil
 			}
 		}
-		if individual && localRetry && !protected && (releaseCompletion || timeoutStreak >= timeoutAttemptLimit) {
+		if individual && localRetry && r.durable && releaseCompletion {
+			// The completion goes now; the next scan gives the receipt its own lane (outlivesLane).
+			markRetry(r.retryKey())
+			p.mu.Lock()
+			if p.retryErr == nil {
+				p.retryErr = fmt.Errorf("%s: %s", r.route, a.text)
+			}
+			p.mu.Unlock()
+			span.End(nil)
+			i++
+			continue
+		}
+		if individual && localRetry && !r.durable && !protected && (releaseCompletion || timeoutStreak >= timeoutAttemptLimit) {
 			reason := timeoutReason(r.n, timeoutStreak)
 			if timeoutStreak < timeoutAttemptLimit {
 				reason = setAsideReason(r.n, "Failed before completion: "+outboxFailure(a))
@@ -1025,7 +1082,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			i++
 			continue
 		}
-		serverFailed := individual && localRetry && !r.workerDone && serverFailedLong(r.retryKey(), a)
+		serverFailed := individual && localRetry && !r.workerDone && !r.durable && serverFailedLong(r.retryKey(), a)
 		if serverFailed {
 			a.kind = answerReject // set aside below, reported as outbox.failed on its execution
 		}

@@ -377,6 +377,60 @@ func (q *Queries) AuditInsert(ctx context.Context, arg AuditInsertParams) error 
 	return err
 }
 
+const auditLaterPublishingRecords = `-- name: AuditLaterPublishingRecords :many
+SELECT value, at FROM audit_log
+WHERE project_id = $1::text AND publishing_target = lower($2::text)
+ AND publishing_number = ($3::bigint)::text AND at >= $4::timestamptz
+ AND field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review', 'cancel_merge_request', 'close_pr')
+ AND coalesce(value->>'error', '') = '' AND coalesce(value->>'state', '') <> ''
+ AND lower(value->>'provider') = lower($5::text) AND lower(value->>'host') = lower($6::text)
+ AND value <> $7::jsonb
+`
+
+type AuditLaterPublishingRecordsParams struct {
+	ProjectID string
+	Target    string
+	Number    int64
+	Since     pgtype.Timestamptz
+	Provider  string
+	Host      string
+	Value     []byte
+}
+
+type AuditLaterPublishingRecordsRow struct {
+	Value []byte
+	At    time.Time
+}
+
+// Other records of the same change that were committed after an observation. The caller compares their source times.
+func (q *Queries) AuditLaterPublishingRecords(ctx context.Context, arg AuditLaterPublishingRecordsParams) ([]AuditLaterPublishingRecordsRow, error) {
+	rows, err := q.db.Query(ctx, auditLaterPublishingRecords,
+		arg.ProjectID,
+		arg.Target,
+		arg.Number,
+		arg.Since,
+		arg.Provider,
+		arg.Host,
+		arg.Value,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditLaterPublishingRecordsRow
+	for rows.Next() {
+		var i AuditLaterPublishingRecordsRow
+		if err := rows.Scan(&i.Value, &i.At); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const auditLatestOfTargets = `-- name: AuditLatestOfTargets :many
 SELECT DISTINCT ON (target) target, (payload || jsonb_strip_nulls(jsonb_build_object('id', id, 'target', target, 'field', field, 'actor', actor,
  'onBehalfOf', on_behalf_of, 'holder', holder, 'projectId', project_id, 'at', (extract(epoch FROM at) * 1000)::bigint)))::jsonb AS data
@@ -431,6 +485,33 @@ func (q *Queries) AuditMergeAdmission(ctx context.Context, arg AuditMergeAdmissi
 	row := q.db.QueryRow(ctx, auditMergeAdmission, arg.Target, arg.ProjectID)
 	var i AuditMergeAdmissionRow
 	err := row.Scan(&i.Field, &i.At, &i.Value)
+	return i, err
+}
+
+const auditMergeReceipt = `-- name: AuditMergeReceipt :one
+SELECT (count(*) > 0)::boolean AS committed, coalesce(bool_or(field = 'request_merge_superseded'), false)::boolean AS superseded
+FROM audit_log
+WHERE project_id = $1::text AND publishing_target = lower($2::text)
+ AND publishing_number = $3::jsonb->>'number'
+ AND field IN ('request_merge', 'request_merge_superseded') AND target = $2::text AND value = $3::jsonb
+`
+
+type AuditMergeReceiptParams struct {
+	ProjectID string
+	Target    string
+	Value     []byte
+}
+
+type AuditMergeReceiptRow struct {
+	Committed  bool
+	Superseded bool
+}
+
+// Whether this identical merge receipt is on record, and whether it was filed as historical.
+func (q *Queries) AuditMergeReceipt(ctx context.Context, arg AuditMergeReceiptParams) (AuditMergeReceiptRow, error) {
+	row := q.db.QueryRow(ctx, auditMergeReceipt, arg.ProjectID, arg.Target, arg.Value)
+	var i AuditMergeReceiptRow
+	err := row.Scan(&i.Committed, &i.Superseded)
 	return i, err
 }
 

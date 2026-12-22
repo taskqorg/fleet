@@ -29,55 +29,142 @@ func resetRetryRows(t *testing.T) {
 	t.Cleanup(func() { clear(); heldOnly.Store(false) })
 }
 
-func TestRequeueTimedOutPublishingReceiptOnly(t *testing.T) {
-	t.Setenv("FLEET_REPLAY_PUBLISHING_RECEIPTS", "1")
+// Requirement: publishing receipts an earlier release set aside with an unknown outcome are delivered again after a
+// restart; refused receipts, status reads and receipts without a command stay where they are.
+func TestRequeueSetAsidePublishingReceipts(t *testing.T) {
 	db := journal(t)
 	rows := []struct {
 		body   string
 		status int
 		reason string
+		again  bool
 	}{
-		{`{"action":"publish_draft","commandId":"relay-1","result":{"number":42}}`, 0, "Set aside outbox row 1. Failed before completion: delivery timed out. Outcome unknown."},
-		{`{"action":"publish_draft","commandId":"relay-3"}`, 0, "Set aside outbox row 5. Consecutive delivery timeouts 3. Outcome unknown."},
-		{`{"action":"publish_draft","commandId":"relay-4"}`, 504, "Set aside outbox row 6. Consecutive delivery timeouts 3. Outcome unknown."},
-		{`{"action":"status","commandId":"status-1"}`, 0, "Set aside outbox row 2. Failed before completion: delivery timed out. Outcome unknown."},
-		{`{"action":"publish_draft"}`, 0, "Set aside outbox row 3. Failed before completion: delivery timed out. Outcome unknown."},
-		{`{"action":"publish_draft","commandId":"relay-2"}`, 403, "refused"},
+		{`{"action":"publish_draft","commandId":"relay-1","result":{"number":42}}`, 0, setAsideReason(1, "Failed before completion: delivery timed out"), true},
+		{`{"action":"publish_draft","commandId":"relay-2"}`, 504, timeoutReason(2, 3), true},
+		{`{"action":"request_merge","commandId":"relay-3"}`, 0, setAsideReason(3, "Failed before completion: transport failure"), true},
+		{`{"action":"request_merge","commandId":"relay-4"}`, 403, "coordinator 403 refused", false},
+		{`{"action":"status","commandId":"status-1"}`, 0, timeoutReason(4, 3), false},
+		{`{"action":"publish_draft"}`, 0, timeoutReason(5, 3), false},
+		{`not json`, 0, timeoutReason(6, 3), false},
 	}
+	var want []string
 	for _, r := range rows {
-		if _, err := db.Exec(`INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,0)`, "/api/hosts/publishing/record", r.body, r.status, r.reason); err != nil {
+		if r.again {
+			want = append(want, r.body)
+		}
+		if _, err := db.Exec(`INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,0)`, contract.RoutePublishingRecord.Path, r.body, r.status, r.reason); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := requeueUnauthorized(db); err != nil {
+	for range 2 { // a second restart queues nothing twice
+		if err := requeueUnauthorized(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got string
+	if err := db.QueryRow(`SELECT json_group_array(body) FROM (SELECT body FROM outbox ORDER BY rowid)`).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
-	if count(db, "outbox") != 3 || count(db, "outbox_failed") != 3 {
-		t.Fatalf("unexpected replay selection")
-	}
-	var body string
-	if err := db.QueryRow(`SELECT body FROM outbox ORDER BY rowid LIMIT 1`).Scan(&body); err != nil || body != rows[0].body {
-		t.Fatalf("body changed: %q %v", body, err)
-	}
-	if err := requeueUnauthorized(db); err != nil {
-		t.Fatal(err)
-	}
-	if count(db, "outbox") != 3 {
-		t.Fatal("requeued twice")
+	if got != enc(want) || count(db, "outbox_failed") != len(rows)-len(want) {
+		t.Fatalf("queued %s, want %s", got, enc(want))
 	}
 }
 
-func TestPublishingReceiptReplayDefaultsOff(t *testing.T) {
-	t.Setenv("FLEET_REPLAY_PUBLISHING_RECEIPTS", "")
-	db := journal(t)
-	if _, err := db.Exec(`INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,0)`, "/api/hosts/publishing/record", `{"action":"publish_draft","commandId":"relay"}`, 0, "Set aside outbox row 1. Failed before completion: delivery timed out. Outcome unknown."); err != nil {
-		t.Fatal(err)
+// Requirement (C05): a publishing receipt whose delivery times out never blocks the run's completion, stays queued,
+// is delivered again unchanged and leaves once the coordinator confirms it. Risk (21 Dec 2026): it was set aside for
+// good, so Fleet never learned of the pushed head or the merge request.
+func TestPublishingReceiptOutlivesCompletion(t *testing.T) {
+	for _, action := range []string{"publish_draft", "request_merge"} {
+		t.Run(action, func(t *testing.T) {
+			resetRetryRows(t)
+			var mu sync.Mutex
+			var delivered []string
+			var bodies []string
+			confirm := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				defer mu.Unlock()
+				delivered = append(delivered, r.URL.Path)
+				if r.URL.Path == contract.RoutePublishingRecord.Path {
+					bodies = append(bodies, string(body))
+					if !confirm {
+						w.WriteHeader(http.StatusGatewayTimeout)
+					}
+				}
+				io.WriteString(w, "{}")
+			}))
+			defer server.Close()
+			db := journal(t)
+			defer db.Close()
+			receipt := M{"action": action, "commandId": "start", "executionId": "run", "requestId": "r"}
+			if err := queue(db, contract.RoutePublishingRecord.Path, receipt); err != nil {
+				t.Fatal(err)
+			}
+			if err := queue(db, contract.RouteReceipts.Path, M{"executionId": "run", "commandId": "start", "status": "completed"}); err != nil {
+				t.Fatal(err)
+			}
+			pass := func() {
+				t.Helper()
+				_ = flush(db, server.URL, "invented-token", "fixture-host") // reports the retained row
+				holdMu.Lock()
+				for key := range holds {
+					if strings.HasPrefix(key, "row ") {
+						delete(holds, key) // the backoff has passed
+					}
+				}
+				holdMu.Unlock()
+			}
+			pass()
+			if len(delivered) != 2 || delivered[1] != contract.RouteReceipts.Path || count(db, "outbox") != 1 {
+				t.Fatalf("the completion waited for the receipt: %v", delivered)
+			}
+			for range timeoutAttemptLimit {
+				pass()
+			}
+			if count(db, "outbox") != 1 || count(db, "outbox_failed") != 0 {
+				t.Fatal("the receipt was dropped while its outcome is unknown")
+			}
+			confirm = true
+			pass()
+			pass()
+			if len(bodies) != timeoutAttemptLimit+2 || count(db, "outbox") != 0 || count(db, "outbox_failed") != 0 {
+				t.Fatalf("the confirmed receipt was not retired once: %d deliveries", len(bodies))
+			}
+			for _, body := range bodies {
+				if body != bodies[0] {
+					t.Fatalf("the receipt changed between deliveries: %s", body)
+				}
+			}
+		})
 	}
-	if err := requeueUnauthorized(db); err != nil {
-		t.Fatal(err)
-	}
-	if count(db, "outbox") != 0 || count(db, "outbox_failed") != 1 {
-		t.Fatal("replay must stay off until coordinator is ready")
+}
+
+// A receipt that failed leaves its execution's lane only under the limits that set other rows aside, and never when the
+// row is not a durable receipt.
+func TestReceiptOutlivesLane(t *testing.T) {
+	failed := outboxRow{durable: true, lastIndividualRetry: "delivery timed out", timeoutStreak: 1, enqueuedAt: nowMs()}
+	limit, aged, fresh, other := failed, failed, failed, failed
+	limit.timeoutStreak = timeoutAttemptLimit
+	aged.enqueuedAt -= serverFailLimit
+	fresh.lastIndividualRetry = ""
+	other.durable = false
+	for _, c := range []struct {
+		name       string
+		row        outboxRow
+		completion bool
+		want       bool
+	}{
+		{"one failure keeps the order", failed, false, false},
+		{"completion behind", failed, true, true},
+		{"timeout limit", limit, false, true},
+		{"failing for 30 minutes", aged, false, true},
+		{"not tried yet", fresh, true, false},
+		{"other row", other, true, false},
+	} {
+		if got := c.row.outlivesLane(c.completion); got != c.want {
+			t.Errorf("%s: %t, want %t", c.name, got, c.want)
+		}
 	}
 }
 
