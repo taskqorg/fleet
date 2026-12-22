@@ -270,7 +270,7 @@ WHERE state='stored' AND role='original' AND name NOT LIKE 'mcp-lifecycle-%' AND
 ORDER BY seq;
 
 -- name: TaskEarlierArtifactRefusals :many
--- A refused required reservation can have no artifact row at all.
+-- A refused required reservation can have no artifact row at all. A later save of the name in the same run supplies it.
 SELECT DISTINCT coalesce(refused->>'name','')::text AS name,
  coalesce(prior.data->'requiredArtifacts' ? (refused->>'name'),false)::boolean AS declared
  FROM execution current_run
@@ -283,7 +283,11 @@ SELECT DISTINCT coalesce(refused->>'name','')::text AS name,
   AND (prior.parent_execution_id IS NULL OR EXISTS (
    SELECT 1 FROM execution up WHERE up.id=prior.parent_execution_id
     AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM prior.task_id))
-  AND refused->>'name' IS NOT NULL;
+  AND refused->>'name' IS NOT NULL
+  AND NOT EXISTS (
+   SELECT 1 FROM artifact a WHERE a.execution_id=prior.id AND a.name=refused->>'name'
+    AND a.role='original' AND a.state='stored' AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL
+    AND a.created_at>(refused->>'at')::timestamptz);
 
 -- name: TaskHasEarlierRequiredOriginal :one
 -- A required deliverable on earlier primary work cannot be silently dropped by a follow-up.
