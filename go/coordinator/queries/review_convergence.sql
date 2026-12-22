@@ -79,11 +79,11 @@ SELECT
 FROM audit_log a
 WHERE a.target LIKE 'publishing:%'
   AND (a.field = 'record_code_review' OR
-       (a.field = 'republish_draft' AND a.value->'result'->>'draftRebase' IS DISTINCT FROM 'true'))
+       (a.field IN ('republish_draft', 'republish_draft_superseded') AND a.value->'result'->>'draftRebase' IS DISTINCT FROM 'true'))
   AND COALESCE(a.value->>'outcome', 'completed') = 'completed'
   AND COALESCE(a.value->>'error', '') = ''
   AND COALESCE(a.value->>'headSha', '') <> ''
-  AND (a.field <> 'republish_draft' OR COALESCE(a.value->'result'->>'artifactId', '') <> '')
+  AND (a.field = 'record_code_review' OR COALESCE(a.value->'result'->>'artifactId', '') <> '')
   AND (
     a.value->>'sourceExecutionId' IN (SELECT id FROM task_execs)
     OR a.value->>'executionId' IN (SELECT id FROM task_execs)

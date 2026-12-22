@@ -39,7 +39,7 @@ FROM audit_log WHERE target = ANY(@targets::text[]) ORDER BY target, seq DESC;
 
 -- name: AuditAppPackResult :one
 SELECT value FROM audit_log
-WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft') AND project_id = 'fleet'
+WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft', 'republish_draft_superseded') AND project_id = 'fleet'
   AND value->>'commandId' = @command_id::text AND value->>'hostId' = 'pds18-native'
 ORDER BY seq DESC LIMIT 1;
 
@@ -314,13 +314,14 @@ SELECT EXISTS(SELECT 1 FROM audit_log WHERE project_id = @project_id::text
 SELECT EXISTS(SELECT 1 FROM audit_log WHERE project_id = @project_id::text
  AND target = @target::text AND field = 'publish_draft_time_unknown' AND value = @value::jsonb)::boolean;
 
--- name: AuditMergeReceipt :one
--- Whether this identical merge receipt is on record, and whether it was filed as historical.
-SELECT (count(*) > 0)::boolean AS committed, coalesce(bool_or(field = 'request_merge_superseded'), false)::boolean AS superseded
+-- name: AuditActionReceipt :one
+-- Whether this identical receipt of a merge request or a rebase republication is on record, and whether it was filed as
+-- historical.
+SELECT (count(*) > 0)::boolean AS committed, coalesce(bool_or(field <> @action::text), false)::boolean AS superseded
 FROM audit_log
 WHERE project_id = @project_id::text AND publishing_target = lower(@target::text)
  AND publishing_number = @value::jsonb->>'number'
- AND field IN ('request_merge', 'request_merge_superseded') AND target = @target::text AND value = @value::jsonb;
+ AND field IN (@action::text, @action::text || '_superseded') AND target = @target::text AND value = @value::jsonb;
 
 -- name: AuditLaterPublishingRecords :many
 -- Other records of the same change that were committed after an observation. The caller compares their source times.
@@ -338,7 +339,7 @@ SELECT DISTINCT ON (a.value) a.value, a.at, EXISTS(SELECT 1 FROM audit_log m WHE
  AND m.publishing_number=a.publishing_number AND m.target=a.target
  AND m.field='publish_draft_time_unknown' AND m.value=a.value)::boolean AS time_unknown FROM audit_log a
 WHERE a.project_id = @project_id::text AND a.publishing_target = lower(@target::text)
- AND a.field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft') AND a.value->>'error' IS NULL
+ AND a.field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft', 'republish_draft_superseded') AND a.value->>'error' IS NULL
  AND a.publishing_number=(@number::bigint)::text
  AND lower(a.value->>'provider')=lower(@provider::text)
  AND lower(a.value->>'host')=lower(@host::text) AND lower(a.value->>'repo')=lower(@repo::text)
@@ -400,7 +401,7 @@ FROM candidates k CROSS JOIN LATERAL (
  )::boolean AS time_unknown
  FROM audit_log a
  WHERE a.project_id=k.project_id AND a.publishing_target=lower('publishing:' || k.repo)
-   AND a.publishing_number=k.number AND a.field IN ('publish_draft','publish_draft_superseded','republish_draft')
+   AND a.publishing_number=k.number AND a.field IN ('publish_draft','publish_draft_superseded','republish_draft','republish_draft_superseded')
    AND a.value->>'error' IS NULL
    AND lower(a.value->>'provider')=lower(k.provider)
    AND lower(a.value->>'host')=lower(k.host) AND lower(a.value->>'repo')=lower(k.repo)
