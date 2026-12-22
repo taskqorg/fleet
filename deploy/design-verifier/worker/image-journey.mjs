@@ -1,4 +1,4 @@
-// The operator supplies route and result data. Gestures and DOM observations ship with the verifier.
+// The operator supplies route and result data. Gestures and DOM observations ship with the release.
 import { createHash } from 'node:crypto';
 
 const flows = new Set(['image-open', 'image-fit', 'image-zoom', 'image-returned']);

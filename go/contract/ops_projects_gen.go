@@ -748,36 +748,34 @@ type ServiceGrantRevokeReply = ServiceGrantStatusReply
 type ServiceGrantRevokeRequest = ServiceGrantTakeRequest
 
 type ServiceGrantStatusReply struct {
-	AccountId                  *string              `json:"accountId,omitempty"`
-	AllProjects                *bool                `json:"allProjects,omitempty"`
-	Application                string               `json:"application"`
-	ApplicationId              *string              `json:"applicationId,omitempty"`
-	Audience                   string               `json:"audience"`
-	BindingProblem             *string              `json:"bindingProblem,omitempty"`
-	BindingReadiness           string               `json:"bindingReadiness"`
-	ClientId                   *string              `json:"clientId,omitempty"`
-	CredentialsAvailable       *bool                `json:"credentialsAvailable,omitempty"`
-	DurationHours              int64                `json:"durationHours"`
-	Enrollment                 string               `json:"enrollment"`
-	EnrollmentReference        *string              `json:"enrollmentReference,omitempty"`
-	LastCheckedAt              *int64               `json:"lastCheckedAt,omitempty"`
-	LastConfirmedExpiry        *int64               `json:"lastConfirmedExpiry,omitempty"`
-	LastServiceAuthenticatedAt *int64               `json:"lastServiceAuthenticatedAt,omitempty"`
-	Name                       string               `json:"name"`
-	NextCheckAt                *int64               `json:"nextCheckAt,omitempty"`
-	Paused                     bool                 `json:"paused"`
-	PolicyId                   *string              `json:"policyId,omitempty"`
-	ProjectId                  string               `json:"projectId"`
-	ProjectIds                 []string             `json:"projectIds,omitempty"`
-	ProviderLastSeenAt         *int64               `json:"providerLastSeenAt,omitempty"`
-	ProviderProblem            *string              `json:"providerProblem,omitempty"`
-	ProviderReadiness          string               `json:"providerReadiness"`
-	QuestionId                 *string              `json:"questionId,omitempty"`
-	ReconcileError             *string              `json:"reconcileError,omitempty"`
-	Renewal                    *ServiceGrantRenewal `json:"renewal,omitempty"`
-	Role                       string               `json:"role"`
-	ServiceReadiness           string               `json:"serviceReadiness"`
-	ServiceTokenId             *string              `json:"serviceTokenId,omitempty"`
+	AccountId            *string              `json:"accountId,omitempty"`
+	AllProjects          *bool                `json:"allProjects,omitempty"`
+	Application          string               `json:"application"`
+	ApplicationId        *string              `json:"applicationId,omitempty"`
+	Audience             string               `json:"audience"`
+	BindingProblem       *string              `json:"bindingProblem,omitempty"`
+	BindingReadiness     string               `json:"bindingReadiness"`
+	ClientId             *string              `json:"clientId,omitempty"`
+	CredentialsAvailable *bool                `json:"credentialsAvailable,omitempty"`
+	DurationHours        int64                `json:"durationHours"`
+	Enrollment           string               `json:"enrollment"`
+	EnrollmentReference  *string              `json:"enrollmentReference,omitempty"`
+	LastCheckedAt        *int64               `json:"lastCheckedAt,omitempty"`
+	LastConfirmedExpiry  *int64               `json:"lastConfirmedExpiry,omitempty"`
+	Name                 string               `json:"name"`
+	NextCheckAt          *int64               `json:"nextCheckAt,omitempty"`
+	Paused               bool                 `json:"paused"`
+	PolicyId             *string              `json:"policyId,omitempty"`
+	ProjectId            string               `json:"projectId"`
+	ProjectIds           []string             `json:"projectIds,omitempty"`
+	ProviderLastSeenAt   *int64               `json:"providerLastSeenAt,omitempty"`
+	ProviderProblem      *string              `json:"providerProblem,omitempty"`
+	ProviderReadiness    string               `json:"providerReadiness"`
+	QuestionId           *string              `json:"questionId,omitempty"`
+	ReconcileError       *string              `json:"reconcileError,omitempty"`
+	Renewal              *ServiceGrantRenewal `json:"renewal,omitempty"`
+	Role                 string               `json:"role"`
+	ServiceTokenId       *string              `json:"serviceTokenId,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -843,7 +841,7 @@ func init() {
 		"service_grant_enroll":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Enroll previously approved, operator-provisioned Cloudflare objects. Accepts only nonsecret IDs and an enrollment receipt reference. Fleet reconciles exact provider and roster bindings before adopting.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"applicationId\":{\"type\":\"string\"},\"enrollmentReference\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"policyId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"serviceTokenId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"name\",\"applicationId\",\"policyId\",\"serviceTokenId\",\"enrollmentReference\"],\"type\":\"object\"}")},
 		"service_grant_maintain":        {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Owner operation for a service grant. Actions check, renew, pause, resume, close_unconfirmed, or restore. Restore approves the cleaned machine's prior role and exact scope for a new enrollment and requires previousQuestionId and a stable requestId. Renew requires a stable requestId. Close_unconfirmed requires the paused grant and the exact outstanding requestId after provider audit.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"action\":{\"enum\":[\"check\",\"renew\",\"pause\",\"resume\",\"close_unconfirmed\",\"restore\"],\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"previousQuestionId\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"name\",\"action\"],\"type\":\"object\"}")},
 		"service_grant_revoke":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Fleet owner only. Remove a managed machine's Fleet access immediately and queue Cloudflare cleanup.", InputSchema: json.RawMessage("{\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
-		"service_grant_status":          {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "project:projectId", Agent: "bound:project", Description: "Read one existing Fleet machine service grant by its exact name and projectId. Host agents use their bound project. Names are fleet-machine- followed by 1 to 48 lowercase letters, digits or hyphens, starting with a letter or digit. The reserved fleet-design-verifier name is valid in project fleet. Copy the name from the grant or service_grant_ask reply. The Fleet owner can discover names in System › Access or access_status.machineGrants. On an unknown grant (404), verify its name and approval project before retrying. Includes approved scope, enrollment, Cloudflare, Fleet binding and authenticated service readiness, observation timestamps and the latest renewal attempt. Supply requestId only for a specific renewal attempt.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"name\":{\"description\":\"Exact grant name from service_grant_ask or the Fleet owner’s machine grants list.\",\"type\":\"string\"},\"projectId\":{\"description\":\"Project that anchors the grant approval.\",\"type\":\"string\"},\"requestId\":{\"description\":\"Exact renewal request ID. Omit for the latest attempt.\",\"type\":\"string\"}},\"required\":[\"projectId\",\"name\"],\"type\":\"object\"}")},
+		"service_grant_status":          {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "project:projectId", Agent: "bound:project", Description: "Read one existing Fleet machine service grant by its exact name and projectId. Host agents use their bound project. Names are fleet-machine- followed by 1 to 48 lowercase letters, digits or hyphens, starting with a letter or digit. Copy the name from the grant or service_grant_ask reply. The Fleet owner can discover names in System › Access or access_status.machineGrants. On an unknown grant (404), verify its name and approval project before retrying. Includes approved scope, enrollment, Cloudflare and Fleet binding readiness, observation timestamps and the latest renewal attempt. Supply requestId only for a specific renewal attempt.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"name\":{\"description\":\"Exact grant name from service_grant_ask or the Fleet owner’s machine grants list.\",\"type\":\"string\"},\"projectId\":{\"description\":\"Project that anchors the grant approval.\",\"type\":\"string\"},\"requestId\":{\"description\":\"Exact renewal request ID. Omit for the latest attempt.\",\"type\":\"string\"}},\"required\":[\"projectId\",\"name\"],\"type\":\"object\"}")},
 		"service_grant_take":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "no", Description: "Fleet owner only. Take a provisioned machine's Cloudflare credentials once for direct transfer to its designated secret store.", InputSchema: json.RawMessage("{\"properties\":{\"name\":{\"type\":\"string\"}},\"required\":[\"name\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 	} {
 		addOperation(n, o)

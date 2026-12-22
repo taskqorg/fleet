@@ -38,9 +38,6 @@ func init() {
 }
 
 func serviceGrantScopeValid(project, name string) bool {
-	if name == designVerifierIdentity {
-		return project == contract.ProductionBrowserProject
-	}
 	return idPattern.MatchString(project) && serviceGrantName.MatchString(name)
 }
 
@@ -60,7 +57,7 @@ func serviceGrantApprovalAuthority(q *Request) error {
 
 func serviceGrantRead(q *Request, project, name string) (db.ServiceGrant, error) {
 	if !serviceGrantScopeValid(project, name) {
-		return db.ServiceGrant{}, fail(400, "Expected the grant’s approval project and a fleet-machine- name with 1 to 48 lowercase letters, digits or hyphens after the prefix, starting with a letter or digit. Use fleet-design-verifier only in project fleet.")
+		return db.ServiceGrant{}, fail(400, "Expected the grant’s approval project and a fleet-machine- name with 1 to 48 lowercase letters, digits or hyphens after the prefix, starting with a letter or digit.")
 	}
 	g, err := q.db().ServiceGrantGet(q.ctx(), db.ServiceGrantGetParams{Name: name, ProjectID: project})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -78,13 +75,7 @@ func serviceGrantStatus(q *Request, r *contract.ServiceGrantStatusRequest) (cont
 }
 
 func serviceGrantView(q *Request, g db.ServiceGrant, requestID *string) (contract.ServiceGrantStatusReply, error) {
-	now := time.Now()
-	out := serviceGrantViewOf(g, now)
-	if g.Name == designVerifierIdentity && g.ClientID != nil {
-		if err := serviceGrantVerifierReadiness(q, g, now, &out); err != nil {
-			return out, err
-		}
-	}
+	out := serviceGrantViewOf(g, time.Now())
 	var a db.ServiceGrantRenewal
 	var err error
 	if requestID == nil {
@@ -115,33 +106,11 @@ func serviceGrantView(q *Request, g db.ServiceGrant, requestID *string) (contrac
 	return out, nil
 }
 
-// A design verifier heartbeat proves that the dedicated unit authenticated to Fleet. A heartbeat
-// can prove Access even when that unit reports an unavailable GitHub provider.
-func serviceGrantVerifierReadiness(q *Request, g db.ServiceGrant, now time.Time, out *contract.ServiceGrantStatusReply) error {
-	rows, err := q.db().DesignVerifierLatest(q.ctx())
-	if err != nil {
-		return err
-	}
-	observation := latestDesignVerifierProvider(rows)
-	if observation == nil {
-		return nil
-	}
-	last := observation.ObservedAt
-	out.LastServiceAuthenticatedAt = msOfTime(&last)
-	configured := q.peopleSnapshot().person(designVerifierIdentity)
-	if out.BindingReadiness == "verified" && out.ProviderReadiness == "verified" &&
-		designVerifierPerson(configured) && configured.AccessCommonName == *g.ClientID &&
-		!last.Before(g.ExpiresAt.Add(-serviceGrantDuration)) && !last.After(now) && now.Sub(last) <= designVerifierObservationMaxAge {
-		out.ServiceReadiness = "verified"
-	}
-	return nil
-}
-
 func serviceGrantViewOf(g db.ServiceGrant, now time.Time) contract.ServiceGrantStatusReply {
 	out := contract.ServiceGrantStatusReply{
 		ProjectId: g.ProjectID, Name: g.Name, Role: firstString(g.Role, "viewer"), Application: serviceGrantDomain, Audience: contract.FleetAccessAudience,
 		DurationHours: int64(serviceGrantDuration / time.Hour), Enrollment: "awaiting_approval", Paused: g.Paused,
-		ProviderReadiness: "unknown", BindingReadiness: "unknown", ServiceReadiness: "unknown", QuestionId: g.QuestionID,
+		ProviderReadiness: "unknown", BindingReadiness: "unknown", QuestionId: g.QuestionID,
 		AccountId: g.AccountID, ApplicationId: g.ApplicationID, PolicyId: g.PolicyID,
 		ServiceTokenId: g.TokenID, ClientId: g.ClientID, EnrollmentReference: g.EnrollmentReference,
 		LastCheckedAt: msOfTime(g.CheckedAt), LastConfirmedExpiry: msOfTime(g.ExpiresAt), ProviderLastSeenAt: msOfTime(g.ProviderLastSeenAt),
@@ -204,8 +173,7 @@ func serviceGrantAsk(q *Request, r *contract.ServiceGrantAskRequest) (contract.S
 
 func serviceGrantAskFrom(q *Request, r *contract.ServiceGrantAskRequest, restoredFrom string) (contract.ServiceGrantAskReply, error) {
 	var out contract.ServiceGrantAskReply
-	if !serviceGrantScopeValid(r.ProjectId, r.Name) || r.Name == designVerifierIdentity ||
-		!serviceGrantReceipt.MatchString(r.RequestId) || strings.TrimSpace(r.Reason) == "" || len(r.Reason) > 500 {
+	if !serviceGrantScopeValid(r.ProjectId, r.Name) || !serviceGrantReceipt.MatchString(r.RequestId) || strings.TrimSpace(r.Reason) == "" || len(r.Reason) > 500 {
 		return out, fail(400, "Expected a fleet-machine- name, one project and a reason")
 	}
 	if isViewer(q.person) {
@@ -350,12 +318,6 @@ func serviceGrantEnroll(q *Request, r *contract.ServiceGrantEnrollRequest) (cont
 		return out, fail(409, "Fleet's Cloudflare account is unconfigured")
 	}
 	d := q.db()
-	if r.Name == designVerifierIdentity {
-		if err := d.ServiceGrantBootstrap(q.ctx(), db.ServiceGrantBootstrapParams{Name: r.Name, ProjectID: r.ProjectId,
-			RequestID: r.EnrollmentReference, AskedBy: q.person.Email}); err != nil {
-			return out, err
-		}
-	}
 	g, err := d.ServiceGrantLock(q.ctx(), r.Name)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && g.ProjectID != r.ProjectId {
 		return out, fail(404, "Request approval for this machine and project first")

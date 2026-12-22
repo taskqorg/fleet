@@ -773,6 +773,10 @@ func (a *App) authorize(q *Request) error {
 		}
 		return fail(403, "Unknown person")
 	}
+	// The credential of the removed design verifier admits nothing while its roster entry still exists.
+	if p.Email == "fleet-design-verifier" {
+		return fail(403, "This machine identity is retired")
+	}
 	var err error
 	q.person, err = a.resolveAccess(q.ctx(), p.Email)
 	if err != nil {
@@ -787,10 +791,6 @@ func (a *App) authorize(q *Request) error {
 			strings.HasPrefix(q.r.URL.Path, "/api/results/") && q.r.PathValue("id") != ""
 		if !operation && !result {
 			return fail(403, "This machine uses Fleet task, conversation and result operations")
-		}
-	} else if q.person.Email == designVerifierIdentity {
-		if p.AccessCommonName == "" || !strings.EqualFold(p.AccessCommonName, email) || !designVerifierRequest(q.person, q.r) {
-			return fail(403, "Fleet design verifier operation denied")
 		}
 	} else if isViewer(q.person) && !viewerMay(q.r) {
 		return fail(403, "A viewer may only read")

@@ -44,7 +44,7 @@ The owner asked for one mechanism: a feed of everything, and the same history fo
 | A host switching to a new release | `release` |
 | A task moving from visual to minor UI or nonvisual | `task` |
 
-All audit records stay in `audit_log`. Publishing status reads, problem stall checks, merge admissions, design verifier observations, personal preferences and other audit changes outside the allowlist have no activity entry. The design verifier retains its latest observations in `design_verifier_state`.
+All audit records stay in `audit_log`. Publishing status reads, problem stall checks, merge admissions, personal preferences and other audit changes outside the allowlist have no activity entry.
 
 A run uses its task title or the experiment title for a trial. Untitled sessions, including the placeholder `Conversation`, use the session code with available task or bot context. The reader refreshes fallback titles and resolves execution actors to their bot or person in batches under the caller's access scope. An unresolved execution actor reads as Agent.
 

@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { RendererUnavailable } from './provider.mjs';
 export { fontInventory } from './worker/fonts.mjs';
 
 // Host renderer backend: bwrap over the host filesystem, no VM and no container (tight.md D4).
@@ -12,7 +11,7 @@ export { fontInventory } from './worker/fonts.mjs';
 export const hostPaths = {
   tools: '/opt/fleet-agent/releases/tools',
   toolchain: '/opt/fleet-design-host',
-  // The verifier's own copy of /usr/bin/bwrap: the AppArmor profile fleet-design-bwrap attaches to this path only, so
+  // The renderer's own copy of /usr/bin/bwrap: the AppArmor profile fleet-design-bwrap attaches to this path only, so
   // Chromium's sandbox works inside it while Ubuntu's user namespace restriction stays for every other process (tight.md D4).
   bwrap: '/opt/fleet-design-host/bin/bwrap',
 };
@@ -30,9 +29,9 @@ export function pinnedNodeDir(toolPins, tools = hostPaths.tools) {
   return join(tools, 'node', n.sha256, top);
 }
 
-// A pin mismatch is a renderer outage: it names the pin and what differs, and the check asks for action.
-export class HostPinMismatch extends RendererUnavailable {
-  constructor(message) { super('Host renderer pin mismatch: ' + message, 'host-pin'); }
+// A pin mismatch refuses the job: it names the pin and what differs.
+export class HostPinMismatch extends Error {
+  constructor(message) { super('Host renderer pin mismatch: ' + message); }
 }
 const mismatch = (what, expected, actual) => new HostPinMismatch(`${what} is ${actual ?? 'absent'}, the release pins ${expected}`);
 

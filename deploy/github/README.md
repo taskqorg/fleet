@@ -10,7 +10,7 @@ Rationale: [delivery pipeline, section 1](../../docs/designs/fleet-delivery-pipe
 
 ## GitHub read connection
 
-1. In the `taskqorg` organization settings, create a private GitHub App. Disable webhooks. Grant **Read-only** on **Actions**, **Checks**, **Commit statuses**, **Contents**, **Metadata** and **Pull requests** under repository permissions, and **Self-hosted runners** (`organization_self_hosted_runners`) under organization permissions. The App’s permissions are otherwise frozen. Leave all other permissions unset. Use a dedicated App for this connection. The publisher and design verifier keep their own Apps.
+1. In the `taskqorg` organization settings, create a private GitHub App. Disable webhooks. Grant **Read-only** on **Actions**, **Checks**, **Commit statuses**, **Contents**, **Metadata** and **Pull requests** under repository permissions, and **Self-hosted runners** (`organization_self_hosted_runners`) under organization permissions. The App’s permissions are otherwise frozen. Leave all other permissions unset. Use a dedicated App for this connection. The publisher keeps its own App.
 2. Install the App on the repositories Fleet reads. Copy the numeric App ID from the App settings and the numeric installation ID from the installation settings URL. Generate an App private key and save the downloaded PEM in a private local file.
 3. On the owner’s Mac, replace the invented IDs and the example file path below. The command places the credential in the clipboard.
 

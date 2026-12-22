@@ -28,7 +28,6 @@ executor=$( {
   blobs $exec_pkgs
   trees go/go.mod go/go.sum config/executor-defaults.json deploy/hosts scripts/lab \
     deploy/design-verifier scripts/app-originals-fixture.ts packages/ui/scripts/capture-scene.mjs \
-    packages/ui/scripts/scenes.ts packages/ui/scripts/design-*.mjs \
     packages/view-url/view-url.ts contracts/vocabulary.json contracts/ops*.schema.json
 } | digest)
 coordinator=$( { blobs $coord_pkgs; trees go/go.mod go/go.sum config deploy; } | digest)

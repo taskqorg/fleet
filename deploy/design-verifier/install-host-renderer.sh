@@ -4,14 +4,14 @@
 #   1. The static service user fleet-render (system user, own group, no home, no login shell).
 #   2. The release-pinned Node, the path the unit runs, must already be in the release tool store
 #      (/opt/fleet-agent/releases/tools, filled by the Fleet agent release); this script checks it.
-#      Chromium and Playwright come from the same store; the verifier checks them before every job.
+#      Chromium and Playwright come from the same store; the renderer checks them before every job.
 #   3. The font packages of host-fonts.json at their exact versions; this script checks them.
-#   4. The verifier's own bwrap: a root:fleet-render 0750 copy of /usr/bin/bwrap at /opt/fleet-design-host/bin/bwrap and the
+#   4. The renderer's own bwrap: a root:fleet-render 0750 copy of /usr/bin/bwrap at /opt/fleet-design-host/bin/bwrap and the
 #      AppArmor profile /etc/apparmor.d/fleet-design-bwrap attached to that path only (tight.md D4, owner option A
 #      2026-12-22). Ubuntu's kernel.apparmor_restrict_unprivileged_userns stays on for every other process.
 #      Same copy and profile: nothing changes. Rerun after an apt upgrade of bubblewrap to refresh the copy.
 #   5. The frozen npm tree of the release runtime-lock in /opt/fleet-design-host/node_modules and its runtime.json.
-#      Same lock: nothing changes. Another lock: the new tree is staged, then swapped in; stop the verifier first.
+#      Same lock: nothing changes. Another lock: the new tree is staged, then swapped in; no capture may run meanwhile.
 # No OCI image, Podman or VM is involved. FLEET_HOST_TOOLCHAIN defaults to the PDS18 path and may not
 # name another one: the AppArmor profile attaches to /opt/fleet-design-host/bin/bwrap.
 set -eu
@@ -32,12 +32,12 @@ if ! id fleet-render >/dev/null 2>&1; then
 fi
 
 # 2. Pinned Node.
-node=$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' "$dv/fleet-design-verifier.service")
+node=$(sed -n 's/^Environment=FLEET_DESIGN_NODE=//p' "$dv/fleet-design-host-capture.service")
 [ -x "$node" ] || { echo "The pinned Node $node is absent: install the Fleet agent release tools first" >&2; exit 1; }
 want=$("$node" -p 'require(process.argv[1]).targets["linux-amd64"].node.version' "$release/config/tool-pins.json")
 [ "$(runuser -u fleet-render -- "$node" --version)" = "v$want" ] || { echo "$node is not Node $want" >&2; exit 1; }
 
-# 3. Pinned fonts: every package at its exact version. The verifier also checks the font file inventory.
+# 3. Pinned fonts: every package at its exact version. The renderer also checks the font file inventory.
 fonts=$("$node" -e 'for (const [n, v] of Object.entries(require(process.argv[1]).packages)) console.log(n + " " + v)' "$dv/host-fonts.json")
 [ -n "$fonts" ] || { echo 'host-fonts.json lists no package' >&2; exit 1; }
 printf '%s\n' "$fonts" | while read -r name version; do
