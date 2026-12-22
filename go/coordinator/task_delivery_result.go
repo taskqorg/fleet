@@ -890,7 +890,111 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 	if err != nil || result.id == "" {
 		return result, err
 	}
-	return result, guardInstalledSelection(q, taskID, result.id)
+	if err := guardInstalledSelection(q, taskID, result.id); err != nil || earlier {
+		return result, err
+	}
+	return guardMergedSelection(q, taskID, result)
+}
+
+// guardMergedSelection applies to every selection at a delivery that ends at the merge, whichever path chose the
+// result: no refused artifact, and no original the exact publisher still owes. An explicitly requested earlier result
+// is the requester's own decision and skips it.
+func guardMergedSelection(q *Request, taskID string, result taskAcceptanceResult) (taskAcceptanceResult, error) {
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return taskAcceptanceResult{}, err
+	}
+	req, err := taskAcceptancePolicy(t)
+	if err != nil {
+		return taskAcceptanceResult{}, err
+	}
+	pr, err := requestedAcceptanceDelivery(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
+	if err != nil {
+		return taskAcceptanceResult{}, err
+	}
+	if pr == nil || !taskDeliveryEndsAtMerge(*pr) {
+		return result, nil
+	}
+	if err := guardMergedPublisher(q, t, *pr, result); err != nil {
+		return taskAcceptanceResult{}, err
+	}
+	return checkDeliveredArtifactRefusals(q, t, result)
+}
+
+// guardMergedPublisher blocks another run's result while a required original of the exact publisher is not stored. A
+// stored original of the same name replaces it, and so does a separate conversation's own required evidence.
+func guardMergedPublisher(q *Request, t db.Task, pr deliveryMergedPR, result taskAcceptanceResult) error {
+	host := urlHost(pr.URL)
+	if t.ProjectID == nil || host == "" || pr.Branch == "" {
+		return nil
+	}
+	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
+		ProjectID: *t.ProjectID, TaskID: t.ID, Repo: pr.Repo, Host: host,
+		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && publisher.ExecutionID == result.id {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(result.required) > 0 {
+		published, err := q.db().ExecutionByID(q.ctx(), publisher.ExecutionID)
+		if err != nil {
+			return err
+		}
+		selected, err := q.db().ExecutionByID(q.ctx(), result.id)
+		if err != nil {
+			return err
+		}
+		if deref(published.SessionID) != deref(selected.SessionID) {
+			return nil
+		}
+	}
+	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+		ExecutionID: &publisher.ExecutionID, TaskID: &t.ID, ProjectID: t.ProjectID,
+	})
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return errPurgedPublisherOriginal
+	}
+	// An upload can be reserved before its artifact row exists.
+	var stalled stalledInstalledOriginal
+	if err := checkInstalledOriginalUpload(q, t, pr); errors.Is(err, errPendingInstalledOriginal) || errors.As(err, &stalled) {
+		return errUnstoredPublisherOriginal
+	} else if err != nil {
+		return err
+	}
+	owed, err := q.db().ArtOfExecution(q.ctx(), db.ArtOfExecutionParams{ExecutionID: &publisher.ExecutionID})
+	if err != nil {
+		return err
+	}
+	replacements, err := q.db().ArtOfExecution(q.ctx(), db.ArtOfExecutionParams{ExecutionID: &result.id, StoredOnly: true})
+	if err != nil {
+		return err
+	}
+	if unstoredOriginal(owed, replacements) {
+		return errUnstoredPublisherOriginal
+	}
+	return nil
+}
+
+// unstoredOriginal: a required original that is not stored, without a stored replacement of the same name.
+func unstoredOriginal(owed, replacements []db.Artifact) bool {
+	return slices.ContainsFunc(owed, func(a db.Artifact) bool {
+		return a.Required && a.State != "stored" && a.TombstonedAt == nil && !strings.HasPrefix(a.Name, "mcp-lifecycle-") &&
+			!slices.ContainsFunc(replacements, func(b db.Artifact) bool { return b.Name == a.Name && b.TombstonedAt == nil })
+	})
+}
+
+// originalsStoredAgain: every required original has a stored one of the same name among the later ones.
+func originalsStoredAgain(owed, again []db.Artifact) bool {
+	return !slices.ContainsFunc(owed, func(a db.Artifact) bool {
+		return a.Required && a.TombstonedAt == nil && !strings.HasPrefix(a.Name, "mcp-lifecycle-") &&
+			!slices.ContainsFunc(again, func(b db.Artifact) bool { return b.Name == a.Name && b.TombstonedAt == nil })
+	})
 }
 
 func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR) (taskAcceptanceResult, error) {
@@ -1195,6 +1299,21 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR,
 	if deleted {
 		return none, errPurgedPublisherOriginal
 	}
+	if endsAtMerge && noCheck {
+		// No gap completion exists at the merge, so a later turn may store an unstored original again. When it stored
+		// every one the publisher owes, it is the result and ordinary selection takes it.
+		owed, err := q.db().ArtOfExecution(q.ctx(), db.ArtOfExecutionParams{ExecutionID: &run.ID})
+		if err != nil {
+			return none, err
+		}
+		again, err := q.db().ArtOfExecution(q.ctx(), db.ArtOfExecutionParams{ExecutionID: &latest.ID, StoredOnly: true})
+		if err != nil {
+			return none, err
+		}
+		if unstoredOriginal(owed, nil) && originalsStoredAgain(owed, again) {
+			return none, nil
+		}
+	}
 	result, err := installedPublisherArtifacts(q, t, run, pr)
 	if err != nil || (len(result.required) == 0 && noCheck) {
 		return none, err
@@ -1245,7 +1364,7 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR,
 	result.artifacts = append(result.artifacts, required...)
 	result.required = append(result.required, required...)
 	if endsAtMerge {
-		// The callers' shared guards read the installed stage only; this selection needs the same two at the merge.
+		// guardInstalledSelection reads the installed stage only.
 		if err := guardDeliveredSelection(q, t, run.ID, pr); err != nil {
 			return none, err
 		}
@@ -2520,11 +2639,14 @@ var (
 	errContradictingTurn = fail(409, "A later turn contradicts the selected result")
 	// The installed-check path selected a publisher whose owed original is purged.
 	errPurgedPublisherOriginal = fail(409, "A required publisher original is no longer available")
+	// The delivery ends at the merge and its exact publisher owes an original that is pending or failed.
+	errUnstoredPublisherOriginal = fail(409, "A required publisher original is not stored")
 )
 
 // selectionBlocked reports a refusal of the shared guards; no fallback may swallow it.
 func selectionBlocked(err error) bool {
-	return errors.Is(err, errPurgedOriginal) || errors.Is(err, errPurgedPublisherOriginal) || errors.Is(err, errContradictingTurn)
+	return errors.Is(err, errPurgedOriginal) || errors.Is(err, errPurgedPublisherOriginal) ||
+		errors.Is(err, errUnstoredPublisherOriginal) || errors.Is(err, errContradictingTurn)
 }
 
 func contradictingTurn(r db.TaskTurnsAfterRow) bool {

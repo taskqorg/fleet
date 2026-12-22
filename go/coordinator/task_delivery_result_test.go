@@ -114,3 +114,25 @@ func TestTaskDeliveryEndsAtMerge(t *testing.T) {
 		}
 	}
 }
+
+// A required original that is not stored blocks another run's result, unless that run stored one of the same name.
+func TestUnstoredOriginal(t *testing.T) {
+	proof := func(state string, required bool) []db.Artifact {
+		return []db.Artifact{{Name: "proof.txt", State: state, Required: required}}
+	}
+	for name, tc := range map[string]struct {
+		owed, replacements []db.Artifact
+		want               bool
+	}{
+		"stored":                    {proof("stored", true), nil, false},
+		"pending":                   {proof("pending", true), nil, true},
+		"failed":                    {proof("failed", true), nil, true},
+		"failed, not required":      {proof("failed", false), nil, false},
+		"failed, replaced":          {proof("failed", true), proof("stored", true), false},
+		"failed, other file stored": {proof("failed", true), []db.Artifact{{Name: "other.txt", State: "stored"}}, true},
+	} {
+		if got := unstoredOriginal(tc.owed, tc.replacements); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}
