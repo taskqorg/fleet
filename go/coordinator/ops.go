@@ -151,7 +151,14 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 			}
 			var pending *progressObservationPending
 			if errors.As(refusal, &pending) {
-				return retainProgressReconsideration(w, *pending)
+				if err := retainProgressReconsideration(w, *pending); err != nil {
+					return err
+				}
+			}
+			// The request is retained: the 409 says so, and the agent-gap rules skip this sentence.
+			var he *HTTPError
+			if errors.As(refusal, &he) {
+				refusal = &HTTPError{Code: he.Code, Msg: he.Msg + budgetReviewKeptNotice, Extra: he.Extra}
 			}
 			return nil
 		})

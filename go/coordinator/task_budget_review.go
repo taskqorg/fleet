@@ -14,6 +14,9 @@ import (
 
 const budgetReviewRequestField = "run-budget-review-request"
 
+// budgetReviewKeptNotice ends the 409 of a retained review request. config/agent-gaps.json skips this exact sentence.
+const budgetReviewKeptNotice = ". Your review request is kept and will start by itself; do not send it again."
+
 type budgetReviewRequest struct {
 	Body     json.RawMessage `json:"body"`
 	Director string          `json:"director"`
