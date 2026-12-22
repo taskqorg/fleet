@@ -37,6 +37,9 @@ func TestPlacement(t *testing.T) {
 		{"paused: a kind without a share helps out", []*candidate{route("claude", "subscription:s:paused"), route("codex", "")}, "codex"},
 		{"out of quota", []*candidate{route("claude", "subscription:s:limit"), route("codex", "")}, "codex"},
 		{"host offline", []*candidate{route("claude", "host:h:offline"), route("codex", "")}, "codex"},
+		{"host updating", []*candidate{route("claude", "host:h:updating"), route("codex", "")}, "codex"},
+		{"no subscription for it", []*candidate{route("claude", "director:alex:fleet:claude"), route("codex", "")}, "codex"},
+		{"its subscription lacks the model", []*candidate{route("claude", "subscription:s:model:sonnet"), route("codex", "")}, "codex"},
 		{"only busy: it waits", []*candidate{route("claude", "host:h:concurrency"), route("codex", "")}, ""},
 		{"everything paused", []*candidate{route("claude", "subscription:s:paused"), route("codex", "subscription:c:paused")}, ""},
 		{"only a suspect route", []*candidate{route("claude", "route:h:share")}, "claude"},
@@ -84,6 +87,7 @@ func TestPlacement(t *testing.T) {
 	check("a run pinned to a host at its limit ends", pinnedHostLacks(pinned, []*candidate{route("claude", "subscription:s:limit")}), false)
 	check("a zero share is a refusal", settingsRefuse([]*candidate{route("claude", balanceSharesCause)}), false)
 	check("a missing project folder is a refusal", settingsRefuse([]*candidate{route("claude", "host:a:roots:x")}), true)
+	check("a missing project folder beside an offline host is a refusal", settingsRefuse([]*candidate{route("claude", "host:a:roots:x"), route("claude", "host:b:offline")}), false)
 
 	// Models.
 	offers := accountBinding{Models: []string{"opus", "gemini-4-neon-medium"}}
@@ -192,4 +196,6 @@ func TestPlacement(t *testing.T) {
 	}
 	appHost := publishingHostView{id: publisher, caps: app, updating: "9.9.9", forgeLogins: &[]contract.ForgeLogin{{Provider: projectpublisher.Mode, Host: projectpublisher.Host, Ok: true}}}
 	check("the App publishes while its host updates", publishingAppHostReady(nil, []publishingHostView{appHost}), true)
+	(*appHost.forgeLogins)[0].Ok = false
+	check("the App publishes with a failed login", publishingAppHostReady(nil, []publishingHostView{appHost}), false)
 }

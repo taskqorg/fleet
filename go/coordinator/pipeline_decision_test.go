@@ -11,20 +11,22 @@ import (
 // L9 Pipeline step: a step whose answer is missing blocks what needs it, and an external call with an unknown outcome is
 // never repeated. The failures are skipped work, and a purchase or a message that happens twice.
 func TestPipelineStep(t *testing.T) {
-	when, err := parsePipelineWhen(json.RawMessage(`{"kind":"enum","source":{"step":"route","path":["action"]},"domain":["keep","review"],"equals":"review"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for output, want := range map[string]contract.PipelineDecisionOutcome{
-		`{"action":"review"}`: contract.PipelineDecisionOutcomeSelected,
-		`{"action":"keep"}`:   contract.PipelineDecisionOutcomeNotSelected,
-		`{"action":"maybe"}`:  contract.PipelineDecisionOutcomeBlocked,
-		`{"action":false}`:    contract.PipelineDecisionOutcomeBlocked,
-		`{"action":null}`:     contract.PipelineDecisionOutcomeBlocked,
-		`{}`:                  contract.PipelineDecisionOutcomeBlocked,
+	const selected, skipped, blocked = contract.PipelineDecisionOutcomeSelected, contract.PipelineDecisionOutcomeNotSelected, contract.PipelineDecisionOutcomeBlocked
+	for when, answers := range map[string]map[string]contract.PipelineDecisionOutcome{
+		`{"kind":"enum","source":{"step":"route","path":["action"]},"domain":["keep","review"],"equals":"review"}`: {
+			`{"action":"review"}`: selected, `{"action":"keep"}`: skipped, `{"action":"maybe"}`: blocked, `{"action":false}`: blocked,
+			`{"action":null}`: blocked, `{}`: blocked},
+		`{"kind":"boolean","source":{"step":"route","path":["review"]},"equals":true}`: {
+			`{"review":true}`: selected, `{"review":false}`: skipped, `{"review":"false"}`: blocked, `{}`: blocked},
 	} {
-		if got := pipelineConditionDecision(when, json.RawMessage(output), 1).Outcome; got != want {
-			t.Errorf("answer %s: the step is %s, want %s", output, got, want)
+		condition, err := parsePipelineWhen(json.RawMessage(when))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for output, want := range answers {
+			if got := pipelineConditionDecision(condition, json.RawMessage(output), 1).Outcome; got != want {
+				t.Errorf("answer %s: the step is %s, want %s", output, got, want)
+			}
 		}
 	}
 
