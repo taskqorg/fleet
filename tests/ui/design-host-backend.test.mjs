@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fontInventory } from '../../deploy/design-verifier/worker/fonts.mjs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { checkFonts, hostBwrapArgs, hostPaths, HostPinMismatch, pinnedNodeDir, trustedBwrap, validateFontPins, verifyHost } from '../../deploy/design-verifier/host-backend.mjs';
+import { checkFonts, hashTree, hostBwrapArgs, hostPaths, HostPinMismatch, pinnedNodeDir, trustedBwrap, validateFontPins, verifyHost, verifyPayload, PayloadCache } from '../../deploy/design-verifier/host-backend.mjs';
 import { RendererUnavailable } from '../../deploy/design-verifier/provider.mjs';
 
+// A real tool store in a temp dir: the host check reads and hashes every payload byte (T-FLT-1217).
+const releaseTools = hostPaths.tools;
+hostPaths.tools = mkdtempSync(join(tmpdir(), 'tools-'));
+const scriptsDir = mkdtempSync(join(tmpdir(), 'scripts-'));
 const chromiumSha = 'a'.repeat(64), playwrightSha = 'b'.repeat(128), lock = 'c'.repeat(64), nodeSha = '9'.repeat(64);
 const build = { node: '26.13.1', chromium: '158.0.8127.88', playwright: '1.65.1', files: { 'pnpm-lock.yaml': '100644:' + lock } };
 const toolPins = { targets: { 'linux-amd64': { node: { version: build.node, sha256: nodeSha, entry: 'node-v26.13.1-linux-x64/bin/node' }, chromium: { version: build.chromium, sha256: chromiumSha },
@@ -16,13 +20,19 @@ const fontPins = { version: 1, packages: { 'fonts-ubuntu': '0.869', 'fonts-liber
 const nodeDir = `${hostPaths.tools}/node/${nodeSha}/node-v26.13.1-linux-x64`;
 const present = new Set([`${nodeDir}/bin/node`, `${hostPaths.tools}/chromium/${chromiumSha}/chrome-headless-shell-linux64/chrome-headless-shell`,
   `${hostPaths.tools}/playwright/${playwrightSha}/package/index.mjs`, `${hostPaths.tools}/playwright/${playwrightSha}/package/package.json`]);
+const put = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
+for (const path of present) put(path, 'payload ' + path);
+put(scriptsDir + '/render.mjs', 'render script');
+const payload = { version: 1, pins: { node: nodeSha, chromium: chromiumSha, playwright: playwrightSha }, trees: {
+  node: hashTree(nodeDir), chromium: hashTree(`${hostPaths.tools}/chromium/${chromiumSha}`),
+  playwright: hashTree(`${hostPaths.tools}/playwright/${playwrightSha}`), scripts: hashTree(scriptsDir) } };
 const good = {
   real: path => path,
   exists: path => present.has(path), nodeVersion: async () => build.node,
   chromiumVersion: async () => 'Google Chrome for Testing ' + build.chromium, playwrightVersion: () => build.playwright,
   fontVersion: name => fontPins.packages[name], fontInventory: () => fontPins.inventorySha256,
 };
-const verify = (over = {}, extra = {}) => verifyHost({ build, toolPins, fontPins, runtime: { lockSha256: lock }, observe: { ...good, ...over }, ...extra });
+const verify = (over = {}, extra = {}) => verifyHost({ build, toolPins, fontPins, runtime: { lockSha256: lock }, scripts: scriptsDir, payload, observe: { ...good, ...over }, ...extra });
 
 test('a matching host passes and names the pinned tool directories', async () => {
   assert.deepEqual(await verify(), { nodeDir, chromiumDir: `${hostPaths.tools}/chromium/${chromiumSha}`,
@@ -100,8 +110,8 @@ test('bwrap arguments: read-only host binds, no network, own pid namespace, scra
 test('the unit runs the release-pinned Node, and host-fonts.json is the README table', () => {
   const pins = JSON.parse(readFileSync('config/tool-pins.json', 'utf8'));
   const unit = readFileSync('deploy/design-verifier/fleet-design-verifier.service', 'utf8');
-  assert.equal(unit.match(/^ExecStart=(\S+) /m)[1], pinnedNodeDir(pins) + '/bin/node');
-  assert.equal(pinnedNodeDir(pins), `${hostPaths.tools}/node/${pins.targets['linux-amd64'].node.sha256}/node-v${pins.targets['linux-amd64'].node.version}-linux-x64`);
+  assert.equal(unit.match(/^ExecStart=(\S+) /m)[1], pinnedNodeDir(pins, releaseTools) + '/bin/node');
+  assert.equal(pinnedNodeDir(pins, releaseTools), `${releaseTools}/node/${pins.targets['linux-amd64'].node.sha256}/node-v${pins.targets['linux-amd64'].node.version}-linux-x64`);
   assert.doesNotMatch(unit.replace(/^#.*$/gm, ''), /\/usr\/bin\/node/);
   const fonts = JSON.parse(readFileSync('deploy/design-verifier/host-fonts.json', 'utf8'));
   const readme = readFileSync('deploy/design-verifier/README.md', 'utf8');
@@ -274,4 +284,64 @@ test('the sealed sandbox root is read-only; scratch stays writable (real bwrap)'
   assert.notEqual(probe('/escape').status, 0, 'the root is not writable');
   assert.equal(probe('/work/ok').status, 0);
   assert.equal(probe('/tmp/ok').status, 0);
+});
+
+// Byte-level integrity of the pinned payload (T-FLT-1217).
+const tree = () => { const root = mkdtempSync(join(tmpdir(), 'payload-')); put(root + '/bin/tool', 'tool bytes'); put(root + '/lib/a.so', 'library'); return root; };
+const manifestOf = root => ({ version: 1, trees: { node: hashTree(root) } });
+
+test('a payload with one byte changed is refused, before any pinned binary runs', async () => {
+  const root = tree(), manifest = manifestOf(root);
+  verifyPayload(manifest, { node: root });
+  writeFileSync(root + '/lib/a.so', 'librarz');
+  assert.throws(() => verifyPayload(manifest, { node: root }, new PayloadCache()), /node file lib\/a\.so is [a-f0-9]{64}, the release pins [a-f0-9]{64}/);
+  let ran = 0;
+  const bad = { ...good, chromiumVersion: async () => { ran++; return ''; }, nodeVersion: async () => { ran++; return ''; } };
+  const broken = { ...payload, trees: { ...payload.trees, chromium: { ...payload.trees.chromium, [Object.keys(payload.trees.chromium)[0]]: 'e'.repeat(64) } } };
+  await assert.rejects(verify({}, { payload: broken, observe: bad }), /Host renderer pin mismatch: chromium file/);
+  assert.equal(ran, 0);
+});
+
+test('a changed file of the same size with its mtime reset is refused, even after a cache hit', () => {
+  const root = tree(), manifest = manifestOf(root), cache = new PayloadCache(), file = root + '/bin/tool';
+  utimesSync(file, 1_700_000_000, 1_700_000_000); // whole seconds, so the reset below is exact
+  verifyPayload(manifest, { node: root }, cache);
+  const before = statSync(file);
+  writeFileSync(file, 'TOOL BYTES');
+  utimesSync(file, 1_700_000_000, 1_700_000_000);
+  assert.equal(statSync(file).size, before.size);
+  assert.equal(statSync(file).mtimeMs, before.mtimeMs);
+  assert.throws(() => verifyPayload(manifest, { node: root }, cache), /node file bin\/tool/);
+});
+
+test('extra, missing and symlinked files are refused', () => {
+  const root = tree(), manifest = manifestOf(root);
+  put(root + '/extra', 'x');
+  assert.throws(() => verifyPayload(manifest, { node: root }), /node file extra is present, the release pins no such file/);
+  const other = tree(), m2 = manifestOf(other);
+  writeFileSync(other + '/bin/tool', 'tool bytes'); // same bytes, rewritten: still fine
+  verifyPayload(m2, { node: other });
+  symlinkSync('/etc/passwd', other + '/link');
+  assert.throws(() => verifyPayload(m2, { node: other }), /node file link/);
+  assert.throws(() => verifyPayload({ ...m2, trees: { node: {} } }, { node: other }), /lists no node file/);
+  assert.throws(() => verifyPayload({ version: 1 }, { node: other }), /missing or invalid/);
+});
+
+test('an unchanged payload passes and the second pass is served by the cache', () => {
+  const root = tree(), manifest = manifestOf(root), cache = new PayloadCache();
+  const first = { ...verifyPayload(manifest, { node: root }, cache) };
+  assert.deepEqual([first.files, first.hits, first.hashed], [2, 0, 2]);
+  const second = verifyPayload(manifest, { node: root }, cache);
+  assert.equal(second.files - first.files, 2);
+  assert.equal(second.hits, 2, 'every file is a cache hit');
+  assert.equal(second.hashed, first.hashed, 'no byte was hashed again');
+  assert.equal(second.bytes, first.bytes);
+});
+
+test('nothing disables the payload check: no flag, no environment, no observe hook', () => {
+  const src = readFileSync('deploy/design-verifier/host-backend.mjs', 'utf8');
+  const body = src.slice(src.indexOf('export async function verifyHost'), src.indexOf('// The pinned identity'));
+  assert.match(body, /verifyPayload\(payload,/);
+  assert.doesNotMatch(src.slice(src.indexOf('class PayloadCache'), src.indexOf('const run = promisify')), /process\.env|skip/i);
+  assert.match(readFileSync('deploy/design-verifier/parity.mjs', 'utf8'), /payload: loadPayload\(\)/);
 });

@@ -10,7 +10,7 @@ import { proseApp, renderedApp } from '../../packages/ui/scripts/design-impact.m
 import { DesignBlocked, ImpactUnmapped, RendererBusy, RendererUnavailable, VerificationWait } from './provider.mjs';
 import { imageScenarioOK, isImageFlow, resolveImages, validateImages } from './worker/image-journey.mjs';
 import { vmBackend, validateVMConfig, validateVMProbe } from './vm-backend.mjs';
-import { hostBwrapArgs, hostIdentity, hostPaths, trustedBwrap, verifyHost } from './host-backend.mjs';
+import { hostBwrapArgs, hostIdentity, hostPaths, HostPinMismatch, trustedBwrap, verifyHost } from './host-backend.mjs';
 import { historyCaseOK, isHistoryCase } from './designer-fixture.mjs';
 import { imageEvidence } from './designer-replay.mjs';
 
@@ -218,7 +218,9 @@ function hostRuntime(build, signal, onUnconfirmed, observe) {
   const toolchain = JSON.parse(readTrusted(hostPaths.toolchain + '/runtime.json', 8192));
   const runtime = { imageSha256: hostIdentity(toolPins, build), fontSha256: fontPins.inventorySha256, lockSha256: toolchain.lockSha256,
     node: build.node, chromium: build.chromium, playwright: build.playwright };
-  const verify = () => verifyHost({ build, toolPins, fontPins, runtime, scripts, observe });
+  const loadPayload = () => { try { return JSON.parse(readTrusted(resolve(releaseDir, 'host-payload.json'), 4 << 20)); }
+    catch { throw new HostPinMismatch('the release host-payload.json is absent or unreadable'); } };
+  const verify = () => verifyHost({ build, toolPins, fontPins, runtime, scripts, payload: loadPayload(), observe });
   const runtimeBytes = Buffer.from(JSON.stringify(runtime));
   return { runtime, runtimeSha256: sha256(runtimeBytes),
     async run(job, args, bytes, max, timeout) {

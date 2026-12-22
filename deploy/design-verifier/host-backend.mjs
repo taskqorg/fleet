@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { RendererUnavailable } from './provider.mjs';
@@ -137,6 +137,75 @@ export function checkToolPins(build, toolPins, { nodeVersion, chromiumVersion, p
   return { nodeDir, chromiumDir, playwrightDir: playwrightDir + '/package' };
 }
 
+// Byte-level integrity of the pinned payload (T-FLT-1217). The release manifest host-payload.json lists every file of the
+// pinned Node, Chromium and Playwright trees and of the designer scripts with its sha256 (a symlink as '->target'). Before every
+// job each file is read and hashed, and the tree may hold nothing else. There is no skip, flag or environment to turn it off.
+// The only cache is the in-memory PayloadCache: a file's digest is reused only while its inode, size, mtime and ctime are all
+// unchanged (ctime cannot be reset from userland, so a rewritten file whose mtime was put back is hashed again).
+export class PayloadCache {
+  entries = new Map();
+  stats = { files: 0, hits: 0, hashed: 0, bytes: 0 };
+}
+export const payloadCache = new PayloadCache();
+const stamp = st => [st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
+
+function fileDigest(path, before, cache) {
+  const key = stamp(before), hit = cache.entries.get(path);
+  if (hit?.key === key) { cache.stats.hits++; return hit.digest; }
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const hash = createHash('sha256'), buffer = Buffer.allocUnsafe(1 << 20);
+    for (let n; (n = readSync(fd, buffer, 0, buffer.length, null)) > 0;) hash.update(buffer.subarray(0, n));
+    if (stamp(fstatSync(fd, { bigint: true })) !== key) throw new HostPinMismatch(`${path} changed while it was being verified`);
+    const digest = hash.digest('hex');
+    cache.entries.set(path, { key, digest });
+    cache.stats.hashed++; cache.stats.bytes += Number(before.size);
+    return digest;
+  } finally { closeSync(fd); }
+}
+
+// The actual content of one tree: { relative path: sha256 | '->target' }. Anything but files, directories and symlinks refuses.
+export function hashTree(root, cache = new PayloadCache(), name = root) {
+  const tree = {};
+  const walk = (dir, prefix) => {
+    for (const entry of readdirSync(dir).sort()) {
+      const path = join(dir, entry), rel = prefix + entry, st = lstatSync(path, { bigint: true });
+      if (st.isDirectory()) walk(path, rel + '/');
+      else if (st.isSymbolicLink()) tree[rel] = '->' + readlinkSync(path);
+      else if (st.isFile()) { cache.stats.files++; tree[rel] = fileDigest(path, st, cache); }
+      else throw new HostPinMismatch(`${name} holds ${rel}, which is neither a file, a directory nor a symlink`);
+    }
+  };
+  if (!lstatSync(root).isDirectory()) throw new HostPinMismatch(`${name} ${root} is not a directory`);
+  walk(root, '');
+  return tree;
+}
+
+// Refuse unless every tree equals the release manifest byte for byte: a changed, extra or missing file names itself.
+export function verifyPayload(manifest, roots, cache = payloadCache) {
+  if (manifest?.version !== 1 || typeof manifest.trees !== 'object' || !manifest.trees)
+    throw new HostPinMismatch('the release host-payload.json is missing or invalid');
+  for (const [name, root] of Object.entries(roots)) {
+    const expected = manifest.trees[name];
+    if (!expected || typeof expected !== 'object' || !Object.keys(expected).length) throw new HostPinMismatch(`the release host-payload.json lists no ${name} file`);
+    let actual;
+    try { actual = hashTree(root, cache, name); } catch (e) {
+      throw e instanceof HostPinMismatch ? e : new HostPinMismatch(`${name} ${root} cannot be read: ${e.code ?? e.message}`);
+    }
+    for (const [rel, want] of Object.entries(expected))
+      if (actual[rel] !== want) throw mismatch(`${name} file ${rel}`, want, actual[rel]);
+    for (const rel of Object.keys(actual)) if (!(rel in expected)) throw mismatch(`${name} file ${rel}`, 'no such file', 'present');
+  }
+  return cache.stats;
+}
+
+// Pure: the manifest binds its trees to the very pins of config/tool-pins.json.
+export function checkPayloadPins(manifest, toolPins) {
+  const t = toolPins?.targets?.['linux-amd64'], p = manifest?.pins;
+  if (!p || p.node !== t?.node?.sha256 || p.chromium !== t?.chromium?.sha256 || p.playwright !== t?.playwright?.sha512)
+    throw new HostPinMismatch('the release host-payload.json is not for the pins of config/tool-pins.json');
+}
+
 const run = promisify(execFile);
 const out = async (file, args) => (await run(file, args, { env: {}, timeout: 10_000 })).stdout.trim();
 
@@ -151,12 +220,17 @@ export const hostObservations = {
 };
 
 // Full pin check of one host: tools, then the toolchain lock, then the fonts. Throws HostPinMismatch with the difference.
-export async function verifyHost({ build, toolPins, fontPins, runtime, scripts, observe = hostObservations }) {
+export async function verifyHost({ build, toolPins, fontPins, runtime, scripts, payload, observe = hostObservations }) {
   const t = toolPins?.targets?.['linux-amd64'];
   const dirs = t && hex(t.chromium?.sha256, 64) && hex(t.playwright?.sha512, 128)
     ? { chromium: join(hostPaths.tools, 'chromium', t.chromium.sha256), playwright: join(hostPaths.tools, 'playwright', t.playwright.sha512) }
     : {};
   const found = { exists: observe.exists, real: observe.real };
+  // Bytes first: no pinned binary runs (not even for --version) until every payload file matches the release manifest.
+  const nodeRoot = pinnedNodeDir(toolPins);
+  if (!dirs.chromium || !dirs.playwright || !nodeRoot) throw new HostPinMismatch('config/tool-pins.json does not match the signed build inputs');
+  checkPayloadPins(payload, toolPins);
+  verifyPayload(payload, { node: nodeRoot, chromium: dirs.chromium, playwright: dirs.playwright, scripts });
   if (dirs.chromium && observe.exists(dirs.chromium + '/chrome-headless-shell-linux64/chrome-headless-shell')) found.chromiumVersion = await observe.chromiumVersion(dirs.chromium);
   if (dirs.playwright && observe.exists(dirs.playwright + '/package/package.json')) found.playwrightVersion = observe.playwrightVersion(dirs.playwright);
   const nodeDir = pinnedNodeDir(toolPins);
