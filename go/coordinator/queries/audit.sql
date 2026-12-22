@@ -39,7 +39,7 @@ FROM audit_log WHERE target = ANY(@targets::text[]) ORDER BY target, seq DESC;
 
 -- name: AuditAppPackResult :one
 SELECT value FROM audit_log
-WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft') AND project_id = 'fleet'
+WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft', 'republish_draft_superseded') AND project_id = 'fleet'
   AND value->>'commandId' = @command_id::text AND value->>'hostId' = 'pds18-native'
 ORDER BY seq DESC LIMIT 1;
 

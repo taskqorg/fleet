@@ -67,7 +67,7 @@ func (q *Queries) AuditAnyMergeAdmission(ctx context.Context, arg AuditAnyMergeA
 
 const auditAppPackResult = `-- name: AuditAppPackResult :one
 SELECT value FROM audit_log
-WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft') AND project_id = 'fleet'
+WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft', 'republish_draft_superseded') AND project_id = 'fleet'
   AND value->>'commandId' = $1::text AND value->>'hostId' = 'pds18-native'
 ORDER BY seq DESC LIMIT 1
 `
