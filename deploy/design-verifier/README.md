@@ -95,7 +95,7 @@ What each command does with root:
 
 After every later release run its `install.sh`, then `qualify`, `install` and `verify` again: the pin names one release, and captures are refused until then. `qualified.json` holds the last passed release and its peak memory. The coordinator opens `problem:design-verifier:pin-drift` when the pin is more than one release behind.
 
-Creating `fleet-render` and the font, bwrap and AppArmor setup stay in `install-host-renderer.sh`. Tests: `tests/ui/host-capture.test.py` covers the permit, ledger, refusal and rollback paths.
+Creating `fleet-render` and the font, bwrap and AppArmor setup stay in `install-host-renderer.sh`. Tests: `tests/ui/host-capture.test.py` covers the permit, ledger, refusal, cleanup and redaction paths.
 
 **Remove the retired VM from PDS18.** Once, as root, after `verify` and one real capture through the coordinator have passed and `install.sh` of a release without the VM path has run. Nothing here can be undone: the VM path cannot come back, and `rollback` refuses a backup that was saved while the VM served captures. If `install` of the older release was interrupted (`/var/backups/fleet-design-capture/pending` exists), first run `rollback` with that release's own `host-capture-admin.py`. Leave QEMU and the `kvm` group in place, because the CI guest uses them.
 
