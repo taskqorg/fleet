@@ -330,6 +330,7 @@ def install(paths):
     folder = backup(paths, [*files, paths.dropin, paths.retired, paths.repin_blocked])
     print(f'backup {folder}')
     write(paths.pending, folder.name.encode())
+    os.sync()  # the backup must outlive a power loss during the cutover
     try:
         cutover(paths, files, producer)
     except BaseException as error:
