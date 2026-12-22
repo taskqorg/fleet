@@ -25,12 +25,11 @@ cd "$work"
 status working 15 "building the web app"
 corepack pnpm install --frozen-lockfile
 node app/build.mjs
-if [ -f deploy/design-verifier/service.mjs ]; then
-  corepack pnpm exec esbuild deploy/design-verifier/service.mjs deploy/design-verifier/renderer-probe.mjs \
-    deploy/design-verifier/git-worker.mjs deploy/design-verifier/designer.mjs deploy/design-verifier/host-capture-identity.mjs \
+if [ -f deploy/design-verifier/designer.mjs ]; then
+  corepack pnpm exec esbuild deploy/design-verifier/renderer-probe.mjs deploy/design-verifier/designer.mjs deploy/design-verifier/host-capture-identity.mjs \
     --bundle --platform=node --format=esm --target=node22 \
-    --banner:js="import { createRequire as __fleetRequire } from 'node:module'; const require = __fleetRequire(import.meta.url);" --out-extension:.js=.mjs --outdir="$work/verifier"
-  node deploy/design-verifier/build-pins.mjs > "$work/verifier/build-inputs.json"
+    --banner:js="import { createRequire as __fleetRequire } from 'node:module'; const require = __fleetRequire(import.meta.url);" --out-extension:.js=.mjs --outdir="$work/capture"
+  node deploy/design-verifier/build-pins.mjs > "$work/capture/build-inputs.json"
   # The depth-one source bundle at the release commit: the design capture base host-capture-admin.py hands to the
   # coordinator. Capture accepts at most 60 MiB.
   sh deploy/design-verifier/base-bundle.sh "$repo" "$commit" "$work/base.bundle"
@@ -44,11 +43,9 @@ for target in "$@"; do
     CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-X main.version=$version" -o "$stage/fleet-$cmd" "./$cmd"
   done)
   cp -R dist/app "$stage/dist/" && cp -R config deploy "$stage/" && mkdir -p "$stage/scripts" && cp -R scripts/lab "$stage/scripts/"
-  if [ -d "$work/verifier" ]; then
-    cp "$work/verifier/"* "$stage/deploy/design-verifier/"
+  if [ -d "$work/capture" ]; then
+    cp "$work/capture/"* "$stage/deploy/design-verifier/"
     if [ "$target" = linux/amd64 ]; then
-      mkdir -p "$stage/tests/ui"
-      cp tests/ui/design-image-parity.test.mjs "$stage/tests/ui/"
       cp "$work/base.bundle" "$stage/deploy/design-verifier/base.bundle"
       # The payload manifest the host backend checks before every job (T-FLT-1217). The updater's own installer unpacks the
       # pinned archives after checking their digests, so the trees are the ones it installs on the host. It runs each tool's
@@ -66,16 +63,6 @@ for target in "$@"; do
       cp package.json pnpm-lock.yaml pnpm-workspace.yaml "$runtime/"
       (cd go && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
         -o "$stage/deploy/design-verifier/compare-png" ../deploy/design-verifier/compare.go)
-      # The bundled esbuild API starts the binary beside the verifier files (design-app-imports.mjs). The locked
-      # linux-x64 package is fetched by version and checked against the lockfile's integrity before use.
-      want=$(sed -n "/^  '@esbuild\/linux-x64@/{n;s/.*integrity: \([^,}]*\).*/\1/p;q;}" pnpm-lock.yaml)
-      ver=$(node -p "require('./package.json').devDependencies.esbuild")
-      mkdir -p "$work/esbuild-pkg"
-      (cd "$work" && npm pack "@esbuild/linux-x64@$ver" --silent --pack-destination "$work/esbuild-pkg" >/dev/null)
-      pkg=$(ls "$work"/esbuild-pkg/*.tgz)
-      [ "sha512-$(openssl dgst -sha512 -binary "$pkg" | openssl base64 -A)" = "$want" ] || { echo "esbuild linux-x64 integrity mismatch" >&2; exit 1; }
-      tar -xzOf "$pkg" package/bin/esbuild > "$stage/deploy/design-verifier/esbuild"
-      chmod 0755 "$stage/deploy/design-verifier/esbuild"
     fi
   fi
   printf '{"version":"%s","previous":"%s","commit":"%s","target":"%s","builtAt":"%s"}\n' \

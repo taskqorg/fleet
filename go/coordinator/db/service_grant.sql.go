@@ -99,28 +99,6 @@ func (q *Queries) ServiceGrantBeginCheck(ctx context.Context, arg ServiceGrantBe
 	return err
 }
 
-const serviceGrantBootstrap = `-- name: ServiceGrantBootstrap :exec
-INSERT INTO service_grant(name, project_id, request_id, asked_by, approved_at)
-VALUES($1,$2,$3,$4,now()) ON CONFLICT(name) DO NOTHING
-`
-
-type ServiceGrantBootstrapParams struct {
-	Name      string
-	ProjectID string
-	RequestID string
-	AskedBy   string
-}
-
-func (q *Queries) ServiceGrantBootstrap(ctx context.Context, arg ServiceGrantBootstrapParams) error {
-	_, err := q.db.Exec(ctx, serviceGrantBootstrap,
-		arg.Name,
-		arg.ProjectID,
-		arg.RequestID,
-		arg.AskedBy,
-	)
-	return err
-}
-
 const serviceGrantChange = `-- name: ServiceGrantChange :exec
 WITH c AS (INSERT INTO change(kind,id,op,project_id) SELECT 'access-grant','machine:'||name,'U',project_id FROM service_grant WHERE name=$1)
 SELECT fleet_enqueue_wake('fleet_change','')

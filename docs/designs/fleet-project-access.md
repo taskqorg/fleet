@@ -58,18 +58,17 @@ Revoke the exact identity in System › Access. Fleet removes its roster authori
 
 ### Existing viewer grants
 
-Requests that omit role and scope keep one-project viewer enrollment through the trusted operator. Existing grants, including the design verifier, keep their pinned provider IDs and verification flow below.
+Requests that omit role and scope keep one-project viewer enrollment through the trusted operator. Existing grants keep their pinned provider IDs and verification flow below.
 
 #### Enroll and verify
 
 1. For a new `fleet-machine-…` identity, call `service_grant_ask` with its project, name, request ID and reason.
-   The Fleet owner approves the exact scope in the existing decision flow. `fleet-design-verifier` in project `fleet`
-   has standing approval for its operator-provisioned grant.
-2. The trusted operator provisions the provider objects and installs the verifier credential in its encrypted service
-   store. This host delivery is operator-owned. Use the Fleet account authority and the existing application. Attach a
+   The Fleet owner approves the exact scope in the existing decision flow.
+2. The trusted operator provisions the provider objects and installs the credential in the encrypted store of its
+   service. This host delivery is operator-owned. Use the Fleet account authority and the existing application. Attach a
    dedicated Service Auth policy with a single Include rule naming that token. The public people roster contains the
    machine name, its Cloudflare client ID as `accessCommonName`, role `viewer` and one project
-   grant. Register the design verifier only after its restrictive API is available.
+   grant.
 3. As the Fleet owner, call `service_grant_enroll` with `projectId`, `name`, `applicationId`, `policyId`,
    `serviceTokenId` and the nonsecret `enrollmentReference`. Fleet pins the configured account and supplied IDs.
    Repeating the same enrollment is safe. The worker verifies the token by ID and name, the exact application
@@ -77,9 +76,7 @@ Requests that omit role and scope keep one-project viewer enrollment through the
    additional Service Auth bindings in the account, including rule group references.
 4. Read `service_grant_status` with `projectId` and `name`. Wait for adoption and fresh provider and binding
    verification. Providers can report prior token activity. Fleet shows its timestamp separately from the latest
-   check and the last confirmed expiry. For the design verifier, a fresh authenticated service heartbeat after the
-   token's most recent refresh proves Fleet ingress. Fleet reports the heartbeat time and current service readiness
-   separately from Cloudflare's token activity and the verifier's GitHub provider status. For live acceptance, check
+   check and the last confirmed expiry. For live acceptance, check
    that the exact machine is admitted on its authorized routes, unrelated operations are refused and the anonymous
    request is blocked at Access. Persist only the check results and times.
 
@@ -293,4 +290,4 @@ Fleet reads its own production PostgreSQL the same way, so no agent and no perso
 
 ## Verification
 
-`go test ./coordinator -run 'Access|FleetProvision|Design|AgentHubSiteGrant'`: names Fleet derives pass the script's patterns, scope checks (including `postgres` exclusions), the card's recipe text, the state table (`TestDesignTransitions`), host key learning and pinning, recipe runs and both login probes against an in-process SSH server, and `fleet-provision.sh --self-test` for the argument checks. `go test ./gateway -run 'Access|WriteStatement'` runs `sql_query`, `sql_schema` and `sql_execute` against a test PostgreSQL through an in-process SSH forwarding: a read works and a write through `sql_query` is refused; on a write grant an allowed statement commits with the person in the actor settings, DDL, settings and refused functions are refused, and the deny list's tables and column grant hold. `TestFleetProvisionPGWriteRecipe` runs `pg-user` and `probe-pg` unchanged against a throwaway PostgreSQL; `TestAccessWriteGrant*` covers people, the hub's tool list and calls, revoke, expiry and the audit row. The live checks are the DAM pilot (grants on pds9 through the jump server, probes green, the agent reading) and `fleet-postgres` (a dev session's `sql_query` reads `schema_migration`, an `INSERT` is refused, both on the spool). `TestAgentHubSiteGrant` checks the site grant's ask, its offer to named people only, the refusals of an operation outside the grant, a person outside it and an expired grant before the gateway, the call record, the access table's effective rows (revoked target, lost project access, viewer on a write grant) and one execution per call after the gateway's spool line is ingested; `go test ./gateway -run SiteCall` checks that only the coordinator token reaches `site_call`, the catalog refusals (a write on a read grant and a contradictory read entry send nothing; GET and POST reads pass), the actor, call-id and grant-level headers, header auth and refused credential headers that collide with them, and a spool without params, path values or replies.
+`go test ./coordinator -run 'Access|FleetProvision|Design|AgentHubSiteGrant'`: names Fleet derives pass the script's patterns, scope checks (including `postgres` exclusions), the card's recipe text, the state table (`TestDesignTransitions`), host key learning and pinning, recipe runs and both login probes against an in-process SSH server, and `fleet-provision.sh --self-test` for the argument checks. `go test ./gateway -run 'Access|WriteStatement'` runs without a database: `sql_query` runs every statement, a write hidden in a `WITH` included, in a read-only transaction that never commits, on a write grant too; `sql_execute` needs a write grant and the caller's person; DDL, settings and refused functions are refused by the parser. `TestFleetProvisionPGWriteRecipe` runs `pg-user` and `probe-pg` unchanged against a throwaway PostgreSQL; `TestAccessWriteGrant*` covers people, the hub's tool list and calls, revoke, expiry and the audit row. The live checks are the DAM pilot (grants on pds9 through the jump server, probes green, the agent reading) and `fleet-postgres` (a dev session's `sql_query` reads `schema_migration`, an `INSERT` is refused, both on the spool). `TestAgentHubSiteGrant` checks the site grant's ask, its offer to named people only, the refusals of an operation outside the grant, a person outside it and an expired grant before the gateway, the call record, the access table's effective rows (revoked target, lost project access, viewer on a write grant) and one execution per call after the gateway's spool line is ingested; `go test ./gateway -run SiteCall` checks that only the coordinator token reaches `site_call`, the catalog refusals (a write on a read grant and a contradictory read entry send nothing; GET and POST reads pass), the actor, call-id and grant-level headers, header auth and refused credential headers that collide with them, and a spool without params, path values or replies.

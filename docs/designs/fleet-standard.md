@@ -105,7 +105,7 @@ kept by a pass or at ingest (`runner_call_hour`), not recomputed per read ([data
 **S9 App.** A screen reads one view operation (`view: true` in its contract) through `useView(name, request)`.
 Other reads use `useOp(name, request)`: the cache key is the operation and its canonical request, and invalidation
 comes from server-sent `touches`. Lists stay on `useListPage`. Screens never reread on focus or visibility, and a
-hidden tab reads nothing. View replies carry no stored blobs (`go/contract/view_reply_test.go`). No raw `op()` reads
+hidden tab reads nothing. View replies carry no stored blobs. No raw `op()` reads
 in views, no `any`. Contract list rows are closed types. One JSON source for presets, view grammar and harness
 lists. See [data layer](fleet-data-layer.md).
 

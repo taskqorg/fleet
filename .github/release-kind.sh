@@ -8,9 +8,8 @@ git diff --no-renames --name-only -z "$1" "$2" -- > "$paths"
 kind=none
 while IFS= read -r -d '' path; do
   case "$path" in
-    # Shipped prompts, project rules and verifier test programs are runtime inputs.
-    config/lab/rubrics/*.md|config/skills/*/SKILL.md|\
-    tests/ui/design-image-parity.test.mjs)
+    # Shipped prompts and project rules are runtime inputs.
+    config/lab/rubrics/*.md|config/skills/*/SKILL.md)
       echo native
       exit 0 ;;
     docs/*|*.md|.github/*|.claude/*|.gitignore|evidence/*|packages/ui/book/*|\

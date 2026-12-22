@@ -691,11 +691,9 @@ Stage 1:
 
 ### Tests
 
-Go unit tests, next to the code (`go test`):
+Go test, next to the code (`go test`):
 
-* `go/coordinator/definitions_test.go`: canonical JSON is stable and round-trips; every shipped definition file is canonical; git blob sha equals `git hash-object` for a fixture; the state decision list for each of the five states; field walk matches arrays by `id`; reconcile rule 3's three branches, retire and un-retire, and a non-profile file skipped.
-* `go/coordinator/textdiff_test.go`: unified diff applies with `git apply --check` to the fixture (skipped when git is absent).
-* `go/coordinator/pipelines_test.go`: rerun reuse walk: unchanged steps reused, a changed step and every step after it rerun, a step reading a rerun step reruns, an agent step whose profile was saved in between reruns.
+* `go/coordinator/definitions_test.go`: every shipped definition file is canonical and valid, and the shipped profiles resolve their skills.
 
 Live checks on the deployed site (the outside tests in `tests/go` were deleted on 2026-11-25):
 

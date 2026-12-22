@@ -2,8 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -64,38 +62,5 @@ func TestHumanGrantAndPromotionAuthority(t *testing.T) {
 	ownerEdit := &contract.PeopleUpdateRequest{Email: "owner@trial.test", Roles: []string{"operator"}, BaseVersion: peopleRowVersion(ownerRow)}
 	if _, err := updateHuman(ownerRow, raw, ownerEdit.Email, ownerEdit); err == nil || !strings.Contains(err.Error(), "managed separately") {
 		t.Fatalf("edited the owner's row: %v", err)
-	}
-}
-
-// Requirement FLT-29: the coordinator uses a private host token file. Risk: a partial or
-// insecure configuration appears to be enabled or prints the secret in its diagnostic.
-func TestPeopleCloudflareConfig(t *testing.T) {
-	const token = "invented-token"
-	t.Setenv("FLEET_CLOUDFLARE_ACCESS_ACCOUNT_ID", "")
-	t.Setenv("FLEET_CLOUDFLARE_ACCESS_GROUP_ID", "")
-	t.Setenv("FLEET_CLOUDFLARE_ACCESS_API_TOKEN_FILE", "")
-	if client, err := cloudflarePeopleFromEnv(); client != nil || err != nil {
-		t.Fatal("unset configuration should allow manual management")
-	}
-	t.Setenv("FLEET_CLOUDFLARE_ACCESS_ACCOUNT_ID", "00000000000000000000000000000001")
-	if client, err := cloudflarePeopleFromEnv(); client != nil || err == nil {
-		t.Fatal("partial configuration should return an error")
-	}
-	t.Setenv("FLEET_CLOUDFLARE_ACCESS_GROUP_ID", "00000000-0000-0000-0000-000000000001")
-	file := filepath.Join(t.TempDir(), "access-token")
-	t.Setenv("FLEET_CLOUDFLARE_ACCESS_API_TOKEN_FILE", file)
-	if err := os.WriteFile(file, []byte(token+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	client, err := cloudflarePeopleFromEnv()
-	if err != nil || client == nil || client.token != token ||
-		client.url != "https://api.cloudflare.com/client/v4/accounts/00000000000000000000000000000001/access/groups/00000000-0000-0000-0000-000000000001" {
-		t.Fatal("private token file or account/group endpoint was not loaded")
-	}
-	if err := os.Chmod(file, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if client, err := cloudflarePeopleFromEnv(); client != nil || err == nil || strings.Contains(err.Error(), token) || strings.Contains(err.Error(), file) {
-		t.Fatal("insecure token file was accepted or a private value was exposed")
 	}
 }

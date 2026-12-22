@@ -712,7 +712,7 @@ The owner selected Option A in [T-FLT-144](https://fleet.ufobe.com/projects/FLT/
 
 * **Question:** declared visual tasks waited without end for a sealed offer: the signed capture covers only the Conversation and Task Details routes, and the PDS18 renderer is not approved.
 * **Options:** keep waiting for the sealed procedure; let tasks be declared nonvisual; or give the owner's explicit choice of an unsealed draft the force to admit production.
-* **Choice (owner):** the third. Only the Fleet owner records it, per task, naming the retained draft artifacts; it is stored, audited and marked unsealed everywhere, and the sealed path stays the main path and wins when it is answered. [Procedure](README.md#unsealed-owner-selection).
+* **Choice (owner):** the third. Only the Fleet owner records it, per task, naming the retained draft artifacts; it is stored, audited and marked unsealed everywhere, and the sealed path stays the main path and wins when it is answered. Since the owner decision of 2026-12-09, confirmed on 2026-12-22, a holder of a full-access grant may record it too. [Procedure](README.md#unsealed-owner-selection).
 * **Reason:** the owner's decision must have force while the sealed procedure is not operational end to end.
 
 ## 2026-11-30: Open a bot conversation from Library

@@ -1,11 +1,7 @@
 package main
 
 import (
-	"encoding/json"
-
 	"testing"
-
-	"fleet/contract"
 )
 
 // Requirement: a task that names a secondary repository never runs in the primary checkout. Risk: an unlabelled
@@ -50,22 +46,4 @@ func TestExplicitDirServesRepo(t *testing.T) {
 	if explicitDirServesRepo("/src/app", "/src/app", nil, "main", "kvs") {
 		t.Error("an unlabelled (primary) checkout served the secondary repository")
 	}
-}
-
-// addTestCheckout adds a checkout of the project's primary repository on host to the project's environments, as a
-// writer start that verifies its checkout origin needs one there.
-func addTestCheckout(t *testing.T, e *testCoordEnv, project, host, path string) {
-	t.Helper()
-	var p contract.ProjectContextReply
-	e.opInto(t, "project_context", doc{"projectId": project}, e.ownerHeaders(), &p)
-	var environments []contract.ProjectEnvironment
-	if raw := p.Content.Settings.Rest["environments"]; jsonGiven(raw) {
-		if err := json.Unmarshal(raw, &environments); err != nil {
-			t.Fatal(err)
-		}
-	}
-	environments = append(environments, contract.ProjectEnvironment{HostId: ptr(host), CheckoutPath: ptr(path)})
-	p.Content.Settings.Rest["environments"] = jsonBytes(environments)
-	e.opInto(t, "project_update", doc{"projectId": project, "requestId": newID(), "baseRevision": p.Revision,
-		"content": p.Content}, e.ownerHeaders(), &projectWriteResult{})
 }

@@ -20,7 +20,3 @@
 ## Side Effects
 
 - With a DSN, events are sent over HTTPS to the DSN's host; `Panic` blocks its caller up to 2 s.
-
-## Verification
-
-Run from `go/`: `go test ./errtrack`

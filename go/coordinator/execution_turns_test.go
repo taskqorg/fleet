@@ -95,7 +95,6 @@ func TestExecutionAndHostReadQueries(t *testing.T) {
 		{"execution_offline_reclaimable", checkOfflineReclaimableRunStates},
 		{"host job slots", checkHostJobSlotsCountOnceRunning},
 		{"host_read db-activity", checkHostReadDBActivity},
-		{"design verifier state migration", checkDesignVerifierStateMigration},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.check(t, e) })
 	}

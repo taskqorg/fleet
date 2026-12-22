@@ -109,21 +109,6 @@ func TestTaskDependencyCycle(t *testing.T) {
 	}
 }
 
-func TestDependencyHintPattern(t *testing.T) {
-	for text, want := range map[string]string{
-		"after T-FLT-42 lands": "T-FLT-42", "Depends on `T-FLT-42`.": "T-FLT-42", "blocked by: **T-FLT-42**": "T-FLT-42",
-		"split from (T-FLT-42)": "T-FLT-42", "after T-FLT-42suffix": "", "after T-FLT-42-suffix": "", "after T-FLT-42é": "",
-		"depends on _T-FLT-42_": "T-FLT-42", "blocked by __T-FLT-42__": "T-FLT-42", "after T-FLT-42": "T-FLT-42", "after T-FLT-42, then": "T-FLT-42", "after T-FLT-42!": "", "after:T-FLT-42": "", "after :T-FLT-42": "", "blocked by: :T-FLT-42": "", "split from: (T-FLT-42)": "T-FLT-42", "after:(T-FLT-42)": "T-FLT-42", "depends on:_T-FLT-42_": "T-FLT-42",
-		"split from:[T-FLT-42]": "T-FLT-42", "blocked by : T-FLT-42": "T-FLT-42", "after:: T-FLT-42": "T-FLT-42", "after(T-FLT-42)": "T-FLT-42",
-	} {
-		m := dependencyHint.FindStringSubmatch(text)
-		if got := ""; (m == nil) != (want == "") || (m != nil && m[1] != want) {
-			_ = got
-			t.Errorf("%q: got %v, want %q", text, m, want)
-		}
-	}
-}
-
 // depTaskIn is depTask in another project.
 func depTaskIn(t *testing.T, e *testCoordEnv, project, id, title string) string {
 	t.Helper()

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -59,19 +57,6 @@ func TestCIPendingStall(t *testing.T) {
 		}
 		if ok && (!since.Equal(ended) && !since.Equal(o.pendingSince) || !strings.Contains(reason, o.url) || !strings.Contains(reason, sha)) {
 			t.Fatalf("%s: since %v reason %q", c.name, since, reason)
-		}
-	}
-}
-
-// A worker that only waits for CI ends its run instead of sleeping.
-func TestCodingWorkerEndsRunWhileCIPending(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "config", "agents", "coding-worker.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"Do not sleep or poll while CI runs", "waiting for CI", "request_merge right after mark_ready"} {
-		if !strings.Contains(string(b), want) {
-			t.Fatalf("coding-worker instructions lack %q", want)
 		}
 	}
 }

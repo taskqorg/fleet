@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/json"
-
 	"fleet/contract"
 )
 
@@ -27,80 +25,12 @@ func initPipelinePlan(run doc) error {
 	return viaRun(run, func(r *runRecord) error { return r.initPlan() })
 }
 
-func completeStep(q *Request, run doc, i int, output any, extra doc) error {
-	return viaRun(run, func(r *runRecord) error {
-		usage := r.Steps[i].Usage
-		if u, ok := extra["usage"]; ok {
-			usage = jsonBytes(u)
-		}
-		return r.completeStep(q, i, jsonBytes(output), usage)
-	})
-}
-
-func startScript(q *Request, run doc, stepExecutionID, command string, timeout any, hostID string, inputs []any) (string, error) {
-	var id string
-	err := viaRun(run, func(r *runRecord) error {
-		files, err := asT[[]fileRef](inputs)
-		if err != nil {
-			return err
-		}
-		var t json.RawMessage
-		if timeout != nil {
-			t = jsonBytes(timeout)
-		}
-		id, err = r.startScript(q, stepExecutionID, command, t, hostID, files)
-		return err
-	})
-	return id, err
-}
-
-func inputsFor(q *Request, run doc, i int) ([]any, error) {
-	r, err := runOfDoc(run)
-	if err != nil {
-		return nil, err
-	}
-	fs, err := r.inputs(q, i)
-	out := []any{}
-	for _, f := range fs {
-		out = append(out, f.doc())
-	}
-	return out, err
-}
-
-func rerunInputs(old doc, identity string) doc {
-	r, _ := runOfDoc(old)
-	extra, _ := rerunExtra(r, identity)
-	return docOf(extra)
-}
-
-// withArguments: the merged arguments' keys, each with the value the test wrote (an override over the step's).
-func withArguments(def, overrides doc) any {
-	d, _ := asT[pipelineDefStep](def)
-	o, _ := asT[pipelineOverrides](overrides)
-	merged := pipelineRuleOf(d.withArguments(&o))
-	base, extra := mapOf(def["arguments"]), mapOf(mapOf(overrides["arguments"])[astr(def["id"])])
-	out := doc{}
-	for k := range merged {
-		if v, ok := extra[k]; ok {
-			out[k] = v
-		} else {
-			out[k] = base[k]
-		}
-	}
-	return out
-}
-
 func jobMatches(task, args, tool doc) bool {
 	t, err := asT[contract.GatewayTool](tool)
 	if err != nil {
 		return false
 	}
 	return jobMatchesRaw(recOf(task), recOf(args), &t)
-}
-
-func jobTool(def doc, name string) string {
-	d, _ := asT[pipelineDefStep](def)
-	return d.jobTool(name)
 }
 
 // restorePipelineValue keeps existing map/slice aliases alive while restoring a
@@ -213,14 +143,6 @@ func pipelineRecoveryFence(q *Request, run doc) error {
 	return recoveryFence(q, r)
 }
 
-// validatePipeline: validatePipelineDef of a map (definitions.go); d itself when valid.
-func validatePipeline(d doc) (doc, error) {
-	if _, err := validatePipelineDef(jsonBytes(d)); err != nil {
-		return nil, err
-	}
-	return d, nil
-}
-
 // pipelinePlanOfRun: the plan of a run held as a map record (contract.PipelinePlan; nil for a run without one); a plan
 // written as JSON (a fixture's map) is read into it once.
 func pipelinePlanOfRun(run doc) *contract.PipelinePlan {
@@ -256,12 +178,6 @@ func pipelineEntry(run doc, index int) *contract.PipelinePlanEntry {
 	return &entries[index]
 }
 
-// mustRunOf: runOfDoc of a fixture; nil when it does not decode.
-func mustRunOf(d doc) *runRecord {
-	r, _ := runOfDoc(d)
-	return r
-}
-
 // suffixProof: suffixProven of records as the tests build them.
 func suffixProof(execution, command, event doc, stepID string) bool {
 	return suffixProven(labRecordOf[labProofExecution](execution), labRecordOf[labSuffixCommand](command), labRecordOf[labProofEvent](event), stepID)
@@ -280,6 +196,3 @@ func suffixCommand(records []doc) (doc, error) {
 	}
 	return records[i], nil
 }
-
-// doc: the file reference as the tests read it.
-func (f fileRef) doc() doc { return docOf(f) }

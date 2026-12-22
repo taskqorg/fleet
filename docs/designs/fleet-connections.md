@@ -317,7 +317,7 @@ those reads went to the keyless public GitHub API, which answered 403 for hours.
 grants with uses (`go/coordinator/grants.go`).
 
 *   **Uses.** A tool is needed on a connection when coordinator code calls it there (`gatewayUses`: the code path,
-    the provider and the connection that serves it; `TestGatewayUsesListed` keeps the table in step with the code),
+    the provider and the connection that serves it; a new coordinator call adds its row by hand),
     when an agent profile lists the connection (its eligible catalogue tools), or when a coordinator call on it was
     refused with `unknown-tool` (the calling file and line). `project-access` counts for project access connections.
     For PostgreSQL, the ready, unexpired grant determines eligibility across these sources. A read grant needs
@@ -384,7 +384,7 @@ run its connections (§4), whatever the host's own harness settings say.
 
 ## Verification
 
-Existing boundary tests are `go/gateway/gateway_test.go`, the client tests in `go/contract/gateway_call_test.go` and `go/contract/gateway_upload_test.go`, the staging tests in `go/gateway/upload_resume_test.go`, and the path guard tests in `go/executor/file_guard_test.go`. They protect secret-free replies/snapshots, token attribution/revocation, holder/access gates, failover, usage, spool retention, and for files every refusal code, the path guard, the tripwires, the download folder, and two-phase accounting for downloads and resumable commits. A provider 403 is recorded on the key and **never disables it**; 401/402 disable it. Tests use fake providers; a docs rework does not call providers or mutate real keys.
+Existing boundary tests are `go/gateway/gateway_test.go`, the client tests in `go/contract/gateway_call_test.go`, the staging tests in `go/gateway/upload_resume_test.go`, and the path guard tests in `go/executor/file_guard_test.go`. They protect secret-free replies and snapshots, token admission, holder and access gates, no second send of a call that may have been charged, and for files the path guard, the tripwires, the download folder and a resumed commit. A provider 403 is recorded on the key and **never disables it**; 401/402 disable it. Tests use fake providers; a docs rework does not call providers or mutate real keys.
 
 Backup encryption is implemented by `deploy/infrastructure/fleet-backup.sh`; a backup listing alone is not a restore proof. A restore check needs the encrypted secret directory and the off-host age identity, then verifies a clean gateway can read its retained snapshot and restored values without Postgres. No restore or production key rotation is implied by editing this specification.
 

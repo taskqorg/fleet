@@ -7,7 +7,7 @@ import { appOriginalsFixture, historyFixture, liveFixture, projectSetupFixture, 
 import { captureMatrix } from '../../packages/ui/scripts/capture-scene.mjs';
 import { designerSource, packOverlay, hash, maxBaseBundle, maxOverlay, verifyRequestedSource } from './designer-source.mjs';
 import { sourcePath } from './git.mjs';
-import { readTrusted, designerRuntime } from './parity.mjs';
+import { readTrusted, designerRuntime } from './capture-runtime.mjs';
 import { assertAllocation, assertScratch } from './designer-allocation.mjs';
 import { checkFixture, designerRenderScenario } from './designer-fixture.mjs';
 import { validateReplay } from './designer-replay.mjs';

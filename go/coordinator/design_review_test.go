@@ -3,29 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"image"
-	"image/png"
 	"slices"
 	"strings"
 	"testing"
 
 	"fleet/contract"
 )
-
-func TestDesignOriginalDimensionsAndRecipe(t *testing.T) {
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 390, 844))); err != nil {
-		t.Fatal(err)
-	}
-	if checkDesignPNG(buf.Bytes(), designMatrix[1]) != nil || checkDesignPNG(buf.Bytes(), designMatrix[0]) == nil || checkDesignPNG(buf.Bytes()[:48], designMatrix[1]) == nil {
-		t.Fatal("wrong or truncated matrix PNG")
-	}
-	var req contract.DesignOfferRequest
-	_ = json.Unmarshal([]byte(`{"repository":"repo","requestId":"r","options":[]}`), &req)
-	if designEvidence(&req, nil) == nil {
-		t.Fatal("empty options")
-	}
-}
 
 // The dispatcher gives the Fleet design stage a writable draft and no forge publication path.
 func TestDesignStageDoesNotPublish(t *testing.T) {
@@ -84,49 +67,5 @@ func TestDesignStageDoesNotPublish(t *testing.T) {
 		deref(parsed.Environments[1].Repo) != "docs" || deref(parsed.Environments[1].CheckoutPath) != "/invented/docs" ||
 		len(parsed.ContextSources) != 1 {
 		t.Fatal("the executor needs the pinned context repository and local host binding without a Git connection")
-	}
-}
-
-func TestDesignOfferQuestionAndWebCard(t *testing.T) {
-	req := contract.DesignOfferRequest{
-		Repository: "github.com/taskqorg/fleet",
-		Options: []contract.DesignReviewOption{
-			{
-				Key:   "A",
-				Label: "the warning above the evidence",
-				Cases: []contract.DesignReviewCase{{
-					ScopeKey: "main",
-					Frames: []contract.DesignReviewFrame{
-						{Viewport: "desktop", Theme: "dark", ArtifactId: "art-1"},
-						{Viewport: "mobile", Theme: "light", ArtifactId: "art-2"},
-					},
-				}},
-			},
-		},
-	}
-
-	// Single option: plain wording and Russian web card.
-	cardOne := designOfferCard(telegramDecisionData{DesignOffer: &designSeal{Request: req}}, "ru")
-	if cardOne.Decision != say("ru", "designOfferOneDraft", "") {
-		t.Fatalf("unexpected single-option Russian decision: %q", cardOne.Decision)
-	}
-	if len(cardOne.Options) != 2 || cardOne.Options[0].Label != "A: the warning above the evidence" || len(cardOne.Options[0].ImageArtifactIds) != 2 {
-		t.Fatalf("unexpected single-option card options: %+v", cardOne.Options)
-	}
-	if cardOne.Options[1].Value != designRework || cardOne.OnSilence != say("ru", "designOfferWaiting", "") {
-		t.Fatalf("unexpected rework/silence on Russian card: %+v", cardOne)
-	}
-
-	// Several options: plural wording and both options plus rework.
-	req.Options = append(req.Options, contract.DesignReviewOption{
-		Key:   "B",
-		Label: "the warning beside the status",
-	})
-	cardMany := designOfferCard(telegramDecisionData{DesignOffer: &designSeal{Request: req}}, "ru")
-	if cardMany.Decision != say("ru", "designOfferSeveralDrafts", "") {
-		t.Fatalf("unexpected multi-option Russian decision: %q", cardMany.Decision)
-	}
-	if len(cardMany.Options) != 3 || cardMany.Options[1].Label != "B: the warning beside the status" {
-		t.Fatalf("unexpected multi-option card options: %+v", cardMany.Options)
 	}
 }

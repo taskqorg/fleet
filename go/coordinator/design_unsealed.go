@@ -66,18 +66,11 @@ func designChosenWithAuthority(q *Request, answeredBy string) (bool, error) {
 	return p != nil && fullAccess(p), err
 }
 
-// designChosenByOwner is the verifier's rule: a selection counts only when the Fleet owner made it (directly or
-// through a run acting for the owner). A full-access person who is not the owner never counts (owner decision D1).
-func designChosenByOwner(q *Request, answeredBy string) (bool, error) {
-	p, err := designChooser(q, answeredBy)
-	return p != nil && p.Owner, err
-}
-
 func designChooser(q *Request, answeredBy string) (*Person, error) {
 	chooser := answeredBy
 	if id, run := strings.CutPrefix(answeredBy, "execution:"); run {
-		// The answering run may be projectless or belong to another project than the caller sees (the verifier holds
-		// the fleet grant only). Its authority is the principal it acted for, as agent tools resolve it.
+		// The answering run may be projectless or belong to another project than the caller sees.
+		// Its authority is the principal it acted for, as agent tools resolve it.
 		e, err := unscoped(q, func() (*dispatchExecution, error) { return executionMaybeAs[dispatchExecution](q, id) })
 		if err != nil || e == nil {
 			return nil, err

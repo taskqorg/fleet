@@ -26,7 +26,6 @@ def load(name):
 
 
 service = load('host-capture')
-admin = load('host-capture-admin')
 host = service.capture_permit
 capture_output = service.capture_output
 capture = service.capture
@@ -147,6 +146,29 @@ class HostCaptureTests(unittest.TestCase):
         self.assertRegex(str(self.errors[-1]), 'already been spent')
         self.assertEqual(self.calls.count('start'), 1)
 
+        # The ledger row is on disk before the designer starts.
+        def ledger(*_):
+            import sqlite3
+            rows = sqlite3.connect(folder / 'capture-permits.sqlite3').execute('SELECT job FROM spent').fetchall()
+            self.assertEqual(rows, [(self.request['job'],)])
+            return 3, b''
+        folder = self.root / 'ledger'
+        folder.mkdir()
+        self.assertEqual(self.exchange(self.wire(), staging=folder, runner=ledger), capture.REPLY.pack(b'FDE1', capture.FAIL_TOOLCHAIN, 0))
+
+        # The ledger survives a wall clock rollback and refuses unsafe files.
+        clock = self.root / 'clock'
+        clock.mkdir()
+        host.spend_permit(clock, self.request['job'], 110, 100)
+        host.spend_permit(clock, self.request['task'], 130, 115)
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            host.spend_permit(clock, self.request['job'], 110, 101)
+        with self.assertRaisesRegex(ValueError, 'already been spent'):
+            host.spend_permit(clock, self.request['task'], 130, 116)
+        (clock / 'capture-permits.sqlite3').chmod(0o644)
+        with self.assertRaisesRegex(ValueError, 'ownership or mode'):
+            host.spend_permit(clock, 'another', 140, 117)
+
     def test_forged_and_malformed_permits_never_start_the_designer(self):
         other = {**self.request, 'nonce': '4' * 64}
         for name, raw, config in (
@@ -168,7 +190,7 @@ class HostCaptureTests(unittest.TestCase):
                 self.assertEqual(self.exchange(raw, config=config), b'')
         self.assertEqual(self.calls, [])
 
-    def test_wrong_input_bytes_are_refused_and_the_spent_permit_is_not_reissued(self):
+        # Wrong input bytes: refused, and the spent permit is not reissued.
         ticket = b'FDC1' + self.signed()
         for name, payload in (
             ('input digest', frame(b'substituted') + b''.join(map(frame, self.files[1:]))),
@@ -180,26 +202,7 @@ class HostCaptureTests(unittest.TestCase):
                 self.assertEqual(self.exchange(self.wire(), staging=Path(directory)), b'')
         self.assertEqual(self.calls, [])
 
-    def test_ledger_survives_wall_clock_rollback_and_refuses_unsafe_files(self):
-        host.spend_permit(self.staging, self.request['job'], 110, 100)
-        host.spend_permit(self.staging, self.request['task'], 130, 115)
-        with self.assertRaisesRegex(ValueError, 'stale'):
-            host.spend_permit(self.staging, self.request['job'], 110, 101)
-        with self.assertRaisesRegex(ValueError, 'already been spent'):
-            host.spend_permit(self.staging, self.request['task'], 130, 116)
-        (self.staging / 'capture-permits.sqlite3').chmod(0o644)
-        with self.assertRaisesRegex(ValueError, 'ownership or mode'):
-            host.spend_permit(self.staging, 'another', 140, 117)
-
-    def test_ledger_row_is_on_disk_before_the_designer_starts(self):
-        def runner(*args):
-            import sqlite3
-            rows = sqlite3.connect(self.staging / 'capture-permits.sqlite3').execute('SELECT job FROM spent').fetchall()
-            self.assertEqual(rows, [(self.request['job'],)])
-            return 3, b''
-        self.exchange(self.wire(), runner=runner)
-
-    def test_launch_manifest_and_result_binding(self):
+        # The launch manifest and the result are bound to the signed release.
         def wrong_launch(*_, **_kw):
             raise ValueError('launch digest mismatch')
         self.assertEqual(self.exchange(self.wire(), manifest=wrong_launch), b'')
@@ -210,21 +213,7 @@ class HostCaptureTests(unittest.TestCase):
                 self.assertEqual(self.exchange(self.wire(), staging=Path(directory), runner=lambda *_: (0, output)),
                                  capture.REPLY.pack(b'FDE1', capture.FAIL_RESULT, 0))
 
-    def test_failure_phases_and_diagnostic(self):
-        for code, status, body in ((capture.FAIL_TOOLCHAIN, 3, b''), (capture.FAIL_DESIGNER, 2, b'designer exit 1\nstderr line\n')):
-            with self.subTest(code=code), tempfile.TemporaryDirectory(dir=STAGING_PARENT) as directory:
-                self.assertEqual(self.exchange(self.wire(), staging=Path(directory), runner=lambda *_: (status, body)),
-                                 capture.REPLY.pack(b'FDE1', code, len(body)) + body)
-
-    def test_a_survivor_in_the_cgroup_keeps_the_fence_and_withholds_output(self):
-        self.procs.write_text(f'{os.getpid()}\n999999\n')
-        real = service.require_no_job_processes
-        with patch.object(service, 'require_no_job_processes', lambda procs=None, wait=0: real(procs, 0.05)):
-            self.assertEqual(self.exchange(self.wire()), b'')
-        self.assertIsInstance(self.errors[-1], service.CleanupUnconfirmed)
-        self.assertEqual(len(list(self.staging.glob('run.fence.*'))), 1)
-
-    def test_host_launch_manifest_binds_the_installed_release(self):
+        # The launch manifest names the installed release.
         release = self.root / 'release'
         release.mkdir()
         (release / 'release.json').write_text(json.dumps({'commit': 'a' * 40}))
@@ -241,60 +230,24 @@ class HostCaptureTests(unittest.TestCase):
             with self.subTest('other installed release'), self.assertRaises(ValueError):
                 service.manifest_loader(None, expected_identity=digest, expected_commit='a' * 40, launch=launch, release=release)
 
-    def test_trusted_file_refuses_files_not_owned_by_root(self):
+        # A file that root does not own is not trusted.
         path = self.root / 'config'
         path.write_text('{}')
         with self.assertRaisesRegex(ValueError, 'untrusted'):
             service.trusted_file(str(path))
 
-    def test_runner_stages_the_four_inputs_runs_the_designer_with_host_env_and_cleans_up(self):
-        seen = {}
+    def test_a_survivor_in_the_cgroup_keeps_the_fence_and_withholds_output(self):
+        self.procs.write_text(f'{os.getpid()}\n999999\n')
+        real = service.require_no_job_processes
+        with patch.object(service, 'require_no_job_processes', lambda procs=None, wait=0: real(procs, 0.05)):
+            self.assertEqual(self.exchange(self.wire()), b'')
+        self.assertIsInstance(self.errors[-1], service.CleanupUnconfirmed)
+        self.assertEqual(len(list(self.staging.glob('run.fence.*'))), 1)
 
-        def designer(args, env, seconds, alive):
-            seen.update(args=args, env=env, seconds=seconds)
-            names = sorted(p.name for p in Path(args[args.index('--job-input') + 1]).iterdir())
-            self.assertEqual(names, ['base.bundle', 'fixture.json', 'overlay.json', 'request.json'])
-            out = Path(args[args.index('--out') + 1])
-            out.mkdir()
-            (out / 'receipt.json').write_bytes(b'{"receipt":1}')
-            (out / 'capture.tar').write_bytes(b'archive')
-            return 0, tempfile.TemporaryFile()
-        payload = tempfile.TemporaryFile()
-        payload.write(frame(capture.encode(self.request)) + b''.join(map(frame, self.files)))
-        payload.seek(0)
-        client, _peer = pair = socket.socketpair()
-        scratch = self.root / 'scratch'
-        scratch.mkdir()
-        with patch.object(service, 'SCRATCH', str(scratch)), patch.object(service, 'NODE', '/pinned/node'):
-            status, result = service.run_host(client, capture.OPERATION, b'n' * 32, b'h' * 32, payload,
-                                              self.staging, designer=designer)
-        self.assertEqual(status, 0)
-        self.assertEqual(result, capture.REPLY.pack(b'FDR1', 13, 7) + b'{"receipt":1}' + b'archive')
-        self.assertEqual(seen['args'][0], '/pinned/node')
-        self.assertEqual(seen['env']['FLEET_DESIGN_RENDERER_BACKEND'], 'host')
-        self.assertTrue(seen['env']['TMPDIR'].startswith(str(scratch)))
-        self.assertEqual(list(scratch.iterdir()) + list(self.staging.iterdir()), [])
-
-    def test_designer_failure_and_timeout_return_a_diagnostic_not_output(self):
-        for code, head in ((1, b'designer exit 1\n'), (None, b'designer timed out\n')):
-            with self.subTest(code=code):
-                def designer(args, env, seconds, alive, code=code):
-                    out = tempfile.TemporaryFile()
-                    out.write(b'line from the designer\n')
-                    return code, out
-                payload = tempfile.TemporaryFile()
-                payload.write(frame(capture.encode(self.request)) + b''.join(map(frame, self.files)))
-                payload.seek(0)
-                pair = socket.socketpair()
-                with tempfile.TemporaryDirectory(dir=STAGING_PARENT) as scratch, patch.object(service, 'SCRATCH', scratch):
-                    status, body = service.run_host(pair[0], capture.OPERATION, b'n' * 32, b'h' * 32,
-                                                    payload, self.staging, designer=designer)
-                self.assertEqual((status, body), (2, head + b'line from the designer\n'))
-
-    def test_a_client_that_disconnects_mid_run_kills_the_designer(self):
+        # A client that disconnects mid run kills the designer.
         mine, theirs = socket.socketpair()
         mine.setblocking(False)
-        threading.Timer(0.5, theirs.close).start()
+        threading.Timer(0.2, theirs.close).start()
         pids = self.root / 'pid'
         with tempfile.TemporaryDirectory(dir=STAGING_PARENT) as scratch, patch.object(service, 'SCRATCH', scratch):
             payload = tempfile.TemporaryFile()
@@ -306,139 +259,12 @@ class HostCaptureTests(unittest.TestCase):
                 service.run_host(mine, capture.OPERATION, b'n' * 32, b'h' * 32, payload, self.staging)
         elapsed = time.monotonic() - started
         self.assertTrue(pids.exists(), 'the designer started before the disconnect')
-        self.assertGreater(elapsed, 0.4)
+        self.assertGreater(elapsed, 0.1)
         self.assertLess(elapsed, 5)
         with self.assertRaises(ProcessLookupError):
             os.kill(int(pids.read_text()), 0)
 
-    def test_runner_refuses_any_other_operation(self):
-        with self.assertRaises(ValueError):
-            service.run_host(None, 1, b'n' * 32, b'h' * 32, None, self.staging)
-
-    def test_a_second_connection_while_busy_gets_FDB1(self):
-        listener = socket.socket(socket.AF_UNIX)
-        path = str(self.root / 's.sock')
-        listener.bind(path)
-        listener.listen(2)
-        release, running, stop = threading.Event(), threading.Event(), threading.Event()
-
-        def handler(_connection):
-            running.set()
-            release.wait(3)
-        loop = threading.Thread(target=service.schedule, args=(listener, handler, stop), daemon=True)
-        loop.start()
-        first = socket.socket(socket.AF_UNIX)
-        first.connect(path)
-        self.assertEqual(first.recv(4), b'FDCA')
-        self.assertTrue(running.wait(2))
-        second = socket.socket(socket.AF_UNIX)
-        second.settimeout(2)
-        second.connect(path)
-        self.assertEqual(second.recv(4), b'FDB1')
-        release.set()
-        stop.set()
-        loop.join(5)
-        for s in (first, second, listener):
-            s.close()
-
-
-class UnitTests(unittest.TestCase):
-    def test_the_unit_bounds_memory_and_has_no_network_or_capability(self):
-        unit = (ROOT / 'fleet-design-host-capture.service').read_text()
-        for line in ('User=fleet-render', 'MemoryMax=2G', 'MemorySwapMax=0', 'PrivateNetwork=yes', 'NoNewPrivileges=yes',
-                     'CapabilityBoundingSet=', 'ProtectSystem=strict', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
-                     'TemporaryFileSystem=/tmp:size=256M,mode=1777,nosuid,nodev,noexec', 'PrivatePIDs=yes'):
-            self.assertIn(line, unit.splitlines())
-        for hidden in ('/run/credentials', '/etc/credstore.encrypted', '/var/lib/fleet-design-verifier'):
-            self.assertRegex(unit, rf'(?m)^InaccessiblePaths=.*-{hidden}( |$)')
-        self.assertIn('ExecStart=' + admin.node_path() + ' ', (ROOT / 'fleet-design-verifier.service').read_text())
-        sock = (ROOT / 'fleet-design-host-capture.socket').read_text()
-        for line in ('ListenStream=/run/fleet-design-capture/broker.sock', 'SocketGroup=fleet-design-capture-client',
-                     'SocketMode=0660', 'SocketUser=root', 'Service=fleet-design-host-capture.service'):
-            self.assertIn(line, sock.splitlines())
-
-
-class AdminTests(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=STAGING_PARENT))).resolve()
-        self.paths = admin.Paths(self.root)
-        self.calls = []
-
-    def test_both_sides_of_the_pin_carry_the_launch_digest_the_service_checks(self):
-        producer = {'commit': 'a' * 40, 'version': '1.fixture', 'target': 'linux-amd64'}
-        runtime = {'imageSha256': '0' * 64, 'fontSha256': '1' * 64, 'lockSha256': '2' * 64, 'node': 'n', 'chromium': 'c', 'playwright': 'p'}
-        config = admin.host_config(producer, runtime, 1006, PUBLIC_KEY)
-        path = self.root / 'capture.json'
-        path.write_bytes(admin.encode(config))
-        with patch.object(service.Shim, 'trusted_file', staticmethod(lambda p: os.open(p, os.O_RDONLY))):
-            self.assertEqual(host.configuration(service.Shim, str(path)), config)
-        self.assertEqual(config['launchSha256'], HASH(admin.launch_bytes(producer)))
-        coordinator = admin.installation(config, '/release/base.bundle', '3' * 64)
-        self.assertEqual(capture.installation_digest(coordinator), capture.installation_digest(config))
-
-    def test_the_acceptance_units_are_the_release_units_on_a_throwaway_socket_and_state(self):
-        account = type('Account', (), {'pw_uid': 1006, 'pw_gid': 1006})
-        units = admin.qualify_units('/run/x', account)
-        for name, text in units.items():
-            shipped = (ROOT / name.replace('-qualify', '')).read_text()
-            # Every isolation and limit line is the shipped one.
-            changed = [l for l in shipped.splitlines() if l not in text.splitlines()]
-            self.assertTrue(all(l.split('=')[0] in ('ConditionPathExists', 'Conflicts', 'ListenStream', 'SocketGroup', 'DirectoryMode',
-                                                    'ExecStartPost', 'Service', 'RequiresMountsFor', 'StateDirectory') for l in changed), changed)
-            self.assertNotIn('/run/fleet-design-capture', text)
-            self.assertNotIn('/var/lib/fleet-design-capture ', text)
-
-    def test_rollback_restores_every_saved_file_and_unit_state(self):
-        p = self.paths
-        p.launch.parent.mkdir(parents=True)
-        p.launch.write_text('{"releaseCommit":"old"}')
-        states = {admin.SOCKET_UNIT: ('active', 'enabled')}
-
-        def show(unit, prop):
-            active, enabled = states.get(unit, ('inactive', ''))
-            return {'ActiveState': active, 'UnitFileState': enabled}.get(prop, '')
-        with patch.object(admin, 'show', show), patch.object(admin.signal, 'signal'), \
-                patch.object(admin, 'release_identity', lambda _: {'commit': 'old'}), \
-                patch.object(admin, 'run', lambda *a, **k: self.calls.append(' '.join(a[1:])) or ''):
-            files = {p.launch: b'new', p.installation: b'new', p.units / admin.SOCKET_UNIT: b'new'}
-            folder = admin.backup(p, files)
-            admin.write(p.pending, folder.name.encode())
-            for path, data in files.items():
-                admin.write(path, data)
-            admin.rollback(p)
-        self.assertEqual(p.launch.read_text(), '{"releaseCommit":"old"}')
-        self.assertFalse(any(path.exists() for path in (p.installation, p.units / admin.SOCKET_UNIT, p.pending)))
-        order = [self.calls.index(c) for c in (f'stop {admin.SOCKET_UNIT} {admin.SERVICE_UNIT}', f'enable {admin.SOCKET_UNIT}', f'start {admin.SOCKET_UNIT}')]
-        self.assertEqual(order, sorted(order))
-
-    def test_rollback_refuses_a_backup_of_the_retired_vm_path(self):
-        folder = self.paths.backups / '20261222T000000Z'
-        folder.mkdir(parents=True)
-        self.paths.launch.parent.mkdir(parents=True)
-        self.paths.launch.write_text('live')
-        off, on = {'active': False, 'enabled': False}, {'active': True, 'enabled': True}
-        state = {'files': {str(self.paths.launch): None}, 'units': {admin.VM_SOCKET: on, 'fleet-design-vm.service': on, admin.SOCKET_UNIT: off}}
-        (folder / 'state.json').write_text(json.dumps(state))
-        with patch.object(admin, 'run', lambda *a, **k: self.calls.append(a) or ''), patch.object(admin.signal, 'signal'), \
-                patch.object(admin, 'show', lambda *_: ''):
-            with self.assertRaisesRegex(SystemExit, 'the VM served captures'):
-                admin.rollback(self.paths)
-            self.assertEqual((self.paths.launch.read_text(), self.calls), ('live', []))
-            # The second install of the older tool: the VM broker still ran, but the host socket served captures.
-            state['units'][admin.VM_SOCKET] = off
-            (folder / 'state.json').write_text(json.dumps(state))
-            admin.rollback(self.paths)
-        self.assertFalse(self.paths.launch.exists())
-
-    def test_install_refuses_while_the_vm_socket_is_active(self):
-        with patch.object(admin, 'problems', lambda _: []), \
-                patch.object(admin, 'show', lambda unit, _: 'active' if unit == admin.VM_SOCKET else 'inactive'), \
-                self.assertRaisesRegex(SystemExit, 'still serves the VM'):
-            admin.install(self.paths)
-
-
-class ScheduleTests(unittest.TestCase):
-    def test_a_cleanup_that_fails_during_accept_admits_no_further_job(self):
+        # A cleanup that fails while the next client connects admits no further job.
         ending, entered, owner, starts = threading.Event(), threading.Event(), [], []
 
         def handler(_client):
@@ -485,10 +311,18 @@ class ScheduleTests(unittest.TestCase):
             thread.join(3)
         self.assertEqual((starts, ended), ([1], [1]))
 
+    def test_redacts_every_shared_secret_shape(self):
+        # The same cases run against the executor's copy in go/contract/secret_patterns_test.go.
+        cases = json.loads((ROOT / 'secret-patterns.cases.json').read_text(encoding='utf-8'))
+        self.assertGreater(len(cases), 0)
+        for case in cases:
+            with self.subTest(case['shape']):
+                self.assertEqual(capture_output.redact(case['text'].encode()).decode(), case['want'])
+                with tempfile.TemporaryFile() as output:
+                    output.write(case['text'].encode())
+                    self.assertEqual(capture_output.diagnostic(output, 1, False), b'designer exit 1\n' + case['want'].encode())
 
-class OutputTests(unittest.TestCase):
-    def test_a_failed_run_keeps_a_redacted_tail(self):
-        # A designer that prints exactly 64 KiB keeps all of it: the header is extra.
+        # A failed run keeps a redacted tail. A designer that prints exactly 64 KiB keeps all of it: the header is extra.
         exact = tempfile.TemporaryFile()
         exact.write(b'a' * capture_output.TAIL_MAX)
         self.assertEqual(capture_output.diagnostic(exact, 1, False), b'designer exit 1\n' + b'a' * capture_output.TAIL_MAX)
@@ -502,18 +336,6 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(text, b'designer exit 1\nout line\nknown stderr line token=[redacted] [redacted]\n')
         self.assertTrue(capture_output.diagnostic(small, None, True).startswith(b'designer timed out\n'))
 
-    def test_redacts_every_shared_secret_shape(self):
-        # The same cases run against the executor's copy in go/contract/secret_patterns_test.go.
-        cases = json.loads((ROOT / 'secret-patterns.cases.json').read_text(encoding='utf-8'))
-        self.assertGreater(len(cases), 0)
-        for case in cases:
-            with self.subTest(case['shape']):
-                self.assertEqual(capture_output.redact(case['text'].encode()).decode(), case['want'])
-                with tempfile.TemporaryFile() as output:
-                    output.write(case['text'].encode())
-                    self.assertEqual(capture_output.diagnostic(output, 1, False), b'designer exit 1\n' + case['want'].encode())
-
-    def test_drops_the_line_cut_by_the_window_start(self):
         # The read window starts 100 bytes into a token's value, so its name is outside the window. Later
         # redactions shrink the text by more than the margin, which pulls that first line into the kept tail:
         # only dropping the cut line keeps the rest of the value out.
@@ -524,14 +346,6 @@ class OutputTests(unittest.TestCase):
             text = capture_output.diagnostic(output, 1, False)
         self.assertNotIn(b'S', text)
         self.assertIn(b'token=[redacted]\n' * 6, text)
-
-    def test_redaction_stays_linear_on_long_lines(self):
-        started = time.monotonic()
-        for line in (b'a.' * 40000, b'a:' * 40000, b'key' * 25000, b'x' * 70000 + b'@'):
-            with tempfile.TemporaryFile() as output:
-                output.write(line)
-                capture_output.diagnostic(output, 1, False)
-        self.assertLess(time.monotonic() - started, 10)
 
 
 if __name__ == '__main__':

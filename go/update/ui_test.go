@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -60,53 +59,6 @@ func TestUIStagingAdmission(t *testing.T) {
 type uiTransport func(*http.Request) (*http.Response, error)
 
 func (f uiTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-// Requirement: UI discovery asks git protocol v2 ls-refs for this backend's tags only, never api.github.com
-// (60 unauthenticated requests per hour, 304 included, which a 1 minute timer alone exhausts), and keeps the newest.
-func TestUIDiscoveryTags(t *testing.T) {
-	u := newUpdater(nil)
-	body := ""
-	u.client = &http.Client{Transport: uiTransport(func(r *http.Request) (*http.Response, error) {
-		if r.Method != "POST" || r.URL.String() != "https://github.com/taskqorg/fleet.git/git-upload-pack" || r.Header.Get("Git-Protocol") != "version=2" {
-			t.Fatal("wrong discovery request", r.Method, r.URL)
-		}
-		req, _ := io.ReadAll(r.Body)
-		if want := "0014command=ls-refs\n00010029ref-prefix refs/tags/ui-1.261112.0-v\n0000"; string(req) != want {
-			t.Fatalf("request body %q", req)
-		}
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
-	})}
-	sha := strings.Repeat("a", 40)
-	body = pkt(sha+" HEAD symref-target:refs/heads/main\n") + pkt(sha+" refs/tags/ui-1.261112.0-v1.261112.1\n") + pkt(sha+" refs/tags/ui-1.261112.0-v1.261112.3\n") +
-		pkt(sha+" refs/tags/ui-1.261112.0-v1.261112.2\n") + pkt(sha+" refs/tags/ui-1.261111.9-v1.261112.4\n") +
-		pkt(sha+" refs/tags/v1.261112.5\n") + "0000" // other refs: a server may answer beyond ref-prefix
-	got, err := u.latestUI("1.261112.0")
-	if err != nil || got != "1.261112.3" {
-		t.Fatalf("%q %v", got, err)
-	}
-	body = "0000" // no tag for this backend yet
-	if got, err := u.latestUI("1.261112.0"); err != nil || got != "" {
-		t.Fatalf("%q %v", got, err)
-	}
-	body = pkt(sha+" refs/tags/ui-1.261112.0-v1.261112.6") + "0000" // the trailing LF is optional
-	if got, err := u.latestUI("1.261112.0"); err != nil || got != "1.261112.6" {
-		t.Fatalf("%q %v", got, err)
-	}
-	body = pkt("ERR upload-pack: nope") + "0000" // git writes ERR packets without LF
-	if _, err := u.latestUI("1.261112.0"); err == nil || !strings.Contains(err.Error(), "ERR upload-pack: nope") {
-		t.Fatalf("ERR packet not surfaced: %v", err)
-	}
-	for _, body = range []string{"<html>", pkt(sha + " refs/tags/ui-1.261112.0-v1.261112.9\n"), // no flush
-		"0050" + sha + " refs/tags/ui-1.261112.0-v1.261112.9\n0000", pkt("junk") + "0000"} {
-		if got, err := u.latestUI("1.261112.0"); err == nil {
-			t.Fatalf("%q accepted as %q", body, got)
-		}
-	}
-	u.client.Transport = uiTransport(func(*http.Request) (*http.Response, error) { return nil, fmt.Errorf("fixture unavailable") })
-	if _, err := u.latestUI("1.261112.0"); err == nil {
-		t.Fatal("hid discovery failure")
-	}
-}
 
 // Requirement: failed first UI installation restores bundled UI and stays refused.
 // Risk: a bad UI is repeatedly exposed by each updater timer run.

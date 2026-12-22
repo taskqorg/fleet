@@ -1,28 +1,19 @@
 #!/bin/sh
-# Run as the operator from an already verified, root-owned release directory.
-# FLEET_VERIFIER_BASE, SYSTEMD_DIR and NODE default to the PDS18 paths; tests point them elsewhere.
-# NODE defaults to the Node the unit runs: the release-pinned Node in the release tool store, not /usr/bin/node.
+# Makes this release the installed design capture release: /opt/fleet-design-verifier/current points at it. Run as root from
+# an already verified, root-owned release directory. The capture units change only with host-capture-admin.py install.
 set -eu
 cd "$(dirname "$0")/../.."
 release=$(pwd -P)
-base=${FLEET_VERIFIER_BASE:-/opt/fleet-design-verifier}
-units=${SYSTEMD_DIR:-/etc/systemd/system}
-unit=deploy/design-verifier/fleet-design-verifier.service
-node=${NODE:-$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' "$unit")}
-[ -x "$node" ] || { echo "The pinned Node $node is absent: install the Fleet release tools on this host first" >&2; exit 1; }
+base=/opt/fleet-design-verifier
 case "$release" in
   "$base"/releases/v*) ;;
   *) echo 'Extract the verified release under /opt/fleet-design-verifier/releases/v<version> first' >&2; exit 1 ;;
 esac
-[ "$(id -u)" = 0 ] && [ -f release.json ] && [ -f deploy/design-verifier/service.mjs ] || {
+[ "$(id -u)" = 0 ] && [ -f release.json ] && [ -f deploy/design-verifier/host-payload.json ] && [ -f deploy/design-verifier/base.bundle ] || {
   echo 'Run as root from a complete verified release' >&2
   exit 1
 }
-"$node" --input-type=module -e 'import { readFileSync } from "node:fs"; const { commit } = JSON.parse(readFileSync("release.json", "utf8")); if (!/^[0-9a-f]{40}$/.test(commit)) process.exit(1)'
-"$node" --check deploy/design-verifier/service.mjs
-install -m 0644 "$unit" "$units/fleet-design-verifier.service"
+grep -Eq '"commit":"[0-9a-f]{40}"' release.json || { echo 'release.json names no commit' >&2; exit 1; }
 ln -sfn "$release" "$base/.current"
 mv -Tf "$base/.current" "$base/current"
-systemctl daemon-reload
-systemctl enable fleet-design-verifier.service
-systemctl restart fleet-design-verifier.service
+echo "installed $release"

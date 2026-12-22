@@ -48,8 +48,7 @@ The installation is `186749078` for App `5963672`. GitHub must report
 `taskqorg/fleet` (`1450484391`) as the sole selected repository. The baseline
 grant is Contents, Pull requests and Commit statuses write plus Checks and
 Metadata read. The [Fleet identity contract](../../docs/contracts/project-publishing.md)
-governs the Workflows write addition. The design approval verifier has its own
-App and credential. CI diagnostics use their own grant. Fleet CI reruns use the publisher App.
+governs the Workflows write addition. CI diagnostics use their own grant. Fleet CI reruns use the publisher App.
 
 To qualify an isolation change on a host, use throwaway socket paths and
 temporary units without credentials. Compare a service self-binding under

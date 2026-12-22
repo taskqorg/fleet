@@ -23,7 +23,7 @@ import (
 
 // gatewayUse: catalogue tools a part of the coordinator calls. Conn names the connection; "" is every connection of
 // the provider (GitHub and GitLab reads pick the connection by repository owner), ciConn the one serving the CI
-// repository (githubConnectionOf(ciOwner)). TestGatewayUsesListed keeps the table in step with the code.
+// repository (githubConnectionOf(ciOwner)). A new coordinator call adds its row by hand.
 type gatewayUse struct {
 	Provider, Conn, User string
 	Tools                []string

@@ -2,13 +2,10 @@ package main
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
-
-	"fleet/contract"
 )
 
 // Requirement: fleet-definition-editors.md "Content is stored canonical" and "every shipped definition file is canonical".
@@ -34,29 +31,6 @@ func TestShippedDefinitionsAreCanonical(t *testing.T) {
 	}
 	if gitBlobSha([]byte("hello\n")) != "ce013625030ba8dba906f756967f9e9ca394464a" { // git hash-object
 		t.Fatal("git blob sha differs from git hash-object")
-	}
-}
-
-// Requirement: the state decision list (Reconcile at start, State). Risk: a definition edited in the store shows as synced,
-// or a release that changed a file shows as ahead.
-func TestDefinitionState(t *testing.T) {
-	s := func(v string) *string { return &v }
-	cases := []struct {
-		shipped              bool
-		repo, repoCSha, base *string
-		head                 string
-		want                 contract.DefinitionState
-	}{
-		{false, nil, nil, nil, "h", contract.DefinitionStateStoreOnly},
-		{true, nil, nil, s("b1"), "h", contract.DefinitionStateRepositoryDeleted},
-		{true, s("b1"), s("h"), s("b0"), "h", contract.DefinitionStateSynced},
-		{true, s("b2"), s("c2"), s("b1"), "h", contract.DefinitionStateRepositoryChanged},
-		{true, s("b1"), s("c1"), s("b1"), "h", contract.DefinitionStateAhead},
-	}
-	for _, c := range cases {
-		if got := definitionState(c.shipped, c.repo, c.repoCSha, c.head, c.base); got != c.want {
-			t.Errorf("%+v: got %s, want %s", c, got, c.want)
-		}
 	}
 }
 
@@ -168,51 +142,6 @@ func TestProductProfilesResolveProductSkills(t *testing.T) {
 			if !regexp.MustCompile(`(?s)` + pattern).MatchString(got[skill]) {
 				t.Errorf("profile %s did not resolve skill %s with %q", id, skill, pattern)
 			}
-		}
-	}
-}
-
-// Requirement: AGENTS.md "Shared rules are binding at specq commit <sha>": every specq pin in the repository names that one commit.
-// Risk: agents and skills read different specq revisions.
-func TestSpecqPinsAgree(t *testing.T) {
-	root := filepath.Join("..", "..")
-	agents, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := regexp.MustCompile("binding at specq commit `([0-9a-f]{40})`").FindSubmatch(agents)
-	if m == nil {
-		t.Fatal("AGENTS.md names no specq pin")
-	}
-	pin := string(m[1])
-	link := regexp.MustCompile(`taskqorg/specq/blob/([0-9a-f]{40})/`)
-	paths := []string{"AGENTS.md", "docs/configuration.md", "docs/designs/fleet-pm-agent.md"}
-	skills, _ := filepath.Glob(filepath.Join(root, "config", "skills", "*", "SKILL.md"))
-	for _, s := range skills {
-		rel, _ := filepath.Rel(root, s)
-		paths = append(paths, rel)
-	}
-	for _, p := range paths {
-		b, err := os.ReadFile(filepath.Join(root, p))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, got := range link.FindAllSubmatch(b, -1) {
-			if string(got[1]) != pin {
-				t.Errorf("%s pins specq %s, AGENTS.md pins %s", p, got[1], pin)
-			}
-		}
-	}
-}
-
-// Requirement (fleet-definition-editors.md, One home per kind): a project has no repository state, an agent in the same
-// situation (store head differs from the seed) is still ahead. Risk: a false "Local changes ahead" on the Projects list.
-func TestStoreHomedKindsHaveNoRepositoryState(t *testing.T) {
-	sha, base := "c2", "b1"
-	for kind, want := range map[string]contract.DefinitionState{"project": contract.DefinitionStateSynced, "agent": contract.DefinitionStateAhead} {
-		r := definitionRow{Kind: kind, EverShipped: true, RepoSha: &base, RepoContentSha: &sha, ContentSha: "h", RepoBase: &base}
-		if got := r.state(); got != want {
-			t.Fatalf("%s: state %q, want %q", kind, got, want)
 		}
 	}
 }

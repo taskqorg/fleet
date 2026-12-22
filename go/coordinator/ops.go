@@ -175,7 +175,6 @@ var opLocks = map[string]func(b json.RawMessage) string{
 		}
 		return NOLOCK // workerDone rejects a missing execution before writing.
 	},
-	"design_verifier_observe": func(json.RawMessage) string { return "project:fleet" },
 	"queue_withdraw": func(b json.RawMessage) string {
 		if sid := jsonPathString(b, "sessionId"); sid != "" {
 			return "session:" + sid
@@ -308,9 +307,8 @@ func declaredAuth(q *Request, name string) error {
 		}
 		return fail(403, "Person required for "+name)
 	}
-	// The protected verifier can submit observations bound to its own credential.
 	// host_read is refused to a viewer's own calls by hostReadAuthority; an execution a viewer directs may call it.
-	if isViewer(p) && !contract.Operations[name].Read && name != "design_verifier_observe" && name != "host_read" {
+	if isViewer(p) && !contract.Operations[name].Read && name != "host_read" {
 		return fail(403, "A viewer may only read")
 	}
 	if fullAccess(p) {

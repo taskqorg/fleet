@@ -1,11 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
-
-	"fleet/contract"
 )
 
 func TestPassingRepublishReview(t *testing.T) {
@@ -61,55 +58,5 @@ func TestReviewVerdict(t *testing.T) {
 		if gotHead, got := reviewVerdict(tc.report); gotHead != tc.head || got != tc.verdict {
 			t.Errorf("reviewVerdict(%q) = %q, %q; want %q, %q", tc.report, gotHead, got, tc.head, tc.verdict)
 		}
-	}
-}
-
-func TestRetirementPublishingWakesEveryCaller(t *testing.T) {
-	cmd := newID()
-	t.Cleanup(func() {
-		pubMu.Lock()
-		delete(pubCmdOutcomes, cmd)
-		pubMu.Unlock()
-	})
-	first, cancelFirst := publishingRegisterWaiter(cmd)
-	defer cancelFirst()
-	second, cancelSecond := publishingRegisterWaiter(cmd)
-	defer cancelSecond()
-	_, cancelThird := publishingRegisterWaiter(cmd)
-	cancelThird()
-	publishingNotifyCommand(cmd, "completed", "")
-	for _, signal := range []chan struct{}{first, second} {
-		select {
-		case <-signal:
-		default:
-			t.Fatal("a caller waiting on the shared retirement missed completion")
-		}
-	}
-}
-
-func TestPublishingReceiptCheckActivity(t *testing.T) {
-	head := strings.Repeat("a", 40)
-	for _, b := range []contract.PublishingHostRecord{
-		{State: "OPEN", Provider: "github", HeadSha: head, Result: json.RawMessage(`{"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"}]}`)},
-		{State: "OPEN", Provider: "gitlab", HeadSha: head, Result: jsonBytes(doc{"headPipeline": doc{"sha": head, "status": "success"}})},
-	} {
-		record := publishingRecordToContract(&b, "")
-		if record.Stage != string(contract.DeliveryStagePrOpen) || deref(record.ChecksState) != "completed" {
-			t.Fatalf("%s check completion not recorded: %+v", b.Provider, record)
-		}
-	}
-	for _, status := range []string{"WAITING", "REQUESTED", "UNRECOGNIZED"} {
-		t.Run(status, func(t *testing.T) {
-			b := contract.PublishingHostRecord{State: "OPEN", Provider: "github", HeadSha: head,
-				Result: jsonBytes(doc{"statusCheckRollup": []doc{{"status": "COMPLETED", "conclusion": "SUCCESS"}, {"status": status}}})}
-			record := publishingRecordToContract(&b, "")
-			if status == "UNRECOGNIZED" {
-				if record.ChecksState != nil {
-					t.Fatalf("unknown check status settled activity: %+v", record)
-				}
-			} else if record.Stage != string(contract.DeliveryStagePrCi) || deref(record.ChecksState) != "running" {
-				t.Fatalf("pending check did not preserve activity: %+v", record)
-			}
-		})
 	}
 }

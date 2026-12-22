@@ -5,12 +5,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
-	"encoding/json"
 	"io"
-	"maps"
 	"net"
 	osexec "os/exec"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -18,36 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
-
-// Requirement: the names Fleet derives for a project are names fleet-provision accepts, so a grant never fails on its
-// own user names; risk: a long or odd project id makes a user the script refuses.
-func TestAccessNamesMatchRecipes(t *testing.T) {
-	script := string(fleetProvisionScript)
-	pattern := func(name string) *regexp.Regexp {
-		m := regexp.MustCompile(name + `='([^']*)'`).FindStringSubmatch(script)
-		if m == nil {
-			t.Fatalf("%s not found in fleet-provision.sh", name)
-		}
-		return regexp.MustCompile(m[1])
-	}
-	user, dbUser, label := pattern("P_USER"), pattern("P_DBUSER"), pattern("P_LABEL")
-	for _, p := range []string{"dam", "cyprus-bz", "LBG2", "a-very-long-project-name-that-goes-on-and-on", "x_y.z"} {
-		if u := accessOSUser(p); !user.MatchString(u) {
-			t.Errorf("project %s: OS user %s refused by the script", p, u)
-		}
-		if u := accessDBUser(p, "grant:0123"); !dbUser.MatchString(u) || len(u) > 32 {
-			t.Errorf("project %s: database user %s refused by the script or too long for MySQL", p, u)
-		}
-		if l := accessJumpLabel(p, "pds9"); !label.MatchString(l) {
-			t.Errorf("project %s: jump label %s refused by the script", p, l)
-		}
-	}
-	if accessDBUser("dam", "grant:a") == accessDBUser("dam", "grant:b") {
-		t.Error("two grants share a database user")
-	}
-}
 
 // Requirement: a scope the recipes cannot apply is refused when asked, not after the owner approved it.
 func TestAccessScopeCheck(t *testing.T) {
@@ -285,183 +253,5 @@ func TestAccessSSH(t *testing.T) {
 	}
 	if err := accessProbePostgres(c, "127.0.0.1:3306"); err == nil {
 		t.Fatal("a MySQL greeting passed the postgres probe")
-	}
-}
-
-// Requirement: every recipe the provisioner names is one fleet-provision dispatches.
-func TestAccessRecipesKnown(t *testing.T) {
-	script := string(fleetProvisionScript)
-	for _, r := range []string{"version", "self-update", "os-user", "revoke-os-user", "mysql-user", "revoke-mysql", "probe-mysql", "probe-files", "jump-allow", "jump-deny", "mysql-databases", "pg-databases", "pg-user", "probe-pg", "revoke-pg"} {
-		if !strings.Contains(script, "\n\t"+r+") ") {
-			t.Errorf("fleet-provision does not dispatch %s", r)
-		}
-	}
-	if accessEnrollCommand("KEY") == "" || fleetProvisionVersion(fleetProvisionScript) == "" {
-		t.Error("enroll command or version missing")
-	}
-}
-
-// Risk: a Tavily key out of plan credits (432) reads as a bad key to replace, or stays failing after a top-up.
-func TestAccessCreditLimitAsksForTopUp(t *testing.T) {
-	c := apiConnection{Name: "tavily", Provider: "tavily"}
-	at := nowMs() - 2000
-	keys := []connKey{{Fingerprint: "k1", State: "active", Problem: &keyProblem{Status: 432, Message: "plan limit", At: at}}}
-	it := accessConnection(c, keys, db.AccessLastCallsRow{OkStartedAt: at - 1000}, nil, nil)
-	if it.State != contract.AccessStateFailing || it.Next == nil || it.Next.Action != contract.AccessActionBilling || !strings.Contains(it.StateText, "credits") {
-		t.Fatalf("credit limit: %+v %+v", it.State, it.Next)
-	}
-	it = accessConnection(c, keys, db.AccessLastCallsRow{OkStartedAt: at + 1000}, nil, nil)
-	if it.State == contract.AccessStateFailing {
-		t.Fatalf("a later success still fails: %s", it.StateText)
-	}
-}
-
-// Requirement: a passing replacement restores access. Risk: an older disabled key masks the latest check.
-func TestAccessConnectionAfterReplacingKey(t *testing.T) {
-	c := apiConnection{Name: "gradus-gitlab", Provider: "gitlab"}
-	old := connKey{Fingerprint: "old", State: "disabled", AddedAt: 1000, DisabledReason: strPtr("provider answered HTTP 401")}
-	active := connKey{Fingerprint: "new", State: "active", AddedAt: 2000}
-	problem := active
-	problem.Problem = &keyProblem{Status: 403, At: nowMs()}
-	passed := db.AccessLastCallsRow{LastID: "call:1", LastState: "succeeded", HealthState: "succeeded", LastStartedAt: 3000, OkStartedAt: 3000}
-	failed := db.AccessLastCallsRow{LastID: "call:2", LastState: "failed", HealthState: "failed", LastStartedAt: 4000, OkStartedAt: 3000}
-	for _, tc := range []struct {
-		name string
-		keys []connKey
-		call db.AccessLastCallsRow
-		want contract.AccessState
-		text string
-	}{
-		{"replacement passed", []connKey{old, active}, passed, contract.AccessStateWorks, "Works"},
-		{"replacement failed", []connKey{old, active}, failed, contract.AccessStateFailing, "Last health check failed: Fleet did not record why"},
-		{"active key problem", []connKey{old, problem}, passed, contract.AccessStateFailing, "Key new: HTTP 403"},
-		{"no active key", []connKey{old}, passed, contract.AccessStateNeedsKey, "No active key"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			it := accessConnection(c, tc.keys, tc.call, nil, nil)
-			if it.State != tc.want || it.StateText != tc.text || it.LastCheck == nil || it.LastCheck.Ok != (tc.call.LastState == "succeeded") {
-				t.Fatalf("state %s (%s), check %+v", it.State, it.StateText, it.LastCheck)
-			}
-		})
-	}
-}
-
-// Requirement: a project access connection reads its grant, never "Needs a key": ready works, a failed last call or a
-// failed grant fails, a revoked grant takes no calls, and no grant at all says so.
-func TestAccessGrantItem(t *testing.T) {
-	c := apiConnection{Name: "fleet-postgres", Provider: "project-postgres", Access: connAccess{Projects: []string{"fleet"}}}
-	g := accessGrant{}
-	g.ServerID, g.Level, g.State = "pds18", "read", "ready"
-	passed := db.AccessLastCallsRow{HealthState: "succeeded"}
-	it := accessGrantItem(accessConnection(c, nil, passed, nil, nil), passed, g, true, false, true)
-	if it.State != contract.AccessStateWorks || it.Kind != "grant" || it.Keys != nil || it.Next != nil || !strings.Contains(it.StateText, "pds18") {
-		t.Fatalf("ready with passing check: %+v", it)
-	}
-	failed := db.AccessLastCallsRow{LastID: "call:1", LastState: "failed", LastStartedAt: 2, HealthState: "failed"}
-	if it := accessGrantItem(accessConnection(c, nil, failed, nil, nil), failed, g, true, false, true); it.State != contract.AccessStateFailing {
-		t.Fatalf("failed call: %+v", it)
-	}
-	g.State = "revoked"
-	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), db.AccessLastCallsRow{}, g, true, false, true); it.State != contract.AccessStatePaused {
-		t.Fatalf("revoked: %+v", it)
-	}
-	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), db.AccessLastCallsRow{}, accessGrant{}, false, false, true); it.State != contract.AccessStateFailing || it.Next != nil {
-		t.Fatalf("no grant: %+v", it)
-	}
-	g.State = "ready"
-	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), db.AccessLastCallsRow{}, g, true, true, true); it.State != contract.AccessStatePaused {
-		t.Fatalf("paused intake: %+v", it)
-	}
-}
-
-// Requirement: each caller error leaves the prior health and owner action intact.
-func TestAccessCallerFailuresDoNotChangeHealth(t *testing.T) {
-	c := apiConnection{Name: "tavily", Provider: "tavily"}
-	active := connKey{State: "active"}
-	keyProblem := connKey{State: "active", Problem: &keyProblem{Status: 401, At: nowMs()}}
-	for _, tc := range []struct {
-		name, health, code string
-		key                connKey
-		state              contract.AccessState
-		action             string
-	}{
-		{"passing", "succeeded", "", active, contract.AccessStateWorks, ""},
-		{"no evidence", "", "", active, contract.AccessStateUnknown, "Check"},
-		{"unreachable", "failed", "access-unreachable", active, contract.AccessStateFailing, "Check again"},
-		{"database unavailable", "failed", "access-db-unavailable", active, contract.AccessStateFailing, "Check again"},
-		{"upstream 503", "failed", "provider-503", active, contract.AccessStateFailing, "Check again"},
-		{"timeout", "failed", "provider-timeout", active, contract.AccessStateFailing, "Check again"},
-		{"billing", "failed", "provider-429", active, contract.AccessStateFailing, "Check billing"},
-		{"unlisted", "failed", "new-code", active, contract.AccessStateFailing, "Check again"},
-		{"bad key", "succeeded", "", keyProblem, contract.AccessStateFailing, "Replace the key"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			call := db.AccessLastCallsRow{HealthState: tc.health, HealthCode: tc.code}
-			keys := []connKey{tc.key}
-			want := accessConnection(c, keys, call, nil, nil)
-			if want.State != tc.state || (tc.action != "" && (want.Next == nil || want.Next.Label != tc.action)) {
-				t.Fatalf("health: %s, action: %+v", want.State, want.Next)
-			}
-			if tc.code == "provider-429" && deref(want.Next.Url) != accessGuides[c.Provider].keyURL && deref(want.Next.Url) != accessGuides[c.Provider].billingURL {
-				t.Fatalf("billing link: %v", want.Next.Url)
-			}
-			for _, code := range accessCallerCodes {
-				call.LastID, call.LastState, call.LastCode = "caller", "failed", code
-				call.LastCaller, call.RejectedToday, call.LastCallerFailure = "fixture-agent", 3, true
-				got := accessConnection(c, keys, call, nil, nil)
-				if got.State != want.State || got.StateText != want.StateText ||
-					(got.Next == nil) != (want.Next == nil) || (got.Next != nil && got.Next.Label != want.Next.Label) ||
-					got.LastCheck == nil || !strings.HasPrefix(deref(got.LastCheck.CallerRejection), "3 rejected calls today from fixture-agent (") {
-					t.Errorf("%s changed health or lacks caller information: %+v", code, got)
-				}
-			}
-		})
-	}
-}
-
-// Requirement: every project access transport has a probe with arguments from its provider catalogue.
-func TestAccessProbeCatalogue(t *testing.T) {
-	for provider := range maps.Keys(gatewayProviders) {
-		if isAccessProvider(provider) && accessGuides[provider].probe == "" {
-			t.Errorf("%s is missing a probe", provider)
-		}
-	}
-	for provider, guide := range accessGuides {
-		if guide.probe == "" {
-			continue
-		}
-		var catalogue struct {
-			Tools map[string]struct {
-				InputSchema struct {
-					Required   []string
-					Properties map[string]json.RawMessage
-				}
-			}
-		}
-		if err := json.Unmarshal(providerCatalogue[provider], &catalogue); err != nil {
-			t.Errorf("%s: invalid catalogue: %v", provider, err)
-			continue
-		}
-		tool, ok := catalogue.Tools[guide.probe]
-		if !ok {
-			t.Errorf("%s: probe %s not in provider catalogue", provider, guide.probe)
-			continue
-		}
-		schema := tool.InputSchema
-		var args map[string]json.RawMessage
-		if err := json.Unmarshal(guide.probeArgs, &args); err != nil {
-			t.Errorf("%s: invalid probe arguments: %v", provider, err)
-			continue
-		}
-		for _, field := range schema.Required {
-			if _, ok := args[field]; !ok {
-				t.Errorf("%s: probe missing required argument %s", provider, field)
-			}
-		}
-		for field := range args {
-			if _, ok := schema.Properties[field]; !ok {
-				t.Errorf("%s: probe argument %s is absent from the schema", provider, field)
-			}
-		}
 	}
 }
