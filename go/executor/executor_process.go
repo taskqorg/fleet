@@ -550,6 +550,13 @@ func (e *executor) releaseLaunchWindow(execution, session string) error {
 	return nil
 }
 
+// runFinishJournaled: the run's start command has its terminal receipt in the journal.
+func (e *executor) runFinishJournaled(execution string) bool {
+	var n int
+	err := e.db.QueryRow("SELECT COUNT(*) FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind')='start' AND terminal=1", execution).Scan(&n)
+	return err == nil && n > 0
+}
+
 func (e *executor) release(execution string) error {
 	if err := cleanupMCPGroups(e.db, execution); err != nil {
 		return err

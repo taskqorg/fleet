@@ -125,6 +125,10 @@ func (e *executor) run(c M) error {
 				l.worker.scoped && stopWorkerScope(e.baseCtx(), l.worker.dir) == nil ||
 				!l.worker.scoped && workerStoppedOnDisk(l.worker.dir, l.commandID()) {
 				result = "accepted"
+			} else if !l.worker.scoped {
+				// The worker answers only after the kill, so a control timeout is not a failed stop: the stop stays
+				// open and the worker's exit settles it (finishWorkerStops, or unknown when the worker is gone).
+				return nil
 			} else {
 				l.cleanupUnknown = true
 			}
@@ -132,6 +136,9 @@ func (e *executor) run(c M) error {
 			return err
 		} else if err := e.releaseLaunchWindow(execution, session); err != nil {
 			return err
+		} else if e.runFinishJournaled(execution) {
+			// The run ended before this stop arrived: its journaled finish settles the stop, nothing is left to stop.
+			return e.finish(cmd, "stopped", "")
 		}
 		if err := e.receipt(cmd, result, ""); err != nil {
 			return err
