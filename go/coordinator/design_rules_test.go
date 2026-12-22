@@ -171,6 +171,130 @@ func TestDesignRules(t *testing.T) {
 			}
 		}
 	}
+	designCheckPGTestFiles(t, designSources(t, true))
+}
+
+// designPGSeeds: the test helpers that reach the test PostgreSQL (pg_fixture_test.go, lock_poll_concurrency_test.go).
+var designPGSeeds = []string{"openTestCoordinator", "cloneTestDB", "ensureTestPostgres"}
+
+// designPGListFile: the frozen list of test files that may reach the test PostgreSQL (S12). Only the owner changes it
+// (.github/CODEOWNERS); it only shrinks.
+const designPGListFile = "testdata/pg-test-files.txt"
+
+// designPGTestFiles: the test files that reach a seed, directly or through a function, method or package-level
+// variable declared in a test file of the package. A method is matched by its name on any receiver (x.name), so the
+// graph needs no type checking; the files are parsed, never run.
+func designPGTestFiles(files []designFile) []string {
+	type decl struct {
+		key  string // "name" for a function or variable, ".name" for a method
+		refs map[string]bool
+	}
+	refsOf := func(nodes ...ast.Node) map[string]bool {
+		refs := map[string]bool{}
+		var visit func(n ast.Node) bool
+		visit = func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.SelectorExpr:
+				refs["."+x.Sel.Name] = true
+				ast.Inspect(x.X, visit)
+				return false
+			case *ast.Ident:
+				refs[x.Name] = true
+			}
+			return true
+		}
+		for _, n := range nodes {
+			ast.Inspect(n, visit)
+		}
+		return refs
+	}
+	byFile := map[string][]decl{}
+	for _, f := range files {
+		for _, d := range f.ast.Decls {
+			switch x := d.(type) {
+			case *ast.FuncDecl:
+				key := x.Name.Name
+				if x.Recv != nil {
+					key = "." + key
+				}
+				nodes := []ast.Node{x.Type}
+				if x.Body != nil {
+					nodes = append(nodes, x.Body)
+				}
+				byFile[f.name] = append(byFile[f.name], decl{key, refsOf(nodes...)})
+			case *ast.GenDecl:
+				for _, s := range x.Specs {
+					if v, ok := s.(*ast.ValueSpec); ok {
+						nodes := []ast.Node{}
+						for _, e := range v.Values {
+							nodes = append(nodes, e)
+						}
+						refs := refsOf(nodes...)
+						for _, n := range v.Names {
+							byFile[f.name] = append(byFile[f.name], decl{n.Name, refs})
+						}
+					}
+				}
+			}
+		}
+	}
+	reach := map[string]bool{}
+	for _, s := range designPGSeeds {
+		reach[s] = true
+	}
+	reaches := func(d decl) bool {
+		for r := range d.refs {
+			if reach[r] {
+				return true
+			}
+		}
+		return false
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, ds := range byFile {
+			for _, d := range ds {
+				if !reach[d.key] && reaches(d) {
+					reach[d.key], changed = true, true
+				}
+			}
+		}
+	}
+	var out []string
+	for name, ds := range byFile {
+		if slices.ContainsFunc(ds, reaches) {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// S12: only the test files on designPGListFile reach the test PostgreSQL, and every listed file still does.
+func designCheckPGTestFiles(t *testing.T, files []designFile) {
+	t.Helper()
+	src, err := os.ReadFile(designPGListFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, l := range strings.Split(string(src), "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+			listed[l] = true
+		}
+	}
+	found := map[string]bool{}
+	for _, name := range designPGTestFiles(files) {
+		found[name] = true
+		if !listed[name] {
+			t.Errorf("%s reaches the test PostgreSQL (%s) but is not on %s: a test reaches PostgreSQL only when its assertion is about the database itself (DESIGN_RULES.md S12); make it pure logic", name, strings.Join(designPGSeeds, ", "), designPGListFile)
+		}
+	}
+	for name := range listed {
+		if !found[name] {
+			t.Errorf("%s no longer reaches the test PostgreSQL: remove it from %s (the list only shrinks)", name, designPGListFile)
+		}
+	}
 }
 
 // The S5/S6 checks of the work kit and its queues (DESIGN_RULES.md). designKitAreas: the file-name prefixes of the

@@ -1,0 +1,57 @@
+# The test files of go/coordinator that may reach the test PostgreSQL (DESIGN_RULES.md S12, TestDesignRules): they call
+# openTestCoordinator, cloneTestDB or ensureTestPostgres, directly or through a helper declared in a test file of the
+# package. Frozen on 2026-12-22 (T-FLT-1241 item 5). The list only shrinks: a file that stops reaching PostgreSQL leaves
+# it, and no file is added. Only the owner changes this file (.github/CODEOWNERS).
+acceptance_intent_fence_scratch_test.go
+agent_active_test.go
+agent_gaps_test.go
+artifact_commit_global_test.go
+artifact_parts_global_test.go
+artifact_verified_global_test.go
+background_pass_test.go
+coordinator_latency_test.go
+db_explain_test.go
+db_pool_test.go
+delivery_ci_lock_test.go
+delivery_closed_reopen_lock_test.go
+delivery_receipt_source_test.go
+delivery_watchdog_lock_test.go
+design_capture_lock_test.go
+dispatch_a01_test.go
+dispatch_isolation_test.go
+execution_age_test.go
+execution_turns_test.go
+external_handoff_storage_test.go
+host_poll_account_test.go
+host_receipts_test.go
+hostfault_test.go
+inbox_read_budget_test.go
+inbox_reads_test.go
+library_view_test.go
+live_data_test.go
+lock_poll_concurrency_test.go
+migration_installation_balance_test.go
+migration_unpurge_dam_test.go
+migrations_pg_test.go
+p2334_race_independent_test.go
+p2346_late_attach_race_test.go
+pg_fixture_test.go
+publishing_results_scale_test.go
+question_subject_live_test.go
+review_results_lock_test.go
+schema_files_test.go
+session_start_replay_lock_test.go
+session_summary_test.go
+sqlc_schema_test.go
+state_limits_test.go
+store_lock_queue_test.go
+task_dependency_test.go
+task_lifecycle_test.go
+task_retry_test.go
+task_run_budget_audit_noop_test.go
+task_run_budget_test.go
+task_stalls_test.go
+task_turns_after_nullable_test.go
+telegram_rls_test.go
+trigger_task_state_test.go
+work_kit_lock_contention_test.go
