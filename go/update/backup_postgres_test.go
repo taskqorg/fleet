@@ -51,6 +51,11 @@ printf 'bytes=4 tables=3 schema_migration_rows=1 task_rows=2 execution_rows=3\n'
 	if got := recentVerifiedDump(dir, "", time.Now().Add(time.Second)); got != "daily/fleet-20261210.dump" {
 		t.Fatalf("the install path rejected the nightly proof: %q", got)
 	}
+	// The timer repeats the proof that the dump started: nothing is restored again.
+	if out, err := run("none"); err != nil || !strings.Contains(string(out), "already_verified") {
+		t.Fatalf("a proved dump was restored again: %v\n%s", err, out)
+	}
+	write("daily/fleet-20261210.dump", "good") // another file under the same name needs its own proof
 	if out, err := run("20261209"); err == nil || exists(filepath.Join(dir, "daily/fleet-20261210.dump.verified")) {
 		t.Fatalf("a failed repeat left its previous verification active: %v %s", err, out)
 	}
