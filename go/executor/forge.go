@@ -1664,13 +1664,17 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 		return forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
 	}
 	pr.MergeQueued = queue
+	if queue {
+		return nil
+	}
 	var answer gitlabMRView
-	if !queue && parseErr == nil && json.NewDecoder(reply.Body).Decode(&answer) == nil && answer.IID == pr.Number {
-		// GitLab merges at once when the pipeline has passed. It also answers 200 when it could not set auto-merge.
-		pr.State = gitlabMRState(answer.State)
-		if pr.State != "MERGED" && !answer.MergeWhenPipelineSucceeds {
-			return errors.New("project-delivery-unconfirmed: GitLab neither merged nor set auto-merge. Inspect exact-head status before retry")
-		}
+	if parseErr != nil || json.NewDecoder(reply.Body).Decode(&answer) != nil || answer.IID != pr.Number {
+		return errors.New("project-delivery-unconfirmed: GitLab's answer to the merge request is unreadable. Inspect exact-head status before retry")
+	}
+	// GitLab merges at once when the pipeline has passed. It also answers 200 when it could not set auto-merge.
+	pr.State = gitlabMRState(answer.State)
+	if pr.State != "MERGED" && !answer.MergeWhenPipelineSucceeds {
+		return errors.New("project-delivery-unconfirmed: GitLab neither merged nor set auto-merge. Inspect exact-head status before retry")
 	}
 	return nil
 }
@@ -2521,10 +2525,13 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			"headSha": pr.HeadRefOid, "note": "Read status to establish the resulting state; required checks and independent review still apply.",
 		}
 		if declared {
-			out["state"], out["mergeQueuePolicy"] = pr.State, "none"
-			if pr.State == "MERGED" {
-				out["note"] = "GitHub confirmed the expected head merged. Read status to verify the resulting state."
-			}
+			out["mergeQueuePolicy"] = "none"
+		}
+		if declared || pr.State == "MERGED" {
+			out["state"] = pr.State
+		}
+		if pr.State == "MERGED" {
+			out["note"] = "The forge confirmed the expected head merged. Read status to verify the resulting state."
 		}
 		if pr.MergeQueued {
 			out["mergeQueued"] = true
