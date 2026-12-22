@@ -133,8 +133,8 @@ jobs:
     needs: reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    # The go test package timeout in scripts/check.sh (twice the budget, under 3 minutes at 84 s) plus about 5 minutes for
-    # the setup: a stalled test fails by its package timeout with a goroutine dump before this limit.
+    # The compile of the test binaries (about 1 minute cold), the package timeout in scripts/check.sh (four times the 45 s
+    # budget, 3 minutes) and the setup: a stalled test fails by its package timeout with a goroutine dump before this limit.
     timeout-minutes: 8
     permissions:
       contents: read
@@ -144,7 +144,7 @@ jobs:
         env:
           EVIDENCE: ${{ needs.reuse.outputs.evidence }}
         run: echo "Reused passing PR checks from $EVIDENCE" | tee -a "$GITHUB_STEP_SUMMARY"
-      # Two commits: design rule S12 compares the PostgreSQL test list with HEAD^1 (go/coordinator/design_rules_test.go).
+      # Two commits: design rule S12 compares tests/limits.txt with HEAD^1 (go/coordinator/design_rules_test.go).
       - uses: actions/checkout@v4
         if: needs.reuse.outputs.evidence == ''
         with:

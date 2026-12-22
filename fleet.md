@@ -298,9 +298,9 @@ For behavior changes, the task names the check (`Landing: wait — live check: <
 
 This rule binds whoever asks for a test: the task brief, the review, the master and the worker. It overrides specq testing.
 
-- A requested test is a design rule, pure logic or a smoke step, and it fits the 60 s `go test` budget ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
-- A full-app or PostgreSQL test (`openTestCoordinator`, `cloneTestDB`, `ensureTestPostgres`) is allowed only in a file on [the list](go/coordinator/testdata/pg-test-files.txt) of design rule [S12](go/coordinator/DESIGN_RULES.md).
-- The list only shrinks. An entry is added only on the owner's answer to a Fleet question; CI compares the list with the base, the reviewer checks the answer.
+- A requested test is a design rule, pure logic or a smoke step, and it fits the 45 s budget for running the Go tests (owner decision; compiling them is not counted) ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
+- The number of tests has a limit per kind in [tests/limits.txt](tests/limits.txt): Go tests, test files that reach the test PostgreSQL (`openTestCoordinator`, `cloneTestDB`, `ensureTestPostgres`), and UI and smoke tests. Design rule [S12](go/coordinator/DESIGN_RULES.md) fails when a count is above its number, and in a pull request also when it is below.
+- A change that removes tests lowers the number in the same change. A new test replaces an old one; a number goes up only on the owner's answer to a new Fleet question, named on its line. CI compares the numbers with the base, the reviewer checks the answer.
 - Proof of a fix lives in the PR, as the same check run on base and on head, not in the permanent suite.
 - There is no test for a fixed bug.
 - A worker adds a test only when the task or the review asks for one within this rule. A test that fails and then passes on the same head is deleted in the next change.

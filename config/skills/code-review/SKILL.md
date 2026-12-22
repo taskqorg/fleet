@@ -71,7 +71,7 @@ Check these three sources within the task scope. Classify findings and determine
 2. The repository instructions: `AGENTS.md`, `fleet.md`, and the specq pages they cite at the pinned commit.
 3. Current open blocking findings from the latest review report, with their numbers and clauses.
 
-Growing the PostgreSQL test list or weakening design rule S12 without the owner's answer is a blocking `code` finding ([the test rule](../../../fleet.md#tests)).
+Raising a number in `tests/limits.txt` or weakening design rule S12 without the owner's answer is a blocking `code` finding ([the test rule](../../../fleet.md#tests)).
 
 Before publishing a change or handing it to review:
 
