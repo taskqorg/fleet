@@ -232,13 +232,16 @@ func otherDiskBytes(d contract.HostDisk) *float64 {
 
 // diskSpan writes the host.disk check span: every reading as fleet.disk.<name> plus the largest sessions by project
 // are left to the coordinator, which knows each session's project.
-func diskSpan(d contract.HostDisk) {
+func diskSpan(d contract.HostDisk, accountGoCache map[string]float64) {
 	_, s := obs.Start(context.Background(), "host.disk", obs.KindCheck)
 	b, _ := json.Marshal(d)
 	var m map[string]float64
 	json.Unmarshal(b, &m)
 	for k, v := range m {
 		s.Set("fleet.disk."+snake(k), strconv.FormatFloat(v, 'f', 0, 64))
+	}
+	for owner, v := range accountGoCache { // by owner: the account whose cache grows
+		s.Set("fleet.disk.account_go_cache."+owner, strconv.FormatFloat(v, 'f', 0, 64))
 	}
 	s.End(nil)
 }
@@ -263,7 +266,13 @@ func (e *executor) inventoryPass(roots []string, tmpOwned bool, diagnostic *inve
 	startedAt := nowMs()
 	entries, disk := takeInventory(roots, diagnostic)
 	measureData(&disk, e.root, tmpOwned)
-	diskSpan(disk)
+	owners := e.accountGoCacheReading(accountHomes())
+	var accountTotal float64
+	for _, v := range owners {
+		accountTotal += v
+	}
+	disk.AccountGoCache = &accountTotal
+	diskSpan(disk, owners)
 	if e.url == "" {
 		return cleanupLedger{}
 	}

@@ -2054,6 +2054,7 @@ func (v *HostDiagnosis) Validate() error {
 
 // HostDisk: bytes Fleet keeps on the host (docs/designs/fleet-host-cleanup.md#12-disk-readings)
 type HostDisk struct {
+	AccountGoCache                           *float64 `json:"accountGoCache,omitempty"`
 	Candidates                               *float64 `json:"candidates,omitempty"`
 	Free                                     *float64 `json:"free,omitempty"`
 	Harnesses                                *float64 `json:"harnesses,omitempty"`

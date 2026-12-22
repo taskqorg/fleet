@@ -634,7 +634,7 @@ func TestCodexGoCacheLaunch(t *testing.T) {
 	cache := filepath.Join(dir, "go-cache", hex.EncodeToString(sum[:]))
 	cmd := newCmd("/bin/echo", dir)
 	readOnly := M{"readOnly": true}
-	if _, err := codexLaunchProfile(cmd, dir, project, readOnly, nil); err != nil || len(cmd.Env) != 0 {
+	if _, err := goCacheLaunchProfile(cmd, dir, project, readOnly, nil); err != nil || len(cmd.Env) != 0 {
 		t.Fatalf("read-only launch changed the environment: %v, %v", cmd.Env, err)
 	}
 	if _, err := os.Lstat(cache); !errors.Is(err, os.ErrNotExist) {
@@ -647,7 +647,7 @@ func TestCodexGoCacheLaunch(t *testing.T) {
 			gitRoots = []any{filepath.Join(dir, "project.git")}
 		}
 		input := M{"gitNetwork": gitNetwork}
-		profile, err := codexLaunchProfile(cmd, dir, project, input, gitRoots)
+		profile, err := goCacheLaunchProfile(cmd, dir, project, input, gitRoots)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -670,11 +670,11 @@ func TestCodexGoCacheLaunch(t *testing.T) {
 		eq(t, jAt(s.turnRequest(), "params", "sandboxPolicy"), enc(policy))
 	}
 	second := newCmd("/bin/echo", t.TempDir())
-	own, err := codexLaunchProfile(second, dir, project, M{}, nil)
+	own, err := goCacheLaunchProfile(second, dir, project, M{}, nil)
 	if err != nil || !slices.Contains(jArr(own, "writableRoots"), any(cache)) {
 		t.Fatalf("another session of the same project did not reuse the cache: %v", err)
 	}
-	other, err := codexLaunchProfile(second, dir, "other-project", M{}, nil)
+	other, err := goCacheLaunchProfile(second, dir, "other-project", M{}, nil)
 	if err != nil || slices.Contains(jArr(other, "writableRoots"), any(cache)) {
 		t.Fatalf("another project reused the first project's cache: %v", err)
 	}
@@ -685,8 +685,47 @@ func TestCodexGoCacheLaunch(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), cache); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := codexLaunchProfile(newCmd("/bin/echo", dir), dir, project, M{}, nil); err == nil {
+	if _, err := goCacheLaunchProfile(newCmd("/bin/echo", dir), dir, project, M{}, nil); err == nil {
 		t.Fatal("accepted a cache symlink as a writable root")
+	}
+}
+
+// Requirement: T-FLT-1232 Claude, Codex and antigravity runs keep every tool cache in the project cache root, and
+// Claude's own tools may write there.
+// Risk: a tool falls back to $HOME/.cache in the account home (121 GB of go-build on Windows, 2026-12-21).
+func TestProjectCacheLaunchEveryHarness(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("p"))
+	cache := filepath.Join(dir, "go-cache", hex.EncodeToString(sum[:]))
+	want := map[string]string{
+		"GOCACHE": "build", "GOMODCACHE": "modules", "GOPATH": "path", "XDG_CACHE_HOME": "xdg", "npm_config_cache": "npm",
+		"PNPM_STORE_DIR": "pnpm-store", "npm_config_store_dir": "pnpm-store", "pnpm_config_store_dir": "pnpm-store",
+		"PLAYWRIGHT_BROWSERS_PATH": "playwright",
+	}
+	for _, harness := range []string{"claude", "codex", "antigravity"} {
+		cmd := newCmd("/bin/echo", dir)
+		profile, err := harnessCacheProfile(cmd, &workerSpec{Harness: harness, DataDir: dir, ProjectID: "p", Profile: M{"model": "m"}})
+		if err != nil {
+			t.Fatal(harness, err)
+		}
+		for name, sub := range want {
+			if !slices.Contains(cmd.Env, name+"="+filepath.Join(cache, sub)) {
+				t.Errorf("%s: %s not under the project cache root: %v", harness, name, cmd.Env)
+			}
+		}
+		if roots := jArr(profile, "writableRoots"); len(roots) == 0 || roots[0] != any(cache) {
+			t.Errorf("%s: cache root not the first writable root: %v", harness, roots)
+		}
+		added := slices.Index(cmd.Args, "--add-dir") >= 0 && cmd.Args[slices.Index(cmd.Args, "--add-dir")+1] == cache
+		if added != (harness == "claude") {
+			t.Errorf("%s: --add-dir of the cache root = %v: %v", harness, added, cmd.Args)
+		}
+	}
+	if len(want) != len(projectCacheEnv) {
+		t.Fatalf("projectCacheEnv has %d variables, the test %d", len(projectCacheEnv), len(want))
 	}
 }
 

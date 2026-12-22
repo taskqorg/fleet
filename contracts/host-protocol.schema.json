@@ -795,6 +795,7 @@
         "sessionGoCacheCount": { "type": "integer", "minimum": 0 },
         "sessionsWithoutWorktreeOlderThanTwoHours": { "type": "integer", "minimum": 0 },
         "projectGoCache": { "type": "number", "minimum": 0 },
+        "accountGoCache": { "type": "number", "minimum": 0 },
         "sessionsLogs": { "type": "number", "minimum": 0 },
         "sessionsWorktreeFiles": { "type": "number", "minimum": 0 },
         "sessionsEgm": { "type": "number", "minimum": 0 },

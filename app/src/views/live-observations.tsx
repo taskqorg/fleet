@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
-import { currentLiveDisk } from '../live-history.ts';
+import { currentLiveDisk, liveIntake } from '../live-history.ts';
 import type { HostRow, LiveHostBucket, LiveHostHistoryReply } from '../../../contracts/generated/ops.ts';
 import {
   Button, HarnessMark, LiveHistoryPlot, bytes, clock, harnesses, type Harness,
@@ -28,24 +28,12 @@ export function historyInterval(history: LiveHostHistoryReply | null, index?: nu
   return `${clock(from).slice(0, 5)}–${clock(from + history.bucketMs).slice(0, 5)}`;
 }
 
-function intake(host: HostRow | undefined, online: boolean) {
-  if (!host || !host.lastSeenAt) return { text: 'No data', tone: 'neutral' };
-  if (!online) return { text: 'Offline', tone: 'danger' };
-  if (host.pollError) return { text: 'Polls failing', tone: 'danger' };
-  if (host.problems.some(p => p.kind === 'updating')) return { text: 'Updating', tone: 'attention' };
-  if (!host.intake || !host.executes) return { text: 'Intake unavailable', tone: 'neutral' };
-  if (host.intake === 'out') return { text: 'Paused', tone: 'attention' };
-  if (host.intake === 'spare') return { text: 'Reserve', tone: 'neutral' };
-  if (host.slotLimit == null) return { text: 'Capacity unavailable', tone: 'neutral' };
-  if (host.running >= host.slotLimit) return { text: 'Full', tone: 'attention' };
-  if (host.concurrencyCap != null) return { text: `Limit ${host.concurrencyCap}`, tone: 'neutral' };
-  return { text: host.running === 0 ? 'Available' : 'Accepting', tone: 'success' };
-}
 
 export function LiveIntake(p: {
   hosts: readonly HostRow[] | undefined;
   history: LiveHostHistoryReply | null;
   fresh: (host: HostRow) => boolean;
+  now: number;
   stale: boolean;
   historyStale: boolean;
   passive: boolean;
@@ -56,7 +44,7 @@ export function LiveIntake(p: {
     <For each={[...hostNames]}>{([id, name]) => {
       const host = () => p.hosts?.find(h => h.id === id);
       const online = () => !!host() && !p.stale && p.fresh(host()!);
-      const state = () => p.stale ? {text: 'Status unconfirmed', tone: 'neutral'} : intake(host(), online());
+      const state = () => p.stale ? {text: 'Status unconfirmed', tone: 'neutral'} : liveIntake(host(), online(), p.now);
       const runs = () => p.history?.hosts.find(h => h.hostId === id)?.buckets;
       const count = (index?: number) => index == null ? runs()?.reduce((total, b) => total + b.starts, 0) : runs()?.[index]?.starts;
       const describe = (index?: number) => {

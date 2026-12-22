@@ -768,7 +768,16 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		}
 	}
 	if codeMode != "" {
-		auth := codeAuthorityFor(name, cfg, work, codeReadRoots, gitRoots, sp.GitNetwork != nil && *sp.GitNetwork, sp.ReadOnly != nil && *sp.ReadOnly, e.root)
+		readOnly := sp.ReadOnly != nil && *sp.ReadOnly
+		writable := gitRoots
+		if name == "codex" && !readOnly { // Code Mode's sandboxed sh writes the project cache, as Codex's own sandbox does
+			cache, err := projectCacheRoot(e.root, str0(sp.ProjectId))
+			if err != nil {
+				return fail(1, "project cache: "+err.Error())
+			}
+			writable = append([]any{cache}, gitRoots...)
+		}
+		auth := codeAuthorityFor(name, cfg, work, codeReadRoots, writable, sp.GitNetwork != nil && *sp.GitNetwork, readOnly, e.root)
 		auth.env = M{"FLEET_INPUT_DIR": inputDir, "FLEET_OUTPUT_DIR": outputDir}
 		if bunDir != "" && auth.shell != nil {
 			auth.shell["toolDir"] = bunDir
@@ -913,33 +922,64 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	return e.receiptWithSpawn(c, "started", native, l.nativeSpawn)
 }
 
-// codexLaunchProfile gives writable Codex turns the host project cache.
-func codexLaunchProfile(cmd *exec.Cmd, root, project string, p M, gitRoots []any) (M, error) {
-	if jIsTrue(p, "readOnly") {
-		return p, nil
+// projectCacheEnv: the tool caches every writable harness turn keeps in its project cache root, by variable and
+// folder. HOME stays the account home (it holds the agent's login), so a tool that falls back to $HOME/.cache would
+// fill it (121 GB of go-build on 2026-12-21, T-FLT-1232). pnpm reads its store from npm_config_store_dir (pnpm 9) and
+// pnpm_config_store_dir (pnpm 10); PNPM_STORE_DIR names the same folder for scripts.
+var projectCacheEnv = [][2]string{
+	{"GOCACHE", "build"}, {"GOMODCACHE", "modules"}, {"GOPATH", "path"}, // go install and tools that read GOPATH, not $HOME/go
+	{"XDG_CACHE_HOME", "xdg"}, {"npm_config_cache", "npm"},
+	{"PNPM_STORE_DIR", "pnpm-store"}, {"npm_config_store_dir", "pnpm-store"}, {"pnpm_config_store_dir", "pnpm-store"},
+	{"PLAYWRIGHT_BROWSERS_PATH", "playwright"},
+}
+
+// projectCacheVars: the names of projectCacheEnv, for the environments that pass them on (MCP children, Code Mode sh).
+func projectCacheVars() []string {
+	out := make([]string, 0, len(projectCacheEnv))
+	for _, kv := range projectCacheEnv {
+		out = append(out, kv[0])
 	}
+	return out
+}
+
+// projectCacheRoot makes <root>/go-cache/<sha256(project)>, the host cache root of one project, and checks that it and
+// its parent are real private folders of the executor user.
+func projectCacheRoot(root, project string) (string, error) {
 	root, err := canon(root)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	parent := filepath.Join(root, "go-cache")
 	sum := sha256.Sum256([]byte(project))
 	cache := filepath.Join(parent, hex.EncodeToString(sum[:]))
 	for _, path := range []string{parent, cache} {
 		if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, err
+			return "", err
 		}
 		st, err := os.Lstat(path)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		if !st.IsDir() || st.Mode().Perm() != 0o700 || owner(st) != os.Geteuid() {
-			return nil, errors.New("Go cache must be a real private directory owned by the executor user")
+			return "", errors.New("Go cache must be a real private directory owned by the executor user")
 		}
 	}
-	setEnv(cmd, "GOCACHE", filepath.Join(cache, "build"))
-	setEnv(cmd, "GOMODCACHE", filepath.Join(cache, "modules"))
-	setEnv(cmd, "GOPATH", filepath.Join(cache, "path")) // go install and tools that read GOPATH, not $HOME/go
+	return cache, nil
+}
+
+// goCacheLaunchProfile gives writable turns of every harness (Codex, Claude, ACP) the host project cache root: each
+// projectCacheEnv variable points into it, and it is the first writable root (Codex's sandbox; Claude's --add-dir).
+func goCacheLaunchProfile(cmd *exec.Cmd, root, project string, p M, gitRoots []any) (M, error) {
+	if jIsTrue(p, "readOnly") {
+		return p, nil
+	}
+	cache, err := projectCacheRoot(root, project)
+	if err != nil {
+		return nil, err
+	}
+	for _, kv := range projectCacheEnv {
+		setEnv(cmd, kv[0], filepath.Join(cache, kv[1]))
+	}
 	for _, r := range jStrings(gitRoots) {
 		for _, ip := range installPaths() {
 			if under(r, ip) || under(ip, r) {
@@ -948,8 +988,20 @@ func codexLaunchProfile(cmd *exec.Cmd, root, project string, p M, gitRoots []any
 		}
 	}
 	profile := maps.Clone(p)
+	if profile == nil {
+		profile = M{}
+	}
 	profile["writableRoots"] = append([]any{cache}, gitRoots...)
 	return profile, nil
+}
+
+// claudeWritableRoots lets Claude's own Write and Edit reach the writable roots (the project cache root) beside the
+// worktree: under --permission-mode dontAsk a path outside the working directory and --add-dir is refused. Its Bash
+// already writes there (the shell guard refuses only the private folders and the install paths).
+func claudeWritableRoots(cmd *exec.Cmd, p M) {
+	for _, r := range jStrings(p["writableRoots"]) {
+		cmd.Args = append(cmd.Args, "--add-dir", r)
+	}
 }
 
 // observeHarness: harness version and model-visible built-in tools, cached per executable and argument set.

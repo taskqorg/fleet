@@ -143,3 +143,46 @@ func TestHostSaturationNamesSwapAndTopConsumers(t *testing.T) {
 		t.Fatalf("text = %q, want %q", *findings[0].Text, want)
 	}
 }
+
+// Requirement: T-FLT-1232 disk telemetry reports the legacy account Go cache by owner (review F2).
+// Risk: two accounts' caches show only as one total, so the growing one is not named before placement refuses the host.
+func TestTelemetryDiskReportsAccountCacheByOwner(t *testing.T) {
+	ch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.Contains(string(query), "fleet.disk.account_go_cache."):
+			fmt.Fprintln(w, `{"HostID":"windows","Day":"2026-12-21","Key":"fleet.disk.account_go_cache.claude","Value":80000000000}`)
+			fmt.Fprintln(w, `{"HostID":"windows","Day":"2026-12-21","Key":"fleet.disk.account_go_cache.agy","Value":40000000000}`)
+			fmt.Fprintln(w, `{"HostID":"mac","Day":"2026-12-21","Key":"fleet.disk.account_go_cache.claude","Value":null}`)
+		case strings.Contains(string(query), "AS Values"):
+			n := strings.Count(string(query), "toFloat64OrNull")
+			values := make([]any, n)
+			values[diskColumn(string(query), "account_go_cache")] = 120000000000.0
+			b, _ := json.Marshal(map[string]any{"HostID": "windows", "Day": "2026-12-21", "Values": values})
+			fmt.Fprintln(w, string(b))
+		}
+	}))
+	t.Cleanup(ch.Close)
+	oldStore := spanStore
+	spanStore = &obs.ClickHouse{URL: ch.URL}
+	t.Cleanup(func() { spanStore = oldStore })
+	got, err := telemetryDisk(&Request{person: &Person{Owner: true}}, &contract.TelemetryDiskRequest{})
+	if err != nil || len(got.Points) != 1 {
+		t.Fatalf("telemetry_disk = %+v, %v", got, err)
+	}
+	v := got.Points[0].Values
+	if v["account_go_cache"] != 120e9 || v["account_go_cache.claude"] != 80e9 || v["account_go_cache.agy"] != 40e9 {
+		t.Fatalf("values = %v", v)
+	}
+}
+
+// diskColumn: the position of the max(...) column of a disk key in the telemetry_disk column list.
+func diskColumn(query, key string) int {
+	cols := strings.Split(query[strings.Index(query, "[")+1:strings.Index(query, "] AS Values")], ", ")
+	for i, c := range cols {
+		if strings.Contains(c, "'fleet.disk."+key+"'") {
+			return i
+		}
+	}
+	return -1
+}

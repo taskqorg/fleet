@@ -379,6 +379,15 @@ func (w *workerLogWriter) emit(rec workerRecord) error {
 	return w.f.Sync()
 }
 
+// harnessCacheProfile: the launch profile of a harness turn of any kind with the project cache root (T-FLT-1232).
+func harnessCacheProfile(cmd *exec.Cmd, spec *workerSpec) (M, error) {
+	pp, err := goCacheLaunchProfile(cmd, spec.DataDir, spec.ProjectID, spec.Profile, spec.GitRoots)
+	if err == nil && spec.Harness == "claude" {
+		claudeWritableRoots(cmd, pp)
+	}
+	return pp, err
+}
+
 func runWorker(args []string) error {
 	if len(args) != 1 && (len(args) != 2 || args[1] != "browser-authority" && args[1] != "capture-authority") {
 		return errors.New("run-worker requires worker directory")
@@ -565,13 +574,10 @@ func runWorker(args []string) error {
 			return err
 		}
 		h.WireMCP(cmd, spec.Profile, servers, spec.Extra)
-		pp := spec.Profile
-		if spec.Harness == "codex" {
-			pp, err = codexLaunchProfile(cmd, spec.DataDir, spec.ProjectID, spec.Profile, spec.GitRoots)
-			if err != nil {
-				sendReply(workerStartReply{Ok: false, FailReason: "Codex Go cache: " + err.Error()})
-				return err
-			}
+		pp, err := harnessCacheProfile(cmd, &spec)
+		if err != nil {
+			sendReply(workerStartReply{Ok: false, FailReason: "Go cache: " + err.Error()})
+			return err
 		}
 		cmd, sess = h.Protocol(cmd, spec.Root, spec.Native, pp, servers)
 		if cs, ok := sess.(*codexSession); ok {
