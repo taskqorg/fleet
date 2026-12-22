@@ -41,8 +41,7 @@ go_test() {
 go_test_shards() (
   local out=$1 pkg=$2 n=$3 bin=$1/$2.test i pids=() failed=0
   local t=$SECONDS
-  (cd go && go test -c -o "$bin" "./$pkg") || exit 1
-  echo "check: $pkg test binary built ($((SECONDS - t)) s)"
+  [ -x "$bin" ] || { echo "check: $bin was not built (go_test_build)"; exit 1; }
   cd "go/$pkg"
   "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' > "$out/$pkg.list"
   # Balanced by the measured seconds in scripts/go-test-durations.json (refresh it from the durations.json of a main run's
@@ -59,17 +58,32 @@ go_test_shards() (
   echo "check: $pkg shards done ($((SECONDS - t)) s)"
   exit "$failed"
 )
+# The test binaries of the sharded packages compile alongside vet and the binary builds: fleet/coordinator alone took 30 s
+# to compile on CI (2026-12-22), longer than its shards, and the compile of one package leaves most of the 4 vCPU idle.
+go_test_build() {
+  local out=$1 t=$SECONDS
+  (cd go && go test -c -o "$out/" ./coordinator ./executor) || return 1
+  echo "check: coordinator and executor test binaries built ($((SECONDS - t)) s, alongside vet and the binary builds)"
+}
 go_checks() {
   # Generated code is committed (go/contract): regenerating must not change the tree (local edits may be in it).
   local tree; tree() { { git status --porcelain -- go contracts; git diff -- go contracts; } | git hash-object --stdin; }
   local before; before=$(tree)
   step bash -c 'cd go && go generate ./...'
   [ "$(tree)" = "$before" ] || { echo "check: go generate changed the tree"; git status --porcelain -- go contracts; exit 1; }
+  local out=${FLEET_GO_TEST_OUT:-} t failed=0 wall build
+  [ -n "$out" ] || out=$(mktemp -d)
+  mkdir -p "$out" && out=$(cd "$out" && pwd) && rm -f "$out"/*.json "$out"/*.regex "$out"/*.list "$out"/*.test
+  go_test_build "$out" > "$out/build.log" 2>&1 &
+  build=$!
   step bash -c 'cd go && go vet ./... && GOOS=windows GOARCH=amd64 go vet ./coordinator'
   step bash -c 'cd go && for c in coordinator executor gateway update watch; do CGO_ENABLED=0 go build -mod=readonly -o bin/fleet-$c ./$c || exit 1; done'
-  local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall
-  [ -n "$out" ] || out=$(mktemp -d)
-  mkdir -p "$out" && out=$(cd "$out" && pwd) && rm -f "$out"/*.json "$out"/*.regex "$out"/*.list
+  # The go test step counts from here, a wait for the test binaries included.
+  t=$SECONDS
+  wait "$build" || failed=1
+  cat "$out/build.log"
+  [ "$failed" = 0 ] || { echo "check: the coordinator or executor test binary did not build"; exit 1; }
+  echo "check: test binaries ready ($((SECONDS - t)) s into go test)"
   go_test "$out" || failed=1
   wall=$((SECONDS - t))
   echo "check: go test ($wall s, budget $budget s)"
