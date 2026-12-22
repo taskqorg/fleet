@@ -124,39 +124,46 @@ func TestDesignRules(t *testing.T) {
 			}
 		}
 	}
-	designCheckPGTestFiles(t, designSources(t, true))
+	designCheckTestLimits(t, designSources(t, true))
 }
 
 // designPGSeeds: the test helpers that reach the test PostgreSQL (pg_fixture_test.go, lock_poll_concurrency_test.go).
 var designPGSeeds = []string{"openTestCoordinator", "cloneTestDB", "ensureTestPostgres"}
 
-// designPGListFile: the list of test files that may reach the test PostgreSQL (S12). How it changes: fleet.md#tests.
-const designPGListFile = "testdata/pg-test-files.txt"
+// designLimitsFile: the most tests CI accepts, one number per kind (fleet.md#tests, DESIGN_RULES.md S12).
+const designLimitsFile = "../../tests/limits.txt"
 
-// designPGListLine: a list entry, a test file name and, on an added one, the Fleet question the owner answered.
-var designPGListLine = regexp.MustCompile(`^(\S+_test\.go)(?:\s+#\s+(Q-FLT-\d+))?$`)
+// designLimitLine: an entry, a kind and its number and, on a number above the base, the Fleet question the owner answered.
+var designLimitLine = regexp.MustCompile(`^([a-z-]+)\s+(\d+)(?:\s+#\s+(Q-FLT-\d+))?$`)
 
-// designPGList: file name -> question code ("" without one), and the lines that are not an entry.
-func designPGList(src string) (map[string]string, []string) {
-	listed, bad := map[string]string{}, []string{}
+type designLimit struct {
+	n        int
+	question string
+}
+
+// designLimits: kind -> limit, and the lines that are not an entry.
+func designLimits(src string) (map[string]designLimit, []string) {
+	limits, bad := map[string]designLimit{}, []string{}
 	for _, l := range strings.Split(src, "\n") {
 		if l = strings.TrimSpace(l); l == "" || strings.HasPrefix(l, "#") {
 			continue
 		}
-		if m := designPGListLine.FindStringSubmatch(l); m != nil {
-			listed[m[1]] = m[2]
-		} else {
+		m := designLimitLine.FindStringSubmatch(l)
+		if m == nil {
 			bad = append(bad, l)
+			continue
 		}
+		n, _ := strconv.Atoi(m[2])
+		limits[m[1]] = designLimit{n, m[3]}
 	}
-	return listed, bad
+	return limits, bad
 }
 
-// designPGListBase: the list on the base of this change. On GitHub Actions the base is the first parent of the checked
-// out commit: main in a pull request's merge commit, the entry before it in the merge queue, the previous main on a push
-// (the go job fetches two commits); an unreadable base fails the check. Elsewhere it is the merge base with origin/main,
-// and "" with the reason when there is none: only the comparison is skipped, CI makes it.
-func designPGListBase(t *testing.T) (src, skipped string) {
+// designLimitsBase: the limits file on the base of this change. On GitHub Actions the base is the first parent of the
+// checked out commit: main in a pull request's merge commit, the entry before it in the merge queue, the previous main
+// on a push (the go-test job fetches two commits); an unreadable base fails the check. Elsewhere it is the merge base
+// with origin/main, and "" with the reason when there is none: only the comparison is skipped, CI makes it.
+func designLimitsBase(t *testing.T) (src, skipped string) {
 	t.Helper()
 	git := func(args ...string) (string, error) {
 		out, err := osexec.Command("git", args...).Output()
@@ -172,15 +179,136 @@ func designPGListBase(t *testing.T) (src, skipped string) {
 		base, err = git("merge-base", "HEAD", "origin/main")
 	}
 	if err == nil {
-		src, err = git("show", strings.TrimSpace(base)+":./"+designPGListFile)
+		src, err = git("show", strings.TrimSpace(base)+":./"+designLimitsFile)
+	}
+	if err != nil && strings.Contains(err.Error(), "exists on disk, but not in") {
+		return "", "the base has no " + designLimitsFile
 	}
 	if err != nil && ci {
-		t.Fatalf("cannot read the base version of %s, so S12 cannot tell whether it grew: %v", designPGListFile, err)
+		t.Fatalf("cannot read the base version of %s, so S12 cannot tell whether a limit grew: %v", designLimitsFile, err)
 	}
 	if err != nil {
 		return "", err.Error()
 	}
 	return src, ""
+}
+
+// designGoTestRe: a top-level Go test function name (go test runs TestX and Test_x, not Testx; TestMain is the harness).
+var designGoTestRe = regexp.MustCompile(`^Test([A-Z0-9_]|$)`)
+
+// designCountGoTests: the top-level test functions in the _test.go files of the Go module (../ from go/coordinator),
+// testdata excluded. The files are parsed, never run.
+func designCountGoTests(t *testing.T) int {
+	t.Helper()
+	n := 0
+	fset := token.NewFileSet()
+	err := filepath.WalkDir("..", func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == "testdata" || d.Name() == "node_modules") {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(p, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name != "TestMain" &&
+				designGoTestRe.MatchString(fn.Name.Name) && fn.Type.Params.NumFields() == 1 {
+				n++
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// designUITestCall: a node:test case in a tests/ui test file (test( or it( at the start of a statement or line); a case
+// built in a loop counts once. designPyTestDef: a Python test function.
+var (
+	designUITestCall = regexp.MustCompile(`(?m)(?:^|[\s;)\]}])(?:test|it)\(`)
+	designPyTestDef  = regexp.MustCompile(`(?m)^\s*def test_`)
+)
+
+// designCountUITests: the test cases of the files scripts/check.sh app runs (tests/ui/*.test.ts, *.test.mjs, *.test.py),
+// counted in their source.
+func designCountUITests(t *testing.T) int {
+	t.Helper()
+	n := 0
+	for _, glob := range []string{"*.test.ts", "*.test.mjs", "*.test.py"} {
+		paths, err := filepath.Glob(filepath.Join("..", "..", "tests", "ui", glob))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range paths {
+			src, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			re := designUITestCall
+			if strings.HasSuffix(p, ".py") {
+				re = designPyTestDef
+			}
+			n += len(re.FindAllIndex(src, -1))
+		}
+	}
+	return n
+}
+
+// S12: the tests stay within tests/limits.txt. Each count equals its number: a change that removes tests lowers the
+// number in the same change, and a number above the base version needs the owner's answer in Fleet on its line.
+func designCheckTestLimits(t *testing.T, files []designFile) {
+	t.Helper()
+	src, err := os.ReadFile(designLimitsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits, bad := designLimits(string(src))
+	for _, l := range bad {
+		t.Errorf("tests/limits.txt: %q is not an entry: write <kind> <number>, or <kind> <number> # Q-FLT-<n> for a raised number (fleet.md#tests)", l)
+	}
+	counts := map[string]struct {
+		n    int
+		what string
+	}{
+		"go-tests":         {designCountGoTests(t), "top-level Go test functions"},
+		"go-pg-test-files": {len(designPGTestFiles(files)), "go/coordinator test files that reach the test PostgreSQL (" + strings.Join(designPGSeeds, ", ") + ")"},
+		"ui-tests":         {designCountUITests(t), "test cases in tests/ui/*.test.ts, *.test.mjs and *.test.py"},
+	}
+	for kind, c := range counts {
+		limit, ok := limits[kind]
+		switch {
+		case !ok:
+			t.Errorf("tests/limits.txt has no %s line (%d %s)", kind, c.n, c.what)
+		case c.n > limit.n:
+			t.Errorf("%d %s, over the limit of %d in tests/limits.txt. Replace an old test instead of adding one, or get the owner's answer in Fleet and raise the number with the question code on its line: %s %d # Q-FLT-<n> (fleet.md#tests)", c.n, c.what, limit.n, kind, c.n)
+		case c.n < limit.n:
+			t.Errorf("%d %s, below the limit of %d: lower the number in tests/limits.txt to %s %d in this change", c.n, c.what, limit.n, kind, c.n)
+		}
+	}
+	for kind := range limits {
+		if _, ok := counts[kind]; !ok {
+			t.Errorf("tests/limits.txt: %s is not a counted kind", kind)
+		}
+	}
+	baseSrc, skipped := designLimitsBase(t)
+	if skipped != "" {
+		t.Logf("tests/limits.txt is not compared with its base (CI does): %s", skipped)
+		return
+	}
+	base, _ := designLimits(baseSrc)
+	for kind, limit := range limits {
+		if b, ok := base[kind]; ok && limit.n > b.n && limit.question == "" {
+			t.Errorf("tests/limits.txt: %s %d is above the base's %d. Replace an old test instead, or get the owner's answer in Fleet and name it on the line: %s %d # Q-FLT-<n> (fleet.md#tests)", kind, limit.n, b.n, kind, limit.n)
+		}
+	}
 }
 
 // designPGTestFiles: the test files that reach a seed, directly or through a function, method or package-level
@@ -270,42 +398,6 @@ func designPGTestFiles(files []designFile) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// S12: only the test files on designPGListFile reach the test PostgreSQL, every listed file still does, and an entry the
-// base does not have names the owner's answer.
-func designCheckPGTestFiles(t *testing.T, files []designFile) {
-	t.Helper()
-	src, err := os.ReadFile(designPGListFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listed, bad := designPGList(string(src))
-	for _, l := range bad {
-		t.Errorf("%s: %q is not an entry: write file_test.go, or file_test.go # Q-FLT-<n> for an added file (fleet.md#tests)", designPGListFile, l)
-	}
-	if baseSrc, skipped := designPGListBase(t); skipped != "" {
-		t.Logf("%s is not compared with its base (CI does): %s", designPGListFile, skipped)
-	} else {
-		base, _ := designPGList(baseSrc)
-		for name, question := range listed {
-			if _, ok := base[name]; !ok && question == "" {
-				t.Errorf("%s: %s is not on the base version of the list, which only shrinks. Make the test pure logic; an added (or renamed) file needs the owner's answer to a Fleet question on its line: %s # Q-FLT-<n> (fleet.md#tests)", designPGListFile, name, name)
-			}
-		}
-	}
-	found := map[string]bool{}
-	for _, name := range designPGTestFiles(files) {
-		found[name] = true
-		if _, ok := listed[name]; !ok {
-			t.Errorf("%s reaches the test PostgreSQL (%s) but is not on %s: a test reaches PostgreSQL only when its assertion is about the database itself (DESIGN_RULES.md S12); make it pure logic", name, strings.Join(designPGSeeds, ", "), designPGListFile)
-		}
-	}
-	for name := range listed {
-		if !found[name] {
-			t.Errorf("%s no longer reaches the test PostgreSQL: remove it from %s (the list only shrinks)", name, designPGListFile)
-		}
-	}
 }
 
 // The S5/S6 checks of the work kit and its queues (DESIGN_RULES.md). designKitAreas: the file-name prefixes of the

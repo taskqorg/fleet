@@ -1,0 +1,11 @@
+# The most tests CI accepts, one number per kind (fleet.md#tests; checked by design rule S12, TestDesignRules in
+# go/coordinator). Each count must equal its number: a change that removes tests lowers the number here in the same
+# change. A number above the base version needs the owner's answer to a Fleet question on its line:
+#   go-tests 388 # Q-FLT-<n>
+# go-tests: top-level Go test functions in go/ (testdata excluded).
+# go-pg-test-files: go/coordinator test files that reach the test PostgreSQL (openTestCoordinator, cloneTestDB,
+#   ensureTestPostgres, directly or through a test helper).
+# ui-tests: test cases in tests/ui/*.test.ts, *.test.mjs and *.test.py, counted in their source.
+go-tests 387
+go-pg-test-files 13
+ui-tests 241
