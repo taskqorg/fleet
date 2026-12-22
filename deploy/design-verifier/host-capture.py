@@ -334,6 +334,9 @@ def schedule(listener, handler, stop):
             continue
         incoming, _ = listener.accept()
         incoming.setblocking(False)
+        if fenced.is_set():  # the job failed its cleanup while this loop waited for the connection
+            incoming.close()
+            break
         if active is not None and active.is_alive():
             with incoming:
                 try:

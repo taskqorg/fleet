@@ -97,11 +97,15 @@ After every later release run its `install.sh`, then `qualify`, `install` and `v
 
 Creating `fleet-render` and the font, bwrap and AppArmor setup stay in `install-host-renderer.sh`. Tests: `tests/ui/host-capture.test.py` covers the permit, ledger, refusal and rollback paths.
 
-**Remove the retired VM from PDS18.** Once, as root, after `verify` and one real capture through the coordinator have passed and `install.sh` of a release without the VM path has run. Nothing here can be undone: the VM path cannot come back, and `rollback` refuses a backup that was saved while the VM served captures. Leave QEMU and the `kvm` group in place, because the CI guest uses them.
+**Remove the retired VM from PDS18.** Once, as root, after `verify` and one real capture through the coordinator have passed and `install.sh` of a release without the VM path has run. Nothing here can be undone: the VM path cannot come back, and `rollback` refuses a backup that was saved while the VM served captures. If `install` of the older release was interrupted (`/var/backups/fleet-design-capture/pending` exists), first run `rollback` with that release's own `host-capture-admin.py`. Leave QEMU and the `kvm` group in place, because the CI guest uses them.
 
 ```sh
-set -eu
-systemctl is-active --quiet fleet-design-host-capture.socket
+cat >/root/remove-design-vm.sh <<'EOF'
+# 0. The host path works, and the installed release has no VM path.
+v=/opt/fleet-design-verifier/current/deploy/design-verifier
+[ -f "$v/host-capture-permit.py" ]
+if [ -e "$v/repin.sh" ]; then echo 'the installed release still has the VM path' >&2; exit 1; fi
+"$v/host-capture-admin.py" verify
 if systemctl is-active --quiet fleet-design-capture.socket; then echo 'the VM still serves captures' >&2; exit 1; fi
 # 1. Stop the broker, its sockets and the re-pin timer.
 systemctl disable --now fleet-design-repin.timer fleet-design-capture.socket fleet-design-vm.socket
@@ -122,12 +126,15 @@ systemctl daemon-reload
 rm -rf /opt/fleet-render-vm /opt/fleet-design-renderer /etc/fleet-render-vm /run/fleet-design-vm
 rm -f /var/lib/fleet-render-vm-volume.img
 rmdir /var/lib/fleet-render-vm
+rm -rf /var/lib/fleet-update/renderer /var/lib/fleet-update/renderer-readiness.json /etc/fleet-design-capture/repin-retired
 rm -rf /var/backups/fleet-design-verifier/20261216T073607Z
 # 5. The VM account and the client group of its socket.
 userdel fleet-render-vm
 groupdel fleet-design-vm-client
 # 6. Captures still work.
-/opt/fleet-design-verifier/current/deploy/design-verifier/host-capture-admin.py verify
+"$v/host-capture-admin.py" verify
+EOF
+sh -eu /root/remove-design-vm.sh
 ```
 
 **Check on a host.**

@@ -37,6 +37,7 @@ RELEASE = HERE.parents[1]
 MEMORY_MAX = 2 << 30
 REPLY_MAX = 101 << 20  # above OUTPUT_MAX of the protocol
 GROUP = 'fleet-design-capture-client'
+VM_SOCKET = 'fleet-design-capture.socket'  # retired; it may still be on the host until the README removal has run
 SOCKET_UNIT, SERVICE_UNIT = 'fleet-design-host-capture.socket', 'fleet-design-host-capture.service'
 QUALIFY = 'fleet-design-host-capture-qualify'
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'HOME': '/root'}
@@ -256,9 +257,8 @@ def rollback(paths, folder=None):
     if folder is None:
         raise SystemExit('no backup to restore')
     state = json.loads((folder / 'state.json').read_text())
-    gone = [unit for unit, was in state['units'].items() if unit != SOCKET_UNIT and was['active']]
-    if gone:
-        raise SystemExit(f'refused: {folder} was saved while {", ".join(gone)} served captures; this release has no such unit')
+    if state['units'].get(VM_SOCKET, {}).get('active'):
+        raise SystemExit(f'refused: {folder} was saved while the VM served captures; only host-capture-admin.py of the release that saved it can restore it')
     if busy(SERVICE_UNIT):
         raise SystemExit('a capture is running on the host service: retry when it ends')
     for name in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):  # a restore runs to its end, also when the terminal goes away
@@ -308,6 +308,8 @@ def locked(path, wait, message):
 
 def install(paths):
     refuse(problems(paths))
+    if show(VM_SOCKET, 'ActiveState') == 'active':
+        raise SystemExit(f'refused: {VM_SOCKET} still serves the VM on the same path; stop it first')
     if paths.pending.exists():
         raise SystemExit('refused: an earlier install did not end; run rollback first')
     if not is_qualified(paths, release_identity()):

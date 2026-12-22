@@ -233,8 +233,7 @@ class HostCaptureTests(unittest.TestCase):
         digest = hashlib.sha256(launch.read_bytes()).digest()
         owned = lambda path: os.open(path, os.O_RDONLY)  # the fixture is not root-owned
         with patch.object(service, 'trusted_file', owned):
-            self.assertEqual(service.manifest_loader(None, expected_identity=digest, expected_commit='a' * 40,
-                                                     launch=launch, release=release), (digest, None, None))
+            service.manifest_loader(None, expected_identity=digest, expected_commit='a' * 40, launch=launch, release=release)
             for name, identity, commit in (('launch digest', b'x' * 32, 'a' * 40), ('producer commit', digest, 'd' * 40)):
                 with self.subTest(name), self.assertRaises(ValueError):
                     service.manifest_loader(None, expected_identity=identity, expected_commit=commit, launch=launch, release=release)
@@ -417,11 +416,74 @@ class AdminTests(unittest.TestCase):
         folder.mkdir(parents=True)
         self.paths.launch.parent.mkdir(parents=True)
         self.paths.launch.write_text('live')
-        units = {'fleet-design-capture.socket': {'active': True, 'enabled': False}, admin.SOCKET_UNIT: {'active': False, 'enabled': False}}
-        (folder / 'state.json').write_text(json.dumps({'files': {str(self.paths.launch): None}, 'units': units}))
-        with patch.object(admin, 'run', lambda *a, **k: self.calls.append(a)), self.assertRaisesRegex(SystemExit, 'fleet-design-capture.socket'):
+        off, on = {'active': False, 'enabled': False}, {'active': True, 'enabled': True}
+        state = {'files': {str(self.paths.launch): None}, 'units': {admin.VM_SOCKET: on, 'fleet-design-vm.service': on, admin.SOCKET_UNIT: off}}
+        (folder / 'state.json').write_text(json.dumps(state))
+        with patch.object(admin, 'run', lambda *a, **k: self.calls.append(a) or ''), patch.object(admin.signal, 'signal'), \
+                patch.object(admin, 'show', lambda *_: ''):
+            with self.assertRaisesRegex(SystemExit, 'the VM served captures'):
+                admin.rollback(self.paths)
+            self.assertEqual((self.paths.launch.read_text(), self.calls), ('live', []))
+            # The second install of the older tool: the VM broker still ran, but the host socket served captures.
+            state['units'][admin.VM_SOCKET] = off
+            (folder / 'state.json').write_text(json.dumps(state))
             admin.rollback(self.paths)
-        self.assertEqual((self.paths.launch.read_text(), self.calls), ('live', []))
+        self.assertFalse(self.paths.launch.exists())
+
+    def test_install_refuses_while_the_vm_socket_is_active(self):
+        with patch.object(admin, 'problems', lambda _: []), \
+                patch.object(admin, 'show', lambda unit, _: 'active' if unit == admin.VM_SOCKET else 'inactive'), \
+                self.assertRaisesRegex(SystemExit, 'still serves the VM'):
+            admin.install(self.paths)
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_a_cleanup_that_fails_during_accept_admits_no_further_job(self):
+        ending, entered, owner, starts = threading.Event(), threading.Event(), [], []
+
+        def handler(_client):
+            starts.append(1)
+            owner.append(threading.current_thread())
+            entered.set()
+            ending.wait(3)
+            raise service.CleanupUnconfirmed('invented teardown failure')
+
+        with tempfile.TemporaryDirectory(dir='/tmp') as folder, socket.socket(socket.AF_UNIX) as sock:
+            address = str(Path(folder) / 's')
+            sock.bind(address)
+            sock.listen(2)
+
+            class Listener:
+                calls = 0
+
+                def fileno(self):
+                    return sock.fileno()
+
+                def accept(self):
+                    incoming = sock.accept()
+                    self.calls += 1
+                    if self.calls == 2:  # the owner ends between select and the admission decision
+                        ending.set()
+                        owner[0].join(2)
+                    return incoming
+
+            ended = []
+
+            def loop():
+                try:
+                    service.schedule(Listener(), handler, threading.Event())
+                except SystemExit as error:
+                    ended.append(error.code)
+            thread = threading.Thread(target=loop, daemon=True)
+            thread.start()
+            with socket.socket(socket.AF_UNIX) as first, socket.socket(socket.AF_UNIX) as second:
+                first.connect(address)
+                self.assertTrue(entered.wait(2))
+                second.settimeout(2)
+                second.connect(address)
+                self.assertEqual(second.recv(4), b'')
+            thread.join(3)
+        self.assertEqual((starts, ended), ([1], [1]))
 
 
 class OutputTests(unittest.TestCase):

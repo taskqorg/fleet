@@ -34,7 +34,9 @@ if [ -f "$new/deploy/design-verifier/service.mjs" ]; then
   heads=$(git bundle list-heads "$new/deploy/design-verifier/base.bundle")
   [ "$heads" = "$commit refs/heads/release" ] || { echo "base.bundle does not hold release commit $commit" >&2; exit 1; }
 fi
-# The host renderer is the only backend: the release ships no VM or OCI renderer file.
-retired="(^|/)(vm-[^/]*|[^/]*-vm[^/]*|VM-[^/]*|repin\.[^/]*|[^/]*-repin\.[^/]*|build-golden\.sh|install-renderer\.sh|prepare-renderer-mounts\.sh|fleet-design-capture[^/]*|readiness\.mjs|check-pin\.mjs)$"
-stale=$(for a in "$out"/fleet-*.tgz; do tar -tzf "$a" | grep -E "$retired" | grep -v 'deploy/infrastructure/pds18-ci/fleet-ci-vm\.service$'; done || true)
-[ -z "$stale" ] || { echo "release ships retired VM or OCI renderer files: $stale" >&2; exit 1; }
+if [ -f "$new/deploy/design-verifier/host-capture-permit.py" ]; then
+  # The host renderer is the only backend: the release ships no VM or OCI renderer file.
+  retired="(^|/)(vm-[^/]*|[^/]*-vm[^/]*|VM-[^/]*|repin\.[^/]*|[^/]*-repin\.[^/]*|build-golden\.sh|install-renderer\.sh|prepare-renderer-mounts\.sh|fleet-design-capture[^/]*|readiness\.mjs|check-pin\.mjs)$"
+  stale=$(for a in "$out"/fleet-*.tgz; do tar -tzf "$a" | grep -E "$retired" | grep -v 'deploy/infrastructure/pds18-ci/fleet-ci-vm\.service$'; done || true)
+  [ -z "$stale" ] || { echo "release ships retired VM or OCI renderer files: $stale" >&2; exit 1; }
+fi
