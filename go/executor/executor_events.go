@@ -514,14 +514,21 @@ func (e *executor) finishReceipt(c contract.Command, status, native string, spaw
 		}
 	}
 	return e.inTx(func() error {
-		if err := e.queueReceipt(c, status, native, spawn, closed, reason); err != nil {
-			return err
-		}
 		cid, err := idOf(c, "id")
 		if err != nil {
 			return err
 		}
+		// This write comes before the read below: a transaction that starts with a read cannot write once another
+		// journal handle has written.
 		if _, err = e.ex.Exec("UPDATE launches SET mcp_fenced=1 WHERE execution=? AND command=?", execution, cid); err != nil {
+			return err
+		}
+		if closed != nil { // the run ended: before its receipt, the outbox tells which required files are missing
+			if err := reportRefusedFiles(e.ex, e.host, execution); err != nil {
+				return err
+			}
+		}
+		if err := e.queueReceipt(c, status, native, spawn, closed, reason); err != nil {
 			return err
 		}
 		_, err = e.ex.Exec("UPDATE commands SET terminal=1 WHERE id=?", cid)
