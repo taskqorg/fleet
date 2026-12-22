@@ -57,17 +57,92 @@ jobs:
           ' <<< "$jobs" > /dev/null; then
             echo "evidence=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$source (tree $tree)" >> "$GITHUB_OUTPUT"
           fi
-  # Generated code unchanged, vet, the four binaries, go test (design rules and pure logic), the smoke on the real
-  # coordinator against the runner's PostgreSQL (tests/trial/run.ts).
+  # The required go check: it passes only when go-build, go-test and ui-stability all succeeded (skipped or cancelled is a
+  # failure). The three run in parallel on their own runners: one runner ran them one after another, CPU bound, in 281 to
+  # 364 s (docs/designs/fleet-delivery-pipeline.md#checks-per-change). The release gate, the merge queue reuse and
+  # dispatched read this job.
   go:
+    needs: [reuse, go-build, go-test, ui-stability]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Require go-build, go-test and ui-stability
+        env:
+          RESULTS: ${{ needs.go-build.result }} ${{ needs.go-test.result }} ${{ needs.ui-stability.result }}
+        run: |
+          echo "go-build go-test ui-stability: $RESULTS"
+          [ "$RESULTS" = "success success success" ]
+      - name: Tested Git tree ${{ needs.go-build.outputs.tree }}
+        if: github.event_name == 'pull_request'
+        env:
+          TREE: ${{ needs.go-build.outputs.tree }}
+          TEST_TREE: ${{ needs.go-test.outputs.tree }}
+          UI_TREE: ${{ needs.ui-stability.outputs.tree }}
+        run: '[[ "$TREE" =~ ^[0-9a-f]{40}$ && "$TREE" = "$TEST_TREE" && "$TREE" = "$UI_TREE" ]]'
+  # Generated code unchanged, vet, the binaries, the smoke on the real coordinator against the runner's PostgreSQL
+  # (tests/trial/run.ts): scripts/check.sh go-build.
+  go-build:
     needs: reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    # The go test package timeout in scripts/check.sh (twice the budget, under 3 minutes at 84 s) plus about 9 minutes for the other steps: a stalled
-    # test fails by its package timeout with a goroutine dump before this limit (docs/designs/fleet-delivery-pipeline.md#checks-per-change).
-    timeout-minutes: 12
+    timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      tree: ${{ steps.tree.outputs.sha }}
+    steps:
+      - name: Reuse pull request CI
+        if: needs.reuse.outputs.evidence != ''
+        env:
+          EVIDENCE: ${{ needs.reuse.outputs.evidence }}
+        run: echo "Reused passing PR checks from $EVIDENCE" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v4
+        if: needs.reuse.outputs.evidence == ''
+        with:
+          persist-credentials: false
+      - name: Identify PR checkout tree
+        if: github.event_name == 'pull_request'
+        id: tree
+        run: echo "sha=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/go-cached
+        if: needs.reuse.outputs.evidence == ''
+        id: go
+        with:
+          name: build
+      - uses: actions/setup-node@v4
+        if: needs.reuse.outputs.evidence == ''
+        with:
+          node-version: 22
+      - name: Run scripts/check.sh go-build (modules ${{ steps.go.outputs.modules-outcome == 'failure' && 'restore failed' || steps.go.outputs.modules-hit == 'true' && 'exact hit' || 'miss' }}, build cache ${{ steps.go.outputs.build-outcome == 'failure' && 'restore failed' || steps.go.outputs.build-matched != '' && 'restored' || 'miss' }})
+        if: needs.reuse.outputs.evidence == ''
+        run: scripts/check.sh go-build
+      # The required Go jobs also fill the hosted modules cache after a successful push to main.
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.modules-outcome == 'success' && steps.go.outputs.modules-hit != 'true'
+        with:
+          path: ~/go/pkg/mod/cache/download
+          key: ${{ steps.go.outputs.modules-key }}
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.build-outcome == 'success'
+        continue-on-error: true
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go.outputs.build-key }}
+  # go test (design rules and pure logic, the schema drift checks on the test PostgreSQL) within its budget:
+  # scripts/check.sh go-test.
+  go-test:
+    needs: reuse
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    # The go test package timeout in scripts/check.sh (twice the budget, under 3 minutes at 84 s) plus about 5 minutes for
+    # the setup: a stalled test fails by its package timeout with a goroutine dump before this limit.
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    outputs:
+      tree: ${{ steps.tree.outputs.sha }}
     steps:
       - name: Reuse pull request CI
         if: needs.reuse.outputs.evidence != ''
@@ -84,53 +159,20 @@ jobs:
         if: github.event_name == 'pull_request'
         id: tree
         run: echo "sha=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/go
+      - uses: ./.github/actions/go-cached
         if: needs.reuse.outputs.evidence == ''
         id: go
-      # The required Go job also fills the hosted modules cache after a successful push to main.
-      - uses: actions/cache/restore@v4
-        if: needs.reuse.outputs.evidence == ''
-        id: go-module-cache
-        timeout-minutes: 4
-        continue-on-error: true
         with:
-          path: ~/go/pkg/mod/cache/download
-          key: go-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go/go.mod', 'go/go.sum') }}
-      # A failed extraction can leave partial files even when the action reports a miss.
-      - name: Clear Go modules on a miss
-        if: steps.go-module-cache.outcome == 'success' && steps.go-module-cache.outputs.cache-hit != 'true'
-        working-directory: go
-        run: go clean -modcache
-      - name: Isolate Go from a failed cache restore
-        if: steps.go-module-cache.outcome == 'failure'
-        run: |
-          echo "GOMODCACHE=$RUNNER_TEMP/go-mod-fallback" >> "$GITHUB_ENV"
-      # The Go build cache (GOCACHE), restored on every run and saved only from pushes to main, like the module cache.
-      # A cache entry is immutable, so the key ends in the run id and a restore takes the newest entry of the same go.sum
-      # and Go version, else of the same Go version. Go checks each entry it reads; a stale entry only costs a rebuild.
-      - uses: actions/cache/restore@v4
-        if: needs.reuse.outputs.evidence == ''
-        id: go-build-cache
-        timeout-minutes: 4
-        continue-on-error: true
-        with:
-          path: ~/.cache/go-build
-          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go/go.sum') }}-${{ github.run_id }}
-          restore-keys: |
-            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go/go.sum') }}-
-            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
-      - name: Isolate Go from a failed build cache restore
-        if: steps.go-build-cache.outcome == 'failure'
-        run: echo "GOCACHE=$RUNNER_TEMP/go-build-fallback" >> "$GITHUB_ENV"
+          name: test
       - uses: actions/setup-node@v4
         if: needs.reuse.outputs.evidence == ''
         with:
           node-version: 22
-      - name: Run scripts/check.sh go (modules ${{ steps.go-module-cache.outcome == 'failure' && 'restore failed' || steps.go-module-cache.outputs.cache-hit == 'true' && 'exact hit' || 'miss' }}, build cache ${{ steps.go-build-cache.outcome == 'failure' && 'restore failed' || steps.go-build-cache.outputs.cache-matched-key != '' && 'restored' || 'miss' }})
+      - name: Run scripts/check.sh go-test (build cache ${{ steps.go.outputs.build-outcome == 'failure' && 'restore failed' || steps.go.outputs.build-matched != '' && 'restored' || 'miss' }})
         if: needs.reuse.outputs.evidence == ''
         env:
           FLEET_GO_TEST_OUT: ${{ runner.temp }}/go-test
-        run: scripts/check.sh go
+        run: scripts/check.sh go-test
       # Per-package test counts and seconds for the PR comment (job test-cost); a push to main keeps the baseline.
       - uses: actions/upload-artifact@v4
         if: always() && needs.reuse.outputs.evidence == ''
@@ -141,6 +183,50 @@ jobs:
           retention-days: 14
           overwrite: true
           if-no-files-found: warn
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.build-outcome == 'success'
+        continue-on-error: true
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go.outputs.build-key }}
+  # Live-control stability in Chromium against the coordinator binary and the runner's PostgreSQL. It builds only the
+  # coordinator, from the go-build cache: building here starts at once, where an artifact from go-build would wait for
+  # that job's generate, vet and builds.
+  ui-stability:
+    needs: reuse
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tree: ${{ steps.tree.outputs.sha }}
+    steps:
+      - name: Reuse pull request CI
+        if: needs.reuse.outputs.evidence != ''
+        env:
+          EVIDENCE: ${{ needs.reuse.outputs.evidence }}
+        run: echo "Reused passing PR checks from $EVIDENCE" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@v4
+        if: needs.reuse.outputs.evidence == ''
+        with:
+          persist-credentials: false
+      - name: Identify PR checkout tree
+        if: github.event_name == 'pull_request'
+        id: tree
+        run: echo "sha=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/go-cached
+        if: needs.reuse.outputs.evidence == ''
+        with:
+          name: build
+      - name: Build the coordinator
+        if: needs.reuse.outputs.evidence == ''
+        working-directory: go
+        run: CGO_ENABLED=0 go build -mod=readonly -o bin/fleet-coordinator ./coordinator
+      - uses: actions/setup-node@v4
+        if: needs.reuse.outputs.evidence == ''
+        with:
+          node-version: 22
       - uses: pnpm/action-setup@v4
         if: needs.reuse.outputs.evidence == ''
       - name: Install UI check dependencies
@@ -151,9 +237,11 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: ui-stability-chromium-${{ hashFiles('pnpm-lock.yaml') }}
+      # tests/harness.ts starts the test PostgreSQL with initdb and pg_ctl, which Ubuntu keeps under /usr/lib/postgresql.
       - name: Verify live UI control stability
         if: needs.reuse.outputs.evidence == ''
         run: |
+          PATH=$(find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -name bin -type d | sort -V | tail -1):$PATH
           pnpm exec playwright install chromium
           pnpm run app:bundle
           node tests/ui/app.check.ts --stability-only
@@ -161,26 +249,10 @@ jobs:
           node tests/ui/live-host-offline.check.ts
           node tests/ui/live-stall-return.check.ts
           node tests/ui/design-fixtures.check.mjs
-      - name: Tested Git tree ${{ steps.tree.outputs.sha }}
-        if: github.event_name == 'pull_request'
-        env:
-          TREE: ${{ steps.tree.outputs.sha }}
-        run: '[[ "$TREE" =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/cache/save@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-module-cache.outcome == 'success' && steps.go-module-cache.outputs.cache-hit != 'true'
-        with:
-          path: ~/go/pkg/mod/cache/download
-          key: ${{ steps.go-module-cache.outputs.cache-primary-key }}
-      - uses: actions/cache/save@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outcome == 'success'
-        continue-on-error: true
-        with:
-          path: ~/.cache/go-build
-          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
   # Go test cost (scripts/go-test-cost.ts): the change in top-level tests per package (PG versus pure) and the package
   # seconds of go test -json against the newest main go-test-cost artifact. A report only: no step fails the run.
   test-cost:
-    needs: go
+    needs: go-test
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
