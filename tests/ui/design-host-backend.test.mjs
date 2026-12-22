@@ -303,7 +303,8 @@ test('a payload with one byte changed is refused, before any pinned binary runs'
   assert.equal(ran, 0);
 });
 
-test('a changed file of the same size with its mtime reset is refused, even after a cache hit', () => {
+// The rewrite can land in the same ctime tick as the first write; the cache must not have kept a digest that fresh.
+test('a changed file of the same size with its mtime reset is refused, even right after it was verified', () => {
   const root = tree(), manifest = manifestOf(root), cache = new PayloadCache(), file = root + '/bin/tool';
   utimesSync(file, 1_700_000_000, 1_700_000_000); // whole seconds, so the reset below is exact
   verifyPayload(manifest, { node: root }, cache);
@@ -312,6 +313,24 @@ test('a changed file of the same size with its mtime reset is refused, even afte
   utimesSync(file, 1_700_000_000, 1_700_000_000);
   assert.equal(statSync(file).size, before.size);
   assert.equal(statSync(file).mtimeMs, before.mtimeMs);
+  assert.throws(() => verifyPayload(manifest, { node: root }, cache), /node file bin\/tool/);
+});
+
+test('a cached file rewritten with its size and mtime kept is hashed again and refused', t => {
+  const root = tree(), manifest = manifestOf(root), cache = new PayloadCache(), file = root + '/bin/tool';
+  utimesSync(file, 1_700_000_000, 1_700_000_000);
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 60_000); // the fresh files count as settled, so they are cached
+  verifyPayload(manifest, { node: root }, cache);
+  assert.equal(verifyPayload(manifest, { node: root }, cache).hits, 2);
+  const before = statSync(file, { bigint: true });
+  // Rewrite until the kernel's ctime clock has moved on: a settled file is always older than one tick.
+  do {
+    writeFileSync(file, 'TOOL BYTES');
+    utimesSync(file, 1_700_000_000, 1_700_000_000);
+  } while (statSync(file, { bigint: true }).ctimeNs === before.ctimeNs);
+  const after = statSync(file, { bigint: true });
+  assert.deepEqual([after.ino, after.size, after.mtimeNs], [before.ino, before.size, before.mtimeNs]);
   assert.throws(() => verifyPayload(manifest, { node: root }, cache), /node file bin\/tool/);
 });
 
@@ -329,12 +348,14 @@ test('extra, missing and symlinked files are refused', () => {
 });
 
 test('an unchanged payload passes and the second pass is served by the cache', () => {
-  const root = tree(), manifest = manifestOf(root), cache = new PayloadCache();
+  // Checked-in files: a digest is cached only once the file has been unchanged for a second.
+  const root = 'deploy/design-verifier/worker', manifest = manifestOf(root), cache = new PayloadCache();
+  const files = Object.keys(manifest.trees.node).length;
   const first = { ...verifyPayload(manifest, { node: root }, cache) };
-  assert.deepEqual([first.files, first.hits, first.hashed], [2, 0, 2]);
+  assert.deepEqual([first.files, first.hits, first.hashed], [files, 0, files]);
   const second = verifyPayload(manifest, { node: root }, cache);
-  assert.equal(second.files - first.files, 2);
-  assert.equal(second.hits, 2, 'every file is a cache hit');
+  assert.equal(second.files - first.files, files);
+  assert.equal(second.hits, files, 'every file is a cache hit');
   assert.equal(second.hashed, first.hashed, 'no byte was hashed again');
   assert.equal(second.bytes, first.bytes);
 });

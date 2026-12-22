@@ -153,24 +153,28 @@ export function checkToolPins(build, toolPins, { nodeVersion, chromiumVersion, p
 // pinned Node, Chromium and Playwright trees and of the designer scripts with its sha256 (a symlink as '->target'). Before every
 // job each file is read and hashed, and the tree may hold nothing else. There is no skip, flag or environment to turn it off.
 // The only cache is the in-memory PayloadCache: a file's digest is reused only while its inode, size, mtime and ctime are all
-// unchanged (ctime cannot be reset from userland, so a rewritten file whose mtime was put back is hashed again).
+// unchanged (ctime cannot be reset from userland, so a rewritten file whose mtime was put back is hashed again). Linux stamps
+// ctime from a clock that advances only every few milliseconds, so two writes in one tick look the same: a digest is cached only
+// when the file's last change was over a second before hashing began. Any later write then gets another ctime.
 export class PayloadCache {
   entries = new Map();
   stats = { files: 0, hits: 0, hashed: 0, bytes: 0 };
 }
 export const payloadCache = new PayloadCache();
 const stamp = st => [st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
+const settledMs = 1000n;
 
 function fileDigest(path, before, cache) {
   const key = stamp(before), hit = cache.entries.get(path);
   if (hit?.key === key) { cache.stats.hits++; return hit.digest; }
+  const settled = BigInt(Date.now()) - before.ctimeMs > settledMs;
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const hash = createHash('sha256'), buffer = Buffer.allocUnsafe(1 << 20);
     for (let n; (n = readSync(fd, buffer, 0, buffer.length, null)) > 0;) hash.update(buffer.subarray(0, n));
     if (stamp(fstatSync(fd, { bigint: true })) !== key) throw new HostPinMismatch(`${path} changed while it was being verified`);
     const digest = hash.digest('hex');
-    cache.entries.set(path, { key, digest });
+    if (settled) cache.entries.set(path, { key, digest });
     cache.stats.hashed++; cache.stats.bytes += Number(before.size);
     return digest;
   } finally { closeSync(fd); }
