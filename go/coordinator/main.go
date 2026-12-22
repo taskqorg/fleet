@@ -788,10 +788,6 @@ func (a *App) authorize(q *Request) error {
 		if !operation && !result {
 			return fail(403, "This machine uses Fleet task, conversation and result operations")
 		}
-	} else if q.person.Email == designVerifierIdentity {
-		if p.AccessCommonName == "" || !strings.EqualFold(p.AccessCommonName, email) || !designVerifierRequest(q.person, q.r) {
-			return fail(403, "Fleet design verifier operation denied")
-		}
 	} else if isViewer(q.person) && !viewerMay(q.r) {
 		return fail(403, "A viewer may only read")
 	}

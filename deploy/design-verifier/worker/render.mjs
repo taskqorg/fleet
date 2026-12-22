@@ -120,7 +120,7 @@ async function capture(browser, { files, main, scenario, clock }, frame, designe
           !site.used.has(main) || page.url() !== absolute(observedEnd))
         return { blocked: { observed, missing: [...site.missing], unmet, forbidden, pageError, popup,
           ...(designer && { unmatched: [...site.unmatched], unmatchedOmitted: site.unmatchedOmitted(), outside }) } };
-      // Designer replay retains the final route. Protected parity receipts retain the whole journey.
+      // Designer replay retains the final route. Other flows retain the whole journey.
       const routes = designer && scenario.flow === 'history-filters' ? [observedEnd] : observed;
       return { observed: routes, png: png.toString('base64'), ...(journey && { imageJourney: journey.evidence }) };
     } catch {

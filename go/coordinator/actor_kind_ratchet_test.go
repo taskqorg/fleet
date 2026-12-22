@@ -171,7 +171,7 @@ func isActorKindPredicate(n ast.Node) bool {
 	switch x := n.(type) {
 	case *ast.CallExpr:
 		switch designCalleeName(x.Fun) {
-		case "machine", "humanFleetOwner", "personChoosesConversationAccount", "designVerifierCaller":
+		case "machine", "humanFleetOwner", "personChoosesConversationAccount":
 			return true
 		}
 		switch designCallExprName(x.Fun) {

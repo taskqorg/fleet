@@ -19,10 +19,6 @@ UPDATE service_grant SET approved_at=CASE WHEN sqlc.arg(approved)::boolean THEN 
  declined_at=CASE WHEN NOT sqlc.arg(approved)::boolean THEN now() END
 WHERE question_id=$1 AND approved_at IS NULL AND declined_at IS NULL;
 
--- name: ServiceGrantBootstrap :exec
-INSERT INTO service_grant(name, project_id, request_id, asked_by, approved_at)
-VALUES($1,$2,$3,$4,now()) ON CONFLICT(name) DO NOTHING;
-
 -- name: ServiceGrantEnroll :exec
 UPDATE service_grant SET account_id=$2, application_id=$3, token_id=$4, policy_id=$5, enrollment_reference=$6 WHERE name=$1;
 

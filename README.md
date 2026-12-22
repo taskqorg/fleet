@@ -4,7 +4,7 @@
 
 [Fleet’s native design-first workflow](docs/design-system/README.md#design-first) describes how Fleet presents a sealed owner choice. If the question is addressed to you, open its task link and select **Details**. The link may open on **History**, and switching tabs keeps the same URL. Open the linked originals to compare the options, then select an option (for example, **A** or **B**) or choose **Request changes**.
 
-See the [protected design verifier runbook](deploy/design-verifier/README.md) for service readiness and check receipts.
+See the [design capture runbook](deploy/design-verifier/README.md) for the renderer on PDS18 and its releases.
 
 ## System Overview
 

@@ -10,14 +10,14 @@ import (
 
 const designPinDriftCause = "problem:design-verifier:pin-drift"
 
-// designPinDrift is the Problem text when the designer renderer's pinned release differs from the deployed one
+// designPinDrift is the Problem text when the design capture renderer's pinned release differs from the deployed one
 // for more than one release: the pin is neither the deployed release nor the one before it. Empty when the pin
 // is current or one release behind.
 func designPinDrift(pin contract.DesignCaptureProducer, deployed releaseInfo) string {
 	if pin.Version == deployed.Version || pin.Version == deployed.Previous {
 		return ""
 	}
-	return fmt.Sprintf("The design verifier is pinned to Fleet %s but %s is deployed (previous %s). Visual PR design approval waits on the pin. "+
+	return fmt.Sprintf("Design capture is pinned to Fleet %s but %s is deployed (previous %s). The pin must name a release that still matches the coordinator. "+
 		"On pds18 install the deployed release (its install.sh) and run host-capture-admin.py qualify, install and verify (see deploy/design-verifier/README.md).", pin.Version, deployed.Version, deployed.Previous)
 }
 

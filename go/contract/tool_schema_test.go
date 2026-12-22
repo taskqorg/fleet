@@ -58,7 +58,7 @@ func TestStatusOperationToolSchemas(t *testing.T) {
 		hints []string
 	}{
 		{"execution_status", []string{"own execution project", "current grant", "project_readiness", "A host job has no sessionId"}},
-		{"service_grant_status", []string{"fleet-machine-", "fleet-design-verifier", "service_grant_ask reply", "access_status.machineGrants"}},
+		{"service_grant_status", []string{"fleet-machine-", "service_grant_ask reply", "access_status.machineGrants"}},
 	} {
 		for _, hint := range tc.hints {
 			if !strings.Contains(Operations[tc.name].Description, hint) {
