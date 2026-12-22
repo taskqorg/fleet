@@ -366,7 +366,7 @@ const dailySummaryOpenQuestions = `-- name: DailySummaryOpenQuestions :many
 SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class
 FROM question q
 WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision')
-  AND q.tombstoned_at IS NULL
+  AND q.tombstoned_at IS NULL AND question_subject_live(q.id, q.task_id, q.data)
   AND (NOT $1::boolean OR q.kind <> 'secret')
   AND (q.addressed_to IS NULL OR q.addressed_to = $2::text)
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)

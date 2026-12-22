@@ -26,7 +26,7 @@ func (q *Queries) StreamChangeXid(ctx context.Context, seq int64) (string, error
 }
 
 const streamChangesAfter = `-- name: StreamChangesAfter :many
-SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, xid::text AS xid_text, at FROM change
+SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, xid::text AS xid_text, at FROM change
  WHERE xid < (SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot())) FROM pg_snapshot_xip(pg_current_snapshot()) x
  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.backend_xid = xid(x) AND a.datid IS DISTINCT FROM (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())))
  AND (xid, seq) > (CAST($1::text AS xid8), $2::bigint)
@@ -52,6 +52,7 @@ type StreamChangesAfterRow struct {
 	SettingTarget        *string
 	ExecutionWatchSignal *string
 	DeliveryWatchStage   *string
+	TaskWatchState       *string
 	XidText              string
 	At                   time.Time
 }
@@ -79,6 +80,7 @@ func (q *Queries) StreamChangesAfter(ctx context.Context, arg StreamChangesAfter
 			&i.SettingTarget,
 			&i.ExecutionWatchSignal,
 			&i.DeliveryWatchStage,
+			&i.TaskWatchState,
 			&i.XidText,
 			&i.At,
 		); err != nil {
@@ -93,7 +95,7 @@ func (q *Queries) StreamChangesAfter(ctx context.Context, arg StreamChangesAfter
 }
 
 const streamChangesFirst = `-- name: StreamChangesFirst :many
-SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, xid::text AS xid_text, at FROM change
+SELECT seq, kind, id, task_id, session_id, host_id, op, project_id, actor, setting_target, execution_watch_signal, delivery_watch_stage, task_watch_state, xid::text AS xid_text, at FROM change
  WHERE xid < (SELECT coalesce(min(x), pg_snapshot_xmax(pg_current_snapshot())) FROM pg_snapshot_xip(pg_current_snapshot()) x
  WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.backend_xid = xid(x) AND a.datid IS DISTINCT FROM (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())))
  ORDER BY xid, seq LIMIT $1::int
@@ -112,6 +114,7 @@ type StreamChangesFirstRow struct {
 	SettingTarget        *string
 	ExecutionWatchSignal *string
 	DeliveryWatchStage   *string
+	TaskWatchState       *string
 	XidText              string
 	At                   time.Time
 }
@@ -139,6 +142,7 @@ func (q *Queries) StreamChangesFirst(ctx context.Context, lim int32) ([]StreamCh
 			&i.SettingTarget,
 			&i.ExecutionWatchSignal,
 			&i.DeliveryWatchStage,
+			&i.TaskWatchState,
 			&i.XidText,
 			&i.At,
 		); err != nil {

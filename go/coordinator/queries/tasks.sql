@@ -377,6 +377,8 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  -- Keep the literal open predicate available for the partial index under RLS.
  AND (sqlc.narg(state)::text IS DISTINCT FROM 'open' OR state = 'open')
  AND (sqlc.narg(state)::text IS NULL OR sqlc.narg(state)::text = 'open' OR state::text = sqlc.narg(state))
+ -- An open question shows only while its task and problem are live (an id lookup still finds it).
+ AND (sqlc.narg(id)::text IS NOT NULL OR state <> 'open' OR question_subject_live(id, task_id, data))
  AND (sqlc.narg(kind)::text IS NULL OR kind::text = sqlc.narg(kind))
  AND (sqlc.narg(outside_project)::text IS NULL OR (
   kind <> 'secret' AND coalesce(project_id,
@@ -468,7 +470,8 @@ ORDER BY seq,id
 LIMIT sqlc.narg(lim)::int;
 
 -- name: TaskView :one
-SELECT execution_count,executions_by_state,latest_result,open_questions FROM task_view WHERE task_id=$1;
+-- open_questions keeps only questions whose task and problem are live (question_subject_live), as the Questions list.
+SELECT v.execution_count,v.executions_by_state,v.latest_result,(SELECT coalesce(jsonb_agg(a.e ORDER BY a.o), '[]') FROM jsonb_array_elements(v.open_questions) WITH ORDINALITY a(e, o) JOIN question lq ON lq.id = a.e->>'id' WHERE question_subject_live(lq.id, lq.task_id, lq.data))::jsonb AS open_questions FROM task_view v WHERE v.task_id=$1;
 
 -- name: TaskDependencies :many
 SELECT d.depends_on_task_id AS id,d.kind,t.code,t.project_id,coalesce(t.title,'')::text AS title,coalesce(t.state::text,'')::text AS state,t.wait_reason,coalesce(task_result_ready(d.depends_on_task_id),false)::boolean AS ready,(t.accepted_at IS NOT NULL)::boolean AS accepted FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1;
@@ -539,7 +542,7 @@ SELECT result::jsonb FROM accepted_results ORDER BY position,row_id LIMIT 1;
 
 -- name: TaskList :many
 -- task_list: every task with its view, optionally of one project and in one list state (held: paused and held).
-SELECT sqlc.embed(t),v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
+SELECT sqlc.embed(t),v.execution_count,v.executions_by_state,(SELECT coalesce(jsonb_agg(a.e ORDER BY a.o), '[]') FROM jsonb_array_elements(v.open_questions) WITH ORDINALITY a(e, o) JOIN question lq ON lq.id = a.e->>'id' WHERE question_subject_live(lq.id, lq.task_id, lq.data))::jsonb AS open_questions FROM task t JOIN task_view v ON v.task_id=t.id
 WHERE (sqlc.narg(project_id)::text IS NULL OR t.project_id = sqlc.narg(project_id))
  AND (sqlc.narg(state)::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END) = sqlc.narg(state))
 ORDER BY t.seq;

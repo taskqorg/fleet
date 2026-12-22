@@ -20,6 +20,27 @@ test('touchedBy follows the server touches and the request scope',()=>{
  assert.equal(touchedBy(change('session','s2',['list_membership'],{sessionId:'s2'}),'list_membership',{ids:['s2']}),true);
 });
 
+test('an open questions list rereads when a task state moves or a problem changes (T-FLT-1223)',()=>{
+ const inbox={state:'open',forPeople:true};
+ assert.equal(touchedBy(change('task','t1',['questions_list'],{taskId:'t1',taskState:'completed'}),'questions_list',inbox),true,'a task completed');
+ assert.equal(touchedBy(change('task','t1',['questions_list'],{taskId:'t1',taskState:'queued'}),'questions_list',inbox),true,'a task restarted');
+ assert.equal(touchedBy(change('task','t1',['questions_list'],{taskId:'t1'}),'questions_list',inbox),false,'a task change that kept its state');
+ assert.equal(touchedBy(change('problem','p1',['questions_list']),'questions_list',inbox),true,'a problem change');
+ assert.equal(touchedBy(change('problem','p1',['questions_list']),'questions_list',{state:'answered'}),false,'answered questions do not follow the subject');
+ assert.equal(touchedBy(change('task','t2',['questions_list'],{taskId:'t2',taskState:'failed'}),'questions_list',{state:'open',taskId:'t1'}),false,'another task');
+ assert.equal(touchedBy(change('problem','p1',['questions_list']),'questions_list',{questionId:'q1',taskId:'t1'}),false,'one question by id');
+ assert.equal(touchedBy(change('task','t1',['questions_list'],{taskId:'t1'}),'questions_list',{questionId:'q1',taskId:'t1'}),true,'its own task');
+});
+
+test('views that list or count open questions reread on a problem change (T-FLT-1223)',()=>{
+ const p=change('problem','p1',['project_view','projects_view','session_view','entity_card']);
+ assert.equal(touchedBy(p,'project_view',{projectId:'fleet'}),true,'project overview');
+ assert.equal(touchedBy(p,'projects_view',{}),true,'projects screen');
+ assert.equal(touchedBy(p,'session_view',{sessionId:'s1',questionSessions:['s1'],questionIds:[],questionTasks:[]}),true,'conversation screen');
+ for(const kind of ['task','conversation','project'])assert.equal(touchedBy(p,'entity_card',{kind,id:'x1'}),true,kind+' card');
+ assert.equal(touchedBy(p,'entity_card',{kind:'host',id:'h1'}),false,'a card without open questions');
+});
+
 test('task publishing status refreshes for its exact project delivery marker', () => {
   const scope = { projectId: 'fleet', taskId: 't1' };
   const marker = change('delivery', 'delivery-state:fleet', ['publishing_status', 'task_get', 'task_page']);

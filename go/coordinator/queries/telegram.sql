@@ -247,7 +247,7 @@ SELECT id FROM telegram_work WHERE id = $1 FOR UPDATE;
 -- Where a work item's conversation stands: its newest run, its open questions and its recent runs (for delivery).
 SELECT coalesce((SELECT e.state::text FROM execution e WHERE e.session_id = @session_id ORDER BY e.seq DESC LIMIT 1), '')::text AS run_state,
   (SELECT coalesce(e.ended_at, e.started_at, e.updated_at) FROM execution e WHERE e.session_id = @session_id ORDER BY e.seq DESC LIMIT 1)::timestamptz AS run_at,
-  (SELECT count(*) FROM question q WHERE q.session_id = @session_id AND q.state = 'open')::bigint AS open_questions,
+  (SELECT count(*) FROM question q WHERE q.session_id = @session_id AND q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data))::bigint AS open_questions,
   coalesce((SELECT array_agg(r.id ORDER BY r.seq DESC) FROM (SELECT e.id, e.seq FROM execution e WHERE e.session_id = @session_id ORDER BY e.seq DESC LIMIT 20) r), '{}')::text[] AS execution_ids;
 
 -- name: TelegramWorkActive :many
@@ -290,7 +290,7 @@ SELECT q.id, q.kind::text AS kind, q.text, q.options, w.session_id::text AS sess
 FROM question q
 JOIN telegram_work w ON w.session_id = coalesce(q.session_id, q.data #>> '{taskFailureTriage,roomSessionId}') AND w.closed_at IS NULL
 JOIN telegram_room r ON r.id = w.room_id
-WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' OR q.data ? 'taskFailureTriage')
+WHERE q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data) AND (q.asked_at > clock_timestamp() - interval '2 days' OR q.data ? 'taskFailureTriage')
   AND q.class IN ('owner_action', 'owner_decision')
   AND NOT (q.data ?| ARRAY['deliveryAuthority','stallEscalation'])
   AND coalesce((q.data->>'suppressTelegram')::boolean, false) = false
@@ -368,7 +368,7 @@ CROSS JOIN LATERAL (VALUES (coalesce(
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || ':action-context'))) upgrade(action_context_due)
 WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::text IS NOT NULL)
   AND q.tombstoned_at IS NULL
-  AND (q.state<>'open' OR (q.class IN ('owner_action', 'owner_decision') AND NOT task_recovery_offer_retired(q.id)))
+  AND (q.state<>'open' OR (question_subject_live(q.id, q.task_id, q.data) AND q.class IN ('owner_action', 'owner_decision') AND NOT task_recovery_offer_retired(q.id)))
   AND (NOT sqlc.arg(stalls_only)::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
   AND (
@@ -594,7 +594,7 @@ SELECT id, code, title, state::text AS state, wait_reason, project_id FROM task 
 -- Open questions of a group room's work items, or (private) of the work items the person opened (their private
 -- chat's current conversation included), oldest first (/needs).
 SELECT q.id, q.kind::text AS kind, q.text, q.session_id FROM question q
-WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision') AND NOT (q.data ?| ARRAY['deliveryAuthority','taskFailureTriage'])
+WHERE q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data) AND q.class IN ('owner_action', 'owner_decision') AND NOT (q.data ?| ARRAY['deliveryAuthority','taskFailureTriage'])
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
   AND q.session_id IN (
@@ -640,7 +640,7 @@ SELECT coalesce(title, '')::text FROM session WHERE id = $1;
 -- name: TelegramNeedsAll :many
 -- Every open question, newest first, for a person's /needs in a private chat (filtered by their projects in Go).
 SELECT id, kind::text AS kind, text, session_id, addressed_to, coalesce(project_id, '')::text AS project_id FROM question
-WHERE state = 'open' AND class IN ('owner_action', 'owner_decision') AND NOT (data ? 'taskFailureTriage') AND (@include_delivery_authority::boolean OR NOT (data ? 'deliveryAuthority'))
+WHERE state = 'open' AND question_subject_live(id, task_id, data) AND class IN ('owner_action', 'owner_decision') AND NOT (data ? 'taskFailureTriage') AND (@include_delivery_authority::boolean OR NOT (data ? 'deliveryAuthority'))
   AND coalesce(addressed_to, '') NOT LIKE 'bot:%'
   AND task_recovery_question_cause(kind::text, asked_by, data) IS NULL
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qp:' || question.id)
@@ -722,3 +722,7 @@ DELETE FROM telegram_menu_missing m WHERE m.bot_id = $1 AND EXISTS (
   WHERE u.menu_bot_id = m.bot_id AND u.chat_id = m.chat_id
     AND u.menu_evidence_before > m.rejected_at AND u.received_at > m.rejected_at
 );
+
+-- name: TelegramQuestionSubjectLive :one
+-- Whether a queued question card's task and problem are still live (question_subject_live, the Questions list predicate).
+SELECT coalesce((SELECT question_subject_live(q.id, q.task_id, q.data) FROM question q WHERE q.id = $1), true)::boolean AS live;

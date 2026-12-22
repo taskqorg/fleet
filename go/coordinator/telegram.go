@@ -1543,6 +1543,17 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 			return err
 		}
 	}
+	// A queued room or /needs card whose task ended or whose problem closed is no longer in Questions: drop it before
+	// it is sent (T-FLT-1223). An attempt already in flight is settled below instead.
+	if o.Kind == "text" && (strings.HasPrefix(o.ID, "q:") || strings.HasPrefix(o.ID, "qn:")) && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
+		live, err := q.db().TelegramQuestionSubjectLive(q.ctx(), questionID)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+		}
+	}
 	if o.Kind == "text" && strings.HasPrefix(o.ID, "q:") {
 		restricted, allowed, err := telegramRoomQuestionSendAllowed(q, questionID, deref(o.WorkID), now)
 		if err != nil {
@@ -1578,6 +1589,20 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qb:") || strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qcopy:") || strings.HasPrefix(o.ID, "qrepair:") || mediaEdit || frameEdit {
 		id := questionID
 		if telegramPrivateCardID(o.ID) && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
+			// A queued owner card (text or photo) whose task ended or whose problem closed is no longer in Questions: drop
+			// it and its media album before the problem gate can defer it (T-FLT-1223).
+			live, err := q.db().TelegramQuestionSubjectLive(q.ctx(), id)
+			if err != nil {
+				return err
+			}
+			if !live {
+				if o.ID == "qp:"+id || o.ID == "qp:"+id+":resend" {
+					return q.db().TelegramPrivateMediaPairDrop(q.ctx(), db.TelegramPrivateMediaPairDropParams{
+						ChatID: o.ChatID, QuestionID: id,
+					})
+				}
+				return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+			}
 			gate, gerr := telegramProblemAlertGate(q, id)
 			if gerr != nil {
 				return gerr

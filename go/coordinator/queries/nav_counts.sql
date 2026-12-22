@@ -13,7 +13,7 @@ FROM artifact WHERE tombstoned_at IS NULL AND created_at>=sqlc.arg(since) AND NO
 SELECT (count(*) FILTER (WHERE cardinality(sqlc.arg(focus)::text[])=0 OR coalesce(project_id,'-')=ANY(sqlc.arg(focus)::text[])))::bigint AS in_focus,
  count(*)::bigint AS total
 FROM question
-WHERE state='open' AND NOT coalesce(project_id,'-')=ANY(sqlc.arg(ignored)::text[])
+WHERE state='open' AND question_subject_live(id, task_id, data) AND NOT coalesce(project_id,'-')=ANY(sqlc.arg(ignored)::text[])
  AND coalesce(addressed_to, '') NOT LIKE 'bot:%'
  AND class IN ('owner_action', 'owner_decision')
  AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
@@ -23,7 +23,7 @@ WHERE state='open' AND NOT coalesce(project_id,'-')=ANY(sqlc.arg(ignored)::text[
 -- Match the focus control's Home question and execution lists, including unassigned work ('-').
 SELECT (
  (SELECT count(*) FROM question
-  WHERE state = 'open' AND NOT coalesce(project_id, '-') = ANY(sqlc.arg(excluded)::text[])
+  WHERE state = 'open' AND question_subject_live(id, task_id, data) AND NOT coalesce(project_id, '-') = ANY(sqlc.arg(excluded)::text[])
    AND coalesce(addressed_to, '') NOT LIKE 'bot:%' AND class IN ('owner_action', 'owner_decision')
    AND NOT (data ? 'taskFailureTriage')
    AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL))

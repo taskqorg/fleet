@@ -575,7 +575,7 @@ func (q *Queries) TelegramMenuMissingRecover(ctx context.Context, botID int64) (
 
 const telegramNeedsAll = `-- name: TelegramNeedsAll :many
 SELECT id, kind::text AS kind, text, session_id, addressed_to, coalesce(project_id, '')::text AS project_id FROM question
-WHERE state = 'open' AND class IN ('owner_action', 'owner_decision') AND NOT (data ? 'taskFailureTriage') AND ($1::boolean OR NOT (data ? 'deliveryAuthority'))
+WHERE state = 'open' AND question_subject_live(id, task_id, data) AND class IN ('owner_action', 'owner_decision') AND NOT (data ? 'taskFailureTriage') AND ($1::boolean OR NOT (data ? 'deliveryAuthority'))
   AND coalesce(addressed_to, '') NOT LIKE 'bot:%'
   AND task_recovery_question_cause(kind::text, asked_by, data) IS NULL
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qp:' || question.id)
@@ -621,7 +621,7 @@ func (q *Queries) TelegramNeedsAll(ctx context.Context, includeDeliveryAuthority
 
 const telegramOpenQuestions = `-- name: TelegramOpenQuestions :many
 SELECT q.id, q.kind::text AS kind, q.text, q.session_id FROM question q
-WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision') AND NOT (q.data ?| ARRAY['deliveryAuthority','taskFailureTriage'])
+WHERE q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data) AND q.class IN ('owner_action', 'owner_decision') AND NOT (q.data ?| ARRAY['deliveryAuthority','taskFailureTriage'])
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
   AND q.session_id IN (
@@ -1220,7 +1220,7 @@ CROSS JOIN LATERAL (VALUES (coalesce(
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || ':action-context'))) upgrade(action_context_due)
 WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
   AND q.tombstoned_at IS NULL
-  AND (q.state<>'open' OR (q.class IN ('owner_action', 'owner_decision') AND NOT task_recovery_offer_retired(q.id)))
+  AND (q.state<>'open' OR (question_subject_live(q.id, q.task_id, q.data) AND q.class IN ('owner_action', 'owner_decision') AND NOT task_recovery_offer_retired(q.id)))
   AND (NOT $5::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
   AND (
@@ -1467,6 +1467,18 @@ func (q *Queries) TelegramQuestionMessage(ctx context.Context, arg TelegramQuest
 	return i, err
 }
 
+const telegramQuestionSubjectLive = `-- name: TelegramQuestionSubjectLive :one
+SELECT coalesce((SELECT question_subject_live(q.id, q.task_id, q.data) FROM question q WHERE q.id = $1), true)::boolean AS live
+`
+
+// Whether a queued question card's task and problem are still live (question_subject_live, the Questions list predicate).
+func (q *Queries) TelegramQuestionSubjectLive(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, telegramQuestionSubjectLive, id)
+	var live bool
+	err := row.Scan(&live)
+	return live, err
+}
+
 const telegramQuestionsEnded = `-- name: TelegramQuestionsEnded :many
 WITH sent_cards AS MATERIALIZED (
   SELECT o.id, o.chat_id, o.telegram_message_id, split_part(o.id, ':', 2) AS question_id
@@ -1586,7 +1598,7 @@ SELECT q.id, q.kind::text AS kind, q.text, q.options, w.session_id::text AS sess
 FROM question q
 JOIN telegram_work w ON w.session_id = coalesce(q.session_id, q.data #>> '{taskFailureTriage,roomSessionId}') AND w.closed_at IS NULL
 JOIN telegram_room r ON r.id = w.room_id
-WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' OR q.data ? 'taskFailureTriage')
+WHERE q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data) AND (q.asked_at > clock_timestamp() - interval '2 days' OR q.data ? 'taskFailureTriage')
   AND q.class IN ('owner_action', 'owner_decision')
   AND NOT (q.data ?| ARRAY['deliveryAuthority','stallEscalation'])
   AND coalesce((q.data->>'suppressTelegram')::boolean, false) = false
@@ -1893,7 +1905,7 @@ func (q *Queries) TelegramRoomUpsert(ctx context.Context, arg TelegramRoomUpsert
 const telegramSessionRun = `-- name: TelegramSessionRun :one
 SELECT coalesce((SELECT e.state::text FROM execution e WHERE e.session_id = $1 ORDER BY e.seq DESC LIMIT 1), '')::text AS run_state,
   (SELECT coalesce(e.ended_at, e.started_at, e.updated_at) FROM execution e WHERE e.session_id = $1 ORDER BY e.seq DESC LIMIT 1)::timestamptz AS run_at,
-  (SELECT count(*) FROM question q WHERE q.session_id = $1 AND q.state = 'open')::bigint AS open_questions,
+  (SELECT count(*) FROM question q WHERE q.session_id = $1 AND q.state = 'open' AND question_subject_live(q.id, q.task_id, q.data))::bigint AS open_questions,
   coalesce((SELECT array_agg(r.id ORDER BY r.seq DESC) FROM (SELECT e.id, e.seq FROM execution e WHERE e.session_id = $1 ORDER BY e.seq DESC LIMIT 20) r), '{}')::text[] AS execution_ids
 `
 

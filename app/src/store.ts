@@ -679,6 +679,8 @@ const SCOPE: { field: string; of: (c: Change) => string | null | undefined }[] =
   { field: 'projectId', of: c => c.kind === 'resource_summary' ? c.id : c.kind === 'definition' && c.id.startsWith('project/') && c.id.length > 8 ? c.id.slice(8) : undefined },
 ];
 const CARD_FIELD: Record<string, string> = { task: 'taskId', conversation: 'sessionId', host: 'hostId', result: 'artifactId', execution: 'executionId', experiment: 'experimentId', question: 'questionId' };
+/** Entity cards that count open questions (EntCardTask, EntCardConversation, EntCardProjectCounts). */
+const QUESTION_CARDS = new Set(['task', 'conversation', 'project']);
 const CARD_OWN: Record<string, (c: Change, id: string) => boolean> = {
   project: (c, id) => c.kind === 'definition' && c.id === 'project/' + id,
   agent: (c, id) => c.kind === 'definition' && c.id === 'agent/' + id,
@@ -702,8 +704,16 @@ export function touchedBy(c: Change, name: OpName, request: unknown): boolean {
   if (name === 'task_get' && c.kind === 'delivery' && !c.taskId) return true;
   if (name === 'questions_list' && c.kind !== 'question') {
     const task = c.kind === 'task' ? c.id : c.taskId;
-    return typeof r.questionId === 'string' && typeof r.taskId === 'string' && task === r.taskId;
+    if (typeof r.questionId === 'string') return typeof r.taskId === 'string' && task === r.taskId;
+    // An open question shows only while its task and problem are live (T-FLT-1223): a task's state move or a problem
+    // change can add or remove rows of a list of open questions without a question write.
+    if (r.state !== undefined && r.state !== 'open') return false;
+    if (c.kind === 'problem') return true;
+    return c.kind === 'task' && !!c.taskState && (typeof r.taskId !== 'string' || task === r.taskId);
   }
+  // A problem change can end or revive the subject of an open question (T-FLT-1223). A problem change names no task or
+  // conversation, so the conversation screen and the cards that count open questions reread on any of them.
+  if (c.kind === 'problem' && (name === 'session_view' || name === 'entity_card' && QUESTION_CARDS.has(String(r.kind)))) return true;
   if (name === 'session_view' && (c.kind === 'artifact' || c.kind === 'task')) {
     const task = c.kind === 'task' ? c.id : c.taskId;
     return !!task && Array.isArray(r.questionTasks) && r.questionTasks.includes(task);
