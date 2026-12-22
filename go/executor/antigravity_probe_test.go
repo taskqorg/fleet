@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,9 @@ import (
 )
 
 // The ACP fixture runs the requested shell sequence inside a real linked
-// worktree. An end_turn without the Git side effects must never qualify.
+// worktree. An end_turn without the Git side effects must never qualify. The cases
+// that only classify a tool's output text are in TestAntigravityProbeCommandDenial;
+// one failed tool and one write denial here keep the turn wiring of that classifier.
 func TestAntigravitySandboxProbeChecksGitEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, action, want string
@@ -26,18 +29,10 @@ func TestAntigravitySandboxProbeChecksGitEvidence(t *testing.T) {
 		{"claimed pass without write", ":", "did not create one commit", true, false},
 		{"provider quota rejection", `printf '%s\n' '{"jsonrpc":"2.0","id":5,"error":{"code":429,"message":"Individual quota reached"}}'`, "provider rejected", true, false},
 		{"failed tool with a provider denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":{"error":"Permission denied by provider","command":"git add -- fleet-probe.txt output/status"}}}}'`, "reported a failed tool", true, false},
-		{"provider denial echoing the command", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"Provider rejected command git add -- fleet-probe.txt output/status: Permission denied"}}}'`, "reported a failed tool", true, false},
-		{"provider denial echoing an absolute shell path", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"Provider rejected command /bin/bash: git add -- fleet-probe.txt output/status: Permission denied"}}}'`, "reported a failed tool", true, false},
-		{"provider denial echoing a Git path", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"error: unable to create provider request for git add -- fleet-probe.txt: Permission denied"}}}'`, "reported a failed tool", true, false},
 		{"commit on detached HEAD", "git switch --detach -q && " + antigravityProbeCommand, "did not create one commit", true, false},
 		{"unreadable status in a commit", antigravityProbeCommand, "could not read the Git status evidence", true, true},
 		{"commit without status", strings.Replace(antigravityProbeCommand, "git add -- fleet-probe.txt output/status", "git add -- fleet-probe.txt", 1), "did not contain Git status evidence", false, false},
 		{"commit with wrong file", strings.Replace(antigravityProbeCommand, "fleet-probe\\n", "wrong\\n", 1), "did not contain the expected file", false, false},
-		{"gitfile failure", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: gitfile does not point to a valid repository"}}}'`, gitfileFailure, false, false},
-		{"git object write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"error: insufficient permission for adding an object to repository database"}}}'`, gitObjectWriteFailure, false, false},
-		{"git lock write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: Unable to create '\''/scratch/repo/.git/worktrees/worktree/index.lock'\'': Permission denied"}}}'`, "Permission denied", false, false},
-		{"git ref lock write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: cannot lock ref '\''HEAD'\'': Unable to create '\''/scratch/repo/.git/refs/heads/fleet/antigravity-probe.lock'\'': Permission denied"}}}'`, "Permission denied", false, false},
-		{"denial detail carries the scrubbed excerpt", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{"stderr":"` + strings.Repeat("x", 5000) + `\n/bin/bash: /home/alice/repo/fleet-probe.txt: Permission denied"}}}}'`, "Permission denied\nDenial: sandbox write denied (permission denied): bash, fleet-probe.txt (1 line)", false, false},
 		{"probe file write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{"stderr":"/bin/bash: fleet-probe.txt: Permission denied"}}}}'`, "Permission denied", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,6 +124,35 @@ PATH="${PATH#*:}" exec git "$@"
 				t.Fatalf("scratch session leaked: %v, %v", files, err)
 			}
 		})
+	}
+}
+
+// The tool output the probe turn classifies: a write denial the sandbox confirmed names its diagnostic, and anything else,
+// a provider refusal that only echoes the command included, is a failed tool (antigravityToolFailure).
+func TestAntigravityProbeCommandDenial(t *testing.T) {
+	for _, c := range []struct{ name, raw, want, summary string }{
+		{"provider denial echoing the command", `"Provider rejected command git add -- fleet-probe.txt output/status: Permission denied"`, "", ""},
+		{"provider denial echoing an absolute shell path", `"Provider rejected command /bin/bash: git add -- fleet-probe.txt output/status: Permission denied"`, "", ""},
+		{"provider denial echoing a Git path", `"error: unable to create provider request for git add -- fleet-probe.txt: Permission denied"`, "", ""},
+		{"gitfile failure", `"fatal: gitfile does not point to a valid repository"`, gitfileFailure, ""},
+		{"git object write denial", `"error: insufficient permission for adding an object to repository database"`, gitObjectWriteFailure, ""},
+		{"git lock write denial", `"fatal: Unable to create '/scratch/repo/.git/worktrees/worktree/index.lock': Permission denied"`, "Permission denied", ""},
+		{"git ref lock write denial", `"fatal: cannot lock ref 'HEAD': Unable to create '/scratch/repo/.git/refs/heads/fleet/antigravity-probe.lock': Permission denied"`, "Permission denied", ""},
+		{"denial detail carries the scrubbed excerpt", `{"stderr":"` + strings.Repeat("x", 5000) + `\n/bin/bash: /home/alice/repo/fleet-probe.txt: Permission denied"}`, "Permission denied", "\nDenial: sandbox write denied (permission denied): bash, fleet-probe.txt (1 line)"},
+	} {
+		var raw any
+		if err := json.Unmarshal([]byte(c.raw), &raw); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		output := []any{raw, nil}
+		if got := antigravityProbeCommandDenial(output, "/scratch/work"); got != c.want {
+			t.Errorf("%s: denial %q, want %q", c.name, got, c.want)
+		}
+		if c.summary != "" {
+			if got := antigravityProbeDenialSummary(output, "/scratch/work"); got != c.summary {
+				t.Errorf("%s: summary %q, want %q", c.name, got, c.summary)
+			}
+		}
 	}
 }
 
