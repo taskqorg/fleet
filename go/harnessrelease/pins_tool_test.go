@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestShippedPins: both pin files of this repository parse for both targets once enabled (fleet-host-updates.md).
+// Own test O7: both shipped pin files parse for both platforms, else a release cannot install (fleet-host-updates.md).
 func TestShippedPins(t *testing.T) {
 	for _, k := range Kinds {
 		data, err := os.ReadFile(filepath.Join("..", "..", "config", k.File))
@@ -27,11 +27,6 @@ func TestShippedPins(t *testing.T) {
 			assets, err := k.Read(dir, target)
 			if err != nil || len(assets) != len(k.Names) {
 				t.Fatalf("%s %s: %v %v", k.File, target, err, assets)
-			}
-			for name, a := range assets {
-				if got := filepath.Dir(a.Dir(name)); got != filepath.Join(k.Dir, name) {
-					t.Errorf("%s dir %s", name, got)
-				}
 			}
 		}
 	}

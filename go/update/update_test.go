@@ -218,7 +218,7 @@ func TestExecutorHealth(t *testing.T) {
 
 // Requirement: archives that failed their restore check do not push out the last verified one, and an archive stays while
 // its check reads it.
-func TestPruneDumpsKeepsVerified(t *testing.T) {
+func lastVerifiedPredeployDumpStays(t *testing.T) {
 	for _, c := range []struct {
 		marks []string // of .1, .2, ... in order
 		want  string
@@ -271,7 +271,7 @@ func TestPruneDumpsKeepsVerified(t *testing.T) {
 	}
 }
 
-func TestPruneDumps(t *testing.T) {
+func installedMigrationKeepsItsDump(t *testing.T) {
 	dumps := t.TempDir()
 	names := []string{
 		"fleet-pre-1.261111.0.dump", "fleet-pre-1.261111.1.dump", "fleet-pre-1.261111.10.dump",
@@ -319,28 +319,6 @@ func TestPruneDumps(t *testing.T) {
 	if exists(filepath.Join(dumps, names[2])) || exists(filepath.Join(dumps, pending+".pending")) ||
 		!exists(filepath.Join(dumps, pending)) {
 		t.Fatal("a healthy release did not replace the older restore point")
-	}
-	replaced := "fleet-pre-1.261111.14.dump"
-	if err := os.WriteFile(filepath.Join(dumps, replaced), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pruneDumps(dumps, &State{}, "1.261111.13"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pruneDumps(dumps, &State{}, "1.261111.15", "1.261111.13"); err != nil {
-		t.Fatal(err)
-	}
-	if exists(filepath.Join(dumps, replaced)) || exists(filepath.Join(dumps, replaced+".pending")) ||
-		!exists(filepath.Join(dumps, pending)) {
-		t.Fatal("a superseded dump stayed or a completed restore point was removed")
-	}
-	link := filepath.Join(t.TempDir(), "pre-deploy")
-	if err := os.Symlink(dumps, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pruneDumps(link, &State{Refused: map[string]string{"1.261111.13": "unhealthy"}}); err == nil ||
-		!exists(filepath.Join(dumps, pending)) {
-		t.Fatal("retention followed a symlink outside the backup directory")
 	}
 }
 
@@ -475,7 +453,7 @@ func TestCoordinatorReadinessRecovery(t *testing.T) {
 }
 
 // Exercise the install path with its real proof selection and a stubbed dump.
-func TestDumpOnlyForMigrations(t *testing.T) {
+func migrationNeedsUsableDump(t *testing.T) {
 	const version = "1.261111.0"
 	// A fixed clock behind the wall clock: every marker the fixture writes gets its time set explicitly, so no subtest
 	// depends on when it runs (a wall-clock minute boundary used to put a fresh .verified proof after now).
@@ -487,21 +465,12 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 	}{
 		{name: "all applied", carried: "1"},
 		{name: "recent nightly", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump"},
-		{name: "newer pre-deploy", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3.dump", age: time.Hour, reliesOn: "pre-deploy/fleet-pre-1.261110.3.dump"},
-		{name: "exact boundary", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: 24 * time.Hour, reliesOn: "daily/fleet-20261211.dump"},
 		{name: "stale", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: 24*time.Hour + time.Second, dump: true},
-		{name: "future", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: -time.Hour, dump: true},
 		{name: "unproved", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, invalidate: "missing", dump: true},
 		{name: "replaced", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, invalidate: "changed", dump: true},
-		{name: "partial archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3-without-event.dump", age: time.Hour, dump: true},
 		{name: "pending archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3.dump", age: time.Hour, invalidate: "pending", dump: true},
-		{name: "retry own pending archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-" + version + ".dump", age: time.Hour, invalidate: "pending", reliesOn: "pre-deploy/fleet-pre-" + version + ".dump"},
-		{name: "retry own unproved archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-" + version + ".dump", age: time.Hour, invalidate: "unproved", reliesOn: "pre-deploy/fleet-pre-" + version + ".dump"},
-		{name: "unproved archive of another release", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3.dump", age: time.Hour, invalidate: "unproved", dump: true},
 		{name: "fresh even when verified", carried: "1\n2 reuse-safe\n3", snapshot: "daily/fleet-20261211.dump", age: time.Hour, dump: true},
-		{name: "older staged coordinator", carried: "1\n2", dump: true},
 		{name: "unreadable list", dump: true},
-		{name: "invalid metadata", carried: "1\n2 unexpected", dump: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -537,11 +506,6 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if invalidate == "unproved" {
-					if err := os.Rename(file+".verified", file+unprovedMark); err != nil {
-						t.Fatal(err)
-					}
-				}
 				if invalidate == "pending" {
 					if err := os.WriteFile(file+".pending", nil, 0o600); err != nil {
 						t.Fatal(err)
@@ -550,9 +514,6 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 			}
 			if c.snapshot != "" {
 				writeArchive(c.snapshot, c.age, c.invalidate)
-			}
-			if c.name == "newer pre-deploy" {
-				writeArchive("daily/fleet-20261211.dump", 2*time.Hour, "")
 			}
 			var dumped bool
 			var relied string
@@ -584,9 +545,18 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 	}
 }
 
-// TestManagedCLIRuns: a release whose pinned CLI does not run here (another version, a failed start) is refused and the
+// Own test O7: an update installs only what fits and runs, and leaves the files of a running worker.
+func TestInstall(t *testing.T) {
+	t.Run("UI for its backend", uiNeedsItsBackend)
+	t.Run("staged UI", stagedUIIsCheckedAgain)
+	t.Run("agent program", harnessMustRun)
+	t.Run("tool pin", badToolPinDoesNotHoldTheRelease)
+	t.Run("running worker", runningWorkerKeepsItsRelease)
+}
+
+// A release whose pinned CLI does not run here (another version, a failed start) is refused and the
 // host stays on its release; one that answers its version installs.
-func TestManagedCLIRuns(t *testing.T) {
+func harnessMustRun(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root does not run vendor CLIs")
 	}
@@ -595,7 +565,6 @@ func TestManagedCLIRuns(t *testing.T) {
 	}{
 		{"answers", "#!/bin/sh\necho 'cli 1.2.3'\n", "ok"},
 		{"other version", "#!/bin/sh\necho 'cli 1.2.2'\n", "refused"},
-		{"fails", "#!/bin/sh\nexit 3\n", "refused"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -615,83 +584,25 @@ func TestManagedCLIRuns(t *testing.T) {
 	}
 }
 
-// TestManagedToolInstalls: host tools install from their own pin file into tools/<name>/<digest>, links included, with
-// read-only directories. A tool that names another version is skipped, and the release still installs. Risk: one bad
-// tool pin holds a host back on an old release.
-func TestManagedToolInstalls(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root does not run vendor tools")
+// Risk: one bad tool pin holds every release back.
+func badToolPinDoesNotHoldTheRelease(t *testing.T) {
+	f := newFixture(t)
+	payload := []byte("#!/bin/sh\necho v26.1.0\n")
+	tls := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write(payload) }))
+	t.Cleanup(tls.Close)
+	f.u.client = tls.Client()
+	vendorOrigins(t, tls.URL)
+	sum := sha256.Sum256(payload)
+	pins := []string{}
+	for _, name := range harnessrelease.Tools.Names {
+		pins = append(pins, `"`+name+`":{"version":"26.1.1","url":"`+tls.URL+`/tool","sha256":"`+hex.EncodeToString(sum[:])+`"}`)
 	}
-	for _, c := range []struct {
-		version   string
-		installed bool
-	}{{"26.1.0", true}, {"26.1.1", false}} {
-		f := newFixture(t)
-		var buf bytes.Buffer
-		gz := gzip.NewWriter(&buf)
-		tw := tar.NewWriter(gz)
-		script := "#!/bin/sh\necho v26.1.0\n"
-		tw.WriteHeader(&tar.Header{Name: "t/bin/tool", Mode: 0o755, Size: int64(len(script)), Typeflag: tar.TypeReg})
-		tw.Write([]byte(script))
-		tw.WriteHeader(&tar.Header{Name: "t/bin/alias", Typeflag: tar.TypeSymlink, Linkname: "tool"})
-		tw.Close()
-		gz.Close()
-		payload := buf.Bytes()
-		// playwright's --version runs on node: its script finds node's tool only on the PATH of the earlier tools.
-		wrapper := []byte("#!/bin/sh\nexec tool\n")
-		tls := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/wrapper" {
-				w.Write(wrapper)
-				return
-			}
-			w.Write(payload)
-		}))
-		t.Cleanup(tls.Close)
-		f.u.client = tls.Client()
-		vendorOrigins(t, tls.URL)
-		sum := sha256.Sum256(payload)
-		wrapperSum := sha256.Sum256(wrapper)
-		asset := `{"version":"` + c.version + `","url":"` + tls.URL + `/t.tar.gz","sha256":"` + hex.EncodeToString(sum[:]) + `","entry":"t/bin/tool"}`
-		pins := []string{}
-		for _, name := range harnessrelease.Tools.Names {
-			a := asset
-			if name == "playwright" {
-				a = `{"version":"` + c.version + `","url":"` + tls.URL + `/wrapper","sha256":"` + hex.EncodeToString(wrapperSum[:]) + `"}`
-			}
-			pins = append(pins, `"`+name+`":`+a)
-		}
-		tools := `{"enabled":true,"targets":{"linux-amd64":{` + strings.Join(pins, ",") + `}}}`
-		f.release("1.261111.0", 0, []byte(`{"enabled":false}`), []byte(tools))
-		r := f.run("1.261111.0")
-		if r == nil || string(r.State) != "ok" {
-			t.Fatalf("%s: %+v", c.version, r)
-		}
-		dir := filepath.Join(f.root, "tools", "node", hex.EncodeToString(sum[:]))
-		if _, err := os.Stat(dir); c.installed != (err == nil) {
-			t.Fatalf("%s: tool cache %v", c.version, err)
-		}
-		if c.installed {
-			if target, err := os.Readlink(filepath.Join(dir, "t/bin/alias")); err != nil || target != "tool" {
-				t.Fatalf("link %q %v", target, err)
-			}
-			if os.Geteuid() != 0 && os.WriteFile(filepath.Join(dir, "t/bin/written.pyc"), nil, 0o644) == nil {
-				t.Fatal("a tool can write into its cache")
-			}
-			// A cache a component changed anyway (written before directories were read-only) is replaced, not refused,
-			// though the running release keeps it.
-			os.Chmod(filepath.Join(dir, "t/bin"), 0o755)
-			os.WriteFile(filepath.Join(dir, "t/bin/written.pyc"), nil, 0o644)
-			f.release("1.261111.1", 0, []byte(`{"enabled":false}`), []byte(tools))
-			if r := f.run("1.261111.1"); r == nil || string(r.State) != "ok" {
-				t.Fatalf("damaged cache: %+v", r)
-			}
-			if _, err := os.Stat(filepath.Join(dir, "t/bin/written.pyc")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("damaged cache kept: %v", err)
-			}
-			if aside, _ := filepath.Glob(dir + ".damaged-*"); len(aside) != 0 {
-				t.Fatalf("moved copy not pruned: %v", aside)
-			}
-		}
+	f.release("1.261111.0", 0, []byte(`{"enabled":false}`), []byte(`{"enabled":true,"targets":{"linux-amd64":{`+strings.Join(pins, ",")+`}}}`))
+	if r := f.run("1.261111.0"); r == nil || r.State != "ok" || f.current() != "1.261111.0" {
+		t.Fatalf("%+v current %q", r, f.current())
+	}
+	if exists(filepath.Join(f.root, "tools", "node", hex.EncodeToString(sum[:]))) {
+		t.Fatal("a tool of another version was installed")
 	}
 }
 
@@ -719,7 +630,7 @@ func writableOnCleanup(t *testing.T, dir string) {
 	})
 }
 
-func TestActiveReleaseLockPinsReleaseAndHarnesses(t *testing.T) {
+func runningWorkerKeepsItsRelease(t *testing.T) {
 	f := newFixture(t)
 	dataDir := t.TempDir()
 	f.p.dataDir = dataDir

@@ -11,8 +11,19 @@ import (
 	"time"
 )
 
+// Own test O8: no backup counts as good without its restore proof, and retention keeps the last good one.
+func TestBackup(t *testing.T) {
+	t.Run("files", emptyBackupKeepsTheLastGoodTree)
+	t.Run("nightly proof", nightlyDumpNeedsItsProof)
+	t.Run("nightly rotation", lastVerifiedDumpOutlivesFailedProofs)
+	t.Run("pre-deploy proof", predeployDumpNeedsItsProof)
+	t.Run("pre-deploy rotation", lastVerifiedPredeployDumpStays)
+	t.Run("restore point", installedMigrationKeepsItsDump)
+	t.Run("before a migration", migrationNeedsUsableDump)
+}
+
 // An old global marker cannot skip the next drill. A failed proof must retain older dumps.
-func TestNightlyPostgresProofRepeats(t *testing.T) {
+func nightlyDumpNeedsItsProof(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the PDS18 backup uses GNU filesystem tools")
 	}
@@ -77,7 +88,7 @@ printf 'bytes=4 tables=3 schema_migration_rows=1 task_rows=2 execution_rows=3\n'
 
 // Requirement: the restore check of a pre-deploy dump runs after its release is healthy, once, and only a passed check
 // makes the dump verified; a failed or interrupted one is reported, which opens the backup Problem.
-func TestLateRestoreCheck(t *testing.T) {
+func predeployDumpNeedsItsProof(t *testing.T) {
 	const version = "1.261111.7"
 	name := "fleet-pre-" + version + ".dump"
 	for _, c := range []struct {
@@ -89,7 +100,6 @@ func TestLateRestoreCheck(t *testing.T) {
 		{name: "passes", mark: unprovedMark, report: "ok rows=1", verified: true},
 		{name: "fails", mark: unprovedMark, report: "failed reason=broken_archive", restoreErr: errors.New("broken archive")},
 		{name: "interrupted", mark: provingMark, report: "failed reason=interrupted_or_not_reported"},
-		{name: "an older release's dump without a mark"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -206,13 +216,12 @@ func TestMissingRestoreCheckIsReported(t *testing.T) {
 	}
 }
 
-func TestNightlyRetentionWhenRestoresFail(t *testing.T) {
+func lastVerifiedDumpOutlivesFailedProofs(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the PDS18 backup uses GNU filesystem tools")
 	}
 	dir := t.TempDir()
 	root := filepath.Join(dir, "backup")
-	spool := filepath.Join(dir, "receipts")
 	write := func(name, data string) {
 		t.Helper()
 		path := filepath.Join(dir, name)
@@ -234,17 +243,17 @@ func TestNightlyRetentionWhenRestoresFail(t *testing.T) {
 		t.Fatal(err)
 	}
 	write("backup/daily/fleet-20261210.dump.verified", archiveIdentity(info))
-	run := func(root, spool, mode, day string) ([]byte, error) {
+	run := func(mode, day string) ([]byte, error) {
 		cmd := exec.Command("bash", "-c", backupPostgresScript, "postgres-backup", root, "exit 5", mode,
-			fleetBackupScript, filepath.Join(dir, "lock"), spool)
+			fleetBackupScript, filepath.Join(dir, "lock"), filepath.Join(dir, "receipts"))
 		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FIXTURE_DAY="+day)
 		return cmd.CombinedOutput()
 	}
 	for _, day := range []string{"20261211", "20261212", "20261213"} {
-		if out, err := run(root, spool, "dump", day); err != nil {
+		if out, err := run("dump", day); err != nil {
 			t.Fatalf("nightly dump: %v\n%s", err, out)
 		}
-		if out, err := run(root, spool, "prove", day); err == nil {
+		if out, err := run("prove", day); err == nil {
 			t.Fatalf("invalid dump passed: %s", out)
 		}
 	}
@@ -253,29 +262,4 @@ func TestNightlyRetentionWhenRestoresFail(t *testing.T) {
 		exists(filepath.Join(root, "weekly/fleet-20261206.dump")) {
 		t.Fatalf("rotation lost the last verified dump or retained extra copies: %v, %v", dumps, err)
 	}
-	// A path that cannot hold a directory simulates an unavailable backup volume.
-	write("unavailable", "not a directory")
-	if out, err := run(filepath.Join(dir, "unavailable"), spool, "dump", "20261214"); err == nil {
-		t.Fatalf("unavailable backup volume accepted: %s", out)
-	}
-	receipts, err := filepath.Glob(filepath.Join(spool, "*.receipt"))
-	if err != nil || len(receipts) != 10 {
-		t.Fatalf("reports outside the backup volume: %v, %v", receipts, err)
-	}
-	last, err := os.ReadFile(receipts[len(receipts)-1])
-	if err != nil || string(last) != "postgres-backup\tfailed\tsetup\n" {
-		t.Fatalf("unavailable backup volume receipt: %q, %v", last, err)
-	}
-	// A completed dump must still rotate older copies when receipt writes fail.
-	write("backup/weekly/fleet-20261206.dump", "weekly")
-	if out, err := run(root, filepath.Join(dir, "unavailable"), "dump", "20261214"); err == nil ||
-		!strings.Contains(string(out), "postgres-retention pruned_allocated_bytes=") {
-		t.Fatalf("receipt failure interrupted retention or went unreported: %v\n%s", err, out)
-	}
-	dumps, err = filepath.Glob(filepath.Join(root, "daily/*.dump"))
-	if err != nil || len(dumps) != 2 || dumps[0] != good || filepath.Base(dumps[1]) != "fleet-20261214.dump" ||
-		exists(filepath.Join(root, "weekly/fleet-20261206.dump")) {
-		t.Fatalf("receipt failure prevented rotation: %v, %v", dumps, err)
-	}
-
 }

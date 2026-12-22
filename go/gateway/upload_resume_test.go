@@ -59,9 +59,8 @@ func (r resumeRequest) staged(t *testing.T, want int) {
 	expect(t, len(files), want, "stage files")
 }
 
-// Requirement: TGT-3 resumes at the confirmed offset across a restart and duplicate chunks and commits are safe.
-// Risk: the replay appends bytes twice, triggers a second provider POST, or produces extra usage spool lines.
-func TestResumableUploadSurvivesRestart(t *testing.T) {
+// An upload resumes at the confirmed offset across a restart; a repeated chunk or commit neither adds bytes nor posts again.
+func resumedUpload(t *testing.T) {
 	gw, p := newFileFixture(t, nil)
 	data := []byte("one MOV: the exact bytes")
 	first := data[:8]
@@ -124,9 +123,9 @@ func TestResumableUploadSurvivesRestart(t *testing.T) {
 	changed.send(t, "chunk", 0, first, 409, "upload-binding")
 	changed.send(t, "commit", 0, nil, 409, "upload-binding")
 	r.staged(t, 0)
-	uploads, _, _ := p.seen()
+	uploads, _ := p.seen()
 	expect(t, len(uploads), 1, "provider POSTs")
-	expect(t, uploads[0].sha, shaHex(data), "provider hash")
+	expect(t, uploads[0], shaHex(data), "provider hash")
 	lines, _ := gw.spool()
 	expect(t, len(lines), 2, "recorded phases")
 	expect(t, lines[0]["callId"], call, "started call ID")
@@ -137,8 +136,8 @@ func TestResumableUploadSurvivesRestart(t *testing.T) {
 }
 
 // Requirement: one of Fleet's own keys, split across two chunks, never reaches a provider.
-func TestResumableUploadRefusesSecret(t *testing.T) {
-	gw, p := newFileFixture(t, map[string]any{"fileBytes": 1024})
+func keyInUpload(t *testing.T) {
+	gw, p := newFileFixture(t, nil)
 	input := "some invented-key-a bytes"
 	r := newResumeRequest(gw, []byte(input))
 	i := strings.Index(input, "key")
@@ -146,6 +145,17 @@ func TestResumableUploadRefusesSecret(t *testing.T) {
 	r.send(t, "chunk", i, []byte(input[i:]), 204, "")
 	r.send(t, "commit", 0, nil, 422, "secret-found")
 	r.staged(t, 0)
-	uploads, _, _ := p.seen()
+	// One request, with the caller's own token as content and as the file name.
+	for _, c := range [][2]string{{"a " + testToken + " b", "log.txt"}, {"clean", testToken + ".txt"}} {
+		data := []byte(c[0])
+		status, h, _, err := gw.upload(bytes.NewReader(data), int64(len(data)), shaHex(data), map[string]any{"issue": "TGT-12", "name": c[1]}, nil)
+		if err != nil || status != 422 || h.Get("X-Fleet-Error") != "secret-found" {
+			t.Fatalf("%q as %q: %d %v", c[0], c[1], status, err)
+		}
+	}
+	if _, spool := gw.spool(); strings.Contains(spool, testToken) || strings.Contains(spool, "invented-key-a") {
+		t.Fatal("a secret in the spool")
+	}
+	uploads, _ := p.seen()
 	expect(t, len(uploads), 0, "provider POSTs")
 }

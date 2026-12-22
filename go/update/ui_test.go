@@ -11,7 +11,7 @@ import (
 
 // Requirement: independently published UI matches its qualified backend.
 // Risk: a signed but incompatible or incomplete UI replaces the working app.
-func TestUICompatibility(t *testing.T) {
+func uiNeedsItsBackend(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{"index.html", "screens.json", "sw.js"} {
 		os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0600)
@@ -34,7 +34,7 @@ func TestUICompatibility(t *testing.T) {
 
 // Requirement: UI staging cannot reuse a native archive or bypass compatibility.
 // Risk: same-version cache entries skip signature/manifest admission.
-func TestUIStagingAdmission(t *testing.T) {
+func stagedUIIsCheckedAgain(t *testing.T) {
 	f := newFixture(t)
 	f.p.stage = t.TempDir()
 	f.p.uiBackend = "1.261112.0"

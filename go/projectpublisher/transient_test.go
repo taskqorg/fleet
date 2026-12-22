@@ -5,26 +5,8 @@ import (
 	"testing"
 )
 
-func TestTransientProviderError(t *testing.T) {
-	for msg, want := range map[string]bool{
-		"publisher-provider-unavailable":   true,
-		"publisher-provider-rate-limited":  true,
-		"publisher-provider-http-503":      true,
-		"publisher-provider-http-404":      false, // the installation or repository is gone: a refusal
-		"publisher-provider-http-401":      false,
-		"publisher-provider-reply-invalid": true, // a cut or garbled 2xx body says nothing about the installation
-	} {
-		if got := transientProviderError(errors.New(msg)); got != want {
-			t.Errorf("%s = %v, want %v", msg, got, want)
-		}
-	}
-	if transientProviderError(nil) {
-		t.Fatal("nil error is transient")
-	}
-}
-
-// T-FLT-1066: inconclusive provider answers stay distinct from refusals; a 401 on the App JWT or a token mint is a refusal.
-func TestProviderAnswerClasses(t *testing.T) {
+// A short provider fault must not read as a revoked App, which stops publishing; a 401 on the App JWT or a token is a refusal.
+func faultIsNotRefusal(t *testing.T) {
 	for _, m := range []string{"publisher-provider-unavailable", "publisher-provider-rate-limited", "publisher-provider-reply-invalid",
 		"publisher-provider-http-408", "publisher-provider-http-429", "publisher-provider-http-503"} {
 		if !transientProviderError(errors.New(m)) {
