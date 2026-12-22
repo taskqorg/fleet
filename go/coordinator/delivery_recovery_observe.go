@@ -274,6 +274,9 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 			missing = append(missing, name)
 			continue
 		}
+		if name.Context == "go" {
+			latest = ciGoPartCheck(checks.Runs, o.head, latest)
+		}
 		o.requiredCIObserved = true
 		if latest.Status != "completed" {
 			o.running = true

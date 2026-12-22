@@ -62,6 +62,28 @@ func TestDeliveryCIObservation(t *testing.T) {
 	if !matchesCompletedRequiredCIJob(head, run, part, true) || matchesCompletedRequiredCIJob(head, run, gate, true) {
 		t.Fatal("a split run's cancelled part must count and its go gate must not")
 	}
+	gateCheck := deliveryGitHubCheck{ID: 40, Name: "go", Status: "completed", Conclusion: "failure", Head: head}
+	partChecks := []deliveryGitHubCheck{gateCheck,
+		{ID: 41, Name: "go-build", Status: "completed", Conclusion: "success", Head: head},
+		{ID: 42, Name: "ui-stability", Status: "completed", Conclusion: "cancelled", Head: head},
+		{ID: 43, Name: "go-test", Status: "completed", Conclusion: "failure", Head: head},
+		{ID: 44, Name: "go-test", Status: "completed", Conclusion: "failure", Head: strings.Repeat("b", 40)}}
+	if got := ciGoPartCheck(partChecks, head, gateCheck); got.ID != 43 {
+		t.Fatalf("failed go check read as %+v, want the go-test check", got)
+	}
+	partChecks[3].Conclusion = "success"
+	if got := ciGoPartCheck(partChecks, head, gateCheck); got.ID != 42 {
+		t.Fatalf("go failed by a cancelled part read as %+v, want the cancelled check", got)
+	}
+	if got := ciGoPartCheck(partChecks[:1], head, gateCheck); got.ID != 40 {
+		t.Fatalf("go without parts read as %+v", got)
+	}
+	type rollupCheck = struct{ Status, Conclusion, State, Name string }
+	if !rollupRequiredCIFailed([]rollupCheck{{Name: "go", Conclusion: "FAILURE"}}) ||
+		rollupRequiredCIFailed([]rollupCheck{{Name: "go", Conclusion: "FAILURE"}, {Name: "go-test", Conclusion: "CANCELLED"}}) ||
+		!rollupRequiredCIFailed([]rollupCheck{{Name: "go", Conclusion: "FAILURE"}, {Name: "go-test", Conclusion: "FAILURE"}}) {
+		t.Fatal("rollup: go failed only by a cancelled part must not count as a failed check")
+	}
 	if got := deliveryCIObservation(pr, ready, now, ghRun{}, nil); got != nil {
 		t.Fatalf("alert at exactly ten minutes: %+v", got)
 	}

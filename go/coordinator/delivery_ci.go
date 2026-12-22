@@ -168,6 +168,51 @@ func ciSplitGoRun(jobs []deliveryCIJob) bool {
 	return slices.ContainsFunc(jobs, func(j deliveryCIJob) bool { return slices.Contains(ciGoParts, j.Name) })
 }
 
+// ciGoPartCheck: for a failed go check, the check of the part that made it fail (a failed part first, else a cancelled
+// one), so the excerpt, the link and the annotations come from that job and a cancelled part reads as cancelled.
+func ciGoPartCheck(runs []deliveryGitHubCheck, head string, gate deliveryGitHubCheck) deliveryGitHubCheck {
+	if gate.Status != "completed" || !failedRequiredCI(gate.Conclusion) {
+		return gate
+	}
+	var failed, cancelled deliveryGitHubCheck
+	for _, part := range ciGoParts {
+		var latest deliveryGitHubCheck
+		for _, check := range runs {
+			if check.Head == head && check.Name == part && check.App.ID == gate.App.ID && check.ID > latest.ID {
+				latest = check
+			}
+		}
+		switch {
+		case latest.Status != "completed":
+		case failedRequiredCI(latest.Conclusion) && failed.ID == 0:
+			failed = latest
+		case latest.Conclusion == "cancelled" && cancelled.ID == 0:
+			cancelled = latest
+		}
+	}
+	if failed.ID > 0 {
+		return failed
+	}
+	if cancelled.ID > 0 {
+		return cancelled
+	}
+	return gate
+}
+
+// rollupRequiredCIFailed: a failed go or app in a status rollup; with the parts of go present, the parts stand for go.
+func rollupRequiredCIFailed(rollup []struct{ Status, Conclusion, State, Name string }) bool {
+	split := slices.ContainsFunc(rollup, func(c struct{ Status, Conclusion, State, Name string }) bool {
+		return slices.Contains(ciGoParts, c.Name)
+	})
+	for _, check := range rollup {
+		stage, _ := observedPublishingCheck(firstString(check.Conclusion, check.State, check.Status))
+		if requiredCIJobName(check.Name, split) && stage == contract.ThreadDeliveryStageChecksFailed {
+			return true
+		}
+	}
+	return false
+}
+
 func requiredCIJobName(name string, split bool) bool {
 	if split {
 		return name == "app" || slices.Contains(ciGoParts, name)
