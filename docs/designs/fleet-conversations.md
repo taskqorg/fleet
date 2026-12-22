@@ -496,4 +496,4 @@ Owning implementation: block projection in `go/executor/harness_blocks.go`; `thr
 
 *   Build: `pnpm run build`; `cd go && go vet ./... && go test ./...`; `pnpm run check:design`.
 *   Browser: the [live check](#live-check), plus the header button, `/conversations/new` in the work area with Back, the presets and a start in `cs`.
-*   Start a conversation: `go/coordinator/presets_test.go` (preset validation and the system presets' profiles), `go/executor` `TestReadOnlyStart`.
+*   Start a conversation: `go/coordinator/presets_test.go` (preset validation and the system presets' profiles), `go/executor` `TestRunAccess`.
