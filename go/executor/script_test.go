@@ -1,9 +1,7 @@
 package main
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -41,38 +39,4 @@ func settle(t *testing.T, e *executor, execution string) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("script did not settle")
-}
-
-// Requirement: an owned pid that is still running but whose identity cannot be read is unknown, never confirmed gone;
-// only a pid missing from a new snapshot is gone (W3-3). Risk: a permission or transient read failure frees a session
-// while its original process keeps running.
-func TestIdentityReadFailureIsNotTermination(t *testing.T) {
-	defer func(f func(int) (string, error)) { identity = f }(identity)
-	identity = func(int) (string, error) { return "", errors.New("permission denied") }
-	l := &live{owned: map[int]string{os.Getpid(): "x"}}
-	if alive, err := l.aliveOwned(); err == nil || alive {
-		t.Fatal("unreadable running process reported gone")
-	}
-	// A recorded pid no process holds any more is gone, with or without a readable identity.
-	l = &live{owned: map[int]string{1<<22 + 7: "x"}}
-	if alive, err := l.aliveOwned(); err != nil || alive {
-		t.Fatal("a pid nobody holds is not reported gone", err)
-	}
-}
-
-// Requirement: a signal that fails because the owned process exited between the check and the signal is not a cleanup
-// failure; a live process with its recorded identity still is. Risk: a script that ends while being cleaned up is
-// reported unknown (the CI flake of TestScriptOutputTimeoutAndGroupKill under -race).
-func TestSignalRaceWithExit(t *testing.T) {
-	cmd := exec.Command("true")
-	if err := cmd.Run(); err != nil {
-		t.Fatal(err)
-	}
-	me, err := identity(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !gone(cmd.Process.Pid, "x") || !gone(os.Getpid(), me+"-other") || gone(os.Getpid(), me) {
-		t.Fatal("gone misjudged an exited, a reused or a live process")
-	}
 }

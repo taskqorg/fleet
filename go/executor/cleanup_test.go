@@ -423,3 +423,28 @@ func uploadProofIsTheStoredDigest(t *testing.T) {
 		t.Fatalf("stored proof = %+v", got)
 	}
 }
+
+// failureReasons: the preparation.failed reasons the executor queued for an execution.
+func failureReasons(t *testing.T, e *executor, execution string) []string {
+	t.Helper()
+	rows, err := e.db.Query("SELECT body FROM outbox WHERE route='/api/hosts/events'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var raw string
+		rows.Scan(&raw)
+		b := decM(raw)
+		if jStr(b, "executionId") != execution {
+			continue
+		}
+		for _, ev := range jArr(b, "events") {
+			if jStr(ev, "type") == "preparation.failed" {
+				out = append(out, jStr(ev, "data", "reason"))
+			}
+		}
+	}
+	return out
+}
