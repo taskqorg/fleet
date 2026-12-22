@@ -16,19 +16,6 @@ import (
 	"fleet/contract"
 )
 
-// The account cache sweep must not follow a link out of the home and delete files that belong to something else.
-func TestAccountGoCacheSweepStaysInHome(t *testing.T) {
-	outside, linked := t.TempDir(), t.TempDir()
-	noErr(t, os.MkdirAll(filepath.Join(outside, ".cache", "go-build"), 0o700))
-	noErr(t, os.Symlink(filepath.Join(outside, ".cache"), filepath.Join(linked, ".cache")))
-	home := filepath.Join(t.TempDir(), "home")
-	noErr(t, os.Symlink(outside, home))
-	(&executor{}).sweepAccountGoCaches([]accountHome{{"claude", linked}, {"claude", home}})
-	if !exists(filepath.Join(outside, ".cache", "go-build")) {
-		t.Fatal("the sweep followed a link out of the home")
-	}
-}
-
 // Own test O3: cleanup, teardown and a new start delete no work that is in use, not stored elsewhere, or the only copy.
 func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("session folders", sweepKeepsSessionsInUse)
@@ -42,6 +29,20 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("private checkout", privateCheckoutKeepsLocalWork)
 	t.Run("script files", scriptStagingOutlivesUnknownExit)
 	t.Run("stored digest", uploadProofIsTheStoredDigest)
+	t.Run("account cache", accountCacheSweepStaysInHome)
+}
+
+// The account cache sweep must not follow a link out of the home and delete files that belong to something else.
+func accountCacheSweepStaysInHome(t *testing.T) {
+	outside, linked := t.TempDir(), t.TempDir()
+	noErr(t, os.MkdirAll(filepath.Join(outside, ".cache", "go-build"), 0o700))
+	noErr(t, os.Symlink(filepath.Join(outside, ".cache"), filepath.Join(linked, ".cache")))
+	home := filepath.Join(t.TempDir(), "home")
+	noErr(t, os.Symlink(outside, home))
+	(&executor{}).sweepAccountGoCaches([]accountHome{{"claude", linked}, {"claude", home}})
+	if !exists(filepath.Join(outside, ".cache", "go-build")) {
+		t.Fatal("the sweep followed a link out of the home")
+	}
 }
 
 func age(t *testing.T, root string, by time.Duration) {
