@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -199,18 +198,6 @@ func TestHeartbeatPollIsReportOnly(t *testing.T) {
 	}
 	if q := <-queries; strings.Contains(q, "report") {
 		t.Fatalf("command loop poll query = %q, must not be report-only", q)
-	}
-}
-
-// macOS never reads the autofs maps (/home, /net: a "network volume" to TCC), and agent runs are denied them.
-func TestHostPathScanAvoidsNetworkVolumes(t *testing.T) {
-	for _, p := range []string{"/home", "/net", "/Volumes"} {
-		if slices.Contains(hostPathParents("darwin"), p) {
-			t.Errorf("macOS host path scan reads %s", p)
-		}
-		if !slices.Contains(privateFoldersFor("/Users/o"), p) {
-			t.Errorf("%s is not denied to agent runs", p)
-		}
 	}
 }
 

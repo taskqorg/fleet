@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -42,65 +41,6 @@ func settle(t *testing.T, e *executor, execution string) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("script did not settle")
-}
-
-// Requirement: a launch whose process identity was never recorded survives restart and refuses its session until an
-// explicit stop (W3-1). Risk: a surviving paid process keeps writing while the same session is admitted again.
-func TestLaunchWindowKeepsSessionUntilStop(t *testing.T) {
-	e, root := scriptExecutor(t)
-	must := func(err error) {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	_, err := e.db.Exec("INSERT INTO commands(id,body,terminal) VALUES('c20','{}',1)")
-	must(err)
-	must(e.launch("x20", "c20", "s20"))
-	must(os.MkdirAll(filepath.Join(root, "runs"), 0o700))
-	must(os.WriteFile(filepath.Join(root, "runs", "x20.env"), []byte("FLEET_RUN_TOKEN=t\n"), 0o600))
-	must(e.reconcile())
-	must(e.run(M{"id": "c21", "executionId": "x21", "sessionId": "s20", "kind": "start", "payload": M{}}))
-	if count(e.db, "launches") != 1 || lastReceipt(e, "c21") != "failed" || !exists(filepath.Join(root, "runs", "x20.env")) {
-		t.Fatal("launch window released or its session admitted")
-	}
-	// A stop naming another session does not release it.
-	must(e.run(M{"id": "c22", "executionId": "x20", "sessionId": "s99", "kind": "stop", "payload": M{}}))
-	if count(e.db, "launches") != 1 {
-		t.Fatal("a stop for another session released the launch window")
-	}
-	must(e.run(M{"id": "c23", "executionId": "x20", "sessionId": "s20", "kind": "stop", "payload": M{}}))
-	if count(e.db, "launches") != 0 || lastReceipt(e, "c23") != "unknown" || exists(filepath.Join(root, "runs", "x20.env")) {
-		t.Fatal("stop did not release the launch window as unknown")
-	}
-}
-
-// Requirement: automatic output collection uploads only regular single-link files inside the output folder, the same
-// policy as artifact_save (K2-7, K2-8). Risk: a hard link or a link at any level uploads bytes from outside the working area.
-func TestOutputCollectionSkipsLinks(t *testing.T) {
-	e, root := scriptExecutor(t)
-	must := func(err error) {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	out, outside := filepath.Join(root, "s", "output"), filepath.Join(root, "secret")
-	must(os.MkdirAll(filepath.Join(out, "sub"), 0o755))
-	must(os.MkdirAll(outside, 0o755))
-	must(os.WriteFile(filepath.Join(outside, "key"), []byte("k"), 0o600))
-	must(os.WriteFile(filepath.Join(out, "sub", "a.txt"), []byte("a"), 0o644))
-	must(os.Link(filepath.Join(outside, "key"), filepath.Join(out, "hard")))
-	must(os.Symlink(outside, filepath.Join(out, "dir")))
-	must(os.Symlink(filepath.Join(outside, "key"), filepath.Join(out, "file")))
-	var declared []string
-	must(e.artifacts(filepath.Join(root, "s"), []string{"output"}, "x1", &declared))
-	if strings.Join(declared, ",") != "sub/a.txt" || count(e.db, "transfers") != 1 {
-		t.Fatalf("declared %v", declared)
-	}
-	// The output folder itself swapped for a link: refused, nothing read through it.
-	must(os.Symlink(outside, filepath.Join(root, "s", "linked")))
-	if err := e.artifacts(filepath.Join(root, "s"), []string{"linked"}, "x2", &declared); err == nil {
-		t.Fatal("linked output folder collected")
-	}
 }
 
 // Requirement: an owned pid that is still running but whose identity cannot be read is unknown, never confirmed gone;

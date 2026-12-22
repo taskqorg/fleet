@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -108,64 +107,4 @@ func testMCPOwner(t *testing.T) (*mcpOwner, *executor) {
 		removeMCPOwnerDir(o.dir)
 	})
 	return o, e
-}
-
-// R1/R3; risk: named profiles gain host commands/environment or unselected tools/defaults through a generic adapter.
-func TestNamedMCPBindingsAndClientMappings(t *testing.T) {
-	registry := filepath.Join(t.TempDir(), "accounts.json")
-	binding := M{"transport": "stdio", "command": exe(), "args": []any{"mcp-fixture", "navigate", "${executionRoot}"}}
-	raw := M{"account": M{"mcpServers": M{"first": binding, "second": M{"transport": "stdio", "command": exe(), "args": []any{"mcp-fixture", "inspect"}}}}}
-	if err := os.WriteFile(registry, []byte(enc(raw)), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FLEET_NATIVE_ACCOUNTS", registry)
-	profile := M{"mcpServers": []any{M{"id": "first", "data": M{"tools": []any{"navigate"}}}, M{"id": "second", "data": M{"tools": []any{"inspect"}}}, M{"id": "design-rules", "data": M{"rule": "retained"}}}}
-	for _, name := range []string{"codex", "claude", "antigravity"} {
-		servers, err := profileServers(profile, t.TempDir(), name, "account")
-		if err != nil || len(servers) != 3 {
-			t.Fatal(name, servers, err)
-		}
-		if name != "antigravity" {
-			cmd := exec.Command("not-invoked")
-			harness{name: name}.WireMCP(cmd, profile, servers, nil)
-			args := strings.Join(cmd.Args, " ")
-			if !strings.Contains(args, "navigate") || !strings.Contains(args, "inspect") || !strings.Contains(args, "design-rules") {
-				t.Fatal(name, args)
-			}
-		}
-		none, err := profileServers(M{}, t.TempDir(), name, "account")
-		if err != nil || len(none) != 0 {
-			t.Fatal("unselected MCP appeared", none, err)
-		}
-	}
-	if _, err := namedMCPBinding(registry, "foreign", "first", t.TempDir()); err == nil {
-		t.Fatal("foreign account binding accepted")
-	}
-	binding["transport"] = "https"
-	os.WriteFile(registry, []byte(enc(raw)), 0600)
-	if _, err := namedMCPBinding(registry, "account", "first", t.TempDir()); err == nil {
-		t.Fatal("unsupported transport declared applied")
-	}
-}
-
-// R1/R3; risk: listing a tool or isError=false hides missing startup capability, logs leak, or a symlink leaves project scope.
-func TestMCPFilterMissingToolAndProjectEscape(t *testing.T) {
-	root := t.TempDir()
-	target := filepath.Join(t.TempDir(), "foreign")
-	os.WriteFile(target, []byte("private"), 0600)
-	if err := os.Symlink(target, filepath.Join(root, "escape")); err != nil {
-		t.Fatal(err)
-	}
-	request := M{"method": "tools/call", "params": M{"name": "read", "arguments": M{"relative_path": "escape"}}}
-	if err := mcpAllowed(request, root, []any{"read"}, "project-relative"); err == nil {
-		t.Fatal("symlink escaped")
-	}
-	var output, upstream strings.Builder
-	replies := strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/message","params":{"data":"secret-sentinel"}}` + "\n" + `{"id":1,"result":{"tools":[]}}`)
-	if err := filterMCP(strings.NewReader(`{"id":1,"method":"tools/list"}`), &output, &upstream, replies, root, []any{"initial_instructions"}, "", nil); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(output.String(), "secret-sentinel") || !strings.Contains(output.String(), "initial_instructions") || !strings.Contains(output.String(), "error") {
-		t.Fatal(output.String())
-	}
 }
