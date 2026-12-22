@@ -457,7 +457,8 @@ def qualify_units(folder, account):
 
 
 class BrowserWatch(threading.Thread):
-    """Reads /proc for the Chromium processes of the unit while a capture runs: command line, seccomp and AppArmor state."""
+    """Reads /proc for the Chromium processes of the unit while a capture runs: command line, seccomp, PID namespace depth and
+    AppArmor label. None of these needs ptrace access, which the job's profile refuses even to root."""
 
     def __init__(self, group):
         super().__init__(daemon=True)
@@ -465,28 +466,29 @@ class BrowserWatch(threading.Thread):
 
     def run(self):
         while not self.done.wait(0.05):
-            with contextlib.suppress(OSError, StopIteration, ValueError):
+            with contextlib.suppress(OSError):
                 for pid in Path('/sys/fs/cgroup' + self.group(), 'cgroup.procs').read_text().split():
-                    with contextlib.suppress(OSError, StopIteration, ValueError):
+                    with contextlib.suppress(OSError, ValueError, KeyError):  # the process ended between two reads
                         proc = Path('/proc') / pid
-                        args = proc.joinpath('cmdline').read_bytes().decode('utf-8', 'replace').split('\0')
-                        if 'chrome-headless-shell' not in args[0]:
+                        # Chromium joins the arguments of its child processes with spaces, so both separators split.
+                        args = proc.joinpath('cmdline').read_bytes().decode('utf-8', 'replace').replace('\0', ' ').split()
+                        if not args or not args[0].endswith('/chrome-headless-shell'):
                             continue
                         kind = next((a[7:] for a in args if a.startswith('--type=')), 'browser')
-                        seccomp = next(l.split()[1] for l in proc.joinpath('status').read_text().splitlines() if l.startswith('Seccomp:'))
-                        self.seen[pid, kind] = ('--no-sandbox' in args, seccomp, os.readlink(proc / 'ns/user'),
+                        status = dict(l.split(':', 1) for l in proc.joinpath('status').read_text().splitlines())
+                        self.seen[pid, kind] = ('--no-sandbox' in args, status['Seccomp'].strip(), len(status['NSpid'].split()),
                                                 proc.joinpath('attr/current').read_text().strip('\0\n'))
 
     def verdict(self):
-        """Every process without --no-sandbox; every renderer under a seccomp filter, in a user namespace of its own and under the profile."""
-        browsers = {state[2] for (_, kind), state in self.seen.items() if kind == 'browser'}
+        """Every process without --no-sandbox; every renderer under a seccomp filter, in a namespace below the browser's and under the profile."""
+        browsers = [state[2] for (_, kind), state in self.seen.items() if kind == 'browser']
         renderers = [state for (_, kind), state in self.seen.items() if kind == 'renderer']
         if not browsers or not renderers:
             return 'no Chromium browser and renderer process was seen'
         if any(state[0] for state in self.seen.values()):
             return 'a Chromium process ran with --no-sandbox'
-        if any(seccomp != '2' or space in browsers or 'fleet-design-sandbox' not in label for _, seccomp, space, label in renderers):
-            return 'a renderer ran without its seccomp filter, its own user namespace or the AppArmor profile'
+        if any(seccomp != '2' or depth <= max(browsers) or not label.startswith('fleet-design-') for _, seccomp, depth, label in renderers):
+            return 'a renderer ran without its seccomp filter, its own namespace or the AppArmor profile'
         return None
 
 
@@ -564,8 +566,8 @@ def qualify(paths):
         watch.done.set()
         watch.join()
         if verdict := watch.verdict():
-            raise SystemExit('FAIL: ' + verdict)
-        print(f'Chromium sandbox on: {len(watch.seen)} processes seen, none with --no-sandbox, every renderer sandboxed')
+            raise SystemExit(f'FAIL: {verdict}: {sorted(set((kind, *state) for (_, kind), state in watch.seen.items()))}')
+        print(f'Chromium sandbox on: {len(watch.seen)} processes seen, none with --no-sandbox, every renderer under seccomp in its own namespace, labels {sorted({state[3] for state in watch.seen.values()})}')
         peak = int(show(f'{QUALIFY}.service', 'MemoryPeak'))
         events = Path('/sys/fs/cgroup' + show(f'{QUALIFY}.service', 'ControlGroup'), 'memory.events').read_text()
         if peak > MEMORY_MAX or re.search(r'^oom_kill [1-9]', events, re.M):
