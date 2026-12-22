@@ -124,15 +124,15 @@ Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed som
 
 ### Bounded directories and the free-space reserve
 
-One registry (`boundedDirs`, `go/executor/cache_sweep.go`) lists every folder of the per-project cache root `<data dir>/go-cache/<sha256(project)>`. Each entry names its folder, its owner tool, its eviction tier and whether it needs the project idle. Adding a cache means adding one entry; a test fails when a `projectCacheEnv` folder has none.
+One registry (`boundedDirs`, `go/executor/cache_sweep.go`) lists every folder of the per-project cache root `<data dir>/go-cache/<sha256(project)>`. Each entry names its folder, its owner tool, its eviction tier, whether it needs the project idle and how recently used units it keeps. Adding a cache means adding one entry; a test fails when a `projectCacheEnv` folder has none.
 
 | Tier | Entries | Evicted |
 |---|---|---|
-| 0 | `build` (Go build cache) | any time |
+| 0 | `build` (Go build cache) | any time, except files used in the last two hours |
 | 1 | `path` (GOPATH) | only while the journal shows no open command or launch of the project, checked under the cleanup lock |
 | 2 | `modules` (Go modules), `xdg`, `npm`, `pnpm-store`, `playwright` | as tier 1 |
 
-The bound is a free-space reserve, not a size: the HostDiskLow floor (`contract.HostDiskFloor`) plus a margin of one floor, that is twice the floor (`contract.HostDiskReserve`, the level where the urgent sweep starts). When the work volume is below it, the sweeper evicts units oldest first within a tier, lowest tier first, across all projects, until the bytes freed cover the shortfall (a WSL volume shows no gain before `fstrim`, so it counts freed bytes, not a second reading). The hourly sweep reaches tier 0; the 24-hour age trim of `build` stays. An unreadable volume evicts nothing. An unreadable journal reads as a live project.
+The bound is a free-space reserve, not a size: the HostDiskLow floor (`contract.HostDiskFloor`) plus a margin of one floor, that is twice the floor (`contract.HostDiskReserve`, the level where the urgent sweep starts). When the work volume is below it, the sweeper evicts units oldest first within a tier, lowest tier first, across all projects, until the bytes freed cover the shortfall (a WSL volume shows no gain before `fstrim`, so it counts freed bytes, not a second reading) or nothing more may go. A running build fails when a `build` file it already found is gone, and Go refreshes the time of a used file at most once an hour, so files used in the last two hours stay even when the reserve is not reached. The hourly sweep reaches tier 0; the 24-hour age trim of `build` stays. An unreadable volume evicts nothing. An unreadable journal reads as a live project.
 
 The urgent sweep runs on every host-volume pass while pressure lasts, unless a sweep is still running. The first pass of an episode runs tier 0; each later pass may raise the tier by one (build, then path, then modules) at most once an hour. The tier resets when pressure ends.
 

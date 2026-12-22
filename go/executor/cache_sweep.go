@@ -20,24 +20,30 @@ import (
 // bound is the host's free-space reserve (contract.HostDiskReserve), not a size: the sweeper evicts the oldest units,
 // lowest tier first, until the reserve is back. Adding a cache means adding one entry here.
 type boundedDir struct {
-	sub       string // folder under the project cache root, the ledger category
-	owner     string // the tool that owns and refills it
-	tier      int    // eviction order: 0 first; the urgent sweep reaches one more tier each escalation
-	depth     int    // eviction unit: entries this many levels below the folder (build: its files, others: top-level entries)
-	exclusive bool   // evicted only while the journal shows no run of the project, under cleanupMu
+	sub       string        // folder under the project cache root, the ledger category
+	owner     string        // the tool that owns and refills it
+	tier      int           // eviction order: 0 first; the urgent sweep reaches one more tier each escalation
+	depth     int           // eviction unit: entries this many levels below the folder (build: its files, others: top-level entries)
+	exclusive bool          // evicted only while the journal shows no run of the project, under cleanupMu
+	keep      time.Duration // a unit used within this time is never evicted
 }
+
+// buildCacheKeep: a go command finds a cached file once and opens it later in the same build, where a missing file is an
+// error, not a cache miss. It refreshes the mtime of a file it uses only when that is over an hour old (mtimeInterval in
+// cmd/go/internal/cache), so a file in use can look an hour older than it is. The second hour is for the build itself.
+const buildCacheKeep = 2 * time.Hour
 
 // maxEvictionTier: the deepest tier of boundedDirs.
 const maxEvictionTier = 2
 
 var boundedDirs = []boundedDir{
-	{"build", "go build (GOCACHE)", 0, 2, false},
-	{"path", "go install (GOPATH)", 1, 1, true},
-	{"modules", "go modules (GOMODCACHE)", 2, 1, true},
-	{"xdg", "XDG_CACHE_HOME", 2, 1, true},
-	{"npm", "npm cache", 2, 1, true},
-	{"pnpm-store", "pnpm store", 2, 1, true},
-	{"playwright", "Playwright browsers", 2, 1, true},
+	{"build", "go build (GOCACHE)", 0, 2, false, buildCacheKeep},
+	{"path", "go install (GOPATH)", 1, 1, true, 0},
+	{"modules", "go modules (GOMODCACHE)", 2, 1, true, 0},
+	{"xdg", "XDG_CACHE_HOME", 2, 1, true, 0},
+	{"npm", "npm cache", 2, 1, true, 0},
+	{"pnpm-store", "pnpm store", 2, 1, true, 0},
+	{"playwright", "Playwright browsers", 2, 1, true, 0},
 }
 
 type evictUnit struct {
@@ -92,9 +98,18 @@ func boundedUnits(root string, tier int) []evictUnit {
 	return out
 }
 
+// inUse reads the time again: a build may have used the unit since the listing.
+func (u evictUnit) inUse() bool {
+	if u.dir.keep == 0 {
+		return false
+	}
+	st, err := os.Lstat(u.path)
+	return err != nil || time.Since(st.ModTime()) < u.dir.keep
+}
+
 // evictForReserve restores the free-space reserve: when the work volume is below it, it evicts units in eviction order
 // until the bytes freed bring it back (a WSL volume reports no gain before fstrim, so the count is bytes freed, not a
-// second read). An unknown reading evicts nothing.
+// second read) or no unit may go. An unknown reading evicts nothing.
 func (e *executor) evictForReserve(root string, tier int) cleanupLedger {
 	var c cleanupLedger
 	free, total := readHostVolume(root)
@@ -102,13 +117,17 @@ func (e *executor) evictForReserve(root string, tier int) cleanupLedger {
 	if !ok || free == nil || *free >= reserve {
 		return c
 	}
-	need := reserve - *free
+	return e.evictOldest(root, tier, reserve-*free)
+}
+
+func (e *executor) evictOldest(root string, tier int, need float64) cleanupLedger {
+	var c cleanupLedger
 	for _, u := range boundedUnits(root, tier) {
 		if float64(c.bytes) >= need {
 			break
 		}
 		e.cleanupMu.Lock()
-		if !u.dir.exclusive || !e.projectLive(u.project) {
+		if !u.inUse() && (!u.dir.exclusive || !e.projectLive(u.project)) {
 			size := treeSize(u.path)
 			if removeTree(u.path) == nil {
 				c.dirs++
