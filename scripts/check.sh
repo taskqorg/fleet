@@ -17,41 +17,15 @@ step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 # budget: a stalled test fails with a goroutine dump before the job limit in ci.yml (twice the budget plus the other steps).
 budget=${FLEET_GO_TEST_BUDGET:-600}
 gotimeout=$((2 * budget))s
-# go test -json of every package into $FLEET_GO_TEST_OUT (cost.json and the PR comment: scripts/go-test-cost.ts).
-# fleet/coordinator runs through go_test_coordinator; the other packages run alongside it as one go test.
+# go test -json of every package into $FLEET_GO_TEST_OUT (cost.json and the PR comment: scripts/go-test-cost.ts), one
+# go test ./... (T-FLT-1241 item 6: the interim coordinator sharding is removed now that the suite cuts landed).
 go_test() {
-  local out=$1 rest coord failed=0
-  (cd go && FLEET_REQUIRE_PG=1 go test -json -timeout "$gotimeout" $(go list ./... | grep -vx fleet/coordinator) > "$out/rest.json") &
-  rest=$!
-  go_test_coordinator "$out" &
-  coord=$!
-  wait "$coord" || failed=1
-  wait "$rest" || failed=1
-  return "$failed"
-}
-# Interim (T-FLT-1241 item 6, until the suite fits the budget): one coordinator test binary in 4 processes, split by a
-# stable hash of the top-level test name. The processes share the test PostgreSQL: the template is built once under an
-# advisory lock and every test database name carries the process id (go/coordinator/pg_fixture_test.go). The summary
-# fails unless every listed test ran in a shard. To remove the sharding, delete this function and its call, keep the
-# verbose parity run before the go test in go_test, and drop the coordinator exclusion there.
-go_test_coordinator() (
-  local out=$1 n=4 bin=$1/coordinator.test i pids=() failed=0
-  (cd go && go test -c -o "$bin" ./coordinator) || exit 1
-  cd go/coordinator
+  local out=$1
   # FLEET_REQUIRE_PG: the schema drift checks (TestMigrationSqlcSchema, TestMigrationSchemaFiles) never skip unnoticed.
-  # The parity run goes first and verbose; it also starts the test cluster and builds the template the shards share.
-  FLEET_REQUIRE_PG=1 "$bin" -test.v -test.timeout "$gotimeout" -test.run '^TestWebAgentOperationParity$' || exit 1
-  "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' | grep -vx TestWebAgentOperationParity > "$out/coordinator.list"
-  node ../../scripts/go-test-cost.ts shards "$out/coordinator.list" "$n" "$out" || exit 1
-  for ((i = 0; i < n; i++)); do [ -s "$out/shard-$i.regex" ] || { echo "check: shard $i has no test list"; exit 1; }; done
-  for ((i = 0; i < n; i++)); do
-    FLEET_REQUIRE_PG=1 go tool test2json -t -p fleet/coordinator "$bin" -test.v=test2json -test.timeout "$gotimeout" \
-      -test.run "$(cat "$out/shard-$i.regex")" > "$out/coordinator-$i.json" &
-    pids+=($!)
-  done
-  for i in "${pids[@]}"; do wait "$i" || failed=1; done
-  exit "$failed"
-)
+  # The parity run goes first and verbose; it also starts the test cluster and builds the template.
+  (cd go && FLEET_REQUIRE_PG=1 go test -v -timeout "$gotimeout" -run '^TestWebAgentOperationParity$' ./coordinator) || return 1
+  (cd go && FLEET_REQUIRE_PG=1 go test -json -timeout "$gotimeout" -skip '^TestWebAgentOperationParity$' ./... > "$out/go.json")
+}
 go_checks() {
   # Generated code is committed (go/contract): regenerating must not change the tree (local edits may be in it).
   local tree; tree() { { git status --porcelain -- go contracts; git diff -- go contracts; } | git hash-object --stdin; }
