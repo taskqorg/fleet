@@ -118,37 +118,16 @@ func (e *executor) run(c M) error {
 	payload := c["payload"]
 	switch kind {
 	case contract.CommandKindStop:
-		result := "unknown"
 		if l, ok := e.live[execution]; ok {
-			l.stopped = true
-			stopErr := workerStop(l.worker.sock, cid)
-			if stopErr == nil ||
-				l.worker.scoped && stopWorkerScope(e.baseCtx(), l.worker.dir) == nil ||
-				!l.worker.scoped && workerStoppedOnDisk(l.worker.dir, l.commandID()) {
-				result = "accepted"
-			} else if errors.Is(stopErr, errWorkerReplyTimeout) {
-				// Delivered, and the worker answers only after the kill: the stop stays open and the worker's exit
-				// settles it (finishWorkerStops, or unknown when the worker is gone). Any other failure ends unknown.
-				return nil
-			} else {
-				l.cleanupUnknown = true
-			}
-		} else if handled, err := e.stopNativeBunStart(cmd, execution, session); handled {
-			return err
-		} else if err := e.releaseLaunchWindow(execution, session); err != nil {
-			return err
-		} else if e.runFinishJournaled(execution) {
-			// The run ended before this stop arrived: its journaled finish settles the stop, nothing is left to stop.
-			return e.finish(cmd, "stopped", "")
+			return e.deliverStop(cmd, l)
 		}
-		if err := e.receipt(cmd, result, ""); err != nil {
+		if handled, err := e.stopNativeBunStart(cmd, execution, session); handled {
 			return err
 		}
-		if result == "unknown" {
-			_, err := e.db.Exec("UPDATE commands SET terminal=1 WHERE id=?", cid)
+		if err := e.releaseLaunchWindow(execution, session); err != nil {
 			return err
 		}
-		return nil
+		return e.finish(cmd, e.endedStopStatus(execution), "")
 	case contract.CommandKindSteer:
 		var sp contract.SteerPayload
 		perr := typedErr

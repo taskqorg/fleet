@@ -92,6 +92,8 @@ CREATE TRIGGER outbox_enqueued AFTER INSERT ON outbox WHEN new.enqueued_at IS NU
 END;
 
 -- version 13
--- Whether a command's terminal receipt carried a clean end of its run (no unconfirmed cleanup, no unresolved processes),
--- so a stop that arrives after the run ended is settled from that record. Earlier commands read not clean (unknown).
+-- finish_clean: the run of this launching command ended with nothing unconfirmed, so a later stop of it is stopped.
+-- stop_delivered: the worker got this stop, so its exit settles it and a restarted executor does not send it again.
+-- Earlier rows read 0: not confirmed, not delivered.
 ALTER TABLE commands ADD COLUMN finish_clean INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE commands ADD COLUMN stop_delivered INTEGER NOT NULL DEFAULT 0;

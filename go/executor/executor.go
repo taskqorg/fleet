@@ -31,7 +31,6 @@ import (
 var shutdown atomic.Bool
 
 type executor struct {
-	finishClean bool // set around one finishReceipt by finishClosed
 	updateDrain   updatedrain.Gate
 	stopCtx       context.Context
 	db            *sql.DB

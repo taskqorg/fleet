@@ -491,14 +491,18 @@ func newHostEvent(command string, seq uint64, kind string, data any) contract.Ho
 		Timestamp: nowMs(), Data: json.RawMessage(enc(data))}
 }
 
-// finishClosed: clean says the run's end is confirmed clean (no unconfirmed cleanup, no unresolved process); only then
-// does the journal answer a later stop of the run as stopped.
-func (e *executor) finishClosed(c contract.Command, status, native string, seq uint64, data contract.ProcessClosed, reason string, clean bool) error {
+// finishClosed ends a run with its worker's exit. The journal keeps whether that end was confirmed: only then is a later
+// stop of the run answered stopped (endedStopStatus).
+func (e *executor) finishClosed(c contract.Command, status, native string, ex *workerExit, data contract.ProcessClosed) error {
 	data.ReceiptJournalPosition = new(int64)
-	closed := newHostEvent(c.Id(), seq, string(contract.FleetEventTypeProcessClosed), data)
-	e.finishClean = clean && status != "unknown" && !data.CleanupUnknown && data.ObservedOwnedProcessesRemaining != nil && !*data.ObservedOwnedProcessesRemaining
-	defer func() { e.finishClean = false }()
-	return e.finishReceipt(c, status, native, nil, &closed, reason)
+	closed := newHostEvent(c.Id(), ex.Seq, string(contract.FleetEventTypeProcessClosed), data)
+	return e.inTx(func() error {
+		if err := e.finishReceipt(c, status, native, nil, &closed, ex.failureReason()); err != nil {
+			return err
+		}
+		_, err := e.ex.Exec("UPDATE commands SET finish_clean=? WHERE id=?", !scriptExitUnconfirmed(ex), c.Id())
+		return err
+	})
 }
 
 func (e *executor) finish(c contract.Command, status, native string) error {
@@ -529,7 +533,7 @@ func (e *executor) finishReceipt(c contract.Command, status, native string, spaw
 		if err := e.queueReceipt(c, status, native, spawn, closed, reason); err != nil {
 			return err
 		}
-		_, err = e.ex.Exec("UPDATE commands SET terminal=1, finish_clean=? WHERE id=?", e.finishClean, cid)
+		_, err = e.ex.Exec("UPDATE commands SET terminal=1 WHERE id=?", cid)
 		return err
 	})
 }

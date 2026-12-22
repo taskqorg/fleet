@@ -83,7 +83,7 @@ func refusedRequiredFileIsReported(t *testing.T) {
 	noErr(t, func() error { _, err := db.Exec("DELETE FROM outbox"); return err }())
 	e := &executor{db: db, host: "h"}
 	noErr(t, e.inTx(func() error { // a personal script ends inside a transaction
-		return e.finishClosed(typedCommand(M{"id": "c", "executionId": "r"}), "completed", "", 1, contract.ProcessClosed{}, "", false)
+		return e.finishClosed(typedCommand(M{"id": "c", "executionId": "r"}), "completed", "", &workerExit{Seq: 1}, contract.ProcessClosed{})
 	}))
 	var sent string
 	noErr(t, db.QueryRow(`SELECT group_concat(route||' '||coalesce(json_extract(body,'$.name'),''),'; ') FROM (SELECT * FROM outbox ORDER BY rowid)`).Scan(&sent))

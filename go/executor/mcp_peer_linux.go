@@ -28,6 +28,12 @@ func mcpPeer(c *net.UnixConn) (pid, uid int, err error) {
 	}
 	return
 }
+
+func peerUID(c *net.UnixConn) (int, error) {
+	_, uid, err := mcpPeer(c)
+	return uid, err
+}
+
 func processExecutable(pid int) (string, error) {
 	p, e := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
 	if e != nil {
