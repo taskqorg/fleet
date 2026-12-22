@@ -74,6 +74,15 @@ func TestPublishingResultsAndQuestionsListPlans(t *testing.T) {
 		SELECT 'pr-acc-' || i, 'hello-world', 'acceptance', (CASE WHEN i % 2 = 0 THEN 'answered' ELSE 'withdrawn' END)::question_state,
 		 'Invented', 'fleet', 'owner@trial.test', 'pr-exec-' || i, '{}', '["Accept","Rework"]'
 		FROM generate_series(1, 60) i`)
+	// Two runs of one task, one linked through its session: the newer change is the session run's.
+	lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state) VALUES ('pr-task', 'hello-world', 'Invented', 'completed')`)
+	lifecycleSQL(t, e, `INSERT INTO session (id, project_id, task_id) VALUES ('pr-sess', 'hello-world', 'pr-task')`)
+	lifecycleSQL(t, e, `UPDATE execution SET task_id = CASE WHEN id = 'pr-exec-18' THEN 'pr-task' END,
+		session_id = CASE WHEN id = 'pr-exec-21' THEN 'pr-sess' END WHERE id IN ('pr-exec-18', 'pr-exec-21')`)
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, target, field, value, actor, project_id, at)
+		SELECT 'pr-published-' || n, 'publishing:o/r', 'publish_draft', jsonb_build_object('provider','github','repo','o/r','number',n,
+		 'sourceExecutionId',source,'executionId','pr-host-job-' || n), 'invented', 'hello-world', now() + n * interval '1 minute'
+		FROM (VALUES (1, 'pr-exec-18'), (2, 'pr-exec-21'), (3, 'pr-exec-24')) AS t(n, source)`)
 	lifecycleSQL(t, e, `ANALYZE audit_log, execution, question`)
 	ids := make([]string, 0, 60)
 	for i := 1; i <= 60; i++ {
@@ -122,6 +131,22 @@ func TestPublishingResultsAndQuestionsListPlans(t *testing.T) {
 		}
 		if _, err := q.tx.Exec(q.ctx(), indexOnlyPlans); err != nil {
 			return err
+		}
+		// The latest published change of a task scanned 175k executions and every publishing receipt (T-FLT-1199).
+		latest := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
+		pr, err := db.New(latest).TaskLatestPublishedPR(q.ctx(), "pr-task")
+		if err != nil {
+			return err
+		}
+		if pr.Number != 2 || pr.SourceExecutionID != "pr-exec-21" {
+			t.Errorf("latest published change = #%d of %s, want #2 of pr-exec-21", pr.Number, pr.SourceExecutionID)
+		}
+		latestPlan, err := explainOne(q, latest.order[0], latest.by[latest.order[0]].args)
+		if err != nil {
+			return err
+		}
+		if scans := unboundScans(latestPlan); len(scans) != 0 || !strings.Contains(latestPlan, "Index Cond: (publishing_receipt_source_key = ") {
+			t.Errorf("the latest published change is not read by task and source key (%v):\n%s", scans, latestPlan)
 		}
 		rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
 		if _, err := db.New(rec).ThreadPublishingResults(q.ctx(), db.ThreadPublishingResultsParams{Ids: ids, Changed: []string{}}); err != nil {
@@ -202,7 +227,7 @@ func TestPublishingResultsAndQuestionsListPlans(t *testing.T) {
 	if len(explained.Statements) == 0 || len(explained.Statements) == dbExplainMax {
 		t.Fatalf("explained %d statements: none, or more than db_explain covers", len(explained.Statements))
 	}
-	publishing := 0
+	publishing, openReads := 0, 0
 	for _, st := range explained.Statements {
 		if st.Error != nil {
 			t.Fatalf("%s\n%s", *st.Error, st.Sql)
@@ -232,6 +257,9 @@ func TestPublishingResultsAndQuestionsListPlans(t *testing.T) {
 		if st.Calls > 50 {
 			t.Errorf("statement runs %d times in one list of %d questions:\n%s", st.Calls, len(all.Questions), st.Sql)
 		}
+		if strings.Contains(st.Sql, "name: TaskQuestionsByID ") {
+			openReads += int(st.Calls)
+		}
 		if strings.Contains(st.Sql, "name: ThreadPublishingResults ") {
 			publishing++
 			if st.Calls != 1 {
@@ -243,6 +271,9 @@ func TestPublishingResultsAndQuestionsListPlans(t *testing.T) {
 				}
 			}
 		}
+	}
+	if openReads != 1 {
+		t.Errorf("the open questions are read together %d times in one list, want once", openReads)
 	}
 	if publishing != 1 {
 		t.Fatalf("explained %d publishing result reads, want one for the whole list", publishing)

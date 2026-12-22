@@ -2144,6 +2144,11 @@ func observeQuestionEligibility(q *Request, id string, blocked *[]string, text *
 		slog.Warn("question eligibility unavailable", "question", id, "error", err)
 		return ptr("unknown"), false
 	}
+	return observeRowEligibility(q, row, blocked, text)
+}
+
+// observeRowEligibility is observeQuestionEligibility for a question row already read.
+func observeRowEligibility(q *Request, row db.Question, blocked *[]string, text *string) (*string, bool) {
 	var stall workStallDecision
 	_ = lenientDecode(row.Data, &stall)
 	authority, delivery := deliveryAuthorityOf(row.Data)
@@ -2151,7 +2156,7 @@ func observeQuestionEligibility(q *Request, id string, blocked *[]string, text *
 		stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
 	state, err := questionEligibility(q, row, blocked)
 	if err != nil {
-		slog.Warn("question eligibility unavailable", "question", id, "error", err)
+		slog.Warn("question eligibility unavailable", "question", row.ID, "error", err)
 		state = "unknown"
 	}
 	if delivery {
@@ -2652,6 +2657,10 @@ func questionRowsRead(q *Request, p db.TaskQuestionsParams, projects, exclude []
 	if err != nil {
 		return nil, err
 	}
+	full, err := openQuestionRows(q, rs, includeEligibility)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]contract.QuestionRow, 0, len(rs))
 	for _, r := range rs {
 		if string(r.ArtifactIds) == "null" {
@@ -2680,13 +2689,41 @@ func questionRowsRead(q *Request, p db.TaskQuestionsParams, projects, exclude []
 				row.AnswerEligibility = ptr("unavailable")
 			} else if row.State == "open" {
 				var recovery bool
-				row.AnswerEligibility, recovery = observeQuestionEligibility(q, row.Id, &row.BlockedAnswers, &row.Text)
+				if question, ok := full[row.Id]; ok {
+					row.AnswerEligibility, recovery = observeRowEligibility(q, question, &row.BlockedAnswers, &row.Text)
+				} else {
+					row.AnswerEligibility = ptr("unknown")
+				}
 				if recovery {
 					row.Options = webRecoveryOptions(row.Options, row.BlockedAnswers, row.AnswerEligibility)
 				}
 			}
 		}
 		out = append(out, row)
+	}
+	return out, nil
+}
+
+// openQuestionRows reads the full rows of the listed open questions in one statement; eligibility needs them, and one
+// read per question was a round trip per open card (T-FLT-1199).
+func openQuestionRows(q *Request, rs []db.TaskQuestionsRow, includeEligibility bool) (map[string]db.Question, error) {
+	var ids []string
+	for _, r := range rs {
+		if includeEligibility && r.State == "open" && !r.RetiredRecoveryOffer {
+			ids = append(ids, r.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	defer q.questionListTiming.start(questionListEligibility)()
+	rows, err := q.db().TaskQuestionsByID(q.ctx(), ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]db.Question, len(rows))
+	for _, row := range rows {
+		out[row.ID] = row
 	}
 	return out, nil
 }

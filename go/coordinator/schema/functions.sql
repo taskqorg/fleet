@@ -2042,14 +2042,16 @@ AS $function$
 -- triage card stays on a failed task) and not deleted, and its problem is open and not deleted. The answer does not
 -- depend on the reader: project scope and tombstone visibility are widened for the lookup and restored after it. No
 -- exception block: an error aborts the (sub)transaction, which undoes these transaction-local settings, and a block per
--- call would open a subtransaction for every open row a list reads.
+-- call would open a subtransaction for every open row a list reads. The task ids are one array so that the lookup uses
+-- the primary key; an OR with a subquery read the whole task table per open question (T-FLT-1199).
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); live boolean;
 BEGIN
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
  SELECT NOT EXISTS (SELECT 1 FROM problem p WHERE (p.question_id = qid OR p.id = qdata->>'problemId') AND (p.state <> 'open' OR p.tombstoned_at IS NOT NULL))
   AND NOT EXISTS (
    SELECT 1 FROM task t WHERE (t.state IN ('completed', 'cancelled') OR t.state = 'failed' AND NOT qdata ? 'taskFailureTriage' OR t.tombstoned_at IS NOT NULL)
-    AND (t.id = qtask OR t.id = nullif(qdata->'stallKey'->>'TaskID', '') OR t.id IN (SELECT p.data->>'taskId' FROM problem p WHERE p.question_id = qid OR p.id = qdata->>'problemId'))) INTO live;
+    AND t.id = ANY (ARRAY(SELECT qtask UNION ALL SELECT nullif(qdata->'stallKey'->>'TaskID', '')
+     UNION ALL SELECT p.data->>'taskId' FROM problem p WHERE p.question_id = qid OR p.id = qdata->>'problemId'))) INTO live;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true), set_config('fleet.deleted', coalesce(prev_del, ''), true);
  RETURN live;
 END
