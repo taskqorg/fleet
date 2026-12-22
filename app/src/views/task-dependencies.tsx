@@ -1,6 +1,6 @@
 // The task card's Dependencies section: blocks links on a live task, through task_dependency_set (the same op agents call).
 import { For, Show, createSignal } from 'solid-js';
-import { Button, DetailSection, EntityCode } from '../../../packages/ui/src/index.ts';
+import { Button, DetailSection, EntityCode, StateBadge, states, type StateOf } from '../../../packages/ui/src/index.ts';
 import { TextField } from '../../../packages/ui/src/controls/forms.tsx';
 import { op, online } from '../api.ts';
 import type { Ops } from '../api.ts';
@@ -9,14 +9,13 @@ import { isSubmitEnter } from '../../../packages/ui/src/keys.ts';
 type Task = Ops['task_get']['reply'];
 type Dep = Task['dependencies'][number];
 
-/** What the predecessor's state means for this task: only an accepted one unblocks it. */
-export function dependencyStatus(d: Pick<Dep, 'state' | 'waitReason' | 'ready' | 'accepted'>): { text: string; cls: string } {
-  if (d.ready) return d.accepted ? { text: 'Accepted', cls: 't-success' } : { text: 'Completed · nothing to accept', cls: 't-success' };
-  if (d.state === 'waiting' && d.waitReason === 'delivered') return { text: 'Delivered · awaiting acceptance', cls: 't-attention' };
-  if (d.state === 'failed' || d.state === 'cancelled') return { text: `${d.state === 'failed' ? 'Failed' : 'Cancelled'} · replace or remove the link`, cls: 't-danger' };
-  if (!d.state) return { text: 'Not readable by you · still blocks until accepted', cls: 'muted' };
-  const s = d.state.replace(/_/g, ' ');
-  return { text: s.charAt(0).toUpperCase() + s.slice(1), cls: 'muted' };
+/** What the predecessor's state means for this task: only an accepted one unblocks it. A hidden predecessor has no state. */
+export function dependencyStatus(d: Pick<Dep, 'state' | 'waitReason' | 'ready' | 'accepted'>): { state?: StateOf<'task'>; label?: string; reason?: string } {
+  if (d.ready) return d.accepted ? { state: 'completed', label: 'Accepted' } : { state: 'completed', reason: 'Nothing to accept' };
+  if (d.state === 'waiting' && d.waitReason === 'delivered') return { state: 'waiting', label: 'Delivered', reason: 'Awaiting acceptance' };
+  if (d.state === 'failed' || d.state === 'cancelled') return { state: d.state, reason: 'Replace or remove the link' };
+  if (!d.state) return { reason: 'Not readable by you · still blocks until accepted' };
+  return d.state in states.task ? { state: d.state as StateOf<'task'> } : { reason: d.state.replace(/_/g, ' ') };
 }
 
 export function TaskDependencies(props: { task: Task }) {
@@ -77,7 +76,7 @@ export function TaskDependencies(props: { task: Task }) {
                   <span class="dep-info">
                     <EntityCode code={d.code} id={d.id} kind="task" cls="inline" />
                     <Show when={d.projectName ?? d.projectId}><span class="dep-project muted" title={d.projectName ?? d.projectId ?? undefined}>{d.projectName ?? d.projectId}</span></Show>
-                    <span class={`dep-status ${st().cls}`} title={st().text}>{st().text}</span>
+                    <Show when={st().state} keyed>{state => <StateBadge family="task" state={state} label={st().label} />}</Show>
                   </span>
                   <Show when={control()}>
                     <span class="dep-actions">
@@ -87,6 +86,7 @@ export function TaskDependencies(props: { task: Task }) {
                   </Show>
                 </div>
                 <Show when={d.title}><span class="dep-title">{d.title}</span></Show>
+                <Show when={st().reason}><span class="dep-status muted">{st().reason}</span></Show>
               </li>
             );
           }}</For>
