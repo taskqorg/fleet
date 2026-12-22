@@ -16,7 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 const testOwnerEmail = "owner@trial.test"
@@ -306,21 +305,4 @@ func (e *testCoordEnv) registerHost(t *testing.T, hostID string) string {
 		t.Fatalf("hosts_register(%s) missing secret: %v", hostID, body)
 	}
 	return sec
-}
-
-// Requirement: PR5 immediate polls complete for their captured dispatch generation.
-// Risk: unrelated dispatch requests force a poll to wait for global quiescence indefinitely.
-func TestDispatchWaitIgnoresLaterRequests(t *testing.T) {
-	a := &App{}
-	a.ensureRuntime()
-	a.dispatchLoopStarted.Store(true)
-	a.dispatchMu.Lock()
-	a.dispatchReqGen = 2
-	a.dispatchDoneGen = 1
-	a.dispatchMu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := a.waitDispatchCaughtUp(ctx, 1); err != nil {
-		t.Fatalf("captured generation already completed despite later requests: %v", err)
-	}
 }

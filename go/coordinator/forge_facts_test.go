@@ -6,9 +6,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Requirement: docs/designs/fleet-delivery-pipeline.md: the delivery facts are those of the exact head and the required
@@ -38,11 +41,22 @@ func TestForgeRepliesToFacts(t *testing.T) {
 			t.Fatalf("facts %+v, want %+v", got, want)
 		}
 	}
+	// The change is ready for an hour and every read has just ended, so CI that never appeared is overdue.
+	now := time.Now().UTC()
+	ready := pgtype.Timestamptz{Time: now.Add(-time.Hour), Valid: true}
+	readNow := func(ctx context.Context) {
+		if at, ok := ctx.Value(forgeStartedAtKey{}).(*time.Time); ok {
+			*at = now.Add(-time.Second)
+		}
+		if at, ok := ctx.Value(forgeReadAtKey{}).(*time.Time); ok {
+			*at = now
+		}
+	}
 	unexpected := func(tool string) ([]byte, error) { return nil, errors.New("unexpected read " + tool) }
 
 	t.Run("GitLab", func(t *testing.T) {
 		target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "gitlab"}, worker: db.DeliveryCIWorkersRow{
-			Number: "42", Branch: "fleet/topic", BaseBranch: "release"}}
+			Number: "42", Branch: "fleet/topic", BaseBranch: "release", Head: head, ReadyAt: ready, ReadyObserved: true}}
 		for _, c := range []struct {
 			name, mergeState, pipeline, sha, target string
 			want                                    fact
@@ -51,17 +65,22 @@ func TestForgeRepliesToFacts(t *testing.T) {
 			{"pipeline of an older head", "mergeable", "failed", old, "release", fact{work: deliveryMerge}},
 			{"behind its target", "need_rebase", "failed", head, "release", fact{work: deliveryRebase}},
 			{"running", "ci_still_running", "running", head, "release", fact{}},
+			{"required pipeline that never appeared", "ci_must_pass", "", "", "release", fact{work: deliveryCheckFailed}},
 			{"merge train beside a green head", "ci_still_running", "success", head, "release", fact{}},
 			{"merge armed", "mergeable", "success", head, "release", fact{queued: true}},
 			{"another target branch", "mergeable", "success", head, "main", fact{err: "no longer matches"}},
 		} {
 			t.Run(c.name, func(t *testing.T) {
-				o, err := observeGitLabRecovery(t.Context(), target, func(_ context.Context, tool string, _ map[string]string) ([]byte, error) {
+				o, err := observeGitLabRecovery(t.Context(), target, func(ctx context.Context, tool string, _ map[string]string) ([]byte, error) {
+					readNow(ctx)
 					switch tool {
 					case "delivery_mr":
-						return jsonBytes(glMR{IID: 42, SHA: head, State: "opened", SourceProjectID: 1, TargetProjectID: 1,
-							SourceBranch: "fleet/topic", TargetBranch: c.target, DetailedMergeStatus: c.mergeState, MergeWhenPipelineSucceeds: true,
-							HeadPipeline: &glMRPipeline{ID: 3, SHA: c.sha, Status: c.pipeline}}), nil
+						mr := glMR{IID: 42, SHA: head, State: "opened", SourceProjectID: 1, TargetProjectID: 1,
+							SourceBranch: "fleet/topic", TargetBranch: c.target, DetailedMergeStatus: c.mergeState, MergeWhenPipelineSucceeds: true}
+						if c.pipeline != "" {
+							mr.HeadPipeline = &glMRPipeline{ID: 3, SHA: c.sha, Status: c.pipeline}
+						}
+						return jsonBytes(mr), nil
 					case "pipeline_jobs":
 						return []byte(`[{"id":6,"name":"optional","status":"failed","allow_failure":true},{"id":7,"name":"unit","status":"failed"}]`), nil
 					}
@@ -74,7 +93,7 @@ func TestForgeRepliesToFacts(t *testing.T) {
 
 	t.Run("GitHub", func(t *testing.T) {
 		target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "github", Slug: "o/r"},
-			worker: db.DeliveryCIWorkersRow{Number: "42", Branch: "fleet/topic", BaseBranch: "release"}}
+			worker: db.DeliveryCIWorkersRow{Number: "42", Branch: "fleet/topic", BaseBranch: "release", Head: head, ReadyAt: ready, ReadyObserved: true}}
 		const lint = `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint","integration_id":19}]}}]`
 		run := func(id int, name, sha, conclusion string, app int) doc {
 			return doc{"id": id, "name": name, "head_sha": sha, "status": "completed", "conclusion": conclusion, "app": doc{"id": app}}
@@ -100,6 +119,7 @@ func TestForgeRepliesToFacts(t *testing.T) {
 				fact{work: deliveryCheckFailed, check: "lint"}},
 			{"failed optional check and an older head's failure", lint, append(green, run(7, "optional", head, "failure", 19), run(9, "lint", old, "failure", 19)), idle, false,
 				fact{work: deliveryMerge}},
+			{"required check that never appeared", lint, []doc{}, idle, false, fact{work: deliveryCheckFailed}},
 			{"no required checks", "[]", nil, idle, false, fact{work: deliveryMerge}},
 			{"unreadable rules", "", green, idle, false, fact{err: "http-403"}},
 			{"queued", lint, green, entry("OPEN", "AWAITING_CHECKS", head), false, fact{queued: true}},
@@ -116,12 +136,21 @@ func TestForgeRepliesToFacts(t *testing.T) {
 				if c.group {
 					group = []int64{41, 42}
 				}
-				o, err := observeDeliveryRecovery(t.Context(), target, group, func(_ context.Context, tool string, _ map[string]string) ([]byte, error) {
+				o, err := observeDeliveryRecovery(t.Context(), target, group, func(ctx context.Context, tool string, _ map[string]string) ([]byte, error) {
+					readNow(ctx)
 					switch tool {
 					case "pull_get":
 						pr := ghPull{Number: 42, State: "open", MergeState: "clean"}
 						pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA, pr.Base.Ref = "o/r", "fleet/topic", head, "release"
+						if c.rules == lint && len(c.runs) == 0 {
+							pr.MergeState = "blocked"
+						}
 						return jsonBytes(pr), nil
+					case "commit_status": // read only for a required check that no run answers
+						if len(c.runs) > 0 {
+							return unexpected(tool)
+						}
+						return jsonBytes(doc{"sha": head, "total_count": 0, "statuses": []doc{}}), nil
 					case "delivery_required_checks":
 						if c.rules == "" {
 							return nil, errors.New("http-403")
