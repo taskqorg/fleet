@@ -168,8 +168,8 @@ type selectedDeliveryChange struct {
 	observedAt                             time.Time
 	sourceObserved                         bool
 	draft                                  bool // the forge or the publishing record reports the change as a draft
-	// retainedSuccessor: in recovery, the newest in-flight observation of the retained change (same forge repository,
-	// number and branch) at another head, whichever change the selection keeps.
+	// retainedSuccessor: in recovery, the newest observation of the retained change (same forge repository, number and
+	// branch) that is open at another head or merged, whichever change the selection keeps.
 	retainedSuccessor *selectedDeliveryChange
 }
 
@@ -295,7 +295,7 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 				revision, listed := r.ci.Changes[rec.Number]
 				closed := revision.Closed && !cached.observedAt.After(r.ci.ReadAt)
 				omitted := !listed && r.ci.OpenListComplete && !cached.observedAt.After(r.ci.OpenListReadAt)
-				if closed || omitted {
+				if (closed || omitted) && (recovery == nil || !deliveryLanded(stage)) { // the open list has no merged change
 					continue
 				}
 				if r.problem != "" && !cached.observedAt.After(r.checkedAt) {
@@ -428,8 +428,8 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 			}
 		}
 		if recovery != nil && p.repoKey == recovery.retainedRepo && p.number == recovery.retainedNumber &&
-			p.branch == recovery.retainedBranch && validCommitSHA(p.head) && p.head != recovery.retainedHead &&
-			deliveryInFlight(p.stage) && (successor == nil || p.openObservedAt.After(successor.observedAt)) {
+			p.branch == recovery.retainedBranch && (changeObservation{head: p.head, stage: p.stage,
+			open: taskDeliveryPending(p.stage), at: p.openObservedAt}).supersedesFailedHead(recovery.retainedHead, time.Time{}) && (successor == nil || p.openObservedAt.After(successor.observedAt)) {
 			successor = &selectedDeliveryChange{stage: p.stage, repo: p.repo, branch: p.branch, base: p.base, head: p.head, url: p.url,
 				repoKey: p.repoKey, number: p.number, draft: p.draft, observedAt: p.openObservedAt}
 		}
@@ -455,7 +455,10 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 			current.draft = p.draft // Only the observation of this revision knows its draft state.
 			out[t] = current
 		}
-		preferred := useCurrentObservations && !deliveryInFlight(stage) && deliveryInFlight(p.stage) ||
+		// A merge ends the failure of the same change, so nothing may still act on the retained failed head.
+		landed := recovery != nil && deliveryLanded(p.stage) && failedRecoveryDeliveryStage(stage) &&
+			p.repoKey == current.repoKey && p.number == current.number && p.branch == current.branch
+		preferred := landed || useCurrentObservations && !deliveryInFlight(stage) && deliveryInFlight(p.stage) ||
 			useCurrentObservations && !taskDeliveryPending(stage) && p.stage == contract.DeliveryStagePrOpen ||
 			recovery != nil && !taskDeliveryPending(stage) && !openRecoveryDeliveryStage(stage) && openRecoveryDeliveryStage(p.stage)
 		if !seen || preferred {

@@ -822,59 +822,6 @@ func TestFailedDeliveryCauseLinksTheFailingWorkflowRun(t *testing.T) {
 	}
 }
 
-func TestP3980NewerActiveSameDeliveryFences(t *testing.T) {
-	at := time.Now()
-	old := deliveryMergedPR{Repo: "taskqorg/fleet", Number: 42, Branch: "fleet/writer", HeadSHA: strings.Repeat("a", 40)}
-	good := selectedDeliveryChange{repo: old.Repo, number: old.Number, branch: old.Branch, head: strings.Repeat("b", 40), stage: contract.DeliveryStageMqWait, observedAt: at.Add(time.Second)}
-	cases := []struct {
-		name   string
-		change selectedDeliveryChange
-		want   bool
-	}{{"newer pending", good, true}}
-	x := good
-	x.branch = "fleet/other"
-	cases = append(cases, struct {
-		name   string
-		change selectedDeliveryChange
-		want   bool
-	}{"other branch", x, false})
-	x = good
-	x.number = 43
-	cases = append(cases, struct {
-		name   string
-		change selectedDeliveryChange
-		want   bool
-	}{"other PR", x, false})
-	x = good
-	x.observedAt = at.Add(-time.Second)
-	cases = append(cases, struct {
-		name   string
-		change selectedDeliveryChange
-		want   bool
-	}{"old observation", x, false})
-	x = good
-	x.stage = contract.DeliveryStagePrFailed
-	cases = append(cases, struct {
-		name   string
-		change selectedDeliveryChange
-		want   bool
-	}{"new head failed", x, false})
-	x = good
-	x.head = old.HeadSHA
-	cases = append(cases, struct {
-		name   string
-		change selectedDeliveryChange
-		want   bool
-	}{"same head", x, false})
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := newerActiveSameDelivery(tc.change, old, at); got != tc.want {
-				t.Fatalf("got %t want %t", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestP3980DeliveryObservationAge(t *testing.T) {
 	at := time.Now()
 	for _, tc := range []struct {
