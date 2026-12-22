@@ -18,7 +18,7 @@ step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 # stalled test fails with a goroutine dump before the job limit in ci.yml.
 budget=${FLEET_GO_TEST_BUDGET:-84}
 gotimeout=$((2 * budget))s
-# go test -json of every package into $FLEET_GO_TEST_OUT (cost.json and the PR comment: scripts/go-test-cost.ts).
+# go test -json of every package into $FLEET_GO_TEST_OUT (cost.json: scripts/go-test-cost.ts).
 # fleet/coordinator and fleet/executor run through go_test_shards; the other packages run alongside them as one go test.
 go_test() {
   local out=$1 pids=() p failed=0

@@ -73,7 +73,7 @@ Every file in the repository that is `fleet.md`, `AGENTS.md`, or under `docs/` o
 | `docs.paper` | Working paper in the tree (kind rules 3 and 6). |
 | `docs.evidence` | Evidence record whose path no tracked file cites. |
 | `docs.touched` | On a pull request: each docs path cited by a changed non-docs file. Listed for the reviewer, no judgement. |
-| `docs.drift` | On a pull request: a specification changed by more than a link fix while the pull request description has no `## Drift` heading. A change is a link fix when every changed line differs from its old version only inside `](...)` targets or `<a id>` anchors. The comment job reads the current description when it builds the comment. The separate PR description edit workflow removes a resolved drift warning from the existing comment without rerunning CI. |
+| `docs.drift` | On a pull request: a specification changed by more than a link fix while the pull request description has no `## Drift` heading. A change is a link fix when every changed line differs from its old version only inside `](...)` targets or `<a id>` anchors. |
 | `docs.size` | Bytes of each specification, largest first, and its change against the merge base. A measurement, no threshold. |
 | `docs.delta` | Files added and removed under `docs/` and `evidence/`, and byte change, against the merge base on a pull request or `HEAD^` on a push. |
 
