@@ -19,27 +19,25 @@ step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 budget=${FLEET_GO_TEST_BUDGET:-84}
 gotimeout=$((2 * budget))s
 # go test -json of every package into $FLEET_GO_TEST_OUT (cost.json and the PR comment: scripts/go-test-cost.ts).
-# fleet/coordinator and fleet/executor run through go_test_shards, one package after the other: 8 test processes and the
-# test PostgreSQL on 4 vCPU took 47 s, against 17 s for the coordinator shards alone (CI, 2026-12-22). The other packages
-# run as one go test alongside the executor shards.
+# fleet/coordinator and fleet/executor run through go_test_shards; the other packages run alongside them as one go test.
+# The coordinator test binary takes about 30 s to compile on CI when its package changed; the executor shards and the
+# other packages run meanwhile, and the coordinator shards start once it is built (6 processes: by then they run alone).
+# Compiling the test binaries during the binary builds instead shortened this step but lengthened the builds by more
+# (24 to 45 s on CI, 2026-12-22): the runner is CPU bound, so the compile stays here, where the budget counts it.
 go_test() {
-  local out=$1 rest warmup failed=0 warm=TestMigrationSqlcSchema
+  local out=$1 pids=() p failed=0
   (t=$SECONDS; cd go && FLEET_REQUIRE_PG=1 go test -json -timeout "$gotimeout" $(go list ./... | grep -vx -e fleet/coordinator -e fleet/executor) > "$out/rest.json"; r=$?; echo "check: other packages done ($((SECONDS - t)) s)"; exit $r) &
-  rest=$!
-  # The first coordinator test that needs PostgreSQL starts the test cluster and builds the template, which every shard
-  # would wait for; one such test runs alongside the executor shards instead and is left out of the coordinator shards.
-  (cd go/coordinator && FLEET_REQUIRE_PG=1 go tool test2json -t -p fleet/coordinator "$out/coordinator.test" -test.v=test2json \
-    -test.timeout "$gotimeout" -test.run "^$warm\$" > "$out/coordinator-warm.json") &
-  warmup=$!
-  go_test_shards "$out" executor 4 || failed=1
-  wait "$warmup" || failed=1
-  wait "$rest" || failed=1
-  WARM=$warm go_test_shards "$out" coordinator 6 || failed=1
+  pids+=($!)
+  go_test_shards "$out" coordinator 6 &
+  pids+=($!)
+  go_test_shards "$out" executor 4 &
+  pids+=($!)
+  for p in "${pids[@]}"; do wait "$p" || failed=1; done
   return "$failed"
 }
 # Interim (T-FLT-1241 item 6, until the suite fits the 60 s target): one test binary of the package in n processes, split
-# by the measured seconds of the top-level tests so the processes finish together. Each package runs its tests one after another, so the processes are what
-# use the runner's 4 vCPU: one go test ./... took 106 s against 52 s with fleet/coordinator sharded (2026-12-22), and
+# by the measured seconds of the top-level tests so the processes finish together. Each package runs its tests one after
+# another, so the processes are what use the runner's 4 vCPU: one go test ./... took 106 s against 52 s with fleet/coordinator sharded (2026-12-22), and
 # fleet/executor alone took 43 to 62 s until it was sharded too. The coordinator processes share the test PostgreSQL: the
 # cluster start tolerates a race, the template is built once under an advisory lock and every test database name carries
 # the process id (go/coordinator/pg_fixture_test.go). The summary fails unless every listed test ran in a shard. To
@@ -47,9 +45,10 @@ go_test() {
 go_test_shards() (
   local out=$1 pkg=$2 n=$3 bin=$1/$2.test i pids=() failed=0
   local t=$SECONDS
-  [ -x "$bin" ] || { echo "check: $bin was not built (go_test_build)"; exit 1; }
+  (cd go && go test -c -o "$bin" "./$pkg") || exit 1
+  echo "check: $pkg test binary built ($((SECONDS - t)) s)"
   cd "go/$pkg"
-  "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' | grep -vx "${WARM:-}" > "$out/$pkg.list"
+  "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' > "$out/$pkg.list"
   # Balanced by the measured seconds in scripts/go-test-durations.json (refresh it from the durations.json of a main run's
   # go-test-cost artifact when the shards drift apart).
   node ../../scripts/go-test-cost.ts shards "$out/$pkg.list" "$n" "$out" "$pkg" ../../scripts/go-test-durations.json || exit 1
@@ -64,32 +63,17 @@ go_test_shards() (
   echo "check: $pkg shards done ($((SECONDS - t)) s)"
   exit "$failed"
 )
-# The test binaries of the sharded packages compile alongside vet and the binary builds: fleet/coordinator alone took 30 s
-# to compile on CI (2026-12-22), longer than its shards, and the compile of one package leaves most of the 4 vCPU idle.
-go_test_build() {
-  local out=$1 t=$SECONDS
-  (cd go && go test -c -o "$out/" ./coordinator ./executor) || return 1
-  echo "check: coordinator and executor test binaries built ($((SECONDS - t)) s, alongside vet and the binary builds)"
-}
 go_checks() {
   # Generated code is committed (go/contract): regenerating must not change the tree (local edits may be in it).
   local tree; tree() { { git status --porcelain -- go contracts; git diff -- go contracts; } | git hash-object --stdin; }
   local before; before=$(tree)
   step bash -c 'cd go && go generate ./...'
   [ "$(tree)" = "$before" ] || { echo "check: go generate changed the tree"; git status --porcelain -- go contracts; exit 1; }
-  local out=${FLEET_GO_TEST_OUT:-} t failed=0 wall build
-  [ -n "$out" ] || out=$(mktemp -d)
-  mkdir -p "$out" && out=$(cd "$out" && pwd) && rm -f "$out"/*.json "$out"/*.regex "$out"/*.list "$out"/*.test
-  go_test_build "$out" > "$out/build.log" 2>&1 &
-  build=$!
   step bash -c 'cd go && go vet ./... && GOOS=windows GOARCH=amd64 go vet ./coordinator'
   step bash -c 'cd go && for c in coordinator executor gateway update watch; do CGO_ENABLED=0 go build -mod=readonly -o bin/fleet-$c ./$c || exit 1; done'
-  # The go test step counts from here, a wait for the test binaries included.
-  t=$SECONDS
-  wait "$build" || failed=1
-  cat "$out/build.log"
-  [ "$failed" = 0 ] || { echo "check: the coordinator or executor test binary did not build"; exit 1; }
-  echo "check: test binaries ready ($((SECONDS - t)) s into go test)"
+  local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall
+  [ -n "$out" ] || out=$(mktemp -d)
+  mkdir -p "$out" && out=$(cd "$out" && pwd) && rm -f "$out"/*.json "$out"/*.regex "$out"/*.list
   go_test "$out" || failed=1
   wall=$((SECONDS - t))
   echo "check: go test ($wall s, budget $budget s)"
