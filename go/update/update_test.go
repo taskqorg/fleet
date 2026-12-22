@@ -9,12 +9,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -271,33 +273,46 @@ func TestPruneDumpsWithUnobservedReleaseHealth(t *testing.T) {
 // Requirement: archives that failed their restore check do not push out the last verified one, and an archive stays while
 // its check reads it.
 func TestPruneDumpsKeepsVerified(t *testing.T) {
-	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	for ver, mark := range map[string]string{"1.261111.1": provingMark, "1.261111.2": ".verified", "1.261111.3": ".verified", "1.261111.4": "", "1.261111.5": ""} {
-		name := "fleet-pre-" + ver + ".dump"
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("archive"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		info, err := root.Lstat(name)
+	for _, c := range []struct {
+		marks []string // of .1, .2, ... in order
+		want  string
+	}{
+		{[]string{provingMark, ".verified", ".verified", "", ""}, "1 3 5"},
+		{[]string{".verified", unprovedMark, unprovedMark}, "1 2 3"}, // .2 still waits for its check
+		{[]string{"", unprovedMark, ".verified"}, "2 3"},
+	} {
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if mark != "" {
-			if err := writeIdentity(root, info, name+mark); err != nil {
+		defer root.Close()
+		for i, mark := range c.marks {
+			name := fmt.Sprintf("fleet-pre-1.261111.%d.dump", i+1)
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("archive"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			info, err := root.Lstat(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mark != "" {
+				if err := writeIdentity(root, info, name+mark); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
-	}
-	if _, err := pruneDumps(dir, &State{}, "1.261111.5"); err != nil {
-		t.Fatal(err)
-	}
-	for ver, want := range map[string]bool{"1": true, "2": false, "3": true, "4": false, "5": true} {
-		if exists(filepath.Join(dir, "fleet-pre-1.261111."+ver+".dump")) != want {
-			t.Errorf("retained .%s, want %t", ver, want)
+		if _, err := pruneDumps(dir, &State{}, fmt.Sprintf("1.261111.%d", len(c.marks))); err != nil {
+			t.Fatal(err)
+		}
+		var kept []string
+		for i := range c.marks {
+			if exists(filepath.Join(dir, fmt.Sprintf("fleet-pre-1.261111.%d.dump", i+1))) {
+				kept = append(kept, strconv.Itoa(i+1))
+			}
+		}
+		if got := strings.Join(kept, " "); got != c.want {
+			t.Errorf("%q: kept %s, want %s", c.marks, got, c.want)
 		}
 	}
 }

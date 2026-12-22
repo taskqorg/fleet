@@ -526,14 +526,18 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 	// Two restore points stay. While the newest is unproved, the second one is the newest verified, as in the nightly
 	// rotation: archives that failed their check must not push out the last good one.
 	verified := func(ver string) bool { return holdsIdentity(root, "fleet-pre-"+ver+".dump", ".verified") }
+	waiting := ""
 	if len(versions) > 2 && !verified(versions[0]) {
 		if i := slices.IndexFunc(versions, verified); i > 1 {
 			good := versions[i]
 			versions = slices.Insert(slices.Delete(versions, i, i+1), 1, good)
+			if _, err := root.Lstat("fleet-pre-" + versions[2] + ".dump" + unprovedMark); err == nil {
+				waiting = versions[2] // displaced before its check began
+			}
 		}
 	}
 	for _, ver := range versions[min(2, len(versions)):] {
-		if !proving[ver] { // its restore check is reading it
+		if ver != waiting && !proving[ver] { // its restore check is reading it
 			delete(keep, ver)
 		}
 	}
