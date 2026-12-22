@@ -60,7 +60,8 @@ ORDER BY seq;
 SELECT id, parent_execution_id, project_id, coalesce(started_at, updated_at)::timestamptz AS occurred_at,
   coalesce(data->>'tool', '')::text AS tool, coalesce(data->>'connection', '')::text AS connection,
   coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'outcome', '')::text AS outcome,
-  coalesce((data->>'callFailureClasses')::bigint, 0)::bigint AS failure_classes
+  coalesce((data->>'callFailureClasses')::bigint, 0)::bigint AS failure_classes,
+  coalesce(data->>'sqlState', '')::text AS sql_state
 FROM execution
 WHERE kind = 'tool_run' AND state = 'failed' AND coalesce(started_at, updated_at) >= @since::timestamptz
  AND coalesce(data->>'phase', '') <> 'started'

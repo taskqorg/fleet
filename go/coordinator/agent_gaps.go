@@ -151,6 +151,7 @@ func gapFamilyOf(class string) string { f, _, _ := strings.Cut(class, ":"); retu
 type gapFailure struct {
 	Source, Tool, Connection, Text string
 	FailureClasses                 *int64
+	SQLState                       string // a gateway SQL call's database error state; set when the database itself answered
 }
 
 // classify answers the failure's class and decisive line; ok is false when it is no gap (a skip rule, or a shell
@@ -166,6 +167,9 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 		case contract.CallCaller:
 			if f.Text == "caller-cancelled" {
 				return "", "", false
+			}
+			if f.SQLState != "" {
+				return "", "", false // PostgreSQL's or MySQL's own error (unknown column, no grant), kept apart from gateway refusals: its SQLSTATE stays on the call record
 			}
 			return "gateway-rejected:" + subject, f.Text, true
 		case contract.CallNotEvidence:
@@ -658,11 +662,11 @@ func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
 
 // recordCallGap writes the gap of one failed gateway call (id its tool_run row): on the agent run that made it
 // (parent), else on the call's own row.
-func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID *string, at pgtype.Timestamptz, tool, connection, code string, version *int64) (bool, error) {
+func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID *string, at pgtype.Timestamptz, tool, connection, code string, version *int64, sqlState string) (bool, error) {
 	if !at.Valid {
 		return false, nil
 	}
-	class, line, ok := r.classify(gapFailure{Source: "gateway", Tool: tool, Connection: connection, Text: code, FailureClasses: version})
+	class, line, ok := r.classify(gapFailure{Source: "gateway", Tool: tool, Connection: connection, Text: code, FailureClasses: version, SQLState: sqlState})
 	if !ok {
 		return false, nil
 	}
@@ -731,7 +735,7 @@ func ingestCallGap(q *Request, id string, parent, projectID *string, startedAt *
 		at = gapTime(recorded)
 	}
 	code := firstString(deref(l.ErrorCode), string(l.Outcome))
-	_, err = recordCallGap(q, r, id, parent, projectID, at, l.Tool, l.Connection, code, l.CallFailureClasses)
+	_, err = recordCallGap(q, r, id, parent, projectID, at, l.Tool, l.Connection, code, l.CallFailureClasses, deref(l.SqlState))
 	return err
 }
 
@@ -822,7 +826,7 @@ func reclassifyGaps(ctx context.Context, a *App, q *Request, days int) (contract
 			return err
 		}
 		for _, c := range calls {
-			wrote, err := recordCallGap(q, r, c.ID, c.ParentExecutionID, c.ProjectID, c.OccurredAt, c.Tool, c.Connection, firstString(c.ErrorCode, c.Outcome), &c.FailureClasses)
+			wrote, err := recordCallGap(q, r, c.ID, c.ParentExecutionID, c.ProjectID, c.OccurredAt, c.Tool, c.Connection, firstString(c.ErrorCode, c.Outcome), &c.FailureClasses, c.SqlState)
 			if err != nil {
 				return err
 			}
