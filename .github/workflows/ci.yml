@@ -179,7 +179,10 @@ jobs:
         continue-on-error: true
         with:
           name: go-test-cost
-          path: ${{ runner.temp }}/go-test/cost.json
+          path: |
+            ${{ runner.temp }}/go-test/cost.json
+            ${{ runner.temp }}/go-test/*.json
+            ${{ runner.temp }}/go-test/vmstat.txt
           retention-days: 14
           overwrite: true
           if-no-files-found: warn
