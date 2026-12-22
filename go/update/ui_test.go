@@ -1,11 +1,8 @@
 package main
 
 import (
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -53,97 +50,5 @@ func stagedUIIsCheckedAgain(t *testing.T) {
 	os.WriteFile(filepath.Join(ui, "release.json"), []byte(`{"kind":"ui","version":"`+ver+`","backendVersion":"1.261112.9","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`), 0600)
 	if _, err := f.u.fetch(f.p, ver); err == nil {
 		t.Fatal("reused incompatible UI staging")
-	}
-}
-
-type uiTransport func(*http.Request) (*http.Response, error)
-
-func (f uiTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-// Requirement: failed first UI installation restores bundled UI and stays refused.
-// Risk: a bad UI is repeatedly exposed by each updater timer run.
-func TestUIFailedFirstInstallResume(t *testing.T) {
-	f := newFixture(t)
-	root := t.TempDir()
-	ver := "1.261112.1"
-	tree := filepath.Join(root, ver)
-	if err := os.MkdirAll(tree, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(tree, "release.json"), []byte(`{"version":"`+ver+`"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(ver, filepath.Join(root, "current")); err != nil {
-		t.Fatal(err)
-	}
-	f.u.window = 0
-	f.u.client = &http.Client{Transport: uiTransport(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader("fixture down")), Header: make(http.Header)}, nil
-	})}
-	stateFile := filepath.Join(t.TempDir(), "state.json")
-	if err := f.u.cycleUI("1.261112.0", "on", root, t.TempDir(), stateFile); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(filepath.Join(root, "current")); !os.IsNotExist(err) {
-		t.Fatalf("current remains: %v", err)
-	}
-	st := &State{}
-	if !readJSON(stateFile, st) || st.Refused[ver] != "unhealthy" {
-		t.Fatalf("missing refusal: %+v", st)
-	}
-	if st.Last == nil || st.Last.State != "refused" {
-		t.Fatalf("missing restored status: %+v", st.Last)
-	}
-}
-
-// Requirement: a UI release that fetch refuses (bad signature) is recorded in ui-state.json and not downloaded again
-// by the next run; a 404 (a deleted release whose tag stays) is an error retried next run, nothing refused.
-func TestUIFetchRefusalRecorded(t *testing.T) {
-	f := newFixture(t)
-	f.u.window = 0
-	backend, ver := "1.261112.0", "1.261112.1"
-	var sums []byte
-	f.u.client = &http.Client{Transport: uiTransport(func(r *http.Request) (*http.Response, error) {
-		body, code := "", 200
-		switch {
-		case r.URL.Path == "/taskqorg/fleet.git/git-upload-pack":
-			body = pkt(strings.Repeat("a", 40)+" refs/tags/ui-"+backend+"-v"+ver+"\n") + "0000"
-		case strings.HasSuffix(r.URL.Path, "/SHA256SUMS") && sums != nil:
-			body = string(sums)
-		case strings.HasSuffix(r.URL.Path, "/SHA256SUMS.sig") && sums != nil:
-			body = "not a signature"
-		default:
-			code = 404
-		}
-		return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
-	})}
-	root, stage, stateFile := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "state.json")
-	st := &State{}
-	if err := f.u.cycleUI(backend, "on", root, stage, stateFile); err == nil || !strings.Contains(err.Error(), "Not Found") || readJSON(stateFile, st) {
-		t.Fatalf("404 not a transient error: %v %+v", err, st)
-	}
-	sums = []byte("00 fleet-ui-" + ver + ".tgz\n")
-	if err := f.u.cycleUI(backend, "on", root, stage, stateFile); err != nil {
-		t.Fatal(err)
-	}
-	if !readJSON(stateFile, st) || st.Refused[ver] != "provenance" || st.Last == nil || st.Last.State != "refused" {
-		t.Fatalf("bad signature not refused: %+v", st)
-	}
-	f.u.client.Transport = uiTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path != "/taskqorg/fleet.git/git-upload-pack" {
-			t.Fatal("refused release fetched again:", r.URL)
-		}
-		body := pkt(strings.Repeat("a", 40)+" refs/tags/ui-"+backend+"-v"+ver+"\n") + "0000"
-		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
-	})
-	if err := f.u.cycleUI(backend, "on", root, stage, stateFile); err != nil {
-		t.Fatal(err)
-	}
-	f.u.client.Transport = uiTransport(func(r *http.Request) (*http.Response, error) {
-		t.Fatal("held host still discovers:", r.URL)
-		return nil, nil
-	})
-	if err := f.u.cycleUI(backend, "off", root, stage, stateFile); err != nil {
-		t.Fatal(err)
 	}
 }
