@@ -5,10 +5,13 @@ After=network-online.target
 
 [Service]
 Type=exec
-DynamicUser=yes
+# The host decision creates this user. The host renderer runs as it, with no VM and no container.
+User=fleet-render
+Group=fleet-render
 StateDirectory=fleet-design-verifier
 StateDirectoryMode=0700
 UMask=0077
+Environment=FLEET_DESIGN_RENDERER_BACKEND=host
 Environment=FLEET_DESIGN_GITHUB_APP_ID=5962560
 Environment=FLEET_DESIGN_GITHUB_INSTALLATION_ID=186718702
 Environment=FLEET_DESIGN_GITHUB_APP_KEY_FILE=%d/github-app.pem
@@ -21,11 +24,13 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectHome=yes
 ProtectSystem=strict
-ProtectKernelTunables=yes
+# Not ProtectKernelTunables: it makes /proc/sys read-only, and bwrap writes max_user_namespaces for --disable-userns.
+ProtectKernelTunables=no
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# AF_NETLINK: bwrap brings up loopback in each job's private network namespace.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # The controller and its one disposable worker share this cgroup. The browser
 # also has its own namespaces and a fixed per-job watchdog.
 TasksMax=256
