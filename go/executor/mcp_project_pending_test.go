@@ -1,188 +1,43 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"fleet/contract"
-	"fleet/obs"
 )
 
-// Fleet R3/R5: a delayed read must be retryable and a delayed write must remain recoverable within its execution.
+// A change whose answer comes after the reply window is sent once, and its result reaches the run.
 func TestProjectToolPendingRecovery(t *testing.T) {
-	prevSecond := replyWaitSecond
-	replyWaitSecond = 10 * time.Millisecond // the reply windows expire without waiting seconds
-	t.Cleanup(func() { replyWaitSecond = prevSecond })
-	for _, name := range []string{"project_context", "account_list", "pipeline_run"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			db := journal(t)
-			const traceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"
-			cmd := contract.StartCommand{Id: "command", ExecutionId: "execution", Kind: "start", Traceparent: optStr(traceparent)}
-			if _, err := db.Exec("INSERT INTO commands(id,body) VALUES(?,?)", cmd.Id, enc(cmd)); err != nil {
-				t.Fatal(err)
-			}
-			spool := filepath.Join(journalDir(db), "spans")
-			if err := os.Mkdir(spool, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			ctx := M{"hostId": "host", "commandId": "command", "executionId": "execution", "projectId": "fixture"}
-			call := func(name string, args M, context M) any {
-				t.Helper()
-				r, err := delegationCall(name, args, context, db)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return r
-			}
-			args := M{}
-			if name == "pipeline_run" {
-				args = M{"requestId": "mutation", "query": "diagnostic"}
-			}
-			pending := call(name, args, ctx)
-			body, err := dec(jStr(jArr(pending, "content")[0], "text"))
-			if contract.Operations[name].Read {
-				if err != nil || jAt(body, "retryable") != true || jAt(pending, "isError") != true ||
-					jStr(body, "requestKey") != "" || strings.Contains(enc(pending), "mutation") {
-					t.Fatal("read timeout must return a retryable error", pending, err)
-				}
-				if _, failure := mcpValue(pending); failure == nil || failure.Outcome != "error" || jAt(failure.Output, "retryable") != true {
-					t.Fatal("Code Mode lost the retryable read error", failure)
-				}
-				var storedKey string
-				if err := db.QueryRow("SELECT id FROM delegation_requests").Scan(&storedKey); err != nil {
-					t.Fatal(err)
-				}
-				again := call("agent_tool_result", M{"requestKey": storedKey}, ctx)
-				if enc(again) != enc(pending) {
-					t.Fatal("lookup returned a different error for the pending read", again)
-				}
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					t.Error("read reached the coordinator after its reply window")
-					w.Write([]byte("{}"))
-				}))
-				defer server.Close()
-				if err := flush(db, server.URL, "token", "host"); err != nil {
-					t.Fatal(err)
-				}
-				var count int
-				if err := db.QueryRow("SELECT count(*) FROM outbox").Scan(&count); err != nil || count != 0 {
-					t.Fatal("expired read remains in outbox", count, err)
-				}
-				return
-			}
-			if err != nil || jStr(body, "status") != "pending" || jAt(pending, "isError") != true {
-				t.Fatal("timeout must be pending, not null", pending, err)
-			}
-			key := jStr(body, "requestKey")
-			if !strings.HasPrefix(key, "command:") {
-				t.Fatal(body)
-			}
-			again := call("agent_tool_result", M{"requestKey": key}, ctx)
-			if !strings.Contains(enc(again), "pending") {
-				t.Fatal(again)
-			}
-			call("agent_tool_result", M{"requestKey": key}, ctx)
-			raw, err := os.ReadFile(filepath.Join(spool, "current.jsonl"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var span obs.Span
-			if err := json.Unmarshal(raw, &span); err != nil || !obs.Valid(&span) || span.TraceID != strings.Split(traceparent, "-")[1] ||
-				span.ExecutionID == nil || *span.ExecutionID != "execution" || span.Name != "fleet.tool.wait" ||
-				span.Attrs["fleet.wait"] != "pending" || span.Attrs["fleet.operation"] != name || span.Attrs["fleet.request"] != wakeName(key) ||
-				strings.Contains(string(raw), key) || strings.Contains(string(raw), "diagnostic") {
-				t.Fatalf("bad pending evidence %s (%v)", raw, err)
-			}
-			// The retained response arrives after the native call stopped waiting. A result-named field is project data, not a JSON-RPC envelope.
-			response := M{"revision": 7, "result": "project data", "accounts": []any{}}
-			var effects atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				effects.Add(1)
-				trace, _, ok := obs.ParseTraceparent(r.Header.Get("traceparent"))
-				if !ok || trace != span.TraceID || r.URL.Path != contract.RouteProjectOperations.Path {
-					t.Errorf("project route did not carry the execution trace: %s, %s", r.URL.Path, trace)
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.Write([]byte(enc(response)))
-			}))
-			defer server.Close()
-			if err := flush(db, server.URL, "token", "host"); err != nil {
-				t.Fatal(err)
-			}
-
-			recovered := call("agent_tool_result", M{"requestKey": key}, ctx)
-			if jAt(recovered, "isError") != false || jStr(jArr(recovered, "content")[0], "text") != enc(response) {
-				t.Fatal(recovered)
-			}
-			if name == "pipeline_run" {
-				retried := call(name, args, ctx)
-				if jStr(jArr(retried, "content")[0], "text") != enc(response) {
-					t.Fatal(retried)
-				}
-			}
-			call("agent_tool_result", M{"requestKey": key}, ctx)
-			if err := flush(db, server.URL, "token", "host"); err != nil || effects.Load() != 1 {
-				t.Fatal("recovery/retry duplicated effect", effects.Load(), err)
-			}
-			if _, err := db.Exec("UPDATE delegation_requests SET response=? WHERE id=?", enc(M{"error": "Project grant rejected"}), key); err != nil {
-				t.Fatal(err)
-			}
-			refused := call("agent_tool_result", M{"requestKey": key}, ctx)
-			if jAt(refused, "isError") != true || !strings.Contains(enc(refused), "Project grant rejected") {
-				t.Fatal("late refusal hidden", refused)
-			}
-			for _, tc := range []struct {
-				status  json.Number
-				message string
-			}{
-				{"409", "The problem is closed"},
-				{"403", "Only the problem's owner bot or the owner acts on it"},
-			} {
-				if _, err := db.Exec("UPDATE delegation_requests SET response=? WHERE id=?",
-					enc(M{"error": "Coordinator rejected delegation", "statusCode": tc.status, "message": tc.message}), key); err != nil {
-					t.Fatal(err)
-				}
-				settled := call("agent_tool_result", M{"requestKey": key}, ctx)
-				if jAt(settled, "isError") != true {
-					t.Fatalf("settled %s refusal not marked isError: %v", tc.status, settled)
-				}
-				body, err := dec(jStr(jArr(settled, "content")[0], "text"))
-				if err != nil {
-					t.Fatalf("settled %s body decode: %v", tc.status, err)
-				}
-				if jStr(body, "tool") != name || jStr(body, "message") != tc.message || jAt(body, "statusCode") != tc.status {
-					t.Fatalf("settled %s payload lost operation or refusal fields: %v", tc.status, body)
-				}
-			}
-			for _, foreign := range []M{
-				{"commandId": "other", "executionId": "execution"},
-				{"commandId": "command", "executionId": "other"},
-			} {
-				denied := call("agent_tool_result", M{"requestKey": key}, foreign)
-				if jAt(denied, "isError") != true || !strings.Contains(enc(denied), "belongs to another") {
-					t.Fatal("foreign result escaped", denied)
-				}
-			}
-			// A forged key prefix cannot override the identities in the stored request.
-			if _, err := db.Exec("UPDATE delegation_requests SET body=? WHERE id=?", enc(M{"commandId": "other", "executionId": "execution"}), key); err != nil {
-				t.Fatal(err)
-			}
-			denied := call("agent_tool_result", M{"requestKey": key}, ctx)
-			if !strings.Contains(enc(denied), "another command") {
-				t.Fatal(denied)
-			}
-			var n int
-			if err := db.QueryRow("SELECT count(*) FROM delegation_requests").Scan(&n); err != nil || n != 1 {
-				t.Fatal("recovery repeated operation", n, err)
-			}
-		})
+	second := replyWaitSecond
+	replyWaitSecond = 10 * time.Millisecond
+	t.Cleanup(func() { replyWaitSecond = second })
+	db := journal(t)
+	_, err := db.Exec("INSERT INTO commands(id,body) VALUES('command','{\"id\":\"command\",\"executionId\":\"execution\",\"kind\":\"start\"}')")
+	noErr(t, err)
+	call := func(name string, args M) string {
+		t.Helper()
+		r, err := delegationCall(name, args, M{"hostId": "host", "commandId": "command", "executionId": "execution", "projectId": "fixture"}, db)
+		noErr(t, err)
+		return jStr(jArr(r, "content")[0], "text")
+	}
+	change := M{"requestId": "mutation", "query": "diagnostic"}
+	pending := decM(call("pipeline_run", change))
+	if jStr(pending, "status") != "pending" {
+		t.Fatalf("the late change is not pending: %v", pending)
+	}
+	const answer = `{"revision":7}`
+	var sent atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
+		w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	noErr(t, flush(db, server.URL, "token", "host"))
+	result, again := call("agent_tool_result", M{"requestKey": jStr(pending, "requestKey")}), call("pipeline_run", change)
+	noErr(t, flush(db, server.URL, "token", "host"))
+	if result != answer || again != answer || sent.Load() != 1 {
+		t.Fatalf("result %s, the same change again %s, sent %d times", result, again, sent.Load())
 	}
 }

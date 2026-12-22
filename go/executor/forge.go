@@ -1060,7 +1060,14 @@ func (a githubAdapter) declaresNoMergeQueue(ctx forgeContext, base string) bool 
 	return contract.DeclaresNoMergeQueue(ctx.ProjectId, contract.RepoRef{Provider: "github", Host: a.ghHost(), Slug: ctx.Repo}, base)
 }
 
-func declaredNoQueueChecks(pr pubView) error {
+// declaredNoQueueAdmission: GitHub enforces nothing on a repository declared without a merge queue, so the executor
+// itself holds the checks, the review and the state of the expected head.
+func declaredNoQueueAdmission(ctx forgeContext, ref contract.RepoRef, pr pubView, expectedSha string) error {
+	if !strings.EqualFold(ctx.Repo, ref.Slug) || expectedSha == "" || pr.HeadRefName == "" ||
+		pr.GitHub.IsCrossRepository == nil || *pr.GitHub.IsCrossRepository ||
+		(ctx.Number != 0 && ctx.Number != pr.Number) {
+		return errors.New("declared no-queue delivery requires a bound same-repository PR and exact expectedHeadSha")
+	}
 	var ci, review bool
 	for _, check := range pr.GitHub.StatusCheckRollup {
 		switch {
@@ -1081,6 +1088,30 @@ func declaredNoQueueChecks(pr pubView) error {
 	}
 	if !review {
 		return errors.New("code-review is missing on the expected head")
+	}
+	if pr.Mergeable != "MERGEABLE" || pr.MergeStateStatus != "CLEAN" {
+		return errors.New("GitHub has not confirmed a clean, mergeable pull request")
+	}
+	if pr.QueueEnabled == nil || *pr.QueueEnabled {
+		return errors.New("GitHub has not confirmed the declared no-queue policy on the expected head")
+	}
+	return nil
+}
+
+// coordinatorAdmission: a merge needs the coordinator's positive answer without an open problem, and its own statement
+// that a declared repository has no merge queue.
+func coordinatorAdmission(reply contract.PublishingHostRecordReply, cause string, declared bool) error {
+	if cause == "" {
+		cause = mergeScopeRefusal(reply)
+	}
+	if cause != "" {
+		return errors.New("project-delivery-unconfirmed: Fleet merge permission preflight unavailable (" + cause + ")")
+	}
+	if code := str0(reply.ProblemCode); code != "" {
+		return errors.New(contract.ForgePermissionDenied + ": merge is waiting for " + code)
+	}
+	if declared && str0(reply.MergeQueuePolicy) != "none" {
+		return errors.New("project-delivery-unconfirmed: Fleet no-queue admission unavailable")
 	}
 	return nil
 }
@@ -1941,9 +1972,6 @@ func journalPublishingAck(ctx forgeContext, ref contract.RepoRef, adapter publis
 			if err != nil {
 				return contract.PublishingHostRecordReply{}, "coordinator request failed: " + err.Error()
 			}
-			if reason := mergeScopeRefusal(reply); reason != "" {
-				return reply, reason
-			}
 			return reply, ""
 		}
 	}
@@ -1993,9 +2021,6 @@ func journalPublishingAck(ctx forgeContext, ref contract.RepoRef, adapter publis
 	if action == contract.ForgeMergeScopeCheck {
 		if !mergeScopeInTime(time.Now(), deadline) {
 			return out, fmt.Sprintf("no coordinator acknowledgment within %ds (response arrived after deadline)", seconds)
-		}
-		if reason := mergeScopeRefusal(out); reason != "" {
-			return out, reason
 		}
 	}
 	return out, ""
@@ -2446,25 +2471,14 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		}
 		declared := contract.DeclaresNoMergeQueue(ctx.ProjectId, ref, pr.BaseRefName)
 		if declared {
-			if !strings.EqualFold(ctx.Repo, ref.Slug) || expectedSha == "" || pr.HeadRefName == "" ||
-				pr.GitHub.IsCrossRepository == nil || *pr.GitHub.IsCrossRepository ||
-				(ctx.Number != 0 && ctx.Number != pr.Number) {
-				return nil, errors.New("declared no-queue delivery requires a bound same-repository PR and exact expectedHeadSha")
-			}
-			if err := declaredNoQueueChecks(pr); err != nil {
+			if err := declaredNoQueueAdmission(ctx, ref, pr, expectedSha); err != nil {
 				return nil, err
-			}
-			if pr.Mergeable != "MERGEABLE" || pr.MergeStateStatus != "CLEAN" {
-				return nil, errors.New("GitHub has not confirmed a clean, mergeable pull request")
-			}
-			if pr.QueueEnabled == nil || *pr.QueueEnabled {
-				return nil, errors.New("GitHub has not confirmed the declared no-queue policy on the expected head")
 			}
 			if _, err := adapter.verifyActorAndPush(ctx); err != nil {
 				return nil, err
 			}
 		}
-		if ctx.ReportPublishing || ctx.CommandId != "" && ctx.HostId != "" {
+		if declared || ctx.ReportPublishing || ctx.CommandId != "" && ctx.HostId != "" {
 			if reqID == "" {
 				reqID = newID()
 			}
@@ -2473,20 +2487,10 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 				preflight = M{"mergeQueuePolicy": "none"}
 			}
 			reply, cause := journalPublishingAck(ctx, ref, adapter, contract.ForgeMergeScopeCheck, pr, reqID, preflight, nil)
-			if cause != "" || !reply.Ok || (reply.MergeScopeChecked == nil || !*reply.MergeScopeChecked) {
-				msg := "project-delivery-unconfirmed: Fleet merge permission preflight unavailable"
-				if cause != "" {
-					msg += " (" + cause + ")"
-				}
-				return nil, errors.New(msg)
+			if err := coordinatorAdmission(reply, cause, declared); err != nil {
+				return nil, err
 			}
-			if code := str0(reply.ProblemCode); code != "" {
-				return nil, errors.New(contract.ForgePermissionDenied + ": merge is waiting for " + code)
-			}
-			pr.NoQueueAdmitted = declared && str0(reply.MergeQueuePolicy) == "none"
-		}
-		if declared && !pr.NoQueueAdmitted {
-			return nil, errors.New("project-delivery-unconfirmed: Fleet no-queue admission unavailable")
+			pr.NoQueueAdmitted = declared
 		}
 		if err := adapter.requestMerge(ctx, &pr, method); err != nil {
 			if contract.IsMergePermissionError(err.Error()) {

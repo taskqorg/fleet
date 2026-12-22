@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -75,6 +76,12 @@ func TestOutbox(t *testing.T) {
 		if once || behind != c.behind || limit != c.limit || aging != c.aging {
 			t.Errorf("%s set aside: once %t, completion behind %t, timeout limit %t, 30 minutes %t", c.name, once, behind, limit, aging)
 		}
+	}
+	// The poll names a finished run until its completion is delivered, else the coordinator settles it as lost.
+	e := &executor{obsDB: journal(t)}
+	noErr(t, queue(e.obsDB, contract.RouteReceipts.Path, M{"executionId": "waits", "status": "completed"}))
+	if s, err := outboxSnapshot(t.Context(), e.obsDB); err != nil || !slices.Equal(e.activeExecutions(), []string{"waits"}) || len(s.Executions) != 1 || !s.Executions[0].TerminalQueued {
+		t.Errorf("a waiting completion is reported as %v, %+v, %v", e.activeExecutions(), s, err)
 	}
 	// One slow row held 435 rows of other executions (2026-11-16).
 	if a, b := (outboxRow{route: "/r", execution: "a"}), (outboxRow{route: "/r", execution: "b"}); a.lane() == b.lane() {

@@ -20,6 +20,7 @@ func TestUpdater(t *testing.T) {
 		name, target string
 		spoil        func(f *fixture)
 		unhealthy    int // failed checks after the switch; -1: every check
+		noNetwork    bool
 		state        string
 		refused      string
 		restarts     int
@@ -41,6 +42,7 @@ func TestUpdater(t *testing.T) {
 		{name: "slow start", target: next, unhealthy: 1, state: "ok", restarts: 1},
 		{name: "healthy at the third start", target: next, unhealthy: 5, state: "ok", restarts: 3},
 		{name: "unhealthy", target: next, unhealthy: -1, state: "refused", refused: "unhealthy", restarts: 4}, // 2026-12-04
+		{name: "host without network", target: next, unhealthy: -1, noNetwork: true, state: "pending", restarts: 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -59,6 +61,9 @@ func TestUpdater(t *testing.T) {
 			checks := 0
 			f.p.health = func(ver string) probe {
 				if checks++; ver == next && (c.unhealthy < 0 || checks <= c.unhealthy) {
+					if c.noNetwork {
+						return waiting
+					}
 					return down
 				}
 				return up
@@ -68,7 +73,7 @@ func TestUpdater(t *testing.T) {
 			if r != nil {
 				state = string(r.State)
 			}
-			if c.state == "ok" {
+			if c.state == "ok" || c.state == "pending" {
 				current = next
 			}
 			if state != c.state || f.p.st.Refused[c.target] != c.refused || f.current() != current || f.restarts != c.restarts {
@@ -91,6 +96,12 @@ func TestUpdater(t *testing.T) {
 		if got, _ := executorHealth(signal, ver); got != want || (f.u.coordinatorHealth(ver) == nil) != (want == up) {
 			t.Errorf("%s expected while %s answers: executor %v, coordinator %v", ver, next, got, f.u.coordinatorHealth(ver))
 		}
+	}
+	if err := os.WriteFile(signal, []byte(`{"running":"`+next+`","pollError":"network"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := executorHealth(signal, next); got != waiting {
+		t.Errorf("an executor without network reads as %v", got)
 	}
 	sum := sha256.Sum256(nil)
 	var ref refusal
