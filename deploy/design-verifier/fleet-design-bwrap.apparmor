@@ -1,0 +1,54 @@
+# The design verifier's own bwrap on PDS18 (tight.md D4, owner option A 2026-12-22). Ubuntu keeps
+# kernel.apparmor_restrict_unprivileged_userns=1 for every other process. Inside /usr/bin/bwrap Ubuntu's unpriv_bwrap
+# profile strips every capability from the sandboxed tree, so Chromium's own sandbox dies with SIGTRAP (sys_admin
+# denied). This profile attaches only to the verifier's copy /opt/fleet-design-host/bin/bwrap (root:fleet-render 0750,
+# so no other user can run it) and mirrors
+# Ubuntu's bwrap-userns-restrict, with one difference: the sandboxed tree may use the capabilities Chromium's namespace
+# sandbox needs inside the user namespace it creates. Installed by install-host-renderer.sh:
+# install -m 644 fleet-design-bwrap.apparmor /etc/apparmor.d/fleet-design-bwrap && apparmor_parser -r /etc/apparmor.d/fleet-design-bwrap
+abi <abi/5.0>,
+
+include <tunables/global>
+
+profile fleet-design-bwrap /opt/fleet-design-host/bin/bwrap flags=(attach_disconnected,mediate_deleted) {
+  allow capability,
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+
+  # bwrap sets no-new-privs, so its child can only be stacked: every process of the job runs under this profile
+  # and fleet-design-sandbox together, and gets only what both allow.
+  allow pix /** -> &fleet-design-bwrap//&fleet-design-sandbox,
+}
+
+# The job's processes (Node, Playwright, Chromium). Like Ubuntu's unpriv_bwrap, but Chromium's namespace sandbox may
+# create its user namespace and use sys_admin and sys_chroot inside it. No other capability: Chromium also asks for
+# sys_ptrace, which it does not need to start (probe on PDS18 2026-12-22), so that denial is not logged.
+profile fleet-design-sandbox flags=(attach_disconnected,mediate_deleted) {
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+  allow capability sys_admin,
+  allow capability sys_chroot,
+  deny capability sys_ptrace,
+
+  allow pix /** -> &fleet-design-sandbox,
+}

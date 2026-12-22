@@ -10,7 +10,7 @@ import { proseApp, renderedApp } from '../../packages/ui/scripts/design-impact.m
 import { DesignBlocked, ImpactUnmapped, RendererBusy, RendererUnavailable, VerificationWait } from './provider.mjs';
 import { imageScenarioOK, isImageFlow, resolveImages, validateImages } from './worker/image-journey.mjs';
 import { vmBackend, validateVMConfig, validateVMProbe } from './vm-backend.mjs';
-import { hostBwrapArgs, hostIdentity, hostPaths, verifyHost } from './host-backend.mjs';
+import { hostBwrapArgs, hostIdentity, hostPaths, trustedBwrap, verifyHost } from './host-backend.mjs';
 import { historyCaseOK, isHistoryCase } from './designer-fixture.mjs';
 import { imageEvidence } from './designer-replay.mjs';
 
@@ -225,8 +225,9 @@ function hostRuntime(build, signal, onUnconfirmed, observe) {
       const dirs = await verify();
       const params = hostBwrapArgs(job, { scripts, compareFile, nodeDir: dirs.nodeDir, chromiumDir: dirs.chromiumDir,
         playwrightDir: dirs.playwrightDir, toolchainDir: hostPaths.toolchain, args });
+      const bwrap = trustedBwrap();
       if (signal?.aborted) throw new VerificationWait('Isolated worker stopped', 'worker-stopped');
-      const child = spawn('/usr/bin/bwrap', params, { env: {}, cwd: '/', stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawn(bwrap, params, { env: {}, cwd: '/', stdio: ['pipe', 'pipe', 'pipe'] });
       return collectLocalWorker(child, { job, bytes, max, timeout, signal, onUnconfirmed });
     } };
 }
