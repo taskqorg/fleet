@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // The watch of the PostgreSQL test rule after a merge (fleet.md#tests, DESIGN_RULES.md S12). The go check and the
@@ -31,6 +32,7 @@ const (
 	ruleWatchRevert  = "Revert"
 	ruleWatchList    = "go/coordinator/testdata/pg-test-files.txt"
 	ruleWatchTest    = "go/coordinator/design_rules_test.go"
+	ruleWatchRules   = "go/coordinator/DESIGN_RULES.md"
 	ruleWatchCI      = ".github/workflows/ci.yml"
 	ruleWatchPages   = 30 // GitHub lists at most 3000 files of a commit
 	ruleWatchPerPage = 100
@@ -157,7 +159,7 @@ func ruleWatchFiles(read func(string, map[string]string) ([]byte, error), sha st
 
 // ruleWatchSides: the watched paths among files, and whether each exists before and after the change.
 func ruleWatchSides(files []ghCommitFile) map[string][2]bool {
-	watched := append([]string{ruleWatchList, ruleWatchTest, ruleWatchCI}, ruleWatchOwners...)
+	watched := append([]string{ruleWatchList, ruleWatchTest, ruleWatchRules, ruleWatchCI}, ruleWatchOwners...)
 	out := map[string][2]bool{}
 	mark := func(path string, before, after bool) {
 		if slices.Contains(watched, path) {
@@ -185,7 +187,7 @@ func ruleWatchChanges(before, after map[string]string) []string {
 		}
 		out = append(out, "lets more tests use the test database: "+strings.Join(names, ", ")+more)
 	}
-	if ruleWatchS12(before[ruleWatchTest]) != ruleWatchS12(after[ruleWatchTest]) {
+	if ruleWatchS12(before[ruleWatchTest]) != ruleWatchS12(after[ruleWatchTest]) || ruleWatchRow(before[ruleWatchRules]) != ruleWatchRow(after[ruleWatchRules]) {
 		out = append(out, "changes the check that limits such tests")
 	}
 	if ruleWatchGoJob(before[ruleWatchCI]) != ruleWatchGoJob(after[ruleWatchCI]) {
@@ -267,6 +269,16 @@ func ruleWatchS12(src string) string {
 	return out.String()
 }
 
+// ruleWatchRow: the S12 row of DESIGN_RULES.md.
+func ruleWatchRow(src string) string {
+	for _, l := range strings.Split(src, "\n") {
+		if strings.HasPrefix(l, "| S12 |") {
+			return strings.TrimSpace(l)
+		}
+	}
+	return ""
+}
+
 // ruleWatchGoJob: the go job of ci.yml without comments and blank lines.
 func ruleWatchGoJob(src string) string {
 	var out []string
@@ -286,12 +298,18 @@ func ruleWatchGoJob(src string) string {
 	return strings.Join(out, "\n")
 }
 
-// ruleWatchData: the question's data. ruleWatch marks a card only a person with owner authority answers
-// (questionAnswerAuthority).
-type ruleWatchData struct {
+// ruleWatchCard: the question's data. Its ruleWatch field marks a card that only a person with owner authority answers
+// (questionAnswerAuthority), with one of its two options (productChoiceMayAnswer).
+type ruleWatchCard struct {
 	workStallDecision
-	Choice    *contract.ProductChoice `json:"productChoice"`
-	RuleWatch int64                   `json:"ruleWatch"`
+	productChoiceData
+}
+
+// ruleWatchMerge: the merge a Problem of the watch is about.
+type ruleWatchMerge struct {
+	Number   int64  `json:"pullRequest"`
+	URL      string `json:"pullRequestUrl"`
+	MergeSHA string `json:"mergeSha"`
 }
 
 func ruleWatchCause(pr ghPull) string { return fmt.Sprintf("%s:pr-%d", ruleWatchSource, pr.Number) }
@@ -303,7 +321,7 @@ func ruleWatchChoice(pr ghPull, changes []string) *contract.ProductChoice {
 		OnSilence: ptr("Revert is the default, but Fleet does not apply it by itself: the change stays on main until you answer."),
 		Options:   []string{ruleWatchRevert, ruleWatchAccept},
 		OptionDetails: map[string]contract.ProductChoiceOption{
-			ruleWatchRevert: {Label: ptr("Revert"), Effect: ptr("The Fleet agent on problem duty is told to open a pull request that undoes this change.")},
+			ruleWatchRevert: {Label: ptr("Revert"), Effect: ptr("A Fleet agent (problem duty, else a project PM) is told to open a pull request that undoes this change.")},
 			ruleWatchAccept: {Label: ptr("Accept"), Effect: ptr("The change stays on main and this question is closed.")},
 		},
 		Recommendation: &contract.QuestionRecommendation{Option: ruleWatchRevert, Reason: "Such a change needs your decision. Accept it only if you agreed to it."},
@@ -322,9 +340,9 @@ func ruleWatchAsk(q *Request, pr ghPull, changes []string) error {
 		return errors.New("the Fleet owner is unavailable")
 	}
 	id, err := problemRaiseID(q, ruleWatchSource, Problem{Cause: ruleWatchCause(pr), ProjectID: ciProject,
-		Text: fmt.Sprintf("Merged pull request #%d %s (%s). The owner decides on the linked question. "+
-			"After the answer %s: open a pull request that reverts merge commit %s on main, deliver it, then close this problem. Before that answer change nothing.",
-			pr.Number, strings.Join(changes, "; it "), pr.URL, ruleWatchRevert, pr.MergeSHA)})
+		Data: ruleWatchMerge{Number: pr.Number, URL: pr.URL, MergeSHA: pr.MergeSHA},
+		Text: fmt.Sprintf("Change nothing and leave this problem open until the owner answers the linked question. Merged pull request #%d (%s) %s.",
+			pr.Number, pr.URL, strings.Join(changes, "; it "))})
 	if err != nil {
 		return err
 	}
@@ -338,8 +356,34 @@ func ruleWatchAsk(q *Request, pr ghPull, changes []string) error {
 		Text: fmt.Sprintf("%s\n\n%s: %s\n%s: %s\n\nNo answer: %s", *choice.Decision,
 			ruleWatchRevert, *choice.OptionDetails[ruleWatchRevert].Effect, ruleWatchAccept, *choice.OptionDetails[ruleWatchAccept].Effect, *choice.OnSilence),
 		Options: jsonBytes(choice.Options),
-		Data: jsonBytes(ruleWatchData{workStallDecision: workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "product"},
-			Choice: choice, RuleWatch: pr.Number}),
+		Data: jsonBytes(ruleWatchCard{workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "product"},
+			productChoiceData{Choice: choice, RuleWatch: pr.Number}}),
 	}, owner)
 	return err
+}
+
+// ruleWatchAnswered: Accept closes the Problem. Revert makes the Problem's text the instruction to revert, which its
+// owner bot is woken with. Without an active owner bot it stays unowned and unlinked, so the owner deadline
+// (assignDueProblemOwners) hands it to the next agent.
+func ruleWatchAnswered(q *Request, p db.Problem, answer string) error {
+	if answer == ruleWatchAccept {
+		return problemsCloseIDsWithNote(q, []string{p.ID}, "cleared", "The owner accepted the change")
+	}
+	merge, ok := jsonAs[ruleWatchMerge](p.Data)
+	if !ok {
+		return fmt.Errorf("problem %s names no merge", problemCode(p.Seq))
+	}
+	if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: p.ID, Text: ptr(fmt.Sprintf(
+		"The owner answered %s. Open a pull request that reverts merge commit %s (pull request #%d) on main, deliver it, then close this problem. %s",
+		ruleWatchRevert, merge.MergeSHA, merge.Number, merge.URL))}); err != nil {
+		return err
+	}
+	active := false
+	if p.OwnerBotID != nil {
+		var err error
+		if active, err = botUnpaused(q, *p.OwnerBotID); err != nil {
+			return err
+		}
+	}
+	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true, WakeOwner: active, AnswerReceived: active})
 }

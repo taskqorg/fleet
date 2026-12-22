@@ -25,6 +25,8 @@ func TestRuleWatchChanges(t *testing.T) {
 		"rule not called":     {ruleWatchTest, rule, strings.Replace(rule, "{ designCheckPGTestFiles(t) }", "{}", 1), []string{"changes the check"}},
 		"rule not built":      {ruleWatchTest, rule, "//go:build never\n\n" + rule, []string{"changes the check"}},
 		"rule file removed":   {ruleWatchTest, rule, "", []string{"changes the check"}},
+		"rule row":            {ruleWatchRules, "| S11 | a |\n| S12 | b |\n", "| S11 | a |\n| S12 | c |\n", []string{"changes the check"}},
+		"other rule row":      {ruleWatchRules, "| S11 | a |\n| S12 | b |\n", "| S11 | d |\n| S12 | b |\n", nil},
 		"app job":             {ruleWatchCI, ci, strings.Replace(ci, "y: 1", "y: 2", 1), nil},
 		"go job comments":     {ruleWatchCI, ci, strings.Replace(ci, "    steps:", "    # note\n\n    steps:", 1), nil},
 		"go job":              {ruleWatchCI, ci, strings.Replace(ci, "check.sh go", "check.sh app", 1), []string{"changes the go job"}},

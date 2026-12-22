@@ -18,6 +18,7 @@ import (
 type productChoiceData struct {
 	Choice         *contract.ProductChoice `json:"productChoice"`
 	SamePicturesAs string                  `json:"samePicturesAs,omitempty"`
+	RuleWatch      int64                   `json:"ruleWatch,omitempty"` // the merged pull request of a rule_watch.go card
 }
 
 var legacyManualDraftSelection = regexp.MustCompile(`(?i)To select the draft, use the signed-in owner operation \x60?design_unsealed_select\x60? with taskId \S+ and artifactIds \[[^\]]*\]\.\s*`)
@@ -228,6 +229,9 @@ func productChoiceMayAnswer(q *Request, question db.Question, answer string) err
 	var data productChoiceData
 	if json.Unmarshal(question.Data, &data) != nil || data.Choice == nil {
 		return nil
+	}
+	if data.RuleWatch != 0 && !slices.Contains(data.Choice.Options, answer) {
+		return fail(400, "Choose Revert or Accept")
 	}
 	if answer != designRework && !slices.Contains(data.Choice.Options, answer) {
 		return fail(400, "Choose an offered option or request rework")

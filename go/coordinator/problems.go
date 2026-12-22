@@ -963,6 +963,15 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			return contract.ProblemUpdateReply{}, fail(409, "This task still depends on the review replan. Use Restart replan when it is eligible.")
 		}
 	}
+	if r.Close != nil && p.Source == ruleWatchSource && p.QuestionID != nil {
+		open, err := q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID)
+		if err != nil {
+			return contract.ProblemUpdateReply{}, err
+		}
+		if open {
+			return contract.ProblemUpdateReply{}, fail(409, "The owner has not answered the linked question yet. Leave this problem open.")
+		}
+	}
 	if r.Close != nil && p.Source == stuckClusterSource {
 		return contract.ProblemUpdateReply{}, fail(409, "Resolve the affected Problems. Fleet clears the summary when no member remains stuck.")
 	}
@@ -1710,8 +1719,8 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	if p.Source == loginCoverageSource && answer == coverageWaitOption {
 		return snoozeLoginCoverage(q, p, d.CoverageResetAt)
 	}
-	if p.Source == ruleWatchSource && answer == ruleWatchAccept {
-		return problemsCloseIDsWithNote(q, []string{p.ID}, "cleared", "The owner accepted the change")
+	if p.Source == ruleWatchSource {
+		return ruleWatchAnswered(q, p, answer)
 	}
 	var phase *string
 	if p.Phase != "snoozed" {
