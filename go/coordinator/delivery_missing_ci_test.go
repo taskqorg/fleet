@@ -319,3 +319,46 @@ func TestDeclaredCIThatNeverStarts(t *testing.T) {
 		}
 	}
 }
+
+// Fleet's required go exists only after its parts have ended. A head with one go job has no parts.
+func TestFleetGoIsRunningWhileItsPartsRun(t *testing.T) {
+	const number int64 = 2379004
+	head, project := strings.Repeat("a", 40), "fleet"
+	ready := time.Now().UTC().Add(-time.Hour)
+	target := deliveryRecoveryTarget{
+		ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: githubPublicRepo},
+		worker: db.DeliveryCIWorkersRow{Number: strconv.FormatInt(number, 10), Branch: "fleet/invented", BaseBranch: "main", Head: head,
+			ReadyAt: pgtype.Timestamptz{Time: ready, Valid: true}, ReadyObserved: true, ProjectID: &project, State: "open"},
+	}
+	isolateMissingCIBaseObservation(t, project, target.ref, number)
+	for _, tc := range []struct {
+		name    string
+		checks  string // name:conclusion, a missing conclusion runs
+		running bool
+		want    deliveryRecoveryCode
+	}{
+		{"parts run, no go yet", "app:success go-build:success go-test: ui-stability:success", true, ""},
+		{"parts ended, go not created yet", "app:success go-build:success go-test:success ui-stability:success", false, ""},
+		{"a part is run again beside the old go", "app:success go-build:success go:failure go-test: ui-stability:success", true, ""},
+		{"split go passed", "app:success go-build:success go-test:success ui-stability:success go:success", false, deliveryMerge},
+		{"single go runs", "app:success go:", true, ""},
+		{"single go passed", "app:success go:success", false, deliveryMerge},
+	} {
+		f := newGitHubAbsentCIFixture(head, target.worker.Branch, number, ready.Add(11*time.Minute))
+		f.pull.MergeState = "blocked"
+		var runs []doc
+		for i, c := range strings.Fields(tc.checks) {
+			name, conclusion, _ := strings.Cut(c, ":")
+			run := doc{"id": i + 1, "head_sha": head, "name": name, "status": "in_progress", "started_at": ready.Format(time.RFC3339)}
+			if conclusion != "" {
+				run["status"], run["conclusion"], run["completed_at"] = "completed", conclusion, ready.Add(10*time.Minute).Format(time.RFC3339)
+			}
+			runs = append(runs, run)
+		}
+		f.checks = jsonBytes(doc{"total_count": len(runs), "check_runs": runs})
+		o, err := observeGitHubRecoveryChecks(t.Context(), target, f.read, deliveryRecoveryObservation{head: head, mergeState: "blocked", readAt: f.finish})
+		if work := o.work(true); err != nil || o.running != tc.running || work.code != tc.want {
+			t.Fatalf("%s: running %t, work %+v, error %v, want %t and %q", tc.name, o.running, work, err, tc.running, tc.want)
+		}
+	}
+}

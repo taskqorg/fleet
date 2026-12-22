@@ -162,8 +162,9 @@ type deliveryRecoveryObservation struct {
 	missingCI             *deliveryCIAlert
 	// absentCI names the required checks that never appeared on this head while the forge does not call the change mergeable.
 	absentCI []string
-	// otherCIAt is the last sign of life of any check on this head. A pending one counts as the time of the read.
-	otherCIAt time.Time
+	// The checks seen on this head: whether one is unfinished, the earliest start of those, and the latest end of the rest.
+	headCIRunning              bool
+	headCISince, headCIEndedAt time.Time
 	// headSince is when this head became ready (deliveryHeadSince).
 	headSince time.Time
 	// pendingSince is when the pending check, pipeline or queue entry started. Zero: the forge did not say.

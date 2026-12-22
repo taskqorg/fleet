@@ -267,12 +267,8 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 	o.requiredCIComplete = checks.Runs != nil && !checksAt.Before(checksStartedAt) &&
 		!checksAt.IsZero() && checksStartedAt.After(target.worker.ReadyAt.Time.Add(prCIMissingAfter))
 	for _, check := range checks.Runs {
-		at := forgeTime(check.EndedAt)
-		if check.Status != "completed" {
-			at = o.readAt
-		}
-		if check.Head == o.head && at.After(o.otherCIAt) {
-			o.otherCIAt = at
+		if check.Head == o.head {
+			o.sawCheck(check.Status == "completed", check.StartedAt, check.EndedAt)
 		}
 	}
 	slices.SortFunc(required, func(a, b deliveryRequiredCheck) int { return strings.Compare(a.Context, b.Context) })
@@ -286,6 +282,14 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		for _, check := range checks.Runs {
 			if check.Head == o.head && check.Name == name.Context && (name.IntegrationID == 0 || check.App.ID == name.IntegrationID) && check.ID > latest.ID {
 				latest = check
+			}
+		}
+		if name.Context == "go" && projectpublisher.Required(target.ref) {
+			// GitHub creates the go check only when its parts have ended. An older go beside a running part is a rerun.
+			if since, running := ciGoPartsRunning(checks.Runs, o.head); running {
+				o.requiredCIObserved, o.running = true, true
+				o.pendingSince = earlier(o.pendingSince, since)
+				continue
 			}
 		}
 		if latest.ID == 0 {
@@ -406,13 +410,7 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 		if check.Name == "" {
 			continue
 		}
-		at := forgeTime(check.CompletedAt)
-		if check.Status != "COMPLETED" {
-			at = o.readAt
-		}
-		if at.After(o.otherCIAt) {
-			o.otherCIAt = at
-		}
+		o.sawCheck(check.Status == "COMPLETED", check.StartedAt, check.CompletedAt)
 		workflow := check.CheckSuite.WorkflowRun.Workflow
 		if check.Name != contract.LeadAssistantCIJob || workflow.Name != "CI" || workflow.ID == "" ||
 			check.CheckSuite.App.Slug != "github-actions" {
@@ -505,6 +503,15 @@ func forgeChecksSatisfied(mergeState string) bool {
 	return false
 }
 
+// sawCheck records one check of the head.
+func (o *deliveryRecoveryObservation) sawCheck(completed bool, started, ended string) {
+	if !completed {
+		o.headCIRunning, o.headCISince = true, earlier(o.headCISince, forgeTime(started))
+	} else if at := forgeTime(ended); at.After(o.headCIEndedAt) {
+		o.headCIEndedAt = at
+	}
+}
+
 func earlier(a, b time.Time) time.Time {
 	if a.IsZero() || !b.IsZero() && b.Before(a) {
 		return b
@@ -587,7 +594,9 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 		o.failedJob = fail.Job
 	}
 	o.running = latest.Status != "completed"
-	if !o.running && !slices.ContainsFunc(jobs.Jobs, func(j deliveryCIJob) bool { return j.Name == "go" || j.Name == "app" }) {
+	if !o.running && !slices.ContainsFunc(jobs.Jobs, func(j deliveryCIJob) bool {
+		return requiredCIJobName(j.Name, false) || requiredCIJobName(j.Name, true)
+	}) {
 		o.absentCI = []string{"go", "app"} // The run ended before it created a required job, as with an invalid workflow file.
 	}
 	if o.running {

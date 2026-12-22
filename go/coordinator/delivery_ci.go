@@ -37,8 +37,11 @@ func ciPendingStall(o deliveryRecoveryObservation, latest db.TaskAcceptanceExecu
 	since = *latest.EndedAt
 	starts := []time.Time{o.pendingSince}
 	if !o.running && !o.queued {
-		// CI that never started waits from this head's readiness, and not while another check may still lead to it.
-		starts = []time.Time{o.headSince, o.otherCIAt}
+		// CI that never started waits from this head's readiness, or from the check that may still lead to it.
+		starts = []time.Time{o.headSince, o.headCIEndedAt}
+		if o.headCIRunning {
+			starts[1] = o.headCISince
+		}
 	}
 	for _, start := range starts {
 		if start.After(since) {
@@ -146,7 +149,7 @@ func missingRequiredCI(w db.DeliveryCIWorkersRow, o deliveryRecoveryObservation,
 	if len(o.absentCI) == 0 || o.check != "" || o.running || len(o.cancelledChecks) > 0 ||
 		!w.ReadyObserved || !w.ReadyAt.Valid || w.Head != o.head || !o.requiredCIComplete ||
 		!startedAt.After(threshold) || !o.readAt.After(threshold) || o.readAt.Before(startedAt) ||
-		o.otherCIAt.Add(prCIMissingAfter).After(o.readAt) {
+		o.headCIRunning || o.headCIEndedAt.Add(prCIMissingAfter).After(o.readAt) {
 		return nil
 	}
 	return &deliveryCIAlert{Head: o.head, URL: o.url + page,
@@ -259,6 +262,22 @@ func ciGoPartCheck(runs []deliveryGitHubCheck, head string, gate deliveryGitHubC
 		return cancelled
 	}
 	return gate
+}
+
+// ciGoPartsRunning: a part of go is unfinished in its latest check on head, since the earliest start among those.
+func ciGoPartsRunning(runs []deliveryGitHubCheck, head string) (since time.Time, running bool) {
+	for _, part := range ciGoParts {
+		var latest deliveryGitHubCheck
+		for _, check := range runs {
+			if check.Head == head && check.Name == part && check.ID > latest.ID {
+				latest = check
+			}
+		}
+		if latest.ID != 0 && latest.Status != "completed" {
+			since, running = earlier(since, forgeTime(latest.StartedAt)), true
+		}
+	}
+	return since, running
 }
 
 // rollupRequiredCIFailed: a failed go or app in a status rollup; with the parts of go present, the parts stand for go.
