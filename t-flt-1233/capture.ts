@@ -1,9 +1,11 @@
+// Run from a checkout of the candidate head, copied to tests/ui-captures/ (any directory beside tests/): node capture.ts <out>
+
 // Captures of the real /live route (built app, local coordinator on a private PostgreSQL) for T-FLT-1233.
 // work_stalls_view and hosts_list are answered with synthetic replies through Playwright routes; every other read is the
 // coordinator's own. Writes PNGs and measurements.json to the output directory given as the first argument.
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { chromium, type Page, type Route } from '/Users/kirs/Projects/fleet-wt-pr2456/node_modules/playwright/index.mjs';
-import { checkServer } from '/Users/kirs/Projects/fleet-wt-pr2456/tests/ui/seed.ts';
+import { chromium, type Page, type Route } from 'playwright';
+import { checkServer } from '../tests/ui/seed.ts';
 
 const out = process.argv[2];
 mkdirSync(out, { recursive: true });
