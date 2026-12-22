@@ -179,6 +179,9 @@ func TestMissingRestoreCheckIsReported(t *testing.T) {
 			}
 		}
 		pass(0)
+		if _, err := pruneDumps(dir, &State{}); err != nil { // no release has a health mark for a moment
+			t.Fatal(err)
+		}
 		pass(proofLimit - time.Minute)
 		expect("before the limit", "")
 		reportErr = errors.New("spool full")

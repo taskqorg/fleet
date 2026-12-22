@@ -304,7 +304,7 @@ func pgDump(ver, file string) (err error) {
 		return errors.New("pg_dump produced an empty archive")
 	}
 	detail += " bytes=" + strconv.FormatInt(info.Size(), 10)
-	if err := removeMarks(root, name, owedMark, overdueMark); err != nil { // of an earlier dump for the same release
+	if err := removeMarks(root, name, owedMark, overdueMark, provingMark); err != nil { // of an earlier dump for the same release
 		return err
 	}
 	// The marks come before the archive, so an interruption cannot leave an archive whose check nobody owes.
@@ -353,6 +353,7 @@ const owedMark, overdueMark = ".owed", ".overdue"
 
 // proofLimit is how long after the install a check may stay without a result. A check takes 10 to 15 minutes, the slowest
 // one took 30 (2026-12-15), and it can first wait for the nightly dump and the nightly proof: about 50 minutes in all.
+// Several dumps are checked one after another, so a long queue can report the last ones early; their ok follows.
 const proofLimit = 90 * time.Minute
 
 // watchPredeployProofs runs in every pds18 pass, outside the unit that does the check: it starts that unit while a check is
@@ -530,13 +531,16 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 	}
 	pending := map[string]bool{}
 	unknown := map[string]bool{}
-	awaited := map[string]bool{} // a check is owed or running, and its missing result was not reported yet
+	// A dump whose check is owed or running, and whether to keep it for that: always while the check reads it, else until its
+	// missing result was reported.
+	awaited := map[string]bool{}
 	for _, entry := range entries {
-		for _, mark := range []string{unprovedMark, provingMark} {
-			if archive, ok := strings.CutSuffix(entry.Name(), mark); ok {
-				_, err := root.Lstat(archive + overdueMark)
-				awaited[preDeployVersion(archive)] = errors.Is(err, fs.ErrNotExist)
-			}
+		if archive, ok := strings.CutSuffix(entry.Name(), unprovedMark); ok {
+			_, err := root.Lstat(archive + overdueMark)
+			awaited[preDeployVersion(archive)] = errors.Is(err, fs.ErrNotExist)
+		}
+		if archive, ok := strings.CutSuffix(entry.Name(), provingMark); ok {
+			awaited[preDeployVersion(archive)] = true
 		}
 		if archive, ok := strings.CutSuffix(entry.Name(), ".pending"); ok {
 			pending[preDeployVersion(archive)] = true
@@ -552,6 +556,9 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 		}
 		name := "fleet-pre-" + ver + ".dump"
 		if latestHealthy == "" {
+			if _, installed := awaited[ver]; installed {
+				continue // its release was healthy: .unknown would hide the check that is owed
+			}
 			if err := markPredeployArchive(root, name+".unknown"); err != nil {
 				return 0, err
 			}
