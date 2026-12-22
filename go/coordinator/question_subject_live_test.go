@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -207,6 +208,15 @@ func openQuestionBlocksWhenItHoldsWork(t *testing.T, e *testCoordEnv) {
 					// An open acceptance offer is the acceptance wait itself.
 					if got := wait == "question"; got != (want && tc.kind != "acceptance") {
 						t.Errorf("wait reason %q, blocks = %v", wait, want)
+					}
+					// A question that makes the task wait is a question stall once overdue, so someone is asked to answer it.
+					stalls, err := q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{NowAt: pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true}, QuestionSecs: 60})
+					if err != nil {
+						return err
+					}
+					stalled := slices.ContainsFunc(stalls, func(s db.TaskStallSignalsRow) bool { return s.QuestionID == question })
+					if wait == "question" && tc.name != "work-stall Retry/Cancel" && !stalled {
+						t.Error("the task waits on the question and no stall reports it")
 					}
 					if got := due.ID != problem; tc.problem == "open" && got != want {
 						t.Errorf("ladder stopped = %v, want %v", got, want)
