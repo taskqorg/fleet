@@ -25,7 +25,7 @@ A release with a migration makes no full copy of the database first. It relies o
 
 - **`migration_save_changes`** saves each row the later statements change or delete, whatever their `WHERE` matches, and the rows a foreign key action changes in other tables. A row changed twice keeps its first copy.
 - **`migration_save_table`** saves every row of the table at once.
-- **`-- fleet: full-copy <reason>`** makes the updater take a full dump before the migration ([self-update](../../../docs/designs/fleet-self-update.md#32-one-run)). It adds 5 to 8 minutes to the release.
+- **`-- fleet: full-copy <reason>`** makes the updater take a full dump before the migration ([self-update](../../../docs/designs/fleet-self-update.md#32-one-run)). The dump delays the release by several minutes.
 - **Functions and triggers.** The check does not guess. It accepts the PostgreSQL functions in `harmlessFunctions`, functions of `schema/` that are `IMMUTABLE` or `STABLE`, and triggers whose function is in `reviewedTriggers`. Each reviewed entry holds a digest of the text that was read, so a new or edited trigger function is unknown until someone reads it and records the new digest. A migration runs before `schema/*.sql` is applied: when one pull request edits a trigger function and changes rows of its table, the old text fires, so read both.
 - **Saved rows** are in `migration_saved_row`: `migration`, `table_name`, `row_key` (the primary key), `old_row` and `saved_at`. They can hold private data. The application role `fleet_app` has no access, and a new `*` read grant on Fleet's database must exclude the table. The coordinator removes rows after 7 days.
 - **Older migrations** (named before `dataCheckFrom` in the lint test) are not checked.
