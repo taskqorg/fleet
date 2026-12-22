@@ -15,8 +15,9 @@ type forgeWithPR struct {
 func (f forgeWithPR) liveStatus(forgeContext, bool) (pubView, M, error) { return f.pr, nil, nil }
 
 // GitHub enforces nothing on a repository declared without a merge queue: the executor refuses a merge without passed
-// checks and review on the expected head, and every merge without the coordinator's positive answer.
-func TestGitHubDeclaredNoQueueMerge(t *testing.T) {
+// checks and review on the expected head, and every merge without the coordinator's positive answer. After the merge call
+// only what GitLab's answer shows counts.
+func TestMergeAdmissionAndAnswer(t *testing.T) {
 	const ci = `{"__typename":"CheckRun","name":"check","workflowName":"CI","status":"COMPLETED","conclusion":"SUCCESS"}`
 	const review = `{"__typename":"StatusContext","context":"code-review","state":"SUCCESS"}`
 	const checked = `{"ok":true,"mergeScopeChecked":true,"mergeQueuePolicy":"none"}`
@@ -46,6 +47,20 @@ func TestGitHubDeclaredNoQueueMerge(t *testing.T) {
 		}
 		if (err != nil) != (c.want != "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+	for body, want := range map[string]string{
+		`{"iid":7,"state":"merged"}`:                                     "MERGED",
+		`{"iid":7,"state":"opened","merge_when_pipeline_succeeds":true}`: "OPEN",
+		`{"iid":7,"state":"opened"}`:                                     "neither merged",
+		`<html>`:                                                         "unreadable",
+	} {
+		state, err := gitlabMergeAnswer(strings.NewReader(body), 7)
+		if err != nil {
+			state = err.Error()
+		}
+		if !strings.Contains(state, want) || (err == nil) != (state == want) {
+			t.Errorf("answer %s: %s, want %s", body, state, want)
 		}
 	}
 }

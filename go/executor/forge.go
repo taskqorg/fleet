@@ -1642,10 +1642,14 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 			args = append(args, "-f", "sha="+pr.HeadRefOid)
 		}
 	}
-	if response, stderr, err := forgeRun(forgeCommand(ctx, "glab", args...)); err != nil {
-		// glab writes the HTTP response to stdout with --include. Its diagnostic text is not a receipt.
-		if reply, parseErr := http.ReadResponse(bufio.NewReader(bytes.NewReader(response)), nil); parseErr == nil {
-			_ = reply.Body.Close()
+	response, stderr, err := forgeRun(forgeCommand(ctx, "glab", args...))
+	// glab writes the HTTP response to stdout with --include. Its diagnostic text is not a receipt.
+	reply, parseErr := http.ReadResponse(bufio.NewReader(bytes.NewReader(response)), nil)
+	if parseErr == nil {
+		defer reply.Body.Close()
+	}
+	if err != nil {
+		if parseErr == nil {
 			switch reply.StatusCode {
 			case http.StatusUnauthorized, http.StatusForbidden:
 				base := firstStr(pr.BaseRefName, ctx.Base)
@@ -1660,7 +1664,30 @@ func (a gitlabAdapter) requestMerge(ctx forgeContext, pr *pubView, method string
 		return forgeSanitizeErr("project-delivery-unconfirmed", stderr, err)
 	}
 	pr.MergeQueued = queue
-	return nil
+	if queue {
+		return nil
+	}
+	if parseErr != nil {
+		return errUnreadableMergeAnswer
+	}
+	pr.State, err = gitlabMergeAnswer(reply.Body, pr.Number)
+	return err
+}
+
+var errUnreadableMergeAnswer = errors.New("project-delivery-unconfirmed: GitLab's answer to the merge request is unreadable. Inspect exact-head status before retry")
+
+// gitlabMergeAnswer reads the state of the change from GitLab's 200 answer to a merge call. GitLab merges at once when
+// the pipeline has passed. It also answers 200 when it could not set auto-merge.
+func gitlabMergeAnswer(body io.Reader, number int64) (string, error) {
+	var answer gitlabMRView
+	if json.NewDecoder(body).Decode(&answer) != nil || answer.IID != number {
+		return "", errUnreadableMergeAnswer
+	}
+	state := gitlabMRState(answer.State)
+	if state != "MERGED" && !answer.MergeWhenPipelineSucceeds {
+		return state, errors.New("project-delivery-unconfirmed: GitLab neither merged nor set auto-merge. Inspect exact-head status before retry")
+	}
+	return state, nil
 }
 
 func (a gitlabAdapter) cancelMergeRequest(ctx forgeContext, pr pubView) (bool, bool, error) {
@@ -2509,10 +2536,13 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 			"headSha": pr.HeadRefOid, "note": "Read status to establish the resulting state; required checks and independent review still apply.",
 		}
 		if declared {
-			out["state"], out["mergeQueuePolicy"] = pr.State, "none"
-			if pr.State == "MERGED" {
-				out["note"] = "GitHub confirmed the expected head merged. Read status to verify the resulting state."
-			}
+			out["mergeQueuePolicy"] = "none"
+		}
+		if declared || pr.State == "MERGED" {
+			out["state"] = pr.State
+		}
+		if pr.State == "MERGED" {
+			out["note"] = "The forge confirmed the expected head merged. Read status to verify the resulting state."
 		}
 		if pr.MergeQueued {
 			out["mergeQueued"] = true
