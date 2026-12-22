@@ -181,6 +181,10 @@ var designPGSeeds = []string{"openTestCoordinator", "cloneTestDB", "ensureTestPo
 // (.github/CODEOWNERS); it only shrinks.
 const designPGListFile = "testdata/pg-test-files.txt"
 
+// designPGListMax: the size of the list when it was frozen (2026-12-22). It only goes down with the list, so a file added
+// to the list also needs a change here.
+const designPGListMax = 53
+
 // designPGTestFiles: the test files that reach a seed, directly or through a function, method or package-level
 // variable declared in a test file of the package. A method is matched by its name on any receiver (x.name), so the
 // graph needs no type checking; the files are parsed, never run.
@@ -282,6 +286,9 @@ func designCheckPGTestFiles(t *testing.T, files []designFile) {
 		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
 			listed[l] = true
 		}
+	}
+	if len(listed) > designPGListMax {
+		t.Errorf("%s lists %d files, more than the %d it was frozen with: the list only shrinks (DESIGN_RULES.md S12)", designPGListFile, len(listed), designPGListMax)
 	}
 	found := map[string]bool{}
 	for _, name := range designPGTestFiles(files) {

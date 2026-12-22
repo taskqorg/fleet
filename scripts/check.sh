@@ -31,10 +31,9 @@ go_test() {
   return "$failed"
 }
 # Interim (T-FLT-1241 item 6, until the suite fits the 60 s target; one go test ./... took 106 s against 52 s sharded on
-# 2026-12-22): one coordinator test binary in 4 processes, split by a
-# stable hash of the top-level test name. The processes share the test PostgreSQL: the template is built once under an
-# advisory lock and every test database name carries the process id (go/coordinator/pg_fixture_test.go). The summary
-# fails unless every listed test ran in a shard. To remove the sharding, delete this function and its call, keep the
+# 2026-12-22): one coordinator test binary in 4 processes, split by a stable hash of the top-level test name. The
+# processes share the test PostgreSQL: the template is built once under an advisory lock and every test database name
+# carries the process id (go/coordinator/pg_fixture_test.go). The summary fails unless every listed test ran in a shard. To remove the sharding, delete this function and its call, keep the
 # verbose parity run before the go test in go_test, and drop the coordinator exclusion there.
 go_test_coordinator() (
   local out=$1 n=4 bin=$1/coordinator.test i pids=() failed=0
