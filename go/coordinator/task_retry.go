@@ -85,8 +85,8 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 		return none, fail(409, "requestId already started a run: use a new requestId")
 	}
 	// The retry answers the failure: its open triage card is withdrawn with the retry's actor and reason,
-	// so a later failure opens exactly one new card. It goes first: an open
-	// triage card holds work and would make the retried task wait.
+	// so a later failure opens exactly one new card. It goes first: an open triage card holds work and would make the
+	// retried task wait.
 	triage, err := q.db().TaskOpenFailureTriage(q.ctx(), &id)
 	if err != nil {
 		return none, err

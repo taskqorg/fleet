@@ -2800,8 +2800,19 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	}
 	var offer *contract.TaskNextAction
 	for _, question := range detail.Questions {
-		if question.State != "open" || deref(question.Class) == "information" && !strings.HasPrefix(deref(question.AddressedTo), "bot:") {
+		if question.State != "open" {
 			continue
+		}
+		if deref(question.Class) == "information" && !strings.HasPrefix(deref(question.AddressedTo), "bot:") {
+			if question.Kind == "acceptance" {
+				continue
+			}
+			// A question that holds work makes the task wait, whatever its class: name who answers it.
+			if blocks, err := q.db().ProblemQuestionBlocksRecovery(q.ctx(), question.Id); err != nil {
+				return nil, err
+			} else if !blocks {
+				continue
+			}
 		}
 		holder := firstString(deref(question.AddressedTo), director)
 		switch question.Kind {

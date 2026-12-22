@@ -9,7 +9,7 @@ AS $function$
 BEGIN
   IF TG_OP = 'INSERT' THEN
     -- Whether the question holds work is decided once, at creation (migration 20261222T0300Z_question_holds_work).
-    NEW.holds_work := question_holds_work_at_creation(NEW.kind::text, NEW.data, NEW.addressed_to, NEW.options, NEW.asked_by);
+    NEW.holds_work := question_holds_work_at_creation(NEW.kind::text, NEW.data, NEW.asked_by);
   END IF;
   IF TG_OP = 'INSERT' OR NEW.data IS DISTINCT FROM OLD.data THEN
     NEW.class := classify_question(NEW.kind::text, NEW.data);
@@ -2004,23 +2004,33 @@ BEGIN
 END
 $function$;
 
-CREATE OR REPLACE FUNCTION public.question_holds_work_at_creation(kind text, data jsonb, addressed_to text, options jsonb, asked_by text)
+CREATE OR REPLACE FUNCTION public.question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb)
  RETURNS boolean
  LANGUAGE plpgsql
  STABLE
 AS $function$
+-- Whether an open question blocks work (T-FLT-1221): its flag is set and its subject is live. The one rule of recovery
+-- control, the owner-deadline ladder and the task wait reason "question". question_subject_live keeps a failure-triage
+-- card visible on its failed task; a failed task is terminal, so without that key the card blocks nothing there.
 BEGIN
-  IF kind NOT IN ('acceptance', 'secret', 'agent_question', 'operator_decision') THEN RETURN false; END IF;
-  -- An acceptance offer, a work-stall Retry/Cancel card, a closed-change or authority decision and a failure triage change the work.
-  IF kind = 'acceptance' OR data ?| ARRAY['stallEscalation', 'closedChange', 'deliveryAuthority', 'taskFailureTriage'] THEN RETURN true; END IF;
-  -- Informational: the 30-minute "nobody able to act" card and cards a Problem or watchdog rule raised.
-  IF coalesce(data->>'escalation' = 'only-you' AND asked_by = 'fleet', false) OR data ?| ARRAY['rule', 'cause', 'notice', 'taskRecovery']
-    OR data @> '{"idle":true}'::jsonb THEN RETURN false; END IF;
-  -- Decisions, secrets and questions for a person or a bot, and a question that offers answer options; a plain
-  -- information note with no options holds nothing.
-  RETURN classify_question(kind, data) <> 'information' OR coalesce(addressed_to, '') LIKE 'bot:%'
-    OR coalesce(jsonb_typeof(options) = 'array' AND jsonb_array_length(options) > 0, false);
+ RETURN holds_work AND question_subject_live(qid, qtask, qdata - 'taskFailureTriage');
 END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.question_holds_work_at_creation(kind text, data jsonb, asked_by text)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+  -- Every question whose answer changes work holds it: acceptance, secret, agent question and every operator decision
+  -- (product, design, review, triage, authority, closed change, work-stall Retry/Cancel). Informational cards do not:
+  -- one a Problem or watchdog rule raised, and Fleet's own "only you" card, which offers no recovery action (the
+  -- 30-minute "nobody able to act" card, a stall card without actions). An agent's "only you" question is a decision.
+  SELECT coalesce(kind IN ('acceptance', 'secret', 'agent_question', 'operator_decision')
+    AND NOT (kind = 'operator_decision' AND (
+      coalesce(data ?| ARRAY['rule', 'cause', 'notice'], false)
+      OR coalesce(asked_by = 'fleet' AND data->>'escalation' = 'only-you'
+        AND NOT data ?| ARRAY['closedChange', 'deliveryAuthority', 'taskFailureTriage'], false))), false)
 $function$;
 
 CREATE OR REPLACE FUNCTION public.question_subject_live(qid text, qtask text, qdata jsonb)

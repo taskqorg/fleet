@@ -1,9 +1,15 @@
 package main
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // question_subject_live, the SQL predicate every open-question reader shares, on one database.
@@ -12,6 +18,7 @@ func TestQuestionSubjectLive(t *testing.T) {
 	t.Run("task and problem state", func(t *testing.T) { openQuestionsFollowTaskAndProblemState(t, e) })
 	t.Run("deleted subject", func(t *testing.T) { openQuestionsHideOnDeletedSubject(t, e) })
 	t.Run("reader scope", func(t *testing.T) { openQuestionSubjectLivenessIgnoresReaderScope(t, e) })
+	t.Run("holds work", func(t *testing.T) { openQuestionBlocksWhenItHoldsWork(t, e) })
 }
 
 // An open question shows only while its task is not completed, cancelled or failed and its problem is open; the
@@ -139,5 +146,91 @@ func openQuestionSubjectLivenessIgnoresReaderScope(t *testing.T, e *testCoordEnv
 	}
 	if got["sc-q-completed"] {
 		t.Error("the member sees the question of a completed task they cannot read")
+	}
+}
+
+// question.holds_work, which the database sets when the question is created, decides with the subject's liveness
+// (question_blocks_work) in all three readers: recovery control, the owner-deadline ladder and the task wait reason.
+func openQuestionBlocksWhenItHoldsWork(t *testing.T, e *testCoordEnv) {
+	const agent, onlyYou = "execution:invented", `{"escalation":"only-you"}`
+	for _, tc := range []struct {
+		name, kind, askedBy, data, task, problem string
+		blocks                                   bool
+	}{
+		{"agent question", "agent_question", agent, `{}`, "in_progress", "open", true},
+		{"agent decision", "operator_decision", agent, `{}`, "in_progress", "open", true},
+		{"agent only-you question", "operator_decision", agent, onlyYou, "in_progress", "open", true},
+		{"secret", "secret", agent, `{}`, "in_progress", "open", true},
+		{"acceptance", "acceptance", agent, `{}`, "in_progress", "open", true},
+		{"product", "operator_decision", agent, `{"productChoice":{}}`, "in_progress", "open", true},
+		{"design", "operator_decision", agent, `{"designOffer":{}}`, "in_progress", "open", true},
+		{"review", "operator_decision", "fleet", `{"reviewConvergence":{},"idle":false}`, "in_progress", "open", true},
+		{"triage", "operator_decision", "fleet", `{"taskFailureTriage":{}}`, "in_progress", "open", true},
+		{"work-stall Retry/Cancel", "operator_decision", "fleet", `{"escalation":"work-stall","stallEscalation":true}`, "in_progress", "open", true},
+		{"30-minute card", "operator_decision", "fleet", onlyYou, "in_progress", "open", false},
+		{"stall card without actions", "operator_decision", "fleet", `{"escalation":"only-you","stallEscalation":true}`, "in_progress", "open", false},
+		{"watchdog rule card", "operator_decision", "fleet", `{"cause":"c","rule":"r","source":"watchdog"}`, "in_progress", "open", false},
+		{"completed task", "agent_question", agent, `{}`, "completed", "open", false},
+		{"cancelled task", "agent_question", agent, `{}`, "cancelled", "open", false},
+		{"triage on a failed task", "operator_decision", "fleet", `{"taskFailureTriage":{}}`, "failed", "open", false},
+		{"closed problem", "agent_question", agent, `{}`, "in_progress", "closed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, problem, question := newID(), newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,state,directed_by) VALUES($1,$1,$2::task_state,$3)`, task, tc.task, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,asked_by,state,data,task_id)
+				VALUES($1,$2::question_kind,'Invented?',$3,'open',$4::jsonb,$5)`, question, tc.kind, tc.askedBy, tc.data, task)
+			lifecycleSQL(t, e, `INSERT INTO problem(id,source,cause,state,text,question_id,phase,phase_at,data)
+				VALUES($1,'test',$1,$2,'Invented',$3,'new','2000-01-01',jsonb_build_object('taskId',$4::text))`, problem, tc.problem, question, task)
+			defer lifecycleSQL(t, e, `UPDATE problem SET state='closed' WHERE id=$1`, problem)
+			check := func(want bool) {
+				t.Helper()
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					recovery, err := q.db().ProblemQuestionBlocksRecovery(q.ctx(), question)
+					if err != nil {
+						return err
+					}
+					wait, err := waitReason(q, task)
+					if err != nil {
+						return err
+					}
+					due, err := q.db().ProblemsOwnerDue(q.ctx(), db.ProblemsOwnerDueParams{
+						Started: pgtype.Timestamptz{Time: time.Unix(0, 0), Valid: true},
+						Before:  pgtype.Timestamptz{Time: time.Now(), Valid: true},
+					})
+					if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+						return err
+					}
+					if recovery != want {
+						t.Errorf("blocks recovery = %v, want %v", recovery, want)
+					}
+					// An open acceptance offer is the acceptance wait itself.
+					if got := wait == "question"; got != (want && tc.kind != "acceptance") {
+						t.Errorf("wait reason %q, blocks = %v", wait, want)
+					}
+					if got := due.ID != problem; tc.problem == "open" && got != want {
+						t.Errorf("ladder stopped = %v, want %v", got, want)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check(tc.blocks)
+			if tc.name != "30-minute card" {
+				return
+			}
+			// A refresh keeps the card informational; an agent's decision that reuses the open card holds work.
+			for _, by := range []*string{nil, ptr(agent)} {
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+						ID: question, Text: "Invented, asked again?", Data: []byte(onlyYou), AskedBy: by,
+					})
+				}); err != nil {
+					t.Fatal(err)
+				}
+				check(by != nil)
+			}
+		})
 	}
 }
