@@ -43,6 +43,7 @@ type transferJob struct {
 	DerivedFrom    string              `json:"derivedFrom"`
 	Role           string              `json:"role"`
 	Required       bool                `json:"required"`
+	HostRefusal    string              `json:"hostRefusal"` // why artifact_save refused a required file: nothing to upload
 	ArtifactId     *string             `json:"artifactId"`
 	StoreId        string              `json:"storeId"`
 	Url            string              `json:"url"`

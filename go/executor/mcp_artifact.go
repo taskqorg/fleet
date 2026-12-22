@@ -5,6 +5,7 @@ package main
 // its resolved spelling, or the run's temporary directory), artifact_list (own execution by default, paged) and artifact_get queue transfers.
 
 import (
+	"cmp"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -150,6 +151,7 @@ type artifactArgs struct {
 	Cursor      jsonValue `json:"cursor"`
 }
 
+// artifactFile opens the file a path names and gives its name below its root, also with a refusal of that file.
 func artifactFile(ctx *delegationContext, path string) (*os.File, string, error) {
 	if ctx.Workdir == nil {
 		return nil, "", refusal("workdir")
@@ -185,19 +187,19 @@ func artifactFile(ctx *delegationContext, path string) (*os.File, string, error)
 	}
 	f, err := openInside(workdir, parts)
 	if err != nil && rooted {
-		return nil, "", refusal("path must be a regular file inside your working area " + *ctx.Workdir + ", your temporary directory $TMPDIR or your input folder $FLEET_INPUT_DIR (relative to the working area, or absolute), not a link")
+		return nil, strings.Join(parts, "/"), refusal("path must be a regular file inside your working area " + *ctx.Workdir + ", your temporary directory $TMPDIR or your input folder $FLEET_INPUT_DIR (relative to the working area, or absolute), not a link")
 	}
 	if err != nil {
-		return nil, "", err
+		return nil, strings.Join(parts, "/"), err
 	}
 	st, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, "", err
+		return nil, strings.Join(parts, "/"), err
 	}
 	if !st.Mode().IsRegular() || st.Sys().(*syscall.Stat_t).Nlink != 1 {
 		f.Close()
-		return nil, "", refusal("path must be a regular file with one link")
+		return nil, strings.Join(parts, "/"), refusal("path must be a regular file with one link")
 	}
 	return f, strings.Join(parts, "/"), nil
 }
@@ -298,6 +300,94 @@ func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error
 	return r.Value, nil
 }
 
+// refuseRequired journals a required file that artifact_save refused, so that the run cannot end without it unnoticed
+// (reportRefusedFiles), and tells the agent the name that settles it: the name given, or the one its path has.
+func refuseRequired(ctx *delegationContext, q artifactArgs, db dbExec, err error) error {
+	why := notLink
+	var rf refusal
+	if errors.As(err, &rf) {
+		why = string(rf)
+	}
+	name, _ := valStr(q.Name)
+	if strings.TrimSpace(name) == "" {
+		name = ""
+		if q.Path != nil {
+			var f *os.File
+			if f, name, _ = artifactFile(ctx, *q.Path); f != nil {
+				f.Close()
+			}
+			name = cmp.Or(name, *q.Path)
+		}
+	}
+	// The coordinator takes no empty, "." or ".." component.
+	name = strings.Join(slices.DeleteFunc(strings.Split(name, "/"), func(p string) bool { return p == "" || p == "." || p == ".." }), "/")
+	if _, err := db.Exec("INSERT INTO transfers(id,kind,body,state,response,created_at) VALUES(?,'upload',?,'failed',?,?)", newID(),
+		enc(M{"name": name, "executionId": ctx.ExecutionId.V, "required": true, "hostRefusal": why}), enc(M{"state": "failed", "error": why}), nowMs()); err != nil {
+		return dbe(err)
+	}
+	if name == "" {
+		return refusal(why + "; the file is required: save it with required=true before the run ends, or the run fails")
+	}
+	return refusal(why + "; the file is required: save it with the name " + enc(name) + " before the run ends, or the run fails")
+}
+
+// reportRefusedFiles queues, for an ending run, the declaration and the refusal of each required file that
+// artifact_save refused and no later save of that name supplied. A refusal that named nothing takes any later required
+// save. A file that an optional save supplied is only declared. It reads through x: the caller's transaction holds the
+// journal's one connection.
+func reportRefusedFiles(x execer, host, execution string) error {
+	var raw string
+	if err := x.QueryRow(`SELECT json_group_array(json_object('id',id,'job',json(body))) FROM (SELECT id,body FROM transfers
+		WHERE kind='upload' AND json_extract(body,'$.executionId')=? ORDER BY rowid)`, execution).Scan(&raw); err != nil {
+		return err
+	}
+	type upload struct {
+		ID  string `json:"id"`
+		Job struct {
+			Name        string `json:"name"`
+			Role        string `json:"role"`
+			DerivedFrom string `json:"derivedFrom"`
+			Required    bool   `json:"required"`
+			HostRefusal string `json:"hostRefusal"`
+		} `json:"job"`
+	}
+	var uploads, open []upload
+	if err := json.Unmarshal([]byte(raw), &uploads); err != nil {
+		return err
+	}
+	var declare []string
+	for _, u := range uploads {
+		if u.Job.Role != "" || u.Job.DerivedFrom != "" {
+			continue
+		}
+		before := len(open)
+		open = slices.DeleteFunc(open, func(f upload) bool {
+			return f.Job.Name == u.Job.Name || f.Job.Name == "" && u.Job.Required
+		})
+		if u.Job.HostRefusal != "" {
+			open = append(open, u)
+		} else if len(open) < before && !u.Job.Required {
+			declare = append(declare, u.Job.Name)
+		}
+	}
+	for _, f := range open {
+		declare = append(declare, cmp.Or(f.Job.Name, "artifact"))
+	}
+	for _, name := range declare {
+		if err := queueTo(x, contract.RouteArtifactsDeclare, contract.ArtifactDeclareRequest{HostId: host, ExecutionId: execution, Name: name}); err != nil {
+			return err
+		}
+	}
+	for _, f := range open {
+		name := cmp.Or(f.Job.Name, "artifact")
+		if err := queueTo(x, contract.RouteArtifactsFailed, contract.ArtifactFailedRequest{HostId: host, ArtifactId: f.ID,
+			ExecutionId: &execution, Name: &name, Error: f.Job.HostRefusal, Refused: &yes}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func artifactCall(context any, name string, q any, db dbExec) (any, error) {
 	ctx := contextOf(context)
 	spec := toolSchemas[name]
@@ -316,19 +406,36 @@ func artifactCall(context any, name string, q any, db dbExec) (any, error) {
 		_, in := keys[k]
 		bad = bad || !in
 	}
+	args := typed[artifactArgs](q)
+	// A diagnostic is optional evidence, also when the call marks it required.
+	required := name == "artifact_save" && (args.Required || keys["required"] == "true") && args.Role != contract.BlockedDiagnosticRole
 	if bad {
+		if required {
+			err := refuseRequired(ctx, args, db, refusal("invalid arguments"))
+			var de dbError
+			if errors.As(err, &de) {
+				return nil, err
+			}
+			return mcpText(M{"error": "artifact tool refused: " + err.Error()}, &yes), nil
+		}
 		return nil, errors.New("Invalid artifact tool arguments")
 	}
-	args := typed[artifactArgs](q)
 	var result any
 	var err error
 	if name == "artifact_save" {
 		for k, isText := range text {
 			if isText != (spec.Properties[k].Type == "string") {
-				return mcpText(M{"error": "artifact tool refused: invalid type for " + k}, &yes), nil
+				err = refusal("invalid type for " + k)
 			}
 		}
-		result, err = artifactSave(ctx, args, db)
+		if err == nil {
+			result, err = artifactSave(ctx, args, db)
+		}
+		var de dbError
+		var ur unreadReply
+		if err != nil && required && !errors.As(err, &de) && !errors.As(err, &ur) {
+			err = refuseRequired(ctx, args, db, err)
+		}
 	} else {
 		key := newID()
 		kind, seconds := "get", 600
