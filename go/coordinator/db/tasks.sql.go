@@ -2259,6 +2259,56 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 	return items, nil
 }
 
+const taskQuestionsByID = `-- name: TaskQuestionsByID :many
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question WHERE id = ANY($1::text[])
+`
+
+// The full rows a list checks for eligibility, read once for the list.
+func (q *Queries) TaskQuestionsByID(ctx context.Context, ids []string) ([]Question, error) {
+	rows, err := q.db.Query(ctx, taskQuestionsByID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Question
+	for rows.Next() {
+		var i Question
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.ExecutionID,
+			&i.SessionID,
+			&i.Text,
+			&i.Options,
+			&i.AskedBy,
+			&i.AskedAt,
+			&i.Answer,
+			&i.AnsweredBy,
+			&i.AnsweredAt,
+			&i.State,
+			&i.UpdatedAt,
+			&i.Data,
+			&i.Seq,
+			&i.Cause,
+			&i.AddressedTo,
+			&i.RequestID,
+			&i.Code,
+			&i.TombstonedAt,
+			&i.Class,
+			&i.HoldsWork,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskRecoveryOfferRetired = `-- name: TaskRecoveryOfferRetired :one
 SELECT task_recovery_offer_retired($1::text)::boolean AS retired
 `

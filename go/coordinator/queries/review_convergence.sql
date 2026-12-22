@@ -152,14 +152,15 @@ WHERE p.cause = 'review-nonconvergent:' || sqlc.arg(task_id)::text
   AND (d.change->>'closePending' = 'true' OR d.change->>'closedAt' <> '');
 
 -- name: TaskLatestPublishedPR :one
-WITH task_sessions AS (
-  SELECT id FROM session WHERE task_id = sqlc.arg(task_id)::text AND tombstoned_at IS NULL
-),
-task_execs AS (
-  SELECT id FROM execution WHERE tombstoned_at IS NULL AND (
-    task_id = sqlc.arg(task_id)::text
-    OR session_id IN (SELECT id FROM task_sessions)
-  )
+-- The newest change published by a run of the task, its own or its sessions'. Each branch reads execution by its index,
+-- and the receipts by their generated source key: jsonb operators are not leakproof, so under RLS an index on a value
+-- expression is read whole (T-FLT-1199). A receipt's executionId is the run itself or the publishing host job, which
+-- belongs to no task or session, so sourceExecutionId alone names the task.
+WITH task_execs AS MATERIALIZED (
+  SELECT id FROM execution WHERE task_id = sqlc.arg(task_id)::text AND tombstoned_at IS NULL
+  UNION
+  SELECT e.id FROM session s JOIN execution e ON e.session_id = s.id
+  WHERE s.task_id = sqlc.arg(task_id)::text AND s.tombstoned_at IS NULL AND e.tombstoned_at IS NULL
 )
 SELECT
   COALESCE(a.value->>'provider', '')::text AS provider,
@@ -173,16 +174,17 @@ SELECT
   COALESCE(a.value->>'state', '')::text AS state,
   COALESCE(a.value->>'sourceExecutionId', '')::text AS source_execution_id,
   a.at AS published_at
-FROM audit_log a
-WHERE a.target LIKE 'publishing:%'
-  AND a.field IN ('publish_draft', 'republish_draft')
+FROM task_execs source
+CROSS JOIN LATERAL (
+  SELECT p.at, p.seq, p.value FROM audit_log p
+  WHERE p.publishing_receipt_source_key = md5(source.id)
+    AND p.target LIKE 'publishing:%' AND p.field IN ('publish_draft', 'republish_draft')
+  OFFSET 0
+) a
+WHERE a.value->>'sourceExecutionId' = source.id
   AND COALESCE(a.value->>'outcome', 'completed') = 'completed'
   AND COALESCE(a.value->>'error', '') = ''
   AND (CASE WHEN a.value->>'number' ~ '^[0-9]{1,18}$' THEN (a.value->>'number')::bigint ELSE 0 END) > 0
-  AND (
-    a.value->>'sourceExecutionId' IN (SELECT id FROM task_execs)
-    OR a.value->>'executionId' IN (SELECT id FROM task_execs)
-  )
 ORDER BY a.at DESC, a.seq DESC
 LIMIT 1;
 

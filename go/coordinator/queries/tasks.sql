@@ -335,6 +335,10 @@ UPDATE question SET data=coalesce(data,'{}'::jsonb)||jsonb_build_object('deliver
 -- name: TaskQuestion :one
 SELECT * FROM question WHERE id=$1;
 
+-- name: TaskQuestionsByID :many
+-- The full rows a list checks for eligibility, read once for the list.
+SELECT * FROM question WHERE id = ANY(@ids::text[]);
+
 -- name: TaskQuestionProject :one
 -- Older linked questions may have no explicit project. The linked resource still follows RLS.
 SELECT coalesce(q.project_id,t.project_id,s.project_id,'')::text AS project
