@@ -238,14 +238,6 @@ WHERE target = 'trigger:' || @trigger_id::text AND field = 'revision' AND value 
   AND at >= @created_at::timestamptz
 ORDER BY seq DESC LIMIT 1;
 
--- name: AuditBranchHeadPublished :one
--- A publish_draft or republish_draft of the project pushed this branch at this head (a reviewer's checkout).
-SELECT EXISTS (
- SELECT 1 FROM audit_log
- WHERE project_id = @project_id::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'republish_draft')
-   AND value->>'error' IS NULL AND value->>'branch' = @branch::text AND value->>'headSha' = @head_sha::text
-);
-
 -- name: AuditReviewBranchHeadPublished :one
 -- Scope receipt lookup to writer runs before reading audit. A previous execution of the writer can have published.
 WITH writer_runs AS MATERIALIZED (

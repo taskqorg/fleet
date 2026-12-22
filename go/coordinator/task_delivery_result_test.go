@@ -89,32 +89,6 @@ func TestDeliverySuppliesResultGitHubPhrases(t *testing.T) {
 	}
 }
 
-// A merge is a delivery's last stage only when the observer confirmed it as delivered. While a release, an
-// installation or a deployment is still expected, or after a rollback, the merge accepts nothing.
-func TestTaskDeliveryEndsAtMerge(t *testing.T) {
-	base := deliveryMergedPR{Number: 7, Delivered: true, Stage: "merged", HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40),
-		MergedAt: "2026-12-20T10:00:00Z", DeliveredAt: "2026-12-20T10:00:00Z"}
-	for name, tc := range map[string]struct {
-		change func(*deliveryMergedPR)
-		want   bool
-	}{
-		"confirmed merge":        {func(*deliveryMergedPR) {}, true},
-		"release still expected": {func(pr *deliveryMergedPR) { pr.Delivered = false }, false},
-		"installing":             {func(pr *deliveryMergedPR) { pr.Stage = "installing" }, false},
-		"installed":              {func(pr *deliveryMergedPR) { pr.Stage = "installed" }, false},
-		"rolled back":            {func(pr *deliveryMergedPR) { pr.RollbackConfirmed = true }, false},
-		"unknown merge commit":   {func(pr *deliveryMergedPR) { pr.MergeSHA = "" }, false},
-		"delivered before merge": {func(pr *deliveryMergedPR) { pr.DeliveredAt = "2026-12-20T09:59:59Z" }, false},
-		"unknown delivery time":  {func(pr *deliveryMergedPR) { pr.DeliveredAt = "" }, false},
-	} {
-		pr := base
-		tc.change(&pr)
-		if got := taskDeliveryEndsAtMerge(pr); got != tc.want {
-			t.Errorf("%s: got %v, want %v", name, got, tc.want)
-		}
-	}
-}
-
 // A required original that is not stored blocks another run's result, unless that run stored one of the same name.
 // A save refused for its name is owed under a valid name, so that a later save can supply it.
 func TestUnstoredOriginal(t *testing.T) {

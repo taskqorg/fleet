@@ -1,50 +1,81 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"strings"
 	"testing"
+
+	"fleet/contract"
 )
 
-// TestPinsTrialOutcome: done when every variant has a terminal trial; passed only when each succeeded and its check passed.
-func TestPinsTrialOutcome(t *testing.T) {
-	v := func(s string) *string { return &s }
-	runs := []*labRun{{ID: "1", Variant: v("a"), State: "succeeded"}, {ID: "2", Variant: v("b"), State: "succeeded"}}
-	pass := []labScore{{Form: "pass_fail", Value: json.RawMessage("true"), TrialIDs: []string{"1"}}, {Form: "pass_fail", Value: json.RawMessage("true"), TrialIDs: []string{"2"}}}
-	if st := pinsTrialOutcome([]string{"a", "b"}, runs, pass); !st.Done || !st.Passed {
-		t.Fatalf("%+v", st)
-	}
-	if st := pinsTrialOutcome([]string{"a", "b", "c"}, runs, pass); st.Done || st.Passed {
-		t.Fatalf("missing trial: %+v", st)
-	}
-	if st := pinsTrialOutcome([]string{"a", "b"}, runs, pass[:1]); !st.Done || st.Passed || len(st.Failures) != 1 {
-		t.Fatalf("failed check: %+v", st)
-	}
-	runs[0].State = "failed"
-	if st := pinsTrialOutcome([]string{"a", "b"}, runs, pass); !st.Done || st.Passed {
-		t.Fatalf("failed run: %+v", st)
-	}
-}
-
-// TestPinsNoTrialNoPass: an experiment without trials is never done and never passed.
-func TestPinsNoTrialNoPass(t *testing.T) {
-	if st := pinsTrialOutcome(nil, nil, nil); st.Done || st.Passed {
-		t.Fatalf("%+v", st)
-	}
-}
-
-// TestPinsReview: a CLI proposal may change only config/harness-pins.json.
-func TestPinsReview(t *testing.T) {
-	if f := pinsReview([]pinsFile{{"config/harness-pins.json", "modified"}}, "cli"); len(f) != 0 {
-		t.Fatal(f)
-	}
-	for name, files := range map[string][]pinsFile{
-		"extra file": {{"config/harness-pins.json", "modified"}, {"go/x.go", "added"}},
-		"other kind": {{"config/tool-pins.json", "modified"}},
-		"removed":    {{"config/harness-pins.json", "removed"}},
-		"empty":      nil,
+// Requirement: an automatic update of an agent CLI or tool merges only as one changed pin file, after a passed trial on
+// every host, on a Fleet proposal branch. Risk: runs on all hosts fail, or code that nobody reviewed reaches main.
+func TestPinProposal(t *testing.T) {
+	const pinFile = "config/harness-pins.json"
+	for _, c := range []struct {
+		name  string
+		files []pinsFile
+		ok    bool
+	}{
+		{"its pin file", []pinsFile{{pinFile, "modified"}}, true},
+		{"another file beside it", []pinsFile{{pinFile, "modified"}, {"go/x.go", "added"}}, false},
+		{"another kind's pin file", []pinsFile{{"config/tool-pins.json", "modified"}}, false},
+		{"pin file removed", []pinsFile{{pinFile, "removed"}}, false},
+		{"no change", nil, false},
 	} {
-		if f := pinsReview(files, "cli"); len(f) == 0 {
-			t.Errorf("%s: no finding", name)
+		if findings := pinsReview(c.files, "cli"); (len(findings) == 0) != c.ok {
+			t.Errorf("%s: findings %v, want ok %v", c.name, findings, c.ok)
 		}
+	}
+
+	run := func(id, state string) *labRun { return &labRun{ID: id, Variant: ptr(id), State: state} }
+	score := func(id, value string) labScore {
+		return labScore{Form: "pass_fail", Value: json.RawMessage(value), TrialIDs: []string{id}}
+	}
+	for _, c := range []struct {
+		name         string
+		variants     []string
+		runs         []*labRun
+		scores       []labScore
+		done, passed bool
+	}{
+		{"every host passed", []string{"a", "b"}, []*labRun{run("a", "succeeded"), run("b", "succeeded")}, []labScore{score("a", "true"), score("b", "true")}, true, true},
+		{"a host without a trial", []string{"a", "b"}, []*labRun{run("a", "succeeded")}, []labScore{score("a", "true")}, false, false},
+		{"a check failed", []string{"a"}, []*labRun{run("a", "succeeded")}, []labScore{score("a", "false")}, true, false},
+		{"no check", []string{"a"}, []*labRun{run("a", "succeeded")}, nil, true, false},
+		{"the run failed", []string{"a"}, []*labRun{run("a", "failed")}, []labScore{score("a", "true")}, true, false},
+		{"no trial at all", nil, nil, nil, false, false},
+	} {
+		if st := pinsTrialOutcome(c.variants, c.runs, c.scores); st.Done != c.done || st.Passed != c.passed {
+			t.Errorf("%s: %+v, want done %v, passed %v", c.name, st, c.done, c.passed)
+		}
+	}
+
+	var calls []string
+	old := pinsGatewayCall
+	pinsGatewayCall = func(_ context.Context, _ *App, tool string, args any) contract.CallLine {
+		calls = append(calls, tool+" "+string(jsonBytes(args)))
+		return contract.CallLine{Outcome: contract.CallOutcomeOk}
+	}
+	t.Cleanup(func() { pinsGatewayCall = old })
+	pr := func(repo, head, base string) ghPull {
+		p := ghPull{URL: "u", NodeID: "n", Head: ghPullHead{Ref: head, SHA: strings.Repeat("a", 40)}, Base: ghPullHead{Ref: base}}
+		p.Head.Repo.FullName = repo
+		return p
+	}
+	for _, p := range []ghPull{pr(githubPublicRepo, "feature", "main"), pr(githubPublicRepo, "automation/cli-pins/x", "main"),
+		pr(githubPublicRepo, "automation/cli-pins", "release"), pr("someone/fleet", "automation/cli-pins", "main")} {
+		if err := pinsPublish(t.Context(), nil, p, true, "ok", ""); err == nil || len(calls) != 0 {
+			t.Errorf("%s %s to %s: a passing status was written: %v", p.Head.Repo.FullName, p.Head.Ref, p.Base.Ref, calls)
+		}
+	}
+	proposal := pr(githubPublicRepo, "automation/cli-pins", "main")
+	if err := pinsPublish(t.Context(), nil, proposal, false, "failed", ""); err != nil || len(calls) != 1 || !strings.Contains(calls[0], `"state":"failure"`) {
+		t.Errorf("failed trial: %v %v", err, calls)
+	}
+	calls = nil
+	if err := pinsPublish(t.Context(), nil, proposal, true, "ok", ""); err != nil || len(calls) != 2 || !strings.Contains(calls[1], `"context":"code-review"`) {
+		t.Errorf("passed trial: %v %v", err, calls)
 	}
 }

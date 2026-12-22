@@ -72,47 +72,6 @@ func (q *Queries) DispActiveDesigner(ctx context.Context, arg DispActiveDesigner
 	return column_1, err
 }
 
-const dispArtifactCopies = `-- name: DispArtifactCopies :many
-SELECT store_id,state,last_error,attempts,next_attempt_at,(next_attempt_at IS NULL OR next_attempt_at<=now())::boolean AS due
-FROM artifact_copy WHERE artifact_id=$1
-`
-
-type DispArtifactCopiesRow struct {
-	StoreID       string
-	State         string
-	LastError     *string
-	Attempts      int32
-	NextAttemptAt *time.Time
-	Due           bool
-}
-
-func (q *Queries) DispArtifactCopies(ctx context.Context, artifactID string) ([]DispArtifactCopiesRow, error) {
-	rows, err := q.db.Query(ctx, dispArtifactCopies, artifactID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DispArtifactCopiesRow
-	for rows.Next() {
-		var i DispArtifactCopiesRow
-		if err := rows.Scan(
-			&i.StoreID,
-			&i.State,
-			&i.LastError,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.Due,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const dispArtifactDelete = `-- name: DispArtifactDelete :exec
 UPDATE artifact SET state='deleted',deleted_at=now(),deleted_by= $1 WHERE id= $2
 `
@@ -227,40 +186,6 @@ func (q *Queries) DispAttachmentJoin(ctx context.Context, arg DispAttachmentJoin
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const dispCommandIDs = `-- name: DispCommandIDs :many
-SELECT id FROM command WHERE execution_id = $1
- AND ($2::text IS NULL OR kind = $2::text)
- AND ($3::text IS NULL OR status::text = $3::text)
-ORDER BY seq
-`
-
-type DispCommandIDsParams struct {
-	ExecutionID *string
-	Kind        *string
-	Status      *string
-}
-
-// The commands of an execution, optionally of one kind and one status, in order.
-func (q *Queries) DispCommandIDs(ctx context.Context, arg DispCommandIDsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, dispCommandIDs, arg.ExecutionID, arg.Kind, arg.Status)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const dispCopyRetry = `-- name: DispCopyRetry :one
@@ -1943,38 +1868,6 @@ func (q *Queries) HostOfflineFacts(ctx context.Context, id string) (HostOfflineF
 	var i HostOfflineFactsRow
 	err := row.Scan(&i.LastSeen, &i.Name)
 	return i, err
-}
-
-const hostsDraining = `-- name: HostsDraining :many
-SELECT id, coalesce(jsonb_array_length(CASE WHEN jsonb_typeof(payload->'activeExecutions') = 'array' THEN payload->'activeExecutions' END), 0)::int AS runs
-FROM host_observation WHERE jsonb_typeof(payload->'drain') = 'object'
- AND last_seen_at > now() - make_interval(secs => $1::float8) ORDER BY seq
-`
-
-type HostsDrainingRow struct {
-	ID   string
-	Runs int32
-}
-
-// The hosts whose last poll, within secs, reported an update drain: the rolling-update turn across a coordinator restart.
-func (q *Queries) HostsDraining(ctx context.Context, secs float64) ([]HostsDrainingRow, error) {
-	rows, err := q.db.Query(ctx, hostsDraining, secs)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []HostsDrainingRow
-	for rows.Next() {
-		var i HostsDrainingRow
-		if err := rows.Scan(&i.ID, &i.Runs); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const taskStartPauseBlocked = `-- name: TaskStartPauseBlocked :one

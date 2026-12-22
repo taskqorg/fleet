@@ -6,10 +6,6 @@
 -- name: DispRuleConfirmed :one
 SELECT EXISTS(SELECT 1 FROM artifact_rule_confirmation WHERE project_id= @project_id AND rule_hash= @rule_hash)::boolean;
 
--- name: DispArtifactCopies :many
-SELECT store_id,state,last_error,attempts,next_attempt_at,(next_attempt_at IS NULL OR next_attempt_at<=now())::boolean AS due
-FROM artifact_copy WHERE artifact_id=$1;
-
 -- name: DispStoredArtifactCopies :many
 SELECT c.artifact_id,c.store_id,c.state,c.last_error,c.attempts,c.next_attempt_at,(c.next_attempt_at IS NULL OR c.next_attempt_at<=now())::boolean AS due
 FROM artifact_copy c JOIN artifact a ON a.id=c.artifact_id
@@ -170,13 +166,6 @@ SELECT (EXISTS (SELECT 1 FROM bound) AND NOT EXISTS (
 
 -- name: DispExecLock :exec
 SELECT 1 FROM execution WHERE id=$1 FOR UPDATE;
-
--- name: DispCommandIDs :many
--- The commands of an execution, optionally of one kind and one status, in order.
-SELECT id FROM command WHERE execution_id = @execution_id
- AND (sqlc.narg(kind)::text IS NULL OR kind = sqlc.narg(kind)::text)
- AND (sqlc.narg(status)::text IS NULL OR status::text = sqlc.narg(status)::text)
-ORDER BY seq;
 
 -- name: DispStartNeverHandedOut :one
 SELECT coalesce(bool_and(handed_out IS FALSE AND status IN ('pending','stopped')), false)::boolean
@@ -623,12 +612,6 @@ ORDER BY e.seq DESC LIMIT 1;
 
 -- name: DispTaskSetWaitReason :exec
 UPDATE task SET wait_reason=sqlc.narg(wait_reason), updated_at=now() WHERE id= @id AND state='queued' AND wait_reason IS DISTINCT FROM sqlc.narg(wait_reason);
-
--- name: HostsDraining :many
--- The hosts whose last poll, within secs, reported an update drain: the rolling-update turn across a coordinator restart.
-SELECT id, coalesce(jsonb_array_length(CASE WHEN jsonb_typeof(payload->'activeExecutions') = 'array' THEN payload->'activeExecutions' END), 0)::int AS runs
-FROM host_observation WHERE jsonb_typeof(payload->'drain') = 'object'
- AND last_seen_at > now() - make_interval(secs => @secs::float8) ORDER BY seq;
 
 -- name: ExecutionOfflineReclaimable :one
 -- Whether the run is one no offline host can finish (execution_offline_reclaimable): the stop settles it here.

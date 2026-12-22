@@ -4,10 +4,6 @@
 -- name: ProblemOpenByCause :one
 SELECT id, misses, project_id FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE;
 
--- name: ProblemCauseSeen :one
--- Whether a Problem of this cause was ever opened, whatever became of it.
-SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1);
-
 -- name: ProblemRecentClosed :one
 -- The newest closed row of cause closed after since (after quiet_since for a quiet-watch close): a returning cause reopens it.
 SELECT id FROM problem WHERE cause = @cause AND state = 'closed'
@@ -251,14 +247,6 @@ UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
    OR coalesce(sqlc.narg(work)::text, work) <> work OR (@clear_question::bool AND question_id IS NOT NULL)))
   THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
 WHERE problem.id = @id;
-
--- name: ProblemsSummary :many
--- Open problems by owner and phase, for Home's pulse line.
-SELECT coalesce(owner_bot_id, '')::text AS owner, phase, count(*)::int AS n, max(seq)::bigint AS newest
-FROM problem WHERE state = 'open' GROUP BY 1, 2;
-
--- name: ProblemsOwnedIDs :many
-SELECT id FROM problem WHERE state = 'open' AND owner_bot_id = @bot::text;
 
 -- name: TaskHasOwnedOpenProblem :one
 -- No row for a task outside the target session's project.
@@ -542,9 +530,6 @@ UPDATE problem SET note = @note::text,
  data = jsonb_set(coalesce(data, '{}'::jsonb), '{recoveryBlocked}', @recovery_blocked::jsonb, true)
 WHERE id = @id AND state = 'open'
   AND (note IS DISTINCT FROM @note::text OR data->'recoveryBlocked' IS DISTINCT FROM @recovery_blocked::jsonb);
-
--- name: ProblemStallExists :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ @pattern::text);
 
 -- name: ProblemDutyHealth :many
 -- Each duty bot's health for the watchdog (a paused one is never down): enabled triggers that wake on problems and failed their last pass, its

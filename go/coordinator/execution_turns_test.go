@@ -1,101 +1,131 @@
 package main
 
 import (
-	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	"fleet/coordinator/db"
 )
 
-// Requirement: docs/contracts/persistent-bots.md#persistent-bots, docs/designs/fleet-conversations.md: the next turn's routing (last host and
-// account, a stale native session) and a handoff's turn list read the same facts as each run's whole record.
-// Risk: the narrow read (ExecutionTurnsOfSession) used under DISPATCH disagrees with the record: a run that never
-// started or a host command counts as the last host, a turn is listed under the wrong project or harness, and a run
-// resumes a native session on a host that does not hold it.
-func checkExecutionTurnsMatchWholeRecords(t *testing.T, e *testCoordEnv) {
-	exec := func(sql string, args ...any) {
-		t.Helper()
-		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-	}
-	exec(`INSERT INTO session (id) VALUES ('turns'), ('other')`)
-	kinds := map[string]string{}
-	run := func(id, kind, session string, project, host *string, data string) {
-		t.Helper()
-		kinds[id] = kind
-		exec(`INSERT INTO execution (id,kind,state,session_id,project_id,host_id,config_ref,data) VALUES ($1,$2::execution_kind,'succeeded',$3,$4,$5,'{}',$6::jsonb)`,
-			id, kind, session, project, host, data)
-	}
-	run("t1", "agent_run", "turns", ptr("fleet"), ptr("pds"), `{"startedAt":1,"effectiveAccount":{"accountId":"acc-1","binding":"b1"},"agentConfig":{"id":"p","harness":"claude"}}`)
-	run("t2", "agent_run", "turns", nil, ptr("mac"), `{"startedAt":2,"dispatch":{"projectId":"dam","harness":"antigravity"},"agentConfig":{"id":"p"}}`)
-	run("t3", "agent_run", "turns", ptr("fleet"), ptr("mac"), `{"startedAt":null,"effectiveAccount":{"accountId":"acc-2"}}`) // placed, never started
-	run("t4", "host_job", "turns", ptr("fleet"), ptr("windows"), `{"startedAt":4,"actor":"program-worker"}`)
-	run("t7", "agent_run", "turns", ptr("fleet"), ptr("pds"), `{"startedAt":5,"agentConfig":{"harness":5},"effectiveAccount":{"accountId":7,"binding":4},"dispatch":{"projectId":null,"harness":true}}`) // wrong-typed fields read as absent
-	run("t5", "agent_run", "turns", ptr("fleet"), nil, `{}`)                                                                                                                                             // queued
-	run("t6", "tool_run", "turns", ptr("fleet"), ptr("pds"), `{"startedAt":6}`)                                                                                                                          // not a turn
-	run("o1", "agent_run", "other", ptr("fleet"), ptr("pds"), `{"startedAt":7}`)                                                                                                                         // another conversation
-
-	var rows []db.ExecutionTurnsOfSessionRow
-	var whole []agentExecution
-	if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
-		if rows, err = q.db().ExecutionTurnsOfSession(q.ctx(), "turns"); err != nil {
-			return err
-		}
-		whole, err = agentExecutions(q, "turns")
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 6 || len(whole) != len(rows) {
-		t.Fatalf("turns: narrow %d, whole %d, want 6", len(rows), len(whole))
-	}
-	turnHarness := func(raw json.RawMessage) string { // harnessOfProfile without its default
-		p, _ := profileOf(raw)
-		return p.Harness
-	}
-	for i, w := range whole {
-		r := rows[i]
-		var harness string
-		if w.Dispatch != nil {
-			harness = w.Dispatch.Harness
-		}
-		account := agentView[struct{ Binding string }](w.EffectiveAccount)
-		want := db.ExecutionTurnsOfSessionRow{ID: w.ID, Kind: kinds[w.ID], State: w.State, Observation: db.Observation(w.Observation),
-			ProjectID: w.ProjectID, HostID: deref(w.HostID), DispatchProjectID: w.dispatchProject(), Harness: turnHarness(w.AgentConfig),
-			DispatchHarness: harness, Started: jsonGiven(w.StartedAt), Actor: w.Actor,
-			EffectiveAccountID: effectiveAccountID(w.EffectiveAccount), EffectiveBinding: account.Binding}
-		if r != want {
-			t.Fatalf("turn %d: narrow %+v, whole record %+v", i, r, want)
-		}
-		if got, want := firstString(r.Harness, "codex"), harnessOfProfile(w.AgentConfig); got != want {
-			t.Fatalf("turn %s: harness %q, whole record %q", r.ID, got, want)
-		}
-	}
-	if rows[4].Harness != "" || rows[4].EffectiveAccountID != "" || rows[4].ID != "t7" {
-		t.Fatalf("wrong-typed fields: %+v", rows[4])
-	}
-	if rows[0].Harness != "claude" || rows[0].EffectiveAccountID != "acc-1" || rows[1].DispatchProjectID != "dam" || rows[2].Started || rows[3].Actor != "program-worker" {
-		t.Fatalf("narrow rows: %+v", rows)
-	}
-}
-
-// The narrow reads, SQL functions, plans and the one migration of the execution and host family share one database:
-// each check seeds rows of its own ids and reads only those.
-func TestExecutionAndHostReadQueries(t *testing.T) {
+// Requirement: the rules that reclaim a lost run, stop a silent one and release a dependent task are SQL functions and
+// queries (execution_offline_reclaimable, fleet_run_activity, task_result_ready, TaskDependencyCyclePath). Risk: a run
+// on a dead host is never reclaimed or is started twice, a working run is stopped as silent, or a task starts before
+// its predecessor has a result. The checks share one database, each with rows of its own.
+func TestSQLRules(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	for _, c := range []struct {
-		name  string
-		check func(*testing.T, *testCoordEnv)
-	}{
-		{"activity read uses the event_execution index", checkExecutionActivityQueryUsesEventExecutionIndex},
-		{"stall rules share fleet_run_activity", checkFleetRunActivitySharedStallRules},
-		{"narrow turns match whole records", checkExecutionTurnsMatchWholeRecords},
-		{"inventory last runs", checkInventoryLastRuns},
-		{"execution_offline_reclaimable", checkOfflineReclaimableRunStates},
-		{"host job slots", checkHostJobSlotsCountOnceRunning},
-		{"host_read db-activity", checkHostReadDBActivity},
-	} {
-		t.Run(c.name, func(t *testing.T) { c.check(t, e) })
-	}
+	now := time.Now().UTC()
+
+	t.Run("reclaim", func(t *testing.T) {
+		for host, age := range map[string]string{"dead-host": "11 minutes", "live-host": "1 minute"} {
+			lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now()-$2::text::interval,'{}')`, host, age)
+		}
+		for _, c := range []struct {
+			name, host, state, wait, start string // start: the status of its start command
+			handed, want                   bool
+		}{
+			{name: "running", host: "dead-host", state: "running", want: true},
+			{name: "running on a live host", host: "live-host", state: "running"},
+			{name: "waiting for its artifacts", host: "dead-host", state: "waiting", wait: "artifacts"},
+			{name: "start not handed over", host: "dead-host", state: "preparing", start: "pending"},
+			{name: "start handed over", host: "dead-host", state: "preparing", start: "pending", handed: true, want: true},
+			{name: "start accepted", host: "dead-host", state: "preparing", start: "accepted", want: true},
+		} {
+			run := newID()
+			lifecycleTask(t, e, newID(), newID(), run, "running")
+			lifecycleSQL(t, e, "UPDATE execution SET host_id=$2,state=$3::execution_state,wait_reason=nullif($4,'') WHERE id=$1", run, c.host, c.state, c.wait)
+			if c.start != "" {
+				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,handed_out,payload) VALUES ($1,$2,$3,'start',$4,$5,'{}')`, newID(), run, c.host, c.start, c.handed)
+			}
+			var got bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_offline_reclaimable(e,600) FROM execution e WHERE id=$1", run).Scan(&got); err != nil || got != c.want {
+				t.Errorf("%s: reclaimable %v, %v, want %v", c.name, got, err, c.want)
+			}
+		}
+	})
+
+	t.Run("activity", func(t *testing.T) {
+		const host = "activity-host"
+		e.registerHost(t, host)
+		old, recent := now.Add(-2*time.Hour), now.Add(-5*time.Minute)
+		cases := []struct {
+			id, event string
+			at        time.Time
+			delta     bool
+			payload   string
+			silent    bool
+		}{
+			{"recent-tool-call", "item.completed", recent, false, `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool"}]}}}`, false},
+			{"recent-thought", "acp.update", recent, true, `{"data":{"fleetNormalized":{},"update":{"sessionUpdate":"agent_thought_chunk"}}}`, false},
+			{"old-tool-call", "item.completed", old, false, `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool"}]}}}`, true},
+			{"recent-limit-reading", "limit_reading", recent, false, `{"data":{"fleetNormalized":{}}}`, true},
+			{"recent-worktree-reading", "worktree.observation", recent, false, `{"data":{"dirty":true}}`, true},
+		}
+		ids := []string{}
+		for _, c := range cases {
+			ids = append(ids, c.id)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,host_id,harness,started_at,last_seen_at,data)
+				VALUES ($1,'agent_run','running','confirmed','specq',$2,'codex',$3,$4,'{}')`, c.id, host, old, now)
+			lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,project_id,delta,type,event_seq,at,updated_at,payload)
+				VALUES ('event-' || $1,$1,'specq',$2,$3,1,$4,$4,$5::jsonb)`, c.id, c.delta, c.event, c.at, c.payload)
+		}
+		lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,$2,jsonb_build_object('activeExecutions',$3::jsonb))
+			ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`, host, now, string(jsonBytes(ids)))
+		stopped, stuck := map[string]bool{}, map[string]bool{} // the one-hour stop and the 30-minute rule
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			cutoff, idle := now.Add(-time.Hour), (30 * time.Minute).Seconds()
+			silent, err := q.db().SilentNativeTurns(q.ctx(), db.SilentNativeTurnsParams{Cutoff: tsOf(&cutoff)})
+			for _, r := range silent {
+				stopped[r.ID] = true
+			}
+			if err != nil {
+				return err
+			}
+			rows, err := q.db().RulesStuckExecutions(q.ctx(), idle)
+			for _, r := range rows {
+				stuck[r.ID] = r.Idle >= idle
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range cases {
+			if stopped[c.id] != c.silent || stuck[c.id] != c.silent {
+				t.Errorf("%s: stopped %v, stuck %v, want %v", c.id, stopped[c.id], stuck[c.id], c.silent)
+			}
+		}
+	})
+
+	t.Run("dependency", func(t *testing.T) {
+		for _, id := range []string{"dep-a", "dep-b", "dep-c"} {
+			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,expected_outcome,state,directed_by) VALUES($1,'desiign',$1,'','queued',$2)`, id, testOwnerEmail)
+		}
+		link := func(task, on string) (int, map[string]any) {
+			return e.callJSON(t, "POST", "/api/ops/task_dependency_set", doc{"taskId": task, "dependsOn": on, "action": "add"}, e.ownerHeaders())
+		}
+		for _, l := range [][2]string{{"dep-b", "dep-a"}, {"dep-c", "dep-b"}} {
+			if code, body := link(l[0], l[1]); code != 200 {
+				t.Fatalf("%s after %s: %d %v", l[0], l[1], code, body)
+			}
+		}
+		code, body := link("dep-a", "dep-c")
+		if msg, _ := body["message"].(string); code != 409 || !strings.HasPrefix(msg, "This link creates a cycle. ") {
+			t.Errorf("a cycle over three tasks, none of which could start: %d %v", code, body)
+		}
+		for _, step := range []struct {
+			name, sql string
+			ready     bool
+		}{
+			{"delivered", `UPDATE task SET state='waiting',wait_reason='delivered' WHERE id='dep-a'`, false},
+			{"completed with nothing to accept", `UPDATE task SET state='completed',wait_reason=NULL WHERE id='dep-a'`, true},
+			{"completed, its delivery not accepted", `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES('dep-a','desiign','{"delivered":true}','k')`, false},
+			{"accepted", `UPDATE task SET accepted_at=now(),accepted_by='owner' WHERE id='dep-a'`, true},
+		} {
+			lifecycleSQL(t, e, step.sql)
+			var ready bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT task_result_ready('dep-a')`).Scan(&ready); err != nil || ready != step.ready {
+				t.Errorf("predecessor %s: ready %v, %v, want %v", step.name, ready, err, step.ready)
+			}
+		}
+	})
 }

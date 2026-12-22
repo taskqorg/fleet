@@ -59,12 +59,6 @@ SELECT EXISTS (
  AND q.answer=o.answer AND q.data->'stallActions'->>((o.n-1)::int)='diagnose'
 )::boolean;
 
--- name: ExternalHandoffTouchObservation :execrows
--- Fresh observation does not change authority or generation; it fences both generation and old observation.
-UPDATE external_handoff SET observed_at=sqlc.arg(observed_at)::timestamptz, updated_at=now()
-WHERE task_id=sqlc.arg(task_id)::text AND project_id=sqlc.arg(project_id)::text AND execution_id=sqlc.arg(execution_id)::text
- AND generation=sqlc.arg(generation)::bigint AND observed_at=sqlc.arg(previous_observed_at)::timestamptz AND active=true;
-
 -- name: ExternalHandoffRefreshBegin :one
 UPDATE external_handoff SET refresh_attempt=refresh_attempt+1
 WHERE project_id=sqlc.arg(project_id)::text AND task_id=sqlc.arg(task_id)::text AND execution_id=sqlc.arg(execution_id)::text AND generation=sqlc.arg(generation)::bigint AND observed_at=sqlc.arg(observed_at)::timestamptz AND active=true

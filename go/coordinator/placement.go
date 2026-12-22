@@ -355,26 +355,19 @@ func runPlacement(ctx context.Context, a *App) (queued, deleted int, err error) 
 	return queued, deleted, errors.Join(copyErr, leaseErr)
 }
 
-func loadStoredArtifactCopies(ctx context.Context, a *App) (map[string][]db.DispArtifactCopiesRow, error) {
+func loadStoredArtifactCopies(ctx context.Context, a *App) (map[string][]db.DispStoredArtifactCopiesRow, error) {
 	rows, err := connDB(ctx, a).DispStoredArtifactCopies(ctx)
 	if err != nil {
 		return nil, err
 	}
-	byArtifact := make(map[string][]db.DispArtifactCopiesRow, len(rows))
+	byArtifact := make(map[string][]db.DispStoredArtifactCopiesRow, len(rows))
 	for _, r := range rows {
-		byArtifact[r.ArtifactID] = append(byArtifact[r.ArtifactID], db.DispArtifactCopiesRow{
-			StoreID:       r.StoreID,
-			State:         r.State,
-			LastError:     r.LastError,
-			Attempts:      r.Attempts,
-			NextAttemptAt: r.NextAttemptAt,
-			Due:           r.Due,
-		})
+		byArtifact[r.ArtifactID] = append(byArtifact[r.ArtifactID], r)
 	}
 	return byArtifact, nil
 }
 
-func placeOne(ctx context.Context, a *App, x *Artifact, copies []db.DispArtifactCopiesRow, policies *placementPolicyCache, byID, byHost map[string]*StoreRow, timing *placementTiming) (queued, deleted int, err error) {
+func placeOne(ctx context.Context, a *App, x *Artifact, copies []db.DispStoredArtifactCopiesRow, policies *placementPolicyCache, byID, byHost map[string]*StoreRow, timing *placementTiming) (queued, deleted int, err error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
@@ -400,7 +393,7 @@ func placeOne(ctx context.Context, a *App, x *Artifact, copies []db.DispArtifact
 		if s == nil || s.State != "reachable" {
 			continue
 		}
-		var c *db.DispArtifactCopiesRow
+		var c *db.DispStoredArtifactCopiesRow
 		for i := range copies {
 			if copies[i].StoreID == s.ID {
 				c = &copies[i]

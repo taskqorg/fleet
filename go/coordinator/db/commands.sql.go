@@ -204,59 +204,6 @@ func (q *Queries) CommandsOfExecution(ctx context.Context, executionID *string) 
 	return items, nil
 }
 
-const commandsPending = `-- name: CommandsPending :many
-SELECT id FROM command WHERE host_id=$1 AND status='pending' ORDER BY seq
-`
-
-func (q *Queries) CommandsPending(ctx context.Context, hostID *string) ([]string, error) {
-	rows, err := q.db.Query(ctx, commandsPending, hostID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const commandsPendingByHost = `-- name: CommandsPendingByHost :many
-SELECT host_id::text AS host_id, count(*)::int AS n FROM command WHERE status='pending' AND host_id IS NOT NULL GROUP BY host_id
-`
-
-type CommandsPendingByHostRow struct {
-	HostID string
-	N      int32
-}
-
-func (q *Queries) CommandsPendingByHost(ctx context.Context) ([]CommandsPendingByHostRow, error) {
-	rows, err := q.db.Query(ctx, commandsPendingByHost)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []CommandsPendingByHostRow
-	for rows.Next() {
-		var i CommandsPendingByHostRow
-		if err := rows.Scan(&i.HostID, &i.N); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const commandsPendingCount = `-- name: CommandsPendingCount :one
 SELECT count(*)::int AS n, coalesce(bool_or(e.data ? 'pipelineRunId' AND c.kind = ANY ($1::text[])), false)::boolean AS pipeline
 FROM command c LEFT JOIN execution e ON e.id=c.execution_id WHERE c.host_id = $2 AND c.status='pending'

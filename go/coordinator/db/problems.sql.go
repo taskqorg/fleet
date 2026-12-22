@@ -481,18 +481,6 @@ func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) 
 	return i, err
 }
 
-const problemCauseSeen = `-- name: ProblemCauseSeen :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1)
-`
-
-// Whether a Problem of this cause was ever opened, whatever became of it.
-func (q *Queries) ProblemCauseSeen(ctx context.Context, cause string) (bool, error) {
-	row := q.db.QueryRow(ctx, problemCauseSeen, cause)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const problemClearReaderWatchOwner = `-- name: ProblemClearReaderWatchOwner :exec
 UPDATE problem SET owner_bot_id = NULL, wake_reason = NULL
 WHERE id = $1 AND state = 'open' AND source = 'reader-watch'
@@ -1454,17 +1442,6 @@ func (q *Queries) ProblemSiteAccessDecision(ctx context.Context, arg ProblemSite
 	return i, err
 }
 
-const problemStallExists = `-- name: ProblemStallExists :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ $1::text)
-`
-
-func (q *Queries) ProblemStallExists(ctx context.Context, pattern string) (bool, error) {
-	row := q.db.QueryRow(ctx, problemStallExists, pattern)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const problemStuckClusters = `-- name: ProblemStuckClusters :many
 WITH stuck AS (
  SELECT seq, coalesce(project_id, '')::text AS project, lower(btrim(source)) AS source,
@@ -2257,30 +2234,6 @@ func (q *Queries) ProblemsOpenOfWork(ctx context.Context, work string) ([]Proble
 	return items, nil
 }
 
-const problemsOwnedIDs = `-- name: ProblemsOwnedIDs :many
-SELECT id FROM problem WHERE state = 'open' AND owner_bot_id = $1::text
-`
-
-func (q *Queries) ProblemsOwnedIDs(ctx context.Context, bot string) ([]string, error) {
-	rows, err := q.db.Query(ctx, problemsOwnedIDs, bot)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const problemsOwnerDue = `-- name: ProblemsOwnerDue :one
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p
 WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bot_id IS NULL
@@ -2429,44 +2382,6 @@ WHERE state = 'open' AND (
 func (q *Queries) ProblemsStale(ctx context.Context, stuckHours int32) error {
 	_, err := q.db.Exec(ctx, problemsStale, stuckHours)
 	return err
-}
-
-const problemsSummary = `-- name: ProblemsSummary :many
-SELECT coalesce(owner_bot_id, '')::text AS owner, phase, count(*)::int AS n, max(seq)::bigint AS newest
-FROM problem WHERE state = 'open' GROUP BY 1, 2
-`
-
-type ProblemsSummaryRow struct {
-	Owner  string
-	Phase  string
-	N      int32
-	Newest int64
-}
-
-// Open problems by owner and phase, for Home's pulse line.
-func (q *Queries) ProblemsSummary(ctx context.Context) ([]ProblemsSummaryRow, error) {
-	rows, err := q.db.Query(ctx, problemsSummary)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ProblemsSummaryRow
-	for rows.Next() {
-		var i ProblemsSummaryRow
-		if err := rows.Scan(
-			&i.Owner,
-			&i.Phase,
-			&i.N,
-			&i.Newest,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const problemsWakePending = `-- name: ProblemsWakePending :one
