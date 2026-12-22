@@ -1178,6 +1178,15 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 				return disposition, due, err
 			}
 		}
+		if lease.IsZero() && !pr.Delivered && !pr.RollbackConfirmed && deref(proof.ProjectID) == deref(t.ProjectID) {
+			current, err := taskRecoveryDeliveryChange(q, t, proof, pr)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			if current.replaces(pr, latest.EndedAt, now) {
+				return "delivery in progress", now.Add(time.Minute), problemClose(q, taskRecoveryCause(t.ID, "delivery"))
+			}
+		}
 		disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, false)
 		if err != nil || !due.IsZero() || lease.IsZero() || taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
 			return disposition, due, err

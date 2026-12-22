@@ -86,6 +86,22 @@ func TestDeliveryRecovery(t *testing.T) {
 			t.Errorf("%s: ends the older failure %t, want %t", c.name, got, c.want)
 		}
 	}
+	// A newer open change on the branch replaces a failed or closed one; a second branch or an ambiguous proof does not.
+	newer := selectedDeliveryChange{stage: contract.DeliveryStagePrOpen, repo: "invented/project", branch: "fleet/topic", number: 8}
+	for _, c := range []struct {
+		stage, branch string
+		number        int64
+		after         time.Duration
+		want          bool
+	}{
+		{"pr_failed", newer.branch, 7, 0, true}, {"closed", newer.branch, 7, 0, true}, {"ambiguous", newer.branch, 7, 0, false},
+		{"pr_failed", "fleet/other", 7, 0, false}, {"pr_failed", newer.branch, 8, 0, false},
+		{"closed", newer.branch, 7, deliveryProofStallLimit, false}, // the wait ends, also when no pass retains the new change
+	} {
+		if got := newer.replaces(deliveryMergedPR{Stage: c.stage, Repo: newer.repo, Branch: c.branch, Number: c.number}, &ended, ended.Add(c.after)); got != c.want {
+			t.Errorf("%+v: replaced %t", c, got)
+		}
+	}
 	// An answer of the forge counts from the start of its read, so a head published during a slow read is newer.
 	slow := facts{startedAt: at(-1), readAt: at(1)}
 	if !(changeObservation{other, contract.DeliveryStagePrOpen, true, ended}).supersedesFailedHead(head, slow.formedAt()) {

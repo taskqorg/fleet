@@ -50,6 +50,16 @@ func failedRecoveryDeliveryStage(stage contract.DeliveryStage) bool {
 	return stage == contract.DeliveryStagePrFailed || stage == contract.DeliveryStageMqFailed
 }
 
+// replaces: whether c is the task's newer open change on the branch of the retained failed or closed one, so that the
+// next delivery pass normally retains c. The pass may never do so (the task names the old change, or both are open to
+// different targets), so the answer holds only for the delivery proof stall limit after the last run, which polling
+// does not extend.
+func (c selectedDeliveryChange) replaces(old deliveryMergedPR, runEnded *time.Time, now time.Time) bool {
+	return runEnded != nil && now.Before(runEnded.Add(deliveryProofStallLimit)) &&
+		(old.Stage == "closed" || failedRecoveryDeliveryStage(contract.DeliveryStage(old.Stage))) &&
+		taskDeliveryPending(c.stage) && c.number > old.Number && c.branch == old.Branch && strings.EqualFold(c.repo, old.Repo)
+}
+
 func openRecoveryDeliveryStage(stage contract.DeliveryStage) bool {
 	switch stage {
 	case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi,
