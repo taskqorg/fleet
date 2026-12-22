@@ -63,6 +63,10 @@ func bindProgressReviewRetry(q *Request, r *contract.SessionStartRequest) error 
 	if err != nil {
 		return err
 	}
+	if status == "progress observation pending" {
+		// The request is parked: say so, as the first refusal did.
+		return fail(409, status+budgetReviewKeptProgress)
+	}
 	if status != "" {
 		return fail(409, status)
 	}
@@ -73,28 +77,29 @@ func bindProgressReviewRetry(q *Request, r *contract.SessionStartRequest) error 
 // retainProgressReconsideration is called after an authenticated managed
 // session_start failed only because the eligible exact review lacked a fresh
 // observation. Its parked task wake cannot run until a later poll arms it.
-func retainProgressReconsideration(q *Request, p progressObservationPending) error {
+// It reports whether the request is parked, which is when the 409 may promise an automatic start.
+func retainProgressReconsideration(q *Request, p progressObservationPending) (bool, error) {
 	var request contract.SessionStartRequest
 	if q.person == nil || json.Unmarshal(q.body, &request) != nil || !budgetReviewRequestShape(q, deref(request.CallerExecutionId)) ||
 		deref(request.ProjectId) != p.Project || deref(request.CallerSessionId) != p.Writer ||
 		deref(request.ReviewBranch) != p.Branch || !strings.EqualFold(deref(request.ReviewHeadSha), p.Head) ||
 		deref(request.RequestId) == "" || p.Number <= 0 {
-		return nil
+		return false, nil
 	}
 	if err := q.db().TaskLifecycleLock(q.ctx(), p.TaskID); err != nil {
-		return err
+		return false, err
 	}
 	task, err := taskLoad(q, p.TaskID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	saved := budgetReviewRequest{Body: append(json.RawMessage(nil), q.body...), Director: q.person.Email, Grants: budgetReviewGrantVersion(q.person)}
 	if err := checkBudgetReviewRequester(q, task, saved, &request); err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code < 500 {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	reviewer := agentSession{ProjectID: p.Project, ReviewTaskID: p.TaskID, ReviewHead: p.Head, Role: "reviewer", CreatedBySessionID: p.Writer}
 	progress, err := taskProgressReviewAdmission(q, &reviewer, task)
@@ -102,52 +107,52 @@ func retainProgressReconsideration(q *Request, p progressObservationPending) err
 	freshNow := err == nil && progress.matchesReview(p)
 	if !freshNow && !errors.As(err, &still) {
 		if err != nil {
-			return err
+			return false, err
 		}
-		return nil
+		return false, nil
 	}
 	if !freshNow && *still != p {
-		return nil
+		return false, nil
 	}
 	key := progressReviewWakeID(p.Project, deref(request.CallerExecutionId), deref(request.RequestId))
 	existing, err := q.db().TaskWakeGet(q.ctx(), key)
 	if err == nil {
 		old, err := q.db().TaskProgressReconsiderationAudit(q.ctx(), deref(existing.CursorID))
 		if err != nil {
-			return err
+			return false, err
 		}
 		var prior progressReconsideration
 		if json.Unmarshal(old.Value, &prior) != nil || string(jsonNorm(prior.Request.Body)) != string(jsonNorm(saved.Body)) || prior.WakeID != key || prior.Request.Director != saved.Director || prior.Request.Grants != saved.Grants || prior.Binding != p {
-			return fail(409, "Review request identity changed")
+			return false, fail(409, "Review request identity changed")
 		}
-		return nil
+		return true, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return err
+		return false, err
 	}
 	id, err := auditChange(q, "task:"+p.TaskID, "run-budget-progress-pending", nil, progressReconsideration{WakeID: key, Request: saved, Binding: p}, auditExtra{ProjectID: &p.Project, Reason: "Authenticated exact-head review awaits fresh source observation"})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := kitParkProgressReconsideration(q, key, p.TaskID, p.Project, id); err != nil {
-		return err
+		return false, err
 	}
 	// The parked request also has one durable bounded timeout. It never admits work.
 	if err := kitScheduleProgressTimeout(q, key, p.Project, time.Now().Add(deliveryProofStallLimit)); err != nil {
-		return err
+		return false, err
 	}
 	// A fresh poll may have completed between the refused savepoint and this
 	// retention. Do not lose that edge while holding the admission lock.
 	if freshNow {
 		n, err := kitArmProgressReconsideration(q, key)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if n > 0 {
-			return kitNotify(q, taskWakeQueue)
+			return true, kitNotify(q, taskWakeQueue)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func progressReconsiderationRecord(q *Request, w db.TaskWake) (progressReconsideration, db.AuditLog, error) {

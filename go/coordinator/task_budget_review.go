@@ -61,23 +61,24 @@ func budgetReviewRequestShape(q *Request, executionID string) bool {
 }
 
 // Called only when normal session_start refused at its budget, after rolling back the attempted start.
-func retainBudgetReviewRequest(q *Request) error {
+func retainBudgetReviewRequest(q *Request) (bool, error) {
 	var r contract.SessionStartRequest
 	if err := json.Unmarshal(q.body, &r); err != nil {
-		return err
+		return false, err
 	}
 	writer, err := executionMaybe(q, deref(r.CallerExecutionId))
 	if err != nil || writer == nil || writer.TaskID == "" || writer.SessionID != deref(r.CallerSessionId) {
-		return err
+		return false, err
 	}
 	pid := deref(r.ProjectId)
 	task, writerID, _ := resolveSessionStartReviewTask(q, "", "", pid, writer.ID, writer.SessionID)
 	if writerID != writer.ID || task != writer.TaskID {
-		return nil
+		return false, nil
 	}
 	request := budgetReviewRequest{Body: q.body, Director: q.person.Email, Grants: budgetReviewGrantVersion(q.person)}
-	return audit(q, "task:"+task, budgetReviewRequestField, nil, request,
+	err = audit(q, "task:"+task, budgetReviewRequestField, nil, request,
 		auditExtra{ProjectID: &pid, Reason: "Authenticated managed review request reached the task run budget"})
+	return err == nil, err
 }
 
 // Include the credential binding and project restrictions of the original authenticated request.
