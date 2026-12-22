@@ -5,7 +5,7 @@
 #   2. Write /etc/fleet-design-capture/launch.json (root:root 0644): the release commit the service accepts.
 #   3. Install the socket and the service under /etc/systemd/system, and the tmpfiles entry of the socket directory
 #      (root:fleet-design-capture-client 0710, the existing ACL group the executor uses).
-#   The installer starts no socket and leaves the VM capture path as it is; capture-switch.sh moves between them.
+#   4. Remove the VM service's capture drop-in, stop and disable the VM capture socket (same path); enable and start the host socket.
 # The service itself runs as fleet-render with no capability. Idempotent: a second run with the same release changes nothing.
 set -eu
 umask 022
@@ -39,4 +39,10 @@ install -m 0644 "$dv/fleet-design-host-capture.socket" "$dv/fleet-design-host-ca
 install -m 0644 "$dv/fleet-design-capture-tmpfiles.conf" /etc/tmpfiles.d/fleet-design-capture-tmpfiles.conf
 systemctl daemon-reload
 systemd-tmpfiles --create /etc/tmpfiles.d/fleet-design-capture-tmpfiles.conf
-echo "Installed. The VM capture socket is untouched; switch with: $dv/capture-switch.sh host   (and back with: $dv/capture-switch.sh vm)"
+# The VM capture socket owns the same path: the host socket replaces it. The VM service's capture drop-in requires that socket and goes with it.
+rm -f /etc/systemd/system/fleet-design-vm.service.d/capture.conf
+systemctl daemon-reload
+systemctl disable --now fleet-design-capture.socket 2>/dev/null || true
+systemctl enable fleet-design-host-capture.socket
+systemctl restart fleet-design-host-capture.socket
+ls -ld /run/fleet-design-capture /run/fleet-design-capture/broker.sock
