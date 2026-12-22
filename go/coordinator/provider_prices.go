@@ -177,7 +177,9 @@ func anthropicPrices(page string, _ time.Time) ([]contract.PriceRefreshChange, [
 	gaps := []string{"5m/1h cache-write rates require retention data"}
 	var rates []contract.PriceRefreshChange
 	for _, model := range []struct{ id, label string }{
+		{"claude-sonnet-5-6", "Claude Sonnet 5.6"},
 		{"claude-sonnet-5-5", "Claude Sonnet 5.5"},
+		{"claude-opus-5-6", "Claude Opus 5.6"},
 		{"claude-opus-5-5", "Claude Opus 5.5"},
 		{"claude-haiku-4-5-20251001", "Claude Haiku 4.5"},
 	} {
