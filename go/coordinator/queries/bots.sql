@@ -107,7 +107,8 @@ UPDATE bot
 SET paused = $2,
     paused_at = CASE WHEN $2 THEN now() ELSE paused_at END,
     paused_by = CASE WHEN $2 THEN $3 ELSE paused_by END,
-    resumed_at = CASE WHEN NOT $2 THEN now() ELSE resumed_at END
+    resumed_at = CASE WHEN NOT $2 THEN now() ELSE resumed_at END,
+    unpaused_at = CASE WHEN NOT $2 AND paused THEN now() ELSE unpaused_at END
 WHERE id = $1;
 
 -- name: BotRunsList :many
