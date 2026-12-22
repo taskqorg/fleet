@@ -211,15 +211,21 @@ def designer_args(directory, release=RELEASE, node=None):
             '--job-input', str(directory / 'input'), '--out', str(directory / 'results' / 'output')]
 
 
-def run_designer(args, env, seconds):
-    """(exit code or None on timeout, the combined output file). The whole process group dies with the job."""
+def run_designer(args, env, seconds, alive=lambda: None):
+    """(exit code or None on timeout, the combined output file). The whole process group dies with the job, also when
+    `alive` raises because the client went away."""
     output = tempfile.TemporaryFile()
     process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=env,
                                start_new_session=True)
+    deadline = time.monotonic() + seconds
     try:
-        return process.wait(timeout=seconds), output
-    except subprocess.TimeoutExpired:
-        return None, output
+        while True:
+            alive()
+            try:
+                return process.wait(timeout=max(0.01, min(0.2, deadline - time.monotonic()))), output
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    return None, output
     finally:
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -246,7 +252,7 @@ def run_host(client, op, nonce, request_hash, payload, _image, _bios, root, *, d
         split_inputs(payload, job / 'input')
         client_alive(client)
         # The scratch is a 0700 directory of the unit's own tmpfs; designer-allocation checks it before importing the bundle.
-        code, output = designer(designer_args(job), {**ENV, 'TMPDIR': str(scratch)}, DESIGNER_SECONDS)
+        code, output = designer(designer_args(job), {**ENV, 'TMPDIR': str(scratch)}, DESIGNER_SECONDS, lambda: client_alive(client))
         with output:
             if code != 0:
                 return 2, guest_worker.diagnostic(output, code, code is None)

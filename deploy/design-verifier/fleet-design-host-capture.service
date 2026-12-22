@@ -28,9 +28,10 @@ LimitCORE=0
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
-# The job has no network. AF_NETLINK: bwrap brings up loopback in each job's own network namespace.
+# The unit has no network (PrivateNetwork). AF_INET/AF_INET6: inside a job's own bwrap network namespace the fixture server listens on
+# 127.0.0.1 (worker/site.mjs); AF_NETLINK: bwrap brings up that loopback.
 PrivateNetwork=yes
-RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes

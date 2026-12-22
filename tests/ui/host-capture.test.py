@@ -250,7 +250,7 @@ class HostCaptureTests(unittest.TestCase):
     def test_runner_stages_the_four_inputs_runs_the_designer_with_host_env_and_cleans_up(self):
         seen = {}
 
-        def designer(args, env, seconds):
+        def designer(args, env, seconds, alive):
             seen.update(args=args, env=env, seconds=seconds)
             names = sorted(p.name for p in Path(args[args.index('--job-input') + 1]).iterdir())
             self.assertEqual(names, ['base.bundle', 'fixture.json', 'overlay.json', 'request.json'])
@@ -278,7 +278,7 @@ class HostCaptureTests(unittest.TestCase):
     def test_designer_failure_and_timeout_return_a_diagnostic_not_output(self):
         for code, head in ((1, b'designer exit 1\n'), (None, b'designer timed out\n')):
             with self.subTest(code=code):
-                def designer(args, env, seconds, code=code):
+                def designer(args, env, seconds, alive, code=code):
                     out = tempfile.TemporaryFile()
                     out.write(b'line from the designer\n')
                     return code, out
@@ -290,6 +290,19 @@ class HostCaptureTests(unittest.TestCase):
                     status, body = service.run_host(pair[0], capture.OPERATION, b'n' * 32, b'h' * 32,
                                                     payload, None, None, self.staging, designer=designer)
                 self.assertEqual((status, body), (2, head + b'line from the designer\n'))
+
+    def test_a_disconnected_client_kills_the_designer(self):
+        mine, theirs = socket.socketpair()
+        theirs.close()
+        with tempfile.TemporaryDirectory(dir=STAGING_PARENT) as scratch, patch.object(service, 'SCRATCH', scratch):
+            payload = tempfile.TemporaryFile()
+            payload.write(frame(capture.encode(self.request)) + b''.join(map(frame, self.files)))
+            payload.seek(0)
+            started = time.monotonic()
+            with patch.object(service, 'designer_args', return_value=['/usr/bin/sleep', '30']), \
+                    self.assertRaises(EOFError):
+                service.run_host(mine, capture.OPERATION, b'n' * 32, b'h' * 32, payload, None, None, self.staging)
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_runner_refuses_any_other_operation(self):
         with self.assertRaises(ValueError):
@@ -326,7 +339,7 @@ class UnitTests(unittest.TestCase):
     def test_the_unit_bounds_memory_and_has_no_network_or_capability(self):
         unit = (ROOT / 'fleet-design-host-capture.service').read_text()
         for line in ('User=fleet-render', 'MemoryMax=2G', 'MemorySwapMax=0', 'PrivateNetwork=yes', 'NoNewPrivileges=yes',
-                     'CapabilityBoundingSet=', 'ProtectSystem=strict', 'RestrictAddressFamilies=AF_UNIX AF_NETLINK',
+                     'CapabilityBoundingSet=', 'ProtectSystem=strict', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
                      'TemporaryFileSystem=/tmp:size=256M,mode=1777'):
             self.assertIn(line, unit.splitlines())
         self.assertRegex(unit, r'(?m)^Environment=FLEET_DESIGN_NODE=/opt/fleet-agent/releases/tools/node/[0-9a-f]{64}/\S+/bin/node$')
