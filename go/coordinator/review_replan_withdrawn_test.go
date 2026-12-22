@@ -283,6 +283,51 @@ func TestWorkStallsViewHostlessPlacementDefectIsRefused(t *testing.T) {
 	}
 }
 
+// A gate written after a placement pass, or a pause, leaves no stale refusal behind: the gated start is no refused start
+// and the paused task's run neither marks a host "refuses starts" (T-FLT-1233 review 5 finding 1).
+func TestStaleStartRefusalsAfterGateOrPause(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	now := time.Now().UTC()
+	lifecycleSQL(t, e, `INSERT INTO host (id, host_id, state, payload, updated_at) VALUES ('disk-host', 'disk-host', 'active', '{}', $1)`, now)
+	lifecycleSQL(t, e, `INSERT INTO host_observation (id, last_seen_at, payload) VALUES ('disk-host', $1, '{"platform":"linux"}')`, now)
+	data := map[string]any{"createdAt": now.Add(-time.Hour).UnixMilli(), "waitReason": "placement", "waitDetail": "No host can take the run",
+		"placementDefect": true, "dispatchHostRefusals": map[string]string{"disk-host": "disk-host is overloaded (free disk 12.0 GB (0.6%))"}}
+	for _, id := range []string{"gated", "paused"} {
+		lifecycleSQL(t, e, `INSERT INTO task(id, title, state) VALUES ($1, $1, 'in_progress')`, id)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, task_id, wait_reason, data)
+			VALUES ($1||'-run', 'agent_run', 'preparing', $1, 'placement', $2::jsonb)`, id, jsonBytes(data))
+	}
+	// The gate: a dependency wait written outside placement.
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: "gated-run", WaitReason: ptr("dependency"), WaitDetail: ptr("Waits for T-1")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state='paused' WHERE id='paused'`)
+	var stalls struct {
+		Stalls []struct{ TaskId, Cause string }
+	}
+	e.opInto(t, "work_stalls_view", doc{}, h, &stalls)
+	for _, s := range stalls.Stalls {
+		if s.TaskId == "gated" && s.Cause == "start_refused" {
+			t.Fatalf("a gate after placement read as a refused start: %+v", stalls)
+		}
+		if s.TaskId == "paused" {
+			t.Fatalf("a paused task is no stall: %+v", stalls)
+		}
+	}
+	var reply contract.HostsListReply
+	e.opInto(t, "hosts_list", map[string]any{}, h, &reply)
+	for _, host := range reply.Hosts {
+		for _, p := range host.Problems {
+			if p.Kind == "refuses_starts" {
+				t.Fatalf("stale refusals marked %s as refusing starts", host.Id)
+			}
+		}
+	}
+}
+
 func TestRefusingHosts(t *testing.T) {
 	a := map[string]string{"mac": "Overloaded: load 13", "windows": "Overloaded: disk", "pds": "no Claude"}
 	b := map[string]string{"mac": "Overloaded: load 13", "windows": "Overloaded: disk"}

@@ -1864,7 +1864,7 @@ const dispWaitReason = `-- name: DispWaitReason :exec
 UPDATE execution
 SET wait_reason=$1::text,
  data=CASE WHEN $2::text IS NULL THEN data
-      ELSE data || jsonb_build_object('waitReason', $1::text, 'waitDetail', $2::text) END
+      ELSE (data - 'dispatchHostRefusals' - 'placementDefect') || jsonb_build_object('waitReason', $1::text, 'waitDetail', $2::text) END
 WHERE id = $3
 `
 
@@ -1874,6 +1874,8 @@ type DispWaitReasonParams struct {
 	ID         string
 }
 
+// A new wait detail is written outside placement (a gate, a pause of a bot, a hand-out): the host refusals and the
+// placement defect recorded by the last placement pass no longer describe the wait, so they go with it.
 func (q *Queries) DispWaitReason(ctx context.Context, arg DispWaitReasonParams) error {
 	_, err := q.db.Exec(ctx, dispWaitReason, arg.WaitReason, arg.WaitDetail, arg.ID)
 	return err

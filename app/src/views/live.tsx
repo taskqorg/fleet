@@ -334,7 +334,7 @@ export function Live(props: { wall: boolean }) {
     const start = stallsConfirmed() ? [...startGroups().filter(g => g.cause.tone === 'danger'), ...otherGroups().filter(g => g.cause.tone === 'danger')].map(item) : [];
     const other = stallsConfirmed() ? [...startGroups().filter(g => g.cause.tone !== 'danger'), ...otherGroups().filter(g => g.cause.tone !== 'danger')].map(item) : [];
     // A host that refuses starts is its own item until a confirmed start stall names the same cause.
-    const refusing = startGroups().some(g => g.cause.key === 'start_refused') ? [] : bands().filter(b => b.refusesOnly).map(b => ({ text: b.trouble!, host: b.id as string | null }));
+    const refusing = stallsConfirmed() && startGroups().some(g => g.cause.key === 'start_refused') ? [] : bands().filter(b => b.refusesOnly).map(b => ({ text: b.trouble!, host: b.id as string | null }));
     // A stall read that failed is counted too: it never hides behind a host problem.
     const unread = stallsConfirmed() || !stalls.data && !stalls.error ? [] : [{ text: 'Stalled tasks not confirmed', host: null as string | null }];
     const t = [...start, ...trouble(), ...refusing];

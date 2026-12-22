@@ -740,10 +740,12 @@ const hostStartRefusalWaits = `-- name: HostStartRefusalWaits :many
 SELECT coalesce(e.data->'dispatchHostRefusals','{}'::jsonb)::jsonb AS refusals
 FROM execution e
 WHERE e.kind='agent_run' AND e.state='preparing' AND e.host_id IS NULL AND e.tombstoned_at IS NULL AND task_primary_attempt(e)
+  AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id=e.task_id AND (t.state='paused' OR t.held_by IS NOT NULL))
 `
 
 // The recorded per-host placement refusals of every agent run that waits for a host (preparing, none assigned), under row-level security:
-// hosts_list derives from it which hosts refuse every start.
+// hosts_list derives from it which hosts refuse every start. A paused or held task's run is not dispatched: its last
+// refusals are stale and it is no stall in work_stalls_view, so it neither marks nor clears a host.
 func (q *Queries) HostStartRefusalWaits(ctx context.Context) ([][]byte, error) {
 	rows, err := q.db.Query(ctx, hostStartRefusalWaits)
 	if err != nil {

@@ -478,10 +478,12 @@ INSERT INTO route_decision(execution_id,project_id,host_id,candidates,winner)
 VALUES(@execution_id,sqlc.narg(project_id),sqlc.narg(host_id),@candidates,sqlc.narg(winner));
 
 -- name: DispWaitReason :exec
+-- A new wait detail is written outside placement (a gate, a pause of a bot, a hand-out): the host refusals and the
+-- placement defect recorded by the last placement pass no longer describe the wait, so they go with it.
 UPDATE execution
 SET wait_reason=sqlc.narg(wait_reason)::text,
  data=CASE WHEN sqlc.narg(wait_detail)::text IS NULL THEN data
-      ELSE data || jsonb_build_object('waitReason', sqlc.narg(wait_reason)::text, 'waitDetail', sqlc.narg(wait_detail)::text) END
+      ELSE (data - 'dispatchHostRefusals' - 'placementDefect') || jsonb_build_object('waitReason', sqlc.narg(wait_reason)::text, 'waitDetail', sqlc.narg(wait_detail)::text) END
 WHERE id = @id;
 
 -- name: DispHasOtherTaskBrowserWait :one
