@@ -7,6 +7,10 @@ CREATE OR REPLACE FUNCTION public.assign_question_class()
  LANGUAGE plpgsql
 AS $function$
 BEGIN
+  IF TG_OP = 'INSERT' THEN
+    -- Whether the question holds work is decided once, at creation (migration 20261222T0300Z_question_holds_work).
+    NEW.holds_work := question_holds_work_at_creation(NEW.kind::text, NEW.data, NEW.addressed_to, NEW.options);
+  END IF;
   IF TG_OP = 'INSERT' OR NEW.data IS DISTINCT FROM OLD.data THEN
     NEW.class := classify_question(NEW.kind::text, NEW.data);
   END IF;
@@ -1997,6 +2001,25 @@ BEGIN
  RETURN QUERY SELECT (SELECT o.last_seen_at FROM host_observation o WHERE o.id=p_host),
   coalesce((SELECT h.payload->>'name' FROM host h WHERE h.host_id=p_host AND h.tombstoned_at IS NULL), '')::text;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.question_holds_work_at_creation(kind text, data jsonb, addressed_to text, options jsonb)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+BEGIN
+  IF kind NOT IN ('acceptance', 'secret', 'agent_question', 'operator_decision') THEN RETURN false; END IF;
+  -- An acceptance offer, a work-stall Retry/Cancel card, a closed-change or authority decision and a failure triage change the work.
+  IF kind = 'acceptance' OR data ?| ARRAY['stallEscalation', 'closedChange', 'deliveryAuthority', 'taskFailureTriage'] THEN RETURN true; END IF;
+  -- Informational: the 30-minute "nobody able to act" card and cards a Problem or watchdog rule raised.
+  IF coalesce(data->>'escalation' = 'only-you', false) OR data ?| ARRAY['rule', 'cause', 'notice', 'taskRecovery']
+    OR data @> '{"idle":true}'::jsonb THEN RETURN false; END IF;
+  -- Decisions, secrets and questions for a person or a bot, and a question that offers answer options; a plain
+  -- information note with no options holds nothing.
+  RETURN classify_question(kind, data) <> 'information' OR coalesce(addressed_to, '') LIKE 'bot:%'
+    OR coalesce(jsonb_typeof(options) = 'array' AND jsonb_array_length(options) > 0, false);
 END
 $function$;
 

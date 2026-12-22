@@ -18,12 +18,12 @@ WHERE id = $1;
 SELECT state FROM task WHERE id=$1 FOR SHARE;
 
 -- name: TaskHasOpenBlockingQuestion :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind IN ('operator_decision','agent_question','secret')
- AND NOT (data ? 'taskFailureTriage') AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean;
+-- A question holds work when its flag is set at creation and its task and problem are still live (T-FLT-1221). An open
+-- acceptance offer is the task's acceptance wait itself, never the "question" wait reason.
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND holds_work AND kind <> 'acceptance' AND question_subject_live(id, task_id, data))::boolean;
 
 -- name: TaskHasOpenBlockingQuestionExcept :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND kind IN ('operator_decision','agent_question','secret')
- AND NOT (data ? 'taskFailureTriage') AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean;
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND holds_work AND kind <> 'acceptance' AND question_subject_live(id, task_id, data))::boolean;
 
 -- name: TaskHasOpenDependency :one
 SELECT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(d.depends_on_task_id))::boolean;

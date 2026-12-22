@@ -363,7 +363,7 @@ func (q *Queries) DailySummaryLostOrStoppedTasks(ctx context.Context, arg DailyS
 }
 
 const dailySummaryOpenQuestions = `-- name: DailySummaryOpenQuestions :many
-SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class
+SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class, q.holds_work
 FROM question q
 WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision')
   AND q.tombstoned_at IS NULL AND question_subject_live(q.id, q.task_id, q.data)
@@ -428,6 +428,7 @@ func (q *Queries) DailySummaryOpenQuestions(ctx context.Context, arg DailySummar
 			&i.Code,
 			&i.TombstonedAt,
 			&i.Class,
+			&i.HoldsWork,
 		); err != nil {
 			return nil, err
 		}

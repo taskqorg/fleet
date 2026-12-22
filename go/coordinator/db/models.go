@@ -1917,6 +1917,7 @@ type Question struct {
 	Code         *string
 	TombstonedAt *time.Time
 	Class        string
+	HoldsWork    bool
 }
 
 type QueuedMessage struct {
