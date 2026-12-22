@@ -50,7 +50,7 @@ Number findings in order starting at `F1`. In later rounds keep the numbers of c
 A blocking `code` finding also carries:
 
 - The defect class: the rule that is broken and every input the reviewer knows that breaks it, not one example.
-- Evidence: a failing test, or a concrete reachable scenario (inputs, steps, wrong result). A hypothetical race or a suspicion from reading alone is one non-blocking line in the PR description.
+- Evidence: a reproducible scenario: the commands, inputs and observed output. A failing test is not required. A hypothetical race or a suspicion from reading alone is one non-blocking line in the PR description.
 - In rounds 2+, a list of behaviour that is present in the new head, absent in the previous reviewed head and not required by an open finding. Each item is a blocking finding "remove it", not "finish it".
 
 For a task with visual impact the review input must include the owner's chosen design and the browser comparison captures. Without them a design-first finding does not block; list it as a question for the PM.
@@ -59,8 +59,8 @@ A round fails only for a `code` finding that meets the defect definition, cites 
 
 ## Depth levels
 
-- `quick`: obvious bugs, compile/type issues, diff hygiene (`git diff --check`), and test results.
-- `medium` (default): full diff review on both axes below, edge cases, contract adherence, error/retry paths, and targeted test coverage.
+- `quick`: obvious bugs, compile/type issues, diff hygiene (`git diff --check`), and the results of the checks that ran.
+- `medium` (default): full diff review on both axes below, edge cases, contract adherence, error/retry paths, and the evidence for the changed paths. A missing test is not a finding; for Fleet, a new test only under [the test rule](../../../fleet.md#tests).
 - `thorough`: deep cross-module audit of invariants, concurrency, security boundaries, failure/recovery paths, and documentation contracts.
 
 ## Contracts the reviewer checks
@@ -73,7 +73,7 @@ Check these three sources within the task scope. Classify findings and determine
 
 Before publishing a change or handing it to review:
 
-- Make a proportionate checklist of applicable acceptance items, repository rules, and current open blocking findings. Mark non-applicable items; use tests, unchanged source or concrete process evidence as appropriate. Do not resurrect findings absent from the latest report.
+- Make a proportionate checklist of applicable acceptance items, repository rules, and current open blocking findings. Mark non-applicable items; use the smoke run, the live check, unchanged source or concrete process evidence as appropriate, with the base and head runs quoted in the PR. Do not resurrect findings absent from the latest report.
 - Use supplied review reports and accessible retained evidence. If artifacts, pagination, grants or history are unavailable, record the missing evidence and authority as unknown; do not claim a complete history.
 - Fix in-scope blocking code defects and record non-blocking remarks under [Findings and verdict](#findings-and-verdict). Put the checklist in the PR description when authorized; otherwise retain it in the delivery summary or a task artifact and pass it to the reviewer with current open findings.
 - When a turn ends on a blocker without publication or a PR, report the blocker promptly through the normal `worker_done` path; no PR description is required.
@@ -114,7 +114,7 @@ Review `origin/<base>...HEAD` inside the managed worktree as a self-check, then 
    - **Later rounds (round 2+)**: pass the previous reviewed head (for reviewers with Git), the open numbered findings from earlier rounds, and the delta patch since that head (`git diff <prev_head>..HEAD`, inline when small or attached via `artifact_save` + `attachments`, so shell-less reviewers can inspect the exact changed lines). Ask the reviewer to check only those earlier findings plus the delta and apply [Findings and verdict](#findings-and-verdict).
    - Wait for the reviewer's result (`Review result stored as <artifactId>`) and read it with `artifact_get`. Only `Pass` on the exact head sets the check.
    - **Non-blocking remarks (on both `Pass` and `Fail`)**: never push a commit for non-blocking remarks. Record them as one line each in the PR description via an authorized PR-update tool (or, if the PR already exists and no PR-body edit tool is granted, include them in the delivery summary / task handoff without pushing).
-   - **On a cited `Fail`**: On `Fail`, fix the findings, commit, push with `publish_draft`, and request a review of the new head. Fix only the blocking defects, and close each defect class: add one table test over every input the finding names plus the sibling inputs you find, and list the covered inputs in the reply to the reviewer. Add no behaviour the findings do not require; a fix that adds a button, identifier, retry or cooldown becomes a blocking finding "remove it". If reviewer admission returns `409 "review not converging"`, end the turn. Fleet handles the [replan and any owner decision](../../../docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded). Each review attests only to the head it names.
+   - **On a cited `Fail`**: On `Fail`, fix the findings, commit, push with `publish_draft`, and request a review of the new head. Fix only the blocking defects, and close each defect class: check every input the finding names plus the sibling inputs you find, and list the inputs checked in the reply to the reviewer. For Fleet, a new test only under [the test rule](../../../fleet.md#tests). Add no behaviour the findings do not require; a fix that adds a button, identifier, retry or cooldown becomes a blocking finding "remove it". If reviewer admission returns `409 "review not converging"`, end the turn. Fleet handles the [replan and any owner decision](../../../docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded). Each review attests only to the head it names.
    - **On an unsupported verdict**: if a `Fail` has no cited blocking code finding, record its remarks in the PR description and ask for a corrected verdict on the same head. If Fleet calls the verdict unreadable, ask for the same head's verdict in the required form.
 
 7. **Record and finish via `project-publishing`**

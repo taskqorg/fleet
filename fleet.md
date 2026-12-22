@@ -294,7 +294,15 @@ Pushes to `main` start the [release train](docs/designs/fleet-delivery-pipeline.
 
 For behavior changes, the task names the check (`Landing: wait — live check: <what>`) and the worker runs it on `https://fleet.ufobe.com` after landing.
 
-Workers add tests only if the task asks. Use a design rule, pure logic test or smoke step within the check's minute. Delete tests that fail and then pass on the same head in the next change. This rule overrides specq testing.
+### Tests
+
+This rule binds whoever asks for a test: the task brief, the review, the master and the worker. It overrides specq testing.
+
+- A requested test is a design rule, pure logic or a smoke step, and it fits the 60 s `go test` budget ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
+- A full-app or PostgreSQL test (`openTestCoordinator`, `cloneTestDB`, `ensureTestPostgres`) is allowed only in a file on the frozen list of the design rule "test files reaching PostgreSQL".
+- Proof of a fix lives in the PR, as the same check run on base and on head, not in the permanent suite.
+- There is no test for a fixed bug.
+- A worker adds a test only when the task or the review asks for one within this rule. A test that fails and then passes on the same head is deleted in the next change.
 
 ## Subsystem contracts
 

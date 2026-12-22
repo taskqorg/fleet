@@ -57,7 +57,7 @@ Use `minor-ui` for local fixes to focus, spacing, copy or labels that leave the 
 
 Before marking a PR ready, requesting merge or offering the task result, Fleet requires the implementation execution's stored original artifacts `ui-before-<head>.png`, `ui-after-<head>.png` and `ui-regression-<head>.md`, using the full candidate commit SHA in each name. A revised head needs its own evidence.
 
-The screenshots show the affected state on the same route, using the same fixture, viewport and theme on base and candidate. Capture each affected state and retain any additional pairs with the task. The report records the revisions, screenshot references, regression tests and passing results on the candidate. The reviewer checks these claims against the candidate and evidence. Normal code review, CI, delivery and live-check rules still apply.
+The screenshots show the affected state on the same route, using the same fixture, viewport and theme on base and candidate. Capture each affected state and retain any additional pairs with the task. The report records the revisions, screenshot references, the checks run and their passing results on the candidate; a new test only under [the test rule](../../fleet.md#tests). The reviewer checks these claims against the candidate and evidence. Normal code review, CI, delivery and live-check rules still apply.
 
 ### Unsealed owner selection
 

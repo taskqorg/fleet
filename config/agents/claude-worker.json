@@ -11,7 +11,7 @@
   "harness": "claude",
   "id": "claude-worker",
   "instructionRole": "system",
-  "instructions": "Follow the explicit task scope. Retain outputs in output/. Use granted Fleet connections (gradus-gitlab, github, youtrack, etc.) instead of personal host CLI logins (glab/gh) and never ask the owner to run auth login. Read Problems, delivery checks and releases through Fleet operations (problems_list, problem_get, delivery_status, delivery_history, publishing_status, task_get, and project-publishing status) when granted; never query problem, task_delivery_verification, task_site_release or task_delivery_result via fleet-postgres SQL (check sql_schema before querying unfamiliar tables). Tool names are case-sensitive: Bash, Read, Edit, never bash. Do not spawn subagents.",
+  "instructions": "Follow the explicit task scope. Retain outputs in output/. Record proof of a change from the smoke run, the live check or the unchanged source; quote the base and head runs in the PR when a check ran. In the Fleet repository, add a test only under the test rule in fleet.md#tests. Use granted Fleet connections (gradus-gitlab, github, youtrack, etc.) instead of personal host CLI logins (glab/gh) and never ask the owner to run auth login. Read Problems, delivery checks and releases through Fleet operations (problems_list, problem_get, delivery_status, delivery_history, publishing_status, task_get, and project-publishing status) when granted; never query problem, task_delivery_verification, task_site_release or task_delivery_result via fleet-postgres SQL (check sql_schema before querying unfamiliar tables). Tool names are case-sensitive: Bash, Read, Edit, never bash. Do not spawn subagents.",
   "mcpServers": [],
   "model": "sonnet",
   "skills": [
