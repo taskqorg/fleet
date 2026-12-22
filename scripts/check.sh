@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Every check a change must pass, the same in CI (ci.yml jobs go and app) and locally
+# Every check a change must pass, the same in CI (ci.yml jobs go-build, go-test and app) and locally
 # (docs/designs/fleet-delivery-pipeline.md#checks-per-change). Run from anywhere:
-#   scripts/check.sh go    generated code unchanged, vet, binary builds, go test (with the schema drift checks on
-#                          the test PostgreSQL), the smoke on the real coordinator
+#   scripts/check.sh go    generated code unchanged, vet, binary builds, the smoke on the real coordinator, go test
+#                          (with the schema drift checks on the test PostgreSQL); go-build and go-test run the two halves
 #   scripts/check.sh app   pnpm install, typecheck and bundle, the app unit tests, the Python tests under tests/ui (Linux)
 #   scripts/check.sh       both
 # The smoke (tests/trial/run.ts) needs the PostgreSQL server programs; on Ubuntu they are found under /usr/lib/postgresql.
@@ -39,8 +39,9 @@ go_test() {
 # the process id (go/coordinator/pg_fixture_test.go). The summary fails unless every listed test ran in a shard. To
 # remove the sharding, delete this function and its calls and the exclusions in go_test.
 go_test_shards() (
-  local out=$1 pkg=$2 n=$3 bin=$1/$2.test i pids=() failed=0
+  local out=$1 pkg=$2 n=$3 bin=$1/$2.test i pids=() failed=0 t=$SECONDS
   (cd go && go test -c -o "$bin" "./$pkg") || exit 1
+  echo "check: $pkg test binary built ($((SECONDS - t)) s)"
   cd "go/$pkg"
   "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' > "$out/$pkg.list"
   node ../../scripts/go-test-cost.ts shards "$out/$pkg.list" "$n" "$out" "$pkg" || exit 1
@@ -52,9 +53,12 @@ go_test_shards() (
     pids+=($!)
   done
   for i in "${pids[@]}"; do wait "$i" || failed=1; done
+  echo "check: $pkg shards done ($((SECONDS - t)) s)"
   exit "$failed"
 )
-go_checks() {
+# go_build_checks and go_test_checks share no state: CI runs them as separate jobs on their own runners (ci.yml go-build
+# and go-test), and scripts/check.sh go runs both.
+go_build_checks() {
   # Generated code is committed (go/contract): regenerating must not change the tree (local edits may be in it).
   local tree; tree() { { git status --porcelain -- go contracts; git diff -- go contracts; } | git hash-object --stdin; }
   local before; before=$(tree)
@@ -62,6 +66,9 @@ go_checks() {
   [ "$(tree)" = "$before" ] || { echo "check: go generate changed the tree"; git status --porcelain -- go contracts; exit 1; }
   step bash -c 'cd go && go vet ./... && GOOS=windows GOARCH=amd64 go vet ./coordinator'
   step bash -c 'cd go && for c in coordinator executor gateway update watch; do CGO_ENABLED=0 go build -mod=readonly -o bin/fleet-$c ./$c || exit 1; done'
+  step node tests/trial/run.ts
+}
+go_test_checks() {
   local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall
   [ -n "$out" ] || out=$(mktemp -d)
   mkdir -p "$out" && out=$(cd "$out" && pwd) && rm -f "$out"/*.json "$out"/*.regex "$out"/*.list
@@ -75,7 +82,6 @@ go_checks() {
     echo "check: delete tests or convert full-app/PostgreSQL tests to pure logic; the budget is not raised to fit tests."
     exit 1
   fi
-  step node tests/trial/run.ts
 }
 app_checks() {
   step pnpm install --frozen-lockfile
@@ -88,8 +94,10 @@ app_checks() {
   fi
 }
 case ${1:-all} in
-  go) go_checks ;;
+  go) go_build_checks; go_test_checks ;;
+  go-build) go_build_checks ;;
+  go-test) go_test_checks ;;
   app) app_checks ;;
-  all) go_checks; app_checks ;;
-  *) echo "usage: scripts/check.sh [go|app]" >&2; exit 64 ;;
+  all) go_build_checks; go_test_checks; app_checks ;;
+  *) echo "usage: scripts/check.sh [go|go-build|go-test|app]" >&2; exit 64 ;;
 esac

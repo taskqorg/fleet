@@ -1,0 +1,65 @@
+# Go (./.github/actions/go) with the hosted modules cache and the job's own Go build cache (GOCACHE) restored. Each Go
+# job of ci.yml keys its build cache by its own name: the jobs compile different things (the binaries, the test
+# binaries), and a cache entry is immutable, so two jobs of one run cannot save under one key. The caller saves after a
+# successful push to main, with the outputs below.
+name: Go with caches
+description: Go toolchain, the modules cache and a named Go build cache, restored
+inputs:
+  name:
+    description: The build cache name (the job that saves it)
+    required: true
+outputs:
+  modules-outcome:
+    value: ${{ steps.modules.outcome }}
+  modules-hit:
+    value: ${{ steps.modules.outputs.cache-hit }}
+  modules-key:
+    value: ${{ steps.modules.outputs.cache-primary-key }}
+  build-outcome:
+    value: ${{ steps.build.outcome }}
+  build-matched:
+    value: ${{ steps.build.outputs.cache-matched-key }}
+  build-key:
+    value: ${{ steps.build.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/go
+      id: go
+    - uses: actions/cache/restore@v4
+      id: modules
+      continue-on-error: true
+      # A composite step has no timeout-minutes: the download segment timeout bounds a stalled restore instead.
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: 3
+      with:
+        path: ~/go/pkg/mod/cache/download
+        key: go-modules-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go/go.mod', 'go/go.sum') }}
+    # A failed extraction can leave partial files even when the action reports a miss.
+    - name: Clear Go modules on a miss
+      if: steps.modules.outcome == 'success' && steps.modules.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: go
+      run: go clean -modcache
+    - name: Isolate Go from a failed cache restore
+      if: steps.modules.outcome == 'failure'
+      shell: bash
+      run: echo "GOMODCACHE=$RUNNER_TEMP/go-mod-fallback" >> "$GITHUB_ENV"
+    # The key ends in the run id; a restore takes the newest entry of this name, then of any name, for the same go.sum
+    # and Go version, else of the same Go version. Go checks each entry it reads; a stale entry only costs a rebuild.
+    - uses: actions/cache/restore@v4
+      id: build
+      continue-on-error: true
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: 3
+      with:
+        path: ~/.cache/go-build
+        key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go/go.sum') }}-${{ inputs.name }}-${{ github.run_id }}
+        restore-keys: |
+          go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go/go.sum') }}-${{ inputs.name }}-
+          go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go/go.sum') }}-
+          go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+    - name: Isolate Go from a failed build cache restore
+      if: steps.build.outcome == 'failure'
+      shell: bash
+      run: echo "GOCACHE=$RUNNER_TEMP/go-build-fallback" >> "$GITHUB_ENV"

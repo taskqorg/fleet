@@ -427,8 +427,8 @@ func (p *publisher) runCI(w http.ResponseWriter, r *http.Request, op Operation) 
 	default:
 		target := *op.CI
 		result.Observation, _ = RecoverGitHubCI(ctx, target, t.value, p.installation.do, func(name string) string {
-			// Emit only Fleet's configured required job names from this App path.
-			if name == "go" || name == "app" {
+			// Emit only Fleet's configured required job names from this App path: go, app and the jobs behind go.
+			if name == "go" || name == "app" || name == "go-build" || name == "go-test" || name == "ui-stability" {
 				return name
 			}
 			return ""

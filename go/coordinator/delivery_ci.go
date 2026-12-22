@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -138,9 +139,11 @@ func deliveryCIObservation(pr ghPull, ready, now time.Time, run ghRun, jobs []de
 	if run.HeadSHA != pr.Head.SHA {
 		return nil
 	}
+	// With every part green, a failed go failed on its own (its tested-tree check) and is the job to report.
+	split := ciSplitGoRun(jobs) && !ciGoPartsPassed(pr.Head.SHA, run, jobs)
 	for _, job := range jobs {
 		// Fleet's ruleset requires the go and app CI jobs. Other jobs are advisory.
-		if !matchesCompletedRequiredCIJob(pr.Head.SHA, run, job) || !failedRequiredCI(job.Conclusion) {
+		if !matchesCompletedRequiredCIJob(pr.Head.SHA, run, job, split) || !failedRequiredCI(job.Conclusion) {
 			continue
 		}
 		name := job.Name
@@ -157,8 +160,90 @@ func deliveryCIObservation(pr ghPull, ready, now time.Time, run ghRun, jobs []de
 	return nil
 }
 
-func matchesCompletedRequiredCIJob(head string, run ghRun, job deliveryCIJob) bool {
-	return (job.Name == "go" || job.Name == "app") && job.ID > 0 && job.HeadSHA == head &&
+// ciGoParts: the jobs behind the required go check (ci.yml). There go only needs them and fails unless each succeeded,
+// so its own log names no failing test and a cancelled part makes it fail. In a run that has them they stand for go:
+// a failure points at the job with the log, and a cancelled part stays a cancelled run that is rerun.
+var ciGoParts = []string{"go-build", "go-test", "ui-stability"}
+
+func ciSplitGoRun(jobs []deliveryCIJob) bool {
+	return slices.ContainsFunc(jobs, func(j deliveryCIJob) bool { return slices.Contains(ciGoParts, j.Name) })
+}
+
+// ciGoPartsPassed: each part of go in this run attempt on head completed with success.
+func ciGoPartsPassed(head string, run ghRun, jobs []deliveryCIJob) bool {
+	for _, part := range ciGoParts {
+		if !slices.ContainsFunc(jobs, func(j deliveryCIJob) bool {
+			return j.Name == part && matchesCompletedRequiredCIJob(head, run, j, true) && j.Conclusion == "success"
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// ciGoPartCheck: for a failed go check, the check of the part that made it fail (a failed part first, else a cancelled
+// one), so the excerpt, the link and the annotations come from that job and a cancelled part reads as cancelled.
+func ciGoPartCheck(runs []deliveryGitHubCheck, head string, gate deliveryGitHubCheck) deliveryGitHubCheck {
+	if gate.Status != "completed" || !failedRequiredCI(gate.Conclusion) {
+		return gate
+	}
+	var failed, cancelled deliveryGitHubCheck
+	for _, part := range ciGoParts {
+		var latest deliveryGitHubCheck
+		for _, check := range runs {
+			if check.Head == head && check.Name == part && check.App.ID == gate.App.ID && check.ID > latest.ID {
+				latest = check
+			}
+		}
+		switch {
+		case latest.Status != "completed":
+		case failedRequiredCI(latest.Conclusion) && failed.ID == 0:
+			failed = latest
+		case latest.Conclusion == "cancelled" && cancelled.ID == 0:
+			cancelled = latest
+		}
+	}
+	if failed.ID > 0 {
+		return failed
+	}
+	if cancelled.ID > 0 {
+		return cancelled
+	}
+	return gate
+}
+
+// rollupRequiredCIFailed: a failed go or app in a status rollup; with the parts of go present, the parts stand for go.
+func rollupRequiredCIFailed(rollup []struct{ Status, Conclusion, State, Name string }) bool {
+	split := slices.ContainsFunc(rollup, func(c struct{ Status, Conclusion, State, Name string }) bool {
+		return slices.Contains(ciGoParts, c.Name)
+	})
+	gateFailed, partsPassed := false, true
+	for _, check := range rollup {
+		state := firstString(check.Conclusion, check.State, check.Status)
+		stage, _ := observedPublishingCheck(state)
+		if requiredCIJobName(check.Name, split) && stage == contract.ThreadDeliveryStageChecksFailed {
+			return true
+		}
+		if check.Name == "go" && stage == contract.ThreadDeliveryStageChecksFailed {
+			gateFailed = true
+		}
+		if slices.Contains(ciGoParts, check.Name) && !strings.EqualFold(state, "success") {
+			partsPassed = false
+		}
+	}
+	// go failed on its own (its tree check) while every part passed.
+	return gateFailed && partsPassed
+}
+
+func requiredCIJobName(name string, split bool) bool {
+	if split {
+		return name == "app" || slices.Contains(ciGoParts, name)
+	}
+	return name == "go" || name == "app"
+}
+
+func matchesCompletedRequiredCIJob(head string, run ghRun, job deliveryCIJob, split bool) bool {
+	return requiredCIJobName(job.Name, split) && job.ID > 0 && job.HeadSHA == head &&
 		job.RunID == run.ID && (job.RunAttempt == 0 || job.RunAttempt == run.Attempt) && job.Status == "completed"
 }
 

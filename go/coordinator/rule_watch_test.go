@@ -9,7 +9,7 @@ import (
 func TestRuleWatchChanges(t *testing.T) {
 	const list = "# head\na_test.go\nb_test.go\n"
 	const rule = "package main\n\nimport \"testing\"\n\nfunc TestDesignRules(t *testing.T) { designCheckPGTestFiles(t) }\n\n// words\nfunc designCheckPGTestFiles(t *testing.T) { t.Error(1) }\n\nvar designOther = 1\n"
-	const ci = "on: push\njobs:\n  reuse:\n    x: 1\n  # Runs the tests.\n  go:\n    steps:\n      - run: scripts/check.sh go\n  # The app.\n  app:\n    y: 1\n"
+	const ci = "on: push\njobs:\n  reuse:\n    x: 1\n  # Runs the tests.\n  go:\n    needs: [go-test]\n  go-test:\n    steps:\n      - run: scripts/check.sh go-test\n  # The app.\n  app:\n    y: 1\n"
 	for name, c := range map[string]struct {
 		path, before, after string
 		want                []string // the start of each change
@@ -29,7 +29,10 @@ func TestRuleWatchChanges(t *testing.T) {
 		"other rule row":      {ruleWatchRules, "| S11 | a |\n| S12 | b |\n", "| S11 | d |\n| S12 | b |\n", nil},
 		"app job":             {ruleWatchCI, ci, strings.Replace(ci, "y: 1", "y: 2", 1), nil},
 		"go job comments":     {ruleWatchCI, ci, strings.Replace(ci, "    steps:", "    # note\n\n    steps:", 1), nil},
-		"go job":              {ruleWatchCI, ci, strings.Replace(ci, "check.sh go", "check.sh app", 1), []string{"changes the go job"}},
+		"go job":              {ruleWatchCI, ci, strings.Replace(ci, "needs: [go-test]", "needs: []", 1), []string{"changes the go job"}},
+		"go-test job":         {ruleWatchCI, ci, strings.Replace(ci, "check.sh go-test", "check.sh app", 1), []string{"changes the go job"}},
+		"go-test job renamed": {ruleWatchCI, ci, strings.Replace(ci, "  go-test:", "  go-tests:", 1), []string{"changes the go job"}},
+		"go-test job removed": {ruleWatchCI, ci, strings.Replace(ci, "  go-test:\n    steps:\n      - run: scripts/check.sh go-test\n", "", 1), []string{"changes the go job"}},
 		"go job removed":      {ruleWatchCI, ci, strings.Replace(ci, "  go:", "  went:", 1), []string{"changes the go job"}},
 		"CODEOWNERS":          {ruleWatchOwners[0], "true", "changed", []string{"changes CODEOWNERS"}},
 	} {

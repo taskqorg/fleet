@@ -5,7 +5,7 @@ name: Go toolchain
 description: setup-go with a cached toolchain
 outputs:
   go-version:
-    description: The Go version of go/go.mod (keys the go job's build cache)
+    description: The Go version of go/go.mod (keys the Go build caches of go-cached)
     value: ${{ steps.version.outputs.go }}
 runs:
   using: composite
