@@ -3110,6 +3110,17 @@ func problemTaskNoOpenLink(q *Request, id string) (bool, error) {
 
 var errTaskPrerequisiteNotFound = fail(404, "Prerequisite task not found")
 
+// taskTextMaxLength is the task_update limit of each text field, in Unicode code points.
+const taskTextMaxLength = 4000
+
+// taskTextLimit refuses (400) a task_update text field longer than taskTextMaxLength code points.
+func taskTextLimit(name, v string) error {
+	if length := utf8.RuneCountInString(v); length > taskTextMaxLength {
+		return fail(400, fmt.Sprintf("%s has %d Unicode code points (maximum %d)", name, length, taskTextMaxLength))
+	}
+	return nil
+}
+
 // addTaskDependency reports whether it changed anything (false: the blocks link already existed).
 func addTaskDependency(q *Request, params db.TaskDependencyAddParams) (bool, error) {
 	n, err := q.db().TaskDependencyAdd(q.ctx(), params)
@@ -3963,7 +3974,6 @@ func init() {
 			}
 			set.SetRepository, set.RepositoryID = true, repo
 		}
-		const maxTextLength = 4000
 		for _, f := range []struct {
 			name string
 			v    *string
@@ -3978,8 +3988,8 @@ func init() {
 				if v, err = priorityClass(v); err != nil {
 					return none, err
 				}
-			} else if length := utf8.RuneCountInString(v); length > maxTextLength {
-				return none, fail(400, fmt.Sprintf("%s has %d Unicode code points (maximum %d)", f.name, length, maxTextLength))
+			} else if err := taskTextLimit(f.name, v); err != nil {
+				return none, err
 			}
 			*f.to = &v
 		}
