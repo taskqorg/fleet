@@ -162,17 +162,17 @@ CREATE TABLE IF NOT EXISTS schema_file(
  applied_at timestamptz NOT NULL DEFAULT now()
 );
 -- The old rows a migration saved (migrations/README.md, "Existing data"). They can hold anything their tables hold, so
--- only the owner role reads them: no grant to the application role, and no policy that would admit one.
-CREATE TABLE IF NOT EXISTS public.migration_saved_row(
+-- they are in a schema of their own that only the owner role may use: no default privilege and no read grant on the
+-- tables of public reaches them.
+CREATE SCHEMA IF NOT EXISTS fleet_saved;
+CREATE TABLE IF NOT EXISTS fleet_saved.migration_row(
  migration text NOT NULL,
  table_name text NOT NULL,
  row_key jsonb NOT NULL,
  old_row jsonb NOT NULL,
  saved_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY (migration, table_name, row_key)
-);
-ALTER TABLE public.migration_saved_row ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.migration_saved_row FROM PUBLIC, fleet_app;`
+);`
 
 const (
 	migrationConnectTimeout = 5 * time.Second

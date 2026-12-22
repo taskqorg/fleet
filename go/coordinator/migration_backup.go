@@ -71,6 +71,8 @@ func nameSet(names string) map[string]bool {
 // only its own row, appends, or recomputes a value derived from rows that stay. A new trigger function, or a reviewed
 // one whose text changed, is unknown until someone reads it and records the digest the check prints.
 //
+// touch_updated_at replaces the old updated_at of the row it stamps, and lifecycle queries read that value: rewritesOwnRow.
+//
 // Not harmless, so left out:
 //   - fleet_entity_code: a changed project_id or code rewrites entity_code.
 //   - resource_align_totals_owner: a changed execution.project_id rewrites execution_totals.
@@ -112,6 +114,13 @@ var reviewedTriggers = map[string]string{
 	"task_site_release_retain":         "6001276a795fce15", // adds a task_site_release row
 	"touch_updated_at":                 "4a934b46a0d813ef", // own row: updated_at
 }
+
+// rewritesOwnRow: reviewed trigger functions that overwrite a value of the updated row itself. They lose nothing only when
+// the row is saved, also when the statement fills nothing but new columns.
+var rewritesOwnRow = nameSet("touch_updated_at")
+
+// savedSchema holds the saved rows (migrationLedgerDDL).
+const savedSchema = "fleet_saved"
 
 // sqlFunction is one definition of a function, from schema/functions.sql or from the migration itself.
 type sqlFunction struct {
@@ -317,17 +326,24 @@ func (m *migrationData) check(node *pg.Node) error {
 		return nil
 	}
 	if stmt := node.GetCreateFunctionStmt(); stmt != nil {
-		// Defining a function runs nothing. Its body replaces the one of schema/ from here on.
+		// Defining a function runs nothing. A call may reach this definition or an overload in schema/, so both count.
 		name, f := functionDefinition(stmt)
-		m.functions[name] = []sqlFunction{f}
+		m.savingObject(name)
+		if !slices.Contains(m.functions[name], f) {
+			m.functions[name] = append(slices.Clone(m.functions[name]), f)
+		}
 		return nil
 	}
 	// Row changes and calls count wherever they stand: in a CTE, a default, an index expression or a constraint.
+	reads := node.GetSelectStmt() != nil || node.GetInsertStmt() != nil || node.GetUpdateStmt() != nil
 	walk := protorange.Options{Stable: true}
 	if err := walk.Range(node.ProtoReflect(), func(path protopath.Values) error {
 		if message, ok := path.Index(-1).Value.Interface().(protoreflect.Message); ok {
-			if node, ok := message.Interface().(*pg.Node); ok {
-				m.checkNode(node)
+			switch message := message.Interface().(type) {
+			case *pg.Node:
+				m.checkNode(message)
+			case *pg.RangeVar:
+				m.checkRelation(message, reads)
 			}
 		}
 		return nil
@@ -359,6 +375,26 @@ func saveCall(stmt *pg.SelectStmt) (function, table string) {
 	return name, table
 }
 
+// checkRelation: the check follows tables by their name in public. A temporary table or another schema could give the same
+// name to a second table, and the saved rows are only read.
+func (m *migrationData) checkRelation(relation *pg.RangeVar, reads bool) {
+	switch schema := relation.Schemaname; {
+	case relation.Relpersistence == "t":
+		m.find("uses the temporary table %s, which the check cannot tell from a table of public", relation.Relname)
+	case schema == "" || schema == "public" || schema == "pg_catalog" || schema == "information_schema":
+	case schema == savedSchema && reads:
+	default:
+		m.find("uses %s.%s, which the check does not follow", schema, relation.Relname)
+	}
+}
+
+// savingObject refuses to touch what saves the rows: the migration_save* functions and triggers.
+func (m *migrationData) savingObject(name string) {
+	if strings.HasPrefix(name, "migration_save") {
+		m.find("changes %s, which saves the rows of a migration", name)
+	}
+}
+
 func (m *migrationData) checkNode(node *pg.Node) {
 	switch n := node.Node.(type) {
 	case *pg.Node_FuncCall:
@@ -382,18 +418,18 @@ func (m *migrationData) checkNode(node *pg.Node) {
 		if !own && !m.savedRows[table] {
 			m.find("deletes rows of %s without saving them: put SELECT %s('%s'); before it", table, saveChangesFunction, table)
 		}
-		m.fires(table, triggerDelete, nil)
+		m.fires(table, true, triggerDelete, nil)
 		if !own {
 			// The delete can cascade through foreign keys (ON DELETE CASCADE or SET NULL), so the triggers of every table
 			// count. No such key sets a column that an UPDATE OF trigger outside reviewedTriggers watches.
 			for _, other := range sortedNames(tablesOf(m.triggers)) {
-				m.fires(other, triggerDelete, nil)
-				m.fires(other, triggerUpdate, nil)
+				m.fires(other, true, triggerDelete, nil)
+				m.fires(other, true, triggerUpdate, nil)
 			}
 		}
 	case *pg.Node_InsertStmt:
 		table, _ := m.rows(n.InsertStmt.Relation)
-		m.fires(table, triggerInsert, nil)
+		m.fires(table, true, triggerInsert, nil)
 		if conflict := n.InsertStmt.OnConflictClause; conflict.GetAction() == pg.OnConflictAction_ONCONFLICT_UPDATE {
 			m.update(n.InsertStmt.Relation, conflict.TargetList)
 		}
@@ -425,7 +461,7 @@ func (m *migrationData) update(relation *pg.RangeVar, targets []*pg.Node) {
 	if len(overwritten) > 0 {
 		m.find("overwrites %s (%s) without saving the old rows: put SELECT %s('%s'); before it", table, strings.Join(sortedNames(overwritten), ", "), saveChangesFunction, table)
 	}
-	m.fires(table, triggerUpdate, columns)
+	m.fires(table, own || m.savedRows[table], triggerUpdate, columns)
 }
 
 func tablesOf(triggers map[string][]sqlTrigger) map[string]bool {
@@ -436,8 +472,9 @@ func tablesOf(triggers map[string][]sqlTrigger) map[string]bool {
 	return out
 }
 
-// fires checks the triggers a row change runs. A table created here has only the triggers this migration gave it.
-func (m *migrationData) fires(table string, event int32, columns map[string]bool) {
+// fires checks the triggers a row change runs; kept: the old row is saved, or there was none. A table created here has only
+// the triggers this migration gave it.
+func (m *migrationData) fires(table string, kept bool, event int32, columns map[string]bool) {
 	for _, trigger := range m.triggers[table] {
 		if trigger.events&event == 0 {
 			continue
@@ -453,6 +490,8 @@ func (m *migrationData) fires(table string, event int32, columns map[string]bool
 		}
 		if reviewed, digest := reviewedTriggers[trigger.function], m.digest(trigger.function); reviewed != digest {
 			m.find("fires trigger function %s of %s, which is not reviewed: read what it writes, then record it in reviewedTriggers (migration_backup.go) with digest %s, or declare a full copy", trigger.function, table, digest)
+		} else if !kept && rewritesOwnRow[trigger.function] {
+			m.find("fires %s, which overwrites a value of the changed row of %s: put SELECT %s('%s'); before it", trigger.function, table, saveChangesFunction, table)
 		}
 	}
 }
@@ -460,7 +499,7 @@ func (m *migrationData) fires(table string, event int32, columns map[string]bool
 func (m *migrationData) checkStatement(node *pg.Node) {
 	switch n := node.Node.(type) {
 	case *pg.Node_SelectStmt, *pg.Node_InsertStmt, *pg.Node_UpdateStmt, *pg.Node_DeleteStmt, *pg.Node_MergeStmt,
-		*pg.Node_IndexStmt, *pg.Node_ViewStmt, *pg.Node_CommentStmt, *pg.Node_GrantStmt, *pg.Node_CreateEnumStmt, *pg.Node_AlterEnumStmt,
+		*pg.Node_IndexStmt, *pg.Node_ViewStmt, *pg.Node_CommentStmt, *pg.Node_CreateEnumStmt, *pg.Node_AlterEnumStmt,
 		*pg.Node_CreateSeqStmt, *pg.Node_CreatePolicyStmt, *pg.Node_AlterPolicyStmt, *pg.Node_CreateStatsStmt, *pg.Node_LockStmt:
 	case *pg.Node_CreateStmt:
 		table := n.CreateStmt.Relation.GetRelname()
@@ -468,8 +507,17 @@ func (m *migrationData) checkStatement(node *pg.Node) {
 			m.created[table] = true
 			delete(m.triggers, table)
 		}
+	case *pg.Node_GrantStmt:
+		switch n.GrantStmt.Objtype {
+		case pg.ObjectType_OBJECT_TABLE, pg.ObjectType_OBJECT_SEQUENCE, pg.ObjectType_OBJECT_FUNCTION:
+			if n.GrantStmt.Targtype == pg.GrantTargetType_ACL_TARGET_OBJECT {
+				return
+			}
+		}
+		m.find("grants more than named tables, sequences or functions")
 	case *pg.Node_CreateTrigStmt:
 		table, trigger := triggerDefinition(n.CreateTrigStmt)
+		m.savingObject(n.CreateTrigStmt.Trigname)
 		m.triggers[table] = append(m.triggers[table], trigger)
 	case *pg.Node_RenameStmt:
 		switch n.RenameStmt.RenameType {
@@ -501,9 +549,20 @@ func (m *migrationData) drop(stmt *pg.DropStmt) {
 	cascade := stmt.Behavior == pg.DropBehavior_DROP_CASCADE
 	for _, object := range stmt.Objects {
 		names := object.GetList().GetItems()
+		if call := object.GetObjectWithArgs(); call != nil {
+			names = call.Objname
+		}
+		m.savingObject(lastName(names))
 		switch stmt.RemoveType {
 		case pg.ObjectType_OBJECT_TABLE:
-			m.losesTable(lastName(names), "drops "+lastName(names))
+			table := lastName(names)
+			if len(names) > 1 && names[0].GetString_().GetSval() != "public" {
+				m.find("drops a table outside public")
+			}
+			m.losesTable(table, "drops "+table)
+			delete(m.created, table)
+			delete(m.savedRows, table)
+			delete(m.savedTable, table)
 		case pg.ObjectType_OBJECT_INDEX, pg.ObjectType_OBJECT_VIEW, pg.ObjectType_OBJECT_POLICY:
 		case pg.ObjectType_OBJECT_TRIGGER:
 			// schema/ no longer lists the trigger, so its effect on an earlier statement went unchecked.
@@ -532,9 +591,14 @@ func (m *migrationData) alter(stmt *pg.AlterTableStmt) {
 	for _, node := range stmt.Cmds {
 		cmd := node.GetAlterTableCmd()
 		if !m.created[table] {
-			// A new foreign key can carry a later change of a table created here to rows that were there before.
-			for _, constraint := range append(cmd.GetDef().GetColumnDef().GetConstraints(), cmd.GetDef()) {
-				delete(m.created, constraint.GetConstraint().GetPktable().GetRelname())
+			// A new foreign key with an action carries a later change on to rows that were there before: of a table created
+			// here, however long the chain, or of a table saved before the key existed.
+			for _, node := range append(cmd.GetDef().GetColumnDef().GetConstraints(), cmd.GetDef()) {
+				key := node.GetConstraint()
+				if key.GetPktable() != nil && (strings.ContainsAny(key.FkDelAction, "cnd") || strings.ContainsAny(key.FkUpdAction, "cnd")) {
+					clear(m.created)
+					clear(m.savedRows)
+				}
 			}
 		}
 		switch cmd.GetSubtype() {

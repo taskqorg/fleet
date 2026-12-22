@@ -1077,13 +1077,6 @@ CREATE TABLE message (
   "updated_at" timestamp with time zone NOT NULL,
   "tombstoned_at" timestamp with time zone
 );
-CREATE TABLE migration_saved_row (
-  "migration" text NOT NULL,
-  "table_name" text NOT NULL,
-  "row_key" jsonb NOT NULL,
-  "old_row" jsonb NOT NULL,
-  "saved_at" timestamp with time zone NOT NULL
-);
 CREATE TABLE oauth_auth_code (
   "code_sha256" text NOT NULL,
   "client_id" text NOT NULL,

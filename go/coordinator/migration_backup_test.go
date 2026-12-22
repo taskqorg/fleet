@@ -42,7 +42,7 @@ func TestMigrationBackupReuseSafety(t *testing.T) {
 		{"SELECT migration_save_changes('problem') WHERE false; UPDATE problem SET phase = 'open' WHERE cause = 'x';", false},
 		{"SELECT migration_save_table('problem'); DELETE FROM problem WHERE cause = 'x';", false},
 		{"SELECT migration_save_changes('activity'); WITH gone AS (DELETE FROM activity WHERE kind = 'x' RETURNING id) SELECT count(*) FROM gone;", true},
-		{"SELECT migration_save_changes('problem'); UPDATE problem t SET phase_at = o.phase_at FROM migration_saved_row s, jsonb_populate_record(NULL::problem, s.old_row) o WHERE s.table_name = 'problem' AND t.id = o.id;", true},
+		{"SELECT migration_save_changes('problem'); UPDATE problem t SET phase_at = o.phase_at FROM fleet_saved.migration_row s, jsonb_populate_record(NULL::problem, s.old_row) o WHERE s.table_name = 'problem' AND t.id = o.id;", true},
 		{"INSERT INTO system_setting (key, value) VALUES ('x', '1') ON CONFLICT (key) DO UPDATE SET value = '1';", false},
 		{"INSERT INTO system_setting (key, value) VALUES ('x', '1') ON CONFLICT DO NOTHING;", true},
 		{"SELECT migration_save_table('bot'); ALTER TABLE bot DROP COLUMN paused;", true},
@@ -54,6 +54,22 @@ func TestMigrationBackupReuseSafety(t *testing.T) {
 		{"CREATE TRIGGER t AFTER UPDATE ON problem FOR EACH ROW EXECUTE FUNCTION not_read_yet(); SELECT migration_save_changes('problem'); UPDATE problem SET phase = 'open' WHERE cause = 'x';", false},
 		{"ALTER TABLE problem DISABLE TRIGGER USER;", false},
 		{"SET LOCAL session_replication_role = replica;", false},
+		// updated_at of the filled rows is existing data too.
+		{"ALTER TABLE task ADD COLUMN n int; UPDATE task SET n = 1 WHERE true;", false},
+		{"SELECT migration_save_changes('task'); ALTER TABLE task ADD COLUMN n int; UPDATE task SET n = 1 WHERE true;", true},
+		// A foreign key added after the save, or through a chain of new tables, reaches rows nothing saved.
+		{"SELECT migration_save_changes('bot'); ALTER TABLE problem ADD CONSTRAINT f FOREIGN KEY (owner) REFERENCES bot ON DELETE CASCADE; DELETE FROM bot WHERE true;", false},
+		{"ALTER TABLE problem ADD CONSTRAINT f FOREIGN KEY (owner) REFERENCES bot ON DELETE CASCADE; SELECT migration_save_changes('bot'); DELETE FROM bot WHERE true;", true},
+		{"CREATE TABLE a (id text PRIMARY KEY); CREATE TABLE b (id text PRIMARY KEY, a text REFERENCES a ON DELETE CASCADE); ALTER TABLE problem ADD COLUMN b text REFERENCES b ON DELETE CASCADE; DELETE FROM a WHERE true;", false},
+		{"CREATE TEMP TABLE problem (id text); DELETE FROM public.problem WHERE true;", false},
+		{"CREATE TABLE other.problem (id text); DELETE FROM problem WHERE true;", false},
+		{"CREATE TABLE a (id text); DROP TABLE a; DROP TABLE a;", false},
+		{"SELECT migration_save_changes('problem'); DROP TRIGGER migration_save_delete ON problem; DELETE FROM problem WHERE true;", false},
+		{"CREATE OR REPLACE FUNCTION migration_save_changes(source regclass) RETURNS void LANGUAGE sql AS 'SELECT 1'; SELECT migration_save_changes('problem'); DELETE FROM problem WHERE true;", false},
+		{"INSERT INTO fleet_saved.migration_row SELECT 'x', 'problem', '{}', '{}';", false},
+		{"GRANT SELECT ON fleet_saved.migration_row TO fleet_app;", false},
+		{"GRANT USAGE ON SCHEMA fleet_saved TO fleet_app;", false},
+		{"CREATE VIEW saved AS SELECT * FROM fleet_saved.migration_row;", false},
 		{"-- fleet: full-copy drops the largest table\nALTER TABLE task ADD COLUMN priority int;", false},
 	} {
 		if got := migrationReusesBackup(c.sql); got != c.safe {

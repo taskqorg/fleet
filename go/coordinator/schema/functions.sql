@@ -2067,7 +2067,7 @@ CREATE OR REPLACE FUNCTION public.migration_save_old_rows()
 AS $function$
 -- A row changed twice keeps its first copy: the value before the migration.
 BEGIN
- INSERT INTO public.migration_saved_row(migration, table_name, row_key, old_row)
+ INSERT INTO fleet_saved.migration_row(migration, table_name, row_key, old_row)
  SELECT current_setting('fleet.migration'), TG_TABLE_NAME, (SELECT jsonb_object_agg(k, s.j->k) FROM unnest(TG_ARGV) k), s.j
  FROM (SELECT to_jsonb(migration_old) AS j FROM old_rows migration_old) s
  ON CONFLICT DO NOTHING;
@@ -2080,11 +2080,21 @@ CREATE OR REPLACE FUNCTION public.migration_save_table(source regclass)
  LANGUAGE plpgsql
 AS $function$
 -- Saves every row of source now, for a statement that no row trigger sees: DROP TABLE, DROP COLUMN, a new column type.
+-- Forced row-level security would hide rows from the owner here, and some policies do not read fleet.project_ids.
+DECLARE forced boolean;
 BEGIN
- EXECUTE format('INSERT INTO public.migration_saved_row(migration, table_name, row_key, old_row)
+ SELECT relforcerowsecurity INTO forced FROM pg_class WHERE oid = source;
+ IF forced THEN
+  SET CONSTRAINTS ALL IMMEDIATE;
+  EXECUTE format('ALTER TABLE %s NO FORCE ROW LEVEL SECURITY', source);
+ END IF;
+ EXECUTE format('INSERT INTO fleet_saved.migration_row(migration, table_name, row_key, old_row)
   SELECT current_setting(''fleet.migration''), %L, (SELECT jsonb_object_agg(k, s.j->k) FROM unnest(ARRAY[%s]) k), s.j
   FROM (SELECT to_jsonb(migration_old) AS j FROM %s migration_old) s
   ON CONFLICT DO NOTHING', (SELECT relname FROM pg_class WHERE oid = source), migration_save_key(source), source);
+ IF forced THEN
+  EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', source);
+ END IF;
 END $function$;
 REVOKE ALL ON FUNCTION migration_save_table(source regclass) FROM PUBLIC;
 
@@ -2094,7 +2104,7 @@ CREATE OR REPLACE FUNCTION public.migration_saved_row_prune()
  SECURITY DEFINER
  SET search_path TO 'pg_catalog', 'public'
 AS $function$
- WITH gone AS (DELETE FROM public.migration_saved_row WHERE saved_at < now() - interval '7 days' RETURNING 1)
+ WITH gone AS (DELETE FROM fleet_saved.migration_row WHERE saved_at < now() - interval '7 days' RETURNING 1)
  SELECT count(*) FROM gone
 $function$;
 REVOKE ALL ON FUNCTION migration_saved_row_prune() FROM PUBLIC;

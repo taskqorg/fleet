@@ -418,9 +418,6 @@ CREATE POLICY live ON message AS RESTRICTIVE FOR SELECT TO public USING ((fleet_
 DROP POLICY IF EXISTS project_scope ON message;
 CREATE POLICY project_scope ON message FOR ALL TO public USING (fleet_visible(project_id));
 
--- migration_saved_row
-ALTER TABLE migration_saved_row ENABLE ROW LEVEL SECURITY;
-
 -- oauth_auth_code
 ALTER TABLE oauth_auth_code ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS person_scope ON oauth_auth_code;

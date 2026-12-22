@@ -18,8 +18,8 @@ A release with a migration makes no full copy of the database first. It relies o
 | The migration | What it needs |
 |---|---|
 | Adds tables, columns, indexes, constraints, views or rows | nothing |
-| Fills only columns it adds itself (without `IF NOT EXISTS`), or changes a table it creates | nothing |
-| `UPDATE`, `DELETE` or `ON CONFLICT DO UPDATE` on other data | `SELECT migration_save_changes('<table>');` before the first such statement |
+| Changes a table it creates, or fills only columns it adds itself (without `IF NOT EXISTS`) in a table without an `updated_at` trigger | nothing |
+| `UPDATE`, `DELETE` or `ON CONFLICT DO UPDATE` on other data. Filling a new column of `task`, `execution`, `question`, `artifact` or another table with a `touch_updated_at` trigger counts: it replaces `updated_at` | `SELECT migration_save_changes('<table>');` before the first such statement, and after any foreign key the migration adds |
 | `DROP TABLE`, `DROP COLUMN` or a new column type | `SELECT migration_save_table('<table>');` before it |
 | Cannot save its rows (a very large table, no primary key, a saving that takes over 20 seconds), or the check does not understand it | the line `-- fleet: full-copy <reason>` |
 
@@ -27,7 +27,7 @@ A release with a migration makes no full copy of the database first. It relies o
 - **`migration_save_table`** saves every row of the table at once.
 - **`-- fleet: full-copy <reason>`** makes the updater take a full dump before the migration ([self-update](../../../docs/designs/fleet-self-update.md#32-one-run)). The dump delays the release by several minutes.
 - **Functions and triggers.** The check does not guess. It accepts the PostgreSQL functions in `harmlessFunctions`, functions of `schema/` that are `IMMUTABLE` or `STABLE`, and triggers whose function is in `reviewedTriggers`. Each reviewed entry holds a digest of the text that was read, so a new or edited trigger function is unknown until someone reads it and records the new digest. A migration runs before `schema/*.sql` is applied: when one pull request edits a trigger function and changes rows of its table, the old text fires, so read both.
-- **Saved rows** are in `migration_saved_row`: `migration`, `table_name`, `row_key` (the primary key), `old_row` and `saved_at`. They can hold private data. The application role `fleet_app` has no access, and a new `*` read grant on Fleet's database must exclude the table. The coordinator removes rows after 7 days.
+- **Saved rows** are in `fleet_saved.migration_row`: `migration`, `table_name`, `row_key` (the primary key), `old_row` and `saved_at`. They can hold private data, so only the owner role may use that schema: `fleet_app` and the read grants on Fleet's database reach only `public`. The coordinator removes rows after 7 days.
 - **Older migrations** (named before `dataCheckFrom` in the lint test) are not checked.
 
 **Putting rows back** is a new migration. It restores only the columns that were wrong, so later writes to the others stay:
@@ -35,7 +35,7 @@ A release with a migration makes no full copy of the database first. It relies o
 ```sql
 SELECT migration_save_changes('problem');
 UPDATE problem t SET phase_at = o.phase_at
-FROM migration_saved_row s, jsonb_populate_record(NULL::problem, s.old_row) o
+FROM fleet_saved.migration_row s, jsonb_populate_record(NULL::problem, s.old_row) o
 WHERE s.migration = '20261214T0415Z_problem_quiet_watch' AND s.table_name = 'problem' AND t.id = o.id;
 ```
 
