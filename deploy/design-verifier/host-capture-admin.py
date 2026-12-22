@@ -21,6 +21,7 @@ from pathlib import Path
 import pwd
 import re
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -34,6 +35,7 @@ import uuid
 HERE = Path(__file__).resolve().parent
 RELEASE = HERE.parents[1]
 MEMORY_MAX = 2 << 30
+REPLY_MAX = 101 << 20  # above OUTPUT_MAX of the protocol
 GROUP = 'fleet-design-capture-client'
 SOCKET_UNIT, SERVICE_UNIT = 'fleet-design-host-capture.socket', 'fleet-design-host-capture.service'
 VM_SOCKET, VM_SERVICE = 'fleet-design-capture.socket', 'fleet-design-vm.service'
@@ -57,6 +59,8 @@ class Paths:
         self.dropin = self.units / 'fleet-design-vm.service.d/capture.conf'
         self.tmpfiles = at('etc/tmpfiles.d/fleet-design-host-capture.conf')
         self.backups = at('var/backups/fleet-design-capture')
+        self.pending = self.backups / 'pending'  # names the backup of an install that has not ended
+        self.repin_blocked = at('etc/fleet-render-vm/repin-blocked.json')
         self.vm_config = at('opt/fleet-render-vm/bin/capture.json')
         self.current = at('opt/fleet-design-verifier/current')
         self.repin_lock = at('run/fleet-design-repin.lock')
@@ -255,14 +259,16 @@ def backup(paths, files):
 
 
 def rollback(paths, folder=None):
+    if folder is None and paths.pending.exists():
+        folder = paths.backups / paths.pending.read_text().strip()
     folder = Path(folder) if folder else max((p for p in paths.backups.glob('*') if (p / 'state.json').is_file()), default=None)
     if folder is None:
         raise SystemExit('no backup to restore')
     state = json.loads((folder / 'state.json').read_text())
-    if state['units'][SOCKET_UNIT]['active'] and state['current'] != str(paths.current.resolve()):
-        raise SystemExit(f'this backup is a host capture of {state["current"]}: run its install.sh first, then rollback again')
     if busy(SERVICE_UNIT):
         raise SystemExit('a capture is running on the host service: retry when it ends')
+    for name in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):  # a restore runs to its end, also when the terminal goes away
+        signal.signal(name, signal.SIG_IGN)
     # The coordinator's pin goes first: from here on it signs for the restored path only.
     for name in sorted(state['files'], key=lambda name: name != str(paths.installation)):
         path, saved = Path(name), state['files'][name]
@@ -285,13 +291,20 @@ def rollback(paths, folder=None):
     for unit in (VM_SERVICE, SOCKET_UNIT, REPIN_TIMER):
         if units[unit]['active']:
             run('systemctl', 'start', unit)
+    paths.pending.unlink(missing_ok=True)
     print(f'restored {folder}; capture socket: {VM_SOCKET if units[VM_SOCKET]["active"] else SOCKET_UNIT if units[SOCKET_UNIT]["active"] else "none"}')
+    if units[SOCKET_UNIT]['active']:
+        pinned = json.loads(paths.launch.read_text())['releaseCommit']
+        if pinned != release_identity(paths.current.resolve())['commit']:
+            print(f'the restored pin names release commit {pinned}, not the installed one: every capture is refused until install.sh of that release runs')
 
 
 @contextlib.contextmanager
 def locked(path, wait, message):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, 'a') as file:
+    # flock needs only a readable descriptor, so nobody but root may open the file.
+    with open(os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), 'r+') as file:
+        os.fchmod(file.fileno(), 0o600)
         for left in range(wait, -1, -1):
             try:
                 fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -305,6 +318,8 @@ def locked(path, wait, message):
 
 def install(paths):
     refuse(problems(paths))
+    if paths.pending.exists():
+        raise SystemExit('refused: an earlier install did not end; run rollback first')
     producer = release_identity()
     if not is_qualified(paths, producer):
         raise SystemExit('refused: qualify has not passed for this release')
@@ -312,14 +327,17 @@ def install(paths):
         if busy(unit):
             raise SystemExit(f'refused: a capture is running in {unit}; retry when it ends')
     files = desired(paths)
-    folder = backup(paths, [*files, paths.dropin, paths.retired])
+    folder = backup(paths, [*files, paths.dropin, paths.retired, paths.repin_blocked])
     print(f'backup {folder}')
+    write(paths.pending, folder.name.encode())
     try:
         cutover(paths, files, producer)
     except BaseException as error:
-        print(f'install failed ({error}); restoring {folder}', file=sys.stderr)
+        with contextlib.suppress(OSError):  # the terminal may be gone
+            print(f'install failed ({error}); restoring {folder}', file=sys.stderr)
         rollback(paths, folder)
         raise
+    paths.pending.unlink()
     print('host capture installed; run verify')
 
 
@@ -338,6 +356,7 @@ def cutover(paths, files, producer):
             if path != paths.installation:
                 write(path, data)
         paths.dropin.unlink(missing_ok=True)
+        paths.repin_blocked.unlink(missing_ok=True)  # only a re-pin would clear this record and its Problem
         run('systemctl', 'daemon-reload')
         # The VM socket owns the same path. Its broker still holds the old listener, so an active broker restarts without it.
         if show(VM_SOCKET, 'LoadState') == 'loaded':
@@ -347,7 +366,7 @@ def cutover(paths, files, producer):
         run('systemctl', 'stop', SOCKET_UNIT, SERVICE_UNIT)
         run('systemctl', 'enable', SOCKET_UNIT)
         run('systemctl', 'start', SOCKET_UNIT)
-        verify(paths, client_account(), forged=False)
+        connects(client_account())
         write(paths.installation, files[paths.installation])
 
 
@@ -376,6 +395,8 @@ def exchange(path, wire, account, timeout=700):
             client.sendall(wire)
             while part := client.recv(1 << 20):
                 reply += part
+                if len(reply) > REPLY_MAX:
+                    raise SystemExit('FAIL: the capture reply is larger than the protocol allows')
         except (BrokenPipeError, ConnectionResetError):
             pass
         return bytes(reply)
@@ -414,23 +435,29 @@ def request_for(capture, commit, files):
             'baseSha256': digests[0], 'overlaySha256': digests[1], 'fixtureSha256': digests[2]}
 
 
-def verify(paths, account=None, forged=True):
-    account = account or client_account()
+def connects(account):
     path = Path('/run/fleet-design-capture/broker.sock')
     info = path.stat()
     if (info.st_uid, stat.S_IMODE(info.st_mode)) != (0, 0o660) or show(SOCKET_UNIT, 'ActiveState') != 'active':
         raise SystemExit('the capture socket is not the root-owned host socket')
-    if forged:
-        capture = load('vm-capture')
-        config = json.loads(paths.config.read_text())
-        files = (b'forged', b'{}\n', b'{}\n')
-        with tempfile.TemporaryDirectory(prefix='fleet-capture-verify.', dir='/run') as folder:
-            wire = Signer(capture, Path(folder)).wire(config, request_for(capture, config['producer']['commit'], files), files)
-            if exchange(path, wire, account, 30) != b'':
-                raise SystemExit('FAIL: the live service answered a forged permit')
-        print('forged permit refused by the live service')
-    else:
-        exchange(path, b'none', account, 30)
+    exchange(path, b'none', account, 30)
+    return path
+
+
+def verify(paths):
+    refuse(problems(paths))
+    # A service with a wrong pin refuses everything, a forged permit too, so the pin is compared first.
+    stale = [str(path) for path, data in desired(paths).items() if not path.exists() or path.read_bytes() != data]
+    if stale:
+        raise SystemExit('FAIL: not what this release installs, run qualify and install: ' + ', '.join(stale))
+    account = client_account()
+    path, capture, config = connects(account), load('vm-capture'), json.loads(paths.config.read_text())
+    files = (b'forged', b'{}\n', b'{}\n')
+    with tempfile.TemporaryDirectory(prefix='fleet-capture-verify.', dir='/run') as folder:
+        wire = Signer(capture, Path(folder)).wire(config, request_for(capture, config['producer']['commit'], files), files)
+        if exchange(path, wire, account, 30) != b'':
+            raise SystemExit('FAIL: the live service answered a forged permit')
+    print('installed pin is this release; forged permit refused by the live service')
     print(f'{SERVICE_UNIT}: {show(SERVICE_UNIT, "ActiveState")}, MemoryPeak {show(SERVICE_UNIT, "MemoryPeak")} of {show(SERVICE_UNIT, "MemoryMax")}')
 
 
@@ -498,6 +525,8 @@ def members(reply, capture):
     if len(archive) != archive_size:
         raise SystemExit('FAIL: the capture reply is truncated')
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        if any(not item.isreg() or item.issparse() for item in tar.getmembers()):
+            raise SystemExit('FAIL: the capture archive holds something else than plain files')
         return {item.name: hashlib.sha256(tar.extractfile(item).read()).hexdigest() for item in tar.getmembers()}
 
 
@@ -509,6 +538,7 @@ def probe():
 
 def qualify(paths):
     refuse(problems(paths))
+    paths.qualified.unlink(missing_ok=True)  # a failed run leaves no earlier pass
     capture, account, producer = load('vm-capture'), client_account(), release_identity()
     capture_host = load('vm-capture-host')
     print('probe ' + json.dumps(probe()))
@@ -598,6 +628,8 @@ def main(args):
         return commands[args[0]](paths)
     if os.getuid() != 0:
         raise SystemExit('run as root')
+    for name in (signal.SIGHUP, signal.SIGTERM):  # a lost terminal must reach the cleanup and the restore
+        signal.signal(name, lambda number, _frame: sys.exit(f'stopped by signal {number}'))
     with locked(paths.lock, 0, 'another host-capture-admin.py runs'):
         commands[args[0]](paths, *args[1:])
 

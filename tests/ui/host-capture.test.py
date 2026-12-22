@@ -398,16 +398,17 @@ class AdminTests(unittest.TestCase):
         def show(unit, prop):
             active, enabled = states.get(unit, ('inactive', ''))
             return {'ActiveState': active, 'UnitFileState': enabled}.get(prop, '')
-        with patch.object(admin, 'show', show), patch.object(admin, 'run', lambda *a, **k: self.calls.append(' '.join(a[1:])) or ''):
+        with patch.object(admin, 'show', show), patch.object(admin.signal, 'signal'), patch.object(admin, 'run', lambda *a, **k: self.calls.append(' '.join(a[1:])) or ''):
             files = {p.launch: b'new', p.installation: b'new', p.units / admin.SOCKET_UNIT: b'new'}
             folder = admin.backup(p, [*files, p.dropin, p.retired])
+            admin.write(p.pending, folder.name.encode())
             for path, data in files.items():
                 admin.write(path, data)
             p.dropin.unlink()
             admin.write(p.retired, b'x')
-            admin.rollback(p, folder)
+            admin.rollback(p)
         self.assertEqual(p.dropin.read_text(), 'vm drop-in')
-        self.assertFalse(any(path.exists() for path in (*files, p.retired)))
+        self.assertFalse(any(path.exists() for path in (*files, p.retired, p.pending)))
         self.assertNotIn(f'enable {admin.VM_SOCKET}', self.calls)
         order = [self.calls.index(c) for c in (f'stop {admin.SOCKET_UNIT} {admin.SERVICE_UNIT}', f'start {admin.VM_SOCKET}', f'start {admin.VM_SERVICE}')]
         self.assertEqual(order, sorted(order))

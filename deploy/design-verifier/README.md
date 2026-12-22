@@ -82,11 +82,13 @@ admin=/opt/fleet-design-verifier/current/deploy/design-verifier/host-capture-adm
 "$admin" check      # 2. dry run: preconditions, each file with its diff, each unit state; writes nothing
 "$admin" qualify    # 3. acceptance next to the live VM path; must end with "PASS: host capture qualified"
 "$admin" install    # 4. backup, then cutover; restores the backup by itself when a step fails
-"$admin" verify     # 5. live socket owner and mode, connection as the executor account, forged permit refused, MemoryPeak
+"$admin" verify     # 5. installed files equal this release, live socket, connection as the executor account, forged permit refused
 "$admin" rollback   # only to go back: restores the files and unit states saved by the last install
 ```
 
-Step 1 replaces the verifier release that the VM broker's pin names. The VM pin follows only with `repin.sh`, so read the coordinator's pin-drift Problem as expected between steps 1 and 4. To go back to the earlier verifier release, run `install.sh` of that release after `rollback`.
+A lost terminal or a stop signal ends in the same restore as a failed step. After a power loss or a kill during `install`, run `rollback`; `install` refuses until then. After more than one `install`, plain `rollback` restores the earlier host pin. To go back to the VM path, name the backup of the first install: `"$admin" rollback /var/backups/fleet-design-capture/<first>`. When the restored pin names another release, `rollback` says so; run `install.sh` of that release next.
+
+Step 1 replaces the verifier release that the VM broker's pin names. The VM pin follows only with `repin.sh`, so read the coordinator's pin-drift Problem as expected between steps 1 and 4.
 
 What each command does with root:
 - `qualify` creates a throwaway key pair, a configuration under `/run/fleet-capture-qualify.*`, two transient units in `/run/systemd/system` made from the release units (only the socket path, state directory and names differ) and the state directory `/var/lib/fleet-design-host-capture-qualify`. It removes all of them at the end and writes `/etc/fleet-design-capture/qualified.json`. It never reads the coordinator's signing key. The checks: the stock probe; two signed captures whose archive members are byte-identical (`handoff.json` is left out, because it names the execution); a replayed permit, a permit of another key, a permit for another request and a valid permit from another account, all refused; no Chromium process with `--no-sandbox` and every renderer under seccomp, in a namespace below the browser's and under the AppArmor profile; `MemoryPeak` at most 2 GiB with no OOM kill.
