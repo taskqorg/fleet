@@ -1848,10 +1848,21 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	}{ArtifactIds: ids, EarlierResult: t.EarlierResult, Delivery: delivery, FailedCheckExecutionID: t.FailedCheckExecutionID, FailedCheckSummary: t.FailedCheckSummary}
 	ask := questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
 		AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)}
-	if t.AutoAccept {
+	// A site check without browser-session proof waits for a person instead of an automatic acceptance.
+	proofMissing := false
+	if t.AutoAccept || askedBy == "fleet" {
+		row, err := taskLoad(q, t.ID)
+		if err != nil {
+			return "", err
+		}
+		if proofMissing, err = taskSiteProofMissing(q, row, selected.id); err != nil {
+			return "", err
+		}
+	}
+	if t.AutoAccept && !proofMissing {
 		return autoAcceptRequestedResult(q, t, ask, ids, open, "project automatic acceptance")
 	}
-	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman {
+	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman && !proofMissing {
 		row, err := taskLoad(q, t.ID)
 		if err != nil {
 			return "", err
@@ -2502,6 +2513,20 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 }
 
 func acceptTaskResult(q *Request, id, by string, artifacts []string, basis acceptanceBasis) error {
+	// Every automatic acceptance (the project's, the delivery observer's, the evidence-only fallback) shares this
+	// boundary: a task that needs a site check is accepted without a person only on browser-session proof.
+	if by == "fleet" || by == deliveryActor {
+		t, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		if missing, err := taskSiteProofMissing(q, t, basis.executionID); err != nil || missing {
+			if err == nil {
+				err = fail(409, awaitingSiteProof)
+			}
+			return err
+		}
+	}
 	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 		return err
 	}

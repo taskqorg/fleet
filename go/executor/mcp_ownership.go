@@ -30,6 +30,7 @@ import (
 
 type mcpOwner struct {
 	browser                *browserAuthority
+	onBrowserCall          func(path string) bool // the browser loaded path on the managed target (action browser-call); false: not recorded
 	browserTools           *browserToolTelemetry
 	db                     *sql.DB
 	local                  *workerMCPStore
@@ -69,6 +70,7 @@ type ownerRequest struct {
 	TargetSha256      string            `json:"targetSha256"`
 	Scene             string            `json:"scene"`
 	HTMLSHA           string            `json:"htmlSha256"`
+	Path              string            `json:"path"` // browser-call: the target page the browser loaded
 	Dependencies      map[string]string `json:"dependencies"`
 	OwnedDependencies []string          `json:"ownedDependencies"`
 }

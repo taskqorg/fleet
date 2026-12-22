@@ -439,7 +439,9 @@ func TestMinorUIFastTrack(t *testing.T) {
 	}
 	var project projectWriteResult
 	e.opInto(t, "project_create", doc{"requestId": "minor-ui-project", "id": "fleet", "content": doc{
-		"settings":     doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"}, "repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}},
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"}, "repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}},
+			"roles": doc{"worker": "coding-worker"}, "execution": doc{"tools": []string{"browser"}},
+			"agentSiteAccess": doc{"mode": "web", "targets": []doc{siteTestTarget()}}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented minor UI fixture."}},
 	}}, e.ownerHeaders(), &project)
 	var task contract.TaskDetail
@@ -546,7 +548,8 @@ func TestMinorUIFastTrack(t *testing.T) {
 	addRun(gapID, doc{"report": doc{"outcome": "failed", "liveCheck": gapKey, "liveCheckGap": "missing_fixture", "summary": "Synthetic fixture was unavailable"}})
 	exec(`INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
 		VALUES ($1,$2,'fleet',$3,now(),1)`, gapKey, task.Id, gapID)
-	gapProbe := func(want bool) {
+	// siteCheck: the task also asks for a page of the declared site target, and the run holds no browser-session proof.
+	gapProbe := func(want, siteCheck bool) {
 		t.Helper()
 		rollback := errors.New("roll back successful recovery probe")
 		err := write(func(q *Request) error {
@@ -555,6 +558,10 @@ func TestMinorUIFastTrack(t *testing.T) {
 				return err
 			}
 			current.CompletionRequirements = jsonBytes(doc{"visualImpact": "minor-ui"})
+			if siteCheck {
+				current.ExpectedOutcome = ptr("Open /admin/orders on site.example in the browser.")
+				current.CompletionRequirements = jsonBytes(doc{"visualImpact": "minor-ui", "requiredCapabilities": []string{"browser"}})
+			}
 			policy := deliveryPolicyForProject(q, deref(current.ProjectID))
 			policy.autoAccept = true
 			attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), gapKey)
@@ -568,15 +575,24 @@ func TestMinorUIFastTrack(t *testing.T) {
 			if completed != want {
 				t.Fatalf("delivery gap accepted %t, want %t", completed, want)
 			}
+			// A site check without proof only records the gap; the result waits for a person.
+			after, err := taskLoad(q, task.Id)
+			if err != nil {
+				return err
+			}
+			if accepted := after.AcceptedAt != nil; accepted != (want && !siteCheck) {
+				t.Fatalf("delivery gap accepted the result %t (site check %t)", accepted, siteCheck)
+			}
 			return rollback
 		})
 		if !errors.Is(err, rollback) {
 			t.Fatal(err)
 		}
 	}
-	gapProbe(false)
+	gapProbe(false, false)
 	recordPublication(head)
-	gapProbe(true)
+	gapProbe(true, false)
+	gapProbe(true, true) // the same gap without site proof is recorded and waits for a person
 
 	exec(`UPDATE task SET completion_requirements=completion_requirements || '{"liveCheck":"Verify the corrected label"}'::jsonb WHERE id=$1`, task.Id)
 

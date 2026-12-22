@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,8 +20,11 @@ type siteAccessHealth struct {
 	last      time.Time
 	busy      bool
 	proof     map[siteObservationKey]contract.BrowserTargetObservation
+	calls     map[siteCallKey][]string // pages each run's browser loaded, by target, kept until the run leaves
 	requested []contract.BrowserTargetRef
 }
+
+type siteCallKey struct{ execution, target string }
 
 type siteObservationKey struct {
 	project, target, execution string
@@ -58,7 +62,48 @@ func (e *executor) recordSiteProbe(project, execution string, reply contract.Bro
 		health.proof = map[siteObservationKey]contract.BrowserTargetObservation{}
 	}
 	if prior, ok := health.proof[key]; !ok || observation.StartedAt >= prior.StartedAt {
+		// A run's pages loaded before this probe was stored (or before a re-probe) stay its proof.
+		if reason == "verified" && execution != "" {
+			observation.VerifiedPaths = slices.Clone(health.calls[siteCallKey{execution, *reply.TargetId}])
+		}
 		health.proof[key] = observation
+	}
+}
+
+// maxVerifiedPaths bounds the pages one run reports per target.
+const maxVerifiedPaths = 64
+
+// validBrowserCallPath: a URL path as the browser reports it, absolute and bounded.
+func validBrowserCallPath(path string) bool {
+	return strings.HasPrefix(path, "/") && len(path) <= 512 && !strings.ContainsAny(path, "?#\x00\n\r")
+}
+
+// recordSiteCall: the run's browser loaded path on target, with a successful document response. The page is kept
+// for the run even when its launch probe is not stored yet; a verified observation of that run carries it. Acceptance
+// matches these paths against the pages the task requested, so the launch probe alone or an unrelated or failed
+// page proves nothing.
+func (e *executor) recordSiteCall(execution, target, path string) {
+	if execution == "" || !validBrowserCallPath(path) {
+		return
+	}
+	health := &e.siteHealth
+	health.mu.Lock()
+	defer health.mu.Unlock()
+	key := siteCallKey{execution, target}
+	if slices.Contains(health.calls[key], path) || len(health.calls[key]) >= maxVerifiedPaths {
+		return
+	}
+	if health.calls == nil {
+		health.calls = map[siteCallKey][]string{}
+	}
+	health.calls[key] = append(health.calls[key], path)
+	for k, proof := range health.proof {
+		if k.execution != execution || k.target != target || proof.ReasonCode != "verified" {
+			continue
+		}
+		// CheckedAt stays in the coordinator's clock; the coordinator keeps the report with more paths.
+		proof.VerifiedPaths = slices.Clone(health.calls[key])
+		health.proof[k] = proof
 	}
 }
 
@@ -130,6 +175,13 @@ func (e *executor) projectSiteStatus(active []string) []contract.BrowserTargetOb
 				}
 			}
 		})
+	}
+	if active != nil {
+		for key := range health.calls {
+			if !slices.Contains(active, key.execution) {
+				delete(health.calls, key)
+			}
+		}
 	}
 	if len(health.proof) == 0 {
 		return nil

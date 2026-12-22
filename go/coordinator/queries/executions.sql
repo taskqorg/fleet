@@ -691,3 +691,25 @@ SELECT EXISTS (
         AND other.project_id=q.project_id AND other.field='run-budget-single-run'
         AND other.value->>'questionId'=q.id)=1
 )::boolean;
+
+-- name: ExecutionSiteProofRetain :exec
+-- Keeps a run's verified browser-session observation on the run (data.siteProof by target). Same grant generation:
+-- the union of the retained and reported pages (first seen first, at most 64); a new generation replaces them. Only
+-- the host running the execution writes it, and a report that adds no page (or meets a full list) writes nothing.
+UPDATE execution SET data = jsonb_set(coalesce(data, '{}'), '{siteProof}',
+  coalesce(data->'siteProof', '{}') || jsonb_build_object(sqlc.arg(target_id)::text,
+    sqlc.arg(observation)::jsonb || jsonb_build_object('verifiedPaths',
+      CASE WHEN (data->'siteProof'->(sqlc.arg(target_id)::text)->>'generation') = sqlc.arg(generation)::text THEN
+        (SELECT coalesce(jsonb_agg(p ORDER BY first), '[]') FROM (SELECT p, min(o) AS first FROM (
+          SELECT a.p, a.o FROM jsonb_array_elements_text(data->'siteProof'->(sqlc.arg(target_id)::text)->'verifiedPaths') WITH ORDINALITY AS a(p, o)
+          UNION ALL SELECT b.p, 1000 + b.o FROM jsonb_array_elements_text(sqlc.arg(observation)::jsonb->'verifiedPaths') WITH ORDINALITY AS b(p, o)
+        ) all_paths GROUP BY p ORDER BY first LIMIT 64) kept)
+      ELSE sqlc.arg(observation)::jsonb->'verifiedPaths' END)))
+WHERE id = sqlc.arg(execution_id) AND project_id = sqlc.arg(project_id) AND host_id = sqlc.arg(host_id)
+  AND ((data->'siteProof'->(sqlc.arg(target_id)::text)->>'generation') IS DISTINCT FROM sqlc.arg(generation)::text OR (
+    NOT ((data->'siteProof'->(sqlc.arg(target_id)::text)->'verifiedPaths') @> (sqlc.arg(observation)::jsonb->'verifiedPaths'))
+    AND coalesce(jsonb_array_length(data->'siteProof'->(sqlc.arg(target_id)::text)->'verifiedPaths'), 0) < 64));
+
+-- name: ExecutionSiteProof :one
+-- The browser-session observations ExecutionSiteProofRetain kept on the run, by target.
+SELECT coalesce(data->'siteProof', '{}')::jsonb AS site_proof FROM execution WHERE id = sqlc.arg(execution_id);

@@ -738,13 +738,14 @@ func (v *BrowserSecretHeader) Validate() error {
 }
 
 type BrowserTargetObservation struct {
-	CheckedAt   int64   `json:"checkedAt"`
-	ExecutionId *string `json:"executionId,omitempty"`
-	Generation  string  `json:"generation"`
-	ProjectId   string  `json:"projectId"`
-	ReasonCode  string  `json:"reasonCode"`
-	StartedAt   int64   `json:"startedAt"`
-	TargetId    string  `json:"targetId"`
+	CheckedAt     int64    `json:"checkedAt"`
+	ExecutionId   *string  `json:"executionId,omitempty"`
+	Generation    string   `json:"generation"`
+	ProjectId     string   `json:"projectId"`
+	ReasonCode    string   `json:"reasonCode"`
+	StartedAt     int64    `json:"startedAt"`
+	TargetId      string   `json:"targetId"`
+	VerifiedPaths []string `json:"verifiedPaths,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

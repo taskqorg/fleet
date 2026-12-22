@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"maps"
 	"slices"
 	"strings"
@@ -78,12 +79,36 @@ func sanitizeBrowserTargets(observations []contract.BrowserTargetObservation, ac
 			(active != nil && now-v.StartedAt >= contract.SiteAccessEvidenceAge.Milliseconds() && (v.ExecutionId == nil || !slices.Contains(active, *v.ExecutionId))) {
 			continue
 		}
+		v.VerifiedPaths = sanitizeVerifiedPaths(v)
 		switch v.ReasonCode {
 		case "verified", "runtime_unavailable", "auth_rejected", "identity_mismatch", "unexpected_status", "probe_failed":
 			out = append(out, v)
 		}
 	}
 	return out
+}
+
+// maxSiteProofPaths bounds the loaded pages one observation carries (the executor reports at most as many).
+const maxSiteProofPaths = 64
+
+// sanitizeVerifiedPaths: an observation's loaded pages without the malformed ones, at most maxSiteProofPaths. A
+// dropped page only removes proof (a task that requested it goes to a person); the rest of the observation stays.
+func sanitizeVerifiedPaths(v contract.BrowserTargetObservation) []string {
+	var kept []string
+	dropped := 0
+	for _, p := range v.VerifiedPaths {
+		if !strings.HasPrefix(p, "/") || len(p) > 512 || strings.ContainsAny(p, "?#\x00\n\r") ||
+			slices.Contains(kept, p) || len(kept) >= maxSiteProofPaths {
+			dropped++
+			continue
+		}
+		kept = append(kept, p)
+	}
+	if dropped != 0 {
+		log.Printf("site proof %s/%s run %s: dropped %d of %d loaded pages (malformed, repeated or over %d)",
+			v.ProjectId, v.TargetId, deref(v.ExecutionId), dropped, len(v.VerifiedPaths), maxSiteProofPaths)
+	}
+	return kept
 }
 
 // A host can have more than one poll in flight. Keep the newest check per target and run
@@ -107,8 +132,11 @@ func mergeBrowserTargets(prior, current []contract.BrowserTargetObservation, act
 	return out
 }
 
+// newerSiteProbe: a later probe or check; for the same check, the report listing more loaded pages (a run's
+// verified paths only grow on the host).
 func newerSiteProbe(a, b contract.BrowserTargetObservation) bool {
-	return a.StartedAt > b.StartedAt || (a.StartedAt == b.StartedAt && a.CheckedAt > b.CheckedAt)
+	return a.StartedAt > b.StartedAt || (a.StartedAt == b.StartedAt &&
+		(a.CheckedAt > b.CheckedAt || (a.CheckedAt == b.CheckedAt && len(a.VerifiedPaths) > len(b.VerifiedPaths))))
 }
 
 func newestSiteObservation(host projectSetupHost, pid, target, generation, executionID string, now int64) *contract.BrowserTargetObservation {

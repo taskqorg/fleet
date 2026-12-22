@@ -404,6 +404,36 @@ function ownerGeneration() {
     });
   });
 }
+const reportedPaths=new Map();
+// reportCall: tell the owner the run's browser loaded url, a page of the managed target, with a successful
+// document response. Acceptance matches these paths against the pages the task requested; the launch probe is
+// never one. Awaited, so a page counts before the tool answers; a concurrent call for the same path waits for the
+// same report, and a lost report is retried on the next load. A single-page app that answers 200 for an unknown
+// route still counts as loaded: the worker's evidence shows the page itself.
+async function reportCall(url) {
+  if(!cfg.checkGeneration||!process.env.FLEET_MCP_OWNER)return;
+  let path;
+  try { path=new URL(url).pathname; } catch { return; }
+  if(!path||path.length>512)return;
+  if(!reportedPaths.has(path)) {
+    if(reportedPaths.size>=64)return;
+    reportedPaths.set(path,new Promise(resolve=>{
+      let socket;
+      try { socket=net.createConnection(process.env.FLEET_MCP_OWNER); } catch { return resolve(false); }
+      let response='';
+      socket.setTimeout(timeout,()=>socket.destroy());
+      socket.on('connect',()=>socket.write(JSON.stringify({action:'browser-call',generation:process.env.FLEET_MCP_GENERATION,path})+'\n'));
+      socket.on('data',chunk=>{ response+=chunk; });
+      socket.on('error',()=>resolve(false));
+      socket.on('close',()=>{
+        try { resolve(JSON.parse(response).recorded===true); }
+        catch { resolve(false); }
+      });
+    }));
+  }
+  const report=reportedPaths.get(path);
+  if(!await report && reportedPaths.get(path)===report)reportedPaths.delete(path);
+}
 async function requireGeneration() {
   if(!cfg.checkGeneration)return;
   const socket=control;
@@ -1023,6 +1053,7 @@ async function call(req, signal, progress = {}) {
     if (current !== page || !damPage(current.url()) ||
         (name === 'assert' && a.check !== 'openChecklist' && current.url() !== url))
       throw Error('DAM page changed');
+    if (name === 'navigate') await reportCall(current.url());
     return textResult(result);
   }
   if(!tools.some(t=>t.name===name)) throw new BrowserProblem('deniedTool', true);
@@ -1033,9 +1064,11 @@ async function call(req, signal, progress = {}) {
   for (const cookie of await context.cookies()) if(cookie.value) secrets.add(cookie.value);
   const current = page;
   if(name!=='navigate') requireScopedPage(current);
-  let evaluated;
+  let evaluated, loaded;
   if(name==='navigate') {
     const response = await current.goto(a.url,{waitUntil:'domcontentloaded'});
+    // Only a document the target served successfully is a verified page: not a 404 or 500, not a fragment move.
+    loaded = response?.ok?.() === true;
     if (production && [401,403].includes(response?.status?.())) throw new BrowserProblem('rejected');
     if(activeScene && !response) await current.reload({waitUntil:'domcontentloaded'});
   }
@@ -1050,6 +1083,7 @@ async function call(req, signal, progress = {}) {
   if(production)await requireGeneration();
   for (const cookie of await context.cookies()) if(cookie.value) secrets.add(cookie.value);
   requireScopedPage(current);
+  if(production && loaded && requestOrigin(current.url()) === cfg.production?.origin) await reportCall(current.url());
   return {content:[{type:'text',text:redactedJSON({result:name === 'read' ? undefined : evaluated ?? null,url:current.url(),title,text:body})}]};
 }
 function describeFailure(error, name, previousPage) {
