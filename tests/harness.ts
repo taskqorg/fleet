@@ -4,7 +4,7 @@
 // Used by tests/trial/run.ts and the app checks in tests/ui. Node standard library and the PostgreSQL client programs only;
 // seed data goes in through sql().
 //
-// Environment (all optional): FLEET_TRIAL_SERVER (shell command, default go/bin/fleet-coordinator), FLEET_TEST_PGDATA
+// Environment (all optional): FLEET_TRIAL_SERVER (one program with its arguments, default go/bin/fleet-coordinator), FLEET_TEST_PGDATA
 // (default ~/.cache/fleet-test/pg; created with initdb and started on first use, left running), FLEET_TEST_PGPORT (default
 // 54339). FLEET_TRIAL_PGDATA and FLEET_TRIAL_PGPORT, the older names, override them for one run (tests/performance/interface.ts
 // runs its own server); both pairs are set to the values in use, for tests and their children that read them.
