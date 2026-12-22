@@ -33,10 +33,11 @@ export function shards(names: string[], n: number): string[][] {
   return out;
 }
 
-// Top-level declarations of Go source: from one line starting with `func ` to the next. Line comments are dropped so a
-// helper named only in a comment does not count.
+// Top-level declarations of Go source: from one line starting with `func ` to the next. Line comments and string
+// literals are dropped so a helper named only in a comment or a message (the seed list of the S12 design rule) does not
+// count.
 function funcs(src: string): { name: string; body: string }[] {
-  const text = src.replace(/\/\/[^\n]*/g, '');
+  const text = src.replace(/`[^`]*`|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)+'|\/\/[^\n]*/g, m => (m.startsWith('/') ? '' : m[0] + m[0]));
   const out: { name: string; body: string }[] = [];
   const re = /^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/gm;
   const starts = [...text.matchAll(re)];
