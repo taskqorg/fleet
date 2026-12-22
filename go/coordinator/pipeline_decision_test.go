@@ -1,0 +1,94 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"fleet/contract"
+)
+
+// L9 Pipeline step: a step whose answer is missing blocks what needs it, and an external call with an unknown outcome is
+// never repeated. The failures are skipped work, and a purchase or a message that happens twice.
+func TestPipelineStep(t *testing.T) {
+	const selected, skipped, blocked = contract.PipelineDecisionOutcomeSelected, contract.PipelineDecisionOutcomeNotSelected, contract.PipelineDecisionOutcomeBlocked
+	for when, answers := range map[string]map[string]contract.PipelineDecisionOutcome{
+		`{"kind":"enum","source":{"step":"route","path":["action"]},"domain":["keep","review"],"equals":"review"}`: {
+			`{"action":"review"}`: selected, `{"action":"keep"}`: skipped, `{"action":"maybe"}`: blocked, `{"action":false}`: blocked,
+			`{"action":null}`: blocked, `{}`: blocked},
+		`{"kind":"boolean","source":{"step":"route","path":["review"]},"equals":true}`: {
+			`{"review":true}`: selected, `{"review":false}`: skipped, `{"review":"false"}`: blocked, `{}`: blocked},
+	} {
+		condition, err := parsePipelineWhen(json.RawMessage(when))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for output, want := range answers {
+			if got := pipelineConditionDecision(condition, json.RawMessage(output), 1).Outcome; got != want {
+				t.Errorf("answer %s: the step is %s, want %s", output, got, want)
+			}
+		}
+	}
+
+	for observation, want := range map[string]int{"unconfirmed": 409, "confirmed": 0} {
+		run := &runRecord{Definition: pipelineDef{Steps: []pipelineDefStep{{ID: "buy", Kind: "api"}}}, Steps: []runStep{{ID: "buy", Observation: observation}},
+			Plan: &contract.PipelinePlan{Entries: []contract.PipelinePlanEntry{{Id: "buy", Activation: contract.PipelineActivationSelected}}}}
+		var refused *HTTPError
+		code := 0
+		if errors.As(recoveryFence(nil, run), &refused) {
+			code = refused.Code
+		}
+		if code != want {
+			t.Errorf("rerun of a call that is %s: %d, want %d", observation, code, want)
+		}
+	}
+
+	// After a lost answer Fleet takes over the provider's job only when it is the one it asked for.
+	tool := &contract.GatewayTool{AdoptMatch: ptr("image"), AdoptFields: []string{"prompt"}}
+	asked := pipelineRule{"image": json.RawMessage(`"a.png"`), "prompt": json.RawMessage(`"tree"`)}
+	for job, want := range map[string]bool{
+		`{"image":"a.png","prompt":"tree"}`:  true,
+		`{"image":"a.png","prompt":"house"}`: false,
+		`{"image":"b.png","prompt":"tree"}`:  false,
+		`{"image":"a.png"}`:                  false,
+	} {
+		if got := jobMatchesRaw(pipelineRuleOf(json.RawMessage(job)), asked, tool); got != want {
+			t.Errorf("job %s is ours: %t, want %t", job, got, want)
+		}
+	}
+	const started = 1794400000000.0
+	for at, want := range map[float64]bool{started: true, started / 1000: true, started - 6000: false, started + 7000: false} {
+		if got := jobCreatedDuring(at, started, started+1000); got != want {
+			t.Errorf("job of %.0f belongs to this call: %t, want %t", at, got, want)
+		}
+	}
+
+	// An interrupted script is repeated only when its host proved that this very launch left nothing running.
+	for _, c := range []struct {
+		name   string
+		change func(*labProofExecution, *labSuffixCommand, *labProofEvent)
+		want   bool
+	}{
+		{"proved", func(*labProofExecution, *labSuffixCommand, *labProofEvent) {}, true},
+		{"proof of another run", func(_ *labProofExecution, _ *labSuffixCommand, e *labProofEvent) { e.ExecutionID = "other" }, false},
+		{"proof of another launch", func(_ *labProofExecution, _ *labSuffixCommand, e *labProofEvent) { e.ID = "event:script:other-17" }, false},
+		{"outcome of the launch known", func(_ *labProofExecution, c *labSuffixCommand, _ *labProofEvent) { c.Status = "started" }, false},
+		{"a process survived", func(_ *labProofExecution, _ *labSuffixCommand, e *labProofEvent) { e.Data.Survived = ptr(true) }, false},
+		{"the launch may still happen", func(_ *labProofExecution, _ *labSuffixCommand, e *labProofEvent) {
+			e.Data.LaunchWindowUnresolved = ptr(true)
+		}, false},
+		{"not settled", func(_ *labProofExecution, _ *labSuffixCommand, e *labProofEvent) { e.Data.Resolved = nil }, false},
+	} {
+		execution := labProofExecution{ID: "script", HostID: "host", PipelineStepID: "step", Actor: "program-worker"}
+		command := labSuffixCommand{ID: "command", Kind: "script", Status: "unknown", ExecutionID: "script", HostID: "host"}
+		event := labProofEvent{ID: "event:script:command-17", Seq: ptr(int64(17)), ExecutionID: "script", Type: "process.reconciled"}
+		event.Data.OwnedProcesses, event.Data.Resolved, event.Data.Survived, event.Data.LaunchWindowUnresolved = ptr(int64(1)), ptr(true), ptr(false), ptr(false)
+		c.change(&execution, &command, &event)
+		if got := suffixProven(&execution, &command, &event, "step"); got != c.want {
+			t.Errorf("script, %s: repeated %t, want %t", c.name, got, c.want)
+		}
+	}
+	if _, err := suffixScript([]labSuffixCommand{{ID: "a", Kind: "script"}, {ID: "b", Kind: "script"}}); err == nil {
+		t.Error("a script with a second launch is repeated")
+	}
+}
