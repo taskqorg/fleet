@@ -12,6 +12,13 @@ SELECT set_config('lock_timeout', @timeout::text, true);
 -- name: TxResetLockTimeout :exec
 SET LOCAL lock_timeout = DEFAULT;
 
+-- name: TxPlanMode :one
+SELECT current_setting('plan_cache_mode')::text;
+
+-- name: TxSetPlanMode :exec
+-- force_generic_plan: a prepared statement keeps one plan, made once per connection.
+SELECT set_config('plan_cache_mode', @mode::text, true);
+
 -- name: TxSetActor :exec
 SELECT set_config('fleet.actor', @actor::text, true);
 

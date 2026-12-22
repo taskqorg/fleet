@@ -335,8 +335,10 @@ func recoveryQuestionActions(q *Request, row db.Question, d workStallDecision) (
 		preview.ownerStallRetryPreview = true
 		q = &preview
 	}
-	_, eligible, err := eligibleWorkStallActions(q, p, d, d.Actions)
-	return eligible, err
+	return genericPlans(q, func() ([]string, error) {
+		_, eligible, err := eligibleWorkStallActions(q, p, d, d.Actions)
+		return eligible, err
+	})
 }
 
 // The stored stall premise must still describe the open Problem. Reads and the
