@@ -13,7 +13,7 @@ These Node ESM scripts derive token CSS, build the static design book, and repor
 
 - `scenes.ts` discovers and validates scene manifests with Node's standard library.
 - `build-scene.mjs` writes one scene, its recipe and the [managed capture script](../book/README.md#capture). A build under `FLEET_SCENE_DIR` passes the bundle to the managed browser without binding a port. `scene-build.mjs` builds the scene and hashes its actual inputs.
-- `design-sources.mjs` enforces hard source rules in both the local design report and the app candidate check.
+- `design-sources.mjs` enforces hard source rules in the local design report.
 
 ## Invariants
 
