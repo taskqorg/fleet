@@ -9,6 +9,7 @@ Build, CI, documentation, Lab import and delivery tools run from the repository 
 | Source | Entry or exported boundary |
 |---|---|
 | [check.sh](check.sh) | Every check of a change, the same in CI (jobs `go` and `app`) and locally: `scripts/check.sh [go|app]` ([checks per change](../docs/designs/fleet-delivery-pipeline.md#checks-per-change)). |
+| [go-test-cost.ts](go-test-cost.ts) | `shards`, `classify`, `summarize`, `comment`; CLI `shards`, `summary`, `comment` or `--self-check`: the interim `fleet/coordinator` shards of `check.sh`, the `go test -json` summary (`cost.json`, fails on a failed test or a listed test no shard ran) and the PR test cost comment against the latest `main` artifact. |
 | [design-report-comment.ts](design-report-comment.ts) | `diffReport`, `appNotRun`, `comment`: the PR design report comment against the latest `main` artifact (new, fixed, changed figures; standing report folded); `--self-check`. |
 | [docs-report.ts](docs-report.ts) | `kind`, `linkFixOnly`, `anchors`, `links`; CLI `--base <ref>` or `--self-check`. |
 | [ui-context.ts](ui-context.ts) | `rules`, `principles`, `cited`, `refs`, `links`, `section`, `context`; CLI `<page>` prints the minimal reading for one page (spec, canvas, blocks, controls, patterns, cited rule texts, the data-layer rules). |
@@ -36,6 +37,7 @@ Omit `--fixture` for read-only production probes. Source the Access service toke
 
 - `lab-example-format.ts:parseExample` rejects unknown use cases, duplicate paths/check IDs and invalid relative paths. `lab-examples.ts:fileBytes` checks binary seed hashes.
 - `lab-examples.ts:checkExample` checks the reference and untouched input separately; examples with no script checks remain owner/judge-rated.
+- `go-test-cost.ts comment` is information only: a missing artifact becomes a line of text.
 - `design-report-comment.ts` and the J1–J5 walk report information only: a missing baseline, artifact or token becomes a line of text, never a failure.
 - `docs-report.ts` reports warnings without failing the build. Its scope and classification follow [docs governance](../docs/designs/fleet-docs-governance.md).
 

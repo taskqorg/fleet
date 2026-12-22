@@ -63,8 +63,9 @@ jobs:
     needs: reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    # Leave time for UI stability and finalization after a slow cache restore and Go gate (check.sh gives go test 25 minutes).
-    timeout-minutes: 35
+    # Twice the go test budget (the package timeout in scripts/check.sh) plus 10 minutes for the other steps: a stalled test
+    # fails by its package timeout with a goroutine dump before this limit (docs/designs/fleet-delivery-pipeline.md#checks-per-change).
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -83,6 +84,7 @@ jobs:
         run: echo "sha=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/go
         if: needs.reuse.outputs.evidence == ''
+        id: go
       # The required Go job also fills the hosted modules cache after a successful push to main.
       - uses: actions/cache/restore@v4
         if: needs.reuse.outputs.evidence == ''
@@ -101,13 +103,42 @@ jobs:
         if: steps.go-module-cache.outcome == 'failure'
         run: |
           echo "GOMODCACHE=$RUNNER_TEMP/go-mod-fallback" >> "$GITHUB_ENV"
+      # The Go build cache (GOCACHE), restored on every run and saved only from pushes to main, like the module cache.
+      # A cache entry is immutable, so the key ends in the run id and a restore takes the newest entry of the same go.sum
+      # and Go version, else of the same Go version. Go checks each entry it reads; a stale entry only costs a rebuild.
+      - uses: actions/cache/restore@v4
+        if: needs.reuse.outputs.evidence == ''
+        id: go-build-cache
+        timeout-minutes: 4
+        continue-on-error: true
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go/go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go/go.sum') }}-
+            go-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+      - name: Isolate Go from a failed build cache restore
+        if: steps.go-build-cache.outcome == 'failure'
+        run: echo "GOCACHE=$RUNNER_TEMP/go-build-fallback" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         if: needs.reuse.outputs.evidence == ''
         with:
           node-version: 22
-      - name: Run scripts/check.sh go (cache ${{ steps.go-module-cache.outcome == 'failure' && 'restore failed' || steps.go-module-cache.outputs.cache-hit == 'true' && 'exact hit' || 'miss' }})
+      - name: Run scripts/check.sh go (modules ${{ steps.go-module-cache.outcome == 'failure' && 'restore failed' || steps.go-module-cache.outputs.cache-hit == 'true' && 'exact hit' || 'miss' }}, build cache ${{ steps.go-build-cache.outcome == 'failure' && 'restore failed' || steps.go-build-cache.outputs.cache-matched-key != '' && 'restored' || 'miss' }})
         if: needs.reuse.outputs.evidence == ''
+        env:
+          FLEET_GO_TEST_OUT: ${{ runner.temp }}/go-test
         run: scripts/check.sh go
+      # Per-package test counts and seconds for the PR comment (job test-cost); a push to main keeps the baseline.
+      - uses: actions/upload-artifact@v4
+        if: always() && needs.reuse.outputs.evidence == ''
+        continue-on-error: true
+        with:
+          name: go-test-cost
+          path: ${{ runner.temp }}/go-test/cost.json
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn
       - uses: pnpm/action-setup@v4
         if: needs.reuse.outputs.evidence == ''
       - name: Install UI check dependencies
@@ -138,6 +169,71 @@ jobs:
         with:
           path: ~/go/pkg/mod/cache/download
           key: ${{ steps.go-module-cache.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-build-cache.outcome == 'success'
+        continue-on-error: true
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+  # Go test cost (scripts/go-test-cost.ts): the change in top-level tests per package (PG versus pure) and the package
+  # seconds of go test -json against the newest main go-test-cost artifact. A report only: no step fails the run.
+  test-cost:
+    needs: go
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/go-test-cost.ts
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: go-test-cost
+          path: pr
+      - name: Write the comment against the main baseline
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          label='no unexpired go-test-cost artifact from a main run'
+          if art=$(timeout --kill-after=5s 15s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=go-test-cost&per_page=100" \
+            --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))][0] | "\(.workflow_run.id) \(.workflow_run.head_sha)"' 2>/dev/null); then
+            if [ -n "$art" ] && [ "$art" != "null null" ]; then
+              if timeout --kill-after=5s 45s gh run download "${art% *}" -n go-test-cost -D base 2>/dev/null; then
+                sha=${art#* }
+                label="main \`${sha:0:12}\` ([run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${art% *}))"
+              else
+                label='main go-test-cost artifact could not be downloaded'
+              fi
+            fi
+          else
+            label='main go-test-cost artifact lookup unavailable'
+          fi
+          node scripts/go-test-cost.ts comment --pr pr/cost.json --base base/cost.json --base-label "$label" --run "$RUN" --out comment.md
+          cat comment.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Comment on the PR
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- fleet-test-cost -->';
+            let body = `${marker}\n**Go test cost** · comment not produced (see the job log).`;
+            try { body = fs.readFileSync('comment.md', 'utf8'); } catch {}
+            const { data: comments } = await github.rest.issues.listComments({ ...context.repo, issue_number: context.issue.number, per_page: 100 });
+            const old = comments.find(c => c.body.includes(marker));
+            if (old) await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
+            else await github.rest.issues.createComment({ ...context.repo, issue_number: context.issue.number, body });
   # A dispatched run's check runs belong to no pull request, so the ruleset never counts them (#1055 stayed BLOCKED with
   # go and app green on its head). On a pins proposal or a queue branch the run reports both jobs' results as commit
   # statuses on the commit it tested, which the ruleset counts like code-review.
