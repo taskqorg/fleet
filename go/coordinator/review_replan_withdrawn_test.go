@@ -223,23 +223,63 @@ func TestWorkStallsViewOmitsFinishedTasks(t *testing.T) {
 func TestWorkStallCause(t *testing.T) {
 	for _, c := range []struct {
 		kind, observation, host, wait, want string
-		placed, refused, capacity           bool
+		placed, refused, capacity, defect   bool
 	}{
-		{"preparing", "preparing", "", "placement", "start_refused", true, true, false}, {"preparing", "preparing", "", "placement", "start_pending", false, false, false},
+		{"preparing", "preparing", "", "placement", "start_refused", true, true, false, false}, {"preparing", "preparing", "", "placement", "start_pending", false, false, false, false},
 		// Full or busy hosts, spent quota, a pause or an update drain are a fleet at its limit: a wait for capacity, never a
 		// refusal (OR-56). Without a host fault recorded, a start placement ran for is not refused either.
-		{"preparing", "preparing", "", "placement", "start_capacity", true, false, true}, {"preparing", "preparing", "", "placement", "start_capacity", true, true, true},
-		{"preparing", "preparing", "", "placement", "start_capacity", true, false, false},
-		{"preparing", "preparing", "mac", "placement", "start_handout", true, true, true},
-		{"preparing", "preparing", "mac", "placement", "start_handout", true, false, false},
+		{"preparing", "preparing", "", "placement", "start_capacity", true, false, true, false}, {"preparing", "preparing", "", "placement", "start_capacity", true, true, true, false},
+		{"preparing", "preparing", "", "placement", "start_capacity", true, false, false, false},
+		{"preparing", "preparing", "mac", "placement", "start_handout", true, true, true, false},
+		{"preparing", "preparing", "mac", "placement", "start_handout", true, false, false, false},
 		// A gate before placement is named for what it waits on, never a host refusal, even with an appended refusal text.
-		{"preparing", "preparing", "", "permission", "start_permission", true, true, true}, {"preparing", "preparing", "", "auth", "start_access", true, true, false},
-		{"waiting", "waiting", "mac", "", "run_waiting", false, false, false}, {"host_offline", "host_offline", "mac", "", "host_offline", false, false, false},
-		{"idle", "", "", "", "idle", false, false, false}, {"delivery_proof", "", "", "", "delivery_proof", false, false, false}, {"made_up", "", "", "", "other", false, false, false},
+		{"preparing", "preparing", "", "permission", "start_permission", true, true, true, false}, {"preparing", "preparing", "", "auth", "start_access", true, true, false, false},
+		{"waiting", "waiting", "mac", "", "run_waiting", false, false, false, false}, {"host_offline", "host_offline", "mac", "", "host_offline", false, false, false, false},
+		{"idle", "", "", "", "idle", false, false, false, false}, {"delivery_proof", "", "", "", "delivery_proof", false, false, false, false}, {"made_up", "", "", "", "other", false, false, false, false},
+		// A placement defect is a fault even when no host is named (no route at all): refused, never a prerequisite or
+		// capacity wait (T-FLT-1233 review 3 finding 2). A host taking the start still hands it out.
+		{"preparing", "preparing", "", "placement", "start_refused", false, false, false, true},
+		{"preparing", "preparing", "", "placement", "start_refused", true, false, true, true},
+		{"preparing", "preparing", "mac", "placement", "start_handout", true, false, false, true},
 	} {
-		if got := workStallCause(c.kind, c.observation, c.host, c.wait, c.placed, c.refused, c.capacity); got != c.want {
+		if got := workStallCause(c.kind, c.observation, c.host, c.wait, c.placed, c.refused, c.capacity, c.defect); got != c.want {
 			t.Errorf("%+v: got %s", c, got)
 		}
+	}
+}
+
+// work_stalls_view: a start that no host can take (a hostless placement defect, no host refusals recorded) is a fault,
+// red "Starts refused" with its cause, never an amber prerequisite wait (T-FLT-1233 review 3 finding 2).
+func TestWorkStallsViewHostlessPlacementDefectIsRefused(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	created := time.Now().Add(-time.Hour).UnixMilli()
+	const detail = "No host can run this task: no executor offers the required harness"
+	for _, c := range []struct {
+		id     string
+		defect bool
+		want   string
+	}{{"hostless-defect", true, "start_refused"}, {"hostless-gate", false, "start_pending"}} {
+		lifecycleSQL(t, e, `INSERT INTO task(id, title, state) VALUES ($1, $1, 'in_progress')`, c.id)
+		data := map[string]any{"createdAt": created, "waitReason": "placement", "waitDetail": detail}
+		if c.defect {
+			data["placementDefect"] = true
+		}
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, task_id, wait_reason, data)
+			VALUES ($1||'-run', 'agent_run', 'preparing', $1, 'placement', $2::jsonb)`, c.id, jsonBytes(data))
+	}
+	var stalls struct {
+		Stalls []struct{ TaskId, Cause, Reason string }
+	}
+	e.opInto(t, "work_stalls_view", doc{}, e.ownerHeaders(), &stalls)
+	got := map[string]string{}
+	for _, s := range stalls.Stalls {
+		got[s.TaskId] = s.Cause
+		if s.TaskId == "hostless-defect" && !strings.Contains(s.Reason, detail) {
+			t.Errorf("the refused start lost its cause: %q", s.Reason)
+		}
+	}
+	if got["hostless-defect"] != "start_refused" || got["hostless-gate"] != "start_pending" {
+		t.Fatalf("a hostless placement defect is refused, a gate before placement waits: %v", got)
 	}
 }
 

@@ -260,13 +260,13 @@ WHERE id = @id AND state='open' AND stall_stage='diagnosis' AND question_id IS N
 
 -- name: WorkStallsView :many
 -- Prefer the current preparing observation so a task has one stall with its start cause.
-SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, host_refused, observation, execution_id, preparing_at, next_preparing_at, host_last_seen, host_name FROM (
+SELECT id, code, title, stall_since, reason, kind, host_id, wait_detail, quota_wait, placement_code, host_refused, placement_defect, observation, execution_id, preparing_at, next_preparing_at, host_last_seen, host_name FROM (
 SELECT DISTINCT ON (id) *,
   coalesce((extract(epoch FROM min(preparing_at) FILTER (WHERE priority=4) OVER ()) * 1000)::bigint,0)::bigint AS next_preparing_at
 FROM (
 SELECT t.id, t.code, t.title, p.stall_since,
   coalesce(p.data->>'reason',p.text)::text AS reason, coalesce(p.data->>'stallKind','')::text AS kind,
-  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, false AS host_refused, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 2 AS priority, NULL::timestamptz AS host_last_seen, ''::text AS host_name
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, false AS host_refused, false AS placement_defect, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 2 AS priority, NULL::timestamptz AS host_last_seen, ''::text AS host_name
 FROM problem p JOIN task t ON t.id=p.data->>'taskId'
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND NOT task_scheduled(t.state, t.not_before, now()) AND t.tombstoned_at IS NULL
@@ -276,7 +276,7 @@ UNION ALL
 -- An escalated replan whose decision question is no longer open can never be answered (T-FLT-1141).
 SELECT t.id, t.code, t.title, coalesce(p.seen_at,p.opened_at) AS stall_since,
   'Review replan awaits an owner decision, but its question is not open'::text AS reason, 'review_replan'::text AS kind,
-  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, false AS host_refused, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 0 AS priority, NULL::timestamptz AS host_last_seen, ''::text AS host_name
+  ''::text AS host_id, ''::text AS wait_detail, NULL::jsonb AS quota_wait, ''::text AS placement_code, false AS host_refused, false AS placement_defect, ''::text AS observation, ''::text AS execution_id, NULL::timestamptz AS preparing_at, 0 AS priority, NULL::timestamptz AS host_last_seen, ''::text AS host_name
 FROM problem p JOIN task t ON p.cause='review-nonconvergent:'||t.id
 WHERE p.data->>'escalated'='true' AND p.tombstoned_at IS NULL AND p.source='review-convergence'
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id=p.question_id AND q.state='open' AND q.tombstoned_at IS NULL)
@@ -292,6 +292,8 @@ SELECT t.id, t.code, t.title, x.since AS stall_since,
     THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS placement_code,
   -- Placement ran and named hosts that refused this start (dispatchHostRefusals); a start gated before placement has none.
   coalesce(jsonb_typeof(x.data->'dispatchHostRefusals')='object' AND x.data->'dispatchHostRefusals'<>'{}'::jsonb, false) AS host_refused,
+  -- Every route was refused for a defect, or no route exists at all (placementDefectWait): a fault, also without a host.
+  coalesce(x.data->>'placementDefect','')='true' AS placement_defect,
   CASE WHEN x.host_offline THEN 'host_offline' ELSE x.state::text END AS observation, x.id AS execution_id,
   CASE WHEN x.state='preparing' AND NOT x.host_offline THEN x.since + make_interval(secs => @dispatch_wait_secs::float8) END::timestamptz AS preparing_at,
   CASE WHEN x.host_offline THEN 1
