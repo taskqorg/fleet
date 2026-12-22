@@ -292,6 +292,24 @@ SELECT EXISTS(SELECT 1 FROM audit_log WHERE project_id = @project_id::text
 SELECT EXISTS(SELECT 1 FROM audit_log WHERE project_id = @project_id::text
  AND target = @target::text AND field = 'publish_draft_time_unknown' AND value = @value::jsonb)::boolean;
 
+-- name: AuditMergeReceipt :one
+-- Whether this identical merge receipt is on record, and whether it was filed as historical.
+SELECT (count(*) > 0)::boolean AS committed, coalesce(bool_or(field = 'request_merge_superseded'), false)::boolean AS superseded
+FROM audit_log
+WHERE project_id = @project_id::text AND publishing_target = lower(@target::text)
+ AND publishing_number = @value::jsonb->>'number'
+ AND field IN ('request_merge', 'request_merge_superseded') AND target = @target::text AND value = @value::jsonb;
+
+-- name: AuditLaterPublishingRecords :many
+-- Other records of the same change that were committed after an observation. The caller compares their source times.
+SELECT value, at FROM audit_log
+WHERE project_id = @project_id::text AND publishing_target = lower(@target::text)
+ AND publishing_number = (@number::bigint)::text AND at >= @since::timestamptz
+ AND field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review', 'cancel_merge_request', 'close_pr')
+ AND coalesce(value->>'error', '') = '' AND coalesce(value->>'state', '') <> ''
+ AND lower(value->>'provider') = lower(@provider::text) AND lower(value->>'host') = lower(@host::text)
+ AND value <> @value::jsonb;
+
 -- name: AuditOtherPublications :many
 -- A record's arrival time is not its forge observation time. Return source evidence for ordering in Go.
 SELECT DISTINCT ON (a.value) a.value, a.at, EXISTS(SELECT 1 FROM audit_log m WHERE m.project_id=a.project_id AND m.publishing_target=a.publishing_target
