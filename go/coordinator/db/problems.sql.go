@@ -2970,20 +2970,21 @@ func (q *Queries) RuleWatchMerges(ctx context.Context) ([]RuleWatchMergesRow, er
 }
 
 const ruleWatchPending = `-- name: RuleWatchPending :many
-SELECT q.id AS question_id, p.id AS problem_id, p.data, coalesce((q.data->>'revertAt')::bigint, 0)::bigint AS revert_at
+SELECT q.id AS question_id, p.id AS problem_id, p.data, (q.state = 'withdrawn')::boolean AS withdrawn, coalesce((q.data->>'revertAt')::bigint, 0)::bigint AS revert_at
 FROM problem p JOIN question q ON q.id = p.question_id
-WHERE p.source = 'rule-watch' AND p.state = 'open' AND q.state = 'open' ORDER BY p.seq
+WHERE p.source = 'rule-watch' AND p.state = 'open' AND q.state IN ('open', 'withdrawn') ORDER BY p.seq
 `
 
 type RuleWatchPendingRow struct {
 	QuestionID string
 	ProblemID  string
 	Data       []byte
+	Withdrawn  bool
 	RevertAt   int64
 }
 
-// The open questions about merged changes of the PostgreSQL test rule, with the merge and the time Fleet reverts it
-// without an answer (0: never).
+// The open merges of the PostgreSQL test rule whose question is open or withdrawn, with the merge and the time Fleet
+// reverts it without an answer (0: never).
 func (q *Queries) RuleWatchPending(ctx context.Context) ([]RuleWatchPendingRow, error) {
 	rows, err := q.db.Query(ctx, ruleWatchPending)
 	if err != nil {
@@ -2997,6 +2998,7 @@ func (q *Queries) RuleWatchPending(ctx context.Context) ([]RuleWatchPendingRow, 
 			&i.QuestionID,
 			&i.ProblemID,
 			&i.Data,
+			&i.Withdrawn,
 			&i.RevertAt,
 		); err != nil {
 			return nil, err

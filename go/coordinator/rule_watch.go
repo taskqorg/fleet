@@ -79,7 +79,9 @@ func ruleWatchJudge(ctx context.Context, a *App, read ruleWatchRead, judged map[
 	if err := json.Unmarshal(b, &closed); err != nil {
 		return err
 	}
-	var failed []error
+	// Oldest merge first, and none past a failed one: a revert read before the merge it takes back looks like a change of
+	// its own, and silence would then bring the reverted change back.
+	slices.SortStableFunc(closed, func(a, b ghPull) int { return strings.Compare(deref(a.MergedAt), deref(b.MergedAt)) })
 	for _, pr := range closed {
 		if !ruleWatchDue(pr) || judged[pr.MergeSHA] {
 			continue
@@ -94,12 +96,11 @@ func ruleWatchJudge(ctx context.Context, a *App, read ruleWatchRead, judged map[
 			}
 		}
 		if err != nil {
-			failed = append(failed, fmt.Errorf("rule watch of #%d: %w", pr.Number, err))
-			continue
+			return fmt.Errorf("rule watch of #%d: %w", pr.Number, err)
 		}
 		judged[pr.MergeSHA] = true
 	}
-	return errors.Join(failed...)
+	return nil
 }
 
 // ruleWatchDue: a pull request merged to main since the watch exists.
@@ -306,11 +307,28 @@ func ruleWatchUndo(ctx context.Context, a *App, read ruleWatchRead, pr ghPull, b
 }
 
 // ruleWatchSettle ends the open questions that need no answer: the change is gone from main, or nobody answered in
-// time and Fleet creates the revert task.
+// time and Fleet creates the revert task. It also closes the Problem of a question that a person withdrew.
 func ruleWatchSettle(ctx context.Context, a *App, read ruleWatchRead, now time.Time) error {
 	var open []db.RuleWatchPendingRow
-	if err := a.store.Read(ctx, nil, func(q *Request) (err error) { open, err = q.db().RuleWatchPending(q.ctx()); return err }); err != nil || len(open) == 0 {
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) { open, err = q.db().RuleWatchPending(q.ctx()); return err }); err != nil {
 		return err
+	}
+	withdrawn := []string{}
+	open = slices.DeleteFunc(open, func(r db.RuleWatchPendingRow) bool {
+		if r.Withdrawn {
+			withdrawn = append(withdrawn, r.ProblemID)
+		}
+		return r.Withdrawn
+	})
+	if len(withdrawn) > 0 {
+		if err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			return problemsCloseIDsWithNote(q, withdrawn, "cleared", "The question was withdrawn. The change stays.")
+		}); err != nil {
+			return err
+		}
+	}
+	if len(open) == 0 {
+		return nil
 	}
 	b, err := read("delivery_required_branch", map[string]string{"ref": "main"})
 	if err != nil {
@@ -358,10 +376,9 @@ func ruleWatchGoneAt(read ruleWatchRead, data []byte, head string) (bool, error)
 	return ruleWatchGone(before, after, now), nil
 }
 
-// ruleWatchAbsent: GitHub has no such file, through the gateway or the public read (githubPublic).
+// ruleWatchAbsent: GitHub has no such file, through the gateway (readForgeGateway) or the public read (githubPublic).
 func ruleWatchAbsent(err error) bool {
-	var he *HTTPError
-	return errors.As(err, &he) && he.Code == 404 || strings.Contains(err.Error(), "GitHub 404 ")
+	return strings.HasSuffix(err.Error(), ": http-404 404") || strings.Contains(err.Error(), "GitHub 404 ")
 }
 
 // ruleWatchEnd withdraws an open question with its reason. An answer that came first wins: then nothing is done here.
@@ -419,6 +436,7 @@ func ruleWatchRevertBrief(m ruleWatchMerge, why string) (title, outcome string) 
 		"%s, so pull request #%d (%s), merge commit %s, is reverted on main.\n\n"+
 			"- Open one ordinary pull request that undoes that merge commit. It passes review and CI like any other. Never push to main.\n"+
 			"- Put %s, design rule S12 (%s, %s), the go job of %s and CODEOWNERS back exactly as they were before the merge, where the merge changed them. Keep later unrelated changes.\n"+
+			"- If an earlier merge had already loosened the same part and that is undone on main, keep the stricter state. Never make the rule looser than main has it.\n"+
 			"- If tests the merge added need the test list entries it added, take those tests out too.\n"+
 			"- If the change is already gone from main, open no pull request and report that.\n"+
 			"- Rules: fleet.md#tests.",

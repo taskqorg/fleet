@@ -187,11 +187,11 @@ WHERE id = ANY(@ids::text[]) AND state = 'open'
 RETURNING id;
 
 -- name: RuleWatchPending :many
--- The open questions about merged changes of the PostgreSQL test rule, with the merge and the time Fleet reverts it
--- without an answer (0: never).
-SELECT q.id AS question_id, p.id AS problem_id, p.data, coalesce((q.data->>'revertAt')::bigint, 0)::bigint AS revert_at
+-- The open merges of the PostgreSQL test rule whose question is open or withdrawn, with the merge and the time Fleet
+-- reverts it without an answer (0: never).
+SELECT q.id AS question_id, p.id AS problem_id, p.data, (q.state = 'withdrawn')::boolean AS withdrawn, coalesce((q.data->>'revertAt')::bigint, 0)::bigint AS revert_at
 FROM problem p JOIN question q ON q.id = p.question_id
-WHERE p.source = 'rule-watch' AND p.state = 'open' AND q.state = 'open' ORDER BY p.seq;
+WHERE p.source = 'rule-watch' AND p.state = 'open' AND q.state IN ('open', 'withdrawn') ORDER BY p.seq;
 
 -- name: RuleWatchMerges :many
 -- The merges asked about, newest first. undoing: the question is open, was answered Revert, or was ended by Fleet itself
