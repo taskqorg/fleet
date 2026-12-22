@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"fleet/coordinator/db"
@@ -85,5 +86,53 @@ func TestDeliverySuppliesResultGitHubPhrases(t *testing.T) {
 				t.Fatalf("deliverySuppliesResult(%q, repo=%q) = %v, want %v", tc.dest, tc.pr.Repo, got, tc.want)
 			}
 		})
+	}
+}
+
+// A merge is a delivery's last stage only when the observer confirmed it as delivered. While a release, an
+// installation or a deployment is still expected, or after a rollback, the merge accepts nothing.
+func TestTaskDeliveryEndsAtMerge(t *testing.T) {
+	base := deliveryMergedPR{Number: 7, Delivered: true, Stage: "merged", HeadSHA: strings.Repeat("a", 40), MergeSHA: strings.Repeat("b", 40),
+		MergedAt: "2026-12-20T10:00:00Z", DeliveredAt: "2026-12-20T10:00:00Z"}
+	for name, tc := range map[string]struct {
+		change func(*deliveryMergedPR)
+		want   bool
+	}{
+		"confirmed merge":        {func(*deliveryMergedPR) {}, true},
+		"release still expected": {func(pr *deliveryMergedPR) { pr.Delivered = false }, false},
+		"installing":             {func(pr *deliveryMergedPR) { pr.Stage = "installing" }, false},
+		"installed":              {func(pr *deliveryMergedPR) { pr.Stage = "installed" }, false},
+		"rolled back":            {func(pr *deliveryMergedPR) { pr.RollbackConfirmed = true }, false},
+		"unknown merge commit":   {func(pr *deliveryMergedPR) { pr.MergeSHA = "" }, false},
+		"delivered before merge": {func(pr *deliveryMergedPR) { pr.DeliveredAt = "2026-12-20T09:59:59Z" }, false},
+		"unknown delivery time":  {func(pr *deliveryMergedPR) { pr.DeliveredAt = "" }, false},
+	} {
+		pr := base
+		tc.change(&pr)
+		if got := taskDeliveryEndsAtMerge(pr); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A required original that is not stored blocks another run's result, unless that run stored one of the same name.
+func TestUnstoredOriginal(t *testing.T) {
+	proof := func(state string, required bool) []db.Artifact {
+		return []db.Artifact{{Name: "proof.txt", State: state, Required: required}}
+	}
+	for name, tc := range map[string]struct {
+		owed, replacements []db.Artifact
+		want               bool
+	}{
+		"stored":                    {proof("stored", true), nil, false},
+		"pending":                   {proof("pending", true), nil, true},
+		"failed":                    {proof("failed", true), nil, true},
+		"failed, not required":      {proof("failed", false), nil, false},
+		"failed, replaced":          {proof("failed", true), proof("stored", true), false},
+		"failed, other file stored": {proof("failed", true), []db.Artifact{{Name: "other.txt", State: "stored"}}, true},
+	} {
+		if got := unstoredOriginal(tc.owed, tc.replacements); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
 	}
 }

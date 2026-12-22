@@ -660,6 +660,16 @@ func taskDeliveryInstalled(pr deliveryMergedPR) bool {
 		validCommitSHA(pr.HeadSHA) && validCommitSHA(pr.MergeSHA)
 }
 
+// taskDeliveryEndsAtMerge: the observer confirmed a merge as the last stage, because Fleet observes no release or
+// deployment of that repository. Fleet's own merge, and one whose project has a deployment policy, is not delivered yet.
+func taskDeliveryEndsAtMerge(pr deliveryMergedPR) bool {
+	merged, err := time.Parse(time.RFC3339, pr.MergedAt)
+	delivered, deliveredErr := time.Parse(time.RFC3339, pr.DeliveredAt)
+	return pr.Delivered && pr.Stage == string(contract.DeliveryStageMerged) && !pr.RollbackConfirmed && pr.Number > 0 &&
+		err == nil && deliveredErr == nil && !delivered.Before(merged) &&
+		validCommitSHA(pr.HeadSHA) && validCommitSHA(pr.MergeSHA)
+}
+
 func deliverySupersedesExecution(pr deliveryMergedPR, endedAt *time.Time, outcome string) bool {
 	cutoff := pr.DeliveredAt
 	if outcome == "failed" {
@@ -880,7 +890,111 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 	if err != nil || result.id == "" {
 		return result, err
 	}
-	return result, guardInstalledSelection(q, taskID, result.id)
+	if err := guardInstalledSelection(q, taskID, result.id); err != nil || earlier {
+		return result, err
+	}
+	return guardMergedSelection(q, taskID, result)
+}
+
+// guardMergedSelection applies to every selection at a delivery that ends at the merge, whichever path chose the
+// result: no refused artifact, and no original the exact publisher still owes. An explicitly requested earlier result
+// is the requester's own decision and skips it.
+func guardMergedSelection(q *Request, taskID string, result taskAcceptanceResult) (taskAcceptanceResult, error) {
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return taskAcceptanceResult{}, err
+	}
+	req, err := taskAcceptancePolicy(t)
+	if err != nil {
+		return taskAcceptanceResult{}, err
+	}
+	pr, err := requestedAcceptanceDelivery(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
+	if err != nil {
+		return taskAcceptanceResult{}, err
+	}
+	if pr == nil || !taskDeliveryEndsAtMerge(*pr) {
+		return result, nil
+	}
+	if err := guardMergedPublisher(q, t, *pr, result); err != nil {
+		return taskAcceptanceResult{}, err
+	}
+	return checkDeliveredArtifactRefusals(q, t, result)
+}
+
+// guardMergedPublisher blocks another run's result while a required original of the exact publisher is not stored. A
+// stored original of the same name replaces it, and so does a separate conversation's own required evidence.
+func guardMergedPublisher(q *Request, t db.Task, pr deliveryMergedPR, result taskAcceptanceResult) error {
+	host := urlHost(pr.URL)
+	if t.ProjectID == nil || host == "" || pr.Branch == "" {
+		return nil
+	}
+	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
+		ProjectID: *t.ProjectID, TaskID: t.ID, Repo: pr.Repo, Host: host,
+		Number: fmt.Sprint(pr.Number), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && publisher.ExecutionID == result.id {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(result.required) > 0 {
+		published, err := q.db().ExecutionByID(q.ctx(), publisher.ExecutionID)
+		if err != nil {
+			return err
+		}
+		selected, err := q.db().ExecutionByID(q.ctx(), result.id)
+		if err != nil {
+			return err
+		}
+		if deref(published.SessionID) != deref(selected.SessionID) {
+			return nil
+		}
+	}
+	deleted, err := q.db().TaskExecutionHasDeletedRequiredOriginal(q.ctx(), db.TaskExecutionHasDeletedRequiredOriginalParams{
+		ExecutionID: &publisher.ExecutionID, TaskID: &t.ID, ProjectID: t.ProjectID,
+	})
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return errPurgedPublisherOriginal
+	}
+	// An upload can be reserved before its artifact row exists.
+	var stalled stalledInstalledOriginal
+	if err := checkInstalledOriginalUpload(q, t, pr); errors.Is(err, errPendingInstalledOriginal) || errors.As(err, &stalled) {
+		return errUnstoredPublisherOriginal
+	} else if err != nil {
+		return err
+	}
+	owed, err := q.db().ArtOfExecution(q.ctx(), db.ArtOfExecutionParams{ExecutionID: &publisher.ExecutionID})
+	if err != nil {
+		return err
+	}
+	replacements, err := q.db().ArtOfExecution(q.ctx(), db.ArtOfExecutionParams{ExecutionID: &result.id, StoredOnly: true})
+	if err != nil {
+		return err
+	}
+	if unstoredOriginal(owed, replacements) {
+		return errUnstoredPublisherOriginal
+	}
+	return nil
+}
+
+// unstoredOriginal: a required original that is not stored, without a stored replacement of the same name.
+func unstoredOriginal(owed, replacements []db.Artifact) bool {
+	return slices.ContainsFunc(owed, func(a db.Artifact) bool {
+		return a.Required && a.State != "stored" && a.TombstonedAt == nil && !strings.HasPrefix(a.Name, "mcp-lifecycle-") &&
+			!slices.ContainsFunc(replacements, func(b db.Artifact) bool { return b.Name == a.Name && b.TombstonedAt == nil })
+	})
+}
+
+// originalsStoredAgain: every required original has a stored one of the same name among the later ones.
+func originalsStoredAgain(owed, again []db.Artifact) bool {
+	return !slices.ContainsFunc(owed, func(a db.Artifact) bool {
+		return a.Required && a.TombstonedAt == nil && !strings.HasPrefix(a.Name, "mcp-lifecycle-") &&
+			!slices.ContainsFunc(again, func(b db.Artifact) bool { return b.Name == a.Name && b.TombstonedAt == nil })
+	})
 }
 
 func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR) (taskAcceptanceResult, error) {
@@ -911,7 +1025,7 @@ func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport
 	visual := needsDesignSelection(t) || minorUITask(t)
 	if retained != nil {
 		pr := *retained
-		if !pending && !visual && !earlier && taskDeliveryInstalled(pr) && deliveryRequirementsKnown(t) {
+		if !pending && !visual && !earlier && (taskDeliveryInstalled(pr) || taskDeliveryEndsAtMerge(pr)) && deliveryRequirementsKnown(t) {
 			result, err := installedCheckedPublisherResult(q, t, pr, false)
 			if err != nil || result.id != "" {
 				return result, err
@@ -947,7 +1061,7 @@ func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport
 	}
 	requireReport = requireReport && (delivery == nil || !deliverySuppliesResult(t, *delivery))
 	result, err := acceptanceResult(q, taskID, earlier, pending, requireReport)
-	if err == nil && retained != nil && taskDeliveryInstalled(*retained) && !earlier && len(result.required) > 0 {
+	if err == nil && retained != nil && (taskDeliveryInstalled(*retained) || taskDeliveryEndsAtMerge(*retained)) && !earlier && len(result.required) > 0 {
 		// A required log from a verification turn is not a replacement for
 		// an earlier required implementation original.
 		checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), result.id)
@@ -973,6 +1087,10 @@ func checkInstalledArtifactRefusals(q *Request, t db.Task, delivery *deliveryMer
 	if err != nil || delivery == nil || !taskDeliveryInstalled(*delivery) || result.id == "" {
 		return result, err
 	}
+	return checkDeliveredArtifactRefusals(q, t, result)
+}
+
+func checkDeliveredArtifactRefusals(q *Request, t db.Task, result taskAcceptanceResult) (taskAcceptanceResult, error) {
 	refused, err := installedResultArtifactRefused(q, t.ID, result.id, result.liveEvidence)
 	if refused {
 		return taskAcceptanceResult{}, fail(409, "A required implementation artifact could not be stored")
@@ -1096,14 +1214,17 @@ func installedPublisherArtifacts(q *Request, t db.Task, run db.TaskAcceptanceExe
 	return checkInstalledArtifactRefusals(q, t, &pr, result, nil)
 }
 
+// installedCheckedPublisherResult keeps the exact publisher's originals as the result of a delivery at its last stage:
+// installed, or merged where the merge is the last stage. Both stages need the same evidence.
 func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR, reportlessTail bool) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
 	requirement, err := taskLiveCheck(t)
 	_, installed := deliveryCheckInstallation(pr)
+	endsAtMerge := taskDeliveryEndsAtMerge(pr)
 	// Without a live check, a later turn of the publisher's own conversation
 	// that reports the result can still not displace the exact publisher's originals.
 	noCheck := requirement == ""
-	if err != nil || registeredLiveCheck(t) != nil || t.HeldBy != nil || !installed || (reportlessTail && !noCheck) {
+	if err != nil || registeredLiveCheck(t) != nil || t.HeldBy != nil || !installed && !endsAtMerge || (reportlessTail && !noCheck) {
 		return none, err
 	}
 	ref, parseErr := url.Parse(pr.URL)
@@ -1178,6 +1299,21 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR,
 	if deleted {
 		return none, errPurgedPublisherOriginal
 	}
+	if endsAtMerge && noCheck {
+		// No gap completion exists at the merge, so a later turn may store an unstored original again. When it stored
+		// every one the publisher owes, it is the result and ordinary selection takes it.
+		owed, err := q.db().ArtOfExecution(q.ctx(), db.ArtOfExecutionParams{ExecutionID: &run.ID})
+		if err != nil {
+			return none, err
+		}
+		again, err := q.db().ArtOfExecution(q.ctx(), db.ArtOfExecutionParams{ExecutionID: &latest.ID, StoredOnly: true})
+		if err != nil {
+			return none, err
+		}
+		if unstoredOriginal(owed, nil) && originalsStoredAgain(owed, again) {
+			return none, nil
+		}
+	}
 	result, err := installedPublisherArtifacts(q, t, run, pr)
 	if err != nil || (len(result.required) == 0 && noCheck) {
 		return none, err
@@ -1227,6 +1363,13 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR,
 	}
 	result.artifacts = append(result.artifacts, required...)
 	result.required = append(result.required, required...)
+	if endsAtMerge {
+		// guardInstalledSelection reads the installed stage only.
+		if err := guardDeliveredSelection(q, t, run.ID, pr); err != nil {
+			return none, err
+		}
+		return checkDeliveredArtifactRefusals(q, t, result)
+	}
 	return result, nil
 }
 
@@ -1982,6 +2125,19 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 			}
 		}
 	}
+	if errors.As(err, &conflict) && conflict.Code == 409 && taskDeliveryEndsAtMerge(pr) {
+		// An unfinished upload waits. A failed or missing original stays a visible gap in the delivery Problem below.
+		uploadErr := checkInstalledOriginalUpload(q, t, pr)
+		var stalled stalledInstalledOriginal
+		switch {
+		case errors.Is(uploadErr, errPendingInstalledOriginal):
+			return pendingInstalledOriginal, now.Add(taskLifecycleAuditPeriod), nil
+		case errors.As(uploadErr, &stalled):
+			return stalled.Error(), time.Time{}, nil
+		case uploadErr != nil:
+			return "", time.Time{}, uploadErr
+		}
+	}
 	if errors.As(err, &conflict) && conflict.Code == 409 {
 		return "delivery requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, conflict.Msg)
 	}
@@ -2454,7 +2610,9 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		mergedAt, err := time.Parse(time.RFC3339, pr.MergedAt)
 		if err == nil && run.EndedAt != nil && !run.EndedAt.Before(mergedAt) && run.TombstonedAt == nil &&
 			run.Kind == db.ExecutionKindAgentRun && deref(run.ProjectID) == deref(t.ProjectID) && deref(run.TaskID) == t.ID {
-			return earlier, true, nil
+			// Fleet, not a person, chose this earlier result, so the merge guard applies to it too.
+			earlier, err := guardMergedSelection(q, t.ID, earlier)
+			return earlier, err == nil, err
 		}
 	} else if !errors.As(err, &conflict) || conflict.Code != 409 {
 		return taskAcceptanceResult{}, false, err
@@ -2483,11 +2641,14 @@ var (
 	errContradictingTurn = fail(409, "A later turn contradicts the selected result")
 	// The installed-check path selected a publisher whose owed original is purged.
 	errPurgedPublisherOriginal = fail(409, "A required publisher original is no longer available")
+	// The delivery ends at the merge and its exact publisher owes an original that is pending or failed.
+	errUnstoredPublisherOriginal = fail(409, "A required publisher original is not stored")
 )
 
 // selectionBlocked reports a refusal of the shared guards; no fallback may swallow it.
 func selectionBlocked(err error) bool {
-	return errors.Is(err, errPurgedOriginal) || errors.Is(err, errPurgedPublisherOriginal) || errors.Is(err, errContradictingTurn)
+	return errors.Is(err, errPurgedOriginal) || errors.Is(err, errPurgedPublisherOriginal) ||
+		errors.Is(err, errUnstoredPublisherOriginal) || errors.Is(err, errContradictingTurn)
 }
 
 func contradictingTurn(r db.TaskTurnsAfterRow) bool {
@@ -2547,14 +2708,18 @@ func guardInstalledSelection(q *Request, taskID, executionID string) error {
 	if err != nil || retained == nil || !taskDeliveryInstalled(*retained) {
 		return err
 	}
-	if err := guardInstalledOriginal(q, t, executionID, *retained); err != nil {
+	return guardDeliveredSelection(q, t, executionID, *retained)
+}
+
+func guardDeliveredSelection(q *Request, t db.Task, executionID string, retained deliveryMergedPR) error {
+	if err := guardInstalledOriginal(q, t, executionID, retained); err != nil {
 		return err
 	}
 	run, err := q.db().ExecutionByID(q.ctx(), executionID)
 	if err != nil || run.SessionID == nil {
 		return err
 	}
-	current, keys := installedCheckKeys(t, *retained)
+	current, keys := installedCheckKeys(t, retained)
 	tail, err := q.db().TaskTurnsAfter(q.ctx(), db.TaskTurnsAfterParams{ExecutionID: executionID, VerificationKey: current, CheckKeys: keys})
 	if err != nil {
 		return err
