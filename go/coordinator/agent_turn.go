@@ -744,13 +744,16 @@ func sessionEarlierReply(q *Request, sid, taskID string, questionID *string, bef
 	})
 }
 
-func pendingConversationOwnerInput(q *Request, s agentSession) (bool, error) {
+// pendingConversationOwnerInput: owner input waits in the conversation. withPaused also counts messages that bot Pause
+// holds. Promotion passes over those, so a turn taken back for one would start again at once.
+func pendingConversationOwnerInput(q *Request, s agentSession, withPaused bool) (bool, error) {
 	if pending, err := sessionEarlierReply(q, s.ID, firstString(s.DeliveryID, s.TaskID), nil, nil); pending || err != nil {
 		return pending, err
 	}
 	rows, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &s.ID, State: ptr("queued")})
 	return slices.ContainsFunc(rows, func(m agentQueued) bool {
-		return m.SentBy != "Fleet" || strings.HasPrefix(m.RequestID, "reply:")
+		return (withPaused || m.Error != errBotAutomationsPaused.Error()) &&
+			(m.SentBy != "Fleet" || strings.HasPrefix(m.RequestID, "reply:"))
 	}), err
 }
 
