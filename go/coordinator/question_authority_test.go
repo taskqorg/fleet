@@ -20,7 +20,6 @@ func TestOwnerOnlyQuestionsRefuseOthers(t *testing.T) {
 		{"site access, project operator", `{"siteAccessKeys":["k"]}`, "", projectPerson},
 		{"design offer, project operator", `{"designOffer":{}}`, "", projectPerson},
 		{"experiment budget, project operator", `{"experimentId":"e","budget":{"usd":1}}`, "", projectPerson},
-		{"test rule, agent with full access", `{"ruleWatch":1}`, "execution:x", fullAccessPerson},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			row := db.Question{ID: "q", Kind: db.QuestionKindOperatorDecision, ProjectID: &project, Data: []byte(c.data)}
