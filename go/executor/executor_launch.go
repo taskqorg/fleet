@@ -125,12 +125,10 @@ func (e *executor) run(c M) error {
 				l.worker.scoped && stopWorkerScope(e.baseCtx(), l.worker.dir) == nil ||
 				!l.worker.scoped && workerStoppedOnDisk(l.worker.dir, l.commandID()) {
 				result = "accepted"
-			} else if !l.worker.scoped {
+			} else {
 				// The worker answers only after the kill, so a control timeout is not a failed stop: the stop stays
 				// open and the worker's exit settles it (finishWorkerStops, or unknown when the worker is gone).
 				return nil
-			} else {
-				l.cleanupUnknown = true
 			}
 		} else if handled, err := e.stopNativeBunStart(cmd, execution, session); handled {
 			return err

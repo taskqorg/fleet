@@ -550,10 +550,10 @@ func (e *executor) releaseLaunchWindow(execution, session string) error {
 	return nil
 }
 
-// runFinishJournaled: the run's start command has its terminal receipt in the journal.
+// runFinishJournaled: the run's launching command has a confirmed (not unknown) terminal receipt in the journal.
 func (e *executor) runFinishJournaled(execution string) bool {
 	var n int
-	err := e.db.QueryRow("SELECT COUNT(*) FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind')='start' AND terminal=1", execution).Scan(&n)
+	err := e.db.QueryRow("SELECT COUNT(*) FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind') IN ('start','input','script') AND terminal=1 AND finish_status IS NOT NULL AND finish_status<>'unknown'", execution).Scan(&n)
 	return err == nil && n > 0
 }
 
@@ -1022,6 +1022,8 @@ func (e *executor) reconcile() error {
 		}
 		if personalScriptJob(cmd) {
 			err = e.finishUnconfirmedScript(cmd)
+		} else if cmd.Kind() == string(contract.CommandKindStop) && e.runFinishJournaled(execution) {
+			err = e.finish(cmd, "stopped", "")
 		} else {
 			err = e.finish(cmd, "unknown", "")
 		}

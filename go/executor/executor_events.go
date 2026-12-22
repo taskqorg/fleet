@@ -525,7 +525,7 @@ func (e *executor) finishReceipt(c contract.Command, status, native string, spaw
 		if err := e.queueReceipt(c, status, native, spawn, closed, reason); err != nil {
 			return err
 		}
-		_, err = e.ex.Exec("UPDATE commands SET terminal=1 WHERE id=?", cid)
+		_, err = e.ex.Exec("UPDATE commands SET terminal=1, finish_status=? WHERE id=?", status, cid)
 		return err
 	})
 }

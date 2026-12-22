@@ -1820,9 +1820,7 @@ func (e *executor) workerDiagnostics(dir, execution string, c contract.Command, 
 }
 
 func (e *executor) finishWorkerStops(execution string, l *live) (bool, error) {
-	if !l.stopped {
-		return true, nil
-	}
+	// l.stopped is the worker's own record; a stop delivered before a natural exit is settled as well.
 	rs, err := e.db.Query("SELECT body FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind')='stop' AND terminal=0", execution)
 	if err != nil {
 		return false, err

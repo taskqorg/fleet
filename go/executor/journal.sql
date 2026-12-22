@@ -90,3 +90,8 @@ ALTER TABLE outbox_ids RENAME TO outbox;
 CREATE TRIGGER outbox_enqueued AFTER INSERT ON outbox WHEN new.enqueued_at IS NULL BEGIN
   UPDATE outbox SET enqueued_at=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE rowid=new.rowid;
 END;
+
+-- version 13
+-- The status of a command's terminal receipt, so a stop that arrives after its run ended is settled from that record.
+-- NULL: the command is not terminal or ended without a receipt status.
+ALTER TABLE commands ADD COLUMN finish_status TEXT;
