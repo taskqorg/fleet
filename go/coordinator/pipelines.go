@@ -356,8 +356,6 @@ func (r *runRecord) revision() int64 {
 
 func (r *runRecord) project() string { return deref(r.ProjectID) }
 
-func (r *runRecord) unconfirmed() bool { return r.Observation == "unconfirmed" }
-
 // director: the person the run acts for (its caller's director, else its requester).
 func (r *runRecord) director() string { return firstString(r.DirectedBy, r.RequestedBy.Email) }
 
@@ -872,34 +870,11 @@ func derefAny[T any](p *T) any {
 	return *p
 }
 
-// textOf: a record's string field as a column value ("" kept, nil for anything else).
-func textOf(v any) *string {
-	if s, ok := v.(string); ok {
-		return &s
-	}
-	return nil
-}
-
-// msTimePtr: a millisecond time as a column value (msTime).
-func msTimePtr(v any) *time.Time {
-	if t, ok := msTime(v).(time.Time); ok {
-		return &t
-	}
-	return nil
-}
-
 func deref(s *string) string {
 	if s == nil {
 		return ""
 	}
 	return *s
-}
-
-func strOr(v any) string {
-	if v == nil {
-		return ""
-	}
-	return fmt.Sprint(v)
 }
 
 func init() {

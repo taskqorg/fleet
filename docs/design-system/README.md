@@ -45,7 +45,7 @@ A full-design result must come from an execution admitted under the current sele
 
 #### Owner answers and rework
 
-1. Fleet gives owner input priority. A conversation with an undelivered owner answer or queued owner message cannot admit a Fleet-generated turn.
+1. Fleet gives owner input priority. A conversation with an undelivered owner answer or queued owner message cannot admit a Fleet-generated turn. A generated turn no host has claimed yields to owner input that arrives later: its message returns to the queue and starts after that input. A recovery turn or delivery check is not queued again; its task record decides the next admission. The writer turn of an applied review replan keeps its place, and owner messages follow it.
 2. The asking agent receives the stored answer and any note verbatim, in the order the owner sent them. Web and Telegram use the same delivery path. An empty rework field sends immediately.
 3. Each Fleet-generated turn names the event that started it and follows the owner's latest answer. A newer question from the asking conversation does not hold back an older reply.
 4. The answered card, conversation marker and Previous answers show the stored option, quoted note or “no note”, and delivery time and recipient or the reason delivery is waiting. A waiting conversation run shows the reason on its run line.

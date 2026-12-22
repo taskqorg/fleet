@@ -771,10 +771,6 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	return nil
 }
 
-func retainedRecoveryActionStage(q *Request, t db.Task, action string) (contract.DeliveryStage, error) {
-	return retainedRecoveryActionStageWithCache(q, t, action, nil)
-}
-
 func retainedRecoveryActionStageWithCache(q *Request, t db.Task, action string, cache *recoveryReadinessCache) (contract.DeliveryStage, error) {
 	if action == "retry" || action == "fail" {
 		proof, pr, hasProof, err := cache.loadProof(q, t)

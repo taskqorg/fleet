@@ -649,7 +649,7 @@ func (a *App) delegationReconcile(q *Request) error {
 		if running {
 			continue
 		}
-		pending, err := pendingConversationOwnerInput(q, s)
+		pending, err := pendingConversationOwnerInput(q, s, true)
 		if err != nil {
 			return err
 		}

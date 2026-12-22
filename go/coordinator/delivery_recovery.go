@@ -1128,10 +1128,6 @@ func retireCancelledCheckQuestion(q *Request, t db.Task, p db.Problem) (bool, er
 	return true, problemsCloseIDsWithNote(q, []string{p.ID}, "cleared", reason)
 }
 
-func deliveryRecoveryProblem(q *Request, t db.Task, target deliveryRecoveryTarget, head string, code deliveryRecoveryCode, reason string) error {
-	return deliveryRecoveryProblemWith(q, t, target, db.TaskAcceptanceExecutionRow{}, deliveryRecoveryObservation{head: head}, code, reason)
-}
-
 func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryTarget, latest db.TaskAcceptanceExecutionRow, o deliveryRecoveryObservation, code deliveryRecoveryCode, reason string) error {
 	if t.State == db.TaskStateCancelled || t.State == db.TaskStateCompleted {
 		return nil

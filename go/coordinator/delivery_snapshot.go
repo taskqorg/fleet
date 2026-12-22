@@ -121,11 +121,6 @@ func deliveryRestore(ctx context.Context, a *App) {
 	deliveryMu.Unlock()
 }
 
-// deliverySave: the pass stores its state after every pass.
-func deliverySave(q *Request, s deliveryState) error {
-	return deliverySaveWithNotificationRetry(q, s, nil)
-}
-
 func deliverySaveWithNotificationRetry(q *Request, s deliveryState, pending *deliveryNotificationRetry) error {
 	var before deliverySnapshot
 	raw, err := q.db().DeliverySnapshotGet(q.ctx())

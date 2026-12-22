@@ -393,6 +393,7 @@ type agentExecution struct {
 	ParentExecutionID    string          `json:"parentExecutionId,omitempty"`
 	ReviewReplan         bool            `json:"reviewReplan,omitempty"`
 	FreshReviewContext   bool            `json:"freshReviewContext,omitempty"`
+	YieldsToOwnerInput   bool            `json:"yieldsToOwnerInput,omitempty"` // yieldsToOwnerInput, fixed at admission
 	ResumeReplacedBy     string          `json:"resumeReplacedBy,omitempty"`
 	// ReadinessOfSessionID: a readiness host job's caller session, which may read its result (execution_status).
 	ReadinessExecutionID  string                 `json:"readinessExecutionId,omitempty"`
@@ -611,13 +612,6 @@ type agentForkRecord struct {
 func harnessOfProfile(raw json.RawMessage) string {
 	p, _ := profileOf(raw)
 	return firstString(p.Harness, "codex")
-}
-
-// harnessOf: the harness of a session or execution record another area holds open.
-func harnessOf(s any) string {
-	return harnessOfProfile(agentView[struct {
-		AgentConfig json.RawMessage `json:"agentConfig"`
-	}](s).AgentConfig)
 }
 
 func (s *agentSession) harness() string { return harnessOfProfile(s.AgentConfig) }

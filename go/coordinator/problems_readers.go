@@ -434,31 +434,6 @@ func problemCriticalSince(p db.ProblemsBotAddresseesRow) time.Time {
 	return since
 }
 
-// formatReaderUnavailableQuestionText formats a stable owner question without volatile counts, bot lists, or item lists.
-func formatReaderUnavailableQuestionText(p db.Problem) string {
-	code := problemCode(p.Seq)
-	var d struct {
-		Reason string `json:"reason"`
-	}
-	_ = json.Unmarshal(p.Data, &d)
-	reason := d.Reason
-	if reason == "" {
-		reason = strings.TrimPrefix(p.Cause, readerUnavailablePrefix)
-	}
-	switch reason {
-	case "paused":
-		return fmt.Sprintf("Waiting on you: a duty bot was paused by Fleet with no running fallback duty. Check %s to resume the bot or act on waiting items. (%s, only you can do this)", code, code)
-	case "stopped":
-		return fmt.Sprintf("Waiting on you: a duty bot is stopped with no running fallback duty. Check %s to reassign or act on waiting items. (%s, only you can do this)", code, code)
-	case "silent":
-		return fmt.Sprintf("Waiting on you: a duty bot took no recorded action within the escalation window. Check %s for waiting items. (%s, only you can do this)", code, code)
-	case "recovery-blocked":
-		return fmt.Sprintf("Waiting on you: task recovery is blocked while a duty bot is paused. Check %s for blocked actions. (%s, only you can do this)", code, code)
-	default:
-		return fmt.Sprintf("Waiting on you: a duty bot is unavailable. Check %s. (%s, only you can do this)", code, code)
-	}
-}
-
 func nextRunningDutyBot(q *Request, duties []problemDuty, projectID, excludeBotID string) string {
 	active := make([]problemDuty, 0, len(duties))
 	for _, d := range duties {

@@ -498,20 +498,6 @@ func (k *workKit) txRetried(ctx context.Context, fn func(q *Request) error) erro
 	return k.a.store.Write(ctx, backgroundRequest(ctx, k.a, nil), nil, fn)
 }
 
-// pass runs every queue once in registration order.
-func (k *workKit) pass(ctx context.Context) error {
-	var errs error
-	for _, q := range k.queues {
-		if err := k.passQueue(ctx, q); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			errs = errors.Join(errs, err)
-		}
-	}
-	return errs
-}
-
 // passQueue runs q once: select its due items, run them, write their failures.
 func (k *workKit) passQueue(ctx context.Context, q *kitQueue) error {
 	ctx = context.WithValue(ctx, kitPassKey{}, true)
@@ -618,13 +604,9 @@ func (k *workKit) run(ctx context.Context, q *kitQueue, now time.Time, claims []
 	return stepErr, bookErr
 }
 
-// kitBisect: a failed cohort left no subset applied; its halves are tried again, a single claim takes its own step with
+// kitBisectCtx: a failed cohort left no subset applied; its halves are tried again, a single claim takes its own step with
 // its own retry. One failing claim among n costs about 2*log2(n) cohort transactions. A skipped cohort waits for the
 // next pass whole.
-func kitBisect(cs []*kitClaim, batch func([]*kitClaim) error, single func(*kitClaim)) {
-	kitBisectCtx(context.Background(), cs, batch, single)
-}
-
 func kitBisectCtx(ctx context.Context, cs []*kitClaim, batch func([]*kitClaim) error, single func(*kitClaim)) {
 	if ctx.Err() != nil {
 		return
@@ -801,23 +783,6 @@ func kitQueueNamed(name string) *kitQueue {
 // selection) keeps its pause.
 func kitReset(q *Request, rt kitRetry, key string, now time.Time) error {
 	return exec(q, `UPDATE `+rt.Table+` SET attempts=0,last_error=NULL WHERE `+rt.Key+`=$1 AND next_attempt_at<=$2 AND (attempts<>0 OR last_error IS NOT NULL)`, key, now)
-}
-
-// kitRestart: an item started afresh by its owner (a rebuilt project) is due at now with no attempts.
-func kitRestart(q *Request, rt kitRetry, key string, now time.Time) error {
-	return exec(q, `UPDATE `+rt.Table+` SET attempts=0,next_attempt_at=$2,last_error=NULL WHERE `+rt.Key+`=$1`, key, now)
-}
-
-// restart runs fn, an owner starting key of queue name afresh (a rebuilt project), and the item's restart in one write
-// transaction holding locks, retried on conflicts.
-func (k *workKit) restart(ctx context.Context, name, key string, locks []string, fn func(q *Request) error) error {
-	q := k.queue(name)
-	return k.a.store.Write(ctx, backgroundRequest(ctx, k.a, nil), locks, func(r *Request) error {
-		if err := fn(r); err != nil {
-			return err
-		}
-		return kitRestart(r, q.Retry, key, k.now())
-	})
 }
 
 // fail writes one failure of c: one guarded statement in its own transaction, so it records nothing once the guard

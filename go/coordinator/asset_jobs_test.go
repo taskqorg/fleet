@@ -55,3 +55,13 @@ func TestSourceRigIdentity(t *testing.T) {
 		t.Fatal("exact rig identity rejected")
 	}
 }
+
+// providerTools: a provider's tools by name, each an open object (method, idempotent); none for an unknown one.
+func providerTools(name string) rawObject {
+	p, ok := gatewayProviders[name]
+	if !ok {
+		return nil
+	}
+	t, _ := openObject(jsonBytes(p.Tools))
+	return t
+}

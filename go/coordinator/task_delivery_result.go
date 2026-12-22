@@ -309,18 +309,6 @@ func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	return len(refs) != 0, err
 }
 
-func retainedTaskDeliveryStage(q *Request, taskID string, projectID *string) (contract.DeliveryStage, error) {
-	proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil || deref(proof.ProjectID) != deref(projectID) {
-		return "", err
-	}
-	pr, err := scopedRetainedDelivery(q, proof)
-	return contract.DeliveryStage(pr.Stage), err
-}
-
 func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (contract.DeliveryStage, error) {
 	c, err := taskRecoveryDeliveryChange(q, t, proof, pr)
 	return c.stage, err
