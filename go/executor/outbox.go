@@ -213,17 +213,18 @@ type hold struct {
 }
 
 // serverFailLimit: how long a row may fail with a coordinator server error (5xx other than 503) on every attempt
-// before it is set aside like a rejected row. A deterministic 500 otherwise holds its lane, the receipts behind it and
-// the update drain forever (2026-11-26: task_get's created_task scan failed, and pds18-native's finished run kept its
-// completion receipt and 41 event batches in the outbox for two hours).
+// before it is set aside like a rejected row. A deterministic 500 otherwise holds its lane and the receipts behind it
+// forever (2026-11-26: task_get's created_task scan failed, and pds18-native's finished run kept its completion receipt
+// and 41 event batches in the outbox for two hours).
 const serverFailLimit = 30 * 60 * 1000
 
 const timeoutAttemptLimit = 3
 
 // serverFailedLong: the row has failed since at least serverFailLimit and the coordinator answered a server error. A
-// completion report and a publishing receipt wait for a definite answer instead.
+// completion and a publishing receipt report finished work and wait for a definite answer instead; the host's outbox
+// problem shows the wait.
 func (r outboxRow) serverFailedLong(a answer) bool {
-	if r.workerDone || r.durable || a.status < 500 || a.status == http.StatusServiceUnavailable || a.unreachable || a.timeout {
+	if r.completion || r.workerDone || r.durable || a.status < 500 || a.status == http.StatusServiceUnavailable || a.unreachable || a.timeout {
 		return false
 	}
 	holdMu.Lock()

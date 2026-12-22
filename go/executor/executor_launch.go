@@ -121,15 +121,9 @@ func (e *executor) run(c M) error {
 		result := "unknown"
 		if l, ok := e.live[execution]; ok {
 			l.stopped = true
-			if l.worker != nil {
-				if workerStop(l.worker.sock, cid) == nil ||
-					l.worker.scoped && stopWorkerScope(e.baseCtx(), l.worker.dir) == nil ||
-					!l.worker.scoped && workerStoppedOnDisk(l.worker.dir, l.commandID()) {
-					result = "accepted"
-				} else {
-					l.cleanupUnknown = true
-				}
-			} else if l.cleanup() == nil {
+			if workerStop(l.worker.sock, cid) == nil ||
+				l.worker.scoped && stopWorkerScope(e.baseCtx(), l.worker.dir) == nil ||
+				!l.worker.scoped && workerStoppedOnDisk(l.worker.dir, l.commandID()) {
 				result = "accepted"
 			} else {
 				l.cleanupUnknown = true
@@ -154,22 +148,8 @@ func (e *executor) run(c M) error {
 			sp = *cmd.Steer.Payload
 		}
 		sent := false
-		if l, ok := e.live[execution]; ok {
-			if l.worker != nil {
-				if perr == nil && sp.Text != "" {
-					sent = workerSteer(l.worker.sock, cid, sp.Text)
-				}
-			} else if l.wire != nil {
-				w := l.wire
-				w.mu.Lock()
-				if perr == nil && w.session != nil && w.stdin != nil && sp.Text != "" {
-					if frame := w.session.Steer(sp.Text, cid); frame != nil {
-						_, err := writeFrame(w.stdin, w.log, frame)
-						sent = err == nil
-					}
-				}
-				w.mu.Unlock()
-			}
+		if l, ok := e.live[execution]; ok && perr == nil && sp.Text != "" {
+			sent = workerSteer(l.worker.sock, cid, sp.Text)
 		}
 		if sent {
 			return nil
