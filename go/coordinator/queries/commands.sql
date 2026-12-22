@@ -90,7 +90,7 @@ WHERE session_id = ANY(@session_ids::text[]) AND kind IN ('start', 'input')
 -- name: PublishingRequestResult :one
 -- The result of a publishing request that completed before, read from its command and the host's record of it (the
 -- command's own status can come later). A request is the same only from the same run: agents use one id ('t-1-publish-1') again in a later run, for another change.
-SELECT (a.value->'result')::jsonb AS result FROM command c
+SELECT (c.payload->'payload')::jsonb AS request, (a.value->'result')::jsonb AS result FROM command c
 JOIN audit_log a ON a.project_id = c.project_id AND a.publishing_target = lower('publishing:' || (c.payload->'payload'->>'repo'))
  AND a.publishing_command_key = md5(c.id) AND a.field IN (@action::text, @action::text || '_superseded')
 WHERE c.project_id = @project_id::text AND c.kind = 'publishing'

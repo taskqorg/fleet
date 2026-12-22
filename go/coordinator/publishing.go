@@ -1591,6 +1591,33 @@ type publishingMutationParams struct {
 	excludeHosts      map[string]bool
 }
 
+// sameTarget: a request id that completed answers only the same request. For another change the caller gets a refusal
+// that names the stored one, never its result. stored is the PublishingCommandPayload of the completed command.
+func (p publishingMutationParams) sameTarget(stored []byte) error {
+	var c contract.PublishingCommandPayload
+	if err := json.Unmarshal(stored, &c); err != nil {
+		return err
+	}
+	repo := deref(p.repo)
+	if valueOr(p.number) == valueOr(c.Number) && deref(p.expectedHeadSha) == deref(c.ExpectedHeadSha) &&
+		(deref(p.branch) == "" || *p.branch == deref(c.Branch)) &&
+		(deref(p.repoID) == "" || *p.repoID == deref(c.RepoId)) &&
+		(repo == "" || strings.EqualFold(repo, c.Repo) || strings.EqualFold(repo, c.Host+"/"+c.Repo)) {
+		return nil
+	}
+	target := c.Host + "/" + c.Repo
+	if c.Number != nil {
+		target += fmt.Sprintf(" number %d", *c.Number)
+	}
+	if c.Branch != nil {
+		target += " branch " + *c.Branch
+	}
+	if c.ExpectedHeadSha != nil {
+		target += " commit " + *c.ExpectedHeadSha
+	}
+	return fail(409, "requestId "+p.requestID+" already completed "+p.action+" for "+target+". Use a new requestId for another target")
+}
+
 func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID, targetHost, cmdID string, err error) {
 	if deref(p.projectID) == "" && deref(p.sourceExecutionID) != "" {
 		se, eerr := getExecution(q, *p.sourceExecutionID)
@@ -2064,10 +2091,13 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 				}
 			}
 			if p.action != projectpublisher.ClosePR && pid != "" {
-				var err error
-				earlier, err = wq.db().PublishingRequestResult(wq.ctx(), db.PublishingRequestResultParams{
+				done, err := wq.db().PublishingRequestResult(wq.ctx(), db.PublishingRequestResultParams{
 					ProjectID: pid, Action: p.action, RequestID: p.requestID, SourceExecutionID: deref(p.sourceExecutionID),
 				})
+				if err == nil {
+					earlier = done.Result
+					return p.sameTarget(done.Request)
+				}
 				if !errors.Is(err, pgx.ErrNoRows) {
 					return err
 				}

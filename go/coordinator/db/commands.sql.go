@@ -390,7 +390,7 @@ func (q *Queries) NativeSpawnFirstFailure(ctx context.Context, arg NativeSpawnFi
 }
 
 const publishingRequestResult = `-- name: PublishingRequestResult :one
-SELECT (a.value->'result')::jsonb AS result FROM command c
+SELECT (c.payload->'payload')::jsonb AS request, (a.value->'result')::jsonb AS result FROM command c
 JOIN audit_log a ON a.project_id = c.project_id AND a.publishing_target = lower('publishing:' || (c.payload->'payload'->>'repo'))
  AND a.publishing_command_key = md5(c.id) AND a.field IN ($1::text, $1::text || '_superseded')
 WHERE c.project_id = $2::text AND c.kind = 'publishing'
@@ -407,16 +407,21 @@ type PublishingRequestResultParams struct {
 	SourceExecutionID string
 }
 
+type PublishingRequestResultRow struct {
+	Request []byte
+	Result  []byte
+}
+
 // The result of a publishing request that completed before, read from its command and the host's record of it (the
 // command's own status can come later). A request is the same only from the same run: agents use one id ('t-1-publish-1') again in a later run, for another change.
-func (q *Queries) PublishingRequestResult(ctx context.Context, arg PublishingRequestResultParams) ([]byte, error) {
+func (q *Queries) PublishingRequestResult(ctx context.Context, arg PublishingRequestResultParams) (PublishingRequestResultRow, error) {
 	row := q.db.QueryRow(ctx, publishingRequestResult,
 		arg.Action,
 		arg.ProjectID,
 		arg.RequestID,
 		arg.SourceExecutionID,
 	)
-	var result []byte
-	err := row.Scan(&result)
-	return result, err
+	var i PublishingRequestResultRow
+	err := row.Scan(&i.Request, &i.Result)
+	return i, err
 }
