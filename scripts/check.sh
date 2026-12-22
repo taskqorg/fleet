@@ -34,7 +34,7 @@ go_test() {
   go_test_shards "$out" executor 4 || failed=1
   wait "$warmup" || failed=1
   wait "$rest" || failed=1
-  WARM=$warm go_test_shards "$out" coordinator 4 || failed=1
+  WARM=$warm go_test_shards "$out" coordinator 6 || failed=1
   return "$failed"
 }
 # Interim (T-FLT-1241 item 6, until the suite fits the 60 s target): one test binary of the package in n processes, split
