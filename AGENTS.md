@@ -6,7 +6,7 @@ For feature and bugfix work, find the affected topic in the [specification guide
 
 Architecture standard: docs/designs/fleet-standard.md; rules checked by go/coordinator/design_rules_test.go. Its [engineering principles](docs/designs/fleet-standard.md#engineering-principles) bind every attempt.
 
-Design or UI work: run `node scripts/ui-context.ts <page>` and read the principles card and the linked specifications. For work across pages, start with [owner rules](docs/design-system/owner-rules.md) and [Design first](docs/design-system/README.md#design-first). Follow the applicable procedure there before production coding, including for restorations. The [Design-First UI skill](config/skills/design-first-ui/SKILL.md) covers the preview stage. Build screens from `packages/ui`. Run `pnpm run check:design` and read the PR design report.
+Design or UI work: run `node scripts/ui-context.ts <page>` and read the principles card and the linked specifications. For work across pages, start with [owner rules](docs/design-system/owner-rules.md) and [Design first](docs/design-system/README.md#design-first). Follow the applicable procedure there before production coding, including for restorations. The [Design-First UI skill](config/skills/design-first-ui/SKILL.md) covers the preview stage. Build screens from `packages/ui`. Run `pnpm run check:design` and read its report.
 
 Web UI, CSS or client-side JS work: before writing it, follow the `modern-web-guidance` skill (`config/skills/modern-web-guidance/SKILL.md`; Fleet profiles that build or review UI carry it): search and retrieve the guides for each feature, apply them within the owner rules and `packages/ui`, which win on conflict, and name the guides you applied in the pull request.
 

@@ -77,7 +77,7 @@ Every file in the repository that is `fleet.md`, `AGENTS.md`, or under `docs/` o
 | `docs.size` | Bytes of each specification, largest first, and its change against the merge base. A measurement, no threshold. |
 | `docs.delta` | Files added and removed under `docs/` and `evidence/`, and byte change, against the merge base on a pull request or `HEAD^` on a push. |
 
-Size gets no threshold. The specq budget covers the root contract only, and extending it to every specification would be a new limit; whether to do so is an [owner decision](#open-owner-decisions). `fleet.md` stays covered by the existing contract lint.
+Size gets no threshold. The specq budget covers the root contract only, and extending it to every specification would be a new limit; whether to do so is an [owner decision](#open-owner-decisions). The specq contract lint of `fleet.md` runs on request (`python3 <specq>/engineering/scripts/contract_lint.py fleet.md`); CI does not run it.
 
 ## From warning to work
 
