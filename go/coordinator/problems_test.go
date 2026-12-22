@@ -285,7 +285,8 @@ func TestProblemLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	fleet := "fleet"
-	qid, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", Text: "Only you can do this", AskedBy: &fleet})
+	qid, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", Text: "Only you can do this", AskedBy: &fleet,
+		Data: jsonBytes(map[string]string{"problemId": esc})}) // the escalation's answer goes to its Problem (T-FLT-1224)
 	if err != nil {
 		t.Fatal(err)
 	}

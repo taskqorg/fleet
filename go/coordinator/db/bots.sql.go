@@ -74,7 +74,7 @@ func (q *Queries) BotAccountLastDispatch(ctx context.Context, arg BotAccountLast
 }
 
 const botAuthorityInputs = `-- name: BotAuthorityInputs :one
-SELECT b.director, b.project_id, s.profile_id
+SELECT b.director, b.project_id, s.profile_id, b.paused
 FROM bot b
 JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.id = $1
@@ -84,12 +84,18 @@ type BotAuthorityInputsRow struct {
 	Director  string
 	ProjectID string
 	ProfileID string
+	Paused    bool
 }
 
 func (q *Queries) BotAuthorityInputs(ctx context.Context, id string) (BotAuthorityInputsRow, error) {
 	row := q.db.QueryRow(ctx, botAuthorityInputs, id)
 	var i BotAuthorityInputsRow
-	err := row.Scan(&i.Director, &i.ProjectID, &i.ProfileID)
+	err := row.Scan(
+		&i.Director,
+		&i.ProjectID,
+		&i.ProfileID,
+		&i.Paused,
+	)
 	return i, err
 }
 

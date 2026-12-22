@@ -861,7 +861,10 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		}
 		details["imageArtifactIds"] = ids
 	}
-	ask := doc{"projectId": "hello-world", "requestId": "structured-draft", "text": "Choose the warning placement.", "choice": choice}
+	// A choice acts through its task (T-FLT-1224): a project-only choice is refused at creation.
+	exec(`INSERT INTO task(id,title,project_id) VALUES ('structured-draft-task','Warning placement','hello-world')`)
+	ask := doc{"projectId": "hello-world", "requestId": "structured-draft", "text": "Choose the warning placement.", "choice": choice,
+		"taskId": "structured-draft-task"}
 	header := choice["optionDetails"].(doc)["header"].(doc)
 	for _, bad := range []struct{ field, value, want string }{
 		{"label", "Request a revised draft", "distinct from Rework"},
@@ -1057,6 +1060,9 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		id := result.Id
 		if tc.count != 10 {
 			ask["requestId"] = "structured-" + tc.name
+			// Each card is its own task's choice: a task holds one open decision.
+			exec(`INSERT INTO task(id,title,project_id) VALUES ($1,'Warning placement','hello-world')`, "structured-task-"+tc.name)
+			ask["taskId"] = "structured-task-" + tc.name
 			for option, n := range map[string]int{"sidebar": 2, "header": 1} {
 				details := choice["optionDetails"].(doc)[option].(doc)
 				details["imageArtifactIds"] = details["imageArtifactIds"].([]string)[:n]
@@ -1288,6 +1294,8 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 	// An existing release may already have queued individual replies. Its accepted photo still removes only that
 	// frame's link through an edit, without moving the buttons or replaying any media.
 	ask["requestId"] = "structured-legacy-pending-media"
+	exec(`INSERT INTO task(id,title,project_id) VALUES ('structured-task-legacy','Warning placement','hello-world')`)
+	ask["taskId"] = "structured-task-legacy"
 	var oldFrame string
 	for id, name := range frameNames {
 		if name == "warning-settings-mobile-light" {
