@@ -1499,9 +1499,6 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		} else if tool == "sql_execute" && line.Outcome == contract.CallOutcomeUnknown {
 			msg += ": Database write outcome is unknown. Verify the write before retrying."
 		}
-		if line.SqlState != nil { // the database's own error (unknown column, no grant), not a gateway refusal
-			msg += " (database SQLSTATE " + *line.SqlState + ")"
-		}
 		return out, fail(int(max(line.Status, 502)), "Database call failed: "+msg)
 	}
 	if tool == "sql_execute" {

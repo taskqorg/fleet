@@ -169,7 +169,7 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 				return "", "", false
 			}
 			if f.SQLState != "" {
-				return "", "", false // PostgreSQL's or MySQL's own error (unknown column, no grant), kept apart from gateway refusals: its SQLSTATE stays on the call record
+				return "database-error:" + subject, f.SQLState, true // the database's own error (unknown column, no grant): its own class, never a gateway refusal
 			}
 			return "gateway-rejected:" + subject, f.Text, true
 		case contract.CallNotEvidence:
@@ -970,7 +970,7 @@ func agentGapsReplyOf(rules *gapRules, rows []db.AgentGapRowsRow, r *contract.Ag
 				label = strings.ReplaceAll(label, "{arg}", arg)
 			}
 			src := "agent"
-			if strings.HasPrefix(family, "gateway-") || family == "mcp-refused" {
+			if strings.HasPrefix(family, "gateway-") || family == "mcp-refused" || family == "database-error" {
 				src = "gateway"
 			}
 			g = &gapAgg{out: contract.AgentGapClass{Class: class, Family: family, Label: firstString(label, class), Source: src, Title: fam.Title, Setting: fam.Setting, Examples: []contract.AgentGapExample{}},
