@@ -163,6 +163,7 @@ jobs:
         if: needs.reuse.outputs.evidence == ''
         env:
           FLEET_GO_TEST_OUT: ${{ runner.temp }}/go-test
+          FLEET_REQUIRE_CODE_MODE: 1 # a sandbox that does not start fails its tests instead of skipping them
         run: scripts/check.sh go-test
       - uses: actions/cache/save@v4
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.build-outcome == 'success'

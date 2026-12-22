@@ -2,8 +2,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,14 +21,25 @@ type codeClient struct {
 	id  int
 }
 
+// sandboxMissing skips a test whose sandbox does not start here. CI sets FLEET_REQUIRE_CODE_MODE: there it fails and
+// says why bwrap does not start.
+func sandboxMissing(t *testing.T, reason string) {
+	t.Helper()
+	if runtime.GOOS == "linux" {
+		out, err := exec.Command("bwrap", "--unshare-net", "--dev-bind", "/", "/", "true").CombinedOutput()
+		reason += fmt.Sprintf(" (bwrap: %v %s)", err, bytes.TrimSpace(out))
+	}
+	if os.Getenv("FLEET_REQUIRE_CODE_MODE") != "" {
+		t.Fatal(reason)
+	}
+	t.Skip(reason)
+}
+
 func newCodeClient(t *testing.T, spec M) *codeClient {
 	t.Helper()
 	node, sandbox, err := codeHost()
 	if err != nil {
-		if os.Getenv("FLEET_REQUIRE_CODE_MODE") != "" { // CI's hosted unit job, where the sandbox must work
-			t.Fatal(err)
-		}
-		t.Skip(err.Error())
+		sandboxMissing(t, err.Error())
 	}
 	spec["node"], spec["sandbox"] = node, sandbox
 	if _, ok := spec["guard"]; !ok { // the executor's writer always carries the set; the server refuses a spec without one
