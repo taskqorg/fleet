@@ -486,6 +486,13 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		return closeDeliveryProblemForChange(q, id, target.key())
 	}
+	if finishingOutside(t) {
+		// The owner finishes this change: Fleet watches it for the merge above and starts nothing.
+		if err := closeDeliveryProblemForChange(q, id, target.key()); err != nil {
+			return err
+		}
+		return skip("finishing-outside-fleet")
+	}
 	if readErr == nil && o.head != "" && publishedHeadSupersedes(target, o.head, o.readAt) {
 		return skip("head-superseded") // the next poll reads the newer head
 	}

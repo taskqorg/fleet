@@ -1531,6 +1531,11 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		}); err != nil {
 			return err
 		}
+		if action == "request_merge" && outcome == "completed" {
+			if err := wakeStoppedTaskMerge(wq, rec.ProjectId, b.Repo, b.Number); err != nil {
+				return err
+			}
+		}
 		if verifiedConvergenceClose {
 			if outcome == "completed" {
 				if err := completeReviewConvergenceAfterPRCloseByRequest(wq, deref(b.RequestId), observationTime.UTC().Format(time.RFC3339)); err != nil {
@@ -1590,6 +1595,7 @@ type publishingMutationParams struct {
 	requireLocalHost  bool
 	requireAutoMerge  bool
 	keepBranch        bool
+	taskStop          bool // cancel_merge_request for a stopped task (queueMergeStop): no veto
 	excludeHosts      map[string]bool
 }
 
@@ -1711,7 +1717,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		}
 	}
 	app := projectpublisher.Required(chosenRef)
-	if app && (p.action == "cancel_merge_request" || p.action == "request_merge") {
+	if app && !p.taskStop && (p.action == "cancel_merge_request" || p.action == "request_merge") {
 		// Match the App callback's order: publishing lock before design's task lock.
 		if err := acquireTxLock(q, appRecoveryLock); err != nil {
 			return "", "", "", err
@@ -1756,6 +1762,15 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 				}
 			}
 			deliveryMu.Unlock()
+		}
+	}
+	if p.action == "request_merge" {
+		var sourceTask string
+		if sourceExec != nil {
+			sourceTask = publishingTask(*sourceExec, sourceSession)
+		}
+		if err := checkTaskMerge(q, projectID, chosenRef.Slug, valueOr(p.number), branch, sourceTask); err != nil {
+			return "", "", "", err
 		}
 	}
 	if p.requireLocalHost && !strings.HasPrefix(branch, prefix+"/") {
@@ -1862,7 +1877,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 
 	var decision string
 	decisionBranch := branch
-	if app && (p.action == "cancel_merge_request" || p.action == "request_merge") && (payload.Number != nil || branch != "") {
+	if app && !p.taskStop && (p.action == "cancel_merge_request" || p.action == "request_merge") && (payload.Number != nil || branch != "") {
 		target := projectpublisher.Operation{Base: defBranch, Number: valueOr(payload.Number), Branch: branch}
 		switch {
 		case p.action == "cancel_merge_request":
@@ -1878,7 +1893,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			decision = "merge_resume"
 		}
 	}
-	if q.agent == "" && q.person != nil && contract.DeclaresNoMergeQueue(projectID, chosenRef, defBranch) {
+	if !p.taskStop && q.agent == "" && q.person != nil && contract.DeclaresNoMergeQueue(projectID, chosenRef, defBranch) {
 		switch p.action {
 		case "cancel_merge_request":
 			if payload.Number != nil || branch != "" {

@@ -523,6 +523,11 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		}
 	}
 	g.person = person
+	if op.Action == "request_merge" {
+		if err := checkTaskMerge(q, projectID, ref.Slug, op.Number, op.Branch, publishingTask(e, session)); err != nil {
+			return g, err
+		}
+	}
 	if op.Action != "status" && op.Action != "capabilities" {
 		if !hostJob || deref(payload.SourceExecutionId) != "" {
 			g.writerSession = session.ID

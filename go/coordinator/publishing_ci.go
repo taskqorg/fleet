@@ -125,8 +125,8 @@ func ciSource(q *Request, projectID, executionID, ownerAnswer string, automatic 
 			return result, err
 		}
 	}
-	if !deliveryTaskActive(state) || task.HeldBy != nil {
-		return result, fail(409, "Task is paused, cancelled or inactive")
+	if !deliveryTaskActive(state) || taskStopped(task) {
+		return result, fail(409, "Task is paused, cancelled, finishing outside Fleet or inactive")
 	}
 	// Automatic recovery owns a separate authority after the worker's run token retires.
 	revoked, err := q.db().CIRecoverySourceRevoked(q.ctx(), db.CIRecoverySourceRevokedParams{
