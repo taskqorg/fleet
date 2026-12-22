@@ -185,6 +185,15 @@ def answer_of(step):
         return raw
     texts = []
     if isinstance(raw, dict):
+        # a reply that stopped early is an error, never a partial answer
+        stop = raw.get('stop_reason')  # anthropic
+        if stop is not None and stop not in ('end_turn', 'stop_sequence'):
+            sys.exit('the model reply is incomplete: stop_reason=' + str(stop))
+        if raw.get('status') not in (None, 'completed'):  # openai responses
+            sys.exit('the model reply is incomplete: status=%s %s' % (raw.get('status'), (raw.get('incomplete_details') or {}).get('reason') or ''))
+        for cand in raw.get('candidates') or []:  # gemini
+            if cand.get('finishReason') not in (None, 'STOP'):
+                sys.exit('the model reply is incomplete: finishReason=' + str(cand.get('finishReason')))
         for c in raw.get('content') or []:  # anthropic
             if isinstance(c, dict) and c.get('type') == 'text':
                 texts.append(c.get('text', ''))
@@ -202,6 +211,8 @@ def answer_of(step):
         try:
             value, _ = json.JSONDecoder().raw_decode(text, start)
             if isinstance(value, dict):
+                if 'documents' not in value:
+                    sys.exit('the answer object has no "documents": ' + text[:300])
                 return value
         except ValueError:
             pass
@@ -372,7 +383,7 @@ def request(args):
         content = [{'type': 'text', 'text': prompt_text}]
         for n, (media, b) in zip(labels, imgs):
             content += [{'type': 'text', 'text': n}, {'type': 'image', 'source': {'type': 'base64', 'media_type': media, 'data': b}}]
-        body = {'max_tokens': 4000, 'messages': [{'role': 'user', 'content': content}]}
+        body = {'max_tokens': 16000, 'messages': [{'role': 'user', 'content': content}]}
     elif args.provider == 'openai':
         content = [{'type': 'input_text', 'text': prompt_text}]
         for n, (media, b) in zip(labels, imgs):
