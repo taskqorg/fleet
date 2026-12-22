@@ -397,6 +397,10 @@ func (m *migrationData) savingObject(name string) {
 
 func (m *migrationData) checkNode(node *pg.Node) {
 	switch n := node.Node.(type) {
+	case *pg.Node_SelectStmt:
+		if n.SelectStmt.IntoClause != nil {
+			m.find("SELECT INTO is not a statement the check knows: use CREATE TABLE and INSERT")
+		}
 	case *pg.Node_FuncCall:
 		name := lastName(n.FuncCall.Funcname)
 		schema := ""
@@ -520,10 +524,17 @@ func (m *migrationData) checkStatement(node *pg.Node) {
 		m.savingObject(n.CreateTrigStmt.Trigname)
 		m.triggers[table] = append(m.triggers[table], trigger)
 	case *pg.Node_RenameStmt:
+		m.savingObject(n.RenameStmt.Newname)
+		m.savingObject(n.RenameStmt.Subname)
+		m.savingObject(lastName(n.RenameStmt.Object.GetObjectWithArgs().GetObjname()))
 		switch n.RenameStmt.RenameType {
 		case pg.ObjectType_OBJECT_TABLE, pg.ObjectType_OBJECT_VIEW:
-			m.renamed[n.RenameStmt.Newname] = true
-			m.renamed[n.RenameStmt.Relation.GetRelname()] = true
+			for _, name := range []string{n.RenameStmt.Newname, n.RenameStmt.Relation.GetRelname()} {
+				m.renamed[name] = true
+				delete(m.created, name)
+				delete(m.savedRows, name)
+				delete(m.savedTable, name)
+			}
 		case pg.ObjectType_OBJECT_COLUMN:
 			m.renamed[n.RenameStmt.Relation.GetRelname()] = true
 		}
