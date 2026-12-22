@@ -106,7 +106,7 @@ export function summarize(events: Event[], listed: Map<string, string[]>) {
     }
   }
   const missing = [...listed].flatMap(([pkg, names]) => names.filter(n => !ran.has(pkg + ' ' + n)).map(n => pkg + ' ' + n));
-  return { pkgs, output, failedTests, missing };
+  return { pkgs, output, failedTests, missing, ran };
 }
 
 function summaryCmd(out: string, wall: number, budget: number, compile?: number): number {
@@ -122,7 +122,7 @@ function summaryCmd(out: string, wall: number, budget: number, compile?: number)
     }
   const listed = new Map(readdirSync(out).filter(f => f.endsWith('.list')).sort()
     .map(f => ['fleet/' + f.slice(0, -'.list'.length), readFileSync(join(out, f), 'utf8').split('\n').filter(Boolean)]));
-  const { pkgs, output, failedTests, missing } = summarize(events, listed);
+  const { pkgs, output, failedTests, missing, ran } = summarize(events, listed);
   for (const t of failedTests) {
     const lines = output.get(t) ?? [];
     // A failed parent repeats its subtests' output; print the innermost failures in full and parents briefly.
@@ -141,6 +141,9 @@ function summaryCmd(out: string, wall: number, budget: number, compile?: number)
   }
   for (const [name, p] of Object.entries(packages).sort((a, b) => b[1].seconds - a[1].seconds))
     if (pkgs.has(name)) console.log(`${p.failed ? 'FAIL' : 'ok  '} ${name} ${p.seconds} s${p.cached ? ' (cached)' : ''} · ${p.tests} tests, ${p.pg} PG`);
+  const ranBy = new Map<string, number>();
+  for (const k of ran) { const p = k.split(' ')[0]; ranBy.set(p, (ranBy.get(p) ?? 0) + 1); }
+  console.log(`check: ${ran.size} top-level tests ran: ${[...ranBy].sort().map(([p, n]) => `${p} ${n}`).join(', ')}`);
   const cost: Cost = { sha: process.env.GITHUB_SHA ?? '', wall, budget, ...(compile === undefined ? {} : { compile }), packages };
   writeFileSync(join(out, 'cost.json'), JSON.stringify(cost, null, 1) + '\n');
   return failedTests.length || missing.length || [...pkgs.values()].some(p => p.failed) || !pkgs.size ? 1 : 0;
