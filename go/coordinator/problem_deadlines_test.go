@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fleet/coordinator/db"
 	"strings"
 	"testing"
 	"time"
@@ -193,5 +194,202 @@ func TestProblemOwnerDeadlineCountsFromDeploy(t *testing.T) {
 	runOwnerDeadlines(t, e, coordinatorStart.Add(problemOwnerLimit+time.Minute))
 	if _, card := problemActor(t, e, id); !card {
 		t.Fatal("the row did not reach its owner card one limit after the deploy")
+	}
+}
+
+// answerDeadlineCard answers the Problem's open card through the hook the owner's answer runs, in one transaction.
+func answerDeadlineCard(t *testing.T, e *testCoordEnv, id string) {
+	t.Helper()
+	var qid string
+	var data []byte
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.id, q.data FROM question q JOIN problem p ON p.question_id=q.id WHERE p.id=$1`, id).Scan(&qid, &data); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if _, err := q.tx.Exec(q.ctx(), `UPDATE question SET state='answered', answer='Other', answered_at=clock_timestamp() WHERE id=$1`, qid); err != nil {
+			return err
+		}
+		return problemAnswerAfter(q, qid, data, false, "Other")
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func deadlineCards(t *testing.T, e *testCoordEnv, id string) int {
+	t.Helper()
+	var n int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE data->>'problemId'=$1`, id).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// T-FLT-1222: an answered owner card is not asked again after further limits; new evidence asks once.
+func TestProblemOwnerDeadlineKeepsAnsweredCard(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	id := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, now.Add(-problemOwnerLimit-time.Hour))
+	runOwnerDeadlines(t, e, now)
+	if deadlineCards(t, e, id) != 1 {
+		t.Fatal("no first owner card")
+	}
+	answerDeadlineCard(t, e, id)
+	for i := 2; i <= 5; i++ {
+		runOwnerDeadlines(t, e, now.Add(time.Duration(i)*problemOwnerLimit+time.Minute))
+	}
+	if n := deadlineCards(t, e, id); n != 1 {
+		t.Fatalf("cards after an answered card and 4 more limits = %d, want 1", n)
+	}
+	// A note-only change on a working Problem is new evidence too.
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: id, Note: ptr("new evidence")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(10*problemOwnerLimit + time.Hour)
+	runOwnerDeadlines(t, e, later)
+	if n := deadlineCards(t, e, id); n != 2 {
+		t.Fatalf("cards after new evidence = %d, want 2", n)
+	}
+	answerDeadlineCard(t, e, id)
+	runOwnerDeadlines(t, e, later.Add(3*problemOwnerLimit))
+	if n := deadlineCards(t, e, id); n != 2 {
+		t.Fatalf("cards after the second answer = %d, want 2", n)
+	}
+}
+
+// Unpausing a bot after the answer restarts the ladder; a bot lost or still paused never does.
+func TestProblemOwnerDeadlineRestartsOnUnpause(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	lifecycleSQL(t, e, `INSERT INTO person_group(id,name) VALUES ('unpause-operators','Unpause operators')`)
+	lifecycleSQL(t, e, `INSERT INTO person_group_member(group_id,email) VALUES ('unpause-operators','outsider@trial.test')`)
+	lifecycleSQL(t, e, `INSERT INTO project_person_group(project_id,group_id) VALUES ('hello-world','unpause-operators')`)
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision,paused) VALUES ('unpause-pm','hello-world','outsider@trial.test',1,true)`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul)
+		VALUES ('unpause-pm',1,'pm','PM','pm','','')`)
+	id := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, now.Add(-problemOwnerLimit-time.Hour))
+	runOwnerDeadlines(t, e, now)
+	answerDeadlineCard(t, e, id)
+	runOwnerDeadlines(t, e, now.Add(2*problemOwnerLimit+time.Minute))
+	if owner, _ := problemActor(t, e, id); owner != "" || deadlineCards(t, e, id) != 1 {
+		t.Fatalf("paused bot: owner=%q cards=%d, want none and 1", owner, deadlineCards(t, e, id))
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return q.db().BotSetPaused(q.ctx(), db.BotSetPausedParams{ID: "unpause-pm", Paused: false})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runOwnerDeadlines(t, e, now.Add(4*problemOwnerLimit+time.Minute))
+	// The ladder runs again: the bot takes the Problem, or admission refuses it and a fresh owner card follows.
+	if owner, _ := problemActor(t, e, id); owner == "" && deadlineCards(t, e, id) != 2 {
+		t.Fatalf("after unpause owner=%q cards=%d, want the bot to take it or a second card", owner, deadlineCards(t, e, id))
+	}
+}
+
+// A save that leaves a bot's role alone keeps the hold; a helper saved as a PM ends it.
+func TestProblemAnsweredCardHoldsThroughRenameNotThroughNewPM(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	id := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, now.Add(-problemOwnerLimit-time.Hour))
+	runOwnerDeadlines(t, e, now)
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision,paused) VALUES ('rename-pm','hello-world','outsider@trial.test',1,false), ('helper','hello-world','outsider@trial.test',1,false)`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,created_at)
+		VALUES ('rename-pm',1,'pm','PM','pm','','',now()-interval '1 hour'), ('helper',1,'helper','H','coder','','',now()-interval '1 hour')`)
+	answerDeadlineCard(t, e, id)
+	holds := func() bool {
+		var held bool
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) (err error) {
+			held, err = q.db().ProblemAnsweredCardHolds(q.ctx(), db.ProblemAnsweredCardHoldsParams{ID: id, Pms: []string{"rename-pm", "helper"}})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	if !holds() {
+		t.Fatal("no hold right after the answer")
+	}
+	lifecycleSQL(t, e, `UPDATE bot SET revision=2 WHERE id='rename-pm'`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul) VALUES ('rename-pm',2,'renamed','PM','pm','','')`)
+	if !holds() {
+		t.Fatal("a rename of an existing PM ended the hold")
+	}
+	lifecycleSQL(t, e, `UPDATE bot SET revision=2 WHERE id='helper'`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul) VALUES ('helper',2,'helper','H','pm','','')`)
+	if holds() {
+		t.Fatal("a helper saved as a PM kept the hold")
+	}
+}
+
+// answeredHolds reads the hold for the given duty bot and PM bots, as the deadline pass asks it.
+func answeredHolds(t *testing.T, e *testCoordEnv, id, duty string, pms ...string) bool {
+	t.Helper()
+	var held bool
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) (err error) {
+		held, err = q.db().ProblemAnsweredCardHolds(q.ctx(), db.ProblemAnsweredCardHoldsParams{ID: id, Pms: append([]string{}, pms...), Duty: duty})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+// A breaker resume after the answer ends the hold like a manual one; a resume of a bot that was not paused does not.
+func TestProblemAnsweredCardEndsOnBreakerResume(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	id := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, now.Add(-problemOwnerLimit-time.Hour))
+	runOwnerDeadlines(t, e, now)
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision,paused,paused_by) VALUES ('burst-pm','hello-world','outsider@trial.test',1,true,'fleet:burst'), ('live-pm','hello-world','outsider@trial.test',1,false,NULL)`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,created_at)
+		VALUES ('burst-pm',1,'pm','PM','pm','','',now()-interval '1 hour'), ('live-pm',1,'pm2','PM','pm','','',now()-interval '1 hour')`)
+	answerDeadlineCard(t, e, id)
+	resume := func(bot string, breaker bool) {
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if breaker {
+				return q.db().BotBreakerPause(q.ctx(), db.BotBreakerPauseParams{ID: bot, Paused: false})
+			}
+			return q.db().BotSetPaused(q.ctx(), db.BotSetPausedParams{ID: bot, Paused: false})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resume("live-pm", false)
+	resume("live-pm", true)
+	if !answeredHolds(t, e, id, "", "live-pm") {
+		t.Fatal("a resume of a bot that was not paused ended the hold")
+	}
+	resume("burst-pm", true)
+	if answeredHolds(t, e, id, "", "live-pm", "burst-pm") {
+		t.Fatal("a breaker resume after the answer kept the hold")
+	}
+}
+
+// An existing bot that gains the Problems duty after the answer ends the hold; a save that keeps its duty does not.
+func TestProblemAnsweredCardEndsOnNewDuty(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	sinceDeploy(t)
+	now := time.Now().UTC()
+	id := seedUnownedProblem(t, e, "bugsink", "hello-world", `{}`, now.Add(-problemOwnerLimit-time.Hour))
+	runOwnerDeadlines(t, e, now)
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision,paused) VALUES ('old-duty','hello-world','outsider@trial.test',1,false), ('new-duty','hello-world','outsider@trial.test',1,false)`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,duty,created_at)
+		VALUES ('old-duty',1,'Duty','D','coder','','','{"problems":{"projects":["hello-world"]}}',now()-interval '1 hour'),
+		       ('new-duty',1,'Helper','H','coder','','','{}',now()-interval '1 hour')`)
+	answerDeadlineCard(t, e, id)
+	lifecycleSQL(t, e, `UPDATE bot SET revision=2 WHERE id='old-duty'`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,duty) VALUES ('old-duty',2,'Renamed','D','coder','','','{"problems":{"projects":["hello-world"]}}')`)
+	if !answeredHolds(t, e, id, "old-duty") {
+		t.Fatal("a rename of the duty bot ended the hold")
+	}
+	lifecycleSQL(t, e, `UPDATE bot SET revision=2 WHERE id='new-duty'`)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,duty) VALUES ('new-duty',2,'Helper','H','coder','','','{"problems":{"projects":["hello-world"]}}')`)
+	if answeredHolds(t, e, id, "new-duty") {
+		t.Fatal("a bot that gained the Problems duty after the answer kept the hold")
 	}
 }

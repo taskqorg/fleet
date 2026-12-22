@@ -310,7 +310,8 @@ CREATE TABLE bot (
   "avatar_still_artifact_id" text,
   "avatar_glow" text NOT NULL,
   "identity_color" text NOT NULL,
-  "identity_pattern" text NOT NULL
+  "identity_pattern" text NOT NULL,
+  "unpaused_at" timestamp with time zone
 );
 CREATE TABLE bot_automation (
   "id" text NOT NULL,
@@ -1261,7 +1262,8 @@ CREATE TABLE problem (
   "severity" text NOT NULL,
   "snoozed_until" timestamp with time zone,
   "watch_noisy_at" timestamp with time zone,
-  "seen_read_at" timestamp with time zone
+  "seen_read_at" timestamp with time zone,
+  "note_at" timestamp with time zone
 );
 CREATE TABLE problem_dismissal (
   "execution_id" text NOT NULL,

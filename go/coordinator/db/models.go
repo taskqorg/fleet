@@ -712,6 +712,7 @@ type Bot struct {
 	AvatarGlow            string
 	IdentityColor         string
 	IdentityPattern       string
+	UnpausedAt            *time.Time
 }
 
 type BotAutomation struct {
@@ -1735,6 +1736,7 @@ type Problem struct {
 	SnoozedUntil  *time.Time
 	WatchNoisyAt  *time.Time
 	SeenReadAt    *time.Time
+	NoteAt        *time.Time
 }
 
 type ProblemDismissal struct {
