@@ -291,18 +291,25 @@ class HostCaptureTests(unittest.TestCase):
                                                     payload, None, None, self.staging, designer=designer)
                 self.assertEqual((status, body), (2, head + b'line from the designer\n'))
 
-    def test_a_disconnected_client_kills_the_designer(self):
+    def test_a_client_that_disconnects_mid_run_kills_the_designer(self):
         mine, theirs = socket.socketpair()
-        theirs.close()
+        mine.setblocking(False)
+        threading.Timer(0.5, theirs.close).start()
+        pids = self.root / 'pid'
         with tempfile.TemporaryDirectory(dir=STAGING_PARENT) as scratch, patch.object(service, 'SCRATCH', scratch):
             payload = tempfile.TemporaryFile()
             payload.write(frame(capture.encode(self.request)) + b''.join(map(frame, self.files)))
             payload.seek(0)
             started = time.monotonic()
-            with patch.object(service, 'designer_args', return_value=['/usr/bin/sleep', '30']), \
+            with patch.object(service, 'designer_args', return_value=['/bin/sh', '-c', f'echo $$ > {pids}; exec sleep 30']), \
                     self.assertRaises(EOFError):
                 service.run_host(mine, capture.OPERATION, b'n' * 32, b'h' * 32, payload, None, None, self.staging)
-        self.assertLess(time.monotonic() - started, 5)
+        elapsed = time.monotonic() - started
+        self.assertTrue(pids.exists(), 'the designer started before the disconnect')
+        self.assertGreater(elapsed, 0.4)
+        self.assertLess(elapsed, 5)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(pids.read_text()), 0)
 
     def test_runner_refuses_any_other_operation(self):
         with self.assertRaises(ValueError):
