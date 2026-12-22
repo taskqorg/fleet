@@ -63,7 +63,7 @@ jobs:
     needs: reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    # Twice the go test budget (the package timeout in scripts/check.sh, 2 minutes at 60 s) plus 10 minutes for the other steps: a stalled
+    # The go test package timeout in scripts/check.sh (twice the budget, under 3 minutes at 84 s) plus about 9 minutes for the other steps: a stalled
     # test fails by its package timeout with a goroutine dump before this limit (docs/designs/fleet-delivery-pipeline.md#checks-per-change).
     timeout-minutes: 12
     permissions:
