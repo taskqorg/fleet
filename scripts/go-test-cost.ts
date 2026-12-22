@@ -1,10 +1,16 @@
 // Go test cost (docs/designs/fleet-delivery-pipeline.md#checks-per-change, T-FLT-1241): the package shards, the
 // summary of a go test run and the PR comment against the last main run. Node standard library only.
 // Usage:
-//   node scripts/go-test-cost.ts shards <list file> <n> <out dir> <pkg>   writes <pkg>-shard-<i>.regex (stable hash of
-//                                                                    the name); fails unless the shards partition the list
+//   node scripts/go-test-cost.ts shards <list file> <n> <out dir> <pkg> [durations file]   writes <pkg>-shard-<i>.regex:
+//                                                                    the longest test first into the least loaded shard, by
+//                                                                    the measured seconds of fleet/<pkg> in the durations
+//                                                                    file (a test without one counts as the median); fails
+//                                                                    unless the shards partition the list
 //   node scripts/go-test-cost.ts summary <out dir> <wall s> <budget s>   reads <out dir>/*.json (go test -json), prints
-//                                                                    the failures and per-package seconds, writes cost.json;
+//                                                                    the failures and per-package seconds, writes cost.json
+//                                                                    and durations.json (the seconds of every top-level test
+//                                                                    of the sharded packages, the format of
+//                                                                    scripts/go-test-durations.json);
 //                                                                    fails on a failed test or package, or when a test
 //                                                                    listed in <out dir>/<pkg>.list ran in no shard
 //   node scripts/go-test-cost.ts comment --pr <cost.json> [--base <cost.json>] [--base-label <text>] [--run <url>] [--out <file>]
@@ -23,9 +29,25 @@ const PG_SEEDS = ['openTestCoordinator', 'cloneTestDB', 'ensureTestPostgres'];
 
 export const shardOf = (name: string, n: number) => createHash('sha256').update(name).digest().readUInt32BE(0) % n;
 
-export function shards(names: string[], n: number): string[][] {
+export type Durations = Record<string, Record<string, number>>;
+
+// Longest processing time first: tests in descending measured seconds (then by name), each into the shard with the least
+// seconds so far (then the lowest index), so the shards finish together. A test with no measurement counts as the median
+// of the measured ones. Without any measurement it falls back to the stable name hash.
+export function shards(names: string[], n: number, seconds: Record<string, number> = {}): string[][] {
   const out: string[][] = Array.from({ length: n }, () => []);
-  for (const name of names) out[shardOf(name, n)].push(name);
+  const known = names.map(name => seconds[name]).filter((s): s is number => typeof s === 'number').sort((a, b) => a - b);
+  if (!known.length) for (const name of names) out[shardOf(name, n)].push(name);
+  else {
+    const median = known[Math.floor(known.length / 2)];
+    const weight = (name: string) => seconds[name] ?? median;
+    const load = new Array<number>(n).fill(0);
+    for (const name of [...names].sort((a, b) => weight(b) - weight(a) || (a < b ? -1 : a > b ? 1 : 0))) {
+      const i = load.indexOf(Math.min(...load));
+      out[i].push(name);
+      load[i] += weight(name);
+    }
+  }
   // The union of the shards is the full list, and no name is in two shards.
   const seen = out.flat();
   assert.equal(seen.length, names.length, 'shards: a name is in two shards or none');
@@ -121,6 +143,12 @@ function summaryCmd(out: string, wall: number, budget: number): number {
   const listed = new Map(readdirSync(out).filter(f => f.endsWith('.list')).sort()
     .map(f => ['fleet/' + f.slice(0, -'.list'.length), readFileSync(join(out, f), 'utf8').split('\n').filter(Boolean)]));
   const { pkgs, output, failedTests, missing } = summarize(events, listed);
+  const durations: Durations = {};
+  for (const e of events)
+    if (e.Package && listed.has(e.Package) && e.Test && !e.Test.includes('/') && ['pass', 'fail', 'skip'].includes(e.Action))
+      (durations[e.Package] ??= {})[e.Test] = Math.round((e.Elapsed ?? 0) * 100) / 100;
+  for (const p of Object.keys(durations)) durations[p] = Object.fromEntries(Object.entries(durations[p]).sort(([a], [b]) => (a < b ? -1 : 1)));
+  writeFileSync(join(out, 'durations.json'), JSON.stringify(durations, null, 1) + '\n');
   for (const t of failedTests) {
     const lines = output.get(t) ?? [];
     // A failed parent repeats its subtests' output; print the innermost failures in full and parents briefly.
@@ -179,6 +207,8 @@ function selfCheck() {
   assert.equal(s.length, 4);
   assert.ok(s.every(x => x.length > 20), 'shards are roughly balanced');
   assert.equal(shardOf('TestA', 4), shardOf('TestA', 4));
+  const w = shards(['TestA', 'TestB', 'TestC', 'TestD', 'TestE'], 2, { TestA: 6, TestB: 4, TestC: 3, TestD: 3 });
+  assert.deepEqual(w, [['TestA', 'TestC'], ['TestB', 'TestE', 'TestD']], 'longest first into the least loaded shard; TestE counts as the median');
   const c = classify({
     'a_test.go': 'func helper(t *testing.T) { openTestCoordinator(t) }\nfunc TestA(t *testing.T) { helper(t) }\nfunc TestB(t *testing.T) {}\n',
     'b_test.go': '// openTestCoordinator is not used here\nfunc TestC(t *testing.T) { x := 1; _ = x }\n',
@@ -215,10 +245,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const [cmd] = argv;
   if (cmd === '--self-check') selfCheck();
   else if (cmd === 'shards') {
-    const [, list, n, out, pkg] = argv;
+    const [, list, n, out, pkg, durationsFile] = argv;
     const names = readFileSync(list, 'utf8').split('\n').filter(Boolean);
     if (!names.length || !pkg) { console.error('go-test-cost shards: empty test list or no package'); process.exit(1); }
-    shards(names, Number(n)).forEach((s, i) => writeFileSync(join(out, `${pkg}-shard-${i}.regex`), s.length ? `^(${s.join('|')})$` : '^$'));
+    const durations: Durations = durationsFile && existsSync(durationsFile) ? JSON.parse(readFileSync(durationsFile, 'utf8')) : {};
+    shards(names, Number(n), durations['fleet/' + pkg] ?? {}).forEach((s, i) => writeFileSync(join(out, `${pkg}-shard-${i}.regex`), s.length ? `^(${s.join('|')})$` : '^$'));
   } else if (cmd === 'summary') process.exit(summaryCmd(argv[1], Number(argv[2]), Number(argv[3])));
   else if (cmd === 'comment') {
     const pr = readCost(arg(argv, '--pr'));

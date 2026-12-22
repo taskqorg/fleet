@@ -32,7 +32,7 @@ go_test() {
   return "$failed"
 }
 # Interim (T-FLT-1241 item 6, until the suite fits the 60 s target): one test binary of the package in n processes, split
-# by a stable hash of the top-level test name. Each package runs its tests one after another, so the processes are what
+# by the measured seconds of the top-level tests so the processes finish together. Each package runs its tests one after another, so the processes are what
 # use the runner's 4 vCPU: one go test ./... took 106 s against 52 s with fleet/coordinator sharded (2026-12-22), and
 # fleet/executor alone took 43 to 62 s until it was sharded too. The coordinator processes share the test PostgreSQL: the
 # cluster start tolerates a race, the template is built once under an advisory lock and every test database name carries
@@ -43,7 +43,9 @@ go_test_shards() (
   (cd go && go test -c -o "$bin" "./$pkg") || exit 1
   cd "go/$pkg"
   "$bin" -test.list '.*' | grep -E '^(Test|Example|Fuzz)' > "$out/$pkg.list"
-  node ../../scripts/go-test-cost.ts shards "$out/$pkg.list" "$n" "$out" "$pkg" || exit 1
+  # Balanced by the measured seconds in scripts/go-test-durations.json (refresh it from the durations.json of a main run's
+  # go-test-cost artifact when the shards drift apart).
+  node ../../scripts/go-test-cost.ts shards "$out/$pkg.list" "$n" "$out" "$pkg" ../../scripts/go-test-durations.json || exit 1
   for ((i = 0; i < n; i++)); do [ -s "$out/$pkg-shard-$i.regex" ] || { echo "check: $pkg shard $i has no test list"; exit 1; }; done
   for ((i = 0; i < n; i++)); do
     # FLEET_REQUIRE_PG: the schema drift checks (TestMigrationSqlcSchema, TestMigrationSchemaFiles) never skip unnoticed.
