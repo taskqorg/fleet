@@ -132,3 +132,9 @@ for (const [target, p] of Object.entries(platform)) {
 }
 
 await writeFile(path, JSON.stringify(pins, null, 2) + '\n');
+// The design verifier unit runs the pinned linux-amd64 Node from the release tool store; its ExecStart follows the pin.
+const unitPath = new URL('design-verifier/fleet-design-verifier.service', import.meta.url);
+const n = pins.targets['linux-amd64'].node;
+const unit = await readFile(unitPath, 'utf8');
+const next = unit.replace(/^ExecStart=\S+ /m, `ExecStart=/opt/fleet-agent/releases/tools/node/${n.sha256}/${n.entry} `);
+if (next !== unit) await writeFile(unitPath, next);
