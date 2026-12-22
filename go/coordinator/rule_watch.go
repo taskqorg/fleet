@@ -25,7 +25,7 @@ import (
 // The watch of the PostgreSQL test rule after a merge (fleet.md#tests, DESIGN_RULES.md S12). The go check and the
 // reviewer stop a pull request that grows the test list; a merge past them, or one that weakens the check itself, is
 // seen only here. Every merge to main of the public repository is compared with its first parent. When it adds a list
-// entry, or changes S12, the go job of ci.yml or CODEOWNERS, the owner gets one question per merged pull request:
+// entry, or changes S12, the go job of ci.yml (with the jobs behind it) or CODEOWNERS, the owner gets one question per merged pull request:
 // accept or revert. Without an answer in ruleWatchSilence, or on the answer Revert, Fleet creates one task that reverts
 // the merge through an ordinary pull request. The watch never pushes to main and never holds a merge or a release.
 const (
@@ -523,7 +523,11 @@ func ruleWatchRow(src string) string {
 	return ""
 }
 
-// ruleWatchGoJob: the go job of ci.yml without comments and blank lines.
+// ruleWatchGoJobs: the required go check and the jobs it needs, which run its checks (go-test runs S12). Removing or
+// renaming one changes the compared text.
+var ruleWatchGoJobs = []string{"go:", "go-build:", "go-test:", "ui-stability:"}
+
+// ruleWatchGoJob: the go job of ci.yml and the jobs behind it, without comments and blank lines.
 func ruleWatchGoJob(src string) string {
 	var out []string
 	in := false
@@ -533,7 +537,7 @@ func ruleWatchGoJob(src string) string {
 			continue
 		}
 		if indent := len(l) - len(strings.TrimLeft(l, " ")); indent <= 2 {
-			in = indent == 2 && t == "go:"
+			in = indent == 2 && slices.Contains(ruleWatchGoJobs, t)
 		}
 		if in {
 			out = append(out, strings.TrimRight(l, " \r"))

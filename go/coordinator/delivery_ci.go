@@ -139,7 +139,8 @@ func deliveryCIObservation(pr ghPull, ready, now time.Time, run ghRun, jobs []de
 	if run.HeadSHA != pr.Head.SHA {
 		return nil
 	}
-	split := ciSplitGoRun(jobs)
+	// With every part green, a failed go failed on its own (its tested-tree check) and is the job to report.
+	split := ciSplitGoRun(jobs) && !ciGoPartsPassed(pr.Head.SHA, run, jobs)
 	for _, job := range jobs {
 		// Fleet's ruleset requires the go and app CI jobs. Other jobs are advisory.
 		if !matchesCompletedRequiredCIJob(pr.Head.SHA, run, job, split) || !failedRequiredCI(job.Conclusion) {
@@ -166,6 +167,18 @@ var ciGoParts = []string{"go-build", "go-test", "ui-stability"}
 
 func ciSplitGoRun(jobs []deliveryCIJob) bool {
 	return slices.ContainsFunc(jobs, func(j deliveryCIJob) bool { return slices.Contains(ciGoParts, j.Name) })
+}
+
+// ciGoPartsPassed: each part of go in this run attempt on head completed with success.
+func ciGoPartsPassed(head string, run ghRun, jobs []deliveryCIJob) bool {
+	for _, part := range ciGoParts {
+		if !slices.ContainsFunc(jobs, func(j deliveryCIJob) bool {
+			return j.Name == part && matchesCompletedRequiredCIJob(head, run, j, true) && j.Conclusion == "success"
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // ciGoPartCheck: for a failed go check, the check of the part that made it fail (a failed part first, else a cancelled

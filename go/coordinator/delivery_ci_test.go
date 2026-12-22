@@ -59,6 +59,15 @@ func TestDeliveryCIObservation(t *testing.T) {
 	if got := deliveryCIObservation(pr, ready, now, run, []deliveryCIJob{gate, part}); got != nil {
 		t.Fatalf("cancelled part reported as a failure: %+v", got)
 	}
+	parts := []deliveryCIJob{gate}
+	for i, name := range ciGoParts {
+		p := part
+		p.ID, p.Name, p.Conclusion = int64(50+i), name, "success"
+		parts = append(parts, p)
+	}
+	if got := deliveryCIObservation(pr, ready, now, run, parts); got == nil || got.Check != "go" || got.Job.id != 31 {
+		t.Fatalf("go failed on its own with every part green reported %+v, want go", got)
+	}
 	if !matchesCompletedRequiredCIJob(head, run, part, true) || matchesCompletedRequiredCIJob(head, run, gate, true) {
 		t.Fatal("a split run's cancelled part must count and its go gate must not")
 	}
