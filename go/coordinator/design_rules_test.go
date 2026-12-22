@@ -305,8 +305,9 @@ func designCheckTestLimits(t *testing.T, files []designFile) {
 	}
 	base, _ := designLimits(baseSrc)
 	for kind, limit := range limits {
-		if b, ok := base[kind]; ok && limit.n > b.n && limit.question == "" {
-			t.Errorf("tests/limits.txt: %s %d is above the base's %d. Replace an old test instead, or get the owner's answer in Fleet and name it on the line: %s %d # Q-FLT-<n> (fleet.md#tests)", kind, limit.n, b.n, kind, limit.n)
+		// A raise names a new answer: the code of an earlier raise does not cover another one.
+		if b, ok := base[kind]; ok && limit.n > b.n && (limit.question == "" || limit.question == b.question) {
+			t.Errorf("tests/limits.txt: %s %d is above the base's %d without a new owner's answer. Replace an old test instead, or get the owner's answer to a new Fleet question and name it on the line: %s %d # Q-FLT-<n> (fleet.md#tests)", kind, limit.n, b.n, kind, limit.n)
 		}
 	}
 }
