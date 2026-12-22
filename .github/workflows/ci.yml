@@ -74,9 +74,11 @@ jobs:
         env:
           EVIDENCE: ${{ needs.reuse.outputs.evidence }}
         run: echo "Reused passing PR checks from $EVIDENCE" | tee -a "$GITHUB_STEP_SUMMARY"
+      # Two commits: design rule S12 compares the PostgreSQL test list with HEAD^1 (go/coordinator/design_rules_test.go).
       - uses: actions/checkout@v4
         if: needs.reuse.outputs.evidence == ''
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Identify PR checkout tree
         if: github.event_name == 'pull_request'

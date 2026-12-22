@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -177,13 +180,58 @@ func TestDesignRules(t *testing.T) {
 // designPGSeeds: the test helpers that reach the test PostgreSQL (pg_fixture_test.go, lock_poll_concurrency_test.go).
 var designPGSeeds = []string{"openTestCoordinator", "cloneTestDB", "ensureTestPostgres"}
 
-// designPGListFile: the frozen list of test files that may reach the test PostgreSQL (S12). Only the owner changes it
-// (.github/CODEOWNERS); it only shrinks.
+// designPGListFile: the list of test files that may reach the test PostgreSQL (S12). How it changes: fleet.md#tests.
 const designPGListFile = "testdata/pg-test-files.txt"
 
-// designPGListMax: the size of the list when it was frozen (2026-12-22). It only goes down with the list, so a file added
-// to the list also needs a change here.
-const designPGListMax = 53
+// designPGListLine: a list entry, a test file name and, on an added one, the Fleet question the owner answered.
+var designPGListLine = regexp.MustCompile(`^(\S+_test\.go)(?:\s+#\s+(Q-FLT-\d+))?$`)
+
+// designPGList: file name -> question code ("" without one), and the lines that are not an entry.
+func designPGList(src string) (map[string]string, []string) {
+	listed, bad := map[string]string{}, []string{}
+	for _, l := range strings.Split(src, "\n") {
+		if l = strings.TrimSpace(l); l == "" || strings.HasPrefix(l, "#") {
+			continue
+		}
+		if m := designPGListLine.FindStringSubmatch(l); m != nil {
+			listed[m[1]] = m[2]
+		} else {
+			bad = append(bad, l)
+		}
+	}
+	return listed, bad
+}
+
+// designPGListBase: the list on the base of this change. On GitHub Actions the base is the first parent of the checked
+// out commit: main in a pull request's merge commit, the entry before it in the merge queue, the previous main on a push
+// (the go job fetches two commits); an unreadable base fails the check. Elsewhere it is the merge base with origin/main,
+// and "" with the reason when there is none: only the comparison is skipped, CI makes it.
+func designPGListBase(t *testing.T) (src, skipped string) {
+	t.Helper()
+	git := func(args ...string) (string, error) {
+		out, err := osexec.Command("git", args...).Output()
+		var exit *osexec.ExitError
+		if errors.As(err, &exit) {
+			err = fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(exit.Stderr)))
+		}
+		return string(out), err
+	}
+	ci := os.Getenv("GITHUB_ACTIONS") == "true"
+	base, err := "HEAD^1", error(nil)
+	if !ci {
+		base, err = git("merge-base", "HEAD", "origin/main")
+	}
+	if err == nil {
+		src, err = git("show", strings.TrimSpace(base)+":./"+designPGListFile)
+	}
+	if err != nil && ci {
+		t.Fatalf("cannot read the base version of %s, so S12 cannot tell whether it grew: %v", designPGListFile, err)
+	}
+	if err != nil {
+		return "", err.Error()
+	}
+	return src, ""
+}
 
 // designPGTestFiles: the test files that reach a seed, directly or through a function, method or package-level
 // variable declared in a test file of the package. A method is matched by its name on any receiver (x.name), so the
@@ -274,26 +322,32 @@ func designPGTestFiles(files []designFile) []string {
 	return out
 }
 
-// S12: only the test files on designPGListFile reach the test PostgreSQL, and every listed file still does.
+// S12: only the test files on designPGListFile reach the test PostgreSQL, every listed file still does, and an entry the
+// base does not have names the owner's answer.
 func designCheckPGTestFiles(t *testing.T, files []designFile) {
 	t.Helper()
 	src, err := os.ReadFile(designPGListFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed := map[string]bool{}
-	for _, l := range strings.Split(string(src), "\n") {
-		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
-			listed[l] = true
-		}
+	listed, bad := designPGList(string(src))
+	for _, l := range bad {
+		t.Errorf("%s: %q is not an entry: write file_test.go, or file_test.go # Q-FLT-<n> for an added file (fleet.md#tests)", designPGListFile, l)
 	}
-	if len(listed) > designPGListMax {
-		t.Errorf("%s lists %d files, more than the %d it was frozen with: the list only shrinks (DESIGN_RULES.md S12)", designPGListFile, len(listed), designPGListMax)
+	if baseSrc, skipped := designPGListBase(t); skipped != "" {
+		t.Logf("%s is not compared with its base (CI does): %s", designPGListFile, skipped)
+	} else {
+		base, _ := designPGList(baseSrc)
+		for name, question := range listed {
+			if _, ok := base[name]; !ok && question == "" {
+				t.Errorf("%s: %s is not on the base version of the list, which only shrinks. Make the test pure logic; an added (or renamed) file needs the owner's answer to a Fleet question on its line: %s # Q-FLT-<n> (fleet.md#tests)", designPGListFile, name, name)
+			}
+		}
 	}
 	found := map[string]bool{}
 	for _, name := range designPGTestFiles(files) {
 		found[name] = true
-		if !listed[name] {
+		if _, ok := listed[name]; !ok {
 			t.Errorf("%s reaches the test PostgreSQL (%s) but is not on %s: a test reaches PostgreSQL only when its assertion is about the database itself (DESIGN_RULES.md S12); make it pure logic", name, strings.Join(designPGSeeds, ", "), designPGListFile)
 		}
 	}

@@ -71,6 +71,8 @@ Check these three sources within the task scope. Classify findings and determine
 2. The repository instructions: `AGENTS.md`, `fleet.md`, and the specq pages they cite at the pinned commit.
 3. Current open blocking findings from the latest review report, with their numbers and clauses.
 
+Growing the PostgreSQL test list or weakening design rule S12 without the owner's answer is a blocking `code` finding ([the test rule](../../../fleet.md#tests)).
+
 Before publishing a change or handing it to review:
 
 - Make a proportionate checklist of applicable acceptance items, repository rules, and current open blocking findings. Mark non-applicable items; use the smoke run, the live check, unchanged source or concrete process evidence as appropriate, with the base and head runs quoted in the PR. Do not resurrect findings absent from the latest report.
