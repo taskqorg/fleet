@@ -751,14 +751,14 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 			return fail(400, "The level and theme each allow one line of up to 200 Unicode code points")
 		}
 	}
-	if r.ExpectedOutcome != nil && utf8.RuneCountInString(*r.ExpectedOutcome) > utf8.RuneCountInString(planning.OldText) {
-		return fail(400, fmt.Sprintf("A replan narrows the task: the proposed text has %d Unicode code points and the original task text %d (the limit); shorten it by %d or more. Move what does not fit into separate linked Held tasks, one per cause",
-			utf8.RuneCountInString(*r.ExpectedOutcome), utf8.RuneCountInString(planning.OldText), utf8.RuneCountInString(*r.ExpectedOutcome)-utf8.RuneCountInString(planning.OldText)))
-	}
-	for _, value := range []*string{r.ExpectedOutcome, r.LiveCheck} {
-		if value != nil && utf8.RuneCountInString(*value) > 4000 {
-			return fail(400, fmt.Sprintf("Proposed text and live check each allow at most 4,000 Unicode code points; this one has %d", utf8.RuneCountInString(*value)))
+	if r.ExpectedOutcome != nil {
+		got, limit := utf8.RuneCountInString(*r.ExpectedOutcome), min(utf8.RuneCountInString(planning.OldText), 4000)
+		if got > limit {
+			return fail(400, fmt.Sprintf("A replan narrows the task: the proposed text has %d Unicode code points and the limit is %d (the smaller of the original task text and 4,000); shorten it by %d or more. Move what does not fit into separate linked Held tasks, one per cause", got, limit, got-limit))
 		}
+	}
+	if r.LiveCheck != nil && utf8.RuneCountInString(*r.LiveCheck) > 4000 {
+		return fail(400, fmt.Sprintf("The live check allows at most 4,000 Unicode code points; this one has %d", utf8.RuneCountInString(*r.LiveCheck)))
 	}
 	if proposal.OwnerDecision == nil &&
 		(r.ExpectedOutcome == nil || *r.ExpectedOutcome == planning.OldText) &&
