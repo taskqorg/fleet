@@ -299,13 +299,23 @@ func capacityCode(code RefusalCode) bool {
 	return false
 }
 
-// capacityRefusal: a candidate's skip that is capacity, not the host refusing work (capacityCode). An overloaded host
-// refuses only for low disk (hostOverloadWithMemory "free disk"): CPU load, the memory reservation of its own runs and
-// a stale observation at its limit are a busy host, never "refuses starts".
+// capacityRefusal: a candidate's skip that is not the host refusing work for a fault: capacity (capacityCode), an
+// intended setting (the host is not eligible for this run: platform, path, model, harness, authority), a readiness
+// verification or a sandbox measurement in progress. An overloaded host refuses only for low disk or unreported memory
+// (hostOverloadWithMemory, placementMemory.wait): CPU load, the memory reservation of its own runs and a stale reading
+// at its limit are a busy host, never "refuses starts".
 func capacityRefusal(cause, skipped string) bool {
 	code, _ := ClassifyCauseString(cause)
-	if code == RefusalHostOverloaded {
-		return !strings.Contains(skipped, "(free disk ")
+	switch code {
+	case RefusalHostOverloaded:
+		return !strings.Contains(skipped, "(free disk ") && !strings.Contains(skipped, "free memory is unknown")
+	case RefusalHostPreparation:
+		return strings.HasPrefix(skipped, "Waiting for project readiness verification")
+	case RefusalHostAntigravitySandboxMeasuring:
+		return strings.HasPrefix(skipped, "sandbox write: measuring")
+	}
+	if def, ok := LookupRefusalCause(code); ok && def.Class == ClassIntendedSetting {
+		return true
 	}
 	return capacityCode(code)
 }

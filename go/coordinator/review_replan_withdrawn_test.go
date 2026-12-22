@@ -280,8 +280,15 @@ func TestHostRefusalMapSkipsCapacity(t *testing.T) {
 		{Host: "lin", Skipped: "lin is overloaded (free disk 12.0 GB (0.6%))", Cause: "host:lin:overloaded"},
 		{Host: "lin", Skipped: "lin is at concurrency limit (4/4 active)", Cause: "host:lin:concurrency"},
 		{Host: "off", Skipped: "off is offline", Cause: "host:off:offline"},
+		// A host not eligible for this run (an intended setting), a readiness verification or a sandbox measurement in
+		// progress is no fault either; an unreported memory reading and a missing tool are.
+		{Host: "mac", Skipped: "Fleet Design requires a Linux executor", Cause: "host:mac:design-platform"},
+		{Host: "mac", Skipped: "mac has no checkout path", Cause: "host:mac:path-missing"},
+		{Host: "ver", Skipped: "Waiting for project readiness verification on ver", Cause: "host:ver:preparation"},
+		{Host: "ag", Skipped: "sandbox write: measuring since 10:00", Cause: antigravitySandboxMeasuringCause("ag")},
+		{Host: "mem", Skipped: "mem cannot check memory reservations (free memory is unknown)", Cause: "host:mem:overloaded"},
 	})
-	if len(got) != 2 || got["lin"] != "lin is overloaded (free disk 12.0 GB (0.6%))" || got["off"] != "off is offline" {
+	if len(got) != 3 || got["lin"] != "lin is overloaded (free disk 12.0 GB (0.6%))" || got["off"] != "off is offline" || got["mem"] == "" {
 		t.Fatalf("only host faults (low disk, offline) are refusals, without capacity skips: %v", got)
 	}
 	if got := hostRefusalMap([]*candidate{{Host: "mac", Skipped: "mac is at concurrency limit (8/8 active)", Cause: "host:mac:concurrency"}}); got != nil {
