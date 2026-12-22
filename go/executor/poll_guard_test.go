@@ -1,14 +1,24 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"go/ast"
+	"go/importer"
+	"go/parser"
 	"go/token"
 	"go/types"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
-	"golang.org/x/tools/go/ssa/ssautil"
 )
 
 // pollForbidden: calls that touch the file system or start a process. A denied or hung one (a macOS privacy prompt, a
@@ -24,7 +34,7 @@ var pollForbiddenPackages = map[string]bool{"os": true, "os/exec": true, "os/use
 // pollAllowed: functions of those packages that touch no file: signalling a process the executor already holds.
 var pollAllowed = map[string]bool{"(*os.Process).Signal": true, "(*os.Process).Kill": true}
 
-// TestPollPathReachesNoFileAccess walks the static call graph (golang.org/x/tools/go/callgraph/static over SSA) from
+// TestPollPathReachesNoFileAccess walks the static calls (SSA, golang.org/x/tools/go/ssa) from
 // the poll and heartbeat entry functions and fails on any path to a forbidden call. Work handed to another goroutine
 // (a go statement, or a function value such as errtrack.Go's or a bounded probe's) is off the poll and not followed;
 // interface method calls are not followed either (static analysis). Only Fleet's own packages are built from source:
@@ -35,39 +45,15 @@ func TestPollPathReachesNoFileAccess(t *testing.T) {
 	if testing.Short() {
 		t.Skip("loads and builds SSA for the executor package")
 	}
-	deps, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedImports | packages.NeedDeps}, "fleet/executor")
-	if err != nil || packages.PrintErrors(deps) > 0 {
-		t.Fatalf("list: %v", err)
-	}
-	var fleet []string
-	packages.Visit(deps, nil, func(p *packages.Package) {
-		if strings.HasPrefix(p.PkgPath, "fleet/") {
-			fleet = append(fleet, p.PkgPath)
-		}
-	})
-	pkgs, err := packages.Load(&packages.Config{Mode: packages.LoadSyntax}, fleet...)
-	if err != nil || packages.PrintErrors(pkgs) > 0 {
-		t.Fatalf("load: %v", err)
-	}
-	prog, ssaPkgs := ssautil.Packages(pkgs, ssa.InstantiateGenerics)
-	prog.Build()
-	var exec *ssa.Package
-	for _, p := range ssaPkgs {
-		if p != nil && p.Pkg.Path() == "fleet/executor" {
-			exec = p
-		}
-	}
-	if exec == nil {
-		t.Fatal("fleet/executor not loaded")
-	}
+	prog, pkg := loadFleetSSA(t, "fleet/executor")
 	method := func(name string) *ssa.Function {
-		typ := exec.Members["executor"].(*ssa.Type).Type()
+		typ := pkg.Members["executor"].(*ssa.Type).Type()
 		for _, ptr := range []bool{true, false} {
 			var sel = prog.MethodSets.MethodSet(typ)
 			if ptr {
 				sel = prog.MethodSets.MethodSet(types.NewPointer(typ))
 			}
-			if m := sel.Lookup(exec.Pkg, name); m != nil {
+			if m := sel.Lookup(pkg.Pkg, name); m != nil {
 				return prog.MethodValue(m)
 			}
 		}
@@ -137,3 +123,118 @@ func calleeName(f *ssa.Function) string {
 	}
 	return f.String()
 }
+
+type listedPackage struct {
+	ImportPath, Dir, Export string
+	GoFiles, Imports        []string
+}
+
+// goList runs go list -json with the given flags and answers the packages by import path.
+func goList(t *testing.T, args ...string) map[string]*listedPackage {
+	t.Helper()
+	out, err := exec.Command("go", append([]string{"list", "-json=ImportPath,Dir,Export,GoFiles,Imports"}, args...)...).Output()
+	if err != nil {
+		t.Fatalf("go list %v: %v", args, err)
+	}
+	pkgs := map[string]*listedPackage{}
+	for dec := json.NewDecoder(bytes.NewReader(out)); dec.More(); {
+		var p listedPackage
+		if err := dec.Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+		pkgs[p.ImportPath] = &p
+	}
+	return pkgs
+}
+
+// loadFleetSSA type-checks Fleet's packages that root depends on from source and builds their SSA; every other
+// package comes from the export data the test build already compiled. go/packages would also compile root itself
+// for its export data (seconds on every change to it), which nothing here reads.
+func loadFleetSSA(t *testing.T, root string) (*ssa.Program, *ssa.Package) {
+	t.Helper()
+	fleet := map[string]*listedPackage{}
+	others := map[string]bool{}
+	for path, p := range goList(t, "-deps", root) {
+		if strings.HasPrefix(path, "fleet/") {
+			fleet[path] = p
+		}
+	}
+	for _, p := range fleet {
+		for _, imp := range p.Imports {
+			if fleet[imp] == nil && imp != "unsafe" && imp != "C" {
+				others[imp] = true
+			}
+		}
+	}
+	exports := goList(t, append([]string{"-export", "-deps"}, slices.Sorted(maps.Keys(others))...)...)
+	fset := token.NewFileSet()
+	gc := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		if p := exports[path]; p != nil && p.Export != "" {
+			return os.Open(p.Export)
+		}
+		return nil, fmt.Errorf("no export data for %s", path)
+	})
+	type checked struct {
+		pkg   *types.Package
+		files []*ast.File
+		info  *types.Info
+	}
+	done := map[string]*checked{}
+	var check func(path string) (*types.Package, error)
+	imp := importerFunc(func(path string) (*types.Package, error) {
+		if fleet[path] != nil {
+			return check(path)
+		}
+		return gc.Import(path)
+	})
+	check = func(path string) (*types.Package, error) {
+		if c := done[path]; c != nil {
+			return c.pkg, nil
+		}
+		lp := fleet[path]
+		var files []*ast.File
+		for _, name := range lp.GoFiles {
+			f, err := parser.ParseFile(fset, filepath.Join(lp.Dir, name), nil, parser.ParseComments|parser.SkipObjectResolution)
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, f)
+		}
+		info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{},
+			Uses: map[*ast.Ident]types.Object{}, Implicits: map[ast.Node]types.Object{}, Instances: map[*ast.Ident]types.Instance{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{}, Scopes: map[ast.Node]*types.Scope{}, FileVersions: map[*ast.File]string{}}
+		pkg, err := (&types.Config{Importer: imp}).Check(path, fset, files, info)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		done[path] = &checked{pkg, files, info}
+		return pkg, nil
+	}
+	if _, err := check(root); err != nil {
+		t.Fatal(err)
+	}
+	prog := ssa.NewProgram(fset, ssa.InstantiateGenerics)
+	created := map[*types.Package]bool{}
+	var create func(p *types.Package)
+	create = func(p *types.Package) {
+		if created[p] {
+			return
+		}
+		created[p] = true
+		for _, dep := range p.Imports() {
+			create(dep)
+		}
+		if c := done[p.Path()]; c != nil && c.pkg == p {
+			prog.CreatePackage(p, c.files, c.info, true)
+		} else {
+			prog.CreatePackage(p, nil, nil, true)
+		}
+	}
+	create(done[root].pkg)
+	prog.Build()
+	return prog, prog.Package(done[root].pkg)
+}
+
+type importerFunc func(path string) (*types.Package, error)
+
+func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
