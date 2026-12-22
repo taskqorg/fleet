@@ -278,6 +278,23 @@ func (q *Queries) TxSetScope(ctx context.Context, arg TxSetScopeParams) error {
 	return err
 }
 
+const txSetScopeFirstRead = `-- name: TxSetScopeFirstRead :exec
+SELECT set_config('fleet.project_ids', $1::text, true), set_config('fleet.person', $2::text, true),
+  (SELECT count(*) FROM pg_catalog.pg_stat_activity)
+`
+
+type TxSetScopeFirstReadParams struct {
+	ProjectIds string
+	Person     string
+}
+
+// A read transaction's first statement: its scope, and its copy of pg_stat_activity taken with its snapshot, so the
+// stream horizon (stream.go, since) lists a running xid of another database that was in the snapshot.
+func (q *Queries) TxSetScopeFirstRead(ctx context.Context, arg TxSetScopeFirstReadParams) error {
+	_, err := q.db.Exec(ctx, txSetScopeFirstRead, arg.ProjectIds, arg.Person)
+	return err
+}
+
 const txShowDeleted = `-- name: TxShowDeleted :exec
 SELECT set_config('fleet.deleted', $1::text, true)
 `

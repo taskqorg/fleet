@@ -153,15 +153,18 @@ type change struct {
 // xid, so the cursor must not pass it. pg_snapshot_xmin alone spans the whole server: a transaction in another database
 // (pg_dump, another service's session, another test file's database) would hold the stream back. So a running xid is
 // left out when pg_stat_activity shows its backend in another database; a backend never changes database, so that xid
-// can never write here. The transaction's copy of pg_stat_activity is taken before the horizon statement unless an
-// earlier statement of the transaction already took it (StreamActivityCopy): a copy taken
-// after the snapshot missed an xid of another database that ended in between, so that xid counted and held this
-// stream behind a transaction that could never write here (a busy shared cluster, T-FLT-1241). In a read committed
-// transaction each statement takes a new snapshot, so an xid older than the copy is listed with its database while it
-// runs. A prepared transaction, an xid that started after the copy, or one that ended before the copy of a repeatable
-// read transaction whose snapshot is older still counts (the next look passes it). Uncorrelated, so one InitPlan per
-// statement, an index bound on change_order; the copy of the backend table is made once per transaction (about 0.1 ms).
-// Visible rows are those of transactions older than the horizon; no later commit can sort before them.
+// can never write here.
+//
+// pg_stat_activity is a copy made once per transaction (about 0.1 ms). A copy made after the snapshot missed an xid of
+// another database that ended in between: that xid counted and held the stream behind a transaction that could never
+// write here (a busy shared cluster, T-FLT-1241). So the copy comes first. since() takes it before the horizon
+// statement (StreamActivityCopy), unless an earlier statement already did; in a read committed transaction each
+// statement takes a new snapshot, so the copy is older. A repeatable read transaction (every Store read) holds the
+// snapshot of its first statement, and Store.once takes the copy in that statement (TxSetScopeFirstRead or
+// StreamActivityCopy), so only an xid that ended within that one statement still counts. A prepared transaction, or an
+// xid that started after the copy, counts too (the next look passes it). The horizon is uncorrelated, so one InitPlan
+// per statement, an index bound on change_order. Visible rows are those of transactions older than the horizon; no
+// later commit can sort before them.
 
 // since: changes after cursor in (xid, seq) order, only from transactions older than every one of this database still
 // running. held: some committed rows still wait behind such a transaction, which sends no second NOTIFY when it ends.

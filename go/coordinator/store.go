@@ -791,12 +791,33 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		state := &txLockState{write: write, held: map[string]bool{}, globalWait: globalWait}
 		txLockStates.Store(tx, state)
 		q := db.New(tx)
+		// A read transaction holds the snapshot of its first statement. That statement also takes the transaction's copy
+		// of pg_stat_activity, so the copy is as old as the snapshot and the stream horizon (stream.go, since) lists
+		// every xid of another database that was running then. A later copy missed one that ended in between.
+		scoped := false
+		if !write {
+			var err error
+			if sc != nil {
+				var scope *obs.Span
+				if spendAdmission != nil {
+					_, scope = obs.Start(txCtx, "spend_summary.rls-setup", obs.KindInternal)
+				}
+				err = q.TxSetScopeFirstRead(ctx, db.TxSetScopeFirstReadParams{ProjectIds: sc.ProjectIDs, Person: sc.Person})
+				scope.End(err)
+				scoped = true
+			} else {
+				err = q.StreamActivityCopy(ctx)
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if a, _ := ctx.Value(actorKey{}).(string); a != "" {
 			if err := q.TxSetActor(ctx, a); err != nil {
 				return err
 			}
 		}
-		if sc != nil {
+		if sc != nil && !scoped {
 			var scope *obs.Span
 			if spendAdmission != nil {
 				_, scope = obs.Start(txCtx, "spend_summary.rls-setup", obs.KindInternal)
