@@ -38,6 +38,13 @@ func TestCIPendingStall(t *testing.T) {
 		{"required CI never started", func(o *deliveryRecoveryObservation) {
 			o.running, o.absentCI, o.readAt = false, []string{"check"}, ended.Add(time.Hour)
 		}, latest, true},
+		{"required CI waits for another check that still runs", func(o *deliveryRecoveryObservation) {
+			o.running, o.absentCI, o.readAt = false, []string{"check"}, ended.Add(3*time.Hour)
+			o.otherCIAt = o.readAt
+		}, latest, false},
+		{"head pushed three hours after the run", func(o *deliveryRecoveryObservation) {
+			o.running, o.absentCI, o.headSince, o.readAt = false, []string{"check"}, ended.Add(3*time.Hour), ended.Add(3*time.Hour+time.Minute)
+		}, latest, false},
 		{"run still open", func(o *deliveryRecoveryObservation) { o.readAt = ended.Add(3 * time.Hour) }, db.TaskAcceptanceExecutionRow{}, false},
 	} {
 		o := base

@@ -48,6 +48,7 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 		return o, errors.New("GitHub pull request no longer matches its managed repository, branch or target")
 	}
 	o.head, o.url, o.mergeState = pr.Head.SHA, pr.URL, pr.MergeState
+	o.headSince = deliveryHeadSince(w, o.head, pr.UpdatedAt)
 	o.closed, o.merged = pr.State == "closed", pr.MergedAt != nil
 	if o.closed {
 		o.closedAt, _ = time.Parse(time.RFC3339Nano, pr.ClosedAt)
@@ -97,6 +98,8 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 			if fromRuns.readAt.Before(checked.readAt) {
 				checked.readAt = fromRuns.readAt
 			}
+		} else if err == nil && runErr == nil && len(fromRuns.absentCI) > 0 {
+			checked.missingCI = missingRequiredCI(w, checked, pullStartedAt, "/checks")
 		}
 	}
 	if err != nil || checked.check != "" || len(checked.cancelledChecks) > 0 || checked.running {
@@ -351,7 +354,7 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 									Contexts struct {
 										PageInfo struct{ HasNextPage *bool }
 										Nodes    []struct {
-											Name, Status, Conclusion, DetailsURL string
+											Name, Status, Conclusion, DetailsURL string // Empty for a commit status.
 											StartedAt, CompletedAt               string
 											CheckSuite                           struct {
 												App         struct{ Slug string }
@@ -383,7 +386,7 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 		o.readAt = readAt
 	}
 	absent := func() (deliveryRecoveryObservation, error) {
-		o.absentCI, o.pendingSince = []string{contract.LeadAssistantCIJob}, target.worker.ReadyAt.Time
+		o.absentCI = []string{contract.LeadAssistantCIJob}
 		o.requiredCIComplete = !startedAt.IsZero() && !readAt.Before(startedAt)
 		return o, nil
 	}
@@ -397,6 +400,9 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 	}
 	var workflowID string
 	for _, check := range contexts.Nodes {
+		if check.Name == "" {
+			continue
+		}
 		at := forgeTime(check.CompletedAt)
 		if check.Status != "COMPLETED" {
 			at = o.readAt
@@ -483,9 +489,6 @@ func observeGitHubRecoveryStatuses(ctx context.Context, read gitLabDeliveryRead,
 		if !found && !forgeChecksSatisfied(o.mergeState) {
 			o.absentCI = append(o.absentCI, required.Context)
 		}
-	}
-	if len(o.absentCI) > 0 && !o.running {
-		o.pendingSince = readyAt
 	}
 	return o, nil
 }
@@ -580,6 +583,9 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 		o.failedJob = fail.Job
 	}
 	o.running = latest.Status != "completed"
+	if !o.running && !slices.ContainsFunc(jobs.Jobs, func(j deliveryCIJob) bool { return j.Name == "go" || j.Name == "app" }) {
+		o.absentCI = []string{"go", "app"} // The run ended before it created a required job, as with an invalid workflow file.
+	}
 	if o.running {
 		o.pendingSince = forgeTime(latest.StartedAt)
 	}
@@ -602,6 +608,7 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 		return o, errors.New("GitLab merge request no longer matches its managed repository, branch or target")
 	}
 	o.head, o.url, o.mergeState = mr.SHA, mr.WebURL, mr.DetailedMergeStatus
+	o.headSince = deliveryHeadSince(w, o.head, mr.UpdatedAt)
 	o.closed, o.merged = mr.State == "closed", mr.State == "merged"
 	if o.closed || o.merged {
 		o.closedAt, _ = time.Parse(time.RFC3339Nano, mr.ClosedAt)
@@ -633,8 +640,9 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	// GitLab reports a running pipeline that is not the head pipeline, such as a merge train's.
 	o.running = mr.DetailedMergeStatus == "ci_still_running"
 	p := mr.HeadPipeline
-	if p == nil && mr.DetailedMergeStatus == "ci_must_pass" {
-		o.absentCI, o.pendingSince = []string{"GitLab pipeline"}, w.ReadyAt.Time
+	// GitLab records a skip marker in the head commit as a pipeline that ran no job.
+	if mr.DetailedMergeStatus == "ci_must_pass" && (p == nil || p.SHA == mr.SHA && p.Status == "skipped") {
+		o.absentCI = []string{"GitLab pipeline"}
 		o.requiredCIComplete = !startedAt.IsZero()
 		o.missingCI = missingRequiredCI(w, o, startedAt, "/pipelines")
 		return o, nil
