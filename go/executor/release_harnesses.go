@@ -264,9 +264,6 @@ func toolVersions() []contract.ToolVersion {
 
 func observeCLIVersion(path string) *string { return observeVersion(path, cliSemver, "") }
 
-// versionStat is observeVersion's file check (a var so a test can refuse or hang it).
-var versionStat = os.Stat
-
 const (
 	versionRecheck = 5 * time.Second
 	versionStale   = 2 * time.Minute // a check running this long reports the version as unknown
@@ -295,7 +292,7 @@ func observeVersion(path string, re *regexp.Regexp, pathEnv string) *string {
 func checkVersion(path string, o *cliObservation, re *regexp.Regexp, pathEnv string) {
 	stop := slowProbe("version of " + path)
 	defer stop()
-	info, err := versionStat(path)
+	info, err := os.Stat(path)
 	usable := err == nil && info.Mode().IsRegular() && unix.Access(path, unix.X_OK) == nil
 	cliObservationsMu.Lock()
 	old := o.info

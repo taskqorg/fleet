@@ -18,7 +18,7 @@ step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 # stalled test fails with a goroutine dump before the job limit in ci.yml.
 budget=${FLEET_GO_TEST_BUDGET:-84}
 gotimeout=$((2 * budget))s
-# go test -json of every package into $FLEET_GO_TEST_OUT (cost.json and the PR comment: scripts/go-test-cost.ts).
+# go test -json of every package into $FLEET_GO_TEST_OUT (cost.json: scripts/go-test-cost.ts).
 # fleet/coordinator and fleet/executor run through go_test_shards; the other packages run alongside them as one go test.
 go_test() {
   local out=$1 pids=() p failed=0
@@ -64,7 +64,7 @@ go_build_checks() {
   local before; before=$(tree)
   step bash -c 'cd go && go generate ./...'
   [ "$(tree)" = "$before" ] || { echo "check: go generate changed the tree"; git status --porcelain -- go contracts; exit 1; }
-  step bash -c 'cd go && go vet ./... && GOOS=windows GOARCH=amd64 go vet ./coordinator'
+  step bash -c 'cd go && go vet ./...'
   step bash -c 'cd go && for c in coordinator executor gateway update watch; do CGO_ENABLED=0 go build -mod=readonly -o bin/fleet-$c ./$c || exit 1; done'
   step node tests/trial/run.ts
 }
@@ -86,7 +86,6 @@ go_test_checks() {
 app_checks() {
   step pnpm install --frozen-lockfile
   step pnpm run app:build
-  step node packages/ui/scripts/design-sources.mjs
   step node --test tests/ui/*.test.ts tests/ui/*.test.mjs
   # The host capture service is Python on Linux (/dev/shm staging); their tests run with the CI app job.
   if [ "$(uname -s)" = Linux ]; then

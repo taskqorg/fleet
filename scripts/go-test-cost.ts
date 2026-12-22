@@ -1,5 +1,5 @@
-// Go test cost (docs/designs/fleet-delivery-pipeline.md#checks-per-change, T-FLT-1241): the package shards, the
-// summary of a go test run and the PR comment against the last main run. Node standard library only.
+// Go test cost (docs/designs/fleet-delivery-pipeline.md#checks-per-change, T-FLT-1241): the package shards and the
+// summary of a go test run. Node standard library only.
 // Usage:
 //   node scripts/go-test-cost.ts shards <list file> <n> <out dir> <pkg>   writes <pkg>-shard-<i>.regex (stable hash of
 //                                                                    the name); fails unless the shards partition the list
@@ -7,12 +7,10 @@
 //                                                                    the failures and per-package seconds, writes cost.json;
 //                                                                    fails on a failed test or package, or when a test
 //                                                                    listed in <out dir>/<pkg>.list ran in no shard
-//   node scripts/go-test-cost.ts comment --pr <cost.json> [--base <cost.json>] [--base-label <text>] [--run <url>] [--out <file>]
 //   node scripts/go-test-cost.ts --self-check
-// The comment is a report only: a missing input becomes a line of text, never a failure.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 export type Pkg = { tests: number; pg: number; pure: number; seconds: number; cached: boolean; failed: boolean };
@@ -144,35 +142,6 @@ function summaryCmd(out: string, wall: number, budget: number): number {
   return failedTests.length || missing.length || [...pkgs.values()].some(p => p.failed) || !pkgs.size ? 1 : 0;
 }
 
-const signed = (n: number, digits = 0) => (n > 0 ? '+' : n < 0 ? '−' : '±') + Math.abs(n).toFixed(digits);
-
-export function comment(pr: Cost, base: Cost | null, baseLabel: string, run: string): string {
-  const marker = '<!-- fleet-test-cost -->';
-  const head = `${marker}\n**Go test cost** · report only, never a gate ([checks per change](https://github.com/taskqorg/fleet/blob/main/docs/designs/fleet-delivery-pipeline.md#checks-per-change))`;
-  const wall = `\`go test\` wall time ${pr.wall} s of the ${pr.budget} s budget${base ? ` (main ${base.wall} s)` : ''}${run ? ` · [run](${run})` : ''}.`;
-  const rows: string[] = [];
-  const names = new Set([...Object.keys(pr.packages), ...Object.keys(base?.packages ?? {})]);
-  const zero: Pkg = { tests: 0, pg: 0, pure: 0, seconds: 0, cached: false, failed: false };
-  const total = { pg: 0, pure: 0, dpg: 0, dpure: 0, s: 0, ds: 0 };
-  const sorted = [...names].sort((a, b) => (pr.packages[b]?.seconds ?? 0) - (pr.packages[a]?.seconds ?? 0) || a.localeCompare(b));
-  for (const name of sorted) {
-    const p = pr.packages[name] ?? zero, b = base?.packages[name] ?? zero;
-    const dpg = p.pg - b.pg, dpure = p.pure - b.pure, ds = p.seconds - b.seconds;
-    total.pg += p.pg; total.pure += p.pure; total.dpg += dpg; total.dpure += dpure; total.s += p.seconds; total.ds += ds;
-    if (!p.tests && !b.tests && !p.seconds) continue;
-    const secs = p.cached ? 'cached' : `${p.seconds.toFixed(1)}`;
-    const dsecs = !base || p.cached || b.cached ? '' : signed(ds, 1);
-    rows.push(`| \`${name}\` | ${p.pg} | ${base ? signed(dpg) : ''} | ${p.pure} | ${base ? signed(dpure) : ''} | ${secs} | ${dsecs} |`);
-  }
-  const changed = base && (total.dpg || total.dpure) ? `This PR changes the top-level tests by ${signed(total.dpg)} PG and ${signed(total.dpure)} pure.` : base ? 'This PR adds or removes no top-level test.' : '';
-  return [head, '', `Against ${base ? baseLabel : `nothing: ${baseLabel}`}. ${wall} ${changed}`.trim(), '',
-    'PG: the test file reaches `openTestCoordinator`, `cloneTestDB` or `ensureTestPostgres`. Seconds: the package time from `go test -json` (fleet/coordinator and fleet/executor: the sum of their shards).', '',
-    '<details><summary>Per package</summary>', '',
-    '| Package | PG tests | Δ | Pure tests | Δ | Seconds | Δ |', '|---|--:|--:|--:|--:|--:|--:|', ...rows,
-    `| **all** | ${total.pg} | ${base ? signed(total.dpg) : ''} | ${total.pure} | ${base ? signed(total.dpure) : ''} | ${total.s.toFixed(1)} | ${base ? signed(total.ds, 1) : ''} |`,
-    '', '</details>', ''].join('\n');
-}
-
 function selfCheck() {
   const names = Array.from({ length: 200 }, (_, i) => `TestN${i}`);
   const s = shards(names, 4);
@@ -194,20 +163,7 @@ function selfCheck() {
   assert.equal(r.pkgs.get('fleet/coordinator')!.seconds, 5);
   assert.ok(r.pkgs.get('fleet/x')!.cached);
   assert.deepEqual(r.missing, ['fleet/coordinator TestB']);
-  const pkg = (pg: number, pure: number, seconds: number): Pkg => ({ tests: pg + pure, pg, pure, seconds, cached: false, failed: false });
-  const md = comment({ sha: 'b', wall: 70, budget: 60, packages: { 'fleet/coordinator': pkg(9, 5, 50) } },
-    { sha: 'a', wall: 80, budget: 60, packages: { 'fleet/coordinator': pkg(10, 4, 60) } }, 'main `a`', '');
-  assert.match(md, /^<!-- fleet-test-cost -->/);
-  assert.match(md, /\| `fleet\/coordinator` \| 9 \| −1 \| 5 \| \+1 \| 50\.0 \| −10\.0 \|/);
-  assert.match(md, /−1 PG and \+1 pure/);
-  assert.match(comment({ sha: 'b', wall: 1, budget: 60, packages: {} }, null, 'no artifact', ''), /Against nothing: no artifact/);
   console.log('go-test-cost self-check: ok');
-}
-
-function arg(argv: string[], name: string) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; }
-function readCost(path: string | undefined): Cost | null {
-  if (!path || !existsSync(path)) return null;
-  try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -220,12 +176,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     if (!names.length || !pkg) { console.error('go-test-cost shards: empty test list or no package'); process.exit(1); }
     shards(names, Number(n)).forEach((s, i) => writeFileSync(join(out, `${pkg}-shard-${i}.regex`), s.length ? `^(${s.join('|')})$` : '^$'));
   } else if (cmd === 'summary') process.exit(summaryCmd(argv[1], Number(argv[2]), Number(argv[3])));
-  else if (cmd === 'comment') {
-    const pr = readCost(arg(argv, '--pr'));
-    const run = arg(argv, '--run') ?? '';
-    const body = pr ? comment(pr, readCost(arg(argv, '--base')), arg(argv, '--base-label') ?? 'main', run)
-      : `<!-- fleet-test-cost -->\n**Go test cost** · not produced: the go job left no cost.json${run ? ` ([run](${run}))` : ''}.\n`;
-    const out = arg(argv, '--out');
-    if (out) writeFileSync(out, body); else process.stdout.write(body);
-  } else { console.error('usage: see the header of scripts/go-test-cost.ts'); process.exit(64); }
+  else { console.error('usage: see the header of scripts/go-test-cost.ts'); process.exit(64); }
 }

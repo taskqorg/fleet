@@ -848,8 +848,8 @@ func modelNames(list any) []string {
 const loginPrompt = 60 * time.Second
 
 // loginLinkGrace: after a sign-in link appears, how long the login waits for a code prompt or a device code before it
-// reports the link alone. A variable only so tests can shorten it.
-var loginLinkGrace = 3 * time.Second
+// reports the link alone.
+const loginLinkGrace = 3 * time.Second
 
 var (
 	loginURL    = regexp.MustCompile(`https://[^\s"'<>\x1b]+`)

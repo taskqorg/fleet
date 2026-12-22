@@ -373,10 +373,6 @@ func outboxDeliveryClient(boardWait int) *http.Client {
 	return deliveryClient
 }
 
-func postJSON(c *http.Client, url, token string, v any) (*http.Response, error) {
-	return postJSONCtx(context.Background(), c, url, token, v)
-}
-
 func postJSONCtx(ctx context.Context, c *http.Client, url, token string, v any) (*http.Response, error) {
 	if ctx == nil {
 		ctx = context.Background()

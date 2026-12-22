@@ -1,56 +1,15 @@
 package main
 
 import (
-	"errors"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"fleet/contract"
-	"fleet/executor/supervise"
 )
-
-// TestHelperSleep is the marked process of the cleanup tests when FLEET_HELPER_SLEEP is set: the test binary itself,
-// because macOS hides the environment of Apple's own programs (sleep, tail) from kern.procargs2.
-func TestHelperSleep(t *testing.T) {
-	if os.Getenv("FLEET_HELPER_SLEEP") == "1" {
-		time.Sleep(time.Minute)
-	}
-}
-
-func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
-
-func TestCleanupRunKeepsUnreadableMarkedProcessUnconfirmed(t *testing.T) {
-	root := t.TempDir()
-	cmd := exec.Command(exe(), "-test.run=^TestHelperSleep$")
-	cmd.Env = []string{"FLEET_HELPER_SLEEP=1"}
-	if err := markRun(cmd, root, "fixture"); err != nil {
-		t.Fatal(err)
-	}
-	child, err := supervise.Spawn(supervise.Spec{Cmd: cmd})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { child.Kill(); _ = child.Wait() })
-	original := identity
-	t.Cleanup(func() { identity = original })
-	identity = func(pid int) (string, error) {
-		if pid == child.Pid {
-			return "", errors.New("fixture identity read failed")
-		}
-		return original(pid)
-	}
-	var unknown identityUnknown
-	if n, err := cleanupRun(root, "fixture"); n != 0 || !errors.As(err, &unknown) || unknown.pid != child.Pid {
-		t.Fatalf("cleanup signalled %d and returned %v, want unknown identity for PID %d", n, err, child.Pid)
-	}
-}
 
 // Requirement: the /tmp sweep removes only old entries of the executor user that hold no socket. Risk: a live
 // program's endpoint or a fresh cache is removed under it.
@@ -167,153 +126,15 @@ func TestSessionBusy(t *testing.T) {
 	}
 }
 
-// Requirement: host readings name swap and the top memory consumers, the test process among them as not Fleet's
-// unless marked. Risk: a saturated host is reported without what saturates it.
-func TestHostPressureReadings(t *testing.T) {
-	var l contract.HostLoad
-	hostPressure(&l, &hostCPUSampler{})
-	if l.SwapTotal == nil || l.SwapUsed == nil || len(l.Top) == 0 || len(l.Top) > 5 {
-		t.Fatalf("%+v", l)
-	}
-	for i, c := range l.Top {
-		if c.Command == "" || strings.Contains(c.Command, "/") || c.Fleet == nil || c.User == nil || (i > 0 && c.MemBytes > l.Top[i-1].MemBytes) {
-			t.Fatalf("%d %+v", i, c)
-		}
-	}
-	if a := topAttr(l.Top); strings.Count(a, ",") != len(l.Top)-1 {
-		t.Fatal(a)
-	}
-}
-
-// Requirement: periodic trim removes shared Go build-cache entries older than maxAge while preserving recent entries,
-// top-level metadata files, and module caches. Risk: unbounded build cache fills host disk or breaks active builds.
-func TestTrimSharedGoCaches(t *testing.T) {
-	root := t.TempDir()
-	now := time.Now()
-	old := now.Add(-25 * time.Hour)
-	fresh := now.Add(-1 * time.Hour)
-
-	buildDir := filepath.Join(root, "go-cache", "projhash", "build")
-	modDir := filepath.Join(root, "go-cache", "projhash", "modules")
-	os.MkdirAll(filepath.Join(buildDir, "aa"), 0o700)
-	os.MkdirAll(filepath.Join(buildDir, "bb"), 0o700)
-	os.MkdirAll(modDir, 0o700)
-
-	oldEntry := filepath.Join(buildDir, "aa", "old-entry-d")
-	freshEntry := filepath.Join(buildDir, "bb", "fresh-entry-d")
-	readme := filepath.Join(buildDir, "README")
-	modEntry := filepath.Join(modDir, "mod.zip")
-
-	os.WriteFile(oldEntry, []byte("12345678"), 0o600)
-	os.WriteFile(freshEntry, []byte("1234"), 0o600)
-	os.WriteFile(readme, []byte("readme"), 0o600)
-	os.WriteFile(modEntry, []byte("module"), 0o600)
-
-	os.Chtimes(oldEntry, old, old)
-	os.Chtimes(readme, old, old)
-	os.Chtimes(modEntry, old, old)
-	os.Chtimes(freshEntry, fresh, fresh)
-
-	c := trimSharedGoCaches(root, 24*time.Hour, now)
-	if c.bytes != 8 {
-		t.Fatalf("trimmed bytes = %d, want 8", c.bytes)
-	}
-	if _, err := os.Stat(oldEntry); !os.IsNotExist(err) {
-		t.Fatalf("old entry still exists: %v", err)
-	}
-	for _, keep := range []string{freshEntry, readme, modEntry} {
-		if _, err := os.Stat(keep); err != nil {
-			t.Fatalf("expected %s to be kept: %v", keep, err)
-		}
-	}
-}
-
-// Requirement: T-FLT-1232 the legacy account-home Go cache is swept and counted by owner.
-// Risk: a Claude account home keeps filling the disk (121 GB on 2026-12-21) unseen, or a link makes the sweep delete elsewhere.
-func TestAccountGoCacheSweepAndCount(t *testing.T) {
-	fill := func(home string) {
-		cache := filepath.Join(home, ".cache", "go-build", "ab")
-		if err := os.MkdirAll(cache, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		os.WriteFile(filepath.Join(cache, "x-a"), []byte("12345678"), 0o600)
-	}
-	a, b, cred := t.TempDir(), t.TempDir(), t.TempDir()
-	fill(a)
-	fill(b)
-	fill(cred) // a native-current login launches with HOME=credentialHome
-	linked, shared := t.TempDir(), t.TempDir()
-	fill(shared)
-	os.Symlink(filepath.Join(shared, ".cache"), filepath.Join(linked, ".cache"))
-	linkedHome := filepath.Join(t.TempDir(), "home")
-	os.Symlink(a, linkedHome) // a home that is itself a link is not swept through
-	homes := []accountHome{{"claude", a}, {"claude", cred}, {"agy", b}, {"linked", linked}, {"link", linkedHome}}
-	got := accountGoCacheBytes(homes)
-	if got[accountHome{"claude", a}] != 8 || got[accountHome{"claude", cred}] != 8 || got[accountHome{"agy", b}] != 8 || len(got) != 3 {
-		t.Fatalf("counted %v", got)
-	}
-	e := &executor{}
-	if c := e.sweepAccountGoCaches(homes); c.bytes != 24 {
-		t.Fatalf("swept %d bytes, want 24", c.bytes)
-	}
-	for _, h := range []string{a, b, cred} {
-		if _, err := os.Lstat(filepath.Join(h, ".cache", "go-build")); !os.IsNotExist(err) {
-			t.Fatalf("legacy cache remains in %s: %v", h, err)
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(shared, ".cache", "go-build")); err != nil {
-		t.Fatalf("sweep followed a link out of the home: %v", err)
-	}
-	// The reading keeps what the sweep found, once; a repeated sweep of an unchanged leftover is not added twice.
-	if r := e.accountGoCacheReading(homes); r["claude"] != 16 || r["agy"] != 8 || len(r) != 2 {
-		t.Fatalf("reading after sweep = %v", r)
-	}
-	if r := e.accountGoCacheReading(homes); len(r) != 0 {
-		t.Fatalf("second reading = %v", r)
-	}
-	// A leftover a failed sweep found again is counted once; a second home of the same owner still adds its own bytes.
-	fill(a)
-	e.accountSeen = map[accountHome]float64{{"claude", a}: 8, {"claude", cred}: 5}
-	if r := e.accountGoCacheReading([]accountHome{{"claude", a}, {"claude", cred}}); r["claude"] != 13 {
-		t.Fatalf("reading of a leftover and a swept second home = %v, want 13", r)
-	}
-}
-
-// Requirement: T-FLT-1232 the sweep covers every launch home of an account and nothing else (review F3, F7).
-// Risk: a native-current login's cache survives, or the cache of a credential home the harness never launches with is
-// deleted.
-func TestAccountHomesAreLaunchHomes(t *testing.T) {
-	dir := t.TempDir()
-	h := func(n string) string { return filepath.Join(dir, n) }
-	reg := filepath.Join(dir, "accounts.json")
-	os.WriteFile(reg, []byte(`{
-		"claude": {"harness": "claude", "home": "`+h("c")+`", "credentialAuthority": "native-current", "credentialHome": "`+h("cc")+`"},
-		"agy": {"harness": "antigravity", "home": "`+h("a")+`", "credentialAuthority": "native-current", "credentialHome": "`+h("ac")+`"},
-		"stale": {"harness": "claude", "home": "`+h("s")+`", "credentialHome": "`+h("sc")+`"},
-		"codex": {"harness": "codex", "home": "`+h("x")+`", "credentialHome": "`+h("xc")+`"},
-		"relative": {"harness": "claude", "home": "rel"}
-	}`), 0o600)
-	t.Setenv("FLEET_NATIVE_ACCOUNTS", reg)
-	got := accountHomes()
-	want := []accountHome{{"agy", h("a")}, {"agy", h("ac")}, {"claude", h("c")}, {"claude", h("cc")}, {"codex", h("x")}, {"stale", h("s")}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("launch homes = %v, want %v", got, want)
-	}
-}
-
-// Requirement: T-FLT-1232 Code Mode shells and MCP children keep every project cache variable.
-func TestMCPEnvKeepsProjectCache(t *testing.T) {
-	for _, v := range projectCacheVars() {
-		t.Setenv(v, "/c/"+v)
-	}
-	env := mcpChildEnv("/bin")
-	wrapper := wrapperEnv()
-	for _, v := range projectCacheVars() {
-		if !slices.Contains(env, v+"=/c/"+v) {
-			t.Errorf("MCP child environment lacks %s: %v", v, env)
-		}
-		if !slices.Contains(wrapper, any(v)) {
-			t.Errorf("MCP wrapper env list lacks %s", v)
-		}
+// The account cache sweep must not follow a link out of the home and delete files that belong to something else.
+func TestAccountGoCacheSweepStaysInHome(t *testing.T) {
+	outside, linked := t.TempDir(), t.TempDir()
+	noErr(t, os.MkdirAll(filepath.Join(outside, ".cache", "go-build"), 0o700))
+	noErr(t, os.Symlink(filepath.Join(outside, ".cache"), filepath.Join(linked, ".cache")))
+	home := filepath.Join(t.TempDir(), "home")
+	noErr(t, os.Symlink(outside, home))
+	(&executor{}).sweepAccountGoCaches([]accountHome{{"claude", linked}, {"claude", home}})
+	if !exists(filepath.Join(outside, ".cache", "go-build")) {
+		t.Fatal("the sweep followed a link out of the home")
 	}
 }

@@ -133,11 +133,6 @@ func forgeLoginObserve(provider, host string) (contract.ReadinessProbeState, int
 	return contract.ReadinessProbeStateFailed, at.UnixMilli(), 0
 }
 
-// forgeLoginCheck: the forge CLI of provider answers its user endpoint on host from the forge store.
-func forgeLoginCheck(provider, host string) bool {
-	return forgeLoginCheckState(provider, host) == contract.ReadinessProbeStatePassed
-}
-
 // appServiceUnavailable: the publisher service itself did not answer the probe (socket missing or probe timed out).
 const appServiceUnavailable = "publisher-service-unavailable"
 

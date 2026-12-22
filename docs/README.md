@@ -34,7 +34,7 @@
 | Telegram channel | [designs/fleet-telegram.md](designs/fleet-telegram.md) | People talk to Fleet sessions from Telegram: the telegram connection, lossless intake, linked people, rooms, work items and the conductor, replies and the outbox. | none |
 | PilotQ Telegram cards | [contracts/telegram-cards.md](contracts/telegram-cards.md) | Card layout, numbering, actions, previews and answer history. | none |
 | Stack | [designs/fleet-stack.md](designs/fleet-stack.md) | Go for every service and the migration order, delivery order, rule delivery, toolchain (D1-D4), MCP subcommands; split parts: [contracts](designs/fleet-contracts.md), [Go code](designs/fleet-go-code.md), [trial](designs/fleet-stack-trial.md). | none |
-| Architecture standard | [designs/fleet-standard.md](designs/fleet-standard.md) | One way per layer (S1-S10: schema, queries, transactions, operations, state machines, background work, host protocol, MCP, app, enforcement) and the stages that move the code onto it; enforced by coordinator design tests. The [actor-kind inventory](designs/actor-kind-inventory.md) records the baseline for the refusal ratchet. | none |
+| Architecture standard | [designs/fleet-standard.md](designs/fleet-standard.md) | One way per layer (S1-S10: schema, queries, transactions, operations, state machines, background work, host protocol, MCP, app, enforcement) and the stages that move the code onto it; enforced by coordinator design tests. | none |
 | Executor delivery | [designs/fleet-executor-delivery.md](designs/fleet-executor-delivery.md) | Executor release files built in CI, trust, and how a host fetches them. | none |
 | Self-update | [designs/fleet-self-update.md](designs/fleet-self-update.md) | Release by tag with provenance, the `fleet-update` timer on every host, PDS18 order, rollback, `autoUpdate`, versions in `hosts_list`. | none |
 | Host updates | [designs/fleet-host-updates.md](designs/fleet-host-updates.md) | One procedure for everything a host runs: component pins per kind, proposal, offline and host qualification, release, watch and revert, the per-host update history. | none |
@@ -62,7 +62,7 @@
 | PDS Codex environment | [pds-codex-environment.md](pds-codex-environment.md) | Second native environment on PDS-18. | none |
 | Prototype plan | [prototype-implementation-plan.md](prototype-implementation-plan.md) | T1–T16, cited by executor and coordinator code; deleted when code stops citing it. | [architecture-breadth-plan.md](architecture-breadth-plan.md), [project-pipeline-prototype.md](project-pipeline-prototype.md), [spec-coverage-review.md](spec-coverage-review.md); to `evidence/` if still cited: [test-results-T1-T16.md](test-results-T1-T16.md), [multiharness-native-evidence.md](multiharness-native-evidence.md), [multiharness-resume-repair.md](multiharness-resume-repair.md), [multiharness-repaired-native-evidence.md](multiharness-repaired-native-evidence.md) |
 | Use cases | [use-cases.md](use-cases.md) | Accepted scenarios for the system. | none |
-| Docs governance | [designs/fleet-docs-governance.md](designs/fleet-docs-governance.md) | Document kinds, what an agent may add, the docs report and `docs-order` issue, the rework plan. | none |
+| Docs governance | [designs/fleet-docs-governance.md](designs/fleet-docs-governance.md) | Document kinds, what an agent may add, the docs report, the rework plan. | none |
 | Design system | [design-system/README.md](design-system/README.md) | How design work is done; start here for any UI work. | none |
 | Owner rules | [design-system/owner-rules.md](design-system/owner-rules.md) | The owner's design rules; read first in every design or UI session. | [design-system/owner-rules-table.md](design-system/owner-rules-table.md) |
 | Design principles | [design-system/principles.md](design-system/principles.md) | Usability rules every screen follows. | none |
@@ -83,7 +83,7 @@ Code and configuration cite these files by path. A citation is one of two kinds:
 - **Loaded path:** a program reads the path. The only ones are `source.path` and `source.anchor` in `config/lab/use-cases/*.json`, read and hashed by `scripts/lab-drift.ts`: today 11 entries in `fleet.json` load [use-cases.md](use-cases.md). A loaded path moves only together with its data and a new hash. An entry whose `source.repo` is not `fleet` names a file in that repository.
 - **Comment:** every other citation (code comments, `ci.yml`, `schema.sql`, READMEs, book text). It is fixed in the same pull request that moves the file.
 
-The docs report checks both (`docs.cite`) and lists them on each pull request (`docs.touched`).
+The docs report checks both (`docs.cite`) and, run with `--base`, lists those a change touches (`docs.touched`).
 
 ## Implementation references
 

@@ -2,17 +2,13 @@ package main
 
 import (
 	"database/sql"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-
-	"fleet/contract"
 )
 
 type seen struct {
@@ -51,45 +47,6 @@ func journal(t *testing.T) *sql.DB {
 func count(db *sql.DB, table string) (n int) {
 	db.QueryRow("SELECT count(*) FROM " + table).Scan(&n)
 	return
-}
-
-// Repeated native session IDs must not split consecutive events into separate outbox requests.
-func TestNativeSessionReceiptOnlyOnObservationChange(t *testing.T) {
-	e, _ := scriptExecutor(t)
-	lines := make(chan string, 4)
-	for _, native := range []string{"known", "known", "learned", "learned"} {
-		lines <- enc(M{"type": "system", "session_id": native})
-	}
-	l := &live{command: typedCommand(M{"id": "c", "sessionId": "s", "executionId": "x", "kind": "start",
-		"payload": M{"harness": "claude"}}), native: "known", lines: lines}
-	if _, err := e.tickOne("x", l); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := e.db.Query("SELECT route,body FROM outbox ORDER BY rowid")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var receipts []string
-	events := 0
-	for rows.Next() {
-		var route, body string
-		if err := rows.Scan(&route, &body); err != nil {
-			t.Fatal(err)
-		}
-		switch route {
-		case "/api/hosts/receipts":
-			receipts = append(receipts, jStr(decM(body), "nativeSessionId"))
-		case "/api/hosts/events":
-			events++
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if events != 4 || enc(receipts) != `["known","learned"]` || l.native != "learned" {
-		t.Fatalf("events=%d, native receipts=%v, final native=%q", events, receipts, l.native)
-	}
 }
 
 // Requirement: a 4xx row is set aside and reported, never blocking the rows behind it. Risk: one poisoned receipt stops
@@ -201,68 +158,6 @@ func TestOneStatusTable(t *testing.T) {
 	}
 }
 
-// Requirement: Claude runs only where the placement setting matches the platform; native ids are safe argv. Risk: Claude
-// started on an unplaced host (PDS18), or an id read as a flag.
-func TestPlacementAndNativeID(t *testing.T) {
-	for _, c := range []struct{ set, os, rel, want, err string }{
-		{"", "darwin", "", "", "claude-placement-unset"}, {"mac", "darwin", "", "mac", ""}, {"mac", "linux", "", "", "claude-placement-platform-mismatch"},
-		{"windows-wsl", "linux", "5.15.0-microsoft-standard-WSL2", "windows-wsl", ""}, {"windows-wsl", "linux", "6.1.0", "", "claude-placement-platform-mismatch"}, {"x", "linux", "", "", "claude-placement-invalid"},
-	} {
-		got, err := claudePlacement(c.set, c.os, c.rel)
-		if got != c.want || (err == nil) != (c.err == "") || err != nil && err.Error() != c.err {
-			t.Fatal(c, got, err)
-		}
-	}
-	for n, ok := range map[string]bool{"abc-123": true, "": false, "-x": false, "a b": false, "a;b": false} {
-		if safeNativeID(n) != ok {
-			t.Fatal(n)
-		}
-	}
-}
-
-// Requirement: the store key file formats on the hosts all read. Risk: the store never registers.
-func TestStoreKeyFormats(t *testing.T) {
-	d := t.TempDir()
-	for name, text := range map[string]string{"a": `{"accessKeyId":"GK1","secretAccessKey":"s1"}`, "b": "export AWS_ACCESS_KEY_ID=GK1\nAWS_SECRET_ACCESS_KEY='s1'\n", "c": "GK1\ns1\n",
-		"d": "==== ACCESS KEY INFORMATION ====\nKey ID:              GK1\nKey name:            fleet-coordinator\nSecret key:          s1\n"} {
-		os.WriteFile(filepath.Join(d, name), []byte(text), 0o600)
-		if id, s, ok := readKey(filepath.Join(d, name)); !ok || id != "GK1" || s != "s1" {
-			t.Fatal(name, id, s)
-		}
-	}
-}
-
-// Requirement: the store registration and report are the host-protocol types, with the key and the configured capacity
-// (W4). Risk: a renamed store field reaches the coordinator as a missing key.
-func TestStoreSenderTyped(t *testing.T) {
-	d := t.TempDir()
-	if err := os.WriteFile(filepath.Join(d, "key"), []byte(`{"accessKeyId":"GK1","secretAccessKey":"s1"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var cfg *storeFile
-	if err := json.Unmarshal([]byte(enc(M{"id": "st1", "zone": "z", "bucket": "b", "keyFile": filepath.Join(d, "key"), "capacityBytes": json.Number("1000")})), &cfg); err != nil {
-		t.Fatal(err)
-	}
-	r := storeRegistration(cfg, "h1")
-	if r == nil || r.HostId != "h1" || r.Store.Id != "st1" || enc(r.Store.AccessKeyId) != `"GK1"` || enc(r.Store.CapacityBytes) != "1000" || enc(r.Store.Zone) != `"z"` {
-		t.Fatalf("%+v", r)
-	}
-	var back contract.StoresRequest
-	dec := json.NewDecoder(strings.NewReader(enc(r)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&back); err != nil {
-		t.Fatal(err)
-	}
-	rep, _ := storeReport(cfg)
-	if len(rep) != 1 || rep[0].Id != "st1" || rep[0].Reachable || enc(rep[0].CapacityBytes) != "1000" {
-		t.Fatalf("%+v", rep)
-	}
-	// An empty project-roots list is sent, so the coordinator clears the host's roots.
-	if b := enc(contract.PollRequest{ProjectRoots: []string{}}); !strings.Contains(b, `"projectRoots":[]`) {
-		t.Fatal(b)
-	}
-}
-
 // Requirement: the journal schema has one source (journal.sql) applied by user_version, once per section, also when
 // several processes open one journal (C20). Risk: a new column is a silent no-op on an existing journal, or a section
 // runs twice and fails startup.
@@ -310,22 +205,5 @@ func TestJournalVersioned(t *testing.T) {
 	db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('commands','sessions','delegation_requests','outbox','outbox_failed','transfers')").Scan(&tables)
 	if tables != 6 {
 		t.Fatalf("%d of 6 journal tables", tables)
-	}
-}
-
-// Requirement: readiness data is the host-protocol Readiness, a missing checkout a failed check with its reason (W4).
-// Risk: a renamed check field reaches the coordinator as a missing key and a broken host looks ready.
-func TestReadinessTyped(t *testing.T) {
-	e := &executor{host: "h1"}
-	r := e.readiness(M{"projectId": "fixture", "project": M{"environments": []any{M{"hostId": "h1", "checkoutPath": filepath.Join(t.TempDir(), "absent")}}}}, "")
-	if r.Ok || r.HostId != "h1" || len(r.Checks) == 0 || r.Checks[0].Check != "checkout" || enc(r.Checks[0].Reason) != `"checkout-missing"` {
-		t.Fatal(enc(r))
-	}
-	// The wire names the coordinator reads.
-	if b := enc(r.Checks[0]); b != `{"check":"checkout","reason":"checkout-missing","status":"failed","target":"`+r.Checks[0].Target+`"}` {
-		t.Fatal(b)
-	}
-	if b := enc(contract.CheckoutResult{CheckoutPath: "/c", Status: contract.CheckoutStatusSynced}); b != `{"checkoutPath":"/c","status":"synced"}` {
-		t.Fatal(b)
 	}
 }

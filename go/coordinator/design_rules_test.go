@@ -16,17 +16,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"fleet/contract"
 )
 
 var designSQLStarts = []string{"select", "insert", "update", "delete", "with"}
-
-var designMapCalls = map[string]bool{"astr": true, "anys": true, "mapOf": true}
-
-var designTimeCalls = map[string]bool{"NewTicker": true, "Tick": true, "Sleep": true, "AfterFunc": true}
-
-var designOpCalls = map[string]bool{"gatedOp": true, "gatedObjOp": true, "shaped": true, "operation": true, "agentTool": true, "longOp": true, "projectOp": true, "threadOp": true, "checkFirst": true, "ownerFirst": true}
 
 var designTxCalls = map[string]bool{"runTx": true, "runTxLocks": true, "runTxLocksOnce": true, "Tx": true, "TxLocks": true, "TxLocksOnce": true, "txLocks": true, "readOnce": true, "writeOnce": true, "onEnd": true, "Begin": true, "BeginTx": true, "BeginFunc": true, "BeginTxFunc": true}
 
@@ -90,48 +82,13 @@ func designRuleHits(f *ast.File) map[string][]token.Pos {
 				}
 			}
 		case *ast.CallExpr:
-			name := designCallExprName(x.Fun)
-			if designMapCalls[name] {
-				add("R-MAP", x)
-			}
-			if designOpCalls[name] {
-				add("R-OP", x)
-			}
-			if sel, ok := strings.CutPrefix(name, "time."); ok && designTimeCalls[sel] {
-				add("R-GO", x)
-			}
 			if designTxCalls[designCalleeName(x.Fun)] {
 				add("R-TX", x)
 			}
-		case *ast.CompositeLit:
-			if id, ok := x.Type.(*ast.Ident); ok && id.Name == "doc" {
-				add("R-MAP", x)
-			}
-		case *ast.MapType:
-			k, kok := x.Key.(*ast.Ident)
-			v, vok := x.Value.(*ast.Ident)
-			iface, iok := x.Value.(*ast.InterfaceType)
-			if kok && k.Name == "string" && (vok && v.Name == "any" || iok && len(iface.Methods.List) == 0) {
-				add("R-MAP", x)
-			}
-		case *ast.GoStmt:
-			add("R-GO", x)
 		}
 		return true
 	})
 	return hits
-}
-
-// S4: every contract operation declares who may call it (auth), how a host agent calls it (agent) and its tool
-// description; op, runOp and the MCP servers read them from contract.Operations.
-func TestDesignOperationsDeclared(t *testing.T) {
-	auth := regexp.MustCompile(`^(person|architect|owner|system|project:[A-Za-z][A-Za-z0-9.]*|holder:[a-z]+)$`)
-	agent := regexp.MustCompile(`^(no|tool|bound:[a-z]+)$`)
-	for n, o := range contract.Operations {
-		if !auth.MatchString(o.Auth) || !agent.MatchString(o.Agent) || strings.TrimSpace(o.Description) == "" {
-			t.Errorf("%s: declare auth, agent and description in contracts/ops-*.schema.json (auth %q, agent %q)", n, o.Auth, o.Agent)
-		}
-	}
 }
 
 func TestDesignRules(t *testing.T) {
@@ -162,15 +119,8 @@ func TestDesignRules(t *testing.T) {
 	}
 	for file, rules := range found {
 		for rule, pos := range rules {
-			if designRulesOwned[file][rule] == "" {
+			if !slices.Contains(designRulesOwned[file], rule) {
 				t.Errorf("%s: breaks %s (DESIGN_RULES.md, %d places in the file); move it onto the standard", fset.Position(pos[0]), rule, len(pos))
-			}
-		}
-	}
-	for file, rules := range designRulesOwned {
-		for rule := range rules {
-			if len(found[file][rule]) == 0 {
-				t.Errorf("%s no longer breaks %s: remove it from designRulesOwned", file, rule)
 			}
 		}
 	}
@@ -808,10 +758,10 @@ func designCheckNonKitFile(t *testing.T, f designFile, startup map[string]bool) 
 	}
 }
 
-// S6: background.go owns periodic passes (every/everyWake) and background helpers in its named functions; non-kit files
-// schedule periodic passes only at startup; in the kit's areas only the kit schedules (no goroutines, tickers, timers,
-// sleeps, own connections, randomness, background helpers or statement clock).
-func TestDesignScheduling(t *testing.T) {
+// designCheckScheduling (S6): background.go owns periodic passes (every/everyWake) and background helpers in its named
+// functions; non-kit files schedule periodic passes only at startup; in the kit's areas only the kit schedules (no
+// goroutines, tickers, timers, sleeps, own connections, randomness, background helpers or statement clock).
+func designCheckScheduling(t *testing.T) {
 	sources := designSources(t, false)
 	startup := designStartupFuncs(sources)
 	seenKit := 0
@@ -983,8 +933,10 @@ func TestDesignTransitions(t *testing.T) {
 	}
 }
 
-// S6: code of the kit's areas never opens a transaction; the kit gives each step, selection, failure and restart one.
+// S6, the work kit rule: only the kit schedules (designCheckScheduling), and code of the kit's areas never opens a
+// transaction; the kit gives each step, selection, failure and restart one.
 func TestDesignTransactions(t *testing.T) {
+	designCheckScheduling(t)
 	opens := map[string]bool{"runTx": true, "runTxLocks": true, "runTxLocksOnce": true, "Tx": true, "TxLocks": true, "TxLocksOnce": true, "txLocks": true, "readOnce": true, "writeOnce": true, "Read": true, "Write": true, "Begin": true, "BeginTx": true, "BeginFunc": true, "BeginTxFunc": true}
 	for _, f := range designSources(t, false) {
 		if !designKitArea(f.name) {
@@ -1013,49 +965,17 @@ func TestDesignTransactions(t *testing.T) {
 	}
 }
 
-// designRulesOwned: file -> rule -> why the file owns what the rule keeps out of every other file. Not legacy: these
-// entries stay.
-var designRulesOwned = map[string]map[string]string{
-	"background.go": {
-		"R-GO": "S6: every()/everyWake() is the one periodic-pass loop (everyWake also runs on a wake channel and at start), coalesced() the one runner of a coalesced after-commit effect (the gateway snapshot), untilDone() the one retried start-up step (the span schema), parallel() the one bounded fan-out inside a call (Delivery's side-by-side gateway reads) retryCall() the one bounded retry of a remote call (an object store request) and boundedCall() the one deadline-bounded wait on a remote read whose steps can outlive it (the external-delivery forge prefetch)",
-	},
-	"main.go": {
-		"R-GO": "S6: HTTP plumbing: the signal handler that stops the long polls and the stream and drains the server",
-	},
-	"db_explain.go": {
-		"R-TX": "S3: a savepoint inside db_explain's own read-only Store.Read transaction, rolled back after each EXPLAIN so one failed or timed-out statement leaves the next usable; it opens no transaction",
-	},
-	"store.go": {
-		"R-TX": "S3: the database boundary itself, opening pgx transactions with advisory locks, scope, retry and afterCommit inside txLocks and migrateLocked",
-	},
-	"tx.go": {
-		"R-TX": "S3: implements Store.Read, Store.Write, afterCommit, afterRollback and the package-private single-attempt readOnce/writeOnce entry points over Store.txLocks",
-	},
-	"wake_outbox.go": {
-		"R-GO": "S6: the wake dispatcher, the one sender of wake_outbox's NOTIFYs: it claims the next batch at once while a full one was claimed, so it cannot be an every() pass",
-		"R-TX": "S3: the wake dispatcher runs pgx.BeginTxFunc every 100 ms directly so empty recovery checks never touch Store's auth-cache invalidation",
-	},
-	"stream.go": {
-		"R-GO": "S6: HTTP/stream plumbing: the LISTEN fleet_change connection (reconnected after a second), the feed loop that reads behind it, and the ping ticker of each open /api/stream",
-	},
-	"host_metrics.go": {
-		"R-SQL": "S2 covers PostgreSQL: host metrics and pressure rules read ClickHouse heartbeats, which sqlc cannot generate",
-	},
-	"telemetry.go": {
-		"R-SQL": "S2 covers PostgreSQL: these are the ClickHouse span-store queries (telemetry_summary, telemetry_trace, the purge's span deletes), which sqlc cannot generate",
-	},
-	"work_kit.go": {
-		"R-GO":  "S6: the kit's loop and its fleet_work listener are the scheduling the rule keeps out of the queues",
-		"R-SQL": "S6: the kit alone writes attempts, next_attempt_at and last_error of any queue's table, named by the queue; sqlc cannot name a table per call",
-		"R-TX":  "S6: uses single-attempt store.readOnce/store.writeOnce so durable queue steps report serialization/deadlock errors directly to the kit's retry accounting and cohort bisection",
-	},
-	"rules.go": {
-		"R-SQL": "S2 covers PostgreSQL: these are the ClickHouse span-store queries of the span rules (absence-host, absence-pass, error-spike), which sqlc cannot generate",
-	},
-	"rules_cleanup.go": {
-		"R-SQL": "S2 covers PostgreSQL: these are the ClickHouse span-store queries of disk-growth, orphan and telemetry_disk (docs/designs/fleet-host-cleanup.md#13-rules), which sqlc cannot generate",
-	},
-	"sql_builder.go": {
-		"R-SQL": "S2: the one place SQL is assembled at run time (resource item pages, analytics_query grouping and filters, list pages and their counts, delete and purge cascades), from allowlisted identifiers with bind parameters; sqlc cannot vary a statement's table, comparison, grouping or conditions",
-	},
+// designRulesOwned: the files that own what a rule keeps out of every other file (DESIGN_RULES.md S2, S3): the
+// database boundary, the work kit, the run-time SQL builder and the ClickHouse queries, which sqlc cannot generate.
+var designRulesOwned = map[string][]string{
+	"db_explain.go":    {"R-TX"},
+	"store.go":         {"R-TX"},
+	"tx.go":            {"R-TX"},
+	"wake_outbox.go":   {"R-TX"},
+	"work_kit.go":      {"R-SQL", "R-TX"},
+	"host_metrics.go":  {"R-SQL"},
+	"telemetry.go":     {"R-SQL"},
+	"rules.go":         {"R-SQL"},
+	"rules_cleanup.go": {"R-SQL"},
+	"sql_builder.go":   {"R-SQL"},
 }

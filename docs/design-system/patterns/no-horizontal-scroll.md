@@ -21,7 +21,7 @@ One pattern for each kind of wide content; a screen picks the pattern and adds n
 
 ## Check
 
-`hscrollScan` lists every element that overflows sideways: the page itself, a box with `overflow-x: auto` or `scroll` whose content is wider, and content that sticks out past the viewport. The app check runs it on every route at 1440, 1100, 768 and 390 px and puts each case in the design report, so a new overflow shows on the pull request. `scripts/hscroll.ts` walks the deployed site at the same widths, every section route and the first details it links to.
+`hscrollScan` lists every element that overflows sideways: the page itself, a box with `overflow-x: auto` or `scroll` whose content is wider, and content that sticks out past the viewport. The app check runs it on every route at 1440, 1100, 768 and 390 px and puts each case in the design report (`pnpm run check:design`, run on request). `scripts/hscroll.ts` walks the deployed site at the same widths, every section route and the first details it links to.
 
 ## Rules kept here
 

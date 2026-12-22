@@ -1,0 +1,21 @@
+# govulncheck once a day on main: a known vulnerability in a library Fleet calls. A finding fails this run, and GitHub
+# emails the failure to whoever last changed the schedule; no pull request waits for it.
+name: vuln
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  govulncheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go-cached
+        with:
+          name: build
+      - run: cd go && go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
