@@ -33,6 +33,8 @@ function intake(host: HostRow | undefined, online: boolean) {
   if (!online) return { text: 'Offline', tone: 'danger' };
   if (host.pollError) return { text: 'Polls failing', tone: 'danger' };
   if (host.problems.some(p => p.kind === 'updating')) return { text: 'Updating', tone: 'attention' };
+  // fdesign r2 proposal: a host that refuses every start says so where intake is read (target: a typed host refusal).
+  if (host.problems.some(p => p.kind === 'refuses_starts')) return { text: 'Refuses starts', tone: 'danger' };
   if (!host.intake || !host.executes) return { text: 'Intake unavailable', tone: 'neutral' };
   if (host.intake === 'out') return { text: 'Paused', tone: 'attention' };
   if (host.intake === 'spare') return { text: 'Reserve', tone: 'neutral' };

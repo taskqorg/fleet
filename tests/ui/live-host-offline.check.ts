@@ -1,5 +1,6 @@
-// T-FLT-1122 acceptance 4: Live, normal and wall, names the offline host and its last-seen time on the task row of a run
-// its host can no longer finish (running, waiting, or preparing with a handed-out start).
+// T-FLT-1122 acceptance 4: Live, normal and wall, names the offline host and its last-seen time for a run its host can no
+// longer finish (running, waiting, or preparing with a handed-out start). Since T-FLT-1233 the stalled task is a short
+// row under its cause ("Host offline"), and the server's reason with the host and its last-seen time stands beside the cause.
 // Run against the built app and coordinator, like rework-note.check.ts. The coordinator reclaims such a run only after
 // hosts had two stale intervals (60 s) to poll again since it started, so the rows are read well inside that window.
 import assert from 'node:assert/strict';
@@ -37,10 +38,11 @@ try {
       await page.goto(origin + route);
       const work = page.getByRole('region', { name: 'In work' });
       for (const c of cases) {
-        const row = work.getByRole('listitem').filter({ hasText: `Offline host ${c.name} run` });
-        await row.getByText(want, { exact: true }).waitFor({ timeout: 15_000 });
+        const row = page.getByRole('listitem').filter({ hasText: `Offline host ${c.name} run` });
+        const group = work.locator('.stall-group').filter({ has: row });
+        await group.getByText(want, { exact: true }).waitFor({ timeout: 15_000 });
       }
-      console.log(`ok ${route}: ${cases.length} task rows name the offline host and its last-seen time`);
+      console.log(`ok ${route}: ${cases.length} stalled rows sit under the cause that names the offline host and its last-seen time`);
     }
   } finally {
     await browser.close();

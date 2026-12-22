@@ -1025,6 +1025,7 @@ type dispatchExecution struct {
 	WaitDetail            *string              `json:"waitDetail,omitempty"`
 	QuotaWait             *dispatchQuotaWait   `json:"dispatchQuotaWait,omitempty"`
 	PlacementWait         *placementWait       `json:"dispatchPlacementWait,omitempty"`
+	HostRefusals          map[string]string    `json:"dispatchHostRefusals,omitempty"` // host -> its refusals while placement waits (hosts_list "refuses starts")
 	DeliveryID            string               `json:"deliveryId,omitempty"`
 	DirectedBy            *string              `json:"directedBy,omitempty"`
 	TakenFrom             json.RawMessage      `json:"takenFrom,omitempty"`
@@ -2520,7 +2521,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 						return nil
 					}
 					e.WaitReason, e.WaitDetail = &reason, &detail
-					e.PlacementDefect = nil
+					e.PlacementDefect, e.HostRefusals = nil, nil // a permission wait is no host refusal
 					if err := executionPut(q, &e); err != nil {
 						return err
 					}
@@ -2552,7 +2553,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
-			claimed.PlacementDefect, claimed.QuotaWait, claimed.PlacementWait = nil, nil, nil
+			claimed.PlacementDefect, claimed.QuotaWait, claimed.PlacementWait, claimed.HostRefusals = nil, nil, nil, nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
@@ -2602,6 +2603,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 						return nil
 					}
 					queued.WaitReason, queued.WaitDetail = ptr("permission"), &reason
+					queued.HostRefusals = nil // a permission wait is no host refusal
 					if err := executionPut(q, &queued); err != nil {
 						return err
 					}
@@ -2854,6 +2856,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if quota != nil {
 			quota.Detail = reason
 		}
+		// Hosts refused this start only when placement reached them: an eligibility wait (no route the director and
+		// project may use) is gated before host candidates exist, so it names no refusing host.
+		var refused map[string]string
+		if !eligibility {
+			refused = hostRefusalMap(eligibleRoutes(details))
+		}
 		var observedPlacement *placementWait
 		if placementStallLabel(code) != "" {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
@@ -2866,7 +2874,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		defect := placementDefectWait(blocked)
 		waitChanged := func(cur *dispatchExecution) bool {
 			return deref(cur.WaitDetail) != reason || valueOr(cur.QuotaWait) != valueOr(quota) ||
-				valueOr(cur.PlacementWait) != valueOr(observedPlacement) ||
+				valueOr(cur.PlacementWait) != valueOr(observedPlacement) || !maps.Equal(cur.HostRefusals, refused) ||
 				probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect)
 		}
 		if waitChanged(cur) {
@@ -2883,7 +2891,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if changed {
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
-			cur.QuotaWait, cur.PlacementWait = quota, observedPlacement
+			cur.QuotaWait, cur.PlacementWait, cur.HostRefusals = quota, observedPlacement, refused
 			cur.PlacementDefect = nil
 			if defect {
 				cur.PlacementDefect = new(true)

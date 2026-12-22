@@ -231,12 +231,41 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 		}
 		out.Stalls = append(out.Stalls, contract.WorkStallRow{
 			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
+			Cause: workStallCause(row.Kind, row.Observation, row.HostID, row.Reason,
+				row.HostRefused || row.PlacementCode != "" || len(row.QuotaWait) > 0 || strings.Contains(row.WaitDetail, hostRefusalSeparator)),
 		})
 	}
 	_, recovery := obs.Start(q.ctx(), "work_stalls_view.recovery", obs.KindInternal)
 	out.Recovery, err = workStallRecovery(q, r.ProjectIds, r.ExcludeProjectIds)
 	recovery.End(err)
 	return out, err
+}
+
+// workStallCause: the typed cause Live groups stalls by. A preparing run has a host while the start hand-out is pending.
+// Without a host it waits either before placement (a gate: permission to start, or access such as the director's
+// subscriptions and logins), named for what it waits on, or after placement ran and the eligible hosts refused it.
+// Other stalls keep their recorded kind. Kinds Live does not know are "other".
+func workStallCause(kind, observation, hostID, waitKind string, placementRan bool) string {
+	if observation == "preparing" {
+		switch {
+		case hostID != "":
+			return "start_handout"
+		case waitKind == "permission": // a holder's grant, a take rule or a raised budget: a person decides
+			return "start_permission"
+		case waitKind == "auth": // no subscription of the director, or a login to complete
+			return "start_access"
+		case !placementRan:
+			return "start_pending" // gated before host candidates exist, not refused by hosts
+		}
+		return "start_refused"
+	}
+	switch kind {
+	case "waiting":
+		return "run_waiting"
+	case "host_offline", "blocked", "idle", "question", recoveryExhaustedStall, deliveryProofStall, "review_replan", handoffStall, silentStall, "system":
+		return kind
+	}
+	return "other"
 }
 
 // Keep the classified cause tied to the recorded detail. Early dispatch exits

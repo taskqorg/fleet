@@ -17,8 +17,8 @@ export function Sparkline(p: { values: readonly (number | null)[]; label: string
         {(v, i) => (
           <i
             data-tone={p.toneFor?.(i())}
-            class={{ gap: v === null, alert: p.alertFrom !== undefined && i() >= p.alertFrom, after: p.changeAt !== undefined && i() >= p.changeAt, mark: p.changeAt === i() }}
-            style={{ height: v === null ? undefined : `${Math.max(8, v / max() * 100)}%` }}
+            class={{ gap: v === null, alert: p.alertFrom !== undefined && i() >= p.alertFrom, after: p.changeAt !== undefined && i() >= p.changeAt, mark: p.changeAt === i(), clip: v !== null && p.ceiling !== undefined && v > p.ceiling }}
+            style={{ height: v === null ? undefined : `${Math.min(100, Math.max(8, v / max() * 100))}%` }}
           />
         )}
       </For>
