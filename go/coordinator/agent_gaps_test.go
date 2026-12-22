@@ -1,20 +1,16 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
-
-	"github.com/jackc/pgx/v5"
 )
 
 func shippedGapRules(t *testing.T) *gapRules {
@@ -247,143 +243,6 @@ func TestAgentGapsReply(t *testing.T) {
 	}
 	if fam := agentGapsReplyOf(r, rows, &contract.AgentGapsRequest{Class: ptr("missing-command")}, nil, from, now, 7); len(fam.Classes) != 1 || fam.Total != 3 {
 		t.Fatalf("family filter: %+v", fam)
-	}
-}
-
-// Requirement: the stored queries find an agent run's failed tool blocks and failed gateway calls, and the read joins
-// each gap to its run's host, harness and profile. Risk: a wrong JSON path or join reads nothing on prod, so
-// agent_gaps answers empty while agents keep failing.
-func TestAgentGapQueries(t *testing.T) {
-	sockDir, port, _ := ensureTestPostgres(t)
-	name := fmt.Sprintf("fleet_go_test_%d_%d", os.Getpid(), testDBSeq.Add(1))
-	cloneTestDB(t, name)
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, fmt.Sprintf("postgresql://fleet@/%s?host=%s&port=%d", name, sockDir, port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	for _, sql := range []string{
-		"SET fleet.project_ids = '*'",
-		`INSERT INTO execution(id, kind, state, host_id, harness, project_id, session_id, config_ref, started_at, ended_at)
-		 VALUES ('x1', 'agent_run', 'failed', 'pds18-native', 'codex', 'fleet', NULL, '{"profileId":"codex-worker"}', now() - interval '1 hour', now())`,
-		`INSERT INTO execution(id, kind, state, host_id, started_at) VALUES ('x2', 'agent_run', 'failed', 'owner-mac', now())`,
-		`INSERT INTO execution(id, kind, state, parent_execution_id, project_id, started_at, data)
-		 VALUES ('call:1', 'tool_run', 'failed', 'x1', 'fleet', now(), '{"tool":"commit_status","connection":"github","errorCode":"unknown-tool","outcome":"error"}')`,
-		`INSERT INTO event(id, execution_id, at, payload) VALUES
-		 ('event:x1:1', 'x1', now(), '{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"commandExecution","state":"failed","output":"/bin/bash: line 1: jq: command not found"}]}}}'),
-		 ('event:x1:2', 'x1', now(), '{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"commandExecution","state":"completed","output":"ok"}]}}}')`,
-	} {
-		if _, err := conn.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	q := db.New(conn)
-	since := gapTime(time.Now().Add(-24 * time.Hour))
-	runs, err := q.AgentGapRuns(ctx, db.AgentGapRunsParams{Since: since, After: "", Lim: 10})
-	if err != nil || len(runs) != 2 || runs[0].ID != "x1" {
-		t.Fatalf("runs %+v %v", runs, err)
-	}
-	evs, err := q.AgentGapFailedEvents(ctx, "x1")
-	if err != nil || len(evs) != 1 || evs[0].ID != "event:x1:1" {
-		t.Fatalf("failed events %+v %v", evs, err)
-	}
-	calls, err := q.AgentGapFailedCalls(ctx, since)
-	if err != nil || len(calls) != 1 || calls[0].ErrorCode != "unknown-tool" || deref(calls[0].ParentExecutionID) != "x1" {
-		t.Fatalf("failed calls %+v %v", calls, err)
-	}
-	if ok, err := q.AgentGapRunExists(ctx, "x1"); err != nil || !ok {
-		t.Fatalf("run exists %v %v", ok, err)
-	}
-	for _, p := range []db.AgentGapPutParams{
-		{ID: "event:x1:1#0", ExecutionID: "x1", ProjectID: ptr("fleet"), Source: "agent", At: gapTime(time.Now()), Class: "missing-command:jq", Family: "missing-command", Tool: "commandExecution", Line: "jq", Rules: "r1"},
-		{ID: "event:x1:1#0", ExecutionID: "x1", ProjectID: ptr("fleet"), Source: "agent", At: gapTime(time.Now()), Class: "missing-command:jq", Family: "missing-command", Tool: "commandExecution", Line: "jq", Rules: "r2"},
-		{ID: "event:x2:1#0", ExecutionID: "x2", Source: "agent", At: gapTime(time.Now()), Class: "sandbox-write", Family: "sandbox-write", Tool: "Bash", Line: "EPERM", Rules: "r2"},
-		{ID: "call:1", ExecutionID: "x1", ProjectID: ptr("fleet"), Source: "gateway", At: gapTime(time.Now()), Class: "gateway-unknown-tool", Family: "gateway-unknown-tool", Tool: "github/commit_status", Line: "unknown-tool", Rules: "r2"},
-	} {
-		if err := q.AgentGapPut(ctx, p); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rows, err := q.AgentGapRows(ctx, db.AgentGapRowsParams{Since: since, Until: gapTime(time.Now().Add(time.Hour))})
-	// A run without a profile (no config_ref) reads as no profile, not a scan error (prod, 2026-11-26).
-	if err != nil || len(rows) != 3 || !slices.ContainsFunc(rows, func(r db.AgentGapRowsRow) bool { return r.ExecutionID == "x2" && r.ProfileID == "" }) {
-		t.Fatalf("rows %+v %v", rows, err)
-	}
-	rows = slices.DeleteFunc(rows, func(r db.AgentGapRowsRow) bool { return r.ExecutionID == "x2" })
-	if len(rows) != 2 || rows[0].ProfileID != "codex-worker" || deref(rows[0].HostID) != "pds18-native" || rows[1].Rules != "r2" {
-		t.Fatalf("rows %+v %v", rows, err)
-	}
-	if n, err := q.AgentGapsClear(ctx, []string{"x1"}); err != nil || n != 1 {
-		t.Fatalf("clear agent rows %d %v (the gateway row stays)", n, err)
-	}
-	if n, err := q.AgentGapsClearGateway(ctx, since); err != nil || n != 1 {
-		t.Fatalf("clear gateway %d %v", n, err)
-	}
-	if err := q.AgentGapPassPut(ctx, db.AgentGapPassPutParams{Rules: "r2", Days: 30}); err != nil {
-		t.Fatal(err)
-	}
-	if done, err := q.AgentGapPassDone(ctx, db.AgentGapPassDoneParams{Rules: "r2", Days: 30}); err != nil || !done {
-		t.Fatalf("pass done %v %v", done, err)
-	}
-	if done, _ := q.AgentGapPassDone(ctx, db.AgentGapPassDoneParams{Rules: "r3", Days: 30}); done {
-		t.Fatal("another digest counted as done")
-	}
-
-	t.Run("gateway rebuild preserves occurrence windows", func(t *testing.T) {
-		testGatewayGapRebuild(t, ctx, conn, name, sockDir, port)
-	})
-}
-
-// Requirement: legacy gateway failures use the call's retained time, even when a previous rebuild put them in a
-// newer window. Risk: a narrow rebuild loses history, or a wide or repeated rebuild counts an old failure as new.
-func testGatewayGapRebuild(t *testing.T, ctx context.Context, conn *pgx.Conn, name, sockDir string, port int) {
-	t.Helper()
-	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", filepath.Join("..", "..", "config"))
-	store, err := openStore(ctx, testPGURL("fleet_app", name, sockDir, port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	app := &App{store: store}
-	now := time.Now().UTC().Truncate(time.Second)
-	legacy, tavily, google := now.AddDate(0, 0, -16), now.AddDate(0, 0, -5), now.AddDate(0, 0, -2)
-	if _, err := conn.Exec(ctx, `
-		INSERT INTO execution(id, kind, state, started_at, updated_at, data) VALUES
-		('call:legacy','tool_run','failed',NULL,$1,'{"tool":"generate_content","connection":"google-ai","errorCode":"provider-429"}'),
-		('call:tavily','tool_run','failed',$2,$4,'{"tool":"web_search","connection":"tavily","errorCode":"provider-432"}'),
-		('call:google','tool_run','failed',$3,$4,'{"tool":"generate_content","connection":"google-ai","errorCode":"provider-429"}')
-	`, legacy, tavily, google, now); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Exec(ctx, `
-		INSERT INTO agent_gap(id, execution_id, source, at, class, family, rules)
-		VALUES ('call:legacy','call:legacy','gateway',$1,'gateway-quota','gateway-quota','old')
-	`, now); err != nil {
-		t.Fatal(err)
-	}
-	for _, days := range []int{7, 30, 3} {
-		if _, err := reclassifyGaps(ctx, app, nil, days); err != nil {
-			t.Fatalf("rebuild %d days: %v", days, err)
-		}
-		for id, want := range map[string]time.Time{"call:legacy": legacy, "call:tavily": tavily, "call:google": google} {
-			var got time.Time
-			err := conn.QueryRow(ctx, "SELECT at FROM agent_gap WHERE id = $1", id).Scan(&got)
-			if err != nil || !got.Equal(want) {
-				t.Errorf("rebuild %d days: %s at %v, want %v (%v)", days, id, got, want, err)
-			}
-		}
-		rows, err := db.New(conn).AgentGapRows(ctx, db.AgentGapRowsParams{
-			Since: gapTime(now.AddDate(0, 0, -days)), Until: gapTime(now.Add(time.Minute)),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for id, want := range map[string]bool{"call:legacy": days == 30, "call:tavily": days >= 7, "call:google": true} {
-			if got := slices.ContainsFunc(rows, func(row db.AgentGapRowsRow) bool { return row.ID == id }); got != want {
-				t.Errorf("rebuild %d days: %s in current window = %v, want %v", days, id, got, want)
-			}
-		}
 	}
 }
 

@@ -2,9 +2,9 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Requirement: docs/designs/fleet-conversations.md Attachments: every attachment name that reaches a staged path or the
@@ -70,14 +70,19 @@ func TestUploadMemory(t *testing.T) {
 	if err := b.acquire(ctx, 8); err != nil {
 		t.Fatal(err)
 	}
-	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancel()
-	if err := b.acquire(short, 5); err == nil {
+	expired, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := b.acquire(expired, 5); err == nil {
 		t.Fatal("more than the bound was reserved")
 	}
 	got := make(chan error, 1)
 	go func() { got <- b.acquire(ctx, 5) }()
-	time.Sleep(10 * time.Millisecond)
+	for queued := false; !queued; {
+		runtime.Gosched()
+		b.mu.Lock()
+		queued = len(b.queue) == 1
+		b.mu.Unlock()
+	}
 	select {
 	case <-got:
 		t.Fatal("a waiter went before memory was released")

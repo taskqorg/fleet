@@ -13,9 +13,9 @@ import (
 // Risk: Delivery's first pass after a start waited ~20 min behind the Runners screen's run-by-run job reads.
 func TestGithubOnce(t *testing.T) {
 	run := time.Now().String() // keys of this run only: the cache is global
-	release := make(chan struct{})
-	go githubOnce(context.Background(), "test slow"+run, time.Minute, func() ([]byte, error) { <-release; return nil, nil }, func(error) bool { return true })
-	time.Sleep(20 * time.Millisecond)
+	release, slowStarted := make(chan struct{}), make(chan struct{})
+	go githubOnce(context.Background(), "test slow"+run, time.Minute, func() ([]byte, error) { close(slowStarted); <-release; return nil, nil }, func(error) bool { return true })
+	<-slowStarted
 	done := make(chan struct{})
 	go func() {
 		githubOnce(context.Background(), "test other"+run, time.Minute, func() ([]byte, error) { return []byte("x"), nil }, func(error) bool { return true })
@@ -33,7 +33,7 @@ func TestGithubOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			githubOnce(context.Background(), "test same"+run, time.Minute, func() ([]byte, error) { calls.Add(1); time.Sleep(20 * time.Millisecond); return nil, nil }, func(error) bool { return true })
+			githubOnce(context.Background(), "test same"+run, time.Minute, func() ([]byte, error) { calls.Add(1); return nil, nil }, func(error) bool { return true })
 		}()
 	}
 	wg.Wait()

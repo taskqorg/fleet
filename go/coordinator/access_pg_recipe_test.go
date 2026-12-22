@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -119,20 +121,12 @@ exec %q "${args[@]}"
 		"SELECT has_column_privilege('fleet_app_abc123', 'app_users', 'password_hash', 'SELECT')":                            "f",
 		"SELECT rolconfig::text LIKE '%default_transaction_read_only=off%' FROM pg_roles WHERE rolname = 'fleet_app_abc123'": "t",
 	}
-	for sql, want := range checks {
-		if got := priv(sql); got != want {
-			t.Errorf("%s: %s, want %s", sql, got, want)
-		}
-	}
+	checkPrivileges(t, priv, checks, "")
 	invalid := "*,-sessions,=email_sends,%app_users:missing_column:!password_hash"
 	if out, err := recipe("pg-user fleet_app_abc123 app " + invalid + " write"); err == nil || !strings.Contains(out, "missing_column") {
 		t.Fatalf("invalid replacement should fail during privilege update: %v\n%s", err, out)
 	}
-	for sql, want := range checks {
-		if got := priv(sql); got != want {
-			t.Errorf("after failed replacement, %s: %s, want %s", sql, got, want)
-		}
-	}
+	checkPrivileges(t, priv, checks, "after failed replacement, ")
 	// The read grant's recipe still makes a role that writes nothing.
 	if out, err := recipe("pg-user fleet_app_def456 app *,-sessions read", "PGOPTIONS=-c role=missing_fixture_role"); err != nil {
 		t.Fatalf("pg-user read: %v\n%s", err, out)
@@ -158,5 +152,24 @@ exec %q "${args[@]}"
 	}
 	if out, err := recipe("probe-pg fleet_app_ghi789 app " + columnOnly + " write"); err != nil || !strings.Contains(out, "write ok app.app_users") {
 		t.Fatalf("probe-pg column-only writer: %v\n%s", err, out)
+	}
+}
+
+// checkPrivileges reads every privilege check in one psql call: a process per check costs more than the checks.
+func checkPrivileges(t *testing.T, priv func(string) string, checks map[string]string, prefix string) {
+	t.Helper()
+	sqls := slices.Sorted(maps.Keys(checks))
+	parts := make([]string, len(sqls))
+	for i, sql := range sqls {
+		parts[i] = "(" + sql + ")::text"
+	}
+	got := strings.Split(priv("SELECT concat_ws('|', "+strings.Join(parts, ", ")+")"), "|")
+	if len(got) != len(sqls) {
+		t.Fatalf("%sprivilege checks answered %d values, want %d: %q", prefix, len(got), len(sqls), got)
+	}
+	for i, sql := range sqls {
+		if want := map[string]string{"t": "true", "f": "false"}[checks[sql]]; got[i] != want {
+			t.Errorf("%s%s: %s, want %s", prefix, sql, got[i], want)
+		}
 	}
 }
