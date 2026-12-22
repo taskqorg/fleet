@@ -78,33 +78,3 @@ func mcpFixture() {
 		out.Encode(M{"jsonrpc": "2.0", "id": req["id"], "result": result})
 	}
 }
-func testMCPOwner(t *testing.T) (*mcpOwner, *executor) {
-	t.Helper()
-	db := journal(t)
-	e := &executor{db: db, ex: db}
-	db.Exec("INSERT INTO commands(id,body) VALUES('command',?)", enc(M{"id": "command", "executionId": "execution", "sessionId": "session", "kind": "start"}))
-	if err := e.launch("execution", "command", "session"); err != nil {
-		t.Fatal(err)
-	}
-	id, err := identity(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = e.ownGroup("execution", os.Getpid(), &live{owned: map[int]string{os.Getpid(): id}}); err != nil {
-		t.Fatal(err)
-	}
-	o, err := newMCPOwner(db, "execution")
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.Exec("UPDATE launches SET mcp_dir=? WHERE execution='execution'", o.dir)
-	o.readyOnce.Do(func() { close(o.ready) })
-	t.Cleanup(func() {
-		o.close()
-		if err := cleanupMCPGroups(db, "execution"); err != nil {
-			t.Error(err)
-		}
-		removeMCPOwnerDir(o.dir)
-	})
-	return o, e
-}

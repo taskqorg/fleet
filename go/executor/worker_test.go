@@ -562,6 +562,7 @@ func TestWorkerReattachesExitedRunDuringRestart(t *testing.T) {
 	}
 }
 
+// Own test O11: stop ends a running agent, with one real worker.
 func TestWorkerStopOverSocket(t *testing.T) {
 	e, _ := scriptExecutor(t)
 	if err := e.run(M{"id": "w3-cmd", "executionId": "w3-exec", "sessionId": "w3-sess", "kind": "script", "payload": M{"command": `sleep 30`}}); err != nil {

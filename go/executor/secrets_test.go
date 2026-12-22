@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// Requirement: the Access service token goes only to a configured store tunnel. Risk: a presigned URL the coordinator
+// Own test O1: the Access service token goes only to a configured store tunnel. Risk: a presigned URL the coordinator
 // hands out (or a compromised store record) points elsewhere and receives the host's Access credentials.
 func TestAccessHeadersOnlyForStoreHosts(t *testing.T) {
 	t.Setenv("FLEET_STORE_ENDPOINT_HOSTS", "fleet-store-pds18.ufobe.com, .stores.example")
