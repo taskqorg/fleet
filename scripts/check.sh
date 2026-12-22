@@ -19,16 +19,16 @@ step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 budget=${FLEET_GO_TEST_BUDGET:-84}
 gotimeout=$((2 * budget))s
 # go test -json of every package into $FLEET_GO_TEST_OUT (cost.json and the PR comment: scripts/go-test-cost.ts).
-# fleet/coordinator and fleet/executor run through go_test_shards; the other packages run alongside them as one go test.
+# fleet/coordinator and fleet/executor run through go_test_shards, one package after the other: 8 test processes and the
+# test PostgreSQL on 4 vCPU took 47 s, against 17 s for the coordinator shards alone (CI, 2026-12-22). The other packages
+# run as one go test alongside the executor shards.
 go_test() {
-  local out=$1 pids=() p failed=0
+  local out=$1 rest failed=0
   (t=$SECONDS; cd go && FLEET_REQUIRE_PG=1 go test -json -timeout "$gotimeout" $(go list ./... | grep -vx -e fleet/coordinator -e fleet/executor) > "$out/rest.json"; r=$?; echo "check: other packages done ($((SECONDS - t)) s)"; exit $r) &
-  pids+=($!)
-  go_test_shards "$out" coordinator 4 &
-  pids+=($!)
-  go_test_shards "$out" executor 4 &
-  pids+=($!)
-  for p in "${pids[@]}"; do wait "$p" || failed=1; done
+  rest=$!
+  go_test_shards "$out" executor 4 || failed=1
+  wait "$rest" || failed=1
+  go_test_shards "$out" coordinator 4 || failed=1
   return "$failed"
 }
 # Interim (T-FLT-1241 item 6, until the suite fits the 60 s target): one test binary of the package in n processes, split
