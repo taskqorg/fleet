@@ -80,8 +80,9 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 	if prefix != frozenPrefix || branch != publicationExecutionBranch(prefix, caller) {
 		return nil, fail(403, "Review recovery branch differs from the current grant")
 	}
+	// Review recovery keeps the publish_draft receipt proof; the status-read proof is rebase recovery only (T-FLT-1211).
 	owned, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{
-		TaskID: task, Branch: branch, Number: strconv.FormatInt(recovery.Number, 10),
+		TaskID: task, Branch: branch, Number: strconv.FormatInt(recovery.Number, 10), StatusProof: false,
 	})
 	if err != nil {
 		return nil, err

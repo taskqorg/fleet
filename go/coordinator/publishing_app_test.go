@@ -1991,3 +1991,135 @@ func TestPublishingTimedReplayPreservesStageSince(t *testing.T) {
 		t.Fatalf("since changed: initial=%s replay=%s restored=%s", initial, replay, restored)
 	}
 }
+
+// Requirement: T-FLT-1211 — rebase recovery accepts a task's own PR when only status reads of its own executions record it, and refuses a foreign PR or branch.
+// Risk: a lost publish_draft receipt strands the task's own PR (P-4150), or the widened proof binds a PR another task published.
+func TestRepublishOwnedWithoutPublishReceipt(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	q := &Request{app: env.app, host: &authHost{HostID: projectpublisher.Executor, Holder: testOwnerEmail},
+		person: env.app.peopleSnapshot().person(testOwnerEmail)}
+	now := time.Now()
+	var project projectWriteResult
+	env.opInto(t, "project_create", doc{"requestId": "owned-project", "id": "fleet", "content": doc{
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
+			"execution":   doc{"forge": true, "profiles": []string{"coding-worker"}},
+			"repos":       []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
+			"integration": doc{"mode": "pr", "autoMerge": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented fixture."}},
+	}}, env.ownerHeaders(), &project)
+	var t1, t2 contract.TaskDetail
+	env.opInto(t, "task_create", doc{"title": "Own invented task", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &t1)
+	env.opInto(t, "task_create", doc{"title": "Other invented task", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &t2)
+	own, other := t1.Id, t2.Id
+	ownExec, otherExec := newID(), newID()
+	branch, foreignBranch, strayBranch := "fleet/"+newID(), "fleet/"+newID(), "fleet/"+newID()
+	commandBranch, closedBranch, draftBranch := "fleet/"+newID(), "fleet/"+newID(), "fleet/"+newID()
+	nonFleetBranch, nonFleetDraft := "feature/"+newID(), "feature/"+newID()
+	closePRBranch, closePRDraft, mergedBranch := "fleet/"+newID(), "fleet/"+newID(), "fleet/"+newID()
+	err := env.app.store.Write(env.ctx, q, []string{GLOBAL}, func(q *Request) error {
+		for _, e := range []struct{ id, task string }{{ownExec, own}, {otherExec, other}} {
+			sid := newID()
+			if err := sessionPut(q, &agentSession{ID: sid, ProjectID: "fleet", TaskID: e.task, Access: "write", Branch: ptr(true),
+				DirectedBy: testOwnerEmail}); err != nil {
+				return err
+			}
+			if err := executionWrite(q, &agentExecution{ID: e.id, SessionID: sid, ProjectID: "fleet", TaskID: e.task,
+				State: "running", CreatedAt: now.UnixMilli(), DirectedBy: testOwnerEmail}); err != nil {
+				return err
+			}
+		}
+		rec := func(field, exec, br string, n int64, state string) error {
+			return audit(q, "publishing:"+projectpublisher.Repo, field, nil, contract.PublishingHostRecord{
+				ExecutionId: &exec, SourceExecutionId: &exec, ProjectId: ptr("fleet"), Provider: "github", Host: projectpublisher.Host,
+				Branch: br, BaseBranch: ptr("main"), Number: n, State: state,
+			}, auditExtra{ProjectID: ptr("fleet")})
+		}
+		intent := func(br string) error {
+			return audit(q, "execution:"+ownExec, "publishing_intent", nil, doc{
+				"commandId": newID(), "requestId": "invented-owned", "authorizationKey": "invented-owned-key",
+				"action": "publish_draft", "branch": br, "head": strings.Repeat("a", 40),
+			}, auditExtra{ProjectID: ptr("fleet")})
+		}
+		for _, r := range []struct {
+			field, exec, branch string
+			number              int64
+			state               string
+		}{
+			{"status", ownExec, branch, 2310, "OPEN"},
+			{"status", ownExec, branch, 2400, "OPEN"},      // a replacement opened while the first PR is still open
+			{"status", ownExec, strayBranch, 2312, "OPEN"}, // a status read with no publishing history
+			{"status", otherExec, foreignBranch, 2311, "OPEN"},
+			{"status", ownExec, commandBranch, 2313, "OPEN"}, // publishing history is a handed-out command only
+			{"status", ownExec, closedBranch, 2320, "OPEN"},
+			{"status", ownExec, closedBranch, 2320, "CLOSED"}, // the first PR closed, then its replacement opened
+			{"status", ownExec, closedBranch, 2321, "OPEN"},
+			{"status", ownExec, nonFleetBranch, 2330, "OPEN"},
+			{"publish_draft", ownExec, draftBranch, 2350, "OPEN"},
+			{"publish_draft", ownExec, draftBranch, 2351, "OPEN"}, // a replacement receipt while the first PR is still open
+			{"publish_draft", ownExec, nonFleetDraft, 2360, "OPEN"},
+			// Fleet closed the first PR with close_pr (keepBranch); no status read saw it closed, and the close
+			// receipt does not name the branch.
+			{"status", ownExec, closePRBranch, 2370, "OPEN"},
+			{"close_pr", ownExec, "", 2370, "CLOSED"},
+			{"status", ownExec, closePRBranch, 2371, "OPEN"},
+			{"publish_draft", ownExec, closePRDraft, 2380, "OPEN"},
+			{"close_pr", ownExec, "", 2380, "closed"},
+			{"publish_draft", ownExec, closePRDraft, 2381, "OPEN"},
+			// The first PR merged through request_merge, then a replacement opened on the same branch.
+			{"status", ownExec, mergedBranch, 2390, "OPEN"},
+			{"request_merge", ownExec, mergedBranch, 2390, "MERGED"},
+			{"status", ownExec, mergedBranch, 2391, "OPEN"},
+		} {
+			if err := rec(r.field, r.exec, r.branch, r.number, r.state); err != nil {
+				return err
+			}
+		}
+		for _, br := range []string{branch, closedBranch, nonFleetBranch, closePRBranch, mergedBranch} {
+			if err := intent(br); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, env, `INSERT INTO command(id,project_id,kind,status,handed_out,payload) VALUES ($1,'fleet','publishing','completed',true,
+		jsonb_build_object('payload', jsonb_build_object('sourceExecutionId', $2::text, 'action', 'publish_draft', 'branch', $3::text)))`,
+		newID(), ownExec, commandBranch)
+	err = env.app.store.Write(env.ctx, q, []string{GLOBAL}, func(q *Request) error {
+		for _, c := range []struct {
+			name, task, branch, number string
+			statusProof, want          bool
+		}{
+			{"own PR with status receipt only", own, branch, "2310", true, true},
+			{"review recovery keeps the receipt-only proof", own, branch, "2310", false, false},
+			{"other task, same PR", other, branch, "2310", true, false},
+			{"own task, foreign PR number", own, foreignBranch, "2311", true, false},
+			{"own task, wrong number for branch", own, branch, "2311", true, false},
+			{"replacement PR while the first is open", own, branch, "2400", true, false},
+			{"status read without publishing history", own, strayBranch, "2312", true, false},
+			{"publishing history from a handed-out command", own, commandBranch, "2313", true, true},
+			{"first PR recorded closed", own, closedBranch, "2320", true, false},
+			{"replacement after the first PR closed", own, closedBranch, "2321", true, true},
+			{"non-fleet branch with intent and status", own, nonFleetBranch, "2330", true, false},
+			{"publish_draft receipt", own, draftBranch, "2350", false, true},
+			{"publish_draft replacement while the first is open", own, draftBranch, "2351", false, false},
+			{"publish_draft on a non-fleet branch", own, nonFleetDraft, "2360", false, true},
+			{"first PR closed by close_pr only", own, closePRBranch, "2370", true, false},
+			{"replacement after close_pr, status proof", own, closePRBranch, "2371", true, true},
+			{"replacement after close_pr, publish_draft receipt", own, closePRDraft, "2381", false, true},
+			{"replacement after request_merge merged the first PR", own, mergedBranch, "2391", true, true},
+		} {
+			got, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{
+				TaskID: c.task, Branch: c.branch, Number: c.number, StatusProof: c.statusProof})
+			if err != nil || got != c.want {
+				return fmt.Errorf("%s: owned=%v err=%v, want %v", c.name, got, err, c.want)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

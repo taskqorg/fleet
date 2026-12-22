@@ -1026,3 +1026,38 @@ func TestMergePreflightCleansQueuedLegacyAcknowledgment(t *testing.T) {
 		t.Fatalf("pending deliveries = %d, want controls and one current preflight", n)
 	}
 }
+
+// Requirement: T-FLT-1211 — a status record names only the head ref the forge reported, because the coordinator's
+// republish ownership proof trusts its branch. Other actions keep the caller's branch as the fallback.
+func TestStatusRecordBranchIsTheForgeHeadRef(t *testing.T) {
+	db := journal(t)
+	defer db.Close()
+	ctx := forgeContext{
+		HostId: "fixture-host", CommandId: "fixture-command", ProjectId: "fixture-project", ExecutionId: "fixture-execution",
+		Journal: filepath.Join(journalDir(db), "journal.sqlite"), ReportPublishing: true, Branch: "fleet/invented-caller", Base: "main",
+	}
+	ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: "invented/repo"}
+	for _, c := range []struct {
+		action, head, want string
+	}{
+		{"status", "", ""},
+		{"status", "fleet/invented-head", "fleet/invented-head"},
+		{"ready", "", "fleet/invented-caller"},
+	} {
+		if _, err := db.Exec(`DELETE FROM outbox`); err != nil {
+			t.Fatal(err)
+		}
+		pr := pubView{Number: 7, HeadRefName: c.head, BaseRefName: "main", HeadRefOid: strings.Repeat("a", 40), State: "OPEN"}
+		if _, cause := journalPublishingAck(ctx, ref, githubAdapter{}, c.action, pr, "invented-request", M{}, nil); cause != "" {
+			t.Fatalf("%s head=%q: %s", c.action, c.head, cause)
+		}
+		var body string
+		if err := db.QueryRow(`SELECT body FROM outbox WHERE route=?`, contract.RoutePublishingRecord.Path).Scan(&body); err != nil {
+			t.Fatalf("%s head=%q: %v", c.action, c.head, err)
+		}
+		var rec contract.PublishingHostRecord
+		if err := json.Unmarshal([]byte(body), &rec); err != nil || rec.Branch != c.want {
+			t.Fatalf("%s head=%q: branch=%q err=%v, want %q", c.action, c.head, rec.Branch, err, c.want)
+		}
+	}
+}

@@ -195,26 +195,75 @@ func (q *Queries) AuditDraftRebaseAttempted(ctx context.Context, arg AuditDraftR
 }
 
 const auditFleetRepublishOwned = `-- name: AuditFleetRepublishOwned :one
+WITH branch_numbers AS (
+ SELECT DISTINCT m.value->>'number' AS number
+ FROM audit_log m
+ WHERE m.target = 'publishing:taskqorg/fleet' AND m.project_id = 'fleet'
+   AND m.field IN ('publish_draft', 'republish_draft', 'status') AND m.value->>'error' IS NULL
+   AND m.value->>'branch' = $2::text AND (m.value->>'number') ~ '^[1-9][0-9]*$'
+), branch_pr AS (
+ SELECT n.number, latest.state
+ FROM branch_numbers n
+ CROSS JOIN LATERAL (
+  SELECT upper(s.value->>'state') AS state
+  FROM audit_log s
+  WHERE s.project_id = 'fleet' AND s.publishing_target = 'publishing:taskqorg/fleet' AND s.publishing_number = n.number
+    AND s.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review', 'close_pr')
+    AND coalesce(s.value->>'error', '') = '' AND coalesce(s.value->>'state', '') <> ''
+  ORDER BY s.seq DESC
+  LIMIT 1
+ ) latest
+)
 SELECT EXISTS (
  SELECT 1 FROM audit_log a
  JOIN execution e ON e.id = coalesce(a.value->>'sourceExecutionId', a.value->>'executionId')
  WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
-   AND a.field = 'publish_draft' AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
+   AND a.field IN ('publish_draft', 'status') AND a.value->>'error' IS NULL AND a.value->>'state' = 'OPEN'
+   AND (a.field = 'publish_draft' OR $1::boolean AND $2::text LIKE 'fleet/%' AND EXISTS (
+     SELECT 1 FROM execution pe
+     WHERE pe.task_id = $3::text AND pe.project_id = 'fleet' AND pe.kind = 'agent_run'
+       AND (EXISTS (
+         SELECT 1 FROM audit_log i WHERE i.target = 'execution:' || pe.id AND i.project_id = pe.project_id
+           AND i.field = 'publishing_intent' AND i.value->>'branch' = $2::text
+           AND i.value->>'action' IN ('publish_draft','republish_draft'))
+       OR EXISTS (
+         SELECT 1 FROM command c WHERE c.payload->'payload'->>'sourceExecutionId' = pe.id
+           AND c.kind = 'publishing' AND c.tombstoned_at IS NULL AND c.handed_out
+           AND c.payload->'payload'->>'action' IN ('publish_draft','republish_draft')
+           AND c.payload->'payload'->>'branch' = $2::text))))
+   AND $4::text = (SELECT number FROM branch_pr WHERE state = 'OPEN' ORDER BY number::bigint LIMIT 1)
    AND a.value->>'host' = 'github.com' AND a.value->>'provider' = 'github'
-   AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = $1::text
-   AND a.value->>'branch' = $2::text AND e.project_id = 'fleet' AND e.task_id = $3::text
+   AND a.value->>'baseBranch' = 'main' AND a.value->>'number' = $4::text
+   AND a.value->>'branch' = $2::text
+   AND e.project_id = 'fleet' AND e.task_id = $3::text
 )
 `
 
 type AuditFleetRepublishOwnedParams struct {
-	Number string
-	Branch string
-	TaskID string
+	StatusProof bool
+	Branch      string
+	TaskID      string
+	Number      string
 }
 
-// Bind an existing App publication to the same task, repository, branch and PR.
+// Bind an existing App publication to the same task, repository, branch and PR. Two proofs:
+//   - a publish_draft receipt of the task's own execution (rebase and review recovery);
+//   - only when status_proof is set (rebase recovery, P-4150: the publish_draft receipt was lost): a status read by
+//     the task's own execution of a fleet/ branch on which that task's own execution also holds a publishing intent
+//     or a handed-out publishing command. Review recovery passes status_proof false and keeps the receipt-only proof.
+//
+// One rule for both proofs: the PR is the lowest-numbered PR of the branch whose latest record is OPEN. A PR
+// recorded CLOSED or MERGED since then no longer blocks its replacement, and a replacement opened while the first
+// PR is still open does not bind. The branch's PR numbers come from records that name the branch; each number's
+// latest state comes from every state-carrying record of that number, close_pr and request_merge included (the
+// same fields as the delivery history), whether or not that record names the branch.
 func (q *Queries) AuditFleetRepublishOwned(ctx context.Context, arg AuditFleetRepublishOwnedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, auditFleetRepublishOwned, arg.Number, arg.Branch, arg.TaskID)
+	row := q.db.QueryRow(ctx, auditFleetRepublishOwned,
+		arg.StatusProof,
+		arg.Branch,
+		arg.TaskID,
+		arg.Number,
+	)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
