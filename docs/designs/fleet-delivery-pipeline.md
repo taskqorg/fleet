@@ -386,6 +386,8 @@ Early pushes to `main` on the PDS18 pool failed their `go` jobs after about 12 m
 
 **When a test may be added.** Only under [the test rule](../../fleet.md#tests), which binds the task, the review, the master and the worker. Without such a request a worker adds no test of any kind: no test of documents, of source text or of a fixed bug. The live-control stability gate uses the browser to check rendered geometry and DOM identity.
 
+**After the merge.** The coordinator compares every merge to `main` with its first parent (`go/coordinator/rule_watch.go`, every 5 minutes). When a merge adds an entry to the PostgreSQL test list, or changes design rule S12, the `go` job of `ci.yml` or CODEOWNERS, the owner gets one question for that pull request: accept or revert. Revert is the default option. It is a safety net for a merge past the checks and never holds a merge or a release. The answer Accept closes it. The answer Revert gives the revert pull request to the Fleet agent on problem duty; with nobody on duty, the owner deadline hands it to a PM agent of the project. Without an answer nothing is reverted yet: Fleet has no timer that answers a question and no operation that reverts a merged pull request.
+
 **A failing test.** A test that fails once and passes on the same head is deleted in the next change. The check itself runs once per CI attempt. A failure of the smoke or of a build step is a real failure.
 
 **Commands.** The same commands run locally and in CI:

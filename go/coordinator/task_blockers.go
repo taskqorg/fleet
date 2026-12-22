@@ -133,6 +133,9 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 	if jsonGiven(data["siteAccessKeys"]) && !q.person.Owner {
 		return fail(403, "Installation in the owner-managed browser store requires Fleet owner consent")
 	}
+	if jsonGiven(recOf(json.RawMessage(row.Data))["ruleWatch"]) && (q.agent != "" || !designChoiceAuthority(q)) {
+		return fail(403, "A person with Fleet owner authority accepts or reverts a change of the PostgreSQL test rule, not an agent")
+	}
 	if jsonGiven(data["designOffer"]) && !designChoiceAuthority(q) {
 		return fail(403, "Fleet design approval requires Fleet owner authority")
 	}
