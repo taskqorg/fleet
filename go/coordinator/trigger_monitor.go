@@ -14,6 +14,9 @@ import (
 const (
 	triggerFireWindow    = 10 * time.Minute
 	triggerMonitorSource = "trigger-monitor"
+
+	nightlyPreset = "nightly-check"
+	nightlyLimit  = 2 * time.Hour
 )
 
 type triggerPassCoverage struct {
@@ -264,6 +267,46 @@ func triggerUsage(q *Request, period string, now time.Time, triggers []db.Trigge
 	return usage, nil
 }
 
+// nightlyFailure names the step at which a nightly check stopped; nil after its acceptance. Until the limit it has no
+// text: the Problem of an earlier night stays as it is, and no new one opens.
+func nightlyFailure(q *Request, t db.Trigger, now time.Time) (*Problem, error) {
+	n, err := q.db().NightlyCheck(q.ctx(), db.NightlyCheckParams{BotID: *t.BotID, FiredAt: tstz(*t.LastFireAt)})
+	if err != nil || n.Accepted {
+		return nil, err
+	}
+	p := &Problem{Cause: "problem:trigger:nightly:" + t.ID, Rule: "nightly", ProjectID: deref(t.ProjectID), RefreshText: true}
+	if now.Sub(*t.LastFireAt) < nightlyLimit {
+		return p, nil
+	}
+	step := "acceptance"
+	switch {
+	case !n.Started:
+		step = "not started"
+	case n.TaskID == "":
+		step = "task creation by the bot"
+	case !n.Published:
+		step = "write and publish"
+	case !n.Reviewed:
+		step = "review"
+	default:
+		pr, _, err := liveReviewConvergencePR(q, n.TaskID, deref(t.ProjectID))
+		if err != nil {
+			return nil, err
+		}
+		if pr.State != "MERGED" {
+			step = "merge"
+		}
+	}
+	if n.Waiting && n.Started {
+		step = "not started (next: " + step + ")"
+	}
+	p.Text = strings.TrimSpace(t.Name+" "+n.Code) + ": no accepted task two hours after the start. Step: " + step + "."
+	if n.Reason != "" {
+		p.Text += " Reason: " + n.Reason
+	}
+	return p, nil
+}
+
 func triggerMonitorProblems(ctx context.Context, a *App, published *time.Time) error {
 	var through time.Time
 	err := a.store.Write(ctx, nil, []string{"problems:" + triggerMonitorSource}, func(q *Request) error {
@@ -279,11 +322,22 @@ func triggerMonitorProblems(ctx context.Context, a *App, published *time.Time) e
 			return err
 		}
 		current := []Problem{}
-		unknown := map[string]bool{}
+		unknown, running := map[string]bool{}, map[string]bool{}
 		for _, row := range rows {
 			t := row.Trigger
 			if t.Enabled && t.WhenKind != "manual" && t.EffectiveSince.After(*published) && !t.EffectiveSince.After(through) {
 				coverageChanged = true
+			}
+			if t.PresetID == nightlyPreset && t.Enabled && !row.BotPaused && t.BotID != nil && t.LastFireAt != nil {
+				failed, err := nightlyFailure(q, t, now)
+				if err != nil {
+					return err
+				}
+				if failed != nil && failed.Text != "" {
+					current = append(current, *failed)
+				} else if failed != nil {
+					running[failed.Cause] = true
+				}
 			}
 			state, evidence, err := observedTrigger(q, row, now, coverage)
 			if err != nil {
@@ -309,9 +363,12 @@ func triggerMonitorProblems(ctx context.Context, a *App, published *time.Time) e
 			}
 		}
 		return problemsSyncExcept(q, triggerMonitorSource, current, func(cause string) (*Problem, bool) {
+			if running[cause] {
+				return nil, true
+			}
 			_, rest, _ := strings.Cut(cause, "problem:trigger:")
 			rule, triggerID, _ := strings.Cut(rest, ":")
-			if unknown[triggerID] {
+			if unknown[triggerID] && rule != "nightly" {
 				return &Problem{Cause: cause, Rule: rule, Text: "Fleet has no current scheduler observation for this trigger."}, true
 			}
 			return nil, false
