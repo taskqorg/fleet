@@ -17,7 +17,7 @@ commit=$(git rev-parse "$1^{commit}") version=$3 previous=$4
 shift 4
 [ $# -gt 0 ] || set -- linux/amd64 darwin/arm64
 work=$(mktemp -d)
-trap 'code=$?; rm -rf "$work"; [ "$code" -eq 0 ] || status error "" "build failed"' EXIT
+trap 'code=$?; chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"; [ "$code" -eq 0 ] || status error "" "build failed"' EXIT
 status working 5 "extracting $commit"
 repo=$(pwd)
 git archive "$commit" | tar -x -C "$work"
@@ -52,6 +52,17 @@ for target in "$@"; do
         tests/ui/vm-transport.test.py tests/ui/design-capture-vm.test.py "$stage/tests/ui/"
       cp tests/ui/host-capture.test.py "$stage/tests/ui/"
       cp "$work/base.bundle" "$stage/deploy/design-verifier/base.bundle"
+      # The payload manifest the host backend checks before every job (T-FLT-1217). The updater's own installer unpacks the
+      # pinned archives after checking their digests, so the trees are the ones it installs on the host. It runs each tool's
+      # --version, so a linux/amd64 release is built on Linux x86_64 only: without the manifest there is no release.
+      [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || { echo 'A linux/amd64 release needs host-payload.json, which is made on Linux x86_64 only' >&2; exit 1; }
+      (cd go && go build -trimpath -o "$work/fleet-update-build" ./update)
+      for tool in node chromium playwright; do
+        asset=$(node -p 'JSON.stringify(require(process.argv[1]).targets["linux-amd64"][process.argv[2]])' "$work/config/tool-pins.json" "$tool")
+        "$work/fleet-update-build" stage-candidate tool "$tool" "$work/payload" "$asset" >/dev/null
+      done
+      node deploy/design-verifier/host-payload.mjs "$work/config/tool-pins.json" "$work/payload/tools" \
+        "$stage/deploy/design-verifier/worker" > "$stage/deploy/design-verifier/host-payload.json"
       runtime="$stage/deploy/design-verifier/runtime-lock"
       mkdir "$runtime"
       cp package.json pnpm-lock.yaml pnpm-workspace.yaml "$runtime/"

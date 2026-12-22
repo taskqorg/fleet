@@ -23,9 +23,11 @@ import time
 from contextlib import contextmanager
 
 STATE = os.environ.get('STATE_DIRECTORY', '/var/lib/fleet-design-capture')
-CAPTURE_SOCKET = '/run/fleet-design-capture/broker.sock'
-CONFIG = '/etc/fleet-design-capture/capture.json'
-LAUNCH = '/etc/fleet-design-capture/launch.json'
+# Only the root-owned unit sets these two; the acceptance run of host-capture-admin.py names its own throwaway pair.
+CAPTURE_SOCKET = os.environ.get('FLEET_DESIGN_CAPTURE_SOCKET', '/run/fleet-design-capture/broker.sock')
+ETC = os.environ.get('FLEET_DESIGN_CAPTURE_ETC', '/etc/fleet-design-capture')
+CONFIG = ETC + '/capture.json'
+LAUNCH = ETC + '/launch.json'
 RELEASE = '/opt/fleet-design-verifier/current'
 NODE = os.environ.get('FLEET_DESIGN_NODE', '')
 SCRATCH = '/tmp'  # the unit mounts a private 256 MiB tmpfs here
@@ -119,11 +121,22 @@ def own_cgroup_procs():
     return Path(CGROUP + path) / 'cgroup.procs'
 
 
+def reap_orphans():
+    """The service is PID 1 of its own PID namespace (PrivatePIDs), so a killed job's orphans end as its children.
+    Called only when no job runs, so it takes no exit status subprocess waits for."""
+    try:
+        while os.getpid() == 1 and os.waitpid(-1, os.WNOHANG)[0]:
+            pass
+    except ChildProcessError:
+        pass
+
+
 def require_no_job_processes(procs=None, wait=5.0):
     """Nothing but this service may remain in its cgroup once a job settles. A survivor keeps the fence."""
     procs = own_cgroup_procs() if procs is None else procs
     deadline = time.monotonic() + wait
     while True:
+        reap_orphans()
         left = {int(p) for p in procs.read_text().split()} - {os.getpid()}
         if not left:
             return
