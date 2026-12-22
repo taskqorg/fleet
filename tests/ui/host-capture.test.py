@@ -26,6 +26,7 @@ def load(name):
 
 
 service = load('host-capture')
+admin = load('host-capture-admin')
 host = service.capture_host
 capture = service.capture
 HASH = lambda data: hashlib.sha256(data).hexdigest()
@@ -347,13 +348,70 @@ class UnitTests(unittest.TestCase):
         unit = (ROOT / 'fleet-design-host-capture.service').read_text()
         for line in ('User=fleet-render', 'MemoryMax=2G', 'MemorySwapMax=0', 'PrivateNetwork=yes', 'NoNewPrivileges=yes',
                      'CapabilityBoundingSet=', 'ProtectSystem=strict', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
-                     'TemporaryFileSystem=/tmp:size=256M,mode=1777'):
+                     'TemporaryFileSystem=/tmp:size=256M,mode=1777,nosuid,nodev,noexec', 'PrivatePIDs=yes'):
             self.assertIn(line, unit.splitlines())
-        self.assertRegex(unit, r'(?m)^Environment=FLEET_DESIGN_NODE=/opt/fleet-agent/releases/tools/node/[0-9a-f]{64}/\S+/bin/node$')
+        for hidden in ('/run/credentials', '/etc/credstore.encrypted', '/var/lib/fleet-design-verifier'):
+            self.assertRegex(unit, rf'(?m)^InaccessiblePaths=.*-{hidden}( |$)')
+        self.assertIn('ExecStart=' + admin.node_path() + ' ', (ROOT / 'fleet-design-verifier.service').read_text())
         sock = (ROOT / 'fleet-design-host-capture.socket').read_text()
         for line in ('ListenStream=/run/fleet-design-capture/broker.sock', 'SocketGroup=fleet-design-capture-client',
                      'SocketMode=0660', 'SocketUser=root', 'Service=fleet-design-host-capture.service'):
             self.assertIn(line, sock.splitlines())
+
+
+class AdminTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=STAGING_PARENT))).resolve()
+        self.paths = admin.Paths(self.root)
+        self.calls = []
+
+    def test_both_sides_of_the_pin_carry_the_launch_digest_the_service_checks(self):
+        producer = {'commit': 'a' * 40, 'version': '1.fixture', 'target': 'linux-amd64'}
+        runtime = {'imageSha256': '0' * 64, 'fontSha256': '1' * 64, 'lockSha256': '2' * 64, 'node': 'n', 'chromium': 'c', 'playwright': 'p'}
+        config = admin.host_config(producer, runtime, 1006, PUBLIC_KEY)
+        path = self.root / 'capture.json'
+        path.write_bytes(admin.encode(config))
+        with patch.object(service.Shim, 'trusted_file', staticmethod(lambda p: os.open(p, os.O_RDONLY))):
+            self.assertEqual(host.configuration(service.Shim, str(path)), config)
+        self.assertEqual(config['launchSha256'], HASH(admin.launch_bytes(producer)))
+        coordinator = admin.installation(config, '/release/base.bundle', '3' * 64)
+        self.assertEqual(capture.installation_digest(coordinator), capture.installation_digest(config))
+
+    def test_the_acceptance_units_are_the_release_units_on_a_throwaway_socket_and_state(self):
+        account = type('Account', (), {'pw_uid': 1006, 'pw_gid': 1006})
+        units = admin.qualify_units('/run/x', account)
+        for name, text in units.items():
+            shipped = (ROOT / name.replace('-qualify', '')).read_text()
+            # Every isolation and limit line is the shipped one.
+            changed = [l for l in shipped.splitlines() if l not in text.splitlines()]
+            self.assertTrue(all(l.split('=')[0] in ('ConditionPathExists', 'Conflicts', 'ListenStream', 'SocketGroup', 'DirectoryMode',
+                                                    'ExecStartPost', 'Service', 'RequiresMountsFor', 'StateDirectory') for l in changed), changed)
+            self.assertNotIn('/run/fleet-design-capture', text)
+            self.assertNotIn('/var/lib/fleet-design-capture ', text)
+
+    def test_rollback_restores_every_saved_file_and_unit_state(self):
+        p = self.paths
+        p.dropin.parent.mkdir(parents=True)
+        p.dropin.write_text('vm drop-in')
+        states = {admin.VM_SOCKET: ('active', 'disabled'), admin.VM_SERVICE: ('active', 'static'), admin.REPIN_TIMER: ('inactive', 'disabled')}
+
+        def show(unit, prop):
+            active, enabled = states.get(unit, ('inactive', ''))
+            return {'ActiveState': active, 'UnitFileState': enabled}.get(prop, '')
+        with patch.object(admin, 'show', show), patch.object(admin, 'run', lambda *a, **k: self.calls.append(' '.join(a[1:])) or ''):
+            files = {p.launch: b'new', p.installation: b'new', p.units / admin.SOCKET_UNIT: b'new'}
+            folder = admin.backup(p, [*files, p.dropin, p.retired])
+            for path, data in files.items():
+                admin.write(path, data)
+            p.dropin.unlink()
+            admin.write(p.retired, b'x')
+            admin.rollback(p, folder)
+        self.assertEqual(p.dropin.read_text(), 'vm drop-in')
+        self.assertFalse(any(path.exists() for path in (*files, p.retired)))
+        self.assertNotIn(f'enable {admin.VM_SOCKET}', self.calls)
+        order = [self.calls.index(c) for c in (f'stop {admin.SOCKET_UNIT} {admin.SERVICE_UNIT}', f'start {admin.VM_SOCKET}', f'start {admin.VM_SERVICE}')]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn(f'start {admin.SOCKET_UNIT}', self.calls)
 
 
 if __name__ == '__main__':

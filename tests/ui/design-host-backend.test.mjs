@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { checkFonts, hashTree, hostBwrapArgs, hostSourceArgs, hostPaths, HostPinMismatch, pinnedNodeDir, trustedBwrap, validateFontPins, verifyHost, verifyPayload, PayloadCache } from '../../deploy/design-verifier/host-backend.mjs';
+import { batchBlobs } from '../../deploy/design-verifier/designer-source.mjs';
 import { RendererUnavailable } from '../../deploy/design-verifier/provider.mjs';
 
 // A real tool store in a temp dir: the host check reads and hashes every payload byte (T-FLT-1217).
@@ -344,6 +345,15 @@ test('nothing disables the payload check: no flag, no environment, no observe ho
   assert.match(body, /verifyPayload\(payload,/);
   assert.doesNotMatch(src.slice(src.indexOf('class PayloadCache'), src.indexOf('const run = promisify')), /process\.env|skip/i);
   assert.match(readFileSync('deploy/design-verifier/parity.mjs', 'utf8'), /payload: loadPayload\(\)/);
+});
+
+test('a blob batch is split by its declared sizes and anything else is refused', () => {
+  const a = 'a'.repeat(40), b = 'b'.repeat(40);
+  const out = Buffer.from(`${a} blob 3\nx\ny\n${b} blob 0\n\n`);
+  assert.deepEqual(batchBlobs(out, [a, b]).map(String), ['x\ny', '']);
+  assert.deepEqual(batchBlobs(Buffer.alloc(0), []), []);
+  for (const [bytes, ids] of [[out, [a]], [out, [b, a]], [out.subarray(0, -1), [a, b]], [Buffer.from(`${a} missing\n`), [a]], [Buffer.from(`${a} tree 1\nx\n`), [a]], [Buffer.from(`${a} blob 9\nx\n`), [a]]])
+    assert.throws(() => batchBlobs(bytes, ids), /unexpected blob batch/);
 });
 
 test('source import runs in a sealed bwrap: read-only system, no network, only the scratch writable', () => {
