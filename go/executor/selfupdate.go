@@ -213,8 +213,9 @@ func (e *executor) drainedExecTarget() string {
 
 // updateIdle reads one journal snapshot, including terminal receipts which
 // still need delivery. The process loop reaps orphaned launches during drain.
-// Best-effort telemetry cannot hold the drain, nor can a row that failed
-// before or the rows behind it in its execution: the next executor sends them.
+// Best-effort telemetry cannot hold the drain, nor can a row with a server
+// error or timeout of its own (last_individual_retry) or the rows behind it in
+// its execution: the next executor sends them.
 func (e *executor) updateIdle(ctx context.Context) (bool, error) {
 	var busy bool
 	err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands WHERE terminal=0)

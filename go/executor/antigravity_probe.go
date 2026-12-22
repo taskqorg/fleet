@@ -354,7 +354,7 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 				p.Detail = &d
 			}
 			c.proof = p
-			// Persist while holding c.mu so invalidate() cannot race and be resurrected by an older goroutine.
+			// Persist while holding c.mu so an older goroutine cannot write over the proof of a changed key.
 			savePersistedAntigravityProof(storePath, probeKey, p)
 		})
 	}
