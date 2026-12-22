@@ -7,8 +7,8 @@ import { join, normalize, posix } from 'node:path';
 import { slug } from './lab-drift.ts';
 
 const root = join(import.meta.dirname, '..');
-// Outputs of `pnpm run book`: the page() calls in packages/ui/scripts/build-book.mjs, listed again in .gitignore and the
-// design-report artifact of .github/workflows/ci.yml. Built, never committed, so links and citations to them resolve.
+// Outputs of `pnpm run book`: the page() calls in packages/ui/scripts/build-book.mjs, listed again in .gitignore.
+// Built, never committed, so links and citations to them resolve.
 export const GENERATED = ['docs/design-system/book/index.html', 'docs/design-system/book/masters.html', 'docs/design-system/pages/mockups.html', 'docs/design-system/explorations/open-questions-01.html'];
 const git = (...a: string[]) => execFileSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] });
 
@@ -184,7 +184,7 @@ function report(baseArg?: string) {
     if (pr) {
       // docs.touched: docs paths cited by changed non-docs files.
       for (const [st, p] of changed) if (st !== 'D' && citesOf.has(p)) for (const c of citesOf.get(p)!) add(p, 1, 'docs.touched', `cites ${c}; confirm it still matches or edit it in this pull request`);
-      // docs.drift candidates; the comment job drops them when the description has a ## Drift heading.
+      // docs.drift candidates; a reader drops them when the description has a ## Drift heading.
       for (const [st, p] of changed) {
         if (st !== 'M' || kinds.get(p) !== 'spec') continue;
         const diff = git('diff', '-U0', base, '--', p).split('\n').filter(l => !/^(\+\+\+|---) /.test(l));

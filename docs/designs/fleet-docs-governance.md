@@ -19,7 +19,7 @@ Goals: one current file per topic, found from one index; working papers never ac
 
 Non-goals: no merge-blocking docs check; no new size cap or threshold; no archive folder (git history and pull requests are the archive).
 
-Terms: *EGM* is the brainstorm, draft and review plugin agents use for designs. *Attempt index* is the list of project files injected at each agent attempt ([rule delivery](https://github.com/taskqorg/specq/blob/13772b779be68103d0581d61a5f8fe7af2b92dd1/engineering/rule-delivery.md#attempt-context)). *Design-report comment* is the sticky pull request comment that the `ci.yml` comment job posts.
+Terms: *EGM* is the brainstorm, draft and review plugin agents use for designs. *Attempt index* is the list of project files injected at each agent attempt ([rule delivery](https://github.com/taskqorg/specq/blob/13772b779be68103d0581d61a5f8fe7af2b92dd1/engineering/rule-delivery.md#attempt-context)).
 
 ## Document kinds
 
