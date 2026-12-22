@@ -243,7 +243,7 @@ jobs:
           }
           report go "$GO"
           report app "$APP"
-  # Contract lint, a branch without merge commits, typecheck and bundle, the app unit tests. A full merge-group or push
+  # Typecheck and bundle, the app unit tests. A full merge-group or push
   # app gate uploads fleet-ui for the UI-only release (release.yml).
   app:
     needs: reuse
@@ -252,7 +252,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      pull-requests: read
     steps:
       - name: Reuse pull request CI
         if: needs.reuse.outputs.evidence != ''

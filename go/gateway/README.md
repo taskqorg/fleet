@@ -48,7 +48,7 @@
 - A download writes two spool lines with one `callId`: `phase: started` (outcome `unknown`, `download-unfinished`), fsynced before the response headers, and `phase: completed` after the stream. On stop, uploads still staging are refused at once (503 `draining`, or a reset when the client is still sending; nothing reached the provider); posts in flight finish within the unchanged drain ([gateway.go](gateway.go), [proxy.go](proxy.go)).
 - The spool acknowledges a call record only after its JSON line is fsynced. Spool-loss accounting is persisted separately when possible ([spool.go](spool.go)).
 - The guard accepts only one RS256 Cloudflare Access assertion with the configured issuer, audience, required time claims, and identity. It returns 503 when signing keys cannot be obtained and 403 for invalid assertions ([guard.go](guard.go)).
-- Unexpected errors and panics, a handler's panic included (`obs.Handler`), go to Bugsink through [`errtrack`](../errtrack/README.md) with `FLEET_BUGSINK_DSN`, as in the coordinator; goroutines start through `errtrack.Go`. [`design_rules_test.go`](design_rules_test.go) (`TestDesignRules`) mechanically enforces S10 rules (`G-MAP`, `G-GO`, `G-PROC`) across non-test, non-generated gateway code.
+- Unexpected errors and panics, a handler's panic included (`obs.Handler`), go to Bugsink through [`errtrack`](../errtrack/README.md) with `FLEET_BUGSINK_DSN`, as in the coordinator; goroutines start through `errtrack.Go`. [`design_rules_test.go`](design_rules_test.go) (`TestDesignRules`) enforces `G-PROC` (no `os/exec`) across non-test, non-generated gateway code; [`TestGoroutineRule`](../errtrack/goroutine_rule_test.go) enforces the goroutine rule.
 
 ## Side effects
 
