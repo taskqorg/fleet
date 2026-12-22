@@ -17,6 +17,7 @@ func TestBackup(t *testing.T) {
 	t.Run("nightly proof", nightlyDumpNeedsItsProof)
 	t.Run("nightly rotation", lastVerifiedDumpOutlivesFailedProofs)
 	t.Run("pre-deploy proof", predeployDumpNeedsItsProof)
+	t.Run("missing check", missingRestoreCheckIsReported)
 	t.Run("pre-deploy rotation", lastVerifiedPredeployDumpStays)
 	t.Run("restore point", installedMigrationKeepsItsDump)
 	t.Run("before a migration", migrationNeedsUsableDump)
@@ -159,7 +160,7 @@ func predeployDumpNeedsItsProof(t *testing.T) {
 // Requirement: a check without a result is reported once as failed proofLimit after the install, also when its unit cannot
 // start or was killed, and a check that passes later reports ok. Risk: the dump of a data-deleting release is never
 // checked and nobody hears of it.
-func TestMissingRestoreCheckIsReported(t *testing.T) {
+func missingRestoreCheckIsReported(t *testing.T) {
 	const name = "fleet-pre-1.261111.7.dump"
 	for _, mark := range []string{unprovedMark, provingMark} {
 		dir := t.TempDir()

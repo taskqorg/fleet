@@ -37,6 +37,7 @@ func TestRunAccess(t *testing.T) {
 	t.Run("private folders", privateFoldersAreDenied)
 	t.Run("private shell", onlyExactLaunchIsUnwrapped)
 	t.Run("Codex permissions", codexPermissionsKeepMode)
+	t.Run("Go cache", goCacheRefusesSymlink)
 }
 
 func runUsesItsAccount(t *testing.T) {
@@ -482,5 +483,21 @@ func codexPermissionsKeepMode(t *testing.T) {
 	if jAt(r[1], "params", "sandbox") != nil || jAt(s.turnRequest(), "params", "sandboxPolicy") != nil || // either one replaces the permissions
 		jAt(r[1], "params", "config", "permissions", "fleet-private", "filesystem", private) != "none" {
 		t.Errorf("thread start: %v", r[1])
+	}
+}
+
+// The project cache is a writable root of the sandbox: a link in its place would let a run write to the link's target.
+func goCacheRefusesSymlink(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	noErr(t, err)
+	profile, err := goCacheLaunchProfile(newCmd("/bin/echo", dir), dir, "fixture-project", M{}, nil)
+	noErr(t, err)
+	cache := jStrings(profile["writableRoots"])[0]
+	noErr(t, os.RemoveAll(cache))
+	target := t.TempDir()
+	noErr(t, os.Chmod(target, 0o700)) // the mode check alone must not be what refuses it
+	noErr(t, os.Symlink(target, cache))
+	if _, err := goCacheLaunchProfile(newCmd("/bin/echo", dir), dir, "fixture-project", M{}, nil); err == nil {
+		t.Fatal("accepted a cache symlink as a writable root")
 	}
 }
