@@ -578,12 +578,11 @@ const singleRunOwnerAnswerField = "run-budget-owner-answer"
 // agent execution acting for the owner, an outside agent on the owner's hub connection, a project app, a host, a bot
 // or an operator such as site-agents. Only such an answer admits a run past the task run budget.
 func singleRunOwnerAnswer(q *Request) bool {
-	p := q.person
-	if p == nil || !p.Owner || p.machine() || q.agent != "" || q.hubFleet != nil || q.hubProject != "" || q.caller != nil || q.host != nil {
+	if !answersInPerson(q) || !q.person.Owner {
 		return false
 	}
-	entry := q.peopleSnapshot().person(p.Email)
-	return entry != nil && entry.Owner && !entry.machine()
+	entry := q.peopleSnapshot().person(q.person.Email)
+	return entry != nil && entry.Owner
 }
 
 // recordSingleRunOwnerAnswer marks, with the answer, a single-run decision the owner answered personally. Without

@@ -81,6 +81,18 @@ func queuedTechnicalBlockerObsolete(q *Request, m agentQueued) (bool, error) {
 	return botID == "" || deref(row.AddressedTo) != "bot:"+botID, err
 }
 
+// answersInPerson reports whether q is a signed-in person answering on the site or in Telegram, by how the caller
+// authenticated: not an agent run, an outside agent on the person's hub connection, a project app, a host, or a service
+// credential such as site-agents.
+func answersInPerson(q *Request) bool {
+	p := q.person
+	if p == nil || p.machine() || q.agent != "" || q.hubFleet != nil || q.hubProject != "" || q.caller != nil || q.host != nil {
+		return false
+	}
+	entry := q.peopleSnapshot().person(p.Email)
+	return entry == nil || !entry.machine()
+}
+
 func questionAnswerAuthority(q *Request, row db.Question) error {
 	project := deref(row.ProjectID)
 	if project == "" && (row.TaskID != nil || row.SessionID != nil) && (q.hubFleet != nil || !fullAccess(q.person)) {
@@ -130,10 +142,17 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 	if ownerActionOf(row.Options) != nil && !q.person.Owner && !fullAccess(q.person) {
 		return fail(403, "This action requires Fleet owner authority")
 	}
-	if jsonGiven(data["siteAccessKeys"]) && !q.person.Owner {
+	var personal struct {
+		SiteAccessKeys json.RawMessage `json:"siteAccessKeys"`
+		RuleWatch      json.RawMessage `json:"ruleWatch"`
+	}
+	if err := lenientDecode(row.Data, &personal); err != nil {
+		return err
+	}
+	if jsonGiven(personal.SiteAccessKeys) && (!q.person.Owner || !answersInPerson(q)) {
 		return fail(403, "Installation in the owner-managed browser store requires Fleet owner consent")
 	}
-	if jsonGiven(recOf(json.RawMessage(row.Data))["ruleWatch"]) && (q.agent != "" || !designChoiceAuthority(q)) {
+	if jsonGiven(personal.RuleWatch) && (!designChoiceAuthority(q) || !answersInPerson(q)) {
 		return fail(403, "A person with Fleet owner authority accepts or reverts a change of the PostgreSQL test rule, not an agent")
 	}
 	if jsonGiven(data["designOffer"]) && !designChoiceAuthority(q) {
