@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"fleet/contract"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -139,6 +140,35 @@ func TestArtifactSaveAbsolutePath(t *testing.T) {
 	noErr(t, db.QueryRow("SELECT json_extract(body,'$.name') FROM transfers WHERE kind='upload' ORDER BY rowid DESC LIMIT 1").Scan(&name))
 	if name != "dam-files/doc.jpg" {
 		t.Fatalf("an input file saves under its name below the input folder, got %q", name)
+	}
+	// A refused required file that no later save of the run supplied is declared and reported before the run's receipt.
+	// Risk: Fleet accepts the task without the file (41 refused required saves in the 30 days to 2026-12-22).
+	ctx := M{"hostId": "h", "executionId": "r", "workdir": work, "spool": filepath.Join(base, "spool")}
+	for _, c := range []struct {
+		args M
+		ok   bool
+	}{
+		{M{"path": "gone.md", "name": "Lost review", "required": true}, false},
+		{M{"path": "gone.md", "name": "optional"}, false},
+		{M{"path": "/tmp/absent/report.md", "required": true}, false},
+		{M{"path": "output/report.md"}, true}, // supplies report.md, but was not marked required
+		{M{"path": "gone.txt", "name": "Notes", "required": true}, false},
+		{M{"text": "notes", "name": "Notes", "media_type": "text/plain", "required": true}, true},
+	} {
+		r, err := artifactCall(ctx, "artifact_save", c.args, dbExec{db})
+		noErr(t, err)
+		if refused(r) == c.ok {
+			t.Fatalf("%v: want ok=%v, got %v", c.args, c.ok, r)
+		}
+	}
+	noErr(t, func() error { _, err := db.Exec("DELETE FROM outbox"); return err }())
+	e := &executor{db: db, host: "h"}
+	noErr(t, e.finishClosed(typedCommand(M{"id": "c", "executionId": "r"}), "completed", "", 1, contract.ProcessClosed{}, ""))
+	var sent string
+	noErr(t, db.QueryRow(`SELECT group_concat(route||' '||coalesce(json_extract(body,'$.name'),''),'; ') FROM (SELECT * FROM outbox ORDER BY rowid)`).Scan(&sent))
+	if want := "/api/hosts/artifacts/declare output/report.md; /api/hosts/artifacts/declare Lost review; /api/hosts/artifacts/failed Lost review; " +
+		contract.RouteReceipts.Path + " "; sent != want {
+		t.Fatalf("the ending run sent %q, want %q", sent, want)
 	}
 }
 
