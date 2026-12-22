@@ -931,9 +931,6 @@ func mcpRun(args []string) error {
 	return srv.Serve(os.Stdin, os.Stdout)
 }
 
-// operationsOf: the start command's fleetOperations list carried in the server context.
-func operationsOf(ctx any) []fleetOperation { return contextOf(ctx).Operations }
-
 // projectArguments: checked project arguments as the contract carries them, each value as checked.
 func projectArguments(args M) contract.ProjectArguments {
 	out := contract.ProjectArguments{}

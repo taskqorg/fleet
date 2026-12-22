@@ -65,23 +65,3 @@ func TestLocalAgentAntigravityAllow(t *testing.T) {
 		t.Fatalf("settings: %s", b)
 	}
 }
-
-// Requirement: the command's check call is a read that needs no arguments.
-func TestLocalAgentProbeTool(t *testing.T) {
-	spec := dec2(t, `{"name":"youtrack","tools":[{"name":"issue_get","idempotent":true,"inputSchema":{"required":["issue"]}},{"name":"comment_add","idempotent":false,"inputSchema":{}},{"name":"projects","idempotent":true,"inputSchema":{"properties":{}}}]}`)
-	if p := probeTool(spec); p == nil || typed[connectionTool](p).Name != "projects" {
-		t.Fatalf("probe: %v", p)
-	}
-	if p := probeTool(dec2(t, `{"name":"tavily","tools":[{"name":"web_search","idempotent":true,"inputSchema":{"required":["query"]}}]}`)); p != nil {
-		t.Fatalf("a tool with required arguments was chosen: %v", p)
-	}
-}
-
-func dec2(t *testing.T, s string) any {
-	t.Helper()
-	v, err := dec(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return v
-}

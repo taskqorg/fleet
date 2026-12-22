@@ -87,9 +87,6 @@ type updateSignal = contract.UpdateSignal
 var lastSignal *updateSignal
 var signalMu sync.Mutex
 
-// signalFileWrite writes update.json durably (a var so a test can hang it).
-var signalFileWrite = writeSignalFile
-
 // writeUpdateSignal: one writer at a time (signalWriteCall in the poll path; tests call it directly and in sequence).
 func writeUpdateSignal(root string, s updateSignal) error {
 	signalMu.Lock()
@@ -100,7 +97,7 @@ func writeUpdateSignal(root string, s updateSignal) error {
 		return nil
 	}
 	s.At = time.Now().UTC().Format(time.RFC3339)
-	if err := signalFileWrite(root, s); err != nil {
+	if err := writeSignalFile(root, s); err != nil {
 		return err
 	}
 	signalMu.Lock()
@@ -156,16 +153,13 @@ func pollFields(a answer) (bool, *string) {
 	return ok, &perr
 }
 
-// updateStateRead is localUpdateState's read (a var so a test can hang it).
-var updateStateRead = os.ReadFile
-
 // localUpdateState: <data dir>/update/update-state.json (written by fleet-update), empty when unavailable.
 func localUpdateState(root string) contract.UpdateStateFile {
 	var st struct {
 		Last               *contract.UpdateResult `json:"last"`
 		FirstExecutorProbe json.RawMessage        `json:"firstExecutorProbe"`
 	}
-	b, err := updateStateRead(filepath.Join(root, "update", "update-state.json"))
+	b, err := os.ReadFile(filepath.Join(root, "update", "update-state.json"))
 	if err != nil || json.Unmarshal(b, &st) != nil {
 		return contract.UpdateStateFile{}
 	}

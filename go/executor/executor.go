@@ -557,9 +557,8 @@ func (e *executor) activeExecutions() []string {
 	return out
 }
 
-// commandHeartbeatEvery: how often a short report-only poll runs while a command holds the command loop. A variable
-// only so tests can see a heartbeat without waiting a second.
-var commandHeartbeatEvery = time.Second
+// commandHeartbeatEvery: how often a short report-only poll runs while a command holds the command loop.
+const commandHeartbeatEvery = time.Second
 
 // journalReadTimeout bounds every journal read of the host report: a blocked journal costs the report a field, never the report.
 var journalReadTimeout = 3 * time.Second
@@ -599,9 +598,6 @@ const (
 	hostLoadStale  = 2 * time.Minute
 )
 
-// hostVolumeRead is the disk reading of the load sampler (a var so a test can hang it).
-var hostVolumeRead = readHostVolume
-
 // refreshHostLoad samples memory, pressure and the work disk off the poll (poll_sample.go). One runs at a time, so
 // loadCPU and diskPressured belong to it alone.
 func (e *executor) refreshHostLoad() {
@@ -611,7 +607,7 @@ func (e *executor) refreshHostLoad() {
 	var p contract.HostLoad
 	hostPressure(&p, &e.loadCPU)
 	if e.root != "" {
-		p.DiskFree, p.DiskTotal = e.placementDisk(func() (*float64, *float64) { return hostVolumeRead(e.root) }, e.sweepOffPoll)
+		p.DiskFree, p.DiskTotal = e.placementDisk(func() (*float64, *float64) { return readHostVolume(e.root) }, e.sweepOffPoll)
 	}
 	e.loadMu.Lock()
 	e.loadMemFree, e.loadMemTotal, e.loadMemOK, e.loadPressure = free, total, ok, p

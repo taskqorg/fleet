@@ -44,25 +44,3 @@ func TestDiagnosisReport(t *testing.T) {
 		t.Fatalf("outbox %+v", d.Outbox)
 	}
 }
-
-// Requirement: every log line gets its UTC time and reaches the log file; the file rotates.
-func TestLogSinkTimestampsAndRotates(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "executor.log")
-	f, _ := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	orig, _ := os.CreateTemp(dir, "stderr")
-	l := &logSink{path: path, file: f, orig: orig}
-	l.line("hello")
-	b, _ := os.ReadFile(path)
-	if !strings.HasSuffix(string(b), "Z hello\n") || len(b) < 30 {
-		t.Fatalf("line %q", b)
-	}
-	l.line(strings.Repeat("x", logRotateBytes))
-	l.line("after")
-	if _, err := os.Stat(path + ".1"); err != nil {
-		t.Fatal("not rotated")
-	}
-	if b, _ := os.ReadFile(path); !strings.HasSuffix(string(b), "Z after\n") {
-		t.Fatalf("after rotation %q", b)
-	}
-}

@@ -131,14 +131,6 @@ func profileInstructions(v any) string {
 	}](v).Instructions
 }
 
-func profilePrepare(v any, account string, skills any) (M, M, error) {
-	profile, err := contract.ParseProfile([]byte(enc(v)))
-	if err != nil {
-		return nil, nil, err
-	}
-	return profilePrepareParsed(profile, v, account, skills)
-}
-
 // profilePrepareParsed validates grants and builds capability/instruction evidence from an already-parsed Profile,
 // keeping the raw received value v for exact echo/hashing in the receipt.
 func profilePrepareParsed(profile contract.Profile, v any, account string, skills any) (M, M, error) {

@@ -618,7 +618,7 @@ func forgeRunContext(ctx context.Context, cmd *exec.Cmd, wait time.Duration) ([]
 }
 
 // forgeProbeRetryWait: the pause before the one retry of a failed repository probe.
-var forgeProbeRetryWait = 2 * time.Second
+const forgeProbeRetryWait = 2 * time.Second
 
 // repositoryProbe reads the repository once more after a failure, so one provider or network blip does not fail
 // run preparation. Each failure logs the exit code and the redacted end of stderr. Both attempts and the pause
@@ -1877,8 +1877,7 @@ func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter pub
 }
 
 // mergeScopeAckWaitSeconds bounds the wait for the coordinator's merge-permission acknowledgment.
-var mergeScopeAckWaitSeconds = 35
-var mergeScopeNow = time.Now
+const mergeScopeAckWaitSeconds = 35
 
 // mergeScopeAckKey groups earlier admissions of the same command, request and exact head for removal.
 func mergeScopeAckKey(ctx forgeContext, reqID string, pr pubView, base string) string {
@@ -1974,7 +1973,7 @@ func journalPublishingAck(ctx forgeContext, ref contract.RepoRef, adapter publis
 	if action == contract.ForgeMergeScopeCheck {
 		seconds = mergeScopeAckWaitSeconds
 	}
-	deadline := mergeScopeNow().Add(time.Duration(seconds) * replyWaitSecond)
+	deadline := time.Now().Add(time.Duration(seconds) * replyWaitSecond)
 	reply, err := wait(db, "delegation_requests", key, seconds, false)
 	switch {
 	case err != nil:
@@ -1986,7 +1985,7 @@ func journalPublishingAck(ctx forgeContext, ref contract.RepoRef, adapter publis
 	}
 	out := typed[contract.PublishingHostRecordReply](reply.Value)
 	if action == contract.ForgeMergeScopeCheck {
-		if !mergeScopeInTime(mergeScopeNow(), deadline) {
+		if !mergeScopeInTime(time.Now(), deadline) {
 			return out, fmt.Sprintf("no coordinator acknowledgment within %ds (response arrived after deadline)", seconds)
 		}
 		if reason := mergeScopeRefusal(out); reason != "" {

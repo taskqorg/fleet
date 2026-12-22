@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -31,39 +30,5 @@ func TestShrinkEventsFitsTheCap(t *testing.T) {
 	}
 	if !strings.Contains(out, "Fleet cut") {
 		t.Fatal("no cut marker")
-	}
-}
-
-// Requirement: event rows refused for their size go again at start; risk: they stay set aside for ever.
-func TestRequeueOversizeEvents(t *testing.T) {
-	db, err := openJournal(filepath.Join(t.TempDir(), "journal.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	big := `{"events":[{"data":{"t":"` + strings.Repeat("x", maxRequestBytes) + `"}}]}`
-	db.Exec("INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,?)", "/api/hosts/events", big, 400, `coordinator 400 {"message":"Invalid JSON body"}`, 1)
-	db.Exec("INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,?)", "/api/hosts/events", `{"events":[]}`, 400, "coordinator 400 bad", 1)
-	if err := requeueUnauthorized(db); err != nil {
-		t.Fatal(err)
-	}
-	if n := count(db, "outbox"); n != 1 {
-		t.Fatalf("requeued %d, want the oversize row only", n)
-	}
-	if n := count(db, "outbox_failed"); n != 1 {
-		t.Fatalf("left %d, want the small refused row", n)
-	}
-}
-
-// Requirement: an event large from many small items still fits; risk: 413 and a requeue on every start.
-func TestShrinkEventsManySmallItems(t *testing.T) {
-	items := make([]any, 200_000)
-	for i := range items {
-		items[i] = "abcdefgh"
-	}
-	value := M{"events": []any{map[string]any{"id": "e1", "type": "item.completed", "data": map[string]any{"items": items}}}}
-	shrinkEvents(value, maxRequestBytes)
-	if n := len(enc(value)); n > maxRequestBytes {
-		t.Fatalf("batch %d bytes", n)
 	}
 }

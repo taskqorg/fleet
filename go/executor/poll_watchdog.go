@@ -77,7 +77,7 @@ func (e *executor) sendHeartbeatPoll(ctx context.Context) (removed bool) {
 	return false
 }
 
-var stackDumpMax = 16 << 20 // a var so a test can cut the dump
+const stackDumpMax = 16 << 20
 
 const (
 	stackReportAt = 64 << 10

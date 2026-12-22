@@ -97,7 +97,7 @@ func boundedUnits(root string, tier int) []evictUnit {
 // second read). An unknown reading evicts nothing.
 func (e *executor) evictForReserve(root string, tier int) cleanupLedger {
 	var c cleanupLedger
-	free, total := hostVolumeRead(root)
+	free, total := readHostVolume(root)
 	reserve, ok := contract.HostDiskReserve(total)
 	if !ok || free == nil || *free >= reserve {
 		return c
@@ -167,22 +167,18 @@ func bodyHasProject(v any, hash string) bool {
 	return false
 }
 
-// wslHost and runFstrim are vars so a test can stand in for the WSL guest.
-var (
-	wslHost   = func() bool { return platform() == string(contract.PlatformWin32) }
-	runFstrim = func(path string) error {
-		out, err := exec.Command("fstrim", "-v", path).CombinedOutput()
-		if err != nil {
-			return errors.New(strings.TrimSpace(string(out)))
-		}
-		return nil
+func runFstrim(path string) error {
+	out, err := exec.Command("fstrim", "-v", path).CombinedOutput()
+	if err != nil {
+		return errors.New(strings.TrimSpace(string(out)))
 	}
-)
+	return nil
+}
 
 // trimVolume: on a WSL host, a sweep that freed bytes runs fstrim so the Windows volume gets the space back. A refusal
 // (not permitted) is reported in the ledger as "refused"; any other failure as "failed"; neither fails the sweep.
 func (c *cleanupLedger) trimVolume(root string) {
-	if c.bytes == 0 || !wslHost() {
+	if c.bytes == 0 || platform() != string(contract.PlatformWin32) {
 		return
 	}
 	err := runFstrim(root)

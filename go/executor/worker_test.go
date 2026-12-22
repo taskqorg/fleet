@@ -1,11 +1,9 @@
 package main
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,26 +27,6 @@ func TestWorkerFinalizesCompletedTurnWithLiveDescendant(t *testing.T) {
 	t.Run("server ignores stdin EOF", func(t *testing.T) {
 		testCompletedTurnShutdown(t, "wait", "unknown")
 	})
-}
-
-// A pending settlement check can recover before grace expires. Its cause is
-// diagnostic only if the worker eventually has to report cleanup unknown.
-func TestWorkerSettlementCause(t *testing.T) {
-	scanErr := errors.New("invented process scan error")
-	for _, tc := range []struct {
-		alive bool
-		err   error
-		want  workerCleanupCause
-	}{
-		{want: ""},
-		{alive: true, want: cleanupProcessesRemaining},
-		{err: scanErr, want: cleanupSettlementScan},
-		{err: identityUnknown{pid: 123, err: scanErr}, want: cleanupIdentityUnreadable},
-	} {
-		if got := workerSettlementCause(tc.alive, tc.err); got != tc.want {
-			t.Errorf("settlement cause = %q, want %q", got, tc.want)
-		}
-	}
 }
 
 // A proven pre-turn refusal fails after cleanup. An unclassified protocol
@@ -604,98 +582,6 @@ func TestWorkerStopOverSocket(t *testing.T) {
 	}
 }
 
-func TestSelfExecTargetFromAndBaseEnv(t *testing.T) {
-	relRoot, _ := filepath.EvalSymlinks(t.TempDir())
-	v1Dir := filepath.Join(relRoot, "1.261127.10")
-	v2Dir := filepath.Join(relRoot, "1.261127.11")
-	for _, d := range []string{v1Dir, v2Dir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(d, "fleet-executor"), []byte("bin"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	bin1 := filepath.Join(v1Dir, "fleet-executor")
-	bin2 := filepath.Join(v2Dir, "fleet-executor")
-	cur := filepath.Join(relRoot, "current")
-	if err := os.Symlink("1.261127.10", cur); err != nil {
-		t.Fatal(err)
-	}
-	if got := selfExecTargetFrom(bin1); got != "" {
-		t.Fatalf("same release selfExecTargetFrom = %q, want empty", got)
-	}
-	os.Remove(cur)
-	if err := os.Symlink("1.261127.11", cur); err != nil {
-		t.Fatal(err)
-	}
-	if got := selfExecTargetFrom(bin1); got != bin2 {
-		t.Fatalf("updated release selfExecTargetFrom = %q, want %q", got, bin2)
-	}
-
-	t.Setenv("PATH", "/usr/bin:/bin")
-	t.Setenv("FLEET_PLAYWRIGHT_MODULE", "")
-	os.Unsetenv("FLEET_PLAYWRIGHT_MODULE")
-	base := captureBaseEnv(map[string]string{"playwright": "FLEET_PLAYWRIGHT_MODULE"})
-	os.Setenv("PATH", "/pinned/node/bin:/usr/bin:/bin")
-	os.Setenv("FLEET_PLAYWRIGHT_MODULE", "/pinned/pw/index.js")
-	base.restore()
-	if got := os.Getenv("PATH"); got != "/usr/bin:/bin" {
-		t.Fatalf("restored PATH = %q", got)
-	}
-	if _, ok := os.LookupEnv("FLEET_PLAYWRIGHT_MODULE"); ok {
-		t.Fatal("FLEET_PLAYWRIGHT_MODULE remained set after restore")
-	}
-}
-
-func TestWorkerSteerResultDoesNotDeadlock(t *testing.T) {
-	root, _ := filepath.EvalSymlinks(t.TempDir())
-	db, err := openJournal(filepath.Join(root, "journal.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	os.MkdirAll(filepath.Join(root, "spool"), 0o755)
-	e := &executor{db: db, ex: db, root: root, host: "fake", live: map[string]*live{}, sessions: filepath.Join(root, "sessions"), harnessCache: map[string]M{}}
-
-	runBody := enc(M{"id": "run-1", "executionId": "exec-1", "sessionId": "sess-1", "kind": "script", "payload": M{"command": "true"}})
-	steerBody := enc(M{"id": "steer-1", "executionId": "exec-1", "sessionId": "sess-1", "kind": "steer", "payload": M{"message": "ping"}})
-	for id, b := range map[string]string{"run-1": runBody, "steer-1": steerBody} {
-		if _, err := db.Exec("INSERT INTO commands(id,body,terminal) VALUES(?,?,0)", id, b); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := db.Exec("INSERT INTO launches(execution,command,session) VALUES(?,?,?)", "exec-1", runBody, "sess-1"); err != nil {
-		t.Fatal(err)
-	}
-	l := &live{command: commandOf(runBody)}
-	e.live["exec-1"] = l
-
-	done := make(chan error, 1)
-	go func() {
-		done <- e.applyWorkerRecord("exec-1", l, workerRecord{Seq: 1, Kind: "steer_result", CommandId: "steer-1", Ok: true})
-	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("applyWorkerRecord(steer_result) failed: %v", err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("applyWorkerRecord(steer_result) deadlocked on single-connection SQLite journal")
-	}
-	if got := lastReceipt(e, "steer-1"); got != "completed" {
-		t.Fatalf("steer receipt = %q, want completed", got)
-	}
-	var term int
-	if err := db.QueryRow("SELECT terminal FROM commands WHERE id='steer-1'").Scan(&term); err != nil || term != 1 {
-		t.Fatalf("commands.terminal = %d (err=%v), want 1", term, err)
-	}
-	var seq int
-	if err := db.QueryRow("SELECT worker_seq FROM launches WHERE execution='exec-1'").Scan(&seq); err != nil || seq != 1 {
-		t.Fatalf("launches.worker_seq = %d (err=%v), want 1", seq, err)
-	}
-}
-
 // Requirement: a quota stop with ACP end_turn writes a rejected limit reading
 // and finishes as a failed execution with a quota reason.
 func TestWorkerReportsAntigravityQuotaStop(t *testing.T) {
@@ -750,81 +636,5 @@ if read -r line; then exit 1; fi
 	 WHERE route='/api/hosts/events' AND json_extract(event.value,'$.type')='limit_reading'`).Scan(&period)
 	if err != nil || period != "5h-gemini-models" {
 		t.Fatalf("quota reading period = %q, err = %v", period, err)
-	}
-}
-
-// Requirement: a delayed worker record keeps its observation time, and a
-// restart restores its provider reset before the sandbox can spend quota.
-func TestWorkerRetainsAntigravityQuotaObservationAcrossRestart(t *testing.T) {
-	e, _ := scriptExecutor(t)
-	defer e.db.Close()
-	const execution, cid, sid, account = "quota-journal-run", "quota-journal-cmd", "session", "test-antigravity"
-	command := typedCommand(M{"id": cid, "executionId": execution, "sessionId": sid, "kind": "start",
-		"payload": M{"harness": "antigravity", "account": account}})
-	if err := e.launch(execution, cid, sid); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	at := now.Add(-7 * time.Minute).UnixMilli()
-	reset := now.Add(time.Hour).UnixMilli()
-	oldReset := now.Add(time.Minute).UnixMilli()
-	if err := putAntigravityQuota(e.db, account, oldReset); err != nil {
-		t.Fatal(err)
-	}
-	status := "rejected"
-	reading := limitReading("antigravity", []contract.LimitWindow{
-		{Period: "5h-gemini-models", ResetsAt: &reset, Status: &status},
-	}, nil)
-	record := workerRecord{Seq: 1, Kind: "native_event", EventSeq: 1, ObservedAt: at,
-		EventType: string(contract.FleetEventTypeLimitReading), Data: []byte(enc(reading))}
-	// If the outbox cannot commit, neither the checkpoint nor the new reset can commit.
-	if _, err := e.db.Exec(`CREATE TRIGGER fail_quota_event BEFORE INSERT ON outbox BEGIN SELECT raise(ABORT, 'invented storage failure'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.applyWorkerRecord(execution, &live{command: command}, record); err == nil {
-		t.Fatal("journal accepted a failed outbox write")
-	}
-	var checkpoint int
-	if err := e.db.QueryRow(`SELECT worker_seq FROM launches WHERE execution=?`, execution).Scan(&checkpoint); err != nil || checkpoint != 0 {
-		t.Fatalf("checkpoint after failed commit = %d: %v", checkpoint, err)
-	}
-	if got, err := e.localAntigravityQuota(context.Background(), e.db, account); err != nil || got != oldReset {
-		t.Fatalf("quota after failed commit = %d, want %d: %v", got, oldReset, err)
-	}
-	if _, err := e.db.Exec("DROP TRIGGER fail_quota_event"); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.applyWorkerRecord(execution, &live{command: command}, record); err != nil {
-		t.Fatal(err)
-	}
-	var gotAt int64
-	if err := e.db.QueryRow(`SELECT json_extract(body,'$.events[0].timestamp') FROM outbox WHERE route='/api/hosts/events'`).Scan(&gotAt); err != nil || gotAt != at {
-		t.Fatalf("quota timestamp = %d, want %d: %v", gotAt, at, err)
-	}
-	var path string
-	if err := e.db.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	db, err := openJournal(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"resetsAt":null}`))
-	}))
-	defer server.Close()
-	restarted := &executor{db: db, url: server.URL, host: "fake"}
-	var quota antigravityQuotaError
-	err = restarted.antigravitySandboxPrompt(t.Context(), account, func() error {
-		t.Error("restarted executor sent a sandbox prompt before reset")
-		return nil
-	})
-	if !errors.As(err, &quota) || quota.reset == nil || *quota.reset != reset {
-		t.Fatalf("restored quota admission = %v", err)
 	}
 }

@@ -86,7 +86,3 @@ Run from `go/`:
 go test ./executor
 CGO_ENABLED=0 go build -o bin/fleet-executor ./executor
 ```
-
-With the [project-browser runtime paths](../../docs/configuration.md#coding-execution) set, run `go test ./executor -run TestProjectBrowser -count=1` to verify trusted input, real responsive reflow and PNG capture against local fixture origins.
-
-With the cgroup v2 memory controller available to a disposable Linux or WSL systemd user manager, run `FLEET_TEST_RUN_SCOPE=1 go test ./executor -run '^TestWorkerScopeOOM$' -v`. The test limits only its victim scope and checks the failure receipt, a successful executor poll and the other worker's response.

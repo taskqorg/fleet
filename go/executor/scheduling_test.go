@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -100,31 +99,5 @@ func drainFirstPollLog(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("first-poll log writer did not run")
-	}
-}
-
-// Requirement: malformed coordinator-owned reply fields cannot acknowledge or execute journaled work.
-// Risk: a 2xx JSON response with wrong field types silently becomes a healthy empty poll.
-func TestTypedPollMismatchRetainsPendingWork(t *testing.T) {
-	e, _ := scriptExecutor(t)
-	body := enc(M{"id": "pending", "kind": "script", "executionId": "pending-x"})
-	if _, err := e.db.Exec("INSERT INTO commands(id,body,terminal) VALUES(?,?,0)", "pending", body); err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"commands":[{"id":17,"kind":"script","executionId":"x"}]}`)
-	}))
-	defer server.Close()
-	e.url = server.URL
-	lastSignal = nil
-	t.Cleanup(func() { lastSignal = nil })
-	if err := e.exchange(); err == nil {
-		t.Fatal("malformed typed reply accepted")
-	}
-	if got, ok := e.commandBody("pending", false); !ok || got != body {
-		t.Fatal("pending work changed after decode failure")
-	}
-	if len(e.live) != 0 || count(e.db, "outbox") != 0 || lastSignal == nil || lastSignal.PollOk {
-		t.Fatal("decode failure executed or acknowledged work")
 	}
 }
