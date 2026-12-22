@@ -1055,6 +1055,7 @@ type dispatchExecution struct {
 	HandoffID             string               `json:"handoffId,omitempty"`
 	ReviewReplan          bool                 `json:"reviewReplan,omitempty"`
 	FreshReviewContext    bool                 `json:"freshReviewContext,omitempty"`
+	YieldsToOwnerInput    bool                 `json:"yieldsToOwnerInput,omitempty"`
 	NativeResumeOf        string               `json:"nativeResumeOf,omitempty"`
 	BotContext            *botExecutionContext `json:"botContext,omitempty"`
 	rest                  recordRest
@@ -2277,31 +2278,52 @@ func botExecutionAutomation(q *Request, botID, executionID string, createdAt int
 	return err
 }
 
-// supersedePreparingWake releases an unclaimed generated turn so older owner input can start in the conversation.
+// supersedePreparingWake takes back an unclaimed generated turn so owner input can start in the conversation first.
+// The turn's message returns to the queue at its own place, behind the owner input (QueuedActiveMessages), and the
+// promotion pass starts it again. Only a turn that yields (yieldsToOwnerInput) is taken back. A turn whose recovery or
+// delivery check record owns the next admission is not queued again: that record decides from the task's new state.
 func supersedePreparingWake(q *Request, e *dispatchExecution) (bool, error) {
-	if e.SessionID == "" || e.AutomationSource == "" && e.LaunchTriggerID == "" {
+	if e.SessionID == "" || !e.YieldsToOwnerInput {
 		return false, nil
 	}
 	row, err := q.db().BotTurnMessage(q.ctx(), &e.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil || deref(row.Message.Source) == "wake" && strings.HasPrefix(deref(row.Message.RequestID), "reply:") {
+	if err != nil {
 		return false, err
 	}
 	session, err := sessionByID(q, e.SessionID)
 	if err != nil {
 		return false, err
 	}
-	pending, err := pendingConversationOwnerInput(q, session)
+	pending, err := pendingConversationOwnerInput(q, session, false)
 	if err != nil || !pending {
 		return false, err
 	}
-	_, err = requestExecutionStopWithPolicy(q, e.ID, false, "superseded")
-	if err == nil {
-		wakeDispatchAfter(q)
+	m, err := messageOf(row.Message)
+	if err != nil {
+		return false, err
 	}
-	return true, err
+	// No row: an ordinary turn. An operator's explicit retry carries a reason that no later admission repeats.
+	record, err := q.db().TaskAutomaticStartAllowed(q.ctx(), e.ID)
+	recorded := err == nil && !record.ExplicitRetry
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if _, err := requestExecutionStopWithPolicy(q, e.ID, false, "superseded"); err != nil {
+		return true, err
+	}
+	if !recorded {
+		if err := queuedMessagePut(q, &agentQueued{ID: newID(), SessionID: m.SessionID, ProjectID: m.ProjectID, TaskID: session.TaskID,
+			RequestID: m.RequestID, Text: m.Text, State: "queued", CreatedAt: e.CreatedAt, SentBy: m.SentBy, Source: m.Source,
+			TriggerID: m.TriggerID, BotWake: m.BotWake, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest,
+			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Error: "earlier owner input"}); err != nil {
+			return true, err
+		}
+	}
+	wakeDispatchAfter(q)
+	return true, nil
 }
 
 // dispatchBotTurn fences work already admitted before Pause and preserves it without occupying the conversation.
