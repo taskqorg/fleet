@@ -859,11 +859,12 @@ func strPtr(v any) *string {
 }
 
 // rawMap and rawList: Fleet-built JSON values as the contract's open fields. nil and empty stay absent (omitempty);
-// a profile (agentConfig) is never empty, and the executor reads an absent list as empty.
+// a profile (agentConfig) is never empty, and the executor reads an absent list as empty. A []byte is JSON text (a
+// jsonb column), not a value to encode: encoding it gives a base64 string, which reads as an empty record.
 func rawMap(v any) map[string]json.RawMessage {
 	var m map[string]json.RawMessage
 	if v != nil {
-		json.Unmarshal(jsonBytes(v), &m)
+		json.Unmarshal(jsonTextOf(v), &m)
 	}
 	return m
 }
@@ -871,9 +872,17 @@ func rawMap(v any) map[string]json.RawMessage {
 func rawList(v any) []json.RawMessage {
 	var l []json.RawMessage
 	if v != nil {
-		json.Unmarshal(jsonBytes(v), &l)
+		json.Unmarshal(jsonTextOf(v), &l)
 	}
 	return l
+}
+
+// jsonTextOf: the JSON text of v; a []byte already is one.
+func jsonTextOf(v any) []byte {
+	if b, ok := v.([]byte); ok {
+		return b
+	}
+	return jsonBytes(v)
 }
 
 func antigravityNeedsSandboxWrite(agentConfig json.RawMessage) bool {
