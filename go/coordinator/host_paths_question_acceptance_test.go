@@ -21,6 +21,9 @@ func TestGrantedQuestionPathPlacementOnWindowsAndPDS18(t *testing.T) {
 			h := e.ownerHeaders()
 			asDirector := e.ownerHeaders()
 			asDirector["X-Fleet-Person"] = director
+			if host.id != "windows" { // the fixture project configures a checkout on windows only
+				addTestCheckout(t, e, project, host.id, "/home/fleet-agent/desiign")
+			}
 			token := e.registerHost(t, host.id)
 			lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
 				VALUES ('fleet-secondary','fleet-secondary','codex',$1,'all',$2)`, testOwnerEmail,
@@ -32,7 +35,7 @@ func TestGrantedQuestionPathPlacementOnWindowsAndPDS18(t *testing.T) {
 			code, body := e.callJSON(t, "POST", contract.RoutePoll.Path+"?wait=1ms", contract.PollRequest{
 				HostId: host.id, Platform: host.platform, Load: testPlacementLoad(), ProjectRoots: []string{project},
 				HostPaths:    []string{"/", "/home/fleet-agent"},
-				Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+				Capabilities: []string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityCheckoutOriginV1), "codex"},
 			}, map[string]string{"Authorization": "Bearer " + token})
 			if code != 200 {
 				t.Fatalf("fixture host poll: %d %v", code, body)

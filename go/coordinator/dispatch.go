@@ -1222,14 +1222,22 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	startRepo, siteTargetID, sessionRole := x.reviewRepoPin, "", ""
 	scopedReviewCheckout := startRepo != ""
 	writerRequiresOrigin := jsonGiven(x.rest[taskWriterRepositoryField])
+	var pinErr error
 	x.nativeFork = e.ForkOfNativeSessionID != ""
 	needsBrowser := false
 	if e.SessionID != "" {
 		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
-			startRepo, siteTargetID, sessionRole = liveSess.StartRepo, firstString(e.SiteTargetID, liveSess.SiteTargetID), deref(liveSess.Role)
+			siteTargetID, sessionRole = firstString(e.SiteTargetID, liveSess.SiteTargetID), deref(liveSess.Role)
+			// An unresolvable task repository is a placement refusal on every host (and a 409 in startCommand).
+			design := fleetDesigner(deref(projectID), prof.ID)
+			startRepo, pinErr = dispatchRepoPin(q, liveSess, design)
+			if var409 := (*HTTPError)(nil); pinErr != nil && !(errors.As(pinErr, &var409) && var409.Code == 409) {
+				return nil, pinErr // a failed read is the run's error, not a host refusal
+			}
 			scopedReviewCheckout = startRepo != "" && liveSess.ReviewHead != "" && liveSess.ReviewRecovery == nil
+			// A bound writer, or one startCommand binds now, starts only where the executor verifies its origin.
+			writerRequiresOrigin = writerRequiresOrigin || writerVerifiesOrigin(q, deref(projectID), liveSess, design)
 			x.nativeFork = x.nativeFork || liveSess.ForkNativeSessionID != ""
-			writerRequiresOrigin = writerRequiresOrigin || jsonGiven(liveSess.rest[taskWriterRepositoryField])
 			// An older continuation can carry its home in Host as well as Last.
 			// The session's explicit host and step or trial overrides remain pins.
 			if !x.nativeFork && e.TaskID != nil && e.PipelineRunID == nil && e.ExperimentID == nil &&
@@ -1255,27 +1263,17 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 		}
 	}
+	primaryRepoID := ""
+	if len(settings.Repos) > 0 {
+		primaryRepoID = settings.Repos[0].ID
+	}
 	if startRepo != "" {
 		// Pin placement to the closed change's exact repository and compatible environments so host checkout,
 		// git connection, and forge checks all evaluate the same repository.
-		for _, r := range settings.Repos {
-			if ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host); ok {
-				full := ref.Provider + ":" + ref.Host + "/" + ref.Slug
-				if strings.EqualFold(full, startRepo) || (!strings.Contains(startRepo, ":") && strings.EqualFold(ref.Slug, startRepo)) {
-					unlabelled := !scopedReviewCheckout || len(settings.Repos) == 1
-					settings.Repos = []projectRepo{r}
-					filtered := settings.Environments[:0:0]
-					for _, en := range settings.Environments {
-						if en.Repo == nil && unlabelled || en.Repo != nil && *en.Repo == r.ID {
-							filtered = append(filtered, en)
-						}
-					}
-					settings.Environments = filtered
-					break
-				}
-			}
-		}
+		pinRepoSettings(&settings, startRepo, !scopedReviewCheckout || len(settings.Repos) == 1)
 	}
+	// A start that verifies its checkout origin compares it with exactly one repository (restrictRepoCheckout).
+	originRepoMissing := (x.VerifyCheckoutOrigin || writerRequiresOrigin) && len(settings.Repos) != 1
 	only, err := k.projectOnly(q, deref(projectID))
 	if err != nil {
 		return nil, err
@@ -1286,7 +1284,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		requirements = nil
 	}
 	worker := workerStart(sessionRole, prof.ID, queuedSettings)
-	needsCheckout := len(settings.Repos) != 0 && (x.Reviewer != "" || startRepo != "" || worker)
+	// A start that verifies its checkout origin needs a configured checkout of its repository on the host, the one
+	// startCommand restricts the payload to (restrictTaskCheckout): placement never picks a host start then refuses.
+	needsCheckout := len(settings.Repos) != 0 && (x.Reviewer != "" || startRepo != "" || worker || x.VerifyCheckoutOrigin || writerRequiresOrigin)
 	devEnvironment := recOf(recOf(snapSettings)["execution"])["environment"]
 	needsEnvironment := needsCheckout || requirements != nil && (requirements.Forge && publishes(e) || jsonIsObject(devEnvironment))
 	var projectReadinessWaits map[string]bool
@@ -1619,7 +1619,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			// executor honours them (contract.MissingCapability, the same gate the poll applies).
 			if mc, missing := contract.MissingCapability(k.caps[id], contract.StartNeeds{ReadOnly: deref(x.Access) == "read", Branchless: design || x.Branch != nil && !*x.Branch && projectID != nil,
 				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0, ReviewBundle: dp.ReviewBundle,
-				VerifyCheckoutOrigin: x.VerifyCheckoutOrigin}); missing {
+				VerifyCheckoutOrigin: x.VerifyCheckoutOrigin || writerRequiresOrigin}); missing {
 				switch mc {
 				case contract.CapabilityStartAccessV1:
 					skip(RefusalHostStartAccess, id+" executor lacks start-access-v1 for a read-only or branchless start; update required", "host:"+id+":start-access")
@@ -1630,8 +1630,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				continue
 			}
-			if x.VerifyCheckoutOrigin || writerRequiresOrigin {
-				skip(RefusalPlacementCoordinatorVersion, checkoutOriginPlacementWait, "placement:checkout-origin-inactive")
+			if pinErr != nil {
+				skip(RefusalHostReviewCheckout, pinErr.Error(), "placement:task-repository")
+				continue
+			}
+			if originRepoMissing {
+				skip(RefusalHostReviewCheckout, checkoutOriginRepositoryWait, "placement:checkout-origin-repository")
 				continue
 			}
 			holder := deref(hv.Holder)
@@ -1686,6 +1690,9 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 						(len(settings.Repos) == 0 || settings.Repos[0].ID != *co.Repo)) {
 						continue
 					}
+					if startRepo != "" && len(settings.Repos) > 0 && !checkoutServesRepo(co.Repo, settings.Repos[0].ID, primaryRepoID) {
+						continue
+					}
 					if startRepo != "" && co.Repo != nil && len(settings.Repos) > 0 && settings.Repos[0].ID == *co.Repo {
 						checkout = co.CheckoutPath
 						break
@@ -1696,6 +1703,21 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				if checkout == "" {
 					checkout = fallbackCheckout
+				}
+			}
+			if (startRepo != "" || x.VerifyCheckoutOrigin || writerRequiresOrigin) && deref(x.WorkingDirectory) != "" &&
+				len(settings.Repos) > 0 && !design {
+				// An explicit working directory must be a checkout of the task's repository on this host, the same
+				// rule startCommand applies to every start that verifies its origin (restrictTaskCheckout).
+				inRepo := false
+				for _, co := range cos {
+					if co.HostID == id && explicitDirServesRepo(checkout, co.CheckoutPath, co.Repo, settings.Repos[0].ID, primaryRepoID) {
+						inRepo = true
+					}
+				}
+				if !inRepo {
+					skip(RefusalHostReviewCheckout, "The working directory is not a checkout of the task's repository on "+id, "host:"+id+":review-checkout")
+					continue
 				}
 			}
 			if needsCheckout && checkout == "" {
@@ -3273,8 +3295,10 @@ func accountMoved(nativeAccount string, binding *resolvedAccount) bool {
 }
 
 // startCommand: the start command of a claimed execution, from the session as it is now and the chosen binding.
-// A coordinator rolled back before activation must not reconstruct an unmarked start for a marked execution.
+// A marked execution (verifyCheckoutOrigin) or a bound task writer (taskWriterRepo) starts with the flag and its one
+// repository; the compatibility coordinator before this one holds such starts with checkoutOriginPlacementWait.
 const checkoutOriginPlacementWait = "Waiting for a coordinator that can prepare checkout origin verification"
+const checkoutOriginRepositoryWait = "Checkout origin verification needs exactly one repository of the project"
 
 // taskWorkerOperationNames: the Fleet operations a task run without the profile's full set gets. A Fleet reader-watch
 // task also reads its linked problems and their delivery, under the run's own grants and RLS (T-FLT-1202).
@@ -3293,15 +3317,9 @@ func checkoutOriginMarked(e *dispatchExecution) bool {
 
 func (a *App) startCommand(q *Request, e *dispatchExecution, host string, binding *resolvedAccount) (dispatchStartCommand, error) {
 	var none dispatchStartCommand
-	if checkoutOriginMarked(e) {
-		return none, fail(409, checkoutOriginPlacementWait)
-	}
 	liveSession, err := dispatchSessionByID(q, e.SessionID)
 	if err != nil {
 		return none, err
-	}
-	if jsonGiven(liveSession.rest[taskWriterRepositoryField]) {
-		return none, fail(409, checkoutOriginPlacementWait)
 	}
 	task := firstString(e.DeliveryID, liveSession.DeliveryID, liveSession.TaskID)
 	var d dispatchSpec
@@ -3440,6 +3458,32 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		} else if e.ReviewReplan || !publishes(e) {
 			withoutForge(p.Project)
 		}
+		pin, err := dispatchRepoPin(q, liveSession, design)
+		if err != nil {
+			return none, err
+		}
+		writer := taskWriterSession(liveSession, design)
+		if pin != "" && liveSession.StartRepo == "" && writer {
+			// A writer conversation opened before its binding (or by another path than session_start) freezes the
+			// task's repository now: a later change of the task's repository applies to its next conversation.
+			s, err := sessionByID(q, liveSession.ID)
+			if err != nil {
+				return none, err
+			}
+			if err := bindTaskWriter(q, &s); err != nil {
+				return none, err
+			}
+			if err := sessionPut(q, &s); err != nil {
+				return none, err
+			}
+			liveSession.StartRepo, pin = s.StartRepo, s.StartRepo // the later session writes of this start carry it
+			if liveSession.rest == nil {
+				liveSession.rest = recordRest{}
+			}
+			liveSession.rest[taskWriterRepositoryField] = s.rest[taskWriterRepositoryField]
+		}
+		// Every writer start of a project with repositories verifies the checkout origin, bound or not.
+		verify := d.VerifyCheckoutOrigin || jsonGiven(d.rest[taskWriterRepositoryField]) || writerVerifiesOrigin(q, pid, liveSession, design)
 		if liveSession.ReviewHead != "" {
 			if liveSession.StartRepo != "" && liveSession.ReviewRecovery == nil {
 				if err := restrictReviewCheckout(q, pid, host, p, liveSession.StartRepo); err != nil {
@@ -3450,10 +3494,29 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			if liveSession.ReviewRecovery != nil {
 				p.ReviewBundle = &liveSession.ReviewRecovery.Bundle
 			}
-		} else if liveSession.StartBaseBranch != "" || liveSession.StartRepo != "" {
-			if err := startFreshCheckoutAt(q, pid, p, liveSession.StartBaseBranch, liveSession.StartRepo); err != nil {
+		} else if liveSession.StartBaseBranch != "" || pin != "" {
+			if err := startFreshCheckoutAt(q, pid, p, liveSession.StartBaseBranch, pin); err != nil {
 				return none, err
 			}
+		}
+		if verify && liveSession.ReviewHead == "" {
+			// The executor compares the checkout's and the worktree's origin with this one repository before it
+			// fetches, reuses a worktree or starts the harness (execution-and-dispatch.md readiness and placement).
+			if pin == "" {
+				// A marked start of a single-repository project verifies that one repository.
+				if repos := projectRepoSpecs(q, pid); len(repos) == 1 {
+					if ref, ok := contract.ParseRepoRemote(repos[0].Remote, repos[0].Forge, repos[0].Host); ok {
+						pin = ref.Provider + ":" + ref.Host + "/" + ref.Slug
+					}
+				}
+				if pin == "" {
+					return none, fail(409, checkoutOriginRepositoryWait)
+				}
+			}
+			if err := restrictTaskCheckout(q, pid, host, p, pin); err != nil {
+				return none, err
+			}
+			p.VerifyCheckoutOrigin = ptr(true)
 		}
 	}
 	var snapSettings json.RawMessage
@@ -4115,4 +4178,26 @@ func missingProjectEnvironmentCause(host string) string { return "host:" + host 
 
 func hostLacksEnvironment(environments []projectEnvironment, host string) bool {
 	return !slices.ContainsFunc(environments, func(env projectEnvironment) bool { return env.HostID == host })
+}
+
+// checkoutServesRepo: whether an environment labelled coRepo is a checkout of the pinned repository. An unlabelled
+// environment stands for the project's primary repository only.
+func checkoutServesRepo(coRepo *string, pinnedID, primaryID string) bool {
+	if coRepo == nil {
+		return pinnedID == primaryID
+	}
+	return *coRepo == pinnedID
+}
+
+// sameCheckoutPath: placement and start compare checkout paths by this one rule, so a trailing slash never makes
+// them disagree.
+func sameCheckoutPath(a, b string) bool {
+	return strings.TrimSuffix(a, "/") == strings.TrimSuffix(b, "/")
+}
+
+// explicitDirServesRepo: an explicit working directory of a task-pinned start is the pinned repository's checkout
+// itself. A path beneath it can be another repository (a nested checkout or a link), so only the exact path counts.
+func explicitDirServesRepo(dir, checkoutPath string, coRepo *string, pinnedID, primaryID string) bool {
+	return checkoutPath != "" && sameCheckoutPath(dir, checkoutPath) &&
+		checkoutServesRepo(coRepo, pinnedID, primaryID)
 }

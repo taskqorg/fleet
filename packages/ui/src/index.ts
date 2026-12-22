@@ -30,3 +30,4 @@ export * from './controls/task-outcome.tsx';
 export * from './controls/paused-run-stop.tsx';
 
 export * from './controls/balance-amounts.tsx';
+export * from './patterns/task-repository.tsx';

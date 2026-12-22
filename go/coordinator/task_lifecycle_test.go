@@ -6835,7 +6835,14 @@ func placedPrompt(t *testing.T, e *testCoordEnv, runID string) string {
 		if err != nil {
 			return err
 		}
-		command, err = e.app.startCommand(q, &placed, "placement-host", nil)
+		// A writer start verifies its checkout origin against a checkout on its host: place it on the project's first
+		// environment host when the project has one, as placement would.
+		host := "placement-host"
+		var settings runSettings
+		if jsonRoundTrip(projectSettingsOf(q, deref(placed.projectID())), &settings); len(settings.Environments) > 0 {
+			host = settings.Environments[0].HostID
+		}
+		command, err = e.app.startCommand(q, &placed, host, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("placement: %v", err)

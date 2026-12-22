@@ -1782,12 +1782,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	s.StartBaseBranch, s.StartRepo = startBase, firstString(reviewRepo, startRepo)
 	if s.StartRepo == "" && taskID != "" && pid != "" && access == "write" &&
 		!design && !reviewSession && !machineReview && role != "reviewer" {
-		pinned, err := q.db().TaskHasStoredRepositoryPin(q.ctx(), db.TaskHasStoredRepositoryPinParams{TaskID: taskID, ProjectID: pid})
-		if err != nil {
+		// A writer freezes the task's repository for the whole conversation (taskWriterBinding).
+		if err := bindTaskWriter(q, &s); err != nil {
 			return none, err
-		}
-		if pinned {
-			return none, fail(409, checkoutOriginPlacementWait)
 		}
 	}
 	if roleMapped != "" && agentView[agentProfile](profile).ID == roleMapped {
