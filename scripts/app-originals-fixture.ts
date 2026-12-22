@@ -261,14 +261,16 @@ const liveIndices: Ops['analytics_live_indices']['reply'] = {
   flow: hours.map(({ i, from }) => {
     const eligible = 7 + i % 3, moving = 4 + (i * 5) % 4;
     return { from, eligible, moving, inferredOpen: 0, reasons: [{ reason: 'awaiting_acceptance', tasks: 1 }, { reason: 'pending_wake', tasks: eligible - moving - 1 }].filter(row => row.tasks > 0), excluded: {},
-      share: moving / eligible };
+      share: moving / eligible, closedTasks: i % 4 === 0 ? 1 : 0 };
   }),
   lead: hours.map(({ i, from }) => {
     const queuedMs = (6 + i % 5) * minute, agentMs = (70 + (i * 13) % 40) * minute, humanMs = (15 + (i * 7) % 25) * minute, deliveryMs = (18 + i % 7) * minute;
     const p50Ms = queuedMs + agentMs + humanMs + deliveryMs;
-    return { from, lead: { queuedMs, agentMs, humanMs, deliveryMs, milestone: 'on_site', p50Ms, p90Ms: p50Ms * 2 }, sampleCount: 6, firstPass: 0.75, milestones };
+    const lead = { queuedMs, agentMs, humanMs, deliveryMs, milestone: 'on_site' as const, p50Ms, p90Ms: p50Ms * 2 };
+    const cycle = { ...lead, humanMs: 0, p50Ms: p50Ms - humanMs, p90Ms: (p50Ms - humanMs) * 2 };
+    return { from, lead, cycle, sampleCount: 6, firstPass: 0.75, milestones, releasesOnly: { lead, cycle, sampleCount: 4, firstPass: 0.75 } };
   }),
-  leadMilestones: milestones, recentAgentWorkMs: 5.5 * hour, recentAgentWorkAt: clock,
+  leadMilestones: { onSite: 24 * milestones.onSite, merged: 24 * milestones.merged, done: 24 * milestones.done }, recentAgentWorkMs: 5.5 * hour, recentAgentWorkAt: clock,
   waste: hours.map(({ i, from }) => ({ from, deliveredUsd: 1.2 + (i * 3 % 5) / 5, inProgressUsd: 0.6 + (i * 2 % 4) / 5, failedUsd: i % 6 === 3 ? 0.7 : 0.1,
     unattributedUsd: null, incompleteRuns: 0, releases: i % 5 === 2 ? 1 : 0, releaseCoverageReason: '' })),
 };

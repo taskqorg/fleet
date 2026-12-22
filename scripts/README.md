@@ -43,14 +43,14 @@ git archive HEAD contracts scripts deploy/design-verifier packages/ui/scripts | 
   "$node" scripts/parity-policy.mjs "$p" > new.json
   "$node" scripts/parity-policy.mjs --check new.json
   b="$p.bak-$(date -u +%Y%m%dT%H%M%SZ)"
-  sudo cp -p "$p" "$b"
+  sudo cp -p "$p" "$b"; echo "backup $b"
   sudo install -o root -g root -m 0644 new.json "$p.new"
   sudo mv "$p.new" "$p"
   "$node" scripts/parity-policy.mjs --check "$p"
   sha256sum "$b" "$p"'
 ```
 
-Check: every case reads `current` and both hashes are printed. Then run one parity pass through the service as in [the verifier README](../deploy/design-verifier/README.md#render-and-check-the-live-qualification) and confirm that its receipt carries the new policy hash. Rollback: `sudo cp -p <backup> /etc/fleet-design-verifier/parity-v2.json.new && sudo mv /etc/fleet-design-verifier/parity-v2.json.new /etc/fleet-design-verifier/parity-v2.json`.
+Check: every case reads `current` and both hashes are printed. Then run two consecutive parity passes through the service as in [the verifier README](../deploy/design-verifier/README.md#render-and-check-the-live-qualification) and confirm that both receipts carry the new policy hash and equal `actualSha256` values for each frame. An original selected with earlier fixture data must be captured again, because the page now shows other content. Rollback: `sudo cp -p <backup> /etc/fleet-design-verifier/parity-v2.json.new && sudo mv /etc/fleet-design-verifier/parity-v2.json.new /etc/fleet-design-verifier/parity-v2.json`.
 
 ## Inbox baseline
 
