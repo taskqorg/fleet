@@ -5,7 +5,7 @@ import { fontInventory } from '../../deploy/design-verifier/worker/fonts.mjs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { checkFonts, hostBwrapArgs, hostPaths, HostPinMismatch, pinnedNodeDir, validateFontPins, verifyHost } from '../../deploy/design-verifier/host-backend.mjs';
+import { checkFonts, hostBwrapArgs, hostPaths, HostPinMismatch, pinnedNodeDir, trustedBwrap, validateFontPins, verifyHost } from '../../deploy/design-verifier/host-backend.mjs';
 import { RendererUnavailable } from '../../deploy/design-verifier/provider.mjs';
 
 const chromiumSha = 'a'.repeat(64), playwrightSha = 'b'.repeat(128), lock = 'c'.repeat(64), nodeSha = '9'.repeat(64);
@@ -174,6 +174,70 @@ test('the unit runs as fleet-render on the host backend and nothing disables the
   assert.doesNotMatch(unit, /DynamicUser=yes/);
   for (const file of ['worker/render.mjs', 'host-backend.mjs']) assert.doesNotMatch(readFileSync('deploy/design-verifier/' + file, 'utf8'), /['"]--no-sandbox['"]/);
   assert.match(readFileSync('deploy/design-verifier/worker/render.mjs', 'utf8'), /chromiumSandbox: true/);
+});
+
+// The verifier's own bwrap (tight.md D4, owner option A 2026-12-22): pinned, root-owned, never /usr/bin/bwrap.
+const fakeStat = (over = {}) => path => {
+  const entry = { uid: 0, mode: path === hostPaths.bwrap ? 0o100755 : 0o40755, file: path === hostPaths.bwrap, ...over[path] };
+  if (entry.absent) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  return { uid: entry.uid, mode: entry.mode, isFile: () => entry.file };
+};
+test('the host backend runs only its pinned bwrap copy and checks it is root-owned and read-only', () => {
+  assert.equal(hostPaths.bwrap, '/opt/fleet-design-host/bin/bwrap');
+  assert.equal(trustedBwrap(hostPaths.bwrap, { stat: fakeStat(), real: path => path }), hostPaths.bwrap);
+  const refused = [
+    [{ [hostPaths.bwrap]: { absent: true } }, undefined, /is absent/],
+    [{ [hostPaths.bwrap]: { file: false } }, undefined, /not a regular file/],
+    [{}, () => '/usr/bin/bwrap', /through a symlink/],
+    [{ [hostPaths.bwrap]: { uid: 999 } }, undefined, /not root-owned and read-only/],
+    [{ [hostPaths.bwrap]: { mode: 0o100775 } }, undefined, /not root-owned and read-only/],
+    [{ [hostPaths.bwrap]: { mode: 0o100757 } }, undefined, /not root-owned and read-only/],
+    [{ [hostPaths.bwrap]: { mode: 0o100644 } }, undefined, /not executable/],
+    [{ '/opt/fleet-design-host/bin': { uid: 999 } }, undefined, /writable parent \/opt\/fleet-design-host\/bin/],
+    [{ '/opt': { mode: 0o41777 } }, undefined, /writable parent \/opt;/],
+  ];
+  for (const [over, real, message] of refused) {
+    assert.throws(() => trustedBwrap(hostPaths.bwrap, { stat: fakeStat(over), real: real ?? (path => path) }),
+      error => error instanceof HostPinMismatch && error instanceof RendererUnavailable && message.test(error.message), String(message));
+  }
+  const backend = readFileSync('deploy/design-verifier/host-backend.mjs', 'utf8');
+  assert.doesNotMatch(backend, /['"]\/usr\/bin\/bwrap['"]/);
+  assert.match(backend, /execFile\)\(trustedBwrap\(\), args/);
+  const parity = readFileSync('deploy/design-verifier/parity.mjs', 'utf8');
+  const hostRuntime = parity.slice(parity.indexOf('function hostRuntime('), parity.indexOf('export function designerRuntime('));
+  assert.match(hostRuntime, /const bwrap = trustedBwrap\(\);[\s\S]*spawn\(bwrap, params/);
+  assert.doesNotMatch(hostRuntime, /\/usr\/bin\/bwrap/);
+});
+
+test('the AppArmor profile attaches only to the pinned copy and gives the job only what Chromium needs', () => {
+  const profile = readFileSync('deploy/design-verifier/fleet-design-bwrap.apparmor', 'utf8');
+  const rules = profile.split('\n').filter(line => !/^\s*#/.test(line)).join('\n');
+  const headers = [...rules.matchAll(/^profile (\S+)(?: (\S+))? flags=\(([^)]*)\) \{$/gm)].map(m => m.slice(1));
+  assert.deepEqual(headers, [['fleet-design-bwrap', hostPaths.bwrap, 'attach_disconnected,mediate_deleted'],
+    ['fleet-design-sandbox', undefined, 'attach_disconnected,mediate_deleted']]);
+  assert.doesNotMatch(rules, /unconfined|\/usr\/bin\/bwrap|include if exists/);
+  const [outer, inner] = rules.split(/^profile fleet-design-sandbox /m);
+  // bwrap itself sets up namespaces; every process it starts is stacked with the sandbox profile (no-new-privs allows only a stack).
+  assert.match(outer, /^ {2}allow capability,$/m);
+  assert.match(outer, /^ {2}allow userns,$/m);
+  assert.deepEqual([...outer.matchAll(/^ {2}allow [a-z]*ix .*$/gm)].map(m => m[0]), ['  allow pix /** -> &fleet-design-bwrap//&fleet-design-sandbox,']);
+  // Inside: user namespaces plus sys_admin and sys_chroot (Chromium's namespace sandbox); no other capability, and it stays stacked.
+  assert.match(inner, /^ {2}allow userns,$/m);
+  assert.deepEqual([...inner.matchAll(/^ {2}(?:allow |deny |audit )*capability[^,]*,$/gm)].map(m => m[0].trim()),
+    ['allow capability sys_admin,', 'allow capability sys_chroot,', 'deny capability sys_ptrace,']);
+  assert.deepEqual([...inner.matchAll(/^ {2}allow [a-z]*ix .*$/gm)].map(m => m[0]), ['  allow pix /** -> &fleet-design-sandbox,']);
+});
+
+test('the installer copies bwrap root-owned 0755, loads the profile and never lifts the userns restriction', () => {
+  const script = readFileSync('deploy/design-verifier/install-host-renderer.sh', 'utf8');
+  assert.match(script, /install -m 0755 -o root -g root \/usr\/bin\/bwrap "\$base\/bin\/bwrap\.new"/);
+  assert.match(script, /apparmor_parser -Q -K "\$dv\/fleet-design-bwrap\.apparmor"/);
+  assert.match(script, /install -m 0644 -o root -g root "\$dv\/fleet-design-bwrap\.apparmor" "\$profile"/);
+  assert.match(script, /apparmor_parser -r "\$profile"/);
+  assert.match(script, /^profile=\/etc\/apparmor\.d\/fleet-design-bwrap$/m);
+  assert.doesNotMatch(script, /sysctl|apparmor_restrict_unprivileged_userns=0|unprivileged_userns_clone/);
+  // The copy and profile come before the toolchain step, whose early exit would otherwise skip them.
+  assert.ok(script.indexOf('# 4. Own bwrap') < script.indexOf('# 5. Toolchain') && script.indexOf('# 5. Toolchain') < script.indexOf('exit 0'));
 });
 
 // The Node running these tests stands in for the pinned one: its install directory is bound like the release's.

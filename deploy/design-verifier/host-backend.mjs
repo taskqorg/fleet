@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { RendererUnavailable } from './provider.mjs';
 export { fontInventory } from './worker/fonts.mjs';
@@ -12,6 +12,9 @@ export { fontInventory } from './worker/fonts.mjs';
 export const hostPaths = {
   tools: '/opt/fleet-agent/releases/tools',
   toolchain: '/opt/fleet-design-host',
+  // The verifier's own copy of /usr/bin/bwrap: the AppArmor profile fleet-design-bwrap attaches to this path only, so
+  // Chromium's sandbox works inside it while Ubuntu's user namespace restriction stays for every other process (tight.md D4).
+  bwrap: '/opt/fleet-design-host/bin/bwrap',
 };
 // Where the unchanged worker scripts expect the runtime inside the sandbox.
 const inside = '/opt/fleet-design-runtime';
@@ -62,10 +65,27 @@ export function hostBwrapArgs(job, { scripts, compareFile, chromiumDir, playwrig
   return [...params, ...sealed(), '--', inside + '/node/bin/node', '/trusted/' + job + '.mjs', ...args];
 }
 
+// The pinned bwrap, checked before every use: a regular file at its real path, owned by root and not writable by group or
+// others, with every parent directory root-owned and not writable by group or others. `stat` is lstat; tests pass their own.
+export function trustedBwrap(path = hostPaths.bwrap, { stat = lstatSync, real = realpathSync } = {}) {
+  const refuse = why => new HostPinMismatch(`the sandbox ${path} ${why}; run install-host-renderer.sh`);
+  let info;
+  try { info = stat(path); } catch { throw refuse('is absent'); }
+  if (!info.isFile()) throw refuse('is not a regular file');
+  if (real(path) !== path) throw refuse('is reached through a symlink');
+  for (let p = path; ; p = dirname(p)) {
+    const i = p === path ? info : stat(p);
+    if (i.uid !== 0 || (i.mode & 0o022) !== 0) throw refuse(p === path ? 'is not root-owned and read-only' : `has a writable parent ${p}`);
+    if (p === '/') break;
+  }
+  if ((info.mode & 0o111) === 0) throw refuse('is not executable');
+  return path;
+}
+
 // The inventory is computed inside the sandbox (worker/fonts.mjs), over the mounts Chromium gets.
 export async function sandboxFontInventory(scripts, nodeDir) {
   const args = hostBwrapArgs('fonts', { scripts, nodeDir, args: ['--print-font-inventory'] });
-  const { stdout } = await promisify(execFile)('/usr/bin/bwrap', args, { env: {}, timeout: 30_000 });
+  const { stdout } = await promisify(execFile)(trustedBwrap(), args, { env: {}, timeout: 30_000 });
   const inventory = stdout.trim();
   if (!hex(inventory, 64)) throw new HostPinMismatch('the sandbox font inventory is unreadable');
   return inventory;
