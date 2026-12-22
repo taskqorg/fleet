@@ -279,6 +279,8 @@ func TestPruneDumpsKeepsVerified(t *testing.T) {
 	}{
 		{[]string{provingMark, ".verified", ".verified", "", ""}, "1 3 5"},
 		{[]string{".verified", unprovedMark, unprovedMark}, "1 2 3"}, // .2 still waits for its check
+		{[]string{unprovedMark, provingMark, unprovedMark, unprovedMark}, "1 2 3 4"},
+		{[]string{overdueMark, unprovedMark, ".verified"}, "2 3"}, // .1 was reported, so it no longer blocks rotation
 		{[]string{"", unprovedMark, ".verified"}, "2 3"},
 	} {
 		dir := t.TempDir()
@@ -295,6 +297,12 @@ func TestPruneDumpsKeepsVerified(t *testing.T) {
 			info, err := root.Lstat(name)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if mark == overdueMark {
+				if err := markPredeployArchive(root, name+overdueMark); err != nil {
+					t.Fatal(err)
+				}
+				mark = unprovedMark
 			}
 			if mark != "" {
 				if err := writeIdentity(root, info, name+mark); err != nil {

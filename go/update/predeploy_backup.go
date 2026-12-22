@@ -304,6 +304,9 @@ func pgDump(ver, file string) (err error) {
 		return errors.New("pg_dump produced an empty archive")
 	}
 	detail += " bytes=" + strconv.FormatInt(info.Size(), 10)
+	if err := removeMarks(root, name, owedMark, overdueMark, provingMark); err != nil { // of an earlier dump for the same release
+		return err
+	}
 	// The marks come before the archive, so an interruption cannot leave an archive whose check nobody owes.
 	if err := markPredeployArchive(root, name+".pending"); err != nil {
 		return err
@@ -345,9 +348,18 @@ func owedProofs(root *os.Root) ([]string, error) {
 	return owed, nil
 }
 
-// startPredeployProof starts the restore check in its own unit, so releases go on meanwhile. Starting a unit that is
-// already running changes nothing.
-func startPredeployProof(dir string) error {
+// The time a check became owed, and that its missing result was reported.
+const owedMark, overdueMark = ".owed", ".overdue"
+
+// proofLimit is how long after the install a check may stay without a result. A check takes 10 to 15 minutes, the slowest
+// one took 30 (2026-12-15), and it can first wait for the nightly dump and the nightly proof: about 50 minutes in all.
+// Several dumps are checked one after another, so a long queue can report the last ones early; their ok follows.
+const proofLimit = 90 * time.Minute
+
+// watchPredeployProofs runs in every pds18 pass, outside the unit that does the check: it starts that unit while a check is
+// owed, and reports a check without a result after proofLimit as failed, whatever stopped it. The marks are files, so a
+// reboot does not restart the clock. A check that passes later reports ok, which closes the Problem.
+func watchPredeployProofs(dir string, now time.Time, start func() error, report func(job, status, detail string) error) error {
 	root, err := openCheckedDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -360,7 +372,45 @@ func startPredeployProof(dir string) error {
 	if err != nil || len(owed) == 0 {
 		return err
 	}
+	errs := []error{start()}
+	for _, name := range owed {
+		if err := markPredeployArchive(root, name+owedMark); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		since, err := root.Lstat(name + owedMark)
+		if err != nil || now.Sub(since.ModTime()) <= proofLimit {
+			continue // no mark: the check has just finished
+		}
+		if _, err := root.Lstat(name + overdueMark); err == nil {
+			continue
+		}
+		detail := "release=" + preDeployVersion(name) + " archive=pre-deploy/" + name
+		if err := report("pre-deploy-restore", "failed", detail+" reason=no_result_"+strconv.Itoa(int(proofLimit.Minutes()))+"_minutes_after_the_install"); err != nil {
+			errs = append(errs, err)
+			continue // the next pass reports it
+		}
+		if holdsIdentity(root, name, ".verified") { // it passed at this very moment, and its ok may be the older report
+			errs = append(errs, report("pre-deploy-restore", "ok", detail))
+		}
+		errs = append(errs, markPredeployArchive(root, name+overdueMark))
+	}
+	return errors.Join(errs...)
+}
+
+func startPredeployProof() error {
 	return exec.Command("systemctl", "start", "--no-block", predeployProofUnit+".service").Run()
+}
+
+// removeMarks ignores the marks that are not there.
+func removeMarks(root *os.Root, name string, marks ...string) error {
+	var errs []error
+	for _, mark := range marks {
+		if err := root.Remove(name + mark); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // provePredeployDumps restores each owed dump once and reports the result as pre-deploy-restore: a failure opens the
@@ -412,7 +462,7 @@ func provePredeployDumps(dir, lockFile string, restore func(*os.File, int64) (st
 			errs = append(errs, err)
 			continue // the next run reports it
 		}
-		errs = append(errs, root.Remove(name+provingMark))
+		errs = append(errs, removeMarks(root, name, owedMark, overdueMark, provingMark))
 	}
 	return errors.Join(errs...)
 }
@@ -481,10 +531,16 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 	}
 	pending := map[string]bool{}
 	unknown := map[string]bool{}
-	proving := map[string]bool{}
+	// A dump whose check is owed or running, and whether to keep it for that: always while the check reads it, else until its
+	// missing result was reported.
+	awaited := map[string]bool{}
 	for _, entry := range entries {
+		if archive, ok := strings.CutSuffix(entry.Name(), unprovedMark); ok {
+			_, err := root.Lstat(archive + overdueMark)
+			awaited[preDeployVersion(archive)] = errors.Is(err, fs.ErrNotExist)
+		}
 		if archive, ok := strings.CutSuffix(entry.Name(), provingMark); ok {
-			proving[preDeployVersion(archive)] = true
+			awaited[preDeployVersion(archive)] = true
 		}
 		if archive, ok := strings.CutSuffix(entry.Name(), ".pending"); ok {
 			pending[preDeployVersion(archive)] = true
@@ -500,6 +556,9 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 		}
 		name := "fleet-pre-" + ver + ".dump"
 		if latestHealthy == "" {
+			if _, installed := awaited[ver]; installed {
+				continue // its release was healthy: .unknown would hide the check that is owed
+			}
 			if err := markPredeployArchive(root, name+".unknown"); err != nil {
 				return 0, err
 			}
@@ -526,18 +585,14 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 	// Two restore points stay. While the newest is unproved, the second one is the newest verified, as in the nightly
 	// rotation: archives that failed their check must not push out the last good one.
 	verified := func(ver string) bool { return holdsIdentity(root, "fleet-pre-"+ver+".dump", ".verified") }
-	waiting := ""
 	if len(versions) > 2 && !verified(versions[0]) {
 		if i := slices.IndexFunc(versions, verified); i > 1 {
 			good := versions[i]
 			versions = slices.Insert(slices.Delete(versions, i, i+1), 1, good)
-			if _, err := root.Lstat("fleet-pre-" + versions[2] + ".dump" + unprovedMark); err == nil {
-				waiting = versions[2] // displaced before its check began
-			}
 		}
 	}
 	for _, ver := range versions[min(2, len(versions)):] {
-		if ver != waiting && !proving[ver] { // its restore check is reading it
+		if !awaited[ver] {
 			delete(keep, ver)
 		}
 	}
@@ -546,7 +601,7 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		archive := name
-		for _, mark := range []string{".verified", ".pending", ".unknown", unprovedMark, provingMark} {
+		for _, mark := range []string{".verified", ".pending", ".unknown", unprovedMark, provingMark, owedMark, overdueMark} {
 			archive = strings.TrimSuffix(archive, mark)
 		}
 		ver := preDeployVersion(archive)
