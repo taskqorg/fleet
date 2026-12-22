@@ -1020,7 +1020,7 @@ FROM audit_log a
 JOIN sources ON sources.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
 WHERE a.project_id=$1::text AND split_part(a.target,':',1)='publishing'
  AND a.publishing_target=lower('publishing:' || $2::text)
- AND a.field IN ('publish_draft','publish_draft_superseded','republish_draft') AND coalesce(a.value->>'error','')=''
+ AND a.field IN ('publish_draft','publish_draft_superseded','republish_draft','republish_draft_superseded') AND coalesce(a.value->>'error','')=''
  AND lower(coalesce(a.value->>'host',''))=lower($3::text)
  AND a.value->>'branch'=$4::text AND a.value->>'headSha'=$5::text
  AND a.publishing_number=$6::text

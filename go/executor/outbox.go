@@ -26,6 +26,7 @@ import (
 	"fleet/contract"
 	"fleet/errtrack"
 	"fleet/obs"
+	"fleet/projectpublisher"
 )
 
 // requeueUnauthorized: a 401 is a credential condition of the host, not of the row: at start those rows go back to the
@@ -53,7 +54,7 @@ func requeueUnauthorized(db *sql.DB) error {
 // durableReceiptSQL and durableReceipt name the publishing receipts that are never set aside while their outcome is
 // unknown. Each states a finished provider mutation, carries its command identity, and is recorded once by the
 // coordinator, so delivering it again repeats nothing. Only a coordinator refusal (4xx) ends one.
-const durableReceiptSQL = `(json_extract(body,'$.action') IN ('publish_draft','request_merge') AND coalesce(json_extract(body,'$.commandId'),'')<>'')`
+const durableReceiptSQL = `(json_extract(body,'$.action') IN ('publish_draft','republish_draft','request_merge') AND coalesce(json_extract(body,'$.commandId'),'')<>'')`
 
 func durableReceipt(route, body string) bool {
 	if route != contract.RoutePublishingRecord.Path {
@@ -63,7 +64,7 @@ func durableReceipt(route, body string) bool {
 		Action    string `json:"action"`
 		CommandID string `json:"commandId"`
 	}]([]byte(body))
-	return r.CommandID != "" && (r.Action == "publish_draft" || r.Action == "request_merge")
+	return r.CommandID != "" && (r.Action == "publish_draft" || r.Action == projectpublisher.RepublishDraft || r.Action == "request_merge")
 }
 
 // Answer kinds: one classification of a coordinator answer, shared by the outbox and the transfer client. Edge is a
