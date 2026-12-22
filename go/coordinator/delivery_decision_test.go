@@ -41,6 +41,8 @@ func TestDeliveryRecovery(t *testing.T) {
 		{"required CI never started", 11, facts{absentCI: absent}, true, deliveryCheckFailed, false},
 		{"required CI waits for a check that runs", 11, facts{absentCI: absent, headCIRunning: true, headCISince: at(1)}, true, "", false},
 		{"required CI waits for a check that just ended", 11, facts{absentCI: absent, headCIEndedAt: at(10)}, true, "", false},
+		{"required CI waits for a check that hangs", 75, facts{absentCI: absent, headCIRunning: true, headCISince: at(1)}, true, "", true},
+		{"required CI never started after its wake", 75, facts{absentCI: absent}, true, deliveryCheckFailed, true},
 	} {
 		o := c.o
 		o.head, o.url, o.readAt, o.requiredCIComplete = head, "https://forge.test/pull/7", at(c.minutes), true
@@ -103,8 +105,10 @@ func TestDeliveryRecovery(t *testing.T) {
 	if got := nextDeliveryRung(last, failure("another error")); got != deliverySameSession {
 		t.Errorf("another failure goes to step %d, want %d", got, deliverySameSession)
 	}
-	last.Rung = deliveryPerson
-	if got := nextDeliveryRung(last, last.Fingerprint); got != deliveryPerson {
-		t.Errorf("after a person the failure goes to step %d", got)
+	for _, rung := range []deliveryRecoveryRung{deliveryOtherAgent, deliveryPerson} {
+		last.Rung = rung
+		if got := nextDeliveryRung(last, last.Fingerprint); got != deliveryPerson {
+			t.Errorf("after step %d the same failure goes to step %d, want %d", rung, got, deliveryPerson)
+		}
 	}
 }

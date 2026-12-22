@@ -60,6 +60,7 @@ func TestAcceptance(t *testing.T) {
 	}{
 		{"Investigation task with no code change.", "", true},
 		{"Investigation task with no code change.", "The reviewed pull request", false},
+		{"Investigation task with no code change.\nLanding: wait", "", false},
 		{"Add the retry button.", "", false},
 	} {
 		if got := reportOnlyTask(db.Task{ExpectedOutcome: &c.outcome, ResultDestination: &c.destination}); got != c.want {
@@ -77,6 +78,7 @@ func TestAcceptance(t *testing.T) {
 	}{
 		{"stored", file("a", "stored", true), nil, false},
 		{"failed", file("a", "failed", true), nil, true},
+		{"not saved yet", file("a", "pending", true), nil, true},
 		{"failed, not required", file("a", "failed", false), nil, false},
 		{"failed, saved again", file("a", "failed", true), file("a", "stored", true), false},
 		{"failed, another file saved", file("a", "failed", true), file("b", "stored", true), true},
@@ -105,6 +107,9 @@ func TestAcceptance(t *testing.T) {
 		if got := liveCheckAttestationCounts(check, liveCheckSubject{installedAt: installed, now: now}); got != c.want {
 			t.Errorf("live check %s: proves the task %t, want %t", c.name, got, c.want)
 		}
+		if liveCheckAttestationCounts(check, liveCheckSubject{now: now}) {
+			t.Errorf("live check %s proves a task that was never installed", c.name)
+		}
 	}
 	proven := taskProofObservation{id: "good", at: installed, verdict: "proven"}
 	failed := taskProofObservation{id: "failed", at: now, verdict: "not_yet_proven"}
@@ -114,30 +119,30 @@ func TestAcceptance(t *testing.T) {
 		}
 	}
 
-	identity, run := "agent@example.test", "run"
-	targets := []contract.AgentSiteTarget{{Id: "dev", ExpectedIdentity: &identity}}
-	current := func(contract.AgentSiteTarget) string { return "g1" }
+	run, other := "run", "other"
+	page := contract.BrowserTargetObservation{TargetId: "dev", ProjectId: "a", ExecutionId: &run, Generation: "g1", ReasonCode: "verified", VerifiedPaths: []string{"/orders"}}
+	otherRun, otherProject, oldGrant, noGrant, otherPerson, otherPage := page, page, page, page, page, page
+	otherRun.ExecutionId, otherProject.ProjectId, oldGrant.Generation, noGrant.Generation = &other, "b", "g0", ""
+	otherPerson.ReasonCode, otherPage.VerifiedPaths = "identity_mismatch", []string{"/settings"}
 	for _, c := range []struct {
-		name string
-		o    contract.BrowserTargetObservation
-		want bool
+		name            string
+		seen            contract.BrowserTargetObservation
+		identity, grant string
+		asked           []string // the pages that the task names
+		want            bool
 	}{
-		{"the page of this run", contract.BrowserTargetObservation{}, true},
-		{"another run", contract.BrowserTargetObservation{ExecutionId: ptr("other")}, false},
-		{"another project", contract.BrowserTargetObservation{ProjectId: "b"}, false},
-		{"an older grant", contract.BrowserTargetObservation{Generation: "g0"}, false},
-		{"another identity", contract.BrowserTargetObservation{ReasonCode: "identity_mismatch"}, false},
-		{"another page", contract.BrowserTargetObservation{VerifiedPaths: []string{"/settings"}}, false},
+		{"the page of this run", page, "agent@example.test", "g1", []string{"/orders"}, true},
+		{"another run", otherRun, "agent@example.test", "g1", []string{"/orders"}, false},
+		{"another project", otherProject, "agent@example.test", "g1", []string{"/orders"}, false},
+		{"an older grant", oldGrant, "agent@example.test", "g1", []string{"/orders"}, false},
+		{"the grant is gone", noGrant, "agent@example.test", "", []string{"/orders"}, false},
+		{"another identity", otherPerson, "agent@example.test", "g1", []string{"/orders"}, false},
+		{"no identity is set", page, "", "g1", []string{"/orders"}, false},
+		{"another page", otherPage, "agent@example.test", "g1", []string{"/orders"}, false},
+		{"the task names no page", page, "agent@example.test", "g1", nil, false},
 	} {
-		o := c.o
-		o.TargetId, o.ProjectId, o.Generation, o.ReasonCode = "dev", firstString(o.ProjectId, "a"), firstString(o.Generation, "g1"), firstString(o.ReasonCode, "verified")
-		if o.ExecutionId == nil {
-			o.ExecutionId = &run
-		}
-		if o.VerifiedPaths == nil {
-			o.VerifiedPaths = []string{"/orders"}
-		}
-		if got := siteSessionProven([]contract.BrowserTargetObservation{o}, "a", run, targets, current, map[string][]string{"dev": {"/orders"}}); got != c.want {
+		if got := siteSessionProven([]contract.BrowserTargetObservation{c.seen}, "a", run, []contract.AgentSiteTarget{{Id: "dev", ExpectedIdentity: &c.identity}},
+			func(contract.AgentSiteTarget) string { return c.grant }, map[string][]string{"dev": c.asked}); got != c.want {
 			t.Errorf("site check, %s: proves the task %t, want %t", c.name, got, c.want)
 		}
 	}
