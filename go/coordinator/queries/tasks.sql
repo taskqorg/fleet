@@ -338,12 +338,6 @@ WHERE current_run.id= @execution_id AND current_run.task_id= @task_id
      AND b.name NOT LIKE 'mcp-lifecycle-%' AND b.tombstoned_at IS NULL)))
 ORDER BY prior.seq DESC LIMIT 1;
 
--- name: TaskAcceptanceAskAgain :exec
-UPDATE question SET text= @text,asked_by= @asked_by,asked_at=now(),data=coalesce(data,'{}'::jsonb)||jsonb_build_object('artifactIds', @artifact_ids::jsonb) WHERE id= @id;
-
--- name: TaskAcceptanceRecordDelivery :exec
-UPDATE question SET data=coalesce(data,'{}'::jsonb)||jsonb_build_object('delivery', @delivery::jsonb) WHERE id= @id;
-
 -- name: TaskQuestion :one
 SELECT * FROM question WHERE id=$1;
 
@@ -829,13 +823,6 @@ SELECT EXISTS (
 
 -- name: TaskSetRequirementRows :exec
 UPDATE task SET requirement_rows = @rows::jsonb WHERE id = @id;
-
--- name: TaskHasStoredRepositoryPin :one
--- This coordinator holds new writers for persisted pins until checkout-origin activation.
-SELECT EXISTS (
-  SELECT 1 FROM task t WHERE t.id = sqlc.arg(task_id)::text AND t.project_id = sqlc.arg(project_id)::text
-    AND t.tombstoned_at IS NULL AND t.repository_id <> ''
-)::boolean;
 
 -- name: TaskSetSiteTarget :exec
 UPDATE task SET completion_requirements=CASE

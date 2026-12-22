@@ -40,15 +40,9 @@ RETURNING id;
 -- The coordinator's delivery fence: the command reached a poll reply.
 UPDATE command SET handed_out=true, updated_at=now() WHERE id=$1 AND handed_out=false;
 
--- name: CommandsPending :many
-SELECT id FROM command WHERE host_id=$1 AND status='pending' ORDER BY seq;
-
 -- name: CommandsPendingCount :one
 SELECT count(*)::int AS n, coalesce(bool_or(e.data ? 'pipelineRunId' AND c.kind = ANY (@kinds::text[])), false)::boolean AS pipeline
 FROM command c LEFT JOIN execution e ON e.id=c.execution_id WHERE c.host_id = @host_id AND c.status='pending';
-
--- name: CommandsPendingByHost :many
-SELECT host_id::text AS host_id, count(*)::int AS n FROM command WHERE status='pending' AND host_id IS NOT NULL GROUP BY host_id;
 
 -- name: CommandsOfExecution :many
 -- An execution's commands in creation order (transport_inspect).

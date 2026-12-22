@@ -18,4 +18,4 @@ Checked-in configuration the coordinator loads at start.
 `agents/`, `model-classes/`, `pipelines/` and `catalogue.json` are the repository revision of definitions the coordinator keeps in its store
 (docs/designs/fleet-definition-editors.md): the coordinator imports a file it has not seen, and after that its store wins;
 a changed file here shows as `repository-changed` until someone saves it. The files are canonical (keys sorted,
-two-space indent, trailing newline); `go/coordinator/definitions_test.go` checks it.
+two-space indent, trailing newline). `go/coordinator/definitions_test.go` checks that each one loads.

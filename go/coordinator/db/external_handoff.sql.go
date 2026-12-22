@@ -347,37 +347,6 @@ func (q *Queries) ExternalHandoffRequestInsert(ctx context.Context, arg External
 	return i, err
 }
 
-const externalHandoffTouchObservation = `-- name: ExternalHandoffTouchObservation :execrows
-UPDATE external_handoff SET observed_at=$1::timestamptz, updated_at=now()
-WHERE task_id=$2::text AND project_id=$3::text AND execution_id=$4::text
- AND generation=$5::bigint AND observed_at=$6::timestamptz AND active=true
-`
-
-type ExternalHandoffTouchObservationParams struct {
-	ObservedAt         pgtype.Timestamptz
-	TaskID             string
-	ProjectID          string
-	ExecutionID        string
-	Generation         int64
-	PreviousObservedAt pgtype.Timestamptz
-}
-
-// Fresh observation does not change authority or generation; it fences both generation and old observation.
-func (q *Queries) ExternalHandoffTouchObservation(ctx context.Context, arg ExternalHandoffTouchObservationParams) (int64, error) {
-	result, err := q.db.Exec(ctx, externalHandoffTouchObservation,
-		arg.ObservedAt,
-		arg.TaskID,
-		arg.ProjectID,
-		arg.ExecutionID,
-		arg.Generation,
-		arg.PreviousObservedAt,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const externalHandoffUpdate = `-- name: ExternalHandoffUpdate :one
 UPDATE external_handoff
 SET head_sha=$1::text, observed_at=$2::timestamptz,

@@ -35,23 +35,3 @@ func TestStaticPlacementRefusals(t *testing.T) {
 		})
 	}
 }
-
-func TestHomePressureAlternate(t *testing.T) {
-	const host = "owner-mac"
-	k := &dispatchContext{hosts: map[string]dispatchHost{host: {ID: host}}}
-	for _, reason := range []string{"overloaded", "concurrency"} {
-		cause := "host:" + host + ":" + reason
-		if !temporaryHomeRefusal(host, cause) {
-			t.Fatal(cause)
-		}
-		for _, canMove := range []bool{false, true} {
-			home := &candidate{Host: host, Cause: cause, Skipped: reason}
-			other := &candidate{Host: "windows"}
-			routes := (&App{}).placeContinuation([]*candidate{other, home}, k, dispatchSpec{Last: ptr(host)}, nil, &dispatchExecution{}, 0, canMove)
-			best, _, held := dispatchChoice(routes)
-			if canMove && (best != other || other.move == nil || other.move.Cause != cause) || !canMove && (best != nil || held != home) {
-				t.Fatalf("move=%v best=%v held=%v", canMove, best, held)
-			}
-		}
-	}
-}

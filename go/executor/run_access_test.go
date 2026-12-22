@@ -288,6 +288,9 @@ func serverFilterHidesOtherTools(t *testing.T) {
 	if err := mcpAllowed(request, root, []any{"read"}, "project-relative"); err == nil {
 		t.Error("a tool read through a link outside the project")
 	}
+	if err := mcpAllowed(M{"method": "tools/call", "params": M{"name": "write"}}, root, []any{"read"}, ""); err == nil {
+		t.Error("a tool outside the selection was admitted")
+	}
 	var output, upstream strings.Builder
 	replies := strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/message","params":{"data":"secret-sentinel"}}` + "\n" + `{"id":1,"result":{"tools":[]}}`)
 	noErr(t, filterMCP(strings.NewReader(`{"id":1,"method":"tools/list"}`), &output, &upstream, replies, root, []any{"initial_instructions"}, "", nil))

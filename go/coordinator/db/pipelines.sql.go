@@ -766,17 +766,6 @@ func (q *Queries) PipelineRun(ctx context.Context, id string) ([]byte, error) {
 	return record, err
 }
 
-const pipelineRunCancelled = `-- name: PipelineRunCancelled :one
-SELECT EXISTS(SELECT 1 FROM execution WHERE id=$1 AND state='cancelled')::bool
-`
-
-func (q *Queries) PipelineRunCancelled(ctx context.Context, id string) (bool, error) {
-	row := q.db.QueryRow(ctx, pipelineRunCancelled, id)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const pipelineRunDefinitionsSet = `-- name: PipelineRunDefinitionsSet :exec
 UPDATE execution SET definitions=$1::jsonb,pipeline_id=coalesce($2,pipeline_id),pipeline_revision=coalesce($3,pipeline_revision)
 WHERE id=$4

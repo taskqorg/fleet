@@ -10,29 +10,6 @@ import (
 	"time"
 )
 
-const agentConnectionByRunToken = `-- name: AgentConnectionByRunToken :one
-SELECT id, person_email, label, client_id, client_claim, run_token_id, created_at, last_used_at, revoked_at
-FROM agent_connection
-WHERE run_token_id = $1
-`
-
-func (q *Queries) AgentConnectionByRunToken(ctx context.Context, runTokenID string) (AgentConnection, error) {
-	row := q.db.QueryRow(ctx, agentConnectionByRunToken, runTokenID)
-	var i AgentConnection
-	err := row.Scan(
-		&i.ID,
-		&i.PersonEmail,
-		&i.Label,
-		&i.ClientID,
-		&i.ClientClaim,
-		&i.RunTokenID,
-		&i.CreatedAt,
-		&i.LastUsedAt,
-		&i.RevokedAt,
-	)
-	return i, err
-}
-
 const agentConnectionGet = `-- name: AgentConnectionGet :one
 SELECT id, person_email, label, client_id, client_claim, run_token_id, created_at, last_used_at, revoked_at
 FROM agent_connection

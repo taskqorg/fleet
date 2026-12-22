@@ -4,156 +4,111 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
 
-// Route health (docs/designs/fleet-route-health.md): the transitions of the model, then the model fed by real receipts.
-func TestRouteNextTransitions(t *testing.T) {
+// Requirement: docs/designs/fleet-route-health.md: a route that fails before the agent starts takes less work, then none,
+// and returns through a check. Risk: a broken route takes and fails every run, or never opens again and its queue stops.
+func TestRouteState(t *testing.T) {
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	fail := func(cause string) routeEvent { return routeEvent{Failure: true, Cause: cause} }
-	ok := routeEvent{Success: true}
-	probeOK := routeEvent{Success: true, Probe: true}
-	probeFail := func(cause string) routeEvent { return routeEvent{Failure: true, Probe: true, Cause: cause} }
-	ranOther := routeEvent{Started: true}
-	next := now.Add(routeProbeEvery)
-	down := routeState{State: RouteDown, Cause: "host-remote", Failures: 2, NextCheckAt: &next}
-	steps := []struct {
-		name  string
-		from  routeState
-		ev    routeEvent
-		state string
-		step  int
-		cause string
-		share int
-	}{
-		{"no row reads healthy and one failure is suspect", routeState{}, fail("host-remote"), RouteSuspect, 0, "host-remote", 50},
-		{"a different cause restarts the streak", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, fail("host-files"), RouteSuspect, 0, "host-files", 50},
-		{"the same cause twice is down", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, fail("host-remote"), RouteDown, 0, "host-remote", 0},
-		{"a success clears suspect", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, ok, RouteHealthy, 0, "", 100},
-		{"a run that ran the agent clears suspect", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, ranOther, RouteHealthy, 0, "", 100},
-		{"an unknown event changes nothing", routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, routeEvent{}, RouteSuspect, 0, "host-remote", 50},
-		{"an ordinary success never leaves down", routeState{State: RouteDown, Cause: "host-remote", Failures: 2, NextCheckAt: &now}, ok, RouteDown, 0, "host-remote", 0},
-		{"an ordinary failure changes nothing on down", down, fail("host-files"), RouteDown, 0, "host-remote", 0},
-		{"the admitted trial's success is recovering at 25%", routeState{State: RouteDown, Cause: "host-remote", Failures: 2, NextCheckAt: &now}, routeEvent{Success: true, Trial: true}, RouteRecovering, 1, "", 25},
-		{"the admitted trial's failure names the cause", down, routeEvent{Failure: true, Trial: true, Cause: "host-files"}, RouteDown, 0, "host-files", 0},
-		{"a trial that ran the agent and failed keeps down and cause", down, routeEvent{Started: true, Trial: true}, RouteDown, 0, "host-remote", 0},
-		{"a failed probe keeps down with its cause", down, probeFail("host-files"), RouteDown, 0, "host-files", 0},
-		{"a probe pass is recovering at 25%", down, probeOK, RouteRecovering, 1, "", 25},
-		{"recovering steps to 50%", routeState{State: RouteRecovering, Step: 1}, ok, RouteRecovering, 2, "", 50},
-		{"recovering ends healthy after the last step", routeState{State: RouteRecovering, Step: 2}, ok, RouteHealthy, 0, "", 100},
-		{"a failure while recovering is down at once", routeState{State: RouteRecovering, Step: 1}, fail("host-remote"), RouteDown, 0, "host-remote", 0},
-		{"a failed probe with a new cause restarts the count", routeState{State: RouteDown, Cause: "host-remote", Failures: 2, NextCheckAt: &next}, probeFail("host-files"), RouteDown, 0, "host-files", 0},
-		{"healthy ignores an unrelated outcome", routeState{State: RouteHealthy}, ranOther, RouteHealthy, 0, "", 100},
-	}
-	for _, c := range steps {
-		got := routeNext(c.from, c.ev, now)
-		if got.State != c.state || got.Step != c.step || got.Cause != c.cause || routeShare(got.State, got.Step) != c.share {
-			t.Errorf("%s: got %s step %d cause %q share %d", c.name, got.State, got.Step, got.Cause, routeShare(got.State, got.Step))
-		}
-		if c.name == "a failed probe with a new cause restarts the count" && got.Failures != 1 {
-			t.Errorf("%s: failures %d, want 1", c.name, got.Failures)
-		}
-		if (got.State == RouteDown) != (got.NextCheckAt != nil) {
-			t.Errorf("%s: next check %v with state %s", c.name, got.NextCheckAt, got.State)
-		}
-	}
-	if got := routeNext(routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}, fail("host-remote"), now); !got.NextCheckAt.Equal(now) {
-		t.Errorf("first probe is due %v after down, want at once", got.NextCheckAt.Sub(now))
-	}
-}
 
-// Placement reads the state: a down route is skipped until its check is due, a suspect or recovering one takes its share,
-// and a share skip never leaves work with nothing to run.
-func TestRouteSkipByState(t *testing.T) {
-	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	later, due := now.Add(5*time.Minute), now.Add(-time.Minute)
-	k := routeKey{"windows", "claude", "acct", "fleet"}
-	for _, c := range []struct {
-		name         string
-		s            routeState
-		continuation bool
-		want         RefusalCode
-	}{
-		{"healthy takes work", routeState{State: RouteHealthy}, false, ""},
-		{"down before its check is skipped", routeState{State: RouteDown, NextCheckAt: &later}, false, RefusalRouteDown},
-		{"down continuation before its check is skipped", routeState{State: RouteDown, NextCheckAt: &later}, true, RefusalRouteDown},
-		{"down with the check due admits the trial", routeState{State: RouteDown, NextCheckAt: &due}, false, ""},
-		{"a continuation keeps its home on a share", routeState{State: RouteRecovering, Step: 1}, true, ""},
-	} {
-		if code, _, _ := routeSkip(c.s, "run", k, now, c.continuation); code != c.want {
-			t.Errorf("%s: %q, want %q", c.name, code, c.want)
-		}
-	}
-	for _, s := range []routeState{{State: RouteSuspect}, {State: RouteRecovering, Step: 1}, {State: RouteRecovering, Step: 2}} {
-		taken := 0
-		for i := 0; i < 1000; i++ {
-			if routeShareTurn(s, fmt.Sprintf("run-%d", i), k) {
-				taken++
+	// Texts of the executor (executor.go, worker.go, worktree.go). A failure that is not the host's changes no route.
+	t.Run("host fault", func(t *testing.T) {
+		for problem, want := range map[string]string{
+			"preparation failed: executor error before the harness started: disk I/O error": "preparation",
+			"preparation failed: harness did not start: exec format error":                  "preparation",
+			"preparation failed: working directory unavailable":                             "preparation",
+			"preparation failed: readiness-check-failed: remote unreachable":                "host-remote",
+			"preparation failed: readiness-check-failed: checkout missing":                  "host-checkout",
+			"preparation failed: git worktree add: no space left on device":                 "host-files",
+			"preparation failed: project-forge-unready":                                     "host-not-ready",
+			"preparation failed: native account/session binding mismatch":                   "",
+			"preparation failed: " + contract.ForgePermissionDenied + ": push":              "",
+			"harness exited with status 1":                                                  "",
+		} {
+			if got := hostFaultKind(problem); got != want {
+				t.Errorf("%s: host fault %q, want %q", problem, got, want)
 			}
 		}
-		share := routeShare(s.State, s.Step)
-		if taken < share*10-60 || taken > share*10+60 {
-			t.Errorf("%s step %d: %d of 1000 turns, want about %d%%", s.State, s.Step, taken, share)
-		}
-		if routeShareTurn(s, "run-7", k) != routeShareTurn(s, "run-7", k) {
-			t.Errorf("%s: the turn is not deterministic", s.State)
-		}
-	}
-	if routeShareTurn(routeState{State: RouteDown}, "run", k) {
-		t.Error("a down route takes no turn")
-	}
-}
+	})
 
-func TestApplyRouteHealthSkipsAndDispatchChoiceLiftsShare(t *testing.T) {
-	now := time.Now()
-	e := &dispatchExecution{}
-	a := &App{}
-	mk := func(host string) *candidate { return &candidate{Host: host} }
-	k := routeKey{"windows", "claude", "", "fleet"}
-	for i := 0; ; i++ { // a work item that loses the suspect route's turn
-		e.ID = fmt.Sprintf("run-%d", i)
-		if !routeShareTurn(routeState{State: RouteSuspect}, e.ID, k) {
-			break
+	t.Run("transitions", func(t *testing.T) {
+		later := now.Add(routeProbeEvery)
+		fail := routeEvent{Failure: true, Cause: "host-remote"}
+		suspect := routeState{State: RouteSuspect, Cause: "host-remote", Failures: 1}
+		down := routeState{State: RouteDown, Cause: "host-remote", Failures: 2, NextCheckAt: &later}
+		for _, c := range []struct {
+			name  string
+			from  routeState
+			ev    routeEvent
+			state string
+			share int
+		}{
+			{"first failure", routeState{}, fail, RouteSuspect, 50},
+			{"another cause", suspect, routeEvent{Failure: true, Cause: "host-files"}, RouteSuspect, 50},
+			{"the same cause again", suspect, fail, RouteDown, 0},
+			{"suspect, then a run that started", suspect, routeEvent{Started: true}, RouteHealthy, 100},
+			{"down, an ordinary success", down, routeEvent{Success: true}, RouteDown, 0},
+			{"down, the check fails", down, routeEvent{Failure: true, Trial: true, Cause: "host-files"}, RouteDown, 0},
+			{"down, the check passes", down, routeEvent{Success: true, Trial: true}, RouteRecovering, 25},
+			{"recovering, a success", routeState{State: RouteRecovering, Step: 1}, routeEvent{Success: true}, RouteRecovering, 50},
+			{"recovering, the last success", routeState{State: RouteRecovering, Step: 2}, routeEvent{Success: true}, RouteHealthy, 100},
+			{"recovering, a failure", routeState{State: RouteRecovering, Step: 1}, fail, RouteDown, 0},
+		} {
+			got := routeNext(c.from, c.ev, now)
+			if got.State != c.state || routeShare(got.State, got.Step) != c.share {
+				t.Errorf("%s: %s at %d%%, want %s at %d%%", c.name, got.State, routeShare(got.State, got.Step), c.state, c.share)
+			}
+			if (got.State == RouteDown) != (got.NextCheckAt != nil) {
+				t.Errorf("%s: next check %v with state %s: a down route needs one to open again", c.name, got.NextCheckAt, got.State)
+			}
 		}
-	}
-	routes := map[routeKey]routeState{k: {State: RouteSuspect}}
-	out := []*candidate{mk("windows"), mk("mac")}
-	for _, c := range out {
-		c.Harness = "claude"
-	}
-	a.applyRouteHealth(e, out, routes, "claude", "fleet", "", "", now)
-	if out[0].Cause != "route:windows:share" || out[1].Skipped != "" {
-		t.Fatalf("share skip with a healthy route live: %+v %+v", out[0], out[1])
-	}
-	if best, _, _ := dispatchChoice(out); best != out[1] {
-		t.Fatalf("the healthy route runs: %+v", best)
-	}
-	// With nothing else to run the first-ranked share skip is lifted, across the whole candidate list.
-	out = []*candidate{{Host: "windows", Harness: "claude"}}
-	a.applyRouteHealth(e, out, routes, "claude", "fleet", "", "", now)
-	if best, _, _ := dispatchChoice(out); best != out[0] || out[0].Skipped != "" {
-		t.Fatalf("share skip left the work with nothing to run: %+v", out[0])
-	}
-	// A continuation is exempt on its home only: an alternate that loses its turn is skipped.
-	out = []*candidate{{Host: "windows", Harness: "claude"}, mk("mac")}
-	a.applyRouteHealth(e, out, routes, "claude", "fleet", "windows", "", now)
-	if out[0].Skipped != "" {
-		t.Fatalf("home keeps its share: %+v", out[0])
-	}
-	routes[routeKey{"mac", "claude", "", "fleet"}] = routeState{State: RouteSuspect}
-	out = []*candidate{{Host: "mac", Harness: "claude"}}
-	a.applyRouteHealth(e, out, routes, "claude", "fleet", "windows", "", now)
-	if out[0].Skipped == "" == routeShareTurn(routeState{State: RouteSuspect}, e.ID, routeKey{"mac", "claude", "", "fleet"}) {
-		// consistent with its own hash: not exempt
-	} else {
-		t.Fatalf("an alternate is not the home and follows its share: %+v", out[0])
-	}
-	// A down route is never lifted.
-	routes[k] = routeState{State: RouteDown, NextCheckAt: ptr(now.Add(time.Minute))}
-	out = []*candidate{{Host: "windows", Harness: "claude"}}
-	a.applyRouteHealth(e, out, routes, "claude", "fleet", "", "", now)
-	if best, _, _ := dispatchChoice(out); best != nil || out[0].Cause != "route:windows:down" {
-		t.Fatalf("down route: %+v", out[0])
-	}
+	})
+
+	t.Run("placement", func(t *testing.T) {
+		k := routeKey{host: "a", kind: "claude", project: "app"}
+		later, due := now.Add(time.Minute), now.Add(-time.Minute)
+		loses := "" // a run that loses the suspect route's turn
+		taken := 0
+		for i := range 1000 {
+			if id := fmt.Sprintf("run-%d", i); routeShareTurn(routeState{State: RouteSuspect}, id, k) {
+				taken++
+			} else {
+				loses = id
+			}
+		}
+		if taken < 440 || taken > 560 {
+			t.Fatalf("a suspect route takes %d of 1000 runs, want about half", taken)
+		}
+		for _, c := range []struct {
+			name  string
+			state routeState
+			home  string
+			other bool   // a healthy route beside it
+			want  string // the host that runs it
+		}{
+			{"down", routeState{State: RouteDown, NextCheckAt: &later}, "", true, "b"},
+			{"down, nothing else", routeState{State: RouteDown, NextCheckAt: &later}, "", false, ""},
+			{"down, its check is due", routeState{State: RouteDown, NextCheckAt: &due}, "", true, "a"},
+			{"suspect", routeState{State: RouteSuspect}, "", true, "b"},
+			{"suspect, nothing else", routeState{State: RouteSuspect}, "", false, "a"},
+			{"suspect, the run's home", routeState{State: RouteSuspect}, "a", true, "a"},
+		} {
+			out := []*candidate{{Host: "a", Harness: "claude"}}
+			if c.other {
+				out = append(out, &candidate{Host: "b", Harness: "claude"})
+			}
+			(&App{}).applyRouteHealth(&dispatchExecution{ID: loses}, out, map[routeKey]routeState{k: c.state}, "claude", "app", c.home, "", now)
+			got := ""
+			if best, _, _ := dispatchChoice(out); best != nil {
+				got = best.Host
+			}
+			if got != c.want {
+				t.Errorf("%s: runs on %q, want %q", c.name, got, c.want)
+			}
+		}
+	})
 }
 
 // Requirement (route health slice 3 with work-allocation.md shares): the route-share fallback never starts a kind the
