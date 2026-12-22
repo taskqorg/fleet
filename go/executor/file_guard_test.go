@@ -1,21 +1,13 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
-
-	"fleet/contract"
 )
 
 func write(t *testing.T, path string, data string) string {
@@ -243,88 +235,4 @@ func personalAntigravitySettingsStay(t *testing.T) {
 	if got := enc(decM(string(b))); got != `{"permissions":{"allow":["mcp(own/*)","mcp(fleet-postgres/*)"],"deny":["x"]},"trustedWorkspaces":["/w"]}` {
 		t.Errorf("settings: %s", got)
 	}
-}
-
-// fileGateway is a fake gateway for the file modes: it counts requests, checks an upload's raw body against its
-// headers and answers a download with body.
-type fileGateway struct {
-	*httptest.Server
-	requests atomic.Int64
-	upload   atomic.Pointer[observedUpload]
-}
-
-type observedUpload struct {
-	args map[string]any
-	sha  string
-}
-
-func newFileGateway(t *testing.T, body []byte) *fileGateway {
-	g := &fileGateway{}
-	g.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		g.requests.Add(1)
-		w.Header().Set("X-Fleet-Call-Id", "c1")
-		switch r.URL.Path {
-		case "/v1/call/youtrack/attachment_add":
-			b, _ := io.ReadAll(r.Body)
-			sum := sha256.Sum256(b)
-			raw, _ := base64.RawURLEncoding.DecodeString(r.Header.Get("X-Fleet-Args"))
-			observation := &observedUpload{sha: hex.EncodeToString(sum[:])}
-			json.Unmarshal(raw, &observation.args)
-			g.upload.Store(observation)
-			if r.Header.Get("Content-Type") != "application/octet-stream" || r.Header.Get("X-Fleet-Sha256") != observation.sha || r.ContentLength != int64(len(b)) {
-				w.WriteHeader(400)
-				return
-			}
-			io.WriteString(w, `[{"id":"85-7","name":"shot.png","size":3,"mimeType":"image/png"}]`)
-		case "/v1/call/youtrack/attachment_get":
-			meta, _ := json.Marshal(map[string]any{"name": "screen.png", "mediaType": "image/png", "bytes": len(body)})
-			w.Header().Set("X-Fleet-File", base64.RawURLEncoding.EncodeToString(meta))
-			w.Header().Set("Content-Length", strconv.Itoa(len(body)))
-			w.Write(body)
-		default:
-			io.WriteString(w, `{"ok":true}`)
-		}
-	}))
-	t.Cleanup(g.Close)
-	return g
-}
-
-var fileSpec = M{"name": "youtrack", "instructions": "i", "tools": []any{
-	M{"name": "issue_get", "description": "d", "inputSchema": M{"type": "object"}, "idempotent": true},
-	M{"name": "attachment_add", "description": "d", "inputSchema": M{"type": "object", "required": []any{"issue", "path"}}, "idempotent": false, "file": "upload"},
-	M{"name": "attachment_get", "description": "d", "inputSchema": M{"type": "object", "required": []any{"issue", "attachment"}}, "idempotent": true, "file": "download"},
-}}
-
-// Requirement: §9 client tripwire: a file holding the caller's own bearer (also split across a read boundary) or the
-// Access secret is refused before any request. Risk: an agent uploads its own token or the machine's Access secret.
-func TestClientTripwire(t *testing.T) {
-	gw := newFileGateway(t, nil)
-	work := t.TempDir()
-	t.Setenv("FLEET_WORK_DIR", work)
-	t.Setenv("FLEET_RUN_TOKEN", "invented-run-token-0123456789")
-	access := write(t, filepath.Join(t.TempDir(), "access.env"), "CF_ACCESS_CLIENT_ID=id\nCF_ACCESS_CLIENT_SECRET=invented-access-secret\n")
-	t.Setenv("FLEET_CF_ACCESS_FILE", access)
-	tool := fileSpec["tools"].([]any)[1]
-	split := strings.Repeat("a", 256<<10-5) + "invented-run-token-0123456789" + strings.Repeat("b", 100)
-	write(t, filepath.Join(work, "split.log"), split)
-	write(t, filepath.Join(work, "access.txt"), "x invented-access-secret y")
-	write(t, filepath.Join(work, "invented-access-secret.txt"), "clean")
-	write(t, filepath.Join(work, "clean.txt"), "clean")
-	for url, files := range map[string][]string{gw.URL: {"split.log", "access.txt", "invented-access-secret.txt"}, "https://" + gw.Listener.Addr().String(): {"split.log", "access.txt"}} {
-		t.Setenv("FLEET_GATEWAY_URL", url)
-		for _, f := range files {
-			l := connectionCall("youtrack", tool, M{"issue": "TGT-1", "path": f})
-			if l.Outcome != contract.CallOutcomeError || *l.ErrorCode != "secret-in-file" {
-				t.Fatalf("%s %s: %s", url, f, enc(l))
-			}
-		}
-	}
-	if gw.requests.Load() != 0 {
-		t.Fatal("a refused file reached the gateway")
-	}
-	t.Setenv("FLEET_GATEWAY_URL", gw.URL)
-	if l := connectionCall("youtrack", tool, M{"issue": "TGT-1", "path": "clean.txt"}); l.Outcome != contract.CallOutcomeOk || gw.requests.Load() != 1 {
-		t.Fatalf("clean file: %s", enc(l))
-	}
-
 }

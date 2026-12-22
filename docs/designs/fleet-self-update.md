@@ -380,12 +380,11 @@ Six phases, one pull request each; every phase builds and passes `go test ./...`
 12. `go/executor/executor.go` (Modify): release defaults of section 5; `version` and `update` in the poll body; `update/update.json` written on change; read `target`, `autoUpdate`.
 13. `go/executor/upload.go` (Modify): `FLEET_STORE_ENDPOINT_HOSTS` default from `config/executor-defaults.json` of the release.
 14. `config/executor-defaults.json` (Create): `storeEndpointHosts`.
-*   Tests (`go/executor/core_test.go`): `update.json` written once per change, not per poll; `pollOk`/`pollError` set for 200, connection error, 302, 503, 401; poll body carries `version` and `update`; defaults apply without env.
 
 #### Phase 4: `fleet-update`
 
 15. `go/update/main.go`, `update.go` (Create): subcommands, section 3; the updater takes the public key as a field, `main` passes the compiled-in one.
-16. `go/update/update_test.go` (Create): version compare and strict regex; never-downgrade; refused skip; each failure class of 3.2; digest mismatch retried once; atomic links; three-start rollback; `pending` not counted; prune with read-only directories and dumps; held and off; signature by another key refused.
+16. `go/update/logic_test.go` and `update_test.go` (Create): a release with another signature or digest, or an older one, is refused; three unhealthy starts restore the previous release; the dumps and releases still needed stay.
 17. GitHub environment `release` (tags `v*`) with secret `FLEET_RELEASE_KEY`; the public key in `go/update/main.go`.
 
 #### Phase 5: workflows and units

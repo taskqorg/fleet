@@ -1306,16 +1306,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 			return false, err
 		}
 	}
-	status := "failed"
-	switch {
-	case l.cleanupUnknown:
-		status = "unknown"
-	case l.timedOut:
-	case l.stopped:
-		status = "stopped"
-	case l.state() != nil && l.state().Success() && l.completed:
-		status = "completed"
-	}
+	status := runStatus(l.cleanupUnknown, l.timedOut, l.stopped, l.state() != nil && l.state().Success() && l.completed)
 	if err := e.finishClosed(l.command, status, l.native, closedSeq, closed, ""); err != nil {
 		return false, err
 	}

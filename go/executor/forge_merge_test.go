@@ -229,3 +229,19 @@ esac
 		})
 	}
 }
+
+func resetRetryRows(t *testing.T) {
+	t.Helper()
+	clear := func() {
+		holdMu.Lock()
+		for k := range holds {
+			if strings.HasPrefix(k, "row ") {
+				delete(holds, k)
+			}
+		}
+		holdMu.Unlock()
+	}
+	clear()
+	heldOnly.Store(false)
+	t.Cleanup(func() { clear(); heldOnly.Store(false) })
+}
