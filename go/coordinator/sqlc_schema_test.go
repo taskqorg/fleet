@@ -99,7 +99,7 @@ func sqlcSchema(t *testing.T, e *testCoordEnv) string {
 }
 
 func TestMigrationSqlcSchema(t *testing.T) {
-	e := openTestCoordinator(t, false)
+	e := openTestDB(t)
 	got := sqlcSchema(t, e)
 	if os.Getenv("FLEET_UPDATE_SQLC_SCHEMA") == "1" {
 		if err := os.WriteFile(sqlcSchemaPath, []byte(got), 0o644); err != nil {

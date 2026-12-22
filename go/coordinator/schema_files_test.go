@@ -153,7 +153,7 @@ func schemaPolicies(e *testCoordEnv, tx pgx.Tx) (string, error) {
 }
 
 func TestMigrationSchemaFiles(t *testing.T) {
-	defs := schemaDefinitions(t, openTestCoordinator(t, false))
+	defs := schemaDefinitions(t, openTestDB(t))
 	for _, name := range schemaFileOrder {
 		got := defs[name]
 		path := filepath.Join("schema", name)

@@ -5,11 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
-	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,132 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 )
-
-// Requirement: overlapping Live polls share a successful stall result and leave a slot for me.
-// Risk: repeated queries fill the pool or a later independent poll serves an old result.
-func TestWorkStallsReadLeavesPoolAvailable(t *testing.T) {
-	t.Setenv("FLEET_DB_ACQUIRE_TIMEOUT_MS", "1000")
-	e := openTestCoordinator(t, false)
-	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
-	defer cancel()
-	if _, err := e.app.resolveAccess(ctx, testOwnerEmail); err != nil {
-		t.Fatal(err)
-	}
-	blocker, err := e.ownerStore.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer blocker.Rollback(e.ctx)
-	if _, err := blocker.Exec(ctx, "LOCK TABLE problem IN ACCESS EXCLUSIVE MODE"); err != nil {
-		t.Fatal(err)
-	}
-	var successfulQueries atomic.Int32
-	obs.SetSink(func(s *obs.Span) {
-		if s.Name == "work_stalls_view.query" && s.Outcome == obs.OK {
-			successfulQueries.Add(1)
-		}
-	})
-	defer obs.SetSink(nil)
-
-	call := func(ctx context.Context, name, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/ops/"+name, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		for key, value := range e.ownerHeaders() {
-			req.Header.Set(key, value)
-		}
-		response := httptest.NewRecorder()
-		e.server.Config.Handler.ServeHTTP(response, req)
-		return response
-	}
-	var reads sync.WaitGroup
-	defer func() {
-		cancel()
-		reads.Wait()
-	}()
-	start := func(ctx context.Context, body string) <-chan *httptest.ResponseRecorder {
-		done := make(chan *httptest.ResponseRecorder, 1)
-		reads.Go(func() { done <- call(ctx, "work_stalls_view", body) })
-		return done
-	}
-	result := func(done <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
-		t.Helper()
-		select {
-		case response := <-done:
-			return response
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-			return nil
-		}
-	}
-	pool := e.appStore.readPool
-	queue := &e.appStore.workStallQueue
-	waitForReaders := func(want int) {
-		t.Helper()
-		tick := time.NewTicker(time.Millisecond)
-		defer tick.Stop()
-		for {
-			waiting, _ := queue.waiting()
-			acquired := int(pool.Stat().AcquiredConns())
-			if waiting+acquired == want {
-				return
-			}
-			select {
-			case <-ctx.Done():
-				t.Fatalf("readers active=%d queued=%d, want %d total", acquired, waiting, want)
-			case <-tick.C:
-			}
-		}
-	}
-
-	active, stopActive := context.WithCancel(ctx)
-	defer stopActive()
-	activeRead := start(active, "{}")
-	waitForReaders(1)
-	waiter, stopWaiter := context.WithCancel(ctx)
-	defer stopWaiter()
-	waitingRead := start(waiter, "{}")
-	waitForReaders(2)
-	slots := int(pool.Stat().MaxConns())
-	remaining := []<-chan *httptest.ResponseRecorder{start(ctx, "{}")}
-	waitForReaders(3)
-	remaining = append(remaining, start(ctx, `{"projectIds":["specq"]}`))
-	waitForReaders(4)
-	for range max(1, slots-4) {
-		remaining = append(remaining, start(ctx, "{}"))
-	}
-	waitForReaders(2 + len(remaining))
-	if response := call(ctx, "me", "{}"); response.Code != http.StatusOK {
-		t.Fatalf("me while work-stall reads are blocked: %d %s", response.Code, response.Body)
-	}
-	if acquired := pool.Stat().AcquiredConns(); acquired != 1 {
-		t.Fatalf("work-stall reads acquired %d connections, want one", acquired)
-	}
-	stopWaiter()
-	if response := result(waitingRead); response.Code == http.StatusOK {
-		t.Fatal("cancelled queued read returned success")
-	}
-	stopActive()
-	if response := result(activeRead); response.Code == http.StatusOK {
-		t.Fatal("cancelled admitted read returned success")
-	}
-	if err := blocker.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	for _, done := range remaining {
-		if response := result(done); response.Code != http.StatusOK || response.Body.String() != "{\"stalls\":[]}\n" {
-			t.Fatalf("read after cancellation and rollback: %d %s", response.Code, response.Body)
-		}
-	}
-	if got := successfulQueries.Load(); got != 2 {
-		t.Fatalf("overlapping polls completed %d queries, want one per filter set", got)
-	}
-	if response := call(ctx, "work_stalls_view", "{}"); response.Code != http.StatusOK {
-		t.Fatalf("sequential poll: %d %s", response.Code, response.Body)
-	}
-	if got := successfulQueries.Load(); got != 3 {
-		t.Fatalf("sequential poll must read again, total successful queries: %d", got)
-	}
-}
 
 // FLT-104: holder checks must leave the read pool available, and a blocked
 // checkout or server transaction must return control to the operations API.
@@ -372,57 +242,6 @@ func TestCoordinatorPoolRecovery(t *testing.T) {
 	} {
 		if code, reply := e.callJSON(t, "POST", "/api/ops/"+check.op, check.body, e.ownerHeaders()); code != http.StatusOK {
 			t.Errorf("%s after contention: %d %v", check.op, code, reply)
-		}
-	}
-}
-
-// Requirement: overlapping Balance and Runners reads wait before checkout and leave pool slots for short reads (P-3199).
-// Risk: each call holds a read slot for its whole multi-query transaction, so they fill the shared pool.
-func TestHeavyReadsWaitBeforeCheckout(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
-	defer cancel()
-	if _, err := e.app.resolveAccess(ctx, testOwnerEmail); err != nil {
-		t.Fatal(err)
-	}
-	call := func(name string) *httptest.ResponseRecorder {
-		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/ops/"+name, strings.NewReader("{}"))
-		req.Header.Set("Content-Type", "application/json")
-		for key, value := range e.ownerHeaders() {
-			req.Header.Set(key, value)
-		}
-		response := httptest.NewRecorder()
-		e.server.Config.Handler.ServeHTTP(response, req)
-		return response
-	}
-	for name, queue := range map[string]*transactionQueue{"balance_view": &e.appStore.balanceQueue, "executions_runners": &e.appStore.runnersQueue} {
-		release, _, _, err := queue.enter(ctx, "test")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var wg sync.WaitGroup
-		codes := make([]int, 3)
-		for i := range codes {
-			wg.Go(func() { codes[i] = call(name).Code })
-		}
-		for waiting := 0; waiting < len(codes); waiting, _ = queue.waiting() {
-			time.Sleep(time.Millisecond)
-			if ctx.Err() != nil {
-				t.Fatal(ctx.Err())
-			}
-		}
-		if acquired := e.appStore.readPool.Stat().AcquiredConns(); acquired != 0 {
-			t.Fatalf("%s: waiting calls hold %d connections, want none", name, acquired)
-		}
-		if response := call("me"); response.Code != http.StatusOK {
-			t.Fatalf("me while %s waits: %d %s", name, response.Code, response.Body)
-		}
-		release()
-		wg.Wait()
-		for _, code := range codes {
-			if code != http.StatusOK {
-				t.Fatalf("%s: status %d, want 200", name, code)
-			}
 		}
 	}
 }

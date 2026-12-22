@@ -250,6 +250,130 @@ func TestAgentGapsReply(t *testing.T) {
 	}
 }
 
+// Requirement: a finding's class shows in the read with its finding even when the window holds no failure of it (the
+// days after its fix). Risk: the class drops off the dashboard exactly when the fix worked, so nothing shows it went down.
+func TestAgentGapsReplyFindingWithoutFailures(t *testing.T) {
+	r := shippedGapRules(t)
+	from := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	at := from.Add(30 * time.Hour)
+	f := gapFinding{Class: "missing-command:jq", State: "watching", ChangeAt: &at, Pr: ptr(int64(1200)), OpenedAt: from}
+	out := agentGapsReplyOf(r, nil, &contract.AgentGapsRequest{}, map[string]gapFinding{f.Class: f}, from, from.AddDate(0, 0, 6), 7)
+	if len(out.Classes) != 1 || out.Classes[0].Count != 0 || len(out.Classes[0].Daily) != 7 || out.Classes[0].Finding == nil ||
+		deref(out.Classes[0].Finding.ChangeAt) != "2026-11-21T06:00:00Z" || out.Classes[0].Setting.Kind != "host-tools" {
+		t.Fatalf("%+v", out.Classes)
+	}
+	old := from.Add(-48 * time.Hour)
+	f.State, f.VerdictAt = "fixed", &old
+	if out := agentGapsReplyOf(r, nil, &contract.AgentGapsRequest{}, map[string]gapFinding{f.Class: f}, from, from.AddDate(0, 0, 6), 7); len(out.Classes) != 0 {
+		t.Fatalf("a finding fixed before the window still shows: %+v", out.Classes)
+	}
+}
+
+// Requirement: the change point is when the pull request's release ran on the coordinator and every host seen in the
+// last hour, and the verdict compares failures per agent run. Risk: a fix judged before it reached the host that
+// failed, or by raw counts on a quiet week, closes a gap that is still there.
+func TestAgentGapWatch(t *testing.T) {
+	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	seen := float64(now.Add(-10 * time.Minute).UnixMilli())
+	hosts := []db.DeliveryHostsSeenRow{{ID: "pds18-native", LastSeenMs: seen, Version: "1.2"}, {ID: "old", LastSeenMs: 1, Version: "1.0"}}
+	merge, diverged, descendant := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	pr := contract.DeliveryPr{Number: 7, MergeSha: merge, Merged: "2026-11-25T00:00:00Z", Release: ptr("v1.261125.1")}
+	releases := []contract.DeliveryRelease{
+		{Tag: *pr.Release, Target: merge, Published: "2026-11-25T00:30:00Z",
+			Installed:         map[string]string{"coordinator": "2026-11-25T01:00:00Z"},
+			InstalledVersions: map[string]string{"coordinator": "1.261125.1"}},
+		{Tag: "v1.261125.2", Target: diverged, Published: "2026-11-25T01:30:00Z"},
+		{Tag: "v1.261125.3", Target: descendant, Published: "2026-11-25T02:30:00Z"},
+	}
+	contains := func(base, head string) (bool, error) {
+		return base == merge && (head == merge || head == descendant), nil
+	}
+	check := func(want string, contains func(string, string) (bool, error)) {
+		t.Helper()
+		got := gapChangePoint(pr, releases, hosts, now, contains)
+		if want == "" {
+			if !got.at.IsZero() || !strings.Contains(got.note, "pds18-native") {
+				t.Fatalf("missing host proof advanced watch: %+v", got)
+			}
+			return
+		}
+		if got.at.Format(time.RFC3339) != want || deref(got.release) != "v1.261125.3" {
+			t.Fatalf("change point %+v, want %s", got, want)
+		}
+	}
+	check("", contains)
+	releases[0].Available = map[string]string{"pds18-native": "2026-11-25T02:00:00Z"}
+	releases[0].AvailabilityVersions = map[string]string{"pds18-native": "1.261125.2"}
+	check("", contains) // A numerically newer release can have a different ancestry.
+	releases[2].Installed = map[string]string{"pds18-native": "2026-11-25T03:00:00Z"}
+	check("", contains) // A legacy timestamp without the observed version cannot qualify.
+	releases[2].InstalledVersions = map[string]string{"pds18-native": "1.261125.3"}
+	check("2026-11-25T03:00:00Z", contains)
+	check("", func(base, head string) (bool, error) {
+		if head == diverged {
+			return false, fmt.Errorf("comparison unavailable")
+		}
+		return contains(base, head)
+	})
+	pr.Release = nil
+	releases[1].Available = map[string]string{"pds18-native": "2026-11-25T02:55:00Z"}
+	releases[1].AvailabilityVersions = map[string]string{"pds18-native": "1.261125.3"}
+	check("2026-11-25T02:55:00Z", contains)
+	for _, c := range []struct {
+		bc, br, ac, ar int32
+		fixed          bool
+	}{{20, 100, 0, 100, true}, {20, 100, 5, 100, true}, {20, 100, 15, 100, false}, {20, 100, 5, 20, false}, {0, 100, 1, 100, false}} {
+		if got := gapFixed(c.bc, c.br, c.ac, c.ar, 0.5); got != c.fixed {
+			t.Errorf("%+v: fixed %v", c, got)
+		}
+	}
+}
+
+// Requirement: the findings lock is a lock scope the store knows. Risk: "unknown advisory lock scope" failed every
+// findings pass and reclassification on prod (2026-11-26) while every unit test passed.
+func TestAgentGapLock(t *testing.T) {
+	if _, err := lockRank(gapLock); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Requirement: Investigate's conversation names its finding's question as its subject, a form sessionStart accepts.
+// Risk: "Agent gap <class>" was refused on prod (2026-11-26) and no PM conversation started.
+func TestAgentGapInvestigationSubject(t *testing.T) {
+	if !subjectKey.MatchString("question:5c401dfa-afab-4407-8d56-b0e87e5b95c9") {
+		t.Fatal("question:<id> is not a subject")
+	}
+}
+
+func TestAgentGapsCallerRejections(t *testing.T) {
+	rules := shippedGapRules(t)
+	now := time.Now().UTC()
+	from := now.Add(-time.Hour)
+	for _, tc := range []struct {
+		name, secondCaller, secondTool, secondCode string
+		want                                       int64
+	}{
+		{"one caller", "profile-a", "query", "bad-query", 0},
+		{"different tools", "profile-b", "other", "bad-query", 0},
+		{"different codes", "profile-b", "query", "bad-request", 0},
+		{"same code and tool across callers", "profile-b", "query", "bad-query", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := func(caller, tool, code string) db.AgentGapRowsRow {
+				class, line, _ := rules.classify(gapFailure{Source: "gateway", Connection: "fixture-db", Tool: tool, Text: code})
+				return db.AgentGapRowsRow{At: now, Source: "gateway", Caller: caller, ExecutionID: caller, Class: class, Line: line, Family: gapFamilyOf(class)}
+			}
+			reply := agentGapsReplyOf(rules, []db.AgentGapRowsRow{
+				row("profile-a", "query", "bad-query"),
+				row(tc.secondCaller, tc.secondTool, tc.secondCode),
+			}, &contract.AgentGapsRequest{}, nil, from, now, rules.Finding.Days)
+			if reply.Calls != tc.want || tc.want > 0 && (len(reply.Classes) != 1 || reply.Classes[0].Class != "gateway-rejected:fixture-db/query") {
+				t.Fatalf("gateway rejections: %+v", reply)
+			}
+		})
+	}
+}
+
 // Requirement: the stored queries find an agent run's failed tool blocks and failed gateway calls, and the read joins
 // each gap to its run's host, harness and profile. Risk: a wrong JSON path or join reads nothing on prod, so
 // agent_gaps answers empty while agents keep failing.
@@ -384,129 +508,5 @@ func testGatewayGapRebuild(t *testing.T, ctx context.Context, conn *pgx.Conn, na
 				t.Errorf("rebuild %d days: %s in current window = %v, want %v", days, id, got, want)
 			}
 		}
-	}
-}
-
-// Requirement: a finding's class shows in the read with its finding even when the window holds no failure of it (the
-// days after its fix). Risk: the class drops off the dashboard exactly when the fix worked, so nothing shows it went down.
-func TestAgentGapsReplyFindingWithoutFailures(t *testing.T) {
-	r := shippedGapRules(t)
-	from := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
-	at := from.Add(30 * time.Hour)
-	f := gapFinding{Class: "missing-command:jq", State: "watching", ChangeAt: &at, Pr: ptr(int64(1200)), OpenedAt: from}
-	out := agentGapsReplyOf(r, nil, &contract.AgentGapsRequest{}, map[string]gapFinding{f.Class: f}, from, from.AddDate(0, 0, 6), 7)
-	if len(out.Classes) != 1 || out.Classes[0].Count != 0 || len(out.Classes[0].Daily) != 7 || out.Classes[0].Finding == nil ||
-		deref(out.Classes[0].Finding.ChangeAt) != "2026-11-21T06:00:00Z" || out.Classes[0].Setting.Kind != "host-tools" {
-		t.Fatalf("%+v", out.Classes)
-	}
-	old := from.Add(-48 * time.Hour)
-	f.State, f.VerdictAt = "fixed", &old
-	if out := agentGapsReplyOf(r, nil, &contract.AgentGapsRequest{}, map[string]gapFinding{f.Class: f}, from, from.AddDate(0, 0, 6), 7); len(out.Classes) != 0 {
-		t.Fatalf("a finding fixed before the window still shows: %+v", out.Classes)
-	}
-}
-
-// Requirement: the change point is when the pull request's release ran on the coordinator and every host seen in the
-// last hour, and the verdict compares failures per agent run. Risk: a fix judged before it reached the host that
-// failed, or by raw counts on a quiet week, closes a gap that is still there.
-func TestAgentGapWatch(t *testing.T) {
-	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
-	seen := float64(now.Add(-10 * time.Minute).UnixMilli())
-	hosts := []db.DeliveryHostsSeenRow{{ID: "pds18-native", LastSeenMs: seen, Version: "1.2"}, {ID: "old", LastSeenMs: 1, Version: "1.0"}}
-	merge, diverged, descendant := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	pr := contract.DeliveryPr{Number: 7, MergeSha: merge, Merged: "2026-11-25T00:00:00Z", Release: ptr("v1.261125.1")}
-	releases := []contract.DeliveryRelease{
-		{Tag: *pr.Release, Target: merge, Published: "2026-11-25T00:30:00Z",
-			Installed:         map[string]string{"coordinator": "2026-11-25T01:00:00Z"},
-			InstalledVersions: map[string]string{"coordinator": "1.261125.1"}},
-		{Tag: "v1.261125.2", Target: diverged, Published: "2026-11-25T01:30:00Z"},
-		{Tag: "v1.261125.3", Target: descendant, Published: "2026-11-25T02:30:00Z"},
-	}
-	contains := func(base, head string) (bool, error) {
-		return base == merge && (head == merge || head == descendant), nil
-	}
-	check := func(want string, contains func(string, string) (bool, error)) {
-		t.Helper()
-		got := gapChangePoint(pr, releases, hosts, now, contains)
-		if want == "" {
-			if !got.at.IsZero() || !strings.Contains(got.note, "pds18-native") {
-				t.Fatalf("missing host proof advanced watch: %+v", got)
-			}
-			return
-		}
-		if got.at.Format(time.RFC3339) != want || deref(got.release) != "v1.261125.3" {
-			t.Fatalf("change point %+v, want %s", got, want)
-		}
-	}
-	check("", contains)
-	releases[0].Available = map[string]string{"pds18-native": "2026-11-25T02:00:00Z"}
-	releases[0].AvailabilityVersions = map[string]string{"pds18-native": "1.261125.2"}
-	check("", contains) // A numerically newer release can have a different ancestry.
-	releases[2].Installed = map[string]string{"pds18-native": "2026-11-25T03:00:00Z"}
-	check("", contains) // A legacy timestamp without the observed version cannot qualify.
-	releases[2].InstalledVersions = map[string]string{"pds18-native": "1.261125.3"}
-	check("2026-11-25T03:00:00Z", contains)
-	check("", func(base, head string) (bool, error) {
-		if head == diverged {
-			return false, fmt.Errorf("comparison unavailable")
-		}
-		return contains(base, head)
-	})
-	pr.Release = nil
-	releases[1].Available = map[string]string{"pds18-native": "2026-11-25T02:55:00Z"}
-	releases[1].AvailabilityVersions = map[string]string{"pds18-native": "1.261125.3"}
-	check("2026-11-25T02:55:00Z", contains)
-	for _, c := range []struct {
-		bc, br, ac, ar int32
-		fixed          bool
-	}{{20, 100, 0, 100, true}, {20, 100, 5, 100, true}, {20, 100, 15, 100, false}, {20, 100, 5, 20, false}, {0, 100, 1, 100, false}} {
-		if got := gapFixed(c.bc, c.br, c.ac, c.ar, 0.5); got != c.fixed {
-			t.Errorf("%+v: fixed %v", c, got)
-		}
-	}
-}
-
-// Requirement: the findings lock is a lock scope the store knows. Risk: "unknown advisory lock scope" failed every
-// findings pass and reclassification on prod (2026-11-26) while every unit test passed.
-func TestAgentGapLock(t *testing.T) {
-	if _, err := lockRank(gapLock); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Requirement: Investigate's conversation names its finding's question as its subject, a form sessionStart accepts.
-// Risk: "Agent gap <class>" was refused on prod (2026-11-26) and no PM conversation started.
-func TestAgentGapInvestigationSubject(t *testing.T) {
-	if !subjectKey.MatchString("question:5c401dfa-afab-4407-8d56-b0e87e5b95c9") {
-		t.Fatal("question:<id> is not a subject")
-	}
-}
-
-func TestAgentGapsCallerRejections(t *testing.T) {
-	rules := shippedGapRules(t)
-	now := time.Now().UTC()
-	from := now.Add(-time.Hour)
-	for _, tc := range []struct {
-		name, secondCaller, secondTool, secondCode string
-		want                                       int64
-	}{
-		{"one caller", "profile-a", "query", "bad-query", 0},
-		{"different tools", "profile-b", "other", "bad-query", 0},
-		{"different codes", "profile-b", "query", "bad-request", 0},
-		{"same code and tool across callers", "profile-b", "query", "bad-query", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			row := func(caller, tool, code string) db.AgentGapRowsRow {
-				class, line, _ := rules.classify(gapFailure{Source: "gateway", Connection: "fixture-db", Tool: tool, Text: code})
-				return db.AgentGapRowsRow{At: now, Source: "gateway", Caller: caller, ExecutionID: caller, Class: class, Line: line, Family: gapFamilyOf(class)}
-			}
-			reply := agentGapsReplyOf(rules, []db.AgentGapRowsRow{
-				row("profile-a", "query", "bad-query"),
-				row(tc.secondCaller, tc.secondTool, tc.secondCode),
-			}, &contract.AgentGapsRequest{}, nil, from, now, rules.Finding.Days)
-			if reply.Calls != tc.want || tc.want > 0 && (len(reply.Classes) != 1 || reply.Classes[0].Class != "gateway-rejected:fixture-db/query") {
-				t.Fatalf("gateway rejections: %+v", reply)
-			}
-		})
 	}
 }

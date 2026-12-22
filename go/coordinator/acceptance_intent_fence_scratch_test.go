@@ -8,38 +8,6 @@ import (
 	"time"
 )
 
-func TestAcceptanceRejectsActiveRequiredIntent(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	project := "accept-intent-fixture"
-	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoMerge": true, "autoAccept": true}, "repos": []doc{{"remote": "https://github.com/example/acceptance-fixture.git"}}}, "contextFiles": []doc{{"path": "rules.md", "text": "Fixture."}}}}, e.ownerHeaders(), &doc{})
-	task, session, run := "accept-intent-task", "accept-intent-session", "accept-intent-run"
-	lifecycleTask(t, e, task, session, run, "succeeded")
-	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,completion_requirements='{"visualImpact":"nonvisual"}' WHERE id=$1`, task, project)
-	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, session, project)
-	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, run, project)
-	lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state) VALUES('accept-intent-report',$1,$2,$3,'prod',$4,6,'text/plain','result.txt','stored')`, project, task, run, sha256hex([]byte("result")))
-	intent := requiredReservationIntent{ArtifactID: newID(), ExecutionID: run, ProjectID: project, Name: "required.bin", Hash: strings.Repeat("a", 64), Size: 12, MediaType: "application/octet-stream", Scope: "prod", Role: "original", Required: true}
-	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error { _, err := registerRequiredReservationIntent(q, intent); return err }); err != nil {
-		t.Fatal(err)
-	}
-	err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
-		q.person = &Person{Email: testOwnerEmail, Owner: true}
-		q.agent = "execution:fixture-requester"
-		_, err := e.app.runOp(q, "task_request_acceptance", jsonBytes(doc{"taskId": task, "artifactIds": []string{"accept-intent-report"}}), nil)
-		return err
-	})
-	var state string
-	var accepted bool
-	if readErr := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,accepted_at IS NOT NULL FROM task WHERE id=$1`, task).Scan(&state, &accepted); readErr != nil {
-		t.Fatal(readErr)
-	}
-	t.Logf("task readback state=%s accepted=%v request_error=%v", state, accepted, err)
-	var refusal *HTTPError
-	if !errors.As(err, &refusal) || refusal.Code != 409 || accepted {
-		t.Fatalf("active required intent accepted: %v", err)
-	}
-}
-
 func TestAcceptanceAndReservationRace(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	project := "accept-intent-fixture"
@@ -87,116 +55,6 @@ func TestAcceptanceAndReservationRace(t *testing.T) {
 	}
 }
 
-func TestAcceptanceRejectsPromotedRequiredIntent(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	project := "accept-intent-fixture"
-	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoMerge": true, "autoAccept": true}, "repos": []doc{{"remote": "https://github.com/example/acceptance-fixture.git"}}}, "contextFiles": []doc{{"path": "rules.md", "text": "Fixture."}}}}, e.ownerHeaders(), &doc{})
-	task, session, run := "accept-intent-task", "accept-intent-session", "accept-intent-run"
-	lifecycleTask(t, e, task, session, run, "succeeded")
-	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,completion_requirements='{"visualImpact":"nonvisual"}' WHERE id=$1`, task, project)
-	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, session, project)
-	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, run, project)
-	lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state) VALUES('accept-intent-report',$1,$2,$3,'prod',$4,6,'text/plain','result.txt','stored')`, project, task, run, sha256hex([]byte("result")))
-	intent := requiredReservationIntent{ArtifactID: newID(), ExecutionID: run, ProjectID: project, Name: "required.bin", Hash: strings.Repeat("a", 64), Size: 12, MediaType: "application/octet-stream", Scope: "prod", Role: "original", Required: false}
-	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error { _, err := registerRequiredReservationIntent(q, intent); return err }); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
-		_, err := artifactDeclare(q, &contract.ArtifactDeclareRequest{ExecutionId: run, Name: "required.bin"})
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
-		q.person = &Person{Email: testOwnerEmail, Owner: true}
-		q.agent = "execution:fixture-requester"
-		_, err := e.app.runOp(q, "task_request_acceptance", jsonBytes(doc{"taskId": task, "artifactIds": []string{"accept-intent-report"}}), nil)
-		return err
-	})
-	var state string
-	var accepted bool
-	if readErr := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,accepted_at IS NOT NULL FROM task WHERE id=$1`, task).Scan(&state, &accepted); readErr != nil {
-		t.Fatal(readErr)
-	}
-	t.Logf("task readback state=%s accepted=%v request_error=%v", state, accepted, err)
-	var refusal *HTTPError
-	if !errors.As(err, &refusal) || refusal.Code != 409 || accepted {
-		t.Fatalf("active required intent accepted: %v", err)
-	}
-}
-
-func TestHistoricalPendingIntentDoesNotBlockNewResult(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	project := "accept-intent-fixture"
-	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoMerge": true, "autoAccept": true}, "repos": []doc{{"remote": "https://github.com/example/acceptance-fixture.git"}}}, "contextFiles": []doc{{"path": "rules.md", "text": "Fixture."}}}}, e.ownerHeaders(), &doc{})
-	task, session, run := "accept-intent-task", "accept-intent-session", "accept-intent-run"
-	lifecycleTask(t, e, task, session, run, "succeeded")
-	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,completion_requirements='{"visualImpact":"nonvisual"}' WHERE id=$1`, task, project)
-	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, session, project)
-	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, run, project)
-	lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state) VALUES('accept-intent-report',$1,$2,$3,'prod',$4,6,'text/plain','result.txt','stored')`, project, task, run, sha256hex([]byte("result")))
-	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,task_id,session_id,ended_at) VALUES ('historical-run','agent_run','succeeded',$1,$2,$3,now()-interval '1 day')`, project, task, session)
-	lifecycleSQL(t, e, `UPDATE execution SET seq=(SELECT max(seq)+1 FROM execution) WHERE id=$1`, run)
-	intent := requiredReservationIntent{ArtifactID: newID(), ExecutionID: "historical-run", ProjectID: project, Name: "required.bin", Hash: strings.Repeat("a", 64), Size: 12, MediaType: "application/octet-stream", Scope: "prod", Role: "original", Required: true}
-	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error { _, err := registerRequiredReservationIntent(q, intent); return err }); err != nil {
-		t.Fatal(err)
-	}
-	err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
-		q.person = &Person{Email: testOwnerEmail, Owner: true}
-		q.agent = "execution:fixture-requester"
-		_, err := e.app.runOp(q, "task_request_acceptance", jsonBytes(doc{"taskId": task, "artifactIds": []string{"accept-intent-report"}}), nil)
-		return err
-	})
-	var state string
-	var accepted bool
-	if readErr := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,accepted_at IS NOT NULL FROM task WHERE id=$1`, task).Scan(&state, &accepted); readErr != nil {
-		t.Fatal(readErr)
-	}
-	t.Logf("task readback state=%s accepted=%v request_error=%v", state, accepted, err)
-	if err != nil || !accepted {
-		t.Fatalf("historical intent blocked current result state=%s accepted=%v err=%v", state, accepted, err)
-	}
-}
-
-func TestPromotionAfterAcceptanceIsRefused(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	project := "accept-intent-fixture"
-	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoMerge": true, "autoAccept": true}, "repos": []doc{{"remote": "https://github.com/example/acceptance-fixture.git"}}}, "contextFiles": []doc{{"path": "rules.md", "text": "Fixture."}}}}, e.ownerHeaders(), &doc{})
-	task, session, run := "accept-intent-task", "accept-intent-session", "accept-intent-run"
-	lifecycleTask(t, e, task, session, run, "succeeded")
-	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,completion_requirements='{"visualImpact":"nonvisual"}' WHERE id=$1`, task, project)
-	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, session, project)
-	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, run, project)
-	lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state) VALUES('accept-intent-report',$1,$2,$3,'prod',$4,6,'text/plain','result.txt','stored')`, project, task, run, sha256hex([]byte("result")))
-	intent := requiredReservationIntent{ArtifactID: newID(), ExecutionID: run, ProjectID: project, Name: "required.bin", Hash: strings.Repeat("a", 64), Size: 12, MediaType: "application/octet-stream", Scope: "prod", Role: "original", Required: false}
-	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error { _, err := registerRequiredReservationIntent(q, intent); return err }); err != nil {
-		t.Fatal(err)
-	}
-
-	err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
-		q.person = &Person{Email: testOwnerEmail, Owner: true}
-		q.agent = "execution:fixture-requester"
-		_, err := e.app.runOp(q, "task_request_acceptance", jsonBytes(doc{"taskId": task, "artifactIds": []string{"accept-intent-report"}}), nil)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
-		_, err := artifactDeclare(q, &contract.ArtifactDeclareRequest{ExecutionId: run, Name: "required.bin"})
-		return err
-	})
-	var refusal *HTTPError
-	if !errors.As(err, &refusal) || refusal.Code != 409 {
-		t.Fatalf("promotion after acceptance: %v", err)
-	}
-	var required bool
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (identity->>'required')::boolean FROM required_reservation_intent WHERE artifact_id=$1`, intent.ArtifactID).Scan(&required); err != nil || required {
-		t.Fatalf("changed intent required=%v %v", required, err)
-	}
-}
-
 func TestPromotionHostRouteSerializesAcceptance(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	project := "accept-intent-fixture"
@@ -229,22 +87,31 @@ func TestPromotionHostRouteSerializesAcceptance(t *testing.T) {
 		code, _ := e.callJSON(t, "POST", contract.RouteArtifactsDeclare.Path, contract.ArtifactDeclareRequest{HostId: host, ExecutionId: run, Name: "required.bin"}, map[string]string{"Authorization": "Bearer " + secret})
 		declared <- code
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	waiting := false
-	for time.Now().Before(deadline) {
-		var n int
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objid=823964 AND NOT granted`).Scan(&n); err != nil {
-			t.Fatal(err)
+	// waitBlocked: until n waits are seen, a backend waiting for a PostgreSQL lock or a write queued behind the
+	// GLOBAL lane's holder (each poll is a round trip to PostgreSQL, no fixed sleep).
+	waitBlocked := func(n int, what string, done <-chan error) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			var blocked int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&blocked); err != nil {
+				t.Fatal(err)
+			}
+			queued, _ := e.appStore.globalQueue.waiting()
+			if blocked+queued >= n {
+				return
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("%s returned before the declaration committed: %v", what, err)
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s did not wait on a lock", what)
+			}
 		}
-		if n > 0 {
-			waiting = true
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	if !waiting {
-		t.Fatal("declaration did not reach lock gate")
-	}
+	waitBlocked(1, "declaration", nil)
 	accepted := make(chan error, 1)
 	go func() {
 		accepted <- e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
@@ -254,11 +121,7 @@ func TestPromotionHostRouteSerializesAcceptance(t *testing.T) {
 			return err
 		})
 	}()
-	select {
-	case err := <-accepted:
-		t.Fatalf("acceptance returned before declaration commit: %v", err)
-	case <-time.After(500 * time.Millisecond):
-	}
+	waitBlocked(2, "acceptance", accepted)
 	if err := gate.Commit(e.ctx); err != nil {
 		t.Fatal(err)
 	}

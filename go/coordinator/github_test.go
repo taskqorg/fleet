@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,9 +14,9 @@ import (
 // Risk: Delivery's first pass after a start waited ~20 min behind the Runners screen's run-by-run job reads.
 func TestGithubOnce(t *testing.T) {
 	run := time.Now().String() // keys of this run only: the cache is global
-	release := make(chan struct{})
-	go githubOnce(context.Background(), "test slow"+run, time.Minute, func() ([]byte, error) { <-release; return nil, nil }, func(error) bool { return true })
-	time.Sleep(20 * time.Millisecond)
+	release, slowStarted := make(chan struct{}), make(chan struct{})
+	go githubOnce(context.Background(), "test slow"+run, time.Minute, func() ([]byte, error) { close(slowStarted); <-release; return nil, nil }, func(error) bool { return true })
+	<-slowStarted
 	done := make(chan struct{})
 	go func() {
 		githubOnce(context.Background(), "test other"+run, time.Minute, func() ([]byte, error) { return []byte("x"), nil }, func(error) bool { return true })
@@ -27,13 +28,22 @@ func TestGithubOnce(t *testing.T) {
 		t.Fatal("a read of another path waited for the slow one")
 	}
 	close(release)
-	var calls atomic.Int32
+	// The first fetch holds until every caller has entered githubOnce, so without the key lock the others fetch too.
+	var calls, entered atomic.Int32
 	var wg sync.WaitGroup
+	fetch := func() ([]byte, error) {
+		calls.Add(1)
+		for entered.Load() < 5 {
+			runtime.Gosched()
+		}
+		return nil, nil
+	}
 	for range 5 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			githubOnce(context.Background(), "test same"+run, time.Minute, func() ([]byte, error) { calls.Add(1); time.Sleep(20 * time.Millisecond); return nil, nil }, func(error) bool { return true })
+			entered.Add(1)
+			githubOnce(context.Background(), "test same"+run, time.Minute, fetch, func(error) bool { return true })
 		}()
 	}
 	wg.Wait()

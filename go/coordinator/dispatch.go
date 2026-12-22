@@ -1084,24 +1084,7 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 	if a.defectProducer == nil {
 		return
 	}
-	// An Auto review is satisfied by any allowed route: a harness a host does not offer is not an install defect
-	// while another candidate is free or waits only on time (a passing cause). A route barred by an intended
-	// setting (allowlist, trust, authority) cannot place, so it spares nothing. An explicit harness keeps the Problem.
-	autoSpare := false
-	if len(autoReview) > 0 && autoReview[0] {
-		for _, c := range cs {
-			if c.Skipped == "" {
-				autoSpare = true
-				break
-			}
-			if code, _ := ClassifyCauseString(c.Cause); code != "" {
-				if def, ok := LookupRefusalCause(code); ok && def.Class == ClassPassing {
-					autoSpare = true
-					break
-				}
-			}
-		}
-	}
+	autoSpare := len(autoReview) > 0 && autoReviewSpared(cs, autoReview[0])
 	for _, c := range cs {
 		if c.Skipped == "" {
 			continue
@@ -1119,6 +1102,26 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 			}
 		}
 	}
+}
+
+// autoReviewSpared: an Auto review is satisfied by any allowed route, so a harness a host does not offer is not an
+// install defect while another candidate is free or waits only on time (a passing cause). A route barred by an intended
+// setting (allowlist, trust, authority) cannot place, so it spares nothing. An explicit harness keeps the Problem.
+func autoReviewSpared(cs []*candidate, auto bool) bool {
+	if !auto {
+		return false
+	}
+	for _, c := range cs {
+		if c.Skipped == "" {
+			return true
+		}
+		if code, _ := ClassifyCauseString(c.Cause); code != "" {
+			if def, ok := LookupRefusalCause(code); ok && def.Class == ClassPassing {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // A confirmed App route clears its publishing defect even when another host wins placement.
