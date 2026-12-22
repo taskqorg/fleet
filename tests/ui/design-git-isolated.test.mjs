@@ -150,23 +150,26 @@ test('abort kills Git descendants before returning', async () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('unconfirmed kill releases child and pipe references within the cleanup deadline', async () => {
+test('unconfirmed kill releases child and pipe references while the child still runs', async () => {
   const { spawn } = await import('node:child_process');
   const moduleURL = new URL('../../deploy/design-verifier/git-isolated.mjs', import.meta.url).href;
   const code = `import {runGitProcess} from ${JSON.stringify(moduleURL)};
     const stop = new AbortController();
-    const task = runGitProcess(process.execPath, ['-e','setTimeout(()=>{},1500)'], {
+    const task = runGitProcess(process.execPath, ['-e','setTimeout(()=>{},60000)'], {
       signal:stop.signal, cleanupTimeout:100,
-      kill:()=>{const e = new Error('fixture'); e.code='EPERM'; throw e;},
+      kill:group=>{console.log(-group); const e = new Error('fixture'); e.code='EPERM'; throw e;},
       onUnconfirmed:()=>{}
     });
     setTimeout(()=>stop.abort(),50);
     try { await task; process.exitCode=1; } catch(e) {
       if (!e.message.includes('cleanup unconfirmed')) process.exitCode=2;
     }`;
-  const start = Date.now();
-  const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'ignore' });
-  const codeResult = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
-  assert.equal(codeResult, 0);
-  assert.ok(Date.now() - start < 1000, 'issuer retained the stuck child or a pipe');
+  const issuer = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let stuck = '';
+  issuer.stdout.on('data', bytes => { stuck += bytes; });
+  const exitCode = await new Promise((resolve, reject) => { issuer.on('error', reject); issuer.on('close', resolve); });
+  assert.match(stuck, /^[1-9][0-9]*\n$/);
+  // The issuer exited first, so it kept no reference; this kill throws ESRCH if it had waited for the child to end.
+  process.kill(Number(stuck), 'SIGKILL');
+  assert.equal(exitCode, 0);
 });
