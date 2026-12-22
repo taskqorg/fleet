@@ -862,8 +862,10 @@ func (e *executor) reconcileProcesses() (int, time.Duration, error) {
 			}
 			unresolved[x.execution] = true
 			reapReattachedWorker(wdir)
-			if err := e.deliverOpenStops(x.execution, e.live[x.execution]); err != nil {
-				return launchCount, 0, err
+			if alive { // a worker that is gone gets none: its exit or its scope settles the stops
+				if err := e.deliverOpenStops(x.execution, e.live[x.execution]); err != nil {
+					return launchCount, 0, err
+				}
 			}
 			continue
 		}
