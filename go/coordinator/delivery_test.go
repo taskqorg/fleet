@@ -30,7 +30,8 @@ func TestDeliveryReplyScoped(t *testing.T) {
 	if r := deliveryReply(last, func(string) bool { return false }); len(r.Items)+len(r.Samples) != 0 || r.Landing != 0 || r.Error != nil {
 		t.Fatalf("no access sees %+v", r)
 	}
-	// The card of a pull request (entity-card.md) follows the same rule.
+	// The card of a pull request (entity-card.md) follows the same rule, in the delivery pass and in the history of the
+	// fleet repository.
 	deliveryMu.Lock()
 	saved := deliveryLast
 	deliveryLast = last
@@ -40,7 +41,7 @@ func TestDeliveryReplyScoped(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"email":"m@x","roles":["operator"],"grants":[{"kind":"project","id":"p1"}]}`), &member); err != nil {
 		t.Fatal(err)
 	}
-	for id, seen := range map[string]bool{"o/a#1": true, "o/b#2": false} {
+	for id, seen := range map[string]bool{"o/a#1": true, "o/b#2": false, "taskqorg/fleet#3": false} {
 		if c, err := cardPullRequest(&Request{person: &member}, id); err != nil || (c != nil) != seen {
 			t.Fatalf("p1 opens the card %s: %+v %v", id, c, err)
 		}

@@ -146,7 +146,10 @@ func TestForgeRepliesToFacts(t *testing.T) {
 							pr.MergeState = "blocked"
 						}
 						return jsonBytes(pr), nil
-					case "commit_status":
+					case "commit_status": // read only for a required check that no run answers
+						if len(c.runs) > 0 {
+							return unexpected(tool)
+						}
 						return jsonBytes(doc{"sha": head, "total_count": 0, "statuses": []doc{}}), nil
 					case "delivery_required_checks":
 						if c.rules == "" {
