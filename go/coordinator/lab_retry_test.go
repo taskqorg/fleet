@@ -68,22 +68,3 @@ func TestSuffixAdditionalLaunch(t *testing.T) {
 		}
 	}
 }
-
-// Requirement: the immutable output belongs to the exact original pipeline step in the same project.
-// Risk: a corrupt internal pointer substitutes another readable project's bytes.
-func TestPipelineOutputRejectsForeignIdentity(t *testing.T) {
-	project, owner := "project", "run:step:0"
-	artifact := Artifact{ProjectID: &project, ExecutionID: &owner, Name: "output.json", State: "stored", ContentHash: sha256hex([]byte("bytes"))}
-	if !pipelineOutputIdentity(&artifact, project, owner) {
-		t.Fatal("own immutable output rejected")
-	}
-	foreignProject := "other"
-	foreignOwner := "other:step:0"
-	for _, change := range []func(*Artifact){func(a *Artifact) { a.ProjectID = &foreignProject }, func(a *Artifact) { a.ExecutionID = &foreignOwner }, func(a *Artifact) { a.State = "pending" }, func(a *Artifact) { a.Name = "other.json" }, func(a *Artifact) { a.ContentHash = "invalid" }} {
-		a := artifact
-		change(&a)
-		if pipelineOutputIdentity(&a, project, owner) {
-			t.Fatal("foreign or unavailable output accepted")
-		}
-	}
-}

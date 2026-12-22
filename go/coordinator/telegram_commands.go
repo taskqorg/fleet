@@ -1,7 +1,7 @@
 // The Telegram channel's commands (docs/designs/fleet-telegram.md, Commands): one registry, telegramCommands, is the
 // only source of what a command is called, where it works, what it does and how it reads in each language. Dispatch
 // (telegramCommand), /help and the bot's command menu (setMyCommands, per language and chat kind) are all built from
-// it, so help never drifts from what the channel does; TestTelegramCommandRegistry checks every command has every
+// it, so help never drifts from what the channel does. Every command needs its words in every
 // language. PilotQ built /help from such a catalogue (catalog.rs); Fleet adds the menu.
 package main
 

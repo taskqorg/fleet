@@ -9,10 +9,7 @@ import (
 // State limits (state deadlines, S4): the one registry of how long a
 // non-terminal state may last, measured from its last sign of progress, what
 // happens at the limit and who acts. The numbers below are the only copies:
-// the loops that enforce them read these constants. state_limits_test.go fails
-// when a non-terminal state enum or CHECK value has no entry, when an entry's
-// actor chain is empty or does not end in the owner, or when its sentence
-// lacks a field.
+// the loops that enforce them read these constants.
 const (
 	// executionHandoffLimit: a run placed on a host sends its first event within it.
 	executionHandoffLimit = 15 * time.Minute
@@ -77,16 +74,16 @@ type stateLimit struct {
 	Actors []string // the actor chain; the owner closes every chain
 	Owner  string
 	// LimitName is read by the owner or the named setter, directly or through
-	// a few helpers or variables (state_limits_test.go).
+	// a few helpers or variables.
 	LimitName string
 	// SetBy names the function that supplies a query threshold or stores a
 	// deadline when the owner acts on that value.
 	SetBy string
 }
 
-// stateLimits: every non-terminal state value of the state enums and CHECKs that
-// state_limits_test.go reads. An entity with a suffix (execution-unplaced,
-// problem-progress) is a second clock on the same state.
+// stateLimits: the non-terminal state values of the state enums and CHECKs.
+// An entity with a suffix (execution-unplaced, problem-progress) is a second
+// clock on the same state.
 var stateLimits = map[stateKey]stateLimit{
 	{"execution", "preparing"}: {Class: "Handoff", Clock: "host placement or coordinator startup, whichever is later, with no event since",
 		Limit: executionHandoffLimit, Action: limitAbandonRetryOnce,

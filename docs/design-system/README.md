@@ -82,7 +82,6 @@ Owner decision 2026-12-15: one server-side definition per list view; a counter i
 * **Label.** The conversations fact says Conversations (text only; what it counts is unchanged).
 * **Pins.** The person's pinned tasks (`rowPins.tasks`) join the view inside its project scope (projects, focus, ignored projects) whatever its states, search and triage: `task_page` with `filter.pins` returns them among its rows and counts each under its own state, and the app reads the Pinned group (OR-12) with the same scope. So `nav_counts` and the project counters count them too, and a chip of a state outside the filter shows while a pinned row holds it. The MCP `tasks_list` sends no pins: an agent reads the view alone.
 * **Scope.** With a focus, the in-focus number is the view's rows inside the focus; the project catalogue counts every project by design.
-* **Test.** `TestCountersCountTheirView` (`go/coordinator/counter_views_test.go`) compares each Tasks counter per state and per project with the rows of the view it opens, on a fixture with every state, two projects, a focus and pins outside every view. `TestHubTasksListViewAndStates` checks that `tasks_list` refuses what `task_page` refuses (an unknown view, a view with a state).
 
 ## Design board
 

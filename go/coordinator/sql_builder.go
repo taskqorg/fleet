@@ -1275,8 +1275,8 @@ const sqlSessionNow = `(SELECT (SELECT t.b->>'markdown' FROM jsonb_array_element
  FROM event v WHERE v.session_id=x.id AND NOT v.delta AND jsonb_path_exists(v.payload,'` + agentTextPath + `') ORDER BY v.seq DESC LIMIT 1) AS now_text,
  (SELECT k.title FROM task k WHERE k.id=x.task_id) AS task_title`
 
-// agentTextPath: an event that holds an agent text block, the predicate of the index event_agent_text (migration 101;
-// TestAgentTextIndexPredicate keeps them equal).
+// agentTextPath: an event that holds an agent text block, the predicate of the index event_agent_text (migration 101).
+// Change both together: with a different predicate the list still answers, without the index.
 const agentTextPath = `$.data.fleetNormalized.blocks[*] ? (@.kind == "text" && @.markdown != "" && (@.role == "agent" || !exists(@.role)))`
 
 // sqlSessionListCols: the columns of sessionListDBRow (sessions.go) over x.
