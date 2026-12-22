@@ -63,8 +63,8 @@ func bindProgressReviewRetry(q *Request, r *contract.SessionStartRequest) error 
 	if err != nil {
 		return err
 	}
-	if status == "progress observation pending" {
-		// The request is parked: say so, as the first refusal did.
+	if status == "progress observation pending" && deref(w.Disposition) == status {
+		// Still parked, so a later poll arms it: say so, as the first refusal did. A settled wake gets the plain refusal.
 		return fail(409, status+budgetReviewKeptProgress)
 	}
 	if status != "" {
