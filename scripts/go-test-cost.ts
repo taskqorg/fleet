@@ -1,12 +1,12 @@
-// Go test cost (docs/designs/fleet-delivery-pipeline.md#checks-per-change, T-FLT-1241): the coordinator shards, the
+// Go test cost (docs/designs/fleet-delivery-pipeline.md#checks-per-change, T-FLT-1241): the package shards, the
 // summary of a go test run and the PR comment against the last main run. Node standard library only.
 // Usage:
-//   node scripts/go-test-cost.ts shards <list file> <n> <out dir>   writes shard-<i>.regex (stable hash of the name);
-//                                                                    fails unless the shards partition the list
+//   node scripts/go-test-cost.ts shards <list file> <n> <out dir> <pkg>   writes <pkg>-shard-<i>.regex (stable hash of
+//                                                                    the name); fails unless the shards partition the list
 //   node scripts/go-test-cost.ts summary <out dir> <wall s> <budget s>   reads <out dir>/*.json (go test -json), prints
 //                                                                    the failures and per-package seconds, writes cost.json;
-//                                                                    fails on a failed test or package, or when a listed
-//                                                                    coordinator test did not run in any shard
+//                                                                    fails on a failed test or package, or when a test
+//                                                                    listed in <out dir>/<pkg>.list ran in no shard
 //   node scripts/go-test-cost.ts comment --pr <cost.json> [--base <cost.json>] [--base-label <text>] [--run <url>] [--out <file>]
 //   node scripts/go-test-cost.ts --self-check
 // The comment is a report only: a missing input becomes a line of text, never a failure.
@@ -85,14 +85,15 @@ function testFiles(goDir: string): Map<string, Record<string, string>> {
 
 type Event = { Action: string; Package?: string; Test?: string; Elapsed?: number; Output?: string };
 
-export function summarize(events: Event[], listed: string[] | null) {
+// listed: per package (fleet/<pkg>), the top-level tests its shards must run.
+export function summarize(events: Event[], listed: Map<string, string[]>) {
   const pkgs = new Map<string, { seconds: number; cached: boolean; failed: boolean }>();
   const output = new Map<string, string[]>(), failedTests: string[] = [], ran = new Set<string>();
   for (const e of events) {
     if (!e.Package) continue;
     const key = e.Package + (e.Test ? ' ' + e.Test : '');
     if (e.Action === 'output') output.set(key, [...(output.get(key) ?? []), e.Output ?? '']);
-    if (e.Action === 'run' && e.Test && !e.Test.includes('/') && e.Package === 'fleet/coordinator') ran.add(e.Test);
+    if (e.Action === 'run' && e.Test && !e.Test.includes('/')) ran.add(e.Package + ' ' + e.Test);
     if (e.Test && e.Action === 'fail') failedTests.push(key);
     if (!e.Test && ['pass', 'fail', 'skip'].includes(e.Action)) {
       const p = pkgs.get(e.Package) ?? { seconds: 0, cached: false, failed: false };
@@ -102,7 +103,7 @@ export function summarize(events: Event[], listed: string[] | null) {
       pkgs.set(e.Package, p);
     }
   }
-  const missing = listed ? listed.filter(n => !ran.has(n)) : [];
+  const missing = [...listed].flatMap(([pkg, names]) => names.filter(n => !ran.has(pkg + ' ' + n)).map(n => pkg + ' ' + n));
   return { pkgs, output, failedTests, missing };
 }
 
@@ -117,8 +118,8 @@ function summaryCmd(out: string, wall: number, budget: number): number {
       if (e.Action === 'build-output') process.stdout.write(e.Output ?? '');
       events.push(e);
     }
-  const listFile = join(out, 'coordinator.list');
-  const listed = existsSync(listFile) ? readFileSync(listFile, 'utf8').split('\n').filter(Boolean) : null;
+  const listed = new Map(readdirSync(out).filter(f => f.endsWith('.list')).sort()
+    .map(f => ['fleet/' + f.slice(0, -'.list'.length), readFileSync(join(out, f), 'utf8').split('\n').filter(Boolean)]));
   const { pkgs, output, failedTests, missing } = summarize(events, listed);
   for (const t of failedTests) {
     const lines = output.get(t) ?? [];
@@ -127,7 +128,7 @@ function summaryCmd(out: string, wall: number, budget: number): number {
   }
   for (const [p, s] of pkgs) if (s.failed && !failedTests.some(t => t.startsWith(p + ' ')))
     console.log(`--- FAIL ${p} (package)\n${(output.get(p) ?? []).join('').trimEnd()}\n`);
-  if (missing.length) console.log(`check: ${missing.length} listed fleet/coordinator tests ran in no shard: ${missing.slice(0, 20).join(', ')}`);
+  if (missing.length) console.log(`check: ${missing.length} listed tests ran in no shard: ${missing.slice(0, 20).join(', ')}`);
   const counts = testFiles(join(process.cwd(), 'go'));
   const packages: Record<string, Pkg> = {};
   for (const name of new Set([...pkgs.keys(), ...counts.keys()])) {
@@ -165,7 +166,7 @@ export function comment(pr: Cost, base: Cost | null, baseLabel: string, run: str
   }
   const changed = base && (total.dpg || total.dpure) ? `This PR changes the top-level tests by ${signed(total.dpg)} PG and ${signed(total.dpure)} pure.` : base ? 'This PR adds or removes no top-level test.' : '';
   return [head, '', `Against ${base ? baseLabel : `nothing: ${baseLabel}`}. ${wall} ${changed}`.trim(), '',
-    'PG: the test file reaches `openTestCoordinator`, `cloneTestDB` or `ensureTestPostgres`. Seconds: the package time from `go test -json` (fleet/coordinator: the sum of its shards).', '',
+    'PG: the test file reaches `openTestCoordinator`, `cloneTestDB` or `ensureTestPostgres`. Seconds: the package time from `go test -json` (fleet/coordinator and fleet/executor: the sum of their shards).', '',
     '<details><summary>Per package</summary>', '',
     '| Package | PG tests | Δ | Pure tests | Δ | Seconds | Δ |', '|---|--:|--:|--:|--:|--:|--:|', ...rows,
     `| **all** | ${total.pg} | ${base ? signed(total.dpg) : ''} | ${total.pure} | ${base ? signed(total.dpure) : ''} | ${total.s.toFixed(1)} | ${base ? signed(total.ds, 1) : ''} |`,
@@ -189,10 +190,10 @@ function selfCheck() {
     { Action: 'pass', Package: 'fleet/coordinator', Elapsed: 2 }, { Action: 'pass', Package: 'fleet/coordinator', Elapsed: 3 },
     { Action: 'output', Package: 'fleet/x', Output: 'ok  \tfleet/x\t(cached)\n' }, { Action: 'pass', Package: 'fleet/x', Elapsed: 0 },
   ];
-  const r = summarize(ev, ['TestA', 'TestB']);
+  const r = summarize(ev, new Map([['fleet/coordinator', ['TestA', 'TestB']]]));
   assert.equal(r.pkgs.get('fleet/coordinator')!.seconds, 5);
   assert.ok(r.pkgs.get('fleet/x')!.cached);
-  assert.deepEqual(r.missing, ['TestB']);
+  assert.deepEqual(r.missing, ['fleet/coordinator TestB']);
   const pkg = (pg: number, pure: number, seconds: number): Pkg => ({ tests: pg + pure, pg, pure, seconds, cached: false, failed: false });
   const md = comment({ sha: 'b', wall: 70, budget: 60, packages: { 'fleet/coordinator': pkg(9, 5, 50) } },
     { sha: 'a', wall: 80, budget: 60, packages: { 'fleet/coordinator': pkg(10, 4, 60) } }, 'main `a`', '');
@@ -214,10 +215,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const [cmd] = argv;
   if (cmd === '--self-check') selfCheck();
   else if (cmd === 'shards') {
-    const [, list, n, out] = argv;
+    const [, list, n, out, pkg] = argv;
     const names = readFileSync(list, 'utf8').split('\n').filter(Boolean);
-    if (!names.length) { console.error('go-test-cost shards: empty test list'); process.exit(1); }
-    shards(names, Number(n)).forEach((s, i) => writeFileSync(join(out, `shard-${i}.regex`), s.length ? `^(${s.join('|')})$` : '^$'));
+    if (!names.length || !pkg) { console.error('go-test-cost shards: empty test list or no package'); process.exit(1); }
+    shards(names, Number(n)).forEach((s, i) => writeFileSync(join(out, `${pkg}-shard-${i}.regex`), s.length ? `^(${s.join('|')})$` : '^$'));
   } else if (cmd === 'summary') process.exit(summaryCmd(argv[1], Number(argv[2]), Number(argv[3])));
   else if (cmd === 'comment') {
     const pr = readCost(arg(argv, '--pr'));
