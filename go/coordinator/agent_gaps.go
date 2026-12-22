@@ -163,13 +163,13 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 	}
 	if f.Source == "gateway" {
 		subject := gapKey(f.Connection) + "/" + gapKey(f.Tool)
+		if f.SQLState != "" && f.Text != "caller-cancelled" {
+			return "database-error:" + subject, f.SQLState, true // the database's own error (unknown column, no grant, constraint): its own class, never a gateway refusal or provider failure
+		}
 		switch contract.RecordedCallErrorClass(f.Text, f.FailureClasses) {
 		case contract.CallCaller:
 			if f.Text == "caller-cancelled" {
 				return "", "", false
-			}
-			if f.SQLState != "" {
-				return "database-error:" + subject, f.SQLState, true // the database's own error (unknown column, no grant): its own class, never a gateway refusal
 			}
 			return "gateway-rejected:" + subject, f.Text, true
 		case contract.CallNotEvidence:

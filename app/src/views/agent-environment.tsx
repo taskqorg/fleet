@@ -123,7 +123,7 @@ function findingFor(classes: readonly AgentGapClass[], group: Group, key: string
     switch (group) {
       case 'host-tool': return (c.family === 'missing-command' || c.family === 'missing-module') && key.split(/[ ,]+/).includes(arg);
       case 'keys': return c.family === 'gateway-quota' && connectionOf(c) === key;
-      case 'connection': return (c.family === 'mcp-refused' || c.family === 'gateway-unknown-tool' || c.family === 'gateway-rejected' || c.family === 'database-error') && connectionOf(c) === key;
+      case 'connection': return (c.family === 'mcp-refused' || c.family === 'gateway-unknown-tool' || c.family === 'gateway-rejected') && connectionOf(c) === key;
       case 'sandbox': return c.family.startsWith('sandbox-') && c.harnesses.some(h => h.key === key.split(' ')[0]);
       case 'profile': return (c.family === 'tool-unavailable' || c.family === 'model-unsupported') && c.profiles.some(x => x.key === key);
     }
