@@ -285,7 +285,7 @@ func TestSessionSweepAndRunLogs(t *testing.T) {
 	if _, err := db.Exec("INSERT INTO launches(execution,command,session) VALUES('busy','start','busy-checkout')"); err != nil {
 		t.Fatal(err)
 	}
-	e.sweepLocal(e.sessionSweepRoots(), false, nil)
+	e.sweepLocal(e.sessionSweepRoots(), false, nil, 0)
 	if exists(filepath.Join(e.sessions, "stored")) || !exists(filepath.Join(e.sessions, "missing-proof")) || !exists(filepath.Join(e.sessions, "recent")) {
 		t.Fatal("one-hour sweep did not respect the artifact proof and file age")
 	}
@@ -336,7 +336,7 @@ func TestHostVolumeAndUrgentSweep(t *testing.T) {
 			return free, total
 		}
 		return new(70e9), total
-	}, func(int64) { sweepCount++ })
+	}, func(int64, int) { sweepCount++ })
 	if sweepCount != 1 || contract.HostDiskLow(got, capacity) || *got != 70e9 {
 		t.Fatal("placement used the observation from before the urgent sweep")
 	}

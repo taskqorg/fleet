@@ -120,7 +120,23 @@ Two additional findings use the same five most recent heartbeats. Each adjacent 
 
 ### 7. Cleanup ledger
 
-Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed something writes one `check` span `host.cleanup` with `fleet.cleanup.trigger` (`run-end`, `start`, `sweep`), `fleet.cleanup.processes`, `fleet.cleanup.dirs` and `fleet.cleanup.bytes`. A pass that removed nothing writes no span.
+Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed something writes one `check` span `host.cleanup` with `fleet.cleanup.trigger` (`run-end`, `start`, `sweep`), `fleet.cleanup.processes`, `fleet.cleanup.dirs` and `fleet.cleanup.bytes`, plus `fleet.cleanup.bytes.<category>` (bytes freed per bounded directory: `build`, `path`, `modules`, `xdg`, `npm`, `pnpm-store`, `playwright`) and, on a WSL host after freed bytes, `fleet.cleanup.fstrim` (`ok`, `refused` or `failed`). A pass that removed nothing writes no span.
+
+### Bounded directories and the free-space reserve
+
+One registry (`boundedDirs`, `go/executor/cache_sweep.go`) lists every folder of the per-project cache root `<data dir>/go-cache/<sha256(project)>`. Each entry names its folder, its owner tool, its eviction tier and whether it needs the project idle. Adding a cache means adding one entry; a test fails when a `projectCacheEnv` folder has none.
+
+| Tier | Entries | Evicted |
+|---|---|---|
+| 0 | `build` (Go build cache) | any time |
+| 1 | `path` (GOPATH) | only while the journal shows no open command or launch of the project, checked under the cleanup lock |
+| 2 | `modules` (Go modules), `xdg`, `npm`, `pnpm-store`, `playwright` | as tier 1 |
+
+The bound is a free-space reserve, not a size: the HostDiskLow floor (`contract.HostDiskFloor`) plus a margin of one floor, that is twice the floor (`contract.HostDiskReserve`, the level where the urgent sweep starts). When the work volume is below it, the sweeper evicts units oldest first within a tier, lowest tier first, across all projects, until the bytes freed cover the shortfall (a WSL volume shows no gain before `fstrim`, so it counts freed bytes, not a second reading). The hourly sweep reaches tier 0; the 24-hour age trim of `build` stays. An unreadable volume evicts nothing. An unreadable journal reads as a live project.
+
+The urgent sweep runs on every host-volume pass while pressure lasts, unless a sweep is still running. The first pass of an episode runs tier 0; each later pass may raise the tier by one (build, then path, then modules) at most once an hour. The tier resets when pressure ends.
+
+On a WSL host, a sweep that freed bytes runs `fstrim` on the data directory so the Windows volume gets the space back. A refusal (not permitted) is recorded as `fleet.cleanup.fstrim=refused`; the sweep does not fail.
 
 ### 8. Test PostgreSQL
 

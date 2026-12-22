@@ -15,6 +15,9 @@ import (
 // Documented owner exemptions for executor AST rules (S7/S10). Every entry must match an observed hit; new violations
 // outside these files fail TestDesignRules rather than growing silently.
 var designExecutorOwned = map[string]map[string]string{
+	"cache_sweep.go": {
+		"E-PROC": "running bounded fstrim on a WSL host after a sweep freed bytes, so the Windows volume gets the space back",
+	},
 	"cleanup.go": {
 		"E-PROC": "listing and removing SysV shared memory of killed run processes via /usr/bin/ipcs and ipcrm",
 	},

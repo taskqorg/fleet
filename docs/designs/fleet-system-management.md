@@ -67,7 +67,9 @@ The owner runs Fleet from the app without a shell: add, pause and remove hosts; 
 
 *   **Given:** a session's PR is merged and the worktree is clean and pushed.
 *   **When:** the coordinator's PR poll sees the merge.
-*   **Then:** it sends `teardown`; the executor checks `keepWhen`, removes the worktree and the local branch. The branch stays on the remote; transcript and artifacts stay in the store.
+*   **Then:** it sends `teardown`; the executor checks `keepWhen`, removes the worktree and the local branch. The branch stays on the remote until GitHub deletes it; transcript and artifacts stay in the store.
+
+*   **Branch deletion (owner decision 2026-12-21):** the remote branch is deleted after merge by the GitHub "Automatically delete head branches" setting, which is already on for `taskqorg/fleet`. Fleet does not delete it. A cancelled task's branch stays.
 
 ### CUJ 4: Backup missing
 
@@ -476,7 +478,7 @@ Files and areas:
 5.  **Coordinator problems area (new):** `problems.sync` over `openCauseQuestion`; dispatch stall moves to call it with source `dispatch`; grouping.
 6.  **Coordinator forge pass:** PR merge poll; teardown on merge or acceptance.
 7.  **Coordinator backup area (new):** pass, rotation, off-host copy, drill, `backups_list`, `backup_run`.
-8.  **Executor worktree area:** `keepWhen` from the command, `unpushed`, local branch delete, 410 handling.
+8.  **Executor worktree area:** `keepWhen` from the command, `unpushed`, local branch delete, 410 handling. Remote branches are not deleted by Fleet: owner decision of 2026-12-21, GitHub's "Automatically delete head branches" setting (already on for `taskqorg/fleet`) deletes the branch after merge, and a cancelled task's branch stays.
 9.  **Contracts:** `contracts/host-protocol.schema.json` teardown `Command` gains `deleteBranch` (bool; `keepWhen` comes from the project payload); the `ops` `$defs` above go to `contracts/ops.schema.json` in wave 2.
 10. **App (`packages/ui`):** System screen.
 11. **Docs:** [people access §7](fleet-people-access.md) stall alert points at Problems here when next edited; `docs/designs/README.md` rows for this design and telemetry.

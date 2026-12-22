@@ -135,17 +135,52 @@ func finishUrgentSweep(gen int64) {
 	}
 }
 
-// Perform one urgent pass when free space falls below twice the refusal floor (before placement refuses); the hourly
-// pass continues as usual if the disk remains low. A failed read leaves pressure unknown.
-func (e *executor) placementDisk(read func() (*float64, *float64), sweep func(gen int64)) (*float64, *float64) {
+// urgentTier: the escalation of the urgent sweep. A pass runs at tier; the next pass raises it by one tier (build, then
+// path, then modules) when the last raise is an hour old. Reset when pressure ends.
+type urgentTier struct {
+	tier int
+	at   time.Time
+}
+
+const urgentEscalationEvery = time.Hour
+
+var sweepClock = time.Now
+
+// next: the tier of this pass.
+func (u *urgentTier) next(now time.Time) int {
+	switch {
+	case u.at.IsZero():
+		u.at = now
+	case now.Sub(u.at) >= urgentEscalationEvery && u.tier < maxEvictionTier:
+		u.tier++
+		u.at = now
+	}
+	return u.tier
+}
+
+// Perform one urgent pass when free space falls below the reserve (twice the refusal floor, before placement refuses).
+// While pressure lasts every pass sweeps again, one tier deeper at most once an hour, unless a sweep still runs; the
+// hourly pass continues as usual. A failed read leaves pressure unknown.
+func (e *executor) placementDisk(read func() (*float64, *float64), sweep func(gen int64, tier int)) (*float64, *float64) {
 	free, total := read()
-	if contract.HostDiskReclaim(free, total) && !e.diskPressured {
-		sweep(startUrgentEpisode())
+	if contract.HostDiskReclaim(free, total) && (!e.diskPressured || !e.sweeping.Load()) {
+		gen := currentUrgentGen()
+		if !e.diskPressured {
+			gen = startUrgentEpisode()
+		}
+		sweep(gen, e.urgent.next(sweepClock()))
 		free, total = read()
 	}
 	e.diskPressured = contract.HostDiskReclaim(free, total)
 	if !e.diskPressured {
 		endUrgentEpisode()
+		e.urgent = urgentTier{}
 	}
 	return free, total
+}
+
+func currentUrgentGen() int64 {
+	urgentMu.Lock()
+	defer urgentMu.Unlock()
+	return urgentGen
 }

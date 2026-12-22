@@ -145,11 +145,22 @@ type cleanupLedger struct {
 	processes, dirs                          int
 	bytes                                    int64
 	registrationsReleased, registrationsKept int
+	byCategory                               map[string]int64 // bytes freed per bounded directory (cache_sweep.go)
+	fstrim                                   string           // "", "ok", "refused" or "failed": WSL volume trim after freeing bytes
+}
+
+// freed adds bytes freed from one category.
+func (c *cleanupLedger) freed(category string, n int64) {
+	if c.byCategory == nil {
+		c.byCategory = map[string]int64{}
+	}
+	c.byCategory[category] += n
+	c.bytes += n
 }
 
 // record writes one host.cleanup span when the pass removed something.
 func (c cleanupLedger) record(trigger string) {
-	if c.processes == 0 && c.dirs == 0 && c.bytes == 0 && c.registrationsReleased == 0 && c.registrationsKept == 0 {
+	if c.processes == 0 && c.dirs == 0 && c.bytes == 0 && c.registrationsReleased == 0 && c.registrationsKept == 0 && c.fstrim == "" {
 		return
 	}
 	_, s := obs.Start(context.Background(), "host.cleanup", obs.KindCheck)
@@ -157,6 +168,12 @@ func (c cleanupLedger) record(trigger string) {
 	s.Set("fleet.cleanup.processes", strconv.Itoa(c.processes))
 	s.Set("fleet.cleanup.dirs", strconv.Itoa(c.dirs))
 	s.Set("fleet.cleanup.bytes", strconv.FormatInt(c.bytes, 10))
+	for category, n := range c.byCategory {
+		s.Set("fleet.cleanup.bytes."+category, strconv.FormatInt(n, 10))
+	}
+	if c.fstrim != "" {
+		s.Set("fleet.cleanup.fstrim", c.fstrim)
+	}
 	if trigger == "sweep" {
 		s.Set("fleet.cleanup.registrations_released", strconv.Itoa(c.registrationsReleased))
 		s.Set("fleet.cleanup.registrations_kept", strconv.Itoa(c.registrationsKept))
@@ -280,7 +297,7 @@ func (e *executor) startSweep() {
 	errtrack.Go("cleanup.sweep", func() {
 		for ctx.Err() == nil {
 			diagnostic := e.newInventoryDiagnostic()
-			c := e.sweepLocal(roots, tmp, diagnostic)
+			c := e.sweepLocal(roots, tmp, diagnostic, 0)
 			if ctx.Err() == nil {
 				c.add(e.inventoryPass(roots, tmp, diagnostic))
 			}
@@ -302,7 +319,8 @@ func (e *executor) sessionSweepRoots() []string {
 	return roots
 }
 
-func (e *executor) sweepLocal(roots []string, tmp bool, diagnostic *inventoryDiagnostic) cleanupLedger {
+// tier is the deepest eviction tier of the free-space reserve (cache_sweep.go); the hourly sweep passes 0.
+func (e *executor) sweepLocal(roots []string, tmp bool, diagnostic *inventoryDiagnostic, tier int) cleanupLedger {
 	now := time.Now()
 	age := time.Duration(setting("FLEET_TMP_SWEEP_AGE_HOURS", 1)) * time.Hour
 	c := sweepSessionRoots(roots, age, now, diagnostic, func(path string, st fs.FileInfo, gone string) contract.InventorySweepOutcome {
@@ -322,10 +340,12 @@ func (e *executor) sweepLocal(roots []string, tmp bool, diagnostic *inventoryDia
 	c.add(e.sweepLegacyGoCaches(roots))
 	c.add(e.sweepAccountGoCaches(accountHomes()))
 	c.add(trimSharedGoCaches(e.root, time.Duration(setting("FLEET_GO_CACHE_TRIM_AGE_HOURS", 24))*time.Hour, now))
+	c.add(e.evictForReserve(e.root, tier))
 	c.add(e.sweepWorktreeRegistrations(roots))
 	if tmp {
 		c.add(sweepTmp("/tmp", age, now))
 	}
+	c.trimVolume(e.root)
 	return c
 }
 
@@ -493,7 +513,7 @@ func trimSharedGoCaches(root string, maxAge time.Duration, now time.Time) cleanu
 			}
 			if now.Sub(info.ModTime()) > maxAge {
 				if os.Remove(path) == nil {
-					c.bytes += info.Size()
+					c.freed("build", info.Size())
 				}
 			}
 			return nil
@@ -627,6 +647,15 @@ func (c *cleanupLedger) add(o cleanupLedger) {
 	c.bytes += o.bytes
 	c.registrationsReleased += o.registrationsReleased
 	c.registrationsKept += o.registrationsKept
+	for category, n := range o.byCategory {
+		if c.byCategory == nil {
+			c.byCategory = map[string]int64{}
+		}
+		c.byCategory[category] += n
+	}
+	if o.fstrim != "" {
+		c.fstrim = o.fstrim
+	}
 }
 
 // sweepTmp: an entry is removed when the executor user owns it, its newest change within two levels is older than age,
