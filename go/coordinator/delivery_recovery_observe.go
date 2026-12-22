@@ -42,6 +42,7 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if err := readGitLabDelivery(readAt, read, "pull_get", map[string]string{"number": w.Number}, &pr); err != nil {
 		return o, err
 	}
+	o.startedAt = pullStartedAt
 
 	if strconv.FormatInt(pr.Number, 10) != w.Number || !strings.EqualFold(pr.Head.Repo.FullName, target.ref.Slug) ||
 		pr.Head.Ref != w.Branch || pr.Base.Ref != w.BaseBranch || !contract.ValidPublishingSHA(pr.Head.SHA) {
@@ -615,6 +616,7 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if err := readGitLabDelivery(readAt, read, "delivery_mr", map[string]string{"mr_iid": w.Number}, &mr); err != nil {
 		return o, err
 	}
+	o.startedAt = startedAt
 
 	if strconv.FormatInt(mr.IID, 10) != w.Number || mr.SourceProjectID <= 0 || mr.SourceProjectID != mr.TargetProjectID ||
 		mr.SourceBranch != w.Branch || mr.TargetBranch != w.BaseBranch || !contract.ValidPublishingSHA(mr.SHA) {

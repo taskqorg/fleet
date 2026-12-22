@@ -8,6 +8,6 @@
 #   ensureTestPostgres, directly or through a test helper).
 # ui-tests: test cases in tests/ui/*.test.ts, *.test.mjs, *.test.py and tests/trial/*.test.ts, and steps of
 #   tests/trial/run.ts, counted in their source, and one per tests/ui/*.check.ts file.
-go-tests 179
+go-tests 90
 go-pg-test-files 11
 ui-tests 29

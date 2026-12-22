@@ -785,53 +785,7 @@ func executionSpan(execution string, l *live) {
 	c := l.command
 	tp := str0(c.Traceparent())
 	ctx := obs.WithRun(obs.WithRemote(context.Background(), tp), commandSpanRun(c.Run(), execution))
-	if l.workerExit != nil {
-		_, s := obs.StartAt(ctx, "execution", obs.KindInternal, l.workerExit.StartedAt)
-		if _, _, ok := obs.ParseTraceparent(tp); !ok {
-			s.Set("missing.parent", "command trace context unavailable")
-		}
-		if c.Script != nil {
-			s.Set("fleet.harness", "script")
-		} else {
-			s.Set("fleet.harness", commandHarness(l.command))
-		}
-		if l.workerExit.HasCPU {
-			cpu := l.workerExit.CPUSeconds
-			peak := l.workerExit.PeakRSS
-			s.CPUSeconds = &cpu
-			s.PeakRSSBytes = &peak
-		} else {
-			s.Set("missing.cpu_seconds", "no sample")
-		}
-		if r := l.workerExit.Resources; r != nil && r.MemoryNearPeakMs != nil {
-			s.Set("fleet.memory_near_peak_ms", strconv.FormatInt(*r.MemoryNearPeakMs, 10))
-		}
-		switch {
-		case l.workerExit.TimedOut:
-			s.Fail("timeout")
-		case l.workerExit.Stopped:
-			s.Outcome = obs.Cancelled
-		case !l.workerExit.Succeeded || l.workerExit.CleanupUnknown:
-			s.Fail("internal")
-		}
-		if ex := l.workerExit; ex.CleanupUnknown {
-			if stage := ex.CleanupCause.stage(); stage != "" {
-				s.Set("fleet.worker.cleanup.stage", stage)
-				s.Set("fleet.worker.cleanup.reason", string(ex.CleanupCause))
-				s.Set("fleet.command_id", c.Id())
-			}
-		}
-		if isDesignCaptureJob(c) && l.workerExit.ExitCode != nil && *l.workerExit.ExitCode == 1 {
-			if failure, ok := contract.ParseDesignCaptureBrokerFailure(str0(l.workerExit.StderrTail)); ok {
-				s.Set("fleet.design_capture.failure_step", failure.Step)
-				s.Set("fleet.design_capture.failure_detail", failure.Detail)
-			}
-		}
-		s.Set("fleet.orphans", strconv.Itoa(l.workerExit.Orphans))
-		s.End(nil)
-		return
-	}
-	_, s := obs.StartAt(ctx, "execution", obs.KindInternal, l.started)
+	_, s := obs.StartAt(ctx, "execution", obs.KindInternal, l.workerExit.StartedAt)
 	if _, _, ok := obs.ParseTraceparent(tp); !ok {
 		s.Set("missing.parent", "command trace context unavailable")
 	}
@@ -840,29 +794,39 @@ func executionSpan(execution string, l *live) {
 	} else {
 		s.Set("fleet.harness", commandHarness(l.command))
 	}
-	cpu := 0.0
-	for _, c := range l.cpu {
-		cpu += c
-	}
-	if len(l.cpu) > 0 {
+	if l.workerExit.HasCPU {
+		cpu := l.workerExit.CPUSeconds
+		peak := l.workerExit.PeakRSS
 		s.CPUSeconds = &cpu
-		peak := l.peakRSS
 		s.PeakRSSBytes = &peak
 	} else {
 		s.Set("missing.cpu_seconds", "no sample")
 	}
-	if ms := l.memoryNearPeakMs(); ms != nil {
-		s.Set("fleet.memory_near_peak_ms", strconv.FormatInt(*ms, 10))
+	if r := l.workerExit.Resources; r != nil && r.MemoryNearPeakMs != nil {
+		s.Set("fleet.memory_near_peak_ms", strconv.FormatInt(*r.MemoryNearPeakMs, 10))
 	}
 	switch {
-	case l.timedOut:
+	case l.workerExit.TimedOut:
 		s.Fail("timeout")
-	case l.stopped:
+	case l.workerExit.Stopped:
 		s.Outcome = obs.Cancelled
-	case l.state() == nil || !l.state().Success() || l.cleanupUnknown:
+	case !l.workerExit.Succeeded || l.workerExit.CleanupUnknown:
 		s.Fail("internal")
 	}
-	s.Set("fleet.orphans", strconv.Itoa(l.orphans))
+	if ex := l.workerExit; ex.CleanupUnknown {
+		if stage := ex.CleanupCause.stage(); stage != "" {
+			s.Set("fleet.worker.cleanup.stage", stage)
+			s.Set("fleet.worker.cleanup.reason", string(ex.CleanupCause))
+			s.Set("fleet.command_id", c.Id())
+		}
+	}
+	if isDesignCaptureJob(c) && l.workerExit.ExitCode != nil && *l.workerExit.ExitCode == 1 {
+		if failure, ok := contract.ParseDesignCaptureBrokerFailure(str0(l.workerExit.StderrTail)); ok {
+			s.Set("fleet.design_capture.failure_step", failure.Step)
+			s.Set("fleet.design_capture.failure_detail", failure.Detail)
+		}
+	}
+	s.Set("fleet.orphans", strconv.Itoa(l.workerExit.Orphans))
 	s.End(nil)
 }
 

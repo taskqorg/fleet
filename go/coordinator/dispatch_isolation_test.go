@@ -39,7 +39,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	for _, host := range []string{"poison-host", "healthy-host"} {
 		headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 		code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(),
+			HostId: host, Platform: contract.PlatformLinux, Load: &contract.HostLoad{MemTotal: ptr(30e9), MemFree: ptr(15e9)},
 			Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
 		}, headers)
 		if code != 200 {

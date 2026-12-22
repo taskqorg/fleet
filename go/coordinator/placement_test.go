@@ -1,0 +1,201 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"fleet/contract"
+	"fleet/projectpublisher"
+)
+
+// L8 Placement: which route takes a run, and whether a run without a route waits or ends. The failures are a run on a
+// route that cannot serve it, and a queue that stops while a route is free.
+func TestPlacement(t *testing.T) {
+	check := func(what string, got, want bool) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s: %t, want %t", what, got, want)
+		}
+	}
+	route := func(harness, cause string) *candidate {
+		c := &candidate{Harness: harness, Host: "h", Cause: cause}
+		if cause != "" {
+			c.Skipped = "refused: " + cause
+		}
+		return c
+	}
+
+	// Shares: claude has all of them, codex none.
+	over := route("claude", "route:h:share")
+	over.stopBudget = &budgetStop{"b1", "Budget reached"}
+	for _, c := range []struct {
+		name   string
+		routes []*candidate
+		want   string // the harness that takes the run; empty: it waits
+	}{
+		{"a free route", []*candidate{route("claude", ""), route("codex", "")}, "claude"},
+		{"paused: a kind without a share helps out", []*candidate{route("claude", "subscription:s:paused"), route("codex", "")}, "codex"},
+		{"out of quota", []*candidate{route("claude", "subscription:s:limit"), route("codex", "")}, "codex"},
+		{"host offline", []*candidate{route("claude", "host:h:offline"), route("codex", "")}, "codex"},
+		{"host updating", []*candidate{route("claude", "host:h:updating"), route("codex", "")}, "codex"},
+		{"no subscription for it", []*candidate{route("claude", "director:alex:fleet:claude"), route("codex", "")}, "codex"},
+		{"its subscription lacks the model", []*candidate{route("claude", "subscription:s:model:sonnet"), route("codex", "")}, "codex"},
+		{"only busy: it waits", []*candidate{route("claude", "host:h:concurrency"), route("codex", "")}, ""},
+		{"everything paused", []*candidate{route("claude", "subscription:s:paused"), route("codex", "subscription:c:paused")}, ""},
+		{"only a suspect route", []*candidate{route("claude", "route:h:share")}, "claude"},
+		{"a suspect route over its budget", []*candidate{over}, ""},
+	} {
+		best, _, _ := dispatchChoice(orderBalanceDraw("conversation", []int64{0, 0, 10}, c.routes))
+		if best == nil {
+			best = &candidate{}
+		}
+		if best.Harness != c.want {
+			t.Errorf("%s: %q takes the run, want %q", c.name, best.Harness, c.want)
+		}
+	}
+	// With shares for every kind, the kind drawn for a run that cannot run it hands the run on.
+	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		best, _, _ := dispatchChoice(orderBalanceDraw(id, []int64{4, 4, 2}, []*candidate{route("codex", "host:h:offline"), route("antigravity", ""), route("claude", "")}))
+		check("run "+id+" finds a free kind", best != nil && best.Harness != "codex", true)
+	}
+
+	// No route at all: a refusal that no later pass lifts ends the run, anything else waits.
+	for _, c := range []struct {
+		name   string
+		causes []string
+		want   bool
+	}{
+		{"the path is on no host", []string{"host:a:path-missing", "host:b:roots:x"}, true},
+		{"the other host is excluded", []string{"host:a:path-missing", "placement:only:host"}, true},
+		{"the other host is busy", []string{"host:a:path-missing", "host:b:overloaded"}, false},
+		{"the other host is free", []string{"host:a:path-missing", ""}, false},
+		{"no browser yet", []string{"host:a:path-missing", "host:b:tool:browser"}, false},
+		{"only excluded hosts", []string{"placement:only:host"}, false},
+		{"no host", nil, false},
+	} {
+		var cs []*candidate
+		for _, cause := range c.causes {
+			cs = append(cs, route("claude", cause))
+		}
+		check(c.name+": the run is refused", staticPlacementRefusals(cs), c.want)
+		check(c.name+": the run ends", staticRefusalExpired(cs, 1, 1+staticRefusalLimit.Milliseconds()), c.want)
+		check(c.name+": the run ends at once", staticRefusalExpired(cs, 1, staticRefusalLimit.Milliseconds()), false)
+	}
+	host := "a"
+	pinned := &dispatchExecution{Dispatch: &dispatchSpec{Harness: "claude", Host: &host}}
+	check("a run pinned to a host without its subscription ends", pinnedHostLacks(pinned, []*candidate{route("claude", "host:a:subscription:claude")}), true)
+	check("a run pinned to a host at its limit ends", pinnedHostLacks(pinned, []*candidate{route("claude", "subscription:s:limit")}), false)
+	check("a zero share is a refusal", settingsRefuse([]*candidate{route("claude", balanceSharesCause)}), false)
+	check("a missing project folder is a refusal", settingsRefuse([]*candidate{route("claude", "host:a:roots:x")}), true)
+	check("a missing project folder beside an offline host is a refusal", settingsRefuse([]*candidate{route("claude", "host:a:roots:x"), route("claude", "host:b:offline")}), false)
+
+	// Models.
+	offers := accountBinding{Models: []string{"opus", "gemini-4-neon-medium"}}
+	for _, c := range []struct {
+		name           string
+		binding        accountBinding
+		harness, model string
+		refused        bool
+	}{
+		{"offered by its short name", offers, "claude", "claude-opus-5-5", false},
+		{"not offered", offers, "antigravity", "gemini-4-neon-high", true},
+		{"no list yet", accountBinding{}, "codex", "gpt-6.2-sol", false},
+		{"no list yet, a harness that needs one", accountBinding{}, "antigravity", "gemini-4-neon-medium", true},
+		{"rejected at its start", accountBinding{RejectedModels: map[string]int64{"gpt-5.5": 1}}, "codex", "gpt-5.5", true},
+	} {
+		check("model "+c.name+" is refused", c.binding.classModelRefusal(c.harness, c.model) != "", c.refused)
+	}
+	check("an unknown model is rejected", rejectedModelText.MatchString("Error: model claude-opus-9 not found"), true)
+	check("an overloaded model is rejected", rejectedModelText.MatchString("the model is not available right now (overloaded)"), false)
+
+	// Load of the host.
+	const now, gb = int64(2 * hostLoadStaleMs), 1e9
+	load := func(free, disk float64) *contract.HostLoad {
+		return &contract.HostLoad{MemFree: &free, MemTotal: ptr(30 * gb), DiskFree: &disk, DiskTotal: ptr(1000 * gb)}
+	}
+	for _, c := range []struct {
+		name   string
+		load   *contract.HostLoad
+		age    int64
+		active int64
+		waits  bool
+	}{
+		{"room", load(15*gb, 500*gb), 0, 1, false},
+		{"full disk", load(15*gb, 0), 0, 1, true},
+		{"never seen", nil, 0, 0, true},
+		{"old reading with room", load(15*gb, 0), hostLoadStaleMs, 1, false},
+		{"old reading, every slot taken", load(15*gb, 500*gb), hostLoadStaleMs, 24, true},
+		{"old reading without memory", load(0, 500*gb), hostLoadStaleMs, 1, true},
+	} {
+		check("host with "+c.name+" waits", (&placementMemory{}).wait("h", hostLoadFromContract(c.load, now-c.age), now, "", c.active, 24, true) != "", c.waits)
+	}
+	updating := &contract.DrainReport{Fenced: true, Target: "1.261222.0"}
+	check("a draining host is updating", hostUpdatingTarget(ptr("1.261221.4"), updating, mergedUpdate{}) != "", true)
+	check("a host after its update is updating", hostUpdatingTarget(ptr("1.261222.0"), updating, mergedUpdate{}) != "", false)
+
+	// Quota of the subscription.
+	later := float64(now + hourMs)
+	reading := func(pct float64) Reading {
+		return Reading{Period: "5h", Pct: &pct, ResetsAt: &later, At: now, State: "known"}
+	}
+	rejected, expired := reading(9), reading(100)
+	rejected.Status, expired.ResetsAt, expired.State = ptr("rejected"), ptr(float64(now-1)), "unknown"
+	for _, c := range []struct {
+		name     string
+		switchAt *float64
+		reading  Reading
+		full     bool
+	}{
+		{"at 100 %", nil, reading(100), true},
+		{"at 99 %", nil, reading(99), false},
+		{"past its switch point", ptr(80.0), reading(85), true},
+		{"refused by the provider", nil, rejected, true},
+		{"after the reset", nil, expired, false},
+	} {
+		reason, _, _ := placementLimit(c.switchAt, []Reading{c.reading}, now, time.Minute)
+		check("subscription "+c.name+" is full", reason != "", c.full)
+	}
+
+	// Publishing: Fleet's own repository only through its App, any other through a host with a working login.
+	publisher, app := projectpublisher.Executor, []string{projectpublisher.Capability, projectpublisher.SourceCapability}
+	login := []string{contract.PublishingHostCapability("github", "github.com", projectpublisher.Repo)}
+	settings := runSettings{Repos: []projectRepo{{ID: "main", Remote: "https://github.com/" + projectpublisher.Repo + ".git"}}}
+	for _, c := range []struct {
+		name  string
+		caps  []string
+		ready bool
+		wait  RefusalCode
+		want  RefusalCode
+	}{
+		{"App ready", app, true, "", ""},
+		{"App login failed", app, false, "", RefusalHostForge},
+		{"personal login only", login, false, "", RefusalHostForge},
+		{"publisher offline", app, false, RefusalHostOffline, RefusalHostOffline},
+	} {
+		if got, _, _ := hostProjectPublishingRefusal(c.caps, settings, publisher, c.ready, c.wait); got != c.want {
+			t.Errorf("publishing with %s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	group := []string{contract.PublishingHostCapability("gitlab", "gitlab.example.test", "team/*")}
+	view := func(id string, ok bool) publishingHostView {
+		return publishingHostView{id: id, caps: group, forgeLogins: &[]contract.ForgeLogin{{Provider: "gitlab", Host: "gitlab.example.test", Ok: ok}}}
+	}
+	for _, c := range []struct {
+		slug  string
+		hosts []publishingHostView
+		want  string
+	}{
+		{"team/app", []publishingHostView{view("failed", false), view("healthy", true)}, "healthy"},
+		{"team/app", []publishingHostView{view("failed", false)}, ""},
+		{"teammate/app", []publishingHostView{view("healthy", true)}, ""},
+	} {
+		ref := contract.RepoRef{Provider: "gitlab", Host: "gitlab.example.test", Slug: c.slug}
+		if got := selectPublishingMediator(c.hosts, ref, func(publishingHostView) bool { return true }); got != c.want {
+			t.Errorf("%s is published by %q, want %q", c.slug, got, c.want)
+		}
+	}
+	appHost := publishingHostView{id: publisher, caps: app, updating: "9.9.9", forgeLogins: &[]contract.ForgeLogin{{Provider: projectpublisher.Mode, Host: projectpublisher.Host, Ok: true}}}
+	check("the App publishes while its host updates", publishingAppHostReady(nil, []publishingHostView{appHost}), true)
+	(*appHost.forgeLogins)[0].Ok = false
+	check("the App publishes with a failed login", publishingAppHostReady(nil, []publishingHostView{appHost}), false)
+}

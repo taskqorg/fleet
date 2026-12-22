@@ -105,21 +105,6 @@ func (c *antigravityWriteCache) setStorePath(path string) {
 	}
 }
 
-func (c *antigravityWriteCache) invalidate() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.epoch++
-	c.proof = nil
-	c.checked = time.Time{}
-	c.measuringSince = time.Time{}
-	c.unavailable = nil
-	c.loaded = true
-	c.legacyFailure = false
-	if c.storePath != "" {
-		_ = os.Remove(c.storePath)
-	}
-}
-
 func loadPersistedAntigravityProof(path string, key antigravityProbeKey) (*contract.AntigravitySandboxProbe, time.Time, bool) {
 	if path == "" || key.version == "" {
 		return nil, time.Time{}, false
@@ -369,7 +354,7 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 				p.Detail = &d
 			}
 			c.proof = p
-			// Persist while holding c.mu so invalidate() cannot race and be resurrected by an older goroutine.
+			// Persist while holding c.mu so an older goroutine cannot write over the proof of a changed key.
 			savePersistedAntigravityProof(storePath, probeKey, p)
 		})
 	}
@@ -604,7 +589,7 @@ func runAntigravitySandboxProbe(ctx context.Context, sessions string, key antigr
 		return antigravityProbeUnavailable("could not verify the probe worktree's Git directory")
 	}
 	setEnv(cmd, "FLEET_OUTPUT_DIR", filepath.Join(work, "output"))
-	if err := harnessGuard(cmd); err != nil {
+	if err := guardHarnessCommand(cmd); err != nil {
 		return antigravityProbeUnavailable("could not guard the install paths for the probe: " + err.Error())
 	}
 	protocol := newACPSession(work, "", profile, nil)
@@ -924,27 +909,4 @@ func antigravityProvisionedFailure(detail, work string) bool {
 		}
 	}
 	return false
-}
-
-func (e *executor) observeAntigravityOpeningTool(command contract.Command, event M) bool {
-	status, update := antigravityToolResult(event)
-	if status != "completed" && status != "failed" {
-		return false
-	}
-	session, err := workOf(command)
-	if err != nil {
-		return false
-	}
-	work := filepath.Join(e.commandDir(session, workspaceKey(command)), "worktree")
-	detail := enc([]any{update.Title.V, update.RawOutput, update.Content.V})
-	if !isFile(filepath.Join(work, ".git")) || !antigravityProvisionedFailure(detail, work) {
-		return false
-	}
-	// A shell command can fail even when ACP marks the tool call completed.
-	files, err := os.ReadDir(filepath.Join(work, "output"))
-	if err != nil || len(files) != 0 {
-		return false
-	}
-	e.antigravityWrite.invalidate()
-	return true
 }

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -219,7 +218,6 @@ type live struct {
 	worker         *liveWorker
 	workerExit     *workerExit
 	nativeSpawn    *contract.NativeSpawnEvidence
-	mcp            *mcpOwner
 	cmd            *exec.Cmd
 	exited         <-chan struct{} // closed once the process was reaped (supervise.Proc.Done)
 	proc           *supervise.Proc
@@ -244,7 +242,6 @@ type live struct {
 	blocks    Blocks
 	metrics   *runMetrics
 
-	antigravityProofInvalidated bool
 	// Resources of the owned process tree (fleet-telemetry.md, Process readings): start, peak resident bytes, and each
 	// pid's last CPU seconds (a gone pid keeps its last reading).
 	started     time.Time
@@ -252,7 +249,6 @@ type live struct {
 	memoryHighs []memoryHigh
 	cpu         map[int]float64
 	spanned     bool // the execution span is written
-	swept       bool // cleanupRun ran
 	orphans     int  // marked processes that escaped the owned tree, killed at run end (fleet.orphans)
 }
 
@@ -284,10 +280,8 @@ func (l *live) memoryNearPeakMs() *int64 {
 	return nil
 }
 
-// commandID and sessionID: the live command's identities, checked when it ran ("" for one that is not).
+// commandID: the live command's identity, checked when it ran ("" for one that is not).
 func (l *live) commandID() string { s, _ := idOf(l.command, "id"); return s }
-
-func (l *live) sessionID() string { s, _ := workOf(l.command); return s }
 
 // state: the reaped process's state; nil while it runs.
 func (l *live) state() *os.ProcessState {
@@ -1032,314 +1026,79 @@ func (e *executor) reconcile() error {
 }
 
 func (e *executor) tickOne(execution string, l *live) (bool, error) {
-	if l.worker != nil {
-		if err := e.drainWorkerEvents(execution, l); err != nil {
-			return false, err
-		}
-		ex, hasExit, err := readWorkerExit(l.worker.dir)
-		if err != nil {
-			return false, err
-		}
-		if hasExit && (!l.worker.scoped || ex.OOMKilled) {
-			if err := e.drainWorkerEvents(execution, l); err != nil {
-				return false, err
-			}
-			return e.finishWorkerRun(execution, l, ex)
-		}
-		alive, lerr := workerLockAlive(l.worker.dir)
-		if lerr == nil && !alive {
-			ex, hasExit, err = readWorkerExit(l.worker.dir)
-			if err != nil {
-				return false, err
-			}
-			if err := e.drainWorkerEvents(execution, l); err != nil {
-				return false, err
-			}
-			if l.worker.scoped {
-				pending, oom, settled := workerScopeExit(e.baseCtx(), l.worker.dir)
-				if pending {
-					return false, nil
-				}
-				if oom || !hasExit && settled && l.stopped && !l.cleanupUnknown {
-					return e.finishScopedWorkerRun(execution, l, oom)
-				}
-			}
-			if hasExit {
-				return e.finishWorkerRun(execution, l, ex)
-			}
-			for pid, id := range readWorkerPIDLines(filepath.Join(l.worker.dir, "owned.jsonl")) {
-				if l.owned == nil {
-					l.owned = map[int]string{}
-				}
-				l.owned[pid] = id
-			}
-			_ = cleanupMCPGroups(e.db, execution)
-			_ = cleanupMCPPIDs(readWorkerPIDLines(filepath.Join(l.worker.dir, "mcp_groups.jsonl")), nil)
-			_ = l.cleanup()
-			cleanupRun(e.root, execution)
-			removeRunFiles(e.root, execution)
-			if l.trial != nil && !personalScriptJob(l.command) {
-				removeTrial(l.trial[0], l.trial[1])
-			}
-			l.cleanupUnknown = true
-			var finishErr error
-			if personalScriptJob(l.command) {
-				finishErr = e.finishUnconfirmedScript(l.command)
-			} else {
-				finishErr = e.finish(l.command, "unknown", l.native)
-			}
-			if finishErr != nil {
-				return false, finishErr
-			}
-			rs, rerr := e.db.Query("SELECT body FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind')='stop' AND terminal=0", execution)
-			if rerr == nil {
-				var stopBodies []string
-				for rs.Next() {
-					var b string
-					if rs.Scan(&b) == nil {
-						stopBodies = append(stopBodies, b)
-					}
-				}
-				rs.Close()
-				for _, b := range stopBodies {
-					_ = e.finish(commandOf(b), "unknown", l.native)
-				}
-			}
-			return true, nil
-		}
-		return false, nil
-	}
-	if l.observe() != nil {
-		l.cleanupUnknown = true
-	}
-	if err := e.own(execution, l); err != nil {
+	if err := e.drainWorkerEvents(execution, l); err != nil {
 		return false, err
 	}
-	exited := l.exitedNow()
-	if !exited && !l.stopped && !l.deadline.IsZero() && !time.Now().Before(l.deadline) {
-		l.timedOut, l.stopped = true, true
-		l.seq++
-		if err := e.event(l.command, l.seq, contract.FleetEventTypeScriptTimeout, contract.ScriptTimeout{TimeoutMs: l.timeoutMs}); err != nil {
-			return false, err
-		}
-	}
-	if exited || l.stopped {
-		if l.mcp != nil {
-			if err := l.mcp.close(); err != nil {
-				return false, err
-			}
-		}
-		if err := cleanupMCPGroups(e.db, execution); err != nil {
-			l.cleanupUnknown = true
-			if _, open := e.commandBody(l.commandID(), true); open {
-				l.seq++
-				if reportErr := e.nativeEvent(l.command, l.seq, "mcp.cleanup_unknown", M{"reason": err.Error(), "ownershipRetained": true}); reportErr != nil {
-					return false, reportErr
-				}
-				if reportErr := e.finish(l.command, "unknown", l.native); reportErr != nil {
-					return false, reportErr
-				}
-			}
-			return false, err
-		}
-		if l.cleanup() != nil {
-			l.cleanupUnknown = true
-		}
-		// What escaped the owned tree (double fork, setsid) still carries the run marker.
-		if !l.swept {
-			var err error
-			l.orphans, err = cleanupRun(e.root, execution)
-			l.cleanupUnknown = l.cleanupUnknown || err != nil
-			l.swept = true
-		}
-	}
-	name := commandHarness(l.command)
-	h := Harnesses[name]
-	if l.blocks == nil && NewBlocks != nil {
-		l.blocks = NewBlocks()
-	}
-	for drained := false; !drained; {
-		select {
-		case line, ok := <-l.lines:
-			if !ok {
-				l.eof, drained = true, true
-				break
-			}
-			v, err := dec(line)
-			event, isObj := v.(M)
-			if err != nil || !isObj {
-				event = M{"type": "unparsed", "raw": line}
-			}
-			if h != nil {
-				event = h.Normalize(event)
-			}
-			if name == "antigravity" && !l.completed && !l.antigravityProofInvalidated {
-				l.antigravityProofInvalidated = e.observeAntigravityOpeningTool(l.command, event)
-			}
-			atMs := nowMs()
-			if l.metrics != nil {
-				l.metrics.observeEvent(name, event, atMs)
-			}
-			projection := M{}
-			if l.blocks != nil {
-				projection = l.blocks.Project(name, event, uint64(atMs))
-			}
-			// A harness may repeat its native identity on every event. Publish the first
-			// observation and changes so ordinary event traffic can batch in the outbox.
-			n, _ := projection["session"].(string) // the in-memory projection Blocks built, not received JSON
-			if n != "" && (!l.nativeObserved || n != l.native) {
-				sid, err := workOf(l.command)
-				if err != nil {
-					return false, err
-				}
-				if _, err := e.db.Exec("INSERT OR REPLACE INTO sessions(id,native) VALUES(?,?)", sid, n); err != nil {
-					return false, err
-				}
-				if err := e.receipt(l.command, "started", n); err != nil {
-					return false, err
-				}
-				l.native, l.nativeObserved = n, true
-			}
-			kind := "unknown"
-			ev := typed[harnessEvent](event)
-			if k, ok := valStr(ev.Type); ok {
-				kind = k
-			}
-			if kind == "steer.result" {
-				steer := typed[steerResult](event)
-				if b, ok := e.commandBody(str0(steer.CommandID), true); ok {
-					if err := e.finish(commandOf(b), okStatus(steer.Ok != nil && *steer.Ok), ""); err != nil {
-						return false, err
-					}
-				}
-			}
-			if kind == string(contract.FleetEventTypeProtocolFailed) && !l.stopped && (l.wire == nil || !preTurnRejected(event)) {
-				l.cleanupUnknown, l.stopped = true, true
-			}
-			if projection["completed"] == true {
-				l.completed = true
-			}
-			l.seq++
-			retained := maps.Clone(event) // the record as normalized, plus its projection
-			retained["fleetNormalized"] = projection
-			if err := e.nativeEvent(l.command, l.seq, kind, retained); err != nil {
-				return false, err
-			}
-		default:
-			drained = true
-		}
-	}
-	if exited {
-		alive, err := l.aliveOwned()
-		var unknown identityUnknown
-		if errors.As(err, &unknown) {
-			// Not confirmed gone: the run stays live (and its session held) until the process can be seen to leave.
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if alive {
-			return false, nil
-		}
-	}
-	// Wait for stdout EOF before reaping to retain partial records.
-	if !l.eof || !exited {
-		return false, nil
-	}
-	if l.wire != nil {
-		l.wire.mu.Lock()
-		if l.wire.log != nil {
-			l.wire.log.Close()
-		}
-		l.wire.mu.Unlock()
-	}
-	removeRunFiles(e.root, execution) // the run token is not needed after the run
-	var code *int64
-	if l.state() != nil && l.state().Exited() {
-		c := int64(l.state().ExitCode())
-		code = &c
-	}
-	_ = l.observe()
-	res := buildExecutionResourceSummary(l)
-	executionSpan(execution, l)
-	l.seq++
-	closedSeq := l.seq
-	closed := contract.ProcessClosed{ExitCode: code, TurnCompleted: &l.completed, StdoutClosed: l.eof, ObservedOwnedProcessesRemaining: new(bool), CleanupUnknown: l.cleanupUnknown, Resources: res, StderrTail: stderrTail(e.commandDir(l.sessionID(), workspaceKey(l.command)), execution, code)}
-	sid, err := workOf(l.command)
+	ex, hasExit, err := readWorkerExit(l.worker.dir)
 	if err != nil {
 		return false, err
 	}
-	dir := e.commandDir(sid, workspaceKey(l.command))
-	if !l.cleanupUnknown {
-		e.compactRunLogs(dir, execution)
-	}
-
-	// Project sessions run in their worktree, so the agent writes output/ there.
-	output := []string{"output"}
-	if st, err := os.Lstat(filepath.Join(dir, "worktree", "output")); err == nil && st.IsDir() {
-		output = []string{"worktree", "output"}
-	}
-	var declared []string
-	if e.artifacts(dir, output, execution, &declared) != nil {
-		e.personalOutputCollectionSkipped(l.command, dir)
-		if l.trial != nil {
-			removeTrial(l.trial[0], l.trial[1])
-		}
-		return true, e.finishClosed(l.command, "failed", l.native, closedSeq, closed, "")
-	}
-	// Diagnostic retention must not turn an original unknown/failure into another execution outcome
-	// or hold a clean exit in waiting behind optional diagnostic log uploads.
-	var diagnostics []string
-	if err := e.artifacts(dir, []string{execution + ".mcp"}, execution, &diagnostics); err != nil {
-		l.seq++
-		_ = e.event(l.command, l.seq, "mcp.diagnostics_unavailable", M{"reason": "safe receipt collection failed"})
-	}
-	if personalAgentRun(l.command) {
-		e.dropPersonalOutput(l.command, dir, output)
-	}
-	// The coordinator holds a completed run with required artifacts still uploading as waiting.
-	e.declared = declared
-	if l.trial != nil {
-		l.seq++
-		if err := e.event(l.command, l.seq, contract.FleetEventTypeTrialRemoved, contract.TrialRemoved{Removed: removeTrial(l.trial[0], l.trial[1])}); err != nil {
+	if hasExit && (!l.worker.scoped || ex.OOMKilled) {
+		if err := e.drainWorkerEvents(execution, l); err != nil {
 			return false, err
 		}
+		return e.finishWorkerRun(execution, l, ex)
 	}
-	status := "failed"
-	switch {
-	case l.cleanupUnknown:
-		status = "unknown"
-	case l.timedOut:
-	case l.stopped:
-		status = "stopped"
-	case l.state() != nil && l.state().Success() && l.completed:
-		status = "completed"
-	}
-	if err := e.finishClosed(l.command, status, l.native, closedSeq, closed, ""); err != nil {
-		return false, err
-	}
-	if l.stopped {
-		rs, err := e.db.Query("SELECT body FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind')='stop'", execution)
+	alive, lerr := workerLockAlive(l.worker.dir)
+	if lerr == nil && !alive {
+		ex, hasExit, err = readWorkerExit(l.worker.dir)
 		if err != nil {
 			return false, err
 		}
-		var bodies []string
-		for rs.Next() {
-			var b string
-			rs.Scan(&b)
-			bodies = append(bodies, b)
+		if err := e.drainWorkerEvents(execution, l); err != nil {
+			return false, err
 		}
-		rs.Close()
-		st := "stopped"
-		if l.cleanupUnknown {
-			st = "unknown"
-		}
-		for _, b := range bodies {
-			if err := e.finish(commandOf(b), st, l.native); err != nil {
-				return false, err
+		if l.worker.scoped {
+			pending, oom, settled := workerScopeExit(e.baseCtx(), l.worker.dir)
+			if pending {
+				return false, nil
+			}
+			if oom || !hasExit && settled && l.stopped && !l.cleanupUnknown {
+				return e.finishScopedWorkerRun(execution, l, oom)
 			}
 		}
+		if hasExit {
+			return e.finishWorkerRun(execution, l, ex)
+		}
+		for pid, id := range readWorkerPIDLines(filepath.Join(l.worker.dir, "owned.jsonl")) {
+			if l.owned == nil {
+				l.owned = map[int]string{}
+			}
+			l.owned[pid] = id
+		}
+		_ = cleanupMCPGroups(e.db, execution)
+		_ = cleanupMCPPIDs(readWorkerPIDLines(filepath.Join(l.worker.dir, "mcp_groups.jsonl")), nil)
+		_ = l.cleanup()
+		cleanupRun(e.root, execution)
+		removeRunFiles(e.root, execution)
+		if l.trial != nil && !personalScriptJob(l.command) {
+			removeTrial(l.trial[0], l.trial[1])
+		}
+		l.cleanupUnknown = true
+		var finishErr error
+		if personalScriptJob(l.command) {
+			finishErr = e.finishUnconfirmedScript(l.command)
+		} else {
+			finishErr = e.finish(l.command, "unknown", l.native)
+		}
+		if finishErr != nil {
+			return false, finishErr
+		}
+		rs, rerr := e.db.Query("SELECT body FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind')='stop' AND terminal=0", execution)
+		if rerr == nil {
+			var stopBodies []string
+			for rs.Next() {
+				var b string
+				if rs.Scan(&b) == nil {
+					stopBodies = append(stopBodies, b)
+				}
+			}
+			rs.Close()
+			for _, b := range stopBodies {
+				_ = e.finish(commandOf(b), "unknown", l.native)
+			}
+		}
+		return true, nil
 	}
-	return true, nil
+	return false, nil
 }
