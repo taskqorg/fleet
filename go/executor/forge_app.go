@@ -49,11 +49,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	if ctx.ReadOnly && action != "status" && action != "capabilities" {
 		return nil, errors.New("project-forge-read-only")
 	}
-	sourceContext := ctx
-	if ctx.requestAppPublishing != nil {
-		sourceContext.ExecutionId = ""
-	}
-	head, source, err := checkExpectedHeadAndSource(sourceContext, args.ExpectedHeadSha, args.SourceExecutionId)
+	head, source, err := checkExpectedHeadAndSource(ctx, args.ExpectedHeadSha, args.SourceExecutionId)
 	if err != nil {
 		return nil, err
 	}

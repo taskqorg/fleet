@@ -2112,8 +2112,11 @@ func checkExpectedHeadAndSource(ctx forgeContext, expectedHeadSha, sourceExecID 
 		}
 	}
 	src := ctx.ExecutionId
+	if ctx.requestAppPublishing != nil {
+		src = "" // a host command runs as its own execution; the coordinator checked the source it names
+	}
 	if sourceExecID != nil && *sourceExecID != "" {
-		if ctx.ExecutionId != "" && *sourceExecID != ctx.ExecutionId {
+		if src != "" && *sourceExecID != src {
 			return "", "", errors.New("sourceExecutionId does not match current execution")
 		}
 		src = *sourceExecID
