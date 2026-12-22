@@ -344,6 +344,8 @@ test('nothing disables the payload check: no flag, no environment, no observe ho
   assert.match(body, /verifyPayload\(payload,/);
   assert.doesNotMatch(src.slice(src.indexOf('class PayloadCache'), src.indexOf('const run = promisify')), /process\.env|skip/i);
   assert.match(readFileSync('deploy/design-verifier/parity.mjs', 'utf8'), /payload: loadPayload\(\)/);
+});
+
 test('source import runs in a sealed bwrap: read-only system, no network, only the scratch writable', () => {
   const args = hostSourceArgs('/tmp/job', ['/usr/bin/git', 'init'], { PATH: '/usr/bin' });
   for (const flag of ['--unshare-all', '--unshare-user', '--disable-userns', '--clearenv', '--die-with-parent'])
