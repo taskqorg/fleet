@@ -260,7 +260,7 @@ Go rules:
 - One Go module (`go/`), one `go.sum`; builds use `-mod=readonly`; the default checksum database stays on; `govulncheck` runs once a day on main (`vuln.yml`).
 - Contract types are generated from `contracts/*.schema.json` by `go/gen`; the Go files (`go/contract/*_gen.go`) are committed and CI fails when `go generate` changes them. A conflict in a generated file is resolved by running `go generate`, never by hand.
 - Release binaries are built with `-trimpath` in one Linux CI job, each with a SHA-256 file: the coordinator, the executor and the gateway for linux/amd64 and darwin/arm64. No macOS runner.
-- Checks per change: build, static checks, fast Go and app unit tests and one smoke of the real coordinator binary over HTTP (`tests/trial/slice.test.ts` through `tests/harness.ts`) ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
+- Checks per change: build, static checks, fast Go and app unit tests and one smoke of the real coordinator, executor and gateway (`tests/trial/run.ts`) ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
 
 ## PDS18 renderer qualification
 
@@ -280,7 +280,7 @@ Visible Fleet UI changes follow the [visual delivery contract](docs/contracts/op
 
 Every change passes `scripts/check.sh` (`pnpm run check`), the same in CI and locally ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).
 
-The `go` part runs `go generate` (no diff), `go vet`, builds with `CGO_ENABLED=0`, `go test ./...` (design rules, pure logic and schema drift), and `node tests/trial/run.ts` (11 coordinator binary checks over HTTP and SSE on a fresh database). The `app` part typechecks, bundles and runs unit tests.
+The `go` part runs `go generate` (no diff), `go vet`, builds with `CGO_ENABLED=0`, `go test ./...` (design rules, pure logic and schema drift), and `node tests/trial/run.ts` (the [smoke](tests/README.md): coordinator, executor and gateway on a fresh database). The `app` part typechecks, bundles and runs unit tests.
 
 The required `go` CI job also runs one Chromium smoke of the built app, `tests/ui/app.check.ts`, on its coordinator and PostgreSQL fixture ([tests](tests/README.md)).
 

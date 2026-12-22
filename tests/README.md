@@ -2,7 +2,17 @@
 
 What a change must pass is [checks per change](../docs/designs/fleet-delivery-pipeline.md#checks-per-change): `scripts/check.sh` (`pnpm run check`), the same in CI and locally. A worker adds a test only when its task asks for one.
 
-* `trial/slice.test.ts`: the smoke. `node tests/trial/run.ts` starts the real coordinator (`go/bin/fleet-coordinator`, build first) on a fresh database of the machine's test PostgreSQL (`harness.ts`) and checks over HTTP and SSE: browser and host credentials, a session and its execution, the host poll, receipts, an answer, events, the stream with resume, row-level visibility, a subscription fallback and concurrent writes. `trial/startup-settlement.test.ts` checks that health answers during slow startup work. The `go` job of CI runs it on every change.
+* `trial/run.ts`: the smoke. `node tests/trial/run.ts` runs the real coordinator, executor and gateway (build them into `go/bin` first, and the app with `pnpm run app:bundle`) on a fresh database of the machine's test PostgreSQL (`harness.ts`). The harness and the forge are stubs (`trial/stub/`): the smoke itself plays each turn, and GitHub is a local bare repository. `trial/world.ts` starts and stops all of it, `trial/reads.ts` builds one request per read operation of the contracts, `trial/grant.ts` runs the gateway. The `go` job of CI runs it on every change. The steps run in this order, share their data, and wait only for events:
+  * S1 start: health answers while the startup work waits on a lock, a stop takes at most 10 s, and the coordinator starts again on the same database.
+  * S4 main chain: Fleet starts a queued task by itself, the executor runs it, the run returns a file, the task is accepted, and the live stream reports it.
+  * S5 repeat: the same start, event batch, receipt and answer sent again, also at once, and a finished command handed out again, leave one run and one copy.
+  * S7 publish: the first receipt is lost; there is one push, one pull request and one receipt, whose head is the remote head.
+  * S2 read sweep: every read operation of the contracts is called on the data of the run, and none answers 500. A new operation needs no change here.
+  * S3 separation: requests without credentials, another host, and a person without the project see and change nothing of it, in every read operation and on the stream; a PostgreSQL read grant refuses a write by a role that may write.
+  * Subscription: a conversation whose subscription is paused goes on under another one, but never under one the project excludes.
+  * S8 contention: more writers than connections wait on one lock while health and a host poll answer; then all finish without a deadlock.
+  * S9 page: Home and Tasks open in Chromium with data and without a page error.
+  * S6 kill: coordinator and executor are killed during a run; the run ends once, a run that ended meanwhile is known, and the queued message starts.
 * `harness.ts`: starts the coordinator on a fresh database with the PDS18 roles; `s3-fake.ts` is a fake object store.
 * `fixtures/projects/`: the projects `hello-world` and `hello-world-alt` the coordinator under test serves. No deployment ships them: `harness.ts` (`testConfig`) and the Go tests (`testConfigDir`) add them to a fresh copy of `config/`.
 * `ui/*.test.ts`: write retries, access fences, drafts, keys, links, live updates and the app shell build, with no browser and no coordinator; the `app` job runs them.
