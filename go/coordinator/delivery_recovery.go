@@ -237,6 +237,12 @@ func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
 	}
 }
 
+// cancelledCheckWaits: a cancelled check waits for the rest of the head's CI, but not for CI that hangs.
+func (o deliveryRecoveryObservation) cancelledCheckWaits(latest db.TaskAcceptanceExecutionRow) bool {
+	_, _, stalled := ciPendingStall(o, latest)
+	return (o.running || o.queued) && !stalled
+}
+
 func (o deliveryRecoveryObservation) failedCheckEvidence() string {
 	return "Failed required check " + o.check + ". Details: " + o.checkURL
 }
@@ -552,7 +558,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 	}
 	if len(o.cancelledChecks) > 0 && readErr == nil && !o.closed && !retainedUnread {
-		if !freshObserved || o.running || o.queued {
+		if !freshObserved || o.cancelledCheckWaits(latest) {
 			return skip("cancelled-check-observation-deferred")
 		}
 		return routeCancelledDeliveryCheck(q, t, target, latest, o)

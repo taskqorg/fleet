@@ -18,7 +18,7 @@ func TestDeliveryRecovery(t *testing.T) {
 	ended := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC) // the run ended and its change was ready
 	at := func(minutes int) time.Time { return ended.Add(time.Duration(minutes) * time.Minute) }
 	type facts = deliveryRecoveryObservation
-	absent := []string{"check"}
+	absent, cancelled := []string{"check"}, []deliveryCancelledCheck{{"check", "https://forge.test/job/2"}}
 	for _, c := range []struct {
 		name     string
 		minutes  int // from the end of the run to this read
@@ -30,6 +30,9 @@ func TestDeliveryRecovery(t *testing.T) {
 		{"draft", 180, facts{draft: true}, false, deliveryDraft, false},
 		{"conflict with the target", 5, facts{rebase: true, mergeState: "dirty"}, true, deliveryRebase, false},
 		{"required check failed while another runs", 5, facts{check: "go", running: true}, false, deliveryCheckFailed, false},
+		{"required check cancelled", 5, facts{cancelledChecks: cancelled}, true, deliveryCheckCancelled, false},
+		{"required check cancelled while another runs", 59, facts{cancelledChecks: cancelled, running: true}, true, "", false},
+		{"required check cancelled while another hangs", 60, facts{cancelledChecks: cancelled, running: true}, true, deliveryCheckCancelled, true},
 		{"checks run", 59, facts{running: true}, false, "", false},
 		{"checks hang", 60, facts{running: true}, false, "", true},
 		{"checks started again a while after the run", 180, facts{running: true, pendingSince: at(165)}, false, "", false},
@@ -49,7 +52,11 @@ func TestDeliveryRecovery(t *testing.T) {
 		ready := db.DeliveryCIWorkersRow{Head: head, ReadyAt: pgtype.Timestamptz{Time: ended, Valid: true}, ReadyObserved: true}
 		o.missingCI = missingRequiredCI(ready, o, o.readAt, "/checks")
 		work := o.work(c.reviewed)
-		_, _, stalled := ciPendingStall(o, db.TaskAcceptanceExecutionRow{EndedAt: &ended})
+		latest := db.TaskAcceptanceExecutionRow{EndedAt: &ended}
+		if len(o.cancelledChecks) > 0 && o.cancelledCheckWaits(latest) {
+			work = deliveryRecoveryWork{}
+		}
+		_, _, stalled := ciPendingStall(o, latest)
 		if work.code != c.want || stalled != c.stalled {
 			t.Errorf("%s: wake %q, Problem %t; want %q, %t", c.name, work.code, stalled, c.want, c.stalled)
 		}

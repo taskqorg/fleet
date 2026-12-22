@@ -14,8 +14,8 @@ func TestAcceptance(t *testing.T) {
 	const report, pull = "Internal Fleet diagnostic report", "https://github.com/taskqorg/fleet/pull/783"
 	good := db.TaskAcceptanceExecutionRow{Kind: db.ExecutionKindAgentRun, State: db.ExecutionStateSucceeded,
 		Observation: db.ObservationConfirmed, Outcome: "succeeded"}
-	silent, unconfirmed := good, good
-	silent.Outcome, unconfirmed.Observation = "", ""
+	silent, unconfirmed, broken := good, good, good
+	silent.Outcome, unconfirmed.Observation, broken.State = "", "", db.ExecutionStateFailed
 	for _, c := range []struct {
 		name, requirements, destination string
 		run                             db.TaskAcceptanceExecutionRow
@@ -30,6 +30,7 @@ func TestAcceptance(t *testing.T) {
 		{"task switched it off", `{"autoAccept":false}`, report, good, true, false},
 		{"project switched it off", `{}`, report, good, false, false},
 		{"run without a report", `{}`, report, silent, true, false},
+		{"run that failed", `{}`, report, broken, true, false},
 		{"run whose end is not confirmed", `{}`, report, unconfirmed, true, false},
 	} {
 		task := db.Task{CompletionRequirements: []byte(c.requirements), ResultDestination: &c.destination}
@@ -45,6 +46,7 @@ func TestAcceptance(t *testing.T) {
 	}{
 		{"", `{}`, true},
 		{pull, `{}`, true},
+		{"https://github.com/taskqorg/fleet/pull/784", `{}`, false},
 		{"Merged pull request in taskqorg/fleet.", `{}`, true},
 		{"Merged pull request in taskqorg/other.", `{}`, false},
 		{"Merged pull request in taskqorg/fleet and retained verification evidence", `{}`, false},

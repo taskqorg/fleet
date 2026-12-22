@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -198,4 +199,14 @@ func TestPlacement(t *testing.T) {
 	check("the App publishes while its host updates", publishingAppHostReady(nil, []publishingHostView{appHost}), true)
 	(*appHost.forgeLogins)[0].Ok = false
 	check("the App publishes with a failed login", publishingAppHostReady(nil, []publishingHostView{appHost}), false)
+
+	// A poll waits for the dispatch pass that it asked for, not for the requests that came later.
+	waiting := &App{}
+	waiting.ensureRuntime()
+	waiting.dispatchLoopStarted.Store(true)
+	waiting.dispatchReqGen, waiting.dispatchDoneGen = 2, 1
+	late, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	check("a poll whose pass is done waits for later requests", waiting.waitDispatchCaughtUp(late, 1) != nil, false)
+	check("a poll whose pass is not done goes on", waiting.waitDispatchCaughtUp(late, 2) == nil, false)
 }
