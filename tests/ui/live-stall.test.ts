@@ -65,6 +65,6 @@ test('a refused start keeps its main reason beside the refusals', () => {
 test('a start waiting for capacity is amber, not a refusal', () => {
   const quota = 'Waiting for quota: claude resets at 14:00 UTC';
   const groups = groupStalls([row('q', 'start_capacity', 1, quota), row('f', 'start_capacity', 2, 'No host assigned · Eligible hosts are full')]);
-  assert.deepEqual(groups.map(g => [g.cause.text, g.cause.tone, g.rows.length, g.refusals.length]), [['Starts wait for a free slot', 'attention', 2, 0]]);
+  assert.deepEqual(groups.map(g => [g.cause.text, g.cause.tone, g.rows.length, g.refusals.length]), [['Starts wait for capacity', 'attention', 2, 0]]);
   assert.deepEqual(groups[0].reasons, [quota, 'No host assigned · Eligible hosts are full']);
 });

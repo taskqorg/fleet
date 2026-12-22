@@ -287,17 +287,27 @@ func staticRefusalExpired(cs []*candidate, createdAtMs, nowMs int64) bool {
 
 const hostRefusalSeparator = " · Host refusals: "
 
-// capacityRefusal: a skip that is normal operation, not a host refusing work: the host is full or at its configured
-// limit, the account's quota or budget is spent, a share or a recovering route takes the turn, or an owner paused the
-// host or account. Such a host works as intended; hosts_list never marks it "refuses starts" (OR-56).
-func capacityRefusal(cause string) bool {
-	code, _ := ClassifyCauseString(cause)
+// capacityCode: a placement cause that is normal operation, not a fault: the host is full or at its configured limit,
+// the account's quota or budget is spent, a share or a recovering route takes the turn, an owner paused the host or
+// account, or the host drains for an update. Such a host works as intended (OR-56).
+func capacityCode(code RefusalCode) bool {
 	switch code {
 	case RefusalHostConcurrency, RefusalSubscriptionLimit, RefusalBudgetReached, RefusalPlacementBalanceShares,
-		RefusalRouteShare, RefusalHostPaused, RefusalSubscriptionPaused:
+		RefusalRouteShare, RefusalHostPaused, RefusalSubscriptionPaused, RefusalHostUpdating:
 		return true
 	}
 	return false
+}
+
+// capacityRefusal: a candidate's skip that is capacity, not the host refusing work (capacityCode). An overloaded host
+// refuses only for low disk (hostOverloadWithMemory "free disk"): CPU load, the memory reservation of its own runs and
+// a stale observation at its limit are a busy host, never "refuses starts".
+func capacityRefusal(cause, skipped string) bool {
+	code, _ := ClassifyCauseString(cause)
+	if code == RefusalHostOverloaded {
+		return !strings.Contains(skipped, "(free disk ")
+	}
+	return capacityCode(code)
 }
 
 // hostRefusalMap: each host that refused for a fault (capacityRefusal excluded) with its distinct refusals, sorted:
@@ -305,7 +315,7 @@ func capacityRefusal(cause string) bool {
 func hostRefusalMap(cs []*candidate) map[string]string {
 	byHost := map[string][]string{}
 	for _, c := range cs {
-		if c.Host != "" && c.Skipped != "" && !capacityRefusal(c.Cause) && !slices.Contains(byHost[c.Host], c.Skipped) {
+		if c.Host != "" && c.Skipped != "" && !capacityRefusal(c.Cause, c.Skipped) && !slices.Contains(byHost[c.Host], c.Skipped) {
 			byHost[c.Host] = append(byHost[c.Host], c.Skipped)
 		}
 	}

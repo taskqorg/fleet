@@ -223,18 +223,21 @@ func TestWorkStallsViewOmitsFinishedTasks(t *testing.T) {
 func TestWorkStallCause(t *testing.T) {
 	for _, c := range []struct {
 		kind, observation, host, wait, want string
-		placed, capacity                    bool
+		placed, refused, capacity           bool
 	}{
-		{"preparing", "preparing", "", "placement", "start_refused", true, false}, {"preparing", "preparing", "", "placement", "start_pending", false, false},
-		// Full hosts or spent quota are a fleet at its limit: a wait for capacity, never a refusal (OR-56).
-		{"preparing", "preparing", "", "placement", "start_capacity", true, true}, {"preparing", "preparing", "mac", "placement", "start_handout", true, true},
-		{"preparing", "preparing", "mac", "placement", "start_handout", true, false},
+		{"preparing", "preparing", "", "placement", "start_refused", true, true, false}, {"preparing", "preparing", "", "placement", "start_pending", false, false, false},
+		// Full or busy hosts, spent quota, a pause or an update drain are a fleet at its limit: a wait for capacity, never a
+		// refusal (OR-56). Without a host fault recorded, a start placement ran for is not refused either.
+		{"preparing", "preparing", "", "placement", "start_capacity", true, false, true}, {"preparing", "preparing", "", "placement", "start_capacity", true, true, true},
+		{"preparing", "preparing", "", "placement", "start_capacity", true, false, false},
+		{"preparing", "preparing", "mac", "placement", "start_handout", true, true, true},
+		{"preparing", "preparing", "mac", "placement", "start_handout", true, false, false},
 		// A gate before placement is named for what it waits on, never a host refusal, even with an appended refusal text.
-		{"preparing", "preparing", "", "permission", "start_permission", true, true}, {"preparing", "preparing", "", "auth", "start_access", true, false},
-		{"waiting", "waiting", "mac", "", "run_waiting", false, false}, {"host_offline", "host_offline", "mac", "", "host_offline", false, false},
-		{"idle", "", "", "", "idle", false, false}, {"delivery_proof", "", "", "", "delivery_proof", false, false}, {"made_up", "", "", "", "other", false, false},
+		{"preparing", "preparing", "", "permission", "start_permission", true, true, true}, {"preparing", "preparing", "", "auth", "start_access", true, true, false},
+		{"waiting", "waiting", "mac", "", "run_waiting", false, false, false}, {"host_offline", "host_offline", "mac", "", "host_offline", false, false, false},
+		{"idle", "", "", "", "idle", false, false, false}, {"delivery_proof", "", "", "", "delivery_proof", false, false, false}, {"made_up", "", "", "", "other", false, false, false},
 	} {
-		if got := workStallCause(c.kind, c.observation, c.host, c.wait, c.placed, c.capacity); got != c.want {
+		if got := workStallCause(c.kind, c.observation, c.host, c.wait, c.placed, c.refused, c.capacity); got != c.want {
 			t.Errorf("%+v: got %s", c, got)
 		}
 	}
@@ -255,7 +258,7 @@ func TestRefusingHosts(t *testing.T) {
 		t.Fatalf("no waiting start, no refusing host: %v", got)
 	}
 	// The sole eligible host refusing the only start is recorded even when the summary names it (no appendix).
-	one := hostRefusalMap([]*candidate{{Host: "mac", Skipped: "mac is overloaded: disk 12 GB free", Cause: "host:mac:overloaded"}})
+	one := hostRefusalMap([]*candidate{{Host: "mac", Skipped: "mac is overloaded (free disk 12.0 GB (0.6%))", Cause: "host:mac:overloaded"}})
 	if got := refusingHosts([]map[string]string{one}); got["mac"] == "" {
 		t.Fatalf("summary-only refusal lost: %v", got)
 	}
@@ -269,11 +272,17 @@ func TestHostRefusalMapSkipsCapacity(t *testing.T) {
 		{Host: "pds", Skipped: "Subscription fleet-primary quota: resets 15:10", Cause: "subscription:s1:limit"},
 		{Host: "pds", Skipped: "Budget reached", Cause: "budget:b1:reached"},
 		{Host: "win", Skipped: "win is Paused", Cause: "host:win:paused"},
-		{Host: "lin", Skipped: "lin is overloaded: disk 12 GB free", Cause: "host:lin:overloaded"},
+		{Host: "upd", Skipped: "upd is updating to v2", Cause: "host:upd:updating"},
+		// A host busy with its own runs (CPU load, memory reserved for them, a stale reading at its limit) is not at fault.
+		{Host: "cpu", Skipped: "cpu is overloaded (load 13.20 on 12 cores)", Cause: "host:cpu:overloaded"},
+		{Host: "ram", Skipped: "ram is overloaded (free memory 9.00 GiB minus 6.00 GiB reserved for assigned runs and 2.00 GiB for this run leaves 1.00 GiB, below the 3.20 GiB free-memory floor)", Cause: "host:ram:overloaded"},
+		{Host: "old", Skipped: "old observation is stale and its concurrency limit is reached (4/4 active)", Cause: "host:old:overloaded"},
+		{Host: "lin", Skipped: "lin is overloaded (free disk 12.0 GB (0.6%))", Cause: "host:lin:overloaded"},
 		{Host: "lin", Skipped: "lin is at concurrency limit (4/4 active)", Cause: "host:lin:concurrency"},
+		{Host: "off", Skipped: "off is offline", Cause: "host:off:offline"},
 	})
-	if len(got) != 1 || got["lin"] != "lin is overloaded: disk 12 GB free" {
-		t.Fatalf("only the host fault is a refusal, without its capacity skip: %v", got)
+	if len(got) != 2 || got["lin"] != "lin is overloaded (free disk 12.0 GB (0.6%))" || got["off"] != "off is offline" {
+		t.Fatalf("only host faults (low disk, offline) are refusals, without capacity skips: %v", got)
 	}
 	if got := hostRefusalMap([]*candidate{{Host: "mac", Skipped: "mac is at concurrency limit (8/8 active)", Cause: "host:mac:concurrency"}}); got != nil {
 		t.Fatalf("a full host records no refusal: %v", got)
@@ -292,7 +301,7 @@ func TestHostsListFullHostDoesNotRefuseStarts(t *testing.T) {
 	}
 	refused := hostRefusalMap([]*candidate{
 		{Host: "full-host", Skipped: "full-host is at concurrency limit (8/8 active)", Cause: "host:full-host:concurrency"},
-		{Host: "disk-host", Skipped: "disk-host is overloaded: disk 12 GB free", Cause: "host:disk-host:overloaded"},
+		{Host: "disk-host", Skipped: "disk-host is overloaded (free disk 12.0 GB (0.6%))", Cause: "host:disk-host:overloaded"},
 	})
 	lifecycleSQL(t, e, `INSERT INTO task(id, title, state) VALUES ('full-wait', 'full-wait', 'in_progress')`)
 	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, task_id, wait_reason, data)
@@ -320,7 +329,10 @@ func TestWorkStallsViewStartCauses(t *testing.T) {
 	h := e.ownerHeaders()
 	since := nowMs() - time.Hour.Milliseconds()
 	cases := []struct{ id, wait, data, want string }{
-		{"cause-summary", "placement", `{"waitDetail":"mac is overloaded: disk 12 GB free","dispatchHostRefusals":{"mac":"mac is overloaded: disk 12 GB free"}}`, "start_refused"},
+		{"cause-summary", "placement", `{"waitDetail":"mac is overloaded (free disk 12.0 GB (0.6%))","dispatchHostRefusals":{"mac":"mac is overloaded (free disk 12.0 GB (0.6%))"}}`, "start_refused"},
+		// Busy hosts (memory reserved for their runs) and a paused host record no fault: capacity, not refusal.
+		{"cause-busy", "placement", `{"waitDetail":"Eligible hosts are overloaded","dispatchPlacementWait":{"code":"host_overloaded","detail":"Eligible hosts are overloaded"}}`, "start_capacity"},
+		{"cause-paused", "placement", `{"waitDetail":"Eligible hosts are paused","dispatchPlacementWait":{"code":"host_paused","detail":"Eligible hosts are paused"}}`, "start_capacity"},
 		// Full hosts and spent quota: the fleet works at its limit, the start waits for capacity (OR-56).
 		{"cause-full", "placement", `{"waitDetail":"Eligible hosts are full","dispatchPlacementWait":{"code":"host_concurrency","detail":"Eligible hosts are full"}}`, "start_capacity"},
 		{"cause-quota", "placement", `{"waitDetail":"Waiting for quota availability","dispatchQuotaWait":{"harness":"claude","resetAt":4102444800000,"detail":"Waiting for quota availability"}}`, "start_capacity"},
