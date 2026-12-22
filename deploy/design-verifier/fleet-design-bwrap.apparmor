@@ -1,7 +1,8 @@
 # The design verifier's own bwrap on PDS18 (tight.md D4, owner option A 2026-12-22). Ubuntu keeps
 # kernel.apparmor_restrict_unprivileged_userns=1 for every other process. Inside /usr/bin/bwrap Ubuntu's unpriv_bwrap
 # profile strips every capability from the sandboxed tree, so Chromium's own sandbox dies with SIGTRAP (sys_admin
-# denied). This profile attaches only to the verifier's root-owned copy /opt/fleet-design-host/bin/bwrap and mirrors
+# denied). This profile attaches only to the verifier's copy /opt/fleet-design-host/bin/bwrap (root:fleet-render 0750,
+# so no other user can run it) and mirrors
 # Ubuntu's bwrap-userns-restrict, with one difference: the sandboxed tree may use the capabilities Chromium's namespace
 # sandbox needs inside the user namespace it creates. Installed by install-host-renderer.sh:
 # install -m 644 fleet-design-bwrap.apparmor /etc/apparmor.d/fleet-design-bwrap && apparmor_parser -r /etc/apparmor.d/fleet-design-bwrap

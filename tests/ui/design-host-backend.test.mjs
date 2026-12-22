@@ -178,7 +178,7 @@ test('the unit runs as fleet-render on the host backend and nothing disables the
 
 // The verifier's own bwrap (tight.md D4, owner option A 2026-12-22): pinned, root-owned, never /usr/bin/bwrap.
 const fakeStat = (over = {}) => path => {
-  const entry = { uid: 0, mode: path === hostPaths.bwrap ? 0o100755 : 0o40755, file: path === hostPaths.bwrap, ...over[path] };
+  const entry = { uid: 0, mode: path === hostPaths.bwrap ? 0o100750 : 0o40755, file: path === hostPaths.bwrap, ...over[path] };
   if (entry.absent) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
   return { uid: entry.uid, mode: entry.mode, isFile: () => entry.file };
 };
@@ -190,9 +190,11 @@ test('the host backend runs only its pinned bwrap copy and checks it is root-own
     [{ [hostPaths.bwrap]: { file: false } }, undefined, /not a regular file/],
     [{}, () => '/usr/bin/bwrap', /through a symlink/],
     [{ [hostPaths.bwrap]: { uid: 999 } }, undefined, /not root-owned and read-only/],
-    [{ [hostPaths.bwrap]: { mode: 0o100775 } }, undefined, /not root-owned and read-only/],
-    [{ [hostPaths.bwrap]: { mode: 0o100757 } }, undefined, /not root-owned and read-only/],
-    [{ [hostPaths.bwrap]: { mode: 0o100644 } }, undefined, /not executable/],
+    [{ [hostPaths.bwrap]: { mode: 0o100770 } }, undefined, /not root-owned and read-only/],
+    [{ [hostPaths.bwrap]: { mode: 0o100752 } }, undefined, /not root-owned and read-only/],
+    [{ [hostPaths.bwrap]: { mode: 0o100755 } }, undefined, /usable by other users/],
+    [{ [hostPaths.bwrap]: { mode: 0o100751 } }, undefined, /usable by other users/],
+    [{ [hostPaths.bwrap]: { mode: 0o100740 } }, undefined, /not executable by its owner and group/],
     [{ '/opt/fleet-design-host/bin': { uid: 999 } }, undefined, /writable parent \/opt\/fleet-design-host\/bin/],
     [{ '/opt': { mode: 0o41777 } }, undefined, /writable parent \/opt;/],
   ];
@@ -228,12 +230,16 @@ test('the AppArmor profile attaches only to the pinned copy and gives the job on
   assert.deepEqual([...inner.matchAll(/^ {2}allow [a-z]*ix .*$/gm)].map(m => m[0]), ['  allow pix /** -> &fleet-design-sandbox,']);
 });
 
-test('the installer copies bwrap root-owned 0755, loads the profile and never lifts the userns restriction', () => {
+test('the installer copies bwrap root:fleet-render 0750, loads the profile and never lifts the userns restriction', () => {
   const script = readFileSync('deploy/design-verifier/install-host-renderer.sh', 'utf8');
-  assert.match(script, /install -m 0755 -o root -g root \/usr\/bin\/bwrap "\$base\/bin\/bwrap\.new"/);
+  // Only fleet-render may run the copy: the profile attaches to the path, so another user could otherwise use it.
+  assert.match(script, /install -m 0750 -o root -g fleet-render \/usr\/bin\/bwrap "\$base\/bin\/bwrap\.new"/);
+  assert.match(script, /!= root:fleet-render:750 \]/);
+  assert.doesNotMatch(script, /-m 07[0-7][1-7] [^\n]*bwrap/);
+  assert.ok(script.indexOf('[ "$base" = /opt/fleet-design-host ]') < script.indexOf('/usr/bin/bwrap "$base/bin/bwrap.new"'), 'the path check runs before the copy');
   assert.match(script, /apparmor_parser -Q -K "\$dv\/fleet-design-bwrap\.apparmor"/);
   assert.match(script, /install -m 0644 -o root -g root "\$dv\/fleet-design-bwrap\.apparmor" "\$profile"/);
-  assert.match(script, /apparmor_parser -r "\$profile"/);
+  assert.match(script, /^apparmor_parser -r "\$profile"$/m, 'reloaded on every run');
   assert.match(script, /^profile=\/etc\/apparmor\.d\/fleet-design-bwrap$/m);
   assert.doesNotMatch(script, /sysctl|apparmor_restrict_unprivileged_userns=0|unprivileged_userns_clone/);
   // The copy and profile come before the toolchain step, whose early exit would otherwise skip them.

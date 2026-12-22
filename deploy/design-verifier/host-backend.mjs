@@ -65,8 +65,9 @@ export function hostBwrapArgs(job, { scripts, compareFile, chromiumDir, playwrig
   return [...params, ...sealed(), '--', inside + '/node/bin/node', '/trusted/' + job + '.mjs', ...args];
 }
 
-// The pinned bwrap, checked before every use: a regular file at its real path, owned by root and not writable by group or
-// others, with every parent directory root-owned and not writable by group or others. `stat` is lstat; tests pass their own.
+// The pinned bwrap, checked before every use: a regular file at its real path, owned by root, not writable by group or
+// others and not usable by others (root:fleet-render 0750: the profile attaches to the path, so no other user may run it),
+// with every parent directory root-owned and not writable by group or others. `stat` is lstat; tests pass their own.
 export function trustedBwrap(path = hostPaths.bwrap, { stat = lstatSync, real = realpathSync } = {}) {
   const refuse = why => new HostPinMismatch(`the sandbox ${path} ${why}; run install-host-renderer.sh`);
   let info;
@@ -78,7 +79,8 @@ export function trustedBwrap(path = hostPaths.bwrap, { stat = lstatSync, real = 
     if (i.uid !== 0 || (i.mode & 0o022) !== 0) throw refuse(p === path ? 'is not root-owned and read-only' : `has a writable parent ${p}`);
     if (p === '/') break;
   }
-  if ((info.mode & 0o111) === 0) throw refuse('is not executable');
+  if ((info.mode & 0o007) !== 0) throw refuse('is usable by other users');
+  if ((info.mode & 0o110) !== 0o110) throw refuse('is not executable by its owner and group');
   return path;
 }
 

@@ -6,13 +6,14 @@
 #      (/opt/fleet-agent/releases/tools, filled by the Fleet agent release); this script checks it.
 #      Chromium and Playwright come from the same store; the verifier checks them before every job.
 #   3. The font packages of host-fonts.json at their exact versions; this script checks them.
-#   4. The verifier's own bwrap: a root-owned 0755 copy of /usr/bin/bwrap at /opt/fleet-design-host/bin/bwrap and the
+#   4. The verifier's own bwrap: a root:fleet-render 0750 copy of /usr/bin/bwrap at /opt/fleet-design-host/bin/bwrap and the
 #      AppArmor profile /etc/apparmor.d/fleet-design-bwrap attached to that path only (tight.md D4, owner option A
 #      2026-12-22). Ubuntu's kernel.apparmor_restrict_unprivileged_userns stays on for every other process.
 #      Same copy and profile: nothing changes. Rerun after an apt upgrade of bubblewrap to refresh the copy.
 #   5. The frozen npm tree of the release runtime-lock in /opt/fleet-design-host/node_modules and its runtime.json.
 #      Same lock: nothing changes. Another lock: the new tree is staged, then swapped in; stop the verifier first.
-# No OCI image, Podman or VM is involved. FLEET_HOST_TOOLCHAIN defaults to the PDS18 path.
+# No OCI image, Podman or VM is involved. FLEET_HOST_TOOLCHAIN defaults to the PDS18 path and may not
+# name another one: the AppArmor profile attaches to /opt/fleet-design-host/bin/bwrap.
 set -eu
 umask 022
 cd "$(dirname "$0")/../.."
@@ -44,24 +45,23 @@ printf '%s\n' "$fonts" | while read -r name version; do
   [ "$have" = "ii $version" ] || { echo "Font package $name is ${have:-absent}, host-fonts.json pins installed $version" >&2; exit 1; }
 done
 
-# 4. Own bwrap and its AppArmor profile.
+# 4. Own bwrap and its AppArmor profile. The copy is root:fleet-render 0750: the profile attaches to the path, so no
+# other user may run it to get a user namespace with capabilities.
+[ "$base" = /opt/fleet-design-host ] || { echo "The AppArmor profile attaches to /opt/fleet-design-host/bin/bwrap only, not $base/bin/bwrap" >&2; exit 1; }
 install -d -m 0755 -o root -g root "$base" "$base/bin"
-if ! cmp -s /usr/bin/bwrap "$base/bin/bwrap" || [ "$(stat -c '%u:%g:%a' "$base/bin/bwrap")" != 0:0:755 ]; then
-  install -m 0755 -o root -g root /usr/bin/bwrap "$base/bin/bwrap.new"
+if ! cmp -s /usr/bin/bwrap "$base/bin/bwrap" || [ "$(stat -c '%U:%G:%a' "$base/bin/bwrap")" != root:fleet-render:750 ]; then
+  install -m 0750 -o root -g fleet-render /usr/bin/bwrap "$base/bin/bwrap.new"
   mv -f "$base/bin/bwrap.new" "$base/bin/bwrap"
   echo "Installed $base/bin/bwrap"
 fi
 profile=/etc/apparmor.d/fleet-design-bwrap
-[ "$base/bin/bwrap" = /opt/fleet-design-host/bin/bwrap ] || { echo "The AppArmor profile attaches to /opt/fleet-design-host/bin/bwrap only, not $base/bin/bwrap" >&2; exit 1; }
-loaded() { grep -qx 'fleet-design-bwrap (enforce)' /sys/kernel/security/apparmor/profiles &&
-  grep -qx 'fleet-design-sandbox (enforce)' /sys/kernel/security/apparmor/profiles; }
-if ! cmp -s "$dv/fleet-design-bwrap.apparmor" "$profile" || ! loaded; then
-  apparmor_parser -Q -K "$dv/fleet-design-bwrap.apparmor"
-  install -m 0644 -o root -g root "$dv/fleet-design-bwrap.apparmor" "$profile"
-  apparmor_parser -r "$profile"
-  loaded || { echo "AppArmor did not load $profile" >&2; exit 1; }
-  echo "Loaded $profile"
-fi
+apparmor_parser -Q -K "$dv/fleet-design-bwrap.apparmor"
+cmp -s "$dv/fleet-design-bwrap.apparmor" "$profile" || install -m 0644 -o root -g root "$dv/fleet-design-bwrap.apparmor" "$profile"
+# Reloaded on every run: cheap, and a profile on disk that an earlier failed load left out of the kernel is loaded.
+apparmor_parser -r "$profile"
+grep -qx 'fleet-design-bwrap (enforce)' /sys/kernel/security/apparmor/profiles &&
+  grep -qx 'fleet-design-sandbox (enforce)' /sys/kernel/security/apparmor/profiles ||
+  { echo "AppArmor did not load $profile" >&2; exit 1; }
 
 # 5. Toolchain for the build job.
 lock=$(sha256sum "$dv/runtime-lock/pnpm-lock.yaml" | cut -d ' ' -f 1)
