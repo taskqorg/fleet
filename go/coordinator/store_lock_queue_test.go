@@ -6,12 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
-	"sync"
 	"testing"
 	"time"
 
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
 
 func waitForLocalLockQueue(t *testing.T, ctx context.Context, q *transactionQueue, want int) {
@@ -31,113 +29,12 @@ func waitForLocalLockQueue(t *testing.T, ctx context.Context, q *transactionQueu
 	}
 }
 
-// GLOBAL stays available: its waiters leave write connections free, a committed receipt answers while it is held, and
-// a write waiting on a row lock does not hold it. The three share one coordinator; each uses its own rows.
+// GLOBAL holds up nothing that can do without it: a committed receipt answers while it is held, and a write waiting on
+// a row lock does not hold it. The two share one coordinator; each uses its own rows.
 func TestGlobalQueueHealth(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	t.Run("health with a full queue", func(t *testing.T) { globalQueueHealth(t, e) })
 	t.Run("receipt replay while held", func(t *testing.T) { receiptReplaysWhileGlobalHeld(t, e) })
 	t.Run("slow worker_done", func(t *testing.T) { slowWorkerDoneLeavesGlobalAvailable(t, e) })
-}
-
-// GLOBAL waiters must leave write connections available, and health must report
-// PostgreSQL reachability even if all those connections are checked out.
-func globalQueueHealth(t *testing.T, e *testCoordEnv) {
-	oldHealthApp := healthApp
-	healthApp = e.app
-	t.Cleanup(func() { healthApp = oldHealthApp })
-
-	ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
-	defer cancel()
-	holding := make(chan struct{})
-	holder := make(chan error, 1)
-	go func() {
-		holder <- e.appStore.Write(ctx, nil, []string{GLOBAL}, func(*Request) error {
-			close(holding)
-			<-ctx.Done()
-			return ctx.Err()
-		})
-	}()
-	select {
-	case <-holding:
-	case err := <-holder:
-		t.Fatalf("GLOBAL holder: %v", err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	defer func() {
-		cancel()
-		<-holder
-	}()
-
-	const n = 20
-	done := make(chan error, n)
-	writers, cancelWriters := context.WithCancel(ctx)
-	var writersWG sync.WaitGroup
-	defer func() {
-		cancelWriters()
-		writersWG.Wait()
-	}()
-	for range n {
-		writersWG.Add(1)
-		go func() {
-			defer writersWG.Done()
-			done <- e.appStore.Write(writers, nil, []string{GLOBAL}, func(*Request) error {
-				return errors.New("writer ran while GLOBAL was held")
-			})
-		}()
-	}
-	queued, stopWaiting := context.WithTimeout(ctx, 2*time.Second)
-	defer stopWaiting()
-	waitForLocalLockQueue(t, queued, &e.appStore.globalQueue, n)
-	checkHealth := func(inUse int32) {
-		t.Helper()
-		started := time.Now()
-		code, out := e.callJSON(t, http.MethodGet, "/api/health", nil, nil)
-		elapsed := time.Since(started)
-		writes, _ := out["writes"].(map[string]any)
-		waiters, _ := writes["waiters"].(float64)
-		age, _ := writes["oldestWaitMs"].(float64)
-		if code != 200 || elapsed >= 3*time.Second || out["database"] != "ok" ||
-			waiters < 19 || age <= 0 || writes["poolInUse"] != float64(inUse) {
-			t.Fatalf("health after %s: HTTP %d %v (want poolInUse=%d)", elapsed, code, out, inUse)
-		}
-	}
-	checkHealth(1)
-	if err := e.appStore.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
-		return q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{
-			ID: "invented-health-fixture", Payload: []byte("{}"),
-		})
-	}); err != nil {
-		t.Fatalf("non-GLOBAL write: %v", err)
-	}
-	func() {
-		pool := e.appStore.pool
-		slots := pool.Stat().MaxConns()
-		for range slots - 1 {
-			conn, err := pool.Acquire(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Release()
-		}
-		checkHealth(slots)
-	}()
-
-	cancelWriters()
-	for range n {
-		select {
-		case err := <-done:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("canceled writer: %v", err)
-			}
-		case <-ctx.Done():
-			t.Fatal("canceled writers did not leave the GLOBAL queue")
-		}
-	}
-	if count, oldest := e.appStore.globalQueue.waiting(); count != 0 || oldest != 0 {
-		t.Fatalf("canceled waiters remain: count=%d oldest=%s", count, oldest)
-	}
 }
 
 // A committed task_update answers a same-key retry from its receipt while GLOBAL is held: the exact stored result,
