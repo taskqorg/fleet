@@ -117,11 +117,7 @@ func (e *executor) evictForReserve(root string, tier int) cleanupLedger {
 	if !ok || free == nil || *free >= reserve {
 		return c
 	}
-	return e.evictOldest(root, tier, reserve-*free)
-}
-
-func (e *executor) evictOldest(root string, tier int, need float64) cleanupLedger {
-	var c cleanupLedger
+	need := reserve - *free
 	for _, u := range boundedUnits(root, tier) {
 		if float64(c.bytes) >= need {
 			break

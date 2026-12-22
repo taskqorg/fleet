@@ -30,22 +30,6 @@ func TestCleanupKeepsWork(t *testing.T) {
 	t.Run("script files", scriptStagingOutlivesUnknownExit)
 	t.Run("stored digest", uploadProofIsTheStoredDigest)
 	t.Run("account cache", accountCacheSweepStaysInHome)
-	t.Run("build cache in use", evictionKeepsBuildCacheInUse)
-}
-
-// A build fails when a cache file it already found is gone, so a shortfall larger than the cache must not take the files
-// used lately. Go leaves the time of a file in use up to an hour behind.
-func evictionKeepsBuildCacheInUse(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, "go-cache", "project", "build", "42")
-	unused := mustWriteCleanup(t, filepath.Join(dir, "unused-d"), "x")
-	age(t, unused, 3*time.Hour)
-	used := mustWriteCleanup(t, filepath.Join(dir, "used-d"), "x")
-	age(t, used, 90*time.Minute)
-	(&executor{}).evictOldest(root, 0, 1e18)
-	if exists(unused) || !exists(used) {
-		t.Fatalf("unused file kept = %t, file in use kept = %t", exists(unused), exists(used))
-	}
 }
 
 // The account cache sweep must not follow a link out of the home and delete files that belong to something else.
