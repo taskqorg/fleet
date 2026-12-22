@@ -19,6 +19,6 @@ if [ -f "$new/deploy/design-verifier/worker/image-journey.mjs" ]; then
   node --test "$new/tests/ui/design-image-parity.test.mjs"
 fi
 # The host renderer is the only backend: the release ships no VM or OCI renderer file.
-retired="(^|/)(vm-[^/]*|[^/]*-vm[^/]*|VM-[^/]*|repin\.[^/]*|[^/]*-repin\.[^/]*|build-golden\.sh|install-renderer\.sh|prepare-renderer-mounts\.sh|base\.bundle|fleet-design-capture[^/]*|readiness\.mjs)$"
-stale=$(for a in "$out"/fleet-*.tgz; do tar -tzf "$a" | grep -E "$retired" | grep -v 'deploy/infrastructure/'; done || true)
+retired="(^|/)(vm-[^/]*|[^/]*-vm[^/]*|VM-[^/]*|repin\.[^/]*|[^/]*-repin\.[^/]*|build-golden\.sh|install-renderer\.sh|prepare-renderer-mounts\.sh|base\.bundle|fleet-design-capture[^/]*|readiness\.mjs|check-pin\.mjs|base-bundle\.sh)$"
+stale=$(for a in "$out"/fleet-*.tgz; do tar -tzf "$a" | grep -E "$retired" | grep -v 'deploy/infrastructure/pds18-ci/fleet-ci-vm\.service$'; done || true)
 [ -z "$stale" ] || { echo "release ships retired VM or OCI renderer files: $stale" >&2; exit 1; }
