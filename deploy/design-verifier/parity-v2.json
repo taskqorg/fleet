@@ -1,0 +1,2653 @@
+{
+  "version": 2,
+  "paths": [
+    {
+      "path": ".github/workflows/ci.yml",
+      "before": "100644:536c8848e0bab4cfad043f877855debac55c9e1f76b99326ea9c03bc97405b84",
+      "after": "100644:0ed6b8d6e04990e83bf7aaa8b87befa434009dcf7124404c8a4e8898dee3de3f",
+      "cases": [],
+      "reason": "PR #2291 head 173e1e737497: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/README.md",
+      "before": "100644:0651f6ecf9e189e923063f7eba51adaf2878255813ecb6d9a345e79e3b09d02b",
+      "after": "100644:c65610c9c5c5585b43a37a5b7d7cc47eadc2672297a16bb5d3d07f75e66bcb29",
+      "cases": [],
+      "reason": "PR #2291 head 173e1e737497: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/designer-fixture.mjs",
+      "before": "100644:8efb06c45395c3291cd732d2c14c09fde56e34c7caf5bcfeff3d56a0486e6ac6",
+      "after": "100644:a859286507694619a1140f9b0bd31ff9d1a3eb6818948c2cc4f0a02ce7f2309d",
+      "cases": [],
+      "reason": "PR #2291 head 173e1e737497: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "scripts/app-originals-fixture.ts",
+      "before": "100644:af6ab567eee5ea44c4dae05d4a224889fe83f231e576eea7406d607277a55547",
+      "after": "100644:df4197e200ec7dbb87367b37368f4379702edbdf3af4b466b8fbddacb3181d6a",
+      "cases": [],
+      "reason": "PR #2291 head 173e1e737497: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "tests/ui/design-fixtures.check.mjs",
+      "before": null,
+      "after": "100644:cbcf5fad1c0ce656b66865f240725d97b7527f10486a90765d13574a9f1861e4",
+      "cases": [],
+      "reason": "PR #2291 head 173e1e737497: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/git.mjs",
+      "before": "100644:bc131b57c4278174e7907ba46a3d671ac4995e5e31366ed572057722ae65b2c1",
+      "after": "100644:aeff9888f1908bfe37c6a14bed209c458b22502f05f062c9b1115fd8b3aabdb3",
+      "cases": [],
+      "reason": "PR #2290 head 1cc1655a3ada: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/VM-PROTOCOL.md",
+      "before": "100644:d8d7c2d7b4335029a8fc238115d27b5f793e6be2e0737679c99268f71abe1d16",
+      "after": "100644:9b6260bb5d0121813563434c838b2d697eee64b297b59525e96702d71e312ec1",
+      "cases": [],
+      "reason": "PR #2289 head 050abcbe3ec8: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/secret-patterns.cases.json",
+      "before": null,
+      "after": "100644:6c662a7bc62cbb2c4e04ab725a16e97a1b0b4c9533eb4625402fcd43aa4091e4",
+      "cases": [],
+      "reason": "PR #2289 head 050abcbe3ec8: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/secret-patterns.txt",
+      "before": null,
+      "after": "100644:aebdf02033164e469b0ba92809e959a118f8a717eca4b4e7cd8d11be171b2664",
+      "cases": [],
+      "reason": "PR #2289 head 050abcbe3ec8: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/vm-broker.py",
+      "before": "100644:9c3adcb0fe0192f647d3033f73723730a247137c9caa2a66233f8577ee267115",
+      "after": "100644:33e32fff9ca048093856e84463971e2a838a9a6d109f9116da906d300854824f",
+      "cases": [],
+      "reason": "PR #2289 head 050abcbe3ec8: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/vm-capture-guest.py",
+      "before": "100644:8e090eb43e89f8b16cbb70319d368d3abd924ca7929b34d71187781f11a15971",
+      "after": "100644:e8551129adb4fd3d771f025ebbdc4eaa659bd1dd152f3a578ea00415968c75d9",
+      "cases": [],
+      "reason": "PR #2289 head 050abcbe3ec8: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/vm-capture-host.py",
+      "before": "100644:ecdabe9fe0261f9adf3b52507378549cee056d13f44831478cdb80440497a3b8",
+      "after": "100644:feaf85c663e5e5dd1d9336b3479424f9244f70024273d6c864d6641f2c3a97ad",
+      "cases": [],
+      "reason": "PR #2289 head 050abcbe3ec8: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/vm-capture.py",
+      "before": "100644:0deef4b5f7ab23f034ca9a64c1039456e3cb09c356ae77a20a8dfbadb24e730d",
+      "after": "100644:016dea199f207808b6416f5cde69c0f5694d482fb5b7da188aede7bed3985774",
+      "cases": [],
+      "reason": "PR #2289 head 050abcbe3ec8: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/vm-guest-worker.py",
+      "before": "100644:dcbe6fbcf07ff458725201effedfcd207a1d6867d313f321a5d4e1203b14c448",
+      "after": "100644:8f78d95af471daaf5dd3a8fa3dc9ea708fc4503b6d9bf601f720573f73acd371",
+      "cases": [],
+      "reason": "PR #2289 head 050abcbe3ec8: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/vm-guest.py",
+      "before": "100644:7b8a62e0e804ca8cdb7eeea5d4d21a5b41ed6919cd24fb6b9c6e0a6eed2b4658",
+      "after": "100644:94f8b49a092205560e920d31a46f4c732d5ebce6eb26530d7fbdaf01f1f9433d",
+      "cases": [],
+      "reason": "PR #2289 head 050abcbe3ec8: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "go/contract/secret_patterns.txt",
+      "before": null,
+      "after": "100644:aebdf02033164e469b0ba92809e959a118f8a717eca4b4e7cd8d11be171b2664",
+      "cases": [],
+      "reason": "PR #2289 head 050abcbe3ec8: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "tests/ui/design-capture-vm.test.py",
+      "before": "100644:b85337c60ba48712c798dfa5aec1a0b7f758259a328939a851f92cdc47eeadf2",
+      "after": "100644:eb831a03cbadb214225fb5c8ce55fcc6184056f1f8e73e6563beb9aa0bbbba69",
+      "cases": [],
+      "reason": "PR #2289 head 050abcbe3ec8: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "contracts/ops-tasks.schema.json",
+      "before": "100644:128d93ba14770a1cb4f7ddae7ac9f55d42f53a438e51653b100040302bcf8f17",
+      "after": "100644:a18450343b23cd516ac62109e56b870315a98c2806389f206284da5d1222ff78",
+      "cases": [],
+      "reason": "PR #2284 head 576134e3dbf6: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "config/skills/pm-tasks/SKILL.md",
+      "before": "100644:27a2fcfe6d88d64848354acd59dc3e0c4ff5b016c153223b90e3746a7abef0c7",
+      "after": "100644:bc4dda7ba95fe14a571e0f6c82f51b1b6e190e398911658ceb4d6f28f7a127ea",
+      "cases": [],
+      "reason": "PR #2283 head 8180ba1baf48: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "contracts/ops-tasks.schema.json",
+      "before": "100644:128d93ba14770a1cb4f7ddae7ac9f55d42f53a438e51653b100040302bcf8f17",
+      "after": "100644:6adc333c67bc1333461c69658760c573340d6ad2e51f1117a5760dd88cecefe8",
+      "cases": [],
+      "reason": "PR #2283 head 8180ba1baf48: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/build-release.sh",
+      "before": "100755:6d7e982c9d08f64f8491f2bb8fe655f41fcbbe6a8fd374a05c963f0310124696",
+      "after": "100755:f252c335c0c0df5c6e74f444a8f7425505ba7ee1f80bf6f3ce67913e33e23a93",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/README.md",
+      "before": "100644:0651f6ecf9e189e923063f7eba51adaf2878255813ecb6d9a345e79e3b09d02b",
+      "after": "100644:00e9ae8eb42e72f8453e5a36a5f3dd02ad849e84d8961df404fa04c9a83f465d",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/base-bundle.sh",
+      "before": null,
+      "after": "100755:109c7ca01a39e7acb8218786c2f458bba1580ab435d954aa59884652cc5ef03d",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/build-golden.sh",
+      "before": null,
+      "after": "100755:cb5a3dd997479c71294bc96e23cae5e74d5fba7101a0dabd09943d71b15e24c1",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/fleet-design-repin.service",
+      "before": null,
+      "after": "100644:64072d38e3039502557a590e6d8b1f1c494c29144fc9bbe4d01019d2d637d279",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/fleet-design-repin.timer",
+      "before": null,
+      "after": "100644:a662939eac6ec3c13b9b0a02f885626ec9605a95558bcd1af3fad063961f6dac",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/install.sh",
+      "before": "100644:9c85e05a432c67700f4471e24a59cc11d09f6e84d0d24128ada5011d29fd7b1b",
+      "after": "100644:7aa6a7ca0c3e56c6f07aecfcb40dc0159d26d0d8f8be53db961a493985b7e258",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/repin.mjs",
+      "before": null,
+      "after": "100644:52eed1c15ced2c8a272fde3a9e8573c490eb06e42237fb657800b507996fd694",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/repin.sh",
+      "before": null,
+      "after": "100755:243c2c186e5283453ffe0c0193b3a16b93a31e8baa280d58038563903db84dc7",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/vm-broker.py",
+      "before": "100644:9c3adcb0fe0192f647d3033f73723730a247137c9caa2a66233f8577ee267115",
+      "after": "100644:a3c3e73da609f66689bcab1811361ed9a363130b53920fa2516d0bb8ba49c165",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/verify-release.sh",
+      "before": "100755:895984ba8efdab08c133bf0d351c483f7de37bf1b5af04eea49b818eb5aaae14",
+      "after": "100755:07fa8606dd39d3967ae94fef3e4a8e942cfea3a1d6d593a54a7703390f44dbec",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "tests/ui/design-capture-vm.test.py",
+      "before": "100644:b85337c60ba48712c798dfa5aec1a0b7f758259a328939a851f92cdc47eeadf2",
+      "after": "100644:f5a52e40c91e079cd516deaa9088c10884143f68e7da0681d931ff1bfc4f7699",
+      "cases": [],
+      "reason": "PR #2281 head c1cd7d86fcff: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "contracts/ops-tasks.schema.json",
+      "before": "100644:128d93ba14770a1cb4f7ddae7ac9f55d42f53a438e51653b100040302bcf8f17",
+      "after": "100644:9fa2e34144bae708bd9cf127179af6bae1f92f2b663f4b3c3733ab2401b46c68",
+      "cases": [],
+      "reason": "PR #2280 head d0543f49c843: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "contracts/host-protocol.schema.json",
+      "before": "100644:c79a789947bf629bde29401ec9543b34d2de346af7802ed5e94e379f78d9e8e0",
+      "after": "100644:68abc503e61c1e44b1e31be0bf88ae13c1a3d4c68f2918cf8e19a2f52130020a",
+      "cases": [],
+      "reason": "PR #2275 head 95b5420cc6a3: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/hosts/macos/fleet-executor.plist",
+      "before": "100644:6d3f526a72cbc950a13dc45bdc62f73cc45fd33260247f5060e9464a614f721e",
+      "after": "100644:e476b5a9cb962eb36b7c841e88a48b13ac98fe8bc9eb5383c002390b461f4350",
+      "cases": [],
+      "reason": "PR #2275 head 95b5420cc6a3: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/git-isolated.mjs",
+      "before": "100644:33e21d742d35aeb953d77afc0349fbb3276abfc28b1f3b9dcbc9c2250b83d697",
+      "after": "100644:139df75d6e54410ad684299ff03c369795a4761443c47ea305b5bf52ffbe721f",
+      "cases": [],
+      "reason": "PR #2268 head b4f211d3dd21: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/git-worker.mjs",
+      "before": "100644:d3f547af23c1d9396106cf184baef49218817b1b8a841af181336f788045c264",
+      "after": "100644:544594d1f7d66b3ae5eb4cf1de9fb0322d541b1f0fbc92e818725adabefd19de",
+      "cases": [],
+      "reason": "PR #2268 head b4f211d3dd21: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/parity.mjs",
+      "before": "100644:38a661b975ab19043b51e4d15c8a232b8d8db4fbaae370a67c3f51870ae6b39a",
+      "after": "100644:5aca7bb1350b198130a356d691e8518bfc6f8ae56c064caf675a494579c0310d",
+      "cases": [],
+      "reason": "PR #2268 head b4f211d3dd21: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/provider.mjs",
+      "before": "100644:98cb78bb86ada703f8f4eaf5ee0a6e017c840b15a4049b14abb9d2a5278eef0a",
+      "after": "100644:273eaac6d0c6bec80b7138d2a9fc09a4b449a8b60baa58a3a48211466c82f330",
+      "cases": [],
+      "reason": "PR #2268 head b4f211d3dd21: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/receipts.mjs",
+      "before": "100644:7eb903c92f4587f54c276ff031c9c92039c0932c495fcbe11269f3aa6c7f19e6",
+      "after": "100644:7213c4ffc9a2d35dcd78a85e4efd4a11c1730c54e44c46c2c63e2c11ab21176c",
+      "cases": [],
+      "reason": "PR #2268 head b4f211d3dd21: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/renderer-state.mjs",
+      "before": "100644:588ebd542a7474fbb8164e89eb75271e053993dcd0bfb2addd77227347729e97",
+      "after": "100644:929f8305652dd9d6cc5fba1d97eaaedf6d6a97d89ff890c52457d21c969ad053",
+      "cases": [],
+      "reason": "PR #2268 head b4f211d3dd21: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/service.mjs",
+      "before": "100644:2028b33048da9fc4232c3769d1030152327a437404e746edb427a46d3c6477cb",
+      "after": "100644:3e30f5b8e40b12fc703207b005b572e49d74fd3bcbde6234119d90309d12179b",
+      "cases": [],
+      "reason": "PR #2268 head b4f211d3dd21: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/verifier.mjs",
+      "before": "100644:a1cd097b7e00fc260d7e216d9ed99d732698b09ccbf7542a8f02adc859fb5013",
+      "after": "100644:ccd73fca7d9b8b1f72b3e3f88e31d20df56ec87c481e79ca0a8dab02ddff2512",
+      "cases": [],
+      "reason": "PR #2268 head b4f211d3dd21: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "deploy/design-verifier/vm-backend.mjs",
+      "before": "100644:3f17f1e315453d749d1b6ecab23c751a051d5b9801be37d494cc56552af587c4",
+      "after": "100644:bc489e7c432760ad33986c9be707da698df4796b1338e106122d7e5e797325b4",
+      "cases": [],
+      "reason": "PR #2268 head b4f211d3dd21: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "contracts/ops-tasks.schema.json",
+      "before": "100644:128d93ba14770a1cb4f7ddae7ac9f55d42f53a438e51653b100040302bcf8f17",
+      "after": "100644:f801ac3d70211ba771b38277b443e2494b37bcf89eb45eafd80c178033aa1f21",
+      "cases": [],
+      "reason": "PR #2258 head 32adb1268a73: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "config/agents/pm.json",
+      "before": "100644:4b5c6f4efa2fa5ecddf4e471c0f6125ad8418db9879a0a96dd236fd6adacf207",
+      "after": "100644:4f42e31a20231381ea484b578901ea08401a93ee8ab6e78ac3fc2788953de114",
+      "cases": [],
+      "reason": "PR #2090 head bfdc11bafcca: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "config/model-classes/strong.json",
+      "before": null,
+      "after": "100644:55e642c4295822023f484201b16fe1c8889bb8d86eb6f537aa59a2caa54ea1f8",
+      "cases": [],
+      "reason": "PR #2090 head bfdc11bafcca: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "contracts/ops-people.schema.json",
+      "before": "100644:6bfcf762d33b8c7d3f7999568e388a1df0e61bd7a9b4b4949088981cab0bd9db",
+      "after": "100644:d9254d54493babb7adf2b9a15b4dd307d089679a957331888baab492c093a793",
+      "cases": [],
+      "reason": "PR #2080 head f58ed918eeeb: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "tests/ui/app.check.ts",
+      "before": "100644:d18cc4cfe5bd11febabca9815382738b7342087cc50712840ce0b5256b8037e1",
+      "after": "100644:0eca592ddaae4b8ee8a2b563968232529690833b8f31e0ff4727ab906386c867",
+      "cases": [],
+      "reason": "PR #2080 head f58ed918eeeb: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "contracts/ops-executions.schema.json",
+      "before": "100644:f3a030c72560a100a3ac4875122e988a9d964fcb52f406c5bf53db7f069c33ae",
+      "after": "100644:9da836381b78023b5513010df6fab9ce42576c4d179a7857ae5d7d22eef2cf90",
+      "cases": [],
+      "reason": "PR #2075 head 3d32fba291e6: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "go/coordinator/README.md",
+      "before": "100644:959ee802d7947570ef22e80e4cf4ba4c7ed2be1e367ea058a6765229d6f9a088",
+      "after": "100644:e5a05daf90d95c569c629d24d37668a8dfb40a2bc2cc8a239bd744974d2cea20",
+      "cases": [],
+      "reason": "PR #2075 head 3d32fba291e6: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "go/README.md",
+      "before": "100644:63f3ddc4f402e18a8463c74fc16d8d093e7a7d676615502c96415b9361f2810d",
+      "after": "100644:5c509184e7280da208ea8ffe9f70eaf6f09e4cca9be8407df248694f06bdfdda",
+      "cases": [],
+      "reason": "PR #2017 head 53e5001d7835: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "go/coordinator/README.md",
+      "before": "100644:13e56d38fc5e3e9a77a7495c8117d418ed686b2b4fba1c2a5427f1511fbcba5e",
+      "after": "100644:c477b6dec56858d796a7f74b467daf053f7684f4edb5f4dc571d8a35ddcd6c4b",
+      "cases": [],
+      "reason": "PR #2017 head 53e5001d7835: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "go/delivery/README.md",
+      "before": null,
+      "after": "100644:fcc302fe3f33ae1050142e66f1faab97dd929c538d07e20bad63bde3e65d9583",
+      "cases": [],
+      "reason": "PR #2017 head 53e5001d7835: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "config/skills/fleet-ops-cycle/SKILL.md",
+      "before": "100644:df5880e3f0c58203fe9e46b199a0ae2ef1679e6eaf6b3ecbbedc59a6282f96f2",
+      "after": "100644:2c83164e03bb2b537778082d3b14b432a9ee39c11df98600dc3159bad9e35487",
+      "cases": [],
+      "reason": "PR #2016 head 3e5db4c9fdc3: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "contracts/ops-tasks.schema.json",
+      "before": "100644:3e25931d8fba955d192e610cb054d6fb88987a32e253f3ceaeb717a4e18560ce",
+      "after": "100644:fde21158ef0e8f1c87b5d8670adab9b9fb70bfed0226c1a6cad31a5a79b7443f",
+      "cases": [],
+      "reason": "PR #2016 head 3e5db4c9fdc3: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "go/coordinator/DESIGN_RULES.md",
+      "before": "100644:2b1dace879055f0fa864815d61cea462bd70accb32fec713659d08d7e8b6b5b6",
+      "after": "100644:34f4cd6b19f9036ae0b0979adae02a066b696180e2c6710857263db56dac156f",
+      "cases": [],
+      "reason": "PR #2014 head eca5c4c2f561: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "config/tool-pins.json",
+      "before": "100644:c03368a38dc9b7b8a4bbbaf89446daf2580a9533fca543b7101e1435511e15a0",
+      "after": "100644:59c679c74bf69409cbd8d4b52ecdf2b91d871d573de0988ac7332f279afd271f",
+      "cases": [],
+      "reason": "PR #1479 head 4cf3e9c36a17: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "config/harness-pins.json",
+      "before": "100644:bf21963f52f5ab104a12706dac87263757ad42a329ebb28858bc1d778f3bf264",
+      "after": "100644:8e6c3e3d2f5a39b7845c25aaf899ca5e358bd0817f831b87fdd14b85a465caa7",
+      "cases": [],
+      "reason": "PR #1352 head d1d1ae6ba386: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "contracts/ops-tasks.schema.json",
+      "before": "100644:7593bb31048023893cb5ba507db2253c3b1893de4201de41775296c1a6a9d07f",
+      "after": "100644:d66e195f985aabafd3277ce018a66f920f2dc37b86901aa474be167451feec4c",
+      "cases": [],
+      "reason": "PR #2295 head c5012f47541d: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    },
+    {
+      "path": "contracts/ops-tasks.schema.json",
+      "before": "100644:128d93ba14770a1cb4f7ddae7ac9f55d42f53a438e51653b100040302bcf8f17",
+      "after": "100644:6f39f932209b1036c39ccbbf0f59ca0f9cf73f95de663a848c7337d191a536f4",
+      "cases": [],
+      "reason": "PR #2292 head 35d037239b3c: outside the rendered app and not imported by it; nonvisual by the T-FLT-1128 rule (PR #2282). D4: no owner approval needed."
+    }
+  ],
+  "cases": {
+    "pages/conversations/app-shell:default": {
+      "recipe": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sourceSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "start": "/conversations/c1111111-1111-4111-8111-111111111111",
+      "target": "/conversations/c1111111-1111-4111-8111-111111111111",
+      "flow": "direct",
+      "landmark": "[data-ui=detail].session-view [data-ui=question-card]:has([aria-label*=\"Q-TST-1\"])",
+      "responses": [
+        {
+          "op": "boot",
+          "request": {},
+          "reply": {
+            "person": "known",
+            "me": {
+              "email": "designer@example.invalid",
+              "name": "Fixture designer",
+              "roles": [
+                "operator"
+              ],
+              "owner": false,
+              "grantsVersion": "synthetic",
+              "changeLogRetentionDays": 1
+            },
+            "settings": {
+              "email": "designer@example.invalid",
+              "timezone": "UTC",
+              "panels": {},
+              "navCounters": {},
+              "listGroups": {},
+              "lastViews": {},
+              "navCollapsed": false,
+              "railPinned": false,
+              "order": "list",
+              "pins": [],
+              "views": [],
+              "focus": [],
+              "focusPresets": [],
+              "ignored": [],
+              "widths": {},
+              "rowPins": {}
+            },
+            "cursor": 0
+          },
+          "required": true
+        },
+        {
+          "op": "me",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "name": "Fixture designer",
+            "roles": [
+              "operator"
+            ],
+            "owner": false,
+            "grantsVersion": "synthetic",
+            "changeLogRetentionDays": 1
+          },
+          "required": false
+        },
+        {
+          "op": "person_settings_get",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "timezone": "UTC",
+            "panels": {},
+            "navCounters": {},
+            "listGroups": {},
+            "lastViews": {},
+            "navCollapsed": false,
+            "railPinned": false,
+            "order": "list",
+            "pins": [],
+            "views": [],
+            "focus": [],
+            "focusPresets": [],
+            "ignored": [],
+            "widths": {},
+            "rowPins": {}
+          },
+          "required": false
+        },
+        {
+          "op": "nav_counts",
+          "request": {},
+          "reply": {
+            "focused": false,
+            "outside": 0,
+            "sections": {}
+          },
+          "required": false
+        },
+        {
+          "op": "project_list",
+          "request": {},
+          "reply": {
+            "projects": [
+              {
+                "id": "fixture-project",
+                "code": "TST",
+                "name": "Synthetic project"
+              }
+            ]
+          },
+          "required": false
+        },
+        {
+          "op": "projects_view",
+          "request": {},
+          "reply": {
+            "catalogue": [],
+            "lines": [],
+            "delivery": [],
+            "waiting": [],
+            "waitingTotal": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {},
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {
+            "cursor": 0,
+            "limit": 1000
+          },
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "system_versions",
+          "request": {},
+          "reply": {
+            "coordinator": {
+              "version": "0.0.0",
+              "started": "2026-11-01T00:00:00Z"
+            },
+            "ui": {
+              "kind": "bundled",
+              "version": "0.0.0",
+              "backendVersion": "0.0.0"
+            },
+            "hosts": [],
+            "serverNow": 1793491260000,
+            "staleAfterMs": 90000
+          },
+          "required": false
+        },
+        {
+          "op": "work_board_get",
+          "request": {
+            "scopeKind": "session",
+            "scopeId": "c1111111-1111-4111-8111-111111111111"
+          },
+          "reply": {
+            "scopeKind": "session",
+            "scopeId": "c1111111-1111-4111-8111-111111111111",
+            "projectId": null,
+            "roster": [],
+            "messages": [],
+            "headSeq": 0,
+            "summary": {
+              "threadsTotal": 0,
+              "threadsByStatus": {},
+              "tasksTotal": 0,
+              "tasksByStatus": {},
+              "membersTotal": 0,
+              "membersByState": {},
+              "messagesTotal": 0,
+              "blockersCount": 0,
+              "screenshotsCount": 0,
+              "harnessCounts": {}
+            }
+          },
+          "required": false
+        },
+        {
+          "op": "sessions_list",
+          "request": {
+            "filter": {
+              "archived": false
+            },
+            "group": "project",
+            "sort": "-activity",
+            "limit": 100
+          },
+          "reply": {
+            "sessions": [],
+            "origins": {},
+            "hiddenCount": 0,
+            "nextAfter": null,
+            "counts": {},
+            "total": 0,
+            "groups": []
+          },
+          "required": true
+        },
+        {
+          "op": "questions_list",
+          "request": {
+            "state": "open",
+            "forPeople": true
+          },
+          "reply": {
+            "questions": []
+          },
+          "required": false
+        },
+        {
+          "op": "entity_refs",
+          "request": {
+            "refs": [
+              {
+                "kind": "question",
+                "id": "b1111111-1111-4111-8111-111111111111"
+              }
+            ]
+          },
+          "reply": {
+            "items": [
+              {
+                "ref": 0,
+                "kind": "question",
+                "id": "b1111111-1111-4111-8111-111111111111",
+                "code": "Q-TST-1",
+                "title": "Does the proposed handoff have enough context to start?",
+                "state": "open"
+              }
+            ]
+          },
+          "required": true
+        },
+        {
+          "op": "session_view",
+          "request": {
+            "sessionId": "c1111111-1111-4111-8111-111111111111"
+          },
+          "reply": {
+            "head": {
+              "id": "c1111111-1111-4111-8111-111111111111",
+              "code": null,
+              "title": "Synthetic design conversation",
+              "state": "idle",
+              "activeExecutionId": null,
+              "projectId": null,
+              "projectCode": null,
+              "botId": null,
+              "archivedAt": null,
+              "createdAt": 1793491200000,
+              "cost": [],
+              "agent": {
+                "profileId": null,
+                "harness": null,
+                "model": null,
+                "effort": null,
+                "mode": null,
+                "sandbox": null,
+                "tools": [],
+                "gitNetwork": null
+              }
+            },
+            "composer": {
+              "sessionId": "c1111111-1111-4111-8111-111111111111",
+              "activeExecutionId": null,
+              "reason": null
+            },
+            "questions": [
+              {
+                "id": "b1111111-1111-4111-8111-111111111111",
+                "sessionId": "c1111111-1111-4111-8111-111111111111",
+                "kind": "agent_question",
+                "text": "Does the proposed handoff have enough context to start?",
+                "options": [
+                  "Ready",
+                  "Needs context"
+                ],
+                "executionId": null
+              }
+            ],
+            "triggers": {
+              "triggers": [],
+              "presets": [],
+              "canManage": false,
+              "passMs": 0
+            },
+            "context": {
+              "sessionId": "c1111111-1111-4111-8111-111111111111",
+              "swarm": [],
+              "tasks": []
+            },
+            "executions": {
+              "rows": [],
+              "total": 0,
+              "nextBefore": null
+            }
+          },
+          "required": true
+        },
+        {
+          "op": "thread_entries",
+          "request": {
+            "key": {
+              "session": "c1111111-1111-4111-8111-111111111111"
+            },
+            "resolve": true,
+            "full": false,
+            "limit": 100
+          },
+          "reply": {
+            "key": {
+              "session": "c1111111-1111-4111-8111-111111111111"
+            },
+            "entries": [],
+            "first": null,
+            "last": null,
+            "hasBefore": false,
+            "hasAfter": false,
+            "feedCursor": 0,
+            "sessionIds": []
+          },
+          "required": true
+        }
+      ]
+    },
+    "pages/projects/setup:overview": {
+      "recipe": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sourceSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "start": "/projects/TST/setup",
+      "target": "/projects/TST/setup",
+      "flow": "open",
+      "landmark": "[data-ui=project-setup][aria-label=Setup] [data-ui=project-access] [role=rowheader] button[aria-expanded=false]",
+      "responses": [
+        {
+          "op": "boot",
+          "request": {},
+          "reply": {
+            "person": "known",
+            "me": {
+              "email": "designer@example.invalid",
+              "name": "Fixture designer",
+              "roles": [
+                "operator"
+              ],
+              "owner": false,
+              "grantsVersion": "synthetic",
+              "changeLogRetentionDays": 1
+            },
+            "settings": {
+              "email": "designer@example.invalid",
+              "timezone": "UTC",
+              "panels": {},
+              "navCounters": {},
+              "listGroups": {},
+              "lastViews": {},
+              "navCollapsed": false,
+              "railPinned": false,
+              "order": "list",
+              "pins": [],
+              "views": [],
+              "focus": [],
+              "focusPresets": [],
+              "ignored": [],
+              "widths": {},
+              "rowPins": {}
+            },
+            "cursor": 0
+          },
+          "required": true
+        },
+        {
+          "op": "me",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "name": "Fixture designer",
+            "roles": [
+              "operator"
+            ],
+            "owner": false,
+            "grantsVersion": "synthetic",
+            "changeLogRetentionDays": 1
+          },
+          "required": false
+        },
+        {
+          "op": "person_settings_get",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "timezone": "UTC",
+            "panels": {},
+            "navCounters": {},
+            "listGroups": {},
+            "lastViews": {},
+            "navCollapsed": false,
+            "railPinned": false,
+            "order": "list",
+            "pins": [],
+            "views": [],
+            "focus": [],
+            "focusPresets": [],
+            "ignored": [],
+            "widths": {},
+            "rowPins": {}
+          },
+          "required": false
+        },
+        {
+          "op": "nav_counts",
+          "request": {},
+          "reply": {
+            "focused": false,
+            "outside": 0,
+            "sections": {}
+          },
+          "required": false
+        },
+        {
+          "op": "project_list",
+          "request": {},
+          "reply": {
+            "projects": [
+              {
+                "id": "fixture-project",
+                "code": "TST",
+                "name": "Synthetic project"
+              }
+            ]
+          },
+          "required": true
+        },
+        {
+          "op": "projects_view",
+          "request": {},
+          "reply": {
+            "catalogue": [],
+            "lines": [],
+            "delivery": [],
+            "waiting": [],
+            "waitingTotal": 0
+          },
+          "required": true
+        },
+        {
+          "op": "changes_since",
+          "request": {},
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {
+            "cursor": 0,
+            "limit": 1000
+          },
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "system_versions",
+          "request": {},
+          "reply": {
+            "coordinator": {
+              "version": "0.0.0",
+              "started": "2026-11-01T00:00:00Z"
+            },
+            "ui": {
+              "kind": "bundled",
+              "version": "0.0.0",
+              "backendVersion": "0.0.0"
+            },
+            "hosts": [],
+            "serverNow": 1793491260000,
+            "staleAfterMs": 90000
+          },
+          "required": false
+        },
+        {
+          "op": "project_context",
+          "request": {
+            "projectId": "fixture-project"
+          },
+          "reply": {
+            "id": "fixture-project",
+            "name": "Synthetic project",
+            "settings": {},
+            "content": {
+              "settings": {
+                "id": "fixture-project",
+                "name": "Synthetic project",
+                "contextFiles": []
+              },
+              "contextFiles": []
+            },
+            "unknownKeys": [],
+            "context": [],
+            "revision": 1,
+            "contentSha": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "required": true
+        },
+        {
+          "op": "project_view",
+          "request": {
+            "projectId": "fixture-project"
+          },
+          "reply": {
+            "conversations": [],
+            "conversationsTotal": 0,
+            "decisions": [],
+            "delivery": [],
+            "inWork": [],
+            "inWorkTotal": 0,
+            "lastMergedAt": null,
+            "merged": 0,
+            "pipelines": [],
+            "results": [],
+            "resultsTotal": 0,
+            "waiting": [],
+            "waitingTotal": 0
+          },
+          "required": true
+        },
+        {
+          "op": "access_grants",
+          "request": {
+            "projectId": "fixture-project"
+          },
+          "reply": {
+            "servers": [],
+            "grants": [
+              {
+                "id": "grant:d1111111-1111-4111-8111-111111111111",
+                "projectId": "fixture-project",
+                "server": "fixture-server",
+                "kind": "files",
+                "level": "read",
+                "state": "ready",
+                "requestId": "fixture-files-read",
+                "askedBy": "designer@example.invalid",
+                "scope": {
+                  "paths": [
+                    "/fixture/files"
+                  ]
+                },
+                "reason": "Read the synthetic sample files.",
+                "recipe": [],
+                "user": "fixture-reader",
+                "createdAt": 1793491200000,
+                "probe": {
+                  "at": 1793491200000,
+                  "ok": true
+                }
+              }
+            ]
+          },
+          "required": true
+        },
+        {
+          "op": "project_apps",
+          "request": {
+            "projectId": "fixture-project"
+          },
+          "reply": {
+            "apps": []
+          },
+          "required": true
+        }
+      ]
+    },
+    "pages/projects/setup:files-grant": {
+      "recipe": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sourceSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "start": "/projects/TST/setup?grant=grant%3Ad1111111-1111-4111-8111-111111111111",
+      "target": "/projects/TST/setup?grant=grant%3Ad1111111-1111-4111-8111-111111111111",
+      "flow": "open",
+      "landmark": "[data-ui=project-setup][aria-label=Setup] [data-ui=project-access] .access-detail",
+      "responses": [
+        {
+          "op": "boot",
+          "request": {},
+          "reply": {
+            "person": "known",
+            "me": {
+              "email": "designer@example.invalid",
+              "name": "Fixture designer",
+              "roles": [
+                "operator"
+              ],
+              "owner": false,
+              "grantsVersion": "synthetic",
+              "changeLogRetentionDays": 1
+            },
+            "settings": {
+              "email": "designer@example.invalid",
+              "timezone": "UTC",
+              "panels": {},
+              "navCounters": {},
+              "listGroups": {},
+              "lastViews": {},
+              "navCollapsed": false,
+              "railPinned": false,
+              "order": "list",
+              "pins": [],
+              "views": [],
+              "focus": [],
+              "focusPresets": [],
+              "ignored": [],
+              "widths": {},
+              "rowPins": {}
+            },
+            "cursor": 0
+          },
+          "required": true
+        },
+        {
+          "op": "me",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "name": "Fixture designer",
+            "roles": [
+              "operator"
+            ],
+            "owner": false,
+            "grantsVersion": "synthetic",
+            "changeLogRetentionDays": 1
+          },
+          "required": false
+        },
+        {
+          "op": "person_settings_get",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "timezone": "UTC",
+            "panels": {},
+            "navCounters": {},
+            "listGroups": {},
+            "lastViews": {},
+            "navCollapsed": false,
+            "railPinned": false,
+            "order": "list",
+            "pins": [],
+            "views": [],
+            "focus": [],
+            "focusPresets": [],
+            "ignored": [],
+            "widths": {},
+            "rowPins": {}
+          },
+          "required": false
+        },
+        {
+          "op": "nav_counts",
+          "request": {},
+          "reply": {
+            "focused": false,
+            "outside": 0,
+            "sections": {}
+          },
+          "required": false
+        },
+        {
+          "op": "project_list",
+          "request": {},
+          "reply": {
+            "projects": [
+              {
+                "id": "fixture-project",
+                "code": "TST",
+                "name": "Synthetic project"
+              }
+            ]
+          },
+          "required": true
+        },
+        {
+          "op": "projects_view",
+          "request": {},
+          "reply": {
+            "catalogue": [],
+            "lines": [],
+            "delivery": [],
+            "waiting": [],
+            "waitingTotal": 0
+          },
+          "required": true
+        },
+        {
+          "op": "changes_since",
+          "request": {},
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {
+            "cursor": 0,
+            "limit": 1000
+          },
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "system_versions",
+          "request": {},
+          "reply": {
+            "coordinator": {
+              "version": "0.0.0",
+              "started": "2026-11-01T00:00:00Z"
+            },
+            "ui": {
+              "kind": "bundled",
+              "version": "0.0.0",
+              "backendVersion": "0.0.0"
+            },
+            "hosts": [],
+            "serverNow": 1793491260000,
+            "staleAfterMs": 90000
+          },
+          "required": false
+        },
+        {
+          "op": "project_context",
+          "request": {
+            "projectId": "fixture-project"
+          },
+          "reply": {
+            "id": "fixture-project",
+            "name": "Synthetic project",
+            "settings": {},
+            "content": {
+              "settings": {
+                "id": "fixture-project",
+                "name": "Synthetic project",
+                "contextFiles": []
+              },
+              "contextFiles": []
+            },
+            "unknownKeys": [],
+            "context": [],
+            "revision": 1,
+            "contentSha": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "required": true
+        },
+        {
+          "op": "project_view",
+          "request": {
+            "projectId": "fixture-project"
+          },
+          "reply": {
+            "conversations": [],
+            "conversationsTotal": 0,
+            "decisions": [],
+            "delivery": [],
+            "inWork": [],
+            "inWorkTotal": 0,
+            "lastMergedAt": null,
+            "merged": 0,
+            "pipelines": [],
+            "results": [],
+            "resultsTotal": 0,
+            "waiting": [],
+            "waitingTotal": 0
+          },
+          "required": true
+        },
+        {
+          "op": "access_grants",
+          "request": {
+            "projectId": "fixture-project"
+          },
+          "reply": {
+            "servers": [],
+            "grants": [
+              {
+                "id": "grant:d1111111-1111-4111-8111-111111111111",
+                "projectId": "fixture-project",
+                "server": "fixture-server",
+                "kind": "files",
+                "level": "read",
+                "state": "ready",
+                "requestId": "fixture-files-read",
+                "askedBy": "designer@example.invalid",
+                "scope": {
+                  "paths": [
+                    "/fixture/files"
+                  ]
+                },
+                "reason": "Read the synthetic sample files.",
+                "recipe": [],
+                "user": "fixture-reader",
+                "createdAt": 1793491200000,
+                "probe": {
+                  "at": 1793491200000,
+                  "ok": true
+                }
+              }
+            ]
+          },
+          "required": true
+        },
+        {
+          "op": "project_apps",
+          "request": {
+            "projectId": "fixture-project"
+          },
+          "reply": {
+            "apps": []
+          },
+          "required": true
+        }
+      ]
+    },
+    "pages/live/app-shell:default": {
+      "recipe": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sourceSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "flow": "open",
+      "start": "/live",
+      "target": "/live",
+      "landmark": "[data-ui=live]:not([data-wall]) .live-hosts",
+      "responses": [
+        {
+          "op": "boot",
+          "request": {},
+          "reply": {
+            "person": "known",
+            "me": {
+              "email": "designer@example.invalid",
+              "name": "Fixture designer",
+              "roles": [
+                "operator"
+              ],
+              "owner": false,
+              "grantsVersion": "synthetic",
+              "changeLogRetentionDays": 1
+            },
+            "settings": {
+              "email": "designer@example.invalid",
+              "timezone": "UTC",
+              "panels": {},
+              "navCounters": {},
+              "listGroups": {},
+              "lastViews": {},
+              "navCollapsed": false,
+              "railPinned": false,
+              "order": "list",
+              "pins": [],
+              "views": [],
+              "focus": [],
+              "focusPresets": [],
+              "ignored": [],
+              "widths": {},
+              "rowPins": {}
+            },
+            "cursor": 0
+          },
+          "required": true
+        },
+        {
+          "op": "me",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "name": "Fixture designer",
+            "roles": [
+              "operator"
+            ],
+            "owner": false,
+            "grantsVersion": "synthetic",
+            "changeLogRetentionDays": 1
+          },
+          "required": false
+        },
+        {
+          "op": "person_settings_get",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "timezone": "UTC",
+            "panels": {},
+            "navCounters": {},
+            "listGroups": {},
+            "lastViews": {},
+            "navCollapsed": false,
+            "railPinned": false,
+            "order": "list",
+            "pins": [],
+            "views": [],
+            "focus": [],
+            "focusPresets": [],
+            "ignored": [],
+            "widths": {},
+            "rowPins": {}
+          },
+          "required": false
+        },
+        {
+          "op": "nav_counts",
+          "request": {},
+          "reply": {
+            "focused": false,
+            "outside": 0,
+            "sections": {}
+          },
+          "required": false
+        },
+        {
+          "op": "project_list",
+          "request": {},
+          "reply": {
+            "projects": [
+              {
+                "id": "fixture-project",
+                "code": "TST",
+                "name": "Synthetic project"
+              }
+            ]
+          },
+          "required": false
+        },
+        {
+          "op": "projects_view",
+          "request": {},
+          "reply": {
+            "catalogue": [],
+            "lines": [],
+            "delivery": [],
+            "waiting": [],
+            "waitingTotal": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {},
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {
+            "cursor": 0,
+            "limit": 1000
+          },
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "system_versions",
+          "request": {},
+          "reply": {
+            "coordinator": {
+              "version": "0.0.0",
+              "started": "2026-11-01T00:00:00Z"
+            },
+            "ui": {
+              "kind": "bundled",
+              "version": "0.0.0",
+              "backendVersion": "0.0.0"
+            },
+            "hosts": [],
+            "serverNow": 1793491260000,
+            "staleAfterMs": 90000
+          },
+          "required": false
+        },
+        {
+          "op": "hosts_list",
+          "request": {},
+          "reply": {
+            "hosts": [],
+            "serverNow": 1793491260000,
+            "staleAfterMs": 90000
+          },
+          "required": true
+        },
+        {
+          "op": "executions_runners",
+          "request": {},
+          "reply": {
+            "serverNow": 1793491260000,
+            "runs": [],
+            "spend": []
+          },
+          "required": true
+        },
+        {
+          "op": "executions_list",
+          "request": {
+            "needsYou": true
+          },
+          "reply": {
+            "executions": []
+          },
+          "required": true
+        },
+        {
+          "op": "task_page",
+          "request": {
+            "filter": {
+              "state": [
+                "queued",
+                "in_progress",
+                "waiting",
+                "held",
+                "paused"
+              ]
+            },
+            "group": "project",
+            "groupCounts": true,
+            "limit": 200
+          },
+          "reply": {
+            "tasks": [],
+            "nextAfter": null,
+            "counts": {},
+            "total": 0,
+            "groups": []
+          },
+          "required": true
+        },
+        {
+          "op": "task_page",
+          "request": {
+            "filter": {
+              "state": [
+                "completed"
+              ]
+            },
+            "sort": "-changed",
+            "limit": 200
+          },
+          "reply": {
+            "tasks": [],
+            "nextAfter": null,
+            "counts": {},
+            "total": 0,
+            "groups": []
+          },
+          "required": true
+        },
+        {
+          "op": "delivery_status",
+          "request": {},
+          "reply": {
+            "source": "none",
+            "items": [],
+            "samples": [],
+            "landing": 0
+          },
+          "required": true
+        },
+        {
+          "op": "executions_ci",
+          "request": {},
+          "reply": {
+            "serverNow": 1793491260000,
+            "keyed": false,
+            "jobs": [],
+            "minutesToday": [],
+            "runsUncounted": 0,
+            "runners": null,
+            "problems": []
+          },
+          "required": true
+        },
+        {
+          "op": "work_stalls_view",
+          "request": {},
+          "reply": {
+            "stalls": []
+          },
+          "required": true
+        },
+        {
+          "op": "history_view",
+          "request": {
+            "section": "work",
+            "limit": 5
+          },
+          "reply": {
+            "entries": [],
+            "nextCursor": null,
+            "scopeTitle": null
+          },
+          "required": true
+        },
+        {
+          "op": "analytics_live_indices",
+          "request": {},
+          "reply": {
+            "from": "2026-10-31T00:00:00Z",
+            "to": "2026-11-01T00:00:00Z",
+            "flow": [],
+            "cost": [],
+            "notes": []
+          },
+          "required": true
+        }
+      ]
+    },
+    "pages/live/app-shell:wall": {
+      "recipe": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sourceSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "flow": "open",
+      "start": "/live?wall",
+      "target": "/live?wall",
+      "landmark": "[data-ui=app-shell][data-wall] [data-ui=live][data-wall] .live-hosts",
+      "responses": [
+        {
+          "op": "boot",
+          "request": {},
+          "reply": {
+            "person": "known",
+            "me": {
+              "email": "designer@example.invalid",
+              "name": "Fixture designer",
+              "roles": [
+                "operator"
+              ],
+              "owner": false,
+              "grantsVersion": "synthetic",
+              "changeLogRetentionDays": 1
+            },
+            "settings": {
+              "email": "designer@example.invalid",
+              "timezone": "UTC",
+              "panels": {},
+              "navCounters": {},
+              "listGroups": {},
+              "lastViews": {},
+              "navCollapsed": false,
+              "railPinned": false,
+              "order": "list",
+              "pins": [],
+              "views": [],
+              "focus": [],
+              "focusPresets": [],
+              "ignored": [],
+              "widths": {},
+              "rowPins": {}
+            },
+            "cursor": 0
+          },
+          "required": true
+        },
+        {
+          "op": "me",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "name": "Fixture designer",
+            "roles": [
+              "operator"
+            ],
+            "owner": false,
+            "grantsVersion": "synthetic",
+            "changeLogRetentionDays": 1
+          },
+          "required": false
+        },
+        {
+          "op": "person_settings_get",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "timezone": "UTC",
+            "panels": {},
+            "navCounters": {},
+            "listGroups": {},
+            "lastViews": {},
+            "navCollapsed": false,
+            "railPinned": false,
+            "order": "list",
+            "pins": [],
+            "views": [],
+            "focus": [],
+            "focusPresets": [],
+            "ignored": [],
+            "widths": {},
+            "rowPins": {}
+          },
+          "required": false
+        },
+        {
+          "op": "nav_counts",
+          "request": {},
+          "reply": {
+            "focused": false,
+            "outside": 0,
+            "sections": {}
+          },
+          "required": false
+        },
+        {
+          "op": "project_list",
+          "request": {},
+          "reply": {
+            "projects": [
+              {
+                "id": "fixture-project",
+                "code": "TST",
+                "name": "Synthetic project"
+              }
+            ]
+          },
+          "required": false
+        },
+        {
+          "op": "projects_view",
+          "request": {},
+          "reply": {
+            "catalogue": [],
+            "lines": [],
+            "delivery": [],
+            "waiting": [],
+            "waitingTotal": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {},
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {
+            "cursor": 0,
+            "limit": 1000
+          },
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "system_versions",
+          "request": {},
+          "reply": {
+            "coordinator": {
+              "version": "0.0.0",
+              "started": "2026-11-01T00:00:00Z"
+            },
+            "ui": {
+              "kind": "bundled",
+              "version": "0.0.0",
+              "backendVersion": "0.0.0"
+            },
+            "hosts": [],
+            "serverNow": 1793491260000,
+            "staleAfterMs": 90000
+          },
+          "required": false
+        },
+        {
+          "op": "hosts_list",
+          "request": {},
+          "reply": {
+            "hosts": [],
+            "serverNow": 1793491260000,
+            "staleAfterMs": 90000
+          },
+          "required": true
+        },
+        {
+          "op": "executions_runners",
+          "request": {},
+          "reply": {
+            "serverNow": 1793491260000,
+            "runs": [],
+            "spend": []
+          },
+          "required": true
+        },
+        {
+          "op": "executions_list",
+          "request": {
+            "needsYou": true
+          },
+          "reply": {
+            "executions": []
+          },
+          "required": true
+        },
+        {
+          "op": "task_page",
+          "request": {
+            "filter": {
+              "state": [
+                "queued",
+                "in_progress",
+                "waiting",
+                "held",
+                "paused"
+              ]
+            },
+            "group": "project",
+            "groupCounts": true,
+            "limit": 200
+          },
+          "reply": {
+            "tasks": [],
+            "nextAfter": null,
+            "counts": {},
+            "total": 0,
+            "groups": []
+          },
+          "required": true
+        },
+        {
+          "op": "task_page",
+          "request": {
+            "filter": {
+              "state": [
+                "completed"
+              ]
+            },
+            "sort": "-changed",
+            "limit": 200
+          },
+          "reply": {
+            "tasks": [],
+            "nextAfter": null,
+            "counts": {},
+            "total": 0,
+            "groups": []
+          },
+          "required": true
+        },
+        {
+          "op": "delivery_status",
+          "request": {},
+          "reply": {
+            "source": "none",
+            "items": [],
+            "samples": [],
+            "landing": 0
+          },
+          "required": true
+        },
+        {
+          "op": "executions_ci",
+          "request": {},
+          "reply": {
+            "serverNow": 1793491260000,
+            "keyed": false,
+            "jobs": [],
+            "minutesToday": [],
+            "runsUncounted": 0,
+            "runners": null,
+            "problems": []
+          },
+          "required": true
+        },
+        {
+          "op": "work_stalls_view",
+          "request": {},
+          "reply": {
+            "stalls": []
+          },
+          "required": true
+        },
+        {
+          "op": "history_view",
+          "request": {
+            "section": "work",
+            "limit": 5
+          },
+          "reply": {
+            "entries": [],
+            "nextCursor": null,
+            "scopeTitle": null
+          },
+          "required": true
+        }
+      ]
+    },
+    "pages/system/access:default": {
+      "recipe": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sourceSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "flow": "open",
+      "start": "/system/access",
+      "target": "/system/access",
+      "landmark": "[data-ui=detail][aria-label=Access]:has([data-ui=detail-section])",
+      "responses": [
+        {
+          "op": "person_settings_get",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "timezone": "UTC",
+            "panels": {},
+            "navCounters": {},
+            "listGroups": {},
+            "lastViews": {},
+            "navCollapsed": false,
+            "railPinned": false,
+            "order": "list",
+            "pins": [],
+            "views": [],
+            "focus": [],
+            "focusPresets": [],
+            "ignored": [],
+            "widths": {},
+            "rowPins": {}
+          },
+          "required": false
+        },
+        {
+          "op": "nav_counts",
+          "request": {},
+          "reply": {
+            "focused": false,
+            "outside": 0,
+            "sections": {}
+          },
+          "required": false
+        },
+        {
+          "op": "project_list",
+          "request": {},
+          "reply": {
+            "projects": [
+              {
+                "id": "fixture-project",
+                "code": "TST",
+                "name": "Synthetic project"
+              }
+            ]
+          },
+          "required": false
+        },
+        {
+          "op": "projects_view",
+          "request": {},
+          "reply": {
+            "catalogue": [],
+            "lines": [],
+            "delivery": [],
+            "waiting": [],
+            "waitingTotal": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {},
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {
+            "cursor": 0,
+            "limit": 1000
+          },
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "system_versions",
+          "request": {},
+          "reply": {
+            "coordinator": {
+              "version": "0.0.0",
+              "started": "2026-11-01T00:00:00Z"
+            },
+            "ui": {
+              "kind": "bundled",
+              "version": "0.0.0",
+              "backendVersion": "0.0.0"
+            },
+            "hosts": [],
+            "serverNow": 1793491260000,
+            "staleAfterMs": 90000
+          },
+          "required": false
+        },
+        {
+          "op": "boot",
+          "request": {},
+          "reply": {
+            "person": "known",
+            "me": {
+              "email": "designer@example.invalid",
+              "name": "Fixture designer",
+              "roles": [
+                "operator"
+              ],
+              "owner": true,
+              "grantsVersion": "synthetic",
+              "changeLogRetentionDays": 1
+            },
+            "settings": {
+              "email": "designer@example.invalid",
+              "timezone": "UTC",
+              "panels": {},
+              "navCounters": {},
+              "listGroups": {},
+              "lastViews": {},
+              "navCollapsed": false,
+              "railPinned": false,
+              "order": "list",
+              "pins": [],
+              "views": [],
+              "focus": [],
+              "focusPresets": [],
+              "ignored": [],
+              "widths": {},
+              "rowPins": {}
+            },
+            "cursor": 0
+          },
+          "required": true
+        },
+        {
+          "op": "me",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "name": "Fixture designer",
+            "roles": [
+              "operator"
+            ],
+            "owner": true,
+            "grantsVersion": "synthetic",
+            "changeLogRetentionDays": 1
+          },
+          "required": false
+        },
+        {
+          "op": "hosts_list",
+          "request": {},
+          "reply": {
+            "hosts": [],
+            "serverNow": 1793491260000,
+            "staleAfterMs": 90000
+          },
+          "required": true
+        },
+        {
+          "op": "connections_list",
+          "request": {},
+          "reply": {
+            "connections": [],
+            "providers": {}
+          },
+          "required": true
+        },
+        {
+          "op": "subscription_limits",
+          "request": {
+            "windowHours": 3,
+            "from": 1793487600000,
+            "to": 1793494800000
+          },
+          "reply": {
+            "windowHours": 3,
+            "from": 1793487600000,
+            "to": 1793494800000,
+            "serverNow": 1793491260000,
+            "subscriptions": [],
+            "pools": []
+          },
+          "required": true
+        },
+        {
+          "op": "people_list",
+          "request": {
+            "manage": true
+          },
+          "reply": {
+            "people": []
+          },
+          "required": false
+        },
+        {
+          "op": "spend_summary",
+          "request": {
+            "window": {
+              "from": "2026-11-01",
+              "to": "2026-11-02"
+            },
+            "by": "purpose"
+          },
+          "reply": {
+            "by": "purpose",
+            "totals": {
+              "measures": {},
+              "cost": []
+            },
+            "rows": [],
+            "byPurpose": [],
+            "hidden": 0,
+            "unknown": 0,
+            "bought": {
+              "completedTasks": 0,
+              "conversationRuns": 0,
+              "taskCost": [],
+              "conversationCost": [],
+              "byProject": []
+            }
+          },
+          "required": false
+        },
+        {
+          "op": "access_status",
+          "request": {},
+          "reply": {
+            "checkedAt": 1793491260000,
+            "counts": {
+              "works": 0,
+              "needYou": 0,
+              "notAdded": 0
+            },
+            "items": []
+          },
+          "required": true
+        },
+        {
+          "op": "access_grants",
+          "request": {},
+          "reply": {
+            "grants": [],
+            "servers": []
+          },
+          "required": true
+        },
+        {
+          "op": "local_agents",
+          "request": {},
+          "reply": {
+            "agents": []
+          },
+          "required": true
+        }
+      ]
+    },
+    "pages/history/app-shell:default": {
+      "recipe": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sourceSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "start": "/history",
+      "target": "/history",
+      "flow": "open",
+      "landmark": "[data-ui=app-shell] [data-ui=history] [data-ui=history-list]",
+      "responses": [
+        {
+          "op": "me",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "name": "Fixture designer",
+            "roles": [
+              "operator"
+            ],
+            "owner": false,
+            "grantsVersion": "synthetic",
+            "changeLogRetentionDays": 1
+          },
+          "required": false
+        },
+        {
+          "op": "nav_counts",
+          "request": {},
+          "reply": {
+            "focused": false,
+            "outside": 0,
+            "sections": {}
+          },
+          "required": false
+        },
+        {
+          "op": "project_list",
+          "request": {},
+          "reply": {
+            "projects": [
+              {
+                "id": "fixture-project",
+                "code": "TST",
+                "name": "Synthetic project"
+              }
+            ]
+          },
+          "required": false
+        },
+        {
+          "op": "projects_view",
+          "request": {},
+          "reply": {
+            "catalogue": [],
+            "lines": [],
+            "delivery": [],
+            "waiting": [],
+            "waitingTotal": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {},
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {
+            "cursor": 0,
+            "limit": 1000
+          },
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "system_versions",
+          "request": {},
+          "reply": {
+            "coordinator": {
+              "version": "0.0.0",
+              "started": "2026-11-01T00:00:00Z"
+            },
+            "ui": {
+              "kind": "bundled",
+              "version": "0.0.0",
+              "backendVersion": "0.0.0"
+            },
+            "hosts": [],
+            "serverNow": 1793491260000,
+            "staleAfterMs": 90000
+          },
+          "required": false
+        },
+        {
+          "op": "boot",
+          "request": {},
+          "reply": {
+            "person": "known",
+            "me": {
+              "email": "designer@example.invalid",
+              "name": "Fixture designer",
+              "roles": [
+                "operator"
+              ],
+              "owner": false,
+              "grantsVersion": "synthetic",
+              "changeLogRetentionDays": 1
+            },
+            "settings": {
+              "email": "designer@example.invalid",
+              "timezone": "UTC",
+              "panels": {},
+              "navCounters": {},
+              "listGroups": {},
+              "lastViews": {
+                "history": "/history"
+              },
+              "navCollapsed": false,
+              "railPinned": false,
+              "order": "list",
+              "pins": [],
+              "views": [],
+              "focus": [],
+              "focusPresets": [],
+              "ignored": [],
+              "widths": {},
+              "rowPins": {}
+            },
+            "cursor": 0
+          },
+          "required": true
+        },
+        {
+          "op": "person_settings_get",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "timezone": "UTC",
+            "panels": {},
+            "navCounters": {},
+            "listGroups": {},
+            "lastViews": {
+              "history": "/history"
+            },
+            "navCollapsed": false,
+            "railPinned": false,
+            "order": "list",
+            "pins": [],
+            "views": [],
+            "focus": [],
+            "focusPresets": [],
+            "ignored": [],
+            "widths": {},
+            "rowPins": {}
+          },
+          "required": false
+        },
+        {
+          "op": "history_view",
+          "request": {},
+          "reply": {
+            "entries": [
+              {
+                "seq": 2,
+                "at": 1793491259000,
+                "firstAt": 1793491259000,
+                "n": 1,
+                "kind": "lab",
+                "verb": "decided",
+                "outcome": "info",
+                "section": "lab",
+                "subject": "experiment:fixture-experiment",
+                "title": "Synthetic experiment",
+                "actor": null,
+                "projectId": "fixture-project",
+                "taskId": null,
+                "sessionId": null,
+                "hostId": null,
+                "botId": null,
+                "experimentId": null,
+                "detail": null
+              },
+              {
+                "seq": 1,
+                "at": 1793491259000,
+                "firstAt": 1793491259000,
+                "n": 1,
+                "kind": "run",
+                "verb": "failed",
+                "outcome": "failed",
+                "section": "work",
+                "subject": "execution:fixture-run",
+                "title": "Synthetic check",
+                "actor": null,
+                "projectId": "fixture-project",
+                "taskId": null,
+                "sessionId": null,
+                "hostId": null,
+                "botId": null,
+                "experimentId": null,
+                "detail": null
+              }
+            ],
+            "nextCursor": null,
+            "scopeTitle": null
+          },
+          "required": true
+        }
+      ]
+    },
+    "pages/history/app-shell:failed-runs": {
+      "recipe": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sourceSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "start": "/history?section=lab",
+      "target": "/history?kind=run&outcome=failed",
+      "flow": "history-filters",
+      "landmark": "[data-ui=app-shell] [data-ui=history] [data-ui=history-list]",
+      "responses": [
+        {
+          "op": "me",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "name": "Fixture designer",
+            "roles": [
+              "operator"
+            ],
+            "owner": false,
+            "grantsVersion": "synthetic",
+            "changeLogRetentionDays": 1
+          },
+          "required": false
+        },
+        {
+          "op": "nav_counts",
+          "request": {},
+          "reply": {
+            "focused": false,
+            "outside": 0,
+            "sections": {}
+          },
+          "required": false
+        },
+        {
+          "op": "project_list",
+          "request": {},
+          "reply": {
+            "projects": [
+              {
+                "id": "fixture-project",
+                "code": "TST",
+                "name": "Synthetic project"
+              }
+            ]
+          },
+          "required": false
+        },
+        {
+          "op": "projects_view",
+          "request": {},
+          "reply": {
+            "catalogue": [],
+            "lines": [],
+            "delivery": [],
+            "waiting": [],
+            "waitingTotal": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {},
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "changes_since",
+          "request": {
+            "cursor": 0,
+            "limit": 1000
+          },
+          "reply": {
+            "changes": [],
+            "cursor": 0
+          },
+          "required": false
+        },
+        {
+          "op": "system_versions",
+          "request": {},
+          "reply": {
+            "coordinator": {
+              "version": "0.0.0",
+              "started": "2026-11-01T00:00:00Z"
+            },
+            "ui": {
+              "kind": "bundled",
+              "version": "0.0.0",
+              "backendVersion": "0.0.0"
+            },
+            "hosts": [],
+            "serverNow": 1793491260000,
+            "staleAfterMs": 90000
+          },
+          "required": false
+        },
+        {
+          "op": "boot",
+          "request": {},
+          "reply": {
+            "person": "known",
+            "me": {
+              "email": "designer@example.invalid",
+              "name": "Fixture designer",
+              "roles": [
+                "operator"
+              ],
+              "owner": false,
+              "grantsVersion": "synthetic",
+              "changeLogRetentionDays": 1
+            },
+            "settings": {
+              "email": "designer@example.invalid",
+              "timezone": "UTC",
+              "panels": {},
+              "navCounters": {},
+              "listGroups": {},
+              "lastViews": {
+                "history": "/history"
+              },
+              "navCollapsed": false,
+              "railPinned": false,
+              "order": "list",
+              "pins": [],
+              "views": [],
+              "focus": [],
+              "focusPresets": [],
+              "ignored": [],
+              "widths": {},
+              "rowPins": {}
+            },
+            "cursor": 0
+          },
+          "required": true
+        },
+        {
+          "op": "person_settings_get",
+          "request": {},
+          "reply": {
+            "email": "designer@example.invalid",
+            "timezone": "UTC",
+            "panels": {},
+            "navCounters": {},
+            "listGroups": {},
+            "lastViews": {
+              "history": "/history"
+            },
+            "navCollapsed": false,
+            "railPinned": false,
+            "order": "list",
+            "pins": [],
+            "views": [],
+            "focus": [],
+            "focusPresets": [],
+            "ignored": [],
+            "widths": {},
+            "rowPins": {}
+          },
+          "required": false
+        },
+        {
+          "op": "history_view",
+          "request": {},
+          "reply": {
+            "entries": [
+              {
+                "seq": 2,
+                "at": 1793491259000,
+                "firstAt": 1793491259000,
+                "n": 1,
+                "kind": "lab",
+                "verb": "decided",
+                "outcome": "info",
+                "section": "lab",
+                "subject": "experiment:fixture-experiment",
+                "title": "Synthetic experiment",
+                "actor": null,
+                "projectId": "fixture-project",
+                "taskId": null,
+                "sessionId": null,
+                "hostId": null,
+                "botId": null,
+                "experimentId": null,
+                "detail": null
+              },
+              {
+                "seq": 1,
+                "at": 1793491259000,
+                "firstAt": 1793491259000,
+                "n": 1,
+                "kind": "run",
+                "verb": "failed",
+                "outcome": "failed",
+                "section": "work",
+                "subject": "execution:fixture-run",
+                "title": "Synthetic check",
+                "actor": null,
+                "projectId": "fixture-project",
+                "taskId": null,
+                "sessionId": null,
+                "hostId": null,
+                "botId": null,
+                "experimentId": null,
+                "detail": null
+              }
+            ],
+            "nextCursor": null,
+            "scopeTitle": null
+          },
+          "required": true
+        },
+        {
+          "op": "history_view",
+          "request": {
+            "section": "lab"
+          },
+          "reply": {
+            "entries": [
+              {
+                "seq": 2,
+                "at": 1793491259000,
+                "firstAt": 1793491259000,
+                "n": 1,
+                "kind": "lab",
+                "verb": "decided",
+                "outcome": "info",
+                "section": "lab",
+                "subject": "experiment:fixture-experiment",
+                "title": "Synthetic experiment",
+                "actor": null,
+                "projectId": "fixture-project",
+                "taskId": null,
+                "sessionId": null,
+                "hostId": null,
+                "botId": null,
+                "experimentId": null,
+                "detail": null
+              }
+            ],
+            "nextCursor": null,
+            "scopeTitle": null
+          },
+          "required": true
+        },
+        {
+          "op": "history_view",
+          "request": {
+            "kinds": [
+              "run"
+            ]
+          },
+          "reply": {
+            "entries": [
+              {
+                "seq": 1,
+                "at": 1793491259000,
+                "firstAt": 1793491259000,
+                "n": 1,
+                "kind": "run",
+                "verb": "failed",
+                "outcome": "failed",
+                "section": "work",
+                "subject": "execution:fixture-run",
+                "title": "Synthetic check",
+                "actor": null,
+                "projectId": "fixture-project",
+                "taskId": null,
+                "sessionId": null,
+                "hostId": null,
+                "botId": null,
+                "experimentId": null,
+                "detail": null
+              }
+            ],
+            "nextCursor": null,
+            "scopeTitle": null
+          },
+          "required": true
+        },
+        {
+          "op": "history_view",
+          "request": {
+            "kinds": [
+              "run"
+            ],
+            "outcome": "failed"
+          },
+          "reply": {
+            "entries": [
+              {
+                "seq": 1,
+                "at": 1793491259000,
+                "firstAt": 1793491259000,
+                "n": 1,
+                "kind": "run",
+                "verb": "failed",
+                "outcome": "failed",
+                "section": "work",
+                "subject": "execution:fixture-run",
+                "title": "Synthetic check",
+                "actor": null,
+                "projectId": "fixture-project",
+                "taskId": null,
+                "sessionId": null,
+                "hostId": null,
+                "botId": null,
+                "experimentId": null,
+                "detail": null
+              }
+            ],
+            "nextCursor": null,
+            "scopeTitle": null
+          },
+          "required": true
+        }
+      ]
+    }
+  },
+  "images": {}
+}
