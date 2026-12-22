@@ -1,0 +1,187 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+)
+
+// L2 Authority: who may call an operation of each declared rule, answer a question, get a tool, or start work. The wrong
+// role or an agent that answers for a person is the failure.
+func TestAuthority(t *testing.T) {
+	project, full, marked := "a", []personGrant{{Kind: "*"}}, true
+	owner := &Person{Email: "owner@example.test", Owner: true, Roles: []string{"architect"}}
+	service := &Person{Email: "site-agents", Roles: []string{"operator"}, AccessCommonName: "x.access", Grants: full}
+	architect := &Person{Email: "architect@example.test", Roles: []string{"architect"}, Grants: []personGrant{{"project", "*"}}}
+	operator := &Person{Email: "operator@example.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", project}}}
+	viewer := &Person{Email: "viewer@example.test", Roles: []string{"viewer"}, Grants: []personGrant{{"project", project}}}
+	colleague := &Person{Email: "full@example.test", Roles: []string{"operator"}, Grants: full}
+	people := &peopleSnapshot{byEmail: map[string]*Person{owner.Email: owner, service.Email: service, colleague.Email: colleague}}
+
+	check := func(what string, got, want bool) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s: allowed %t, want %t", what, got, want)
+		}
+	}
+
+	callers := []*Person{owner, service, architect, operator, viewer, nil}
+	for _, c := range []struct {
+		op, body string
+		allowed  []*Person
+	}{
+		{"connections_key_add", `{}`, []*Person{owner, service}},
+		{"definition_publish", `{"kind":"skill"}`, []*Person{owner, service, architect}},
+		{"project_update", `{"projectId":"a"}`, []*Person{owner, service, architect, operator}},
+		{"project_update", `{"projectId":"b"}`, []*Person{owner, service, architect}},
+		{"task_create", `{"projectId":"b"}`, []*Person{owner, service, architect}},
+		{"project_view", `{"projectId":"a"}`, []*Person{owner, service, architect, operator, viewer}},
+		{"project_view", `{"projectId":"b"}`, []*Person{owner, service, architect}},
+	} {
+		for _, p := range callers {
+			name := "no person"
+			if p != nil {
+				name = p.Email
+			}
+			check(c.op+" "+c.body+" by "+name, declaredAuth(&Request{person: p, body: json.RawMessage(c.body)}, c.op) == nil, slices.Contains(c.allowed, p))
+		}
+	}
+	check("the service credential is the owner", service.Owner, false)
+
+	// Questions. An agent with the owner's access is not the owner in person.
+	run := Request{person: owner, agent: "execution:x"}
+	outside := Request{person: owner, hubFleet: &hubFleetCall{}, hubProject: project}
+	const site, design, budget, choice = `{"siteAccessKeys":["k"]}`, `{"designOffer":{}}`, `{"experimentId":"e","budget":{"usd":1}}`, `{"productChoice":{"options":["A","B"]}}`
+	for _, c := range []struct {
+		name, data string
+		q          Request
+		want       bool
+	}{
+		{"site access, the owner", site, Request{person: owner}, true},
+		{"site access, another person with full access", site, Request{person: colleague}, false},
+		{"site access, the owner's run", site, run, false},
+		{"site access, the owner's outside agent", site, outside, false},
+		{"design approval, an operator", design, Request{person: operator}, false},
+		{"experiment budget, an operator", budget, Request{person: operator}, false},
+		{"ordinary choice, an operator", choice, Request{person: operator}, true},
+		{"ordinary choice, a viewer", choice, Request{person: viewer}, false},
+		{"ordinary choice, the service credential", choice, Request{person: service}, true},
+		{"ordinary choice, the owner's outside agent", choice, outside, true},
+	} {
+		c.q.peopleView = people
+		row := db.Question{ID: "q", Kind: db.QuestionKindOperatorDecision, ProjectID: &project, Data: []byte(c.data)}
+		check("answer "+c.name, questionAnswerAuthority(&c.q, row) == nil, c.want)
+		if c.data == site {
+			may, err := mayWithdrawQuestion(&c.q, row)
+			check("withdraw "+c.name, may && err == nil, c.want)
+		}
+	}
+	for authority, want := range map[contract.DeliveryAuthorityKind]bool{"project_grant": true, "product_decision": false} {
+		_, _, _, err := deliveryAuthorityCopy("title", contract.DeliveryAuthorityDecision{Authority: authority, Check: "c", Diagnosis: "d",
+			Attempts: "a", Uncertainty: "u", Waiting: "w", Recommendation: "Allow",
+			Choices: []contract.DeliveryAuthorityChoice{{Label: "Allow", Consequence: "x", Grants: &marked}, {Label: "Keep", Consequence: "y"}}})
+		check("an answer to a "+string(authority)+" question grants rights", err == nil, want)
+	}
+
+	// Tools: what an agent does not see, it does not call.
+	machine := *operator
+	machine.MachineProjects = []string{project}
+	for _, c := range []struct {
+		name     string
+		person   *Person
+		designer bool
+		tool     string
+		want     bool
+	}{
+		{"an operator's run", operator, false, "pipeline_run", true},
+		{"an operator's run", operator, false, "lab_promote", false},
+		{"an operator's run", operator, false, "connections_key_add", false},
+		{"a machine operator's run", &machine, false, "connections_key_add", false},
+		{"the owner's run", owner, false, "connections_key_add", false},
+		{"a designer", owner, true, "question_ask", true},
+		{"a designer", owner, true, "pipeline_run", false},
+		{"a designer", owner, true, "recommendation_set", false},
+	} {
+		check(c.tool+" offered to "+c.name, slices.Contains(agentTools(c.person, c.designer), c.tool), c.want)
+	}
+
+	// Machine callers use only the profiles that the project names.
+	settings := agentView[rawObject](doc{"roles": doc{"reviewer": claudeReviewProfile, "worker": "coding-worker"}})
+	reviewer := &preset{ID: "review", Role: "reviewer", Access: "read"}
+	profile := func(role, profile string, pre *preset, review bool) bool {
+		return machineRequestProfile(&Request{person: &machine}, settings, role, profile, pre, &contract.SessionStartRequest{}, review) == nil
+	}
+	check("machine work with the project's profile", profile("worker", "coding-worker", nil, false), true)
+	check("machine work with another profile", profile("worker", "unmapped", nil, false), false)
+	check("machine review with the project's reviewer", profile("reviewer", claudeReviewProfile, reviewer, true), true)
+	check("machine review with another reviewer", profile("reviewer", codexReviewProfile, reviewer, true), false)
+
+	// A person who lost the project starts nothing, but the run can still be ended.
+	for _, c := range []struct {
+		kind, state string
+		want        bool
+	}{{"start", "preparing", true}, {"input", "failed", true}, {"stop", "running", false}, {"teardown", "running", false}, {"script", "cancelled", false}} {
+		check(c.kind+" of a "+c.state+" run waits for the person's access", delegationGated(c.kind, pollExecutionView{State: c.state}, false), c.want)
+	}
+
+	// Nobody edits the owner, and a grant of every project is not full access.
+	roster := []byte(`[{"email":"owner@example.test","roles":["architect"],"owner":true}]`)
+	var refused *HTTPError
+	_, err := updateHuman(owner, roster, owner.Email, &contract.PeopleUpdateRequest{Email: owner.Email, Roles: []string{"operator"}})
+	check("edit of the owner", !errors.As(err, &refused) || refused.Code != 403, false)
+	next, err := updateHuman(nil, roster, architect.Email, &contract.PeopleUpdateRequest{Email: architect.Email, Roles: []string{"architect"}, Projects: []string{"*"}})
+	var rows []json.RawMessage
+	if json.Unmarshal(next, &rows); err != nil || len(rows) != 2 {
+		t.Fatalf("roster %s, %v", next, err)
+	}
+	saved, err := personRow(rows[1])
+	check("every project gives access to a project", err == nil && mayAccessProjectID(saved, "new"), true)
+	check("every project gives full access", fullAccess(saved), false)
+
+	// YouTrack: only the reviewer's assignment to the bot, or the reviewer's comment after it, starts work.
+	event := func(kind, id, author, assignee string, at int64) youtrackActivity {
+		e := youtrackActivity{ID: id, Type: kind, At: at, Author: youtrackRef{ID: author}, Added: jsonBytes([]youtrackRef{{ID: assignee}})}
+		e.Field.Name, e.Target.ID = "Assignee", assignee
+		return e
+	}
+	assign := func(author string, at int64) youtrackActivity {
+		return event("CustomFieldActivityItem", "assigned", author, "bot", at)
+	}
+	comment := func(author string) youtrackActivity {
+		return event("CommentActivityItem", "comment", author, "4-1", 200)
+	}
+	reviewed := db.YoutrackBinding{ReviewerUserID: "reviewer", BotUserID: "bot"}
+	handoff := reviewed
+	handoff.AgentHandoff = true
+	started := db.YoutrackTask{TaskID: strPtr("task"), AssignmentAuthorized: true, DecisionMs: 100, AssignmentMs: 100}
+	for _, c := range []struct {
+		name    string
+		binding db.YoutrackBinding
+		link    db.YoutrackTask
+		events  []youtrackActivity
+		want    string
+	}{
+		{"the reviewer assigns", reviewed, db.YoutrackTask{}, []youtrackActivity{assign("reviewer", 100)}, "assigned"},
+		{"a stranger assigns", handoff, db.YoutrackTask{}, []youtrackActivity{assign("stranger", 100)}, ""},
+		{"the bot assigns itself", reviewed, db.YoutrackTask{}, []youtrackActivity{assign("bot", 100)}, ""},
+		{"the bot assigns itself where agents may", handoff, db.YoutrackTask{}, []youtrackActivity{assign("bot", 100)}, "assigned"},
+		{"the bot assigns itself again", handoff, started, []youtrackActivity{assign("bot", 300)}, ""},
+		{"a comment without an assignment", reviewed, db.YoutrackTask{}, []youtrackActivity{comment("reviewer")}, ""},
+		{"the reviewer comments", reviewed, started, []youtrackActivity{comment("reviewer")}, "comment"},
+		{"the bot comments", reviewed, started, []youtrackActivity{comment("bot")}, ""},
+		{"a stranger took the issue over", reviewed, started, []youtrackActivity{assign("stranger", 110), comment("reviewer")}, ""},
+	} {
+		last, _ := youtrackLatestAssignment(c.binding, c.events)
+		got := ""
+		if e := youtrackChoose(c.binding, c.link, last, c.events, nil); e != nil {
+			got = e.ID
+		}
+		if got != c.want {
+			t.Errorf("YouTrack, %s: work starts from %q, want %q", c.name, got, c.want)
+		}
+	}
+}
