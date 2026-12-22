@@ -30,16 +30,32 @@ const leaving = () => departure.signal.aborted || (unloadAskedAt !== undefined &
 
 /**
  * A coordinator restart answers 502 or 503 for a while. Bugsink bursts of such failures from restarts lasted 6-32 s
- * (nav_counts events of 2026-12-04..07), so a failure run shorter than this is not reported; a longer one is reported once.
+ * (nav_counts events of 2026-12-04..07), so failures are reported only once they last longer than this.
  */
 const RESTART_WINDOW_MS = 45_000;
-let outage: { since: number; reported: boolean } | undefined;
-/** Whether this 502/503 is to be reported: only the first one after the restart window, once per outage. */
-function outageReportable() {
-  const now = performance.now();
-  outage ??= { since: now, reported: false };
-  if (outage.reported || now - outage.since < RESTART_WINDOW_MS) return false;
-  return outage.reported = true;
+/** Failures without a success between them. A pause longer than the window is not failing time: it starts a new burst. */
+type Failing = { since: number; last: number; bursts: number; reported: boolean };
+/** By operation, and 'any' for all requests together. A success of the operation, or of any request, ends the entry. */
+const failing = new Map<RequestTarget | 'any', Failing>();
+function noteFailure(key: RequestTarget | 'any', now: number) {
+  const f = failing.get(key) ?? { since: now, last: now, bursts: 1, reported: false };
+  if (now - f.last > RESTART_WINDOW_MS) { f.since = now; f.bursts++; }
+  f.last = now;
+  failing.set(key, f);
+  // Operations are read again every 3 s to 10 min. One read less often than the window shows it by its third failure.
+  return { f, long: now - f.since >= RESTART_WINDOW_MS || f.bursts > 2 };
+}
+/** Whether this 502/503 is to be reported: once per outage of all requests, and once per operation that fails alone. */
+function outageReportable(target: RequestTarget) {
+  const now = performance.now(), any = noteFailure('any', now), own = noteFailure(target, now);
+  if (any.f.reported || own.f.reported || !(any.long || own.long)) return false;
+  return any.f.reported = own.f.reported = true;
+}
+function succeeded(target: RequestTarget) {
+  // The end of a reported outage: the other operations' failures belonged to it.
+  if (failing.get('any')?.reported) for (const [key, f] of failing) if (!f.reported) failing.delete(key);
+  failing.delete('any');
+  failing.delete(target);
 }
 
 let ignored: (e: unknown) => boolean = () => false;
@@ -150,6 +166,7 @@ export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: 
   const trace = responseTraces.get(r);
   const traceId = trace?.traceId;
   if (r.ok) {
+    succeeded(target); // an upload does not go through fleetFetch
     if (data === undefined) {
       const replyStage = rejection ? classifyReplyRejection(rejection.error) : 'shape';
       const departed = trace?.departureSignal?.reason === departureReason && rejection?.error === departureReason;
@@ -162,7 +179,7 @@ export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: 
   }
   if (objectReply(data) && data.statusCode === r.status
       && typeof data.error === 'string' && typeof data.message === 'string') return;
-  if ((r.status === 502 || r.status === 503) && !outageReportable()) return;
+  if ((r.status === 502 || r.status === 503) && !outageReportable(target)) return;
   captureEdge({ target, kind: 'http', status: r.status, traceId });
 }
 
@@ -188,7 +205,7 @@ export async function fleetFetch(target: RequestTarget, url: string, init: Reque
   try {
     const response = await fetch(url, departureSignal ? { ...init, signal: departureSignal } : init);
     if (traceId) responseTraces.set(response, { traceId, observesPagehide, departureSignal });
-    if (response.ok) outage = undefined;
+    if (response.ok) succeeded(target);
     return response;
   } catch (error) {
     const departed = departureSignal?.reason === departureReason && error === departureReason;
