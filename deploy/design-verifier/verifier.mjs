@@ -1,6 +1,6 @@
 import { proseApp } from '../../packages/ui/scripts/design-impact.mjs';
 import { ProtectedImpactUnverified, ProtectedDesignRejection, verifyProtectedDesignCandidate } from '../../packages/ui/scripts/design-protected.mjs';
-import { causeKey, DesignAbsent, DesignBlocked, QueueModeUnconfirmed, RendererUnavailable, VerificationWait } from './provider.mjs';
+import { ActionRequired, causeKey, DesignAbsent, DesignBlocked, QueueModeUnconfirmed, RendererUnavailable, VerificationWait } from './provider.mjs';
 
 const decision = ({ found, review, selected }) => ({
   number: found.number, head: found.head, branch: found.branch, writer: found.writer,
@@ -119,7 +119,7 @@ export async function evaluate(event, { provider, git, receipts, checks, fleet, 
   function failed(err) {
     settled = false;
     const blocked = err instanceof DesignBlocked || err instanceof ProtectedDesignRejection;
-    const unavailable = err instanceof RendererUnavailable;
+    const unavailable = err instanceof ActionRequired;
     conclusion = unavailable ? 'action_required' : blocked ? 'failure' : null;
     pendingKey = causeKey(err);
     evidenceState = err instanceof DesignAbsent ? 'absent' : blocked ? 'blocked' : 'unknown';

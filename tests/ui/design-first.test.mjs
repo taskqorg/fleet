@@ -149,7 +149,10 @@ test('impact spots shared dependencies, unmapped app edits and removed scenes', 
   const protectedPaths = ['docs/design-system/tokens.md', 'go/coordinator/artifact_routes.go', 'go/update/ui.go', 'app/sw.js'];
   assert.deepEqual(designImpact(protectedPaths, scenes).unknown, [...protectedPaths].sort());
   const outside = ['contracts/ops.schema.json', 'deploy/design-verifier/parity.mjs', 'go/coordinator/telegram.go',
-    'tests/ui/design-first.test.mjs', 'scripts/app-originals-fixture.ts', 'standalone.txt'];
+    'tests/ui/design-first.test.mjs', 'scripts/app-originals-fixture.ts', 'standalone.txt',
+    // T-FLT-1238: the paths a stale verifier release held as unmapped are outside the rendered app, so nonvisual.
+    'go/executor/project_browser.cjs', 'config/agents/claude-worker.json', 'config/agents/coding-worker.json',
+    'deploy/design-verifier/README.md'];
   assert.deepEqual(designImpact(outside, scenes), { affected: [], unknown: [] });
   assert.deepEqual(designImpact(['go/coordinator/telegram.go', 'deploy/design-verifier/git.mjs', 'tests/ui/a.test.mjs'], scenes), { affected: [], unknown: [] });
   // A file outside the prefixes that the app imports is visual.

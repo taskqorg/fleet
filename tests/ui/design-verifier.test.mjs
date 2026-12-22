@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { designCredentialIsPrivate, fleetDesignChecks, fleetDesignGitHub } from '../../packages/ui/scripts/design-github-checks.mjs';
-import { appId, DesignBlocked, githubCandidates, repo, repositoryId } from '../../deploy/design-verifier/provider.mjs';
+import { ActionRequired, appId, causeKey, DesignBlocked, githubCandidates, ImpactUnmapped, repo, repositoryId } from '../../deploy/design-verifier/provider.mjs';
 import { changesExport, openRepository, validateArchiveTree } from '../../deploy/design-verifier/git.mjs';
 import { openAsyncRepository, runGitProcess } from '../../deploy/design-verifier/git-isolated.mjs';
 import { receiptStore } from '../../deploy/design-verifier/receipts.mjs';
@@ -141,6 +141,13 @@ test('exact parity lines override the rendered-app rule', async () => {
   assert.deepEqual(await measure(['app/README.md', 'contracts/shared.ts']), { 'app/README.md': [], 'contracts/shared.ts': [] });
   await assert.rejects(measure(['contracts/visual.ts']), /normal app fixture does not execute this visual input: contracts\/visual\.ts/);
   await assert.rejects(measure(['app/src/a.tsx']), /no matching content mapping for app\/src\/a\.tsx/);
+  // T-FLT-1238: an unmapped protected path asks for action (never a wait) and the reason names every unmapped path.
+  await assert.rejects(measure(['app/src/a.tsx', 'app/sw.js', 'app/src/b.tsx']), err => {
+    assert.ok(err instanceof ImpactUnmapped && err instanceof ActionRequired, err.constructor.name);
+    assert.equal(err.message, 'Protected impact has no matching content mapping for app/src/a.tsx, app/src/b.tsx');
+    assert.equal(causeKey(err), 'impact-unmapped:app/src/a.tsx');
+    return true;
+  });
 });
 
 // T-FLT-1128: the Git worker walks the exact head's tree, not the working copy.
@@ -460,6 +467,20 @@ test('the verifier gives each original head its own receipt and fences the cumul
   const down = await evaluate(unknown, { ...deps, outage: outage(['pages/conversations/detail:default']), rendererFailure: 'Isolated renderer runtime or Chromium probe failed: Protected VM identity does not match this signed release' });
   assert.equal(down.conclusion, 'action_required');
   assert.match(down.reason, /Visual parity is unavailable: .*Protected VM identity does not match/);
+  // T-FLT-1238: a protected path the policy does not map completes the check at once (action_required, path named),
+  // through the production impact reader, with a renderer and during an outage; it never stays in progress.
+  const emptyPolicy = path => {
+    if (path === '/etc/fleet-design-verifier/parity.json') return Buffer.from(JSON.stringify({ version: 1, paths: [], cases: {} }));
+    throw Object.assign(new Error('fixture absent'), { code: 'ENOENT' });
+  };
+  const policyImpact = (event, paths, git, evidence) => measureImpact(event, paths, git, evidence, emptyPolicy);
+  for (const [label, options] of [['renderer', { runner: { impact: policyImpact } }],
+    ['outage', { outage: { impact: policyImpact, policyIsCurrent: () => true }, rendererFailure: 'probe failed' }]]) {
+    const unmappedDone = await evaluate(unknown, { ...deps, ...options });
+    assert.equal(unmappedDone.conclusion, 'action_required', label);
+    assert.equal(unmappedDone.evidenceState, 'unknown', label);
+    assert.equal(unmappedDone.reason, 'Protected impact has no matching content mapping for ' + visualPath, label);
+  }
   // T-FLT-1128: prose in an app prefix reads the policy while the renderer is absent; an exact line selecting a
   // visual case keeps the check pending instead of passing as nonvisual.
   const proseGit = { ...deps.git, changes: async () => ['app/src/README.md'] };
@@ -724,7 +745,7 @@ test('every wait site in the verifier names its cause key', () => {
   const root = new URL('../../deploy/design-verifier/', import.meta.url);
   for (const file of ['provider.mjs', 'git.mjs', 'git-isolated.mjs', 'parity.mjs', 'vm-backend.mjs', 'verifier.mjs', 'renderer-state.mjs']) {
     const text = readFileSync(new URL(file, root), 'utf8');
-    for (const match of text.matchAll(/new (?:VerificationWait|RendererUnavailable|QueueModeUnconfirmed)\(([^;]*?)\)[;)]/gs)) {
+    for (const match of text.matchAll(/new (?:VerificationWait|RendererUnavailable|ImpactUnmapped|QueueModeUnconfirmed)\(([^;]*?)\)[;)]/gs)) {
       if (match[0].includes('VerificationWait(message, key)')) continue;
       assert.match(match[1], /^(?:[^,]|\([^)]*\))+,\s*(?:'[a-z-]+:?'|\{ key: |typeof reply\.key)/, `${file}: ${match[0].slice(0, 120)}`);
     }

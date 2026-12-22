@@ -7,7 +7,7 @@ import { captureMatrix } from '../../packages/ui/scripts/capture-scene.mjs';
 import { designCheckDigest } from '../../packages/ui/scripts/design-github-checks.mjs';
 import { sourcePath } from './git.mjs';
 import { proseApp, renderedApp } from '../../packages/ui/scripts/design-impact.mjs';
-import { DesignBlocked, RendererBusy, RendererUnavailable, VerificationWait } from './provider.mjs';
+import { DesignBlocked, ImpactUnmapped, RendererBusy, RendererUnavailable, VerificationWait } from './provider.mjs';
 import { imageScenarioOK, isImageFlow, resolveImages, validateImages } from './worker/image-journey.mjs';
 import { vmBackend, validateVMConfig, validateVMProbe } from './vm-backend.mjs';
 import { hostBwrapArgs, hostIdentity, hostPaths, verifyHost } from './host-backend.mjs';
@@ -312,7 +312,7 @@ export async function measureImpact(event, paths, git, evidence, read = readTrus
       pathsToCases[path] = row.cases;
     }
   }
-  if (unmapped.length) throw new VerificationWait('Protected impact has no matching content mapping for ' + unmapped[0], 'impact-unmapped:' + unmapped[0]);
+  if (unmapped.length) throw new ImpactUnmapped('Protected impact has no matching content mapping for ' + unmapped.join(', '), 'impact-unmapped:' + unmapped[0]);
   return { ...event, paths: pathsToCases, policy };
 }
 
