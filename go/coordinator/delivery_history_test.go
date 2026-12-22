@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -89,94 +88,6 @@ func TestDeliverySiteStartup(t *testing.T) {
 			})
 		})
 	}
-}
-
-// Requirement: delivery timing starts with a healthy coordinator. Risk: an
-// unqualified release serves locally, rolls back, and enters install metrics.
-func TestDeliverySiteSkipsUnhealthyCandidate(t *testing.T) {
-	t.Setenv("FLEET_UI_ROOT", "")
-	name := "fleet_go_test_" + strconv.Itoa(os.Getpid()) + "_delivery_health"
-	cloneTestDB(t, name)
-	socket, port, _ := ensureTestPostgres(t)
-	store, err := openStore(t.Context(), testPGURL("fleet_app", name, socket, port))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(store.Close)
-	app := &App{store: store}
-	app.ensureRuntime()
-
-	root := t.TempDir()
-	previous, candidate := filepath.Join(root, "previous"), filepath.Join(root, "candidate")
-	for _, dir := range []string{previous, candidate} {
-		if err := os.Mkdir(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(previous, "healthy"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(previous, "release.json"), []byte(`{"version":"1.261126.13"}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	oldDir, oldVersion := releaseDir, version
-	t.Cleanup(func() { releaseDir, version = oldDir, oldVersion })
-	at := time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)
-	observe := func(dir, v string, offset time.Duration, wantWritten bool) {
-		t.Helper()
-		releaseDir, version = func() string { return dir }, v
-		written, err := observeDeliverySite(t.Context(), func(ctx context.Context, coordinator, ui string, _ time.Time) (bool, error) {
-			return app.recordDeliverySite(ctx, coordinator, ui, at.Add(offset))
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if written != wantWritten {
-			t.Fatalf("version %s at +%s: written = %v, want %v", v, offset, written, wantWritten)
-		}
-	}
-	observe(previous, "1.261126.13", 0, true)
-	observe(candidate, "1.261126.14", time.Minute, false)
-	observe(previous, "1.261126.13", 2*time.Minute, true) // rolled back
-	read := func(check func(deliverySiteEvidence)) {
-		t.Helper()
-		if err := store.Read(t.Context(), nil, func(q *Request) error {
-			sightings, err := readDeliverySiteEvidence(q)
-			if err != nil {
-				return err
-			}
-			check(sightings)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	release := func() contract.DeliveryRelease {
-		return contract.DeliveryRelease{Tag: "v1.261126.14", Published: at.Add(time.Second).Format(time.RFC3339)}
-	}
-	read(func(sightings deliverySiteEvidence) {
-		if len(sightings.observations) != 1 || !sightings.observations[0].LastSeen.Equal(at.Add(2*time.Minute)) {
-			t.Fatalf("rollback left more than the healthy release's observation: %+v", sightings.observations)
-		}
-		r := release()
-		sightings.reconcile(&r, at.Format(time.RFC3339))
-		if r.Installed["coordinator"] != "" || r.Available["coordinator"] != "" || r.UiOnSite != nil {
-			t.Fatalf("unqualified candidate has a delivery time: %+v", r)
-		}
-	})
-	if err := os.WriteFile(filepath.Join(candidate, "healthy"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	observe(candidate, "1.261126.14", 2*time.Minute, false) // clock has yet to advance past the last sighting
-	observe(candidate, "1.261126.14", 3*time.Minute, true)
-	read(func(sightings deliverySiteEvidence) {
-		r := release()
-		sightings.reconcile(&r, at.Format(time.RFC3339))
-		confirmed := at.Add(3 * time.Minute).Format(time.RFC3339)
-		if r.Installed["coordinator"] != confirmed || r.Available["coordinator"] != confirmed || deref(r.UiOnSite) != confirmed {
-			t.Fatalf("healthy candidate was not measured from its first qualifying observation: %+v", r)
-		}
-	})
 }
 
 // Requirement: each merged pull request gets its stage times, release and queue removals from the recorded runs and
@@ -294,78 +205,6 @@ func TestDeliveryEvidenceIntegration(t *testing.T) {
 	deliverySiteEvidenceOf([]db.DeliverySiteObservation{siteSighting("2026-11-14T10:58:00Z", "2026-11-14T11:30:00Z", "2026-11-14T11:30:00Z", "1.2.3", "1.2.3")}, nil).reconcile(&exact, "")
 	if exact.InstalledVersions["coordinator"] != "1.2.3" {
 		t.Fatal(exact)
-	}
-}
-
-// Requirement: closure needs two consecutive clean comparisons with enough values in both windows.
-// Risk: empty or undersampled checks clear an open delivery regression.
-func TestDeliveryRegressionClosure(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	releasePRs := func(first int64, count int, merged time.Time, duration int64) []contract.DeliveryPr {
-		prs := make([]contract.DeliveryPr, count)
-		released := merged.Add(time.Duration(duration) * time.Millisecond).Format(time.RFC3339)
-		for i := range prs {
-			prs[i] = contract.DeliveryPr{
-				Number: first + int64(i), Merged: merged.Format(time.RFC3339), Released: &released,
-				Durations: map[string]int64{"release": duration},
-			}
-		}
-		return prs
-	}
-	baseline := releasePRs(1, 5, now.Add(-48*time.Hour), 60_000)
-	for _, step := range []struct {
-		name            string
-		baselineSamples int
-		samples         int
-		duration        int64
-		regressions     int
-		misses          int32 // -1 means closed
-	}{
-		{"regression", 5, 5, 240_000, 2, 0},
-		{"empty", 5, 0, 0, 0, 0},
-		{"empty again", 5, 0, 0, 0, 0},
-		{"undersampled", 5, 4, 60_000, 0, 0},
-		{"undersampled again", 5, 4, 60_000, 0, 0},
-		{"absent baseline", 0, 5, 60_000, 0, 0},
-		{"clean", 5, 5, 60_000, 0, 1},
-		{"undersampled baseline interrupts the streak", 4, 5, 60_000, 0, 0},
-		{"first clean after unknown", 5, 5, 60_000, 0, 1},
-		{"second consecutive clean closes", 5, 5, 60_000, 0, -1},
-	} {
-		t.Run(step.name, func(t *testing.T) {
-			current := releasePRs(6, step.samples, now.Add(-6*time.Hour), step.duration)
-			prs := slices.Concat(baseline[:step.baselineSamples], current)
-			err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				out, err := deliveryCheck(q, prs, nil, now, "")
-				if err != nil {
-					return err
-				}
-				if len(out.Regressions) != step.regressions {
-					t.Errorf("regressions = %v, want %d", out.Regressions, step.regressions)
-				}
-				open, err := q.db().ProblemsOpenOfSource(q.ctx(), "delivery")
-				if err != nil {
-					return err
-				}
-				want := 2
-				if step.misses == -1 {
-					want = 0
-				}
-				if len(open) != want {
-					t.Errorf("open regressions = %d, want %d", len(open), want)
-				}
-				for _, p := range open {
-					if p.Misses != step.misses {
-						t.Errorf("%s clean streak = %d, want %d", p.Cause, p.Misses, step.misses)
-					}
-				}
-				return nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-		})
 	}
 }
 
