@@ -23,6 +23,8 @@ type deliveryGitHubCheck struct {
 	Head       string `json:"head_sha"`
 	URL        string `json:"html_url"`
 	DetailsURL string `json:"details_url"`
+	StartedAt  string `json:"started_at"`
+	EndedAt    string `json:"completed_at"`
 	App        struct {
 		ID   int64
 		Slug string
@@ -100,6 +102,10 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if err != nil || checked.check != "" || len(checked.cancelledChecks) > 0 || checked.running {
 		return checked, err
 	}
+	if !(projectpublisher.Required(target.ref) && w.BaseBranch == "main") {
+		// Fleet's own rule above also proves that no workflow run exists.
+		checked.missingCI = missingRequiredCI(w, checked, pullStartedAt, "/checks")
+	}
 	return observeGitHubRecoveryQueue(ctx, target, read, checked)
 }
 
@@ -165,7 +171,7 @@ func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarg
 		log.Printf("delivery recovery %s: head moved from %s to %s between reads, pass deferred", target.key(), o.head, pr.HeadRefOid)
 		return o, &providerPollDeferred{until: time.Now()}
 	}
-	var entry *struct{ State string }
+	var entry *struct{ State, EnqueuedAt string }
 	if len(pr.MergeQueueEntry) == 0 {
 		o.missingCI = nil
 		return o, nil
@@ -176,7 +182,7 @@ func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarg
 	if entry != nil {
 		switch entry.State {
 		case "QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED":
-			o.queued = true
+			o.queued, o.pendingSince = true, forgeTime(entry.EnqueuedAt)
 		case "UNMERGEABLE":
 			// GitHub confirmed the entry is no longer moving toward merge.
 		default:
@@ -257,6 +263,15 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 	}
 	o.requiredCIComplete = checks.Runs != nil && !checksAt.Before(checksStartedAt) &&
 		!checksAt.IsZero() && checksStartedAt.After(target.worker.ReadyAt.Time.Add(prCIMissingAfter))
+	for _, check := range checks.Runs {
+		at := forgeTime(check.EndedAt)
+		if check.Status != "completed" {
+			at = o.readAt
+		}
+		if check.Head == o.head && at.After(o.otherCIAt) {
+			o.otherCIAt = at
+		}
+	}
 	slices.SortFunc(required, func(a, b deliveryRequiredCheck) int { return strings.Compare(a.Context, b.Context) })
 	var missing []deliveryRequiredCheck
 	var cancelled []deliveryCancelledCheck
@@ -280,6 +295,7 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		o.requiredCIObserved = true
 		if latest.Status != "completed" {
 			o.running = true
+			o.pendingSince = earlier(o.pendingSince, forgeTime(latest.StartedAt))
 			continue
 		}
 		if latest.Conclusion == "cancelled" {
@@ -315,7 +331,7 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 		}
 		return o, nil
 	}
-	checked, err := observeGitHubRecoveryStatuses(ctx, read, o, missing, target.worker.ReadyAt.Time.Add(prCIMissingAfter))
+	checked, err := observeGitHubRecoveryStatuses(ctx, read, o, missing, target.worker.ReadyAt.Time)
 	if err == nil && checked.check == "" {
 		checked.cancelledChecks = cancelled
 	}
@@ -334,11 +350,12 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 						Nodes []struct {
 							Commit struct {
 								OID               string
-								StatusCheckRollup struct {
+								StatusCheckRollup *struct {
 									Contexts struct {
 										PageInfo struct{ HasNextPage *bool }
 										Nodes    []struct {
 											Name, Status, Conclusion, DetailsURL string
+											StartedAt, CompletedAt               string
 											CheckSuite                           struct {
 												App         struct{ Slug string }
 												WorkflowRun struct{ Workflow struct{ ID, Name string } }
@@ -353,8 +370,9 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 			}
 		}
 	}
-	var readAt time.Time
-	if err := readGitLabDelivery(context.WithValue(ctx, forgeReadAtKey{}, &readAt), read, "delivery_declared_ci",
+	var readAt, startedAt time.Time
+	declaredRead := context.WithValue(context.WithValue(ctx, forgeReadAtKey{}, &readAt), forgeStartedAtKey{}, &startedAt)
+	if err := readGitLabDelivery(declaredRead, read, "delivery_declared_ci",
 		map[string]string{"number": target.worker.Number}, &reply); err != nil {
 		return o, err
 	}
@@ -367,12 +385,28 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 	if !readAt.IsZero() && readAt.Before(o.readAt) {
 		o.readAt = readAt
 	}
-	contexts := pr.Commits.Nodes[0].Commit.StatusCheckRollup.Contexts
+	absent := func() (deliveryRecoveryObservation, error) {
+		o.absentCI, o.pendingSince = []string{contract.LeadAssistantCIJob}, target.worker.ReadyAt.Time
+		o.requiredCIComplete = !startedAt.IsZero() && !readAt.Before(startedAt)
+		return o, nil
+	}
+	rollup := pr.Commits.Nodes[0].Commit.StatusCheckRollup
+	if rollup == nil {
+		return absent() // GitHub has no check or status at all for this head.
+	}
+	contexts := rollup.Contexts
 	if contexts.PageInfo.HasNextPage == nil || *contexts.PageInfo.HasNextPage {
 		return o, errors.New("GitHub exact-head check list is incomplete")
 	}
 	var workflowID string
 	for _, check := range contexts.Nodes {
+		at := forgeTime(check.CompletedAt)
+		if check.Status != "COMPLETED" {
+			at = o.readAt
+		}
+		if at.After(o.otherCIAt) {
+			o.otherCIAt = at
+		}
 		workflow := check.CheckSuite.WorkflowRun.Workflow
 		if check.Name != contract.LeadAssistantCIJob || workflow.Name != "CI" || workflow.ID == "" ||
 			check.CheckSuite.App.Slug != "github-actions" {
@@ -384,6 +418,7 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 		workflowID = workflow.ID
 		if check.Status != "COMPLETED" {
 			o.running = true
+			o.pendingSince = earlier(o.pendingSince, forgeTime(check.StartedAt))
 			continue
 		}
 		switch conclusion := strings.ToLower(check.Conclusion); {
@@ -396,12 +431,12 @@ func observeDeclaredGitHubCI(ctx context.Context, target deliveryRecoveryTarget,
 		}
 	}
 	if workflowID == "" {
-		return o, errors.New("required CI / check is missing on the pull request head")
+		return absent()
 	}
 	return o, nil
 }
 
-func observeGitHubRecoveryStatuses(ctx context.Context, read gitLabDeliveryRead, o deliveryRecoveryObservation, missing []deliveryRequiredCheck, threshold time.Time) (deliveryRecoveryObservation, error) {
+func observeGitHubRecoveryStatuses(ctx context.Context, read gitLabDeliveryRead, o deliveryRecoveryObservation, missing []deliveryRequiredCheck, readyAt time.Time) (deliveryRecoveryObservation, error) {
 	if len(missing) == 0 {
 		return o, nil
 	}
@@ -412,6 +447,7 @@ func observeGitHubRecoveryStatuses(ctx context.Context, read gitLabDeliveryRead,
 		Statuses []struct {
 			Context, State, Description string
 			URL                         string `json:"target_url"`
+			UpdatedAt                   string `json:"updated_at"`
 		}
 	}
 	var statusAt, statusStartedAt time.Time
@@ -429,37 +465,64 @@ func observeGitHubRecoveryStatuses(ctx context.Context, read gitLabDeliveryRead,
 	}
 	o.requiredCIComplete = o.requiredCIComplete && statuses.Total != nil && statuses.Statuses != nil &&
 		*statuses.Total == len(statuses.Statuses) && !statusAt.IsZero() && !statusAt.Before(statusStartedAt) &&
-		statusStartedAt.After(threshold)
+		statusStartedAt.After(readyAt.Add(prCIMissingAfter))
 	for _, required := range missing {
+		found := false
 		for _, status := range statuses.Statuses {
 			if status.Context != required.Context {
 				continue
 			}
-			o.requiredCIObserved = true
+			o.requiredCIObserved, found = true, true
 			switch status.State {
 			case "pending":
 				o.running = true
+				o.pendingSince = earlier(o.pendingSince, forgeTime(status.UpdatedAt))
 			case "failure", "error":
 				o.check, o.firstLine, o.checkURL = status.Context, firstString(status.Description, status.State), firstString(status.URL, o.url+"/checks")
 				return o, nil
 			}
 			break
 		}
+		if !found && !forgeChecksSatisfied(o.mergeState) {
+			o.absentCI = append(o.absentCI, required.Context)
+		}
 	}
-
+	if len(o.absentCI) > 0 && !o.running {
+		o.pendingSince = readyAt
+	}
 	return o, nil
+}
+
+// forgeChecksSatisfied: GitHub itself reports the change mergeable, so none of its required checks is outstanding.
+func forgeChecksSatisfied(mergeState string) bool {
+	switch strings.ToLower(mergeState) {
+	case "clean", "has_hooks", "unstable":
+		return true
+	}
+	return false
+}
+
+func earlier(a, b time.Time) time.Time {
+	if a.IsZero() || !b.IsZero() && b.Before(a) {
+		return b
+	}
+	return a
 }
 
 // Fleet's existing Actions route remains usable when the connection has
 // Actions access and lacks Checks API access.
 func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead, o deliveryRecoveryObservation, checksErr error) (deliveryRecoveryObservation, error) {
-	var latest ghRun
+	type workflowRun struct {
+		ghRun
+		StartedAt string `json:"run_started_at"` // of this attempt
+	}
+	var latest workflowRun
 	emptySince := o.readAt
 	completeEmpty := !emptySince.IsZero()
 	for _, event := range []string{"pull_request", "workflow_dispatch"} {
 		var runs struct {
-			Total *int    `json:"total_count"`
-			Runs  []ghRun `json:"workflow_runs"`
+			Total *int          `json:"total_count"`
+			Runs  []workflowRun `json:"workflow_runs"`
 		}
 		var at, startedAt time.Time
 		readAt := context.WithValue(ctx, forgeReadAtKey{}, &at)
@@ -507,20 +570,23 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 	if latest.Status == "completed" && (latest.Conclusion == "cancelled" || latest.Conclusion == "failure") {
 		split := ciSplitGoRun(jobs.Jobs)
 		for _, job := range jobs.Jobs {
-			if matchesCompletedRequiredCIJob(o.head, latest, job, split) && job.Conclusion == "cancelled" {
+			if matchesCompletedRequiredCIJob(o.head, latest.ghRun, job, split) && job.Conclusion == "cancelled" {
 				url := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, latest.ID, job.ID)
 				o.cancelledChecks = append(o.cancelledChecks, deliveryCancelledCheck{job.Name, url})
 				if latest.Event == "pull_request" {
-					o.cancelledRun = latest
+					o.cancelledRun = latest.ghRun
 				}
 			}
 		}
 	}
-	if fail := deliveryCIObservation(pr, target.worker.ReadyAt.Time, o.readAt, latest, jobs.Jobs); fail != nil {
+	if fail := deliveryCIObservation(pr, target.worker.ReadyAt.Time, o.readAt, latest.ghRun, jobs.Jobs); fail != nil {
 		o.check, o.checkURL = fail.Check, fail.URL
 		o.failedJob = fail.Job
 	}
 	o.running = latest.Status != "completed"
+	if o.running {
+		o.pendingSince = forgeTime(latest.StartedAt)
+	}
 	return o, nil
 }
 
@@ -528,7 +594,9 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	w := target.worker
 	o := deliveryRecoveryObservation{}
 	var mr glMR
+	var startedAt time.Time
 	readAt := context.WithValue(ctx, forgeReadAtKey{}, &o.readAt)
+	readAt = context.WithValue(readAt, forgeStartedAtKey{}, &startedAt)
 	if err := readGitLabDelivery(readAt, read, "delivery_mr", map[string]string{"mr_iid": w.Number}, &mr); err != nil {
 		return o, err
 	}
@@ -569,9 +637,16 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	// GitLab reports a running pipeline that is not the head pipeline, such as a merge train's.
 	o.running = mr.DetailedMergeStatus == "ci_still_running"
 	p := mr.HeadPipeline
+	if p == nil && mr.DetailedMergeStatus == "ci_must_pass" {
+		o.absentCI, o.pendingSince = []string{"GitLab pipeline"}, w.ReadyAt.Time
+		o.requiredCIComplete = !startedAt.IsZero()
+		o.missingCI = missingRequiredCI(w, o, startedAt, "/pipelines")
+		return o, nil
+	}
 	if p == nil || p.ID <= 0 || p.SHA != mr.SHA {
 		return o, nil
 	}
+	o.pendingSince = forgeTime(p.UpdatedAt) // A waiting pipeline changes only with its status.
 	switch {
 	case gitLabRecoveryPipelineInFlight(p.Status):
 		o.running = true

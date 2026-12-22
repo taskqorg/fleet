@@ -271,14 +271,15 @@ func TestDeclaredNoQueueDeliveryReadsExactHeadCI(t *testing.T) {
 	for _, tc := range []struct {
 		name, project, checkHead, conclusion, app, workflow string
 		want                                                deliveryRecoveryCode
+		absent                                              bool
 		wantError                                           string
 	}{
 		{name: "declared", project: "lead-assistant", checkHead: head, conclusion: "SUCCESS", app: "github-actions", workflow: "CI", want: deliveryMerge},
 		{name: "failed required check and green namesake", project: "lead-assistant", checkHead: head, conclusion: "FAILURE", app: "github-actions", workflow: "CI", want: deliveryCheckFailed},
 		{name: "stale check", project: "lead-assistant", checkHead: stale, conclusion: "SUCCESS", app: "github-actions", workflow: "CI", wantError: "did not return declared CI"},
 		{name: "skipped check", project: "lead-assistant", checkHead: head, conclusion: "SKIPPED", app: "github-actions", workflow: "CI", wantError: "no passing conclusion"},
-		{name: "wrong app", project: "lead-assistant", checkHead: head, conclusion: "SUCCESS", app: "invented-app", workflow: "CI", wantError: "missing on the pull request head"},
-		{name: "wrong workflow", project: "lead-assistant", checkHead: head, conclusion: "SUCCESS", app: "github-actions", workflow: "Other", wantError: "missing on the pull request head"},
+		{name: "wrong app", project: "lead-assistant", checkHead: head, conclusion: "SUCCESS", app: "invented-app", workflow: "CI", absent: true},
+		{name: "wrong workflow", project: "lead-assistant", checkHead: head, conclusion: "SUCCESS", app: "github-actions", workflow: "Other", absent: true},
 		{name: "unknown declaration", project: "another-project", checkHead: head, conclusion: "success", wantError: "HTTP 403"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -318,7 +319,7 @@ func TestDeclaredNoQueueDeliveryReadsExactHeadCI(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("error = %v, want %q", err, tc.wantError)
 				}
-			} else if err != nil || got.work(true).code != tc.want {
+			} else if err != nil || got.work(true).code != tc.want || (len(got.absentCI) > 0) != tc.absent {
 				t.Fatalf("work = %+v, error = %v, want %s", got.work(true), err, tc.want)
 			}
 			if (rulesReads == 0) != (tc.project == "lead-assistant") {
