@@ -878,7 +878,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if scheduledAhead(t, now) {
 		due, err := stopTaskMerges(q, t, now)
-		if due.IsZero() || t.NotBefore.Before(due) {
+		if due.IsZero() || !scheduledAhead(t, due) {
 			due = *t.NotBefore
 		}
 		return "scheduled", due, err
