@@ -11,6 +11,7 @@ func TestQuestionSubjectLive(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	t.Run("task and problem state", func(t *testing.T) { openQuestionsFollowTaskAndProblemState(t, e) })
 	t.Run("deleted subject", func(t *testing.T) { openQuestionsHideOnDeletedSubject(t, e) })
+	t.Run("reader scope", func(t *testing.T) { openQuestionSubjectLivenessIgnoresReaderScope(t, e) })
 }
 
 // An open question shows only while its task is not completed, cancelled or failed and its problem is open; the
@@ -113,5 +114,30 @@ func openQuestionsHideOnDeletedSubject(t *testing.T, e *testCoordEnv) {
 		UPDATE question SET tombstoned_at=NULL WHERE id LIKE 'td-q-%'; END $$`)
 	if got := shown(); got["td-q-task"] || got["td-q-prob"] {
 		t.Errorf("questions of a deleted task or problem are still shown: %v", got)
+	}
+}
+
+// The predicate gives every reader the same answer: a person who reads a question addressed to them without a grant on
+// its project still does not see it once its task is completed, though the task row is hidden from them.
+func openQuestionSubjectLivenessIgnoresReaderScope(t *testing.T, e *testCoordEnv) {
+	member := e.ownerHeaders()
+	member["X-Fleet-Person"] = "member@trial.test"
+	for _, st := range []string{"completed", "in_progress"} {
+		lifecycleSQL(t, e, `INSERT INTO task(id,code,project_id,title,state) VALUES ($1,$2,'hello-world',$1,$3::task_state)`, "sc-t-"+st, "T-SC-"+st, st)
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,text,project_id,task_id,addressed_to,data)
+			VALUES ($1,'operator_decision','open','Invented?','hello-world',$2,'member@trial.test','{"escalation":"authority"}')`, "sc-q-"+st, "sc-t-"+st)
+	}
+	lifecycleSQL(t, e, `UPDATE question SET class='owner_decision' WHERE id LIKE 'sc-q-%'`)
+	var list contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"state": "open"}, member, &list)
+	got := map[string]bool{}
+	for _, q := range list.Questions {
+		got[q.Id] = true
+	}
+	if !got["sc-q-in_progress"] {
+		t.Fatalf("the member does not see the question addressed to them on a live task: %+v", list.Questions)
+	}
+	if got["sc-q-completed"] {
+		t.Error("the member sees the question of a completed task they cannot read")
 	}
 }
