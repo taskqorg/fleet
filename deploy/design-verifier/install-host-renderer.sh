@@ -30,13 +30,14 @@ fi
 node=$(sed -n 's/^ExecStart=\([^ ]*\) .*/\1/p' "$dv/fleet-design-verifier.service")
 [ -x "$node" ] || { echo "The pinned Node $node is absent: install the Fleet agent release tools first" >&2; exit 1; }
 want=$("$node" -p 'require(process.argv[1]).targets["linux-amd64"].node.version' "$release/config/tool-pins.json")
-[ "$("$node" --version)" = "v$want" ] || { echo "$node is not Node $want" >&2; exit 1; }
+[ "$(runuser -u fleet-render -- "$node" --version)" = "v$want" ] || { echo "$node is not Node $want" >&2; exit 1; }
 
 # 3. Pinned fonts: every package at its exact version. The verifier also checks the font file inventory.
-"$node" -e 'for (const [n, v] of Object.entries(require(process.argv[1]).packages)) console.log(n + " " + v)' "$dv/host-fonts.json" |
-while read -r name version; do
-  have=$(dpkg-query -W -f='${Version}' "$name" 2>/dev/null || true)
-  [ "$have" = "$version" ] || { echo "Font package $name is ${have:-absent}, host-fonts.json pins $version" >&2; exit 1; }
+fonts=$("$node" -e 'for (const [n, v] of Object.entries(require(process.argv[1]).packages)) console.log(n + " " + v)' "$dv/host-fonts.json")
+[ -n "$fonts" ] || { echo 'host-fonts.json lists no package' >&2; exit 1; }
+printf '%s\n' "$fonts" | while read -r name version; do
+  have=$(dpkg-query -W -f='${db:Status-Abbrev}${Version}' "$name" 2>/dev/null || true)
+  [ "$have" = "ii $version" ] || { echo "Font package $name is ${have:-absent}, host-fonts.json pins installed $version" >&2; exit 1; }
 done
 
 # 4. Toolchain for the build job.

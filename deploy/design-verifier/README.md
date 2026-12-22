@@ -90,6 +90,7 @@ Then read `/var/lib/fleet-design-verifier/status.json` as described below. Two c
    install -d -m 0755 /opt/fleet-design-verifier/releases
    mkdir -m 0755 "$release"
    tar -xzf "$asset" -C "$release" --no-same-owner
+   systemctl stop fleet-design-verifier.service
    sh "$release/deploy/design-verifier/install-host-renderer.sh"
    sh "$release/deploy/design-verifier/install.sh"
    ```
