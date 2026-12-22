@@ -1,0 +1,86 @@
+package main
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"testing"
+	"time"
+)
+
+// Logic check L10: a wrong signature, digest or source or an older version is refused, and three unhealthy starts restore
+// the previous release. The fixture serves the releases from memory over loopback; the clock is injected.
+func TestUpdater(t *testing.T) {
+	const old, next, older = "1.261204.8", "1.261204.12", "1.261203.9"
+	for _, c := range []struct {
+		name, target string
+		spoil        func(f *fixture)
+		unhealthy    int // failed checks after the switch; -1: every check
+		state        string
+		refused      string
+		restarts     int
+	}{
+		{name: "good release", target: next, state: "ok", restarts: 1},
+		{name: "wrong signature", target: next, state: "refused", refused: "provenance",
+			spoil: func(f *fixture) {
+				at := "/download/v" + next + "/SHA256SUMS"
+				f.files[at+".sig"] = ed25519.Sign(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize)), f.files[at])
+			}},
+		{name: "wrong digest", target: next, state: "refused", refused: "checksum",
+			spoil: func(f *fixture) {
+				at := "/download/v" + next + "/SHA256SUMS"
+				sums, sig := f.files[at], f.files[at+".sig"]
+				f.release(next, 1) // another archive under the signed sums
+				f.files[at], f.files[at+".sig"] = sums, sig
+			}},
+		{name: "older version", target: older},
+		{name: "slow start", target: next, unhealthy: 1, state: "ok", restarts: 1},
+		{name: "healthy at the third start", target: next, unhealthy: 5, state: "ok", restarts: 3},
+		{name: "unhealthy", target: next, unhealthy: -1, state: "refused", refused: "unhealthy", restarts: 4}, // 2026-12-04
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			for _, ver := range []string{old, next, older} {
+				f.release(ver, 0)
+			}
+			if r := f.run(old); r == nil || r.State != "ok" {
+				t.Fatalf("baseline: %+v", r)
+			}
+			if c.spoil != nil {
+				c.spoil(f)
+			}
+			now := time.Unix(1796057900, 0)
+			f.u.now = func() time.Time { now = now.Add(time.Second); return now }
+			f.u.window, f.u.tick, f.restarts = 1500*time.Millisecond, 0, 0 // two checks for each start
+			checks := 0
+			f.p.health = func(ver string) probe {
+				if checks++; ver == next && (c.unhealthy < 0 || checks <= c.unhealthy) {
+					return down
+				}
+				return up
+			}
+			r := f.run(c.target)
+			state, current := "", old
+			if r != nil {
+				state = string(r.State)
+			}
+			if c.state == "ok" {
+				current = next
+			}
+			if state != c.state || f.p.st.Refused[c.target] != c.refused || f.current() != current || f.restarts != c.restarts {
+				t.Fatalf("%+v, refused %v, current %s, %d restarts", r, f.p.st.Refused, f.current(), f.restarts)
+			}
+			if c.refused != "" && f.run(c.target) != nil {
+				t.Fatal("a refused release was tried again")
+			}
+		})
+	}
+	sum := sha256.Sum256(nil)
+	var ref refusal
+	if _, err := newFixture(t).u.stageCandidate("cli", "codex", t.TempDir(),
+		[]byte(`{"version":"1.0.0","url":"https://foreign.example/codex","sha256":"`+hex.EncodeToString(sum[:])+`"}`)); !errors.As(err, &ref) {
+		t.Fatalf("a proposed CLI from a foreign source: %v", err)
+	}
+}

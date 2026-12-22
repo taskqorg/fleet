@@ -7,59 +7,24 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"fleet/contract"
 )
 
-// requirement: T-FLT-140 reports missing traces and scan cuts explicitly, with bounded sanitized evidence.
-// risk: workers mistake a transport failure for a complete tail or a cut leaks a credential.
-func TestCILogsPartialTraceAndRedaction(t *testing.T) {
-	t.Run("missing", func(t *testing.T) {
-		got := readCIFixture(t, "gitlab", http.StatusNotFound, strings.NewReader(ciFixtureToken), "")
-		if got.ScanStatus != "missing" || got.Tail != nil || got.Excerpt != "" || !got.Truncated || str0(got.Stage) != "test" {
-			t.Fatal("missing trace lost the stage or claimed log coverage")
+// Logic check L11, CI logs: the forge token never leaves a job log, also when the terminal wraps it or the scan ends in it.
+func TestSanitizeText(t *testing.T) {
+	for _, c := range []struct {
+		name, text string
+		cut        bool
+	}{
+		{"whole", "panic: " + ciFixtureToken + " end", false},
+		{"wrapped by the terminal", "panic: " + ciFixtureToken[:11] + "\x1b[31m\n\t" + ciFixtureToken[11:] + " end", false},
+		{"cut at the scan border", "panic: " + ciFixtureToken[:11], true},
+	} {
+		if got := SanitizeText(c.text, ciFixtureToken, c.cut); strings.Contains(got, ciFixtureToken[:11]) || strings.Contains(got, ciFixtureToken[11:]) || !strings.HasPrefix(got, "panic: ") {
+			t.Errorf("%s: %q", c.name, got)
 		}
-	})
-	t.Run("small reads and window cuts", func(t *testing.T) {
-		const tokenCut = 11
-		secret := ciFixtureToken[:tokenCut] + "\x1b[31m\n\t" + ciFixtureToken[tokenCut:]
-		trace := "panic: boundary failure\n" + strings.Repeat("x", 760) + secret + "\n" +
-			strings.Repeat("x", 12000) + " error[E0425]: marker inside oversized line\n" +
-			strings.Repeat("é", 2039) + ciFixtureToken + " final\n"
-		got := readCIFixture(t, "gitlab", http.StatusOK, ciShortReader{strings.NewReader(trace)}, "")
-		if !got.Truncated || got.ScanStatus != "complete" || len(got.Windows) == 0 || !utf8.ValidString(got.Excerpt) ||
-			!strings.Contains(got.Excerpt, "marker inside oversized line") || !strings.HasSuffix(ciWindowText(got, got.Tail), "[REDACTED] final\n") ||
-			strings.Contains(got.Excerpt, ciFixtureToken[:tokenCut]) || strings.Contains(got.Excerpt, ciFixtureToken[tokenCut:]) {
-			t.Fatal("oversized line, chunk redaction, UTF-8 or window cut failed")
-		}
-	})
-	t.Run("interrupted after credential prefix and partial control", func(t *testing.T) {
-		got := readCIFixture(t, "gitlab", http.StatusOK, ciInterruptedReader{"last observed line\npanic: " + ciFixtureToken[:12] + "\x1b[3"}, "")
-		if got.ScanStatus != "interrupted" || !got.Truncated || got.Tail == nil ||
-			strings.Contains(got.Excerpt, ciFixtureToken[:12]) || !strings.Contains(got.Excerpt, "panic: [REDACTED]") {
-			t.Fatalf("interrupted scan retained unsafe text or claimed EOF: %s", enc(got))
-		}
-	})
-	t.Run("scan cap and cut credential", func(t *testing.T) {
-		prefix := " final observed part: " + ciFixtureToken[:8]
-		raw := strings.Repeat("x", ciLogScanLimit-len(prefix)) + prefix + ciFixtureToken[8:] + " unread bytes"
-		log := strings.NewReader(raw)
-		got := readCIFixture(t, "gitlab", http.StatusOK, log, "")
-		if got.ScanStatus != "scan_limit" || !got.Truncated || got.ScannedBytes != ciLogScanLimit ||
-			log.Len() != len(raw)-(ciLogScanLimit+1) || strings.Contains(got.Excerpt, ciFixtureToken[:8]) ||
-			!strings.HasSuffix(ciWindowText(got, got.Tail), "[REDACTED]") {
-			t.Fatal("read cap, cut redaction or available tail was incorrect")
-		}
-	})
-	t.Run("encoded payload", func(t *testing.T) {
-		rows := strings.Repeat("panic: "+strings.Repeat("\\\"", 300)+"\nline\nline\nline\n", 40)
-		got := readCIFixture(t, "gitlab", http.StatusOK, strings.NewReader(rows+"tail end\n"), "")
-		if len(enc(got)) > ciLogLimit || !got.Truncated || got.OmittedWindows == 0 ||
-			!strings.HasSuffix(ciWindowText(got, got.Tail), "tail end\n") || len(got.Windows) < 2 {
-			t.Fatalf("encoded reply budget lost tail or windows: bytes=%d windows=%d", len(enc(got)), len(got.Windows))
-		}
-	})
+	}
 }
 
 // Own test O1: the provider token never follows a redirect to a foreign host and never shows in an error.

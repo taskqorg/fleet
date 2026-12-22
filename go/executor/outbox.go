@@ -220,14 +220,15 @@ const serverFailLimit = 30 * 60 * 1000
 
 const timeoutAttemptLimit = 3
 
-// serverFailedLong: the row has failed since at least serverFailLimit and the coordinator answered a server error.
-func serverFailedLong(key string, a answer) bool {
-	if a.status < 500 || a.status == http.StatusServiceUnavailable || a.unreachable || a.timeout {
+// serverFailedLong: the row has failed since at least serverFailLimit and the coordinator answered a server error. A
+// completion report and a publishing receipt wait for a definite answer instead.
+func (r outboxRow) serverFailedLong(a answer) bool {
+	if r.workerDone || r.durable || a.status < 500 || a.status == http.StatusServiceUnavailable || a.unreachable || a.timeout {
 		return false
 	}
 	holdMu.Lock()
 	defer holdMu.Unlock()
-	h, ok := holds[key]
+	h, ok := holds[r.retryKey()]
 	return ok && h.firstAt > 0 && nowMs()-h.firstAt >= serverFailLimit
 }
 
@@ -527,6 +528,29 @@ func (r outboxRow) outlivesLane(completionBehind bool) bool {
 		(completionBehind || r.timeoutStreak >= timeoutAttemptLimit || nowMs()-r.enqueuedAt >= serverFailLimit)
 }
 
+// expired: why the row leaves the queue with its outcome unknown, "" while it is still tried. A completion or publishing
+// receipt never leaves this way.
+func (r outboxRow) expired(completionBehind bool) string {
+	if r.durable || r.completion || r.workerDone {
+		return ""
+	} else if r.timeoutStreak >= timeoutAttemptLimit {
+		return timeoutReason(r.n, r.timeoutStreak)
+	} else if completionBehind && r.lastIndividualRetry != "" {
+		return setAsideReason(r.n, "Failed before completion: "+r.lastIndividualRetry)
+	}
+	return ""
+}
+
+// lane: the rows that are delivered in order with this one.
+func (r outboxRow) lane() string {
+	if r.boardWait > 0 {
+		return "board read " + rowKey(r.n)
+	} else if r.execution != "" {
+		return "execution " + r.execution
+	}
+	return "route " + r.route
+}
+
 func publishingRetryPrefix(db *sql.DB) string {
 	return fmt.Sprintf("row publishing %p ", db)
 }
@@ -712,14 +736,9 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 			}
 			queuedPublishing[r.publishingRetry] = struct{}{}
 		}
-		r.ln = "route " + r.route
-		if r.boardWait > 0 {
-			r.ln = "board read " + rowKey(r.n)
-		} else if r.execution != "" {
-			r.ln = "execution " + r.execution
-			if r.completion || r.workerDone {
-				completions[r.ln] = r.n
-			}
+		r.ln = r.lane()
+		if r.completion || r.workerDone {
+			completions[r.ln] = r.n
 		}
 		rows = append(rows, r)
 	})
@@ -855,10 +874,8 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			return nil
 		}
 		r := rows[i]
-		protected := r.completion || r.workerDone
-		releaseCompletion := i < lastCompletion && !protected
-		setAside := !r.durable && (!protected && r.timeoutStreak >= timeoutAttemptLimit ||
-			releaseCompletion && r.lastIndividualRetry != "")
+		releaseCompletion := i < lastCompletion && !r.completion && !r.workerDone
+		expired := r.expired(releaseCompletion)
 		// hold ends the lane; route also holds the route for this pass's other lanes.
 		hold := func(route bool) {
 			p.mu.Lock()
@@ -869,11 +886,11 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			p.held = p.held || !strings.HasPrefix(r.ln, receiptLane)
 			p.mu.Unlock()
 		}
-		if !setAside && (p.routeHeld(r.route) || edgeWait(r.route)) {
+		if expired == "" && (p.routeHeld(r.route) || edgeWait(r.route)) {
 			hold(true)
 			return nil
 		}
-		if !setAside && !releaseCompletion && retryWaiting(r.retryKey()) {
+		if expired == "" && !releaseCompletion && retryWaiting(r.retryKey()) {
 			hold(false)
 			return nil
 		}
@@ -892,12 +909,8 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			continue
 		}
 		value := decM(r.body)
-		if setAside {
-			reason := timeoutReason(r.n, r.timeoutStreak)
-			if r.timeoutStreak < timeoutAttemptLimit {
-				reason = setAsideReason(r.n, "Failed before completion: "+r.lastIndividualRetry)
-			}
-			if err := p.poisoned(r, value, answer{kind: answerRetry}, reason); err != nil {
+		if expired != "" {
+			if err := p.poisoned(r, value, answer{kind: answerRetry}, expired); err != nil {
 				return err
 			}
 			clearRetry(r.retryKey())
@@ -1017,8 +1030,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			eventSpan.Set("fleet.event_disposition", disposition)
 			eventSpan.End(err)
 		}
-		busy := a.kind == answerRetry && (a.status == http.StatusTooManyRequests || a.status == http.StatusServiceUnavailable)
-		stop := a.kind == answerRetry && (a.unreachable || busy)
+		stop := a.kind == answerRetry && (a.unreachable || a.status == http.StatusTooManyRequests || a.status == http.StatusServiceUnavailable)
 		answered(db, !stop, probe)
 		timeoutStreak := 0
 		individual := len(batch) == 1
@@ -1058,12 +1070,12 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			i++
 			continue
 		}
-		if individual && localRetry && !r.durable && !protected && (releaseCompletion || timeoutStreak >= timeoutAttemptLimit) {
-			reason := timeoutReason(r.n, timeoutStreak)
-			if timeoutStreak < timeoutAttemptLimit {
-				reason = setAsideReason(r.n, "Failed before completion: "+outboxFailure(a))
-			}
-			err := p.poisoned(r, value, a, reason)
+		if individual && localRetry {
+			r.timeoutStreak, r.lastIndividualRetry = timeoutStreak, outboxFailure(a)
+			expired = r.expired(releaseCompletion)
+		}
+		if expired != "" {
+			err := p.poisoned(r, value, a, expired)
 			span.End(err)
 			if err != nil {
 				endEvent("dequeue_failed", err)
@@ -1074,7 +1086,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			i++
 			continue
 		}
-		serverFailed := individual && localRetry && !r.workerDone && !r.durable && serverFailedLong(r.retryKey(), a)
+		serverFailed := individual && localRetry && r.serverFailedLong(a)
 		if serverFailed {
 			a.kind = answerReject // set aside below, reported as outbox.failed on its execution
 		}

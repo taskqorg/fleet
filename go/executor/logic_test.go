@@ -1,0 +1,254 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/iotest"
+	"time"
+)
+
+// Logic check L6: each coordinator answer sends, retries or sets aside a row, and a completion or publishing receipt is
+// dropped only on a definite refusal.
+func TestOutbox(t *testing.T) {
+	cut := io.MultiReader(strings.NewReader(`{"pad":"xx`), iotest.ErrReader(context.Canceled))
+	for _, c := range []struct {
+		name   string
+		status int
+		body   io.Reader
+		want   answerKind
+	}{
+		{"accepted", 200, strings.NewReader(`{}`), answerOK},
+		{"login page instead of the coordinator", 200, strings.NewReader("<html>"), answerEdge},
+		{"poll cancelled while the answer is read (2026-11-17)", 200, cut, answerRetry},
+		{"redirect to the login", 302, strings.NewReader(`{}`), answerEdge},
+		{"host token rotated", 401, strings.NewReader(`{}`), answerEdge},
+		{"refused", 409, strings.NewReader(`{}`), answerReject},
+		{"slow down", 429, strings.NewReader(`{}`), answerRetry},
+		{"server error", 500, strings.NewReader(`{}`), answerRetry},
+		{"proxy timeout", 504, strings.NewReader(`{}`), answerRetry},
+	} {
+		if a := classify(&http.Response{StatusCode: c.status, Body: io.NopCloser(c.body)}, nil); a.kind != c.want {
+			t.Errorf("%s: answer kind %d, want %d", c.name, a.kind, c.want)
+		}
+	}
+	if a := classify(nil, errors.New("connection reset")); a.kind != answerRetry {
+		t.Errorf("no answer: answer kind %d, want a retry", a.kind)
+	}
+
+	holdMu.Lock()
+	holds[rowKey(-1)] = &hold{firstAt: nowMs() - serverFailLimit}
+	holdMu.Unlock()
+	t.Cleanup(func() { clearRetry(rowKey(-1)) })
+	for _, c := range []struct {
+		name                 string
+		row                  outboxRow
+		behind, limit, aging bool // set aside with the completion behind it, at the timeout limit, after 30 minutes of 500
+		ownLane              bool // moves to its own lane so that the completion does not wait
+	}{
+		{name: "event or tool result", behind: true, limit: true, aging: true}, // held a completion for two hours (2026-11-26)
+		{name: "completion report", row: outboxRow{workerDone: true}},
+		{name: "publishing receipt", row: outboxRow{durable: true}, ownLane: true}, // set aside for good (2026-12-21)
+	} {
+		r := c.row
+		r.n, r.timeoutStreak, r.lastIndividualRetry, r.enqueuedAt = -1, 1, "delivery timed out", nowMs()
+		once, behind := r.expired(false) != "", r.expired(true) != ""
+		if own := r.outlivesLane(true); own != c.ownLane {
+			t.Errorf("%s: own lane %t, want %t", c.name, own, c.ownLane)
+		}
+		r.timeoutStreak = timeoutAttemptLimit
+		limit, aging := r.expired(false) != "", r.serverFailedLong(answer{kind: answerRetry, status: 500})
+		if once || behind != c.behind || limit != c.limit || aging != c.aging {
+			t.Errorf("%s set aside: once %t, completion behind %t, timeout limit %t, 30 minutes %t", c.name, once, behind, limit, aging)
+		}
+	}
+	if r := (outboxRow{n: 1, completion: true, timeoutStreak: timeoutAttemptLimit, lastIndividualRetry: "delivery timed out"}); r.expired(true) != "" {
+		t.Error("a completion was set aside without an answer")
+	}
+	// One slow row held 435 rows of other executions (2026-11-16).
+	if a, b := (outboxRow{route: "/r", execution: "a"}), (outboxRow{route: "/r", execution: "b"}); a.lane() == b.lane() {
+		t.Error("two executions wait for each other")
+	}
+}
+
+// Logic check L7: a run's outcome follows from its final result, exit and cleanup evidence.
+func TestRunOutcome(t *testing.T) {
+	for _, c := range []struct {
+		cleanupUnknown, cut, stopped, succeeded bool
+		want                                    string
+	}{
+		{succeeded: true, want: "completed"},
+		{want: "failed"},
+		{stopped: true, want: "stopped"},
+		{cut: true, stopped: true, want: "failed"}, // the time limit stops the run itself
+		{cut: true, succeeded: true, want: "failed"},
+		{cleanupUnknown: true, stopped: true, succeeded: true, want: "unknown"},
+	} {
+		if got := runStatus(c.cleanupUnknown, c.cut, c.stopped, c.succeeded); got != c.want {
+			t.Errorf("%+v: outcome %s", c, got)
+		}
+	}
+
+	// The final result.
+	codex := func(resume string, frames ...string) (event M, done bool, err error) {
+		s := &codexSession{resume: resume, profile: M{"model": "m"}, nextID: 100}
+		for _, f := range append([]string{`{"id":1,"result":{}}`}, frames...) {
+			_, event, done, err = s.Receive(j(f))
+		}
+		return event, done, err
+	}
+	// A refused resume read as unknown left 52 runs without a restart (2026-12-09).
+	_, _, err := codex("thread", `{"id":2,"error":{"code":-32603,"message":"rollout store busy"}}`)
+	if ev := decM(protocolFailed("", "", err)); err == nil || !preTurnRejected(ev) || jStr(ev, "detail") != "rollout store busy" {
+		t.Errorf("refused resume: %v", ev)
+	}
+	const thread, turn = `{"id":2,"result":{"thread":{"id":"t"}}}`, `{"id":3,"result":{"turn":{"id":"u"}}}`
+	if _, _, err := codex("", thread, `{"id":3,"error":{"code":-32602}}`); err == nil || preTurnRejected(decM(protocolFailed("", "", err))) {
+		t.Errorf("an unclassified error must leave the outcome unknown: %v", err)
+	}
+	for id, want := range map[string]bool{"t": true, "child": false} {
+		if _, done, _ := codex("", thread, turn, `{"method":"turn/completed","params":{"threadId":"`+id+`","turn":{"id":"u","status":"completed"}}}`); done != want {
+			t.Errorf("turn completed on thread %s: done %t", id, done)
+		}
+	}
+	// An exhausted account answered end_turn and the task counted as done (2026-12-10).
+	acp := &acpSession{stage: 5, session: "s", profile: M{"harness": "antigravity", "model": "gemini-example"}}
+	for _, chunk := range []string{"Individual quota rea", "ched for this model. Resets in 36m", "22s."} {
+		acp.Receive(M{"method": "session/update", "params": M{"sessionId": "s",
+			"update": M{"sessionUpdate": "agent_message_chunk", "content": M{"type": "text", "text": chunk}}}})
+	}
+	var quota antigravityQuotaError
+	if _, _, done, err := acp.Receive(j(`{"id":5,"result":{"stopReason":"end_turn"}}`)); done || !errors.As(err, &quota) || quota.reset == nil {
+		t.Errorf("quota answer: done %t, %v", done, err)
+	}
+
+	// The cleanup evidence.
+	read, ident := processes, identity
+	t.Cleanup(func() { processes, identity = read, ident })
+	l := &live{owned: map[int]string{os.Getpid(): "x"}}
+	reads := 0
+	processes = func() ([]proc, error) {
+		if reads++; reads == 1 {
+			return nil, errors.New("fixture snapshot failed")
+		}
+		return []proc{{pid: os.Getpid(), stat: "S"}}, nil
+	}
+	identity = func(int) (string, error) { return "x", nil }
+	if alive, err := l.aliveOwned(); err != nil || !alive { // CI run 51084969160
+		t.Errorf("one failed snapshot decided the outcome: alive %t, %v", alive, err)
+	}
+	identity = func(int) (string, error) { return "", errors.New("permission denied") }
+	if _, err := l.aliveOwned(); err == nil {
+		t.Error("a live process that cannot be read counts as gone")
+	}
+	processes = func() ([]proc, error) { return nil, errors.New("fixture snapshot failed") }
+	if _, err := l.aliveOwned(); err == nil {
+		t.Error("a persistent snapshot failure was hidden")
+	}
+
+	// A stop whose reply was lost is confirmed only by this worker's own clean exit (2026-12-19).
+	stopped := workerExit{CommandID: "start", Status: "stopped", Stopped: true}
+	unresolved, other := stopped, stopped
+	unresolved.ProcessesUnresolved = true
+	other.CommandID = "previous"
+	for _, c := range []struct {
+		name string
+		exit workerExit
+		want bool
+	}{{"clean stop", stopped, true}, {"processes remain", unresolved, false}, {"another launch", other, false}} {
+		dir := t.TempDir()
+		if err := writeWorkerExit(dir, c.exit); err != nil {
+			t.Fatal(err)
+		}
+		if got := workerStoppedOnDisk(dir, "start"); got != c.want {
+			t.Errorf("%s: stop confirmed %t", c.name, got)
+		}
+	}
+}
+
+// A finished turn keeps its result although processes linger; it read as unknown and the work was abandoned
+// (2026-11-27, 2026-12-14). Only a real worker shows this: the pipes and signals decide.
+// Claude's leader stays; Codex exits and a detached child holds its stdout.
+func TestFinishedTurnWithLingeringProcesses(t *testing.T) {
+	node, err := exec.LookPath("node") // the worker has no PATH
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, script := range map[string]string{
+		"claude": `read -r line
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+sleep 60 &
+sleep 60
+`,
+		"codex": `read -r line
+printf '%s\n' '{"id":1,"result":{}}'
+read -r line
+read -r line
+printf '%s\n' '{"id":2,"result":{"thread":{"id":"t"}}}'
+read -r line
+printf '%s\n' '{"id":3,"result":{"turn":{"id":"u"}}}'
+` + node + ` -e 'require("child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {detached: true, stdio: "inherit"}).unref()'
+printf '%s\n' '{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}'
+read -r line
+exit 0
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel() // each case owns its executor, journal and worker process
+			e, root := scriptExecutor(t)
+			defer e.db.Close()
+			dir := e.commandDir("session", "")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			harness := filepath.Join(root, "fake-"+name)
+			if err := os.WriteFile(harness, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			command := typedCommand(M{"id": "start", "executionId": "run", "sessionId": "session", "kind": "start", "payload": M{"harness": name}})
+			if err := e.launch("run", "start", "session"); err != nil {
+				t.Fatal(err)
+			}
+			l, err := e.spawnWorker(command, workerSpec{Kind: "harness", Execution: "run", CommandId: "start", Session: "session",
+				DataDir: root, Dir: dir, Work: dir, Root: dir, Harness: name, NativeInput: map[string]string{"claude": "task\n"}[name],
+				CmdPath: harness, CmdArgs: []string{harness}, CmdDir: dir, Profile: M{"readOnly": true}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.live["run"] = l
+			t.Cleanup(func() { _ = workerStop(l.worker.sock, "") })
+			for end := time.Now().Add(30 * time.Second); e.live["run"] != nil; time.Sleep(25 * time.Millisecond) {
+				if err := e.tick(); err != nil {
+					t.Fatal(err)
+				}
+				if time.Now().After(end) {
+					t.Fatal("the run did not settle after its final result")
+				}
+			}
+			if got := lastReceipt(e, "start"); got != "completed" {
+				t.Fatalf("receipt = %q, want completed", got)
+			}
+		})
+	}
+}
+
+// Logic check L11, executor side: a credential in git's output or cut at a read border of an uploaded file is found.
+func TestRedaction(t *testing.T) {
+	const token = "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	reason := gitFailureReason(errors.New("exit status 128"), "fatal: unable to access 'https://user:invented@h.example/a.git?sig=signed': "+token+" boom")
+	for _, secret := range []string{"invented", "signed", token} {
+		if strings.Contains(reason, secret) {
+			t.Errorf("%q stays in the stored reason: %s", secret, reason)
+		}
+	}
+	file := strings.Repeat("a", 256<<10-5) + token + "b"
+	if _, found, err := scanFile(strings.NewReader(file), [][]byte{[]byte(token)}); err != nil || !found {
+		t.Errorf("a token across two reads was not found: %v", err)
+	}
+}
