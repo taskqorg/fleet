@@ -1534,6 +1534,14 @@ type Message struct {
 	TombstonedAt *time.Time
 }
 
+type MigrationSavedRow struct {
+	Migration string
+	TableName string
+	RowKey    []byte
+	OldRow    []byte
+	SavedAt   time.Time
+}
+
 type OauthAuthCode struct {
 	CodeSha256    string
 	ClientID      string

@@ -42,7 +42,7 @@ When the protected capture broker client fails, Fleet retains its first failed s
 
 ## PDS18 database backup
 
-[Nightly backups](../designs/fleet-system-management.md#backups) provide full private LZ4 PostgreSQL archives for recovery from host loss or a bad update, with a one-day recovery point. Before a migration, an install can reuse a full restore-tested archive up to 24 hours old. A migration that deletes data requires a fresh full dump.
+[Nightly backups](../designs/fleet-system-management.md#backups) provide full private LZ4 PostgreSQL archives for recovery from host loss or a bad update, with a one-day recovery point. Before a migration, an install relies on a full restore-tested archive up to 24 hours old. A migration that changes or deletes existing data [saves the old rows](../../go/coordinator/migrations/README.md#existing-data) in its own transaction, and they are kept for 7 days. A fresh full dump is the fallback: for a migration that declares it needs one, and when no such archive exists.
 
 The host keeps two nightly PostgreSQL archives, no weekly copies, and the two newest pre-deploy restore points for releases that were not refused. It keeps one daily ClickHouse copy and defaults to two dated Garage trees. PostgreSQL restore drills run after 05:00 UTC. Fleet records backup runs and restore proofs in the audit journal and opens a Problem for a failed run or proof. A missing nightly backup or one older than 26 hours raises `problem:backup:missing`. Unreadable evidence reports unknown.
 
