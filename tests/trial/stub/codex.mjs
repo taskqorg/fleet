@@ -1,0 +1,53 @@
+#!/usr/bin/env node
+// Stands in for `codex app-server`: it speaks the frames of go/executor's codex adapter and has no model. Each turn is
+// played by the smoke: the turn's input and folders go to the smoke over the port in the file beside this one; the smoke
+// may have it call the run's tools, and completes it with a reply. It outlives the
+// executor, not the smoke: a lost connection ends it.
+import {spawn} from 'node:child_process';
+import {readFileSync} from 'node:fs';
+import {connect} from 'node:net';
+import {dirname, join} from 'node:path';
+import {createInterface} from 'node:readline';
+
+if (process.argv[2] !== 'app-server') { console.log(process.argv[2] === '--version' ? 'codex-cli 999.0.0' : '[]'); process.exit(0); }
+const say = o => process.stdout.write(JSON.stringify({jsonrpc: '2.0', ...o}) + '\n');
+let thread, turns = 0;
+createInterface({input: process.stdin}).on('line', line => {
+  const {id, method, params} = JSON.parse(line);
+  if (method === 'initialize') say({id, result: {userAgent: 'stub'}});
+  else if (/^thread\/(start|resume|fork)$/.test(method)) say({id, result: {thread: {id: thread = params.threadId ?? crypto.randomUUID()}}});
+  else if (method === 'turn/start') {
+    const turn = 'turn-' + ++turns;
+    say({id, result: {turn: {id: turn}}});
+    let played = false;
+    const smoke = connect(Number(readFileSync(join(dirname(process.argv[1]), 'port'), 'utf8')), '127.0.0.1');
+    const tell = o => smoke.write(JSON.stringify(o) + '\n');
+    tell({text: params.input.map(i => i.text ?? '').join('\n'), cwd: process.cwd(), output: process.env.FLEET_OUTPUT_DIR});
+    smoke.on('error', () => {}).on('close', () => { if (!played) process.exit(1); });
+    createInterface({input: smoke}).on('error', () => {}).on('line', async line => {
+      const {call, reply} = JSON.parse(line);
+      if (call) return tell(await tool(...call).then(result => ({result}), e => ({error: String(e)})));
+      played = true;
+      say({method: 'item/completed', params: {threadId: thread, turnId: turn, item: {type: 'agentMessage', id: turn + '-reply', text: reply}}});
+      say({method: 'turn/completed', params: {threadId: thread, turn: {id: turn, status: 'completed', durationMs: 1}}});
+      smoke.end();
+    });
+  } else if (id !== undefined && method) say({id, result: {}});
+});
+
+// One call of a tool the run was given, through the MCP server command in this process's arguments.
+async function tool(server, name, args) {
+  const config = key => JSON.parse(process.argv.find(a => a.startsWith(`mcp_servers.${server}.${key}=`)).split(/=(.*)/s)[1]);
+  const p = spawn(config('command'), config('args'), {stdio: ['pipe', 'pipe', 'inherit']}), lines = createInterface({input: p.stdout})[Symbol.asyncIterator]();
+  const rpc = async (id, method, params) => {
+    p.stdin.write(JSON.stringify({jsonrpc: '2.0', id, method, params}) + '\n');
+    for (;;) { const {value, done} = await lines.next(); if (done) throw Error(`${server} ended before it answered ${method}`); const m = JSON.parse(value); if (m.id === id) return m; }
+  };
+  try {
+    await rpc(1, 'initialize', {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'smoke', version: '1'}});
+    p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+    const {result, error} = await rpc(2, 'tools/call', {name, arguments: args});
+    if (error || result.isError) throw Error(`${name}: ${JSON.stringify(error ?? result.content)}`);
+    return JSON.parse(result.content[0].text);
+  } finally { p.stdin.end(); }
+}

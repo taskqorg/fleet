@@ -78,8 +78,7 @@ jobs:
         env:
           TREE: ${{ needs.go-build.outputs.tree }}
         run: '[[ "$TREE" =~ ^[0-9a-f]{40}$ ]]'
-  # Generated code unchanged, vet, the binaries, the smoke on the real coordinator against the runner's PostgreSQL
-  # (tests/trial/run.ts): scripts/check.sh go-build.
+  # Generated code unchanged, vet, the binaries: scripts/check.sh go-build.
   go-build:
     needs: reuse
     if: ${{ !cancelled() }}
@@ -178,9 +177,9 @@ jobs:
         with:
           path: ~/.cache/go-build
           key: ${{ steps.go.outputs.build-key }}
-  # Live-control stability in Chromium against the coordinator binary and the runner's PostgreSQL. It builds only the
-  # coordinator, from the go-build cache: building here starts at once, where an artifact from go-build would wait for
-  # that job's generate, vet and builds.
+  # The smoke (tests/trial/run.ts) and the app's live updates in Chromium (tests/ui/app.check.ts), on the built programs
+  # and the runner's PostgreSQL: scripts/check.sh smoke. It builds the coordinator, the executor and the gateway from the
+  # go-build cache: building here starts at once, where an artifact from go-build would wait for that job.
   ui-stability:
     needs: reuse
     if: ${{ !cancelled() }}
@@ -202,32 +201,20 @@ jobs:
         if: needs.reuse.outputs.evidence == ''
         with:
           name: build
-      - name: Build the coordinator
-        if: needs.reuse.outputs.evidence == ''
-        working-directory: go
-        run: CGO_ENABLED=0 go build -mod=readonly -o bin/fleet-coordinator ./coordinator
       - uses: actions/setup-node@v4
         if: needs.reuse.outputs.evidence == ''
         with:
           node-version: 22
       - uses: pnpm/action-setup@v4
         if: needs.reuse.outputs.evidence == ''
-      - name: Install UI check dependencies
-        if: needs.reuse.outputs.evidence == ''
-        run: pnpm install --frozen-lockfile
       - uses: actions/cache@v4
         if: needs.reuse.outputs.evidence == ''
         with:
           path: ~/.cache/ms-playwright
           key: ui-stability-chromium-${{ hashFiles('pnpm-lock.yaml') }}
-      # tests/harness.ts starts the test PostgreSQL with initdb and pg_ctl, which Ubuntu keeps under /usr/lib/postgresql.
-      - name: Verify live UI control stability
+      - name: Run scripts/check.sh smoke
         if: needs.reuse.outputs.evidence == ''
-        run: |
-          PATH=$(find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -name bin -type d | sort -V | tail -1):$PATH
-          pnpm exec playwright install chromium
-          pnpm run app:bundle
-          node tests/ui/app.check.ts --stability-only
+        run: scripts/check.sh smoke
   # A dispatched run's check runs belong to no pull request, so the ruleset never counts them (#1055 stayed BLOCKED with
   # go and app green on its head). On a pins proposal or a queue branch the run reports both jobs' results as commit
   # statuses on the commit it tested, which the ruleset counts like code-review.

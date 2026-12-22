@@ -1,9 +1,9 @@
 {
-  "$comment": "Go arm: go/coordinator (docs/designs/fleet-stack-trial.md#trial-slice-l1). Commands run with sh from the worktree root. GOCACHE is per worktree (go/.cache) so clean gives a real cold build without touching the user's cache; modules come from the shared GOMODCACHE (setup downloads them). The host protocol types are committed in go/contract, so no generate step runs. The outside tests need the binary, so check builds it; the binary is the release artifact, so build equals check.",
-  "setup": "cd go && go mod download",
+  "$comment": "Go arm: go/coordinator (docs/designs/fleet-stack-trial.md#trial-slice-l1). Commands run with sh from the worktree root. GOCACHE is per worktree (go/.cache) so clean gives a real cold build without touching the user's cache; modules come from the shared GOMODCACHE (setup downloads them, and builds the app). The host protocol types are committed in go/contract, so no generate step runs. The outside tests need the coordinator, executor and gateway, so check builds them; the coordinator is the release artifact, so build equals check.",
+  "setup": "pnpm install --frozen-lockfile && pnpm run app:bundle && cd go && go mod download",
   "clean": "rm -rf go/bin go/.cache",
-  "check": "cd go && export GOCACHE=$PWD/.cache && go build -o bin/fleet-coordinator ./coordinator",
-  "build": "cd go && export GOCACHE=$PWD/.cache && go build -o bin/fleet-coordinator ./coordinator",
+  "check": "cd go && export GOCACHE=$PWD/.cache && go build -o bin/fleet-coordinator ./coordinator && go build -o bin/fleet-executor ./executor && go build -o bin/fleet-gateway ./gateway",
+  "build": "cd go && export GOCACHE=$PWD/.cache && go build -o bin/fleet-coordinator ./coordinator && go build -o bin/fleet-executor ./executor && go build -o bin/fleet-gateway ./gateway",
   "edit": "go/coordinator/stream.go",
   "server": "go/bin/fleet-coordinator",
   "artifact": [

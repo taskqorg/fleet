@@ -120,7 +120,7 @@ for (let r = 0; r < RUNS; r++) {
     const built = await runAsync(arm.check, wt); const t1 = ms(t); const green = built && (await outside(wt)).ok; back(); return {ok: green, checkMs: t1, ms: ms(t)}; }));
   const after = load();
   const run = {run: r + 1, comparable: started.quiet && !before.heavy.length && !after.heavy.length, loadStart: before, loadEnd: after, coldMs: cold.ms, coldPeakRssKb: cold.peakRssKb, warmMs: warm.ms, rebuildMs: rebuild.ms, rebuildPeakRssKb: rebuild.peakRssKb,
-    outsideOk: test.ok, outsideTotalMs: Number(test.line.total_ms), outsideSetupMs: Number(test.line.setup_ms), outsideTestsMs: Number(test.line.tests_ms), serverPeakRssKb: Number(test.line.server_peak_rss_kb),
+    outsideOk: test.ok, outsideTotalMs: Number(test.line.total_ms), outsideSetupMs: Number(test.line.setup_ms), outsideTestsMs: Number(test.line.tests_ms),
     parallelOk: par.every(p => p.ok), parallelEditToGreenMs: par.map(p => p.ms), parallelCheckMs: par.map(p => p.checkMs)};
   runs.push(run);
   console.error(`run ${r + 1}: comparable=${run.comparable} load ${before.load1}->${after.load1} cold=${cold.ms} warm=${warm.ms} rebuild=${rebuild.ms} outside=${run.outsideTotalMs}${test.ok ? '' : ' RED'} parallel=${run.parallelEditToGreenMs.join('/')}${run.parallelOk ? '' : ' RED'}`);
@@ -135,7 +135,7 @@ const ok = runs.filter(r => r.outsideOk && r.parallelOk);
 const col = (k: string) => ok.map(r => r[k]).filter((x: any) => Number.isFinite(x));
 const rows: [string, number[]][] = [['cold build ms', col('coldMs')], ['warm build ms', col('warmMs')], ['rebuild after one-line edit ms', col('rebuildMs')],
   ['compiler peak RSS KB (cold)', col('coldPeakRssKb')], ['outside tests incl. setup ms', col('outsideTotalMs')], ['outside tests only ms', col('outsideTestsMs')],
-  ['server peak RSS KB', col('serverPeakRssKb')], [`edit-to-green, ${N} worktrees at once, ms (all worktrees)`, ok.flatMap(r => r.parallelEditToGreenMs)]];
+  [`edit-to-green, ${N} worktrees at once, ms (all worktrees)`, ok.flatMap(r => r.parallelEditToGreenMs)]];
 console.log(`\n| ${armName} | median | spread |\n|---|---|---|`);
 for (const [k, xs] of rows) console.log(`| ${k} | ${median(xs)} | ${spread(xs)} |`);
 for (const [k, v] of Object.entries(size)) console.log(`| size ${k} bytes | ${v} | |`);

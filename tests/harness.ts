@@ -65,7 +65,7 @@ export function testConfig(): string {
 export const lit = (v: unknown): string => v === null || v === undefined ? 'NULL' : typeof v === 'number' || typeof v === 'boolean' ? String(v)
   : "'" + (typeof v === 'string' ? v : JSON.stringify(v)).replace(/'/g, "''") + "'";
 
-export type Coordinator = {base: string, secret: string, pid: number, sql: (text: string) => string, exited: () => boolean, stop: () => Promise<void>, restart: () => Promise<void>};
+export type Coordinator = {base: string, secret: string, pid: number, sql: (text: string) => string, exited: () => boolean, stop: () => Promise<void>, restart: () => Promise<void>, halt: (signal: NodeJS.Signals, ms: number) => Promise<void>, start: () => Promise<void>};
 
 // name: a database name suffix, so parallel users in one worktree do not share a database.
 export async function startCoordinator(o: {name?: string, env?: Record<string, string>, people?: string} = {}): Promise<Coordinator> {
@@ -120,13 +120,20 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
   };
   // A crashed caller must not leave the coordinator running (it holds the caller's stdout open).
   process.on('exit', () => { if (!exited) try { process.kill(-server.pid!, 'SIGKILL'); } catch {} });
-  const kill = async () => { if (!exited) { try { process.kill(-server.pid!, 'SIGTERM'); } catch {} for (let i = 0; i < 50 && !exited; i++) await new Promise(r => setTimeout(r, 100)); if (!exited) try { process.kill(-server.pid!, 'SIGKILL'); } catch {} await gone; } };
+  // halt: the process gone within ms of the signal, or an error: how long a stop takes is the caller's to judge.
+  const halt = async (signal: NodeJS.Signals, ms: number) => {
+    if (exited) return;
+    try { process.kill(-server.pid!, signal); } catch {}
+    let late!: NodeJS.Timeout;
+    try { await Promise.race([gone, new Promise((_, no) => { late = setTimeout(() => no(Error(`coordinator still runs ${ms} ms after ${signal}`)), ms); })]); } finally { clearTimeout(late); }
+  };
+  const kill = () => halt('SIGTERM', 5_000).catch(() => halt('SIGKILL', 5_000));
   const stop = async () => { await kill(); dropDb(); rmSync(config, {recursive: true, force: true}); };
   // restart: a new coordinator process on the same database (what a deploy does).
   const restart = async () => { await kill(); await launch(); };
   await launch();
   // Seeds run as the owner role, after the coordinator applied the schema.
-  return {base, secret, get pid() { return server.pid!; }, sql: text => psql(['-d', db, '-U', 'fleet', '-At'], "SET fleet.project_ids = '*';\n" + text), exited: () => exited, stop, restart};
+  return {base, secret, get pid() { return server.pid!; }, sql: text => psql(['-d', db, '-U', 'fleet', '-At'], "SET fleet.project_ids = '*';\n" + text), exited: () => exited, stop, restart, halt, start: launch};
 }
 
 // hostCommand: the first polled command pick accepts, polled as an executor does: one plain poll, then short held polls
@@ -141,10 +148,4 @@ export async function hostCommand(poll: (query: string) => Promise<{commands: an
     if (c || Date.now() >= end) return c;
     await new Promise(r => setTimeout(r, 200)); // a held poll answers at once while another command is pending
   }
-}
-
-// noHostCommand: true when no command pick accepts came in 2 s of polling as hostCommand does. One poll does not prove a
-// command absent either: one withheld for a round would pass it.
-export async function noHostCommand(poll: (query: string) => Promise<{commands: any[]}>, pick: (c: any) => unknown): Promise<boolean> {
-  return await hostCommand(poll, pick, 2_000) === undefined;
 }

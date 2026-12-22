@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Every check a change must pass, the same in CI (ci.yml jobs go-build, go-test and app) and locally
+# Every check a change must pass, the same in CI (ci.yml jobs go-build, go-test, ui-stability and app) and locally
 # (docs/designs/fleet-delivery-pipeline.md#checks-per-change). Run from anywhere:
-#   scripts/check.sh go    generated code unchanged, vet, binary builds, the smoke on the real coordinator, go test
-#                          (with the schema drift checks on the test PostgreSQL); go-build and go-test run the two halves
+#   scripts/check.sh go    generated code unchanged, vet, binary builds, the smoke and go test (with the schema drift
+#                          checks on the test PostgreSQL); go-build, smoke and go-test run the three parts
 #   scripts/check.sh app   pnpm install, typecheck and bundle, the app unit tests, the Python tests under tests/ui (Linux)
 #   scripts/check.sh       both
 # The smoke (tests/trial/run.ts) needs the PostgreSQL server programs; on Ubuntu they are found under /usr/lib/postgresql.
@@ -66,8 +66,8 @@ go_test_run() {
   for p in "${pids[@]}"; do wait "$p" || failed=1; done
   return "$failed"
 }
-# go_build_checks and go_test_checks share no state: CI runs them as separate jobs on their own runners (ci.yml go-build
-# and go-test), and scripts/check.sh go runs both.
+# go_build_checks, smoke_checks and go_test_checks share no state: CI runs them as separate jobs on their own runners
+# (ci.yml go-build, ui-stability and go-test), and scripts/check.sh go runs all three.
 go_build_checks() {
   # Generated code is committed (go/contract): regenerating must not change the tree (local edits may be in it).
   local tree; tree() { { git status --porcelain -- go contracts; git diff -- go contracts; } | git hash-object --stdin; }
@@ -76,7 +76,15 @@ go_build_checks() {
   [ "$(tree)" = "$before" ] || { echo "check: go generate changed the tree"; git status --porcelain -- go contracts; exit 1; }
   step bash -c 'cd go && go vet ./... && GOOS=windows GOARCH=amd64 go vet ./coordinator'
   step bash -c 'cd go && for c in coordinator executor gateway update watch; do CGO_ENABLED=0 go build -mod=readonly -o bin/fleet-$c ./$c || exit 1; done'
+}
+# The two checks that run the built programs with Chromium: the smoke (tests/README.md) and the app's live updates.
+smoke_checks() {
+  step bash -c 'cd go && for c in coordinator executor gateway; do CGO_ENABLED=0 go build -mod=readonly -o bin/fleet-$c ./$c || exit 1; done'
+  step pnpm install --frozen-lockfile
+  step pnpm exec playwright install chromium
+  step pnpm run app:bundle
   step node tests/trial/run.ts
+  step node tests/ui/app.check.ts --stability-only
 }
 go_test_checks() {
   local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall compile
@@ -107,10 +115,11 @@ app_checks() {
   fi
 }
 case ${1:-all} in
-  go) go_build_checks; go_test_checks ;;
+  go) go_build_checks; smoke_checks; go_test_checks ;;
   go-build) go_build_checks ;;
+  smoke) smoke_checks ;;
   go-test) go_test_checks ;;
   app) app_checks ;;
-  all) go_build_checks; go_test_checks; app_checks ;;
-  *) echo "usage: scripts/check.sh [go|go-build|go-test|app]" >&2; exit 64 ;;
+  all) go_build_checks; smoke_checks; go_test_checks; app_checks ;;
+  *) echo "usage: scripts/check.sh [go|go-build|smoke|go-test|app]" >&2; exit 64 ;;
 esac
