@@ -109,6 +109,5 @@ func replaceRejectedTaskResume(q *Request, e *agentExecution, c *agentCommand, c
 		return false, err
 	}
 	e.ResumeReplacedBy = next.ID
-	e.rest["nativeLaunchRejected"] = jsonBytes(true) // the caller writes e again
 	return true, nil
 }

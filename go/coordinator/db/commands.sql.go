@@ -393,7 +393,7 @@ const publishingRequestResult = `-- name: PublishingRequestResult :one
 SELECT (a.value->'result')::jsonb AS result FROM command c
 JOIN audit_log a ON a.project_id = c.project_id AND a.publishing_target = lower('publishing:' || (c.payload->'payload'->>'repo'))
  AND a.publishing_command_key = md5(c.id) AND a.field IN ($1::text, $1::text || '_superseded')
-WHERE c.project_id = $2::text AND c.kind = 'publishing' AND c.status = 'completed'
+WHERE c.project_id = $2::text AND c.kind = 'publishing'
  AND c.payload->'payload'->>'action' = $1::text AND c.payload->'payload'->>'requestId' = $3::text
  AND coalesce(c.payload->'payload'->>'sourceExecutionId', '') = $4::text
  AND coalesce(a.value->>'error', '') = '' AND a.value ? 'result'
@@ -407,8 +407,8 @@ type PublishingRequestResultParams struct {
 	SourceExecutionID string
 }
 
-// The result of a publishing request that completed before, read from its command and the host's record of it. A request
-// is the same only from the same run: agents use one id ('t-1-publish-1') again in a later run, for another change.
+// The result of a publishing request that completed before, read from its command and the host's record of it (the
+// command's own status can come later). A request is the same only from the same run: agents use one id ('t-1-publish-1') again in a later run, for another change.
 func (q *Queries) PublishingRequestResult(ctx context.Context, arg PublishingRequestResultParams) ([]byte, error) {
 	row := q.db.QueryRow(ctx, publishingRequestResult,
 		arg.Action,
