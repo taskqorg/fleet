@@ -77,15 +77,6 @@ func (f *hostFaultFixture) hostOf(run string) string {
 	return h
 }
 
-func (f *hostFaultFixture) state(run string) string {
-	f.t.Helper()
-	var s string
-	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT state::text FROM execution WHERE id=$1`, run).Scan(&s); err != nil {
-		f.t.Fatal(err)
-	}
-	return s
-}
-
 func (f *hostFaultFixture) startCommand(run string) string {
 	f.t.Helper()
 	var id string
@@ -133,13 +124,6 @@ func (f *hostFaultFixture) taskRun(request string) (task contract.TaskDetail, ru
 	return task, run
 }
 
-func (f *hostFaultFixture) task(id string) contract.TaskDetail {
-	f.t.Helper()
-	var d contract.TaskDetail
-	f.e.opInto(f.t, "task_get", doc{"taskId": id}, f.e.ownerHeaders(), &d)
-	return d
-}
-
 func TestHostFaultKindClassification(t *testing.T) {
 	for problem, want := range map[string]string{
 		"preparation failed: working directory unavailable": "preparation",
@@ -152,43 +136,4 @@ func TestHostFaultKindClassification(t *testing.T) {
 			t.Errorf("hostFaultKind(%q) = %q, want %q", problem, got, want)
 		}
 	}
-}
-
-// T-FLT-1003: a run lost on its host (unknown:abandoned) sends the next run of the same work to another host.
-func (f *hostFaultFixture) abandon(run string) {
-	f.t.Helper()
-	var sid string
-	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(session_id,'') FROM execution WHERE id=$1`, run).Scan(&sid); err != nil {
-		f.t.Fatal(err)
-	}
-	if err := f.e.app.store.Write(f.e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + sid}, func(q *Request) error {
-		_, err := executionAbandon(q, run, "reconciled (missing_from_host_active_executions): live host no longer reports execution active")
-		return err
-	}); err != nil {
-		f.t.Fatal(err)
-	}
-}
-
-func (f *hostFaultFixture) sessionOf(run string) string {
-	f.t.Helper()
-	var sid string
-	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT coalesce(session_id,'') FROM execution WHERE id=$1`, run).Scan(&sid); err != nil || sid == "" {
-		f.t.Fatalf("no session for %s: %v", run, err)
-	}
-	return sid
-}
-
-// latestRun: the newest agent run of a session.
-func (f *hostFaultFixture) latestRun(session string) string {
-	f.t.Helper()
-	var id string
-	if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `SELECT id FROM execution WHERE session_id=$1 AND kind='agent_run' ORDER BY seq DESC LIMIT 1`, session).Scan(&id); err != nil {
-		f.t.Fatal(err)
-	}
-	return id
-}
-
-func (f *hostFaultFixture) succeed(run string) {
-	f.t.Helper()
-	lifecycleSQL(f.t, f.e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now() WHERE id=$1`, run)
 }

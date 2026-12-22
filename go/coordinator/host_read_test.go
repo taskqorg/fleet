@@ -237,8 +237,9 @@ func TestHostReadUnavailableIsNotZero(t *testing.T) {
 	}
 }
 
-// Requirement: the owner and runs of project fleet may call it, nobody else, and every admitted call is audited.
-// Risk: another project's agent reads counts of Fleet's own host, or a read leaves no record.
+// Requirement: the owner and runs of project fleet may call it, nobody else. The runs' project is read from the
+// database: checkHostReadDBActivity covers that read and the audit row of an admitted call.
+// Risk: another project's agent reads counts of Fleet's own host.
 func TestHostReadAuthority(t *testing.T) {
 	owner := &Person{Email: testOwnerEmail, Owner: true}
 	member := &Person{Email: "member@trial.test", Roles: []string{"operator"}, Grants: []personGrant{{"project", "desiign"}}}
@@ -262,8 +263,6 @@ func TestHostReadAuthority(t *testing.T) {
 		}
 	}
 }
-
-func second(_ any, status int) int { return status }
 
 // Requirement: the activity sample counts the coordinator role's sessions and, per fixed matcher, the active queries
 // and the oldest one's age, without query text. Risk: a slow query cannot be proven or disproven without a monitor role.
@@ -311,5 +310,17 @@ func checkHostReadDBActivity(t *testing.T, e *testCoordEnv) {
 	var n int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target = 'coordinator:host-read' AND field = 'db-activity' AND actor = $1`, testOwnerEmail).Scan(&n); err != nil || n < 2 {
 		t.Fatalf("db-activity audit rows %d: %v", n, err)
+	}
+	// A run is admitted by its execution row's project: the read the pure TestHostReadAuthority cannot make.
+	run, other := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id) VALUES ($1,'agent_run','running','fleet'),($2,'agent_run','running',NULL)`, run, other)
+	for _, tc := range []struct {
+		name, execution string
+		want            int
+	}{{"a run of project fleet", run, 0}, {"a run of no project", other, 403}, {"an unknown execution", newID(), 403}} {
+		q := &Request{app: e.app, r: httptest.NewRequest("POST", "/api/ops/host_read", nil).WithContext(e.ctx), person: &Person{Email: testOwnerEmail, Owner: true}, agent: "execution:" + tc.execution}
+		if got := errStatus(hostReadAuthority(q)); got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }

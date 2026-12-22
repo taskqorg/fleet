@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -204,9 +206,11 @@ func TestPublishingResultsAndQuestionsListPlans(t *testing.T) {
 		if st.Error != nil {
 			t.Fatalf("%s\n%s", *st.Error, st.Sql)
 		}
-		for _, b := range []string{"Seq Scan on audit_log ", "Seq Scan on execution "} {
-			if strings.Contains(st.Plan, b) {
-				t.Errorf("plan reads %q:\n%s\n%s", b, st.Sql, st.Plan)
+		for _, scan := range unboundScans(st.Plan) {
+			// With sequential scans off, a Seq Scan means no index serves the read at all; a full index scan once
+			// per list is the small seed's cheapest plan, once per row is a read per question.
+			if (scan.table == "audit_log" || scan.table == "execution") && (scan.seq || scan.loops > 1) {
+				t.Errorf("plan reads %s whole (%d loops):\n%s\n%s", scan.table, scan.loops, st.Sql, st.Plan)
 			}
 		}
 		// question is the list itself: TaskQuestions reads it whole, and the acceptance and receipt reads take the
@@ -329,9 +333,16 @@ func checkQuestionsListReadsAtProductionShape(t *testing.T, e *testCoordEnv) {
 		if strings.Contains(st.Sql, "name: TaskAcceptanceContext ") && !strings.Contains(st.Plan, "Index Cond: (legacy_id = ANY ") {
 			t.Errorf("the acceptance read does not look artifacts up by the question's artifactIds:\n%s", st.Plan)
 		}
-		for _, bad := range []string{"Seq Scan on artifact", "artifact_state", "Index Cond: (task_id IS NULL)", "Seq Scan on task_wake", "Seq Scan on message", "Seq Scan on queued_message"} {
+		for _, bad := range []string{"artifact_state", "Index Cond: (task_id IS NULL)"} {
 			if strings.Contains(st.Plan, bad) {
 				t.Errorf("plan reads %q per question:\n%s", bad, st.Plan)
+			}
+		}
+		// A scan repeated per question must look rows up by a condition. With sequential scans off, a read the
+		// index cannot serve shows as a full index scan, not a Seq Scan (the P-4078 receipt read did).
+		for _, scan := range unboundScans(st.Plan) {
+			if scan.loops > 1 {
+				t.Errorf("plan reads %s whole per question:\n%s", scan.table, st.Plan)
 			}
 		}
 	}
@@ -360,6 +371,46 @@ func explainIndexed(t *testing.T, e *testCoordEnv, view string) contract.DbExpla
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+	return out
+}
+
+type unboundScan struct {
+	table string
+	seq   bool
+	loops int
+}
+
+var planScan = regexp.MustCompile(`(Seq Scan|Bitmap Index Scan|Bitmap Heap Scan|Index Only Scan|Index Scan)(?: Backward)?(?: using \S+)? on (\S+).*loops=(\d+)\)`)
+
+// unboundScans: the scans of an EXPLAIN ANALYZE plan that read their table without a condition the index serves:
+// a Seq Scan, or an index scan with no Index Cond (a full index scan; for a Bitmap Index Scan the name is the index's).
+// A Bitmap Heap Scan is bound by its Bitmap Index Scan children.
+func unboundScans(plan string) []unboundScan {
+	lines := strings.Split(plan, "\n")
+	var out []unboundScan
+	for i, line := range lines {
+		m := planScan.FindStringSubmatch(line)
+		if m == nil || m[1] == "Bitmap Heap Scan" {
+			continue
+		}
+		bound := false
+		if m[1] != "Seq Scan" {
+			indent := len(line) - len(strings.TrimLeft(line, " "))
+			for _, next := range lines[i+1:] {
+				if strings.HasPrefix(strings.TrimSpace(next), "->") || len(next)-len(strings.TrimLeft(next, " ")) <= indent {
+					break
+				}
+				if strings.Contains(next, "Index Cond:") {
+					bound = true
+					break
+				}
+			}
+		}
+		if !bound {
+			loops, _ := strconv.Atoi(m[3])
+			out = append(out, unboundScan{table: m[2], seq: m[1] == "Seq Scan", loops: loops})
+		}
 	}
 	return out
 }

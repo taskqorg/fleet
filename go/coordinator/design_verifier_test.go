@@ -9,8 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const verifierTestAlias = "invented-verifier-client-id"
-
 // A heartbeat is valid through exactly two minutes and a token expires at its exact expiry.
 func TestDesignVerifierReadinessBoundary(t *testing.T) {
 	now := time.Now().UnixMilli()

@@ -37,21 +37,3 @@ func checkOfflineReclaimableRunStates(t *testing.T, e *testCoordEnv) {
 		})
 	}
 }
-
-// offlineRun seeds a running run of a fleet task on host, with a started start command, its host unseen for seen.
-func offlineRun(t *testing.T, e *testCoordEnv, host, seen string) (task, sid, run, start string) {
-	t.Helper()
-	task, sid, run, start = newID(), newID(), newID(), newID()
-	lifecycleTask(t, e, task, sid, run, "running")
-	lifecycleSQL(t, e, "UPDATE task SET project_id='fleet' WHERE id=$1", task)
-	lifecycleSQL(t, e, "UPDATE session SET project_id='fleet' WHERE id=$1", sid)
-	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2,project_id='fleet' WHERE id=$1", run, host)
-	// A start whose profile holds no forge grant: a lost run of it cannot publish outside the Fleet App.
-	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,project_id,kind,status,handed_out,payload)
-		VALUES ($1,$2,$3,$4,'fleet','start','started',true,jsonb_build_object('payload',jsonb_build_object(
-			'projectId','fleet','agentConfig',jsonb_build_object('id','reader'),
-			'project','{"execution":{"forge":true,"profiles":["publisher"]}}'::jsonb)))`, start, run, sid, host)
-	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now()-$2::interval,'{"outbox":{"executions":[]}}')
-		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`, host, seen)
-	return
-}
