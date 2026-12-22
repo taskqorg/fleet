@@ -39,12 +39,12 @@ func TestRecoveryHeadSupersession(t *testing.T) {
 		{"checks not started", deliveryRecoveryObservation{head: newer}, recoveryHeadSuperseded},
 		{"merged", deliveryRecoveryObservation{head: newer, closed: true, merged: true}, recoveryHeadSuperseded},
 		{"own failed check", deliveryRecoveryObservation{head: newer, check: "go"}, recoveryHeadBlocked},
+		{"ready but behind its target", deliveryRecoveryObservation{head: newer, rebase: true}, recoveryHeadBlocked},
 		{"closed", deliveryRecoveryObservation{head: newer, closed: true}, recoveryHeadBlocked},
 		{"failed head is live", deliveryRecoveryObservation{head: older, check: "go"}, recoveryHeadStillOld},
 		{"nothing read", deliveryRecoveryObservation{}, recoveryHeadUnread},
 	} {
-		c.o.readAt = seen
-		if got := c.o.recoveryOutcome(older); got != c.want {
+		if got := c.o.recoveryOutcome(older, seen); got != c.want {
 			t.Errorf("%s: outcome %q, want %q", c.name, got, c.want)
 		}
 	}

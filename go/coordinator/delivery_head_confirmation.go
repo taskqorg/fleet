@@ -35,7 +35,7 @@ const (
 	recoveryHeadUnread     recoveryHeadOutcome = ""            // no usable answer
 	recoveryHeadDeferred   recoveryHeadOutcome = "deferred"    // the forge read can succeed on the next pass
 	recoveryHeadSuperseded recoveryHeadOutcome = "superseded"  // the change merged, or its head moved on without a failure
-	recoveryHeadBlocked    recoveryHeadOutcome = "blocked"     // the newer head has its own failure, conflict or closure
+	recoveryHeadBlocked    recoveryHeadOutcome = "blocked"     // the newer head has its own failure, needs a rebase or is closed
 	recoveryHeadStillOld   recoveryHeadOutcome = "still-older" // the failed head is the live head
 )
 
@@ -242,18 +242,19 @@ func confirmRecoveryHead(ctx context.Context, app *App, b recoveryHeadBinding) r
 	case isDeferredDeliveryReadError(err) || isTransientForgeReadError(err):
 		out.Outcome = recoveryHeadDeferred
 	case err == nil:
-		out.Outcome = observation.recoveryOutcome(b.Failed)
+		out.Outcome = observation.recoveryOutcome(b.Failed, out.Started)
 	}
 	return out
 }
 
-// recoveryOutcome classifies a live forge observation against an older failed head.
-func (o deliveryRecoveryObservation) recoveryOutcome(failed string) recoveryHeadOutcome {
+// recoveryOutcome classifies a live forge observation, begun at started, against an older failed head. Uncached reads
+// leave readAt empty, so the start of the read is its time.
+func (o deliveryRecoveryObservation) recoveryOutcome(failed string, started time.Time) recoveryHeadOutcome {
 	stage := contract.DeliveryStagePrOpen
 	if o.merged {
 		stage = contract.DeliveryStageMerged
 	}
-	switch live := (changeObservation{head: o.head, stage: stage, open: !o.closed, at: o.readAt}); {
+	switch live := (changeObservation{head: o.head, stage: stage, open: !o.closed, at: started}); {
 	case o.head == "":
 		return recoveryHeadUnread
 	case o.closed && !o.merged:

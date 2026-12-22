@@ -1071,10 +1071,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			}
 			if !found && q.reviewReplanWake != nil {
 				if _, ok := q.reviewReplanWake.Result.(recoveryHeadResult); ok {
-					if !lease.IsZero() {
-						return settleExpiredRecovery(q, now, lease, t, latest, "The competing delivery changed during head verification.")
-					}
-					return "delivery head unknown", time.Time{}, deliveredTaskDecision(q, t, e, "The competing delivery changed during head verification. Inspect its current status before continuing.")
+					// The newer observation changed during the read, for example to a failure of its own. The next wake
+					// decides from the current records.
+					return "delivery observation unconfirmed", now.Add(time.Minute), nil
 				}
 			}
 			if found {
@@ -1121,7 +1120,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 				case !lease.IsZero():
 					return settleExpiredRecovery(q, now, lease, t, latest, "Current delivery head could not be confirmed.")
 				case same && outcome == recoveryHeadBlocked:
-					return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e, "The newer head of the linked change is closed, conflicts with its target or failed its checks. Inspect the current linked change before continuing.")
+					return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e, "The newer head of the linked change is closed, needs a rebase or failed its checks. Inspect the current linked change before continuing.")
 				default:
 					return "delivery head unknown", time.Time{}, deliveredTaskDecision(q, t, e, "The current delivery head could not be confirmed. Inspect the current linked change before continuing.")
 				}
