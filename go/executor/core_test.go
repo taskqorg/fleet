@@ -160,7 +160,7 @@ func TestOneStatusTable(t *testing.T) {
 
 // A host's existing journal must open under the new release, also when several processes open it at once, and keep its
 // queued rows. A queued row's ID is never used again, so a late answer cannot remove or fail a newer receipt.
-func TestJournalUpgrade(t *testing.T) {
+func journalUpgradeKeepsRows(t *testing.T) {
 	sections, err := journalSections()
 	noErr(t, err)
 	path := filepath.Join(t.TempDir(), "journal.sqlite")

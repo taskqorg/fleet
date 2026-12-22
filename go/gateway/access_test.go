@@ -15,9 +15,8 @@ import (
 	"fleet/contract"
 )
 
-// Requirement: a read grant runs one read statement; anything else is refused before it reaches the server (whose
-// grants refuse it again).
-func TestAccessSQLText(t *testing.T) {
+// A read grant runs one read statement; anything else is refused before it reaches the server.
+func readStatements(t *testing.T) {
 	read := contract.GatewayAccessLevelRead
 	for _, c := range []struct {
 		in, want string
@@ -68,9 +67,9 @@ func (p *readOnlyProbe) QueryContext(context.Context, string, []driver.NamedValu
 	return p, nil
 }
 
-// Requirement: a write hidden in a WITH passes the text check, so sql_query runs every statement in a read-only
+// A write hidden in a WITH passes the text check, so sql_query runs every statement in a read-only
 // transaction that never commits, on a write grant too; sql_execute needs a write grant and the caller's person.
-func TestAccessGrantBoundary(t *testing.T) {
+func readOnlyTransaction(t *testing.T) {
 	for _, level := range []contract.GatewayAccessLevel{contract.GatewayAccessLevelRead, contract.GatewayAccessLevelWrite} {
 		probe, transport := &readOnlyProbe{}, contract.GatewayTransportPostgres
 		a := &contract.GatewayAccess{Level: level}
@@ -96,8 +95,8 @@ func TestAccessGrantBoundary(t *testing.T) {
 	}
 }
 
-// Requirement: the write guard reads literals, quoted identifiers, dollar quotes and comments as the database does.
-func TestWriteStatementGuard(t *testing.T) {
+// The write guard reads literals, quoted identifiers, dollar quotes and comments as the database does.
+func writeStatements(t *testing.T) {
 	ok := []string{
 		"insert into t(a) values ('x')", "UPDATE t SET a = 1 WHERE b = 'select into'", "with x as (delete from t returning *) select * from x",
 		"DELETE FROM t WHERE a = $$set_config($$", "select e'it\\'s into' as v", "INSERT INTO t SELECT * FROM u", "select 1 -- set role\n",
@@ -121,7 +120,7 @@ func TestWriteStatementGuard(t *testing.T) {
 	}
 }
 
-func TestWriteCommitError(t *testing.T) {
+func commitOutcome(t *testing.T) {
 	if err := writeCommitError(io.ErrUnexpectedEOF); !errors.Is(err, errWriteCommitUnknown) {
 		t.Fatalf("lost acknowledgement must be unknown: %v", err)
 	}

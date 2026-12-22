@@ -8,7 +8,8 @@ import (
 	"fleet/contract"
 )
 
-func TestProjectHTTPSiteOnlyAdmissionAndDiscovery(t *testing.T) {
+// An ordinary run neither uses nor sees a connection reserved for the coordinator.
+func coordinatorOnlyConnection(t *testing.T) {
 	const site, plain, dual = "invented-site-only", "invented-plain-http", "invented-both-http"
 	const requestTool = "http_request"
 	siteTool := contract.ProjectHTTPSiteTool

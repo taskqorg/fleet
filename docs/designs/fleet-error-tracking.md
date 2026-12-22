@@ -101,7 +101,7 @@ Bugsink alerts (new issue, regression, unmute; [alerts](https://www.bugsink.com/
 
 ## Verification
 
-`go test ./gateway -run TestBugsinkCatalogue` checks each catalogue tool's path, bearer and ids against a fake Bugsink. That events arrive, the tunnel, the alert webhook, source maps and browser errors are checked live on the deployed site.
+`go test ./gateway -run TestAccess` checks against a fake Bugsink that a run reads only the Bugsink project of its Fleet project. That events arrive, the tunnel, the alert webhook, source maps and browser errors are checked live on the deployed site.
 
 ## Not built
 

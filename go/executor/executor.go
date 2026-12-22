@@ -651,7 +651,7 @@ func (e *executor) pollWait(ctx context.Context, wait time.Duration) (*pollReply
 
 func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush bool) (*pollReply, *updateSignal, error) {
 	// Host facts come from the snapshot (host_snapshot.go): this function and what it calls never touch a file or
-	// start a process (TestPollPathReachesNoFileAccess). A field without a recent answer is omitted (unknown).
+	// start a process (TestHostKeepsAnswering). A field without a recent answer is omitted (unknown).
 	s := &e.snapshot
 	v := version
 	_, offset := time.Now().Zone() // seconds east of UTC: the coordinator's daily update window is in local time

@@ -62,8 +62,7 @@ func TestCILogsPartialTraceAndRedaction(t *testing.T) {
 	})
 }
 
-// requirement: T-FLT-140 never follows a cross-origin or second redirect and suppresses provider errors.
-// risk: a trace redirect reaches an unauthorized origin or leaks provider credentials through an error.
+// Own test O1: the provider token never follows a redirect to a foreign host and never shows in an error.
 func TestCILogsUnsafeDownloads(t *testing.T) {
 	for _, location := range []string{
 		"https://127.0.0.1/log", "https://productionresultssa0.blob.core.windows.net.evil.test/log",

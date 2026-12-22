@@ -673,11 +673,8 @@ func probeLocalBrowser(ctx context.Context, runtime localBrowserRuntime) error {
 	if err := browserProbeCommand(ctx, cmd, false); err != nil {
 		return err
 	}
-	return ownedLaunchProbe(ctx, runtime.executable, home)
+	return probeOwnedBrowserLaunch(ctx, runtime.executable, home)
 }
-
-// ownedLaunchProbe is a variable so fixtures with a fake browser executable can stand in for the real launch.
-var ownedLaunchProbe = probeOwnedBrowserLaunch
 
 // chromiumOwnedFlags must stay the prefix of the adapter's launch arguments.
 var chromiumOwnedFlags = []string{"--headless", "--password-store=basic", "--use-mock-keychain", "--no-first-run", "--no-default-browser-check"}

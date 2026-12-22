@@ -13,7 +13,7 @@ import (
 // The host snapshot (fleet-system-management.md#hosts): everything the host report reads from files, processes or
 // other services is probed here, on one background refresher, each probe under its own bound. The poll and the
 // heartbeat only serialize the latest snapshot; a field no probe answered within snapshotStale is sent as unknown
-// (omitted). TestPollPathReachesNoFileAccess holds the poll to that statically.
+// (omitted). TestHostKeepsAnswering holds the poll to that statically.
 
 const (
 	snapshotEvery = 5 * time.Second

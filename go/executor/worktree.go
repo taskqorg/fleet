@@ -957,13 +957,6 @@ func keepReasons(project contract.ProjectContext) map[string]bool {
 	return keep
 }
 
-// teardown: teardown script, then remove the worktree unless a cleanup.keepWhen reason holds (uncommitted changes,
-// commits on no remote branch, a failed teardown script). The branch goes with -d (merged only), or -D
-// when the work was delivered (deleteBranch: the task was accepted).
-func teardown(dir, session, top string, project contract.ProjectContext, deleteBranch, detached bool) contract.Teardown {
-	return teardownWith(dir, session, top, project, teardownOptions{deleteBranch: deleteBranch, detached: detached})
-}
-
 // teardownOptions carries retention evidence for settled worktrees. Other callers preserve dirty worktrees.
 type teardownOptions struct {
 	deleteBranch, detached, preserveSource bool
@@ -973,6 +966,9 @@ type teardownOptions struct {
 	refSession                             string
 }
 
+// teardownWith: teardown script, then remove the worktree unless a cleanup.keepWhen reason holds (uncommitted changes,
+// commits on no remote branch, a failed teardown script). The branch goes with -d (merged only), or -D
+// when the work was delivered (deleteBranch: the task was accepted).
 func teardownWith(dir, session, top string, project contract.ProjectContext, opt teardownOptions) contract.Teardown {
 	out, _ := teardownWithOutcome(dir, session, top, project, opt)
 	return out

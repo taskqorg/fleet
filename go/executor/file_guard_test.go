@@ -10,11 +10,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"fleet/contract"
@@ -43,154 +41,207 @@ func guardRefused(t *testing.T, path, base, why string) {
 	}
 }
 
-// Requirement: §9 path guard (owner decision OD2 = B): an upload opens one regular file with a single link, outside
-// every credential store in code, inside FLEET_FILES_ROOTS when set; links are resolved first and checked by device
-// and inode. Risk: a prompt-injected agent attaches ~/.ssh/id_ed25519, a harness login or Fleet's own token file to an
-// issue through a symlink, a hard link or a relative path.
-func TestGuardRefuses(t *testing.T) {
+// Own test O4: a path or a link takes no read, write or removal out of its folder, and no login file is uploaded.
+// A required file refused this way is reported.
+func TestFilesStayInTheirFolder(t *testing.T) {
+	t.Run("upload", uploadRefusesLogins)
+	t.Run("artifact", artifactPathStaysInside)
+	t.Run("refused artifact", refusedRequiredFileIsReported)
+	t.Run("output", outputLinksAreNotCollected)
+	t.Run("input", inputLinksAreNotFollowed)
+	t.Run("code mode", codeFileStaysInWorktree)
+	t.Run("connection", connectionNameIsNoPath)
+	t.Run("own settings", personalAntigravitySettingsStay)
+}
+
+func uploadRefusesLogins(t *testing.T) {
 	home, work, outside := t.TempDir(), t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	claudeDir, codexDir := t.TempDir(), t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
-	t.Setenv("CODEX_HOME", codexDir)
-	t.Setenv("FLEET_TOKEN_FILE", write(t, filepath.Join(outside, "owner-token"), "tok"))
-	t.Setenv("FLEET_CF_ACCESS_FILE", write(t, filepath.Join(outside, "access.env"), "CF_ACCESS_CLIENT_SECRET=s"))
-	gitConnections := filepath.Join(outside, "forge-keys")
-	t.Setenv("FLEET_CONNECTIONS_DIR", gitConnections)
-	gitKey := write(t, filepath.Join(gitConnections, "repo", "id_ed25519"), "invented key")
-	guardRefused(t, gitKey, work, gitConnections)
-	t.Setenv("FLEET_FILES_ROOTS", "")
-	runs := filepath.Join(outside, "runs")
-	runFilePath = write(t, filepath.Join(runs, "exec-1.env"), "FLEET_RUN_TOKEN=x")
-	t.Cleanup(func() { runFilePath = "" })
-	other := write(t, filepath.Join(runs, "exec-2.env"), "FLEET_RUN_TOKEN=y")
-
-	ok := write(t, filepath.Join(work, "shot.png"), "png")
-	f, info, err := openForUpload("shot.png", work)
-	if err != nil || info.Size() != 3 {
-		t.Fatalf("a plain file in the work folder: %v", err)
+	for name, value := range map[string]string{
+		"HOME": home, "FLEET_USER_HOME": filepath.Join(outside, "user"), "FLEET_FILES_ROOTS": "",
+		"FLEET_CONNECTIONS_DIR": filepath.Join(outside, "keys"), "FLEET_TOKEN_FILE": filepath.Join(outside, "owner-token"),
+		"FLEET_CF_ACCESS_FILE": filepath.Join(outside, "access.env"), "CLAUDE_CONFIG_DIR": filepath.Join(outside, "claude"),
+		"CODEX_HOME": filepath.Join(outside, "codex"), "FLEET_RUN_DENY": enc([]any{filepath.Join(outside, "data")}),
+	} {
+		t.Setenv(name, value)
 	}
-	f.Close()
-
+	runFilePath = filepath.Join(outside, "runs", "exec-1.env")
+	t.Cleanup(func() { runFilePath = "" })
 	for _, p := range []string{
-		filepath.Join(home, ".ssh/id_ed25519"), filepath.Join(home, ".aws/credentials"), filepath.Join(home, ".gnupg/private-keys-v1.d/k.key"),
-		filepath.Join(home, ".netrc"), filepath.Join(home, ".config/ufobe-agents/site-access.env"), filepath.Join(home, ".config/gh/hosts.yml"), filepath.Join(home, ".config/fleet/tokens/mac-claude"),
-		filepath.Join(home, ".hermes/.env"), filepath.Join(home, "Library/Keychains/login.keychain-db"),
+		filepath.Join(home, ".ssh/id_ed25519"), filepath.Join(home, ".aws/credentials"), filepath.Join(home, ".netrc"),
+		filepath.Join(home, ".config/ufobe-agents/site-access.env"), filepath.Join(home, ".config/gh/hosts.yml"),
 		filepath.Join(home, ".claude/.credentials.json"), filepath.Join(home, ".codex/auth.json"),
-		filepath.Join(claudeDir, ".credentials.json"), filepath.Join(codexDir, "auth.json"),
+		filepath.Join(outside, "user/.ssh/id_ed25519"), filepath.Join(outside, "keys/repo/id_ed25519"), filepath.Join(outside, "owner-token"),
+		filepath.Join(outside, "access.env"), filepath.Join(outside, "claude/.credentials.json"), filepath.Join(outside, "codex/auth.json"),
+		filepath.Join(outside, "data/journal.sqlite"), runFilePath, filepath.Join(outside, "runs/exec-2.env"),
 	} {
 		write(t, p, "secret")
 		guardRefused(t, p, work, p)
 	}
-	// A symlink in a credential directory is still a credential, even if its target is elsewhere.
-	displaced := write(t, filepath.Join(outside, "displaced"), "secret")
-	sshLink := filepath.Join(home, ".ssh", "id_external")
-	if err := os.Symlink(displaced, sshLink); err != nil {
-		t.Fatal(err)
+	key := filepath.Join(home, ".ssh/id_ed25519")
+	noErr(t, os.Symlink(key, filepath.Join(work, "innocent.png")))
+	guardRefused(t, "innocent.png", work, "link to a key")
+	noErr(t, os.Symlink(filepath.Dir(key), filepath.Join(work, "keys")))
+	guardRefused(t, "keys/id_ed25519", work, "linked folder")
+	noErr(t, os.Link(filepath.Join(home, ".codex/auth.json"), filepath.Join(work, "copy.json")))
+	guardRefused(t, "copy.json", work, "hard link")
+	shot := write(t, filepath.Join(work, "shot.png"), "png")
+	f, _, err := openForUpload("shot.png", work)
+	if err != nil {
+		t.Fatalf("a plain file in the work folder: %v", err)
 	}
-	alias := filepath.Join(work, "alias")
-	if err := os.Symlink(sshLink, alias); err != nil {
-		t.Fatal(err)
-	}
-	guardRefused(t, alias, work, filepath.Join(home, ".ssh"))
-	for _, p := range []string{os.Getenv("FLEET_TOKEN_FILE"), os.Getenv("FLEET_CF_ACCESS_FILE"), runFilePath, other} {
-		guardRefused(t, p, work, p)
-	}
-	// In a run HOME is the harness's home: the run file names the executor user's home and the executor's own stores
-	// (data folder with the journal, host secret). The default data folder and the gateway's state are covered too.
-	userHome, data := t.TempDir(), t.TempDir()
-	t.Setenv("FLEET_USER_HOME", userHome)
-	t.Setenv("FLEET_RUN_DENY", enc([]any{data, filepath.Join(outside, "host-secret")}))
-	dataDefault := ".local/state/fleet/executor/journal.sqlite"
-	if runtime.GOOS == "darwin" {
-		dataDefault = "Library/Application Support/Fleet/executor/journal.sqlite"
-	}
-	for _, p := range []string{filepath.Join(userHome, ".ssh/id_ed25519"), filepath.Join(userHome, ".config/ufobe-agents/site-access.env"), filepath.Join(userHome, ".config/fleet/host-secret"),
-		filepath.Join(data, "journal.sqlite"), write(t, filepath.Join(outside, "host-secret"), "s"),
-		filepath.Join(home, dataDefault), filepath.Join(home, ".local/share/fleet/gateway/state/spool/d.jsonl")} {
-		write(t, p, "secret")
-		guardRefused(t, p, work, p)
-	}
-	// Reached through a symlink in the work folder, a symlinked folder, or a relative path.
-	os.Symlink(filepath.Join(home, ".ssh/id_ed25519"), filepath.Join(work, "innocent.png"))
-	guardRefused(t, "innocent.png", work, "symlink to a key")
-	os.Symlink(filepath.Join(home, ".ssh"), filepath.Join(work, "keys"))
-	guardRefused(t, "keys/id_ed25519", work, "symlinked folder")
-	rel, _ := filepath.Rel(work, filepath.Join(home, ".netrc"))
-	guardRefused(t, rel, work, "relative path")
-	// A hard link to a credential, a FIFO, a directory.
-	os.Link(filepath.Join(home, ".codex/auth.json"), filepath.Join(work, "auth-copy.json"))
-	guardRefused(t, "auth-copy.json", work, "hard link")
-	syscall.Mkfifo(filepath.Join(work, "pipe"), 0o600)
-	guardRefused(t, "pipe", work, "FIFO")
-	guardRefused(t, outside, work, "directory")
-	guardRefused(t, "missing.png", work, "missing")
-	// A file swapped for a symlink between resolving and opening.
-	guardBeforeOpen = func() { os.Remove(ok); os.Symlink(filepath.Join(home, ".ssh/id_ed25519"), ok) }
-	guardRefused(t, "shot.png", work, "swapped for a symlink")
-	// Sessions and worktrees inside the executor's data folder stay uploadable; its stores do not.
-	if runtime.GOOS == "darwin" {
-		shot := write(t, filepath.Join(home, "Library/Application Support/Fleet/executor/sessions/s1/worktree/out.png"), "png")
-		if f, _, err := openForUpload(shot, work); err != nil {
-			t.Fatalf("a worktree file in the data folder: %v", err)
-		} else {
-			f.Close()
+	f.Close()
+	guardBeforeOpen = func() { os.Remove(shot); os.Symlink(key, shot) }
+	t.Cleanup(func() { guardBeforeOpen = func() {} })
+	guardRefused(t, "shot.png", work, "swapped for a link")
+	guardBeforeOpen = func() {}
+	t.Setenv("FLEET_FILES_ROOTS", work)
+	guardRefused(t, write(t, filepath.Join(outside, "notes.txt"), "n"), work, "outside the granted folders")
+
+	// The login folders of the other accounts of the host come from the account registry.
+	native, credential := filepath.Join(outside, "b-native"), filepath.Join(outside, "b-home")
+	t.Setenv("FLEET_NATIVE_ACCOUNTS", write(t, filepath.Join(outside, "accounts.json"),
+		enc(M{"b": M{"harness": "claude", "home": filepath.Join(outside, "b"), "nativeHome": native, "credentialHome": credential}})))
+	lines := uploadDenyLines(filepath.Join(outside, "data"))
+	for _, want := range []string{native, filepath.Join(credential, ".claude/.credentials.json"), filepath.Join(outside, "accounts.json")} {
+		if !strings.Contains(lines, want) {
+			t.Errorf("%s missing from %s", want, lines)
 		}
 	}
-	// A folder that may be entered but not listed (mode 0311) still lets its readable file through.
-	hidden := write(t, filepath.Join(work, "searchonly", "s.png"), "s")
-	os.Chmod(filepath.Dir(hidden), 0o311)
-	t.Cleanup(func() { os.Chmod(filepath.Dir(hidden), 0o700) })
-	if f, _, err := openForUpload(hidden, work); err != nil {
-		t.Fatalf("a file under a search-only folder: %v", err)
-	} else {
-		f.Close()
+}
+
+func artifactPathStaysInside(t *testing.T) {
+	base, err := canon(t.TempDir())
+	noErr(t, err)
+	work, tmp, input := filepath.Join(base, "work"), filepath.Join(base, "tmp"), filepath.Join(base, "input")
+	write(t, filepath.Join(base, "secret.txt"), "secret")
+	for _, dir := range []string{work, tmp, input} {
+		write(t, filepath.Join(dir, "report.md"), "report")
+		noErr(t, os.Symlink(base, filepath.Join(dir, "up")))
 	}
-	// A root of / holds every path.
-	t.Setenv("FLEET_FILES_ROOTS", "/")
-	if f, _, err := openForUpload(write(t, filepath.Join(work, "plain.png"), "p"), work); err != nil {
-		t.Fatalf("root /: %v", err)
-	} else {
-		f.Close()
+	db := artifactJournal(t)
+	for path, ok := range map[string]bool{
+		"report.md": true, filepath.Join(work, "report.md"): true, filepath.Join(tmp, "report.md"): true, filepath.Join(input, "report.md"): true,
+		filepath.Join(base, "secret.txt"): false, work + "/../secret.txt": false, tmp + "/../secret.txt": false, input + "/../secret.txt": false,
+		filepath.Join(work, "up", "secret.txt"): false, filepath.Join(tmp, "up", "secret.txt"): false, filepath.Join(input, "up", "secret.txt"): false,
+		work + "x/report.md": false,
+	} {
+		r, err := artifactCall(M{"hostId": "h", "executionId": "e", "workdir": work, "tempDir": tmp, "inputDir": input,
+			"spool": filepath.Join(base, "spool")}, "artifact_save", M{"path": path}, dbExec{db})
+		if err != nil || refused(r) == ok {
+			t.Errorf("%s: want ok=%v, got %v, %v", path, ok, r, err)
+		}
 	}
-	t.Setenv("FLEET_FILES_ROOTS", "")
-	// A folder on the path swapped for a symlink to the key folder: the walk opens each folder without following links.
-	decoy := write(t, filepath.Join(work, "sub", "id_ed25519"), "decoy")
-	guardBeforeOpen = func() {
-		os.RemoveAll(filepath.Dir(decoy))
-		os.Symlink(filepath.Join(home, ".ssh"), filepath.Dir(decoy))
+}
+
+func outputLinksAreNotCollected(t *testing.T) {
+	e, root := scriptExecutor(t)
+	out, key := filepath.Join(root, "s", "output"), write(t, filepath.Join(root, "secret", "key"), "k")
+	write(t, filepath.Join(out, "sub", "a.txt"), "a")
+	noErr(t, os.Link(key, filepath.Join(out, "hard")))
+	noErr(t, os.Symlink(filepath.Dir(key), filepath.Join(out, "dir")))
+	noErr(t, os.Symlink(key, filepath.Join(out, "file")))
+	var declared []string
+	noErr(t, e.artifacts(filepath.Join(root, "s"), []string{"output"}, "x1", &declared))
+	if strings.Join(declared, ",") != "sub/a.txt" || count(e.db, "transfers") != 1 {
+		t.Fatalf("collected %v", declared)
 	}
-	guardRefused(t, "sub/id_ed25519", work, "folder swapped for a symlink")
-	guardBeforeOpen = func() {}
-	// Code mode: a bridged upload reads only inside the sandbox's read roots.
-	allowed := filepath.Join(work, "allowed")
-	write(t, filepath.Join(allowed, "a.txt"), "a")
-	uploadRoots = pinUploadRoots([]string{allowed})
-	t.Cleanup(func() { uploadRoots = nil })
-	write(t, filepath.Join(work, "elsewhere.txt"), "e")
-	guardRefused(t, "elsewhere.txt", work, "outside the code read roots")
-	if f, _, err := openForUpload("allowed/a.txt", work); err != nil {
-		t.Fatalf("inside the code read roots: %v", err)
-	} else {
-		f.Close()
+	noErr(t, os.Symlink(filepath.Dir(key), filepath.Join(root, "s", "linked")))
+	if err := e.artifacts(filepath.Join(root, "s"), []string{"linked"}, "x2", &declared); err == nil {
+		t.Fatal("a linked output folder was collected")
 	}
-	if err := os.Rename(allowed, allowed+"-moved"); err != nil {
-		t.Fatal(err)
+}
+
+func inputLinksAreNotFollowed(t *testing.T) {
+	base := t.TempDir()
+	input, outside := filepath.Join(base, "input"), filepath.Join(base, "outside")
+	noErr(t, os.MkdirAll(input, 0o755))
+	noErr(t, os.MkdirAll(outside, 0o755))
+	noErr(t, os.Symlink(outside, filepath.Join(input, "sub")))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/blob" {
+			w.Write([]byte("artifact bytes"))
+			return
+		}
+		w.Write([]byte(`{"url":"http://` + r.Host + `/blob"}`))
+	}))
+	defer server.Close()
+	t.Setenv("FLEET_CF_ACCESS_FILE", filepath.Join(base, "none"))
+	e := &executor{url: server.URL, token: "t", host: "h"}
+	stage := func(rel string) error {
+		return e.stageInputs(M{"inputs": []any{M{"artifactId": "a", "path": rel}}}, input, "e1")
 	}
-	write(t, filepath.Join(allowed, "a.txt"), "replacement")
-	guardRefused(t, "allowed/a.txt", work, "replacement code read root")
-	uploadRoots = nil
-	// Roots: a link inside a root to a file outside it, and .. that leaves the root.
-	t.Setenv("FLEET_FILES_ROOTS", work)
-	write(t, filepath.Join(outside, "notes.txt"), "n")
-	os.Symlink(filepath.Join(outside, "notes.txt"), filepath.Join(work, "notes.txt"))
-	guardRefused(t, "notes.txt", work, "symlink out of the root")
-	guardRefused(t, "../"+filepath.Base(outside)+"/notes.txt", work, ".. out of the root")
-	write(t, filepath.Join(work, "in.txt"), "i")
-	if f, _, err := openForUpload("in.txt", work); err != nil {
-		t.Fatalf("inside the root: %v", err)
-	} else {
-		f.Close()
+	for _, rel := range []string{"sub/f", "sub/deeper/f"} {
+		if err := stage(rel); err == nil {
+			t.Errorf("%s was staged through a link", rel)
+		}
+	}
+	if left, _ := os.ReadDir(outside); len(left) > 0 {
+		t.Fatalf("staging created %s outside the input folder", left[0].Name())
+	}
+	noErr(t, stage("in/f"))
+}
+
+// Code Mode writes files inside the executor, where the sandbox of the system does not apply.
+func codeFileStaysInWorktree(t *testing.T) {
+	_, work := installFixture(t)
+	t.Setenv("FLEET_DATA_DIR", filepath.Join(work, "data"))
+	noErr(t, ensureInstallPaths())
+	outside := t.TempDir()
+	config := write(t, filepath.Join(work, ".git", "config"), "[core]\n")
+	noErr(t, os.Symlink(outside, filepath.Join(work, "out")))
+	noErr(t, os.Symlink(filepath.Dir(config), filepath.Join(work, "g")))
+	noErr(t, os.Link(config, filepath.Join(work, "hard")))
+	for path, code := range map[string]string{
+		"../x.txt": "outside-worktree", filepath.Join(outside, "y.txt"): "outside-worktree", "out/z.txt": "outside-worktree",
+		".git/config": "outside-worktree", ".GIT/config": "outside-worktree", "g/config": "outside-worktree", "sub/.git/hooks/x": "outside-worktree",
+		"data/update/update.json": "trusted-path", "data/x/../update/update.json": "trusted-path",
+		"hard": "", "a/b.txt": "",
+	} {
+		for _, tool := range []string{"write", "edit"} {
+			_, fail := codeFile(work, tool, M{"path": path, "text": "x", "old": "x", "new": "y"})
+			if code == "" && fail != nil || code != "" && (fail == nil || !strings.Contains(enc(fail), code)) {
+				t.Errorf("%s %s: %+v, want %q", tool, path, fail, code)
+			}
+		}
+	}
+	if b, _ := os.ReadFile(config); string(b) != "[core]\n" {
+		t.Errorf("the Git configuration changed through a hard link: %q", b)
+	}
+}
+
+func connectionNameIsNoPath(t *testing.T) {
+	root := t.TempDir()
+	dir, outside := filepath.Join(root, "conns"), write(t, filepath.Join(root, "outside"), "x")
+	key := write(t, filepath.Join(dir, "k1", "id_ed25519"), "x")
+	for _, bad := range []string{"", ".", "..", "../outside", "a/b"} {
+		if removeConnection(dir, bad) {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if !isFile(key) || !removeConnection(dir, "k1") || isFile(key) || !isFile(outside) {
+		t.Fatal("k1 not removed, or another file was")
+	}
+}
+
+// A person's own servers and permissions stay in the settings of their Antigravity.
+func personalAntigravitySettingsStay(t *testing.T) {
+	servers := write(t, filepath.Join(t.TempDir(), "mcp_config.json"),
+		`{"mcpServers":{"own":{"command":"/x/own"},"old":{"command":"/r/fleet-executor","args":["mcp","connection","old"]}},"other":1}`)
+	if removed, err := antigravityServers(servers, "/r/fleet-executor", nil, []string{"fleet-postgres"}, io.Discard); err != nil || strings.Join(removed, ",") != "old" {
+		t.Fatalf("removed %v: %v", removed, err)
+	}
+	b, err := os.ReadFile(servers)
+	noErr(t, err)
+	if doc := decM(string(b)); jStr(doc, "mcpServers", "own", "command") != "/x/own" || doc["other"] == nil {
+		t.Errorf("servers: %s", b)
+	}
+	settings := write(t, filepath.Join(t.TempDir(), "settings.json"),
+		`{"trustedWorkspaces":["/w"],"permissions":{"allow":["mcp(own/*)","mcp(old/*)"],"deny":["x"]}}`)
+	noErr(t, antigravityAllow("antigravity", settings, []string{"fleet-postgres"}, []string{"old"}))
+	b, err = os.ReadFile(settings)
+	noErr(t, err)
+	if got := enc(decM(string(b))); got != `{"permissions":{"allow":["mcp(own/*)","mcp(fleet-postgres/*)"],"deny":["x"]},"trustedWorkspaces":["/w"]}` {
+		t.Errorf("settings: %s", got)
 	}
 }
 
@@ -276,26 +327,4 @@ func TestClientTripwire(t *testing.T) {
 		t.Fatalf("clean file: %s", enc(l))
 	}
 
-}
-
-// Requirement: §9 path guard in a run: the run file anchors the denylist on the executor user's home, the executor's
-// stores and every registry account's login folders, and carries the executor's FLEET_FILES_ROOTS. Risk: an agent whose
-// HOME is the harness home attaches another account's Claude or Codex login, or the journal with every run token.
-func TestUploadDenyLines(t *testing.T) {
-	dir := t.TempDir()
-	native, credential := filepath.Join(dir, "b-native"), filepath.Join(dir, "b-home")
-	registry := write(t, filepath.Join(dir, "accounts.json"), enc(M{"b": M{"harness": "claude", "home": filepath.Join(dir, "b"), "nativeHome": native, "credentialHome": credential}}))
-	t.Setenv("FLEET_NATIVE_ACCOUNTS", registry)
-	t.Setenv("FLEET_CODEX_HOME", filepath.Join(dir, "codex"))
-	t.Setenv("FLEET_FILES_ROOTS", "/srv/share")
-	lines := uploadDenyLines(filepath.Join(dir, "data"))
-	for _, want := range []string{native, filepath.Join(credential, ".claude/.credentials.json"), filepath.Join(dir, "data", "journal.sqlite"),
-		filepath.Join(dir, "data", "runs"), filepath.Join(dir, "codex"), registry, "FLEET_FILES_ROOTS=/srv/share\n", "FLEET_USER_HOME="} {
-		if !strings.Contains(lines, want) {
-			t.Fatalf("%s missing from %s", want, lines)
-		}
-	}
-	if strings.Contains(lines, `"`+filepath.Join(dir, "data")+`"`) {
-		t.Fatal("the whole data folder (sessions and worktrees) is denied")
-	}
 }

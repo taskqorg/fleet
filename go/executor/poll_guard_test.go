@@ -35,7 +35,7 @@ var pollForbiddenPackages = map[string]bool{"os": true, "os/exec": true, "os/use
 // pollAllowed: functions of those packages that touch no file: signalling a process the executor already holds.
 var pollAllowed = map[string]bool{"(*os.Process).Signal": true, "(*os.Process).Kill": true, "syscall.Kill": true}
 
-// TestPollPathReachesNoFileAccess walks the static calls (SSA, golang.org/x/tools/go/ssa) from
+// pollReachesNoFileAccess walks the static calls (SSA, golang.org/x/tools/go/ssa) from
 // the poll and heartbeat entry functions and fails on any path to a forbidden call. Work handed to another goroutine
 // (a go statement, or a function value such as errtrack.Go's or a bounded probe's) is off the poll and not followed;
 // interface method calls are not followed either (static analysis). Only Fleet's own packages are built from source:
@@ -44,10 +44,7 @@ var pollAllowed = map[string]bool{"(*os.Process).Signal": true, "(*os.Process).K
 // read zoneinfo) are forbidden rather than the few file calls inside them. File access hidden deeper in another
 // library is not seen. Building the standard library and the
 // generated SQLite translation from source cost this rule ten seconds of every run.
-func TestPollPathReachesNoFileAccess(t *testing.T) {
-	if testing.Short() {
-		t.Skip("loads and builds SSA for the executor package")
-	}
+func pollReachesNoFileAccess(t *testing.T) {
 	prog, pkg := loadFleetSSA(t, "fleet/executor")
 	method := func(name string) *ssa.Function {
 		typ := pkg.Members["executor"].(*ssa.Type).Type()

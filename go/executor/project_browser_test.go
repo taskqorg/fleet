@@ -1,108 +1,359 @@
 package main
 
-// Requirement: browser access is project-granted through normal MCP, never arbitrary origins.
-// Risk: a missing binding or cross-origin navigation launches an unscoped host browser.
 import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"fleet/contract"
 )
 
-func TestProjectBrowserScope(t *testing.T) {
-	d := t.TempDir()
-	binding := filepath.Join(d, "bindings.json")
-	module := filepath.Join(d, "mock.cjs")
-	marker := filepath.Join(d, "spawned")
-	noErr(t, os.WriteFile(module, []byte(`
+const (
+	browserTestOrigin  = "https://dam.invalid"
+	browserTestPreview = "http://127.0.0.1:4173"
+	browserTestToken   = `invented-dam-"token\fixture`
+)
+
+// Own test O10: a project's browser opens only the granted sites, and neither a credential nor private page content of
+// a production site leaves it.
+func TestProjectBrowser(t *testing.T) {
+	t.Run("grant", browserNeedsProjectGrant)
+	t.Run("production", browserKeepsCredentials)
+	t.Run("private production", browserHidesPrivatePages)
+	t.Run("revoked", browserStopsAfterRevocation)
+}
+
+func browserFixture(t *testing.T, script, bindings string) (dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	module := mustWriteCleanup(t, filepath.Join(dir, "fixture.cjs"), script)
+	t.Setenv("FLEET_BROWSER_BINDINGS", mustWriteCleanup(t, filepath.Join(dir, "bindings.json"), bindings))
+	t.Setenv("FLEET_PLAYWRIGHT_MODULE", module)
+	t.Setenv("FLEET_BROWSER_EXECUTABLE", module)
+	return dir
+}
+
+type browserStep struct {
+	name string
+	args M
+	want string // the reply text; empty: refused
+}
+
+// browserReplies runs the steps in one browser and compares each reply.
+func browserReplies(t *testing.T, cfg M, dir string, access M, steps []browserStep) {
+	t.Helper()
+	var requests []string
+	for i, step := range steps {
+		requests = append(requests, enc(M{"id": i + 1, "method": "tools/call", "params": M{"name": step.name, "arguments": step.args}}))
+	}
+	c := browserCommand(cfg, dir, false)
+	if access != nil {
+		pipe, err := browserPipe(access)
+		noErr(t, err)
+		defer pipe.Close()
+		c.ExtraFiles = []*os.File{pipe}
+	}
+	c.Stdin = strings.NewReader(strings.Join(requests, "\n"))
+	out, err := c.CombinedOutput()
+	if strings.Contains(string(out), "invented-") {
+		t.Error("a credential or private page content left the browser")
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if err != nil || len(lines) != len(steps) {
+		t.Fatalf("%d replies, want %d: %v", len(lines), len(steps), err)
+	}
+	for i, step := range steps {
+		reply := decM(lines[i])
+		if step.want == "" {
+			if reply["error"] == nil || reply["result"] != nil {
+				t.Errorf("step %d, %s %v: not refused", i+1, step.name, step.args)
+			}
+			continue
+		}
+		if content := jArr(reply, "result", "content"); len(content) != 1 || jStr(content[0], "text") != step.want {
+			t.Errorf("step %d, %s %v: %s", i+1, step.name, step.args, lines[i])
+		}
+	}
+}
+
+func browserNeedsProjectGrant(t *testing.T) {
+	// A launch would leave a file.
+	dir := browserFixture(t, `
 require('node:child_process').spawn=()=>{
   require('node:fs').writeFileSync(JSON.parse(process.argv[1]).marker,'spawned');
   throw Error('unexpected launch');
 };
 module.exports={chromium:{}};
-`), 0600))
-	os.WriteFile(binding, []byte(`{"":{"previewOrigins":["http://127.0.0.1:4173"]},"project":{"previewOrigins":["http://127.0.0.1:4173"]}}`), 0600)
-	t.Setenv("FLEET_BROWSER_BINDINGS", binding)
-	t.Setenv("FLEET_PLAYWRIGHT_MODULE", module)
-	t.Setenv("FLEET_BROWSER_EXECUTABLE", module)
-	// Normal signed StartPayload carries identity separately; normalized settings have no id.
-	payload := M{"projectId": "project", "project": M{"execution": M{"tools": []any{"browser"}}}}
-	cfg, err := browserConfig(payload, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg["marker"] = marker
-	if _, err := browserConfig(M{"projectId": "other", "project": M{"id": "project"}}, "", ""); err == nil {
-		t.Fatal("foreign authoritative identity accepted")
-	}
-	if _, err := browserConfig(M{"project": M{"id": "project"}}, "", ""); err == nil {
-		t.Fatal("settings identity granted browser without authoritative projectId")
-	}
-	for _, id := range []any{nil, "", false, 42, []any{"project"}, M{"id": "project"}} {
-		if _, err := browserConfig(M{"projectId": id, "project": M{"id": "project"}}, "", ""); err == nil {
-			t.Fatalf("invalid authoritative identity accepted: %T", id)
+`, enc(M{"": M{"previewOrigins": []string{browserTestPreview}}, "project": M{"previewOrigins": []string{browserTestPreview}}}))
+	cfg, err := browserConfig(M{"projectId": "project"}, "", "")
+	noErr(t, err)
+	for name, payload := range map[string]M{
+		"another project": {"projectId": "other", "project": M{"id": "project"}},
+		"no identity":     {"project": M{"id": "project"}},
+		"empty identity":  {"projectId": "", "project": M{"id": "project"}},
+	} {
+		if _, err := browserConfig(payload, "", ""); err == nil {
+			t.Errorf("%s got the browser of the project", name)
 		}
 	}
-	c := browserCommand(cfg, d, false)
-	c.Stdin = strings.NewReader(`
-{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"navigate","arguments":{"url":"http://127.0.0.1:9999/admin"}}}
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"screenshot"}}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"emulate","arguments":{"viewport":"20000x20000","colorScheme":"dark"}}}
-`)
-	out, err := c.Output()
-	if err != nil {
-		t.Fatal(err)
+	if _, err := browserConfig(M{"projectId": "other"}, contract.ProductionBrowserOrigin, ""); err == nil {
+		t.Error("another project got the production of Fleet")
 	}
-	if strings.Count(string(out), `"error"`) != 3 {
-		t.Fatalf("unsafe result: %s", out)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("denied call attempted browser launch: %v", err)
-	}
-	os.WriteFile(binding, []byte(`{"project":{"previewOrigins":["http://127.0.0.1:4173/admin"]}}`), 0600)
-	if _, err := browserConfig(payload, "", ""); err == nil {
-		t.Fatal("path accepted as origin")
-	}
-	os.WriteFile(binding, []byte(`{"project":{"production":{"origin":"https://other.invalid","accessFile":"/invented"}}}`), 0600)
-	if _, err := browserConfig(payload, "", ""); err == nil {
-		t.Fatal("unauthorized production accepted")
+	marker := filepath.Join(dir, "spawned")
+	cfg["marker"] = marker
+	browserReplies(t, cfg, dir, nil, []browserStep{
+		{"navigate", M{"url": "http://127.0.0.1:9999/admin"}, ""},
+		{"screenshot", M{}, ""},
+	})
+	if exists(marker) {
+		t.Error("a refused call started the browser")
 	}
 }
 
-// A managed production-only execution requires no local binding file and ignores
-// obsolete Access bindings. The credentials travel through a private descriptor.
-func TestProjectBrowserManagedProduction(t *testing.T) {
-	d := t.TempDir()
-	module := filepath.Join(d, "playwright.cjs")
-	if err := os.WriteFile(module, []byte(`
-const assert=require('node:assert/strict');
-const secret='invented-production-secret';
-assert.equal(process.argv.some(arg=>arg.includes(secret)),false);
-assert.equal(Object.values(process.env).some(value=>value.includes(secret)),false);
-module.exports={chromium:{}};
-`), 0600); err != nil {
-		t.Fatal(err)
+func browserKeepsCredentials(t *testing.T) {
+	dir := browserFixture(t, browserSiteFixture, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
+	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
+	noErr(t, err)
+	cfg["timeoutMs"] = 3000
+	browserReplies(t, cfg, dir, browserTestAccess(browserTestOrigin), []browserStep{
+		{"navigate", M{"url": browserTestOrigin, "includeText": true},
+			`{"result":null,"url":"https://dam.invalid/","title":"[redacted]","text":"[redacted] [redacted] [redacted]"}`},
+		{"navigate", M{"url": browserTestOrigin + ".evil.invalid"}, ""},
+		{"navigate", M{"url": browserTestOrigin + "/protocol-loss"}, ""},
+	})
+}
+
+func browserTestAccess(origin string) M {
+	return M{"production": M{"origin": origin,
+		"headers":        []M{{"name": "X-DAM-Verification-Token", "value": browserTestToken}, {"name": "X-DAM-Aux", "value": "invented-dam-secondary"}},
+		"readinessProbe": M{"path": "/site/verification", "method": "GET", "status": 200}}}
+}
+
+// DAM pages hold personal data: only named checks answer, never page content.
+func browserHidesPrivatePages(t *testing.T) {
+	const dam = "https://revilio.com"
+	dir := browserFixture(t, browserSiteFixture+browserPrivateFixture, enc(M{"dam": M{"previewOrigins": []string{browserTestPreview}}}))
+	cfg, err := browserConfig(M{"projectId": "dam"}, dam, "")
+	noErr(t, err)
+	cfg["timeoutMs"], cfg["captureDir"] = 3000, dir
+	const loaded = `{"loaded":true}`
+	open := browserStep{"navigate", M{"url": dam + "/model/list"}, loaded}
+	steps := []browserStep{open, {"assert", M{"check": "modelsHeading"}, `{"visible":true}`}}
+	for _, refused := range []browserStep{
+		{"read", M{}, ""},
+		{"evaluate", M{"expression": "document.documentElement.outerHTML"}, ""},
+		{"screenshot", M{}, ""},
+		{"click", M{"selector": "a"}, ""},
+		{"fill", M{"selector": "input", "value": "invented"}, ""},
+		{"assert", M{"check": "modelsHeading", "selector": "body"}, ""},
+		{"assert", M{"check": "documentText"}, ""},
+	} {
+		steps = append(steps, open, refused)
 	}
-	t.Setenv("FLEET_BROWSER_BINDINGS", "")
-	t.Setenv("FLEET_PLAYWRIGHT_MODULE", module)
-	t.Setenv("FLEET_BROWSER_EXECUTABLE", module)
-	cfg, err := browserConfig(M{"projectId": "fleet"}, "https://fleet.ufobe.com", "")
-	if err != nil {
-		t.Fatal(err)
+	for _, url := range []string{
+		dam + "/uploads/invented.jpg", dam + "/project/missing?id=101&verification_producer_id=201&format=csv", dam + "/video/view?id=101&id=102",
+		dam + "/%6dodel/list", dam + "/uploads/%2e%2e/model/list", dam + ".invalid/model/list",
+	} {
+		steps = append(steps, browserStep{"navigate", M{"url": url}, ""})
 	}
-	if _, err := browserConfig(M{"projectId": "another"}, "https://fleet.ufobe.com", ""); err == nil {
-		t.Fatal("managed production granted to another project")
-	}
-	pipe, err := browserPipe(M{"clientId": "invented-id", "clientSecret": "invented-production-secret"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pipe.Close()
-	cmd := browserCommand(cfg, d, false)
-	cmd.ExtraFiles = []*os.File{pipe}
-	cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}` + "\n")
-	output, err := cmd.Output()
-	if err != nil || !strings.Contains(string(output), "https://fleet.ufobe.com") || strings.Contains(string(output), "invented-") {
-		t.Fatal("managed browser did not advertise its scoped origin without credential output")
+	browserReplies(t, cfg, dir, browserTestAccess(dam), steps)
+	if captures, err := filepath.Glob(filepath.Join(dir, "browser-capture-*")); err != nil || len(captures) != 0 {
+		t.Errorf("a screenshot of a private page was stored: %v, %v", captures, err)
 	}
 }
+
+// The browser asks the run's owner before it opens a managed production site, and the owner asks the coordinator.
+func browserStopsAfterRevocation(t *testing.T) {
+	generation, status := "current", http.StatusOK
+	coordinator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		noErr(t, json.NewEncoder(w).Encode(contract.BrowserAccessReply{Managed: new(true), Generation: &generation}))
+	}))
+	defer coordinator.Close()
+	dir := browserFixture(t, browserSiteFixture+`page.goto = async url => sends(await paused(url), expected);`, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
+	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
+	noErr(t, err)
+	access := browserTestAccess(browserTestOrigin)
+	cfg["production"], access["production"].(M)["managed"] = M{"origin": browserTestOrigin, "managed": true}, true
+	cfg["timeoutMs"], cfg["checkGeneration"], cfg["generationCheckMs"], cfg["ownedExecutor"] = 3000, true, 60_000, exe()
+
+	// This process stands for the run, its guardian and its browser.
+	pid := os.Getpid()
+	id, err := identity(pid)
+	noErr(t, err)
+	owner := &mcpOwner{local: &workerMCPStore{root: pid, rootID: id}, onBrowserCall: func(string) bool { return true },
+		browser: &browserAuthority{Config: cfg, Node: exe(), Fence: &siteBrowserFence{Coordinator: coordinator.URL, Request: contract.BrowserAccessRequest{
+			Managed: new(true), ProjectId: "site", TargetId: new("dev-next"), Generation: new("current")}}},
+		generations: map[string]*mcpGeneration{"g": {guardian: pid, guardianID: id,
+			targets: map[string]mcpTarget{"fleet-browser-chromium": {path: cfg["executable"].(string)}}}}}
+	root, err := os.MkdirTemp("/tmp", "fleet-browser-") // short: a socket path is limited to about 100 bytes
+	noErr(t, err)
+	defer os.RemoveAll(root)
+	socket := filepath.Join(root, "owner.sock")
+	listener, err := net.Listen("unix", socket)
+	noErr(t, err)
+	defer listener.Close()
+	go func() {
+		for {
+			c, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			if raw, err := decodeObject(json.NewDecoder(c)); err == nil {
+				_, _, _, err = owner.generationRequest(nil, pid, raw)
+				json.NewEncoder(c).Encode(M{"registered": err == nil})
+			}
+			c.Close()
+		}
+	}()
+	t.Setenv("FLEET_MCP_OWNER", socket)
+	t.Setenv("FLEET_MCP_GENERATION", "g")
+	check := func(name, reply string) {
+		t.Helper()
+		for _, action := range []string{"browser-authority", "browser-generation", "browser-call"} {
+			if _, _, _, err := owner.generationRequest(nil, pid, M{"action": action, "generation": "g", "path": "/"}); (err == nil) != (reply != "") {
+				t.Errorf("%s, %s: %v", name, action, err)
+			}
+		}
+		browserReplies(t, cfg, dir, access, []browserStep{{"navigate", M{"url": browserTestOrigin}, reply}})
+	}
+	check("current grant", `{"result":null,"url":"https://dam.invalid/","title":"[redacted]"}`)
+	generation = "next"
+	check("replaced grant", "")
+	generation, status = "current", http.StatusForbidden
+	check("revoked grant", "")
+}
+
+// browserSiteFixture replaces Chromium and the site: it checks which requests carry the credentials.
+const browserSiteFixture = `
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {EventEmitter} = require('node:events');
+const cfg = JSON.parse(process.argv[1]);
+const origin = cfg.production.origin;
+assert.equal(process.argv.some(arg => arg.includes('invented-')), false);
+assert.equal(Object.values(process.env).some(value => value.includes('invented-')), false);
+const token = 'invented-dam-"token\\fixture';
+const auxToken = 'invented-dam-secondary';
+const cookie = 'invented-browser-cookie';
+const expected = {'x-dam-verification-token':token, 'x-dam-aux':auxToken};
+let socket;
+let requestID = 0;
+const intercepted = new Map();
+class Socket extends EventEmitter {
+  static OPEN = 1;
+  constructor() {
+    super();
+    socket = this;
+    this.readyState = Socket.OPEN;
+    queueMicrotask(() => this.emit('open'));
+  }
+  addEventListener(name, listener) { this.on(name, listener); }
+  close() { assert.notEqual(this.readyState, Socket.OPEN); }
+  disconnect() { this.readyState = 3; this.emit('close'); }
+  deliver(message) { this.emit('message', {data:JSON.stringify(message)}); }
+  send(raw) {
+    const {id, sessionId, method, params} = JSON.parse(raw);
+    queueMicrotask(() => {
+      this.deliver({id, result: method === 'Page.getFrameTree' ? {frameTree:{frame:{id:'top'}}} : {}});
+      if (method === 'Target.setAutoAttach' && !sessionId) this.deliver({
+        method:'Target.attachedToTarget', params:{sessionId:'fixture',targetInfo:{type:'page',targetId:'page'}}
+      });
+      if (['Fetch.continueRequest','Fetch.failRequest','Fetch.continueResponse'].includes(method))
+        intercepted.get(params.requestId)({method, params});
+    });
+  }
+}
+global.WebSocket = Socket;
+// paused sends one request or response of the page to the browser's policy and returns the decision.
+async function paused(url, params = {}, headers = {}, method = 'GET') {
+  const requestId = String(++requestID);
+  const decision = new Promise(resolve => intercepted.set(requestId, resolve));
+  socket.deliver({method:'Fetch.requestPaused',sessionId:'fixture',params:{requestId, frameId:'top', request:{url,method,headers}, ...params}});
+  const reply = await decision;
+  intercepted.delete(requestId);
+  return {requestId, method:reply.method, params:reply.params,
+    headers:Object.fromEntries((reply.params.headers || []).map(({name,value})=>[name.toLowerCase(),value]))};
+}
+const sends = (reply, headers) => {
+  assert.equal(reply.method, 'Fetch.continueRequest');
+  assert.deepEqual(reply.headers, headers);
+};
+const refuses = reply => assert.equal(reply.method, 'Fetch.failRequest');
+require('node:child_process').spawn = (_exe,args) => {
+  const directory = args.find(x=>x.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
+  fs.writeFileSync(path.join(directory,'DevToolsActivePort'),'1\n/devtools/browser/11111111-2222-4333-8444-555555555555');
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.kill = () => {
+    child.exitCode = 0;
+    queueMicrotask(() => {
+      child.emit('exit',0);
+      setImmediate(() => socket.disconnect());
+    });
+  };
+  return child;
+};
+const page = {
+  url: () => origin + '/',
+  setContent: async () => {},
+  title: async () => token,
+  locator: () => ({innerText:async()=>token+' '+auxToken+' '+cookie}),
+  on: () => {},
+  off: () => {},
+  goto: async url => {
+    if (url === origin+'/protocol-loss') {
+      socket.disconnect();
+      return;
+    }
+    assert.equal(url, origin);
+    const opened = await paused(url, {}, {'x-DAM-verification-token':'stale'});
+    sends(opened, expected);
+    const redirected = {redirectedRequestId:opened.requestId};
+    for (const target of [origin.replace('https:', 'http:'), origin+':444', origin+'.evil.invalid', 'blob:'+origin+'/fixture'])
+      refuses(await paused(target, redirected, expected));
+    sends(await paused(cfg.previewOrigins[0], redirected, {'x-DAM-verification-token':token, 'X-Reflected':token, Cookie:token, Accept:'text/html'}),
+      {accept:'text/html'});
+    const answered = await paused(url, {responseStatusCode:200, responseHeaders:[
+      {name:'X-DAM-Verification-Token',value:token}, {name:'Set-Cookie',value:'verification='+auxToken+'; Secure'}, {name:'Content-Type',value:'text/html'}]});
+    assert.deepEqual(answered.params.responseHeaders, [{name:'Content-Type',value:'text/html'}]);
+  },
+};
+const context = {pages:()=>[page],cookies:async()=>[{value:cookie}],routeWebSocket:async()=>{},close:async()=>{}};
+module.exports = {chromium:{connectOverCDP:async()=>({contexts:()=>[context]})}};
+`
+
+const browserPrivateFixture = `
+const html = (url, extra = []) => paused(url, {resourceType:'Document', responseStatusCode:200,
+  responseHeaders:[{name:'Content-Type',value:'text/html'}, ...extra]});
+let exercised, currentURL = 'about:blank';
+page.url = () => currentURL;
+page.goto = async url => {
+  sends(await paused(url, {resourceType:'Document'}, {'X-DAM-Aux':auxToken, Cookie:cookie, Referer:origin+'/invented-private'}), expected);
+  assert.equal((await html(url)).method, 'Fetch.continueResponse');
+  if (!exercised) {
+    const model = origin+'/model/list';
+    for (const [target,resourceType] of [
+      [origin+'/media/invented.mp4','Media'], [origin+'/i.php?f=invented','Image'], [origin+'/video/documents-zip?id=101','Document'],
+      [model,'XHR'], ['https://other.invalid/model/list','Document'],
+    ]) refuses(await paused(target, {resourceType}));
+    refuses(await paused(model, {resourceType:'Document'}, {}, 'POST'));
+    refuses(await html(model, [{name:'Content-Disposition',value:'attachment'}]));
+    for (const to of ['/media/invented.mp4', '//other.invalid/', 'data:text/html,invented'])
+      refuses(await paused(model, {resourceType:'Document', responseStatusCode:302, responseHeaders:[{name:'Location',value:to}]}));
+    exercised = true;
+  }
+  currentURL = url;
+  return {ok:()=>true};
+};
+page.title = async () => 'invented-private-title';
+page.evaluate = async () => 'invented-private-dom';
+page.locator = () => ({innerText:async()=>'invented-private-body'});
+page.getByRole = () => ({isVisible:async()=>true});
+`

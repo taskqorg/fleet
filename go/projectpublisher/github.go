@@ -219,9 +219,8 @@ func (s pullStatus) autoMerge() bool {
 
 const draftReadbackTime = 10 * time.Second
 
-// readbackPoll: the pause between provider reads while a readback waits for the provider to show a change. A
-// variable only so tests can read again without waiting a second.
-var readbackPoll = time.Second
+// readbackPoll: the pause between provider reads while a readback waits for the provider to show a change.
+const readbackPoll = time.Second
 
 var publicationHeadUnconfirmed = errors.New("pull request is not open on the reviewed head")
 

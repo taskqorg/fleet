@@ -63,11 +63,7 @@ func jsonOf(v any) any {
 	return decRaw(b)
 }
 
-// profileServers maps named grants to Fleet-owned launchers; definitions never provide commands or environment.
-func profileServers(v any, root, harness, account string) (M, error) {
-	return profileServersFor(profileGrants(v), root, harness, account)
-}
-
+// profileServersFor maps named grants to Fleet-owned launchers; definitions never provide commands or environment.
 func profileServersFor(grants []contract.ProfileMcpGrant, root, harness, account string) (M, error) {
 	servers := M{}
 	for _, grant := range grants {

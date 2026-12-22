@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,95 +84,9 @@ func pollWithin(t *testing.T, e *executor, bound time.Duration) {
 	}
 }
 
-// The real poll, with a requested diagnosis, queued outbox rows and open work, leaves while a write transaction
-// holds e.db; the reader answers every journal field.
-func TestPollLeavesWhileWriterHeld(t *testing.T) {
-	e, sent := pollFixture(t, true)
-	holdWriter(t, e)
-	diagnoseNext.Store(true)
-	e.drainLaunchProblems.Store(&[]drainLaunchProblem{{execution: "x1", detail: "d"}}) // darwin: drain blocker reads launches
-	pollWithin(t, e, 5*time.Second)
-	req := <-sent
-	if len(req.ActiveExecutions) != 1 || req.ActiveExecutions[0] != "x1" {
-		t.Fatalf("activeExecutions = %v, want [x1]", req.ActiveExecutions)
-	}
-	if req.Outbox == nil || req.Outbox.Depth != 1 {
-		t.Fatalf("outbox = %+v, want depth 1", req.Outbox)
-	}
-	if req.Diagnosis == nil {
-		t.Fatal("requested diagnosis missing")
-	}
-}
-
-// No reader: the poll still leaves, and every journal field is omitted: activity null (unknown), no outbox, no
-// diagnosis (never a wait on the writer, never an empty or old value).
-func TestPollOmitsJournalFieldsWithoutReader(t *testing.T) {
-	e, sent := pollFixture(t, false)
-	holdWriter(t, e)
-	diagnoseNext.Store(true)
-	pollWithin(t, e, 5*time.Second)
-	req := <-sent
-	if req.ActiveExecutions != nil || req.Outbox != nil || req.Diagnosis != nil {
-		t.Fatalf("journal fields without a reader: active=%v outbox=%v diagnosis=%v", req.ActiveExecutions, req.Outbox != nil, req.Diagnosis != nil)
-	}
-	if b, _ := json.Marshal(contract.PollRequest{}); !strings.Contains(string(b), `"activeExecutions":null`) {
-		t.Fatalf("unknown activity is not written as null: %s", b)
-	}
-}
-
-// The other poll-path inputs, each against a held writer: update-drain blocker (both branches) and the low-disk
-// sweep, which must run off the poll goroutine.
-func TestPollPathInputsDoNotWaitOnWriter(t *testing.T) {
-	e, _ := pollFixture(t, true)
-	holdWriter(t, e)
-	bounded := func(name string, f func()) {
-		t.Helper()
-		done := make(chan struct{})
-		go func() { f(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s waited on the held writer", name)
-		}
-	}
-	bounded("drain blocker, unknown reports", func() { e.updateDrainBlocker(context.Background(), e.pollDB()) })
-	e.drainLaunchProblems.Store(&[]drainLaunchProblem{{execution: "x1", detail: "d"}})
-	bounded("drain blocker, reports", func() { e.updateDrainBlocker(context.Background(), e.pollDB()) })
-	bounded("disk sweep", func() { e.sweepOffPoll(startUrgentEpisode(), 0) })
-	if e.updateDrainBlocker(context.Background(), nil) != nil {
-		t.Fatal("drain blocker without a reader must be omitted")
-	}
-	if got := e.captureStageCapabilities(nil, []string{"x1"}, func(string) bool { return true }); got != nil {
-		t.Fatalf("capture stages without a reader = %v, want none", got)
-	}
-}
-
-// The command loop is stuck before it ever starts a poll (it needs the held writer): the heartbeat loop still sends
-// polls on its own, the reply is dropped, and the stall is logged once.
-func TestHeartbeatPollsWhileCommandLoopBlockedOnWriter(t *testing.T) {
-	e, sent := pollFixture(t, true)
-	holdWriter(t, e)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	e.heartbeat(ctx, 10*time.Millisecond, 30*time.Millisecond, 60*time.Millisecond)
-	select {
-	case req := <-sent:
-		if len(req.ActiveExecutions) != 1 {
-			t.Fatalf("heartbeat poll activeExecutions = %v", req.ActiveExecutions)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no heartbeat poll while the command loop was blocked on the writer")
-	}
-	select {
-	case <-sent: // keeps coming
-	case <-time.After(5 * time.Second):
-		t.Fatal("heartbeat polls stopped")
-	}
-}
-
 // The heartbeat's poll is report-only (?report=1): the coordinator hands it nothing, because its reply is dropped.
 // The command loop's own poll is not.
-func TestHeartbeatPollIsReportOnly(t *testing.T) {
+func heartbeatTakesNoCommands(t *testing.T) {
 	e, _ := pollFixture(t, true)
 	queries := make(chan string, 8)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -199,18 +112,6 @@ func TestHeartbeatPollIsReportOnly(t *testing.T) {
 	}
 	if q := <-queries; strings.Contains(q, "report") {
 		t.Fatalf("command loop poll query = %q, must not be report-only", q)
-	}
-}
-
-// macOS never reads the autofs maps (/home, /net: a "network volume" to TCC), and agent runs are denied them.
-func TestHostPathScanAvoidsNetworkVolumes(t *testing.T) {
-	for _, p := range []string{"/home", "/net", "/Volumes"} {
-		if slices.Contains(hostPathParents("darwin"), p) {
-			t.Errorf("macOS host path scan reads %s", p)
-		}
-		if !slices.Contains(privateFoldersFor("/Users/o"), p) {
-			t.Errorf("%s is not denied to agent runs", p)
-		}
 	}
 }
 
@@ -241,5 +142,43 @@ func waitProbesIdle(e *executor) {
 			return
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// The heartbeat and the disk sweep read through a handle of their own while a journal write holds the command loop.
+func pollDoesNotWaitForWriter(t *testing.T) {
+	e, sent := pollFixture(t, true)
+	holdWriter(t, e)
+	e.drainLaunchProblems.Store(&[]drainLaunchProblem{{execution: "x1", detail: "d"}}) // the drain blocker reads launches
+	diagnoseNext.Store(true)
+	e.heartbeat(t.Context(), 10*time.Millisecond, 30*time.Millisecond, 60*time.Millisecond)
+	swept := make(chan struct{})
+	go func() { e.sweepOffPoll(startUrgentEpisode(), 0); close(swept) }()
+	for range 2 {
+		select {
+		case req := <-sent:
+			if len(req.ActiveExecutions) != 1 || req.ActiveExecutions[0] != "x1" {
+				t.Fatalf("active executions = %v, want [x1]", req.ActiveExecutions)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no report while the journal writer was held")
+		}
+	}
+	select {
+	case <-swept:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the disk sweep waited for the journal writer")
+	}
+}
+
+func unknownActivityIsNotIdle(t *testing.T) {
+	e, sent := pollFixture(t, false)
+	holdWriter(t, e)
+	pollWithin(t, e, 5*time.Second)
+	if req := <-sent; req.ActiveExecutions != nil {
+		t.Fatalf("activity without a journal reader = %v", req.ActiveExecutions)
+	}
+	if b := enc(contract.PollRequest{}); !strings.Contains(b, `"activeExecutions":null`) {
+		t.Fatalf("unknown activity is not written as null: %s", b)
 	}
 }

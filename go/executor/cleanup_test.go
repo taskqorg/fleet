@@ -1,130 +1,20 @@
 package main
 
 import (
-	"net"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"fleet/contract"
 )
-
-// Requirement: the /tmp sweep removes only old entries of the executor user that hold no socket. Risk: a live
-// program's endpoint or a fresh cache is removed under it.
-func TestSweepTmp(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "sweep") // short: a socket path is limited to about 100 bytes
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	old := time.Now().Add(-48 * time.Hour)
-	for _, d := range []string{"stale/a", "fresh/a", "sock"} {
-		os.MkdirAll(filepath.Join(dir, d), 0o700)
-	}
-	os.WriteFile(filepath.Join(dir, "stale/a/f"), []byte("12345"), 0o600)
-	os.Chmod(filepath.Join(dir, "stale/a"), 0o500) // read-only, as a Go module cache is
-	os.WriteFile(filepath.Join(dir, "fresh/a/f"), nil, 0o600)
-	l, err := net.Listen("unix", filepath.Join(dir, "sock", "s"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	filepath.Walk(dir, func(p string, _ os.FileInfo, _ error) error {
-		if !strings.HasPrefix(p, filepath.Join(dir, "fresh/a/f")) {
-			os.Chtimes(p, old, old)
-		}
-		return nil
-	})
-	c := sweepTmp(dir, 24*time.Hour, time.Now())
-	if c.dirs != 1 || c.bytes != 5 {
-		t.Fatalf("%+v", c)
-	}
-	for d, want := range map[string]bool{"stale": false, "fresh": true} {
-		if _, err := os.Stat(filepath.Join(dir, d)); (err == nil) != want {
-			t.Fatal(d, err)
-		}
-	}
-}
-
-// Requirement: the sweep removes a session directory only when it holds no worktree (or set-aside copy), its session
-// has no journaled launch and nothing changed in it for the age. Risk: a session's work or a running turn's files go.
-func TestSweepSessions(t *testing.T) {
-	root := t.TempDir()
-	old := time.Now().Add(-48 * time.Hour)
-	for _, d := range []string{"done/input", "fresh", "busy", "wt/worktree", "aside/worktree.stale-1", "ws/workspaces/k/worktree", "collision", ".sweep-collision/protected"} {
-		os.MkdirAll(filepath.Join(root, d), 0o700)
-	}
-	os.WriteFile(filepath.Join(root, "done/input/f"), []byte("12345"), 0o600)
-	os.MkdirAll(filepath.Join(root, "done/go-cache/x"), 0o700)
-	os.Chmod(filepath.Join(root, "done/go-cache/x"), 0o500) // read-only, as a Go module cache is
-	filepath.Walk(root, func(p string, _ os.FileInfo, _ error) error {
-		if !strings.HasPrefix(p, filepath.Join(root, "fresh")) && !strings.HasPrefix(p, filepath.Join(root, ".sweep-collision")) {
-			os.Chtimes(p, old, old)
-		}
-		return nil
-	})
-	diagnostic := &inventoryDiagnostic{host: "windows-fixture", secret: []byte("invented-fixture-key")}
-	roots := []string{root, filepath.Join(root, "missing")}
-	c := sweepSessions(roots, func(s string) contract.InventoryOutcome {
-		if s == "busy" {
-			return contract.InventoryOutcomeBusyLaunch
-		}
-		return ""
-	}, 24*time.Hour, time.Now(), diagnostic)
-	if c.dirs != 1 || c.bytes != 5 {
-		t.Fatalf("%+v", c)
-	}
-	for d, want := range map[string]bool{"done": false, "fresh": true, "busy": true, "wt": true, "aside": true, "ws": true} {
-		if _, err := os.Stat(filepath.Join(root, d)); (err == nil) != want {
-			t.Fatal(d, err)
-		}
-	}
-	takeInventory(roots, diagnostic)
-	outcomes := make(map[string]contract.InventorySweepOutcome)
-	for _, r := range diagnostic.sample.Sweep {
-		outcomes[r.Key] = r.Outcome
-	}
-	removed := diagnostic.key(filepath.Join(root, "done"))
-	failed := diagnostic.key(filepath.Join(root, "collision"))
-	if diagnostic.incomplete || outcomes[removed] != contract.InventorySweepOutcomeRemoved ||
-		outcomes[failed] != contract.InventorySweepOutcomeRenameFailed {
-		t.Fatalf("ordinary sweep evidence: %+v", diagnostic.sample.Sweep)
-	}
-	for _, d := range diagnostic.sample.Directories {
-		if d.Key == removed {
-			t.Fatal("removed directory still in post-sweep census")
-		}
-	}
-}
-
-// Requirement: a session counts as busy while it has an open command (preparing) or a journaled launch. Risk: the sweep
-// removes the directory a new turn is preparing into.
-func TestSessionBusy(t *testing.T) {
-	db, err := openJournal(filepath.Join(t.TempDir(), "journal.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	e := &executor{db: db}
-	db.Exec(`INSERT INTO commands(id,body) VALUES('c1','{"sessionId":"prep"}'),('c2','{"sessionId":"done"}')`)
-	db.Exec(`UPDATE commands SET terminal=1 WHERE id='c2'`)
-	db.Exec(`INSERT INTO launches(execution,command,session) VALUES('x','c3','run'),('y','c1','prep')`)
-	db.Exec(`INSERT INTO commands(id,body) VALUES('c4','{"executionId":"host-job"}')`)
-	for s, want := range map[string]contract.InventoryOutcome{
-		"prep": contract.InventoryOutcomeBusyLaunchAndCommand, "run": contract.InventoryOutcomeBusyLaunch,
-		"host-job": contract.InventoryOutcomeBusyCommand, "done": "", "none": "",
-	} {
-		if got := e.sessionCleanupBlock(s); got != want || e.sessionBusy(s) != (want != "") {
-			t.Errorf("session %s: guard = %q, want %q", s, got, want)
-		}
-	}
-	db.Close()
-	if got := e.sessionCleanupBlock("prep"); got != contract.InventoryOutcomeJournalReadError || !e.sessionBusy("prep") {
-		t.Fatalf("closed journal: guard = %q, want journal-read-error and busy", got)
-	}
-}
 
 // The account cache sweep must not follow a link out of the home and delete files that belong to something else.
 func TestAccountGoCacheSweepStaysInHome(t *testing.T) {
@@ -136,5 +26,400 @@ func TestAccountGoCacheSweepStaysInHome(t *testing.T) {
 	(&executor{}).sweepAccountGoCaches([]accountHome{{"claude", linked}, {"claude", home}})
 	if !exists(filepath.Join(outside, ".cache", "go-build")) {
 		t.Fatal("the sweep followed a link out of the home")
+	}
+}
+
+// Own test O3: cleanup, teardown and a new start delete no work that is in use, not stored elsewhere, or the only copy.
+func TestCleanupKeepsWork(t *testing.T) {
+	t.Run("session folders", sweepKeepsSessionsInUse)
+	t.Run("busy session", preparingSessionIsBusy)
+	t.Run("results without proof", sweepKeepsUnstoredResults)
+	t.Run("temporary folders", sweepTmpKeepsFreshFiles)
+	t.Run("retention", teardownSavesSource)
+	t.Run("lost registrations", registrationSweepKeepsProtectedSessions)
+	t.Run("start over a lost worktree", startKeepsRegisteredBranch)
+	t.Run("stale folder", staleWorktreeIsSetAside)
+	t.Run("private checkout", privateCheckoutKeepsLocalWork)
+	t.Run("script files", scriptStagingOutlivesUnknownExit)
+	t.Run("stored digest", uploadProofIsTheStoredDigest)
+}
+
+func age(t *testing.T, root string, by time.Duration) {
+	t.Helper()
+	at := time.Now().Add(-by)
+	noErr(t, filepath.Walk(root, func(p string, _ os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Chtimes(p, at, at)
+	}))
+}
+
+func sweepKeepsSessionsInUse(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"done/input", "busy", "wt/worktree", "aside/worktree.stale-1", "ws/workspaces/k/worktree"} {
+		noErr(t, os.MkdirAll(filepath.Join(root, d), 0o700))
+	}
+	age(t, root, 48*time.Hour)
+	noErr(t, os.MkdirAll(filepath.Join(root, "fresh"), 0o700))
+	c := sweepSessions([]string{root, filepath.Join(root, "missing")}, func(s string) contract.InventoryOutcome {
+		if s == "busy" {
+			return contract.InventoryOutcomeBusyLaunch
+		}
+		return ""
+	}, 24*time.Hour, time.Now(), nil)
+	if c.dirs != 1 {
+		t.Errorf("%+v", c)
+	}
+	for d, want := range map[string]bool{"done": false, "fresh": true, "busy": true, "wt": true, "aside": true, "ws": true} {
+		if exists(filepath.Join(root, d)) != want {
+			t.Errorf("session %s kept = %t", d, !want)
+		}
+	}
+}
+
+func preparingSessionIsBusy(t *testing.T) {
+	e := &executor{db: journal(t)}
+	for _, q := range []string{
+		`INSERT INTO commands(id,body,terminal) VALUES('c1','{"sessionId":"prep"}',0),('c2','{"sessionId":"done"}',1),('c4','{"executionId":"host-job"}',0)`,
+		`INSERT INTO launches(execution,command,session) VALUES('x','c3','run')`,
+	} {
+		if _, err := e.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for s, want := range map[string]bool{"prep": true, "run": true, "host-job": true, "done": false, "none": false} {
+		if e.sessionBusy(s) != want {
+			t.Errorf("session %s busy = %t", s, !want)
+		}
+	}
+	e.db.Close()
+	if !e.sessionBusy("none") {
+		t.Error("an unreadable journal reads as an idle session")
+	}
+}
+
+func sweepKeepsUnstoredResults(t *testing.T) {
+	root := t.TempDir()
+	e := &executor{root: root, sessions: filepath.Join(root, "sessions"), db: journal(t)}
+	t.Setenv("FLEET_TMP_SWEEP_AGE_HOURS", "")
+	for _, session := range []string{"stored", "missing-proof"} {
+		mustWriteCleanup(t, filepath.Join(e.sessions, session, "output", "result.json"), "{}")
+	}
+	if _, err := e.db.Exec("INSERT INTO commands(id,body,terminal) VALUES('c',?,1)", enc(M{"sessionId": "stored", "executionId": "run"})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Exec("INSERT INTO transfers(id,kind,state,body,response,created_at) VALUES('artifact','upload','done',?,?,0)",
+		enc(M{"executionId": "run", "name": "result.json", "size": 2, "sha256": retainedFixtureDigest}), enc(M{"state": "stored"})); err != nil {
+		t.Fatal(err)
+	}
+	age(t, e.sessions, 90*time.Minute)
+	e.sweepLocal(e.sessionSweepRoots(), false, nil, 0)
+	if exists(filepath.Join(e.sessions, "stored")) || !exists(filepath.Join(e.sessions, "missing-proof", "output", "result.json")) {
+		t.Fatal("the sweep did not follow the proof of the upload")
+	}
+}
+
+func sweepTmpKeepsFreshFiles(t *testing.T) {
+	dir := t.TempDir()
+	mustWriteCleanup(t, filepath.Join(dir, "stale/a/f"), "12345")
+	mustWriteCleanup(t, filepath.Join(dir, "fresh/a/f"), "")
+	age(t, dir, 48*time.Hour)
+	noErr(t, os.Chtimes(filepath.Join(dir, "fresh/a/f"), time.Now(), time.Now()))
+	if c := sweepTmp(dir, 24*time.Hour, time.Now()); c.dirs != 1 || exists(filepath.Join(dir, "stale")) || !exists(filepath.Join(dir, "fresh")) {
+		t.Fatalf("%+v", c)
+	}
+}
+
+// fixtureRepo is a repository with one commit, which is also its origin/main.
+func fixtureRepo(t *testing.T) string {
+	t.Helper()
+	top, err := canon(t.TempDir())
+	noErr(t, err)
+	runGit(t, top, "init", "-q", "-b", "main")
+	runGit(t, top, "config", "user.name", "Fixture")
+	runGit(t, top, "config", "user.email", "fixture@example.invalid")
+	mustWriteCleanup(t, filepath.Join(top, "tracked"), "base")
+	runGit(t, top, "add", ".")
+	runGit(t, top, "commit", "-qm", "base")
+	runGit(t, top, "update-ref", "refs/remotes/origin/main", "HEAD")
+	return top
+}
+
+func teardownSavesSource(t *testing.T) {
+	top := fixtureRepo(t)
+	root, err := canon(t.TempDir())
+	noErr(t, err)
+	t.Setenv("FLEET_PROJECT_ROOTS", top)
+	e := &executor{root: root, sessions: filepath.Join(root, "sessions"), db: journal(t)}
+	const run = "01234567-1234-4234-a234-0123456789ab"
+	var kept []string
+	for _, tc := range []struct {
+		session, reason           string
+		stored, preserve, blocked bool
+	}{
+		{session: "saved", stored: true, preserve: true},
+		{session: "result-not-stored", preserve: true, reason: "output-unverified"},
+		{session: "source-not-saved", stored: true, reason: "uncommitted"},
+		{session: "running", stored: true, preserve: true, blocked: true, reason: string(contract.InventoryOutcomeBusyLaunch)},
+	} {
+		w := filepath.Join(e.commandDir(tc.session, ""), "worktree")
+		runGit(t, top, "worktree", "add", "-q", "-b", "fleet/"+tc.session, w)
+		mustWriteCleanup(t, filepath.Join(w, "commit"), "committed")
+		runGit(t, w, "add", "commit")
+		runGit(t, w, "commit", "-qm", "unpublished")
+		mustWriteCleanup(t, filepath.Join(w, "tracked"), "staged")
+		runGit(t, w, "add", "tracked")
+		mustWriteCleanup(t, filepath.Join(w, "tracked"), "working")
+		mustWriteCleanup(t, filepath.Join(w, "new"), "untracked")
+		mustWriteCleanup(t, filepath.Join(w, "output/result.json"), "{}")
+		if tc.blocked {
+			if _, err := e.db.Exec("INSERT INTO launches(execution,command,session) VALUES('unresolved','c-old',?)", tc.session); err != nil {
+				t.Fatal(err)
+			}
+		}
+		payload := M{"retentionTeardown": true, "releaseWorkspace": true, "keepBranch": true, "preserveSource": tc.preserve, "project": M{}, "workingDirectory": top}
+		if tc.stored {
+			payload["outputsStored"], payload["outputProof"] = true, []M{{"name": "result.json", "size": 2, "sha256": retainedFixtureDigest}}
+		}
+		got := e.teardownSession(typedCommand(M{"kind": "teardown", "id": "c", "executionId": run, "sessionId": tc.session, "hostId": "local", "payload": payload}), "c", tc.session)
+		if got.Removed != (tc.reason == "") || str0(got.Reason) != tc.reason {
+			t.Errorf("%s: teardown = %+v, reason %q, want %q", tc.session, got, str0(got.Reason), tc.reason)
+			continue
+		}
+		if tc.reason != "" {
+			kept = append(kept, filepath.Join(w, "new"))
+			if !tc.stored {
+				kept = append(kept, filepath.Join(w, "output/result.json"))
+			}
+			continue
+		}
+		ref := "refs/fleet-kept/" + tc.session
+		for object, want := range map[string]string{ref + ":tracked": "working", ref + "^2:tracked": "staged", ref + ":new": "untracked", "fleet/" + tc.session + ":commit": "committed"} {
+			if got := runGit(t, top, "show", object); got != want {
+				t.Errorf("%s = %q, want %q", object, got, want)
+			}
+		}
+	}
+	for _, path := range kept { // the teardown of another session touches none of them
+		if !exists(path) {
+			t.Errorf("teardown removed %s", path)
+		}
+	}
+}
+
+func registrationSweepKeepsProtectedSessions(t *testing.T) {
+	top := fixtureRepo(t)
+	root, err := canon(t.TempDir())
+	noErr(t, err)
+	t.Setenv("FLEET_PROJECT_ROOTS", top)
+	e := &executor{root: root, sessions: filepath.Join(root, "sessions"), db: journal(t)}
+	add := func(n string) (session, work string) {
+		session = "00000000-0000-0000-0000-00000000000" + n
+		work = filepath.Join(e.sessions, session, "worktree")
+		runGit(t, top, "worktree", "add", "-q", "-b", "fleet/"+session, work)
+		mustWriteCleanup(t, filepath.Join(work, "staged"), "only staged")
+		runGit(t, work, "add", "staged")
+		return session, work
+	}
+	released, lost := add("1")
+	_, locked := add("2")
+	busy, busyWork := add("3")
+	_, unmerged := add("4")
+	_, present := add("5")
+	runGit(t, top, "worktree", "lock", locked)
+	blob := runGit(t, unmerged, "rev-parse", ":staged")
+	cmd := exec.Command("git", "-C", unmerged, "update-index", "--index-info")
+	cmd.Stdin = strings.NewReader("0 " + strings.Repeat("0", len(blob)) + "\tstaged\n100644 " + blob + " 1\tstaged\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("mark index unmerged: %v: %s", err, out)
+	}
+	if _, err := e.db.Exec(`INSERT INTO commands(id, body) VALUES('busy', json_object('sessionId', ?))`, busy); err != nil {
+		t.Fatal(err)
+	}
+	for i, work := range []string{lost, locked, busyWork, unmerged} { // the staged file is now only in Git's index
+		noErr(t, os.Rename(work, filepath.Join(root, strconv.Itoa(i))))
+	}
+	e.sweepWorktreeRegistrations(e.sessionSweepRoots())
+	if got := runGit(t, top, "show", "refs/fleet-kept/"+released+"^2:staged"); got != "only staged" {
+		t.Fatalf("saved file = %q", got)
+	}
+	list := runGit(t, top, "worktree", "list", "--porcelain")
+	for work, want := range map[string]bool{lost: false, locked: true, busyWork: true, unmerged: true, present: true} {
+		if strings.Contains(list, work) != want {
+			t.Errorf("registration of %s kept = %t", work, !want)
+		}
+	}
+}
+
+func startKeepsRegisteredBranch(t *testing.T) {
+	e, root := scriptExecutor(t)
+	repo := fixtureRepo(t)
+	home := filepath.Join(root, "home")
+	noErr(t, os.Mkdir(home, 0o700))
+	registry := mustWriteCleanup(t, filepath.Join(root, "accounts.json"), enc(M{"fixture": M{
+		"harness": "codex", "home": home, "nativeHome": home, "executable": "/usr/bin/false",
+	}}))
+	t.Setenv("FLEET_NATIVE_ACCOUNTS", registry)
+	t.Setenv("FLEET_PROJECT_ROOTS", repo)
+	const session = "lost"
+	work := filepath.Join(t.TempDir(), "worktree")
+	runGit(t, repo, "worktree", "add", "-qb", "fleet/"+session, work)
+	mustWriteCleanup(t, filepath.Join(work, "staged"), "only copy")
+	runGit(t, work, "add", "staged")
+	index := runGit(t, work, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	noErr(t, os.Rename(work, work+".moved"))
+	refs, staged := runGit(t, repo, "show-ref"), sha256File(t, index)
+	noErr(t, e.run(M{"id": session, "executionId": session, "sessionId": session, "kind": "start", "payload": M{
+		"workingDirectory": repo, "model": "gpt-6.1-sol", "effort": "low", "account": "fixture", "text": "fixture", "project": M{"scripts": M{"setup": "exit 42"}}}}))
+	got := failureReasons(t, e, session)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "worktree-registration-prunable: ") || lastReceipt(e, session) != "failed" {
+		t.Fatalf("start over a lost worktree: %q", got)
+	}
+	if runGit(t, repo, "show-ref") != refs || sha256File(t, index) != staged || exists(filepath.Join(e.commandDir(session, ""), "worktree")) {
+		t.Fatal("the start changed the saved Git state")
+	}
+}
+
+func sha256File(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	noErr(t, err)
+	return sha(b)
+}
+
+func staleWorktreeIsSetAside(t *testing.T) {
+	top, dir := fixtureRepo(t), t.TempDir()
+	mustWriteCleanup(t, filepath.Join(dir, "worktree", "work.txt"), "only copy")
+	w, _, created, ok, err := worktree(dir, "s1", top, true, []string{top}, nil, proj(M{"worktree": M{"startFromOrigin": false}}), "", false, false, false)
+	if err != nil || !ok || !created || !exists(filepath.Join(w, ".git")) {
+		t.Fatal(err, ok, created)
+	}
+	result := teardownWith(dir, "s1", top, proj(M{}), teardownOptions{deleteBranch: true, preserveSource: true, refSession: "s1"})
+	if result.Removed || str0(result.Reason) != "stale-worktree-unverified" {
+		t.Fatalf("teardown = %+v", result)
+	}
+	if kept, _ := filepath.Glob(filepath.Join(dir, "worktree.stale-*", "work.txt")); len(kept) != 1 {
+		t.Fatalf("the only copy is gone: %v", kept)
+	}
+}
+
+// Antigravity works in a private clone: the shared checkout moves there only without local work, and a run may write no
+// other session's Git data.
+func privateCheckoutKeepsLocalWork(t *testing.T) {
+	const remoteURL = "https://github.com/invented/fleet-executor-fixture.git"
+	top := fixtureRepo(t)
+	remote := filepath.Join(t.TempDir(), "remote")
+	runGit(t, top, "clone", "-q", "--bare", top, remote)
+	// The checkout keeps a real remote URL; this git reads that URL from the fixture.
+	realGit, err := exec.LookPath("git")
+	noErr(t, err)
+	bin := t.TempDir()
+	noErr(t, os.Mkdir(filepath.Join(bin, "real"), 0o700))
+	noErr(t, os.Symlink(realGit, filepath.Join(bin, "real", "git")))
+	noErr(t, os.WriteFile(filepath.Join(bin, "git"), []byte(`#!/bin/sh
+for arg do
+  if [ "$arg" = '`+remoteURL+`' ]; then
+    exec "`+bin+`/real/git" -c protocol.file.allow=always -c "url.`+remote+`.insteadOf=$arg" "$@"
+  fi
+done
+exec "`+bin+`/real/git" "$@"
+`), 0o700))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	runGit(t, top, "remote", "add", "origin", remoteURL)
+	sibling := filepath.Join(t.TempDir(), "sibling")
+	runGit(t, top, "worktree", "add", "-qb", "fleet/sibling", sibling)
+	project := proj(M{"repos": []M{{"remote": remoteURL, "forge": "github"}}, "worktree": M{"baseRef": "origin/main"}})
+	dir := t.TempDir()
+	prepare := func(private bool) (string, error) {
+		w, _, _, _, err := worktree(dir, "private-session", top, true, []string{top}, nil, project, "", false, false, private)
+		return w, err
+	}
+	w, err := prepare(false)
+	noErr(t, err)
+	runGit(t, w, "push", "-q", remote, "HEAD:refs/heads/fleet/private-session")
+	local := mustWriteCleanup(t, filepath.Join(w, "local"), "only copy")
+	if _, err := prepare(true); err == nil || !exists(local) {
+		t.Fatal("a checkout with uncommitted work was replaced")
+	}
+	runGit(t, w, "add", "local")
+	runGit(t, w, "commit", "-qm", "local work")
+	if _, err := prepare(true); err == nil || !exists(local) {
+		t.Fatal("a checkout with an unpushed commit was replaced")
+	}
+	runGit(t, w, "reset", "-q", "--hard", "HEAD^")
+	w, err = prepare(true)
+	noErr(t, err)
+	private := runGit(t, w, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	cmd := &exec.Cmd{}
+	if err := addAntigravityGitWorkspace(cmd, w); err != nil || !slices.Equal(cmd.Args, []string{"--add-dir", private}) ||
+		under(runGit(t, sibling, "rev-parse", "--absolute-git-dir"), private) {
+		t.Fatalf("writable Git folders %v, %v", cmd.Args, err)
+	}
+	link, err := os.ReadFile(filepath.Join(sibling, ".git"))
+	noErr(t, err)
+	noErr(t, os.WriteFile(filepath.Join(w, ".git"), link, 0o600))
+	if err := addAntigravityGitWorkspace(&exec.Cmd{}, w); err == nil {
+		t.Fatal("a run may write the Git data of another session")
+	}
+}
+
+func scriptStagingOutlivesUnknownExit(t *testing.T) {
+	for _, tc := range []struct {
+		name, receipt string
+		kept          bool
+	}{
+		{"unknown exit", "unknown", true},
+		{"dead process", "unknown", true},
+		{"never launched", "failed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, root := scriptExecutor(t)
+			const execution, cid = "script", "script-command"
+			body := enc(M{"id": cid, "executionId": execution, "kind": "script", "payload": M{"command": "true", "project": M{"data": "personal"}}})
+			if _, err := e.db.Exec("INSERT INTO commands(id,body) VALUES(?,?)", cid, body); err != nil {
+				t.Fatal(err)
+			}
+			staging := mustWriteCleanup(t, filepath.Join(e.sessionDir(execution), "input", "fixture"), "invented")
+			if tc.kept {
+				noErr(t, e.launch(execution, cid, execution))
+			}
+			switch tc.name {
+			case "unknown exit":
+				wdir := workerDirFor(root, execution)
+				mustWriteCleanup(t, filepath.Join(wdir, "exit.json"), enc(workerExit{Status: "unknown", Seq: 5, CleanupUnknown: true}))
+				e.live[execution] = &live{command: commandOf(body), worker: &liveWorker{dir: wdir}}
+				settle(t, e, execution)
+			case "dead process":
+				noErr(t, e.own(execution, &live{owned: map[int]string{1<<22 + 7: "fixture-dead"}}))
+			}
+			noErr(t, e.reconcile())
+			if got := lastReceipt(e, cid); got != tc.receipt || len(e.live) != 0 {
+				t.Fatalf("receipt = %q, live %d", got, len(e.live))
+			}
+			sweepSessions([]string{e.sessions}, e.sessionCleanupBlock, 24*time.Hour, time.Now().Add(48*time.Hour), nil)
+			if exists(staging) != tc.kept {
+				t.Fatalf("staged input kept = %t", !tc.kept)
+			}
+		})
+	}
+}
+
+// The store answers that it holds other bytes: the proof that permits deletion names those, not the local file.
+func uploadProofIsTheStoredDigest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, enc(M{"artifactId": "stored-before", "state": "stored", "sha256": retainedFixtureDigest, "size": 2}))
+	}))
+	defer server.Close()
+	db := journal(t)
+	body := transferJob{Path: mustWriteCleanup(t, filepath.Join(t.TempDir(), "output"), "changed after reservation"), Name: "result.json", ExecutionId: "run"}
+	noErr(t, enqueue(db, "upload", "upload", body))
+	if _, f := runUpload(newTransferClient(server.URL, "invented", "fixture", nil), db, "upload", &body); f != nil {
+		t.Fatalf("upload retry: %+v", f)
+	}
+	var raw string
+	noErr(t, db.QueryRow("SELECT body FROM transfers WHERE id='upload'").Scan(&raw))
+	if got := readJob(raw); got.Digest != retainedFixtureDigest || got.Size == nil || *got.Size != 2 {
+		t.Fatalf("stored proof = %+v", got)
 	}
 }

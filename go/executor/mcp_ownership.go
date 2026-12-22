@@ -3,7 +3,6 @@ package main
 // Local MCP ownership extends the existing execution journal, never the task scheduler.
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -32,7 +31,6 @@ type mcpOwner struct {
 	browser                *browserAuthority
 	onBrowserCall          func(path string) bool // the browser loaded path on the managed target (action browser-call); false: not recorded
 	browserTools           *browserToolTelemetry
-	db                     *sql.DB
 	local                  *workerMCPStore
 	execution, dir, socket string
 	listener               *net.UnixListener
@@ -105,20 +103,12 @@ type ownerAnswer struct {
 	ErrorCode   jsonValue `json:"errorCode"`
 }
 
-func newMCPOwner(db *sql.DB, execution string) (*mcpOwner, error) {
-	return openMCPOwner(db, nil, execution)
-}
-
 func newLocalMCPOwner(local *workerMCPStore, execution string) (*mcpOwner, error) {
-	return openMCPOwner(nil, local, execution)
-}
-
-func openMCPOwner(db *sql.DB, local *workerMCPStore, execution string) (*mcpOwner, error) {
 	dir, err := mcpOwnerDir()
 	if err != nil {
 		return nil, err
 	}
-	o := &mcpOwner{db: db, local: local, execution: execution, dir: dir, socket: filepath.Join(dir, "owner.sock"), ready: make(chan struct{}), connections: map[*net.UnixConn]bool{}, generations: map[string]*mcpGeneration{}}
+	o := &mcpOwner{local: local, execution: execution, dir: dir, socket: filepath.Join(dir, "owner.sock"), ready: make(chan struct{}), connections: map[*net.UnixConn]bool{}, generations: map[string]*mcpGeneration{}}
 	o.listener, err = net.ListenUnix("unix", &net.UnixAddr{Name: o.socket, Net: "unix"})
 	if err != nil {
 		os.RemoveAll(dir)
@@ -268,48 +258,11 @@ func (o *mcpOwner) register(pid int, id string) error {
 		}
 		return nil
 	}
-	if o.local != nil {
-		root, rootID, fenced := o.local.rootState()
-		if fenced || root == 0 {
-			return errors.New("MCP execution launch is not open")
-		}
-		return o.local.register(pid, id, func() error { return verifyWith(root, rootID) })
-	}
-	ctx := context.Background()
-	tx, err := o.db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Close()
-	// Reserve the writer before reading ownership; a later upgrade can fail with SQLITE_BUSY_SNAPSHOT.
-	if _, err := tx.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
-		return err
-	}
-	defer tx.ExecContext(ctx, "ROLLBACK")
-	var root int
-	var rootID string
-	var fenced int
-	err = tx.QueryRowContext(ctx, `SELECT l.grp,p.identity,l.mcp_fenced FROM launches l JOIN owned p ON p.execution=l.execution AND p.pid=l.grp JOIN commands c ON c.id=l.command WHERE l.execution=? AND c.terminal=0`, o.execution).Scan(&root, &rootID, &fenced)
-	if err != nil || fenced != 0 {
+	root, rootID, fenced := o.local.rootState()
+	if fenced || root == 0 {
 		return errors.New("MCP execution launch is not open")
 	}
-	if err = verifyWith(root, rootID); err != nil {
-		return err
-	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO mcp_groups(execution,pid,identity) VALUES(?,?,?) ON CONFLICT(execution,pid) DO UPDATE SET identity=excluded.identity WHERE identity=excluded.identity`, o.execution, pid, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return errors.New("MCP group registration conflicts with retained identity")
-	}
-	if err = verifyWith(root, rootID); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "COMMIT"); err != nil {
-		return err
-	}
-	return verifyWith(root, rootID) // lost ack never releases useful work
+	return o.local.register(pid, id, func() error { return verifyWith(root, rootID) })
 }
 func (o *mcpOwner) close() error {
 	o.mu.Lock()
@@ -319,19 +272,14 @@ func (o *mcpOwner) close() error {
 	}
 	o.closed = true
 	o.readyOnce.Do(func() { close(o.ready) })
-	var err error
-	if o.local != nil {
-		o.local.fence()
-	} else {
-		_, err = o.db.Exec("UPDATE launches SET mcp_fenced=1 WHERE execution=?", o.execution)
-	}
+	o.local.fence()
 	o.listener.Close()
 	for c := range o.connections {
 		c.Close()
 	}
 	o.mu.Unlock()
 	o.pending.Wait()
-	return err
+	return nil
 }
 
 // The guardian stays a live incarnation after the actual server exits. Only it signals its own group.
