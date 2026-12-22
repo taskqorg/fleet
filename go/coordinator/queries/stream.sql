@@ -4,7 +4,7 @@
 
 -- name: StreamActivityCopy :exec
 -- Takes this transaction's copy of pg_stat_activity (held until the transaction ends) before the horizon statement's
--- snapshot, so a running xid of another database is still listed with its database (stream.go, since).
+-- snapshot, unless an earlier statement already took it, so a running xid of another database is still listed with its database (stream.go, since).
 SELECT count(*) FROM pg_catalog.pg_stat_activity;
 
 -- name: StreamChangeXid :one

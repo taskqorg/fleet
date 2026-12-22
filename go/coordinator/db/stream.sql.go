@@ -19,7 +19,7 @@ SELECT count(*) FROM pg_catalog.pg_stat_activity
 // (stream.go, since) is repeated in every query that reads up to it: the lowest xid of the statement's snapshot that
 // may still commit change rows in this database.
 // Takes this transaction's copy of pg_stat_activity (held until the transaction ends) before the horizon statement's
-// snapshot, so a running xid of another database is still listed with its database (stream.go, since).
+// snapshot, unless an earlier statement already took it, so a running xid of another database is still listed with its database (stream.go, since).
 func (q *Queries) StreamActivityCopy(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, streamActivityCopy)
 	return err

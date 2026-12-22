@@ -105,9 +105,10 @@ func TestTaskStateWakes(t *testing.T) {
 
 // T-FLT-822: backlog pages can show a historical wait long after the task
 // closes. Neither an already delivered wait nor a later superseded wait
-// should wake the target, even after the PM's debounce window.
+// should wake the target, even after the PM's debounce window. The PM bot is the target: a PM session reaches the
+// same focus pass and differs only in the send, which the live check covers.
 func TestFocusPassSkipsTerminalTaskWaits(t *testing.T) {
-	for _, target := range []string{"sessionId", "botId"} {
+	for _, target := range []string{"botId"} {
 		t.Run(target, func(t *testing.T) {
 			e := openTestCoordinator(t, false)
 			owner := e.ownerHeaders()

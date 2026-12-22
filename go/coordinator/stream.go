@@ -153,7 +153,8 @@ type change struct {
 // xid, so the cursor must not pass it. pg_snapshot_xmin alone spans the whole server: a transaction in another database
 // (pg_dump, another service's session, another test file's database) would hold the stream back. So a running xid is
 // left out when pg_stat_activity shows its backend in another database; a backend never changes database, so that xid
-// can never write here. The transaction's copy of pg_stat_activity is taken first (StreamActivityCopy): a copy taken
+// can never write here. The transaction's copy of pg_stat_activity is taken before the horizon statement unless an
+// earlier statement of the transaction already took it (StreamActivityCopy): a copy taken
 // after the snapshot missed an xid of another database that ended in between, so that xid counted and held this
 // stream behind a transaction that could never write here (a busy shared cluster, T-FLT-1241). In a read committed
 // transaction each statement takes a new snapshot, so an xid older than the copy is listed with its database while it
