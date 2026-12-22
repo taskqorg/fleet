@@ -84,6 +84,21 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	} else if len(old) > 0 {
 		return none, fail(409, "requestId already started a run: use a new requestId")
 	}
+	// The retry answers the failure: its open triage card is withdrawn with the retry's actor and reason,
+	// so a later failure opens exactly one new card. It goes first: an open
+	// triage card holds work and would make the retried task wait.
+	triage, err := q.db().TaskOpenFailureTriage(q.ctx(), &id)
+	if err != nil {
+		return none, err
+	}
+	for _, card := range triage {
+		if err := withdrawLifecycleDecision(q, card.ID, card.ProjectID, "Task retried: "+reason); err != nil {
+			return none, err
+		}
+	}
+	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
+		return none, err
+	}
 	if _, err := taskTransition(q, id, "retry", ""); err != nil {
 		return none, err
 	}
@@ -103,20 +118,6 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	}
 	if isTrue(out.Existing) {
 		return none, fail(409, "requestId already started a run: use a new requestId")
-	}
-	// The retry answers the failure: its open triage card is withdrawn with the retry's actor and reason,
-	// so a later failure opens exactly one new card.
-	triage, err := q.db().TaskOpenFailureTriage(q.ctx(), &id)
-	if err != nil {
-		return none, err
-	}
-	for _, card := range triage {
-		if err := withdrawLifecycleDecision(q, card.ID, card.ProjectID, "Task retried: "+reason); err != nil {
-			return none, err
-		}
-	}
-	if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
-		return none, err
 	}
 	reply, err := taskDetail(q, id)
 	if err != nil {
