@@ -30,6 +30,15 @@ type progressReconsideration struct {
 	Binding progressObservationPending `json:"binding"`
 }
 
+// progressObservationWait: the disposition of a parked progress review wake; queries/task_lifecycle.sql arms it by this text.
+const progressObservationWait = "progress observation pending"
+
+// progressReviewWakeOpen: the retained request can still start by itself, parked for a fresh observation or armed.
+// A wake settled with any other disposition never runs again.
+func progressReviewWakeOpen(w db.TaskWake) bool {
+	return w.Disposition == nil || *w.Disposition == progressObservationWait
+}
+
 func progressReviewWakeID(project, caller, requestID string) string {
 	return "progress-review:" + frameHash([]any{project, caller, requestID})
 }
@@ -63,9 +72,8 @@ func bindProgressReviewRetry(q *Request, r *contract.SessionStartRequest) error 
 	if err != nil {
 		return err
 	}
-	if status == "progress observation pending" && deref(w.Disposition) == status {
-		// Still parked, so a later poll arms it: say so, as the first refusal did. A settled wake gets the plain refusal.
-		return fail(409, status+budgetReviewKeptProgress)
+	if status == progressObservationWait && progressReviewWakeOpen(w) {
+		return keptReviewRefusal(status, budgetReviewKeptProgress)
 	}
 	if status != "" {
 		return fail(409, status)
@@ -77,7 +85,7 @@ func bindProgressReviewRetry(q *Request, r *contract.SessionStartRequest) error 
 // retainProgressReconsideration is called after an authenticated managed
 // session_start failed only because the eligible exact review lacked a fresh
 // observation. Its parked task wake cannot run until a later poll arms it.
-// It reports whether the request is parked, which is when the 409 may promise an automatic start.
+// It reports whether the wake can still start the request, which is when the 409 may promise that.
 func retainProgressReconsideration(q *Request, p progressObservationPending) (bool, error) {
 	var request contract.SessionStartRequest
 	if q.person == nil || json.Unmarshal(q.body, &request) != nil || !budgetReviewRequestShape(q, deref(request.CallerExecutionId)) ||
@@ -125,7 +133,7 @@ func retainProgressReconsideration(q *Request, p progressObservationPending) (bo
 		if json.Unmarshal(old.Value, &prior) != nil || string(jsonNorm(prior.Request.Body)) != string(jsonNorm(saved.Body)) || prior.WakeID != key || prior.Request.Director != saved.Director || prior.Request.Grants != saved.Grants || prior.Binding != p {
 			return false, fail(409, "Review request identity changed")
 		}
-		return true, nil
+		return progressReviewWakeOpen(existing), nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
@@ -331,7 +339,7 @@ func checkRetainedProgressReview(q *Request, p progressReconsideration, req *con
 		if *pending != p.Binding {
 			return "progress reconsideration blocked: eligibility changed", nil
 		}
-		return "progress observation pending", nil
+		return progressObservationWait, nil
 	}
 	if err != nil {
 		var refusal *HTTPError
@@ -375,7 +383,7 @@ func progressObservationTimeout(q *Request, now time.Time, w db.TaskWake) (strin
 	if original.Disposition == nil {
 		return "reconsideration in progress", now.Add(time.Minute), nil
 	}
-	if *original.Disposition != "progress observation pending" {
+	if *original.Disposition != progressObservationWait {
 		return "progress observation settled", time.Time{}, nil
 	}
 	if err := q.db().TaskLifecycleLock(q.ctx(), p.Binding.TaskID); err != nil {

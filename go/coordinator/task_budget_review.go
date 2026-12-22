@@ -14,11 +14,19 @@ import (
 
 const budgetReviewRequestField = "run-budget-review-request"
 
-// The sentences that end the 409 of a retained review request. config/agent-gaps.json skips them after the budget text.
+// The sentences that end the 409 of a retained review request.
 const (
 	budgetReviewKeptProgress = ". Your review request is kept and will start by itself once Fleet sees a fresh forge observation; do not send it again."
 	budgetReviewKeptApproval = ". Your review request is kept and will start by itself once the owner approves the exact-head review; do not send it again."
 )
+
+// keptReviewRefusal is the 409 of a review request Fleet retained. The executor passes requestKept on to the agent's
+// tool result, where config/agent-gaps.json skips it; the sentence is for the agent only.
+func keptReviewRefusal(msg, notice string) *HTTPError {
+	return &HTTPError{Code: 409, Msg: msg + notice, Extra: struct {
+		RequestKept bool `json:"requestKept"`
+	}{true}}
+}
 
 type budgetReviewRequest struct {
 	Body     json.RawMessage `json:"body"`

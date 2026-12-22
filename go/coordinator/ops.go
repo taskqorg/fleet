@@ -160,15 +160,13 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 				if err != nil {
 					return err
 				}
-				if !parked {
-					return nil // nothing is parked: the plain refusal stands, with no promise
+				if parked {
+					notice = budgetReviewKeptProgress
 				}
-				notice = budgetReviewKeptProgress
 			}
-			// The request is retained: the 409 says so, and the agent-gap rules skip this sentence.
 			var he *HTTPError
 			if errors.As(refusal, &he) {
-				refusal = &HTTPError{Code: he.Code, Msg: he.Msg + notice, Extra: he.Extra}
+				refusal = keptReviewRefusal(he.Msg, notice)
 			}
 			return nil
 		})
