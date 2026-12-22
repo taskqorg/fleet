@@ -316,8 +316,11 @@ func refuseRequired(ctx *delegationContext, q artifactArgs, db dbExec, err error
 			if f, name, _ = artifactFile(ctx, *q.Path); f != nil {
 				f.Close()
 			}
+			name = cmp.Or(name, *q.Path)
 		}
 	}
+	// The coordinator takes no empty, "." or ".." component.
+	name = strings.Join(slices.DeleteFunc(strings.Split(name, "/"), func(p string) bool { return p == "" || p == "." || p == ".." }), "/")
 	if _, err := db.Exec("INSERT INTO transfers(id,kind,body,state,response,created_at) VALUES(?,'upload',?,'failed',?,?)", newID(),
 		enc(M{"name": name, "executionId": ctx.ExecutionId.V, "required": true, "hostRefusal": why}), enc(M{"state": "failed", "error": why}), nowMs()); err != nil {
 		return dbe(err)
@@ -408,7 +411,12 @@ func artifactCall(context any, name string, q any, db dbExec) (any, error) {
 	required := name == "artifact_save" && (args.Required || keys["required"] == "true") && args.Role != contract.BlockedDiagnosticRole
 	if bad {
 		if required {
-			return mcpText(M{"error": "artifact tool refused: " + refuseRequired(ctx, args, db, refusal("invalid arguments")).Error()}, &yes), nil
+			err := refuseRequired(ctx, args, db, refusal("invalid arguments"))
+			var de dbError
+			if errors.As(err, &de) {
+				return nil, err
+			}
+			return mcpText(M{"error": "artifact tool refused: " + err.Error()}, &yes), nil
 		}
 		return nil, errors.New("Invalid artifact tool arguments")
 	}

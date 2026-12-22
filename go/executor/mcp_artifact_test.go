@@ -155,6 +155,7 @@ func TestArtifactSaveAbsolutePath(t *testing.T) {
 		{M{"path": "/tmp/absent.md", "name": "output/report.md", "required": true}, false},
 		{M{"path": "output/report.md"}, true},                // the file, but not marked required
 		{M{"path": "fr/report.md", "required": true}, false}, // another folder's file of that name does not settle it
+		{M{"path": "../shots/a.png", "required": true}, false},
 		{M{"path": "output/report.md", "required": true}, true},
 		{M{"path": "output/report.md", "name": "Extra", "required": true, "mediaType": "text/plain"}, false},
 	} {
@@ -172,7 +173,7 @@ func TestArtifactSaveAbsolutePath(t *testing.T) {
 	var sent string
 	noErr(t, db.QueryRow(`SELECT group_concat(route||' '||coalesce(json_extract(body,'$.name'),''),'; ') FROM (SELECT * FROM outbox ORDER BY rowid)`).Scan(&sent))
 	declare, failed := contract.RouteArtifactsDeclare.Path, contract.RouteArtifactsFailed.Path
-	if want := declare + " output/report.md; " + declare + " fr/report.md; " + declare + " Extra; " + failed + " fr/report.md; " + failed + " Extra; " +
+	if want := declare + " output/report.md; " + declare + " fr/report.md; " + declare + " shots/a.png; " + declare + " Extra; " + failed + " fr/report.md; " + failed + " shots/a.png; " + failed + " Extra; " +
 		contract.RouteReceipts.Path + " "; sent != want {
 		t.Fatalf("the ending run sent %q, want %q", sent, want)
 	}
