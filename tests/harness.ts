@@ -93,7 +93,8 @@ export async function startCoordinator(o: {name?: string, env?: Record<string, s
   let server: ReturnType<typeof spawn>, exited = false, gone: Promise<void> = Promise.resolve();
   const launch = async () => {
     exited = false;
-    const child = server = spawn(process.env.FLEET_TRIAL_SERVER || 'go/bin/fleet-coordinator', {cwd: root, shell: true, detached: true, stdio: ['ignore', 'inherit', 'pipe'], env: {...process.env,
+    // exec: a signal and an exit are the coordinator's own, not those of a shell in front of it.
+    const child = server = spawn('exec ' + (process.env.FLEET_TRIAL_SERVER || 'go/bin/fleet-coordinator'), {cwd: root, shell: true, detached: true, stdio: ['ignore', 'inherit', 'pipe'], env: {...process.env,
       PORT: String(port), FLEET_DATABASE_URL: url('fleet_app'), FLEET_MIGRATION_DATABASE_URL: url('fleet'),
       FLEET_PEOPLE_FILE: people, FLEET_BROWSER_SECRET: secret, FLEET_HOST_ID: 'trial-host', FLEET_PROJECT_CONFIG_DIRECTORY: config,
       // Never the host's own span store (~/.config/fleet/clickhouse.env): a test names its ClickHouse.
