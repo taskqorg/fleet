@@ -65,7 +65,11 @@ else
     detail="restore archive=daily/$name"
     # Open only as fleet and publish the proof for this file after a full restore.
     identity=$(as_fleet stat -c "%i %s %y" -- "$archive")
-    if ! proof=$(as_fleet /bin/bash -c "$restore_script" _ "$archive"); then
+    # The dump starts this proof and the timer repeats it: a dump that is already proved is not restored again.
+    if as_fleet test -f "$archive.verified" -a ! -L "$archive.verified" &&
+        [[ $(as_fleet cat -- "$archive.verified") == "$identity" ]]; then
+        proof=already_verified
+    elif ! proof=$(as_fleet /bin/bash -c "$restore_script" _ "$archive"); then
         as_fleet rm -f -- "$archive.verified"
         exit 1
     fi

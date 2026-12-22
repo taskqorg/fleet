@@ -14,20 +14,28 @@ var restorePostgresScript string
 
 const (
 	postgresBackupUnit = "fleet-postgres-backup"
+	postgresProofUnit  = "fleet-postgres-restore-proof"
 	predeployProofUnit = "fleet-pre-deploy-restore"
 	postgresBackupLock = "/var/lib/fleet-update/postgres-backup.lock"
 )
 
 func installPostgresBackup() {
-	installPostgresJob(postgresBackupUnit, "PostgreSQL dump", "backup-postgres", "03:30:00", true)
-	installPostgresJob("fleet-postgres-restore-proof", "PostgreSQL restore proof", "prove-postgres-backup", "05:15:00", false)
-	installPostgresJob(predeployProofUnit, "pre-deploy dump restore check", "prove-pre-deploy-backup", "", false)
+	// A finished dump starts its restore proof, so a verified dump under 24 hours old is missing for the time of the dump
+	// and the proof only. Both end before fleet-backup.service (ClickHouse and Garage, 03:33 UTC, 2 to 3 hours) loads the
+	// disk. The proof's own timer is the second chance after that job: a proved dump is not restored again.
+	installPostgresJob(postgresBackupUnit, "PostgreSQL dump", "backup-postgres", "02:30:00", postgresProofUnit)
+	installPostgresJob(postgresProofUnit, "PostgreSQL restore proof", "prove-postgres-backup", "08:15:00", "")
+	installPostgresJob(predeployProofUnit, "pre-deploy dump restore check", "prove-pre-deploy-backup", "", "")
 }
 
-// installPostgresJob installs the service and, with a schedule, its timer.
-func installPostgresJob(unit, description, subcommand, schedule string, firstRun bool) {
+// installPostgresJob installs the service and, with a schedule, its timer. A job with a next unit starts it on success, and
+// runs once when it is installed.
+func installPostgresJob(unit, description, subcommand, schedule, next string) {
 	service := "/etc/systemd/system/" + unit + ".service"
-	limit := ""
+	limit, onSuccess := "", ""
+	if next != "" {
+		onSuccess = "OnSuccess=" + next + ".service\n"
+	}
 	if schedule == "" {
 		limit = "TimeoutStartSec=3h\n" // a hung check would keep the lock from the nightly dump
 	}
@@ -36,7 +44,7 @@ func installPostgresJob(unit, description, subcommand, schedule string, firstRun
 		body: []byte(`[Unit]
 Description=Fleet ` + description + `
 After=postgresql.service
-
+` + onSuccess + `
 [Service]
 Type=oneshot
 ExecStart=/opt/fleet/update/fleet-update ` + subcommand + `
@@ -55,7 +63,7 @@ IOSchedulingClass=idle
 		{argv: []string{"systemctl", "enable", unit + ".timer"}},
 		{argv: []string{"systemctl", "restart", unit + ".timer"}},
 	}
-	if firstRun {
+	if next != "" {
 		steps = append(steps, step{argv: []string{"systemctl", "start", "--no-block", unit + ".service"}})
 	}
 	loadTrigger(&trigger{
