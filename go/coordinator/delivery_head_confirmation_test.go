@@ -29,6 +29,11 @@ func TestRecoveryHeadSupersession(t *testing.T) {
 			t.Errorf("%s: supersedes %t, want %t", c.name, got, c.want)
 		}
 	}
+	// The forge formed this answer before the publication, although it arrived after it.
+	slow := deliveryRecoveryObservation{startedAt: seen.Add(-time.Second), readAt: seen.Add(time.Second)}
+	if !(changeObservation{newer, contract.DeliveryStagePrOpen, true, seen}).supersedesFailedHead(older, slow.formedAt()) {
+		t.Error("a head published during the read does not supersede the failed head of its answer")
+	}
 	for _, c := range []struct {
 		name string
 		o    deliveryRecoveryObservation

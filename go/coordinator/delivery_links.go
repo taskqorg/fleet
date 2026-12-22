@@ -239,6 +239,10 @@ func selectTaskDeliveryChanges(q *Request, taskIDs []string, useCurrentObservati
 				openObservedAt := observedAt
 				if openRecoveryDeliveryStage(stage) && !r.ci.OpenListReadAt.IsZero() {
 					openObservedAt = r.ci.OpenListReadAt
+					if !r.ci.OpenListStartedAt.IsZero() {
+						// The answer can show the state before a publication that was recorded while the read was in flight.
+						openObservedAt = r.ci.OpenListStartedAt
+					}
 				}
 				head := deref(it.HeadSha)
 				if recovery != nil && openRecoveryDeliveryStage(stage) && !r.ci.OpenListReadAt.IsZero() &&
