@@ -48,10 +48,31 @@ class BrowserProblem extends Error {
   }
 }
 class BrowserLaunchProblem extends BrowserProblem {
-  constructor(launchCause) {
+  constructor(launchCause, stderrTail = '') {
     super('launch');
     this.launchCause = launchCause;
+    this.stderrTail = stderrTail;
   }
+}
+// Keep the last 64 KiB of Chromium stderr; only a redacted 2 KiB tail leaves, and only to private logs.
+const stderrLimit = 64 * 1024, stderrShown = 2048;
+let stderrChunks = [], stderrSize = 0, launchDir = '';
+function collectStderr(chunk) {
+  stderrChunks.push(chunk);
+  stderrSize += chunk.length;
+  while (stderrSize > stderrLimit && stderrChunks.length > 1) stderrSize -= stderrChunks.shift().length;
+}
+function privatePaths() {
+  const os = require('node:os'), values = [launchDir, process.env.HOME, os.homedir(), os.tmpdir(), cfg.executable, cfg.ownedExecutor];
+  try { values.push(os.userInfo().homedir); } catch {}
+  if (typeof cfg.executable === 'string' && cfg.executable) values.push(path.dirname(cfg.executable));
+  return values.filter(value => typeof value === 'string' && value.length > 1 && value !== path.sep);
+}
+function stderrTail() {
+  let text = Buffer.concat(stderrChunks).subarray(-stderrLimit).toString('utf8');
+  // Redact secrets, the profile, home directories and the executable path before the tail is cut.
+  for (const value of [...secrets, ...privatePaths()].sort((a,b)=>b.length-a.length)) text = text.split(value).join('[redacted]');
+  return text.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '?').trim().slice(-stderrShown);
 }
 let browserFault;
 const crashedPages = new WeakSet();
@@ -564,8 +585,11 @@ async function open(production = false) {
   const executable=owned ? cfg.ownedExecutor : cfg.executable;
   if(!executable)throw Error('browser-owned-dependency-unready');
   // Match Playwright's credential-store isolation; macOS must not open the user's Keychain.
-  launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profileDir,'about:blank'],{stdio:'ignore',...(owned?{argv0:'fleet-browser-chromium'}:{})});
+  launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1','--user-data-dir='+profileDir,'about:blank'],{stdio:['ignore','ignore','pipe'],...(owned?{argv0:'fleet-browser-chromium'}:{})});
   launched.on('error',()=>failClosed('launch'));
+  stderrChunks=[];stderrSize=0;launchDir=profileDir;
+  launched.stderr?.on('data',collectStderr);
+  launched.stderr?.on('error',()=>{});
   const endpointFile=path.join(profileDir,'DevToolsActivePort');
   const child=launched;
   let watcher;
@@ -601,17 +625,32 @@ async function open(production = false) {
       };
       watcher=fs.watch(profileDir,check);
       watcher.once('error',stop);
-      child.once('exit',exit);
+      // Let stderr drain after the exit, but never wait on a descendant that keeps the pipe open.
+      child.once('exit',(code,signal)=>{let done=false;const finish=()=>{if(!done){done=true;exit(code,signal);}};child.once('close',finish);setTimeout(finish,250);});
       child.once('error',spawnError);
       check();
     }));
+  } catch(error) {
+    // Report how Chromium ended, or that it never published a DevTools endpoint, with its stderr.
+    if(error instanceof BrowserLaunchProblem)throw new BrowserLaunchProblem(error.launchCause,stderrTail());
+    child.kill('SIGKILL');
+    throw new BrowserLaunchProblem(error instanceof BrowserProblem && error.reason==='timeout'?'no DevTools endpoint before timeout':'no DevTools endpoint',stderrTail());
   } finally {
     watcher?.close();
-    child.off('exit',exit);
+    child.removeAllListeners('exit');
     child.off('error',spawnError);
   }
   const [port,socketPath]=endpoint;
-  browser=await bounded(chromium.connectOverCDP('http://127.0.0.1:'+port));
+  try {
+    browser=await bounded(chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout}));
+  } catch(error) {
+    const ended=(child.exitCode ?? null)!==null||(child.signalCode ?? null)!==null;
+    const knownSignals=['SIGABRT','SIGBUS','SIGILL','SIGINT','SIGKILL','SIGSEGV','SIGTERM','SIGTRAP'];
+    const cause=child.signalCode?'signal '+(knownSignals.includes(child.signalCode)?child.signalCode:'unknown')
+      :ended?'exit '+(Number.isInteger(child.exitCode) && child.exitCode>=0 && child.exitCode<=255?child.exitCode:'unknown')
+      :'CDP connect failed';
+    throw new BrowserLaunchProblem(cause,stderrTail());
+  }
   context=browser.contexts()[0];
   const socket=control=new WebSocket('ws://127.0.0.1:'+port+socketPath);
   const failSocket=()=>{if(control===socket)failClosed();};
@@ -1136,7 +1175,7 @@ async function checkProduction(grant) {
  if(process.argv[2]==='check') {try {await open(Boolean(cfg.production));await page.setContent('<title>Fleet readiness</title>');if(await page.title()!=='Fleet readiness')throw Error();
     if(cfg.production)await bounded(checkProduction(cfg.production));
   } catch(error) {
-    if(error instanceof BrowserLaunchProblem)process.stdout.write('launch_failed: '+error.launchCause+'\n');
+    if(error instanceof BrowserLaunchProblem)process.stdout.write('launch_failed: '+error.launchCause+'\n'+(error.stderrTail?'launch_stderr:\n'+error.stderrTail+'\n':''));
     throw error;
   } finally{await close();}return;}
  const input=readline.createInterface({input:process.stdin});
@@ -1159,6 +1198,8 @@ async function checkProduction(grant) {
      } else {
        const effect = problem.beforeAction ? 'Action refused before dispatch.' : 'Outcome unknown. No replay performed.';
        const cause = problem instanceof BrowserLaunchProblem ? ` Cause: ${problem.launchCause}.` : '';
+       // Chromium stderr never reaches the MCP caller; its redacted tail goes to the adapter's private log.
+       if (problem instanceof BrowserLaunchProblem && problem.stderrTail) process.stderr.write(`browser launch failed (${problem.launchCause}); Chromium stderr tail, redacted:\n${problem.stderrTail}\n`);
        reply.error={code:-32602,message:`Browser operation ${outcome} [${reason}]. ${effect} ${next}${cause}`};
      }
    } finally {
