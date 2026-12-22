@@ -491,10 +491,18 @@ func newHostEvent(command string, seq uint64, kind string, data any) contract.Ho
 		Timestamp: nowMs(), Data: json.RawMessage(enc(data))}
 }
 
-func (e *executor) finishClosed(c contract.Command, status, native string, seq uint64, data contract.ProcessClosed, reason string) error {
+// finishClosed ends a run with its worker's exit. The journal keeps whether that end was confirmed: only then is a later
+// stop of the run answered stopped (endedStopStatus).
+func (e *executor) finishClosed(c contract.Command, status, native string, ex *workerExit, data contract.ProcessClosed) error {
 	data.ReceiptJournalPosition = new(int64)
-	closed := newHostEvent(c.Id(), seq, string(contract.FleetEventTypeProcessClosed), data)
-	return e.finishReceipt(c, status, native, nil, &closed, reason)
+	closed := newHostEvent(c.Id(), ex.Seq, string(contract.FleetEventTypeProcessClosed), data)
+	return e.inTx(func() error {
+		if err := e.finishReceipt(c, status, native, nil, &closed, ex.failureReason()); err != nil {
+			return err
+		}
+		_, err := e.ex.Exec("UPDATE commands SET finish_clean=? WHERE id=?", !scriptExitUnconfirmed(ex), c.Id())
+		return err
+	})
 }
 
 func (e *executor) finish(c contract.Command, status, native string) error {

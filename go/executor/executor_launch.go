@@ -118,29 +118,16 @@ func (e *executor) run(c M) error {
 	payload := c["payload"]
 	switch kind {
 	case contract.CommandKindStop:
-		result := "unknown"
 		if l, ok := e.live[execution]; ok {
-			l.stopped = true
-			if workerStop(l.worker.sock, cid) == nil ||
-				l.worker.scoped && stopWorkerScope(e.baseCtx(), l.worker.dir) == nil ||
-				!l.worker.scoped && workerStoppedOnDisk(l.worker.dir, l.commandID()) {
-				result = "accepted"
-			} else {
-				l.cleanupUnknown = true
-			}
-		} else if handled, err := e.stopNativeBunStart(cmd, execution, session); handled {
-			return err
-		} else if err := e.releaseLaunchWindow(execution, session); err != nil {
+			return e.deliverStop(cmd, l)
+		}
+		if handled, err := e.stopNativeBunStart(cmd, execution, session); handled {
 			return err
 		}
-		if err := e.receipt(cmd, result, ""); err != nil {
+		if err := e.releaseLaunchWindow(execution, session); err != nil {
 			return err
 		}
-		if result == "unknown" {
-			_, err := e.db.Exec("UPDATE commands SET terminal=1 WHERE id=?", cid)
-			return err
-		}
-		return nil
+		return e.finish(cmd, e.endedStopStatus(execution), "")
 	case contract.CommandKindSteer:
 		var sp contract.SteerPayload
 		perr := typedErr

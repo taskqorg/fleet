@@ -550,6 +550,64 @@ func (e *executor) releaseLaunchWindow(execution, session string) error {
 	return nil
 }
 
+// deliverStop asks the run's worker to stop. A delivered stop stays open and the worker's exit settles it
+// (finishWorkerStops), also when the reply timed out: the worker answers only after the kill. Any other failure ends
+// the stop unknown, because nothing else would report a stop that the run never got.
+func (e *executor) deliverStop(cmd contract.Command, l *live) error {
+	l.stopped = true
+	err := workerStop(l.worker.sock, cmd.Id())
+	if err == nil ||
+		l.worker.scoped && stopWorkerScope(e.baseCtx(), l.worker.dir) == nil ||
+		!l.worker.scoped && workerStoppedOnDisk(l.worker.dir, l.commandID()) ||
+		errors.Is(err, errWorkerReplyTimeout) {
+		_, err := e.db.Exec("UPDATE commands SET stop_delivered=1 WHERE id=?", cmd.Id())
+		return err
+	}
+	l.cleanupUnknown = true
+	return e.finish(cmd, "unknown", "")
+}
+
+// deliverOpenStops delivers the stops that the last executor accepted but did not record as delivered. An exit that the
+// worker already wrote settles them instead.
+func (e *executor) deliverOpenStops(execution string, l *live) error {
+	if _, found, err := readWorkerExit(l.worker.dir); err != nil || found {
+		return err
+	}
+	rs, err := e.db.Query("SELECT body FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind')='stop' AND terminal=0 AND stop_delivered=0", execution)
+	if err != nil {
+		return err
+	}
+	defer rs.Close()
+	var bodies []string
+	for rs.Next() {
+		var b string
+		if err := rs.Scan(&b); err != nil {
+			return err
+		}
+		bodies = append(bodies, b)
+	}
+	if err := errors.Join(rs.Err(), rs.Close()); err != nil {
+		return err
+	}
+	for _, b := range bodies {
+		if err := e.deliverStop(commandOf(b), l); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// endedStopStatus answers a stop of a run that has no worker: stopped only when the journal holds the run's confirmed
+// end. The latest launching command decides.
+func (e *executor) endedStopStatus(execution string) string {
+	var clean bool
+	err := e.db.QueryRow("SELECT finish_clean FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind') IN ('start','input','script') ORDER BY rowid DESC LIMIT 1", execution).Scan(&clean)
+	if err == nil && clean {
+		return "stopped"
+	}
+	return "unknown"
+}
+
 func (e *executor) release(execution string) error {
 	if err := cleanupMCPGroups(e.db, execution); err != nil {
 		return err
@@ -804,6 +862,11 @@ func (e *executor) reconcileProcesses() (int, time.Duration, error) {
 			}
 			unresolved[x.execution] = true
 			reapReattachedWorker(wdir)
+			if alive { // a worker that is gone gets none: its exit or its scope settles the stops
+				if err := e.deliverOpenStops(x.execution, e.live[x.execution]); err != nil {
+					return launchCount, 0, err
+				}
+			}
 			continue
 		}
 		if _, err := e.db.Exec("UPDATE launches SET mcp_fenced=1 WHERE execution=?", x.execution); err != nil {
@@ -1015,6 +1078,8 @@ func (e *executor) reconcile() error {
 		}
 		if personalScriptJob(cmd) {
 			err = e.finishUnconfirmedScript(cmd)
+		} else if cmd.Kind() == string(contract.CommandKindStop) {
+			err = e.finish(cmd, e.endedStopStatus(execution), "")
 		} else {
 			err = e.finish(cmd, "unknown", "")
 		}

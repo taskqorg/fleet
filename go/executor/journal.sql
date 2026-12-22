@@ -90,3 +90,10 @@ ALTER TABLE outbox_ids RENAME TO outbox;
 CREATE TRIGGER outbox_enqueued AFTER INSERT ON outbox WHEN new.enqueued_at IS NULL BEGIN
   UPDATE outbox SET enqueued_at=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE rowid=new.rowid;
 END;
+
+-- version 13
+-- finish_clean: the run of this launching command ended with nothing unconfirmed, so a later stop of it is stopped.
+-- stop_delivered: the worker got this stop, so its exit settles it and a restarted executor does not send it again.
+-- Earlier rows read 0: not confirmed, not delivered.
+ALTER TABLE commands ADD COLUMN finish_clean INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE commands ADD COLUMN stop_delivered INTEGER NOT NULL DEFAULT 0;

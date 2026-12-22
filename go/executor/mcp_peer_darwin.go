@@ -25,3 +25,21 @@ func mcpPeer(c *net.UnixConn) (pid, uid int, err error) {
 	}
 	return
 }
+
+// peerUID reads the user alone: macOS forgets the process ID once the peer hangs up, but keeps the user. A stop whose
+// sender stopped waiting must still reach the worker (T-FLT-1250).
+func peerUID(c *net.UnixConn) (uid int, err error) {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	if e := raw.Control(func(fd uintptr) {
+		var cred *unix.Xucred
+		if cred, err = unix.GetsockoptXucred(int(fd), unix.SOL_LOCAL, unix.LOCAL_PEERCRED); err == nil {
+			uid = int(cred.Uid)
+		}
+	}); e != nil {
+		err = e
+	}
+	return uid, err
+}
