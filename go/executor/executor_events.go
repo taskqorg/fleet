@@ -506,13 +506,7 @@ func (e *executor) finishWithSpawn(c contract.Command, status, native string, sp
 }
 
 func (e *executor) finishReceipt(c contract.Command, status, native string, spawn *contract.NativeSpawnEvidence, closed *contract.HostEvent, reason string) error {
-	id, _ := idOf(c, "id")
 	execution, _ := idOf(c, "executionId")
-	if l := e.live[execution]; l != nil && l.mcp != nil && l.commandID() == id {
-		if err := l.mcp.close(); err != nil {
-			return err
-		}
-	}
 	return e.inTx(func() error {
 		cid, err := idOf(c, "id")
 		if err != nil {
