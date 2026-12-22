@@ -97,27 +97,6 @@ func (q *Queries) TaskAcceptanceArtifacts(ctx context.Context, arg TaskAcceptanc
 	return items, nil
 }
 
-const taskAcceptanceAskAgain = `-- name: TaskAcceptanceAskAgain :exec
-UPDATE question SET text= $1,asked_by= $2,asked_at=now(),data=coalesce(data,'{}'::jsonb)||jsonb_build_object('artifactIds', $3::jsonb) WHERE id= $4
-`
-
-type TaskAcceptanceAskAgainParams struct {
-	Text        string
-	AskedBy     *string
-	ArtifactIds []byte
-	ID          string
-}
-
-func (q *Queries) TaskAcceptanceAskAgain(ctx context.Context, arg TaskAcceptanceAskAgainParams) error {
-	_, err := q.db.Exec(ctx, taskAcceptanceAskAgain,
-		arg.Text,
-		arg.AskedBy,
-		arg.ArtifactIds,
-		arg.ID,
-	)
-	return err
-}
-
 const taskAcceptanceContext = `-- name: TaskAcceptanceContext :many
 SELECT qu.id, t.code AS task_code,
  qu.project_id,
@@ -295,20 +274,6 @@ func (q *Queries) TaskAcceptancePRHistory(ctx context.Context, arg TaskAcceptanc
 		return nil, err
 	}
 	return items, nil
-}
-
-const taskAcceptanceRecordDelivery = `-- name: TaskAcceptanceRecordDelivery :exec
-UPDATE question SET data=coalesce(data,'{}'::jsonb)||jsonb_build_object('delivery', $1::jsonb) WHERE id= $2
-`
-
-type TaskAcceptanceRecordDeliveryParams struct {
-	Delivery []byte
-	ID       string
-}
-
-func (q *Queries) TaskAcceptanceRecordDelivery(ctx context.Context, arg TaskAcceptanceRecordDeliveryParams) error {
-	_, err := q.db.Exec(ctx, taskAcceptanceRecordDelivery, arg.Delivery, arg.ID)
-	return err
 }
 
 const taskAcceptanceRefusalAudited = `-- name: TaskAcceptanceRefusalAudited :one
@@ -1300,26 +1265,6 @@ SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1 AND state<>'preparing'):
 
 func (q *Queries) TaskHasStartedExecution(ctx context.Context, taskID *string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskHasStartedExecution, taskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskHasStoredRepositoryPin = `-- name: TaskHasStoredRepositoryPin :one
-SELECT EXISTS (
-  SELECT 1 FROM task t WHERE t.id = $1::text AND t.project_id = $2::text
-    AND t.tombstoned_at IS NULL AND t.repository_id <> ''
-)::boolean
-`
-
-type TaskHasStoredRepositoryPinParams struct {
-	TaskID    string
-	ProjectID string
-}
-
-// This coordinator holds new writers for persisted pins until checkout-origin activation.
-func (q *Queries) TaskHasStoredRepositoryPin(ctx context.Context, arg TaskHasStoredRepositoryPinParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskHasStoredRepositoryPin, arg.TaskID, arg.ProjectID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

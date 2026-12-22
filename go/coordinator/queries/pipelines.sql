@@ -166,9 +166,6 @@ SELECT definitions FROM execution WHERE id=$1 AND project_id IS NOT DISTINCT FRO
 SELECT (data || jsonb_build_object('state',state,'observation',observation,'lastSeenAt',last_seen_at,'projectId',project_id))::jsonb AS record
 FROM execution WHERE id=$1 AND kind='host_job';
 
--- name: PipelineRunCancelled :one
-SELECT EXISTS(SELECT 1 FROM execution WHERE id=$1 AND state='cancelled')::bool;
-
 -- Pipeline runs and steps (pipelines.go): a run is one execution row of kind pipeline_run (its document in data), each
 -- selected step one pipeline_step row <run>:step:<i>; their state moves only through executionTransition.
 

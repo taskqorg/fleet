@@ -170,16 +170,6 @@ SELECT coalesce(e.data->>'pipelineRunId',split_part(e.parent_execution_id,':step
   count(*) FILTER (WHERE t.connection_cost_basis IS DISTINCT FROM 'measured')::int AS unmeasured
 FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id WHERE e.experiment_id=sqlc.arg(experiment_id) AND e.kind='tool_run' GROUP BY 1;
 
--- name: LabRunUsage :many
--- Each tool call's provider usage, by run (fleet-analytics.md: usage x the latest price entry in force at the call); a call
--- without a run has run ''.
-SELECT coalesce(e.data->>'pipelineRunId',split_part(e.parent_execution_id,':step:',1),'')::text AS run,
-  (coalesce(e.data->>'connection','')||'/'||coalesce(e.data->>'tool',''))::text AS subject,coalesce(t.connection_cost->>'unit','')::text AS unit,
-  (coalesce(t.connection_cost->>'amount',t.connection_cost->>(t.connection_cost->>'unit')) IS NOT NULL)::boolean AS has_amount,
-  coalesce(coalesce(t.connection_cost->>'amount',t.connection_cost->>(t.connection_cost->>'unit'))::float8,0)::float8 AS amount,
-  coalesce(to_timestamp((e.data->>'startedAt')::bigint/1000.0),e.started_at,now())::timestamptz AS at
-FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id WHERE e.experiment_id=sqlc.arg(experiment_id) AND e.kind='tool_run';
-
 -- name: LabExecutionDefinitions :one
 -- A step execution's definition pins, in the trial's project (lab.go labSelectedEvidence).
 SELECT definitions FROM execution WHERE id=sqlc.arg(id) AND project_id IS NOT DISTINCT FROM sqlc.narg(project_id);

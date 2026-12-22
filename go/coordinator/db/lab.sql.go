@@ -1234,53 +1234,6 @@ func (q *Queries) LabRunIDs(ctx context.Context, experimentID *string) ([]LabRun
 	return items, nil
 }
 
-const labRunUsage = `-- name: LabRunUsage :many
-SELECT coalesce(e.data->>'pipelineRunId',split_part(e.parent_execution_id,':step:',1),'')::text AS run,
-  (coalesce(e.data->>'connection','')||'/'||coalesce(e.data->>'tool',''))::text AS subject,coalesce(t.connection_cost->>'unit','')::text AS unit,
-  (coalesce(t.connection_cost->>'amount',t.connection_cost->>(t.connection_cost->>'unit')) IS NOT NULL)::boolean AS has_amount,
-  coalesce(coalesce(t.connection_cost->>'amount',t.connection_cost->>(t.connection_cost->>'unit'))::float8,0)::float8 AS amount,
-  coalesce(to_timestamp((e.data->>'startedAt')::bigint/1000.0),e.started_at,now())::timestamptz AS at
-FROM execution e LEFT JOIN execution_totals t ON t.execution_id=e.id WHERE e.experiment_id=$1 AND e.kind='tool_run'
-`
-
-type LabRunUsageRow struct {
-	Run       string
-	Subject   string
-	Unit      string
-	HasAmount bool
-	Amount    float64
-	At        pgtype.Timestamptz
-}
-
-// Each tool call's provider usage, by run (fleet-analytics.md: usage x the latest price entry in force at the call); a call
-// without a run has run ”.
-func (q *Queries) LabRunUsage(ctx context.Context, experimentID *string) ([]LabRunUsageRow, error) {
-	rows, err := q.db.Query(ctx, labRunUsage, experimentID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []LabRunUsageRow
-	for rows.Next() {
-		var i LabRunUsageRow
-		if err := rows.Scan(
-			&i.Run,
-			&i.Subject,
-			&i.Unit,
-			&i.HasAmount,
-			&i.Amount,
-			&i.At,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const labScore = `-- name: LabScore :one
 SELECT id, experiment_id, project_id, trial_ids, evaluator, evaluator_version, form, value, source_execution_id, question_id, rationale, replaces_score_id, created_at, seq, tombstoned_at FROM score WHERE id=$1
 `

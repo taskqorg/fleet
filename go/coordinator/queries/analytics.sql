@@ -386,23 +386,6 @@ CROSS JOIN LATERAL jsonb_array_elements((SELECT m FROM leaf_scope_map) -> l.id) 
 CROSS JOIN LATERAL (SELECT sc->>0 AS scope, sc->>1 AS scope_key) s
 LEFT JOIN LATERAL (SELECT (SELECT m FROM leaf_cost_map) -> l.id AS costs) lc ON true;
 
--- name: AnalyticsCompletedTasksByProject :many
--- Completed non-tombstoned tasks per project within [win_from, win_to), visible under the caller's RLS scope.
-SELECT coalesce(project_id, '')::text AS project_id, count(*)::bigint AS n,
- coalesce(CASE WHEN sqlc.arg(include_overview)::boolean
-  THEN to_char(coalesce(accepted_at, state_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') END, '')::text AS day_key
-FROM task
-WHERE state = 'completed'
-  AND tombstoned_at IS NULL
-  AND coalesce(accepted_at, state_at) >= sqlc.arg(win_from)::pg_catalog.timestamptz
-  AND coalesce(accepted_at, state_at) < sqlc.arg(win_to)::pg_catalog.timestamptz
-  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text)
-  AND (sqlc.narg(project_ids)::text[] IS NULL OR project_id = ANY(sqlc.narg(project_ids)::text[]) OR (sqlc.arg(project_ids_null)::boolean AND project_id IS NULL))
-  AND NOT coalesce(project_id = ANY(sqlc.narg(exclude_ids)::text[]), false)
-  AND (NOT sqlc.arg(exclude_null)::boolean OR project_id IS NOT NULL)
-GROUP BY 1,3
-ORDER BY n DESC, project_id ASC;
-
 -- name: AnalyticsAgentCategories :many
 -- Current head category of each agent definition (parsed once per query instead of per execution row).
 SELECT da.id::text AS id, coalesce(nullif((dar.content::jsonb)->>'category', ''), '')::text AS category
