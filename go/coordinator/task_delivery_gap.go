@@ -291,10 +291,10 @@ func tryInstalledDisposition(q *Request, t db.Task, plan deliveredGap) (installe
 	return installedGapRecorded, completeDeliveredWithGap(q, current, plan)
 }
 
-// checkInstalledOriginalUpload binds the upload to the exact installed change's publisher.
+// checkInstalledOriginalUpload binds the upload to the publisher of the exact change at its last stage.
 func checkInstalledOriginalUpload(q *Request, t db.Task, pr deliveryMergedPR) error {
 	host := urlHost(pr.URL)
-	if !taskDeliveryInstalled(pr) || t.ProjectID == nil || host == "" || pr.Branch == "" {
+	if !taskDeliveryInstalled(pr) && !taskDeliveryEndsAtMerge(pr) || t.ProjectID == nil || host == "" || pr.Branch == "" {
 		return nil
 	}
 	publisher, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{

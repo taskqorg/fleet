@@ -660,6 +660,16 @@ func taskDeliveryInstalled(pr deliveryMergedPR) bool {
 		validCommitSHA(pr.HeadSHA) && validCommitSHA(pr.MergeSHA)
 }
 
+// taskDeliveryEndsAtMerge: the observer confirmed a merge as the last stage, because Fleet observes no release or
+// deployment of that repository. Fleet's own merge, and one whose project has a deployment policy, is not delivered yet.
+func taskDeliveryEndsAtMerge(pr deliveryMergedPR) bool {
+	merged, err := time.Parse(time.RFC3339, pr.MergedAt)
+	delivered, deliveredErr := time.Parse(time.RFC3339, pr.DeliveredAt)
+	return pr.Delivered && pr.Stage == string(contract.DeliveryStageMerged) && !pr.RollbackConfirmed && pr.Number > 0 &&
+		err == nil && deliveredErr == nil && !delivered.Before(merged) &&
+		validCommitSHA(pr.HeadSHA) && validCommitSHA(pr.MergeSHA)
+}
+
 func deliverySupersedesExecution(pr deliveryMergedPR, endedAt *time.Time, outcome string) bool {
 	cutoff := pr.DeliveredAt
 	if outcome == "failed" {
@@ -911,7 +921,7 @@ func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport
 	visual := needsDesignSelection(t) || minorUITask(t)
 	if retained != nil {
 		pr := *retained
-		if !pending && !visual && !earlier && taskDeliveryInstalled(pr) && deliveryRequirementsKnown(t) {
+		if !pending && !visual && !earlier && (taskDeliveryInstalled(pr) || taskDeliveryEndsAtMerge(pr)) && deliveryRequirementsKnown(t) {
 			result, err := installedCheckedPublisherResult(q, t, pr, false)
 			if err != nil || result.id != "" {
 				return result, err
@@ -947,7 +957,7 @@ func selectTaskResult(q *Request, taskID string, earlier, pending, requireReport
 	}
 	requireReport = requireReport && (delivery == nil || !deliverySuppliesResult(t, *delivery))
 	result, err := acceptanceResult(q, taskID, earlier, pending, requireReport)
-	if err == nil && retained != nil && taskDeliveryInstalled(*retained) && !earlier && len(result.required) > 0 {
+	if err == nil && retained != nil && (taskDeliveryInstalled(*retained) || taskDeliveryEndsAtMerge(*retained)) && !earlier && len(result.required) > 0 {
 		// A required log from a verification turn is not a replacement for
 		// an earlier required implementation original.
 		checkTurn, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), result.id)
@@ -973,6 +983,10 @@ func checkInstalledArtifactRefusals(q *Request, t db.Task, delivery *deliveryMer
 	if err != nil || delivery == nil || !taskDeliveryInstalled(*delivery) || result.id == "" {
 		return result, err
 	}
+	return checkDeliveredArtifactRefusals(q, t, result)
+}
+
+func checkDeliveredArtifactRefusals(q *Request, t db.Task, result taskAcceptanceResult) (taskAcceptanceResult, error) {
 	refused, err := installedResultArtifactRefused(q, t.ID, result.id, result.liveEvidence)
 	if refused {
 		return taskAcceptanceResult{}, fail(409, "A required implementation artifact could not be stored")
@@ -1096,14 +1110,17 @@ func installedPublisherArtifacts(q *Request, t db.Task, run db.TaskAcceptanceExe
 	return checkInstalledArtifactRefusals(q, t, &pr, result, nil)
 }
 
+// installedCheckedPublisherResult keeps the exact publisher's originals as the result of a delivery at its last stage:
+// installed, or merged where the merge is the last stage. Both stages need the same evidence.
 func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR, reportlessTail bool) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
 	requirement, err := taskLiveCheck(t)
 	_, installed := deliveryCheckInstallation(pr)
+	endsAtMerge := taskDeliveryEndsAtMerge(pr)
 	// Without a live check, a later turn of the publisher's own conversation
 	// that reports the result can still not displace the exact publisher's originals.
 	noCheck := requirement == ""
-	if err != nil || registeredLiveCheck(t) != nil || t.HeldBy != nil || !installed || (reportlessTail && !noCheck) {
+	if err != nil || registeredLiveCheck(t) != nil || t.HeldBy != nil || !installed && !endsAtMerge || (reportlessTail && !noCheck) {
 		return none, err
 	}
 	ref, parseErr := url.Parse(pr.URL)
@@ -1227,6 +1244,13 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR,
 	}
 	result.artifacts = append(result.artifacts, required...)
 	result.required = append(result.required, required...)
+	if endsAtMerge {
+		// The callers' shared guards read the installed stage only; this selection needs the same two at the merge.
+		if err := guardDeliveredSelection(q, t, run.ID, pr); err != nil {
+			return none, err
+		}
+		return checkDeliveredArtifactRefusals(q, t, result)
+	}
 	return result, nil
 }
 
@@ -1982,6 +2006,19 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 			}
 		}
 	}
+	if errors.As(err, &conflict) && conflict.Code == 409 && taskDeliveryEndsAtMerge(pr) {
+		// An unfinished upload waits. A failed or missing original stays a visible gap in the delivery Problem below.
+		uploadErr := checkInstalledOriginalUpload(q, t, pr)
+		var stalled stalledInstalledOriginal
+		switch {
+		case errors.Is(uploadErr, errPendingInstalledOriginal):
+			return pendingInstalledOriginal, now.Add(taskLifecycleAuditPeriod), nil
+		case errors.As(uploadErr, &stalled):
+			return stalled.Error(), time.Time{}, nil
+		case uploadErr != nil:
+			return "", time.Time{}, uploadErr
+		}
+	}
 	if errors.As(err, &conflict) && conflict.Code == 409 {
 		return "delivery requires recovery", time.Time{}, deliveredTaskDecision(q, t, e, conflict.Msg)
 	}
@@ -2547,14 +2584,18 @@ func guardInstalledSelection(q *Request, taskID, executionID string) error {
 	if err != nil || retained == nil || !taskDeliveryInstalled(*retained) {
 		return err
 	}
-	if err := guardInstalledOriginal(q, t, executionID, *retained); err != nil {
+	return guardDeliveredSelection(q, t, executionID, *retained)
+}
+
+func guardDeliveredSelection(q *Request, t db.Task, executionID string, retained deliveryMergedPR) error {
+	if err := guardInstalledOriginal(q, t, executionID, retained); err != nil {
 		return err
 	}
 	run, err := q.db().ExecutionByID(q.ctx(), executionID)
 	if err != nil || run.SessionID == nil {
 		return err
 	}
-	current, keys := installedCheckKeys(t, *retained)
+	current, keys := installedCheckKeys(t, retained)
 	tail, err := q.db().TaskTurnsAfter(q.ctx(), db.TaskTurnsAfterParams{ExecutionID: executionID, VerificationKey: current, CheckKeys: keys})
 	if err != nil {
 		return err
