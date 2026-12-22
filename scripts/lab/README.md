@@ -29,4 +29,4 @@ Read retained inputs, create image/JSON artifacts, spawn local tools and tempora
 
 ## Verification
 
-From the repository root: `python3 tests/assets/character-views.test.py`; use the actual focused fixtures listed in [tests](../../tests/README.md) for the step changed. Rendering and MCP qualification need their declared host tools and fixtures; a documentation check does not establish those capabilities.
+The guide validation of `character-build.py` is tested by `tests/assets/character-build.test.py`, which needs the Blender Python. Rendering and MCP qualification need their declared host tools and fixtures; a documentation check does not establish those capabilities.

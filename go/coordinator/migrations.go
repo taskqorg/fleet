@@ -272,18 +272,6 @@ func migrationCurrent(ctx context.Context, conn *pgx.Conn, ms []migration, files
 	return current, err
 }
 
-// applyMigrations applies the migrations schema_migration does not list yet, in the order given.
-func applyMigrations(ctx context.Context, url string, ms []migration) error {
-	ctx, cancel := context.WithTimeout(ctx, migrationRunTimeout)
-	defer cancel()
-	conn, err := connectMigration(ctx, url)
-	if err != nil {
-		return err
-	}
-	defer closeMigration(conn)
-	return applyMigrationSteps(ctx, conn, ms)
-}
-
 func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) error {
 	if err := migrateLocked(ctx, conn, "", func(_ *db.Queries, tx pgx.Tx) error {
 		saving, err := migrationSaveFunctions()

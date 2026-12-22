@@ -1,7 +1,7 @@
 // Design report (D6): hard source checks plus warnings for reviewers and the owner.
 // pnpm run check:design builds the book first (it is not committed); run pnpm run book before calling this file directly.
 // Usage: pnpm run check:design [files or folders...]   (default: packages/ui)
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { designSourceProblems } from './design-sources.mjs';
@@ -9,7 +9,6 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, appendFileSync, writeFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { contrastProblems } from './tokens.mjs';
-import { operatorAppPostgresEnv } from './operator-app-postgres.mjs';
 import { solidEsbuildPlugin } from './solid-esbuild.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -70,7 +69,7 @@ for (const f of files) {
     warn.push(`${relative(root, f)}:${line}  ${r.id}  ${r.say}  [${m[0].slice(0, 30)}]`);
   }
 }
-// OR-14: interactive elements inside floating layers (markup heuristic on tsx). Sticky or fixed panels are caught on the rendered page (tests/ui/layout.check.ts).
+// OR-14: interactive elements inside floating layers (markup heuristic on tsx).
 // OR-32: the Spotlight palette (data-ui="spotlight", packages/ui/src/controls/navigation.tsx) is the one allowed floating working tool; a second one warns.
 // OR-44: the entity card (data-ui="entity-card", packages/ui/src/controls/overlays.tsx) is an informational dialog: facts, Open and copy actions only.
 let palettes = 0, cards = 0;
@@ -95,39 +94,6 @@ for (const p of contrastProblems()) warn.push(`packages/ui/tokens.json  UR-42  c
 const ui = await build({ entryPoints: [join(root, 'packages/ui/src/index.ts')], bundle: true, minify: true, write: false, format: 'esm', conditions: ['solid'], plugins: [solidEsbuildPlugin()], loader: { '.json': 'json' } });
 const kb = ui.outputFiles[0].contents.length / 1024;
 
-let tests = 'passed';
-try { execFileSync(process.execPath, ['--test', 'tests/ui/format.test.ts'], { cwd: root, stdio: 'pipe' }); } catch { tests = 'FAILED (run node --test tests/ui/format.test.ts)'; }
-
-const managedBrowser = process.env.FLEET_DESIGN_MANAGED_BROWSER === '1';
-const localBrowser = (script, options = {}) => {
-  if (managedBrowser) return 'not run here (use managed project-browser for render evidence)';
-  return execFileSync(process.execPath, [script], { cwd: root, stdio: 'pipe', ...options }).toString().trimEnd();
-};
-let scroll;
-try { scroll = localBrowser('tests/ui/scroll.check.mjs'); } catch (e) { scroll = `not run (${String(e.message).split('\n')[0]})`; }
-let ux;
-try { ux = localBrowser('tests/ui/ux.check.mjs'); } catch (e) { ux = `- UX checks not run (${String(e.message).split('\n')[0]})`; }
-// A failed child's cause is its last stderr line (an exception message), not "Command failed: …"; the PR comment quotes it.
-const cause = e => {
-  if (e.signal === 'SIGTERM') return 'timed out after 300 s';
-  // Node prints an uncaught error as a source frame, a caret line, then the message; log lines come before it.
-  const lines = (e.stderr?.toString() ?? '').split('\n').map(l => l.trim());
-  const caret = lines.findIndex(l => /^\^+$/.test(l));
-  const message = lines.slice(caret + 1).find(l => l && !/^at |^node:internal|^\d{4}\/\d\d\/\d\d /.test(l));
-  return (message ?? String(e.message).split('\n')[0]).slice(0, 300);
-};
-let appCheck;
-try {
-  appCheck = existsSync(join(root, 'dist/app/index.html'))
-    ? localBrowser('tests/ui/app.check.ts', { timeout: 300000, env: operatorAppPostgresEnv(root, { managedBrowser }) })
-    : '    not run (run npm run build first)';
-} catch (e) {
-  appCheck = `${e.stdout?.toString().trimEnd() ? e.stdout.toString().trimEnd() + '\n' : ''}    not run (${cause(e)})`;
-}
-let breaks;
-try { breaks = localBrowser('tests/ui/layout-break.check.mjs'); } catch (e) { breaks = (e.stdout?.toString().trim() || `not run (${String(e.message).split('\n')[0]})`); }
-let trace;
-try { trace = localBrowser('tests/ui/trace.check.mjs').replace(/\n/g, '\n    '); } catch (e) { trace = `not run (${String(e.message).split('\n')[0]})`; }
 // Legacy web platform patterns (modern-web-guidance legacy-scan, pinned in package.json; AGENTS.md, Web UI work). The scan
 // covers the guides with deterministic rules only; each finding still needs its keepWhen/dropWhen check before a change.
 let legacy;
@@ -139,12 +105,6 @@ try {
 } catch (e) { legacy = `not run (${String(e.message).split('\n')[0]})`; }
 console.log(`Design report for ${targets.join(', ')}: ${files.length} files`);
 console.log(`- packages/ui JavaScript: ${kb.toFixed(0)} KB minified (target ≤ 200 KB)${kb > 200 ? '  OVER TARGET' : ''}`);
-console.log(`- formatter tests: ${tests}`);
-console.log(`- scroll anchor on insert (book list): ${scroll}`);
-console.log(`- page specs against mockups:\n    ${trace}`);
-console.log(ux);
-console.log(`- layout checks against injected breaches (OR-24 to OR-27, OR-41 to OR-43): ${breaks}`);
-console.log(`- operator app (dist/app, coordinator on PGlite):\n${appCheck}`);
 console.log(`- legacy web patterns (modern-web-guidance legacy-scan): ${legacy}`);
 console.log(warn.length ? `- ${warn.length} source warnings:\n  ${warn.join('\n  ')}` : '- source checks: no warnings');
 if (failures.length) { console.log(`- FAILED: ${failures.length} hard source findings:\n  ${failures.join('\n  ')}`); process.exitCode = 1; }

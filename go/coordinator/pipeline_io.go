@@ -413,22 +413,6 @@ func (run *runRecord) outputFiles(q *Request, n int) ([]fileRef, error) {
 	return out, nil
 }
 
-// inputs: the files step i is staged with (the example's inputs, then the earlier steps' outputs).
-func (run *runRecord) inputs(q *Request, i int) ([]fileRef, error) {
-	if len(run.exampleInputs()) > 0 && run.ExampleInputs == nil {
-		return nil, fail(409, "Pipeline example inputs must be materialized before preparation")
-	}
-	out := []fileRef{}
-	if run.ExampleInputs != nil {
-		out = append(out, *run.ExampleInputs...)
-	}
-	fs, err := run.outputFiles(q, i)
-	if err != nil {
-		return nil, err
-	}
-	return append(out, fs...), nil
-}
-
 // pipelineToolRun: the tool_run of a finished job (insertExecution writes it).
 type pipelineToolRun struct {
 	ID                string          `json:"id"`

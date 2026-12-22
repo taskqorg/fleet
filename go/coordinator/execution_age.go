@@ -15,7 +15,7 @@ import (
 // limitPassCap new age stalls. A live run no longer hides its task:
 // a run placed on a host that sends no event within executionHandoffLimit is
 // a handoff stall, and a running run with no event for executionSilentLimit
-// (both in stateLimits, state_limits.go)
+// (both in state_limits.go)
 // is a silent stall. Only the handoff stall cancels anything, and only a run
 // that never started; a silent run is reported to the stall ladder and never
 // stopped by Fleet.

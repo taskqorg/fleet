@@ -248,9 +248,3 @@ func selftest() error {
 	}
 	return nil
 }
-
-// holderName: a host record's holder, "" when it has none.
-func holderName(holder any) string {
-	h, _ := holder.(string)
-	return h
-}

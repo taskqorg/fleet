@@ -1052,23 +1052,6 @@ func projectRepoSpecs(q *Request, id string) []projectRepo {
 	return settings.Repos
 }
 
-// projectRemotes: the git remotes of a project's repositories (its settings' repos); one that is not a string is "".
-func projectRemotes(q *Request, id string) []string {
-	var settings struct {
-		Repos []struct {
-			Remote json.RawMessage `json:"remote"`
-		} `json:"repos"`
-	}
-	jsonRoundTrip(projectSettingsOf(q, id), &settings)
-	out := []string{}
-	for _, r := range settings.Repos {
-		var remote string
-		json.Unmarshal(r.Remote, &remote)
-		out = append(out, remote)
-	}
-	return out
-}
-
 type glMRPipeline struct {
 	ProjectID int64  `json:"project_id"`
 	ID        int64  `json:"id,omitempty"`

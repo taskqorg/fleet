@@ -175,6 +175,14 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	return agentEnqueueTurn(q, s, input, requestID, payload, execution, host, prov)
 }
 
+// yieldsToOwnerInput: whether owner input that arrives before a host claims this turn may start first
+// (supersedePreparingWake). A yielding turn is its message and nothing else, so the queue can hold it. These keep their
+// place: a person's message, the reply to a decision, a replan's writer turn (its context and its decision are spent at
+// admission) and a direct start with its own record (pipeline step, delegation, child result, native resume).
+func yieldsToOwnerInput(prov *agentProvenance, replanTurn bool) bool {
+	return automaticTurn(prov) && prov.AutomationSource == "" && !replanTurn
+}
+
 // The next coordinator stores the frozen writer scope under this key in the session and dispatch.
 const taskWriterRepositoryField = "taskWriterRepo"
 
@@ -315,7 +323,8 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), AvoidHost: agentOpt(q.avoidHost), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
 			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
-		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshReviewContext: freshReviewContext}
+		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshReviewContext: freshReviewContext,
+		YieldsToOwnerInput: yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID)}
 	if runBudget != nil && runBudget.count+1 >= runBudget.budget {
 		e.ReviewLastSlot = true
 	}
@@ -735,13 +744,16 @@ func sessionEarlierReply(q *Request, sid, taskID string, questionID *string, bef
 	})
 }
 
-func pendingConversationOwnerInput(q *Request, s agentSession) (bool, error) {
+// pendingConversationOwnerInput: owner input waits in the conversation. withPaused also counts messages that bot Pause
+// holds. Promotion passes over those, so a turn taken back for one would start again at once.
+func pendingConversationOwnerInput(q *Request, s agentSession, withPaused bool) (bool, error) {
 	if pending, err := sessionEarlierReply(q, s.ID, firstString(s.DeliveryID, s.TaskID), nil, nil); pending || err != nil {
 		return pending, err
 	}
 	rows, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &s.ID, State: ptr("queued")})
 	return slices.ContainsFunc(rows, func(m agentQueued) bool {
-		return m.SentBy != "Fleet" || strings.HasPrefix(m.RequestID, "reply:")
+		return (withPaused || m.Error != errBotAutomationsPaused.Error()) &&
+			(m.SentBy != "Fleet" || strings.HasPrefix(m.RequestID, "reply:"))
 	}), err
 }
 
@@ -1676,31 +1688,6 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: &requestID, Text: &text}, "wake")
 	if !reviewDelivery && pgCode(err) == "" {
 		return nil
-	}
-	return err
-}
-
-// agentDecorate: agentDecorateStart for dispatch.go, which holds the session and execution as open records: the fields
-// it changes are written back into them.
-func agentDecorate(q *Request, s, e rawObject, payload *contract.StartPayload) error {
-	sess, err := asT[agentSession](s)
-	if err != nil {
-		return err
-	}
-	ex, err := asT[agentExecution](e)
-	if err != nil {
-		return err
-	}
-	err = agentDecorateStart(q, &sess, &ex, payload)
-	e["continuationKey"] = jsonBytes(ex.ContinuationKey)
-	if ex.ForkOfNativeSessionID != "" {
-		e["forkOfNativeSessionId"] = jsonBytes(ex.ForkOfNativeSessionID)
-	}
-	if ex.HandoffID != "" {
-		e["handoffId"] = jsonBytes(ex.HandoffID)
-	}
-	if sess.PendingHandoffID == "" {
-		delete(s, "pendingHandoffId")
 	}
 	return err
 }

@@ -35,15 +35,6 @@ func timeMs(t *time.Time) float64 {
 	return math.Round(float64(t.UnixMicro()) / 1000)
 }
 
-// timeMsPtr converts a nullable timestamp to nullable Unix milliseconds.
-func timeMsPtr(t *time.Time) *float64 {
-	if t == nil {
-		return nil
-	}
-	v := timeMs(t)
-	return &v
-}
-
 // msRaw encodes a nullable timestamp as JSON Unix milliseconds (nil when absent).
 func msRaw(t *time.Time) json.RawMessage {
 	if t == nil {
@@ -136,21 +127,6 @@ func recordMap(payload []byte) (map[string]json.RawMessage, error) {
 		}
 	}
 	return r, nil
-}
-
-// records: JSON records as read, in order; none is an empty list.
-func records(bs [][]byte, err error) ([]json.RawMessage, error) {
-	if err != nil {
-		return nil, err
-	}
-	out := make([]json.RawMessage, 0, len(bs))
-	for _, b := range bs {
-		if !json.Valid(b) {
-			return nil, fmt.Errorf("invalid stored record")
-		}
-		out = append(out, b)
-	}
-	return out, nil
 }
 
 // record: one JSON record as read; none is not found (404).

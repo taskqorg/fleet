@@ -116,6 +116,7 @@ func TestTaskDeliveryEndsAtMerge(t *testing.T) {
 }
 
 // A required original that is not stored blocks another run's result, unless that run stored one of the same name.
+// A save refused for its name is owed under a valid name, so that a later save can supply it.
 func TestUnstoredOriginal(t *testing.T) {
 	proof := func(state string, required bool) []db.Artifact {
 		return []db.Artifact{{Name: "proof.txt", State: state, Required: required}}
@@ -133,6 +134,17 @@ func TestUnstoredOriginal(t *testing.T) {
 	} {
 		if got := unstoredOriginal(tc.owed, tc.replacements); got != tc.want {
 			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+	for refused, owed := range map[string]string{
+		"proof//original.txt":              "proof/original.txt",
+		"../proof.txt":                     "proof.txt",
+		"..":                               "file",
+		strings.Repeat("d", 1000) + ".txt": strings.Repeat("d", 996) + ".txt",
+	} {
+		name, err := checkName(savableName(refused))
+		if _, refusal := checkName(refused); refusal == nil || err != nil || name != owed {
+			t.Errorf("%q: owed as %q (%v), refused %v, want %q", refused, name, err, refusal, owed)
 		}
 	}
 }

@@ -401,7 +401,7 @@ type TaskAcceptedResultParams struct {
 }
 
 // A completed task's first accepted result in selection order ($2, a JSON array of ids), among the stored artifacts of
-// its own and delegated runs (the lineage of analytics.go taskLineageCTEs).
+// its own and delegated runs (the lineage of AnalyticsTaskLineage).
 func (q *Queries) TaskAcceptedResult(ctx context.Context, arg TaskAcceptedResultParams) ([]byte, error) {
 	row := q.db.QueryRow(ctx, taskAcceptedResult, arg.TaskID, arg.Column2)
 	var result []byte
@@ -870,6 +870,12 @@ SELECT DISTINCT coalesce(refused->>'name','')::text AS name,
    SELECT 1 FROM execution up WHERE up.id=prior.parent_execution_id
     AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM prior.task_id))
   AND refused->>'name' IS NOT NULL
+  AND NOT EXISTS (
+   SELECT 1 FROM artifact a JOIN execution saved ON saved.id=a.execution_id
+   WHERE saved.task_id=prior.task_id AND saved.project_id IS NOT DISTINCT FROM prior.project_id
+    AND saved.tombstoned_at IS NULL AND (saved.id=prior.id OR task_primary_attempt(saved)) AND a.name=refused->>'name'
+    AND a.role='original' AND a.state='stored' AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL
+    AND a.created_at>(refused->>'at')::timestamptz)
 `
 
 type TaskEarlierArtifactRefusalsParams struct {
@@ -882,7 +888,8 @@ type TaskEarlierArtifactRefusalsRow struct {
 	Declared bool
 }
 
-// A refused required reservation can have no artifact row at all.
+// A refused required reservation can have no artifact row at all. A later save of the name, in the same run or
+// another primary run of the task, supplies it.
 func (q *Queries) TaskEarlierArtifactRefusals(ctx context.Context, arg TaskEarlierArtifactRefusalsParams) ([]TaskEarlierArtifactRefusalsRow, error) {
 	rows, err := q.db.Query(ctx, taskEarlierArtifactRefusals, arg.ExecutionID, arg.TaskID)
 	if err != nil {

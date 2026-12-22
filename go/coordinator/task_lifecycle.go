@@ -2639,17 +2639,6 @@ func taskRecoveryOperator(q *Request, id string) (db.Task, error) {
 	return t, nil
 }
 
-func authorizeTaskResultRetry(q *Request, id string) error {
-	if err := checkTaskResultRetryAuthority(q, id); err != nil {
-		return err
-	}
-	t, err := taskLoad(q, id)
-	if err != nil {
-		return err
-	}
-	return reauthorizeTaskRecovery(q, t)
-}
-
 func checkTaskResultRetryAuthority(q *Request, id string) error {
 	_, err := taskRecoveryOperator(q, id)
 	if err != nil {

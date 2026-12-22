@@ -164,12 +164,6 @@ func labLeaderboardCachePut(key labLeaderboardCacheKey, reply contract.LabLeader
 	}
 }
 
-func labLeaderboardCacheReset() {
-	labLeaderboardCacheMu.Lock()
-	defer labLeaderboardCacheMu.Unlock()
-	clear(labLeaderboardCache)
-}
-
 var labCollectionOrder = []string{
 	labCollectionBenchmarks,
 	labCollectionRealWork,

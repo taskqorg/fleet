@@ -7,7 +7,7 @@ import (
 	"fleet/coordinator/db"
 )
 
-// labVariant: one experiment variant as stored in experiment.variants (expCreate, loopVariants, lab_compare_methods);
+// labVariant: one experiment variant as stored in experiment.variants (expCreate, loopVariantsOf, lab_compare_methods);
 // every stored key has its field, so a variant written back keeps them.
 type labVariant struct {
 	Label               string          `json:"label"`

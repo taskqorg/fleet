@@ -30,8 +30,8 @@ Each goal is measured as described in §9. The numbers are targets that are repo
   * Overview: needs-you, workers per host, projects;
   * Hosts: health and workers.
 * **G2. Lists stay live without moving.**
-  * A committed change reaches the screen within 1 s on a local or LAN connection. The `app.check.mjs` change-to-screen check measures this.
-  * The first visible row keeps its position when rows arrive. The `tests/ui/scroll.check.mjs` method applies, run against app routes.
+  * A committed change reaches the screen within 1 s on a local or LAN connection.
+  * The first visible row keeps its position when rows arrive.
   * After each applied membership batch, an open list holds exactly the ids the server's filter returns.
 * **G3. Offline reopening shows the last data, honestly labelled.**
   * A reopened view shows its last-read data at once, with its age.
@@ -319,7 +319,7 @@ A rebuilt action uses the canonical core operation under the same grants as an a
   * the coordinator binary on a fresh local Postgres database (`tests/harness.ts`), with fixtures;
   * a local forward proxy that injects the Bearer token, the same way the guard does in production.
 
-  It then runs the trace, UX, click-to-detail (median of 5) and change-to-screen checks against the real routes. Change-to-screen means a `task_update` commit until the row's icon changes, reporting the median and the worst case. `check:design` runs it and prints the results, as warnings only.
+  It is the browser smoke of the built app ([tests](../../tests/README.md)).
 * **SSE through the real chain.** `deploy/infrastructure/sse-smoke.sh` opens `/api/stream` through `fleet.ufobe.com`. It confirms a ping within 30 s and an event within 2 s of a test write. It is run manually after a deploy and is not part of this slice's PR.
 
 ## Risks and Mitigations
@@ -426,7 +426,7 @@ Built: the change feed (`go/coordinator/stream.go`, `changes_since` in `artifact
 ### Verification
 
 * `pnpm run build` builds the app and coordinator; the required CI jobs run the test suites. Record the actual run and head rather than treating this specification as a current pass result.
-* `pnpm run check:design` reports the values against their targets: trace on the app routes, UX checks, first-load JS, click-to-detail and change-to-screen. Warnings do not fail.
+* `pnpm run check:design` reports the values against their targets, among them first-load JS. Warnings do not fail.
 * `tests/ui/app.check.ts` supplies fixtures behind the test proxy; qualify only the journeys and assertions actually exercised. Native PWA installation, offline behavior and the deployed SSE chain require their own retained observations.
 
 

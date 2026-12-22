@@ -42,12 +42,7 @@ type keyedLock struct {
 	entries map[string]*keyedEntry
 }
 
-func (k *keyedLock) lock(key string) func() {
-	unlock, _ := k.lockCtx(context.Background(), key)
-	return unlock
-}
-
-// lockCtx waits for the key like lock, but gives up with ctx's error when ctx ends first.
+// lockCtx waits for the key and gives up with ctx's error when ctx ends first.
 func (k *keyedLock) lockCtx(ctx context.Context, key string) (func(), error) {
 	k.mu.Lock()
 	if k.entries == nil {

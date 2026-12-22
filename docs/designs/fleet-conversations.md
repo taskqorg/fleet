@@ -475,7 +475,7 @@ The browser check and its captured fixtures were deleted on 2026-11-25 ([checks 
 
 | Risk | Mitigation |
 |---|---|
-| A slow transaction commits a row with a lower key after the client loaded newer rows. | Snapshot-plus-feed-cursor read; the row is placed by key and anchor keeping holds the reading position. Test case in `threads.test.ts`. |
+| A slow transaction commits a row with a lower key after the client loaded newer rows. | Snapshot-plus-feed-cursor read; the row is placed by key and anchor keeping holds the reading position. |
 | A reply cut off before its final block is not found by search (search reads only final blocks). | Accepted trade-off; it is shown in the thread. |
 | Search with `ILIKE` is slow on long threads. | A text index is added when a measurement shows the need. |
 | `total` count is slow on long threads. | Returned only on open and jump; its time is reported. |
@@ -495,6 +495,5 @@ Owning implementation: block projection in `go/executor/harness_blocks.go`; `thr
 ### Verification
 
 *   Build: `pnpm run build`; `cd go && go vet ./... && go test ./...`; `pnpm run check:design`.
-*   Tests: every block kind, every paging direction, the join of a taskless session, `event-delta` replay, and the repeated and conflicting answer (`tests/ui/threads.test.ts`).
 *   Browser: the [live check](#live-check), plus the header button, `/conversations/new` in the work area with Back, the presets and a start in `cs`.
 *   Start a conversation: `go/coordinator/presets_test.go` (preset validation and the system presets' profiles), `go/executor` `TestReadOnlyStart`.

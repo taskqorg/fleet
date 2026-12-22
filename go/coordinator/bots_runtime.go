@@ -799,7 +799,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	blockerWake := technicalBlockerWake(req.Source, rid, wake)
-	pending, err := pendingConversationOwnerInput(q, s)
+	pending, err := pendingConversationOwnerInput(q, s, true)
 	if err != nil {
 		return nil, s.ID, false, err
 	}

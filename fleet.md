@@ -282,7 +282,7 @@ Every change passes `scripts/check.sh` (`pnpm run check`), the same in CI and lo
 
 The `go` part runs `go generate` (no diff), `go vet`, builds with `CGO_ENABLED=0`, `go test ./...` (design rules, pure logic and schema drift), and `node tests/trial/run.ts` (11 coordinator binary checks over HTTP and SSE on a fresh database). The `app` part typechecks, bundles and runs unit tests.
 
-The required `go` CI job also runs the Chromium live-control stability check on Home, Tasks and System › Access using its coordinator and PostgreSQL fixture.
+The required `go` CI job also runs one Chromium smoke of the built app, `tests/ui/app.check.ts`, on its coordinator and PostgreSQL fixture ([tests](tests/README.md)).
 
 Smoke and schema drift checks start PostgreSQL test servers from `PATH` or `/usr/lib/postgresql`.
 

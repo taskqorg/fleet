@@ -781,11 +781,6 @@ func accountHarness(a dispatchAccountRec) string {
 	return "codex"
 }
 
-// Wait reasons, one list for tasks and executions (waitReason; the free text is waitDetail). The first three are the
-// "waits for a person" kinds of OSC 7501 blocked (go/executor/status.go): a grant or decision (permission), an answer
-// (question), a login or subscription (auth). The others wait on Fleet itself.
-var waitReasons = []string{"permission", "question", "auth", "dependency", "artifacts", "placement", noWorkerRole, workerStartRefused}
-
 // placementDefectCode: a defect-class refusal (placement_causes.go) needs a fix rather than time. Passing causes
 // (offline, concurrency, overloaded, subscription limit, budget) and intended settings are not defects.
 func placementDefectCode(code RefusalCode) bool {
@@ -1060,6 +1055,7 @@ type dispatchExecution struct {
 	HandoffID             string               `json:"handoffId,omitempty"`
 	ReviewReplan          bool                 `json:"reviewReplan,omitempty"`
 	FreshReviewContext    bool                 `json:"freshReviewContext,omitempty"`
+	YieldsToOwnerInput    bool                 `json:"yieldsToOwnerInput,omitempty"`
 	NativeResumeOf        string               `json:"nativeResumeOf,omitempty"`
 	BotContext            *botExecutionContext `json:"botContext,omitempty"`
 	rest                  recordRest
@@ -2282,31 +2278,52 @@ func botExecutionAutomation(q *Request, botID, executionID string, createdAt int
 	return err
 }
 
-// supersedePreparingWake releases an unclaimed generated turn so older owner input can start in the conversation.
+// supersedePreparingWake takes back an unclaimed generated turn so owner input can start in the conversation first.
+// The turn's message returns to the queue at its own place, behind the owner input (QueuedActiveMessages), and the
+// promotion pass starts it again. Only a turn that yields (yieldsToOwnerInput) is taken back. A turn whose recovery or
+// delivery check record owns the next admission is not queued again: that record decides from the task's new state.
 func supersedePreparingWake(q *Request, e *dispatchExecution) (bool, error) {
-	if e.SessionID == "" || e.AutomationSource == "" && e.LaunchTriggerID == "" {
+	if e.SessionID == "" || !e.YieldsToOwnerInput {
 		return false, nil
 	}
 	row, err := q.db().BotTurnMessage(q.ctx(), &e.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil || deref(row.Message.Source) == "wake" && strings.HasPrefix(deref(row.Message.RequestID), "reply:") {
+	if err != nil {
 		return false, err
 	}
 	session, err := sessionByID(q, e.SessionID)
 	if err != nil {
 		return false, err
 	}
-	pending, err := pendingConversationOwnerInput(q, session)
+	pending, err := pendingConversationOwnerInput(q, session, false)
 	if err != nil || !pending {
 		return false, err
 	}
-	_, err = requestExecutionStopWithPolicy(q, e.ID, false, "superseded")
-	if err == nil {
-		wakeDispatchAfter(q)
+	m, err := messageOf(row.Message)
+	if err != nil {
+		return false, err
 	}
-	return true, err
+	// No row: an ordinary turn. An operator's explicit retry carries a reason that no later admission repeats.
+	record, err := q.db().TaskAutomaticStartAllowed(q.ctx(), e.ID)
+	recorded := err == nil && !record.ExplicitRetry
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if _, err := requestExecutionStopWithPolicy(q, e.ID, false, "superseded"); err != nil {
+		return true, err
+	}
+	if !recorded {
+		if err := queuedMessagePut(q, &agentQueued{ID: newID(), SessionID: m.SessionID, ProjectID: m.ProjectID, TaskID: session.TaskID,
+			RequestID: m.RequestID, Text: m.Text, State: "queued", CreatedAt: e.CreatedAt, SentBy: m.SentBy, Source: m.Source,
+			TriggerID: m.TriggerID, BotWake: m.BotWake, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest,
+			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Error: "earlier owner input"}); err != nil {
+			return true, err
+		}
+	}
+	wakeDispatchAfter(q)
+	return true, nil
 }
 
 // dispatchBotTurn fences work already admitted before Pause and preserves it without occupying the conversation.
@@ -3314,10 +3331,6 @@ func accountMoved(nativeAccount string, binding *resolvedAccount) bool {
 	return nativeAccount != "" && binding != nil && binding.AccountID != "" && binding.AccountID != nativeAccount
 }
 
-// startCommand: the start command of a claimed execution, from the session as it is now and the chosen binding.
-// A marked execution (verifyCheckoutOrigin) or a bound task writer (taskWriterRepo) starts with the flag and its one
-// repository; the compatibility coordinator before this one holds such starts with checkoutOriginPlacementWait.
-const checkoutOriginPlacementWait = "Waiting for a coordinator that can prepare checkout origin verification"
 const checkoutOriginRepositoryWait = "Checkout origin verification needs exactly one repository of the project"
 
 // taskWorkerOperationNames: the Fleet operations a task run without the profile's full set gets. A Fleet reader-watch
@@ -3335,6 +3348,9 @@ func checkoutOriginMarked(e *dispatchExecution) bool {
 	return e.Dispatch != nil && (e.Dispatch.VerifyCheckoutOrigin || jsonGiven(e.Dispatch.rest[taskWriterRepositoryField]))
 }
 
+// startCommand: the start command of a claimed execution, from the session as it is now and the chosen binding.
+// A marked execution (verifyCheckoutOrigin) or a bound task writer (taskWriterRepo) starts with the flag and its one
+// repository.
 func (a *App) startCommand(q *Request, e *dispatchExecution, host string, binding *resolvedAccount) (dispatchStartCommand, error) {
 	var none dispatchStartCommand
 	liveSession, err := dispatchSessionByID(q, e.SessionID)

@@ -10,7 +10,7 @@ People work by talking to sessions: bots and project PMs. They come back many ti
 
 * Each rule has a stable id, written `**UR-<n>.**` as its bold lead, one sentence that can be tested, and its check. Ids never change or get reused; page specs and agent context cite them.
 * Each rule has one home. The rules here need judgment. A rule that a control or pattern spec carries lives in that spec's "Rules kept here", a rule a script enforces is named with its check, and a rule that repeats an owner rule is merged into it; [rules kept elsewhere](#rules-kept-elsewhere) lists each by id.
-* Design reports show where a screen breaks a rule. The live-control stability check is part of required CI.
+* Design reports show where a screen breaks a rule. One browser smoke (`tests/ui/app.check.ts`) is part of required CI.
 * **Browser:** a Playwright step on the built app, at 1440 × 900 unless the check names another size. It can live in `tests/ui/` once the rule gets an automated check.
 * **Review:** a reviewer checks it by reading the screen or the page spec.
 * A rule that depends on a *Target* owner rule applies once that screen is built. Until then the current screen keeps its current behaviour (owner rules, *Target*).
@@ -192,7 +192,7 @@ These rules left the sections above on 2026-11-26 (owner, one pass). Their ids s
 | UR-34, UR-36 | component | [controls/status-states.md](controls/status-states.md#rules-kept-here) |
 | UR-35, UR-88 | component | [patterns/list-detail.md](patterns/list-detail.md#rules-kept-here) |
 | UR-37 | component | [controls/offline-marker.md](controls/offline-marker.md#rules-kept-here) |
-| UR-42 | check | `check-design.mjs` UR-42: text token pairs in `tokens.json` below 4.5:1 and UI part pairs (focus ring, status tones, chart series) below 3:1; `tests/ui/ux.check.mjs` UR-42: each rendered text below 4.5:1 (large text below 3:1) and each icon below 3:1, in light and dark |
+| UR-42 | check | `check-design.mjs` UR-42: text token pairs in `tokens.json` below 4.5:1 and UI part pairs (focus ring, status tones, chart series) below 3:1; rendered text and icons: the reviewer |
 | UR-49, UR-71, UR-86, UR-89 | component | [patterns/app-shell.md](patterns/app-shell.md#rules-kept-here) |
 | UR-50 | component | [patterns/no-horizontal-scroll.md](patterns/no-horizontal-scroll.md#rules-kept-here) |
 | UR-56 | merged | into [OR-51](owner-rules.md#rules) |

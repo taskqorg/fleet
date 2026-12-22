@@ -10,7 +10,7 @@
 * the title, which takes the free width at medium weight, with the ID (`font-mono`, `fg-muted`) right after it;
 * a compact service zone on the right: the [harness mark](harness-counts.md) while the task runs, the [delivery stage chip](stage-chip.md), the [age chip](number.md), the cost ([number](number.md), right aligned). No other buttons in the row (OR-37).
 
-Every list follows the same order: state first, then name with ID, then the service zone (OR-22, [D12](../decisions.md)). The traceability check in `check:design` (after a row's pin or checkbox) warns about any list row whose first cell is not a state badge.
+Every list follows the same order: state first, then name with ID, then the service zone (OR-22, [D12](../decisions.md)).
 
 **Grouping.** Lists can group rows. Each group header row shows the group's icon, name and count. Groups collapse; completed and cancelled start collapsed, and the person's own collapses are remembered ([list view](../patterns/list-view.md)). `endKey` tells the list that rows were loaded behind its end without new items (into a collapsed group), so `onEnd` fires again while the end is in view. Anchor keeping works across groups.
 

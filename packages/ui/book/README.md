@@ -56,4 +56,4 @@ The local server claims a loopback port atomically and serves only its random pr
 
 Read the originals back through Fleet to critique them. Retain the recipe, frame hashes and critique with the task. The capture summary identifies stored originals. Fleet's sealed decision and approval check are separate delivery steps described in [Design first](../../../docs/design-system/README.md#design-first).
 
-For the local report under managed browser execution, run `FLEET_DESIGN_MANAGED_BROWSER=1 pnpm run check:design` and use the managed tool for real page checks. The report identifies advisory shell browser checks skipped in that environment. Set `FLEET_DESIGN_REPORT_DIR` to a private directory when sharing a checkout.
+For the local report run `pnpm run check:design`; it opens no browser. Use the managed browser tool for real page checks. Set `FLEET_DESIGN_REPORT_DIR` to a private directory when sharing a checkout.

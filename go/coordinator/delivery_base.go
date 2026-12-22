@@ -15,14 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-type baseStateClass = contract.BaseStateClass
 type baseStateObservation = contract.BaseStateObservation
 
 const (
 	baseStateCurrent  = contract.BaseStateCurrent
 	baseStateBehind   = contract.BaseStateBehind
 	baseStateConflict = contract.BaseStateConflict
-	baseStateUnknown  = contract.BaseStateUnknown
 )
 
 func forgeBaseState(provider, mergeable, mergeState string, hasConflicts bool, head string, readAt time.Time) baseStateObservation {

@@ -26,7 +26,6 @@ const (
 type DefectFixer string
 
 const (
-	FixerNone    DefectFixer = ""
 	FixerFleet   DefectFixer = "fleet"
 	FixerDutyBot DefectFixer = "duty_bot"
 	FixerPerson  DefectFixer = "only_person"
@@ -549,10 +548,12 @@ func eligibilityRefusal(code RefusalCode) bool {
 // eligibilityDetailCandidates excludes routes removed by the installation's zero share.
 // Distinct refusals on the same eligible host still explain the wait.
 func eligibilityDetailCandidates(cs []*candidate) []*candidate {
-	return slices.DeleteFunc(slices.Clone(cs), func(c *candidate) bool { return c.noShare && (routeShareSkipped(c) || c.Skipped == balanceSharesReason) })
+	return slices.DeleteFunc(slices.Clone(cs), func(c *candidate) bool {
+		return c.noShare && (routeShareSkipped(c) || c.Skipped == balanceSharesReason)
+	})
 }
 
-// eligibilityWait names the real cause when no route is allowed for the director and project: every candidate is
+// eligibilityWaitFor names the real cause when no route is allowed for the director and project: every candidate is
 // refused for eligibility, apart from subscriptions the director may use that are Paused. The first skip would name
 // such a paused subscription (canary 2026-12-09: "Subscription fleet-secondary is Paused" while no other Codex
 // subscription was allowed for site-agents in fleet-canary). It returns the cause sentence, the fix sentence (the wait
@@ -560,11 +561,8 @@ func eligibilityDetailCandidates(cs []*candidate) []*candidate {
 // director:<director>:<project>:<harness> (the harness last, as the agent gap kind reads it), or empty strings when
 // some route can still start or clear by itself. A host the project's placement excludes is no route: the allowed hosts
 // decide, so a harness none of them offers is named rather than left in an unnamed placement wait (T-FLT-1132).
-func eligibilityWait(cs []*candidate, director, project string) (reason, fix, cause string) {
-	return eligibilityWaitFor(cs, director, project, false)
-}
-
-// eligibilityWaitFor: pinned is a run that names its host. Its candidate list holds only that host, so an excluded pin
+//
+// pinned is a run that names its host. Its candidate list holds only that host, so an excluded pin
 // says nothing about the allowed hosts and is never reported as a project-wide harness shortage (T-FLT-1142).
 func eligibilityWaitFor(cs []*candidate, director, project string, pinned bool) (reason, fix, cause string) {
 	if director == "" || len(cs) == 0 {
