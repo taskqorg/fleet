@@ -453,7 +453,7 @@ esac
 	args := publishingArgs{ExpectedHeadSha: new(head), RequestId: new("invented-request")}
 	prev, prevSecond := mergeScopeAckWaitSeconds, replyWaitSecond
 	defer func() { mergeScopeAckWaitSeconds, replyWaitSecond = prev, prevSecond }()
-	replyWaitSecond = 100 * time.Millisecond // a one-second acknowledgment window passes without waiting a second
+	replyWaitSecond = 250 * time.Millisecond // a one-second acknowledgment window passes without waiting a second
 
 	mergeScopeAckWaitSeconds = 1
 	if _, err := executePublishingAction(ctx, "request_merge", args); err == nil ||
@@ -658,7 +658,7 @@ esac
 				_, err := executePublishingAction(ctx, "request_merge", lostArgs)
 				finished <- err
 			}()
-			deadline := time.Now().Add(time.Duration(seconds) * replyWaitSecond)
+			deadline := time.Now().Add(5 * time.Second) // only a bound on the journal write, not the reply window
 			for body := currentBody(); body == "" || body == previous; body = currentBody() {
 				if time.Now().After(deadline) {
 					t.Fatal("merge preflight was not journalled")

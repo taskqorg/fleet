@@ -58,7 +58,7 @@ func TestWorkerClaudeFinalResultSettlement(t *testing.T) {
 			e.live[execution] = l
 			t.Cleanup(func() { _ = workerStop(l.worker.sock, "") })
 			start := time.Now()
-			for { // the worker's shutdown grace is 5s, longer than settle allows
+			for { // the worker's shutdown grace (5 s, 750 ms in the test binary) can outlast what settle allows
 				if err := e.tick(); err != nil {
 					t.Fatal(err)
 				}

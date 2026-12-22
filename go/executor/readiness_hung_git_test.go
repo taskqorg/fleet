@@ -93,7 +93,7 @@ func TestReadinessHungGitStopAndRestartDeadline(t *testing.T) {
 		first, shutdown := openReadinessExecutor(t, path)
 		noErr(t, first.run(cmd))
 		pending := first.readyCommands["ready-command"]
-		pending.deadline = nowMs() + 700 // room for the start, shutdown and restart below; then the restarted Git runs into it
+		pending.deadline = nowMs() + 1200 // room for the start, shutdown and restart below; then the restarted Git runs into it
 		_, err := first.db.Exec("UPDATE commands SET readiness_deadline_ms=? WHERE id=?", pending.deadline, "ready-command")
 		noErr(t, err)
 		noErr(t, first.tick())

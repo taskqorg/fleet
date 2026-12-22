@@ -26,20 +26,23 @@ import (
 // Every function and method of the packages in pollForbiddenPackages counts, and these functions of other packages.
 var pollForbidden = map[string]bool{
 	"path/filepath.EvalSymlinks": true, "path/filepath.Walk": true, "path/filepath.WalkDir": true, "path/filepath.Glob": true,
-	"path/filepath.Abs": true,
+	"path/filepath.Abs": true, "time.LoadLocation": true, "net.LookupHost": true, "net.LookupIP": true, "net.LookupAddr": true,
+	"(*net.Resolver).LookupHost": true, "(*net.Resolver).LookupIPAddr": true, "(*net.Resolver).LookupIP": true,
 }
 
-var pollForbiddenPackages = map[string]bool{"os": true, "os/exec": true, "os/user": true, "io/ioutil": true}
+var pollForbiddenPackages = map[string]bool{"os": true, "os/exec": true, "os/user": true, "io/ioutil": true, "io/fs": true, "syscall": true}
 
 // pollAllowed: functions of those packages that touch no file: signalling a process the executor already holds.
-var pollAllowed = map[string]bool{"(*os.Process).Signal": true, "(*os.Process).Kill": true}
+var pollAllowed = map[string]bool{"(*os.Process).Signal": true, "(*os.Process).Kill": true, "syscall.Kill": true}
 
 // TestPollPathReachesNoFileAccess walks the static calls (SSA, golang.org/x/tools/go/ssa) from
 // the poll and heartbeat entry functions and fails on any path to a forbidden call. Work handed to another goroutine
 // (a go statement, or a function value such as errtrack.Go's or a bounded probe's) is off the poll and not followed;
 // interface method calls are not followed either (static analysis). Only Fleet's own packages are built from source:
 // a call into the standard library or a dependency is judged where it leaves Fleet's code, which is why whole packages
-// (os, os/exec) are forbidden rather than the few file calls inside them. Building the standard library and the
+// (os, os/exec, io/fs, syscall) and the library calls known to read files (DNS lookups read /etc/hosts, time zones
+// read zoneinfo) are forbidden rather than the few file calls inside them. File access hidden deeper in another
+// library is not seen. Building the standard library and the
 // generated SQLite translation from source cost this rule ten seconds of every run.
 func TestPollPathReachesNoFileAccess(t *testing.T) {
 	if testing.Short() {

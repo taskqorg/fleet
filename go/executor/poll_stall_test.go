@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -482,8 +483,9 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 	for range 3 {
 		pollWithin(t, e, 5*time.Second)
 		req := <-sent
-		// The short bound can let the refresher send the load's unhung fields already; the hung ones stay omitted.
-		if req.Load != nil && (req.Load.DiskFree != nil || req.Load.MemFree != nil) || req.GitConnections != nil ||
+		// The short bound can let the refresher send the load's unhung fields (CPU count, load average) already; every
+		// other load field comes from a hung probe and stays omitted.
+		if hungLoadSent(req.Load) || req.GitConnections != nil ||
 			req.ProjectRoots != nil || req.Update != nil || req.HostPaths != nil ||
 			slices.Contains(req.Capabilities, contract.DesignCaptureCapability) {
 			t.Fatalf("hung probes sent as values: load %+v git %v roots %v update %v paths %v caps %v",
@@ -501,9 +503,19 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 		t.Fatal("a snapshot pass waited on hung probes past their bounds")
 	}
 	pollWithin(t, e, 5*time.Second)
-	if req := <-sent; (req.Load != nil && (req.Load.DiskFree != nil || req.Load.MemFree != nil)) || req.ProjectRoots != nil || req.Update != nil {
+	if req := <-sent; hungLoadSent(req.Load) || req.ProjectRoots != nil || req.Update != nil {
 		t.Fatalf("hung probes after a refresh pass: load %+v roots %v update %v git %v", req.Load, req.ProjectRoots, req.Update, req.GitConnections)
 	}
+}
+
+// hungLoadSent: whether l carries a field other than the CPU count and load average, which need no hung probe.
+func hungLoadSent(l *contract.HostLoad) bool {
+	if l == nil {
+		return false
+	}
+	rest := *l
+	rest.Cpus, rest.Load1 = nil, nil
+	return !reflect.DeepEqual(rest, contract.HostLoad{})
 }
 
 // waitProbesIdle waits until no background probe of e (snapshot fields, load sampler, home scan, version checks) runs,

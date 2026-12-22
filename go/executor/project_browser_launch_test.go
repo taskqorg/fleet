@@ -69,9 +69,11 @@ func TestProjectBrowserLaunchFailureDiagnostics(t *testing.T) {
 				strings.Contains(logged.String(), dir) || strings.Contains(logged.String(), crash)) {
 				t.Fatalf("probe log was not redacted: %q", logged.String())
 			}
-			// The MCP reply is built from the same launch cause as the probe's. It is checked for the two scenarios
-			// whose child output carries something private.
-			if scenario.name != "exit" && scenario.name != "cdp-refused" {
+			// The MCP reply keeps the launch cause through its own paths: a spawn error through the launch fault
+			// (describeFailure's browserFault branch), an endpoint timeout through the request and launch bounds racing.
+			// Exit and cdp-refused also carry private child output. Signal and endpoint-unreadable reach the reply the
+			// way exit does.
+			if scenario.name == "signal" || scenario.name == "endpoint-unreadable" {
 				if profiles, _ := filepath.Glob(filepath.Join(dir, "fleet-browser-*")); len(profiles) != 0 {
 					t.Fatal("browser profile survived a failed launch")
 				}
