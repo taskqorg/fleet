@@ -31,12 +31,15 @@ const (
 )
 
 type reviewReplan struct {
-	TaskID              string                             `json:"taskId"`
-	Refusal             reviewConvergenceRefusal           `json:"refusal"`
-	Change              reviewConvergenceData              `json:"change"`
-	StartedAt           time.Time                          `json:"startedAt"`
-	RestartKey          string                             `json:"restartKey,omitempty"`
-	RestartState        string                             `json:"restartState,omitempty"`
+	TaskID       string                   `json:"taskId"`
+	Refusal      reviewConvergenceRefusal `json:"refusal"`
+	Change       reviewConvergenceData    `json:"change"`
+	StartedAt    time.Time                `json:"startedAt"`
+	RestartKey   string                   `json:"restartKey,omitempty"`
+	RestartState string                   `json:"restartState,omitempty"`
+	// Restarted: project duty already restarted this replan once. The one restart is spent for every
+	// replacement execution; a replan that escalates again goes to the owner, never to another restart.
+	Restarted           bool                               `json:"restarted,omitempty"`
 	SessionID           string                             `json:"sessionId,omitempty"`
 	ExecutionID         string                             `json:"executionId,omitempty"`
 	OldText             string                             `json:"oldText"`
@@ -422,7 +425,8 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 	check, _ := taskLiveCheck(t)
 	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check}
 	if restart != nil {
-		r.RestartKey = restart.ExecutionID
+		// One stable key for the one restart: the replan execution that ended, not a new id per replacement.
+		r.Restarted, r.RestartKey = true, firstString(restart.RestartKey, restart.ExecutionID)
 	}
 	materials, err := reviewReplanReadInputs(q, t, &r)
 	if err != nil {

@@ -30,7 +30,7 @@ func reviewReplanCanRestart(t db.Task, p db.Problem, r reviewReplan, e *agentExe
 	return t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingReviewReplan && t.HeldBy == nil &&
 		p.State == "open" && p.QuestionID == nil && p.Cause == reviewReplanCause(t.ID) &&
 		r.TaskID == t.ID && t.ProjectID != nil && deref(p.ProjectID) == *t.ProjectID &&
-		!r.Finished && !r.Escalated && r.RestartState != replanRestartPending && r.AppliedAt == nil && r.Proposal == nil &&
+		!r.Finished && !r.Escalated && !r.Restarted && r.RestartState != replanRestartPending && r.AppliedAt == nil && r.Proposal == nil &&
 		r.EscalationReason == "" && !r.Change.ClosePending && r.Change.CloseError == "" && r.Change.ClosedAt == "" &&
 		e != nil && e.ID == r.ExecutionID && e.SessionID == r.SessionID && e.TaskID == t.ID &&
 		e.ProjectID == *t.ProjectID && e.ReviewReplan && e.terminal() && e.Observation == "confirmed"
