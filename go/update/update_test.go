@@ -9,12 +9,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -268,12 +270,59 @@ func TestPruneDumpsWithUnobservedReleaseHealth(t *testing.T) {
 	}
 }
 
+// Requirement: archives that failed their restore check do not push out the last verified one, and an archive stays while
+// its check reads it.
+func TestPruneDumpsKeepsVerified(t *testing.T) {
+	for _, c := range []struct {
+		marks []string // of .1, .2, ... in order
+		want  string
+	}{
+		{[]string{provingMark, ".verified", ".verified", "", ""}, "1 3 5"},
+		{[]string{".verified", unprovedMark, unprovedMark}, "1 2 3"}, // .2 still waits for its check
+		{[]string{"", unprovedMark, ".verified"}, "2 3"},
+	} {
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		for i, mark := range c.marks {
+			name := fmt.Sprintf("fleet-pre-1.261111.%d.dump", i+1)
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("archive"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := root.Lstat(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mark != "" {
+				if err := writeIdentity(root, info, name+mark); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if _, err := pruneDumps(dir, &State{}, fmt.Sprintf("1.261111.%d", len(c.marks))); err != nil {
+			t.Fatal(err)
+		}
+		var kept []string
+		for i := range c.marks {
+			if exists(filepath.Join(dir, fmt.Sprintf("fleet-pre-1.261111.%d.dump", i+1))) {
+				kept = append(kept, strconv.Itoa(i+1))
+			}
+		}
+		if got := strings.Join(kept, " "); got != c.want {
+			t.Errorf("%q: kept %s, want %s", c.marks, got, c.want)
+		}
+	}
+}
+
 func TestPruneDumps(t *testing.T) {
 	dumps := t.TempDir()
 	names := []string{
 		"fleet-pre-1.261111.0.dump", "fleet-pre-1.261111.1.dump", "fleet-pre-1.261111.10.dump",
 		"fleet-pre-1.261111.11-without-event.dump", "fleet-pre-1.261111.11.dump",
-		"fleet-pre-1.261111.12.dump", "fleet-pre-1.261111.12.dump.verified", "unrelated.dump",
+		"fleet-pre-1.261111.12.dump", "fleet-pre-1.261111.12.dump.unproved", "unrelated.dump",
 	}
 	for _, name := range names {
 		if err := os.WriteFile(filepath.Join(dumps, name), []byte("archive"), 0o600); err != nil {
@@ -603,6 +652,8 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 		{name: "partial archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3-without-event.dump", age: time.Hour, dump: true},
 		{name: "pending archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3.dump", age: time.Hour, invalidate: "pending", dump: true},
 		{name: "retry own pending archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-" + version + ".dump", age: time.Hour, invalidate: "pending", reliesOn: "pre-deploy/fleet-pre-" + version + ".dump"},
+		{name: "retry own unproved archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-" + version + ".dump", age: time.Hour, invalidate: "unproved", reliesOn: "pre-deploy/fleet-pre-" + version + ".dump"},
+		{name: "unproved archive of another release", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3.dump", age: time.Hour, invalidate: "unproved", dump: true},
 		{name: "fresh even when verified", carried: "1\n2 reuse-safe\n3", snapshot: "daily/fleet-20261211.dump", age: time.Hour, dump: true},
 		{name: "older staged coordinator", carried: "1\n2", dump: true},
 		{name: "unreadable list", dump: true},
@@ -639,6 +690,11 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 				}
 				if invalidate == "changed" {
 					if err := os.WriteFile(file, []byte("different archive"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if invalidate == "unproved" {
+					if err := os.Rename(file+".verified", file+unprovedMark); err != nil {
 						t.Fatal(err)
 					}
 				}

@@ -62,7 +62,7 @@ func main() {
 }
 
 func run(args []string) error {
-	const usage = "usage: fleet-update pds18 | executor | backup-postgres | prove-postgres-backup | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json>"
+	const usage = "usage: fleet-update pds18 | executor | backup-postgres | prove-postgres-backup | prove-pre-deploy-backup | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json>"
 	if len(args) != 1 && (len(args) != 3 || args[0] != "install-local") && (len(args) != 5 || args[0] != "stage-candidate") {
 		return errors.New(usage)
 	}
@@ -118,6 +118,8 @@ func run(args []string) error {
 		return backupPostgres("dump")
 	case "prove-postgres-backup":
 		return backupPostgres("prove")
+	case "prove-pre-deploy-backup":
+		return provePredeployDumps(filepath.Join(backupRoot, "pre-deploy"), postgresBackupLock, restoreDump, reportBackup)
 	}
 	return errors.New(usage)
 }
@@ -261,6 +263,9 @@ func (u *updater) runPDS18() error {
 		if err := reportBackup("pre-deploy-retention", status, detail); err != nil {
 			log.Printf("report pre-deploy retention: %v", err)
 		}
+	}
+	if err := startPredeployProof(filepath.Join(backupRoot, "pre-deploy")); err != nil {
+		log.Printf("start the pre-deploy restore check: %v", err)
 	}
 	save := func() error { return writeJSON(stateFile, st, 0o644) }
 	coord := &part{r: coordR, name: "coordinator", root: coordRoot, stage: stage, dump: true, app: "dist/app", uiPool: "/home/fleet/ui",
