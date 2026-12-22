@@ -47,6 +47,21 @@ func TestDeliveryCIObservation(t *testing.T) {
 			}
 		})
 	}
+	// The required go check needs go-build, go-test and ui-stability: the failed part is reported, not go, and a
+	// cancelled part with go failed because of it is no failure (the cancelled-run rerun handles it).
+	gate, part := job, job
+	gate.ID, gate.Name, gate.Steps = 31, "go", nil
+	part.ID, part.Name, part.Steps = 32, "go-test", nil
+	if got := deliveryCIObservation(pr, ready, now, run, []deliveryCIJob{gate, part}); got == nil || got.Check != "go-test" || got.Job.id != 32 {
+		t.Fatalf("split go run reported %+v, want go-test", got)
+	}
+	part.Conclusion = "cancelled"
+	if got := deliveryCIObservation(pr, ready, now, run, []deliveryCIJob{gate, part}); got != nil {
+		t.Fatalf("cancelled part reported as a failure: %+v", got)
+	}
+	if !matchesCompletedRequiredCIJob(head, run, part, true) || matchesCompletedRequiredCIJob(head, run, gate, true) {
+		t.Fatal("a split run's cancelled part must count and its go gate must not")
+	}
 	if got := deliveryCIObservation(pr, ready, now, ghRun{}, nil); got != nil {
 		t.Fatalf("alert at exactly ten minutes: %+v", got)
 	}

@@ -502,8 +502,9 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 		return o, errors.Join(checksErr, err)
 	}
 	if latest.Status == "completed" && (latest.Conclusion == "cancelled" || latest.Conclusion == "failure") {
+		split := ciSplitGoRun(jobs.Jobs)
 		for _, job := range jobs.Jobs {
-			if matchesCompletedRequiredCIJob(o.head, latest, job) && job.Conclusion == "cancelled" {
+			if matchesCompletedRequiredCIJob(o.head, latest, job, split) && job.Conclusion == "cancelled" {
 				url := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", githubPublicRepo, latest.ID, job.ID)
 				o.cancelledChecks = append(o.cancelledChecks, deliveryCancelledCheck{job.Name, url})
 				if latest.Event == "pull_request" {

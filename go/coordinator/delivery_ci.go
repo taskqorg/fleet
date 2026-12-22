@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -138,9 +139,10 @@ func deliveryCIObservation(pr ghPull, ready, now time.Time, run ghRun, jobs []de
 	if run.HeadSHA != pr.Head.SHA {
 		return nil
 	}
+	split := ciSplitGoRun(jobs)
 	for _, job := range jobs {
 		// Fleet's ruleset requires the go and app CI jobs. Other jobs are advisory.
-		if !matchesCompletedRequiredCIJob(pr.Head.SHA, run, job) || !failedRequiredCI(job.Conclusion) {
+		if !matchesCompletedRequiredCIJob(pr.Head.SHA, run, job, split) || !failedRequiredCI(job.Conclusion) {
 			continue
 		}
 		name := job.Name
@@ -157,8 +159,24 @@ func deliveryCIObservation(pr ghPull, ready, now time.Time, run ghRun, jobs []de
 	return nil
 }
 
-func matchesCompletedRequiredCIJob(head string, run ghRun, job deliveryCIJob) bool {
-	return (job.Name == "go" || job.Name == "app") && job.ID > 0 && job.HeadSHA == head &&
+// ciGoParts: the jobs behind the required go check (ci.yml). There go only needs them and fails unless each succeeded,
+// so its own log names no failing test and a cancelled part makes it fail. In a run that has them they stand for go:
+// a failure points at the job with the log, and a cancelled part stays a cancelled run that is rerun.
+var ciGoParts = []string{"go-build", "go-test", "ui-stability"}
+
+func ciSplitGoRun(jobs []deliveryCIJob) bool {
+	return slices.ContainsFunc(jobs, func(j deliveryCIJob) bool { return slices.Contains(ciGoParts, j.Name) })
+}
+
+func requiredCIJobName(name string, split bool) bool {
+	if split {
+		return name == "app" || slices.Contains(ciGoParts, name)
+	}
+	return name == "go" || name == "app"
+}
+
+func matchesCompletedRequiredCIJob(head string, run ghRun, job deliveryCIJob, split bool) bool {
+	return requiredCIJobName(job.Name, split) && job.ID > 0 && job.HeadSHA == head &&
 		job.RunID == run.ID && (job.RunAttempt == 0 || job.RunAttempt == run.Attempt) && job.Status == "completed"
 }
 
