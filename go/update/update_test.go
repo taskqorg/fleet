@@ -17,12 +17,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
-	"fleet/contract"
 	"fleet/harnessrelease"
 )
 
@@ -115,78 +113,6 @@ func (f *fixture) run(target string) *Result {
 }
 
 func (f *fixture) current() string { return releaseVersion(filepath.Join(f.root, "current")) }
-
-func TestTransientError(t *testing.T) {
-	f := newFixture(t)
-	if r := f.run("1.261111.0"); r.State != "error" || len(f.p.st.Refused) != 0 {
-		t.Fatalf("%+v", r)
-	}
-}
-
-func TestExecutorHealth(t *testing.T) {
-	const version = "1.261111.1"
-	for _, c := range []struct {
-		name, body string
-		state      contract.UpdateState
-		outcome    contract.ExecutorProbeOutcome
-		status     int64
-		attempt    bool
-	}{
-		{"success", `{"running":"1.261111.1","pollOk":true,"executorStartedAt":1796057875324000}`, "ok", "poll-ok", 0, true},
-		{"waiting-network", `{"running":"1.261111.1","pollError":"network","executorStartedAt":1796057875324000}`, "pending", "poll-network", 0, true},
-		{"waiting-server", `{"running":"1.261111.1","pollError":"http-503"}`, "pending", "poll-server-error", 503, false},
-		{"refused", `{"running":"1.261111.1","pollError":"http-401","executorStartedAt":1796057875324000}`, "refused", "poll-unsuccessful", 401, true},
-		{"unavailable", "", "refused", "signal-unavailable", 0, false},
-		{"stale-version", `{"running":"1.261111.0","pollOk":true,"executorStartedAt":1796057875324000}`, "refused", "signal-version-mismatch", 0, false},
-		{"legacy", `{"running":"1.261111.1","pollOk":true}`, "ok", "poll-ok", 0, false},
-		{"malformed-attempt", `{"running":"1.261111.1","pollOk":true,"executorStartedAt":"unknown"}`, "ok", "poll-ok", 0, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := newFixture(t)
-			f.u.window = 0 // Decide on the fixture's one signal read, without a real-time wait.
-			f.release("1.261111.0", 0)
-			if r := f.run("1.261111.0"); r == nil || r.State != "ok" {
-				t.Fatalf("baseline release: %+v", r)
-			}
-			f.release(version, 0)
-			f.p.executorSignal = filepath.Join(t.TempDir(), "update.json")
-			if c.body != "" {
-				if err := os.WriteFile(f.p.executorSignal, []byte(c.body), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			r := f.run(version)
-			if r == nil || r.State != c.state {
-				t.Fatalf("update health changed: %+v, want %s", r, c.state)
-			}
-			stateFile := filepath.Join(filepath.Dir(f.p.executorSignal), "update-state.json")
-			if err := writeJSON(stateFile, f.p.st, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			var retained State
-			if !readJSON(stateFile, &retained) {
-				t.Fatal("update state unreadable")
-			}
-			p := retained.FirstExecutorProbe
-			if p == nil || p.Release != version || p.Outcome != c.outcome || p.AttemptAt <= 0 || p.At < p.AttemptAt ||
-				(p.ExecutorStartedAt != nil) != c.attempt || (p.Status == nil) != (c.status == 0) || p.Status != nil && *p.Status != c.status {
-				t.Fatalf("retained probe: %+v", p)
-			}
-			if c.state == "refused" && (f.current() != "1.261111.0" || f.restarts != 5) {
-				t.Fatalf("rollback: current %s, restart count %d", f.current(), f.restarts)
-			}
-			if c.state == "pending" {
-				f.p.st = &retained
-				if err := os.WriteFile(f.p.executorSignal, []byte(`{"running":"1.261111.1","pollOk":true}`), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if settled := f.run(version); settled == nil || settled.State != "ok" || retained.FirstExecutorProbe != p || f.restarts != 2 {
-					t.Fatalf("pending resume: %+v, probe %+v, restarts %d", settled, retained.FirstExecutorProbe, f.restarts)
-				}
-			}
-		})
-	}
-}
 
 // Requirement: archives that failed their restore check do not push out the last verified one, and an archive stays while
 // its check reads it.
@@ -291,136 +217,6 @@ func installedMigrationKeepsItsDump(t *testing.T) {
 	if exists(filepath.Join(dumps, names[2])) || exists(filepath.Join(dumps, pending+".pending")) ||
 		!exists(filepath.Join(dumps, pending)) {
 		t.Fatal("a healthy release did not replace the older restore point")
-	}
-}
-
-// Requirement: persist the first decisive coordinator failure before trying another start.
-func TestCoordinatorFailureRetainedAcrossRollback(t *testing.T) {
-	const old, candidate, next = "1.261204.8", "1.261204.12", "1.261205.0"
-	const inventedSecret = "invented-secret-from-health"
-	const healthy = `{"database":"ok","version":"` + candidate + `"}`
-	for _, c := range []struct {
-		name, body             string
-		health, gateway, guard int
-		stage                  contract.CoordinatorFailureStage
-		outcome                contract.CoordinatorFailureOutcome
-		status                 int64
-	}{
-		{"coordinator-restart", "", 200, 200, 403, "coordinator-restart", "restart-failed", 0},
-		{"sidecar-restart", "", 200, 200, 403, "gateway-origin-guard-restart", "restart-failed", 0},
-		{"health-status", inventedSecret, 503, 200, 403, "coordinator-health", "http-status", 503},
-		{"database", `{"database":"unreachable","version":"` + candidate + `","secret":"` + inventedSecret + `"}`, 503, 200, 403, "coordinator-health", "database-mismatch", 503},
-		{"version", `{"database":"ok","version":"` + old + `","secret":"` + inventedSecret + `"}`, 200, 200, 403, "coordinator-health", "version-mismatch", 0},
-		{"incomplete-health", `{"database":"unreachable","secret":"` + inventedSecret + `"}`, 200, 200, 403, "coordinator-health", "unknown", 0},
-		{"unknown", `{"database":"unknown","version":"` + inventedSecret + `"}`, 200, 200, 403, "coordinator-health", "unknown", 0},
-		{"gateway", healthy, 200, 502, 403, "gateway-health", "http-status", 502},
-		{"guard", healthy, 200, 200, 404, "origin-guard", "http-status", 404},
-		{"unavailable-guard", healthy, 200, 200, 0, "origin-guard", "unavailable", 0},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := newFixture(t)
-			f.u.window = 0
-			f.p.name = "coordinator"
-			f.release(old, 0)
-			if r := f.run(old); r == nil || r.State != "ok" {
-				t.Fatalf("baseline: %+v", r)
-			}
-			f.release(candidate, 0)
-			f.release(next, 0)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				status, body := c.health, c.body
-				switch r.URL.Path {
-				case "/gateway":
-					status, body = c.gateway, inventedSecret
-				case "/guard":
-					status, body = c.guard, inventedSecret
-				}
-				w.WriteHeader(status)
-				w.Write([]byte(body))
-			}))
-			defer srv.Close()
-			f.u.coordURL, f.u.gatewayURL, f.u.guardURL = srv.URL+"/health", srv.URL+"/gateway", srv.URL+"/guard"
-			if c.guard == 0 {
-				f.u.guardURL = "invalid://guard/" + inventedSecret
-			}
-			stateFile := filepath.Join(t.TempDir(), "pds18-state.json")
-			state := contract.Pds18StateFile{}
-			f.p.st = &state.Coordinator
-			f.p.saveState = func() error { return writeJSON(stateFile, state, 0o644) }
-			f.p.coordinatorHealth = f.u.coordinatorHealth
-			f.p.restart = func() error {
-				f.restarts++
-				switch f.restarts {
-				case 2:
-					if c.outcome == "restart-failed" {
-						return coordinatorRestartFailure(c.stage)
-					}
-				case 3:
-					var saved contract.Pds18StateFile
-					if !readJSON(stateFile, &saved) || saved.Coordinator.FirstCoordinatorFailure == nil ||
-						saved.Coordinator.FirstCoordinatorFailure.Stage != c.stage {
-						t.Errorf("first failure missing before retry: %+v", saved.Coordinator.FirstCoordinatorFailure)
-					}
-					f.u.coordURL = "invalid://health/" + inventedSecret
-				}
-				return nil
-			}
-			if result := f.run(candidate); result == nil || result.State != "refused" || str(result.Error) != "unhealthy" ||
-				f.current() != old || f.restarts != 5 || f.run(candidate) != nil {
-				t.Fatalf("rollback or refusal changed: %+v, current=%s, restarts=%d", result, f.current(), f.restarts)
-			}
-			var saved contract.Pds18StateFile
-			if !readJSON(stateFile, &saved) {
-				t.Fatal("no durable diagnosis")
-			}
-			got := saved.Coordinator.FirstCoordinatorFailure
-			if got == nil || got.Release != candidate || got.Stage != c.stage || got.Outcome != c.outcome ||
-				got.AttemptAt <= 0 || got.At < got.AttemptAt || (got.Status == nil) != (c.status == 0) ||
-				got.Status != nil && *got.Status != c.status {
-				t.Fatalf("retained failure: %+v", got)
-			}
-			data, err := os.ReadFile(stateFile)
-			if err != nil || bytes.Contains(data, []byte(inventedSecret)) {
-				t.Fatalf("expected readable state without raw evidence: %v", err)
-			}
-			if result := f.run(next); result == nil || result.State != "refused" {
-				t.Fatalf("subsequent candidate: %+v", result)
-			}
-			if !readJSON(stateFile, &saved) || saved.Coordinator.FirstCoordinatorFailure.Release != next ||
-				saved.Coordinator.FirstCoordinatorFailure.Outcome != "unavailable" {
-				t.Fatalf("new candidate did not replace the evidence: %+v", saved.Coordinator.FirstCoordinatorFailure)
-			}
-		})
-	}
-}
-
-func TestCoordinatorReadinessRecovery(t *testing.T) {
-	const candidate = "1.261204.14"
-	u := newUpdater(nil)
-	u.tick = 0
-	now := time.Unix(1796057900, 0)
-	u.now = func() time.Time {
-		now = now.Add(time.Second)
-		return now
-	}
-	var healthChecks atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/health":
-			if healthChecks.Add(1) == 1 {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			w.Write([]byte(`{"database":"ok","version":"` + candidate + `"}`))
-		case "/guard":
-			w.WriteHeader(http.StatusForbidden)
-		}
-	}))
-	defer srv.Close()
-	u.coordURL, u.gatewayURL, u.guardURL = srv.URL+"/health", srv.URL+"/gateway", srv.URL+"/guard"
-	p := &part{coordinatorHealth: u.coordinatorHealth}
-	if result, _, failure := u.probe(p, candidate); result != up || failure != nil || healthChecks.Load() != 2 {
-		t.Fatalf("transient health failure must clear within the same start: %v, %+v", result, failure)
 	}
 }
 

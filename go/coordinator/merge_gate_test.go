@@ -1,0 +1,67 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"fleet/coordinator/db"
+)
+
+// L3 Merge gate: a merge needs a pass of an independent reviewer on the exact head and a task that nobody stopped. The
+// failures are a change that merges without a passing review and a stopped task that merges.
+func TestMergeGate(t *testing.T) {
+	head, other := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	report := func(head, verdict string) string { return "head_sha: " + head + "\n\n## Verdict\n\n" + verdict + "\n" }
+	for _, c := range []struct {
+		name, report string
+		want         bool
+	}{
+		{"pass", report(head, "Pass"), true},
+		{"pass with emphasis and a reason", "**head_sha:** `" + head + "`\n\n## **Verdict**\n\n**Pass** — no findings.\n", true},
+		{"pass in the heading", "head_sha: " + head + "\n\n## Verdict: Pass\n", true},
+		{"pass in a structured reply", string(jsonBytes(doc{"report": report(head, "Pass")})), true},
+		{"fail", report(head, "Fail: drops a check, although other checks Pass"), false},
+		{"fail in a structured reply", string(jsonBytes(doc{"report": report(head, "Fail: F1")})), false},
+		{"pass of another head", report(other, "Pass. Candidate "+head+" is named elsewhere."), false},
+		{"pass with reservations", report(head, "Pass with nits."), false},
+		{"no verdict section", "head_sha: " + head + "\n\nPass appears here.\n", false},
+		{"fail after a quoted pass", "```\n" + report(head, "Pass") + "```\n" + report(head, "Fail"), false},
+	} {
+		if err := passingReview(reviewReportText(c.report), head); (err == nil) != c.want {
+			t.Errorf("review, %s: %v, want a pass %t", c.name, err, c.want)
+		}
+		if got := passingRepublishReview(reviewReportText(c.report), head); got != c.want {
+			t.Errorf("review for a republish, %s: %t, want a pass %t", c.name, got, c.want)
+		}
+	}
+	for session, want := range map[string]bool{"writer": false, "reviewer": true, "": false} {
+		if got := independentReviewIdentity(agentExecution{ID: "x", SessionID: session}, "", "writer"); got != want {
+			t.Errorf("review from session %q: independent %t, want %t", session, got, want)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		task db.Task
+		want bool
+	}{
+		{"working", db.Task{State: db.TaskStateInProgress}, false},
+		{"waiting for its result", db.Task{State: db.TaskStateWaiting, WaitReason: ptr(awaitingResult)}, false},
+		{"paused", db.Task{State: db.TaskStatePaused}, true},
+		{"held", db.Task{State: db.TaskStateInProgress, HeldBy: ptr("a@example.test")}, true},
+		{"finished outside Fleet", db.Task{State: db.TaskStateWaiting, WaitReason: ptr(finishingOutsideFleet + " (owner a@example.test)")}, true},
+	} {
+		if got := taskStopped(c.task); got != c.want {
+			t.Errorf("task, %s: stopped %t, want %t", c.name, got, c.want)
+		}
+	}
+	// The stop of a merge that already waits at the forge is sent, and sent again until it succeeds.
+	for _, c := range []struct {
+		requested, attempts int64
+		status              string
+		want                bool
+	}{{0, 0, "", false}, {7, 0, "", true}, {7, 1, "started", false}, {7, 1, "completed", false}, {7, 1, "failed", true}, {7, mergeStopFastTries, "failed", true}} {
+		if got, _ := mergeStopStep(c.requested, c.attempts, c.status); got != c.want {
+			t.Errorf("stop request %d after %d tries, last %q: sent %t, want %t", c.requested, c.attempts, c.status, got, c.want)
+		}
+	}
+}

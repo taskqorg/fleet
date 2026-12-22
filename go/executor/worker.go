@@ -684,7 +684,7 @@ func runWorker(args []string) error {
 	}
 
 	if spec.Kind == "harness" && isACP(spec.Harness) {
-		if err := harnessGuard(cmd); err != nil {
+		if err := guardHarnessCommand(cmd); err != nil {
 			if pw != nil {
 				pw.Close()
 			}
@@ -1199,20 +1199,10 @@ func runWorker(args []string) error {
 	completed := l.completed
 	quotaStopped := quotaRejected
 	mu.Unlock()
-	status := "failed"
-	switch {
-	case cleanupUnknown:
-		status = "unknown"
-	case timedOut || quotaStopped:
-	case stopped:
-		status = "stopped"
-	case succeeded && completed:
-		status = "completed"
-	}
 	l.seq++
 	ex := workerExit{
 		CommandID:           spec.CommandId,
-		Status:              status,
+		Status:              runStatus(cleanupUnknown, timedOut || quotaStopped, stopped, succeeded && completed),
 		QuotaRejected:       quotaStopped,
 		ExitCode:            code,
 		StdoutClosed:        stdoutClosed,
@@ -1239,6 +1229,20 @@ func runWorker(args []string) error {
 		ex.WorktreeObservation = observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "exit")
 	}
 	return writeWorkerExit(workerDir, ex)
+}
+
+// runStatus is a run's outcome from its exit and cleanup evidence.
+func runStatus(cleanupUnknown, cut, stopped, succeeded bool) string {
+	switch {
+	case cleanupUnknown:
+		return "unknown"
+	case cut: // the time limit or the provider's quota ended it
+	case stopped:
+		return "stopped"
+	case succeeded:
+		return "completed"
+	}
+	return "failed"
 }
 
 func writeWorkerExit(workerDir string, ex workerExit) error {

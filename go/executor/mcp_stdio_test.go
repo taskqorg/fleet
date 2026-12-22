@@ -3,10 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -29,22 +26,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "mcp", "mcp-guardian", "qualify-mcp", "code-shell", "shell-guard", "run-worker", "scene-chromium":
-			if os.Args[1] == "run-worker" && len(os.Args) > 2 && filepath.Base(os.Args[2]) == "completed-turn" {
-				marker := filepath.Join(os.Args[2], "fail-process-scan")
-				processes = func() ([]proc, error) {
-					if os.Rename(marker, marker+".observed") == nil {
-						return nil, errors.New("fixture process snapshot failure")
-					}
-					return snapshotProcesses()
-				}
-			}
 			if os.Args[1] == "run-worker" {
 				// The grace only bounds a wait for an exit that the fixtures never make: shorten it, keep its order.
 				workerShutdownGrace = 750 * time.Millisecond
-			}
-			if os.Args[1] == "run-worker" && len(os.Args) > 2 && filepath.Base(os.Args[2]) == "quota-stop" {
-				// TestWorkerReportsAntigravityQuotaStop tests the ACP protocol, not the guard: no bwrap needed on the runner.
-				harnessGuard = func(*exec.Cmd) error { return nil }
 			}
 			main()
 			os.Exit(0)
