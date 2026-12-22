@@ -160,7 +160,7 @@ Releases root `R`: `~/releases` of the service user; on PDS18 `/home/fleet/relea
 *   `R/<ver>/starts`, `R/<ver>/healthy`: unhealthy start count, healthy marker (COREQ-R16).
 *   State directory `S`: executor hosts `<data dir>/update/`; PDS18 `/var/lib/fleet-update/` (root, 0755) with `stage/` (0700). `S/update-state.json` (PDS18: `S/pds18-state.json`, 0644, with keys `coordinator` and `executor`, one `last` each) holds `{refused: {"<ver>": "<reason>"}, last: {version, state, error, at}}`, written durably (COREQ-R22). `S/update.lock` is `flock`ed for the whole run.
 *   The running version is read from `R/current/release.json`, never from the link name.
-*   Prune at start: leftover `stage/` and `.tmp` entries; every `R/<ver>/` that is neither `current` nor `previous`; every `R/fleet-<sha12>-<os>-<arch>/` of the layout before self-update that neither link names ([host cleanup, section 9](fleet-host-cleanup.md#9-retention-releases-and-session-directories)); on PDS18 prune refused and superseded pending release dumps. Keep the two newest completed pre-deploy restore points in `/backup/fleet/pre-deploy/`. A pending release keeps its dump outside those two slots until it becomes healthy. If both release health markers are unavailable, retain any unclassified legacy dump outside the two slots until its own release is confirmed healthy or two newer completed restore points exist.
+*   Prune at start: leftover `stage/` and `.tmp` entries; every `R/<ver>/` that is neither `current` nor `previous`; every `R/fleet-<sha12>-<os>-<arch>/` of the layout before self-update that neither link names ([host cleanup, section 9](fleet-host-cleanup.md#9-retention-releases-and-session-directories)); on PDS18 prune refused and superseded pending release dumps. Keep the two newest completed pre-deploy restore points in `/backup/fleet/pre-deploy/`. A pending release keeps its dump outside those two slots until it becomes healthy. If both release health markers are unavailable, retain any unclassified legacy dump outside the two slots until its own release is confirmed healthy or two newer completed restore points exist. A pre-deploy dump is taken before the install, and its restore check runs after the release is healthy (`fleet-update prove-pre-deploy-backup`, unit `fleet-pre-deploy-restore`), so the release waits for the dump only. Until the check passes, the dump does not count as verified. A failed or interrupted check opens the Problem `problem:backup-run:pre-deploy-restore`.
 
 #### 3.2 One run
 
@@ -183,6 +183,7 @@ Failure classes:
 | Failure | Result |
 |---|---|
 | Network, HTTP, disk, `pg_dump` | `state: error`, nothing refused, next run retries |
+| Restore check of a pre-deploy dump | The release stays, the dump stays unverified, a critical Problem opens |
 | Digest mismatch against `SHA256SUMS`, signature does not verify | `refused`, reason `checksum` / `provenance` |
 | Selftest exits non-zero | `refused`, reason `selftest` |
 | Three unhealthy starts | rollback, `refused`, reason `unhealthy` |

@@ -97,11 +97,15 @@ func (u *updater) prepareDatabase(ver, staged string) error {
 		log.Printf("%s: no new migration, no pre-deploy dump", ver)
 		return nil
 	case backupMayReuse:
-		path := recentVerifiedDump(u.backupDir, ver, u.now())
-		if path != "" {
+		if path := recentVerifiedDump(u.backupDir, ver, u.now()); path != "" {
 			log.Printf("%s: migration relies on verified dump %s", ver, path)
 			return u.backupReport("pre-deploy-reuse", "ok", "release="+ver+" archive="+path)
 		}
+		if path := recentDump(u.backupDir, ver, u.now(), unprovedMark); path != "" {
+			log.Printf("%s: a retry keeps the dump taken for this release: %s", ver, path)
+			return u.backupReport("pre-deploy-reuse", "ok", "release="+ver+" archive="+path)
+		}
+		log.Printf("%s: no verified dump under 24 hours old, taking a full pre-deploy dump", ver)
 	}
 	file := filepath.Join(u.backupDir, "pre-deploy", "fleet-pre-"+ver+".dump")
 	return u.dumpCmd(ver, file)
@@ -126,6 +130,12 @@ func archiveIdentity(info fs.FileInfo) string {
 }
 
 func recentVerifiedDump(root, candidate string, now time.Time) string {
+	return recentDump(root, candidate, now, ".verified")
+}
+
+// recentDump names the newest full dump under 24 hours old whose mark holds its identity. An unproved dump counts only
+// for the release it was taken for.
+func recentDump(root, candidate string, now time.Time, mark string) string {
 	var newest string
 	var at time.Time
 	for _, dir := range []string{"daily", "pre-deploy"} {
@@ -144,6 +154,9 @@ func recentVerifiedDump(root, candidate string, now time.Time) string {
 		}
 		for _, entry := range entries {
 			name := entry.Name()
+			if mark == unprovedMark && (dir == "daily" || preDeployVersion(name) != candidate) {
+				continue
+			}
 			if dir == "daily" {
 				if _, err := time.Parse("fleet-20060102.dump", name); err != nil {
 					continue
@@ -164,26 +177,59 @@ func recentVerifiedDump(root, candidate string, now time.Time) string {
 				continue
 			}
 			path := filepath.Join(dir, name)
-			marker := name + ".verified"
-			proof, err := repository.Lstat(marker)
-			if err != nil || !proof.Mode().IsRegular() || proof.Size() != int64(len(archiveIdentity(info))) ||
-				proof.ModTime().Before(snapshot) || proof.ModTime().After(now) {
+			proof, err := repository.Lstat(name + mark)
+			if err != nil || proof.ModTime().Before(snapshot) || proof.ModTime().After(now) {
 				continue
 			}
-			f, err := repository.OpenFile(marker, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-			if err != nil {
-				continue
-			}
-			identity := archiveIdentity(info)
-			data, err := io.ReadAll(io.LimitReader(f, int64(len(identity)+1)))
-			f.Close()
-			if current, statErr := repository.Lstat(name); err == nil && string(data) == identity &&
-				statErr == nil && current.Mode().IsRegular() && archiveIdentity(current) == identity {
+			if holdsIdentity(repository, name, mark) {
 				newest, at = path, snapshot
 			}
 		}
 	}
 	return newest
+}
+
+// holdsIdentity: the mark beside the archive was written for exactly this file.
+func holdsIdentity(root *os.Root, name, mark string) bool {
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	f, err := root.OpenFile(name+mark, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if stat, err := f.Stat(); err != nil || !stat.Mode().IsRegular() {
+		return false
+	}
+	identity := archiveIdentity(info)
+	data, err := io.ReadAll(io.LimitReader(f, int64(len(identity)+1)))
+	current, statErr := root.Lstat(name)
+	return err == nil && string(data) == identity && statErr == nil && current.Mode().IsRegular() && archiveIdentity(current) == identity
+}
+
+// writeIdentity puts the mark with the archive's identity in place in one rename.
+func writeIdentity(root *os.Root, info fs.FileInfo, name string) error {
+	temp := ".mark-" + rand.Text()
+	f, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(temp)
+	_, writeErr := f.WriteString(archiveIdentity(info))
+	if err := errors.Join(writeErr, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	return root.Rename(temp, name)
+}
+
+func syncDir(root *os.Root) error {
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }
 
 func reportBackup(job, status, detail string) error {
@@ -208,6 +254,8 @@ func markPredeployArchive(root *os.Root, name string) error {
 	return errors.Join(marker.Close(), parent.Sync())
 }
 
+// pgDump takes the full dump before the migration. Its restore check runs after the install (provePredeployDumps): until
+// then unprovedMark says that the check is owed, and the dump does not count as verified.
 func pgDump(ver, file string) (err error) {
 	detail := "release=" + ver + " archive=pre-deploy/" + filepath.Base(file)
 	defer func() {
@@ -256,49 +304,148 @@ func pgDump(ver, file string) (err error) {
 		return errors.New("pg_dump produced an empty archive")
 	}
 	detail += " bytes=" + strconv.FormatInt(info.Size(), 10)
-	if _, err := f.Seek(0, 0); err != nil {
-		return err
-	}
-	restore := exec.Command("runuser", "-u", "fleet", "--", "nice", "-n", "19", "ionice", "-c", "2", "-n", "7", // best-effort: the idle class starved this restore (about 30 min on 2026-12-15)
-		"/bin/bash", "-c", restorePostgresScript, "_", "-", strconv.FormatInt(info.Size(), 10))
-	restore.Stdin, restore.Stderr = f, os.Stderr
-	restoreStarted := time.Now()
-	out, err := restore.Output()
-	log.Printf("%s: pre-deploy restore check took %s", ver, time.Since(restoreStarted).Round(time.Second))
-	if err != nil {
-		return errors.Join(fmt.Errorf("pre-deploy restore: %w", err), reportBackup("pre-deploy-restore", "failed", detail))
-	}
-	proof := strings.TrimSpace(string(out))
-	proofReportErr := reportBackup("pre-deploy-restore", "ok", "release="+ver+" archive=pre-deploy/"+filepath.Base(file)+" "+proof)
-	tempProof := ".verified-" + rand.Text()
-	marker, err := root.OpenFile(tempProof, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	defer root.Remove(tempProof)
-	_, writeErr := marker.WriteString(archiveIdentity(info))
-	if err := errors.Join(writeErr, marker.Sync(), marker.Close()); err != nil {
-		return err
-	}
+	// The marks come before the archive, so an interruption cannot leave an archive whose check nobody owes.
 	if err := markPredeployArchive(root, name+".pending"); err != nil {
 		return err
 	}
-	parent, err := root.Open(".")
-	if err != nil {
+	if err := writeIdentity(root, info, name+unprovedMark); err != nil {
 		return err
 	}
-	defer parent.Close()
 	if err := root.Rename(temp, name); err != nil {
 		return err
 	}
-	if err := root.Rename(tempProof, name+".verified"); err != nil {
+	if err := syncDir(root); err != nil {
 		return err
 	}
-	if err := parent.Sync(); err != nil {
+	log.Printf("%s: completed pre-deploy dump %s in %s, restore check after the install", ver, name, time.Since(started).Round(time.Second))
+	return nil
+}
+
+// A pre-deploy dump whose restore check is still owed, and one whose check has begun.
+const unprovedMark, provingMark = ".unproved", ".proving"
+
+// owedProofs lists the dumps whose release is installed and healthy (pruneDumps took .pending away) and whose check has
+// not run or was interrupted.
+func owedProofs(root *os.Root) ([]string, error) {
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	have := map[string]bool{}
+	for _, entry := range entries {
+		have[entry.Name()] = true
+	}
+	var owed []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if preDeployVersion(name) != "" && (have[name+provingMark] || have[name+unprovedMark] && !have[name+".pending"] && !have[name+".unknown"]) {
+			owed = append(owed, name)
+		}
+	}
+	return owed, nil
+}
+
+// startPredeployProof starts the restore check in its own unit, so releases go on meanwhile. Starting a unit that is
+// already running changes nothing.
+func startPredeployProof(dir string) error {
+	root, err := openCheckedDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	log.Printf("%s: completed pre-deploy dump %s %s", ver, filepath.Base(file), proof)
-	return proofReportErr
+	defer root.Close()
+	owed, err := owedProofs(root)
+	if err != nil || len(owed) == 0 {
+		return err
+	}
+	return exec.Command("systemctl", "start", "--no-block", predeployProofUnit+".service").Run()
+}
+
+// provePredeployDumps restores each owed dump once and reports the result as pre-deploy-restore: a failure opens the
+// backup Problem. An interrupted check is reported as failed and not repeated, so a check that brings the host down does
+// not run again. Only a passed check writes .verified.
+func provePredeployDumps(dir, lockFile string, restore func(*os.File, int64) (string, error), report func(job, status, detail string) error) error {
+	// The nightly dump and its restore proof hold the same lock: one restore at a time.
+	l, err := os.OpenFile(lockFile, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	if err := syscall.Flock(int(l.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	root, err := openCheckedDir(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	owed, err := owedProofs(root)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, name := range owed {
+		detail := "release=" + preDeployVersion(name) + " archive=pre-deploy/" + name
+		var proof string
+		var failure error
+		if _, err := root.Lstat(name + provingMark); err == nil {
+			// The mark also stays when only the report failed.
+			if !holdsIdentity(root, name, ".verified") {
+				failure = errors.New("interrupted")
+			}
+		} else {
+			if err := errors.Join(root.Rename(name+unprovedMark, name+provingMark), syncDir(root)); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			proof, failure = proveDump(root, name, restore)
+		}
+		status := "ok"
+		if failure != nil {
+			status, proof = "failed", "reason="+strings.Join(strings.Fields(failure.Error()), "_")
+			errs = append(errs, fmt.Errorf("restore check of %s: %w", name, failure))
+		}
+		log.Printf("restore check of %s: %s %s", name, status, proof)
+		if err := report("pre-deploy-restore", status, strings.TrimSpace(detail+" "+proof)); err != nil {
+			errs = append(errs, err)
+			continue // the next run reports it
+		}
+		errs = append(errs, root.Remove(name+provingMark))
+	}
+	return errors.Join(errs...)
+}
+
+func proveDump(root *os.Root, name string, restore func(*os.File, int64) (string, error)) (string, error) {
+	if !holdsIdentity(root, name, provingMark) {
+		return "", errors.New("the archive changed after the dump")
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	proof, err := restore(f, info.Size())
+	if err != nil {
+		return "", err
+	}
+	if !holdsIdentity(root, name, provingMark) {
+		return "", errors.New("the archive changed during the check")
+	}
+	return strings.TrimSpace(proof), errors.Join(writeIdentity(root, info, name+".verified"), syncDir(root))
+}
+
+func restoreDump(f *os.File, size int64) (string, error) {
+	cmd := exec.Command("runuser", "-u", "fleet", "--", "nice", "-n", "19", "ionice", "-c", "2", "-n", "7", // best-effort: the idle class starved this restore (about 30 min on 2026-12-15)
+		"/bin/bash", "-c", restorePostgresScript, "_", "-", strconv.FormatInt(size, 10))
+	cmd.Stdin, cmd.Stderr = f, os.Stderr
+	out, err := cmd.Output()
+	return string(out), err
 }
 
 // Count restore points by release, even if a legacy release left both dump variants.
@@ -376,7 +523,11 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 	var errs []error
 	for _, entry := range entries {
 		name := entry.Name()
-		ver := preDeployVersion(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(name, ".verified"), ".pending"), ".unknown"))
+		archive := name
+		for _, mark := range []string{".verified", ".pending", ".unknown", unprovedMark, provingMark} {
+			archive = strings.TrimSuffix(archive, mark)
+		}
+		ver := preDeployVersion(archive)
 		if ver == "" || keep[ver] {
 			continue
 		}

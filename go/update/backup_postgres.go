@@ -12,13 +12,19 @@ var backupPostgresScript string
 //go:embed restore-postgres.sh
 var restorePostgresScript string
 
-const postgresBackupUnit = "fleet-postgres-backup"
+const (
+	postgresBackupUnit = "fleet-postgres-backup"
+	predeployProofUnit = "fleet-pre-deploy-restore"
+	postgresBackupLock = "/var/lib/fleet-update/postgres-backup.lock"
+)
 
 func installPostgresBackup() {
 	installPostgresJob(postgresBackupUnit, "PostgreSQL dump", "backup-postgres", "03:30:00", true)
 	installPostgresJob("fleet-postgres-restore-proof", "PostgreSQL restore proof", "prove-postgres-backup", "05:15:00", false)
+	installPostgresJob(predeployProofUnit, "pre-deploy dump restore check", "prove-pre-deploy-backup", "", false)
 }
 
+// installPostgresJob installs the service and, with a schedule, its timer.
 func installPostgresJob(unit, description, subcommand, schedule string, firstRun bool) {
 	service := "/etc/systemd/system/" + unit + ".service"
 	loadTrigger(&trigger{
@@ -37,7 +43,7 @@ IOSchedulingClass=idle
 `),
 		load: []step{{argv: []string{"systemctl", "daemon-reload"}}},
 	})
-	if !exists(service) {
+	if schedule == "" || !exists(service) {
 		return
 	}
 	steps := []step{
@@ -65,7 +71,7 @@ WantedBy=timers.target
 }
 
 func backupPostgres(mode string) error {
-	cmd := exec.Command("/bin/bash", "-c", backupPostgresScript, "fleet-postgres-backup", backupRoot, restorePostgresScript, mode, fleetBackupScript, "/var/lib/fleet-update/postgres-backup.lock")
+	cmd := exec.Command("/bin/bash", "-c", backupPostgresScript, "fleet-postgres-backup", backupRoot, restorePostgresScript, mode, fleetBackupScript, postgresBackupLock)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,6 +67,77 @@ printf 'bytes=4 tables=3 schema_migration_rows=1 task_rows=2 execution_rows=3\n'
 	}
 	if exists(filepath.Join(dir, "daily/fleet-20261209.dump")) || !exists(filepath.Join(dir, "daily/fleet-20261211.dump.verified")) {
 		t.Fatal("subsequent proof did not validate the new nightly dump and rotate")
+	}
+}
+
+// Requirement: the restore check of a pre-deploy dump runs after its release is healthy, once, and only a passed check
+// makes the dump verified; a failed or interrupted one is reported, which opens the backup Problem.
+func TestLateRestoreCheck(t *testing.T) {
+	const version = "1.261111.7"
+	name := "fleet-pre-" + version + ".dump"
+	for _, c := range []struct {
+		name, mark, report string
+		pending, verified  bool
+		restoreErr         error
+	}{
+		{name: "release not healthy yet", mark: unprovedMark, pending: true},
+		{name: "passes", mark: unprovedMark, report: "ok rows=1", verified: true},
+		{name: "fails", mark: unprovedMark, report: "failed reason=broken_archive", restoreErr: errors.New("broken archive")},
+		{name: "interrupted", mark: provingMark, report: "failed reason=interrupted"},
+		{name: "an older release's dump without a mark"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("archive"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			info, err := root.Lstat(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.mark != "" {
+				if err := writeIdentity(root, info, name+c.mark); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.pending {
+				if err := markPredeployArchive(root, name+".pending"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var reports []string
+			// The second run must find nothing left to do.
+			for range 2 {
+				err = errors.Join(err, provePredeployDumps(dir, filepath.Join(t.TempDir(), "lock"),
+					func(*os.File, int64) (string, error) { return "rows=1\n", c.restoreErr },
+					func(job, status, detail string) error {
+						reports = append(reports, job+" "+status+strings.TrimPrefix(detail, "release="+version+" archive=pre-deploy/"+name))
+						return nil
+					}))
+			}
+			want := ""
+			if c.report != "" {
+				want = "pre-deploy-restore " + c.report
+			}
+			if got := strings.Join(reports, "; "); got != want || (err != nil) != strings.HasPrefix(c.report, "failed") {
+				t.Fatalf("reports %q, want %q (%v)", got, want, err)
+			}
+			if exists(filepath.Join(dir, name+provingMark)) || exists(filepath.Join(dir, name+unprovedMark)) != c.pending {
+				t.Fatal("the mark does not say what is still owed")
+			}
+			backups := filepath.Dir(dir)
+			if err := os.Rename(dir, filepath.Join(backups, "pre-deploy")); err != nil {
+				t.Fatal(err)
+			}
+			if got := recentVerifiedDump(backups, "", time.Now().Add(time.Second)); (got != "") != c.verified {
+				t.Fatalf("verified dump %q, want one: %t", got, c.verified)
+			}
+		})
 	}
 }
 
