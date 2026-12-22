@@ -236,9 +236,10 @@ function hostRuntime(build, signal, onUnconfirmed, observe) {
 
 // Designer jobs are already inside the independently authenticated guest.
 // Their renderer always uses the local sandbox, without opening the issuer's VM socket.
-export function designerRuntime() {
+// On a host-backend machine (the host capture service) it is the host renderer: bwrap over the host, release pins checked per job.
+export function designerRuntime(backend = process.env.FLEET_DESIGN_RENDERER_BACKEND) {
   const build = JSON.parse(readTrusted(resolve(releaseDir, 'build-inputs.json'), 8192));
-  return { build, ...localRuntime(build) };
+  return { build, ...(backend === 'host' ? hostRuntime(build) : localRuntime(build)) };
 }
 
 // Parse before opening the local runtime. The protocol exposes no command, path or binary selector.

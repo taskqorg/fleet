@@ -6,6 +6,7 @@ import { test } from 'node:test';
 for (const [name, script] of [
   ['protected VM transport protocol', 'vm-transport.test.py'],
   ['designer capture authorization, VM transport and teardown', 'design-capture-vm.test.py'],
+  ['host capture service: permit, ledger and refusals', 'host-capture.test.py'],
 ]) {
   test(name, () => {
     const result = spawnSync('python3', ['-B', fileURLToPath(new URL('./' + script, import.meta.url))],

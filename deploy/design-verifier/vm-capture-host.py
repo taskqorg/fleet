@@ -16,9 +16,9 @@ PEERCRED = struct.Struct('3i')
 MAX_PERMIT = 1024
 
 
-def configuration(broker):
+def configuration(broker, path=CONFIG):
     schema = broker.capture
-    fd = broker.trusted_file(CONFIG)
+    fd = broker.trusted_file(path)
     try:
         raw = os.read(fd, 8193)
     finally:
@@ -179,7 +179,7 @@ def serve_capture(broker, client, root=None, *, runner=None, manifest_loader=Non
         request, request_hash, payload_hash, expires = receive_request(broker, client, root, config, payload)
         _, image, bios = manifest_loader(client, expected_identity=bytes.fromhex(config['launchSha256']),
                                          expected_commit=config['producer']['commit'])
-        handles.extend((image, bios))
+        handles.extend(handle for handle in (image, bios) if handle is not None)  # the host service holds no image or firmware
         broker.client_alive(client)
         if time.time() >= expires:
             raise ValueError('capture permit expired before launch')

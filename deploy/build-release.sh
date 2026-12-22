@@ -50,6 +50,7 @@ for target in "$@"; do
       mkdir -p "$stage/tests/ui"
       cp tests/ui/design-image-parity.test.mjs tests/ui/vm-transport.test.mjs \
         tests/ui/vm-transport.test.py tests/ui/design-capture-vm.test.py "$stage/tests/ui/"
+      cp tests/ui/host-capture.test.py "$stage/tests/ui/"
       cp "$work/base.bundle" "$stage/deploy/design-verifier/base.bundle"
       runtime="$stage/deploy/design-verifier/runtime-lock"
       mkdir "$runtime"
