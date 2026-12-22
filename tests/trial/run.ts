@@ -46,12 +46,18 @@ w.hooks.add((path, body, raw) => {
   if (/\/(events|receipts)$/.test(path)) sent.push({path: path.replace('/api/hosts/', ''), executionId: body.executionId, raw});
   if (path === '/api/hosts/poll') return reply => { for (const x of reply.commands ?? []) if (x.kind === 'start') given.set(x.executionId, x); reply.commands = [...reply.commands ?? [], ...again.splice(0)]; return reply; };
 });
+// A second host that never gets work: it holds a poll while the coordinator stops, and sees no other host's command.
+const IDLE = {platform: 'darwin', load: {memFree: 15 * 2 ** 30, memTotal: 30 * 2 ** 30}, capabilities: ['native-fork'], stores: [], problems: []};
+const idleSecret = (await op('hosts_register', {id: 'idle-host'})).secret;
+const idlePoll = (query = '') => w.host('poll' + query, IDLE, idleSecret);
 let first = {taskId: '', code: '', sessionId: '', executionId: '', artifactId: ''};
 
 await step('S1 start: health while the startup work waits on a lock, a stop within 10 s, and a second start on the same database', async () => {
   const health = async () => { const r = await fetch(c.base + '/api/health', {signal: AbortSignal.timeout(3_000)}); return [r.status, (await r.json()).database]; };
   assert.deepEqual(await health(), [200, 'ok']);
-  await until('the stream and a held poll', 10_000, () => w.changes.ready());
+  await until('the stream', 10_000, () => w.changes.ready());
+  idlePoll('?wait=25s').catch(() => {}); // the stop ends it
+  assert.deepEqual(await health(), [200, 'ok']);
   await w.halt('SIGTERM', 10_000);
   const locker = w.session();
   try {
@@ -228,11 +234,15 @@ await step('subscription: a conversation whose subscription is paused goes on un
   // This host is the smoke itself: it polls and answers, no executor runs.
   const hostId = 'subscription-host', secret = (await op('hosts_register', {id: hostId})).secret, project = 'hello-world';
   const post = async (path: string, body: object) => w.ok(path, await w.host(path, body, secret));
-  const command = (pick: (x: any) => boolean) => hostCommand(q => post('poll' + q, {platform: 'darwin', load: {memFree: 15 * 2 ** 30, memTotal: 30 * 2 ** 30}, capabilities: ['native-fork'], stores: [], problems: []}), pick);
+  const poll = (query = '') => post('poll' + query, IDLE), command = (pick: (x: any) => boolean) => hostCommand(poll, pick);
+  await poll(); // Fleet starts a run on a host it has heard from
   const [preferred, other] = [await op('account_create', {name: 'trial-preferred', harness: 'codex'}), await op('account_create', {name: 'trial-other', harness: 'codex'})];
   for (const a of [preferred, other]) await post('accounts', {accountId: a.id, binding: a.name + '-login', platform: 'darwin', readiness: 'ready', nativeLoginObserved: true, quota: 'unknown', reason: 'auth-verified'});
   const start = () => op('session_start', {requestId: randomUUID(), text: 'smoke:none', projectId: project, profileId: 'pm', hostId, account: preferred.name});
-  const run = await start(), first = await command(x => x.executionId === run.executionId);
+  const run = await start();
+  await until('the start command', 20_000, () => count(`command WHERE kind='start' AND execution_id=${lit(run.executionId)}`) === 1);
+  assert.deepEqual(w.ok('poll', await idlePoll()).commands, [], 'a poll of another host gets no command of this one');
+  const first = await command(x => x.executionId === run.executionId);
   assert.equal(first?.payload.account, preferred.name + '-login');
   for (const status of ['started', 'completed']) await post('receipts', {commandId: first.id, executionId: run.executionId, status, nativeSessionId: 'invented-thread'});
   await op('account_update', {accountId: preferred.id, intake: 'paused'});
@@ -262,12 +272,17 @@ await step('S8 contention: more writers than connections wait on one lock; healt
     c.sql(`INSERT INTO task_wake(id,kind,source_id,task_id,project_id) VALUES(${lit(wake)},'task',${lit(second.taskId)},${lit(second.taskId)},${lit(B)})`);
     await holder.query(`DO $$ BEGIN WHILE (SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) = 0
       LOOP PERFORM pg_sleep(0.02), pg_stat_clear_snapshot(); END LOOP; END $$;`);
-    const r = await fetch(c.base + '/api/health', {signal: AbortSignal.timeout(3_000)});
-    assert.deepEqual([r.status, (await r.json()).database], [200, 'ok']);
+    for (let end = Date.now() + 20_000, waiters = 0; waiters <= 16;) { // the coordinator has 16 write connections
+      const r = await fetch(c.base + '/api/health', {signal: AbortSignal.timeout(3_000)}), {database, writes} = await r.json();
+      assert.deepEqual([r.status, database], [200, 'ok']);
+      waiters = writes.waiters;
+      assert.ok(Date.now() < end, `${waiters} writers wait`);
+    }
     w.ok('poll', await w.host('poll', {platform: 'linux', capabilities: [], stores: [], problems: []}));
   } finally { await holder.query('COMMIT;'); await holder.end(); }
   await writers;
   await until('the due task wake', 20_000, () => count(`task_wake WHERE id=${lit(wake)} AND disposition IS NULL AND next_attempt_at <= now()`) === 0);
+  assert.equal(count(`task_wake WHERE id=${lit(wake)} AND attempts > 0`), 0, 'the wake did not fail');
   assert.equal(count(`event WHERE execution_id=${lit(second.executionId)} AND event_seq BETWEEN 1000 AND 1011`), 12);
   assert.equal(deadlocks(), before, 'no deadlock');
 });
