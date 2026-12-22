@@ -225,7 +225,9 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	view := pubView{Number: pr.Number, URL: pr.URL, Title: pr.Title, IsDraft: pr.IsDraft, HeadRefOid: pr.HeadRefOid,
 		HeadRefName: pr.HeadRefName, BaseRefName: pr.BaseRefName, State: pr.State, AutoMergeEnabled: typed[bool](out["autoMergeEnabled"]),
 		Mergeable: pr.Mergeable, MergeStateStatus: pr.MergeStateStatus}
-	if action != "status" {
+	if action == "cancel_merge_request" {
+		view.State = firstStr(pr.State, "OPEN") // the publisher names the state only of an ended pull request
+	} else if action != "status" {
 		view.State = "OPEN"
 	} else if strings.EqualFold(pr.State, "OPEN") {
 		obs := contract.ForgeBaseState(ref.Provider, pr.Mergeable, pr.MergeStateStatus, false, pr.HeadRefOid, time.Now().UTC())

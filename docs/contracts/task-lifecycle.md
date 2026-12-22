@@ -411,7 +411,7 @@ An active asker can acknowledge the answer by reading it. Otherwise admit at mos
 
 - Fleet starts no run, on any path. A message to its conversation stays queued, and a start no host has received is taken back.
 - Fleet refuses `request_merge` for its change, from a worker or a person, both when the request is made and just before the forge call.
-- The next task wake switches off auto-merge and leaves the merge queue for its open changes, once per stop and once per merge request that still reached the forge. A failed attempt is repeated. This is not a merge veto. A merge a person enables on the forge after the stop stays theirs.
+- The next task wake switches off auto-merge and leaves the merge queue for its open changes, once per stop and once per merge request that still reached the forge. A failed attempt is repeated; a change that the forge already shows closed or merged ends it. This is not a merge veto. A merge a person enables on the forge after the stop stays theirs.
 - Fleet still observes the change and records its merge.
 
 Resume or release ends a pause or a hold. `task_release` by a person gives a task that is finishing outside Fleet back to Fleet: Fleet then decides its next action from the current evidence, sends the queued messages and may request the merge again. A run cannot give the task back. A cancel that was still waiting for an offline publishing host can switch off a merge requested after that; delivery recovery then asks for the merge again.

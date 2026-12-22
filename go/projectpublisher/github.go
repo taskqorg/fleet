@@ -435,7 +435,9 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 	out["number"], out["url"], out["title"] = pr.Number, pr.URL, pr.Title
 	out["headSha"], out["headRefOid"], out["headRefName"] = pr.Head.SHA, pr.Head.SHA, pr.Head.Ref
 	out["baseBranch"], out["baseRefName"], out["isDraft"], out["pullRequestAuthor"] = pr.Base.Ref, pr.Base.Ref, pr.Draft, pr.User.Login
-	if op.Action != "status" && (pr.State != "open" || (op.Head != "" && pr.Head.SHA != op.Head)) {
+	// A closed or merged pull request has no merge left to cancel, so a cancel of one is answered, not refused.
+	ended := op.Action == "cancel_merge_request" && pr.State != "open"
+	if op.Action != "status" && !ended && (pr.State != "open" || (op.Head != "" && pr.Head.SHA != op.Head)) {
 		return nil, publicationHeadUnconfirmed
 	}
 	if op.Action == RepublishDraft {
@@ -460,10 +462,14 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 		}
 		return out, nil
 	}
+	out["action"], out["prNumber"], out["prUrl"] = op.Action, pr.Number, pr.URL
+	if op.Action == "cancel_merge_request" && (s.State == "CLOSED" || s.State == "MERGED") {
+		out["state"], out["alreadyInactive"], out["cancelled"], out["autoMergeEnabled"] = s.State, true, false, false
+		return out, nil
+	}
 	if s.State != "OPEN" {
 		return nil, errors.New("pull request is not open")
 	}
-	out["action"], out["prNumber"], out["prUrl"] = op.Action, pr.Number, pr.URL
 	switch op.Action {
 	case "record_code_review":
 		return out, g.review(ctx, op, out)
