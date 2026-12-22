@@ -928,6 +928,13 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	}
 	file, err := checkName(b.Name)
 	if err != nil {
+		if !diagnostic {
+			// Recorded now: the host's report can arrive after the agent's corrected save.
+			if _, rerr := refusedReservation(q, &contract.ArtifactFailedRequest{HostId: b.HostId, ArtifactId: id,
+				ExecutionId: &b.ExecutionId, Name: &b.Name, Error: "400 " + err.Error()}); rerr != nil {
+				return nil, rerr
+			}
+		}
 		return nil, err
 	}
 	e, err := execGet(ctx, a, b.ExecutionId)
@@ -2434,9 +2441,11 @@ type ArtifactRequirement struct {
 
 // artifactFailure: a required artifact that failed, with its reason.
 type artifactFailure struct {
-	Name  string     `json:"name"`
-	Error *string    `json:"error"`
-	At    *time.Time `json:"at,omitempty"` // when a save was refused
+	Name  string  `json:"name"`
+	Error *string `json:"error"`
+	// A refused save: its transfer, and when Fleet recorded the refusal.
+	ArtifactID string     `json:"artifactId,omitempty"`
+	At         *time.Time `json:"at,omitempty"`
 }
 
 func (r *ArtifactRequirement) stillUploading() bool {
@@ -2769,9 +2778,12 @@ func refusedReservation(q *Request, b *contract.ArtifactFailedRequest) (any, err
 		}
 		var refused []artifactFailure
 		json.Unmarshal(e["refusedArtifacts"], &refused)
-		// The last refusal of a name counts: only a save after it supplies the file (TaskEarlierArtifactRefusals).
-		refused = slices.DeleteFunc(refused, func(f artifactFailure) bool { return f.Name == name })
-		e["refusedArtifacts"] = jsonBytes(append(refused, artifactFailure{Name: name, Error: &why, At: ptr(time.Now().UTC())}))
+		// A repeated report keeps the time of the refusal: only a save after it supplies the file
+		// (TaskEarlierArtifactRefusals).
+		if slices.ContainsFunc(refused, func(f artifactFailure) bool { return f.ArtifactID == b.ArtifactId }) {
+			return nil
+		}
+		e["refusedArtifacts"] = jsonBytes(append(refused, artifactFailure{Name: name, Error: &why, ArtifactID: b.ArtifactId, At: ptr(time.Now().UTC())}))
 		return executionPut(w, &e)
 	})
 	if err != nil {

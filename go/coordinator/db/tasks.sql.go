@@ -871,7 +871,9 @@ SELECT DISTINCT coalesce(refused->>'name','')::text AS name,
     AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM prior.task_id))
   AND refused->>'name' IS NOT NULL
   AND NOT EXISTS (
-   SELECT 1 FROM artifact a WHERE a.execution_id=prior.id AND a.name=refused->>'name'
+   SELECT 1 FROM artifact a JOIN execution saved ON saved.id=a.execution_id
+   WHERE saved.task_id=prior.task_id AND saved.project_id IS NOT DISTINCT FROM prior.project_id
+    AND saved.tombstoned_at IS NULL AND task_primary_attempt(saved) AND a.name=refused->>'name'
     AND a.role='original' AND a.state='stored' AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL
     AND a.created_at>(refused->>'at')::timestamptz)
 `
@@ -886,7 +888,8 @@ type TaskEarlierArtifactRefusalsRow struct {
 	Declared bool
 }
 
-// A refused required reservation can have no artifact row at all. A later save of the name in the same run supplies it.
+// A refused required reservation can have no artifact row at all. A later save of the name, in the same run or
+// another primary run of the task, supplies it.
 func (q *Queries) TaskEarlierArtifactRefusals(ctx context.Context, arg TaskEarlierArtifactRefusalsParams) ([]TaskEarlierArtifactRefusalsRow, error) {
 	rows, err := q.db.Query(ctx, taskEarlierArtifactRefusals, arg.ExecutionID, arg.TaskID)
 	if err != nil {
