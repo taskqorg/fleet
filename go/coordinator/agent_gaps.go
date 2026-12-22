@@ -151,6 +151,7 @@ func gapFamilyOf(class string) string { f, _, _ := strings.Cut(class, ":"); retu
 type gapFailure struct {
 	Source, Tool, Connection, Text string
 	FailureClasses                 *int64
+	SQLState                       string // a gateway SQL call's database error state; set when the database itself answered
 }
 
 // classify answers the failure's class and decisive line; ok is false when it is no gap (a skip rule, or a shell
@@ -162,6 +163,9 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 	}
 	if f.Source == "gateway" {
 		subject := gapKey(f.Connection) + "/" + gapKey(f.Tool)
+		if f.SQLState != "" && f.Text != "caller-cancelled" && !databaseOutage(f.Text, f.SQLState) {
+			return "database-error:" + subject, f.SQLState, true // the database refused the statement (unknown column, no grant, constraint): never a gateway refusal
+		}
 		switch contract.RecordedCallErrorClass(f.Text, f.FailureClasses) {
 		case contract.CallCaller:
 			if f.Text == "caller-cancelled" {
@@ -216,6 +220,17 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 		return "", "", false
 	}
 	return "other", decisiveLine(f.Text), true
+}
+
+// databaseOutage: a SQL call that failed because the database is unavailable or broken, not because it refused the
+// statement. The gateway names most of these (access-db-unavailable, access-unreachable); access-failed is its rest,
+// where the state tells: operator intervention (57), system error (58), internal error (XX), MySQL's general HY000.
+// Such a call stays a provider failure.
+func databaseOutage(code, state string) bool {
+	if code != "access-failed" {
+		return strings.HasPrefix(code, "access-")
+	}
+	return state == "HY000" || strings.HasPrefix(state, "57") || strings.HasPrefix(state, "58") || strings.HasPrefix(state, "XX")
 }
 
 // harnessFailure: a failed block that is the run's own lifecycle (blocks.own in the executor: unparsed, *.failed, a
@@ -658,11 +673,11 @@ func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
 
 // recordCallGap writes the gap of one failed gateway call (id its tool_run row): on the agent run that made it
 // (parent), else on the call's own row.
-func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID *string, at pgtype.Timestamptz, tool, connection, code string, version *int64) (bool, error) {
+func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID *string, at pgtype.Timestamptz, tool, connection, code string, version *int64, sqlState string) (bool, error) {
 	if !at.Valid {
 		return false, nil
 	}
-	class, line, ok := r.classify(gapFailure{Source: "gateway", Tool: tool, Connection: connection, Text: code, FailureClasses: version})
+	class, line, ok := r.classify(gapFailure{Source: "gateway", Tool: tool, Connection: connection, Text: code, FailureClasses: version, SQLState: sqlState})
 	if !ok {
 		return false, nil
 	}
@@ -731,7 +746,7 @@ func ingestCallGap(q *Request, id string, parent, projectID *string, startedAt *
 		at = gapTime(recorded)
 	}
 	code := firstString(deref(l.ErrorCode), string(l.Outcome))
-	_, err = recordCallGap(q, r, id, parent, projectID, at, l.Tool, l.Connection, code, l.CallFailureClasses)
+	_, err = recordCallGap(q, r, id, parent, projectID, at, l.Tool, l.Connection, code, l.CallFailureClasses, deref(l.SqlState))
 	return err
 }
 
@@ -822,7 +837,7 @@ func reclassifyGaps(ctx context.Context, a *App, q *Request, days int) (contract
 			return err
 		}
 		for _, c := range calls {
-			wrote, err := recordCallGap(q, r, c.ID, c.ParentExecutionID, c.ProjectID, c.OccurredAt, c.Tool, c.Connection, firstString(c.ErrorCode, c.Outcome), &c.FailureClasses)
+			wrote, err := recordCallGap(q, r, c.ID, c.ParentExecutionID, c.ProjectID, c.OccurredAt, c.Tool, c.Connection, firstString(c.ErrorCode, c.Outcome), &c.FailureClasses, c.SqlState)
 			if err != nil {
 				return err
 			}
@@ -966,7 +981,7 @@ func agentGapsReplyOf(rules *gapRules, rows []db.AgentGapRowsRow, r *contract.Ag
 				label = strings.ReplaceAll(label, "{arg}", arg)
 			}
 			src := "agent"
-			if strings.HasPrefix(family, "gateway-") || family == "mcp-refused" {
+			if strings.HasPrefix(family, "gateway-") || family == "mcp-refused" || family == "database-error" {
 				src = "gateway"
 			}
 			g = &gapAgg{out: contract.AgentGapClass{Class: class, Family: family, Label: firstString(label, class), Source: src, Title: fam.Title, Setting: fam.Setting, Examples: []contract.AgentGapExample{}},
