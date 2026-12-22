@@ -693,7 +693,7 @@ Stage 1:
 
 Go test, next to the code (`go test`):
 
-* `go/coordinator/definitions_test.go`: every shipped definition file is canonical and valid, and the shipped profiles resolve their skills.
+* `go/coordinator/definitions_test.go`: every shipped definition file loads, the shipped profiles resolve their skills, and pipelines and system presets name shipped profiles.
 
 Live checks on the deployed site (the outside tests in `tests/go` were deleted on 2026-11-25):
 

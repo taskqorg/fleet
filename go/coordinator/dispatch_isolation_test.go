@@ -1,14 +1,39 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"fleet/contract"
 )
 
-// A database invariant raised after placement writes must roll back only the
-// affected run. A healthy run on another host still gets a start in that pass.
-func TestDispatchPassIsolatesExecutionInvariant(t *testing.T) {
+// Requirement: one broken run or command is refused or retried alone. Risk: it fails the whole dispatch pass or every
+// poll of its host, and the queue stops. The dispatch half raises a database invariant after the placement writes, so
+// only the broken run may roll back; a healthy run of another host still gets its start in the same pass.
+func TestOneBadItemStopsNothingElse(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		err     error
+		reason  string
+		outcome pollCommandOutcome
+	}{
+		{"refused", fail(403, "No longer granted"), "refused: No longer granted", pollStopsCommand},
+		{"its row is gone", fail(404, "Not found"), "handoff failed: Not found", pollStopsCommand},
+		{"conflict", fail(409, "Plan changed"), "", pollRetriesCommand},
+		{"coordinator error", fail(500, "Not found"), "", pollRetriesCommand},
+		{"database rule", &pgconn.PgError{Code: "23503"}, "", pollRetriesCommand},
+		{"broken statement", &pgconn.PgError{Code: "42703"}, "", pollRetriesCommand},
+		{"serialization failure", &pgconn.PgError{Code: "40001"}, "", pollFails}, // the poll itself is repeated
+		{"the host hung up", fmt.Errorf("wrapped: %w", context.Canceled), "", pollFails},
+	} {
+		if reason, outcome := pollCommandRefusal(c.err); reason != c.reason || outcome != c.outcome {
+			t.Errorf("poll command, %s: %q %v, want %q %v", c.name, reason, outcome, c.reason, c.outcome)
+		}
+	}
+
 	e := openTestCoordinator(t, false)
 	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
 	for _, host := range []string{"poison-host", "healthy-host"} {

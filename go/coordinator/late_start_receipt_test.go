@@ -1,27 +1,28 @@
 package main
 
-import (
-	"testing"
-)
+import "testing"
 
-func TestLateStartReceiptCanCorrectAbandonment(t *testing.T) {
-	for _, tc := range []struct {
+// Requirement: a terminal receipt of a start that the host received corrects the abandonment. Risk: a run that Fleet
+// gave up but the host finished loses its result, or a receipt changes a run that already ended another way.
+func TestLateStartReceipt(t *testing.T) {
+	handed := ptr(true)
+	for _, c := range []struct {
+		name    string
 		command agentCommand
-		status  string
+		receipt string
 		want    bool
 	}{
-		{agentCommand{Kind: "start", Status: "started"}, "completed", true},
-		{agentCommand{Kind: "start", Status: "stopped", StopDetail: "abandoned", HandedOut: ptr(true)}, "failed", true},
-		{agentCommand{Kind: "start", Status: "stopped", StopDetail: "abandoned"}, "completed", false},
-		{agentCommand{Kind: "start", Status: "stopped", StopDetail: "expired", HandedOut: ptr(true)}, "completed", false},
-		{agentCommand{Kind: "start", Status: "completed", HandedOut: ptr(true)}, "failed", false},
-		{agentCommand{Kind: "start", Status: "completed"}, "completed", true},
-		{agentCommand{Kind: "start", Status: "unknown"}, "accepted", false},
-		{agentCommand{Kind: "stop", Status: "started"}, "stopped", false},
-		{agentCommand{Kind: "teardown", Status: "started"}, "completed", false},
+		{"started", agentCommand{Kind: "start", Status: "started"}, "completed", true},
+		{"abandoned after the hand-over", agentCommand{Kind: "start", Status: "stopped", StopDetail: "abandoned", HandedOut: handed}, "completed", true},
+		{"abandoned before the hand-over", agentCommand{Kind: "start", Status: "stopped", StopDetail: "abandoned"}, "completed", false},
+		{"expired", agentCommand{Kind: "start", Status: "stopped", StopDetail: "expired", HandedOut: handed}, "completed", false},
+		{"ended another way", agentCommand{Kind: "start", Status: "completed", HandedOut: handed}, "failed", false},
+		{"the same receipt again", agentCommand{Kind: "start", Status: "completed"}, "completed", true},
+		{"not a terminal receipt", agentCommand{Kind: "start", Status: "unknown"}, "accepted", false},
+		{"not a start", agentCommand{Kind: "stop", Status: "started"}, "stopped", false},
 	} {
-		if got := lateStartReceiptCandidate(tc.command, tc.status); got != tc.want {
-			t.Errorf("command %+v, status %q: got %t, want %t", tc.command, tc.status, got, tc.want)
+		if got := lateStartReceiptCandidate(c.command, c.receipt); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
 }

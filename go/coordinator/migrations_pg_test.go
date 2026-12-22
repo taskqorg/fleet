@@ -10,64 +10,43 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Requirement: a data migration sees every row of a table with FORCE ROW LEVEL SECURITY, whichever project holds it,
-// without setting the project scope itself. Risk: the owner role is subject to the table's policies, so the migration's
-// UPDATE or DELETE matches no row and nothing fails (20261126T1249Z_unpurge_dam_pages left dam's purge marks in place).
-func TestMigrationSeesRowsUnderForcedRLS(t *testing.T) {
-	sock, port, _ := ensureTestPostgres(t)
-	name := fmt.Sprintf("fleet_go_test_%d_%d", os.Getpid(), testDBSeq.Add(1))
-	cloneTestDB(t, name)
-	ctx := context.Background()
-	url := testPGURL("fleet", name, sock, port)
-	conn, err := pgx.Connect(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	var forced bool
-	if err := conn.QueryRow(ctx, `SELECT relforcerowsecurity FROM pg_class WHERE oid = 'purged_hash'::regclass`).Scan(&forced); err != nil || !forced {
-		t.Fatalf("purged_hash FORCE ROW LEVEL SECURITY = %v, %v: pick another forced table for this check", forced, err)
-	}
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `SELECT set_config('fleet.project_ids', '*', true);
-		INSERT INTO purged_hash(project_id, scope, content_hash, reason) VALUES
-		 ('dam', 'prod', 'probe-update', 'before'), ('other', 'prod', 'probe-update', 'before'), ('dam', 'prod', 'probe-delete', 'before')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	ms, err := migrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	probe := migration{id: "20991231T2357Z_forced_rls_probe", body: `UPDATE purged_hash SET reason = 'after' WHERE content_hash = 'probe-update';
-DELETE FROM purged_hash WHERE content_hash = 'probe-delete';`}
-	if err := applyMigrations(ctx, url, append(ms, probe)); err != nil {
-		t.Fatal(err)
-	}
-	var updated, deletedLeft int
-	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT set_config('fleet.project_ids', '*', true)`); err != nil {
-			return err
+// Requirement: migrations/README.md: before a migration that can lose rows there is a fresh backup, unless it saves the
+// rows it changes in its own transaction; it sees the rows of every project under FORCE ROW LEVEL SECURITY; the saved
+// rows go back without undoing later writes, stay closed to the application role and are gone after 7 days. Risk: rows
+// are changed or deleted and nothing can restore them, or the migration matches no row and nothing fails.
+func TestMigrationKeepsRows(t *testing.T) {
+	for sql, reuse := range map[string]bool{ // true: last night's backup is enough
+		"ALTER TABLE task ADD COLUMN priority int; CREATE INDEX task_priority ON task(priority);":                                true,
+		"-- DELETE FROM task;\nALTER TABLE task ADD COLUMN note text DEFAULT 'DROP TABLE task';":                                 true,
+		"CREATE TABLE fresh (id text PRIMARY KEY); INSERT INTO fresh SELECT id FROM task; UPDATE fresh SET id = 'x' WHERE true;": true,
+		"SELECT migration_save_changes('problem'); UPDATE problem SET phase = 'open' WHERE cause = 'x';":                         true,
+		"SELECT migration_save_table('bot'); ALTER TABLE bot DROP COLUMN paused;":                                                true,
+		"": false,
+		"ALTER TABLE task ADD COLUMN other int, DROP COLUMN notes;":  false,
+		"ALTER TABLE bot ALTER COLUMN paused TYPE text;":             false,
+		"DELETE FROM task WHERE closed;":                             false,
+		"WITH d AS (DELETE FROM task RETURNING id) SELECT * FROM d;": false,
+		"TRUNCATE task;":                                       false,
+		"DROP TABLE task;":                                     false,
+		"DO $$ BEGIN DELETE FROM task; END $$;":                false,
+		"SELECT cleanup_tasks();":                              false,
+		"UPDATE problem SET phase = 'open' WHERE cause = 'x';": false,
+		"INSERT INTO system_setting (key, value) VALUES ('x', '1') ON CONFLICT (key) DO UPDATE SET value = '1';":                                                       false,
+		"UPDATE problem SET phase = 'open' WHERE cause = 'x'; SELECT migration_save_changes('problem');":                                                               false, // saved too late
+		"SELECT migration_save_changes('bot'); UPDATE problem SET phase = 'open' WHERE cause = 'x';":                                                                   false, // another table saved
+		"SELECT migration_save_changes('problem') WHERE false; UPDATE problem SET phase = 'open' WHERE cause = 'x';":                                                   false,
+		"SELECT migration_save_changes('bot'); ALTER TABLE bot DROP COLUMN paused;":                                                                                    false, // saves changed rows, not a column
+		"SELECT migration_save_changes('task'); UPDATE task SET project_id = 'p' WHERE id = 'x';":                                                                      false, // moves entity_code rows too
+		"SELECT migration_save_changes('bot'); ALTER TABLE problem ADD CONSTRAINT f FOREIGN KEY (owner) REFERENCES bot ON DELETE CASCADE; DELETE FROM bot WHERE true;": false,
+		"SELECT migration_save_changes('problem'); DROP TRIGGER migration_save_delete ON problem; DELETE FROM problem WHERE true;":                                     false,
+		"SET LOCAL session_replication_role = replica;":                                                                                                                false,
+		"-- fleet: full-copy drops the largest table\nALTER TABLE task ADD COLUMN priority int;":                                                                       false,
+	} {
+		if got := migrationReusesBackup(sql); got != reuse {
+			t.Errorf("last night's backup is enough for %q: %v, want %v", sql, got, reuse)
 		}
-		return tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE content_hash = 'probe-update' AND reason = 'after'),
-			count(*) FILTER (WHERE content_hash = 'probe-delete') FROM purged_hash`).Scan(&updated, &deletedLeft)
-	}); err != nil {
-		t.Fatal(err)
 	}
-	if updated != 2 || deletedLeft != 0 {
-		t.Fatalf("migration under FORCE RLS: %d rows updated (want 2), %d rows left to delete (want 0)", updated, deletedLeft)
-	}
-}
 
-// Requirement: the rows a migration changes, deletes or drops a column of are saved in its own transaction, go back with
-// the statements of migrations/README.md without undoing later writes, stay closed to the application role and are gone
-// after 7 days. Risk: a release relies on last night's dump, so a row the helper misses is lost.
-func TestMigrationSavesOldRows(t *testing.T) {
 	sock, port, _ := ensureTestPostgres(t)
 	name := fmt.Sprintf("fleet_go_test_%d_%d", os.Getpid(), testDBSeq.Add(1))
 	cloneTestDB(t, name)
@@ -86,7 +65,7 @@ ALTER TABLE probe_child ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 ALTER TABLE probe ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 CREATE POLICY project_scope ON probe FOR ALL TO public USING (fleet_visible(project_id));
 CREATE POLICY fill ON probe_child FOR ALL TO public USING (true);
-INSERT INTO probe VALUES ('kept', 'old', 'n1', 'dam'), ('gone', 'old', 'n2', 'dam'), ('other', 'other', 'n3', 'dam');
+INSERT INTO probe VALUES ('kept', 'old', 'n1', 'dam'), ('gone', 'old', 'n2', 'other'), ('other', 'other', 'n3', 'dam');
 INSERT INTO probe_child VALUES ('gone', 1, 'c1'), ('gone', 2, 'c2'), ('kept', 1, 'c3');
 -- Rows this policy hides from every scope, as personal_lab_draft hides drafts.
 DROP POLICY fill ON probe_child;`)

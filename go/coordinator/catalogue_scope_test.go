@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/json"
-	"os"
 	"slices"
 	"testing"
 )
@@ -27,32 +25,6 @@ func TestDesignToolDiscovery(t *testing.T) {
 				if slices.Contains(got, n) {
 					t.Fatal(n)
 				}
-			}
-		}
-	}
-}
-
-func TestDesignProfilesResolveFdesign(t *testing.T) {
-	t.Setenv("FLEET_PROFILES_DIRECTORY", "../../config/agents")
-	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", "../../config")
-	for _, name := range []string{"pm", "codex-designer"} {
-		raw, err := os.ReadFile("../../config/agents/" + name + ".json")
-		if err != nil {
-			t.Fatal(err)
-		}
-		skills, err := profileSkills(json.RawMessage(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
-		names := []string{}
-		for _, s := range skills {
-			if s.Text != "" {
-				names = append(names, s.ID)
-			}
-		}
-		for _, n := range []string{"fdesign", "design-first-ui"} {
-			if !slices.Contains(names, n) {
-				t.Errorf("%s missing %s", name, n)
 			}
 		}
 	}

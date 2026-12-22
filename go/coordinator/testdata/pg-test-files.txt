@@ -12,6 +12,5 @@ schema_files_test.go
 session_start_replay_lock_test.go
 sqlc_schema_test.go
 store_lock_queue_test.go
-task_dependency_test.go
 task_lifecycle_test.go
 telegram_rls_test.go
