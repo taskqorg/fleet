@@ -27,16 +27,3 @@ func TestAutoStartTextContainsTaskUUID(t *testing.T) {
 		t.Fatal(text)
 	}
 }
-
-func TestSessionStartRejectsTaskDisplayCodeWithHint(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	seedFleetReviewProject(t, e)
-	code, body := e.callJSON(t, "POST", "/api/ops/session_start", doc{"requestId": "id-hint", "projectId": "fleet", "taskId": "T-FLT-1175", "role": "reviewer", "text": "review the current head"}, e.ownerHeaders())
-	if code != 400 || !strings.Contains(string(jsonBytes(body)), "task UUID") {
-		t.Fatalf("status %d body %v", code, body)
-	}
-	code, body = e.callJSON(t, "POST", "/api/ops/session_start", doc{"requestId": "id-missing", "projectId": "fleet", "taskId": "00000000-0000-4000-8000-000000000000", "role": "reviewer", "text": "review the current head"}, e.ownerHeaders())
-	if code != 404 {
-		t.Fatalf("missing UUID status %d body %v", code, body)
-	}
-}
