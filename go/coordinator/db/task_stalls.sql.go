@@ -250,7 +250,7 @@ func (q *Queries) TaskStallBotRoutedQuestion(ctx context.Context, taskID *string
 }
 
 const taskStallExternalDecisions = `-- name: TaskStallExternalDecisions :many
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
 WHERE task_id=$1::text AND project_id=$2::text AND tombstoned_at IS NULL
   AND kind='operator_decision' AND state IN ('open','answered')
   AND data->'deliveryAuthority'->>'authority' IN ('external_authority','project_policy','project_grant')
@@ -295,6 +295,7 @@ func (q *Queries) TaskStallExternalDecisions(ctx context.Context, arg TaskStallE
 			&i.Code,
 			&i.TombstonedAt,
 			&i.Class,
+			&i.HoldsWork,
 		); err != nil {
 			return nil, err
 		}
@@ -522,7 +523,10 @@ WITH signals AS (
   LEFT JOIN LATERAL (
     SELECT qq.id, qq.asked_at, qq.kind FROM question qq
     WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
-      AND qq.class IN ('owner_action', 'owner_decision')
+      -- Owner classes, and any other question that makes the task wait (an agent's plain question is class information,
+      -- which no inbox shows): the ladder must reach someone who can answer it.
+      AND (qq.class IN ('owner_action', 'owner_decision')
+        OR qq.kind <> 'acceptance' AND question_blocks_work(qq.holds_work, qq.id, qq.task_id, qq.data))
       AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'
       AND NOT (qq.data ? 'stallEscalation')
       AND (qq.data->'deliveryTarget'->>'reason') IS DISTINCT FROM 'project-forge-permission-denied'

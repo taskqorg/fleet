@@ -7,6 +7,10 @@ CREATE OR REPLACE FUNCTION public.assign_question_class()
  LANGUAGE plpgsql
 AS $function$
 BEGIN
+  IF TG_OP = 'INSERT' THEN
+    -- Whether the question holds work is decided once, at creation (migration 20261222T0300Z_question_holds_work).
+    NEW.holds_work := question_holds_work_at_creation(NEW.kind::text, NEW.data, NEW.asked_by);
+  END IF;
   IF TG_OP = 'INSERT' OR NEW.data IS DISTINCT FROM OLD.data THEN
     NEW.class := classify_question(NEW.kind::text, NEW.data);
   END IF;
@@ -1998,6 +2002,35 @@ BEGIN
   coalesce((SELECT h.payload->>'name' FROM host h WHERE h.host_id=p_host AND h.tombstoned_at IS NULL), '')::text;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
 END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb)
+ RETURNS boolean
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+-- Whether an open question blocks work (T-FLT-1221): its flag is set and its subject is live. The one rule of recovery
+-- control, the owner-deadline ladder and the task wait reason "question". question_subject_live keeps a failure-triage
+-- card visible on its failed task; a failed task is terminal, so without that key the card blocks nothing there.
+BEGIN
+ RETURN holds_work AND question_subject_live(qid, qtask, qdata - 'taskFailureTriage');
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.question_holds_work_at_creation(kind text, data jsonb, asked_by text)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+  -- Every question whose answer changes work holds it: acceptance, secret, agent question and every operator decision
+  -- (product, design, review, triage, authority, closed change, work-stall Retry/Cancel). Informational cards do not:
+  -- one a Problem or watchdog rule raised, and Fleet's own "only you" card, which offers no recovery action (the
+  -- 30-minute "nobody able to act" card, a stall card without actions). An agent's "only you" question is a decision.
+  SELECT coalesce(kind IN ('acceptance', 'secret', 'agent_question', 'operator_decision')
+    AND NOT (kind = 'operator_decision' AND (
+      coalesce(data ?| ARRAY['rule', 'cause', 'notice'], false)
+      OR coalesce(asked_by = 'fleet' AND data->>'escalation' = 'only-you'
+        AND NOT data ?| ARRAY['closedChange', 'deliveryAuthority', 'taskFailureTriage'], false))), false)
 $function$;
 
 CREATE OR REPLACE FUNCTION public.question_subject_live(qid text, qtask text, qdata jsonb)

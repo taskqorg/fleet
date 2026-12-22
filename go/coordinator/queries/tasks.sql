@@ -18,12 +18,12 @@ WHERE id = $1;
 SELECT state FROM task WHERE id=$1 FOR SHARE;
 
 -- name: TaskHasOpenBlockingQuestion :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind IN ('operator_decision','agent_question','secret')
- AND NOT (data ? 'taskFailureTriage') AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean;
+-- An open question that blocks work (question_blocks_work) is the wait reason "question". An open acceptance offer holds
+-- work too, but its task already waits for acceptance, which this reason must not replace.
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind <> 'acceptance' AND question_blocks_work(holds_work, question.id, task_id, data))::boolean;
 
 -- name: TaskHasOpenBlockingQuestionExcept :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND kind IN ('operator_decision','agent_question','secret')
- AND NOT (data ? 'taskFailureTriage') AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean;
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND question.id <> $2 AND kind <> 'acceptance' AND question_blocks_work(holds_work, question.id, task_id, data))::boolean;
 
 -- name: TaskHasOpenDependency :one
 SELECT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(d.depends_on_task_id))::boolean;

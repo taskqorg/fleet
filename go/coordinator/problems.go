@@ -1412,7 +1412,7 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 				}
 			} else {
 				if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
-					ID: existing.ID, Text: ask.Text, Options: ask.Options, Data: data,
+					ID: existing.ID, Text: ask.Text, Options: ask.Options, Data: data, AskedBy: ask.AskedBy,
 				}); err != nil {
 					return contract.ProblemEscalateReply{}, err
 				}
@@ -1454,7 +1454,7 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 						return contract.ProblemEscalateReply{}, err
 					}
 					if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
-						ID: kept.ID, Text: ask.Text, Options: ask.Options, Data: data,
+						ID: kept.ID, Text: ask.Text, Options: ask.Options, Data: data, AskedBy: ask.AskedBy,
 					}); err != nil {
 						return contract.ProblemEscalateReply{}, err
 					}

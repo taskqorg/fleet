@@ -1028,7 +1028,7 @@ func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, er
 }
 
 const problemOpenQuestions = `-- name: ProblemOpenQuestions :many
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
 WHERE state = 'open' AND tombstoned_at IS NULL
   AND (data->>'problemId' = $1::text OR id = $2::text)
 ORDER BY asked_at ASC, seq ASC FOR UPDATE
@@ -1072,6 +1072,7 @@ func (q *Queries) ProblemOpenQuestions(ctx context.Context, arg ProblemOpenQuest
 			&i.Code,
 			&i.TombstonedAt,
 			&i.Class,
+			&i.HoldsWork,
 		); err != nil {
 			return nil, err
 		}
@@ -1115,14 +1116,10 @@ func (q *Queries) ProblemOwnerName(ctx context.Context, id string) (string, erro
 }
 
 const problemQuestionBlocksRecovery = `-- name: ProblemQuestionBlocksRecovery :one
-SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open'
- AND NOT coalesce(asked_by = 'fleet' AND NOT (data ?| ARRAY['closedChange', 'deliveryAuthority']) AND (
-  (data->>'escalation' = 'work-stall' AND data->>'stallEscalation' = 'true')
-  OR data->>'escalation' = 'only-you'), false))
+SELECT EXISTS(SELECT 1 FROM question WHERE id = $1 AND state = 'open' AND question_blocks_work(holds_work, id, task_id, data))
 `
 
-// A question blocks task recovery only when a person must answer before the work can change. Fleet's own
-// stall escalations never do: Fleet's work-stall card and its only-you card, whatever their options.
+// A question blocks task recovery while it is open, holds work and its task and problem are live (T-FLT-1221).
 func (q *Queries) ProblemQuestionBlocksRecovery(ctx context.Context, id string) (bool, error) {
 	row := q.db.QueryRow(ctx, problemQuestionBlocksRecovery, id)
 	var exists bool
@@ -1399,7 +1396,7 @@ func (q *Queries) ProblemRunEditDiagnostic(ctx context.Context, arg ProblemRunEd
 }
 
 const problemSiteAccessDecision = `-- name: ProblemSiteAccessDecision :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
 WHERE project_id = $1::text AND kind = 'operator_decision'
   AND tombstoned_at IS NULL AND data ? 'siteAccessKeys'
   AND (
@@ -1452,6 +1449,7 @@ func (q *Queries) ProblemSiteAccessDecision(ctx context.Context, arg ProblemSite
 		&i.Code,
 		&i.TombstonedAt,
 		&i.Class,
+		&i.HoldsWork,
 	)
 	return i, err
 }
@@ -2293,7 +2291,9 @@ WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bo
   AND GREATEST(p.phase_at, $1::timestamptz) <= $2::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
   AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= $2::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+  -- Only an open question that holds work stops the ladder; an informational card (the 30-minute one) does not.
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open'
+    AND question_blocks_work(q.holds_work, q.id, q.task_id, q.data))
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId'
     AND e.state IN ('preparing', 'running', 'waiting'))
 ORDER BY p.phase_at, p.seq
@@ -2695,7 +2695,7 @@ func (q *Queries) PublishingProblemsForTechnicalAsk(ctx context.Context, arg Pub
 }
 
 const questionOpenByCause = `-- name: QuestionOpenByCause :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE cause = $1::text AND state = 'open' AND tombstoned_at IS NULL FOR UPDATE
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question WHERE cause = $1::text AND state = 'open' AND tombstoned_at IS NULL FOR UPDATE
 `
 
 func (q *Queries) QuestionOpenByCause(ctx context.Context, cause string) (Question, error) {
@@ -2725,6 +2725,7 @@ func (q *Queries) QuestionOpenByCause(ctx context.Context, cause string) (Questi
 		&i.Code,
 		&i.TombstonedAt,
 		&i.Class,
+		&i.HoldsWork,
 	)
 	return i, err
 }
@@ -2777,20 +2778,24 @@ WITH merged AS (
       || CASE WHEN data ? 'notifyRiseSeq' AND NOT (coalesce($3::jsonb, '{}'::jsonb) ? 'notifyRiseSeq')
            THEN jsonb_build_object('notifyRiseSeq', data->'notifyRiseSeq')
            ELSE '{}'::jsonb END
-    ) AS next_data
+    ) AS next_data,
+    holds_work OR ($4::text IS NOT NULL
+      AND question_holds_work_at_creation(kind::text, $3::jsonb, $4::text)) AS next_holds_work
   FROM question
-  WHERE id = $4::text AND state = 'open'
+  WHERE id = $5::text AND state = 'open'
 )
 UPDATE question q SET
   text = $1::text,
   options = coalesce(q.options, $2::jsonb),
-  data = m.next_data
+  data = m.next_data,
+  holds_work = m.next_holds_work
 FROM merged m
 WHERE q.id = m.id
   AND (
     q.text IS DISTINCT FROM $1::text
     OR (q.options IS NULL AND $2::jsonb IS NOT NULL)
     OR q.data IS DISTINCT FROM m.next_data
+    OR q.holds_work IS DISTINCT FROM m.next_holds_work
   )
 `
 
@@ -2798,16 +2803,20 @@ type QuestionUpdateInPlaceParams struct {
 	Text    string
 	Options []byte
 	Data    []byte
+	AskedBy *string
 	ID      string
 }
 
 // Never overwrite existing non-null options so delivered Telegram button indices stay bound to their original labels.
 // Preserve suppressTelegram, notifyCycle, and notifySeverity delivery state when updating decision data in place.
+// A new ask that reuses the open card (asked_by given) sets holds_work when that ask holds work: an agent's decision
+// may take over Fleet's informational card. A refresh (asked_by NULL) keeps the flag.
 func (q *Queries) QuestionUpdateInPlace(ctx context.Context, arg QuestionUpdateInPlaceParams) error {
 	_, err := q.db.Exec(ctx, questionUpdateInPlace,
 		arg.Text,
 		arg.Options,
 		arg.Data,
+		arg.AskedBy,
 		arg.ID,
 	)
 	return err
