@@ -1,4 +1,4 @@
-// Deterministic source checks shared by the local report and the app candidate check.
+// Deterministic source checks of the local design report.
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';

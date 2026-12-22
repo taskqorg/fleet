@@ -26,7 +26,7 @@ Technical designs, briefs and their reviews. A design here is accepted direction
 * `fleet-contracts.md`: JSON Schema contract sources and generators (L3).
 * `fleet-go-code.md`: Go code target state, third-party modules, coordinator rewrite, executor and gateway.
 * `fleet-stack-trial.md`: the language trial slice and measurement protocol (L1).
-* `fleet-docs-governance.md`: document kinds and their life, what an agent may add, EGM outputs outside the tree, the warning-only docs report and `docs-order` issue, the proposed specq rule, and the docs rework plan.
+* `fleet-docs-governance.md`: document kinds and their life, what an agent may add, EGM outputs outside the tree, the docs report run on request, the proposed specq rule, and the docs rework plan.
 * `fleet-executor-delivery.md`: executor release files built in CI and how a host fetches them.
 * `fleet-route-health.md`: route health states, probe, share, work continuity, safe self-repair, drill.
 * `fleet-self-update.md`: releases by tag on GitHub Releases with provenance, the `fleet-update` timer on every host, PDS18 order, rollback, `autoUpdate`, versions in `hosts_list`.

@@ -6,7 +6,7 @@ This folder is the single knowledge base for Fleet's interface design. It plays 
 
 1. [owner-rules.md](owner-rules.md): the owner's rules. Read its [principles card](owner-rules.md#principles-card) first in every design or UI session.
 2. `packages/ui`: the shared parts (tokens, icons, formatter, virtual list, controls). Use them; do not write local variants.
-3. [book/index.html](book/index.html): the live demo of `packages/ui`. [pages/mockups.html](pages/mockups.html): page mockups built from it. Both are built by `pnpm run book` and not committed (parallel UI changes never conflict on them); CI uploads them in the `design-report` artifact; `pnpm run check:design` prints the warning report; its checks are listed in `packages/ui/scripts/check-design.mjs`. CI posts the report summary on every pull request.
+3. [book/index.html](book/index.html): the live demo of `packages/ui`. [pages/mockups.html](pages/mockups.html): page mockups built from it. Both are built by `pnpm run book` and not committed (parallel UI changes never conflict on them); `pnpm run check:design` prints the warning report; its checks are listed in `packages/ui/scripts/check-design.mjs`.
 
 ## Design first
 
@@ -107,7 +107,7 @@ The archived geometry checks and frame conventions remain in the [prior board la
 
 ## Context for a UI task
 
-The design and docs reports remain advisory in CI. The Design-First delivery gate uses its own trusted check. Local `check:design` fails on invalid scene sources, invalid raw controls or a failed build.
+The design and docs reports are advisory and run on request; CI does not run them. The Design-First delivery gate uses its own trusted check. Local `check:design` fails on invalid scene sources, invalid raw controls or a failed build.
 
 * **One command per page.** `node scripts/ui-context.ts <page>` prints what to read before designing or building that page: first the owner's [principles card](owner-rules.md#principles-card), then its spec, its scenes and historical board references, the blocks, controls and patterns it links, the text of every judgment rule they cite by ID, and one line per spec or check that keeps the other rules they cite. A task brief for a page names this command instead of the whole rule list. Without an argument it lists the pages.
 * **A page spec cites, never restates.** It links its blocks in a `## Blocks` section (a link with an anchor, such as `decision-block.md#card`, names one section of a control spec) and its controls and patterns where it uses them, and names rules by ID: `OR-<n>` in [owner-rules.md](owner-rules.md), `UR-<n>` in `principles.md`. What the spec does not link or cite, the agent is not told.

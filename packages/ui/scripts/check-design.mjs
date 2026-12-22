@@ -13,7 +13,7 @@ import { operatorAppPostgresEnv } from './operator-app-postgres.mjs';
 import { solidEsbuildPlugin } from './solid-esbuild.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
-// Everything printed also goes to design-report/report.txt (CI uploads it).
+// Everything printed also goes to design-report/report.txt.
 const reportDir = resolve(root, process.env.FLEET_DESIGN_REPORT_DIR ?? 'design-report');
 mkdirSync(reportDir, { recursive: true });
 const reportFile = join(reportDir, 'report.txt');

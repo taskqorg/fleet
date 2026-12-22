@@ -24,7 +24,7 @@
 - A release must become healthy after restart (or in-place executor `selfExec` before falling back to unit restart); after three unhealthy starts the updater restores `previous`, records the refusal, and rotates pre-deploy dumps on the next updater pass ([update.go: `settle`, `pruneDumps`, `pruneReleases`](update.go)).
 - After installing a coordinator or UI release and before its restart, the app's source maps go to Bugsink when `/etc/fleet/bugsink/` holds `ci-token` and `ingest-url` (PDS18); a failed upload is only a warning ([sourcemaps.go: `uploadSourcemaps`](sourcemaps.go), [error tracking](../../docs/designs/fleet-error-tracking.md#6-source-maps)).
 - Cached release metadata is returned only after validation. UI state remains independent from native rollout state, and both UI and native coordinator releases pool hashed `assets/*` into the UI root with 7-day mtime pruning ([update.go: `getCached`](update.go), [ui.go: `cycleUI`, `poolUIAssets`](ui.go)).
-- HTTP clients come from [`httpClient`](httpclient.go). [`design_rules_test.go`](design_rules_test.go) (`TestDesignRules`) enforces S10 AST rules across non-test, non-generated `go/update/*.go` files against `designUpdateOwned`: `U-MAP` forbids `map[string]any`/`map[string]interface{}`, `U-GO` forbids bare `go` statements outside `errtrack.Go`, and `U-HTTP` keeps `http.Client` construction in its documented owner.
+- HTTP clients come from [`httpClient`](httpclient.go). Goroutines go through `errtrack.Go` (`TestGoroutineRule` in [`go/errtrack`](../errtrack/README.md)).
 
 ## Side effects
 

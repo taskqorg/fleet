@@ -45,7 +45,6 @@ The owner's first goal is fast agent work in parallel worktrees: the Mac must st
 
 - `AGENTS.md` sends every agent attempt to `fleet.md` and the specq shared core at a pinned commit.
 - `fleet.md` names one check command, `scripts/check.sh`, the same in CI and locally, about a minute ([verification](../../fleet.md#verification)).
-- CI runs specq `contract_lint.py` on `fleet.md`.
 - Not built: a `fleet` project in `config/projects/`, so that specq rule delivery also applies to agents Fleet itself dispatches to work on Fleet.
 
 ## Toolchain

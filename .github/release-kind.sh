@@ -13,7 +13,7 @@ while IFS= read -r -d '' path; do
       echo native
       exit 0 ;;
     docs/*|*.md|.github/*|.claude/*|.gitignore|evidence/*|packages/ui/book/*|\
-    go/*_test.go|tests/*|scripts/check.sh|scripts/docs-report.ts|scripts/design-report-comment.ts|\
+    go/*_test.go|tests/*|scripts/check.sh|scripts/docs-report.ts|\
     deploy/publish-release.sh|deploy/publish-release-test.sh)
       ;;
     app/src/*|packages/ui/src/*|packages/ui/icons.json)

@@ -18,7 +18,7 @@
 - [telegram_media.go](telegram_media.go): protected private Telegram photo and album multipart, using the staged file and the existing photo grant.
 - [upload_resume.go](upload_resume.go): resumable chunked upload staging, commit durability, discard recovery, and disk space reservations.
 - [guard.go](guard.go): Caddy forward-auth verifier (`/verify`) for Cloudflare Access RS256 assertions.
-- [design_rules_test.go](design_rules_test.go): S10 AST design-rule scan (`TestDesignRules`: `G-MAP`, `G-GO`, `G-PROC`) across non-test, non-generated `go/gateway/*.go` against `designGatewayOwned`.
+- [design_rules_test.go](design_rules_test.go): `G-PROC` (S10), no non-test gateway file imports `os/exec`. Goroutines follow `TestGoroutineRule` in [`go/errtrack`](../errtrack/README.md).
 
 ## Interface
 
@@ -48,7 +48,7 @@
 - A download writes two spool lines with one `callId`: `phase: started` (outcome `unknown`, `download-unfinished`), fsynced before the response headers, and `phase: completed` after the stream. On stop, uploads still staging are refused at once (503 `draining`, or a reset when the client is still sending; nothing reached the provider); posts in flight finish within the unchanged drain ([gateway.go](gateway.go), [proxy.go](proxy.go)).
 - The spool acknowledges a call record only after its JSON line is fsynced. Spool-loss accounting is persisted separately when possible ([spool.go](spool.go)).
 - The guard accepts only one RS256 Cloudflare Access assertion with the configured issuer, audience, required time claims, and identity. It returns 503 when signing keys cannot be obtained and 403 for invalid assertions ([guard.go](guard.go)).
-- Unexpected errors and panics, a handler's panic included (`obs.Handler`), go to Bugsink through [`errtrack`](../errtrack/README.md) with `FLEET_BUGSINK_DSN`, as in the coordinator; goroutines start through `errtrack.Go`. [`design_rules_test.go`](design_rules_test.go) (`TestDesignRules`) mechanically enforces S10 rules (`G-MAP`, `G-GO`, `G-PROC`) across non-test, non-generated gateway code.
+- Unexpected errors and panics, a handler's panic included (`obs.Handler`), go to Bugsink through [`errtrack`](../errtrack/README.md) with `FLEET_BUGSINK_DSN`, as in the coordinator; goroutines start through `errtrack.Go`. [`design_rules_test.go`](design_rules_test.go) (`TestDesignRules`) enforces `G-PROC` (no `os/exec`) across non-test, non-generated gateway code; [`TestGoroutineRule`](../errtrack/goroutine_rule_test.go) enforces the goroutine rule.
 
 ## Side effects
 

@@ -110,11 +110,13 @@ in views, no `any`. Contract list rows are closed types. One JSON source for pre
 lists. See [data layer](fleet-data-layer.md).
 
 **S10 Enforcement.** `go/coordinator/DESIGN_RULES.md` lists S1–S11; `design_rules_test.go` scans the
-coordinator source (go/parser) and fails on SQL literals (`R-SQL`), map accessors and `map[string]any`
-(`R-MAP`), goroutines, sleeps and tickers (`R-GO`), non-S3 transaction and `onEnd` calls (`R-TX`) and raw op registration (`R-OP`) in every file (the legacy
-allowlist emptied with the `doc` map type and `docOf`, stage 8f). A short owner list names what one file owns (the work kit: its
-loop and the retry-column writes; `background.go`: periodic passes and background helpers in its named functions, verified
-alongside startup-only pass registration and kit-area bans by `TestDesignScheduling`). State-column writes outside the owner
+coordinator source (go/parser) and fails on SQL literals (`R-SQL`) and non-S3 transaction and `onEnd` calls (`R-TX`)
+outside the files that own them. One goroutine rule covers the coordinator, the executor, the gateway and the updater
+(`TestGoroutineRule` in `go/errtrack`): a `go` statement goes through `errtrack.Go`, and in the coordinator goroutines,
+sleeps and tickers stay in the owned loops. `TestDesignTransactions` checks the work kit rule: `background.go` keeps
+periodic passes and background helpers in its named functions, passes are registered at startup only, and the kit's
+areas schedule nothing and open no transaction. The executor's HTTP clients come only from `httpclient.go` (`E-HTTP`)
+and the gateway starts no child process (`G-PROC`). State-column writes outside the owner
 and transition tables are checked by `TestDesignStateWrites` and `TestDesignTransitions` across all declared state machines
 (`resource_build`, `resource_project_summary`, `resource_metadata_repair`, `command`, `execution`, `pipeline step`,
 `task`, `question`, `experiment`, `host`, `connection_key`, `artifact_copy`, `store`, `question.cause` and `audit_log`).
@@ -126,13 +128,9 @@ journal state. The owner records the desired state. A work kit queue or an `ever
 that state with the external observation and keeps reconciling until they agree, including after
 restart or partial completion. A one-shot cleanup callback cannot satisfy this rule.
 
-### Actor-kind refusal ratchet
+### Actor-kind refusals
 
-Fleet supports, observes and guides authorized work. A refusal must use one of the four grounds under [Question answer authority](fleet-people-access.md#question-answer-authority). The same grounds apply to operation access. Person, service credential and agent run are actor kinds. They confer no independent permission or refusal.
-
-The [actor-kind inventory](actor-kind-inventory.md) records the coordinator's existing predicate sites and every operation declared `agent: no`. `TestActorKindRefusalRatchet` reconstructs the site and operation keys in the required Go gate. It checks direct uses of the inventoried predicates, including uses in routing and attribution, so an added use gets reviewed even when its effect is indirect. A site counts once per statement or field. The short digest on a branch key tracks changes to the code controlled by its predicate. The test reports refusal sites and contract declarations separately.
-
-Delete the corresponding row when removing a site or operation flag. When the check reports a new site, use the resource boundary directly if possible. Add a row for a necessary exception only with an applicable ground above, the named resource and the specific harm the check prevents. The inventory identifies existing violations as `legacy` and existing behavior that permits, routes or attributes work as `non-refusal`. Neither label authorizes adding a refusal. Review any change to the inventory along with its code or contract change.
+Fleet supports, observes and guides authorized work. A refusal must use one of the four grounds under [Question answer authority](fleet-people-access.md#question-answer-authority). The same grounds apply to operation access. Person, service credential and agent run are actor kinds. They confer no independent permission or refusal. Review checks a new refusal against these grounds.
 
 ## Engineering principles
 
@@ -189,7 +187,7 @@ restate them. UI principles: [the principles card](../design-system/owner-rules.
 S1–S10 enforcement is complete. S11 adds the external lifecycle requirement. Resource owners must still account for any teardown paths that lack level-triggered reconciliation.
 
 The remaining items from Stage 11 and post-Stage 11 cleanups are all resolved:
-- **Executor:** `jStr`, `jObj` and `jBoolOr` are gone from non-test code and forbidden by `E-MAP` in `go/executor/design_rules_test.go`; all five stdio MCP servers serve through `go/mcpserve`.
+- **Executor:** `jStr`, `jObj` and `jBoolOr` are gone from non-test code; all five stdio MCP servers serve through `go/mcpserve`.
 - **Schema:** `command.execution_id` (migration 85) and `person_setting.email` (migration 86) both carry their foreign keys again; people reload upserts and prunes removed people instead of deleting every row.
-- **Coordinator S3/S5/S6/S10:** `task`, `artifact_copy` (`artifact_states.go`) and `store` (`artifact_states.go`) transition tables and write ownership are enforced by `TestDesignStateWrites` and `TestDesignTransitions`; `background.go` scheduling helpers are verified directly by `TestDesignScheduling`; `onEnd` is internal to `store.go` and `tx.go` (`R-TX`) with callers on `afterCommit` / `afterRollback`; and `Store.txLocks` fences and invalidates the auth cache only on writes holding `GLOBAL`.
+- **Coordinator S3/S5/S6/S10:** `task`, `artifact_copy` (`artifact_states.go`) and `store` (`artifact_states.go`) transition tables and write ownership are enforced by `TestDesignStateWrites` and `TestDesignTransitions`; `background.go` scheduling helpers are verified by `TestDesignTransactions`; `onEnd` is internal to `store.go` and `tx.go` (`R-TX`) with callers on `afterCommit` / `afterRollback`; and `Store.txLocks` fences and invalidates the auth cache only on writes holding `GLOBAL`.
 - **Stage 11 fixes:** a coordinator read token is revoked when the last read of an ended token releases it (the 10 s pass stays as the backstop), a start with `"harness": null` fails as an unknown harness instead of starting codex, and a host poll answers a pending command whose stored row is unchanged from the reply it prepared before (`pollPrepared`, `host_poll.go`) instead of decoding it again.

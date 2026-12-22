@@ -1,0 +1,21 @@
+# The PDS18 Go build cache guard, shared by ci.yml (app on PDS18) and release.yml (build): it keeps the shared Go build
+# cache of the self-hosted runner within its disk space. Output shared: "true" once the guest cache is in place, so
+# the caller runs its build through /usr/local/bin/fleet-ci-go-cache run.
+name: PDS18 Go build cache guard
+description: Guard the shared Go build cache of the self-hosted PDS18 runner.
+outputs:
+  shared:
+    description: '"true" when the shared Go cache is ready and guarded.'
+    value: ${{ steps.guard.outputs.shared }}
+runs:
+  using: composite
+  steps:
+    - id: guard
+      shell: bash
+      run: |
+        if [ ! -f /etc/fleet-ci-cache/ready ]; then
+          echo "PDS18 Go cache guard skipped. Guest cache cutover is pending."
+          exit 0
+        fi
+        /usr/local/bin/fleet-ci-go-cache guard
+        echo "shared=true" >> "$GITHUB_OUTPUT"
