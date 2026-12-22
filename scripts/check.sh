@@ -12,11 +12,11 @@ pg=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | tail -1 || true)
 [ -z "$pg" ] || PATH=$pg:$PATH
 step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
 # The go test budget (docs/designs/fleet-delivery-pipeline.md#checks-per-change; owner decision 2026-12-22, T-FLT-1241):
-# the wall time of running the Go tests on the go-test runner (ubuntu-24.04, 4 vCPU) is at most 45 s. Compiling the test
+# the wall time of running the Go tests on the go-test runner (ubuntu-24.04, 4 vCPU) is at most 20 s. Compiling the test
 # binaries happens first, is printed on its own and has no limit, so no compile runs inside the measured part or competes
 # with it for CPU. The budget is never raised to fit new tests. The package timeout is four times the budget: a stalled
 # test fails with a goroutine dump before the job limit in ci.yml.
-budget=${FLEET_GO_TEST_BUDGET:-45}
+budget=${FLEET_GO_TEST_BUDGET:-20}
 gotimeout=$((4 * budget))s
 # go_test_build compiles every package's test binary into $out/bin, lists the tests of fleet/coordinator and
 # fleet/executor and splits them into shards; go_test_run then only runs binaries, writing go test -json events (through
@@ -41,8 +41,8 @@ go_test_build() {
 }
 # fleet/coordinator and fleet/executor run in 4 processes each, split by a stable hash of the top-level test name
 # (T-FLT-1241 item 6). Each package runs its tests one after another, so the processes are what use the runner's 4 vCPU:
-# one go test ./... took 106 s against 52 s with fleet/coordinator sharded (2026-12-22). The coordinator processes share
-# the test PostgreSQL: the cluster start tolerates a race, the template is built once under an advisory lock and every
+# with one process per package the tests took 8.7 to 21.0 s against 6.4 to 12.1 s (2026-12-22). The coordinator processes
+# share the test PostgreSQL: the cluster start tolerates a race, the template is built once under an advisory lock and every
 # test database name carries the process id (go/coordinator/pg_fixture_test.go). The summary fails unless every listed
 # test ran in a shard. The other packages run as one process each, as go test runs them. FLEET_REQUIRE_PG: the schema
 # drift checks (TestMigrationSqlcSchema, TestMigrationSchemaFiles) never skip unnoticed. go test's own vet subset is not
