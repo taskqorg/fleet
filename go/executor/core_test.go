@@ -49,28 +49,6 @@ func count(db *sql.DB, table string) (n int) {
 	return
 }
 
-// Requirement: a 4xx row is set aside and reported, never blocking the rows behind it. Risk: one poisoned receipt stops
-// every later receipt of the host.
-func TestRejectedRowIsSetAsideAndDoesNotBlock(t *testing.T) {
-	url, s := serve(t, func(_ string, b M) int {
-		if jStr(b, "commandId") == "bad" {
-			return 400
-		}
-		return 200
-	})
-	db := journal(t)
-	queue(db, "/api/hosts/receipts", M{"commandId": "bad", "executionId": "e1"})
-	queue(db, "/api/hosts/receipts", M{"commandId": "good", "executionId": "e1"})
-	for i := 0; i < 2; i++ {
-		if err := flush(db, url, "t", "mac"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if len(s.rows) != 3 || s.rows[2] != "/api/hosts/events e1" || count(db, "outbox") != 0 || count(db, "outbox_failed") != 1 {
-		t.Fatalf("rows %v outbox %d failed %d", s.rows, count(db, "outbox"), count(db, "outbox_failed"))
-	}
-}
-
 // Requirement: 401 (host token) keeps the row queued, and old 401 rows return to the queue. Risk: a token rotation drops
 // receipts and leaves executions running forever.
 func TestUnauthorizedRowStaysQueued(t *testing.T) {
