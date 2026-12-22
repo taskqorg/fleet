@@ -51,7 +51,7 @@ go_test_run() {
   local out=$1 pkg i pids=() p failed=0 bin
   for pkg in coordinator executor; do
     for ((i = 0; i < 4; i++)); do
-      (cd "go/$pkg" && TIMEFORMAT="$pkg-$i real %R user %U sys %S" && time FLEET_REQUIRE_PG=1 go tool test2json -t -p "fleet/$pkg" "$out/bin/$pkg.test" -test.v=test2json -test.paniconexit0 \
+      (cd "go/$pkg" && FLEET_REQUIRE_PG=1 go tool test2json -t -p "fleet/$pkg" "$out/bin/$pkg.test" -test.v=test2json -test.paniconexit0 \
         -test.timeout "$gotimeout" -test.run "$(cat "$out/$pkg-shard-$i.regex")" > "$out/$pkg-$i.json") &
       pids+=($!)
     done
@@ -59,7 +59,7 @@ go_test_run() {
   for pkg in $(cat "$out/bin/rest.packages"); do
     bin=$out/bin/${pkg##*/}.test
     [ -x "$bin" ] || { echo "check: no test binary for $pkg"; failed=1; continue; }
-    (cd "go/${pkg#fleet/}" && TIMEFORMAT="${pkg##*/} real %R user %U sys %S" && time FLEET_REQUIRE_PG=1 go tool test2json -t -p "$pkg" "$bin" -test.v=test2json -test.paniconexit0 \
+    (cd "go/${pkg#fleet/}" && FLEET_REQUIRE_PG=1 go tool test2json -t -p "$pkg" "$bin" -test.v=test2json -test.paniconexit0 \
       -test.timeout "$gotimeout" > "$out/${pkg##*/}.json") &
     pids+=($!)
   done
@@ -85,10 +85,7 @@ go_test_checks() {
   go_test_build "$out" || { echo "check: the Go test binaries did not build"; exit 1; }
   compile=$((SECONDS - t))
   t=$SECONDS
-  # TEMPORARY PROFILE (T-FLT-1241): a CPU and I/O timeline of the run part.
-  if command -v vmstat >/dev/null; then vmstat -n 1 > "$out/vmstat.txt" & vm=$!; fi
   go_test_run "$out" || failed=1
-  [ -z "${vm:-}" ] || kill "$vm"
   wall=$((SECONDS - t))
   echo "check: go test compile $compile s (no limit), run $wall s (budget $budget s)"
   node scripts/go-test-cost.ts summary "$out" "$wall" "$budget" "$compile" || failed=1
