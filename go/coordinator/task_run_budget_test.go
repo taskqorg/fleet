@@ -210,6 +210,39 @@ func TestSingleRunTextNamesHead(t *testing.T) {
 	}
 }
 
+// The retained request is a closed shape: naming the caller's own task changes nothing, anything wider is refused.
+func TestBudgetReviewRequestShape(t *testing.T) {
+	const execution, task = "invented-writer", "invented-task"
+	for _, tc := range []struct {
+		name  string
+		add   doc
+		bound string
+		want  bool
+	}{
+		{"caller binding only", doc{}, task, true},
+		{"own task", doc{"taskId": task}, task, true},
+		{"another task", doc{"taskId": "other-task"}, task, false},
+		{"empty task", doc{"taskId": ""}, task, false},
+		{"unproven caller task", doc{"taskId": ""}, "", false},
+		{"task of another type", doc{"taskId": []string{task}}, task, false},
+		{"subject", doc{"subject": "task:" + task}, task, false},
+		{"account", doc{"taskId": task, "account": "invented"}, task, false},
+		{"review recovery", doc{"taskId": task, "reviewRecovery": doc{}}, task, false},
+	} {
+		body := doc{"projectId": "fleet", "callerSessionId": "invented-session", "callerExecutionId": execution,
+			"requestId": "r1", "role": "reviewer", "reviewHeadSha": strings.Repeat("a", 40), "reviewBranch": "fleet/invented",
+			"access": "read", "branch": false, "text": "Review."}
+		for key, value := range tc.add {
+			body[key] = value
+		}
+		q := &Request{host: &authHost{}, person: &Person{}, agent: "execution:" + execution, agentRunProject: "fleet",
+			agentRunTask: tc.bound, body: jsonBytes(body)}
+		if got := budgetReviewRequestShape(q, execution); got != tc.want {
+			t.Errorf("%s: retained=%v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func budgetReviewFixture(t *testing.T, director string) (*testCoordEnv, string, string, string, map[string]string) {
 	t.Helper()
 	return budgetReviewFixtureWithLimit(t, director, 1)

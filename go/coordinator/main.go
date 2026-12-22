@@ -559,6 +559,7 @@ type Request struct {
 	host                 *authHost
 	agent                string    // execution:<id> when a host agent calls on behalf of its director
 	agentRunProject      string    // set only after proving the project execution and its conversation match
+	agentRunTask         string    // the task of that proven execution, set with agentRunProject
 	reviewReplanWake     *kitClaim // external evidence for the current task wake
 	avoidHost            string    // task_retry: the host the next run skips (a start-request property, never stored on the task)
 	reviewReplanTask     string    // coordinator-owned writer continuation after an applied replan

@@ -416,11 +416,11 @@ func agentTable(name string) bool {
 	return ok && contract.Operations[name].Agent == "bound:session"
 }
 
-// bindAgentProject retains the project scope only after proving the execution's task and project binding.
+// bindAgentProject retains the project scope and task only after proving the execution's task and project binding.
 func bindAgentProject(q *Request, run db.Execution, sessionTask, sessionProject string) error {
 	project := deref(run.ProjectID)
 	if run.Kind == db.ExecutionKindAgentRun && deref(run.TaskID) == sessionTask && project == sessionProject {
-		q.agentRunProject = project
+		q.agentRunProject, q.agentRunTask = project, sessionTask
 		return nil
 	}
 	if (project != "" || sessionProject != "") && q.person != nil && q.person.MachineProjects != nil {
@@ -464,7 +464,7 @@ func init() {
 		sessionProject, focused := "", false // the calling session's own project; whether it has any focus
 		designer := false
 		prove := func() error {
-			q.agentRunProject = ""
+			q.agentRunProject, q.agentRunTask = "", ""
 			var e agentExecution
 			var row db.Execution
 			var sessionDirector, sessionTask string
