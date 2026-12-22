@@ -847,6 +847,10 @@ func modelNames(list any) []string {
 // produced before any inbound authorization code can be reported as a prompt.
 const loginPrompt = 60 * time.Second
 
+// loginLinkGrace: after a sign-in link appears, how long the login waits for a code prompt or a device code before it
+// reports the link alone. A variable only so tests can shorten it.
+var loginLinkGrace = 3 * time.Second
+
 var (
 	loginURL    = regexp.MustCompile(`https://[^\s"'<>\x1b]+`)
 	loginCode   = regexp.MustCompile(`\b[A-Z0-9]{4,5}-[A-Z0-9]{4,5}\b`)
@@ -1110,7 +1114,7 @@ func runLogin(ctx context.Context, x registryEntry, argv []string, startedAt int
 		u, deviceCode := loginURL.FindString(text), loginCode.FindString(text)
 		if u != "" {
 			if linkGrace == nil {
-				linkGrace = time.NewTimer(3 * time.Second)
+				linkGrace = time.NewTimer(loginLinkGrace)
 				linkReady = linkGrace.C
 			}
 			lower := strings.ToLower(text)

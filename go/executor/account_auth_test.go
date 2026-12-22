@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -68,6 +69,9 @@ printf 'Gemini Models\tWeekly Limit Remaining\t42%%\t2026-12-08T01:00:00Z\n'`, "
 // The code relay starts from the vendor prompt and writes a single line to the same process.
 // A rejected code must leave a usable diagnostic without recording the pasted value.
 func TestAccountLoginPromptAndDiagnostic(t *testing.T) {
+	prevGrace := loginLinkGrace
+	loginLinkGrace = 50 * time.Millisecond // each fixture prints its whole prompt in one write
+	t.Cleanup(func() { loginLinkGrace = prevGrace })
 	for _, tc := range []struct {
 		name, harness, prompt string
 		needsCode             bool

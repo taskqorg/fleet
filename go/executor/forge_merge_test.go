@@ -451,8 +451,9 @@ esac
 		SkipWorktreeHead: true, ReportPublishing: true,
 	}
 	args := publishingArgs{ExpectedHeadSha: new(head), RequestId: new("invented-request")}
-	prev := mergeScopeAckWaitSeconds
-	defer func() { mergeScopeAckWaitSeconds = prev }()
+	prev, prevSecond := mergeScopeAckWaitSeconds, replyWaitSecond
+	defer func() { mergeScopeAckWaitSeconds, replyWaitSecond = prev, prevSecond }()
+	replyWaitSecond = 250 * time.Millisecond // a one-second acknowledgment window passes without waiting a second
 
 	mergeScopeAckWaitSeconds = 1
 	if _, err := executePublishingAction(ctx, "request_merge", args); err == nil ||
@@ -514,7 +515,7 @@ esac
 	// The old request can still be the only row while the retry reads the provider.
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
-	deadline := time.NewTimer(time.Duration(mergeScopeAckWaitSeconds) * time.Second)
+	deadline := time.NewTimer(time.Duration(mergeScopeAckWaitSeconds) * replyWaitSecond)
 	defer deadline.Stop()
 	for key := pendingMergeScopeKey(); key == "" || key == firstKey; key = pendingMergeScopeKey() {
 		select {
@@ -569,7 +570,7 @@ esac
 	// An acknowledgment completed only after the deadline cannot admit a provider mutation.
 	mergeScopeAckWaitSeconds = 1
 	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(1200 * time.Millisecond)
+		time.Sleep(replyWaitSecond * 6 / 5) // past the one-second window
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(contract.PublishingHostRecordReply{Ok: true, MergeScopeChecked: new(true)})
 	})
@@ -596,7 +597,7 @@ esac
 		if calls == 1 {
 			return baseTime
 		}
-		return baseTime.Add(2 * time.Second)
+		return baseTime.Add(2 * replyWaitSecond)
 	}
 	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -657,7 +658,7 @@ esac
 				_, err := executePublishingAction(ctx, "request_merge", lostArgs)
 				finished <- err
 			}()
-			deadline := time.Now().Add(time.Duration(seconds) * time.Second)
+			deadline := time.Now().Add(5 * time.Second) // only a bound on the journal write, not the reply window
 			for body := currentBody(); body == "" || body == previous; body = currentBody() {
 				if time.Now().After(deadline) {
 					t.Fatal("merge preflight was not journalled")
@@ -680,11 +681,19 @@ esac
 		if err := scanOutbox(db, func(r outboxRow) { staleRow = r }); err != nil || staleRow.n == 0 {
 			t.Fatalf("cannot read the unconfirmed preflight: %+v, %v", staleRow, err)
 		}
-		for deadline := time.Now().Add(3 * time.Second); stoppedUntil(db) || retryWaiting(staleRow.retryKey()); {
-			if time.Now().After(deadline) {
-				t.Fatal("coordinator backoff did not expire")
-			}
-			time.Sleep(5 * time.Millisecond)
+		// Expire the coordinator backoff of the lost reply instead of waiting its two seconds out.
+		holdMu.Lock()
+		if h, ok := holds[staleRow.retryKey()]; ok {
+			h.nextAt = 0
+		}
+		holdMu.Unlock()
+		stopMu.Lock()
+		if s := stops[db]; s != nil {
+			s.until = 0
+		}
+		stopMu.Unlock()
+		if stoppedUntil(db) || retryWaiting(staleRow.retryKey()) {
+			t.Fatal("coordinator backoff did not expire")
 		}
 		if err := attempt(5, false); err == nil || !strings.Contains(err.Error(), "project-delivery-unconfirmed") ||
 			!strings.Contains(err.Error(), "Inspect exact-head status before retry") {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/obs"
@@ -76,6 +77,9 @@ func TestAgentToolPendingGuidance(t *testing.T) {
 
 // Fleet R3/R5: a delayed read must be retryable and a delayed write must remain recoverable within its execution.
 func TestProjectToolPendingRecovery(t *testing.T) {
+	prevSecond := replyWaitSecond
+	replyWaitSecond = 10 * time.Millisecond // the reply windows expire without waiting seconds
+	t.Cleanup(func() { replyWaitSecond = prevSecond })
 	for _, name := range []string{"project_context", "account_list", "pipeline_run"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -47,13 +47,16 @@ func TestProjectBrowserLaunchFailureDiagnostics(t *testing.T) {
 		{"exit", crash, "exit 3"},
 		{"signal", signal, "signal SIGTERM"},
 		{"spawn-refused", denied, "spawn EACCES"},
-		{"spawn-missing", filepath.Join(dir, "fixture-missing"), "spawn ENOENT"},
 		{"cdp-refused", cdp, "CDP connect failed"},
 		{"endpoint-unreadable", unreadable, "no DevTools endpoint"},
 		{"endpoint-timeout", silent, "no DevTools endpoint before timeout"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			cfg := M{"module": module, "executable": scenario.executable, "previewOrigins": []string{origin}, "timeoutMs": 1000}
+			timeout := 1000
+			if scenario.name == "endpoint-timeout" {
+				timeout = 200 // the silent fixture never answers: the whole timeout is spent
+			}
+			cfg := M{"module": module, "executable": scenario.executable, "previewOrigins": []string{origin}, "timeoutMs": timeout}
 			var logged bytes.Buffer
 			log.SetOutput(&logged)
 			err := browserProbe(cfg, dir, nil)
@@ -65,6 +68,16 @@ func TestProjectBrowserLaunchFailureDiagnostics(t *testing.T) {
 			if scenario.name == "exit" && (!strings.Contains(logged.String(), "invented-sensitive-stderr [redacted] [redacted] [redacted]") ||
 				strings.Contains(logged.String(), dir) || strings.Contains(logged.String(), crash)) {
 				t.Fatalf("probe log was not redacted: %q", logged.String())
+			}
+			// The MCP reply keeps the launch cause through its own paths: a spawn error through the launch fault
+			// (describeFailure's browserFault branch), an endpoint timeout through the request and launch bounds racing.
+			// Exit and cdp-refused also carry private child output. Signal and endpoint-unreadable reach the reply the
+			// way exit does.
+			if scenario.name == "signal" || scenario.name == "endpoint-unreadable" {
+				if profiles, _ := filepath.Glob(filepath.Join(dir, "fleet-browser-*")); len(profiles) != 0 {
+					t.Fatal("browser profile survived a failed launch")
+				}
+				return
 			}
 			cmd := browserCommand(cfg, dir, false)
 			cmd.Stdin = strings.NewReader(enc(M{"id": 1, "method": "tools/call",

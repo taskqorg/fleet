@@ -1974,7 +1974,7 @@ func journalPublishingAck(ctx forgeContext, ref contract.RepoRef, adapter publis
 	if action == contract.ForgeMergeScopeCheck {
 		seconds = mergeScopeAckWaitSeconds
 	}
-	deadline := mergeScopeNow().Add(time.Duration(seconds) * time.Second)
+	deadline := mergeScopeNow().Add(time.Duration(seconds) * replyWaitSecond)
 	reply, err := wait(db, "delegation_requests", key, seconds, false)
 	switch {
 	case err != nil:

@@ -557,6 +557,10 @@ func (e *executor) activeExecutions() []string {
 	return out
 }
 
+// commandHeartbeatEvery: how often a short report-only poll runs while a command holds the command loop. A variable
+// only so tests can see a heartbeat without waiting a second.
+var commandHeartbeatEvery = time.Second
+
 // journalReadTimeout bounds every journal read of the host report: a blocked journal costs the report a field, never the report.
 var journalReadTimeout = 3 * time.Second
 
@@ -955,7 +959,7 @@ func (e *executor) exchange() (err error) {
 	var removed atomic.Bool
 	errtrack.Go("poll.heartbeat", func() {
 		defer close(done)
-		beat := time.NewTicker(time.Second)
+		beat := time.NewTicker(commandHeartbeatEvery)
 		defer beat.Stop()
 		for {
 			select {

@@ -69,11 +69,15 @@ var (
 //go:embed journal.sql
 var journalSQL string
 
+// journalSynchronous is the journal's fsync level. A variable only so the test binary can skip fsync: no test can
+// observe a lost power, and fsync was most of the time of the tests that open a journal.
+var journalSynchronous = "FULL"
+
 // openJournal opens the journal with the Rust executor's file format and pragmas and applies the journal.sql sections
 // above its user_version. A behind journal is migrated under BEGIN IMMEDIATE, the version read again inside the lock, so
 // two processes opening one journal never run a section twice.
 func openJournal(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=synchronous("+journalSynchronous+")&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, err
 	}

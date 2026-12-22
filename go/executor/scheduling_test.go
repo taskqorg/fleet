@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/obs"
 )
@@ -26,7 +27,8 @@ func TestTypedPollRetainsTerminalCommandIdentity(t *testing.T) {
 	if _, err := e.db.Exec("INSERT INTO commands(id,body,terminal) VALUES(?,?,1)", "retained", body); err != nil {
 		t.Fatal(err)
 	}
-	// The send must already be visible when the coordinator receives the request.
+	// The first poll's send and outcome lines go to this log, in that order. They are written on their own goroutine
+	// (logFirstPollAsync keeps file writes off the poll), so the test drains that writer before it reads the log.
 	f, err := os.CreateTemp(t.TempDir(), "executor.log")
 	if err != nil {
 		t.Fatal(err)
@@ -43,10 +45,6 @@ func TestTypedPollRetainsTerminalCommandIdentity(t *testing.T) {
 		if r.URL.Path == pollRoute {
 			if r.URL.Query().Has("wait") {
 				t.Error("the startup exchange asked the coordinator to hold the poll")
-			}
-			tail := strings.Join(logTail(f.Name(), 10), "\n")
-			if !strings.Contains(tail, "first command poll send: "+firstPollKey) {
-				t.Errorf("the send receipt was missing while the request was in flight: %q", tail)
 			}
 		}
 		json.NewEncoder(w).Encode(M{"commands": []any{original}, "target": "1.2.3", "autoUpdate": "off"})
@@ -80,10 +78,28 @@ func TestTypedPollRetainsTerminalCommandIdentity(t *testing.T) {
 	if _, err := e.poll(); err != nil {
 		t.Fatal(err)
 	}
+	drainFirstPollLog(t)
 	tail := strings.Join(diagnosis(e.db).LogTail, "\n")
-	if strings.Count(tail, "first command poll") != 2 || !strings.Contains(tail, "first command poll outcome: "+firstPollKey+" outcome=ok status=200") ||
-		strings.Contains(tail, "exit 99") {
+	send := strings.Index(tail, "first command poll send: "+firstPollKey)
+	outcome := strings.Index(tail, "first command poll outcome: "+firstPollKey+" outcome=ok status=200")
+	if strings.Count(tail, "first command poll") != 2 || send < 0 || outcome < send || strings.Contains(tail, "exit 99") {
 		t.Fatalf("first command poll evidence: %q", tail)
+	}
+}
+
+// drainFirstPollLog waits until the first-poll log writer has written every line queued before this call.
+func drainFirstPollLog(t *testing.T) {
+	t.Helper()
+	done := make(chan struct{})
+	select {
+	case firstPollLog <- func() { close(done) }:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first-poll log queue stayed full")
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first-poll log writer did not run")
 	}
 }
 

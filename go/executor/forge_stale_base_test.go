@@ -90,7 +90,9 @@ func setupStaleBaseFixture(t *testing.T, ageDays int, conflict bool) (workDir, r
 // before review or CI per repository policy (rebase or merge); conflicts stop naming files;
 // the threshold is a configurable setting.
 func TestEnsureFreshBaseBeforePublish(t *testing.T) {
+	// The cases share nothing: they run in parallel, each on its own Git fixture.
 	t.Run("fresh branch within default 7-day threshold is not updated", func(t *testing.T) {
+		t.Parallel()
 		workDir, remoteDir, branchHead, _ := setupStaleBaseFixture(t, 5, false)
 		ctx := forgeContext{Workdir: workDir, Remote: remoteDir, Base: "main", Branch: "fleet/test-session"}
 		args := publishingArgs{ExpectedHeadSha: &branchHead}
@@ -108,6 +110,7 @@ func TestEnsureFreshBaseBeforePublish(t *testing.T) {
 	})
 
 	t.Run("stale branch (>7 days) rebases cleanly by default", func(t *testing.T) {
+		t.Parallel()
 		workDir, remoteDir, branchHead, mainHead := setupStaleBaseFixture(t, 10, false)
 		ctx := forgeContext{Workdir: workDir, Remote: remoteDir, Base: "main", Branch: "fleet/test-session"}
 		args := publishingArgs{ExpectedHeadSha: &branchHead}
@@ -133,6 +136,7 @@ func TestEnsureFreshBaseBeforePublish(t *testing.T) {
 	})
 
 	t.Run("stale branch merges when repository policy is merge", func(t *testing.T) {
+		t.Parallel()
 		workDir, remoteDir, branchHead, mainHead := setupStaleBaseFixture(t, 10, false)
 		ctx := forgeContext{
 			Workdir: workDir, Remote: remoteDir, Base: "main", Branch: "fleet/test-session",
@@ -158,6 +162,7 @@ func TestEnsureFreshBaseBeforePublish(t *testing.T) {
 
 	for _, method := range []string{"rebase", "merge"} {
 		t.Run("conflict stops with conflicting files named and aborts ("+method+")", func(t *testing.T) {
+			t.Parallel()
 			workDir, remoteDir, branchHead, _ := setupStaleBaseFixture(t, 10, true)
 			ctx := forgeContext{
 				Workdir: workDir, Remote: remoteDir, Base: "main", Branch: "fleet/test-session",
@@ -185,6 +190,7 @@ func TestEnsureFreshBaseBeforePublish(t *testing.T) {
 	}
 
 	t.Run("custom staleBaseDays setting controls threshold and 0 disables", func(t *testing.T) {
+		t.Parallel()
 		workDir, remoteDir, branchHead, _ := setupStaleBaseFixture(t, 5, false)
 		zero := int64(0)
 		ctxOff := forgeContext{Workdir: workDir, Remote: remoteDir, Base: "main", Branch: "fleet/test-session", StaleBaseDays: &zero}
@@ -201,6 +207,7 @@ func TestEnsureFreshBaseBeforePublish(t *testing.T) {
 	})
 
 	t.Run("reviewer checkout guard rejects stale reviewHeadSha", func(t *testing.T) {
+		t.Parallel()
 		workDir, remoteDir, branchHead, _ := setupStaleBaseFixture(t, 10, false)
 		// Fetch origin/main into workDir so origin/main is present for checkReviewHeadStaleBase.
 		runGitAt(t, workDir, time.Now(), "fetch", remoteDir, "refs/heads/main:refs/remotes/origin/main")
@@ -215,6 +222,7 @@ func TestEnsureFreshBaseBeforePublish(t *testing.T) {
 	})
 
 	t.Run("fetch failure fails closed", func(t *testing.T) {
+		t.Parallel()
 		workDir, _, branchHead, _ := setupStaleBaseFixture(t, 5, false)
 		ctx := forgeContext{
 			Workdir: workDir,
@@ -228,6 +236,7 @@ func TestEnsureFreshBaseBeforePublish(t *testing.T) {
 	})
 
 	t.Run("large staleBaseDays threshold does not overflow", func(t *testing.T) {
+		t.Parallel()
 		workDir, remoteDir, branchHead, _ := setupStaleBaseFixture(t, 10, false)
 		huge := int64(106752)
 		ctx := forgeContext{Workdir: workDir, Remote: remoteDir, Base: "main", Branch: "fleet/test-session", StaleBaseDays: &huge}
@@ -238,6 +247,7 @@ func TestEnsureFreshBaseBeforePublish(t *testing.T) {
 	})
 
 	t.Run("Fleet repository policy always enforces rebase over merge", func(t *testing.T) {
+		t.Parallel()
 		ctx := forgeContext{Provider: "github", Host: "github.com", Repo: "taskqorg/fleet", BranchUpdateMethod: "merge"}
 		if got := branchUpdateMethod(ctx); got != "rebase" {
 			t.Fatalf("expected Fleet repo policy to force rebase, got %q", got)
@@ -245,6 +255,7 @@ func TestEnsureFreshBaseBeforePublish(t *testing.T) {
 	})
 
 	t.Run("isolated bare staging repo rebases cleanly", func(t *testing.T) {
+		t.Parallel()
 		workDir, remoteDir, branchHead, mainHead := setupStaleBaseFixture(t, 10, false)
 		bare := filepath.Join(t.TempDir(), "stage.git")
 		runGitAt(t, filepath.Dir(bare), time.Now(), "clone", "--bare", workDir, bare)

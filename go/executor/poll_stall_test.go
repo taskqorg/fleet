@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -195,10 +197,12 @@ func TestDiagnosisRefusesPartialReport(t *testing.T) {
 func TestStackSummaryCompleteOrMarked(t *testing.T) {
 	stop := make(chan struct{})
 	defer close(stop)
+	var started sync.WaitGroup
 	for range 4000 {
-		go func() { <-stop }()
+		started.Add(1)
+		go func() { started.Done(); <-stop }()
 	}
-	time.Sleep(50 * time.Millisecond)
+	started.Wait()
 	s := stackSummary()
 	if !strings.Contains(s, "goroutine ") {
 		t.Fatalf("no goroutines in the summary: %.200q", s)
@@ -220,10 +224,12 @@ func runtimeGoroutines() int { return runtime.NumGoroutine() }
 func TestStackSummaryCutDumpCountsAll(t *testing.T) {
 	stop := make(chan struct{})
 	defer close(stop)
+	var started sync.WaitGroup
 	for range 8000 {
-		go func() { <-stop }()
+		started.Add(1)
+		go func() { started.Done(); <-stop }()
 	}
-	time.Sleep(50 * time.Millisecond)
+	started.Wait()
 	defer func(old int) { stackDumpMax = old }(stackDumpMax)
 	stackDumpMax = 1 << 20 // 8000 stacks do not fit
 	s := stackSummary()
@@ -455,6 +461,8 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 	captureBrokerProbe = func() bool { hang(); return false }
 	gitConnectionsReadDir = func(string) ([]os.DirEntry, error) { hang(); return nil, nil }
 	probeSlowAfter = 20 * time.Millisecond
+	prevBound, prevPollBound := snapshotBound, pollProbeBound
+	snapshotBound, pollProbeBound = 50*time.Millisecond, 50*time.Millisecond // every probe hangs: each bound runs out instead of waiting seconds
 	t.Setenv("FLEET_PROJECT_ROOTS", t.TempDir())
 	t.Setenv("FLEET_CONNECTIONS_DIR", t.TempDir())
 	stubHostPathScan(t, func(string) ([]os.DirEntry, error) { hang(); return nil, nil },
@@ -465,7 +473,7 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 	e, sent := pollFixture(t, true)
 	e.host = contract.DesignCaptureHost // the broker socket check runs on this host's poll
 	t.Cleanup(func() {
-		hostVolumeRead, versionStat, probeSlowAfter = prevVolume, prevStat, prevSlow
+		hostVolumeRead, versionStat, probeSlowAfter, snapshotBound, pollProbeBound = prevVolume, prevStat, prevSlow, prevBound, prevPollBound
 		updateStateRead, evalSymlinks, captureBrokerProbe, gitConnectionsReadDir = prevUpdate, prevEval, prevBroker, prevReadDir
 	})
 	t.Cleanup(func() { waitProbesIdle(e) }) // before the hooks are restored: no probe goroutine still reads them
@@ -475,7 +483,10 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 	for range 3 {
 		pollWithin(t, e, 5*time.Second)
 		req := <-sent
-		if req.Load != nil || req.GitConnections != nil || req.ProjectRoots != nil || req.Update != nil || req.HostPaths != nil ||
+		// The short bound can let the refresher send the load's unhung fields (CPU count, load average) already; every
+		// other load field comes from a hung probe and stays omitted.
+		if hungLoadSent(req.Load) || req.GitConnections != nil ||
+			req.ProjectRoots != nil || req.Update != nil || req.HostPaths != nil ||
 			slices.Contains(req.Capabilities, contract.DesignCaptureCapability) {
 			t.Fatalf("hung probes sent as values: load %+v git %v roots %v update %v paths %v caps %v",
 				req.Load, req.GitConnections, req.ProjectRoots, req.Update, req.HostPaths, req.Capabilities)
@@ -492,9 +503,19 @@ func TestPollLeavesWhileFileProbesHang(t *testing.T) {
 		t.Fatal("a snapshot pass waited on hung probes past their bounds")
 	}
 	pollWithin(t, e, 5*time.Second)
-	if req := <-sent; (req.Load != nil && (req.Load.DiskFree != nil || req.Load.MemFree != nil)) || req.ProjectRoots != nil || req.Update != nil {
+	if req := <-sent; hungLoadSent(req.Load) || req.ProjectRoots != nil || req.Update != nil {
 		t.Fatalf("hung probes after a refresh pass: load %+v roots %v update %v git %v", req.Load, req.ProjectRoots, req.Update, req.GitConnections)
 	}
+}
+
+// hungLoadSent: whether l carries a field other than the CPU count and load average, which need no hung probe.
+func hungLoadSent(l *contract.HostLoad) bool {
+	if l == nil {
+		return false
+	}
+	rest := *l
+	rest.Cpus, rest.Load1 = nil, nil
+	return !reflect.DeepEqual(rest, contract.HostLoad{})
 }
 
 // waitProbesIdle waits until no background probe of e (snapshot fields, load sampler, home scan, version checks) runs,
