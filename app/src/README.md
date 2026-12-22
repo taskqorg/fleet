@@ -55,10 +55,8 @@
 
 - Run: `pnpm run typecheck`
 - Build: `pnpm run app:build`
-- S9 AST design rules (`UI-ANY`, `UI-INPUT`, `UI-OP`, `UI-VOCAB`): `node --test tests/ui/design-rules.test.ts` ([`design-rules.test.ts`](../../tests/ui/design-rules.test.ts), part of `node --test tests/ui/*.test.ts`)
+- Tests: `node --test tests/ui/*.test.ts`; browser smoke: `pnpm run app:bundle && node tests/ui/app.check.ts` ([tests](../../tests/README.md))
 - Design warnings: `pnpm run check:design`
-- Drafts through live updates and reload: `pnpm run app:bundle && node tests/ui/drafts.check.ts` ([`drafts.check.ts`](../../tests/ui/drafts.check.ts))
-- Read mirror, person check and idle update: `pnpm run app:bundle && node tests/ui/mirror.check.ts` ([`mirror.check.ts`](../../tests/ui/mirror.check.ts); every API answer held back 400 ms)
 
 ## Authorized prepared reads
 

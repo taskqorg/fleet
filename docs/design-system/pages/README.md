@@ -35,4 +35,4 @@ The earlier specs keep the content of each screen as it runs today; each names i
 | Changes | Architect | [changes.md](changes.md) (design canvas only) |
 | Spend | Architect | [spend.md](spend.md) (design canvas only) |
 
-The operator app (`app/`, [design](../../designs/fleet-operator-app.md)) builds the Overview, Tasks, Conversations and Hosts pages for real. `pnpm run check:design` runs `tests/ui/app.check.ts` on it.
+The operator app (`app/`, [design](../../designs/fleet-operator-app.md)) builds the Overview, Tasks, Conversations and Hosts pages for real. `tests/ui/app.check.ts` is its browser smoke.

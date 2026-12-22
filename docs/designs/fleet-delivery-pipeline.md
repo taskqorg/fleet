@@ -357,7 +357,7 @@ Early pushes to `main` on the PDS18 pool failed their `go` jobs after about 12 m
 
 **How a change proves itself.** By the build and the smoke above, then on the deployed site: a behavior change names its check in the task (`Landing: wait — live check: <what>`, [section 8](#8-workers-merge-and-watch-their-own-pull-requests)) and the worker runs it on `https://fleet.ufobe.com` after the release lands.
 
-**When a test may be added.** Only under [the test rule](../../fleet.md#tests), which binds the task, the review, the master and the worker. Without such a request a worker adds no test of any kind: no test of documents, of source text or of a fixed bug. The live-control stability gate uses the browser to check rendered geometry and DOM identity.
+**When a test may be added.** Only under [the test rule](../../fleet.md#tests), which binds the task, the review, the master and the worker. Without such a request a worker adds no test of any kind: no test of documents, of source text or of a fixed bug. The one browser check is the app smoke `tests/ui/app.check.ts`.
 
 **A failing test.** A test that fails once and passes on the same head is deleted in the next change. The check itself runs once per CI attempt. A failure of the smoke or of a build step is a real failure.
 

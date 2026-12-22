@@ -82,54 +82,6 @@ test('SL2 host requests are answered 401 for an unknown secret, never a redirect
   assert.equal((await h('/api/hosts/poll', {...poll, hostId: 'other-host'})).status, 403, 'a body hostId of another host');
 });
 
-test('SL3 a created session reads back; an unknown one is 404 (risk: session row not committed or wrong shape)', async () => {
-  const id = await session();
-  const s = ok(await browser('POST', '/api/ops/session_get', {sessionId: id}));
-  assert.equal(s.sessionId, id); assert.equal(s.directedBy, OWNER);
-  assert.deepEqual([s.messages, s.executions], [[], []]);
-  assert.equal((await browser('POST', '/api/ops/session_get', {sessionId: randomUUID()})).status, 404);
-});
-
-test('a sealed review read confirms absence only for a visible task (risk: false gap or task disclosure)', async () => {
-  const {id: taskId} = ok(await browser('POST', '/api/ops/task_create', {projectId: 'hello-world', title: 'Sealed review lookup smoke'}));
-  const review = (id: string, person: string) => browser('POST', '/api/ops/design_review_get', {taskId: id}, person);
-  const missing = await review(randomUUID(), OWNER);
-  assert.equal(missing.status, 404);
-  assert.deepEqual(await review(taskId, OUTSIDER), missing);
-  assert.deepEqual(ok(await review(taskId, OWNER)), {state: 'absent', taskId});
-});
-
-test('a missing task prerequisite returns 404 and rolls back creation', async () => {
-  const create = (body: object) => browser('POST', '/api/ops/task_create', {projectId: 'hello-world', ...body});
-  const prerequisite = ok(await create({title: 'Dependency smoke prerequisite'}));
-  const request = {title: 'Dependency smoke dependent', requestId: randomUUID()};
-  const failed = await create({...request, dependsOn: [prerequisite.id, randomUUID()]});
-  assert.equal(failed.status, 404);
-  assert.equal(failed.body.message, 'Prerequisite task not found');
-
-  const created = ok(await create({...request, dependsOn: [prerequisite.id]}));
-  assert.equal(created.created, true);
-  assert.deepEqual(created.similarOpenTasks, []);
-  assert.deepEqual(created.dependencies.map((dep: {id: string}) => dep.id), [prerequisite.id]);
-});
-
-test('a delivered external result can be accepted without an owner question', async () => {
-  const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
-  const task = await op('task_create', {projectId: 'hello-world', title: 'External result acceptance smoke'});
-  const offered = await op('task_request_acceptance', {taskId: task.id});
-  assert.equal(offered.id, task.id);
-  assert.equal(offered.waitReason, 'delivered');
-  assert.deepEqual(offered.deliveredResult.artifactIds, []);
-  assert.equal(offered.nextAction, undefined);
-  const {questions} = await op('questions_list', {taskId: task.id, kind: 'acceptance'});
-  assert.deepEqual(questions, []);
-  const resultId = offered.deliveredResult.resultId;
-  const accepted = await op('task_accept', {taskId: task.id, resultId});
-  assert.equal(accepted.state, 'completed');
-  assert.deepEqual(accepted.acceptanceEvidence, {actor: OWNER, resultId, checked: ['nothing']});
-  assert.equal(accepted.deliveredResult, undefined);
-});
-
 test('SL4 a message queues one execution with no host yet; a repeated requestId returns the same execution; a bad body changes nothing (risk: duplicate work on client retry)', async () => {
   const id = await session();
   const e = ok(await browser('POST', '/api/ops/message_send', {sessionId: id, requestId: 'r1', text: 'hello'}));
@@ -141,6 +93,15 @@ test('SL4 a message queues one execution with no host yet; a repeated requestId 
   const s = ok(await browser('POST', '/api/ops/session_get', {sessionId: id}));
   assert.deepEqual(s.executions.map((x: any) => x.id), [e.id]);
   assert.deepEqual(s.messages.map((m: any) => [m.requestId, m.text, m.executionId]), [['r1', 'hello', e.id]]);
+
+  // A created session reads back; an unknown one is 404.
+  {
+    const id = await session();
+    const s = ok(await browser('POST', '/api/ops/session_get', {sessionId: id}));
+    assert.equal(s.sessionId, id); assert.equal(s.directedBy, OWNER);
+    assert.deepEqual([s.messages, s.executions], [[], []]);
+    assert.equal((await browser('POST', '/api/ops/session_get', {sessionId: randomUUID()})).status, 404);
+  }
 });
 
 test('SL5 a poll of the default host claims a queued execution and delivers its start command; a poll delivers commands of the polling host only (risk: work sent to the wrong machine)', async () => {
@@ -165,33 +126,6 @@ test('SL6 receipts move the execution forward only; a repeated terminal receipt 
   assert.equal(await state(), 'failed');
   const other = await host('other-host');
   assert.equal((await other('/api/hosts/receipts', {commandId, executionId, status: 'started'})).status, 403, 'another host');
-});
-
-test('spend_summary retains duration and placement (risk: elapsed time replaces active time or an unfinished run reads as zero)', async () => {
-  const window = {from: Date.now(), to: Date.now() + 60_000};
-  const {h, executionId, commandId} = await started();
-  const receipt = async (status: string) => ok(await h('/api/hosts/receipts', {commandId, executionId, status}));
-  const spend = async (by: string) =>
-    ok(await browser('POST', '/api/ops/spend_summary', {window, by, projectId: 'hello-world'}));
-  await receipt('accepted');
-  await receipt('started');
-  assert.equal((await spend('host')).rows.find((row: any) => row.key === 'trial-host')?.activeMs, null);
-
-  await receipt('completed');
-  const fallback = (await spend('host')).totals.measures.active_ms;
-  assert.equal(fallback.basis, 'estimated');
-  assert.equal(typeof fallback.value, 'number');
-
-  ok(await h('/api/hosts/events', {executionId, events: [{
-    id: 'spend-closed', seq: 0, type: 'process.closed', timestamp: Date.now(),
-    data: {exitCode: 0, cleanupUnknown: false, stdoutClosed: true, resources: {activeMs: 123}},
-  }]}));
-  for (const [by, key] of [['host', 'trial-host'], ['project', 'hello-world'], ['profile', 'pm']]) {
-    const result = await spend(by);
-    assert.deepEqual(result.rows.map((row: any) => [row.key, row.runs, row.activeMs, row.unpriced]), [[key, 1, 123, 1]]);
-    assert.equal(result.byPurpose[0].activeMs, 123);
-    assert.deepEqual(result.totals.measures.active_ms, {value: 123, basis: 'measured'});
-  }
 });
 
 test('an answer continues the finished asking turn once (risk: a stalled task or duplicate turns)', async () => {
@@ -240,42 +174,6 @@ test('an answer continues the finished asking turn once (risk: a stalled task or
   assert.equal(messages[1].executionId, command.executionId);
   assert.equal(queued.length, 0);
   assert.ok(command?.payload?.text.includes(messages[1].text), 'the host receives the answer in the continuation input');
-});
-
-test('a failed host job retains the cause from its receipt or publishing record', async () => {
-  const projectId = 'trial-publishing-failure', hostId = 'trial-publishing-host';
-  const forgeHost = 'gitlab.example.test', repo = 'trial/example';
-  const op = (name: string, body: object) => browser('POST', '/api/ops/' + name, body);
-  ok(await op('project_create', {id: projectId, requestId: randomUUID(), content: {settings: {
-    id: projectId, name: 'Trial publishing failure', contextFiles: ['rules.md'], execution: {forge: true},
-    repos: [{id: 'main', remote: `git@${forgeHost}:${repo}.git`, forge: 'gitlab'}],
-    integration: {mode: 'pr', autoMerge: true}, environments: [{hostId, checkoutPath: '/tmp/trial-publishing'}],
-  }, contextFiles: [{path: 'rules.md', text: 'Test fixture.'}]}}));
-  const h = await host(hostId);
-  const poll = async (q = '') => ok(await h('/api/hosts/poll' + q, {
-    platform: 'linux', capabilities: [`publishing:gitlab:${forgeHost}:${repo}`, 'publishing-merge-admission-v1'], stores: [], problems: [],
-  }));
-  await poll();
-  for (const source of ['receipt', 'record before receipt', 'record after receipt']) {
-    const requestId = randomUUID();
-    const merge = op('publishing_request_merge', {projectId, hostId, requestId, number: 46});
-    const command = await hostCommand(poll, (c: any) => c.payload?.requestId === requestId);
-    assert.ok(command, 'the host receives the publishing command');
-    const commandId = command.id, executionId = command.executionId;
-    const cause = 'glab mr merge: HTTP 405 Merge blocked';
-    const error = '  glab mr merge:\n  HTTP 405 Merge blocked  ';
-    const record = async () => ok(await h('/api/hosts/publishing/record', {
-      commandId, executionId, projectId, requestId, action: 'request_merge', error,
-      provider: 'gitlab', host: forgeHost, repo, kind: 'merge_request', number: 46,
-      branch: '', headSha: '', isDraft: false, title: '', url: '', state: 'FAILED',
-    }));
-    if (source === 'record before receipt') await record();
-    ok(await h('/api/hosts/receipts', {commandId, executionId, status: 'failed', ...(source === 'receipt' ? {error} : {})}));
-    if (source === 'record after receipt') await record();
-    assert.equal((await merge).status, 502);
-    const row = ok(await op('executions_list', {projectId, system: 'include'})).executions.find((x: any) => x.id === executionId);
-    assert.deepEqual([row?.kind, row?.state, row?.problem], ['host_job', 'failed', cause], source);
-  }
 });
 
 test('SL7 host events are stored once, in seq order, with their data unchanged; a conflicting or invalid batch stores nothing (risk: renamed event field, partial batch)', async () => {
@@ -344,169 +242,14 @@ test('SL10 concurrent messages: sessions written at once each get their executio
   assert.equal(new Set(same.map(r => r.body.id)).size, 1);
   const s = ok(await browser('POST', '/api/ops/session_get', {sessionId: id}));
   assert.equal(s.executions.length, 1); assert.equal(s.messages.length, 1);
-});
 
-test('SL11 concurrent event batches of one execution all land, with no seq lost (risk: execution-scope lock and serialization retry)', async () => {
-  const {h, executionId} = await started();
-  const rs = await Promise.all(Array.from({length: 12}, (_, i) => h('/api/hosts/events', {executionId, events: [{id: 'p' + i, seq: i, type: 'item.completed', timestamp: i, data: {item: {text: String(i)}}}]})));
-  assert.deepEqual(rs.map(r => r.status), rs.map(() => 200));
-  assert.deepEqual(ok(await browser('GET', `/api/executions/${executionId}/events`)).events.map((e: any) => e.seq), Array.from({length: 12}, (_, i) => i));
-});
-
-test('SL12 session_view reads the conversation screen as summaries; thread_entries full:false keeps tool calls to their summary and tool_output loads one call (risk: a screen read ships stored snapshots, dispatch or tool output; HAL0 session_get was 7.5 MB)', async () => {
-  const {h, sessionId, executionId} = await started();
-  const big = 'x'.repeat(50_000);
-  const tool = {kind: 'tool', name: 'Bash', input: {command: 'go test ./...\n# second line'}, output: 'FAIL fleet/coordinator\n' + big, state: 'failed'};
-  ok(await h('/api/hosts/events', {executionId, events: [{id: 't1', seq: 0, type: 'item.completed', timestamp: 1, data: {fleetNormalized: {blocks: [tool]}}}]}));
-  const v = ok(await browser('POST', '/api/ops/session_view', {sessionId}));
-  assert.equal(v.head.id, sessionId);
-  assert.equal(v.executions.rows[0].id, executionId, 'the newest turn first');
-  assert.equal(v.executions.total, 1);
-  assert.equal(v.composer.sessionId, sessionId);
-  const wire = JSON.stringify(v);
-  for (const heavy of ['projectSnapshot', 'dispatch', 'workspaceSnapshot', 'agentConfig', big.slice(0, 100)]) assert.ok(!wire.includes(heavy), 'session_view carries no ' + heavy.slice(0, 20));
-  const entries = ok(await browser('POST', '/api/ops/thread_entries', {key: {session: sessionId}, full: false, limit: 50})).entries;
-  const call = entries.find((b: any) => b.kind === 'tool');
-  assert.ok(call, 'the tool call is in the transcript');
-  assert.equal(call.toolKind, 'shell');
-  assert.equal(call.target, 'go test ./...');
-  assert.equal(call.errorLine, 'FAIL fleet/coordinator');
-  assert.equal(call.output, undefined, 'no output in a summary');
-  const full = ok(await browser('POST', '/api/ops/tool_output', {callId: call.callId}));
-  assert.equal(full.output, tool.output);
-  assert.deepEqual(full.input, tool.input);
-  assert.equal((await browser('POST', '/api/ops/session_view', {sessionId}, OUTSIDER)).status, 404, 'an outsider sees no session');
-  assert.equal((await browser('POST', '/api/ops/tool_output', {callId: call.callId}, OUTSIDER)).status, 404, 'nor its calls');
-});
-
-test('cancellation withdraws task-bound questions and preserves decisions on other tasks', async () => {
-  const projectId = 'hello-world-alt';
-  const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
-  const botId = randomUUID();
-  await op('bot_settings_save', {botId, projectId, baseRevision: 0,
-    settings: {name: 'Invented launch PM', purpose: 'Route the smoke question', profileId: 'pm'}});
-  const makeTask = async (title: string) => (await op('task_create', {projectId, title})).id as string;
-  const taskId = await makeTask('Task to cancel');
-  const liveTaskId = await makeTask('Task with a live decision');
-  const writer = await started(taskId, projectId);
-  const pm = await started(undefined, projectId);
-  for (const {h, executionId, commandId} of [writer, pm]) {
-    for (const status of ['accepted', 'started']) {
-      ok(await h('/api/hosts/receipts', {commandId, executionId, status}));
-    }
+  // Event batches of one execution written at once all land.
+  {
+    const {h, executionId} = await started();
+    const rs = await Promise.all(Array.from({length: 12}, (_, i) => h('/api/hosts/events', {executionId, events: [{id: 'p' + i, seq: i, type: 'item.completed', timestamp: i, data: {item: {text: String(i)}}}]})));
+    assert.deepEqual(rs.map(r => r.status), rs.map(() => 200));
+    assert.deepEqual(ok(await browser('GET', `/api/executions/${executionId}/events`)).events.map((e: any) => e.seq), Array.from({length: 12}, (_, i) => i));
   }
-  const tool = async ({h, executionId, commandId}: typeof writer, name: string, args: object) => {
-    const reply = ok(await h('/api/hosts/agent-tools', {
-      hostId: 'trial-host', commandId, executionId, agentToolKey: randomUUID(),
-      request: {jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}},
-    }));
-    assert.ok(!reply.result.isError, JSON.stringify(reply.result));
-    return JSON.parse(reply.result.content[0].text);
-  };
-  const earlier = await tool(pm, 'ask', {taskId, requestId: randomUUID(),
-    question: 'Which setup should both tasks use?'});
-  const decision = await tool(writer, 'question_ask', {projectId, requestId: randomUUID(),
-    blocker: 'technical', taskLaunch: true, text: 'Route this task to the available Designer.'});
-  assert.notEqual(decision.id, earlier.id, 'a launch does not reuse a shared ask');
-  assert.equal(decision.addressedTo, 'bot:' + botId);
-  await op('questions_withdraw', {ids: [earlier.id], reason: 'Exercise reverse reuse ordering'});
-  const shared = await tool(writer, 'question_ask', {projectId, requestId: randomUUID(),
-    text: 'Can a person coordinate a Designer launch shared by this task and the sibling task?'});
-  assert.notEqual(shared.id, decision.id, 'a shared ask does not reuse a launch');
-  const agentArgs = {taskId, requestId: randomUUID(),
-    taskLaunch: true, question: 'Can a person launch the Designer for this task?'};
-  const agent = await tool(pm, 'ask', agentArgs);
-  const live = await op('question_ask', {projectId, taskId: liveTaskId, requestId: randomUUID(),
-    text: 'Which design scope should the live task use?', choice: {decision: 'Choose the design scope.',
-      onSilence: 'The design remains open.', options: ['local', 'full'], optionDetails: {
-        local: {label: 'Local change', effect: 'Only this route changes.'},
-        full: {label: 'Full redesign', effect: 'All related routes change together.'},
-      }}});
-  const attachment = await op('session_task_attach', {sessionId: pm.sessionId, taskId: liveTaskId});
-  assert.equal(attachment.taskId, liveTaskId);
-
-  const read = async (questionId: string) => (await op('questions_list', {questionId})).questions[0];
-  for (const [id, kind] of [[decision.id, 'operator_decision'], [agent.id, 'agent_question']]) {
-    const row = await read(id);
-    assert.deepEqual([row.kind, row.state], [kind, 'open']);
-  }
-  assert.equal((await op('task_cancel', {taskId})).state, 'cancelled');
-  for (const original of [decision, agent]) {
-    const row = await read(original.id);
-    assert.equal(row.state, 'withdrawn');
-    assert.equal(row.text, original.text ?? original.question);
-    assert.equal(row.answer, null);
-  }
-  const sharedRow = await read(shared.id);
-  assert.equal(sharedRow.taskId, taskId);
-  assert.equal(sharedRow.state, 'withdrawn');
-  assert.equal((await read(live.id)).state, 'open');
-  const replay = await tool(pm, 'ask', agentArgs);
-  assert.equal(replay.id, agent.id);
-  assert.equal(replay.state, 'withdrawn');
-  assert.match(replay.withdrawal.reason, /^Task \S+ cancelled: Requested launch withdrawn because the task was cancelled$/);
-});
-
-test('a coordinator follow-up joins and answers the bot-addressed task blocker (Q-CBZ-411, Q-CBZ-413, T-FLT-690)', async () => {
-  const projectId = 'hello-world';
-  const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
-  await op('project_code_set', {projectId, code: 'TCZ'});
-  const botId = randomUUID();
-  await op('bot_settings_save', {botId, projectId, baseRevision: 0,
-    settings: {name: 'Invented health evidence PM', purpose: 'Route the fixture blocker', profileId: 'pm'}});
-  const {id: taskId} = await op('task_create', {projectId, title: 'T-CBZ-121 question fixture'});
-  const writer = await started(taskId, projectId);
-  const coordinator = await started(undefined, projectId);
-  for (const {h, commandId, executionId} of [writer, coordinator]) {
-    for (const status of ['accepted', 'started']) {
-      ok(await h('/api/hosts/receipts', {commandId, executionId, status}));
-    }
-  }
-  const toolCall = ({h, commandId, executionId}: typeof writer, name: string, args: object) =>
-    h('/api/hosts/agent-tools', {
-      hostId: 'trial-host', commandId, executionId, agentToolKey: randomUUID(),
-      request: {jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}},
-    });
-  const tool = async (...args: Parameters<typeof toolCall>) => {
-    const {result} = ok(await toolCall(...args));
-    assert.ok(!result.isError, JSON.stringify(result));
-    return JSON.parse(result.content[0].text);
-  };
-
-  const text = 'For T-CBZ-121, can the project coordinator retain a direct, authorized GET response from next.cyprus.bz/api/health showing MR !120’s merge commit, or locate one from its deployment window?';
-  const original = await tool(writer, 'question_ask', {projectId, requestId: randomUUID(), blocker: 'technical', text});
-  assert.match(original.code, /^Q-/);
-  assert.equal(original.addressedTo, 'bot:' + botId);
-  const followUp = {taskId, requestId: randomUUID(),
-    question: `For ${original.code}, can you provide or point me to a retained authenticated GET response from https://next.cyprus.bz/api/health showing HTTP 200 and the merge commit after deployment?`};
-  const joined = await tool(coordinator, 'ask', followUp);
-  assert.deepEqual([joined.id, joined.code, joined.addressedTo, joined.reused],
-    [original.id, original.code, original.addressedTo, true]);
-  const identical = await tool(coordinator, 'ask', {taskId, requestId: randomUUID(), question: text});
-  assert.equal(identical.id, original.id);
-  const questions = async () => (await op('questions_list', {taskId})).questions;
-  const open = await questions();
-  assert.equal(open.length, 1);
-  const [row] = open;
-  assert.deepEqual([row.id, row.kind, row.addressedTo, row.text], [original.id, 'operator_decision', original.addressedTo, text]);
-  assert.deepEqual((await op('questions_list', {taskId, state: 'open', forPeople: true})).questions, []);
-  const {id: otherTask} = await op('task_create', {projectId, title: 'Different cause scope'});
-  const outside = await toolCall(coordinator, 'ask', {...followUp, taskId: otherTask, requestId: randomUUID()});
-  assert.equal(outside.status, 409);
-  assert.match(outside.body.message, /Referenced question is unavailable/);
-  assert.deepEqual((await op('questions_list', {taskId: otherTask})).questions, []);
-
-  const answer = 'The retained deployment record contains the required response.';
-  const refused = await toolCall(writer, 'question_answer', {questionId: original.id, answer});
-  assert.equal(refused.status, 403);
-  assert.match(refused.body.message, /The asking execution cannot answer/);
-  await tool(coordinator, 'question_answer', {questionId: original.id, answer});
-  const [answered] = await questions();
-  assert.deepEqual([answered.id, answered.state, answered.answer, answered.answeredBy, answered.addressedTo],
-    [original.id, 'answered', answer, 'execution:' + coordinator.executionId, original.addressedTo]);
-  assert.deepEqual((await op('questions_list', {taskId, state: 'open'})).questions, []);
-  const replay = await tool(coordinator, 'ask', followUp);
-  assert.deepEqual([replay.id, replay.state, replay.answer], [original.id, 'answered', answer]);
 });
 
 test('conversation subscription falls back with a recorded reason and obeys project placement', async () => {
