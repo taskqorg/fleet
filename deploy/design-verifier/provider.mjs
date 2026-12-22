@@ -31,7 +31,7 @@ export class VerificationWait extends Error {
 }
 export const causeKey = error => error?.key ?? `${error?.constructor?.name ?? 'Error'}@${siteOf(error?.stack)}`;
 export class RendererBusy extends VerificationWait {
-  constructor() { super('Protected VM is busy. The renderer will retry.', 'renderer-busy'); }
+  constructor() { super('Protected renderer is busy. The renderer will retry.', 'renderer-busy'); }
 }
 export class QueueModeUnconfirmed extends VerificationWait {}
 export class DesignBlocked extends Error {}

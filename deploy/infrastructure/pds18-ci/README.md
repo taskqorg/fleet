@@ -60,7 +60,7 @@ The helper protects active builds with a shared lock. Hourly pruning tries both 
 | `GOMODCACHE` | `/srv/ci-cache/gomod` | extracted module directory (`name@version`), a cached VCS repository under `cache/vcs` with its `.info` and `.lock` files, or another file under `cache/` | 10 / 7 GiB |
 | Playwright browsers | `/srv/ci-cache/ms-playwright` | browser directory; the `.links` registry is never evicted | 6 / 4 GiB |
 
-`fleet-ci-go-cache prune-extra --dry-run` lists what each cap would remove and removes nothing. The design-verifier re-pin keeps the pinned and the previous golden VM image and removes older ones (`deploy/design-verifier/repin.sh`); a copy of the pinned golden under another name is kept and reported on stderr (`keeping golden <name>: same digest as the pinned image`), so two image files plus a reported copy is expected; the copy is reported, not deleted. After a deploy, check on the host that the qcow2 stays within guest used plus 10 GiB and that only two VM image files remain, plus any copy of the pinned golden that the re-pin reported (accepted, not deleted).
+`fleet-ci-go-cache prune-extra --dry-run` lists what each cap would remove and removes nothing.
 
 The pruner measures allocated cache size and evicts entries only after acquiring the exclusive lock. A lease left by an interrupted command fences deletion until the slot is drained and its processes are gone. The helper keeps Go's older age-based trim from running during a protected build. Go rebuilds evicted entries on subsequent misses.
 

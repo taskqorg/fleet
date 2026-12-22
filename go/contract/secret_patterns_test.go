@@ -12,7 +12,7 @@ type secretCase struct {
 	Want  string `json:"want"`
 }
 
-// The same cases run against the guest's Python copy in tests/ui/design-capture-vm.test.py.
+// The same cases run against the capture service (host-capture-output.py) in tests/ui/host-capture.test.py.
 func TestRedactSecretsSharedShapes(t *testing.T) {
 	raw, err := os.ReadFile("../../deploy/design-verifier/secret-patterns.cases.json")
 	if err != nil {

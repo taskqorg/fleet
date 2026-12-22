@@ -1,8 +1,6 @@
 [Unit]
-Description=Fleet design capture socket (host renderer, no VM)
+Description=Fleet design capture socket
 ConditionPathExists=/etc/fleet-design-capture/capture.json
-# The same path and group as the VM capture socket: the executor client is unchanged. Both must not run together.
-Conflicts=fleet-design-capture.socket
 
 [Socket]
 ListenStream=/run/fleet-design-capture/broker.sock

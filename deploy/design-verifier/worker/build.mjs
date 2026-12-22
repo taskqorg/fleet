@@ -1,4 +1,4 @@
-// The build guest has an immutable toolchain and a disposable, bounded checkout.
+// The build job has an immutable toolchain and a disposable, bounded checkout.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync,

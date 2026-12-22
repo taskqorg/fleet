@@ -1,7 +1,7 @@
 #!/bin/sh
 # The depth-one source bundle of one commit: the design capture base (README.md, capture section).
 #   base-bundle.sh <repository> <commit> <out.bundle>
-# deploy/build-release.sh ships it in the signed Linux release; the re-pin hands it to the coordinator. Capture accepts
+# deploy/build-release.sh ships it in the signed Linux release; host-capture-admin.py hands it to the coordinator. Capture accepts
 # at most 60 MiB.
 set -eu
 repo=$(cd "$1" && pwd -P) commit=$2 out=$3

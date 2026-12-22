@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// The credential shapes shared with the capture guest (vm-guest-worker.py).
+// The credential shapes shared with the capture service (host-capture-output.py).
 // deploy/design-verifier/secret-patterns.txt is the only copy to edit;
 // scripts/check.sh fails when this generated copy differs from it.
 //

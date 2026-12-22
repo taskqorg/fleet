@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Host capture service: the signed permit, the spent-permit ledger and the refusals, with an invented signing key.
-The permit and ledger code is the one the VM broker uses (vm-capture-host.py); these tests drive it through host-capture.py."""
+The permit and ledger code is host-capture-permit.py; these tests drive it through host-capture.py."""
 import hashlib
 import importlib.util
 import json
@@ -27,7 +27,8 @@ def load(name):
 
 service = load('host-capture')
 admin = load('host-capture-admin')
-host = service.capture_host
+host = service.capture_permit
+capture_output = service.capture_output
 capture = service.capture
 HASH = lambda data: hashlib.sha256(data).hexdigest()
 SIGNING_SEED = '9d61b19deffd5a60ba844af492ec2cc4' + '4449c5697b326919703bac031cae7f60'
@@ -92,7 +93,6 @@ class HostCaptureTests(unittest.TestCase):
     def manifest(self, _client, *, expected_identity, expected_commit):
         self.assertEqual(expected_commit, self.request['base'])
         self.calls.append('manifest')
-        return expected_identity, None, None
 
     def reply(self, archive=b'invented archive', commit=None):
         receipt = capture.encode({
@@ -211,7 +211,7 @@ class HostCaptureTests(unittest.TestCase):
                                  capture.REPLY.pack(b'FDE1', capture.FAIL_RESULT, 0))
 
     def test_failure_phases_and_diagnostic(self):
-        for code, status, body in ((capture.FAIL_TOOLCHAIN, 3, b''), (capture.FAIL_GUEST, 2, b'designer exit 1\nstderr line\n')):
+        for code, status, body in ((capture.FAIL_TOOLCHAIN, 3, b''), (capture.FAIL_DESIGNER, 2, b'designer exit 1\nstderr line\n')):
             with self.subTest(code=code), tempfile.TemporaryDirectory(dir=STAGING_PARENT) as directory:
                 self.assertEqual(self.exchange(self.wire(), staging=Path(directory), runner=lambda *_: (status, body)),
                                  capture.REPLY.pack(b'FDE1', code, len(body)) + body)
@@ -233,8 +233,7 @@ class HostCaptureTests(unittest.TestCase):
         digest = hashlib.sha256(launch.read_bytes()).digest()
         owned = lambda path: os.open(path, os.O_RDONLY)  # the fixture is not root-owned
         with patch.object(service, 'trusted_file', owned):
-            self.assertEqual(service.manifest_loader(None, expected_identity=digest, expected_commit='a' * 40,
-                                                     launch=launch, release=release), (digest, None, None))
+            service.manifest_loader(None, expected_identity=digest, expected_commit='a' * 40, launch=launch, release=release)
             for name, identity, commit in (('launch digest', b'x' * 32, 'a' * 40), ('producer commit', digest, 'd' * 40)):
                 with self.subTest(name), self.assertRaises(ValueError):
                     service.manifest_loader(None, expected_identity=identity, expected_commit=commit, launch=launch, release=release)
@@ -267,7 +266,7 @@ class HostCaptureTests(unittest.TestCase):
         scratch = self.root / 'scratch'
         scratch.mkdir()
         with patch.object(service, 'SCRATCH', str(scratch)), patch.object(service, 'NODE', '/pinned/node'):
-            status, result = service.run_host(client, capture.OPERATION, b'n' * 32, b'h' * 32, payload, None, None,
+            status, result = service.run_host(client, capture.OPERATION, b'n' * 32, b'h' * 32, payload,
                                               self.staging, designer=designer)
         self.assertEqual(status, 0)
         self.assertEqual(result, capture.REPLY.pack(b'FDR1', 13, 7) + b'{"receipt":1}' + b'archive')
@@ -289,7 +288,7 @@ class HostCaptureTests(unittest.TestCase):
                 pair = socket.socketpair()
                 with tempfile.TemporaryDirectory(dir=STAGING_PARENT) as scratch, patch.object(service, 'SCRATCH', scratch):
                     status, body = service.run_host(pair[0], capture.OPERATION, b'n' * 32, b'h' * 32,
-                                                    payload, None, None, self.staging, designer=designer)
+                                                    payload, self.staging, designer=designer)
                 self.assertEqual((status, body), (2, head + b'line from the designer\n'))
 
     def test_a_client_that_disconnects_mid_run_kills_the_designer(self):
@@ -304,7 +303,7 @@ class HostCaptureTests(unittest.TestCase):
             started = time.monotonic()
             with patch.object(service, 'designer_args', return_value=['/bin/sh', '-c', f'echo $$ > {pids}; exec sleep 30']), \
                     self.assertRaises(EOFError):
-                service.run_host(mine, capture.OPERATION, b'n' * 32, b'h' * 32, payload, None, None, self.staging)
+                service.run_host(mine, capture.OPERATION, b'n' * 32, b'h' * 32, payload, self.staging)
         elapsed = time.monotonic() - started
         self.assertTrue(pids.exists(), 'the designer started before the disconnect')
         self.assertGreater(elapsed, 0.4)
@@ -314,7 +313,7 @@ class HostCaptureTests(unittest.TestCase):
 
     def test_runner_refuses_any_other_operation(self):
         with self.assertRaises(ValueError):
-            service.run_host(None, 1, b'n' * 32, b'h' * 32, None, None, None, self.staging)
+            service.run_host(None, 1, b'n' * 32, b'h' * 32, None, self.staging)
 
     def test_a_second_connection_while_busy_gets_FDB1(self):
         listener = socket.socket(socket.AF_UNIX)
@@ -391,28 +390,148 @@ class AdminTests(unittest.TestCase):
 
     def test_rollback_restores_every_saved_file_and_unit_state(self):
         p = self.paths
-        p.dropin.parent.mkdir(parents=True)
-        p.dropin.write_text('vm drop-in')
-        states = {admin.VM_SOCKET: ('active', 'disabled'), admin.VM_SERVICE: ('active', 'static'), admin.REPIN_TIMER: ('inactive', 'disabled')}
+        p.launch.parent.mkdir(parents=True)
+        p.launch.write_text('{"releaseCommit":"old"}')
+        states = {admin.SOCKET_UNIT: ('active', 'enabled')}
 
         def show(unit, prop):
             active, enabled = states.get(unit, ('inactive', ''))
             return {'ActiveState': active, 'UnitFileState': enabled}.get(prop, '')
-        with patch.object(admin, 'show', show), patch.object(admin.signal, 'signal'), patch.object(admin, 'run', lambda *a, **k: self.calls.append(' '.join(a[1:])) or ''):
+        with patch.object(admin, 'show', show), patch.object(admin.signal, 'signal'), \
+                patch.object(admin, 'release_identity', lambda _: {'commit': 'old'}), \
+                patch.object(admin, 'run', lambda *a, **k: self.calls.append(' '.join(a[1:])) or ''):
             files = {p.launch: b'new', p.installation: b'new', p.units / admin.SOCKET_UNIT: b'new'}
-            folder = admin.backup(p, [*files, p.dropin, p.retired])
+            folder = admin.backup(p, files)
             admin.write(p.pending, folder.name.encode())
             for path, data in files.items():
                 admin.write(path, data)
-            p.dropin.unlink()
-            admin.write(p.retired, b'x')
             admin.rollback(p)
-        self.assertEqual(p.dropin.read_text(), 'vm drop-in')
-        self.assertFalse(any(path.exists() for path in (*files, p.retired, p.pending)))
-        self.assertNotIn(f'enable {admin.VM_SOCKET}', self.calls)
-        order = [self.calls.index(c) for c in (f'stop {admin.SOCKET_UNIT} {admin.SERVICE_UNIT}', f'start {admin.VM_SOCKET}', f'start {admin.VM_SERVICE}')]
+        self.assertEqual(p.launch.read_text(), '{"releaseCommit":"old"}')
+        self.assertFalse(any(path.exists() for path in (p.installation, p.units / admin.SOCKET_UNIT, p.pending)))
+        order = [self.calls.index(c) for c in (f'stop {admin.SOCKET_UNIT} {admin.SERVICE_UNIT}', f'enable {admin.SOCKET_UNIT}', f'start {admin.SOCKET_UNIT}')]
         self.assertEqual(order, sorted(order))
-        self.assertNotIn(f'start {admin.SOCKET_UNIT}', self.calls)
+
+    def test_rollback_refuses_a_backup_of_the_retired_vm_path(self):
+        folder = self.paths.backups / '20261222T000000Z'
+        folder.mkdir(parents=True)
+        self.paths.launch.parent.mkdir(parents=True)
+        self.paths.launch.write_text('live')
+        off, on = {'active': False, 'enabled': False}, {'active': True, 'enabled': True}
+        state = {'files': {str(self.paths.launch): None}, 'units': {admin.VM_SOCKET: on, 'fleet-design-vm.service': on, admin.SOCKET_UNIT: off}}
+        (folder / 'state.json').write_text(json.dumps(state))
+        with patch.object(admin, 'run', lambda *a, **k: self.calls.append(a) or ''), patch.object(admin.signal, 'signal'), \
+                patch.object(admin, 'show', lambda *_: ''):
+            with self.assertRaisesRegex(SystemExit, 'the VM served captures'):
+                admin.rollback(self.paths)
+            self.assertEqual((self.paths.launch.read_text(), self.calls), ('live', []))
+            # The second install of the older tool: the VM broker still ran, but the host socket served captures.
+            state['units'][admin.VM_SOCKET] = off
+            (folder / 'state.json').write_text(json.dumps(state))
+            admin.rollback(self.paths)
+        self.assertFalse(self.paths.launch.exists())
+
+    def test_install_refuses_while_the_vm_socket_is_active(self):
+        with patch.object(admin, 'problems', lambda _: []), \
+                patch.object(admin, 'show', lambda unit, _: 'active' if unit == admin.VM_SOCKET else 'inactive'), \
+                self.assertRaisesRegex(SystemExit, 'still serves the VM'):
+            admin.install(self.paths)
+
+
+class ScheduleTests(unittest.TestCase):
+    def test_a_cleanup_that_fails_during_accept_admits_no_further_job(self):
+        ending, entered, owner, starts = threading.Event(), threading.Event(), [], []
+
+        def handler(_client):
+            starts.append(1)
+            owner.append(threading.current_thread())
+            entered.set()
+            ending.wait(3)
+            raise service.CleanupUnconfirmed('invented teardown failure')
+
+        with tempfile.TemporaryDirectory(dir='/tmp') as folder, socket.socket(socket.AF_UNIX) as sock:
+            address = str(Path(folder) / 's')
+            sock.bind(address)
+            sock.listen(2)
+
+            class Listener:
+                calls = 0
+
+                def fileno(self):
+                    return sock.fileno()
+
+                def accept(self):
+                    incoming = sock.accept()
+                    self.calls += 1
+                    if self.calls == 2:  # the owner ends between select and the admission decision
+                        ending.set()
+                        owner[0].join(2)
+                    return incoming
+
+            ended = []
+
+            def loop():
+                try:
+                    service.schedule(Listener(), handler, threading.Event())
+                except SystemExit as error:
+                    ended.append(error.code)
+            thread = threading.Thread(target=loop, daemon=True)
+            thread.start()
+            with socket.socket(socket.AF_UNIX) as first, socket.socket(socket.AF_UNIX) as second:
+                first.connect(address)
+                self.assertTrue(entered.wait(2))
+                second.settimeout(2)
+                second.connect(address)
+                self.assertEqual(second.recv(4), b'')
+            thread.join(3)
+        self.assertEqual((starts, ended), ([1], [1]))
+
+
+class OutputTests(unittest.TestCase):
+    def test_a_failed_run_keeps_a_redacted_tail(self):
+        # A designer that prints exactly 64 KiB keeps all of it: the header is extra.
+        exact = tempfile.TemporaryFile()
+        exact.write(b'a' * capture_output.TAIL_MAX)
+        self.assertEqual(capture_output.diagnostic(exact, 1, False), b'designer exit 1\n' + b'a' * capture_output.TAIL_MAX)
+        # A credential cut by the 64 KiB boundary is redacted whole.
+        cut = tempfile.TemporaryFile()
+        cut.write(b'token=' + b'S' * 100 + b'\n' + b'b' * (capture_output.TAIL_MAX - 50))
+        self.assertNotIn(b'SSS', capture_output.diagnostic(cut, 1, False))
+        small = tempfile.TemporaryFile()
+        small.write(b'out line\nknown stderr line token=abcdefgh1234 sk-abcdefghij\x01\n')
+        text = capture_output.diagnostic(small, 1, False)
+        self.assertEqual(text, b'designer exit 1\nout line\nknown stderr line token=[redacted] [redacted]\n')
+        self.assertTrue(capture_output.diagnostic(small, None, True).startswith(b'designer timed out\n'))
+
+    def test_redacts_every_shared_secret_shape(self):
+        # The same cases run against the executor's copy in go/contract/secret_patterns_test.go.
+        cases = json.loads((ROOT / 'secret-patterns.cases.json').read_text(encoding='utf-8'))
+        self.assertGreater(len(cases), 0)
+        for case in cases:
+            with self.subTest(case['shape']):
+                self.assertEqual(capture_output.redact(case['text'].encode()).decode(), case['want'])
+                with tempfile.TemporaryFile() as output:
+                    output.write(case['text'].encode())
+                    self.assertEqual(capture_output.diagnostic(output, 1, False), b'designer exit 1\n' + case['want'].encode())
+
+    def test_drops_the_line_cut_by_the_window_start(self):
+        # The read window starts 100 bytes into a token's value, so its name is outside the window. Later
+        # redactions shrink the text by more than the margin, which pulls that first line into the kept tail:
+        # only dropping the cut line keeps the rest of the value out.
+        later = (b'token=' + b'A' * 1000 + b'\n') * 6
+        rest = b'\n' + later + b'b' * (capture_output.TAIL_MAX + capture_output.REDACT_MARGIN - 100 - 1 - len(later))
+        with tempfile.TemporaryFile() as output:
+            output.write(b'x' * 5000 + b'token=' + b'S' * 200 + rest)
+            text = capture_output.diagnostic(output, 1, False)
+        self.assertNotIn(b'S', text)
+        self.assertIn(b'token=[redacted]\n' * 6, text)
+
+    def test_redaction_stays_linear_on_long_lines(self):
+        started = time.monotonic()
+        for line in (b'a.' * 40000, b'a:' * 40000, b'key' * 25000, b'x' * 70000 + b'@'):
+            with tempfile.TemporaryFile() as output:
+                output.write(line)
+                capture_output.diagnostic(output, 1, False)
+        self.assertLess(time.monotonic() - started, 10)
 
 
 if __name__ == '__main__':

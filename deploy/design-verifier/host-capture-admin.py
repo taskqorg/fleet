@@ -3,7 +3,7 @@
 
     host-capture-admin.py check      dry run: preconditions and every file and unit the install would change; writes nothing
     host-capture-admin.py qualify    acceptance on a throwaway socket, key, ledger and state directory; the live capture path is not touched
-    host-capture-admin.py install    back up, then cut the capture socket over to the host service (needs a passed qualify of this release)
+    host-capture-admin.py install    back up, then pin the capture service and the coordinator to this release (needs a passed qualify of it)
     host-capture-admin.py verify     read the live service and send it one forged permit
     host-capture-admin.py rollback [backup]   restore the state saved by the last install (or the named backup directory)
 
@@ -37,9 +37,8 @@ RELEASE = HERE.parents[1]
 MEMORY_MAX = 2 << 30
 REPLY_MAX = 101 << 20  # above OUTPUT_MAX of the protocol
 GROUP = 'fleet-design-capture-client'
+VM_SOCKET = 'fleet-design-capture.socket'  # retired; it may still be on the host until the README removal has run
 SOCKET_UNIT, SERVICE_UNIT = 'fleet-design-host-capture.socket', 'fleet-design-host-capture.service'
-VM_SOCKET, VM_SERVICE = 'fleet-design-capture.socket', 'fleet-design-vm.service'
-REPIN_TIMER, REPIN_SERVICE = 'fleet-design-repin.timer', 'fleet-design-repin.service'
 QUALIFY = 'fleet-design-host-capture-qualify'
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'HOME': '/root'}
 
@@ -53,17 +52,12 @@ class Paths:
         self.launch = self.etc / 'launch.json'
         self.config = self.etc / 'capture.json'
         self.installation = self.etc / 'capture-installation.json'  # the coordinator reads this one on every use
-        self.retired = self.etc / 'repin-retired'
         self.qualified = self.etc / 'qualified.json'
         self.units = at('etc/systemd/system')
-        self.dropin = self.units / 'fleet-design-vm.service.d/capture.conf'
         self.tmpfiles = at('etc/tmpfiles.d/fleet-design-host-capture.conf')
         self.backups = at('var/backups/fleet-design-capture')
         self.pending = self.backups / 'pending'  # names the backup of an install that has not ended
-        self.repin_blocked = at('etc/fleet-render-vm/repin-blocked.json')
-        self.vm_config = at('opt/fleet-render-vm/bin/capture.json')
         self.current = at('opt/fleet-design-verifier/current')
-        self.repin_lock = at('run/fleet-design-repin.lock')
         self.lock = at('run/fleet-design-host-capture.lock')
 
 
@@ -112,7 +106,7 @@ def launch_bytes(producer):
 
 
 def host_config(producer, runtime, uid, public_key):
-    """capture.json of the service: the fields and checks of the VM broker's capture.json (vm-capture-host.py)."""
+    """capture.json of the service; host-capture-permit.py checks the same fields."""
     return {'version': 1, 'host': 'pds18-native', 'clientUid': uid, 'publicKey': public_key,
             'launchSha256': hashlib.sha256(launch_bytes(producer)).hexdigest(), 'producer': producer, 'runtime': runtime}
 
@@ -146,11 +140,10 @@ def client_account():
 
 
 def public_key(paths):
-    """The coordinator's Ed25519 public key: named by the operator, else the one the host or the VM broker already pins."""
+    """The coordinator's Ed25519 public key: named by the operator, else the one the host already pins."""
     named = os.environ.get('FLEET_CAPTURE_PUBLIC_KEY')
-    for path in (paths.config, paths.vm_config):
-        if not named and path.exists():
-            named = json.loads(path.read_text()).get('publicKey')
+    if not named and paths.config.exists():
+        named = json.loads(paths.config.read_text()).get('publicKey')
     if not re.fullmatch('[0-9a-f]{64}', named or ''):
         raise SystemExit('no capture public key: set FLEET_CAPTURE_PUBLIC_KEY to the 64 hex digits the coordinator signs with')
     return named
@@ -235,8 +228,7 @@ def check(paths):
         print(f'{"same   " if old == data else "create " if old is None else "change "} {path}')
         if old not in (None, data):
             print('\n'.join(difflib.unified_diff(old.decode().splitlines(), data.decode().splitlines(), 'installed', 'release', lineterm='')))
-    print(f'{"remove " if paths.dropin.exists() else "absent "} {paths.dropin}')
-    for unit in (VM_SOCKET, VM_SERVICE, REPIN_TIMER, REPIN_SERVICE, SOCKET_UNIT, SERVICE_UNIT):
+    for unit in (SOCKET_UNIT, SERVICE_UNIT):
         print(f'unit    {unit}: {show(unit, "ActiveState")}, {show(unit, "UnitFileState") or "not installed"}{", capture running" if busy(unit) else ""}')
     print('qualified for this release: ' + ('yes' if is_qualified(paths, release_identity()) else 'no, run qualify before install'))
 
@@ -253,7 +245,7 @@ def backup(paths, files):
             shutil.copy2(path, folder / f'{i}-{path.name}')
             saved[str(path)] = f'{i}-{path.name}'
     units = {unit: {'active': show(unit, 'ActiveState') == 'active', 'enabled': show(unit, 'UnitFileState') == 'enabled'}
-             for unit in (VM_SOCKET, VM_SERVICE, REPIN_TIMER, SOCKET_UNIT)}
+             for unit in (SOCKET_UNIT,)}
     (folder / 'state.json').write_bytes(encode({'files': saved, 'units': units, 'current': str(paths.current.resolve())}))
     return folder
 
@@ -265,6 +257,8 @@ def rollback(paths, folder=None):
     if folder is None:
         raise SystemExit('no backup to restore')
     state = json.loads((folder / 'state.json').read_text())
+    if state['units'].get(VM_SOCKET, {}).get('active'):
+        raise SystemExit(f'refused: {folder} was saved while the VM served captures; only host-capture-admin.py of the release that saved it can restore it')
     if busy(SERVICE_UNIT):
         raise SystemExit('a capture is running on the host service: retry when it ends')
     for name in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):  # a restore runs to its end, also when the terminal goes away
@@ -280,22 +274,16 @@ def rollback(paths, folder=None):
             run('systemctl', 'disable', '--now', SOCKET_UNIT, check=False)
             run('systemctl', 'stop', SOCKET_UNIT, SERVICE_UNIT, check=False)
     run('systemctl', 'daemon-reload')
-    units = state['units']
+    unit = state['units'][SOCKET_UNIT]
     # A unit that failed, or that was restarted too often, must not refuse the restore.
-    run('systemctl', 'reset-failed', *units, check=False)
-    for unit in (SOCKET_UNIT, VM_SOCKET, REPIN_TIMER):
-        if units[unit]['enabled']:
-            run('systemctl', 'enable', unit)
-    if units[VM_SOCKET]['active']:
-        # The broker takes its listeners at start: stop it, start the capture socket, then start it with both.
-        run('systemctl', 'stop', VM_SERVICE)
-        run('systemctl', 'start', VM_SOCKET)
-    for unit in (VM_SERVICE, SOCKET_UNIT, REPIN_TIMER):
-        if units[unit]['active']:
-            run('systemctl', 'start', unit)
+    run('systemctl', 'reset-failed', SOCKET_UNIT, SERVICE_UNIT, check=False)
+    if unit['enabled']:
+        run('systemctl', 'enable', SOCKET_UNIT)
+    if unit['active']:
+        run('systemctl', 'start', SOCKET_UNIT)
     paths.pending.unlink(missing_ok=True)
-    print(f'restored {folder}; capture socket: {VM_SOCKET if units[VM_SOCKET]["active"] else SOCKET_UNIT if units[SOCKET_UNIT]["active"] else "none"}')
-    if units[SOCKET_UNIT]['active']:
+    print(f'restored {folder}; capture socket {"active" if unit["active"] else "off"}')
+    if unit['active']:
         pinned = json.loads(paths.launch.read_text())['releaseCommit']
         if pinned != release_identity(paths.current.resolve())['commit']:
             print(f'the restored pin names release commit {pinned}, not the installed one: every capture is refused until install.sh of that release runs')
@@ -320,21 +308,21 @@ def locked(path, wait, message):
 
 def install(paths):
     refuse(problems(paths))
+    if show(VM_SOCKET, 'ActiveState') == 'active':
+        raise SystemExit(f'refused: {VM_SOCKET} still serves the VM on the same path; stop it first')
     if paths.pending.exists():
         raise SystemExit('refused: an earlier install did not end; run rollback first')
-    producer = release_identity()
-    if not is_qualified(paths, producer):
+    if not is_qualified(paths, release_identity()):
         raise SystemExit('refused: qualify has not passed for this release')
-    for unit in (VM_SERVICE, SERVICE_UNIT):
-        if busy(unit):
-            raise SystemExit(f'refused: a capture is running in {unit}; retry when it ends')
+    if busy(SERVICE_UNIT):
+        raise SystemExit('refused: a capture is running; retry when it ends')
     files = desired(paths)
-    folder = backup(paths, [*files, paths.dropin, paths.retired, paths.repin_blocked])
+    folder = backup(paths, files)
     print(f'backup {folder}')
     write(paths.pending, folder.name.encode())
     os.sync()  # the backup must outlive a power loss during the cutover
     try:
-        cutover(paths, files, producer)
+        cutover(paths, files)
     except BaseException as error:
         with contextlib.suppress(OSError):  # the terminal may be gone
             print(f'install failed ({error}); restoring {folder}', file=sys.stderr)
@@ -344,34 +332,18 @@ def install(paths):
     print('host capture installed; run verify')
 
 
-def cutover(paths, files, producer):
-    # Retire the VM re-pin: the marker stops every later start (repin.sh, its unit's condition, install.sh), the stop ends a run in
-    # progress, and the lock proves that no manual run is left. Only then is `current` compared: a stopped run may have moved it.
-    write(paths.retired, (producer['commit'] + '\n').encode())
-    if show(REPIN_TIMER, 'LoadState') == 'loaded':
-        run('systemctl', 'disable', '--now', REPIN_TIMER)
-    if show(REPIN_SERVICE, 'LoadState') == 'loaded':
-        run('systemctl', 'stop', REPIN_SERVICE)
-    with locked(paths.repin_lock, 30, 'a manual re-pin still runs'):
-        if paths.current.resolve() != RELEASE:
-            raise SystemExit(f'{paths.current} moved to {paths.current.resolve()}: run install.sh of this release again')
-        for path, data in files.items():
-            if path != paths.installation:
-                write(path, data)
-        paths.dropin.unlink(missing_ok=True)
-        paths.repin_blocked.unlink(missing_ok=True)  # only a re-pin would clear this record and its Problem
-        run('systemctl', 'daemon-reload')
-        run('systemctl', 'reset-failed', VM_SOCKET, VM_SERVICE, SOCKET_UNIT, SERVICE_UNIT, check=False)
-        # The VM socket owns the same path. Its broker still holds the old listener, so an active broker restarts without it.
-        if show(VM_SOCKET, 'LoadState') == 'loaded':
-            run('systemctl', 'disable', '--now', VM_SOCKET)
-            run('systemctl', 'try-restart', VM_SERVICE)
-        # Socket and service stop together: RemoveOnStop unlinks the path and systemd refuses to start a socket whose service runs.
-        run('systemctl', 'stop', SOCKET_UNIT, SERVICE_UNIT)
-        run('systemctl', 'enable', SOCKET_UNIT)
-        run('systemctl', 'start', SOCKET_UNIT)
-        connects(client_account())
-        write(paths.installation, files[paths.installation])
+def cutover(paths, files):
+    for path, data in files.items():
+        if path != paths.installation:
+            write(path, data)
+    run('systemctl', 'daemon-reload')
+    run('systemctl', 'reset-failed', SOCKET_UNIT, SERVICE_UNIT, check=False)
+    # Socket and service stop together: RemoveOnStop unlinks the path and systemd refuses to start a socket whose service runs.
+    run('systemctl', 'stop', SOCKET_UNIT, SERVICE_UNIT)
+    run('systemctl', 'enable', SOCKET_UNIT)
+    run('systemctl', 'start', SOCKET_UNIT)
+    connects(client_account())
+    write(paths.installation, files[paths.installation])
 
 
 # The wire client of go/executor/design_capture_broker.go, for the checks only.
@@ -455,7 +427,7 @@ def verify(paths):
     if stale:
         raise SystemExit('FAIL: not what this release installs, run qualify and install: ' + ', '.join(stale))
     account = client_account()
-    path, capture, config = connects(account), load('vm-capture'), json.loads(paths.config.read_text())
+    path, capture, config = connects(account), load('host-capture-protocol'), json.loads(paths.config.read_text())
     files = (b'forged', b'{}\n', b'{}\n')
     with tempfile.TemporaryDirectory(prefix='fleet-capture-verify.', dir='/run') as folder:
         wire = Signer(capture, Path(folder)).wire(config, request_for(capture, config['producer']['commit'], files), files)
@@ -476,7 +448,7 @@ def qualify_units(folder, account):
             text = text.replace(old, new)
         return text
     sock = replaced((HERE / SOCKET_UNIT).read_text(), (
-        ('ConditionPathExists=/etc/fleet-design-capture/capture.json\n', ''), (f'Conflicts={VM_SOCKET}\n', ''),
+        ('ConditionPathExists=/etc/fleet-design-capture/capture.json\n', ''), 
         ('ListenStream=/run/fleet-design-capture/broker.sock', f'ListenStream={folder}/broker.sock'),
         (f'SocketGroup={GROUP}', f'SocketGroup={account.pw_gid}'), ('DirectoryMode=0710', 'DirectoryMode=0755'),
         ('ExecStartPost=/usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/fleet-design-host-capture.conf\n', ''),
@@ -543,8 +515,8 @@ def probe():
 def qualify(paths):
     refuse(problems(paths))
     paths.qualified.unlink(missing_ok=True)  # a failed run leaves no earlier pass
-    capture, account, producer = load('vm-capture'), client_account(), release_identity()
-    capture_host = load('vm-capture-host')
+    capture, account, producer = load('host-capture-protocol'), client_account(), release_identity()
+    capture_permit = load('host-capture-permit')
     print('probe ' + json.dumps(probe()))
     folder = Path(tempfile.mkdtemp(prefix='fleet-capture-qualify.', dir='/run'))
     units = Path('/run/systemd/system')
@@ -575,7 +547,7 @@ def qualify(paths):
             reply = exchange(path, wire, account)
             if reply[:4] != b'FDR1':
                 raise SystemExit(f'FAIL: capture {name} returned {reply[:4]!r}: ' + reply[capture.REPLY.size:].decode('utf-8', 'replace')[-4000:])
-            capture_host.accepted_result(broker, reply, request, hashlib.sha256(capture.encode(request)).hexdigest(), config)
+            capture_permit.accepted_result(broker, reply, request, hashlib.sha256(capture.encode(request)).hexdigest(), config)
             print(f'capture {name}: {len(reply)} bytes in {time.monotonic() - started:.0f} s, receipt matches the request, release and runtime')
             return wire, request, members(reply, capture)
 

@@ -1,4 +1,4 @@
-// The browser guest receives the release build output and protected synthetic fixtures.
+// The browser job receives the release build output and protected synthetic fixtures.
 import { chromium, selectors } from '/opt/fleet-design-runtime/playwright/index.mjs';
 import { readFileSync } from 'node:fs';
 import { openSite, visualReady } from './site.mjs';
