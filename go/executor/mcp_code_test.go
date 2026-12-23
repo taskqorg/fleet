@@ -41,7 +41,7 @@ func newCodeClient(t *testing.T, spec M) *codeClient {
 	if err != nil {
 		sandboxMissing(t, err.Error())
 	}
-	spec["node"], spec["sandbox"] = node, sandbox
+	spec["node"], spec["sandbox"], spec["readReal"] = node, sandbox, resolvedRoots(jStrings(spec["read"]))
 	if _, ok := spec["guard"]; !ok { // the executor's writer always carries the set; the server refuses a spec without one
 		spec["guard"] = installSetNow()
 	}

@@ -297,18 +297,30 @@ func codeProcessIsConfined(t *testing.T) {
 	dir := t.TempDir()
 	inside, outside := write(t, filepath.Join(dir, "in.txt"), "in"), write(t, filepath.Join(t.TempDir(), "run.env"), "FLEET_RUN_TOKEN=invented")
 	c := newCodeClient(t, M{"dir": dir, "read": []any{dir}})
+	// A valid empty database is an empty file: opening it read-only and asking for its tables reads the file.
+	database, foreign := write(t, filepath.Join(dir, "in.db"), ""), write(t, filepath.Join(t.TempDir(), "out.db"), "")
 	r, bad := c.code(`const fs = require("node:fs"); const out = {}
 		const attempt = (name, f) => { try { out[name] = f() ?? "allowed" } catch (e) { out[name] = e.code } }
 		attempt("write", () => fs.writeFileSync(` + enc(filepath.Join(dir, "x")) + `, "1"))
 		attempt("exec", () => { require("node:child_process").execSync("true") })
 		attempt("inside", () => fs.readFileSync(` + enc(inside) + `, "utf8"))
 		attempt("outside", () => fs.readFileSync(` + enc(outside) + `, "utf8"))
+		const tables = path => { new (require("node:sqlite").DatabaseSync)(path, {readOnly: true}).prepare("select name from sqlite_master").all() }
+		attempt("database", () => tables(` + enc(database) + `))
+		attempt("databaseOutside", () => tables(` + enc(foreign) + `))
 		out.raw = await new Promise(done => {
 			const r = new (require("_http_client").ClientRequest)(` + enc(srv.URL) + `, () => done("allowed"))
 			r.on("error", () => done("refused")); r.end() })
 		return out`)
-	if bad || enc(r["value"]) != `{"exec":"ERR_ACCESS_DENIED","inside":"in","outside":"ERR_ACCESS_DENIED","raw":"refused","write":"ERR_ACCESS_DENIED"}` || hits.Load() != 0 {
+	if bad || enc(r["value"]) != `{"database":"allowed","databaseOutside":"ERR_SQLITE_ERROR","exec":"ERR_ACCESS_DENIED","inside":"in","outside":"ERR_ACCESS_DENIED","raw":"refused","write":"ERR_ACCESS_DENIED"}` || hits.Load() != 0 {
 		t.Fatalf("permissions: %v %v, server hits %d", bad, r, hits.Load())
+	}
+	// The folder under the root's name changes while the run works: a new runtime reads nothing of the other folder.
+	noErr(t, os.Rename(dir, dir+"-moved"))
+	noErr(t, os.Symlink(filepath.Dir(outside), dir))
+	c.parts("poll", M{"reset": true})
+	if texts, bad := c.parts("code", M{"source": `return await read(` + enc(filepath.Join(dir, "run.env")) + `)`}); !bad || strings.Contains(strings.Join(texts, ""), "invented") {
+		t.Fatalf("a replaced read root: %v %v", bad, texts)
 	}
 }
 
