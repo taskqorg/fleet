@@ -223,7 +223,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	}); err != nil {
 		return err
 	}
-	passErr = errors.Join(spanErr, latencyErr, inboxBudgetErr, healthErr, diskErr, digestErr)
+	passErr = errors.Join(spanErr, history.err, latencyErr, inboxBudgetErr, healthErr, diskErr, digestErr)
 	rulesMu.Lock()
 	rulesIncomplete = passErr != nil || spanStore == nil
 	if !rulesIncomplete {
@@ -486,24 +486,16 @@ func spanRules(ctx context.Context, history *passHistory) ([]contract.Finding, e
 			out = append(out, f)
 		}
 	}
-	// A pass publishes its span at completion: the table knows how long its runs take, and the scheduler (passRuns) knows
-	// what it does now. A run that a release cut short does not count, nor does one with a Problem of its own: a hung run
-	// is not how long the pass usually takes, also after its Problem has closed.
+	// The span table knows the passes and how long their runs take, the scheduler (passRuns) what each does now.
 	var passes []struct {
 		Name, TraceID     string
-		Longest           float64
 		ClickHouseClockUs int64
 	}
 	read := &contract.PayloadStorageAbsenceRead{DispatchUs: time.Now().UnixMicro()}
 	err = spanStore.Query(ctx, `SELECT name AS Name, argMax(trace_id, start) AS TraceID,
-	maxIf(duration_ns, start >= now64() - INTERVAL 7 DAY AND outcome != 'cancelled'
-		AND NOT arrayExists((pass, opened, closed) -> pass = name AND toUnixTimestamp64Micro(start) <= closed
-			AND toUnixTimestamp64Micro(start) + toInt64(intDiv(duration_ns, 1000)) >= opened,
-			{passes:Array(String)}, {opened:Array(Int64)}, {closed:Array(Int64)})) / 1e9 AS Longest,
 	if(name = {payloadPass:String}, toUnixTimestamp64Micro(now64()), 0) AS ClickHouseClockUs FROM span
 	WHERE service = 'coordinator' AND name LIKE 'pass.%' AND kind = 'pass' AND host_id = {h:String} GROUP BY name`,
-		map[string]string{"h": obs.HostID, "payloadPass": obs.PayloadStoragePass, "passes": clickhouseStrings(history.passes),
-			"opened": "[" + strings.Join(history.opened, ",") + "]", "closed": "[" + strings.Join(history.closed, ",") + "]"}, &passes)
+		map[string]string{"h": obs.HostID, "payloadPass": obs.PayloadStoragePass}, &passes)
 	read.ReturnUs, read.Ok = time.Now().UnixMicro(), err == nil
 	if read.Ok {
 		for _, p := range passes {
@@ -519,6 +511,8 @@ func spanRules(ctx context.Context, history *passHistory) ([]contract.Finding, e
 	if err != nil {
 		return nil, err
 	}
+	longestRuns, err := passLongestRuns(ctx, history)
+	history.err = err
 	for _, p := range passes {
 		d, ok := passIntervals.Load(strings.TrimPrefix(p.Name, "pass."))
 		if !ok || p.Name == "pass.rules" {
@@ -533,7 +527,7 @@ func spanRules(ctx context.Context, history *passHistory) ([]contract.Finding, e
 			continue
 		}
 		f := contract.Finding{Rule: "absence-pass", Subject: p.Name, Value: since.Seconds(), Cause: "problem:absence:" + p.Name, Exemplars: []string{p.TraceID}}
-		period, longest := d.(time.Duration), p.Longest
+		period, longest := d.(time.Duration), longestRuns[p.Name]
 		if kept := history.usual[f.Cause]; kept > 0 {
 			longest = kept
 		}
@@ -969,6 +963,32 @@ func telemetryFindings(q *Request, r *contract.TelemetryFindingsRequest) (contra
 type passHistory struct {
 	usual                  map[string]float64
 	passes, opened, closed []string
+	err                    error // the longest runs could not be read: absence-pass judges by the interval, the other rules as usual
+}
+
+// passLongestRuns is the longest run of each pass in the last 7 days, in seconds. A run that a release cut short does not
+// count, nor does one with a Problem of its own: a hung run is not how long the pass usually takes, also after its Problem
+// has closed. It is a read of its own, so its failure stops no other rule.
+func passLongestRuns(ctx context.Context, history *passHistory) (map[string]float64, error) {
+	var rows []struct {
+		Name    string
+		Longest float64
+	}
+	if err := spanStore.Query(ctx, `SELECT name AS Name, max(duration_ns) / 1e9 AS Longest FROM span
+	WHERE service = 'coordinator' AND name LIKE 'pass.%' AND kind = 'pass' AND host_id = {h:String}
+		AND start >= now64() - INTERVAL 7 DAY AND outcome != 'cancelled'
+		AND NOT arrayExists((pass, opened, closed) -> pass = name AND toUnixTimestamp64Micro(start) <= closed
+			AND toUnixTimestamp64Micro(start) + toInt64(intDiv(duration_ns, 1000)) >= opened,
+			{passes:Array(String)}, {opened:Array(Int64)}, {closed:Array(Int64)})
+	GROUP BY name`, map[string]string{"h": obs.HostID, "passes": clickhouseStrings(history.passes),
+		"opened": "[" + strings.Join(history.opened, ",") + "]", "closed": "[" + strings.Join(history.closed, ",") + "]"}, &rows); err != nil {
+		return nil, fmt.Errorf("longest pass runs: %w", err)
+	}
+	longest := make(map[string]float64, len(rows))
+	for _, r := range rows {
+		longest[r.Name] = r.Longest
+	}
+	return longest, nil
 }
 
 // passRuns is the scheduler's own record of each pass: whether a run is in progress, and when that run started or the last

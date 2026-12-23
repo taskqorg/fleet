@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -119,10 +120,18 @@ func TestRequestDecoding(t *testing.T) {
 		// A running pass is judged by its own longest run, or by the one that its open Problem was opened against (23 December
 		// 2026: a pass that never took over 14 s ran for 21 minutes behind a text of its first 69 seconds).
 		ruleHostSilent = silent
+		noLongest := false // the store refuses the read of the longest runs, and that one alone
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if sql, _ := io.ReadAll(r.Body); strings.Contains(string(sql), "AS Longest") {
-				_, _ = io.WriteString(w, `{"Name":"pass.invented","TraceID":"t","Longest":13.8}
-{"Name":"pass.invented-new","TraceID":"t","Longest":0}`)
+			switch sql, _ := io.ReadAll(r.Body); {
+			case strings.Contains(string(sql), "AS Longest") && noLongest:
+				w.WriteHeader(400)
+			case strings.Contains(string(sql), "AS Longest"):
+				_, _ = io.WriteString(w, `{"Name":"pass.invented","Longest":13.8}`)
+			case strings.Contains(string(sql), "AS ClickHouseClockUs"):
+				_, _ = io.WriteString(w, `{"Name":"pass.invented","TraceID":"t"}
+{"Name":"pass.invented-new","TraceID":"t"}`)
+			case strings.Contains(string(sql), "'host.heartbeat' GROUP BY") && noLongest:
+				_, _ = io.WriteString(w, `{"HostID":"a","Age":3600}`)
 			}
 		}))
 		defer up.Close()
@@ -154,6 +163,23 @@ func TestRequestDecoding(t *testing.T) {
 				t.Errorf("%s %v for %s: %q, %v; want %q", c.pass, c.running, c.ago, got, err, c.want)
 			}
 			passIntervals.Delete(c.pass)
+		}
+		noLongest = true
+		passIntervals.Store("invented", 10*time.Second)
+		defer passIntervals.Delete("invented")
+		for ago, want := range map[time.Duration][]string{29 * time.Second: {"absence-host"}, 31 * time.Second: {"absence-host", "absence-pass"}} {
+			passRuns.Lock()
+			passRuns.m["invented"] = passRun{true, time.Now().Add(-ago)}
+			passRuns.Unlock()
+			history := &passHistory{}
+			found, err := spanRules(ctx, history)
+			var got []string
+			for _, f := range found {
+				got = append(got, f.Rule)
+			}
+			if err != nil || history.err == nil || !slices.Equal(got, want) {
+				t.Errorf("without the longest runs, %s: %v, %v, %v; want %v", ago, got, err, history.err, want)
+			}
 		}
 	})
 }
