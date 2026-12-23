@@ -270,9 +270,10 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 		from, to time.Time
 	}{{"today", day, end}, {"month", month, end}} {
 		include := contract.SystemActivityInclude // the coordinator's own work runs on hosts too
-		// The month reads no receipt durations: RunnerSpend carries counts, cost and tokens only.
+		// Tool receipts carry no tokens or cost; counting a month of them was most of this read's time.
+		// RunnerRunsByKind counts today's.
 		sp, err := spendSummaryRead(q, &contract.SpendSummaryRequest{By: contract.SpendGroupByHost, System: &include,
-			Window: contract.AnalyticsWindow{From: jsonBytes(p.from.Format(time.RFC3339)), To: jsonBytes(p.to.Format(time.RFC3339))}}, false, p.name == "month")
+			Window: contract.AnalyticsWindow{From: jsonBytes(p.from.Format(time.RFC3339)), To: jsonBytes(p.to.Format(time.RFC3339))}}, false, true)
 		if err != nil {
 			return contract.ExecutionsRunnersReply{}, err
 		}
