@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Requirement: an automatic update of an agent CLI or tool merges only as one changed pin file, after a passed trial on
@@ -52,11 +53,29 @@ func TestPinProposal(t *testing.T) {
 		{"the run failed", []string{"a"}, []*labRun{run("a", "failed")}, []labScore{score("a", "true")}, true, false},
 		{"the first failure decides", []string{"a", "b"}, []*labRun{run("a", "failed"), run("b", "preparing")}, nil, true, false},
 		{"a fault runs again", []string{"a"}, []*labRun{faulted("a", 0)}, nil, false, false},
+		{"a cancelled trial stays unchecked", []string{"a"}, []*labRun{{Variant: ptr("a"), State: "cancelled", Fault: "stopped"}}, nil, true, false},
 		{"the last attempt faulted", []string{"a"}, []*labRun{faulted("a", pinsTrialAttempts-1)}, nil, true, false},
 		{"no trial at all", nil, nil, nil, false, false},
 	} {
 		if st := pinsTrialOutcome(c.variants, c.runs, c.scores); st.Done != c.done || st.Passed != c.passed {
 			t.Errorf("%s: %+v, want done %v, passed %v", c.name, st, c.done, c.passed)
+		}
+	}
+
+	for _, c := range []struct {
+		name  string
+		run   db.PinsTrialAgentsRow
+		fault bool
+	}{
+		{"no host took it", db.PinsTrialAgentsRow{State: "failed", Problem: "unknown:unreported"}, true},
+		{"the host lost it", db.PinsTrialAgentsRow{State: "failed", Started: true, Problem: "unknown:abandoned"}, true},
+		{"used-up quota", db.PinsTrialAgentsRow{State: "failed", Started: true, Problem: "turn.failed: You've hit your usage limit"}, true},
+		{"the download failed", db.PinsTrialAgentsRow{State: "failed", Problem: "preparation failed: harness candidate codex 1.2.3: connection reset"}, true},
+		{"the payload does not run", db.PinsTrialAgentsRow{State: "failed", Problem: "preparation failed: harness candidate codex 1.2.3: harness-version: codex --version"}, false},
+		{"the CLI crashed", db.PinsTrialAgentsRow{State: "failed", Started: true, Problem: "harness exited 1"}, false},
+	} {
+		if fault := pinsRunFault(c.run); (fault != "") != c.fault {
+			t.Errorf("%s: fault %q, want %v", c.name, fault, c.fault)
 		}
 	}
 

@@ -285,7 +285,7 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 			st.Done = false
 		case r.Fault != "":
 			st.Passed = false
-			if r.cell().Attempt+1 < pinsTrialAttempts {
+			if pinsRunsAgain(r) {
 				st.Done = false
 			} else {
 				st.Unchecked = append(st.Unchecked, v+": "+r.Fault)
@@ -502,12 +502,24 @@ func pinsHostPass(ctx context.Context, a *App, open []ghPull) map[string]string 
 		}
 		if s := statuses["qualify-hosts"]; s == "success" {
 			continue
-		} else if s != "" { // the verdict is posted; its experiment still says why
+		} else if s == "failure" || s == "error" { // a result is posted; its experiment still says why
 			waits[pr.Head.SHA] = "the host qualification did not pass (see qualify-hosts on the pull request)"
-			if st, err := pinsHeadState(ctx, a, pr.Head.SHA); err == nil && st != nil && !st.Passed {
+			st, err := pinsHeadState(ctx, a, pr.Head.SHA)
+			if err != nil || st == nil {
+				continue
+			}
+			if !st.Done {
+				waits[pr.Head.SHA] = firstString(st.Waiting, "its check runs again on the hosts")
+				continue
+			}
+			if !st.Passed {
 				waits[pr.Head.SHA] = pinsVerdictText(st)
 			}
-			continue
+			// "error" is no verdict: when a trial that ran again gave one, it is posted below.
+			if s == "failure" || !st.Passed && len(st.Failures) == 0 {
+				continue
+			}
+			delete(waits, pr.Head.SHA)
 		}
 		candidate, err := pinsCandidateAt(ctx, a, pr.Head.SHA)
 		if err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -30,19 +31,28 @@ func pinsTrial(e *dispatchExecution) bool {
 	return ok && deref(e.ExperimentID) != "" && strings.HasPrefix(p.ID, pinsQualifyPipeline+"-")
 }
 
+// pinsBadPayload: the host refused the proposed CLI itself while it staged it (fleet-update stage-candidate): its
+// digest, archive or --version. Any other failure there (a download, a busy host) may pass.
+var pinsBadPayload = regexp.MustCompile(`harness candidate .*harness-(manifest|checksum|archive|version)`)
+
+// pinsQuotaRefusal: the provider's own words for a used-up quota or a rate limit, which reach a run as its turn's error.
+var pinsQuotaRefusal = regexp.MustCompile(`(?i)\b(usage|session|weekly|monthly|hourly|rate|spend|spending|5-hour)[ _-]limit|quota|too many requests|resource_exhausted`)
+
 // pinsRunFault: why the end of a trial's agent run says nothing about the CLI, "" when it does. A run that did not start
-// never used the CLI. One that did is Fleet's or the provider's fault when Fleet lost or stopped it, or when the
-// login or its quota refused it.
+// never used the CLI, unless the CLI itself was refused. One that did is Fleet's or the provider's fault when Fleet lost
+// or stopped it, or when the login or its quota refused it.
 func pinsRunFault(a db.PinsTrialAgentsRow) string {
 	why := firstString(a.Error, a.Problem, a.WaitDetail, "no reason recorded")
 	switch {
 	case a.State == "succeeded":
 		return ""
+	case pinsBadPayload.MatchString(a.Problem + " " + a.Error):
+		return ""
 	case !a.Started:
 		return "did not start: " + why
 	case a.State == "cancelled":
 		return "stopped: " + why
-	case accountAuthFailureCause(a.Problem) != "":
+	case accountAuthFailureCause(a.Problem) != "", pinsQuotaRefusal.MatchString(a.Problem + " " + a.Error):
 		return why
 	}
 	if f := contract.PlainCause(a.Problem, ""); f != nil {
@@ -78,10 +88,18 @@ func pinsTrials(q *Request, id string) ([]*labRun, error) {
 		for _, a := range agents {
 			if a.RunID == t.ID {
 				t.Fault = pinsRunFault(a)
+				if a.Started && a.AutomaticStop == nativeInactivity && t.cell().Attempt+1 >= pinsTrialAttempts {
+					t.Fault = "" // silent in every attempt: the CLI hangs
+				}
 			}
 		}
 	}
 	return trials, nil
+}
+
+// pinsRunsAgain: a trial's fault leaves it another attempt. A trial that a person cancelled stays unchecked.
+func pinsRunsAgain(t *labRun) bool {
+	return t.Fault != "" && t.State != "cancelled" && t.cell().Attempt+1 < pinsTrialAttempts
 }
 
 // pinsUnstarted: the agent runs of the live trials that no host has started.
@@ -112,7 +130,7 @@ func pinsTrialWaits(q *Request, id string, trials []*labRun) (string, error) {
 	}
 	_, last := expLatest(trials)
 	for _, t := range trials {
-		if t.Fault != "" && last[t.cell().key()] == t && t.cell().Attempt+1 < pinsTrialAttempts {
+		if last[t.cell().key()] == t && pinsRunsAgain(t) {
 			return "its check on " + deref(t.Variant) + " runs again after a fault that is not the CLI's: " + t.Fault, nil
 		}
 	}
@@ -188,7 +206,7 @@ func pinsTrialsStep(q *Request, exp *labExperiment, scores []labScore, now time.
 	_, last := expLatest(trials)
 	for _, t := range last {
 		c := t.cell()
-		if t.Fault == "" || c.Attempt+1 >= pinsTrialAttempts {
+		if !pinsRunsAgain(t) {
 			continue
 		}
 		ended = false
@@ -221,16 +239,13 @@ func pinsOpenAccount(v *labVariant) *labVariant {
 }
 
 // pinsEndStale ends the experiments of heads that no open proposal has: a newer head replaced them, or the pull request
-// was merged or closed. The open list holds the 100 newest pull requests; a full one cannot prove that one is closed.
+// was merged or closed. It also cancels what an ended experiment left without a start. The open list holds the 100 newest pull requests; a full one cannot prove that one is closed.
 func pinsEndStale(ctx context.Context, a *App, open []ghPull) error {
 	head := ""
 	for _, pr := range open {
 		if pinsKind(pr.Head.Ref) == "cli" && pinsWritable(pr) == nil {
 			head = pr.Head.SHA
 		}
-	}
-	if head == "" && len(open) >= 100 {
-		return nil
 	}
 	var running []db.PinsRunningRow
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -243,7 +258,7 @@ func pinsEndStale(ctx context.Context, a *App, open []ghPull) error {
 	}
 	for _, e := range running {
 		sha, ok := strings.CutPrefix(e.LabGroup, "pins:cli:")
-		if !ok || sha == head {
+		if !ok || !e.Stopped && (sha == head || head == "" && len(open) >= 100) {
 			continue
 		}
 		reason := "the pull request was merged or closed"
@@ -253,6 +268,9 @@ func pinsEndStale(ctx context.Context, a *App, open []ghPull) error {
 		if err := a.store.Write(ctx, nil, []string{GLOBAL, "experiment:" + e.ID}, func(q *Request) error {
 			if err := pinsAsOwner(q); err != nil {
 				return err
+			}
+			if e.Stopped {
+				return pinsEndUnstarted(q, e.ID, e.StopReason)
 			}
 			return pinsEnd(q, e.ID, reason)
 		}); err != nil {
