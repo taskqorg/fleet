@@ -79,6 +79,7 @@ const (
 	RefusalForgePermissionDenied       RefusalCode = "forge_permission_denied"
 	RefusalHostForge                   RefusalCode = "host_forge"
 	RefusalHostTool                    RefusalCode = "host_tool"
+	RefusalHostBrowserGrant            RefusalCode = "host_browser_grant"
 	RefusalHostStartAccess             RefusalCode = "host_start_access"
 	RefusalHostWorkspaceVersion        RefusalCode = "host_workspace_version"
 	RefusalHostAntigravitySandboxWrite RefusalCode = "host_antigravity_sandbox_write"
@@ -155,6 +156,7 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalForgePermissionDenied, Class: ClassDefect, Fixer: FixerPerson, Action: "Correct the forge token or project access grant and recheck project readiness"},
 	{Code: RefusalHostForge, Class: ClassDefect, Fixer: FixerPerson, Action: "Configure or repair the forge connection on the host"},
 	{Code: RefusalHostTool, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Install or repair the missing coding tool on the host"},
+	{Code: RefusalHostBrowserGrant, Class: ClassDefect, Fixer: FixerPerson, Action: "Add the project's browser grant on the host"},
 	{Code: RefusalHostStartAccess, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with start-access-v1"},
 	{Code: RefusalHostWorkspaceVersion, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with workspace-key-v1"},
 	{Code: RefusalHostAntigravitySandboxWrite, Class: ClassDefect, Fixer: FixerPerson, Action: "Grant antigravity sandbox write access to worktree and git directory on the host"},
@@ -262,6 +264,9 @@ func defectProblemCause(resource string, code RefusalCode) string {
 // for at least the producer's window, it returns the Problem to raise. Call MarkOpened after
 // problemRaise succeeds so a failed raise does not suppress future attempts.
 func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code RefusalCode, humanText, projectID string) *Problem {
+	if code == RefusalHostBrowserGrant {
+		return nil // a grant of one project, not a fault of the host: the waiting work says so
+	}
 	if code == RefusalHostAntigravitySandboxWrite || code == RefusalHostWorktreeReadOnly || code == RefusalReadinessSignInExpired {
 		// Owned by the executor probe / measured readiness Problem producers.
 		return nil
@@ -451,6 +456,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		}
 		res := "host:" + hostID
 		switch {
+		case strings.HasSuffix(rest, browserGrantCause):
+			return RefusalHostBrowserGrant, res
 		case rest == "offline":
 			return RefusalHostOffline, res
 		case rest == "updating":

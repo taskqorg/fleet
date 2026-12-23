@@ -116,7 +116,7 @@ function hostReadinessSub(h: HostRow, problems: readonly ProblemRecord[]): strin
   if (!entries.length) return undefined;
   const parts = entries.slice(0, 3).map(e => {
     const waiting = readinessWaitingLabel(h.id, e, problems);
-    const label = e.check === 'claude-login' ? 'harness sign-in' : e.check;
+    const label = e.check === 'browser-grant' ? readinessCheckLabel(e) : e.check === 'claude-login' ? 'harness sign-in' : e.check;
     return waiting ? `${label}: ${e.state} (${waiting})` : `${label}: ${e.state}`;
   });
   return entries.length > 3 ? `${parts.join(' · ')} +${entries.length - 3}` : parts.join(' · ');
@@ -230,7 +230,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
         h.sandboxWriteProof ? sandboxWriteText(h.sandboxWriteProof as SandboxProof, now()) : undefined,
         hostReadinessSub(h, openProblems),
       ].filter((x): x is string => !!x) : [];
-      const hasReadinessFailure = isFresh && (h.readiness ?? []).some(e => e.state === 'failed');
+      const hasReadinessFailure = isFresh && (h.readiness ?? []).some(e => e.state === 'failed' && e.check !== 'browser-grant'); // a project's setup, not the host's
       return {
         id: nodeId,
         label: h.id,
