@@ -614,3 +614,11 @@ SELECT a.at, a.value, a.field, (lookup.path->>1)::text AS task_id,
 FROM receipts a CROSS JOIN source_task_lookup m
 CROSS JOIN LATERAL (SELECT m.paths->a.source_id AS path OFFSET 0) lookup
 WHERE lookup.path->>0=a.project_id;
+
+-- name: DeliveryNewestReview :one
+-- The branch's newest passing review record.
+SELECT value FROM audit_log
+WHERE project_id = sqlc.arg(project_id)::text AND split_part(target, ':', 1) = 'forge' AND field = 'code-review'
+ AND lower(value->>'repo') = lower(sqlc.arg(repo)::text) AND value->>'branch' = sqlc.arg(branch)::text
+ AND value->>'host' = sqlc.arg(host)::text AND value->>'provider' = sqlc.arg(provider)::text
+ORDER BY seq DESC LIMIT 1;

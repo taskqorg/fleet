@@ -155,6 +155,7 @@ type deliveryRecoveryObservation struct {
 	baseBranch            string
 	base                  baseStateObservation
 	draft, rebase         bool
+	queueLabelled         bool // the merge request carries the project's own merge-queue label
 	managedDraft          bool
 	closed, merged        bool
 	branchPresent         bool
@@ -441,6 +442,11 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	}
 	observeCtx := context.WithValue(ctx, ciRecoveryPullGetKey{}, true)
 	o, err := observeDeliveryRecovery(observeCtx, target, queue, readProject)
+	if err == nil && o.queueLabelled {
+		if err := a.carryQueueReview(ctx, queueHead{deref(target.worker.ProjectID), target.ref, target.worker.Branch, workerNumber(target.worker.Number), o.head}, readProject); err != nil {
+			log.Printf("queue review of %s: %v", target.key(), err) // the next pass reads again
+		}
+	}
 	if pending && (err != nil || o.cancelledRun.ID == 0) {
 		return recordDeliveryRecoverySkip(ctx, a, target, o.head, "pending-work-at-poll")
 	}

@@ -390,6 +390,7 @@ type gitLabPublication struct{ Head, Branch string }
 
 type glMRVersion struct {
 	ID            int64      `json:"id"`
+	State         string     `json:"state"` // "collected" when GitLab holds the whole diff; overflow and others do not
 	HeadCommitSHA string     `json:"head_commit_sha"`
 	BaseCommitSHA string     `json:"base_commit_sha"`
 	Diffs         []glMRDiff `json:"diffs"`
@@ -476,7 +477,7 @@ func gitLabRebasedPatch(ctx context.Context, read gitLabDeliveryRead, number int
 			return false, "", fmt.Errorf("GitLab returned another merge request version for %s", head)
 		}
 		patch, ok := gitLabPatchID(v)
-		if !ok {
+		if !ok || v.State != "collected" {
 			return false, "GitLab truncated the diff at " + head, nil
 		}
 		patches[i] = patch

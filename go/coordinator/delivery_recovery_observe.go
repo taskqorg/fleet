@@ -648,6 +648,10 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	o.base = forgeBaseState("gitlab", "", mr.DetailedMergeStatus, mr.HasConflicts, o.head, o.readAt)
 	recordDeliveryBaseObservation(deref(w.ProjectID), target.ref.Provider, target.ref.Host, target.ref.Slug, mr.IID, w.Branch, o.baseBranch, o.base)
 	o.draft = mr.Draft || mr.WorkInProgress
+	o.queueLabelled = slices.Contains(mr.Labels, contract.GitLabMergeQueueLabel)
+	if contract.GitLabQueueWaits(o.queueLabelled, mr.DetailedMergeStatus, mr.HasConflicts) {
+		o.base.Class, o.queued = baseStateCurrent, true // the queue rebases it at its turn
+	}
 	o.rebase = o.base.Class == baseStateConflict || o.base.Class == baseStateBehind
 	if o.draft || o.rebase {
 		return o, nil
@@ -670,8 +674,9 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	case gitLabRecoveryPipelineInFlight(p.Status):
 		o.running = true
 	case p.Status == "success":
-		o.queued = mr.MergeWhenPipelineSucceeds && mr.DetailedMergeStatus == "mergeable"
+		o.queued = o.queued || mr.MergeWhenPipelineSucceeds && mr.DetailedMergeStatus == "mergeable"
 	case p.Status == "failed" || p.Status == "canceled":
+		o.queued = false // a failed pipeline is recovered, also on a change that waits in the queue
 		return observeGitLabRecoveryFailedPipeline(ctx, read, o, p, w.Head)
 	}
 	return o, nil

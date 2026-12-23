@@ -1081,6 +1081,7 @@ type glMR struct {
 	TargetBranch              string        `json:"target_branch"`
 	MergeWhenPipelineSucceeds bool          `json:"merge_when_pipeline_succeeds"`
 	HasConflicts              bool          `json:"has_conflicts"`
+	Labels                    []string      `json:"labels"`
 	HeadPipeline              *glMRPipeline `json:"head_pipeline"`
 }
 type glPipeline struct {
@@ -1175,7 +1176,7 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 				st = contract.DeliveryStageMqWait
 			}
 		}
-		if gitLabNeedsRebase(m.DetailedMergeStatus) {
+		if gitLabNeedsRebase(m.DetailedMergeStatus) && !contract.GitLabQueueWaits(slices.Contains(m.Labels, contract.GitLabMergeQueueLabel), m.DetailedMergeStatus, m.HasConflicts) {
 			st = contract.DeliveryStagePrFailed
 			since = firstString(m.UpdatedAt, since)
 		}

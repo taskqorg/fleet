@@ -994,7 +994,7 @@ func publishingRecordToContract(b *contract.PublishingHostRecord, now string) co
 				checksState = ptr("completed")
 			}
 		}
-		if b.Provider == "gitlab" && (gitLabNeedsRebase(facts.MergeStateStatus) || checks == contract.ThreadDeliveryStageChecksFailed) {
+		if b.Provider == "gitlab" && ((gitLabNeedsRebase(facts.MergeStateStatus) && !contract.GitLabQueueWaits(facts.MergeQueued, facts.MergeStateStatus, facts.HasConflicts)) || checks == contract.ThreadDeliveryStageChecksFailed) {
 			stage = string(contract.DeliveryStagePrFailed)
 		} else if isTrue(autoMerge) {
 			stage = string(contract.DeliveryStageMqWait)
@@ -1053,6 +1053,7 @@ type publishingStatusFacts struct {
 	Mergeable         string                                             `json:"mergeable"`
 	HasConflicts      bool                                               `json:"has_conflicts"`
 	Cancelled         bool                                               `json:"cancelled"`
+	MergeQueued       bool                                               `json:"mergeQueued"`
 	AlreadyInactive   bool                                               `json:"alreadyInactive"`
 	MergeQueueEntry   *struct{ State string }                            `json:"mergeQueueEntry"`
 	HeadPipeline      *struct{ SHA, Status string }                      `json:"headPipeline"`

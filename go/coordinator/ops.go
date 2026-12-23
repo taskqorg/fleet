@@ -109,6 +109,9 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		if name == "session_start" && jsonPathString(b, "reviewHeadSha") != "" {
 			sub.reviewLive = a.readReviewLiveHead(&sub, name, b) // any detached review of a head, preset or not
 		}
+		if name == "worker_done" {
+			a.carryWorkerQueueReview(&sub, name, b) // the queue may have rebased the reviewed head; reads the forge
+		}
 		if name == "task_request_acceptance" || name == "task_accept" {
 			sub.externalForge = a.prefetchExternalForge(&sub, name, b) // never inside the write lock: a token mint needs GLOBAL
 		}
