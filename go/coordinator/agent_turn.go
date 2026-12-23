@@ -326,8 +326,9 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 	id := newID()
 	freshContext := q.reviewReplanTask == s.TaskID && q.reviewReplanTask != "" &&
 		strings.HasPrefix(requestID, "review-replan:continue:")
-	if s.BotID != "" && prov != nil && !prov.Reply && strings.EqualFold(prov.SentBy, "fleet") {
-		// What Fleet sends to a duty bot's list conversation starts without the earlier turns: the message is the dossier.
+	if s.BotID != "" && prov != nil && !prov.Reply && (prov.Automatic == nil || *prov.Automatic) && strings.EqualFold(prov.SentBy, "fleet") {
+		// What Fleet sends by itself to a duty bot's list conversation starts without the earlier turns: the message is the
+		// dossier. The answer to a person, and the result of a run that a person asked for, keep the history.
 		list, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: &s.BotID, Subject: ptr(problemsSubject)})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return none, err
@@ -1433,7 +1434,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			for _, j := range turn {
 				reply = reply || queued[j].SentBy == "Fleet" && strings.HasPrefix(queued[j].RequestID, "reply:")
 			}
-			automatic := m.automatic()
+			automatic := !slices.ContainsFunc(turn, func(j int) bool { return (j == i || s.BotID != "") && !queued[j].automatic() })
 			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, host, &agentProvenance{Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic})
 			endPromoteSpan(call, err, m)
 			return e, err
@@ -1727,8 +1728,8 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 		return err
 	}
 	defer restore()
-	if !reviewDelivery {
-		// A Problem that waited for this run brings its result with the next batch.
+	if !reviewDelivery && !q.personDecision {
+		// A Problem whose work names this run brings its result with the next batch. A person's result goes to his conversation.
 		if n, err := q.db().ProblemsRunEnded(q.ctx(), e.ID); err != nil {
 			return err
 		} else if n > 0 {

@@ -503,6 +503,14 @@ func problemWaiting(q *Request, p db.Problem, row contract.ProblemRow) (*contrac
 				out.Reason = "It rests at the paused task " + paused + ": continue or cancel the task, or close the Problem."
 				break
 			}
+			lost, err := q.db().ProblemLostRun(q.ctx(), p.ID)
+			if err != nil {
+				return nil, err
+			}
+			if lost != "" {
+				out.Reason = "It waits for the run " + lost + ", which is lost or has not started: settle the run, or change work."
+				break
+			}
 			out.Reason = "No trigger wakes its owner bot " + name + " for Problems."
 		}
 	}

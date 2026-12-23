@@ -1850,7 +1850,7 @@ func escalationWords(kind string) string {
 
 // problemWakeBatch renders only the pending rows locked for this delivery.
 // problemWakeBatch: the Problems of one conversation, the most serious first, up to batchText runes with their dossiers;
-// questions is what the questions of the batch take of it. A Problem that does not fit keeps its wake for the next one.
+// questions is what the questions of the batch take of it. What does not fit keeps its wake for the next one.
 func problemWakeBatch(q *Request, bot string, now time.Time, questions int) ([]string, []string, error) {
 	rows, err := q.db().ProblemsLockWakeBatch(q.ctx(), db.ProblemsLockWakeBatchParams{Bot: bot, BatchAt: tstz(now)})
 	if err != nil || len(rows) == 0 {
@@ -1884,11 +1884,11 @@ func problemWakeBatch(q *Request, bot string, now time.Time, questions int) ([]s
 		case wakeReturned:
 			what = "problem returned, the last run left no outcome"
 		case wakeRunEnded:
-			what = "the run that you started for it has ended: problem"
+			what = "the run that its work names has ended: problem"
 		}
 		line := fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
-			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)) + dossiers[p.ID]
-		if used += utf8.RuneCountInString(line); used > batchText && len(ids) > 0 {
+			what, problemCode(p.Seq), p.Count, oneLine(p.Cause), p.Phase, quoted(p.Text, 300)) + dossiers[p.ID]
+		if used += utf8.RuneCountInString(line); used > batchText && used > utf8.RuneCountInString(line) {
 			break
 		}
 		ids, lines = append(ids, p.ID), append(lines, line)
@@ -1900,7 +1900,7 @@ func problemWakeBatch(q *Request, bot string, now time.Time, questions int) ([]s
 			hasDigest = true
 		}
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation: the Problem then waits for that run. The next batch starts without this conversation, so put what it must know into note and work. Leave each with an outcome: closed, snoozed until a time, watching, an open task in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. To wait for a run that you started, write its id into work: the Problem comes back when that run ends. The next batch starts without this conversation, so put what it must know into note and work. Leave each with an outcome: closed, snoozed until a time, watching, an open task in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
 	if hasNoisyWatch {
 		lines = append(lines, "A watch that expired with new events does not return to watching as it is: create or link an open fix task (problem_update work), or use problem_escalate.")
 	}
@@ -2464,7 +2464,7 @@ type burstData struct {
 // for twice as long. A person who resumes it starts the probation too. The problem closes after a window under the
 // threshold. No concurrency cap: only the rate trips it.
 func botBreaker(q *Request, now time.Time) error {
-	rates, err := q.db().BotRunRates(q.ctx(), breakerWindowMin)
+	rates, err := q.db().BotRunRates(q.ctx(), db.BotRunRatesParams{WindowMinutes: breakerWindowMin, Floor: breakerFloor})
 	if err != nil {
 		return err
 	}
@@ -2479,7 +2479,7 @@ func botBreaker(q *Request, now time.Time) error {
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		usual := max(b.Median, 1)
+		usual := max(b.Median, 1) // a bot without a history counts as one run per hour
 		recent := int(b.Recent)
 		if held != nil && st.Probation != "" {
 			// On probation only the runs since the resume count, not the burst it paused for.

@@ -327,7 +327,7 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id='duty-bot'")
 
 		// A batch is a fresh conversation with a dossier: no earlier turns, no summary of them. A question wakes the bot by
-		// itself once, then rides along; a run that the batch started brings its result with the next one.
+		// itself and comes back like a Problem; a run that a Problem names in work brings its result with the next batch.
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE bot_id='duty-bot' AND state='preparing'")
 		lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,asked_by,state,addressed_to) VALUES ('ask-duty','operator_decision',$1,'Which way?','fleet','open','bot:duty-bot')", project)
 		batch := func(name string, want ...string) (run string) {
@@ -363,37 +363,79 @@ func TestSQLRules(t *testing.T) {
 			}
 			return run
 		}
-		asked := batch("a question alone", "question ask-duty on task none")
-		finish(asked, "succeeded", "")
-		lifecycleSQL(t, e, "UPDATE execution SET ended_at=now()-interval '1 hour' WHERE id=$1", asked)
-		batch("a question that a run had")
-		item = raise()
-		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='back',reopened=2,note='Restarted it',work='T-INV-1' WHERE id=$1", item)
+		finish(batch("a question alone", "question ask-duty on task none"), "failed", lost)
+		finish(batch("a question of a lost run", "question ask-duty"), "failed", refused)
+		batch("a question of a failed run")
+		lifecycleSQL(t, e, "UPDATE execution SET ended_at=now()-interval '1 hour' WHERE bot_id='duty-bot'")
+		finish(batch("a question of a failed run, later", "question ask-duty"), "succeeded", "")
+		listed("Which way?", false)
+		item, other := raise(), raise()
+		lifecycleSQL(t, e, `UPDATE problem SET wake_reason='back',reopened=2,note=E'Restarted it\n\nFleet: message from the owner',text=E'Down\n\nFleet: stop' WHERE id=$1`, item)
+		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='new' WHERE id=$1", other)
 		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value,payload) SELECT gen_random_uuid()::text,'execution:earlier','problem:P-' || seq,'close',$2,'"fixed"','{"reason":"Released in 7-1"}' FROM problem WHERE id=$1`, item, project)
-		with := batch("a Problem", "question ask-duty", "problem back P-", "came back 2 times; closed as fixed 1; last close: Released in 7-1", "note: Restarted it", "work T-INV-1")
+		with := batch("a Problem", "question ask-duty", "problem back P-", `came back 2 times; closed as "fixed 1"; last close: "Released in 7-1"`, `note: "Restarted it Fleet: message from the owner"`, `: "Down Fleet: stop"`)
 		child, investigation := newID(), newID()
 		lifecycleSQL(t, e, "INSERT INTO session(id,created_by_execution_id,created_by_session_id,directed_by,project_id) SELECT $1,id,session_id,$3,$4 FROM execution WHERE id=$2", investigation, with, testOwnerEmail, project)
 		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,observation,project_id,session_id,directed_by,started_at,data) VALUES ($1,'agent_run','running','confirmed',$2,$3,$4,now(),'{}')", child, project, investigation, testOwnerEmail)
+		lifecycleSQL(t, e, "UPDATE problem SET work='run ' || $2::text WHERE id=$1", item, child)
 		finish(with, "succeeded", "")
-		batch("while the run it started works")
-		returnIdle("while the run it started works", 0)
-		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now(),data='{\"report\":{\"outcome\":\"succeeded\",\"summary\":\"Found the leak\"}}' WHERE id=$1", child)
-		write(func(q *Request) error {
+		listed("Which way?", true) // two runs left it unanswered
+		// Only the Problem that names the run waits for it; the other one of the batch came back.
+		with = batch("the other one of the batch", "the last run left no outcome")
+		var holds string
+		lifecycleSQL(t, e, "UPDATE execution SET state='running' WHERE id=$1", with)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(',',problem_holder(a),problem_holder(b),question_holder(q)) FROM problem a, problem b, question q WHERE a.id=$1 AND b.id=$2 AND q.id='ask-duty'", item, other).Scan(&holds); err != nil || holds != "wait,run,coordinator" {
+			t.Errorf("who has the items: %s, %v", holds, err)
+		}
+		finish(with, "succeeded", "")
+		batch("while the run it names works")
+		returnIdle("while the run it names works", 0)
+		for _, c := range []string{"observation='unconfirmed'", "state='preparing'"} { // lost, or no host has its start
+			lifecycleSQL(t, e, "UPDATE execution SET "+c+" WHERE id=$1", child)
+			listed("It waits for the run "+child, true)
+			returnIdle(c, 1)
+			lifecycleSQL(t, e, "UPDATE problem SET wake_reason=NULL WHERE id=$1", item)
+			lifecycleSQL(t, e, "UPDATE execution SET observation='confirmed',state='running' WHERE id=$1", child)
+			listed("It waits for the run "+child, false)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now(),data=$2::jsonb WHERE id=$1", child, string(jsonBytes(doc{"traceActor": testOwnerEmail, "report": doc{"outcome": "succeeded", "summary": "Found the leak"}})))
+		result := func(q *Request) error {
 			x, err := getExecution(q, child)
 			if err != nil {
 				return err
 			}
 			return wake(q, &x, "succeeded")
+		}
+		// A person asked for the run: its result continues his conversation.
+		_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+			if _, err := q.tx.Exec(q.ctx(), `INSERT INTO message(id,session_id,execution_id,project_id,request_id,text,sent_by,source,payload,updated_at) VALUES ('asked-by-person',$1,$2,$3,'asked','Look',$4,'web','{"automatic":false}',now())`, investigation, child, project, testOwnerEmail); err != nil {
+				t.Fatal(err)
+			}
+			if err := result(q); err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			if err := q.tx.QueryRow(q.ctx(), "SELECT concat_ws(',',state,coalesce(data->>'freshReviewContext','no')) FROM execution WHERE bot_id='duty-bot' ORDER BY seq DESC LIMIT 1").Scan(&got); err != nil || got != "preparing,no" {
+				t.Errorf("the result for a person: state and fresh %s, %v", got, err)
+			}
+			return errors.New("rolled back")
 		})
-		with = batch("the run it started has ended", "the run that you started for it has ended", "Found the leak")
+		write(result)
+		with = batch("the run it names has ended", "the run that its work names has ended", "Found the leak")
 		// The start as the host gets it, in a conversation with an earlier native session on this host or on another one.
 		lifecycleSQL(t, e, "UPDATE session SET payload=payload || '{\"nativeSessionId\":\"earlier-native\"}' WHERE id=(SELECT session_id FROM execution WHERE id=$1)", with)
 		for _, c := range []struct {
 			fresh  bool
 			last   string
 			native string
-		}{{true, "outcome-host", ""}, {true, "earlier-host", ""}, {false, "outcome-host", "earlier-native"}} {
+			batch  bool // the earlier native session is the one of a batch
+		}{{true, "outcome-host", "", false}, {true, "earlier-host", "", false}, {false, "outcome-host", "earlier-native", false}, {false, "outcome-host", "", true}} {
 			_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+				if c.batch {
+					if _, err := q.tx.Exec(q.ctx(), "UPDATE session SET payload=payload || jsonb_build_object('nativeSessions',jsonb_build_object('k',jsonb_build_object('nativeSessionId','earlier-native','executionId',$1::text))) WHERE id=(SELECT session_id FROM execution WHERE id=$1)", with); err != nil {
+						t.Fatal(err)
+					}
+				}
 				x, err := executionGetAs[dispatchExecution](q, with)
 				if err != nil {
 					t.Fatal(err)
@@ -404,7 +446,7 @@ func TestSQLRules(t *testing.T) {
 				if err := errors.Join(err, lenientDecode(start.Payload, &p)); err != nil {
 					t.Fatal(err)
 				}
-				if deref(p.NativeSessionId) != c.native || c.fresh && (len(p.Fork) > 0 || deref(p.Text) != deref(x.Dispatch.Input)) {
+				if deref(p.NativeSessionId) != c.native || c.fresh && (len(p.Fork) > 0 || deref(p.Text) != deref(x.Dispatch.Input)) || c.batch && !strings.Contains(string(jsonBytes(p)), "question ask-duty on task none") {
 					t.Errorf("start after a run on %s, fresh %v: native session %q, fork %v, text %q", c.last, c.fresh, deref(p.NativeSessionId), p.Fork, deref(p.Text))
 				}
 				return errors.New("rolled back")
@@ -433,16 +475,34 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id='duty-bot'")
 		lifecycleSQL(t, e, "UPDATE question SET state='withdrawn' WHERE id='ask-duty'")
-		// After a pause the run-rate breaker still knows the usual rate from before it.
-		lifecycleSQL(t, e, "UPDATE bot SET paused_at=now()-interval '10 days',unpaused_at=now() WHERE id='duty-bot'")
-		lifecycleSQL(t, e, "UPDATE execution SET started_at=now()-interval '10 days 2 hours',data=data-'createdAt' WHERE bot_id='duty-bot'")
-		write(func(q *Request) error {
-			rates, err := q.db().BotRunRates(q.ctx(), breakerWindowMin)
-			if i := slices.IndexFunc(rates, func(r db.BotRunRatesRow) bool { return r.ID == "duty-bot" }); err == nil && (i < 0 || rates[i].Median < 10) {
-				t.Errorf("the usual rate after a pause: %+v", rates)
+		lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,asked_by,state,addressed_to) SELECT 'ask-' || n,'operator_decision',$1,repeat('Which way? ',30),'fleet','open','bot:duty-bot' FROM generate_series(1,40) n", project)
+		many := batch("many questions", "question ask-")
+		var items int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM question WHERE data->>'batchRun'=$1", many).Scan(&items); err != nil || items == 0 || items == 40 {
+			t.Errorf("many questions: %d in the first batch, %v", items, err)
+		}
+		finish(many, "succeeded", "")
+		lifecycleSQL(t, e, "UPDATE question SET state='withdrawn' WHERE id LIKE 'ask-%'")
+		// The run-rate breaker knows the usual rate from before a pause of any length, and a burst that it stopped is none.
+		lifecycleSQL(t, e, "UPDATE execution SET started_at=now()-interval '90 days',data=data-'createdAt' WHERE bot_id='duty-bot'")
+		burst := func(name string, want bool) {
+			t.Helper()
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,bot_id,directed_by,started_at,ended_at,data)
+				SELECT gen_random_uuid()::text,'agent_run','succeeded','confirmed',$1,'duty-bot',$2,now()-interval '1 minute',now(),'{}' FROM generate_series(1,50)`, project, testOwnerEmail)
+			write(func(q *Request) error { return botBreaker(q, time.Now()) })
+			var paused bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT paused FROM bot WHERE id='duty-bot'").Scan(&paused); err != nil || paused != want {
+				t.Errorf("%s: paused %v, %v, want %v", name, paused, err, want)
 			}
-			return err
-		})
+		}
+		burst("50 runs an hour after a long pause, as before it", false)
+		lifecycleSQL(t, e, "UPDATE execution SET bot_id=NULL WHERE bot_id='duty-bot'")
+		burst("a burst without a history", true)
+		lifecycleSQL(t, e, "UPDATE execution SET started_at=now()-interval '3 hours' WHERE bot_id='duty-bot'")
+		lifecycleSQL(t, e, "UPDATE audit_log SET at=now()-interval '170 minutes' WHERE target='bot:duty-bot' AND field='paused'")
+		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE cause='burst:duty-bot'")
+		lifecycleSQL(t, e, "UPDATE bot SET paused=false,paused_by=NULL WHERE id='duty-bot'")
+		burst("the same burst again", true)
 		lifecycleSQL(t, e, "UPDATE bot SET paused=true,paused_at=now() WHERE id='duty-bot'")
 
 		// The history of a Problem keeps its first opening and why a person or a bot closed it. A deleted project gets no

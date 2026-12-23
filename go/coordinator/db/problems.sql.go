@@ -87,19 +87,26 @@ func (q *Queries) BotFailedSessions(ctx context.Context) ([]BotFailedSessionsRow
 }
 
 const botRunRates = `-- name: BotRunRates :many
-WITH since AS (
- SELECT id, CASE WHEN paused OR unpaused_at > now() - interval '7 days' THEN coalesce(paused_at, now()) ELSE now() END AS usual_end FROM bot WHERE tombstoned_at IS NULL
-), runs AS (
- SELECT e.bot_id, since.usual_end, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
- FROM since JOIN execution e ON e.bot_id = since.id WHERE e.kind = 'agent_run'
-  AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > since.usual_end - interval '7 days'
-), hours AS (SELECT bot_id, date_trunc('hour', at) AS h, count(*) AS n FROM runs WHERE at <= least(usual_end, now() - make_interval(mins => $1::int)) GROUP BY 1, 2)
-SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at,
- (SELECT count(*) FROM runs r WHERE r.bot_id = b.id AND r.at > now() - make_interval(mins => $1::int))::int AS recent,
- coalesce((SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY n) FROM hours WHERE hours.bot_id = b.id), 0)::float8 AS median
-FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+WITH runs AS (
+ SELECT e.bot_id, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
+ FROM bot JOIN execution e ON e.bot_id = bot.id WHERE bot.tombstoned_at IS NULL AND e.kind = 'agent_run'
+), rates AS MATERIALIZED (
+ SELECT bot_id, count(*) AS recent FROM runs WHERE at > now() - make_interval(mins => $2::int) GROUP BY 1
+)
+SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(r.recent, 0)::int AS recent,
+ coalesce(CASE WHEN r.recent >= $1::int THEN (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY h.n) FROM (
+  SELECT count(*) AS n FROM runs u WHERE u.bot_id = b.id AND u.at <= now() - make_interval(mins => $2::int)
+   AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'bot:' || b.id AND a.field = 'paused' AND a.payload->>'reason' = 'burst'
+    AND a.at >= u.at AND a.at < u.at + make_interval(mins => $2::int))
+  GROUP BY date_trunc('hour', u.at) ORDER BY date_trunc('hour', u.at) DESC LIMIT 168) h) END, 0)::float8 AS median
+FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision LEFT JOIN rates r ON r.bot_id = b.id
 WHERE b.tombstoned_at IS NULL ORDER BY b.id
 `
+
+type BotRunRatesParams struct {
+	Floor         int32
+	WindowMinutes int32
+}
 
 type BotRunRatesRow struct {
 	ID       string
@@ -111,11 +118,11 @@ type BotRunRatesRow struct {
 	Median   float64
 }
 
-// Each live bot's runs in the last window against its usual: the median of its runs per hour over 7 days (hours with
-// runs, before the window), for the run-rate breaker (problems.go botBreaker). A pause of the last 7 days does not lower
-// the usual rate: the 7 days then end with it.
-func (q *Queries) BotRunRates(ctx context.Context, windowMinutes int32) ([]BotRunRatesRow, error) {
-	rows, err := q.db.Query(ctx, botRunRates, windowMinutes)
+// Each live bot's runs in the last window against its usual, for the run-rate breaker (problems.go botBreaker): the median
+// of its runs per hour over its last 168 hours with runs, however long ago a pause puts them. Without this window and the
+// windows that ended in an earlier trip, so a burst never becomes the usual rate. Read only when the window can trip.
+func (q *Queries) BotRunRates(ctx context.Context, arg BotRunRatesParams) ([]BotRunRatesRow, error) {
+	rows, err := q.db.Query(ctx, botRunRates, arg.Floor, arg.WindowMinutes)
 	if err != nil {
 		return nil, err
 	}

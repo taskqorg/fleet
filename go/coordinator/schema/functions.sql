@@ -2110,6 +2110,44 @@ $function$;
 REVOKE ALL ON FUNCTION migration_saved_row_prune() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION migration_saved_row_prune() TO fleet_app;
 
+CREATE OR REPLACE FUNCTION public.problem_holder(p problem)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+-- Who has an open Problem now, the one answer for every reader (question_holder for a question): run, a live run that was given it;
+-- coordinator, it is on his list; bot, a wake for its owner bot is pending; wait, something ends its wait (problem_waits_for); NULL,
+-- nobody. A snooze or a watch is in the row itself and does not change the answer.
+DECLARE prev text := current_setting('fleet.project_ids', true); live boolean;
+BEGIN
+ IF p.state <> 'open' OR p.tombstoned_at IS NOT NULL THEN RETURN NULL; END IF;
+ PERFORM set_config('fleet.project_ids', '*', true);
+ SELECT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND run_alive(e))
+  -- A run of the release before given_to names no Problems: while it lives, it has those of its conversation.
+  OR EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id = s.id WHERE s.bot_id = p.owner_bot_id AND s.subject IN ('problems', 'problem:' || p.id)
+   AND e.kind = 'agent_run' AND NOT e.data ?| ARRAY['wakeProblems', 'settledProblems'] AND run_alive(e)) INTO live;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+ RETURN CASE WHEN live THEN 'run' WHEN problem_waiting_since(p) IS NOT NULL THEN 'coordinator'
+  WHEN p.wake_reason IS NOT NULL AND p.owner_bot_id IS NOT NULL THEN 'bot' WHEN problem_waits_for(p) IS NOT NULL THEN 'wait' END;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.problem_lost_run(p problem)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+-- The runs that a Problem's work names and that bring no result by themselves, NULL for none: neither alive (run_alive) nor known to have ended.
+DECLARE prev text := current_setting('fleet.project_ids', true); found text;
+BEGIN
+ PERFORM set_config('fleet.project_ids', '*', true);
+ SELECT string_agg(DISTINCT e.id, ', ') INTO found FROM regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m JOIN execution e ON e.id = lower(m[1])
+  WHERE NOT run_alive(e) AND (e.ended_at IS NULL OR e.observation = 'unconfirmed');
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+ RETURN found;
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION public.problem_paused_task(p problem)
  RETURNS text
  LANGUAGE plpgsql
@@ -2137,8 +2175,8 @@ CREATE OR REPLACE FUNCTION public.problem_waiting_since(p problem)
 AS $function$
 -- The one definition of a Problem that waits for the coordinator (problems_list waiting, the "nobody is watching" message;
 -- owner decision 2026-12-23): it is open, no bot can act on it (no owner bot, a paused or deleted one, one whose wakes
--- keep failing, that no trigger wakes for Problems or that the Problem is about, a paused task at which it rests, or held_at: the
--- coordinator holds it), no run has it, no question about it is open and no run it names is live. The answer is the time from which it waits, NULL when it does not.
+-- keep failing, that no trigger wakes for Problems or that the Problem is about, a paused task at which it rests, a run in its
+-- work that is lost or cannot start, or held_at: the coordinator holds it), no live run (run_alive) has it, no question about it is open and no live run is its subject. The answer is the time from which it waits, NULL when it does not.
 -- Left out while nobody holds it: a summary of other Problems, a review replan that its reducer still works on (not one that
 -- offers a restart or a branch, or whose question ended) and a task that a person took over outside Fleet (rung takeover,
 -- which the hand-off checks again every limit). Watching Problems and snoozed ones wait for their time; a held one that is
@@ -2153,15 +2191,15 @@ BEGIN
     AND p.data->>'escalated' IS DISTINCT FROM 'true'
    OR p.owner_bot_id IS NULL AND p.stall_stage IS NULL AND p.data->>'ownerDeadlineRung' = 'takeover') THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
- IF (p.held_at IS NOT NULL OR (p.data->>'affectedBotId') = p.owner_bot_id OR problem_paused_task(p) IS NOT NULL
+ IF (p.held_at IS NOT NULL OR (p.data->>'affectedBotId') = p.owner_bot_id OR problem_paused_task(p) IS NOT NULL OR problem_lost_run(p) IS NOT NULL
    OR NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND NOT b.wakes_failing AND b.tombstoned_at IS NULL
     AND (p.stall_stage IS NOT NULL OR EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed)))))
   -- A Problem that a run has is that run's, unless it is about that run (decided below).
-  AND (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND e.id IS DISTINCT FROM p.data->>'executionId' AND (e.state IN ('preparing', 'running', 'waiting') OR e.observation = 'unconfirmed')))
+  AND (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND e.id IS DISTINCT FROM p.data->>'executionId' AND run_alive(e)))
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id OR q.data->>'problemId' = p.id))
   -- A live run works on its Problem, unless that the run lives is the fault: it hangs, or nothing can place it.
   AND (p.rule IN ('stuck', 'missing-capability', 'native_inactivity') OR p.data->>'stallKind' IN ('handoff', 'silent')
-   OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting'))) THEN
+   OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND run_alive(e))) THEN
   -- Turning stuck, or a step of the coordinator on a Problem that it holds, is nothing new for whoever read the list.
   since := GREATEST(CASE WHEN p.phase = 'stuck' OR p.held_at IS NOT NULL AND p.phase <> 'new' THEN p.opened_at ELSE p.phase_at END, CASE WHEN p.held_need <> '' THEN p.held_at END,
    (SELECT coalesce(b.tombstoned_at, b.paused_at) FROM bot b WHERE b.id = p.owner_bot_id),
@@ -2179,7 +2217,7 @@ CREATE OR REPLACE FUNCTION public.problem_waits_for(p problem)
  STABLE
 AS $function$
 -- What an open Problem waits for, by code and state, NULL for nothing: its open question, the open tasks and questions
--- that its work names, a run that its bot started for it, and for a task recovery the live run or open question of its task.
+-- and the live runs (run_alive) that its work names, and for a task recovery the live run or open question of its task.
 -- The time of a snooze or a watch is in the row itself. Another Problem in work is a reference, no wait: two could wait for each other. So is the task that
 -- the Problem is about, which waits for the Problem, and a paused task that nobody continues (problem_paused_task).
 DECLARE prev text := current_setting('fleet.project_ids', true); found text;
@@ -2195,11 +2233,9 @@ BEGIN
    WHERE t.state NOT IN ('completed', 'failed', 'cancelled') AND t.tombstoned_at IS NULL AND t.id IS DISTINCT FROM p.data->>'taskId'
     AND (t.state <> 'paused' OR EXISTS (SELECT 1 FROM external_handoff h WHERE h.task_id = t.id AND h.active))
   UNION ALL
-  SELECT 'run ' || e.id FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run'
-   AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')
+  SELECT 'run ' || e.id FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run' AND run_alive(e)
   UNION ALL
-  SELECT 'run ' || e.id FROM execution e WHERE e.id = p.given_to
-   AND (e.data->'wakeProblems'->>p.id) IS NULL AND e.state IN ('preparing', 'running', 'waiting')) w;
+  SELECT 'run ' || e.id FROM regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m JOIN execution e ON e.id = lower(m[1]) WHERE run_alive(e)) w;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN found;
 END
@@ -2215,6 +2251,22 @@ AS $function$
 -- card visible on its failed task; a failed task is terminal, so without that key the card blocks nothing there.
 BEGIN
  RETURN holds_work AND question_subject_live(qid, qtask, qdata - 'taskFailureTriage');
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.question_holder(q question)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+-- problem_holder for an open question: run, a live run was given it; coordinator, it is on his list; bot, it is addressed to a bot; NULL, neither.
+DECLARE prev text := current_setting('fleet.project_ids', true); live boolean;
+BEGIN
+ IF q.state <> 'open' OR q.tombstoned_at IS NOT NULL THEN RETURN NULL; END IF;
+ PERFORM set_config('fleet.project_ids', '*', true);
+ SELECT EXISTS (SELECT 1 FROM execution e WHERE e.id = q.data->>'batchRun' AND 'bot:' || e.bot_id = q.addressed_to AND run_alive(e)) INTO live;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+ RETURN CASE WHEN live THEN 'run' WHEN question_waiting_since(q) IS NOT NULL THEN 'coordinator' WHEN q.addressed_to LIKE 'bot:%' THEN 'bot' END;
 END
 $function$;
 
@@ -2263,13 +2315,16 @@ CREATE OR REPLACE FUNCTION public.question_waiting_since(q question)
  LANGUAGE plpgsql
  STABLE
 AS $function$
--- The same for an open question addressed to a bot: from when it waits because that bot is paused, deleted or its wakes keep failing, else NULL.
+-- The same for an open question addressed to a bot: from when it waits because that bot is paused, deleted or its wakes keep failing, or
+-- because two of its runs left the question unanswered (RunQuestionsSettle), else NULL.
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
 BEGIN
  IF q.state <> 'open' OR q.tombstoned_at IS NOT NULL OR q.addressed_to NOT LIKE 'bot:%' THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
- SELECT GREATEST(q.asked_at, coalesce(b.tombstoned_at, b.paused_at), (SELECT d.phase_at FROM problem d WHERE d.cause = 'duty:' || b.id || ':down' AND d.state = 'open'))
-  INTO since FROM bot b WHERE b.id = substr(q.addressed_to, 5) AND (b.paused OR b.wakes_failing OR b.tombstoned_at IS NOT NULL);
+ SELECT GREATEST(q.asked_at, coalesce(b.tombstoned_at, b.paused_at), (SELECT d.phase_at FROM problem d WHERE d.cause = 'duty:' || b.id || ':down' AND d.state = 'open'),
+   (q.data->>'unansweredAt')::timestamptz)
+  INTO since FROM bot b WHERE b.id = substr(q.addressed_to, 5)
+   AND (b.paused OR b.wakes_failing OR b.tombstoned_at IS NOT NULL OR q.data->>'emptyRunBy' = b.id AND q.data ? 'unansweredAt');
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true), set_config('fleet.deleted', coalesce(prev_del, ''), true);
  RETURN since;
 END
@@ -2428,6 +2483,20 @@ BEGIN
  IF NEW.first_pending_at IS NULL THEN SELECT first_pending_at INTO NEW.first_pending_at FROM resource_work WHERE work_id=NEW.work_id; END IF;
  RETURN NEW;
 END $function$;
+
+CREATE OR REPLACE FUNCTION public.run_alive(x execution)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+ -- The one definition of a run that is alive: it runs, it waits for its artifacts (their retry window ends that), or it is
+ -- preparing with a start command that is not over, or with a quota wait whose reset is still ahead. A run that is preparing
+ -- because no host takes it has no end and keeps nothing quiet, and so does one that is unconfirmed (its host was lost).
+ -- The caller reads all projects.
+ SELECT x.tombstoned_at IS NULL AND x.observation = 'confirmed' AND (x.state IN ('running', 'waiting') OR x.state = 'preparing' AND (
+  EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind = 'start' AND c.status IN ('pending', 'accepted', 'started', 'unknown'))
+  OR coalesce((x.data->'dispatchQuotaWait'->>'resetAt')::float8, 0) > extract(epoch FROM now()) * 1000))
+$function$;
 
 CREATE OR REPLACE FUNCTION public.task_derived_drift()
  RETURNS TABLE(task_id text, present boolean, stored jsonb, expected jsonb)
