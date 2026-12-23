@@ -40,7 +40,7 @@
     "AntigravityQuotaRequest": {
       "type": "object", "additionalProperties": false,
       "required": ["hostId", "binding"],
-      "properties": {"hostId": {"type": "string"}, "binding": {"type": "string"}}
+      "properties": {"hostId": {"type": "string"}, "binding": {"type": "string"}, "model": {"type": "string", "$comment": "the model the probe is about to use; its quota group alone counts. Absent or without a known group: every group counts"}}
     },
     "AntigravityQuotaReply": {
       "type": "object", "additionalProperties": false, "required": ["resetsAt"],
