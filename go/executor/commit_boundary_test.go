@@ -56,8 +56,11 @@ func reviewerRunsOnlyTheHead(t *testing.T) {
 	runGit(t, top, "rm", "-q", "x_test.go") // the checkout moves on: the copy is of the head, not of the files here
 	mustWriteCleanup(t, filepath.Join(top, ".git", "info", "attributes"), "* export-ignore\n")
 
-	// Only a Codex reviewer of an exact head on PDS18 has the tool.
-	e := &executor{root: t.TempDir(), host: projectpublisher.Executor}
+	// Only a Codex or Claude reviewer of an exact head on a Linux host has the tool.
+	hostOS := reviewRunOS
+	t.Cleanup(func() { reviewRunOS = hostOS })
+	reviewRunOS = "darwin"
+	e := &executor{root: t.TempDir(), host: "h"}
 	project := contract.ProjectContext{Worktree: &contract.ProjectWorktree{BaseRef: &head}}
 	review := contract.StartPayload{ReadOnly: &yes, Branch: &no}
 	fork, bot, writer := review, review, review
@@ -65,10 +68,12 @@ func reviewerRunsOnlyTheHead(t *testing.T) {
 	published := func(spec *reviewRunSpec) bool {
 		return slices.Contains(mcpToolNames(mcpTools(M{"review": spec})), any("review_run"))
 	}
+	mac := e.reviewRunFor("claude", review, project, nil)
+	reviewRunOS = "linux"
 	for name, spec := range map[string]*reviewRunSpec{
 		"fork": e.reviewRunFor("codex", fork, project, nil), "bot conversation": e.reviewRunFor("codex", bot, project, nil),
 		"writer": e.reviewRunFor("codex", writer, project, nil), "no exact head": e.reviewRunFor("codex", review, contract.ProjectContext{}, nil),
-		"claude": e.reviewRunFor("claude", review, project, nil), "other host": (&executor{root: e.root, host: "h"}).reviewRunFor("codex", review, project, nil),
+		"antigravity": e.reviewRunFor("antigravity", review, project, nil), "macOS": mac,
 	} {
 		if spec != nil || published(spec) {
 			t.Errorf("a %s start has review_run", name)
@@ -81,6 +86,20 @@ func reviewerRunsOnlyTheHead(t *testing.T) {
 	}
 	if spec = e.reviewRunFor("codex", review, project, &contract.ProjectRepo{Remote: &private}); spec.Repo != "" {
 		t.Errorf("%s may fetch from the Go proxy", private)
+	}
+
+	// Claude is granted the tool beside its read-only ones, and waits as long as a command may run.
+	server, err := delegationServer(M{"review": e.reviewRunFor("claude", review, project, nil)}, "journal", filepath.Join(t.TempDir(), "context"))
+	noErr(t, err)
+	claude := exec.Command("not-executed")
+	claudeMCP(claude, M{"readOnly": true}, M{"fleet": server, "short": M{"command": "x", "toolTimeoutSec": 60}}, nil)
+	at := slices.Index(claude.Args, "--mcp-config")
+	config := decM(claude.Args[at+1])
+	if ms, _ := num(jAt(config, "mcpServers", "fleet", "timeout")); time.Duration(ms)*time.Millisecond <= reviewRunWait || jAt(config, "mcpServers", "short", "timeout") != nil {
+		t.Errorf("Claude's time for a tool call: %v", config)
+	}
+	if !slices.Contains(strings.Split(claude.Args[at+3], ","), "mcp__fleet__review_run") {
+		t.Errorf("Claude's tools: %v", claude.Args)
 	}
 
 	type reply struct {

@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -22,7 +23,6 @@ import (
 
 	"fleet/contract"
 	"fleet/executor/supervise"
-	"fleet/projectpublisher"
 
 	goversion "go/version"
 
@@ -51,10 +51,14 @@ type reviewRunSpec struct {
 	Repo string `json:"repo"`
 }
 
-// reviewRunFor returns the spec for a start that gets review_run, else nil: a Codex reviewer of an exact pushed head on
-// PDS18. A writer has no exact head, and a bot conversation or a fork is no review of its own.
+// reviewRunOS is a variable only for the tests.
+var reviewRunOS = runtime.GOOS
+
+// reviewRunFor returns the spec for a start that gets review_run, else nil: a Codex or Claude reviewer of an exact pushed
+// head on a Linux host. Whether the sandbox starts there is for the copy's own check to say (prepare), not for a list of
+// hosts. A writer has no exact head, and a bot conversation or a fork is no review of its own.
 func (e *executor) reviewRunFor(harness string, sp contract.StartPayload, project contract.ProjectContext, repo *contract.ProjectRepo) *reviewRunSpec {
-	if harness != "codex" || e.host != projectpublisher.Executor || !exactHeadReview(sp, project) || len(sp.Fork) > 0 ||
+	if harness != "codex" && harness != "claude" || reviewRunOS != "linux" || !exactHeadReview(sp, project) || len(sp.Fork) > 0 ||
 		sp.BotConversation != nil && *sp.BotConversation {
 		return nil
 	}

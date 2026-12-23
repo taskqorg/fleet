@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // num reads a JSON number of either decoder form.
@@ -158,6 +159,10 @@ func (h harness) WireMCP(cmd *exec.Cmd, p map[string]any, servers map[string]any
 	}
 }
 
+// claudeToolIdle: Claude ends a call to a stdio server that has not answered for this long, unless the server's own timeout
+// is longer. That timeout is also a limit for the whole call, so a shorter one would only cut calls that work today.
+const claudeToolIdle = 30 * time.Minute
+
 // claudeMCP passes the servers as --mcp-config and grants their Fleet tools with --allowedTools.
 func claudeMCP(c *exec.Cmd, profile any, servers M, extra []string) {
 	allowed, _ := claudeNativeTools(profile) // Command validates the selection before MCP wiring.
@@ -175,7 +180,11 @@ func claudeMCP(c *exec.Cmd, profile any, servers M, extra []string) {
 		for _, tool := range srv.Tools {
 			allowed = append(allowed, "mcp__"+name+"__"+tool)
 		}
-		config[name] = M{"command": srv.Command.V, "args": srv.Args.V}
+		entry := M{"command": srv.Command.V, "args": srv.Args.V}
+		if limit := time.Duration(srv.ToolTimeoutSec) * time.Second; limit > claudeToolIdle {
+			entry["timeout"] = limit.Milliseconds()
+		}
+		config[name] = entry
 	}
 	if has(servers, "fleet") {
 		for _, t := range []string{"session_presets", "session_transition", "session_fork", "session_resume", "session_rename", "message_send", "ask", "reply", "questions", "worker_done", "execution_status", "artifact_save", "artifact_list", "artifact_get"} {
