@@ -899,7 +899,7 @@ func (q *Queries) LockDanglingRunTokenExecution(ctx context.Context, id string) 
 }
 
 const revokeDanglingRunToken = `-- name: RevokeDanglingRunToken :execrows
-UPDATE run_token t SET revoked_at=now(), updated_at=now()
+UPDATE run_token t SET revoked_at=now(), payload=t.payload - 'value', updated_at=now()
 WHERE t.id=$1 AND t.revoked_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id=t.execution_id AND e.kind IN ('agent_run','host_job')
   AND e.state IN ('preparing','running','waiting'))
@@ -914,7 +914,7 @@ func (q *Queries) RevokeDanglingRunToken(ctx context.Context, id string) (int64,
 }
 
 const revokeExecutionTokens = `-- name: RevokeExecutionTokens :execrows
-UPDATE run_token SET revoked_at=to_timestamp($1::float8/1000), updated_at=now() WHERE execution_id= $2::text AND revoked_at IS NULL
+UPDATE run_token SET revoked_at=to_timestamp($1::float8/1000), payload=payload - 'value', updated_at=now() WHERE execution_id= $2::text AND revoked_at IS NULL
 `
 
 type RevokeExecutionTokensParams struct {
@@ -1053,6 +1053,17 @@ type RunTokenUpdatePayloadParams struct {
 
 func (q *Queries) RunTokenUpdatePayload(ctx context.Context, arg RunTokenUpdatePayloadParams) error {
 	_, err := q.db.Exec(ctx, runTokenUpdatePayload, arg.Payload, arg.ID)
+	return err
+}
+
+const runTokenValueDrop = `-- name: RunTokenValueDrop :exec
+UPDATE run_token t SET payload = t.payload - 'value', updated_at = now()
+FROM command c WHERE c.id = $1::text AND c.kind = 'start' AND t.id = c.payload->'payload'->>'runToken'
+`
+
+// The start command names its token's row; only a start that waits for its host needs the value.
+func (q *Queries) RunTokenValueDrop(ctx context.Context, commandID string) error {
+	_, err := q.db.Exec(ctx, runTokenValueDrop, commandID)
 	return err
 }
 

@@ -352,3 +352,39 @@ func revokeTokens(q *Request, executionID string) error {
 func revokeSteps(q *Request) error {
 	return q.db().RevokeStepTokensBefore(q.ctx(), db.RevokeStepTokensBeforeParams{At: float64(nowMs()), Started: float64(processStarted)})
 }
+
+// runTokenForStart keeps a minted token's value in its own row for the hand-out and returns the row's id, which the
+// start command stores in the token's place.
+func runTokenForStart(q *Request, value string) (string, error) {
+	t, err := runTokenMaybe(q, "run-token:"+sha256hex([]byte(value)))
+	if err != nil {
+		return "", err
+	}
+	if t == nil {
+		return "", errNotFound
+	}
+	t.Value = &value
+	return t.ID, runTokenUpdatePayload(q, *t)
+}
+
+// startWithRunToken puts the token's value into a start command that goes to its host (runTokenForStart).
+func startWithRunToken(q *Request, command rawObject) error {
+	var payload rawObject
+	if rawText(command["kind"]) != string(contract.CommandKindStart) || json.Unmarshal(command["payload"], &payload) != nil {
+		return nil
+	}
+	id := rawText(payload["runToken"])
+	if !strings.HasPrefix(id, "run-token:") {
+		return nil // no token, or a start stored before the value moved
+	}
+	t, err := runTokenMaybe(q, id)
+	if err != nil {
+		return err
+	}
+	delete(payload, "runToken")
+	if t != nil && t.Value != nil {
+		payload["runToken"] = jsonBytes(*t.Value)
+	}
+	command["payload"] = jsonBytes(payload)
+	return nil
+}

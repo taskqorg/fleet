@@ -14,7 +14,7 @@ DELETE FROM audit_log WHERE target= @id::text;
 
 -- name: RevokeExecutionTokens :execrows
 -- The open tokens of an execution.
-UPDATE run_token SET revoked_at=to_timestamp(sqlc.arg(at)::float8/1000), updated_at=now() WHERE execution_id= @execution_id::text AND revoked_at IS NULL;
+UPDATE run_token SET revoked_at=to_timestamp(sqlc.arg(at)::float8/1000), payload=payload - 'value', updated_at=now() WHERE execution_id= @execution_id::text AND revoked_at IS NULL;
 
 -- name: RevokeStepTokensBefore :exec
 -- At start no api step call of an earlier process is in flight.
@@ -38,7 +38,7 @@ SELECT e.id FROM execution e JOIN run_token t ON t.execution_id = e.id
 WHERE t.id = $1 FOR SHARE OF e;
 
 -- name: RevokeDanglingRunToken :execrows
-UPDATE run_token t SET revoked_at=now(), updated_at=now()
+UPDATE run_token t SET revoked_at=now(), payload=t.payload - 'value', updated_at=now()
 WHERE t.id=$1 AND t.revoked_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id=t.execution_id AND e.kind IN ('agent_run','host_job')
   AND e.state IN ('preparing','running','waiting'));
@@ -174,6 +174,11 @@ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
 
 -- name: RunTokenUpdatePayload :exec
 UPDATE run_token SET payload = @payload, updated_at = now() WHERE id = @id;
+
+-- name: RunTokenValueDrop :exec
+-- The start command names its token's row; only a start that waits for its host needs the value.
+UPDATE run_token t SET payload = t.payload - 'value', updated_at = now()
+FROM command c WHERE c.id = @command_id::text AND c.kind = 'start' AND t.id = c.payload->'payload'->>'runToken';
 
 -- name: AccessLastCalls :many
 -- Walk each connection/start index before looking up the RLS-visible execution.

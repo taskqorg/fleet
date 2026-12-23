@@ -1435,6 +1435,9 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		if err != nil {
 			return nil, err
 		}
+		if err := startWithRunToken(wq, out); err != nil {
+			return nil, err
+		}
 		delete(out, "handedOut") // coordinator-only delivery fence, keep executor replays byte-identical
 		if cmd, err = asT[contract.Command](out); err != nil {
 			return nil, fail(410, "command does not match the host protocol: "+err.Error()) // stopped with the reason
