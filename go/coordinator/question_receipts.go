@@ -10,6 +10,12 @@ func answerReceipts(q *Request, ids []string) (map[string]db.QuestionAnswerRecei
 	rows, err := q.db().QuestionAnswerReceipts(q.ctx(), ids)
 	receipts := make(map[string]db.QuestionAnswerReceiptsRow, len(rows))
 	for _, row := range rows {
+		if row.WaitingRun != "" && row.DeliveredAt == nil { // Status is the wait detail of the reply's run
+			var err error
+			if row.Status, err = viewerRunWait(q, row.WaitingRun, row.Status); err != nil {
+				return nil, err
+			}
+		}
 		receipts[row.ID] = row
 	}
 	return receipts, err

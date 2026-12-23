@@ -158,7 +158,8 @@ SELECT question.id, coalesce(question.data->>'reworkNote','')::text AS rework_no
   WHEN qm.id IS NOT NULL THEN coalesce(nullif(qm.payload->>'error',''),'earlier conversation work')
   WHEN w.id IS NOT NULL THEN coalesce(w.wait_reason,w.disposition,w.last_error,'reply scheduling')
   ELSE 'decision recorded'
- END,'delivery state unavailable')::text AS status
+ END,'delivery state unavailable')::text AS status,
+ coalesce(CASE WHEN e.data->>'waitDetail'<>'' THEN e.id END,'')::text AS waiting_run
 FROM answered question
 LEFT JOIN task_wake w ON w.id=question.reply_id
 LEFT JOIN LATERAL (
@@ -181,6 +182,7 @@ type QuestionAnswerReceiptsRow struct {
 	DeliveredAt *time.Time
 	Agent       string
 	Status      string
+	WaitingRun  string
 }
 
 // The reply request id and the reply's sessions are columns of a materialized row set: an expression of question.id
@@ -202,6 +204,7 @@ func (q *Queries) QuestionAnswerReceipts(ctx context.Context, ids []string) ([]Q
 			&i.DeliveredAt,
 			&i.Agent,
 			&i.Status,
+			&i.WaitingRun,
 		); err != nil {
 			return nil, err
 		}

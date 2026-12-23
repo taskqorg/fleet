@@ -395,9 +395,8 @@ type dispatchContext struct {
 	persistedSeen          map[string]float64      // database fallback for live liveness checks
 	caps                   map[string][]string
 	forgeLogins            map[string]*[]contract.ForgeLogin
-	sandboxRefused         map[string]bool  // hosts whose last poll carried a failed Antigravity sandbox write probe
-	sandboxQuota           map[string]bool  // hosts whose last poll says that quota keeps that probe from running
-	sandboxMeasuring       map[string]int64 // hosts whose last poll reported Antigravity sandbox write not-measured (since ms)
+	sandboxRefused         map[string]bool   // hosts whose last poll carried a failed Antigravity sandbox write probe
+	sandboxWait            map[string]string // hosts whose last poll has no result of that probe, and what it says (sandboxProbeWait)
 	readiness              map[string][]contract.HostReadinessEntry
 	reviewHarnesses        map[string][]string
 	roots                  map[string][]string
@@ -585,17 +584,11 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			}
 			k.sandboxRefused[r.ID] = true
 		}
-		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe.Unknown() && deref(o.AntigravitySandboxProbe.Detail) == contract.AntigravityQuotaStop {
-			if k.sandboxQuota == nil {
-				k.sandboxQuota = map[string]bool{}
+		if o.AntigravitySandboxProbeCurrent {
+			if k.sandboxWait == nil {
+				k.sandboxWait = map[string]string{}
 			}
-			k.sandboxQuota[r.ID] = true
-		}
-		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe.Measuring() && o.AntigravitySandboxProbe.SinceMs() > 0 {
-			if k.sandboxMeasuring == nil {
-				k.sandboxMeasuring = map[string]int64{}
-			}
-			k.sandboxMeasuring[r.ID] = o.AntigravitySandboxProbe.SinceMs()
+			k.sandboxWait[r.ID] = sandboxProbeWait(r.ID, o.AntigravitySandboxProbe)
 		}
 		if len(o.Readiness) > 0 {
 			if k.readiness == nil {
@@ -1921,15 +1914,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if harness == "antigravity" && deref(x.Access) != "read" && antigravityNeedsSandboxWrite(e.AgentConfig) &&
 				!contract.HasCapability(k.caps[id], string(contract.CapabilityAntigravitySandboxWriteV1)) {
-				if since := k.sandboxMeasuring[id]; since > 0 {
-					hhmm := time.UnixMilli(since).UTC().Format("15:04")
-					skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: measuring since "+hhmm, antigravitySandboxMeasuringCause(id))
-				} else if k.sandboxRefused[id] {
+				if k.sandboxRefused[id] {
 					skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", antigravitySandboxWriteCause(id))
-				} else if k.sandboxQuota[id] {
-					skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: not measured, Antigravity quota on "+id+" is used up", antigravitySandboxMeasuringCause(id))
 				} else {
-					skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: unknown", antigravitySandboxMeasuringCause(id))
+					skip(RefusalHostAntigravitySandboxMeasuring, firstString(k.sandboxWait[id], "sandbox write: unknown"), antigravitySandboxMeasuringCause(id))
 				}
 				continue
 			}

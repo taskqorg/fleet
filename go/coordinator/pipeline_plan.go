@@ -1020,6 +1020,11 @@ func (run *runRecord) planShape() error {
 	return nil
 }
 
+// viewerPlacementWait: a step's or run's placement wait as this reader may see it. A script's wait has no agent run.
+func viewerPlacementWait(q *Request, wait string) *string {
+	return ptr(viewerWait(q, wait, db.WorkStallsViewRow{Reason: "placement"}, db.ExecutionUnhandedStartsRow{}))
+}
+
 // placementWait projects the current placement decision from the ordered run's active step.
 // The engine keeps its running state so it continues reconciling the same plan and child.
 func (run *runRecord) placementWait() *string {
@@ -1050,7 +1055,7 @@ func (run *runRecord) planRead(q *Request) (recordRest, error) {
 	delete(out, "reviewWait")
 	if wait := run.placementWait(); wait != nil {
 		// The run is still active. Keep its lifecycle state for pipeline clients that poll it.
-		out["waitDetail"] = jsonBytes(wait)
+		out["waitDetail"] = jsonBytes(viewerPlacementWait(q, *wait))
 	}
 	plan := run.Plan
 	view := &contract.PipelinePlan{DefinitionSha256: plan.DefinitionSha256, Revision: plan.Revision, Entries: []contract.PipelinePlanEntry{}}
@@ -1060,7 +1065,7 @@ func (run *runRecord) planRead(q *Request) (recordRest, error) {
 			step := &run.Steps[i]
 			execution := &contract.PipelineExecutionView{ExecutionId: refExecutionID(&entry), State: contract.ExecutionState(step.State), Observation: contract.PipelineObservationConfirmed}
 			if run.State == "running" && step.PlacementWait != "" && !executionEnds(step.State) {
-				execution.State, execution.WaitDetail = contract.ExecutionStateWaiting, &step.PlacementWait
+				execution.State, execution.WaitDetail = contract.ExecutionStateWaiting, viewerPlacementWait(q, step.PlacementWait)
 			}
 			if step.Observation != "" {
 				execution.Observation = contract.PipelineObservation(step.Observation)
@@ -1116,9 +1121,11 @@ func (run *runRecord) planRead(q *Request) (recordRest, error) {
 
 // pipelinePublicRead assembles only the current plan contract. Internal runner
 // projections never leak an eager or fabricated steps array to callers.
-func pipelinePublicRead(ctx context.Context, a *App, id string) (recordRest, error) {
+// person is who gets the reply (viewerWait).
+func pipelinePublicRead(ctx context.Context, a *App, person *Person, id string) (recordRest, error) {
 	var out recordRest
 	err := a.store.Read(ctx, nil, func(q *Request) error {
+		q.person = person
 		run, err := getRun(q, id)
 		if err != nil {
 			return err
