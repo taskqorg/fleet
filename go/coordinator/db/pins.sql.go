@@ -11,6 +11,104 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const pinsRunning = `-- name: PinsRunning :many
+SELECT id, lab_group, state, ended, leftover, stop_reason FROM (
+ SELECT x.id, x.seq, coalesce(x.lab_group,'')::text AS lab_group, x.state::text AS state, (x.state IN ('done','stopped'))::boolean AS ended,
+  coalesce(x.stop_reason,'')::text AS stop_reason, coalesce(x.decision_reason,'')::text AS decision_reason,
+  (x.state='stopped' AND EXISTS(SELECT 1 FROM execution e WHERE e.experiment_id=x.id AND e.kind='agent_run' AND e.state='preparing' AND e.tombstoned_at IS NULL))::boolean AS leftover
+ FROM experiment x WHERE x.pipeline_id=$1::text AND x.state<>'draft' AND x.tombstoned_at IS NULL) x
+WHERE NOT ended OR leftover OR decision_reason LIKE '%not checked%' AND stop_reason NOT LIKE '%superseded by head %'
+ AND stop_reason NOT LIKE '%the pull request was merged or closed%'
+ORDER BY seq
+`
+
+type PinsRunningRow struct {
+	ID         string
+	LabGroup   string
+	State      string
+	Ended      bool
+	Leftover   bool
+	StopReason string
+}
+
+// The host qualifications (pins_qualify.go) that may need an end, with their group (pins:cli:<head sha>): the ones that
+// run, the stopped ones with a run left without a start (it was at a host, or not created yet, when its qualification
+// ended), and the ones that ended as not checked (labGateDecide) and still count for their head (pinsReleased).
+func (q *Queries) PinsRunning(ctx context.Context, pipeline string) ([]PinsRunningRow, error) {
+	rows, err := q.db.Query(ctx, pinsRunning, pipeline)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PinsRunningRow
+	for rows.Next() {
+		var i PinsRunningRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.LabGroup,
+			&i.State,
+			&i.Ended,
+			&i.Leftover,
+			&i.StopReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const pinsTrialAgents = `-- name: PinsTrialAgents :many
+SELECT id, coalesce(data->>'pipelineRunId','')::text AS run_id, state::text AS state, coalesce(problem,'')::text AS problem,
+ (started_at IS NOT NULL)::boolean AS started, coalesce((data->>'createdAt')::numeric,0)::bigint AS created_at,
+ coalesce(data->>'waitDetail','')::text AS wait_detail, coalesce(data->'error'->>'message','')::text AS error
+FROM execution WHERE experiment_id=$1::text AND kind='agent_run' AND tombstoned_at IS NULL AND NOT data ? 'hostFaultOf' ORDER BY seq
+`
+
+type PinsTrialAgentsRow struct {
+	ID         string
+	RunID      string
+	State      string
+	Problem    string
+	Started    bool
+	CreatedAt  int64
+	WaitDetail string
+	Error      string
+}
+
+// The agent run of each trial of a host qualification: whether the CLI started, and why the run waits or ended.
+func (q *Queries) PinsTrialAgents(ctx context.Context, experimentID string) ([]PinsTrialAgentsRow, error) {
+	rows, err := q.db.Query(ctx, pinsTrialAgents, experimentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PinsTrialAgentsRow
+	for rows.Next() {
+		var i PinsTrialAgentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RunID,
+			&i.State,
+			&i.Problem,
+			&i.Started,
+			&i.CreatedAt,
+			&i.WaitDetail,
+			&i.Error,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pinsWatchRuns = `-- name: PinsWatchRuns :many
 
 SELECT e.host_id::text AS host_id, e.harness::text AS harness, coalesce(e.harness_version,'')::text AS harness_version,

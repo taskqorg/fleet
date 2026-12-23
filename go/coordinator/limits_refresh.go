@@ -230,7 +230,15 @@ func hostAntigravityQuota(q *Request, req *contract.AntigravityQuotaRequest) (co
 	if req.HostId != hostOf(q) || req.Binding == "" {
 		return reply, fail(403, "Host or binding rejected")
 	}
-	row, err := q.db().AccountAntigravityQuotaDeferral(q.ctx(), db.AccountAntigravityQuotaDeferralParams{HostID: req.HostId, Binding: req.Binding})
+	groups := []string{contract.AntigravityGeminiGroup, contract.AntigravityClaudeGPTGroup}
+	if group := contract.AntigravityQuotaGroup(deref(req.Model)); group != "" {
+		groups = []string{group}
+	}
+	periods := []string{}
+	for _, group := range groups {
+		periods = append(periods, "5h-"+group)
+	}
+	row, err := q.db().AccountAntigravityQuotaDeferral(q.ctx(), db.AccountAntigravityQuotaDeferralParams{HostID: req.HostId, Binding: req.Binding, Periods: periods})
 	if err != nil {
 		return reply, err
 	}

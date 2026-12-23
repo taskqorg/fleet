@@ -80,9 +80,11 @@ jobs:
             git commit -m "chore(deploy): update managed $KIND pins"
             git push --force-with-lease="refs/heads/$BRANCH:$remote" origin "$BRANCH"
             sha=$(git rev-parse HEAD)
-            # An earlier head's failed body must not stand for this head (the coordinator asks on that marker).
+            # An earlier head's failed body must not stand for this head (the coordinator reads that marker). The count
+            # of daily runs without a runner goes on: a new head does not end that wait.
             if [ -n "$pr" ]; then
-              gh pr edit "$pr" --body "Offline qualification is running: $RUN"
+              waited=$(gh pr view "$pr" --json body --jq .body | grep -o '<!-- fleet-pins-qualification:no-runner [0-9]* [A-Za-z ]* -->' | head -1 || true)
+              gh pr edit "$pr" --body "$(printf 'Offline qualification is running: %s\n\n%s' "$RUN" "$waited")"
             else
               gh pr create --head "$BRANCH" --base main --title "$TITLE" --body "Offline qualification is running: $RUN"
               pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
@@ -147,13 +149,19 @@ jobs:
           RUN: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          # A job that no runner took has no runner and no steps. A job that ran and left no result is a failure.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.runner_id == 0 and .runner_name == "" and (.steps | length) == 0) | .name' > no-runner
+          gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json body --jq .body > previous.md
           node --input-type=module - <<'JS' > body.md
           import { readFileSync, readdirSync, existsSync } from 'node:fs';
           const targets = ['linux-amd64', 'darwin-arm64'];
           const results = Object.fromEntries((existsSync('results') ? readdirSync('results') : []).map(f => [f.replace(/\.json$/, ''), JSON.parse(readFileSync(`results/${f}`))]));
-          const failed = [];
+          const failed = [], waiting = [];
+          const idle = readFileSync('no-runner', 'utf8').split('\n').filter(n => n.startsWith(`${process.env.KIND} / qualify (`));
           for (const t of targets) {
             const r = results[t];
+            if (!r && idle.some(n => n.endsWith(`, ${t})`))) { waiting.push(t.startsWith('darwin') ? 'macOS' : 'Linux'); continue; }
             if (!r) { failed.push(`${t}: offline qualification did not finish (see the run)`); continue; }
             for (const [name, h] of Object.entries(r.harnesses)) for (const f of h.failures) failed.push(`${process.env.KIND}/${name} ${h.to} on ${t}: ${f}`);
           }
@@ -172,7 +180,10 @@ jobs:
             playwright: v => `https://github.com/microsoft/playwright/releases/tag/v${v}`,
             chromium: v => `https://chromereleases.googleblog.com/ (Chrome ${v})`,
           };
-          const lines = [failed.length ? '<!-- fleet-pins-qualification:failed -->' : '<!-- fleet-pins-qualification:offline-passed -->'];
+          // Daily runs in a row without a runner; a manual run or a rerun does not count.
+          const before = Number(readFileSync('previous.md', 'utf8').match(/<!-- fleet-pins-qualification:no-runner (\d+) /)?.[1] ?? 0);
+          const days = before + (process.env.GITHUB_EVENT_NAME === 'schedule' && process.env.GITHUB_RUN_ATTEMPT === '1' ? 1 : 0);
+          const lines = [failed.length ? '<!-- fleet-pins-qualification:failed -->' : waiting.length ? `<!-- fleet-pins-qualification:no-runner ${days} ${waiting.join(' and ')} -->` : '<!-- fleet-pins-qualification:offline-passed -->'];
           lines.push(`Update the release-managed ${process.env.KIND} components from vendor release metadata ([host update procedure](https://github.com/${process.env.GITHUB_REPOSITORY}/blob/main/docs/designs/fleet-host-updates.md)). Every host verifies each payload before switching; a host that cannot run one keeps its current release.`, '');
           lines.push('| Component | From | To | Changes |', '|---|---|---|---|');
           for (const [name, h] of Object.entries(any)) if (h.from !== h.to) lines.push(`| ${process.env.KIND}/${name} | ${h.from ?? 'not pinned'} | ${h.to} | ${changelog[name](h.to)} |`);
@@ -182,6 +193,8 @@ jobs:
             lines.push('<!-- fleet-pins-qualification-summary -->');
             for (const f of failed) lines.push(`- ${f}`);
             lines.push('<!-- /fleet-pins-qualification-summary -->', '');
+          } else if (waiting.length) {
+            lines.push(`**Offline qualification is not checked: no ${waiting.join(' and ')} runner.** GitHub gave the job no machine. The next daily run checks this proposal again.`, '');
           } else {
             lines.push('**Offline qualification passed** against the current pins on linux-amd64 and darwin-arm64. Next: qualification on the hosts with real accounts (step 4); the coordinator merges the proposal when that passes.', '');
           }
@@ -192,6 +205,9 @@ jobs:
           if grep -q 'fleet-pins-qualification:offline-passed' body.md; then
             gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context=qualify-offline -f target_url="$RUN" -f description='Qualified against the current pins'
             gh workflow run ci.yml -R "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          elif grep -q 'fleet-pins-qualification:no-runner' body.md; then
+            # pending: the next daily run qualifies this head again (job propose).
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending -f context=qualify-offline -f target_url="$RUN" -f description="$(sed -n 's/^\*\*Offline qualification is \(not checked: [^.]*\)\..*/\1/p' body.md)"
           else
             gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=failure -f context=qualify-offline -f target_url="$RUN" -f description="$(sed -n 's/^- //p' body.md | head -1 | cut -c1-130)"
           fi
