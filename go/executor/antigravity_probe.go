@@ -204,27 +204,53 @@ func (c *antigravityWriteCache) rememberQuotaLocked(account string, reset int64)
 	c.quotaUntil[account] = max(c.quotaUntil[account], reset)
 }
 
-func putAntigravityQuota(journal execer, binding string, reset int64) error {
-	_, err := journal.Exec(`INSERT INTO antigravity_quota(binding,resets_at) VALUES(?,?)
- ON CONFLICT(binding) DO UPDATE SET resets_at=max(antigravity_quota.resets_at,excluded.resets_at)`, binding, reset)
-	return err
+// antigravityQuotaKey: a binding's row in antigravity_quota for one model group. The groups have separate quota, so a
+// stop of one never holds work of the other.
+func antigravityQuotaKey(binding, group string) string { return binding + " " + group }
+
+// antigravityQuotaStops: the stop a model waits for among the stops per group: its own group's. A model whose group is
+// not known waits for every stop when it is about to be used (admission), and only while both groups are stopped before
+// the CLI has named it (blocked).
+type antigravityQuotaStops map[string]int64
+
+func (s antigravityQuotaStops) admission(model string) int64 {
+	if group := contract.AntigravityQuotaGroup(model); group != "" {
+		return s[group]
+	}
+	return max(s[contract.AntigravityGeminiGroup], s[contract.AntigravityClaudeGPTGroup])
+}
+
+func (s antigravityQuotaStops) blocked() int64 {
+	return min(s[contract.AntigravityGeminiGroup], s[contract.AntigravityClaudeGPTGroup])
+}
+
+func putAntigravityQuota(journal execer, binding string, stops antigravityQuotaStops) error {
+	for group, reset := range stops {
+		if _, err := journal.Exec(`INSERT INTO antigravity_quota(binding,resets_at) VALUES(?,?)
+ ON CONFLICT(binding) DO UPDATE SET resets_at=max(antigravity_quota.resets_at,excluded.resets_at)`, antigravityQuotaKey(binding, group), reset); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // localAntigravityQuota reads on db: the writer for admission, the poll's reader (bounded by ctx) for the probe.
-func (e *executor) localAntigravityQuota(ctx context.Context, db *sql.DB, binding string) (int64, error) {
+func (e *executor) localAntigravityQuota(ctx context.Context, db *sql.DB, binding string) (antigravityQuotaStops, error) {
 	if db == nil {
-		return 0, errAntigravityQuotaUnknown
+		return nil, errAntigravityQuotaUnknown
 	}
-	var reset int64
-	err := db.QueryRowContext(ctx, `SELECT coalesce((SELECT resets_at FROM antigravity_quota WHERE binding=?), 0)`, binding).Scan(&reset)
-	return reset, err
+	var gemini, other int64
+	err := db.QueryRowContext(ctx, `SELECT coalesce((SELECT resets_at FROM antigravity_quota WHERE binding=?), 0),
+ coalesce((SELECT resets_at FROM antigravity_quota WHERE binding=?), 0)`,
+		antigravityQuotaKey(binding, contract.AntigravityGeminiGroup), antigravityQuotaKey(binding, contract.AntigravityClaudeGPTGroup)).Scan(&gemini, &other)
+	return antigravityQuotaStops{contract.AntigravityGeminiGroup: gemini, contract.AntigravityClaudeGPTGroup: other}, err
 }
 
-// Each probe asks the coordinator for the current stop on this registered
-// binding. A host never receives quota state for an unbound account.
-func (e *executor) coordinatorAntigravityQuota(ctx context.Context, binding string) error {
+// Each probe asks the coordinator for the current stop of its model on this
+// registered binding. A host never receives quota state for an unbound account.
+func (e *executor) coordinatorAntigravityQuota(ctx context.Context, binding, model string) error {
 	route := contract.RouteAccountsAntigravityQuota.Path
-	response := sendWithClient(ctx, outboxClient, e.url, e.token, route, route, contract.AntigravityQuotaRequest{HostId: e.host, Binding: binding})
+	response := sendWithClient(ctx, outboxClient, e.url, e.token, route, route, contract.AntigravityQuotaRequest{HostId: e.host, Binding: binding, Model: &model})
 	var reply contract.AntigravityQuotaReply
 	if response.kind != answerOK || !has(decM(string(response.value)), "resetsAt") || json.Unmarshal(response.value, &reply) != nil {
 		return errAntigravityQuotaUnknown
@@ -235,28 +261,22 @@ func (e *executor) coordinatorAntigravityQuota(ctx context.Context, binding stri
 	return nil
 }
 
-func (e *executor) antigravitySandboxPrompt(ctx context.Context, binding string, write func() error) error {
-	if err := e.coordinatorAntigravityQuota(ctx, binding); err != nil {
+// antigravitySandboxPrompt sends the probe's prompt when model, the one the CLI chose for it, has quota left.
+func (e *executor) antigravitySandboxPrompt(ctx context.Context, binding, model string, write func() error) error {
+	if err := e.coordinatorAntigravityQuota(ctx, binding, model); err != nil {
 		return err
 	}
 	// Serialize the actual write with the worker's durable quota observation.
 	e.antigravityQuotaMu.Lock()
 	defer e.antigravityQuotaMu.Unlock()
-	if err := e.localAntigravityQuotaAdmission(binding); err != nil {
-		return err
-	}
-	return write()
-}
-
-func (e *executor) localAntigravityQuotaAdmission(binding string) error {
-	reset, err := e.localAntigravityQuota(context.Background(), e.db, binding)
+	stops, err := e.localAntigravityQuota(context.Background(), e.db, binding)
 	if err != nil {
 		return errAntigravityQuotaUnknown
 	}
-	if reset > nowMs() {
+	if reset := stops.admission(model); reset > nowMs() {
 		return antigravityQuotaError{&reset}
 	}
-	return nil
+	return write()
 }
 
 func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, probe func() error) *contract.AntigravitySandboxProbe {
@@ -392,20 +412,17 @@ func (e *executor) antigravitySandboxProbe(versions []contract.HarnessVersion) *
 		return nil // no reader: the field is omitted, never a wait on the writer
 	}
 	qctx, cancel := context.WithTimeout(e.baseCtx(), journalReadTimeout)
-	reset, err := e.localAntigravityQuota(qctx, e.pollDB(), key.account)
+	stops, err := e.localAntigravityQuota(qctx, e.pollDB(), key.account)
 	cancel()
 	if err != nil {
 		return nil // a failed or timed-out read omits the field, never an "unknown" probe object
 	}
-	if reset > nowMs() {
+	if reset := stops.blocked(); reset > nowMs() {
 		e.antigravityWrite.mu.Lock()
 		e.antigravityWrite.rememberQuotaLocked(key.account, reset)
 		e.antigravityWrite.mu.Unlock()
 	}
 	return e.antigravityWrite.observe(key, time.Now(), func() error {
-		if err := e.coordinatorAntigravityQuota(e.baseCtx(), key.account); err != nil {
-			return err
-		}
 		registry, err := readRegistry()
 		if err != nil {
 			return errAntigravityQuotaUnknown
@@ -417,12 +434,12 @@ func (e *executor) antigravitySandboxProbe(versions []contract.HarnessVersion) *
 		binding.Executable = key.executable
 		return withAntigravityProbeQuota(func() (M, error) {
 			return antigravityReadLimits(binding)
-		}, func() error {
-			if err := e.localAntigravityQuotaAdmission(key.account); err != nil {
-				return err
-			}
-			return runAntigravitySandboxProbe(e.baseCtx(), e.sessions, key, func(ctx context.Context, write func() error) error {
-				return e.antigravitySandboxPrompt(ctx, key.account, write)
+		}, func(quota func(model string) error) error {
+			return runAntigravitySandboxProbe(e.baseCtx(), e.sessions, key, func(ctx context.Context, model string, write func() error) error {
+				if err := quota(model); err != nil {
+					return err
+				}
+				return e.antigravitySandboxPrompt(ctx, key.account, model, write)
 			})
 		})
 	})
@@ -430,7 +447,9 @@ func (e *executor) antigravitySandboxProbe(versions []contract.HarnessVersion) *
 
 const errAntigravityQuotaUnknown = antigravityProbeUnavailable("Antigravity quota is unknown before the sandbox probe")
 
-func withAntigravityProbeQuota(read func() (M, error), probe func() error) error {
+// withAntigravityProbeQuota runs probe unless the login's usage shows every model group used up. The probe takes the
+// CLI's default model, which only its session names: it calls quota with that model before its prompt.
+func withAntigravityProbeQuota(read func() (M, error), probe func(quota func(model string) error) error) error {
 	reading, err := read()
 	if err != nil {
 		return errAntigravityQuotaUnknown
@@ -439,47 +458,61 @@ func withAntigravityProbeQuota(read func() (M, error), probe func() error) error
 	if len(windows) == 0 {
 		return errAntigravityQuotaUnknown
 	}
-	now := nowMs()
-	var reset int64
-	var resetUnknown bool
-	for _, w := range windows {
-		if (w.Pct == nil || *w.Pct < 100) && str0(w.Status) != "rejected" {
-			continue
+	// quota: why model cannot take a turn now; a model whose group is not known counts every window.
+	quota := func(model string) error {
+		now, group := nowMs(), contract.AntigravityQuotaGroup(model)
+		var reset int64
+		var resetUnknown bool
+		for _, w := range windows {
+			if (w.Pct == nil || *w.Pct < 100) && str0(w.Status) != "rejected" || group != "" && w.Model != nil && *w.Model != group {
+				continue
+			}
+			if w.ResetsAt == nil {
+				resetUnknown = true
+				continue
+			}
+			reset = max(reset, *w.ResetsAt)
 		}
-		if w.ResetsAt == nil {
-			resetUnknown = true
-			continue
+		if reset > now {
+			return antigravityQuotaError{&reset}
 		}
-		reset = max(reset, *w.ResetsAt)
+		if resetUnknown {
+			return antigravityQuotaError{}
+		}
+		return nil
 	}
-	if reset > now {
-		return antigravityQuotaError{&reset}
+	// The login's groups, each by a model of it: with one open, the session decides.
+	gemini, other := quota("gemini-"), quota("claude-")
+	if gemini != nil && other != nil {
+		first, second := gemini.(antigravityQuotaError), other.(antigravityQuotaError)
+		if first.reset != nil && second.reset != nil && *second.reset < *first.reset {
+			return second
+		}
+		return first
 	}
-	if resetUnknown {
-		return antigravityQuotaError{}
-	}
-	return probe()
+	return probe(quota)
 }
 
-func antigravityRunQuota(command contract.Command, data json.RawMessage) (string, int64) {
+// antigravityRunQuota: the binding of a run whose provider refused it for quota, and the stop of each model group named.
+func antigravityRunQuota(command contract.Command, data json.RawMessage) (string, antigravityQuotaStops) {
 	var reading contract.LimitReading
 	if json.Unmarshal(data, &reading) != nil || reading.Harness != "antigravity" {
-		return "", 0
+		return "", nil
 	}
-	var reset int64
+	stops := antigravityQuotaStops{}
 	for _, window := range reading.Readings {
-		if str0(window.Status) == "rejected" && window.ResetsAt != nil {
-			reset = max(reset, *window.ResetsAt)
+		if str0(window.Status) == "rejected" && window.ResetsAt != nil && window.Model != nil && *window.ResetsAt > nowMs() {
+			stops[*window.Model] = max(stops[*window.Model], *window.ResetsAt)
 		}
 	}
-	if reset <= nowMs() {
-		return "", 0
+	if len(stops) == 0 {
+		return "", nil
 	}
 	start, err := payloadOf[contract.StartPayload](command)
 	if err != nil {
-		return "", 0
+		return "", nil
 	}
-	return str0(start.Account), reset
+	return str0(start.Account), stops
 }
 
 func localAntigravityProbeKey(versions []contract.HarnessVersion) antigravityProbeKey {
@@ -540,7 +573,7 @@ func addAntigravityGitWorkspace(cmd *exec.Cmd, work string) error {
 	return nil
 }
 
-func runAntigravitySandboxProbe(ctx context.Context, sessions string, key antigravityProbeKey, sendPrompt func(context.Context, func() error) error) error {
+func runAntigravitySandboxProbe(ctx context.Context, sessions string, key antigravityProbeKey, sendPrompt func(ctx context.Context, model string, write func() error) error) error {
 	if err := os.MkdirAll(sessions, 0700); err != nil {
 		return antigravityProbeUnavailable("could not prepare the session root for the probe")
 	}
@@ -594,7 +627,9 @@ func runAntigravitySandboxProbe(ctx context.Context, sessions string, key antigr
 	}
 	protocol := newACPSession(work, "", profile, nil)
 	protocol.useDefaultModel = true
-	if err := antigravityProbeTurn(ctx, cmd, protocol, sendPrompt); err != nil {
+	if err := antigravityProbeTurn(ctx, cmd, protocol, func(ctx context.Context, write func() error) error {
+		return sendPrompt(ctx, protocol.defaultModel, write)
+	}); err != nil {
 		return err
 	}
 	history, err := antigravityProbeGit(work, "rev-list", "--first-parent", "--max-count=2", "refs/heads/"+antigravityProbeBranch)
