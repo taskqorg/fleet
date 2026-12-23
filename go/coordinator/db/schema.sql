@@ -1263,7 +1263,10 @@ CREATE TABLE problem (
   "snoozed_until" timestamp with time zone,
   "watch_noisy_at" timestamp with time zone,
   "seen_read_at" timestamp with time zone,
-  "note_at" timestamp with time zone
+  "note_at" timestamp with time zone,
+  "held_by" text,
+  "held_at" timestamp with time zone,
+  "held_need" text
 );
 CREATE TABLE problem_dismissal (
   "execution_id" text NOT NULL,
@@ -2335,9 +2338,11 @@ CREATE FUNCTION migration_save_finish() RETURNS void LANGUAGE sql AS $$ SELECT N
 CREATE FUNCTION migration_save_key(source oid) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION migration_save_table(source regclass) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION migration_saved_row_prune() RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION problem_waiting_since(p problem) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_holds_work_at_creation(kind text, data jsonb, asked_by text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_subject_live(qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION question_waiting_since(q question) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION resource_enqueue_source(eid text, old_project text, new_project text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION resource_execution_facts(r execution) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION resource_metadata_class(p_kind text, p_id text, p_provider jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;

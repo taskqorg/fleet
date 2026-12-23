@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -19,9 +20,10 @@ import (
 // proof that Fleet authorized a published head whose receipt was lost (AuditDraftHeadAuthorized). Risk: a run on a dead
 // host is never reclaimed or is started twice, a working run is stopped as silent, a task starts before its predecessor
 // has a result, or a rebase is refused to its owner or allowed over a head that is not the task's.
-// The 30-minute rule for a Problem with nobody able to act (ProblemsOwnerDue) asks the owner about a task that somebody
-// has taken over outside Fleet, or never asks again when the takeover ends. Fleet starts an agent for that task by itself,
-// loses or doubles the start it held back, or a forgotten takeover stops the task in silence.
+// The 30-minute rule for a Problem with nobody able to act (ProblemsOwnerDue) asks the owner about something that
+// he need not decide, hides a Problem from the coordinator's list, or lists a task that somebody has taken over outside Fleet;
+// or nobody reads that list and nobody says so. Fleet starts an agent for a taken-over task by itself, loses or doubles the
+// start it held back, or a forgotten takeover stops the task in silence.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
@@ -216,27 +218,73 @@ func TestSQLRules(t *testing.T) {
 			var open int
 			var state, gotPhase, gotRung string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,phase,coalesce(data->>'ownerDeadlineRung',''),(SELECT count(*) FROM question q
-				WHERE q.state='open' AND q.data->>'problemId'=p.id AND q.text LIKE '%had nobody able to act%') FROM problem p WHERE id=$1`, w.problem).
+				WHERE q.state='open' AND q.data->>'problemId'=p.id AND q.data->>'ownerDeadline'='true') FROM problem p WHERE id=$1`, w.problem).
 				Scan(&state, &gotPhase, &gotRung, &open); err != nil || state != "open" || open != cards || gotPhase != phase || gotRung != rung {
 				t.Errorf("%s: Problem %s %s, rung %q, %d cards, %v; want open %s, %q, %d", name, state, gotPhase, gotRung, open, err, phase, rung, cards)
 			}
 		}
 
+		// waits: the Problems on the coordinator's list that this test added, read as the person.
+		waits := func(name string, body doc) map[string]contract.ProblemWaiting {
+			t.Helper()
+			body["waiting"], body["limit"] = true, 200
+			code, reply := e.callJSON(t, "POST", "/api/ops/problems_list", body, e.ownerHeaders())
+			var list contract.ProblemsListReply
+			if err := json.Unmarshal(jsonBytes(reply), &list); code != 200 || err != nil || list.HasMore {
+				t.Fatal(name, code, reply, err)
+			}
+			out := map[string]contract.ProblemWaiting{}
+			for _, row := range list.Problems {
+				out[row.Id] = *row.Waiting
+			}
+			return out
+		}
+		critical := func(w work, rule string) {
+			lifecycleSQL(t, e, "UPDATE problem SET severity='critical',rule=$2 WHERE id=$1", w.problem, rule)
+		}
+		// "Nobody is watching": one question while unread Problems wait.
+		warned := func(name string, want int) string {
+			t.Helper()
+			for range 2 {
+				if err := e.app.store.Write(e.ctx, nil, []string{"problems:watch"}, warnUnwatchedProblems); err != nil {
+					t.Fatal(name, err)
+				}
+			}
+			var id string
+			var n int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*),coalesce(max(id),'') FROM question WHERE cause=$1 AND state='open' AND class='owner_action' AND NOT holds_work AND addressed_to=$2",
+				unwatchedCause, testOwnerEmail).Scan(&n, &id); err != nil || n != want {
+				t.Errorf("%s: %d questions that nobody watches, %v, want %d", name, n, err, want)
+			}
+			return id
+		}
+
 		taken := add("task-recovery", "", deliveryRecoveryCause)
 		takeOver(taken)
-		late := add("task-recovery", "", "missing_result") // its card is open when the takeover starts
 		others := map[string]work{
 			"nobody took the task over": add("task-recovery", "", "missing_result"),
 			"run budget":                add("task-recovery", "", recoveryContinuationBlocked),
 			"not a task Problem":        add("direct", "problem:invented", ""),
+			"critical, not for him":     add("rules", "problem:invented:critical", ""),
 		}
+		critical(others["critical, not for him"], flowIdleRule)
 		for name, w := range others {
 			if name != "nobody took the task over" {
 				takeOver(w)
 			}
 		}
+		// A disk that is full is for the owner, also when a paused bot holds the Problem.
+		const cause = "problem:host:invented:disk-capacity"
+		late, held := add("rules", cause, ""), add("rules", "problem:host:held:disk-capacity", "")
+		critical(late, diskCapacityRule)
+		critical(held, diskCapacityRule)
+		paused := add("direct", "problem:invented:paused", "")
+		lifecycleSQL(t, e, `INSERT INTO bot(id,project_id,director,revision,paused,paused_at) VALUES ('paused-bot',$1,$2,1,true,now()-interval '1 hour')`, project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+			VALUES ('paused-bot',1,'Invented','','pm','','','','',false,'{}')`)
+		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot' WHERE id=ANY($1)", []string{held.problem, paused.problem})
 		pass()
-		// The owner reads the card in Telegram: a takeover ends that message, and only then a later card is announced again.
+		// The owner reads a card in Telegram: the end of a card ends that message.
 		card := func(name string, announced bool) string {
 			t.Helper()
 			var id string
@@ -278,9 +326,152 @@ func TestSQLRules(t *testing.T) {
 		}
 		first := card("first card", true)
 		expect("taken over", taken, 0, "new", "takeover")
-		expect("before the takeover", late, 1, "escalated", "owner")
+		expect("full disk", late, 1, "escalated", "owner")
+		expect("full disk, paused bot", held, 1, "escalated", "owner")
+		expect("paused bot", paused, 0, "new", "")
 		for name, w := range others {
-			expect(name, w, 1, "escalated", "owner")
+			expect(name, w, 0, "new", "coordinator")
+		}
+		var words string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM question WHERE id=$1", first).Scan(&words); err != nil || !strings.Contains(words, "Decide what may be deleted there") {
+			t.Errorf("full disk: the card does not say what to decide: %q, %v", words, err)
+		}
+
+		// Nobody has read the list, so the owner hears it once. A read ends the message; a later Problem brings it back, and
+		// his answer counts as a read. A run's read does not.
+		run := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail), agent: "execution:" + taken.run}
+		if _, err := e.app.runOp(run, "problems_list", jsonBytes(doc{"waiting": true, "limit": 200}), nil); err != nil {
+			t.Fatal(err)
+		}
+		question := warned("nobody watches", 1)
+		if list := waits("list", doc{}); list[taken.problem].Reason != "" || list[late.problem].Reason != "" || list[held.problem].Reason != "" ||
+			!strings.Contains(list[paused.problem].Reason, "paused") || !slices.Contains(list[paused.problem].Actions, "bot_pause paused=false") {
+			t.Errorf("waiting list %v", list)
+		} else {
+			for name, w := range others {
+				if row := list[w.problem]; row.Reason != "No bot owns it." || !slices.Contains(row.Actions, "problem_escalate") {
+					t.Errorf("%s: waiting %v", name, row)
+				}
+			}
+		}
+		warned("the list was read", 0)
+		later := add("direct", "problem:invented:later", "")
+		warned("came before the read, seen after it", 0)
+		lifecycleSQL(t, e, "UPDATE person_visit SET visited_at=now()-interval '35 minutes' WHERE page LIKE 'problems-waiting%'")
+		lifecycleSQL(t, e, "UPDATE problem SET phase_at=now()-interval '32 minutes' WHERE id=$1", later.problem)
+		if again := warned("a new Problem", 1); again == question {
+			t.Error("the old question came back")
+		} else if code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": again, "answer": "The pause is intended"}, e.ownerHeaders()); code != 200 {
+			t.Errorf("answer: %d %v", code, reply)
+		}
+		warned("answered", 0)
+		lifecycleSQL(t, e, "DELETE FROM question WHERE cause=$1", unwatchedCause)
+		warned("without the answer", 1)
+		waits("one project", doc{"projectId": project})
+		warned("one project read", 0)
+		// Turning stuck is nothing new, and a list of closed Problems is no read.
+		lifecycleSQL(t, e, "UPDATE person_visit SET visited_at=now()-interval '35 minutes' WHERE page LIKE 'problems-waiting%'")
+		lifecycleSQL(t, e, "UPDATE problem SET opened_at=now()-interval '3 days' WHERE state='open'")
+		lifecycleSQL(t, e, "UPDATE problem SET phase='stuck',phase_at=now()-interval '32 minutes' WHERE id=$1", paused.problem)
+		lifecycleSQL(t, e, "UPDATE problem SET phase_at=now()-interval '50 minutes' WHERE id=$1", later.problem)
+		warned("stuck", 0)
+		lifecycleSQL(t, e, "UPDATE problem SET phase='new',phase_at=now()-interval '32 minutes' WHERE id=$1", paused.problem)
+		waits("closed", doc{"state": "closed"})
+		warned("closed read", 1)
+		waits("last page only", doc{"before": later.problem})
+		warned("last page only", 1)
+		waits("read again", doc{})
+		warned("read again", 0)
+
+		// Asking the owner needs the name of what only he can give.
+		escalate := doc{"id": later.problem, "kind": "product", "text": "Which of the two pages do you want?"}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_escalate", escalate, e.ownerHeaders()); code != 400 {
+			t.Errorf("escalation without a need: %d %v", code, reply)
+		}
+		escalate["need"] = "design"
+		var refused *HTTPError
+		if _, err := e.app.runOp(run, "problem_escalate", jsonBytes(escalate), nil); !errors.As(err, &refused) || refused.Code != 403 {
+			t.Errorf("a run asks about a Problem that its bot does not own: %v", err)
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_escalate", escalate, e.ownerHeaders()); code != 200 || reply["questionId"] == "" {
+			t.Errorf("escalation: %d %v", code, reply)
+		}
+		// One holder: what a person took or the bot handed up stays off the bot after it resumes, until it is given back. A
+		// question to the paused bot is on the same list.
+		handed := add("direct", "problem:invented:handed", "")
+		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot',wake_reason='changed' WHERE id=ANY($1)", []string{paused.problem, handed.problem})
+		lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,asked_by,state,addressed_to) VALUES ('to-bot','operator_decision',$1,'Invented','fleet','open','bot:paused-bot')", project)
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"waiting": true}, e.ownerHeaders()); code != 200 || !strings.Contains(string(jsonBytes(reply["questions"])), "to-bot") {
+			t.Errorf("question to a paused bot: %d %v", code, reply["questions"])
+		}
+		// A review replan is on the list when its reducer waits for somebody. What the bot hands up is there whatever its kind.
+		replan := func(state doc) work {
+			w := add("review-convergence", "review-nonconvergent:"+newID(), "")
+			lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot',data=data || $2 WHERE id=$1", w.problem, jsonBytes(state))
+			return w
+		}
+		cluster, working, adopt := add("stuck-cluster", "problem:stuck-cluster:invented", ""), replan(doc{}), replan(doc{"adoptState": "available"})
+		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot' WHERE id=$1", cluster.problem)
+		list := waits("replans", doc{})
+		for name, w := range map[string]work{"restart": replan(doc{"restartState": "available"}), "adopt": adopt, "question ended": replan(doc{"escalated": true})} {
+			if waits(name, doc{})[w.problem].Reason == "" {
+				t.Errorf("replan, %s: not on the list", name)
+			}
+		}
+		if list[working.problem].Reason != "" || list[cluster.problem].Reason != "" {
+			t.Errorf("a working replan or a summary is on the list: %v", list)
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": paused.problem, "note": "Looking"}, e.ownerHeaders()); code != 200 {
+			t.Errorf("take: %d %v", code, reply)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET bot_id='paused-bot' WHERE id=$1", handed.run)
+		lifecycleSQL(t, e, "UPDATE bot SET paused=false WHERE id='paused-bot'")
+		asBot := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail), agent: "execution:" + handed.run}
+		if _, err := e.app.runOp(asBot, "problem_escalate", jsonBytes(doc{"id": handed.problem, "kind": "coordinator", "text": "Restart the invented service"}), nil); err != nil {
+			t.Errorf("hand up: %v", err)
+		}
+		for _, w := range []work{cluster, working} {
+			if _, err := e.app.runOp(asBot, "problem_escalate", jsonBytes(doc{"id": w.problem, "kind": "coordinator", "text": "Invented"}), nil); err != nil {
+				t.Errorf("hand up: %v", err)
+			}
+		}
+		if _, err := e.app.runOp(run, "problem_update", jsonBytes(doc{"id": handed.problem, "giveBack": true}), nil); !errors.As(err, &refused) || refused.Code != 403 {
+			t.Errorf("a run gives a held Problem back: %v", err)
+		}
+		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(doc{"id": handed.problem, "note": "Mine"}), nil); !errors.As(err, &refused) || refused.Code != 409 {
+			t.Errorf("the bot works on a Problem that it handed up: %v", err)
+		}
+		woken := func(name string, want bool) {
+			t.Helper()
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				got, err := q.db().ProblemsWakePending(q.ctx(), db.ProblemsWakePendingParams{Bot: "paused-bot", BatchAt: tstz(time.Now())})
+				if err == nil && got != want {
+					t.Errorf("%s: bot woken %v, want %v", name, got, want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(name, err)
+			}
+		}
+		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=CASE WHEN held_at IS NULL THEN NULL ELSE 'changed' END WHERE owner_bot_id='paused-bot'")
+		woken("held", false)
+		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='changed' WHERE id=$1", adopt.problem)
+		woken("adopt", true)
+		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=NULL WHERE id=$1", adopt.problem)
+		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
+		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || list[working.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+testOwnerEmail) ||
+			!strings.HasPrefix(list[handed.problem].Reason, "Handed up by Invented at ") || !strings.HasSuffix(list[handed.problem].Reason, ": Restart the invented service") {
+			t.Errorf("held Problems: %v", list)
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": handed.problem, "giveBack": true}, e.ownerHeaders()); code != 200 {
+			t.Errorf("give back: %d %v", code, reply)
+		}
+		woken("given back", true)
+		if _, waiting := waits("given back", doc{})[handed.problem]; waiting {
+			t.Error("a Problem that is back with its bot still waits for the coordinator")
+		}
+		if _, waiting := waits("escalated", doc{})[later.problem]; waiting {
+			t.Error("a Problem with an open question still waits for the coordinator")
 		}
 		// The next look at the task rewrites the Problem; that does not make it due before the next limit.
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -298,30 +489,49 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("a covered Problem is due again before the next limit: %d, %v", due, err)
 		}
 
-		takeOver(late)
-		const product = "takeover-product-question"
-		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,state) VALUES ($1,'agent_question',$2,$3,'Which colour?','invented','open')`, product, project, late.task)
-		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return withdrawTakenOverDeadlineCards(q, late.task) }); err != nil {
+		// The release ends an open card of the old kind: its Problem stays on the list, and a question asked later is
+		// announced. A card that still has a reason stays.
+		old := others["nobody took the task over"]
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,cause,text,asked_by,state,data) SELECT 'old-card','operator_decision',$2,cause,'Invented','fleet','open',
+			jsonb_build_object('problemId',id,'escalation','only-you','ownerDeadline',true) FROM problem WHERE id=$1`, old.problem, project)
+		lifecycleSQL(t, e, "UPDATE problem SET phase='escalated',question_id='old-card' WHERE id=$1", old.problem)
+		lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,text,state,telegram_message_id,sent_at) VALUES ('qp:old-card',77,'text','Invented','sent',800,now())`)
+		pausedCard := others["critical, not for him"] // a refresh rewrote this card and it has no mark
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,cause,text,asked_by,state,data) SELECT 'critical-card','operator_decision',$2,cause,'Critical problem P-' || seq || ' needs your attention. Check',
+			'fleet','open',jsonb_build_object('problemId',id,'escalation','only-you') FROM problem WHERE id=$1`, pausedCard.problem, project)
+		lifecycleSQL(t, e, "UPDATE problem SET phase='escalated',question_id='critical-card' WHERE id=$1", pausedCard.problem)
+		migration, err := os.ReadFile("migrations/20261223T0640Z_owner_deadline_cards_end.sql")
+		if err != nil {
 			t.Fatal(err)
 		}
-		expect("card open at the takeover", late, 0, "working", "takeover")
-		ended("card open at the takeover", first)
+		_, endCards, _ := strings.Cut(string(migration), "SELECT migration_save_changes('problem');")
+		for _, statement := range strings.SplitAfter(endCards, ";\n") {
+			if strings.TrimSpace(statement) != "" {
+				lifecycleSQL(t, e, statement)
+			}
+		}
+		expect("old card ended", old, 0, "working", "coordinator")
+		ended("old card ended", "old-card")
+		expect("card that stays", late, 1, "escalated", "owner")
+		if list := waits("old card", doc{}); list[old.problem].Reason == "" || list[pausedCard.problem].Reason == "" {
+			t.Errorf("the Problem of an ended card left the list: %v", list)
+		}
 		// A question that a conversation with a Telegram room asks about the same Problem is announced there as well.
 		lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,thread_id,kind,title,chat_title) VALUES ('taken-room',78,0,'group','Invented','Invented')`)
-		lifecycleSQL(t, e, `INSERT INTO telegram_work(id,room_id,session_id,title,created_by) VALUES ('taken-work','taken-room',$1,'Invented',$2)`, late.session, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO telegram_work(id,room_id,session_id,title,created_by) VALUES ('taken-work','taken-room',$1,'Invented',$2)`, old.session, testOwnerEmail)
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			p, err := q.db().ProblemGet(q.ctx(), late.problem)
+			p, err := q.db().ProblemGet(q.ctx(), old.problem)
 			if err != nil {
 				return err
 			}
 			asked, err := createProblemDecision(q, p, questionAsk{Kind: "operator_decision", Text: "Invented?", AskedBy: ptr("invented"),
-				ProjectID: project, SessionID: &late.session, Data: jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "only-you"}), DirectToOwner: true}, testOwnerEmail)
+				ProjectID: project, SessionID: &old.session, Data: jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "only-you"}), DirectToOwner: true}, testOwnerEmail)
 			if err != nil {
 				return err
 			}
 			rows, err := q.db().TelegramQuestionsToPush(q.ctx())
 			if err == nil && !slices.ContainsFunc(rows, func(row db.TelegramQuestionsToPushRow) bool { return row.ID == asked.QuestionId }) {
-				t.Error("a room question after the takeover is not announced")
+				t.Error("a room question after the old card ended is not announced")
 			}
 			if err != nil {
 				return err
@@ -333,58 +543,22 @@ func TestSQLRules(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		var state string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", product).Scan(&state); err != nil || state != "open" {
-			t.Errorf("product question %q, %v, want open", state, err)
-		}
-
-		// The takeover ends, or another run becomes the latest: the rule asks again after one limit.
-		lifecycleSQL(t, e, "UPDATE external_handoff SET active=false,generation=2 WHERE task_id=$1", late.task)
+		// Another run becomes the latest: the takeover does not cover the Problem any more, so it waits on the list.
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,started_at,ended_at)
 			VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now(),now())`, newID(), project, taken.task, taken.session, testOwnerEmail)
-		limitPassed(late)
 		limitPassed(taken)
 		pass()
-		expect("takeover ended", late, 1, "escalated", "owner")
-		second := card("takeover ended", true)
-		// Another takeover ends the second card, and its return is one more message. A card withdrawn for any other
-		// reason still counts as announced.
-		for _, again := range []struct {
-			name, kind string
-			announced  bool
-		}{{"second takeover ended", takeoverWithdrawal, true}, {"another withdrawal", "", false}} {
-			if again.kind != "" {
-				lifecycleSQL(t, e, "UPDATE external_handoff SET active=true,generation=1,observed_at=now() WHERE task_id=$1", late.task)
-			}
-			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				if again.kind == "" {
-					return withdrawLifecycleDecision(q, second, ptr(project), "Invented")
-				}
-				return withdrawTakenOverDeadlineCards(q, late.task)
-			}); err != nil {
-				t.Fatal(again.name, err)
-			}
-			ended(again.name, second)
-			pass()
-			if again.kind != "" {
-				expect(again.name+", before the limit", late, 0, "working", "takeover")
-			}
-			lifecycleSQL(t, e, "UPDATE external_handoff SET active=false,generation=2 WHERE task_id=$1", late.task)
-			lifecycleSQL(t, e, "UPDATE problem SET phase='working',question_id=NULL WHERE id=$1", late.problem)
-			limitPassed(late)
-			pass()
-			expect(again.name, late, 1, "escalated", "owner")
-			second = card(again.name, again.announced)
-		}
-		expect("a newer run", taken, 1, "escalated", "owner")
+		expect("a newer run", taken, 0, "new", "coordinator")
 
-		// A question that an agent asks takes the place of Fleet's card, with or without the owner's actions on it, and stays
-		// the agent's through close, reopening and the hand-off. A card that an older version left behind ends in the audit.
-		cause := taskRecoveryCause(late.task, "missing_result")
+		// A question that an agent asks takes the place of Fleet's card. A card that an older version left behind ends in the
+		// audit. The agent's question about a task stays its own through close, reopening and the hand-off.
+		second, about, unowned := first, late, Problem{Cause: taskRecoveryCause(old.task, "missing_result"), ProjectID: project, Text: "Again", Data: doc{"taskId": old.task, "executionId": old.run}}
+		full := Problem{Cause: cause, ProjectID: project, Text: "Again", Rule: diskCapacityRule, Severity: contract.ProblemSeverityCritical}
+		source, raised := "rules", full
 		write := func(name string, change func(q *Request, p db.Problem) error) {
 			t.Helper()
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-				p, err := q.db().ProblemGet(q.ctx(), late.problem)
+				p, err := q.db().ProblemGet(q.ctx(), about.problem)
 				if err != nil {
 					return err
 				}
@@ -395,7 +569,7 @@ func TestSQLRules(t *testing.T) {
 		}
 		closeAndAudit := func(name string) {
 			t.Helper()
-			write(name, func(q *Request, _ db.Problem) error { return problemClose(q, cause) })
+			write(name, func(q *Request, _ db.Problem) error { return problemClose(q, raised.Cause) })
 			if err := auditStaleLifecycleDecisions(e.ctx, e.app); err != nil {
 				t.Fatal(name, err)
 			}
@@ -403,9 +577,9 @@ func TestSQLRules(t *testing.T) {
 		reopen := func(name string) {
 			t.Helper()
 			write(name, func(q *Request, _ db.Problem) error {
-				return problemRaise(q, "task-recovery", Problem{Cause: cause, ProjectID: project, Text: "Again", Data: doc{"taskId": late.task, "executionId": late.run}})
+				return problemRaise(q, source, raised)
 			})
-			limitPassed(late)
+			limitPassed(about)
 			pass()
 		}
 		cardState := func(name, id, want string) {
@@ -415,80 +589,69 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: card %s, %v, want %s", name, got, err, want)
 			}
 		}
-		for _, c := range []struct {
-			name    string
-			actions bool   // the owner can act: the card has options
-			end     string // how the agent's question ends
-		}{{"without an owner action", false, "withdrawn"}, {"with an owner action", true, "answered"}} {
-			if c.actions { // the open product question of the task is what kept the owner from acting
-				lifecycleSQL(t, e, "UPDATE question SET state='withdrawn' WHERE id=$1", product)
-			}
-			reopenedCard := func(name string) {
-				t.Helper()
-				expect(name, late, 1, "escalated", "owner")
-				second = card(name, true)
-				var raw []byte
-				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT options FROM question WHERE id=$1", second).Scan(&raw); err != nil || (len(tgChoices(raw)) > 0) != c.actions {
-					t.Errorf("%s: options %s, %v, want some %v", name, raw, err, c.actions)
-				}
-			}
-			// The row forgets each close, so the audit keeps one record of the close and one of the return.
-			var recorded, grown string
-			history := `SELECT coalesce(string_agg(concat_ws('/', a.field, a.previous->>0, a.value->>0, a.actor, a.payload->>'reason'), ' ' ORDER BY a.seq), '')
-				FROM audit_log a JOIN problem p ON a.target='problem:P-' || p.seq WHERE p.id=$1 AND a.field IN ('open','close')`
-			if err := e.ownerStore.pool.QueryRow(e.ctx, history, late.problem).Scan(&recorded); err != nil {
-				t.Fatal(c.name, err)
-			}
-			closeAndAudit(c.name)
-			cardState(c.name, second, "withdrawn")
-			ended(c.name, second)
-			reopen(c.name)
-			if err := e.ownerStore.pool.QueryRow(e.ctx, history, late.problem).Scan(&grown); err != nil ||
-				strings.TrimSpace(strings.TrimPrefix(grown, recorded)) != "close/cleared/fleet open/cleared/back/fleet/Again" {
-				t.Errorf("%s: history %q after %q, %v, want one close and one return", c.name, grown, recorded, err)
-			}
-			// A run that only changed a Problem did change something: its verdict is not quiet.
-			write(c.name, func(q *Request, p db.Problem) error {
-				run := newID()
-				if before, err := q.db().BotExecutionMutated(q.ctx(), run); err != nil || before {
-					t.Errorf("%s: a run without changes: %v, %v", c.name, before, err)
-				}
-				if _, err := q.tx.Exec(q.ctx(), "SELECT set_config('fleet.actor',$1,true)", "execution:"+run); err != nil {
-					return err
-				}
-				if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Work: ptr("Invented " + run)}); err != nil {
-					return err
-				}
-				if after, err := q.db().BotExecutionMutated(q.ctx(), run); err != nil || !after {
-					t.Errorf("%s: a run that changed a Problem: %v, %v, want a change", c.name, after, err)
-				}
-				return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Work: &p.Work})
-			})
-			reopenedCard(c.name + ", reopened")
-			// Closed by a version that kept the card.
-			lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='cleared' WHERE id=$1", late.problem)
-			if err := auditStaleLifecycleDecisions(e.ctx, e.app); err != nil {
-				t.Fatal(err)
-			}
-			cardState(c.name+", left behind", second, "withdrawn")
-			reopen(c.name)
-			reopenedCard(c.name + ", reopened again")
-
-			var asked string
-			write(c.name, func(q *Request, p db.Problem) error {
+		ask := func(name string) (asked string) {
+			t.Helper()
+			write(name, func(q *Request, p db.Problem) error {
 				reply, err := createProblemDecision(q, p, questionAsk{Kind: "operator_decision", Text: "Which way?", AskedBy: ptr("invented"), ProjectID: project,
 					Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you"}), DirectToOwner: true}, testOwnerEmail)
 				asked = reply.QuestionId
 				return err
 			})
-			cardState(c.name+", agent question", second, "withdrawn")
-			var asker string
-			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT asked_by FROM question WHERE id=$1", asked).Scan(&asker); err != nil || asker != "invented" {
-				t.Errorf("%s: asker %q, %v, want the agent", c.name, asker, err)
+			return asked
+		}
+		// The row forgets each close, so the audit keeps one record of the close and one of the return.
+		var recorded, grown string
+		history := `SELECT coalesce(string_agg(concat_ws('/', a.field, a.previous->>0, a.value->>0, a.actor, a.payload->>'reason'), ' ' ORDER BY a.seq), '')
+			FROM audit_log a JOIN problem p ON a.target='problem:P-' || p.seq WHERE p.id=$1 AND a.field IN ('open','close')`
+		if err := e.ownerStore.pool.QueryRow(e.ctx, history, late.problem).Scan(&recorded); err != nil {
+			t.Fatal("history", err)
+		}
+		closeAndAudit("closed")
+		cardState("closed", second, "withdrawn")
+		ended("closed", second)
+		reopen("reopened")
+		if err := e.ownerStore.pool.QueryRow(e.ctx, history, late.problem).Scan(&grown); err != nil ||
+			strings.TrimSpace(strings.TrimPrefix(grown, recorded)) != "close/cleared/fleet open/cleared/back/fleet/Again" {
+			t.Errorf("%s: history %q after %q, %v, want one close and one return", "history", grown, recorded, err)
+		}
+		// A run that only changed a Problem did change something: its verdict is not quiet.
+		write("history", func(q *Request, p db.Problem) error {
+			run := newID()
+			if before, err := q.db().BotExecutionMutated(q.ctx(), run); err != nil || before {
+				t.Errorf("%s: a run without changes: %v, %v", "history", before, err)
 			}
-			if got := card(c.name+", agent question", true); got != asked || asked == second {
-				t.Errorf("%s: the Problem links %s, want the agent's own question %s", c.name, got, asked)
+			if _, err := q.tx.Exec(q.ctx(), "SELECT set_config('fleet.actor',$1,true)", "execution:"+run); err != nil {
+				return err
 			}
+			if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Work: ptr("Invented " + run)}); err != nil {
+				return err
+			}
+			if after, err := q.db().BotExecutionMutated(q.ctx(), run); err != nil || !after {
+				t.Errorf("%s: a run that changed a Problem: %v, %v, want a change", "history", after, err)
+			}
+			return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Work: &p.Work})
+		})
+		expect("reopened", late, 1, "escalated", "owner")
+		second = card("reopened", true)
+		// Closed by a version that kept the card.
+		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='cleared' WHERE id=$1", late.problem)
+		if err := auditStaleLifecycleDecisions(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		cardState("left behind", second, "withdrawn")
+		reopen("reopened again")
+		second = card("reopened again", true)
+		if asked := ask("agent question"); asked == second || card("agent question", true) != asked {
+			t.Errorf("the Problem does not link the agent's own question %s", asked)
+		}
+		cardState("agent question", second, "withdrawn")
+
+		about, source, raised = old, "task-recovery", unowned
+		for _, c := range []struct {
+			name string
+			end  string // how the agent's question ends
+		}{{"question withdrawn", "withdrawn"}, {"question answered", "answered"}} {
+			asked := ask(c.name)
 			kept := func(name string) {
 				t.Helper()
 				var ok bool
@@ -502,16 +665,16 @@ func TestSQLRules(t *testing.T) {
 				kept(c.name + ", closed")
 				reopen(c.name)
 				kept(c.name + ", reopened")
-				expect(c.name+", reopened beside the question", late, 0, "escalated", "question")
+				expect(c.name+", reopened beside the question", old, 0, "escalated", "question")
 				var linked string
-				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(question_id,'') FROM problem WHERE id=$1", late.problem).Scan(&linked); err != nil || linked != asked {
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(question_id,'') FROM problem WHERE id=$1", about.problem).Scan(&linked); err != nil || linked != asked {
 					t.Errorf("%s: linked %q, %v, want %q", c.name, linked, err, asked)
 				}
 			}
 			lifecycleSQL(t, e, "UPDATE question SET asked_by='invented' WHERE id=$1", asked)
-			limitPassed(late)
+			limitPassed(about)
 			pass()
-			expect(c.name+", still open", late, 0, "escalated", "question")
+			expect(c.name+", still open", old, 0, "escalated", "question")
 			// The question ends while the Problem stays open: the rule asks again, one limit later.
 			write(c.name, func(q *Request, p db.Problem) error {
 				if c.end == "withdrawn" {
@@ -528,20 +691,19 @@ func TestSQLRules(t *testing.T) {
 			})
 			pass()
 			var links int
-			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM question WHERE state='open' AND data->>'problemId'=$1", late.problem).Scan(&links); err != nil || links != 0 {
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM question WHERE state='open' AND data->>'problemId'=$1", about.problem).Scan(&links); err != nil || links != 0 {
 				t.Errorf("%s: %d questions before the limit, %v", c.name, links, err)
 			}
-			limitPassed(late)
+			limitPassed(about)
 			lifecycleSQL(t, e, "ALTER TABLE question DISABLE TRIGGER USER")
 			lifecycleSQL(t, e, "UPDATE question SET updated_at=now()-interval '40 minutes',answered_at=answered_at-interval '40 minutes' WHERE id=$1", asked)
 			lifecycleSQL(t, e, "ALTER TABLE question ENABLE TRIGGER USER")
 			pass()
-			expect(c.name+", after the question ended", late, 1, "escalated", "owner")
-			second = card(c.name+", after the question ended", true)
+			expect(c.name+", after the question ended", old, 0, "working", "coordinator")
 		}
 
-		// What the person who took the pull request over solves gives no card; a refusal, an unknown cause and another
-		// change keep it. The production writers raise each Problem, so a cause without a recorded state is seen here.
+		// What the person who took the pull request over solves waits for nobody; a refusal, an unknown cause and another
+		// change wait on the list. The production writers raise each Problem, so a cause without a recorded state is seen here.
 		rows := add("task-recovery", "", "result")
 		takeOver(rows)
 		lifecycleSQL(t, e, "DELETE FROM problem WHERE id=$1", rows.problem)
@@ -660,11 +822,12 @@ func TestSQLRules(t *testing.T) {
 		takeOver(expired)
 		lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now()-interval '10 minutes' WHERE task_id=$1", expired.task)
 		pass()
-		expect("expired", expired, 1, "escalated", "owner")
+		expect("expired", expired, 0, "new", "coordinator")
 
 		// While the takeover lasts Fleet starts no run by itself: its message stays queued and says why, whatever the age
 		// of the observation. A person can start one. The end sends the message exactly once.
-		held := add("task-recovery", "", "missing_result")
+		var state string
+		held = add("task-recovery", "", "missing_result")
 		inTask := func(name string, fn func(q *Request) error) {
 			t.Helper()
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + held.session}, fn); err != nil {
@@ -724,7 +887,7 @@ func TestSQLRules(t *testing.T) {
 		inTask("after the person's run", promote)
 		runs("after the person's run", 2, 1)
 
-		// Nobody confirms the takeover for two days: the owner is asked, and still no run starts.
+		// Nobody confirms the takeover for two days: the coordinator hears of it, and still no run starts.
 		lifecycleSQL(t, e, "DELETE FROM problem WHERE id=$1", held.problem)
 		lifecycleSQL(t, e, "UPDATE external_handoff_request SET created_at=now()-interval '49 hours' WHERE task_id=$1", held.task)
 		for range 2 {
@@ -737,7 +900,7 @@ func TestSQLRules(t *testing.T) {
 		}
 		limitPassed(held)
 		pass()
-		expect("forgotten takeover", held, 1, "escalated", "owner")
+		expect("forgotten takeover", held, 0, "new", "coordinator")
 		runs("forgotten takeover", 2, 1)
 
 		inTask("end", func(q *Request) error {
@@ -1224,7 +1387,7 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	// A person finished the change of a refused review outside Fleet; it is merged and installed at a head that Fleet neither
-	// published nor reviewed. The owner card of its recovery Problem must offer what the owner can apply, and apply it.
+	// published nor reviewed. The waiting list must offer what a person can apply to its recovery Problem, and it applies.
 	t.Run("finished outside", func(t *testing.T) {
 		const project, host, repo, branch = "outside", "gitlab.ufobe.com", "gradus/cyprusbz", "fleet/outside"
 		const url = "https://" + host + "/" + repo + "/-/merge_requests/7"
@@ -1234,18 +1397,13 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(code, reply)
 		}
 		refused, head, merge := strings.Repeat("d", 40), strings.Repeat("e", 40), strings.Repeat("f", 40)
-		migration, err := os.ReadFile("migrations/20261223T0547Z_owner_deadline_card.sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, markCards, _ := strings.Cut(string(migration), "SELECT migration_save_changes('question');")
-		retry, complete := say("en", "owner_card_retry", ""), say("en", "owner_card_complete_with_gap", "")
+		const retry, complete = "problem_recover retry", "problem_recover complete_with_gap"
 		at := func(minutes int) time.Time {
 			return now.Add(time.Duration(minutes-180) * time.Minute).Truncate(time.Second)
 		}
 		for _, c := range []struct {
-			name, change string // SQL before the card; $1 is the task
-			later        string // SQL after the card
+			name, change string // SQL before the read; $1 is the task
+			later        string // SQL after it
 			failed       bool   // the live check failed; otherwise it found no evidence
 			options      []string
 			answer       string
@@ -1297,47 +1455,37 @@ func TestSQLRules(t *testing.T) {
 			if c.change != "" {
 				lifecycleSQL(t, e, c.change, task)
 			}
-			// The card as the previous version asked it: the duty's controls in its text, no options, and marked by the migration.
-			card := newID()
-			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,'task-recovery',$3,'Invented. Eligible controls: none (Problems duty). Next.',$4,'escalated',now())`,
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,'task-recovery',$3,'Invented',$4,'new',now())`,
 				problem, taskRecoveryCause(task, "delivery"), project, jsonBytes(doc{"taskId": task, "executionId": verifier}))
-			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,cause,text,asked_by,state,data) SELECT $1,'operator_decision',$2,cause,
-				'P-' || seq || ' had nobody able to act for 30m0s. Eligible controls: none (Problems duty).','fleet','open',jsonb_build_object('problemId',id,'escalation','only-you') FROM problem WHERE id=$3`, card, project, problem)
-			lifecycleSQL(t, e, "UPDATE problem SET question_id=$2 WHERE id=$1", problem, card)
-			lifecycleSQL(t, e, markCards)
-			if err := refreshOwnerCards(e.ctx, e.app, time.Now()); err != nil {
-				t.Fatal(err)
+			options := func() []string {
+				t.Helper()
+				code, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"waiting": true, "projectId": project}, e.ownerHeaders())
+				var list contract.ProblemsListReply
+				if err := json.Unmarshal(jsonBytes(reply), &list); code != 200 || err != nil {
+					t.Fatal(c.name, code, reply, err)
+				}
+				for _, row := range list.Problems {
+					if row.Id == problem {
+						return slices.DeleteFunc(row.Waiting.Actions, func(a string) bool { return !strings.HasPrefix(a, "problem_recover ") })
+					}
+				}
+				t.Fatal(c.name, "the Problem is not on the list")
+				return nil
 			}
-			var text string
-			var raw []byte
-			var holds bool
-			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text,options,holds_work FROM question WHERE id=$1 AND state='open'", card).Scan(&text, &raw, &holds); err != nil {
-				t.Fatal(c.name, err)
-			}
-			if options := tgChoices(raw); !slices.Equal(options, c.options) || holds || strings.Contains(text, "Eligible controls") || !strings.Contains(text, "Invented. Next.") {
-				t.Errorf("%s: options %q, holds work %v, text %q; want %q", c.name, options, holds, text, c.options)
+			if got := options(); !slices.Equal(got, c.options) {
+				t.Errorf("%s: actions %q, want %q", c.name, got, c.options)
 				continue
 			}
-			if c.later != "" { // another action becomes possible: a new card replaces the one with the old buttons
+			if c.later != "" { // another action becomes possible
 				lifecycleSQL(t, e, c.later, task)
-				lifecycleSQL(t, e, "UPDATE problem SET data=data || jsonb_build_object('ownerDeadlineAt',$2::timestamptz) WHERE id=$1", problem, at(120))
-				if err := refreshOwnerCards(e.ctx, e.app, time.Now()); err != nil {
-					t.Fatal(err)
-				}
-				var old string
-				was := card
-				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT o.state,n.id,n.options FROM question o,question n JOIN problem p ON p.question_id=n.id WHERE o.id=$1 AND p.id=$2", card, problem).
-					Scan(&old, &card, &raw); err != nil || old != "withdrawn" || !slices.Equal(tgChoices(raw), []string{retry, complete}) {
-					t.Errorf("%s: old card %s, new options %s, %v", c.name, old, raw, err)
-				}
-				if code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": was, "answer": retry}, e.ownerHeaders()); code != 409 {
-					t.Errorf("%s: a button of the replaced card answered %d %v", c.name, code, reply)
+				if got := options(); !slices.Equal(got, []string{retry, complete}) {
+					t.Errorf("%s: later actions %q", c.name, got)
 				}
 			}
 			if c.answer == "" {
 				continue
 			}
-			code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": card, "answer": c.answer}, e.ownerHeaders())
+			code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": strings.TrimPrefix(c.answer, "problem_recover "), "reason": "Invented"}, e.ownerHeaders())
 			var state, problemState string
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT t.state,p.state FROM task t,problem p WHERE t.id=$1 AND p.id=$2", task, problem).Scan(&state, &problemState); err != nil {
 				t.Fatal(c.name, err)

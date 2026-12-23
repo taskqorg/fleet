@@ -2110,6 +2110,41 @@ $function$;
 REVOKE ALL ON FUNCTION migration_saved_row_prune() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION migration_saved_row_prune() TO fleet_app;
 
+CREATE OR REPLACE FUNCTION public.problem_waiting_since(p problem)
+ RETURNS timestamp with time zone
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+-- The one definition of a Problem that waits for the coordinator (problems_list waiting, the "nobody is watching" message;
+-- owner decision 2026-12-23): it is open, no bot can act on it (no owner bot, a paused or deleted one, or held_at: the coordinator holds it), no
+-- question about it is open and no run it names is live. The answer is the time from which it waits, NULL when it does not.
+-- Left out while nobody holds it: a summary of other Problems, a review replan that its reducer still works on (not one that
+-- offers a restart or a branch, or whose question ended) and a task that a person took over outside Fleet (rung takeover,
+-- which the hand-off checks again every limit). Watching Problems and snoozed ones wait for their time; a held one that is
+-- snoozed without an end is on the list.
+-- The answer does not depend on the reader: the scope is widened for the lookups and restored, as in question_subject_live.
+DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
+BEGIN
+ IF p.state <> 'open' OR p.tombstoned_at IS NOT NULL OR p.phase = 'watching'
+  OR p.phase = 'snoozed' AND (p.held_at IS NULL OR p.snoozed_until IS NOT NULL)
+  OR p.held_at IS NULL AND (p.source IN ('reader-watch', 'stuck-cluster')
+   OR p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', ''))
+    AND p.data->>'escalated' IS DISTINCT FROM 'true'
+   OR p.owner_bot_id IS NULL AND p.stall_stage IS NULL AND p.data->>'ownerDeadlineRung' = 'takeover') THEN RETURN NULL; END IF;
+ PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
+ IF (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL))
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id OR q.data->>'problemId' = p.id))
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')) THEN
+  -- Turning stuck, or a step of the coordinator on a Problem that it holds, is nothing new for whoever read the list.
+  since := GREATEST(CASE WHEN p.phase = 'stuck' OR p.held_at IS NOT NULL AND p.phase <> 'new' THEN p.opened_at ELSE p.phase_at END, CASE WHEN p.held_need <> '' THEN p.held_at END,
+   (SELECT coalesce(b.tombstoned_at, b.paused_at) FROM bot b WHERE b.id = p.owner_bot_id),
+   (SELECT q.updated_at FROM question q WHERE q.id = p.question_id AND p.phase = 'escalated'));
+ END IF;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true), set_config('fleet.deleted', coalesce(prev_del, ''), true);
+ RETURN since;
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION public.question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb)
  RETURNS boolean
  LANGUAGE plpgsql
@@ -2160,6 +2195,23 @@ BEGIN
      UNION ALL SELECT p.data->>'taskId' FROM problem p WHERE p.question_id = qid OR p.id = qdata->>'problemId'))) INTO live;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true), set_config('fleet.deleted', coalesce(prev_del, ''), true);
  RETURN live;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.question_waiting_since(q question)
+ RETURNS timestamp with time zone
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+-- The same for an open question addressed to a bot: from when it waits because that bot is paused or deleted, else NULL.
+DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
+BEGIN
+ IF q.state <> 'open' OR q.tombstoned_at IS NOT NULL OR q.addressed_to NOT LIKE 'bot:%' THEN RETURN NULL; END IF;
+ PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
+ SELECT GREATEST(q.asked_at, coalesce(b.tombstoned_at, b.paused_at)) INTO since FROM bot b
+  WHERE b.id = substr(q.addressed_to, 5) AND (b.paused OR b.tombstoned_at IS NOT NULL);
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true), set_config('fleet.deleted', coalesce(prev_del, ''), true);
+ RETURN since;
 END
 $function$;
 
