@@ -858,7 +858,7 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 			return awaitingRecovery, nil
 		}
 		if t.State == db.TaskStateWaiting {
-			if _, err := q.db().TaskRecoveryGet(q.ctx(), id); !errors.Is(err, pgx.ErrNoRows) {
+			if _, err := taskRecovery(q, id); !errors.Is(err, pgx.ErrNoRows) {
 				return awaitingRecovery, err
 			}
 		}
@@ -1408,7 +1408,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		return false, err
 	}
 	if latest.AutomaticStop == "deadline" {
-		recovery, err := q.db().TaskRecoveryGet(q.ctx(), id)
+		recovery, err := taskRecovery(q, id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
 		}
@@ -4050,7 +4050,9 @@ func init() {
 				if v, err = priorityClass(v); err != nil {
 					return none, err
 				}
-			} else if err := taskTextLimit(f.name, v); err != nil {
+			} else if err := taskTextLimit(f.name, v); err != nil &&
+				// A replan's text has no limit of its own: here it is narrowed by hand, or edited after the replan.
+				!(f.name == "expectedOutcome" && (deref(t.WaitReason) == awaitingReviewReplan || taskTextLimit(f.name, deref(t.ExpectedOutcome)) != nil)) {
 				return none, err
 			}
 			*f.to = &v
