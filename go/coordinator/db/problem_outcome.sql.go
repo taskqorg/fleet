@@ -9,57 +9,120 @@ import (
 	"context"
 )
 
-const problemReturn = `-- name: ProblemReturn :exec
-UPDATE problem SET wake_reason = $1::text WHERE id = $2::text AND state = 'open'
+const botWakeEnded = `-- name: BotWakeEnded :exec
+UPDATE bot SET failed_wakes = CASE WHEN $1::bool THEN failed_wakes + 1 ELSE 0 END WHERE id = $2::text
 `
 
-type ProblemReturnParams struct {
-	Reason string
+type BotWakeEndedParams struct {
+	Failed bool
 	ID     string
 }
 
-// The Problem is pending again.
-func (q *Queries) ProblemReturn(ctx context.Context, arg ProblemReturnParams) error {
-	_, err := q.db.Exec(ctx, problemReturn, arg.Reason, arg.ID)
+// Counts the bot's failed wakes in a row; a run that looked at its Problems ends the row.
+func (q *Queries) BotWakeEnded(ctx context.Context, arg BotWakeEndedParams) error {
+	_, err := q.db.Exec(ctx, botWakeEnded, arg.Failed, arg.ID)
 	return err
 }
 
-const problemsWithoutOutcome = `-- name: ProblemsWithoutOutcome :many
-SELECT p.id, p.seq, p.project_id, p.work FROM problem p
-WHERE p.id = ANY($1::text[]) AND p.state = 'open' AND p.held_at IS NULL AND p.wake_reason IS NULL AND p.stall_stage IS NULL
- AND p.phase NOT IN ('snoozed', 'watching')
- AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
- AND NOT (p.source = 'task-recovery' AND (
-   EXISTS (SELECT 1 FROM execution e WHERE e.task_id = p.data->>'taskId' AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-     AND e.state IN ('preparing', 'running', 'waiting'))
-   OR EXISTS (SELECT 1 FROM question q WHERE q.task_id = p.data->>'taskId' AND q.state = 'open' AND q.tombstoned_at IS NULL)))
-ORDER BY p.seq FOR UPDATE OF p
+const botWakesAgain = `-- name: BotWakesAgain :exec
+WITH again AS (UPDATE bot SET failed_wakes = 2 WHERE id = $1::text AND wakes_failing RETURNING id)
+UPDATE problem SET wake_reason = 'interrupted' FROM again
+WHERE owner_bot_id = again.id AND state = 'open' AND wake_reason = 'interrupted-wait'
 `
 
-type ProblemsWithoutOutcomeRow struct {
+// The Problem about the bot is closed: its items are due now, and one more failed wake puts it back on the list.
+func (q *Queries) BotWakesAgain(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, botWakesAgain, id)
+	return err
+}
+
+const botWakesFailing = `-- name: BotWakesFailing :one
+SELECT wakes_failing FROM bot WHERE id = $1::text
+`
+
+func (q *Queries) BotWakesFailing(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, botWakesFailing, id)
+	var wakes_failing bool
+	err := row.Scan(&wakes_failing)
+	return wakes_failing, err
+}
+
+const problemPausedTask = `-- name: ProblemPausedTask :one
+SELECT coalesce(problem_paused_task(p), '')::text AS code FROM problem p WHERE p.id = $1::text
+`
+
+func (q *Queries) ProblemPausedTask(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, problemPausedTask, id)
+	var code string
+	err := row.Scan(&code)
+	return code, err
+}
+
+const problemReturn = `-- name: ProblemReturn :exec
+UPDATE problem SET wake_reason = coalesce(wake_reason, $1::text), empty_run_by = coalesce($2::text, empty_run_by)
+WHERE id = $3::text AND state = 'open'
+`
+
+type ProblemReturnParams struct {
+	Reason     string
+	EmptyRunBy *string
+	ID         string
+}
+
+// The Problem is pending again. A reason that came during the run stays.
+func (q *Queries) ProblemReturn(ctx context.Context, arg ProblemReturnParams) error {
+	_, err := q.db.Exec(ctx, problemReturn, arg.Reason, arg.EmptyRunBy, arg.ID)
+	return err
+}
+
+const problemWaitsFor = `-- name: ProblemWaitsFor :one
+SELECT coalesce(problem_waits_for(p), '')::text AS waits_for FROM problem p WHERE p.id = $1::text
+`
+
+func (q *Queries) ProblemWaitsFor(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, problemWaitsFor, id)
+	var waits_for string
+	err := row.Scan(&waits_for)
+	return waits_for, err
+}
+
+const problemsIdle = `-- name: ProblemsIdle :many
+UPDATE problem p SET wake_reason = 'idle',
+ phase = CASE WHEN p.phase = 'snoozed' THEN 'new' ELSE p.phase END, phase_at = CASE WHEN p.phase = 'snoozed' THEN now() ELSE p.phase_at END,
+ snoozed_until = NULL
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at IS NULL AND p.wake_reason IS NULL AND p.owner_bot_id IS NOT NULL AND p.stall_stage IS NULL
+ AND p.source NOT IN ('reader-watch', 'stuck-cluster') AND (p.data->>'affectedBotId') IS DISTINCT FROM p.owner_bot_id
+ AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
+ AND (p.phase NOT IN ('snoozed', 'watching') OR p.phase = 'snoozed' AND coalesce((SELECT a.actor LIKE 'execution:%' FROM audit_log a
+   WHERE a.target = 'problem:P-' || p.seq AND a.field IN ('phase', 'snoozedUntil') ORDER BY a.seq DESC LIMIT 1), false))
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND (e.state IN ('preparing', 'running', 'waiting') OR e.observation = 'unconfirmed'))
+ -- A run of the release before given_to names no Problems: while it works, its conversation's Problems are not idle.
+ AND NOT EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id = s.id WHERE s.bot_id = p.owner_bot_id AND s.subject IN ('problems', 'problem:' || p.id)
+  AND e.kind = 'agent_run' AND e.state IN ('preparing', 'running', 'waiting') AND NOT e.data ? 'wakeProblems')
+ AND problem_waits_for(p) IS NULL AND (p.phase = 'snoozed' OR problem_paused_task(p) IS NULL)
+RETURNING p.id, p.seq, p.project_id
+`
+
+type ProblemsIdleRow struct {
 	ID        string
 	Seq       int64
 	ProjectID *string
-	Work      string
 }
 
-// The Problems of an ended run that nothing closed, holds, delays or asks about, and that nothing new has woken. The
-// caller checks the linked task. A stalled task has its own ladder; a recovery that runs or waits for its answer is an outcome.
-func (q *Queries) ProblemsWithoutOutcome(ctx context.Context, ids []string) ([]ProblemsWithoutOutcomeRow, error) {
-	rows, err := q.db.Query(ctx, problemsWithoutOutcome, ids)
+// The rule that no Problem rests without an end: one that nothing wakes, holds or delays, that no run has and that waits
+// for nothing is pending again (a linked task or question ended, a recovery came to nothing). A bot's snooze ends with
+// what it waited for; a person's keeps its time, and the snooze is of whoever wrote its phase or date last. One that rests at
+// a paused task is on the coordinator's list instead. Left out: what the wake batch leaves out too.
+func (q *Queries) ProblemsIdle(ctx context.Context) ([]ProblemsIdleRow, error) {
+	rows, err := q.db.Query(ctx, problemsIdle)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ProblemsWithoutOutcomeRow
+	var items []ProblemsIdleRow
 	for rows.Next() {
-		var i ProblemsWithoutOutcomeRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Seq,
-			&i.ProjectID,
-			&i.Work,
-		); err != nil {
+		var i ProblemsIdleRow
+		if err := rows.Scan(&i.ID, &i.Seq, &i.ProjectID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -70,42 +133,41 @@ func (q *Queries) ProblemsWithoutOutcome(ctx context.Context, ids []string) ([]P
 	return items, nil
 }
 
-const problemsWorkEnded = `-- name: ProblemsWorkEnded :execrows
-UPDATE problem p SET wake_reason = 'work-ended'
-WHERE p.state = 'open' AND p.held_at IS NULL AND p.wake_reason IS NULL AND p.owner_bot_id IS NOT NULL AND p.stall_stage IS NULL
- AND p.phase NOT IN ('snoozed', 'watching') AND p.work <> ''
- AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
- AND (SELECT bool_and(t.state IN ('completed', 'failed', 'cancelled') OR t.tombstoned_at IS NOT NULL) AND max(t.state_at) > p.woken_at
-   FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m
-   JOIN entity_code c ON c.code = upper(m[1]) AND c.type = 'T' JOIN task t ON t.id = c.entity_id)
-`
-
-// A Problem that waited for its linked task is pending again when no task it names is open and one ended after the
-// bot last took it. The code pattern is problemTaskCode's.
-func (q *Queries) ProblemsWorkEnded(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, problemsWorkEnded)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const runProblemsGiven = `-- name: RunProblemsGiven :exec
 
+WITH given AS (
+  UPDATE problem SET given_to = $1::text WHERE id = ANY($2::text[]) RETURNING id, coalesce(wake_reason, '') AS reason
+)
 UPDATE execution SET data = jsonb_set(data, '{wakeProblems}', coalesce(data->'wakeProblems', '{}') || (
-  SELECT coalesce(jsonb_object_agg(p.id, coalesce(p.wake_reason, '')), '{}') FROM problem p WHERE p.id = ANY($1::text[])))
-WHERE id = $2::text
+  SELECT coalesce(jsonb_object_agg(id, reason), '{}') FROM given))
+WHERE id = $1::text
 `
 
 type RunProblemsGivenParams struct {
-	Ids         []string
 	ExecutionID string
+	Ids         []string
 }
 
 // What a bot run was given and what became of it (problem_outcome.go).
 // The run keeps the Problems it took and why each had woken the bot. Read before the wake clears the reasons.
 func (q *Queries) RunProblemsGiven(ctx context.Context, arg RunProblemsGivenParams) error {
-	_, err := q.db.Exec(ctx, runProblemsGiven, arg.Ids, arg.ExecutionID)
+	_, err := q.db.Exec(ctx, runProblemsGiven, arg.ExecutionID, arg.Ids)
+	return err
+}
+
+const runProblemsRelease = `-- name: RunProblemsRelease :exec
+UPDATE problem SET given_to = NULL, empty_run_by = CASE WHEN id = ANY($1::text[]) THEN empty_run_by END
+WHERE given_to = $2::text
+`
+
+type RunProblemsReleaseParams struct {
+	WithoutOutcome []string
+	ExecutionID    string
+}
+
+// The run has its Problems no longer. An outcome ends the count of empty runs.
+func (q *Queries) RunProblemsRelease(ctx context.Context, arg RunProblemsReleaseParams) error {
+	_, err := q.db.Exec(ctx, runProblemsRelease, arg.WithoutOutcome, arg.ExecutionID)
 	return err
 }
 
@@ -121,4 +183,45 @@ func (q *Queries) RunProblemsSettle(ctx context.Context, executionID string) ([]
 	var problems []byte
 	err := row.Scan(&problems)
 	return problems, err
+}
+
+const runProblemsWithoutOutcome = `-- name: RunProblemsWithoutOutcome :many
+SELECT p.id, p.seq, p.project_id, p.empty_run_by FROM problem p
+WHERE p.given_to = $1::text AND p.state = 'open' AND p.held_at IS NULL AND p.stall_stage IS NULL
+ AND p.phase NOT IN ('snoozed', 'watching') AND problem_waits_for(p) IS NULL AND problem_paused_task(p) IS NULL
+ORDER BY p.seq FOR UPDATE OF p
+`
+
+type RunProblemsWithoutOutcomeRow struct {
+	ID         string
+	Seq        int64
+	ProjectID  *string
+	EmptyRunBy *string
+}
+
+// The Problems of an ended run that nothing closed, holds or delays and that wait for nothing. A stalled task has its own
+// ladder. One that rests at a paused task is on the coordinator's list. A Problem that a newer run has is that run's.
+func (q *Queries) RunProblemsWithoutOutcome(ctx context.Context, executionID string) ([]RunProblemsWithoutOutcomeRow, error) {
+	rows, err := q.db.Query(ctx, runProblemsWithoutOutcome, executionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RunProblemsWithoutOutcomeRow
+	for rows.Next() {
+		var i RunProblemsWithoutOutcomeRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.ProjectID,
+			&i.EmptyRunBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

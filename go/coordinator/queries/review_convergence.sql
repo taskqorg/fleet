@@ -99,47 +99,8 @@ WHERE task_id = sqlc.arg(task_id)::text
 ORDER BY asked_at DESC, id DESC
 LIMIT 1;
 
--- name: TaskReviewConvergenceQuestionLocked :one
-SELECT * FROM question
-WHERE task_id = sqlc.arg(task_id)::text
-  AND kind = 'operator_decision'
-  AND state IN ('open', 'answered', 'withdrawn')
-  AND tombstoned_at IS NULL
-  AND data ? 'reviewConvergence'
-ORDER BY asked_at DESC, id DESC
-LIMIT 1
-FOR UPDATE;
-
--- name: ReviewConvergenceQuestionRefresh :exec
-UPDATE question
-SET text = sqlc.arg(text)::text,
-    data = sqlc.arg(data)::jsonb,
-    updated_at = now()
-WHERE id = sqlc.arg(id)::text AND state = 'open';
-
--- name: ReviewConvergenceQuestionByCloseRequest :one
-SELECT * FROM question
-WHERE kind = 'operator_decision'
-  AND tombstoned_at IS NULL
-  AND data->'reviewConvergence'->>'closeRequestId' = sqlc.arg(close_request_id)::text
-LIMIT 1;
-
 -- name: ReviewConvergenceOwnedChanges :many
--- Review convergence owns retirement before and after the forge close receipt.
-SELECT c.change_key::text AS change_key FROM question q
-CROSS JOIN LATERAL (SELECT q.data->'reviewConvergence' AS decision) d
-CROSS JOIN LATERAL (
-  SELECT (d.decision->>'prProvider') || ':' || (d.decision->>'prHost') || '/' ||
-         (d.decision->>'prRepo') || '#' || (d.decision->>'prNumber') AS change_key
-) c
-WHERE q.task_id = sqlc.arg(task_id)::text
-  AND q.kind = 'operator_decision' AND q.state = 'answered' AND q.tombstoned_at IS NULL
-  AND d.decision->>'appliedAction' = 'Narrow scope'
-  AND c.change_key IS NOT NULL
-  AND (d.decision->>'restartSessionId' <> '' OR (
-    d.decision->>'closePending' = 'true' AND d.decision->>'closeRequestId' <> ''
-  ))
-UNION
+-- A replan owns the retirement it queued before and after the forge close receipt.
 SELECT c.change_key::text AS change_key FROM problem p
 CROSS JOIN LATERAL (SELECT p.data->'change' AS change) d
 CROSS JOIN LATERAL (
@@ -279,7 +240,7 @@ JOIN session s ON s.id = e.session_id
 WHERE e.tombstoned_at IS NULL
   AND s.tombstoned_at IS NULL
   AND e.kind = 'agent_run'
-  AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.observation = 'confirmed' AND e.ended_at IS NOT NULL
+  AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.observation = 'confirmed' AND e.started_at IS NOT NULL AND e.ended_at IS NOT NULL
   AND (e.task_id = sqlc.arg(task_id)::text OR s.task_id = sqlc.arg(task_id)::text)
   AND COALESCE(s.payload->>'branch', 'true') <> 'false'
   AND COALESCE(s.payload->>'role', '') <> 'reviewer'

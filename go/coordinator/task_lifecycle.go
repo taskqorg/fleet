@@ -24,7 +24,6 @@ const (
 	taskWakeQueue            = "task-lifecycle"
 	taskWakeCohort           = 48
 	taskLifecycleAuditPeriod = time.Minute
-	recoveryLimit            = 2
 
 	recoveryContinuationBlocked = "continuation_blocked"
 	recoveryRetryRefused        = "retry_refused"
@@ -53,7 +52,9 @@ func init() {
 			}, [8]func(context.Context) error{
 				func(ctx context.Context) error { return auditTaskBlockers(ctx, a) },
 				func(ctx context.Context) error { return auditAutomaticDeadlines(ctx, a) },
-				func(ctx context.Context) error { return auditTaskLiveness(ctx, a, time.Now()) },
+				func(ctx context.Context) error {
+					return errors.Join(auditTaskLiveness(ctx, a, time.Now()), auditForgottenTakeovers(ctx, a, time.Now()))
+				},
 				func(ctx context.Context) error { return auditWorkStalls(ctx, a, time.Now()) },
 				func(ctx context.Context) error { return auditTaskLifecycle(ctx, a) },
 				func(ctx context.Context) error { return auditClosedConversations(ctx, a) },
@@ -215,7 +216,7 @@ func auditAutomaticDeadlines(ctx context.Context, a *App) error {
 
 // auditTaskLifecycle starts from source facts and repairs missing custody. The work kit still owns admission.
 func auditTaskLifecycle(ctx context.Context, a *App) error {
-	var answers, reviewReplies, budgetReviewReplies, tasks, inactive []string
+	var answers, reviewReplies, tasks, inactive []string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		answers, err = q.db().TaskWakeAuditAnswers(q.ctx(), taskWakeCohort)
@@ -223,10 +224,6 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 			return err
 		}
 		reviewReplies, err = q.db().TaskWakeAuditReviewReplies(q.ctx(), taskWakeCohort)
-		if err != nil {
-			return err
-		}
-		budgetReviewReplies, err = q.db().TaskWakeAuditBudgetReviewReplies(q.ctx(), taskWakeCohort)
 		if err != nil {
 			return err
 		}
@@ -242,20 +239,6 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		return errors.Join(err, auditStaleLifecycleDecisions(ctx, a))
 	}
 	failed := errors.Join(auditStaleLifecycleDecisions(ctx, a), auditReservationStalls(ctx, a))
-	if len(budgetReviewReplies) > 0 {
-		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			ids, err := q.db().TaskWakeRestoreBudgetReviewReplies(q.ctx(), budgetReviewReplies)
-			if err != nil || len(ids) == 0 {
-				return err
-			}
-			for _, id := range ids {
-				if err := kitSchedule(q, taskWakeQueue, id, time.Now()); err != nil {
-					return err
-				}
-			}
-			return kitNotify(q, taskWakeQueue)
-		}))
-	}
 	if len(reviewReplies) > 0 {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			return settleReviewDecisionReplies(q, reviewReplies)
@@ -536,17 +519,6 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 	case "reply":
 		disposition, due, err = deliverTaskReply(q, now, w)
 	case "task":
-		if strings.HasPrefix(w.ID, "progress-timeout:") {
-			disposition, due, err = progressObservationTimeout(q, now, w)
-			break
-		}
-		if strings.HasPrefix(w.ID, "progress-review:") {
-			disposition, err = evaluateProgressReconsideration(q, w)
-			if err == nil && disposition != progressObservationWait && w.TaskID != nil {
-				err = problemClose(q, progressObservationCause(*w.TaskID, w.ID))
-			}
-			break
-		}
 		q.reviewReplanWake = c
 		disposition, due, err = decideTaskAction(q, now, w)
 		if c.Call != nil {
@@ -640,12 +612,10 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if question.State != db.QuestionStateAnswered {
 		return "question no longer answered", time.Time{}, nil
 	}
+	defer carriesPerson(q, deref(question.AnsweredBy))() // the answer of a person starts its run during a takeover
 	var data questionData
 	if question.Kind == db.QuestionKindOperatorDecision && json.Unmarshal(question.Data, &data) == nil && data.ReviewConvergence != nil {
 		return "decision recorded", time.Time{}, settleReviewDecisionReplies(q, []string{w.ID})
-	}
-	if budgetReviewAnswer(question) {
-		return deliverBudgetReviewReply(q, now, w, question)
 	}
 	if question.ExecutionID != nil && designAnswerStartsImplementation(question) {
 		asking, err := executionMaybe(q, *question.ExecutionID)
@@ -740,7 +710,11 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			}
 		}
 		if fallback {
-			active, err := q.db().TaskReplyOtherRunActive(q.ctx(), db.TaskReplyOtherRunActiveParams{TaskID: &taskID, SessionID: sid})
+			beside, err := passesTakeover(q, t)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			active, err := q.db().TaskReplyOtherRunActive(q.ctx(), db.TaskReplyOtherRunActiveParams{TaskID: &taskID, SessionID: sid, BesideTakeover: beside})
 			if err != nil || active {
 				return "another task conversation is busy", now.Add(5 * time.Second), err
 			}
@@ -842,13 +816,23 @@ func taskSessionAuthorized(q *Request, s *agentSession) (bool, error) {
 }
 
 func taskSessionBusy(q *Request, sid string) (bool, error) {
-	if active, err := agentActive(q, sid); err != nil || active != nil {
-		return active != nil, err
+	active, err := agentActive(q, sid)
+	if err != nil {
+		return false, err
+	}
+	if active != nil {
+		yields, err := startYieldsToPerson(q, active.ID)
+		if err != nil || !yields {
+			return true, err
+		}
 	}
 	for _, state := range []string{"steering", "queued"} {
 		rows, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sid, State: &state})
-		if err != nil || len(rows) > 0 {
-			return len(rows) > 0, err
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(rows, func(m agentQueued) bool { return !q.personDecision || !takeoverHeld(m.Error) }) {
+			return true, nil // what a takeover holds does not hold a person's decision
 		}
 	}
 	return false, nil
@@ -895,7 +879,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if adopted, err := adoptLegacyDeliveredResult(q, t); err != nil || adopted {
 		return deliveredResult, time.Time{}, err
 	}
-	recovery, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+	if err := endObservedTakeover(q, t); err != nil {
+		return "", time.Time{}, err
+	}
+	recovery, err := taskRecovery(q, t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
 	}
@@ -903,17 +890,31 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
 	}
-	if reportOnlyTask(t) {
-		proof.TaskID = "" // a report-only task has no delivery to reconcile
-	}
 	if finishingOutside(t) && t.State == db.TaskStateWaiting {
-		// The owner finishes this outside Fleet: no recovery or restart touches it (T-FLT-1141).
+		// The owner finishes this outside Fleet: no recovery or restart touches it (T-FLT-1141). An automatic recovery
+		// turn that no host has yet is withdrawn: nobody would start it.
+		if recovery.ExecutionID != nil && !recovery.ExplicitRetry {
+			if err := stopAutomaticTurn(q, now, *recovery.ExecutionID, time.Time{}, true); err != nil {
+				return "", time.Time{}, err
+			}
+		}
 		due, err := stopTaskMerges(q, t, now)
 		return deref(t.WaitReason), due, err
 	}
 	deadlineWake, err := reconcileAutomaticTurns(q, now, t, recovery, proof)
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	noChange, err := noChangeAwaitsNoProof(q, t)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	reportOnly, err := taskReportOnly(q, t)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if noChange || reportOnly {
+		proof.TaskID = "" // no delivery to reconcile
 	}
 	if t.State == db.TaskStatePaused {
 		if deref(t.WaitReason) == awaitingReviewReplan {
@@ -940,13 +941,34 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if t.HeldBy != nil {
 		return "task held", deadlineWake, nil
 	}
-	if deref(t.WaitReason) == awaitingReviewReplan {
-		return reviewReplanStep(q, t, now)
-	}
 	if deref(t.WaitReason) == "question" && q.reviewReplanWake != nil {
 		if handled, err := reviewReplanPublishStep(q, t); handled || err != nil {
 			return "review replan publishing decision", time.Time{}, err
 		}
+	}
+	if hold, err := taskTakeoverHold(q, t); err != nil {
+		return "", time.Time{}, err
+	} else if hold != nil {
+		if deref(t.WaitReason) == awaitingReviewReplan {
+			// A person's decision about the replan goes on; Fleet's own next step waits.
+			if person, err := reviewReplanByPerson(q, t.ID); err != nil {
+				return "", time.Time{}, err
+			} else if person {
+				before := q.personDecision
+				q.personDecision = true
+				defer func() { q.personDecision = before }()
+				return reviewReplanStep(q, t, now)
+			}
+		}
+		active, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &t.ID})
+		if err == nil && !active {
+			_, err = settleTask(q, t.ID, "")
+		}
+		// The end of a run, the end of the takeover and an observed merge wake the task sooner.
+		return hold.Reason, now.Add(problemOwnerLimit), err
+	}
+	if deref(t.WaitReason) == awaitingReviewReplan {
+		return reviewReplanStep(q, t, now)
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1038,14 +1060,14 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 					(disposition != "delivery requires recovery" && disposition != "native binding recovery") {
 					return disposition, due, nil
 				}
-				return settleInstalledRecoveryLease(q, now, t, recovery, latest, pr, disposition)
+				return settleInstalledRecoveryLease(q, now, t, recovery, latest, pr, proof.StageSince, disposition)
 			case gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) && !reply && registeredLiveCheck(t) == nil:
 				retained, err := retainedDelivery(proof)
 				if err != nil {
 					return "", time.Time{}, err
 				}
 				if taskDeliveryInstalled(retained) {
-					return settleInstalledRecoveryLease(q, now, t, recovery, latest, retained, "the retained installation predates the current GitLab deployment policy")
+					return settleInstalledRecoveryLease(q, now, t, recovery, latest, retained, proof.StageSince, "the retained installation predates the current GitLab deployment policy")
 				}
 			}
 		}
@@ -1230,6 +1252,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	if noChange {
+		stage = "" // decided above: an older record that still says open holds nothing
+	}
 	if unfinishedDraft && (stage == "" || stage == contract.DeliveryStagePrOpen) {
 		pending, err := q.db().AccessGrantPendingForExecution(q.ctx(), db.AccessGrantPendingForExecutionParams{
 			ExecutionID: latest.ID, ProjectID: deref(t.ProjectID),
@@ -1262,7 +1287,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			if err != nil {
 				return "", time.Time{}, err
 			}
-			if !awaitsDelivery {
+			if noChange || !awaitsDelivery {
 				if _, err := settleIdleTask(q, t.ID); err != nil {
 					return "", time.Time{}, err
 				}
@@ -1313,7 +1338,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		}
 		switch reason := deref(current.WaitReason); reason {
 		case awaitingDeliveryProof:
-			if !reportOnlyTask(current) {
+			if !reportOnly {
 				return reason, time.Time{}, nil
 			}
 		case awaitingLiveCheckProof, awaitingAcceptancePolicy:
@@ -1381,10 +1406,16 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 
 // Older waits can predate the recovery row. Use the point when the task
 // stopped making progress so a missing row cannot hold them indefinitely.
-func recoveryLeaseDeadline(t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow) time.Time {
+// The clock stands still while a task waits for its delivery proof (task_recovery_deadline); proved: since when the proof
+// is in, zero without one.
+func recoveryLeaseDeadline(t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow, proved time.Time) time.Time {
 	deadline := r.Deadline
-	if deadline.IsZero() && taskCanReviewResult(t) && deref(t.WaitReason) != awaitingImplementation {
+	if deadline.IsZero() && taskCanReviewResult(t) && deref(t.WaitReason) != awaitingImplementation &&
+		(!proved.IsZero() || deref(t.WaitReason) != awaitingDeliveryProof) {
 		last := t.StateAt
+		if deref(t.WaitReason) == awaitingDeliveryProof && proved.After(last) {
+			last = proved
+		}
 		if latest.EndedAt != nil && latest.EndedAt.After(last) {
 			last = *latest.EndedAt
 		}
@@ -1394,14 +1425,14 @@ func recoveryLeaseDeadline(t db.Task, r db.TaskRecovery, latest db.TaskAcceptanc
 }
 
 func expiredRecoveryLease(now time.Time, t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow) time.Time {
-	deadline := recoveryLeaseDeadline(t, r, latest)
+	deadline := recoveryLeaseDeadline(t, r, latest, time.Time{})
 	if !deadline.IsZero() && !now.Before(deadline) {
 		return deadline
 	}
 	return time.Time{}
 }
 
-func settleInstalledRecoveryLease(q *Request, now time.Time, t db.Task, recovery db.TaskRecovery, latest db.TaskAcceptanceExecutionRow, pr deliveryMergedPR, reason string) (string, time.Time, error) {
+func settleInstalledRecoveryLease(q *Request, now time.Time, t db.Task, recovery db.TaskRecovery, latest db.TaskAcceptanceExecutionRow, pr deliveryMergedPR, proved time.Time, reason string) (string, time.Time, error) {
 	current, err := taskLoad(q, t.ID)
 	if err != nil || !taskCanReviewResult(current) || deref(current.WaitReason) == deliveredResult {
 		return reason, time.Time{}, err
@@ -1409,7 +1440,7 @@ func settleInstalledRecoveryLease(q *Request, now time.Time, t db.Task, recovery
 	if wait, err := scheduledStallObservation(q, current, now); err != nil || wait.Reason != "" {
 		return wait.Reason, wait.ScheduledAt, err
 	}
-	deadline := recoveryLeaseDeadline(current, recovery, latest)
+	deadline := recoveryLeaseDeadline(current, recovery, latest, proved)
 	if deadline.IsZero() || deadline.After(now) {
 		return reason, deadline, nil
 	}
@@ -1533,6 +1564,12 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 
 const recoveryTurnPreparing = "recovery turn preparing"
 
+// taskRecovery: the recovery of a task; its deadline includes the time the task has waited so far (task_recovery_deadline).
+func taskRecovery(q *Request, taskID string) (db.TaskRecovery, error) {
+	r, err := q.db().TaskRecoveryGet(q.ctx(), taskID)
+	return db.TaskRecovery(r), err
+}
+
 func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery) (db.TaskRecovery, []string, error) {
 	if r.TaskID == "" {
 		// The episode starts only after the task and continuation are eligible.
@@ -1546,7 +1583,7 @@ func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery)
 			return r, nil, err
 		}
 		var err error
-		r, err = q.db().TaskRecoveryGet(q.ctx(), t.ID)
+		r, err = taskRecovery(q, t.ID)
 		if err != nil {
 			return r, nil, err
 		}
@@ -1567,8 +1604,9 @@ func effectiveTaskRecovery(q *Request, r db.TaskRecovery) (db.TaskRecovery, []st
 			return r, progress, err
 		}
 		if marker := draftRecoveryProofMarker(db.Task{ID: r.TaskID, ProjectID: r.ProjectID}, proof); marker != "" && slices.Contains(r.Progress, marker) {
-			// A late copy or live-check rekey of the same open draft is not new recovery progress.
-			progress = slices.DeleteFunc(progress, func(s string) bool { return s == "delivery:"+proof.VerificationKey })
+			// A late copy or live-check rekey of the same open draft is not new recovery progress. It stays in the
+			// progress of the next turn, which starts on it.
+			r.Progress = append(r.Progress, "delivery:"+proof.VerificationKey)
 		}
 	}
 	run, err := executionMaybe(q, *r.ExecutionID)
@@ -1603,7 +1641,7 @@ func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskReco
 			input += "\n\n" + exactCheck
 		}
 	} else {
-		input += fmt.Sprintf(" Recovery turn %d of %d.", r.Turns+1, recoveryLimit)
+		input += fmt.Sprintf(" Recovery turn %d. Another one follows only if this turn adds a result, a reviewed or delivered change, or an answer.", r.Turns+1)
 	}
 	if reason != "" {
 		input += "\n\nRequested recovery reason:\n" + reason
@@ -1671,7 +1709,7 @@ func failedGitLabDeliveryPipeline(c failedChange, project string) (string, int64
 const failedDeliveryWakeField = "failed_delivery_wake"
 
 // autoWakeFailedDelivery starts a recovery turn for a failed delivery stage without waiting for the observer or an
-// operator retry. It uses the ordinary recovery ladder and task run budget after checking prior admissions.
+// operator retry. It uses the ordinary recovery ladder after checking prior admissions.
 func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecution, r db.TaskRecovery) (bool, string, time.Time, error) {
 	if e == nil {
 		return false, "", time.Time{}, nil
@@ -1904,10 +1942,7 @@ func recoveryStopReason(now time.Time, r db.TaskRecovery, progress []string) str
 }
 
 func recoveryBudgetStopReason(r db.TaskRecovery, progress []string) string {
-	switch {
-	case r.Turns >= recoveryLimit:
-		return "Fleet used both recovery turns without a complete result."
-	case r.Turns > 0 && !slices.ContainsFunc(progress, func(s string) bool { return !slices.Contains(r.Progress, s) }):
+	if r.Turns > 0 && !slices.ContainsFunc(progress, func(s string) bool { return !slices.Contains(r.Progress, s) }) {
 		return "The recovery turn ended without new verified progress."
 	}
 	return ""
@@ -2073,13 +2108,22 @@ func reconcileAutomaticTurns(q *Request, now time.Time, t db.Task, r db.TaskReco
 		}
 		if e != nil && !e.terminal() {
 			deadline := r.Deadline
-			if r.ExplicitRetry {
+			if r.ExplicitRetry || !jsonGiven(e.StartedAt) { // the clock starts with the turn
 				deadline = time.Time{}
 			}
-			// Keep the exact retained delivery accepted at admission for explicit
-			// retries, or the same open draft for an automatic restart.
+			// Keep the exact retained delivery accepted at admission, or the same open draft for a draft restart
+			// (TaskAutomaticStartAllowed).
 			key := ""
-			if r.ExplicitRetry && proof.TaskID != "" && slices.Contains(r.Progress, "delivery:"+proof.VerificationKey) {
+			draft := slices.ContainsFunc(r.Progress, func(s string) bool { return strings.HasPrefix(s, "draft-recovery:") })
+			delivered := false
+			if proof.TaskID != "" {
+				pr, err := retainedDelivery(proof)
+				if err != nil {
+					return time.Time{}, err
+				}
+				delivered = pr.Delivered
+			}
+			if (r.ExplicitRetry || !draft && !delivered) && proof.TaskID != "" && slices.Contains(r.Progress, "delivery:"+proof.VerificationKey) {
 				key = proof.VerificationKey
 			}
 			if marker := draftRecoveryProofMarker(t, proof); !r.ExplicitRetry && marker != "" && slices.Contains(r.Progress, marker) {
@@ -2111,6 +2155,12 @@ func stopAutomaticTurn(q *Request, now time.Time, id string, deadline time.Time,
 	expired := !deadline.IsZero() && !now.Before(deadline)
 	if !expired && !superseded {
 		return nil
+	}
+	if !superseded {
+		// The time of a takeover does not count: resumeAfterTakeover gives the start a new window.
+		if held, err := startHeldByTakeover(q, id); err != nil || held {
+			return err
+		}
 	}
 	return stopAutomaticTurnWithPolicy(q, id, expired)
 }
@@ -2171,7 +2221,14 @@ func taskContinuationSessionFor(q *Request, t db.Task, e *agentExecution, lostWr
 }
 
 func checkTaskContinuationSession(q *Request, t db.Task, e *agentExecution, lock, abandonedRetry bool) (*agentSession, error) {
-	if e == nil || e.SessionID == "" || !e.terminal() || (e.unconfirmed() && !abandonedRetry) {
+	yields := false
+	if e != nil {
+		var err error
+		if yields, err = startYieldsToPerson(q, e.ID); err != nil {
+			return nil, err
+		}
+	}
+	if e == nil || e.SessionID == "" || !e.terminal() && !yields || (e.unconfirmed() && !abandonedRetry) {
 		return nil, fail(409, "Fleet cannot prove ownership has ended for the previous task session.")
 	}
 	if lock {
@@ -2235,6 +2292,9 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 		}
 	}
 	if pending, err := sessionEarlierReply(q, s.ID, firstString(s.DeliveryID, s.TaskID), nil, nil); err != nil || pending {
+		return nil, err
+	}
+	if err := takeBackHeldStart(q, s.ID); err != nil {
 		return nil, err
 	}
 	d, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &requestID, Text: &input}, "wake")
@@ -2439,6 +2499,8 @@ func takenOverTaskProblem(q *Request, t db.Task, eid, sid, reason, kind string, 
 		}
 	case "result":
 		next = " Check the retained report and required artifacts. Use problem_get to check whether duty can offer the result or retry within the remaining recovery budget."
+	case takeoverForgotten:
+		next = " If the work goes on, confirm it with task_external_handoff_refresh. Otherwise end the takeover or cancel the task. A person can also start a run while the takeover lasts."
 	case "reply":
 		next = " Inspect the retained answer and its message receipt. Confirm any external effects before authorizing corrective work."
 	case "abandoned", "wake_failed":
@@ -2688,7 +2750,7 @@ func checkTaskResultRetryAuthority(q *Request, id string) error {
 
 func reauthorizeTaskRecovery(q *Request, t db.Task) error {
 	if err := q.db().TaskRecoveryReauthorize(q.ctx(), db.TaskRecoveryReauthorizeParams{
-		TaskID: t.ID, Deadline: time.Now().Add(recoveryWindow),
+		TaskID: t.ID, Deadline: time.Now().Add(recoveryWindow), ClockAt: time.Now(),
 	}); err != nil {
 		return err
 	}
@@ -2800,6 +2862,9 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		return nil, nil
 	}
 	if t.State == db.TaskStatePaused {
+		if heldFromForge(t) { // the account that stopped the change is no Fleet person
+			return makeAction(contract.TaskNextActionKindPause, director, t.ID, "A person releases the task. "+deref(t.HoldReason)), nil
+		}
 		return makeAction(contract.TaskNextActionKindPause, firstString(deref(t.HeldBy), director), t.ID, "An authorized operator resumes the task."), nil
 	}
 	for _, e := range detail.Executions {
@@ -3015,7 +3080,7 @@ func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecu
 	var draftMarker string
 	if unfinishedDraft {
 		// Legacy waits can have an inferred lease before the first admission.
-		recovery.Deadline = recoveryLeaseDeadline(current, recovery, latest)
+		recovery.Deadline = recoveryLeaseDeadline(current, recovery, latest, time.Time{})
 		draftMarker, _, err = observedDraftRecoveryProof(q, current, proof)
 		if err != nil {
 			return false, "", time.Time{}, err
@@ -3067,12 +3132,12 @@ func startScheduledRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecu
 }
 
 // scheduledRecoveryMinDelay: the least notBefore ahead of now that renews a task's recovery. A nearer time only
-// delays the task, so task_update cannot reset spent recovery turns by scheduling "now".
+// delays the task, so task_update cannot renew a spent recovery by scheduling "now".
 const scheduledRecoveryMinDelay = time.Hour
 
 // scheduledRecoveryRenewed: rescheduleTaskRecovery renewed the task's current recovery generation.
 func scheduledRecoveryRenewed(q *Request, taskID string) (bool, error) {
-	r, err := q.db().TaskRecoveryGet(q.ctx(), taskID)
+	r, err := taskRecovery(q, taskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -3121,10 +3186,10 @@ func rescheduleTaskRecovery(q *Request, t db.Task, notBefore *time.Time) error {
 	if renewed, err := scheduledRecoveryRenewed(q, t.ID); err != nil || renewed {
 		return err
 	}
-	if err := q.db().TaskRecoveryReauthorize(q.ctx(), db.TaskRecoveryReauthorizeParams{TaskID: t.ID, Deadline: deadline}); err != nil {
+	if err := q.db().TaskRecoveryReauthorize(q.ctx(), db.TaskRecoveryReauthorizeParams{TaskID: t.ID, Deadline: deadline, ClockAt: *notBefore}); err != nil {
 		return err
 	}
-	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+	r, err := taskRecovery(q, t.ID)
 	if err != nil {
 		return err
 	}
@@ -3148,10 +3213,10 @@ func deliveryObservationFresh(now, observed time.Time) bool {
 }
 
 // failedReviewFixText: the writer's fix turn for a failed review, naming its artifact and findings. The delivery
-// recovery wake (delivery_recovery.go) owns the turn; its ladder and recovery turn limit bound the run budget.
-func failedReviewFixText(artifactID, summary string) string {
+// recovery wake (delivery_recovery.go) owns the turn; its ladder and recovery turn limit bound its turns.
+func failedReviewFixText(artifactID, summary string, fails []db.TaskReviewFailsRow) string {
 	text := "The independent review of your pushed head failed. Read the review report (artifact " + artifactID +
-		") and fix every blocking finding in it, push the fix, then start an independent re-review of the new head." + reviewClosingRule
+		") and fix every blocking finding in it, push the fix, then start an independent re-review of the new head." + reviewClosingRule + reviewSeriesText(fails)
 	if summary != "" {
 		text += " Verdict: " + summary
 	}

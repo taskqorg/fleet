@@ -12,19 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const budgetReviewLatestRequester = `-- name: BudgetReviewLatestRequester :one
-SELECT id FROM execution
-WHERE session_id = $1 AND kind = 'agent_run' AND tombstoned_at IS NULL
-ORDER BY seq DESC LIMIT 1
-`
-
-func (q *Queries) BudgetReviewLatestRequester(ctx context.Context, sessionID *string) (string, error) {
-	row := q.db.QueryRow(ctx, budgetReviewLatestRequester, sessionID)
-	var id string
-	err := row.Scan(&id)
-	return id, err
-}
-
 const designPicturesWaits = `-- name: DesignPicturesWaits :many
 SELECT t.id AS task_id, coalesce(r.id,'')::text AS run_id, coalesce(r.state::text,'')::text AS run_state,
  coalesce(r.session_id,'')::text AS session_id,
@@ -399,14 +386,18 @@ func (q *Queries) TaskAskerQuestion(ctx context.Context, id string) (Question, e
 
 const taskAutomaticOverdue = `-- name: TaskAutomaticOverdue :many
 SELECT e.id FROM (
- SELECT execution_id,deadline FROM task_recovery WHERE execution_id IS NOT NULL AND NOT explicit_retry AND deadline<=now()
+ SELECT execution_id,deadline FROM task_recovery r WHERE execution_id IS NOT NULL AND NOT explicit_retry AND deadline<=now()
+  AND task_recovery_deadline(r)<=now()
  UNION ALL
  SELECT execution_id,deadline FROM task_delivery_verification WHERE deadline<=now()
 ) automatic JOIN execution e ON e.id=automatic.execution_id
 WHERE e.state IN ('preparing','running','waiting') AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
+AND NOT (e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true'
+ AND EXISTS (SELECT 1 FROM external_handoff h WHERE h.project_id=e.project_id AND h.task_id=e.task_id AND h.active))
 ORDER BY automatic.deadline,e.id LIMIT $1
 `
 
+// A start that a takeover holds waits without a deadline and takes no place here (startHeldByTakeover).
 func (q *Queries) TaskAutomaticOverdue(ctx context.Context, limit int32) ([]string, error) {
 	rows, err := q.db.Query(ctx, taskAutomaticOverdue, limit)
 	if err != nil {
@@ -427,44 +418,15 @@ func (q *Queries) TaskAutomaticOverdue(ctx context.Context, limit int32) ([]stri
 	return items, nil
 }
 
-const taskAutomaticProgressSpends = `-- name: TaskAutomaticProgressSpends :one
-SELECT count(*)::bigint FROM audit_log
-WHERE target = 'task:' || $1::text AND field = 'run-budget-progress'
-`
-
-func (q *Queries) TaskAutomaticProgressSpends(ctx context.Context, taskID string) (int64, error) {
-	row := q.db.QueryRow(ctx, taskAutomaticProgressSpends, taskID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskAutomaticProgressSpent = `-- name: TaskAutomaticProgressSpent :one
-SELECT count(*)::bigint FROM audit_log
-WHERE target = 'task:' || $1::text AND field = 'run-budget-progress'
- AND value->>'kind' = $2::text AND value->>'head' = $3::text
-`
-
-type TaskAutomaticProgressSpentParams struct {
-	TaskID string
-	Kind   string
-	Head   string
-}
-
-func (q *Queries) TaskAutomaticProgressSpent(ctx context.Context, arg TaskAutomaticProgressSpentParams) (int64, error) {
-	row := q.db.QueryRow(ctx, taskAutomaticProgressSpent, arg.TaskID, arg.Kind, arg.Head)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const taskAutomaticStartAllowed = `-- name: TaskAutomaticStartAllowed :one
 SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state IN ('queued','in_progress','waiting')
  AND CASE WHEN a.verification_key IS NOT NULL
           THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
           WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
           THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
-          ELSE dr.task_id IS NULL OR (
+          ELSE dr.task_id IS NULL OR NOT a.explicit_retry AND coalesce(dr.proof->>'delivered','false')='false'
+            AND ('delivery:'||dr.verification_key)=ANY(a.progress)
+            AND NOT EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%') OR (
             NOT a.explicit_retry AND dr.project_id=t.project_id AND dr.verification_key<>''
             AND dr.proof->>'stage'='pr_open'
             AND coalesce(dr.proof->>'delivered','false')='false'
@@ -489,7 +451,7 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
    (SELECT milestone FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%' LIMIT 1)
  END,'')::text AS draft_recovery_marker
 FROM (
- SELECT r.task_id,r.deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
+ SELECT r.task_id,task_recovery_deadline(r) AS deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
  UNION ALL
  SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key FROM task_delivery_verification v WHERE v.execution_id=$1::text
 ) a JOIN task t ON t.id=a.task_id
@@ -506,7 +468,9 @@ type TaskAutomaticStartAllowedRow struct {
 
 // Absence means an ordinary (non-automatic) turn. Preview can read this
 // predicate in its snapshot, while dispatch first locks the task row.
-// The automatic draft marker matches draftRecoveryProofMarker in lifecycle.
+// A recovery turn starts on the delivery recorded at its admission (its progress holds that verification key); without
+// it, a turn admitted beside any recorded change could never start. reconcileAutomaticTurns withdraws a waiting turn by
+// the same rule. An automatic draft turn is bound to its open draft instead: the marker matches draftRecoveryProofMarker.
 func (q *Queries) TaskAutomaticStartAllowed(ctx context.Context, executionID string) (TaskAutomaticStartAllowedRow, error) {
 	row := q.db.QueryRow(ctx, taskAutomaticStartAllowed, executionID)
 	var i TaskAutomaticStartAllowedRow
@@ -644,76 +608,6 @@ func (q *Queries) TaskBotAcceptancesInPass(ctx context.Context, id string) ([]Ta
 		return nil, err
 	}
 	return items, nil
-}
-
-const taskBudgetReviewRequests = `-- name: TaskBudgetReviewRequests :many
-SELECT DISTINCT a.value::jsonb AS request
-FROM audit_log a
-WHERE a.target = 'task:' || $1::text
-  AND a.project_id = $2::text
-  AND a.field = 'run-budget-review-request'
-  AND a.actor = 'execution:' || (a.value->'body'->>'callerExecutionId')
-  AND a.on_behalf_of = a.value->>'director'
-  AND a.value->'body'->>'reviewHeadSha' = $3::text
-  AND a.value->'body'->>'reviewBranch' = $4::text
-  AND a.at <= $5::timestamptz
-LIMIT 2
-`
-
-type TaskBudgetReviewRequestsParams struct {
-	TaskID     string
-	ProjectID  string
-	Head       string
-	Branch     string
-	AnsweredAt pgtype.Timestamptz
-}
-
-// Server records made after an authenticated managed start reached the budget.
-func (q *Queries) TaskBudgetReviewRequests(ctx context.Context, arg TaskBudgetReviewRequestsParams) ([][]byte, error) {
-	rows, err := q.db.Query(ctx, taskBudgetReviewRequests,
-		arg.TaskID,
-		arg.ProjectID,
-		arg.Head,
-		arg.Branch,
-		arg.AnsweredAt,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items [][]byte
-	for rows.Next() {
-		var request []byte
-		if err := rows.Scan(&request); err != nil {
-			return nil, err
-		}
-		items = append(items, request)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const taskBudgetReviewSpend = `-- name: TaskBudgetReviewSpend :one
-SELECT coalesce(value->>'executionId', '')::text
-FROM audit_log
-WHERE target = 'task:' || $1::text AND field = 'run-budget-single-run'
-  AND value->>'questionId' = $2::text AND value->>'head' = $3::text
-ORDER BY seq DESC LIMIT 1
-`
-
-type TaskBudgetReviewSpendParams struct {
-	TaskID     string
-	QuestionID string
-	Head       string
-}
-
-func (q *Queries) TaskBudgetReviewSpend(ctx context.Context, arg TaskBudgetReviewSpendParams) (string, error) {
-	row := q.db.QueryRow(ctx, taskBudgetReviewSpend, arg.TaskID, arg.QuestionID, arg.Head)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const taskDeferredProblemWakes = `-- name: TaskDeferredProblemWakes :many
@@ -962,6 +856,11 @@ func (q *Queries) TaskDeliveryProof(ctx context.Context, taskID string) (TaskDel
 }
 
 const taskDeliveryProofPut = `-- name: TaskDeliveryProofPut :execrows
+WITH waited AS (
+ UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now() WHERE r.task_id=$1
+  AND coalesce(($3::jsonb)->>'delivered','') IS DISTINCT FROM
+   coalesce((SELECT p.proof->>'delivered' FROM task_delivery_result p WHERE p.task_id=$1),'')
+)
 INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
 VALUES ($1,$2,$3,$4)
 ON CONFLICT (task_id) DO UPDATE SET proof=excluded.proof,verification_key=excluded.verification_key,
@@ -985,6 +884,7 @@ type TaskDeliveryProofPutParams struct {
 	VerificationKey string
 }
 
+// A proof that ends the wait for delivery, or starts it again, stores the wait in the recovery deadline first.
 func (q *Queries) TaskDeliveryProofPut(ctx context.Context, arg TaskDeliveryProofPutParams) (int64, error) {
 	result, err := q.db.Exec(ctx, taskDeliveryProofPut,
 		arg.TaskID,
@@ -2511,440 +2411,32 @@ func (q *Queries) TaskProblemWake(ctx context.Context, problemIds []string) ([]s
 	return items, nil
 }
 
-const taskProgressExistingReview = `-- name: TaskProgressExistingReview :one
-SELECT count(*)::bigint FROM execution e JOIN session s ON s.id=e.session_id
-WHERE e.project_id=$1::text AND e.kind='agent_run'
-  AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
-  AND (e.review_task_id=$2::text OR s.payload->>'reviewTaskId'=$2::text OR e.task_id=$2::text OR s.task_id=$2::text)
-  AND lower(s.payload->>'reviewHead')=$3::text
-  -- Match the run-budget preparation exclusion, but require confirmed host evidence.
-  -- A prior exact-head progress spend keeps the failed review blocking the writer path too.
-  AND NOT (
-    e.state='failed' AND e.observation='confirmed' AND e.started_at IS NULL
-    AND coalesce(e.problem, '') LIKE 'preparation failed%'
-    AND NOT EXISTS (
-      SELECT 1 FROM audit_log
-      WHERE target='task:' || $2::text AND field='run-budget-progress'
-        AND value->>'kind'='review' AND value->>'head'=$3::text
-    )
-  )
-`
-
-type TaskProgressExistingReviewParams struct {
-	ProjectID string
-	TaskID    string
-	Head      string
-}
-
-func (q *Queries) TaskProgressExistingReview(ctx context.Context, arg TaskProgressExistingReviewParams) (int64, error) {
-	row := q.db.QueryRow(ctx, taskProgressExistingReview, arg.ProjectID, arg.TaskID, arg.Head)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskProgressOwnerDeclined = `-- name: TaskProgressOwnerDeclined :one
-SELECT EXISTS (SELECT 1 FROM question q
-  CROSS JOIN LATERAL (
-    SELECT lower(a.value->>'repo') AS repo, lower(a.value->>'provider') AS provider, lower(a.value->>'host') AS host, a.value->>'number' AS number,
-      a.value->>'branch' AS branch, lower(a.value->>'headSha') AS head, a.at
-    FROM audit_log a
-    WHERE a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
-      AND COALESCE(a.value->>'outcome','completed')='completed' AND COALESCE(a.value->>'error','')=''
-      AND COALESCE(a.value->>'number','') ~ '^[0-9]+$' AND a.at <= q.answered_at
-      AND (a.value->>'sourceExecutionId' IN (SELECT id FROM execution WHERE task_id=$1::text)
-        OR a.value->>'executionId' IN (SELECT id FROM execution WHERE task_id=$1::text))
-    ORDER BY a.at DESC, a.seq DESC LIMIT 1) receipt
-  CROSS JOIN LATERAL (
-    SELECT x.head FROM (
-      SELECT receipt.head, receipt.at
-      UNION ALL
-      SELECT lower(a.value->>'head'), a.at FROM audit_log a JOIN execution e ON a.target='execution:'||e.id
-        WHERE e.task_id=$1::text AND a.project_id=e.project_id AND a.field='publishing_intent'
-          AND a.value->>'action' IN ('publish_draft','republish_draft') AND a.value->>'number'=receipt.number
-          AND a.value->>'branch'=receipt.branch AND a.at >= receipt.at
-          AND EXISTS (SELECT 1 FROM command c WHERE c.id=a.value->>'commandId'
-            AND c.tombstoned_at IS NULL AND c.project_id=e.project_id
-            AND ((c.kind='publishing'
-              AND lower(c.payload->'payload'->>'repo')=receipt.repo
-              AND lower(c.payload->'payload'->>'provider')=receipt.provider
-              AND lower(c.payload->'payload'->>'host')=receipt.host
-              AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number))
-              OR (c.kind IN ('start','input') AND c.execution_id=e.id AND e.project_id='fleet'
-                AND receipt.provider='github' AND receipt.host='github.com' AND receipt.repo='taskqorg/fleet')))
-      UNION ALL
-      SELECT lower(c.payload->'payload'->>'expectedHeadSha'), c.updated_at FROM command c
-        JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
-        WHERE e.task_id=$1::text AND e.project_id=c.project_id AND c.kind='publishing'
-          AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
-          AND c.payload->'payload'->>'action'='publish_draft'
-          AND c.payload->'payload'->>'branch'=receipt.branch
-          AND lower(c.payload->'payload'->>'repo')=receipt.repo
-          AND lower(c.payload->'payload'->>'provider')=receipt.provider
-          AND lower(c.payload->'payload'->>'host')=receipt.host
-          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number) AND c.updated_at >= receipt.at
-    ) x WHERE x.at <= q.answered_at AND COALESCE(x.head,'') <> '' ORDER BY x.at DESC LIMIT 1) w
-  CROSS JOIN LATERAL (
-    SELECT array(SELECT m[1] FROM regexp_matches(lower(q.text), '\y((?=[0-9]*[a-f])[0-9a-f]{7,40})\y', 'g') m) AS toks) t
-  WHERE q.task_id=$1::text
-  AND q.state='answered' AND q.tombstoned_at IS NULL AND q.kind='operator_decision'
-  AND q.data->>'escalation'='authority' AND q.options ?| array['Allow one writer turn','Allow one exact-head review']
-  AND q.answer NOT IN ('Allow one writer turn','Allow one exact-head review')
-  AND receipt.repo=lower($2::text) AND receipt.provider=lower($3::text)
-  AND receipt.host=lower($4::text) AND receipt.number=$5::text
-  AND receipt.branch=$6::text
-  AND CASE
-    WHEN EXISTS (SELECT 1 FROM unnest(t.toks) tok WHERE length(tok)=40) THEN $7::text = ANY(t.toks)
-    WHEN cardinality(t.toks) > 0 THEN
-      EXISTS (SELECT 1 FROM unnest(t.toks) tok WHERE $7::text LIKE tok||'%')
-      AND (w.head=$7::text OR EXISTS (
-        SELECT 1 FROM command c JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
-        WHERE e.task_id=$1::text AND e.project_id=c.project_id AND c.kind='publishing'
-          AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
-          AND c.payload->'payload'->>'action'='publish_draft'
-          AND c.payload->'payload'->>'branch'=receipt.branch
-          AND lower(c.payload->'payload'->>'repo')=receipt.repo
-          AND lower(c.payload->'payload'->>'provider')=receipt.provider
-          AND lower(c.payload->'payload'->>'host')=receipt.host
-          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number)
-          AND lower(c.payload->'payload'->>'expectedHeadSha')=$7::text
-          AND c.updated_at > q.answered_at
-          AND NOT EXISTS (SELECT 1 FROM execution job WHERE job.id=c.execution_id AND job.kind='host_job'
-            AND job.data->>'createdAt' ~ '^[0-9]{1,15}$'
-            AND to_timestamp((job.data->>'createdAt')::double precision / 1000) > q.answered_at)
-      ))
-    ELSE w.head=$7::text OR EXISTS (
-      SELECT 1 FROM command c JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
-      WHERE e.task_id=$1::text AND e.project_id=c.project_id AND c.kind='publishing'
-        AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
-        AND c.payload->'payload'->>'action'='publish_draft'
-        AND c.payload->'payload'->>'branch'=receipt.branch
-          AND lower(c.payload->'payload'->>'repo')=receipt.repo
-          AND lower(c.payload->'payload'->>'provider')=receipt.provider
-          AND lower(c.payload->'payload'->>'host')=receipt.host
-          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number)
-        AND lower(c.payload->'payload'->>'expectedHeadSha')=$7::text
-        AND c.updated_at > q.answered_at
-          AND NOT EXISTS (SELECT 1 FROM execution job WHERE job.id=c.execution_id AND job.kind='host_job'
-            AND job.data->>'createdAt' ~ '^[0-9]{1,15}$'
-            AND to_timestamp((job.data->>'createdAt')::double precision / 1000) > q.answered_at)
-    ) END)::boolean
-`
-
-type TaskProgressOwnerDeclinedParams struct {
-	TaskID   string
-	Repo     string
-	Provider string
-	Host     string
-	Number   string
-	Branch   string
-	HeadSha  string
-}
-
-// A refusal binds to the task, PR and head it was answered for: the PR and head of the task's latest publication
-// receipt or authorized push at its answered_at, narrowed by a head the decision text names (a 40-character head
-// directly; a shorter hex token with a letter must prefix that head; digits alone name nothing).
-func (q *Queries) TaskProgressOwnerDeclined(ctx context.Context, arg TaskProgressOwnerDeclinedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskProgressOwnerDeclined,
-		arg.TaskID,
-		arg.Repo,
-		arg.Provider,
-		arg.Host,
-		arg.Number,
-		arg.Branch,
-		arg.HeadSha,
-	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskProgressReconsiderationArm = `-- name: TaskProgressReconsiderationArm :execrows
-UPDATE task_wake SET disposition=NULL,revision=revision+1,next_attempt_at=now(),attempts=0,last_error=NULL
-WHERE id=$1::text AND disposition='progress observation pending'
-`
-
-func (q *Queries) TaskProgressReconsiderationArm(ctx context.Context, id string) (int64, error) {
-	result, err := q.db.Exec(ctx, taskProgressReconsiderationArm, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const taskProgressReconsiderationAudit = `-- name: TaskProgressReconsiderationAudit :one
-SELECT id, target, field, previous, value, actor, on_behalf_of, holder, project_id, at, payload, seq, publishing_target, publishing_number, publishing_command_key, publishing_receipt_source_key, publishing_observed_source_key, publishing_request_key FROM audit_log WHERE id=$1::text AND field='run-budget-progress-pending'
-`
-
-func (q *Queries) TaskProgressReconsiderationAudit(ctx context.Context, id string) (AuditLog, error) {
-	row := q.db.QueryRow(ctx, taskProgressReconsiderationAudit, id)
-	var i AuditLog
-	err := row.Scan(
-		&i.ID,
-		&i.Target,
-		&i.Field,
-		&i.Previous,
-		&i.Value,
-		&i.Actor,
-		&i.OnBehalfOf,
-		&i.Holder,
-		&i.ProjectID,
-		&i.At,
-		&i.Payload,
-		&i.Seq,
-		&i.PublishingTarget,
-		&i.PublishingNumber,
-		&i.PublishingCommandKey,
-		&i.PublishingReceiptSourceKey,
-		&i.PublishingObservedSourceKey,
-		&i.PublishingRequestKey,
-	)
-	return i, err
-}
-
-const taskProgressReconsiderationInsert = `-- name: TaskProgressReconsiderationInsert :exec
-INSERT INTO task_wake(id,kind,source_id,task_id,project_id,cursor_id,disposition)
-VALUES($1::text,'task',$2::text,$2::text,$3::text,$4::text,'progress observation pending')
-ON CONFLICT (id) DO NOTHING
-`
-
-type TaskProgressReconsiderationInsertParams struct {
-	ID        string
-	TaskID    string
-	ProjectID string
-	AuditID   string
-}
-
-// Park an authenticated request until a source-backed matching poll arms it.
-func (q *Queries) TaskProgressReconsiderationInsert(ctx context.Context, arg TaskProgressReconsiderationInsertParams) error {
-	_, err := q.db.Exec(ctx, taskProgressReconsiderationInsert,
-		arg.ID,
-		arg.TaskID,
-		arg.ProjectID,
-		arg.AuditID,
-	)
-	return err
-}
-
-const taskProgressReconsiderationPending = `-- name: TaskProgressReconsiderationPending :many
-SELECT w.id, w.kind, w.source_id, w.task_id, w.project_id, w.revision, w.created_at, w.next_attempt_at, w.attempts, w.last_error, w.disposition, w.cursor_id, w.wait_reason FROM audit_log a JOIN task_wake w ON w.id=a.value->>'wakeId' AND w.cursor_id=a.id
-WHERE a.target='task:'||$1::text AND a.project_id=$2::text
- AND w.task_id=$1::text AND w.project_id=$2::text
- AND w.kind='task' AND w.id LIKE 'progress-review:%' AND w.disposition='progress observation pending'
- AND a.field='run-budget-progress-pending' AND a.value->'binding'->>'Provider'=$3::text
- AND lower(a.value->'binding'->>'Host')=lower($4::text)
- AND lower(a.value->'binding'->>'Repo')=lower($5::text)
- AND a.value->'binding'->>'Number'=$6::text
-ORDER BY w.created_at,w.id LIMIT 64
-`
-
-type TaskProgressReconsiderationPendingParams struct {
-	TaskID    string
-	ProjectID string
-	Provider  string
-	Host      string
-	Repo      string
-	Number    string
-}
-
-func (q *Queries) TaskProgressReconsiderationPending(ctx context.Context, arg TaskProgressReconsiderationPendingParams) ([]TaskWake, error) {
-	rows, err := q.db.Query(ctx, taskProgressReconsiderationPending,
-		arg.TaskID,
-		arg.ProjectID,
-		arg.Provider,
-		arg.Host,
-		arg.Repo,
-		arg.Number,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []TaskWake
-	for rows.Next() {
-		var i TaskWake
-		if err := rows.Scan(
-			&i.ID,
-			&i.Kind,
-			&i.SourceID,
-			&i.TaskID,
-			&i.ProjectID,
-			&i.Revision,
-			&i.CreatedAt,
-			&i.NextAttemptAt,
-			&i.Attempts,
-			&i.LastError,
-			&i.Disposition,
-			&i.CursorID,
-			&i.WaitReason,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const taskProgressReconsiderationRepoPending = `-- name: TaskProgressReconsiderationRepoPending :many
-SELECT w.id, w.kind, w.source_id, w.task_id, w.project_id, w.revision, w.created_at, w.next_attempt_at, w.attempts, w.last_error, w.disposition, w.cursor_id, w.wait_reason FROM task_wake w JOIN audit_log a ON a.id=w.cursor_id AND a.value->>'wakeId'=w.id
-WHERE w.project_id=$1::text AND w.kind='task' AND w.disposition='progress observation pending'
- AND a.project_id=w.project_id AND a.target='task:'||w.task_id AND a.field='run-budget-progress-pending'
- AND a.value->'binding'->>'Provider'=$2::text
- AND lower(a.value->'binding'->>'Host')=lower($3::text)
- AND lower(a.value->'binding'->>'Repo')=lower($4::text)
-ORDER BY w.id LIMIT 64
-`
-
-type TaskProgressReconsiderationRepoPendingParams struct {
-	ProjectID string
-	Provider  string
-	Host      string
-	Repo      string
-}
-
-func (q *Queries) TaskProgressReconsiderationRepoPending(ctx context.Context, arg TaskProgressReconsiderationRepoPendingParams) ([]TaskWake, error) {
-	rows, err := q.db.Query(ctx, taskProgressReconsiderationRepoPending,
-		arg.ProjectID,
-		arg.Provider,
-		arg.Host,
-		arg.Repo,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []TaskWake
-	for rows.Next() {
-		var i TaskWake
-		if err := rows.Scan(
-			&i.ID,
-			&i.Kind,
-			&i.SourceID,
-			&i.TaskID,
-			&i.ProjectID,
-			&i.Revision,
-			&i.CreatedAt,
-			&i.NextAttemptAt,
-			&i.Attempts,
-			&i.LastError,
-			&i.Disposition,
-			&i.CursorID,
-			&i.WaitReason,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const taskProgressReconsiderationTimeoutInsert = `-- name: TaskProgressReconsiderationTimeoutInsert :exec
-INSERT INTO task_wake(id,kind,source_id,project_id,next_attempt_at)
-VALUES($1::text,'task',$2::text,$3::text,$4::timestamptz)
-ON CONFLICT (id) DO NOTHING
-`
-
-type TaskProgressReconsiderationTimeoutInsertParams struct {
-	ID            string
-	SourceID      string
-	ProjectID     string
-	NextAttemptAt pgtype.Timestamptz
-}
-
-func (q *Queries) TaskProgressReconsiderationTimeoutInsert(ctx context.Context, arg TaskProgressReconsiderationTimeoutInsertParams) error {
-	_, err := q.db.Exec(ctx, taskProgressReconsiderationTimeoutInsert,
-		arg.ID,
-		arg.SourceID,
-		arg.ProjectID,
-		arg.NextAttemptAt,
-	)
-	return err
-}
-
-const taskProgressReviewResult = `-- name: TaskProgressReviewResult :many
-SELECT w.execution_id FROM review_result_work w
-JOIN execution e ON e.id = w.execution_id
-JOIN session s ON s.id = e.session_id
-JOIN artifact a ON a.id = w.artifact_id
-WHERE e.project_id = $1::text
-  AND (e.task_id = $2::text OR e.review_task_id = $2::text
-       OR s.task_id = $2::text OR s.payload->>'reviewTaskId' = $2::text)
-  AND (e.task_id IS NULL OR e.task_id = $2::text)
-  AND (e.review_task_id IS NULL OR e.review_task_id = $2::text)
-  AND (s.task_id IS NULL OR s.task_id = $2::text)
-  AND COALESCE(s.payload->>'reviewTaskId', '') IN ('', $2::text)
-  AND s.created_by_session_id = $3::text
-  AND lower(s.payload->>'reviewHead') = $4::text
-  AND w.review_head = $4::text AND w.verdict = 'pass'
-  AND a.state = 'stored' AND a.tombstoned_at IS NULL AND e.tombstoned_at IS NULL
-ORDER BY w.execution_id
-`
-
-type TaskProgressReviewResultParams struct {
-	ProjectID       string
-	TaskID          string
-	WriterSessionID string
-	Head            string
-}
-
-func (q *Queries) TaskProgressReviewResult(ctx context.Context, arg TaskProgressReviewResultParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskProgressReviewResult,
-		arg.ProjectID,
-		arg.TaskID,
-		arg.WriterSessionID,
-		arg.Head,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var execution_id string
-		if err := rows.Scan(&execution_id); err != nil {
-			return nil, err
-		}
-		items = append(items, execution_id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const taskRecoveryAdmit = `-- name: TaskRecoveryAdmit :exec
-UPDATE task_recovery SET
+UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now(),
  turns=CASE WHEN $3::boolean THEN turns
-            WHEN $4::boolean THEN least($5::integer+1,2)
-            ELSE $5::integer+1 END,
- execution_id=$2,progress=coalesce($6::text[],'{}'::text[]),
- explicit_retry=$4 WHERE task_id=$1
+            ELSE $4::integer+1 END,
+ execution_id=$2,progress=coalesce($5::text[],'{}'::text[]),
+ explicit_retry=$6 WHERE task_id=$1
 `
 
 type TaskRecoveryAdmitParams struct {
 	TaskID        string
 	ExecutionID   *string
 	PreserveTurns bool
-	ExplicitRetry bool
 	Turns         int32
 	Progress      []string
+	ExplicitRetry bool
 }
 
-// An explicit turn never restores spent automatic admissions. Rebinding an unhanded draft keeps the already spent turns.
+// Rebinding an unhanded draft keeps the turns. The clock stands still from here until the new turn starts.
 func (q *Queries) TaskRecoveryAdmit(ctx context.Context, arg TaskRecoveryAdmitParams) error {
 	_, err := q.db.Exec(ctx, taskRecoveryAdmit,
 		arg.TaskID,
 		arg.ExecutionID,
 		arg.PreserveTurns,
-		arg.ExplicitRetry,
 		arg.Turns,
 		arg.Progress,
+		arg.ExplicitRetry,
 	)
 	return err
 }
@@ -2966,13 +2458,47 @@ func (q *Queries) TaskRecoveryDecision(ctx context.Context, arg TaskRecoveryDeci
 	return id, err
 }
 
-const taskRecoveryGet = `-- name: TaskRecoveryGet :one
-SELECT task_id, project_id, deadline, generation, turns, execution_id, progress, explicit_retry FROM task_recovery WHERE task_id=$1
+const taskRecoveryExtend = `-- name: TaskRecoveryExtend :exec
+WITH checks AS (
+ UPDATE task_delivery_verification v SET deadline=greatest(v.deadline,$1::timestamptz)
+ FROM execution e WHERE v.task_id=$2::text AND e.id=v.execution_id AND e.state='preparing' AND e.host_id IS NULL
+)
+UPDATE task_recovery r SET deadline=greatest(task_recovery_deadline(r),$1::timestamptz),clock_at=greatest(clock_at,now()) WHERE task_id=$2::text
 `
 
-func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecovery, error) {
+type TaskRecoveryExtendParams struct {
+	Deadline pgtype.Timestamptz
+	TaskID   string
+}
+
+// The recovery turn and the delivery checks of a task get a new window; a check only while no host has it. The wait so far
+// is stored and the clock starts anew (task_recovery_deadline), so the time of a takeover does not count twice.
+func (q *Queries) TaskRecoveryExtend(ctx context.Context, arg TaskRecoveryExtendParams) error {
+	_, err := q.db.Exec(ctx, taskRecoveryExtend, arg.Deadline, arg.TaskID)
+	return err
+}
+
+const taskRecoveryGet = `-- name: TaskRecoveryGet :one
+SELECT task_id,project_id,task_recovery_deadline(r)::pg_catalog.timestamptz AS deadline,generation,turns,execution_id,progress,explicit_retry,clock_at
+FROM task_recovery r WHERE task_id=$1
+`
+
+type TaskRecoveryGetRow struct {
+	TaskID        string
+	ProjectID     *string
+	Deadline      time.Time
+	Generation    int32
+	Turns         int32
+	ExecutionID   *string
+	Progress      []string
+	ExplicitRetry bool
+	ClockAt       time.Time
+}
+
+// The deadline includes the current wait. It has the columns of task_recovery in their order (taskRecovery).
+func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecoveryGetRow, error) {
 	row := q.db.QueryRow(ctx, taskRecoveryGet, taskID)
-	var i TaskRecovery
+	var i TaskRecoveryGetRow
 	err := row.Scan(
 		&i.TaskID,
 		&i.ProjectID,
@@ -2982,6 +2508,7 @@ func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecov
 		&i.ExecutionID,
 		&i.Progress,
 		&i.ExplicitRetry,
+		&i.ClockAt,
 	)
 	return i, err
 }
@@ -3049,16 +2576,17 @@ func (q *Queries) TaskRecoveryProgress(ctx context.Context, taskID *string) ([]s
 }
 
 const taskRecoveryReauthorize = `-- name: TaskRecoveryReauthorize :exec
-UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,explicit_retry=false WHERE task_id=$1
+UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,clock_at=$3,explicit_retry=false WHERE task_id=$1
 `
 
 type TaskRecoveryReauthorizeParams struct {
 	TaskID   string
 	Deadline time.Time
+	ClockAt  time.Time
 }
 
 func (q *Queries) TaskRecoveryReauthorize(ctx context.Context, arg TaskRecoveryReauthorizeParams) error {
-	_, err := q.db.Exec(ctx, taskRecoveryReauthorize, arg.TaskID, arg.Deadline)
+	_, err := q.db.Exec(ctx, taskRecoveryReauthorize, arg.TaskID, arg.Deadline, arg.ClockAt)
 	return err
 }
 
@@ -3231,16 +2759,18 @@ const taskReplyOtherRunActive = `-- name: TaskReplyOtherRunActive :one
 SELECT EXISTS (
  SELECT 1 FROM execution e WHERE e.task_id= $1 AND e.session_id IS DISTINCT FROM $2::text
  AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
+ AND NOT ($3::boolean AND e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true')
 )::boolean
 `
 
 type TaskReplyOtherRunActiveParams struct {
-	TaskID    *string
-	SessionID string
+	TaskID         *string
+	SessionID      string
+	BesideTakeover bool
 }
 
 func (q *Queries) TaskReplyOtherRunActive(ctx context.Context, arg TaskReplyOtherRunActiveParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskReplyOtherRunActive, arg.TaskID, arg.SessionID)
+	row := q.db.QueryRow(ctx, taskReplyOtherRunActive, arg.TaskID, arg.SessionID, arg.BesideTakeover)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -3298,7 +2828,7 @@ func (q *Queries) TaskResumeRejectedBeforeTurn(ctx context.Context, arg TaskResu
 }
 
 const taskResumeReplaceRecovery = `-- name: TaskResumeReplaceRecovery :exec
-UPDATE task_recovery SET execution_id= $1::text WHERE task_id= $2::text AND execution_id= $3::text
+UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now(),execution_id= $1::text WHERE task_id= $2::text AND execution_id= $3::text
 `
 
 type TaskResumeReplaceRecoveryParams struct {
@@ -3811,38 +3341,6 @@ func (q *Queries) TaskWakeAuditAnswers(ctx context.Context, limit int32) ([]stri
 	return items, nil
 }
 
-const taskWakeAuditBudgetReviewReplies = `-- name: TaskWakeAuditBudgetReviewReplies :many
-SELECT w.id FROM task_wake w JOIN question q ON q.id = w.source_id AND q.task_id = w.task_id
-WHERE w.kind = 'reply' AND w.id = 'reply:' || q.id
-  AND q.state = 'answered' AND q.kind = 'operator_decision' AND q.tombstoned_at IS NULL
-  AND q.data->>'escalation' = 'authority' AND q.answer = 'Allow one exact-head review'
-  AND w.disposition IN ('ordinary message recorded', 'reply requires recovery', 'reply receipt needs recovery',
-    'asking session requires recovery', 'asking execution unavailable', 'asking turn ownership requires recovery',
-    'no task worker or PM session', 'read by asking session')
-ORDER BY w.created_at, w.id LIMIT $1
-`
-
-// Pending replies already belong to the work kit.
-func (q *Queries) TaskWakeAuditBudgetReviewReplies(ctx context.Context, lim int32) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskWakeAuditBudgetReviewReplies, lim)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const taskWakeAuditReviewReplies = `-- name: TaskWakeAuditReviewReplies :many
 SELECT w.id
 FROM task_wake w JOIN question q ON w.source_id=q.id AND w.id='reply:'||q.id
@@ -3962,8 +3460,10 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
     t.state='waiting' AND t.held_by IS NULL
     AND t.wait_reason IN ('awaiting result','awaiting recovery',
       'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
-    AND coalesce(recovery.deadline,
-      greatest(t.state_at,latest.ended_at) + $1::int * interval '1 second') <= now()
+    AND coalesce(CASE WHEN recovery.deadline<=now() THEN task_recovery_deadline(recovery) ELSE recovery.deadline END,
+      CASE WHEN t.wait_reason<>'awaiting delivery proof (project delivery observer)' THEN greatest(t.state_at,latest.ended_at)
+        ELSE (SELECT greatest(t.state_at,latest.ended_at,dr.stage_since) FROM task_delivery_result dr
+          WHERE dr.task_id=t.id AND dr.proof->>'delivered'='true') END + $1::int * interval '1 second') <= now()
     AND NOT (coalesce(latest.state='cancelled',false) AND EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition='technical recovery blocked'))
     AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
       AND qq.tombstoned_at IS NULL AND (qq.kind<>'acceptance' OR coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'))
@@ -4064,24 +3564,6 @@ ON CONFLICT (id) DO UPDATE SET revision=task_wake.revision+1,disposition=NULL,cu
 
 func (q *Queries) TaskWakeBlocker(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, taskWakeBlocker, id)
-	return err
-}
-
-const taskWakeCancelBudgetReviewReply = `-- name: TaskWakeCancelBudgetReviewReply :exec
-UPDATE queued_message
-SET state = 'cancelled'
-WHERE request_id = $1 AND task_id = $2
-  AND source = 'wake' AND sent_by = 'Fleet' AND state = 'queued' AND tombstoned_at IS NULL
-`
-
-type TaskWakeCancelBudgetReviewReplyParams struct {
-	RequestID *string
-	TaskID    *string
-}
-
-// Only the generated copy of this specific answer can be settled by reviewer delivery.
-func (q *Queries) TaskWakeCancelBudgetReviewReply(ctx context.Context, arg TaskWakeCancelBudgetReviewReplyParams) error {
-	_, err := q.db.Exec(ctx, taskWakeCancelBudgetReviewReply, arg.RequestID, arg.TaskID)
 	return err
 }
 
@@ -4344,34 +3826,6 @@ func (q *Queries) TaskWakeReplyTarget(ctx context.Context, arg TaskWakeReplyTarg
 	var i TaskWakeReplyTargetRow
 	err := row.Scan(&i.SessionID, &i.ExecutionID)
 	return i, err
-}
-
-const taskWakeRestoreBudgetReviewReplies = `-- name: TaskWakeRestoreBudgetReviewReplies :many
-UPDATE task_wake SET disposition = NULL, wait_reason = NULL, revision = revision + 1
-WHERE id = ANY($1::text[]) AND disposition IS NOT NULL
-  AND disposition NOT LIKE 'exact-head review%'
-RETURNING id
-`
-
-// Reopen the old writer receipt if it still has the same legacy disposition.
-func (q *Queries) TaskWakeRestoreBudgetReviewReplies(ctx context.Context, ids []string) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskWakeRestoreBudgetReviewReplies, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const taskWakeSettleReviewReplies = `-- name: TaskWakeSettleReviewReplies :many

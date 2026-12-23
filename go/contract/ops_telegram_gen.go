@@ -430,6 +430,6 @@ func init() {
 		"telegram_status":         {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "The Telegram channel: whether the bot token works (bot username), the last poll and its error, the work waiting (intake, replies, outbox), and the caller's own Telegram link and language.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
 		"telegram_work_close":     {Read: false, Long: false, Errors: []int{404}, Auth: "owner", Agent: "tool", Description: "Close a room's work item: the conductor no longer attaches messages to it; its conversation stays.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"workId\":{\"type\":\"string\"}},\"required\":[\"workId\"],\"type\":\"object\"}")},
 	} {
-		addOperation(n, o)
+		addOperation("telegram", n, o)
 	}
 }

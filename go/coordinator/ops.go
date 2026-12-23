@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 
 	"fleet/contract"
@@ -126,53 +125,7 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 				lock = v
 			}
 		}
-		var refusal error
-		err = a.store.Write(withWriteOperation(q.ctx(), name), &sub, []string{lock}, func(w *Request) error {
-			refusal = nil
-			if name != "session_start" || rc == nil || !budgetReviewRequestShape(w, rc.execution) {
-				return run(w)
-			}
-			if err := refreshRequestAccess(w); err != nil {
-				return err
-			}
-			if !budgetReviewRequestShape(w, rc.execution) {
-				return run(w)
-			}
-			err := withSavepoint(w, func(sub *Request) error {
-				sub.deferConvergenceRecord = func(record func()) { afterRollback(w, record) }
-				return run(sub)
-			})
-			if !taskRunBudgetRefusal(err) {
-				return err
-			}
-			refusal = err
-			kept, err := retainBudgetReviewRequest(w)
-			if err != nil {
-				return err
-			}
-			if !kept {
-				return nil // not retained: the plain refusal stands, with no promise
-			}
-			var pending *progressObservationPending
-			notice := budgetReviewKeptApproval
-			if errors.As(refusal, &pending) {
-				parked, err := retainProgressReconsideration(w, *pending)
-				if err != nil {
-					return err
-				}
-				if parked {
-					notice = budgetReviewKeptProgress
-				}
-			}
-			var he *HTTPError
-			if errors.As(refusal, &he) {
-				refusal = keptReviewRefusal(he.Msg, notice)
-			}
-			return nil
-		})
-		if err == nil && refusal != nil {
-			return nil, refusal
-		}
+		err = a.store.Write(withWriteOperation(q.ctx(), name), &sub, []string{lock}, run)
 	}
 	if err == nil && !read {
 		a.wakeDispatch()
@@ -279,7 +232,7 @@ var opLocks = map[string]func(b json.RawMessage) string{
 // opGates: a check of an operation that runs after its auth and before its body is decoded (prepared reads off: 503).
 var opGates = map[string]func(q *Request) error{}
 
-// authorizeOp: the access refresh, the declared auth rule, then the operation's gate.
+// authorizeOp: the access refresh, the declared auth rule, what a bot's run may not call, then the operation's gate.
 func authorizeOp(q *Request, name string) error {
 	if err := refreshRequestAccess(q); err != nil {
 		return err
@@ -291,6 +244,9 @@ func authorizeOp(q *Request, name string) error {
 		return err
 	}
 	if err := reviewReplanOp(q, name); err != nil {
+		return err
+	}
+	if err := botMayCall(q, name); err != nil {
 		return err
 	}
 	if g := opGates[name]; g != nil {

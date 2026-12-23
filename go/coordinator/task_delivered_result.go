@@ -132,12 +132,27 @@ func maySettleDeliveredResult(q *Request, t db.Task, requireHuman bool) bool {
 		checkHumanAcceptance(q, t, q.person.Email, requireHuman) == nil
 }
 
+// noChangeOffer: the delivered result is a judgement of a no-change report (noChangeResult). Whoever may access the
+// task's project settles it, the coordinator's login included, but not a run or conversation and not a bot (q.agent),
+// not a viewer, and no machine login when the task asks for a person (checkHumanAcceptance).
+func noChangeOffer(q *Request, t db.Task, offer deliveredTaskResult) bool {
+	_, judge, err := noChangeResult(q, t, offer.ExecutionID)
+	return err == nil && judge
+}
+
+func mayJudgeNoChange(q *Request, t db.Task) bool {
+	return q.person != nil && q.agent == "" && maySettleDeliveredResult(q, t, false)
+}
+
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
 	offer, ok := deliveredTaskResultOf(t)
 	if !ok || !(deref(t.WaitReason) == deliveredResult && offer.PausedProof == "" || ordinaryPausedTask(t) && offer.PausedProof != "") {
 		return nil
 	}
 	canSettle := maySettleDeliveredResult(q, t, true)
+	if offer.PausedProof == "" && noChangeOffer(q, t, offer) {
+		canSettle = mayJudgeNoChange(q, t)
+	}
 	if offer.PausedProof != "" {
 		canSettle = mayOperatePausedResult(q, t) && maySettleDeliveredResult(q, t, false)
 	}
@@ -206,7 +221,11 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if t.State == db.TaskStatePaused {
 		return settlePausedTaskResult(q, t, r, reopen)
 	}
-	if !maySettleDeliveredResult(q, t, reopen) {
+	judged := false
+	if current, ok := deliveredTaskResultOf(t); ok && current.PausedProof == "" && deref(t.WaitReason) == deliveredResult {
+		judged = noChangeOffer(q, t, current)
+	}
+	if judged && !mayJudgeNoChange(q, t) || !judged && !maySettleDeliveredResult(q, t, reopen) {
 		return empty, fail(403, "This actor cannot settle the delivered result")
 	}
 	if !reopen && t.AcceptedAt != nil {
@@ -323,14 +342,14 @@ func checkedAcceptanceBasis(q *Request, t db.Task, pr *deliveryMergedPR, policy 
 	return basis, err
 }
 
-func isEvidenceOnlyResult(t db.Task, policy deliveryProjectPolicy) bool {
+func isEvidenceOnlyResult(t db.Task, policy deliveryProjectPolicy, noChange bool) bool {
 	req, err := taskAcceptancePolicy(t)
 	impact := designImpactOf(t.CompletionRequirements)
 	return err == nil && impact != "visual" && impact != "unknown" && impact != minorUIImpact && !taskRequiresHuman(t) && (req.AutoAccept == nil || *req.AutoAccept) &&
 		(!policy.autoAcceptConfigured || policy.autoAccept) &&
 		!taskRequiresPR(t, req) && req.LiveCheck == nil &&
 		!needsDesignSelection(t) && !minorUITask(t) &&
-		(req.ResultOnly || strings.TrimSpace(deref(t.ResultDestination)) != "")
+		(req.ResultOnly || strings.TrimSpace(deref(t.ResultDestination)) != "" || noChange && reportOnlyTask(t))
 }
 
 // Convert valid pre-cutover cards through the same result checks and audited

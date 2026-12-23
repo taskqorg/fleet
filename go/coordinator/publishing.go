@@ -914,6 +914,15 @@ func observedPublishing(last deliveryState, rec contract.PublishingRecord, recor
 }
 
 func publishingObservationAt(repo *deliveryRepo, project string, number int64, recordedAt time.Time) publishingObservation {
+	observation := forgeObservationAt(repo, project, number, recordedAt)
+	if !validCommitSHA(observation.head) {
+		return publishingObservation{}
+	}
+	return observation
+}
+
+// forgeObservationAt is publishingObservationAt with a closed request too, which has no head.
+func forgeObservationAt(repo *deliveryRepo, project string, number int64, recordedAt time.Time) publishingObservation {
 	if repo == nil || repo.problem != "" || recordedAt.IsZero() {
 		return publishingObservation{}
 	}
@@ -948,9 +957,6 @@ func publishingObservationAt(repo *deliveryRepo, project string, number int64, r
 	}
 	if closure, ok := ci.LinkedClosed[key]; ok && closure.Project == project {
 		consider("", "closed", "", closure.StartedAt, closure.ReadAt)
-	}
-	if !validCommitSHA(observation.head) {
-		return publishingObservation{}
 	}
 	return observation
 }
@@ -1346,7 +1352,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 						(outcome == "completed" && (b.State != "CLOSED" || b.HeadSha != deref(payload.ExpectedHeadSha))) {
 						return fail(403, "Publishing close receipt does not match its command")
 					}
-					if strings.HasPrefix(payload.RequestId, reviewConvergenceClosePrefix) {
+					if strings.HasPrefix(payload.RequestId, reviewReplanClosePrefix) {
 						verifiedConvergenceClose = true
 					}
 				}
@@ -1530,7 +1536,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		}
 		if verifiedConvergenceClose {
 			if outcome == "completed" {
-				if err := completeReviewConvergenceAfterPRCloseByRequest(wq, deref(b.RequestId), observationTime.UTC().Format(time.RFC3339)); err != nil {
+				if err := reviewReplanRetirementResult(wq, deref(b.RequestId), observationTime.UTC().Format(time.RFC3339), ""); err != nil {
 					return err
 				}
 			} else {
@@ -1540,7 +1546,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				}
 				// Preserve ClosePending while forge_retirement can still retry ('closing' or 'closed').
 				if errors.Is(rerr, pgx.ErrNoRows) || (retRow.State != "closing" && retRow.State != "closed") {
-					if err := failReviewConvergencePRCloseByRequest(wq, deref(b.RequestId), firstString(deref(b.Error), "close_pr failed")); err != nil {
+					if err := reviewReplanRetirementResult(wq, deref(b.RequestId), "", firstString(deref(b.Error), "close_pr failed")); err != nil {
 						return err
 					}
 				}
@@ -1792,12 +1798,30 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			deliveryMu.Unlock()
 		}
 	}
-	if p.action == "request_merge" {
+	if p.action == "mark_ready" || p.action == "request_merge" {
 		var sourceTask string
 		if sourceExec != nil {
 			sourceTask = publishingTask(*sourceExec, sourceSession)
 		}
-		if err := checkTaskMerge(q, projectID, chosenRef.Slug, valueOr(p.number), branch, sourceTask); err != nil {
+		if err := checkTaskMerge(q, p.action, projectID, chosenRef.Slug, valueOr(p.number), branch, sourceTask); err != nil {
+			return "", "", "", err
+		}
+		var number string
+		if p.number != nil {
+			number = strconv.FormatInt(*p.number, 10)
+		}
+		owner, err := q.db().PublishedChangeTask(q.ctx(), db.PublishedChangeTaskParams{
+			ProjectID: projectID, Target: "publishing:" + chosenRef.Slug, Number: number, Branch: branch})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", "", "", err
+		}
+		owner = firstString(owner, sourceTask)
+		if answersInPerson(q) { // a person's own request is that person's decision
+			err = personLetsTaskGo(q, owner, &projectID, p.action)
+		} else {
+			err = checkHumanStop(q, projectID, chosenRef, valueOr(p.number), branch, owner)
+		}
+		if err != nil {
 			return "", "", "", err
 		}
 	}

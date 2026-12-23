@@ -482,7 +482,26 @@ func markRetry(key string) {
 			first = r.firstAt
 		}
 	}
-	holds[key] = &hold{attempts: attempts, nextAt: nowMs() + backoff(int64(attempts)), firstAt: first}
+	pause := backoff(int64(attempts))
+	if key == spanRetryKey { // one lane, one small request: after a long outage it goes on within a minute
+		pause = min(pause, time.Minute.Milliseconds())
+	}
+	holds[key] = &hold{attempts: attempts, nextAt: nowMs() + pause, firstAt: first}
+}
+
+// pollsOKSince: the first good poll after the last failed one, 0 while polls fail.
+var pollsOKSince atomic.Int64
+
+// spansRefusedSince: since when span batches fail although the coordinator answers the polls; 0 when they do not. The
+// failures of an outage do not count: the first poll after it still sees them.
+func spansRefusedSince() int64 {
+	holdMu.Lock()
+	defer holdMu.Unlock()
+	h, polls := holds[spanRetryKey], pollsOKSince.Load()
+	if h == nil || polls == 0 {
+		return 0
+	}
+	return max(h.firstAt, polls)
 }
 
 func clearRetry(key string) {
@@ -678,8 +697,12 @@ const outboxBoardWaitSQL = `CASE WHEN route=? AND json_valid(body) THEN CASE
 			THEN max(0,min(?,json_extract(body,'$.request.params.arguments.waitSeconds')))
 			ELSE 0 END ELSE 0 END`
 
+// outboxSpansOnceSQL: every row but the span batches, and the oldest of those (two arguments, both the spans route).
+const outboxSpansOnceSQL = `(route<>? OR rowid=(SELECT rowid FROM outbox WHERE route=? ORDER BY rowid LIMIT 1))`
+
 func scanOutbox(db *sql.DB, visit func(outboxRow)) error {
-	// A span batch (up to 1000 spans) has no execution: its body is not parsed on every scan.
+	// Of the span batches only the first row is read, enough to start their lane: the columns after a body are behind all
+	// its pages, and a day of batches took 65 ms on every scan.
 	rs, err := db.Query(`SELECT rowid,route,CASE WHEN route=? THEN '' WHEN json_valid(body) THEN CASE WHEN json_type(body,'$.executionId')='text'
 		THEN json_extract(body,'$.executionId') ELSE '' END ELSE '' END,
 		`+outboxBoardWaitSQL+`, tool_queued_at, tool_queued_behind, timeout_streak, last_individual_retry,
@@ -690,8 +713,8 @@ func scanOutbox(db *sql.DB, visit func(outboxRow)) error {
 			coalesce(json_extract(body,'$.status') IN ('completed','failed','stopped','unknown')
 			OR json_type(body,'$.processClosed')='object',false) ELSE false END,
 		CASE WHEN route=? THEN body ELSE '' END, coalesce(enqueued_at,0)
-		FROM outbox ORDER BY rowid`, contract.RouteSpans.Path, contract.RouteAgentTools.Path, contract.BoardReadMaxWaitSeconds,
-		contract.RouteAgentTools.Path, contract.RouteReceipts.Path, contract.RoutePublishingRecord.Path)
+		FROM outbox WHERE `+outboxSpansOnceSQL+` ORDER BY rowid`, spansRoute, contract.RouteAgentTools.Path, contract.BoardReadMaxWaitSeconds,
+		contract.RouteAgentTools.Path, contract.RouteReceipts.Path, contract.RoutePublishingRecord.Path, spansRoute, spansRoute)
 	if err != nil {
 		return err
 	}
@@ -856,7 +879,7 @@ func flush(db *sql.DB, url, token, host string) error {
 // may go, so a held lane does not reread its backlog on every scan.
 func (p *outboxPass) lane(rows []outboxRow) error {
 	if rows[0].route == spansRoute {
-		return p.spanLane(rows[0].n)
+		return p.spanLane()
 	}
 	db := p.db
 	single, read := false, false
@@ -1149,13 +1172,9 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			_, key := value["agentToolKey"]
 			if deleg || key {
 				problem := typedRaw[struct {
-					Message     string `json:"message"`
-					RequestKept bool   `json:"requestKept"`
+					Message string `json:"message"`
 				}]([]byte(a.text))
 				response = M{"error": "Coordinator rejected delegation", "statusCode": a.status, "message": problem.Message}
-				if problem.RequestKept {
-					response.(M)["requestKept"] = true // Fleet retained the request: not a gap (config/agent-gaps.json)
-				}
 				if serverFailed {
 					// The waiting agent gets the error; the owner sees the set-aside row on the run (outbox.failed).
 					if err := p.poisoned(r, value, a, reason+" (server error on every retry for 30 minutes)"); err != nil {
@@ -1243,17 +1262,6 @@ func outboxReplyKey(value M) string {
 	return ""
 }
 
-func recordOutboxFailure(db *sql.DB, rowID int64, a answer, individual, localRetry bool) (int, error) {
-	reason := outboxFailure(a)
-	var streak int
-	err := db.QueryRow(`UPDATE outbox SET attempts=attempts+1,last_error=?,
-		timeout_streak=CASE WHEN NOT ? THEN timeout_streak WHEN ? THEN timeout_streak+1 ELSE 0 END,
-		last_individual_retry=CASE WHEN NOT ? THEN last_individual_retry WHEN ? THEN ? ELSE '' END
-		WHERE rowid=? RETURNING timeout_streak`,
-		reason, individual, localRetry && a.timeout, individual, localRetry, reason, rowID).Scan(&streak)
-	return streak, err
-}
-
 // The row may be gone: a merge retry removes the preflight that it replaces while its sender still waits.
 func recordOutboxFailureForRow(db *sql.DB, row outboxRow, a answer, individual, localRetry bool) (int, bool, error) {
 	reason := outboxFailure(a)
@@ -1336,23 +1344,11 @@ func (p *outboxPass) poisoned(r outboxRow, value M, a answer, reason string) err
 			}
 		}
 	}
-	failedBody := r.body
-	if r.route == spansRoute {
-		failedBody = "{}"
-	}
-	if _, err := tx.Exec("INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,?)", r.route, failedBody, a.status, reason, now); err != nil {
+	if _, err := tx.Exec("INSERT INTO outbox_failed(route,body,status,reason,failed_at) VALUES(?,?,?,?,?)", r.route, r.body, a.status, reason, now); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("DELETE FROM outbox WHERE rowid=? AND route=? AND body=?", r.n, r.route, r.body); err != nil {
 		return err
-	}
-	if r.route == spansRoute {
-		// Failed telemetry keeps only the metadata that host diagnosis can report.
-		if _, err := tx.Exec(`DELETE FROM outbox_failed WHERE route=? AND rowid NOT IN (
-			SELECT rowid FROM outbox_failed WHERE route=? ORDER BY rowid DESC LIMIT ?
-		)`, spansRoute, spansRoute, diagnosedOutboxFailures); err != nil {
-			return err
-		}
 	}
 	own := false
 	// Only the event types are read: a batch that does not decode otherwise still counts by its types.

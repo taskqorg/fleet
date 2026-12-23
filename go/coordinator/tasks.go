@@ -79,6 +79,7 @@ var taskRules = map[string]taskRule{
 	"operator_fail":         {[]string{"in_progress", "waiting"}, "failed"},
 	"pause":                 {[]string{"queued", "in_progress", "waiting"}, "paused"},
 	"hold":                  {[]string{"queued", "waiting"}, "paused"},
+	"hold_from_forge":       {[]string{"queued", "in_progress", "waiting"}, "paused"},
 	"release":               {[]string{"paused"}, "previous"},
 	"given_back":            {[]string{"waiting"}, "in_progress"},
 	"resume":                {[]string{"paused"}, "previous"},
@@ -303,6 +304,11 @@ func taskSetPausedWaitReason(q *Request, t db.Task, reason string) error {
 }
 
 func taskTransition(q *Request, id, trigger, reason string) (string, error) {
+	return taskTransitionBy(q, id, trigger, reason, "", "")
+}
+
+// taskTransitionBy: by and byName hold the task for somebody who acted on the forge (hold_from_forge, human_stop.go).
+func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (string, error) {
 	failing := trigger == "operator_fail" || trigger == "recovery_fail"
 	withGap := trigger == "delivered_with_gap"
 	if failing || withGap {
@@ -316,6 +322,10 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		return "", err
 	}
 	rule := taskRules[trigger]
+	fromForge := trigger == "hold_from_forge"
+	if fromForge {
+		trigger = "hold"
+	}
 	state := string(t.State)
 	if !slices.Contains(rule.from, state) {
 		return "", fail(409, fmt.Sprintf("Task %s cannot %s", state, strings.Replace(trigger, "_", " ", 1)))
@@ -380,7 +390,10 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if trigger == "hold" && state == "waiting" && deref(t.WaitReason) == awaitingReviewReplan {
 		return "", fail(409, "Task waiting for its review replan cannot hold")
 	}
-	if trigger == "hold" && reason != "" && reason != holdReasonFplan {
+	if (trigger == "release" || trigger == "resume") && heldFromForge(t) && !answersInPerson(q) {
+		return "", fail(403, "Somebody else stopped this change on the forge: "+firstString(deref(t.HoldReason), forgeStopRelease))
+	}
+	if trigger == "hold" && !fromForge && reason != "" && reason != holdReasonFplan {
 		return "", fail(400, "Expected reason fplan")
 	}
 	to := rule.to
@@ -422,7 +435,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if trigger == "hold" {
 		set.PauseReason = strPtr("held")
 		set.HoldReason = strPtr(reason)
-		if set.HeldBy, set.HeldByName, err = taskHolder(q); err != nil {
+		if fromForge {
+			set.HeldBy, set.HeldByName = &by, &byName
+		} else if set.HeldBy, set.HeldByName, err = taskHolder(q); err != nil {
 			return "", err
 		}
 	}
@@ -432,6 +447,11 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	if changed != 1 {
 		return "", fail(409, "Task state changed concurrently")
+	}
+	if trigger == "release" || trigger == "resume" || trigger == "given_back" {
+		if err := personLetsTaskGo(q, id, t.ProjectID, trigger); err != nil {
+			return "", err
+		}
 	}
 	stops := trigger == "pause" || trigger == "hold" || trigger == "blocked" && strings.HasPrefix(reason, finishingOutsideFleet)
 	if stops {
@@ -838,7 +858,7 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 			return awaitingRecovery, nil
 		}
 		if t.State == db.TaskStateWaiting {
-			if _, err := q.db().TaskRecoveryGet(q.ctx(), id); !errors.Is(err, pgx.ErrNoRows) {
+			if _, err := taskRecovery(q, id); !errors.Is(err, pgx.ErrNoRows) {
 				return awaitingRecovery, err
 			}
 		}
@@ -1343,8 +1363,13 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	}
 	if !needsDecision && deliveryPolicyForProject(q, deref(task.ProjectID)).autoAccept {
 		awaitsDelivery, err := taskAwaitsDelivery(q, task)
-		if err != nil || awaitsDelivery {
+		if err != nil {
 			return false, err
+		}
+		if awaitsDelivery {
+			if bypass, err := noChangeAwaitsNoProof(q, task); err != nil || !bypass {
+				return false, err
+			}
 		}
 	}
 	if !needsDecision && (state == "in_progress" || state == "waiting") {
@@ -1388,7 +1413,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		return false, err
 	}
 	if latest.AutomaticStop == "deadline" {
-		recovery, err := q.db().TaskRecoveryGet(q.ctx(), id)
+		recovery, err := taskRecovery(q, id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
 		}
@@ -1838,6 +1863,16 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		}
 		ids = append([]string{}, artifactIDs...)
 	}
+	row, err := taskLoad(q, t.ID)
+	if err != nil {
+		return "", err
+	}
+	var noChange, judge bool
+	if selected.id != "" {
+		if noChange, judge, err = noChangeResult(q, row, selected.id); err != nil {
+			return "", err
+		}
+	}
 	body := t.Title
 	if selected.id != "" && text == nil {
 		summary, err := q.db().TaskResultReportSummary(q.ctx(), db.TaskResultReportSummaryParams{
@@ -1847,6 +1882,13 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 			return "", err
 		}
 		body = firstString(summary, body)
+		if judge {
+			note := "This run changed nothing."
+			if check, err := taskLiveCheck(row); err != nil || check != "" {
+				note += " The live check did not run."
+			}
+			body = note + " The worker reported: " + body
+		}
 	}
 	if text != nil {
 		if t.FailedCheckExecutionID != "" {
@@ -1874,23 +1916,15 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	// A site check without browser-session proof waits for a person instead of an automatic acceptance.
 	proofMissing := false
 	if t.AutoAccept || askedBy == "fleet" {
-		row, err := taskLoad(q, t.ID)
-		if err != nil {
-			return "", err
-		}
 		if proofMissing, err = taskSiteProofMissing(q, row, selected.id); err != nil {
 			return "", err
 		}
 	}
-	if t.AutoAccept && !proofMissing {
+	if t.AutoAccept && !proofMissing && !judge {
 		return autoAcceptRequestedResult(q, t, ask, ids, open, "project automatic acceptance")
 	}
-	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman && !proofMissing {
-		row, err := taskLoad(q, t.ID)
-		if err != nil {
-			return "", err
-		}
-		if isEvidenceOnlyResult(row, deliveryPolicyForProject(q, deref(row.ProjectID))) {
+	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman && !proofMissing && !judge {
+		if isEvidenceOnlyResult(row, deliveryPolicyForProject(q, deref(row.ProjectID)), noChange) {
 			return autoAcceptRequestedResult(q, t, ask, ids, open, "evidence-only completion")
 		}
 	}
@@ -2280,7 +2314,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			if err := withdrawLifecycleDecision(q, cur.ID, cur.ProjectID, reason); err != nil {
 				return nil, err
 			}
-			return nil, &withdrawnQuestionRefusal{reason: reason}
+			return nil, &committedRefusal{reason: reason}
 		}
 	}
 	ownerAction := ownerActionOf(cur.Options)
@@ -4030,7 +4064,9 @@ func init() {
 				if v, err = priorityClass(v); err != nil {
 					return none, err
 				}
-			} else if err := taskTextLimit(f.name, v); err != nil {
+			} else if err := taskTextLimit(f.name, v); err != nil &&
+				// A replan's text has no limit of its own: here it is narrowed by hand, or edited after the replan.
+				!(f.name == "expectedOutcome" && (deref(t.WaitReason) == awaitingReviewReplan || taskTextLimit(f.name, deref(t.ExpectedOutcome)) != nil)) {
 				return none, err
 			}
 			*f.to = &v
@@ -4108,8 +4144,9 @@ func init() {
 				}
 			} else if to, err := taskTransition(q, r.TaskId, x.trig, x.reason(r)); err != nil {
 				return contract.TaskDetail{}, err
-			} else if x.trig == "release" && to == "waiting" {
-				// A task held while waiting gets its wait reason back, as resume settles a paused one.
+			} else if x.trig == "release" && to != "queued" {
+				// A task held while waiting gets its wait reason back, as resume settles a paused one. A stop on the
+				// forge also holds a task in progress, whose run can have ended meanwhile.
 				if _, err := settleTask(q, r.TaskId, ""); err != nil {
 					return contract.TaskDetail{}, err
 				}

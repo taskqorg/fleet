@@ -1494,8 +1494,8 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		var refusal struct {
 			Reason string `json:"reason"`
 		}
-		if tool == "sql_execute" && json.Unmarshal(line.Output, &refusal) == nil && refusal.Reason != "" {
-			msg += ": " + refusal.Reason // the database's own refusal, so the agent can correct the statement
+		if (tool == "sql_execute" || deref(line.SqlState) == "42703") && json.Unmarshal(line.Output, &refusal) == nil && refusal.Reason != "" {
+			msg += ": " + refusal.Reason // the database's own refusal, so the agent can correct the statement; a read's unknown column names those that exist
 		} else if tool == "sql_execute" && line.Outcome == contract.CallOutcomeUnknown {
 			msg += ": Database write outcome is unknown. Verify the write before retrying."
 		}

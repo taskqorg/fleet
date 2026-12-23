@@ -326,8 +326,10 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
     t.state='waiting' AND t.held_by IS NULL
     AND t.wait_reason IN ('awaiting result','awaiting recovery',
       'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
-    AND coalesce(recovery.deadline,
-      greatest(t.state_at,latest.ended_at) + sqlc.arg(recovery_window_seconds)::int * interval '1 second') <= now()
+    AND coalesce(CASE WHEN recovery.deadline<=now() THEN task_recovery_deadline(recovery) ELSE recovery.deadline END,
+      CASE WHEN t.wait_reason<>'awaiting delivery proof (project delivery observer)' THEN greatest(t.state_at,latest.ended_at)
+        ELSE (SELECT greatest(t.state_at,latest.ended_at,dr.stage_since) FROM task_delivery_result dr
+          WHERE dr.task_id=t.id AND dr.proof->>'delivered'='true') END + sqlc.arg(recovery_window_seconds)::int * interval '1 second') <= now()
     AND NOT (coalesce(latest.state='cancelled',false) AND EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition='technical recovery blocked'))
     AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
       AND qq.tombstoned_at IS NULL AND (qq.kind<>'acceptance' OR coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'))
@@ -410,6 +412,12 @@ WITH RECURSIVE walk(id, path) AS (
 SELECT coalesce((SELECT w.path FROM walk w WHERE w.id=sqlc.arg(dependent)::text ORDER BY cardinality(w.path) LIMIT 1), '{}')::text[] AS path;
 
 -- name: TaskDeliveryProofPut :execrows
+-- A proof that ends the wait for delivery, or starts it again, stores the wait in the recovery deadline first.
+WITH waited AS (
+ UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now() WHERE r.task_id=$1
+  AND coalesce(($3::jsonb)->>'delivered','') IS DISTINCT FROM
+   coalesce((SELECT p.proof->>'delivered' FROM task_delivery_result p WHERE p.task_id=$1),'')
+)
 INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
 VALUES ($1,$2,$3,$4)
 ON CONFLICT (task_id) DO UPDATE SET proof=excluded.proof,verification_key=excluded.verification_key,
@@ -837,13 +845,14 @@ ORDER BY a.seq;
 INSERT INTO task_recovery(task_id,project_id,deadline) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING;
 
 -- name: TaskRecoveryGet :one
-SELECT * FROM task_recovery WHERE task_id=$1;
+-- The deadline includes the current wait. It has the columns of task_recovery in their order (taskRecovery).
+SELECT task_id,project_id,task_recovery_deadline(r)::pg_catalog.timestamptz AS deadline,generation,turns,execution_id,progress,explicit_retry,clock_at
+FROM task_recovery r WHERE task_id=$1;
 
 -- name: TaskRecoveryAdmit :exec
--- An explicit turn never restores spent automatic admissions. Rebinding an unhanded draft keeps the already spent turns.
-UPDATE task_recovery SET
+-- Rebinding an unhanded draft keeps the turns. The clock stands still from here until the new turn starts.
+UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now(),
  turns=CASE WHEN sqlc.arg(preserve_turns)::boolean THEN turns
-            WHEN sqlc.arg(explicit_retry)::boolean THEN least(sqlc.arg(turns)::integer+1,2)
             ELSE sqlc.arg(turns)::integer+1 END,
  execution_id=$2,progress=coalesce(sqlc.arg(progress)::text[],'{}'::text[]),
  explicit_retry=sqlc.arg(explicit_retry) WHERE task_id=$1;
@@ -882,13 +891,17 @@ FOR SHARE OF t;
 -- name: TaskAutomaticStartAllowed :one
 -- Absence means an ordinary (non-automatic) turn. Preview can read this
 -- predicate in its snapshot, while dispatch first locks the task row.
--- The automatic draft marker matches draftRecoveryProofMarker in lifecycle.
+-- A recovery turn starts on the delivery recorded at its admission (its progress holds that verification key); without
+-- it, a turn admitted beside any recorded change could never start. reconcileAutomaticTurns withdraws a waiting turn by
+-- the same rule. An automatic draft turn is bound to its open draft instead: the marker matches draftRecoveryProofMarker.
 SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state IN ('queued','in_progress','waiting')
  AND CASE WHEN a.verification_key IS NOT NULL
           THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
           WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
           THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
-          ELSE dr.task_id IS NULL OR (
+          ELSE dr.task_id IS NULL OR NOT a.explicit_retry AND coalesce(dr.proof->>'delivered','false')='false'
+            AND ('delivery:'||dr.verification_key)=ANY(a.progress)
+            AND NOT EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%') OR (
             NOT a.explicit_retry AND dr.project_id=t.project_id AND dr.verification_key<>''
             AND dr.proof->>'stage'='pr_open'
             AND coalesce(dr.proof->>'delivered','false')='false'
@@ -913,7 +926,7 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
    (SELECT milestone FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%' LIMIT 1)
  END,'')::text AS draft_recovery_marker
 FROM (
- SELECT r.task_id,r.deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
+ SELECT r.task_id,task_recovery_deadline(r) AS deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
  UNION ALL
  SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
 ) a JOIN task t ON t.id=a.task_id
@@ -962,7 +975,16 @@ SELECT (count(*) FILTER (WHERE disposition IS NULL))::bigint AS pending,
 FROM task_wake;
 
 -- name: TaskRecoveryReauthorize :exec
-UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,explicit_retry=false WHERE task_id=$1;
+UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,clock_at=sqlc.arg(clock_at),explicit_retry=false WHERE task_id=$1;
+
+-- name: TaskRecoveryExtend :exec
+-- The recovery turn and the delivery checks of a task get a new window; a check only while no host has it. The wait so far
+-- is stored and the clock starts anew (task_recovery_deadline), so the time of a takeover does not count twice.
+WITH checks AS (
+ UPDATE task_delivery_verification v SET deadline=greatest(v.deadline,sqlc.arg(deadline)::timestamptz)
+ FROM execution e WHERE v.task_id=sqlc.arg(task_id)::text AND e.id=v.execution_id AND e.state='preparing' AND e.host_id IS NULL
+)
+UPDATE task_recovery r SET deadline=greatest(task_recovery_deadline(r),sqlc.arg(deadline)::timestamptz),clock_at=greatest(clock_at,now()) WHERE task_id=sqlc.arg(task_id)::text;
 
 -- name: TaskGeneratedRecoveryDecisions :many
 SELECT id,coalesce(data->>'taskRecovery','')::text AS cause FROM question
@@ -1091,11 +1113,15 @@ SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-re
 
 -- name: TaskAutomaticOverdue :many
 SELECT e.id FROM (
- SELECT execution_id,deadline FROM task_recovery WHERE execution_id IS NOT NULL AND NOT explicit_retry AND deadline<=now()
+ SELECT execution_id,deadline FROM task_recovery r WHERE execution_id IS NOT NULL AND NOT explicit_retry AND deadline<=now()
+  AND task_recovery_deadline(r)<=now()
  UNION ALL
  SELECT execution_id,deadline FROM task_delivery_verification WHERE deadline<=now()
 ) automatic JOIN execution e ON e.id=automatic.execution_id
 WHERE e.state IN ('preparing','running','waiting') AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
+-- A start that a takeover holds waits without a deadline and takes no place here (startHeldByTakeover).
+AND NOT (e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true'
+ AND EXISTS (SELECT 1 FROM external_handoff h WHERE h.project_id=e.project_id AND h.task_id=e.task_id AND h.active))
 ORDER BY automatic.deadline,e.id LIMIT $1;
 
 -- name: TaskProblemWake :many
@@ -1308,7 +1334,7 @@ SELECT EXISTS (
 ) AS rejected;
 
 -- name: TaskResumeReplaceRecovery :exec
-UPDATE task_recovery SET execution_id= sqlc.arg(replacement)::text WHERE task_id= sqlc.arg(task_id)::text AND execution_id= sqlc.arg(rejected)::text;
+UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now(),execution_id= sqlc.arg(replacement)::text WHERE task_id= sqlc.arg(task_id)::text AND execution_id= sqlc.arg(rejected)::text;
 
 -- name: TaskResumeReplaceVerification :exec
 UPDATE task_delivery_verification SET execution_id= sqlc.arg(replacement)::text WHERE task_id= sqlc.arg(task_id)::text AND execution_id= sqlc.arg(rejected)::text;
@@ -1415,6 +1441,7 @@ WHERE p.cause='delivery-verification-gap:'||sqlc.arg(task_id)::text
 SELECT EXISTS (
  SELECT 1 FROM execution e WHERE e.task_id= @task_id AND e.session_id IS DISTINCT FROM sqlc.arg(session_id)::text
  AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
+ AND NOT (sqlc.arg(beside_takeover)::boolean AND e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true')
 )::boolean;
 
 -- name: TaskLatestReworkedDesign :one
@@ -1479,230 +1506,6 @@ SELECT id FROM task_wake WHERE task_id=sqlc.arg(task_id)::text AND kind='problem
 -- rescheduleTaskRecovery renewed this recovery generation (task-lifecycle.md Scheduled start).
 SELECT EXISTS (SELECT 1 FROM audit_log WHERE target=sqlc.arg(target)::text AND field='recovery_rescheduled'
  AND value->>'generation'=sqlc.arg(generation)::text)::boolean;
-
--- name: TaskBudgetReviewRequests :many
--- Server records made after an authenticated managed start reached the budget.
-SELECT DISTINCT a.value::jsonb AS request
-FROM audit_log a
-WHERE a.target = 'task:' || sqlc.arg(task_id)::text
-  AND a.project_id = sqlc.arg(project_id)::text
-  AND a.field = 'run-budget-review-request'
-  AND a.actor = 'execution:' || (a.value->'body'->>'callerExecutionId')
-  AND a.on_behalf_of = a.value->>'director'
-  AND a.value->'body'->>'reviewHeadSha' = sqlc.arg(head)::text
-  AND a.value->'body'->>'reviewBranch' = sqlc.arg(branch)::text
-  AND a.at <= sqlc.arg(answered_at)::timestamptz
-LIMIT 2;
-
--- name: BudgetReviewLatestRequester :one
-SELECT id FROM execution
-WHERE session_id = $1 AND kind = 'agent_run' AND tombstoned_at IS NULL
-ORDER BY seq DESC LIMIT 1;
-
--- name: TaskWakeAuditBudgetReviewReplies :many
--- Pending replies already belong to the work kit.
-SELECT w.id FROM task_wake w JOIN question q ON q.id = w.source_id AND q.task_id = w.task_id
-WHERE w.kind = 'reply' AND w.id = 'reply:' || q.id
-  AND q.state = 'answered' AND q.kind = 'operator_decision' AND q.tombstoned_at IS NULL
-  AND q.data->>'escalation' = 'authority' AND q.answer = 'Allow one exact-head review'
-  AND w.disposition IN ('ordinary message recorded', 'reply requires recovery', 'reply receipt needs recovery',
-    'asking session requires recovery', 'asking execution unavailable', 'asking turn ownership requires recovery',
-    'no task worker or PM session', 'read by asking session')
-ORDER BY w.created_at, w.id LIMIT sqlc.arg(lim);
-
--- name: TaskWakeRestoreBudgetReviewReplies :many
--- Reopen the old writer receipt if it still has the same legacy disposition.
-UPDATE task_wake SET disposition = NULL, wait_reason = NULL, revision = revision + 1
-WHERE id = ANY(sqlc.arg(ids)::text[]) AND disposition IS NOT NULL
-  AND disposition NOT LIKE 'exact-head review%'
-RETURNING id;
-
--- name: TaskWakeCancelBudgetReviewReply :exec
--- Only the generated copy of this specific answer can be settled by reviewer delivery.
-UPDATE queued_message
-SET state = 'cancelled'
-WHERE request_id = sqlc.arg(request_id) AND task_id = sqlc.arg(task_id)
-  AND source = 'wake' AND sent_by = 'Fleet' AND state = 'queued' AND tombstoned_at IS NULL;
-
--- name: TaskBudgetReviewSpend :one
-SELECT coalesce(value->>'executionId', '')::text
-FROM audit_log
-WHERE target = 'task:' || sqlc.arg(task_id)::text AND field = 'run-budget-single-run'
-  AND value->>'questionId' = sqlc.arg(question_id)::text AND value->>'head' = sqlc.arg(head)::text
-ORDER BY seq DESC LIMIT 1;
-
--- name: TaskProgressReviewResult :many
-SELECT w.execution_id FROM review_result_work w
-JOIN execution e ON e.id = w.execution_id
-JOIN session s ON s.id = e.session_id
-JOIN artifact a ON a.id = w.artifact_id
-WHERE e.project_id = sqlc.arg(project_id)::text
-  AND (e.task_id = sqlc.arg(task_id)::text OR e.review_task_id = sqlc.arg(task_id)::text
-       OR s.task_id = sqlc.arg(task_id)::text OR s.payload->>'reviewTaskId' = sqlc.arg(task_id)::text)
-  AND (e.task_id IS NULL OR e.task_id = sqlc.arg(task_id)::text)
-  AND (e.review_task_id IS NULL OR e.review_task_id = sqlc.arg(task_id)::text)
-  AND (s.task_id IS NULL OR s.task_id = sqlc.arg(task_id)::text)
-  AND COALESCE(s.payload->>'reviewTaskId', '') IN ('', sqlc.arg(task_id)::text)
-  AND s.created_by_session_id = sqlc.arg(writer_session_id)::text
-  AND lower(s.payload->>'reviewHead') = sqlc.arg(head)::text
-  AND w.review_head = sqlc.arg(head)::text AND w.verdict = 'pass'
-  AND a.state = 'stored' AND a.tombstoned_at IS NULL AND e.tombstoned_at IS NULL
-ORDER BY w.execution_id;
-
--- name: TaskAutomaticProgressSpends :one
-SELECT count(*)::bigint FROM audit_log
-WHERE target = 'task:' || sqlc.arg(task_id)::text AND field = 'run-budget-progress';
-
--- name: TaskAutomaticProgressSpent :one
-SELECT count(*)::bigint FROM audit_log
-WHERE target = 'task:' || sqlc.arg(task_id)::text AND field = 'run-budget-progress'
- AND value->>'kind' = sqlc.arg(kind)::text AND value->>'head' = sqlc.arg(head)::text;
-
--- name: TaskProgressExistingReview :one
-SELECT count(*)::bigint FROM execution e JOIN session s ON s.id=e.session_id
-WHERE e.project_id=sqlc.arg(project_id)::text AND e.kind='agent_run'
-  AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
-  AND (e.review_task_id=sqlc.arg(task_id)::text OR s.payload->>'reviewTaskId'=sqlc.arg(task_id)::text OR e.task_id=sqlc.arg(task_id)::text OR s.task_id=sqlc.arg(task_id)::text)
-  AND lower(s.payload->>'reviewHead')=sqlc.arg(head)::text
-  -- Match the run-budget preparation exclusion, but require confirmed host evidence.
-  -- A prior exact-head progress spend keeps the failed review blocking the writer path too.
-  AND NOT (
-    e.state='failed' AND e.observation='confirmed' AND e.started_at IS NULL
-    AND coalesce(e.problem, '') LIKE 'preparation failed%'
-    AND NOT EXISTS (
-      SELECT 1 FROM audit_log
-      WHERE target='task:' || sqlc.arg(task_id)::text AND field='run-budget-progress'
-        AND value->>'kind'='review' AND value->>'head'=sqlc.arg(head)::text
-    )
-  );
-
--- name: TaskProgressOwnerDeclined :one
--- A refusal binds to the task, PR and head it was answered for: the PR and head of the task's latest publication
--- receipt or authorized push at its answered_at, narrowed by a head the decision text names (a 40-character head
--- directly; a shorter hex token with a letter must prefix that head; digits alone name nothing).
-SELECT EXISTS (SELECT 1 FROM question q
-  CROSS JOIN LATERAL (
-    SELECT lower(a.value->>'repo') AS repo, lower(a.value->>'provider') AS provider, lower(a.value->>'host') AS host, a.value->>'number' AS number,
-      a.value->>'branch' AS branch, lower(a.value->>'headSha') AS head, a.at
-    FROM audit_log a
-    WHERE a.target LIKE 'publishing:%' AND a.field IN ('publish_draft','republish_draft')
-      AND COALESCE(a.value->>'outcome','completed')='completed' AND COALESCE(a.value->>'error','')=''
-      AND COALESCE(a.value->>'number','') ~ '^[0-9]+$' AND a.at <= q.answered_at
-      AND (a.value->>'sourceExecutionId' IN (SELECT id FROM execution WHERE task_id=sqlc.arg(task_id)::text)
-        OR a.value->>'executionId' IN (SELECT id FROM execution WHERE task_id=sqlc.arg(task_id)::text))
-    ORDER BY a.at DESC, a.seq DESC LIMIT 1) receipt
-  CROSS JOIN LATERAL (
-    SELECT x.head FROM (
-      SELECT receipt.head, receipt.at
-      UNION ALL
-      SELECT lower(a.value->>'head'), a.at FROM audit_log a JOIN execution e ON a.target='execution:'||e.id
-        WHERE e.task_id=sqlc.arg(task_id)::text AND a.project_id=e.project_id AND a.field='publishing_intent'
-          AND a.value->>'action' IN ('publish_draft','republish_draft') AND a.value->>'number'=receipt.number
-          AND a.value->>'branch'=receipt.branch AND a.at >= receipt.at
-          AND EXISTS (SELECT 1 FROM command c WHERE c.id=a.value->>'commandId'
-            AND c.tombstoned_at IS NULL AND c.project_id=e.project_id
-            AND ((c.kind='publishing'
-              AND lower(c.payload->'payload'->>'repo')=receipt.repo
-              AND lower(c.payload->'payload'->>'provider')=receipt.provider
-              AND lower(c.payload->'payload'->>'host')=receipt.host
-              AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number))
-              OR (c.kind IN ('start','input') AND c.execution_id=e.id AND e.project_id='fleet'
-                AND receipt.provider='github' AND receipt.host='github.com' AND receipt.repo='taskqorg/fleet')))
-      UNION ALL
-      SELECT lower(c.payload->'payload'->>'expectedHeadSha'), c.updated_at FROM command c
-        JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
-        WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=c.project_id AND c.kind='publishing'
-          AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
-          AND c.payload->'payload'->>'action'='publish_draft'
-          AND c.payload->'payload'->>'branch'=receipt.branch
-          AND lower(c.payload->'payload'->>'repo')=receipt.repo
-          AND lower(c.payload->'payload'->>'provider')=receipt.provider
-          AND lower(c.payload->'payload'->>'host')=receipt.host
-          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number) AND c.updated_at >= receipt.at
-    ) x WHERE x.at <= q.answered_at AND COALESCE(x.head,'') <> '' ORDER BY x.at DESC LIMIT 1) w
-  CROSS JOIN LATERAL (
-    SELECT array(SELECT m[1] FROM regexp_matches(lower(q.text), '\y((?=[0-9]*[a-f])[0-9a-f]{7,40})\y', 'g') m) AS toks) t
-  WHERE q.task_id=sqlc.arg(task_id)::text
-  AND q.state='answered' AND q.tombstoned_at IS NULL AND q.kind='operator_decision'
-  AND q.data->>'escalation'='authority' AND q.options ?| array['Allow one writer turn','Allow one exact-head review']
-  AND q.answer NOT IN ('Allow one writer turn','Allow one exact-head review')
-  AND receipt.repo=lower(sqlc.arg(repo)::text) AND receipt.provider=lower(sqlc.arg(provider)::text)
-  AND receipt.host=lower(sqlc.arg(host)::text) AND receipt.number=sqlc.arg(number)::text
-  AND receipt.branch=sqlc.arg(branch)::text
-  AND CASE
-    WHEN EXISTS (SELECT 1 FROM unnest(t.toks) tok WHERE length(tok)=40) THEN sqlc.arg(head_sha)::text = ANY(t.toks)
-    WHEN cardinality(t.toks) > 0 THEN
-      EXISTS (SELECT 1 FROM unnest(t.toks) tok WHERE sqlc.arg(head_sha)::text LIKE tok||'%')
-      AND (w.head=sqlc.arg(head_sha)::text OR EXISTS (
-        SELECT 1 FROM command c JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
-        WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=c.project_id AND c.kind='publishing'
-          AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
-          AND c.payload->'payload'->>'action'='publish_draft'
-          AND c.payload->'payload'->>'branch'=receipt.branch
-          AND lower(c.payload->'payload'->>'repo')=receipt.repo
-          AND lower(c.payload->'payload'->>'provider')=receipt.provider
-          AND lower(c.payload->'payload'->>'host')=receipt.host
-          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number)
-          AND lower(c.payload->'payload'->>'expectedHeadSha')=sqlc.arg(head_sha)::text
-          AND c.updated_at > q.answered_at
-          AND NOT EXISTS (SELECT 1 FROM execution job WHERE job.id=c.execution_id AND job.kind='host_job'
-            AND job.data->>'createdAt' ~ '^[0-9]{1,15}$'
-            AND to_timestamp((job.data->>'createdAt')::double precision / 1000) > q.answered_at)
-      ))
-    ELSE w.head=sqlc.arg(head_sha)::text OR EXISTS (
-      SELECT 1 FROM command c JOIN execution e ON c.payload->'payload'->>'sourceExecutionId'=e.id
-      WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=c.project_id AND c.kind='publishing'
-        AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
-        AND c.payload->'payload'->>'action'='publish_draft'
-        AND c.payload->'payload'->>'branch'=receipt.branch
-          AND lower(c.payload->'payload'->>'repo')=receipt.repo
-          AND lower(c.payload->'payload'->>'provider')=receipt.provider
-          AND lower(c.payload->'payload'->>'host')=receipt.host
-          AND COALESCE(NULLIF(c.payload->'payload'->>'number','0'),'') IN ('',receipt.number)
-        AND lower(c.payload->'payload'->>'expectedHeadSha')=sqlc.arg(head_sha)::text
-        AND c.updated_at > q.answered_at
-          AND NOT EXISTS (SELECT 1 FROM execution job WHERE job.id=c.execution_id AND job.kind='host_job'
-            AND job.data->>'createdAt' ~ '^[0-9]{1,15}$'
-            AND to_timestamp((job.data->>'createdAt')::double precision / 1000) > q.answered_at)
-    ) END)::boolean;
-
--- name: TaskProgressReconsiderationInsert :exec
--- Park an authenticated request until a source-backed matching poll arms it.
-INSERT INTO task_wake(id,kind,source_id,task_id,project_id,cursor_id,disposition)
-VALUES(sqlc.arg(id)::text,'task',sqlc.arg(task_id)::text,sqlc.arg(task_id)::text,sqlc.arg(project_id)::text,sqlc.arg(audit_id)::text,'progress observation pending')
-ON CONFLICT (id) DO NOTHING;
-
--- name: TaskProgressReconsiderationPending :many
-SELECT w.* FROM audit_log a JOIN task_wake w ON w.id=a.value->>'wakeId' AND w.cursor_id=a.id
-WHERE a.target='task:'||sqlc.arg(task_id)::text AND a.project_id=sqlc.arg(project_id)::text
- AND w.task_id=sqlc.arg(task_id)::text AND w.project_id=sqlc.arg(project_id)::text
- AND w.kind='task' AND w.id LIKE 'progress-review:%' AND w.disposition='progress observation pending'
- AND a.field='run-budget-progress-pending' AND a.value->'binding'->>'Provider'=sqlc.arg(provider)::text
- AND lower(a.value->'binding'->>'Host')=lower(sqlc.arg(host)::text)
- AND lower(a.value->'binding'->>'Repo')=lower(sqlc.arg(repo)::text)
- AND a.value->'binding'->>'Number'=sqlc.arg(number)::text
-ORDER BY w.created_at,w.id LIMIT 64;
-
--- name: TaskProgressReconsiderationArm :execrows
-UPDATE task_wake SET disposition=NULL,revision=revision+1,next_attempt_at=now(),attempts=0,last_error=NULL
-WHERE id=sqlc.arg(id)::text AND disposition='progress observation pending';
-
--- name: TaskProgressReconsiderationAudit :one
-SELECT * FROM audit_log WHERE id=sqlc.arg(id)::text AND field='run-budget-progress-pending';
-
--- name: TaskProgressReconsiderationRepoPending :many
-SELECT w.* FROM task_wake w JOIN audit_log a ON a.id=w.cursor_id AND a.value->>'wakeId'=w.id
-WHERE w.project_id=sqlc.arg(project_id)::text AND w.kind='task' AND w.disposition='progress observation pending'
- AND a.project_id=w.project_id AND a.target='task:'||w.task_id AND a.field='run-budget-progress-pending'
- AND a.value->'binding'->>'Provider'=sqlc.arg(provider)::text
- AND lower(a.value->'binding'->>'Host')=lower(sqlc.arg(host)::text)
- AND lower(a.value->'binding'->>'Repo')=lower(sqlc.arg(repo)::text)
-ORDER BY w.id LIMIT 64;
-
--- name: TaskProgressReconsiderationTimeoutInsert :exec
-INSERT INTO task_wake(id,kind,source_id,project_id,next_attempt_at)
-VALUES(sqlc.arg(id)::text,'task',sqlc.arg(source_id)::text,sqlc.arg(project_id)::text,sqlc.arg(next_attempt_at)::timestamptz)
-ON CONFLICT (id) DO NOTHING;
 
 -- name: TaskFailedDraftReview :one
 -- The task's newest delivered independent review at this head, when its verdict is Fail and its report is stored:

@@ -62,9 +62,6 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 			}
 		}
 	}
-	if err := armProgressReconsiderationsFromCompleteLists(q, repos); err != nil {
-		return err
-	}
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -217,11 +214,6 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObserv
 			return err
 		}
 	}
-	if len(sourceObservation) > 0 {
-		if err := armProgressReconsiderations(q, t, incoming, sourceObservation[0]); err != nil {
-			return err
-		}
-	}
 	if n == 0 {
 		return nil
 	}
@@ -290,13 +282,36 @@ func reportOnlyTask(t db.Task) bool {
 		(reportOnlyPattern.MatchString(deref(t.ExpectedOutcome)) || reportOnlyPattern.MatchString(deref(t.ResultDestination)))
 }
 
+// taskReportOnly: the text declares a report-only result, and the task has no change of its own. Words in a text do not
+// take away the delivery of a change.
+func taskReportOnly(q *Request, t db.Task) (bool, error) {
+	if !reportOnlyTask(t) {
+		return false, nil
+	}
+	own, err := taskOwnChange(q, t)
+	return own == "", err
+}
+
+// noChangeAwaitsNoProof: the task's latest finished run is a noChangeResult, so there is no delivery to prove.
+func noChangeAwaitsNoProof(q *Request, t db.Task) (bool, error) {
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	noChange, _, err := noChangeResult(q, t, latest.ID)
+	return noChange, err
+}
+
 func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	req, _ := taskAcceptancePolicy(t)
 	if taskRequiresPR(t, req) || landingWaitPattern.MatchString(deref(t.ExpectedOutcome)) {
 		return true, nil
 	}
-	if reportOnlyTask(t) {
-		return false, nil
+	if reportOnly, err := taskReportOnly(q, t); err != nil || reportOnly {
+		return false, err
 	}
 	if _, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); !errors.Is(err, pgx.ErrNoRows) {
 		return err == nil, err
@@ -305,8 +320,11 @@ func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	if err != nil || stages[t.ID] != "" {
 		return stages[t.ID] != "", err
 	}
-	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
-	return len(refs) != 0, err
+	if refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID}); err != nil || len(refs) != 0 {
+		return err == nil, err
+	}
+	own, err := taskOwnChange(q, t)
+	return own != "", err
 }
 
 func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (contract.DeliveryStage, error) {
@@ -407,8 +425,11 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 		}
 		return nil, errAcceptancePolicy
 	}
-	if reportOnlyTask(t) {
-		return nil, nil
+	if reportOnly, err := taskReportOnly(q, t); err != nil || reportOnly {
+		return nil, err
+	}
+	if noChange, err := noChangeAwaitsNoProof(q, t); err != nil || noChange {
+		return nil, err
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -506,6 +527,9 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 			return false, nil
 		}
 		legacy = append(legacy, offer.ID)
+	}
+	if _, judge, err := noChangeResult(q, t, run.ID); err != nil || judge {
+		return false, err
 	}
 	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: run.SessionID})
 	if err != nil || reply {

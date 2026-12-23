@@ -609,6 +609,7 @@ func boardWakeTarget(q *Request, scopeKind contract.BoardScopeKind, scopeID stri
 		if terminal {
 			return errBoardScopeTerminal
 		}
+		defer sendsPersonDecision(q)() // the post of a person
 		_, err = agentSubmit(q, &contract.MessageSendRequest{
 			SessionId: &sessionID,
 			RequestId: &reqID,

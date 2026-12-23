@@ -37,6 +37,16 @@ SELECT DISTINCT ON (target) target, (payload || jsonb_strip_nulls(jsonb_build_ob
  'onBehalfOf', on_behalf_of, 'holder', holder, 'projectId', project_id, 'at', (extract(epoch FROM at) * 1000)::bigint)))::jsonb AS data
 FROM audit_log WHERE target = ANY(@targets::text[]) ORDER BY target, seq DESC;
 
+-- name: AuditBackupDiskTaken :many
+-- The free space each nightly backup took on the database host, most first: free before it minus the lowest sample during
+-- it, as fleet-backup.sh reports both in its receipt (importBackupReceipt). A failed backup has no such numbers.
+SELECT day::text AS day, taken::bigint AS taken FROM (
+  SELECT substring(value->>'detail' FROM 'day=([0-9]{4}-[0-9]{2}-[0-9]{2})') AS day,
+    substring(value->>'detail' FROM 'free_before_bytes=([0-9]{1,18})')::bigint
+      - substring(value->>'detail' FROM 'free_lowest_sample_bytes=([0-9]{1,18})')::bigint AS taken
+  FROM audit_log WHERE target LIKE 'backup:%' AND field = 'fleet-backup'
+) night WHERE day IS NOT NULL AND taken > 0 ORDER BY taken DESC;
+
 -- name: AuditAppPackResult :one
 SELECT value FROM audit_log
 WHERE target = 'publishing:taskqorg/fleet' AND field IN ('publish_draft', 'publish_draft_superseded', 'republish_draft', 'republish_draft_superseded') AND project_id = 'fleet'
@@ -219,6 +229,17 @@ FROM reason LEFT JOIN audit_log a ON a.project_id = @project_id::text AND a.publ
  AND a.publishing_number = @number::text AND a.field = 'merge_stopped' AND a.seq > reason.seq
 GROUP BY reason.seq;
 
+-- name: ChangeStopHistory :many
+-- Fleet's effective receipts for a change's draft state and merge, and the times a person let its task go on
+-- (human_stop.go).
+SELECT field, at FROM audit_log
+WHERE project_id = @project_id::text AND publishing_target = lower(@target::text) AND publishing_number = @number::text
+  AND field IN ('mark_ready', 'request_merge', 'cancel_merge_request') AND coalesce(value->>'error', '') = ''
+  AND coalesce(value#>>'{result,alreadyReady}', '') <> 'true' AND coalesce(value#>>'{result,alreadyInactive}', '') <> 'true'
+UNION ALL
+SELECT field, at FROM audit_log WHERE target = @task_target::text AND field = 'forge_stop_released'
+ORDER BY at;
+
 -- name: AuditMergeAdmission :one
 SELECT field, at, value FROM audit_log
 WHERE target = @target::text AND project_id = @project_id::text
@@ -268,29 +289,6 @@ SELECT EXISTS (
 SELECT (payload->'fallback'->'reply')::text AS reply FROM audit_log
 WHERE target = @target::text AND field = 'retry' AND payload->'fallback'->>'requestId' = @request_id::text
 ORDER BY seq LIMIT 1;
-
--- name: TaskProgressAuthorizedHead :one
--- Only the fixed Fleet GitHub App direct intent and a fully scoped handed-out
--- relay can authorize progress for a head whose publication receipt is absent.
-SELECT (EXISTS (
- SELECT 1 FROM execution e JOIN audit_log a ON a.target='execution:'||e.id AND a.project_id=e.project_id
- WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id='fleet' AND e.kind='agent_run' AND e.session_id=sqlc.arg(writer_session_id)::text
-   AND lower(sqlc.arg(provider)::text)='github' AND lower(sqlc.arg(host)::text)='github.com'
-   AND lower(sqlc.arg(repo)::text)='taskqorg/fleet'
-   AND a.field='publishing_intent' AND a.value->>'branch'=sqlc.arg(branch)::text
-   AND lower(a.value->>'head')=lower(sqlc.arg(head_sha)::text)
-   AND a.value->>'action' IN ('publish_draft','republish_draft') AND a.value->>'number'=sqlc.arg(number)::text
-) OR EXISTS (
- SELECT 1 FROM execution e JOIN command c ON c.payload->'payload'->>'sourceExecutionId'=e.id
- WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id='fleet' AND e.kind='agent_run' AND e.session_id=sqlc.arg(writer_session_id)::text
-   AND c.project_id=e.project_id AND c.kind='publishing' AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
-   AND c.payload->'payload'->>'action'='publish_draft' AND c.payload->'payload'->>'branch'=sqlc.arg(branch)::text
-   AND lower(c.payload->'payload'->>'expectedHeadSha')=lower(sqlc.arg(head_sha)::text)
-   AND lower(c.payload->'payload'->>'provider')=lower(sqlc.arg(provider)::text)
-   AND lower(c.payload->'payload'->>'host')=lower(sqlc.arg(host)::text)
-   AND lower(c.payload->'payload'->>'repo')=lower(sqlc.arg(repo)::text)
-   AND c.payload->'payload'->>'number'=sqlc.arg(number)::text
-))::boolean;
 
 -- name: AuditPublishingReceiptAt :one
 -- Find the first commit of an identical host receipt. Choose the index path separately so prepared generic plans

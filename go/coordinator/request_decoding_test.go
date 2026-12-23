@@ -1,11 +1,22 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // Requirement N5 (the request struct is the contract). Risk: encoding/json matches keys without regard to case and
@@ -46,4 +57,64 @@ func TestRequestDecoding(t *testing.T) {
 			t.Errorf("%s: %v, want ok %v", c.name, err, c.ok)
 		}
 	}
+
+	// A host deletes its spans on a 200: it gets one only for a batch on this disk, and ClickHouse is not asked. While
+	// the span table is behind, the rules that read it keep what they found (fleet-telemetry.md#6-rules).
+	t.Run("host spans", func(t *testing.T) {
+		down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
+		defer down.Close()
+		store, writer, silent := spanStore, spanWriter, ruleHostSilent
+		defer func() { spanStore, spanWriter, ruleHostSilent = store, writer, silent }()
+		spanStore = &obs.ClickHouse{URL: down.URL}
+		spanWriter = &obs.Writer{CH: spanStore, Path: filepath.Join(t.TempDir(), "spans.sqlite"), Every: time.Millisecond}
+		_, span := obs.Start(t.Context(), "run", obs.KindInternal)
+		span.Service, span.HostID = "executor", "a"
+		span.End(nil)
+		q := &Request{host: &authHost{HostID: "a"}}
+		batch := &contract.SpanBatchRequest{BatchId: "1", Spans: []json.RawMessage{jsonBytes(span)}}
+		if _, err := hostSpans(q, batch); err == nil || !strings.Contains(err.Error(), "unavailable") {
+			t.Fatalf("without the store: %v", err)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer func() { stop(); spanWriter.Wait(10 * time.Second) }()
+		spanWriter.Run(ctx)
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+			if _, err := spanWriter.Waiting(); err == nil {
+				break
+			} else if time.Now().After(deadline) {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if reply, err := hostSpans(q, batch); err != nil || reply.(contract.SpanBatchReply).Accepted != 1 {
+				t.Fatalf("with ClickHouse down: %+v, %v", reply, err)
+			}
+		}
+		// A stalled upload is no refusal of the body.
+		for body, want := range map[io.Reader]int{io.MultiReader(strings.NewReader(`{"a`), iotest.ErrReader(os.ErrDeadlineExceeded)): 504, strings.NewReader(`{a`): 400} {
+			var he *HTTPError
+			if err := (&App{}).readBody(&Request{r: httptest.NewRequest("POST", contract.RouteSpans.Path, body)}); !errors.As(err, &he) || he.Code != want {
+				t.Errorf("a broken body: %v, want %d", err, want)
+			}
+		}
+		// A host that only reports telemetry tells of its lost spans too.
+		_, gap := obs.Start(t.Context(), "telemetry.gap", obs.KindCheck)
+		gap.Service, gap.HostID, gap.Start = "executor", "b", time.Now().UTC().Format(obs.TimeFormat)
+		reporter := &Request{host: &authHost{HostID: "b", TelemetryOnly: true}}
+		if reply, err := hostSpans(reporter, &contract.SpanBatchRequest{BatchId: "gap", Spans: []json.RawMessage{jsonBytes(gap)}}); err != nil || reply.(contract.SpanBatchReply).Accepted != 1 {
+			t.Fatalf("a lost interval: %+v, %v", reply, err)
+		}
+		if got, err := spanWriter.Waiting(); err != nil || got.Rows != 2 {
+			t.Fatalf("waiting %+v, %v; want each batch once", got, err)
+		}
+		ruleHostSilent = 0
+		_, err := spanRules(ctx)
+		_, _, latency := requestLatencyFindings(ctx)
+		_, _, inbox := inboxReadBudgetFindings(ctx)
+		for _, err := range []error{err, latency, inbox} {
+			if err == nil || !strings.Contains(err.Error(), "behind") {
+				t.Errorf("a rule judged a table that is behind: %v", err)
+			}
+		}
+	})
 }

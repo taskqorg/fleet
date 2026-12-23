@@ -12,6 +12,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"net"
@@ -564,6 +565,8 @@ type Request struct {
 	avoidHost            string    // task_retry: the host the next run skips (a start-request property, never stored on the task)
 	reviewReplanTask     string    // coordinator-owned writer continuation after an applied replan
 	reviewReplanParent   *string   // replan admission and its stopped writer, when one exists
+	personDecision       bool      // the message sent now carries a person's own decision (sendsPersonDecision)
+	borrowedPerson       bool      // person is a name Fleet acts in, not the one who asks (borrowsPerson)
 	hubFleet             *hubFleetCall
 	hubProject           string // outside agent hub single-project RLS boundary (refreshRequestAccess)
 	// wakeTerminal: the board checks of queued messages (id -> terminal), read before the promoting transaction took
@@ -593,9 +596,7 @@ type Request struct {
 
 	// Delivery supersession observations are local to the write being admitted.
 	deliveryPublications map[db.DeliveryTaskNewerChangeParams]deliveryPublication
-
-	budgetReview           *budgetReviewContinuation // Fleet owns admission of a retained review request
-	deferConvergenceRecord func(func())              // run the refusal record after the outer transaction releases its locks
+	forgeStops           map[forgeChange][]forgeStopEvent // who stopped a change on the forge, read before this write (human_stop.go)
 }
 
 func (q *Request) baseCtx() context.Context {
@@ -671,6 +672,10 @@ func (a *App) readBody(q *Request) error {
 		if errors.As(err, &tooBig) {
 			// Not "Invalid JSON": a valid body over the cap is a size the sender can fix (executor outbox_size.go).
 			return fail(413, "Body over 1 MiB")
+		}
+		var syntax *json.SyntaxError
+		if !errors.As(err, &syntax) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return fail(504, "Body not received") // the upload stalled: the JSON may be good. 503 would stop all lanes of a host
 		}
 		return fail(400, "Invalid JSON body")
 	}

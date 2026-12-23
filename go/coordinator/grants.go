@@ -42,6 +42,8 @@ var gatewayUses = []gatewayUse{
 	{"gitlab", "", "Delivery (go/coordinator/delivery.go)", []string{"mrs_open", "mrs_merged", "pipelines_running", "pipelines_pending", "pipelines_failed", "releases", "delivery_branch", "delivery_pipelines", "pipeline_jobs", "delivery_merge_base", "delivery_mr", "delivery_mr_versions", "delivery_mr_version"}},
 	{"gitlab", "", "Review replan evidence (go/coordinator/review_replan_evidence.go)", []string{"delivery_mr", "delivery_branch", "delivery_merge_base", "review_replan_compare", "review_replan_document"}},
 	{"gitlab", "", "CI job health (go/coordinator/host_health_gitlab.go)", []string{"delivery_mr", "host_pressure_pipeline_jobs", "host_pressure_job"}},
+	{"github", "", "Stops made by a person (go/coordinator/human_stop.go)", []string{forgeStopTool}},
+	{"gitlab", "", "Stops made by a person (go/coordinator/human_stop.go)", []string{forgeStopTool}},
 	{"github", "", "Publishing retirement (go/coordinator/publishing_gc.go)", []string{"publishing_gc_request", "publishing_gc_commits"}},
 	{"gitlab", "", "Publishing retirement (go/coordinator/publishing_gc.go)", []string{"publishing_gc_request", "publishing_gc_commits"}},
 	{"github-pins", pinsWriteConn, "Pin publishing (go/coordinator/pins_publish.go, pins_watch.go)", []string{"status_create"}},

@@ -33,7 +33,7 @@ func (q *Queries) ProblemFilterLast(ctx context.Context, target string) (Problem
 const problemTypicalClear = `-- name: ProblemTypicalClear :one
 
 WITH signal AS (
-  SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need FROM problem p WHERE coalesce(nullif(p.rule, ''), p.source) = $1::text
+  SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need, p.given_to, p.empty_run_by FROM problem p WHERE coalesce(nullif(p.rule, ''), p.source) = $1::text
 ), finished AS (
   SELECT extract(epoch FROM p.closed_at - p.opened_at)::float8 AS seconds,
     p.close_reason = 'cleared' AND p.phase = 'new' AND p.work = '' AS by_itself

@@ -311,7 +311,9 @@ CREATE TABLE bot (
   "avatar_glow" text NOT NULL,
   "identity_color" text NOT NULL,
   "identity_pattern" text NOT NULL,
-  "unpaused_at" timestamp with time zone
+  "unpaused_at" timestamp with time zone,
+  "failed_wakes" integer NOT NULL,
+  "wakes_failing" boolean NOT NULL
 );
 CREATE TABLE bot_automation (
   "id" text NOT NULL,
@@ -1266,7 +1268,9 @@ CREATE TABLE problem (
   "note_at" timestamp with time zone,
   "held_by" text,
   "held_at" timestamp with time zone,
-  "held_need" text
+  "held_need" text,
+  "given_to" text,
+  "empty_run_by" text
 );
 CREATE TABLE problem_dismissal (
   "execution_id" text NOT NULL,
@@ -1595,7 +1599,8 @@ CREATE TABLE review_result_work (
   "last_error" text,
   "review_head" text,
   "verdict" text,
-  "verdict_summary" text
+  "verdict_summary" text,
+  "earlier_findings" text[]
 );
 CREATE TABLE route_decision (
   "id" bigint NOT NULL,
@@ -1927,7 +1932,8 @@ CREATE TABLE task_recovery (
   "turns" integer NOT NULL,
   "execution_id" text,
   "progress" text[] NOT NULL,
-  "explicit_retry" boolean NOT NULL
+  "explicit_retry" boolean NOT NULL,
+  "clock_at" timestamp with time zone NOT NULL
 );
 CREATE TABLE task_site_release (
   "task_id" text NOT NULL,
@@ -2338,7 +2344,9 @@ CREATE FUNCTION migration_save_finish() RETURNS void LANGUAGE sql AS $$ SELECT N
 CREATE FUNCTION migration_save_key(source oid) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION migration_save_table(source regclass) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION migration_saved_row_prune() RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION problem_paused_task(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_waiting_since(p problem) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION problem_waits_for(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_holds_work_at_creation(kind text, data jsonb, asked_by text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_subject_live(qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
@@ -2351,6 +2359,7 @@ CREATE FUNCTION task_derived_drift() RETURNS TABLE(task_id text, present boolean
 CREATE FUNCTION task_derived_recompute(p_task text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_derived_values(p_task text) RETURNS TABLE(project_id text, agent text, host text, started_at timestamp with time zone, open_questions integer, executions integer, last_agent text) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_primary_attempt(x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION task_recovery_deadline(r task_recovery) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_recovery_offer_retired(offer_id text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_recovery_question_cause(kind text, asked_by text, data jsonb, failure text DEFAULT NULL::text, outcome text DEFAULT NULL::text, stop text DEFAULT NULL::text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_result_ready(task_id text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;

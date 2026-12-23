@@ -79,6 +79,42 @@ func (q *Queries) AuditAppPackResult(ctx context.Context, commandID string) ([]b
 	return value, err
 }
 
+const auditBackupDiskTaken = `-- name: AuditBackupDiskTaken :many
+SELECT day::text AS day, taken::bigint AS taken FROM (
+  SELECT substring(value->>'detail' FROM 'day=([0-9]{4}-[0-9]{2}-[0-9]{2})') AS day,
+    substring(value->>'detail' FROM 'free_before_bytes=([0-9]{1,18})')::bigint
+      - substring(value->>'detail' FROM 'free_lowest_sample_bytes=([0-9]{1,18})')::bigint AS taken
+  FROM audit_log WHERE target LIKE 'backup:%' AND field = 'fleet-backup'
+) night WHERE day IS NOT NULL AND taken > 0 ORDER BY taken DESC
+`
+
+type AuditBackupDiskTakenRow struct {
+	Day   string
+	Taken int64
+}
+
+// The free space each nightly backup took on the database host, most first: free before it minus the lowest sample during
+// it, as fleet-backup.sh reports both in its receipt (importBackupReceipt). A failed backup has no such numbers.
+func (q *Queries) AuditBackupDiskTaken(ctx context.Context) ([]AuditBackupDiskTakenRow, error) {
+	rows, err := q.db.Query(ctx, auditBackupDiskTaken)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditBackupDiskTakenRow
+	for rows.Next() {
+		var i AuditBackupDiskTakenRow
+		if err := rows.Scan(&i.Day, &i.Taken); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const auditClosePublications = `-- name: AuditClosePublications :many
 SELECT a.value, a.at FROM audit_log a
 WHERE a.project_id = $1::text AND a.publishing_target = lower($2::text)
@@ -863,6 +899,55 @@ func (q *Queries) ChangeMergeStop(ctx context.Context, arg ChangeMergeStopParams
 	return i, err
 }
 
+const changeStopHistory = `-- name: ChangeStopHistory :many
+SELECT field, at FROM audit_log
+WHERE project_id = $1::text AND publishing_target = lower($2::text) AND publishing_number = $3::text
+  AND field IN ('mark_ready', 'request_merge', 'cancel_merge_request') AND coalesce(value->>'error', '') = ''
+  AND coalesce(value#>>'{result,alreadyReady}', '') <> 'true' AND coalesce(value#>>'{result,alreadyInactive}', '') <> 'true'
+UNION ALL
+SELECT field, at FROM audit_log WHERE target = $4::text AND field = 'forge_stop_released'
+ORDER BY at
+`
+
+type ChangeStopHistoryParams struct {
+	ProjectID  string
+	Target     string
+	Number     string
+	TaskTarget string
+}
+
+type ChangeStopHistoryRow struct {
+	Field string
+	At    time.Time
+}
+
+// Fleet's effective receipts for a change's draft state and merge, and the times a person let its task go on
+// (human_stop.go).
+func (q *Queries) ChangeStopHistory(ctx context.Context, arg ChangeStopHistoryParams) ([]ChangeStopHistoryRow, error) {
+	rows, err := q.db.Query(ctx, changeStopHistory,
+		arg.ProjectID,
+		arg.Target,
+		arg.Number,
+		arg.TaskTarget,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ChangeStopHistoryRow
+	for rows.Next() {
+		var i ChangeStopHistoryRow
+		if err := rows.Scan(&i.Field, &i.At); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const fleetGarageRestoreProofs = `-- name: FleetGarageRestoreProofs :many
 SELECT value FROM audit_log
 WHERE target LIKE 'backup:%' AND field='garage-restore' AND value->>'status'='ok'
@@ -1102,57 +1187,6 @@ func (q *Queries) RetainedPublishingDisplayHistory(ctx context.Context, bindings
 		return nil, err
 	}
 	return items, nil
-}
-
-const taskProgressAuthorizedHead = `-- name: TaskProgressAuthorizedHead :one
-SELECT (EXISTS (
- SELECT 1 FROM execution e JOIN audit_log a ON a.target='execution:'||e.id AND a.project_id=e.project_id
- WHERE e.task_id=$1::text AND e.project_id='fleet' AND e.kind='agent_run' AND e.session_id=$2::text
-   AND lower($3::text)='github' AND lower($4::text)='github.com'
-   AND lower($5::text)='taskqorg/fleet'
-   AND a.field='publishing_intent' AND a.value->>'branch'=$6::text
-   AND lower(a.value->>'head')=lower($7::text)
-   AND a.value->>'action' IN ('publish_draft','republish_draft') AND a.value->>'number'=$8::text
-) OR EXISTS (
- SELECT 1 FROM execution e JOIN command c ON c.payload->'payload'->>'sourceExecutionId'=e.id
- WHERE e.task_id=$1::text AND e.project_id='fleet' AND e.kind='agent_run' AND e.session_id=$2::text
-   AND c.project_id=e.project_id AND c.kind='publishing' AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
-   AND c.payload->'payload'->>'action'='publish_draft' AND c.payload->'payload'->>'branch'=$6::text
-   AND lower(c.payload->'payload'->>'expectedHeadSha')=lower($7::text)
-   AND lower(c.payload->'payload'->>'provider')=lower($3::text)
-   AND lower(c.payload->'payload'->>'host')=lower($4::text)
-   AND lower(c.payload->'payload'->>'repo')=lower($5::text)
-   AND c.payload->'payload'->>'number'=$8::text
-))::boolean
-`
-
-type TaskProgressAuthorizedHeadParams struct {
-	TaskID          string
-	WriterSessionID string
-	Provider        string
-	Host            string
-	Repo            string
-	Branch          string
-	HeadSha         string
-	Number          string
-}
-
-// Only the fixed Fleet GitHub App direct intent and a fully scoped handed-out
-// relay can authorize progress for a head whose publication receipt is absent.
-func (q *Queries) TaskProgressAuthorizedHead(ctx context.Context, arg TaskProgressAuthorizedHeadParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskProgressAuthorizedHead,
-		arg.TaskID,
-		arg.WriterSessionID,
-		arg.Provider,
-		arg.Host,
-		arg.Repo,
-		arg.Branch,
-		arg.HeadSha,
-		arg.Number,
-	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const taskRetryReply = `-- name: TaskRetryReply :one

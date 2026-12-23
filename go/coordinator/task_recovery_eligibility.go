@@ -83,6 +83,9 @@ func evaluateRecoveryActionsWith(q *Request, p db.Problem, t db.Task, latest db.
 
 func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, operator, operatorRetry, closedProblem bool, sourceID, prURL string, cache *recoveryReadinessCache, check func(action string) error) (contract.ProblemRecoveryAction, error) {
 	item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
+	if action == "retry" {
+		defer sendsPersonDecision(q)()
+	}
 	useSavepoint := q.tx != nil
 	if useSavepoint {
 		if err := exec(q, "SAVEPOINT recovery_action_eval"); err != nil {
@@ -300,7 +303,7 @@ func previewTaskRecoveryRetryFor(q *Request, t db.Task, latest db.TaskAcceptance
 		return err
 	}
 	if !operatorRetry {
-		r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+		r, err := taskRecovery(q, t.ID)
 		if err == nil {
 			r, progress, err := effectiveTaskRecovery(q, r)
 			if err != nil {
@@ -317,12 +320,6 @@ func previewTaskRecoveryRetryFor(q *Request, t db.Task, latest db.TaskAcceptance
 		return err
 	} else if busy {
 		return fail(409, "The task session is busy")
-	}
-	// The apply path admits a new task-bound run under the run budget; report that hard stop before mutation.
-	if s.BotID == "" {
-		if _, err := taskRunBudgetAdmission(q, s, t, true); err != nil { // a recovery turn is an automatic one (admitTaskRecoveryTurn)
-			return err
-		}
 	}
 	return nil
 }

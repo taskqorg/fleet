@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +45,18 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	// fences outstanding tickets before the transaction admits the durable veto.
 	fenced := b.Action == projectpublisher.RepublishDraft || b.Action == "request_merge"
 	remoteDraft := b.HostId != projectpublisher.Executor && b.Action == "publish_draft"
+	if b.Action == "mark_ready" || b.Action == "request_merge" {
+		if err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(rq *Request) error {
+			scope, err := appPublishingScope(rq, b)
+			if err != nil || !scope.directMutation { // a publishing command was checked when it was requested
+				return err
+			}
+			ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
+			return checkHumanStop(rq, "fleet", ref, scope.op.Number, scope.op.Branch, scope.op.TaskID)
+		}); err != nil {
+			return reply, err
+		}
+	}
 	err := q.app.store.Write(q.ctx(), q, nil, func(rq *Request) error {
 		if fenced || remoteDraft {
 			if err := acquireTxLock(rq, appRecoveryLock); err != nil {
@@ -523,8 +536,8 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		}
 	}
 	g.person = person
-	if op.Action == "request_merge" {
-		if err := checkTaskMerge(q, projectID, ref.Slug, op.Number, op.Branch, publishingTask(e, session)); err != nil {
+	if op.Action == "mark_ready" || op.Action == "request_merge" {
+		if err := checkTaskMerge(q, op.Action, projectID, ref.Slug, op.Number, op.Branch, publishingTask(e, session)); err != nil {
 			return g, err
 		}
 	}
@@ -1143,6 +1156,25 @@ func reviewVerdictDetail(content string) (head, verdict, summary string) {
 		}
 	}
 	return head, "", ""
+}
+
+// earlierFinding: "F1 closed", also in a list, with a level tag, colon or dash before the mark. The title of a new finding can
+// begin with the same word ("F4: closed tabs"), so the mark must end the line or be followed by punctuation or "by".
+var earlierFinding = regexp.MustCompile(`(?i)^(?:(?:[-*]|[0-9]+\.) +)?(F[1-9][0-9]*)(?: *\[[^\]]+\])?[ :–—-]+(closed|not fixed|new case)(?:$|[.:;,]| +(?:[(–—-]|by ))`)
+
+// reviewEarlierFindings: what a later review says of each earlier finding (config/skills/code-review), as "F1 not fixed".
+func reviewEarlierFindings(content string) (marks []string) {
+	fenced := false
+	for line := range strings.Lines(content) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			fenced = !fenced
+		}
+		line = strings.TrimSpace(strings.NewReplacer("*", "", "`", "").Replace(line))
+		if m := earlierFinding.FindStringSubmatch(line); m != nil && !fenced {
+			marks = append(marks, strings.ToUpper(m[1])+" "+strings.ToLower(m[2]))
+		}
+	}
+	return marks
 }
 
 func verdictSummary(line, verdict string) string {

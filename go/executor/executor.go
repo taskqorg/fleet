@@ -779,6 +779,11 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 		// The exchange cancelled its own heartbeat poll (or the executor stops): not a poll failure for update.json.
 		return nil, nil, err
 	}
+	if a.kind != answerOK {
+		pollsOKSince.Store(0)
+	} else {
+		pollsOKSince.CompareAndSwap(0, nowMs())
+	}
 	signalMu.Lock()
 	sig := updateSignal{HostId: e.host, Running: version, AutoUpdate: "on"}
 	if e.startedAt != 0 {
