@@ -37,6 +37,11 @@ func settleBotRun(q *Request, executionID string) error {
 			return err
 		}
 	}
+	if e.BotContext != nil && e.terminal() {
+		if _, err := unscoped(q, func() (struct{}, error) { return struct{}{}, settleRunProblems(q, e) }); err != nil {
+			return err
+		}
+	}
 	if e.BotContext != nil && e.terminal() && q.app != nil {
 		afterCommit(q, func() { q.app.wakeBots() })
 	}
