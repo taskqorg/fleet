@@ -430,10 +430,38 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("%s: options %s, %v, want some %v", name, raw, err, c.actions)
 				}
 			}
+			// The row forgets each close, so the audit keeps one record of the close and one of the return.
+			var recorded, grown string
+			history := `SELECT coalesce(string_agg(concat_ws('/', a.field, a.previous->>0, a.value->>0, a.actor, a.payload->>'reason'), ' ' ORDER BY a.seq), '')
+				FROM audit_log a JOIN problem p ON a.target='problem:P-' || p.seq WHERE p.id=$1 AND a.field IN ('open','close')`
+			if err := e.ownerStore.pool.QueryRow(e.ctx, history, late.problem).Scan(&recorded); err != nil {
+				t.Fatal(c.name, err)
+			}
 			closeAndAudit(c.name)
 			cardState(c.name, second, "withdrawn")
 			ended(c.name, second)
 			reopen(c.name)
+			if err := e.ownerStore.pool.QueryRow(e.ctx, history, late.problem).Scan(&grown); err != nil ||
+				strings.TrimSpace(strings.TrimPrefix(grown, recorded)) != "close/cleared/fleet open/cleared/back/fleet/Again" {
+				t.Errorf("%s: history %q after %q, %v, want one close and one return", c.name, grown, recorded, err)
+			}
+			// A run that only changed a Problem did change something: its verdict is not quiet.
+			write(c.name, func(q *Request, p db.Problem) error {
+				run := newID()
+				if before, err := q.db().BotExecutionMutated(q.ctx(), run); err != nil || before {
+					t.Errorf("%s: a run without changes: %v, %v", c.name, before, err)
+				}
+				if _, err := q.tx.Exec(q.ctx(), "SELECT set_config('fleet.actor',$1,true)", "execution:"+run); err != nil {
+					return err
+				}
+				if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Work: ptr("Invented " + run)}); err != nil {
+					return err
+				}
+				if after, err := q.db().BotExecutionMutated(q.ctx(), run); err != nil || !after {
+					t.Errorf("%s: a run that changed a Problem: %v, %v, want a change", c.name, after, err)
+				}
+				return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Work: &p.Work})
+			})
 			reopenedCard(c.name + ", reopened")
 			// Closed by a version that kept the card.
 			lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='cleared' WHERE id=$1", late.problem)

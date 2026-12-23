@@ -426,7 +426,7 @@ func restartReopenedReplanOp(q *Request, p db.Problem, reason string) (contract.
 	if err != nil {
 		return out, err
 	}
-	if err := q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: rp.ID, Text: rp.Text, Data: data, Severity: rp.Severity}); err != nil {
+	if err := problemReopen(q, db.ProblemReopenParams{ID: rp.ID, Text: rp.Text, Data: data, Severity: rp.Severity}); err != nil {
 		return out, err
 	}
 	if _, err := taskTransition(q, t.ID, "blocked", awaitingReviewReplan); err != nil {
