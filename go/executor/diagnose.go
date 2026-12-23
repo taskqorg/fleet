@@ -207,7 +207,8 @@ func diagnosisChecked(db *sql.DB) (*contract.HostDiagnosis, error) {
 	if logPath != "" {
 		d.LogPath = &logPath
 	}
-	if rs, err := db.Query("SELECT route,count(*),min(enqueued_at) FROM outbox GROUP BY route ORDER BY count(*) DESC"); err != nil {
+	// The age leaves the span batches out: a day of them after an outage is a backlog, not a stalled outbox.
+	if rs, err := db.Query("SELECT route,count(*),min(CASE WHEN route<>? THEN enqueued_at END) FROM outbox GROUP BY route ORDER BY count(*) DESC", spansRoute); err != nil {
 		fail(err)
 	} else {
 		for rs.Next() {
