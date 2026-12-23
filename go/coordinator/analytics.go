@@ -1564,9 +1564,9 @@ func spendSummaryOutcome(q *Request, r *contract.SpendSummaryRequest, outcome bo
 	return spendSummaryRead(q, r, outcome, false)
 }
 
-// spendSummaryRead: skipReceiptDurations leaves the compact receipt rows without active time, so the query never reads
-// tool_call_telemetry; only a caller that ignores ActiveMs (the monthly runners spend) sets it.
-func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skipReceiptDurations bool) (out contract.SpendSummaryReply, err error) {
+// spendSummaryRead: skipReceipts leaves the compact tool receipts out of the rows and totals. They carry no tokens and
+// no cost, so only a caller that shows neither their count nor their active time (the runners' spend) sets it.
+func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skipReceipts bool) (out contract.SpendSummaryReply, err error) {
 	ctx := q.ctx()
 	var handler *obs.Span
 	if obs.From(ctx) != nil {
@@ -1647,8 +1647,7 @@ func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skip
 		IncludeOverview: overview != nil,
 		TokenOnlyGemini: overview != nil,
 		IncludeOutcome:  outcome || overview != nil,
-
-		SkipReceiptDurations: skipReceiptDurations,
+		SkipReceipts:    skipReceipts,
 	}
 	summaryRows, err := q.db().AnalyticsSpendSummary(q.ctx(), params)
 	summary.End(err)
@@ -1861,7 +1860,7 @@ func spendSummaryRead(q *Request, r *contract.SpendSummaryRequest, outcome, skip
 	}
 
 	var hiddenCnt int64
-	if q.person != nil && !fullAccess(q.person) {
+	if !skipReceipts && q.person != nil && !fullAccess(q.person) { // the window's count includes receipts
 		windowVisible := totalAcc.runs
 		if r.ProjectId != nil || len(r.ProjectIds) > 0 || len(r.ExcludeProjectIds) > 0 || sysMode != "include" {
 			windowVisible, err = q.db().AnalyticsWindowVisibleLeafCount(q.ctx(), db.AnalyticsWindowVisibleLeafCountParams{WinFrom: from, WinTo: to})

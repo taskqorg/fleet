@@ -1375,8 +1375,13 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	}
 	if !needsDecision && deliveryPolicyForProject(q, deref(task.ProjectID)).autoAccept {
 		awaitsDelivery, err := taskAwaitsDelivery(q, task)
-		if err != nil || awaitsDelivery {
+		if err != nil {
 			return false, err
+		}
+		if awaitsDelivery {
+			if bypass, err := noChangeAwaitsNoProof(q, task); err != nil || !bypass {
+				return false, err
+			}
 		}
 	}
 	if !needsDecision && (state == "in_progress" || state == "waiting") {
@@ -1870,6 +1875,16 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		}
 		ids = append([]string{}, artifactIDs...)
 	}
+	row, err := taskLoad(q, t.ID)
+	if err != nil {
+		return "", err
+	}
+	var noChange, judge bool
+	if selected.id != "" {
+		if noChange, judge, err = noChangeResult(q, row, selected.id); err != nil {
+			return "", err
+		}
+	}
 	body := t.Title
 	if selected.id != "" && text == nil {
 		summary, err := q.db().TaskResultReportSummary(q.ctx(), db.TaskResultReportSummaryParams{
@@ -1879,6 +1894,13 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 			return "", err
 		}
 		body = firstString(summary, body)
+		if judge {
+			note := "This run changed nothing."
+			if check, err := taskLiveCheck(row); err != nil || check != "" {
+				note += " The live check did not run."
+			}
+			body = note + " The worker reported: " + body
+		}
 	}
 	if text != nil {
 		if t.FailedCheckExecutionID != "" {
@@ -1906,23 +1928,15 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	// A site check without browser-session proof waits for a person instead of an automatic acceptance.
 	proofMissing := false
 	if t.AutoAccept || askedBy == "fleet" {
-		row, err := taskLoad(q, t.ID)
-		if err != nil {
-			return "", err
-		}
 		if proofMissing, err = taskSiteProofMissing(q, row, selected.id); err != nil {
 			return "", err
 		}
 	}
-	if t.AutoAccept && !proofMissing {
+	if t.AutoAccept && !proofMissing && !judge {
 		return autoAcceptRequestedResult(q, t, ask, ids, open, "project automatic acceptance")
 	}
-	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman && !proofMissing {
-		row, err := taskLoad(q, t.ID)
-		if err != nil {
-			return "", err
-		}
-		if isEvidenceOnlyResult(row, deliveryPolicyForProject(q, deref(row.ProjectID))) {
+	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman && !proofMissing && !judge {
+		if isEvidenceOnlyResult(row, deliveryPolicyForProject(q, deref(row.ProjectID)), noChange) {
 			return autoAcceptRequestedResult(q, t, ask, ids, open, "evidence-only completion")
 		}
 	}
