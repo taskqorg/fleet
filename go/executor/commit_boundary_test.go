@@ -104,6 +104,12 @@ func reviewerRunsOnlyTheHead(t *testing.T) {
 		t.Errorf("Claude's tools: %v", claude.Args)
 	}
 
+	scoped := exec.Command("x", "${HOME}")
+	scopeWorkerCommand(scoped, "dir")
+	if !slices.Contains(scoped.Args[:slices.Index(scoped.Args, "--")], "--expand-environment=no") {
+		t.Errorf("systemd may change the arguments of a scoped command: %v", scoped.Args)
+	}
+
 	type reply struct {
 		Status, Reason, Output string
 		ExitCode               int
@@ -143,8 +149,9 @@ func reviewerRunsOnlyTheHead(t *testing.T) {
 	})
 	t.Setenv("FLEET_RUN_TOKEN", "a login of the run")
 	for command, want := range map[string]int{
-		"echo kept > note": 0,
-		"exit 7":           7,
+		"echo kept > note":           0,
+		"exit 7":                     7,
+		`x=kept; test "${x}" = kept`: 0,
 		"test -e /run/postgresql || test -e " + top: 1,
 		"env | grep FLEET":                          1,
 		"test -e .git":                              1,

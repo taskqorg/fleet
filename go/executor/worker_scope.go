@@ -26,6 +26,7 @@ func systemdUserEnv(cmd *exec.Cmd) {
 func scopeWorkerCommand(cmd *exec.Cmd, dir string, properties ...string) {
 	cmd.Path = "/usr/bin/systemd-run"
 	scope := append([]string{cmd.Path, "--user", "--scope", "--quiet", "--no-ask-password",
+		"--expand-environment=no", // systemd 259 expands ${…} in the arguments of --scope
 		"--slice=" + workerSlice, "--unit=" + workerScope(dir),
 		"--property=OOMPolicy=kill", "--property=MemoryAccounting=yes"}, properties...)
 	cmd.Args = append(append(scope, "--"), cmd.Args...)
