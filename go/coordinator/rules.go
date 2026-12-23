@@ -25,6 +25,8 @@ const (
 	requestLatencyPrefix   = "problem:latency:coordinator:"
 	outboxStallPrefix      = "problem:host-outbox:"
 	outboxStallAge         = 5 * time.Minute
+	// A person does not notice a shorter wait, so twice a fast baseline alone is noise.
+	requestLatencyFloorMs = 100
 )
 
 const (
@@ -693,6 +695,7 @@ func requestLatencyFindings(ctx context.Context) ([]contract.Finding, bool, erro
 			HAVING countMergeIf(calls, minute >= recent) >= 20
 				AND countMergeIf(calls, minute < recent) > 0
 				AND p95_ms > 2 * baseline_ms
+				AND p95_ms > {floor:Float64}
 		)
 		SELECT r.name AS Name, r.p95_ms AS P95, r.baseline_ms AS Baseline,
 			groupUniqArrayIf(5)(s.trace_id, s.duration_ns / 1e6 > 2 * r.baseline_ms) AS Exemplars, toUInt8(1) AS Ready
@@ -703,7 +706,8 @@ func requestLatencyFindings(ctx context.Context) ([]contract.Finding, bool, erro
 		) AS s ON s.name = r.name
 		GROUP BY r.name, r.p95_ms, r.baseline_ms
 		UNION ALL
-		SELECT '' AS Name, 0 AS P95, 0 AS Baseline, [] AS Exemplars, toUInt8(ready) AS Ready`, nil, &rows)
+		SELECT '' AS Name, 0 AS P95, 0 AS Baseline, [] AS Exemplars, toUInt8(ready) AS Ready`,
+		map[string]string{"floor": strconv.Itoa(requestLatencyFloorMs)}, &rows)
 	if err != nil {
 		return nil, false, fmt.Errorf("request latency: %w", err)
 	}
