@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -188,15 +187,15 @@ func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held
 		}
 	}
 	if len(unpriced) > 0 {
-		parts = append(parts, fmt.Sprintf("Models that ran in the last %d days without any price: %s. Their cost is unavailable until price_add gives them one", priceModelDays, strings.Join(unpriced, ", ")))
+		parts = append(parts, fmt.Sprintf("Models that ran in the last %d days without an input and output price: %s. Their cost is unavailable until price_add gives them one", priceModelDays, strings.Join(unpriced, ", ")))
 	}
 	if len(parts) == 0 {
 		return nil, nil
 	}
 	problem := &Problem{Cause: cause, RefreshText: true, Data: now,
 		Text: fmt.Sprintf("%s prices need a look (%s). %s.", p.Provider, p.SourceUrl, strings.Join(parts, ". "))}
-	if open.ID != "" && (open.Text != problem.Text || !maps.Equal(before.Seen, now.Seen)) {
-		return problem, problemRaise(q, "price-refresh", *problem) // problemsSet leaves an open Problem as it is
+	if open.ID != "" { // problemsSet leaves an open Problem as it is: its text, and that it was seen again
+		return problem, problemRaise(q, "price-refresh", *problem)
 	}
 	return problem, nil
 }

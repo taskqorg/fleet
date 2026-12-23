@@ -1567,7 +1567,7 @@ func TestSQLRules(t *testing.T) {
 			if after-before != c.saved {
 				t.Errorf("%s: %d entries, want %d", c.name, after-before, c.saved)
 			}
-			if gemini := problems["problem:prices:google-gemini"]; !strings.Contains(gemini, "invented") || !strings.Contains(gemini, "without any price: gemini-odd.") || problems["problem:prices:anthropic"] == "" {
+			if gemini := problems["problem:prices:google-gemini"]; !strings.Contains(gemini, "invented") || !strings.Contains(gemini, "without an input and output price: gemini-odd.") || problems["problem:prices:anthropic"] == "" {
 				t.Errorf("%s: unreadable pages and a model without a price: %v", c.name, problems)
 			}
 			text, open := problems["problem:prices:openai"]

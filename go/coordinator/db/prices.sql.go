@@ -113,11 +113,12 @@ func (q *Queries) PriceInsert(ctx context.Context, arg PriceInsertParams) (Price
 }
 
 const priceModels = `-- name: PriceModels :many
-SELECT m.model::text AS model, bool_or(m.ran)::bool AS ran, (NOT bool_and(m.ran))::bool AS priced FROM (
- SELECT DISTINCT model, true AS ran FROM execution_spend WHERE started_at >= $1::timestamptz AND model <> ''
+SELECT m.model::text AS model, bool_or(m.unit IS NULL)::bool AS ran,
+ (count(*) FILTER (WHERE m.unit IN ('input_tokens','output_tokens')) = 2)::bool AS priced FROM (
+ SELECT DISTINCT model, NULL::text AS unit FROM execution_spend WHERE started_at >= $1::timestamptz AND model <> ''
  UNION ALL
- SELECT DISTINCT subject, false FROM price_entry
-) m GROUP BY m.model ORDER BY m.model
+ SELECT DISTINCT subject, unit FROM price_entry
+) m WHERE m.model NOT LIKE '%-latest' GROUP BY m.model ORDER BY m.model
 `
 
 type PriceModelsRow struct {
@@ -126,7 +127,8 @@ type PriceModelsRow struct {
 	Priced bool
 }
 
-// Every model with a saved token price or a run since then: whether it ran, and whether it has any price.
+// Every model with a saved price or a run since then: whether it ran, and whether input and output have a price. An alias
+// ("-latest") is no price subject (priceAdd).
 func (q *Queries) PriceModels(ctx context.Context, since pgtype.Timestamptz) ([]PriceModelsRow, error) {
 	rows, err := q.db.Query(ctx, priceModels, since)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -167,13 +168,46 @@ func openAIPrices(page string, _ time.Time, models []db.PriceModelsRow) ([]contr
 	}
 	gaps := []string{}
 	var rates []contract.PriceRefreshChange
-	for _, m := range models { // the page names a model by its ID
+	for _, m := range pageModels(models, rows, func(name string) string { return openAIID.FindString(name) }) {
 		modelRates, modelGaps := readTokenRow(rows[m.Model], m.Model, 10, []int{0, 1, 2}, usdMillion)
 		if rates = append(rates, modelRates...); m.Ran {
 			gaps = append(gaps, modelGaps...)
 		}
 	}
 	return rates, gaps
+}
+
+// pageModels adds the models that the page itself names, so a new one has its price before its first run.
+func pageModels(models []db.PriceModelsRow, rows markdownRows, id func(string) string) []db.PriceModelsRow {
+	out := slices.Clone(models)
+	for name := range rows {
+		m := id(name)
+		if m != "" && !strings.HasSuffix(m, "-latest") && !slices.ContainsFunc(out, func(r db.PriceModelsRow) bool { return r.Model == m }) {
+			out = append(out, db.PriceModelsRow{Model: m})
+		}
+	}
+	slices.SortFunc(out, func(a, b db.PriceModelsRow) int { return strings.Compare(a.Model, b.Model) })
+	return out
+}
+
+var openAIID = regexp.MustCompile(`^gpt-[a-z0-9.-]+$`)
+
+var anthropicName = regexp.MustCompile(`^Claude ([A-Z][a-z]+) ([0-9]+)(?:\.([0-9]+))?$`)
+
+// anthropicModel: the ID of a name on the page from version 5 on. Older IDs carry a date that the page does not show.
+func anthropicModel(name string) string {
+	m := anthropicName.FindStringSubmatch(name)
+	if m == nil {
+		return ""
+	}
+	if major, err := strconv.Atoi(m[2]); err != nil || major < 5 {
+		return ""
+	}
+	id := "claude-" + strings.ToLower(m[1]) + "-" + m[2]
+	if m[3] != "" {
+		id += "-" + m[3]
+	}
+	return id
 }
 
 var anthropicID = regexp.MustCompile(`^claude-([a-z]+)-([0-9]{1,2})(?:-([0-9]{1,2}))?(?:-20[0-9]{6})?$`)
@@ -199,7 +233,7 @@ func anthropicPrices(page string, _ time.Time, models []db.PriceModelsRow) ([]co
 	}
 	gaps := []string{}
 	var rates []contract.PriceRefreshChange
-	for _, m := range models {
+	for _, m := range pageModels(models, rows, anthropicModel) {
 		modelRates, modelGaps := readTokenRow(rows[anthropicLabel(m.Model)], m.Model, 5, []int{0, 4, 3}, anthropicMillion)
 		if rates = append(rates, modelRates...); m.Ran {
 			gaps = append(gaps, modelGaps...)
