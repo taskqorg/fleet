@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -177,9 +178,13 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", w.run, project)
 			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','publishing:' || $1::text,'publish_draft',$2,
 				jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'sourceExecutionId',$5::text))`, repo, project, branch, head, w.run)
+			state := takenOverState("")
+			if code == "missing_result" {
+				state = takenOverNoResult
+			}
 			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,$3,$4,'Invented',$5,'new',now()-interval '40 minutes')`,
 				w.problem, firstString(kind, taskRecoveryCause(w.task, code)), source, project,
-				jsonBytes(doc{"taskId": w.task, "executionId": w.run, "code": deliveryDecision}))
+				jsonBytes(doc{"taskId": w.task, "executionId": w.run, "code": deliveryDecision, "takenOverState": state}))
 			return w
 		}
 		takeOver := func(w work) {
@@ -293,6 +298,33 @@ func TestSQLRules(t *testing.T) {
 		}
 		expect("card open at the takeover", late, 0, "working", "takeover")
 		ended("card open at the takeover", first)
+		// A question that a conversation with a Telegram room asks about the same Problem is announced there as well.
+		lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,thread_id,kind,title,chat_title) VALUES ('taken-room',78,0,'group','Invented','Invented')`)
+		lifecycleSQL(t, e, `INSERT INTO telegram_work(id,room_id,session_id,title,created_by) VALUES ('taken-work','taken-room',$1,'Invented',$2)`, late.session, testOwnerEmail)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			p, err := q.db().ProblemGet(q.ctx(), late.problem)
+			if err != nil {
+				return err
+			}
+			asked, err := createProblemDecision(q, p, questionAsk{Kind: "operator_decision", Text: "Invented?", AskedBy: ptr("invented"),
+				ProjectID: project, SessionID: &late.session, Data: jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "only-you"}), DirectToOwner: true}, testOwnerEmail)
+			if err != nil {
+				return err
+			}
+			rows, err := q.db().TelegramQuestionsToPush(q.ctx())
+			if err == nil && !slices.ContainsFunc(rows, func(row db.TelegramQuestionsToPushRow) bool { return row.ID == asked.QuestionId }) {
+				t.Error("a room question after the takeover is not announced")
+			}
+			if err != nil {
+				return err
+			}
+			if err := questionsWithdrawReason(q, []string{asked.QuestionId}, "Invented"); err != nil {
+				return err
+			}
+			return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		var state string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", product).Scan(&state); err != nil || state != "open" {
 			t.Errorf("product question %q, %v, want open", state, err)
@@ -338,37 +370,118 @@ func TestSQLRules(t *testing.T) {
 		}
 		expect("a newer run", taken, 1, "escalated", "owner")
 
-		// Only a cause that Fleet states itself is covered. A refusal that can need the owner keeps the card.
+		// What the person who took the pull request over solves gives no card; a refusal, an unknown cause and another
+		// change keep it. The production writers raise each Problem, so a cause without a recorded state is seen here.
+		rows := add("task-recovery", "", "result")
+		takeOver(rows)
+		lifecycleSQL(t, e, "DELETE FROM problem WHERE id=$1", rows.problem)
+		noHost, noClass := deliveryUnavailableRoute(deliveryOtherHost), deliveryUnavailableRoute(deliveryStrongerClass)
+		const url = "https://github.com/invented/project/pull/7"
+		type writer func(q *Request, tk db.Task, run *agentExecution) error
+		retained := func(pr deliveryMergedPR) writer {
+			return func(q *Request, tk db.Task, run *agentExecution) error {
+				pr.Repo, pr.Branch, pr.HeadSHA = repo, branch, head
+				_, _, err := decideDeliveredTask(q, time.Now(), tk, run, db.TaskDeliveryResult{TaskID: tk.ID, ProjectID: tk.ProjectID}, pr, db.TaskAcceptanceExecutionRow{ID: run.ID}, false)
+				return err
+			}
+		}
+		recovery := func(code deliveryRecoveryCode, reason, number string) writer {
+			return func(q *Request, tk db.Task, run *agentExecution) error {
+				target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: repo},
+					worker: db.DeliveryCIWorkersRow{Number: number, Branch: branch, Head: head, ExecutionID: run.ID}}
+				return deliveryRecoveryProblemWith(q, tk, target, db.TaskAcceptanceExecutionRow{ID: run.ID, SessionID: &run.SessionID}, deliveryRecoveryObservation{head: head}, code, reason)
+			}
+		}
+		stated := func(kind, reason string, state takenOverState) writer {
+			return func(q *Request, tk db.Task, run *agentExecution) error {
+				return takenOverTaskProblem(q, tk, run.ID, run.SessionID, reason, kind, takenOverWork{State: state})
+			}
+		}
+		const draft = "The change is still a draft. Fleet has no remaining eligible recovery route"
 		for _, c := range []struct {
-			kind, reason string
-			code         deliveryRecoveryCode
-			covered      bool
+			name     string
+			write    writer
+			refusals []string
+			covered  bool
 		}{
-			{"run_failed", "The last run of Invented failed", "", true},
-			{"abandoned", abandonedRunReason, "", true},
-			{"abandoned", "Host loss: run budget reached (15 runs)", "", false},
-			{"problem_unblocked", "P-1 cleared, but the task cannot safely continue automatically.", "", false},
-			{"delivery", idlePullRequestReason, "", true},
-			{"delivery", failedDeliveryChecksReason, "", true},
-			{"delivery", "The current task director lacks authority for delivery verification", "", false},
-			{deliveryRecoveryCause, "", deliveryDecision, true},
-			{deliveryRecoveryCause, "", deliveryExhausted, true},
-			{deliveryRecoveryCause, "", deliveryCheckCancelled, true},
-			{deliveryRecoveryCause, "delivery_required_checks: provider-timeout", deliveryUnread, true},
-			{deliveryRecoveryCause, "delivery_required_checks: http-403", deliveryUnread, false},
-			{deliveryRecoveryCause, "delivery_required_checks: provider-timeout\nnot granted: connection github lacks it (connections_set_tools)", deliveryUnread, false},
-			{deliveryRecoveryCause, "Fleet could not establish the current published head", deliveryUnread, false},
-			{deliveryRecoveryCause, "", deliveryRoute, false},
-			{deliveryRecoveryCause, "", deliveryCustody, false},
-			{deliveryRecoveryCause, "", deliveryAuthority, false},
-			{deliveryRecoveryCause, "", deliveryClosed, false},
-			{deliveryRecoveryCause, "", deliveryVeto, false},
-			{deliveryRecoveryCause, "", deliveryReplyPending, false},
+			{"failed checks", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), nil, true},
+			{"failed merge queue", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "mq_failed"}), nil, true},
+			{"ambiguous delivery", retained(deliveryMergedPR{Number: 6, URL: url, Stage: "ambiguous"}), nil, true},
+			{"stale observation", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_ci"}), nil, true},
+			{"failed checks, technical refusals", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), []string{noHost, noClass}, true},
+			{"failed checks, run budget refused", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), []string{noHost, taskRunBudgetMessage(15)}, false},
+			{"failed checks of another change", retained(deliveryMergedPR{Number: 6, URL: url, Stage: "pr_failed"}), nil, false},
+			{"closed change", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "closed"}), nil, false},
+			{"unverified delivery", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "invented"}), nil, false},
+			{"idle pull request", stated("delivery", "Invented", takenOverIdle), nil, true},
+			{"newer head blocked", stated("delivery", "Invented", takenOverHeadBlocked), nil, true},
+			{"head unconfirmed", stated("delivery", "Invented", takenOverHeadUnconfirmed), nil, true},
+			{"pending prerequisite", stated("missing_result", "Invented", takenOverPrerequisite), nil, true},
+			{"failed run", stated("run_failed", "Invented", takenOverRunFailed), nil, true},
+			{"lost run", stated("abandoned", "Invented", takenOverRunLost), nil, true},
+			{"no recorded state", stated("missing_result", "Invented", ""), nil, false},
+			{"task left waiting for an access grant", func(q *Request, tk db.Task, _ *agentExecution) error {
+				return ownAwaitingRecoveryDeadEnd(q, tk.ID, "awaiting access grant")
+			}, nil, false},
+			{"unknown state", stated("missing_result", "Invented", "invented"), nil, false},
+			{"decision pending", recovery(deliveryDecision, "Invented", "7"), nil, true},
+			{"decision pending, unknown refusal", recovery(deliveryDecision, "Invented", "7"), []string{"Invented"}, false},
+			{"decision pending on another change", recovery(deliveryDecision, "Invented", "6"), nil, false},
+			{"no progress", recovery(deliveryExhausted, draft, "7"), nil, true},
+			{"cancelled check", recovery(deliveryCheckCancelled, "Invented", "7"), nil, true},
+			{"draft without a route", recovery(deliveryRoute, draft, "7"), []string{noHost, noClass, deliveryUnavailableRoute(deliveryOtherAgent)}, true},
+			{"draft, review replan", recovery(deliveryRoute, draft, "7"), []string{errTaskWaitingReviewReplan.Msg}, true},
+			{"no route, run budget", recovery(deliveryRoute, draft, "7"), []string{noHost, taskRunBudgetMessage(15)}, false},
+			{"no route, access", recovery(deliveryRoute, draft, "7"), []string{noHost, "not granted: connection github lacks it"}, false},
+			{"no route, empty refusal", recovery(deliveryRoute, draft, "7"), []string{""}, false},
+			{"no route, nothing recorded", recovery(deliveryRoute, draft, "7"), nil, false},
+			{"head not established", recovery(deliveryUnread, deliveryHeadUnknownReason, "7"), nil, true},
+			{"forge timeout", recovery(deliveryUnread, "delivery_required_checks: provider-timeout", "7"), nil, true},
+			{"forge 403", recovery(deliveryUnread, "delivery_required_checks: http-403", "7"), nil, false},
+			{"forge timeout and missing grant", recovery(deliveryUnread, "delivery_required_checks: provider-timeout\nnot granted: connection github lacks it (connections_set_tools)", "7"), nil, false},
+			{"custody", recovery(deliveryCustody, "Invented", "7"), nil, false},
+			{"publishing authority", recovery(deliveryAuthority, "Invented", "7"), nil, false},
+			{"merge veto", recovery(deliveryVeto, "Invented", "7"), nil, false},
+			{"undelivered answer", recovery(deliveryReplyPending, "Invented", "7"), nil, false},
 		} {
-			id, _ := takeoverProblemWork(db.Problem{Source: "task-recovery", Cause: taskRecoveryCause("t", c.kind),
-				Data: jsonBytes(doc{"taskId": "t", "executionId": "e", "code": c.code, "reason": c.reason})})
-			if (id != "") != c.covered {
-				t.Errorf("%s %s %q: covered %v, want %v", c.kind, c.code, c.reason, id != "", c.covered)
+			lifecycleSQL(t, e, "DELETE FROM problem WHERE data->>'taskId'=$1", rows.task)
+			lifecycleSQL(t, e, "DELETE FROM audit_log WHERE target='task:' || $1::text AND field='delivery-route-unavailable'", rows.task)
+			lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now() WHERE task_id=$1", rows.task)
+			for i, reason := range c.refusals {
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','task:' || $1::text,'delivery-route-unavailable',$2,$3)`,
+					rows.task, project, jsonBytes(deliveryRecoveryRefusal{Change: "github:github.com/" + repo + "#7", Rung: deliveryRecoveryRung(i), Reason: reason}))
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				tk, err := taskLoad(q, rows.task)
+				if err != nil {
+					return err
+				}
+				run, err := executionMaybe(q, rows.run)
+				if err != nil {
+					return err
+				}
+				if err := c.write(q, tk, run); err != nil {
+					return err
+				}
+				raised, err := q.db().TaskRecoveryProblems(q.ctx(), rows.task)
+				if err != nil {
+					return err
+				}
+				if len(raised) != 1 {
+					t.Errorf("%s: %d Problems, want 1", c.name, len(raised))
+					return nil
+				}
+				p, err := q.db().ProblemGet(q.ctx(), raised[0].ID)
+				if err != nil {
+					return err
+				}
+				covered, err := takeoverCoversProblem(q, p, map[string]bool{rows.task: true})
+				if err == nil && covered != c.covered {
+					t.Errorf("%s: covered %v, want %v (%s)", c.name, covered, c.covered, p.Data)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(c.name, err)
 			}
 		}
 

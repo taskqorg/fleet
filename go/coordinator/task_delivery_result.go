@@ -2039,13 +2039,13 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 				return "", time.Time{}, err
 			}
 			if !fresh {
-				return "delivery observation stale", time.Time{}, deliveredTaskDecision(q, t, e, "The delivery observation is stale; its current status is unknown. Inspect the current linked change before continuing.")
+				return "delivery observation stale", time.Time{}, takenOverDeliveryDecision(q, t, e, "The delivery observation is stale; its current status is unknown. Inspect the current linked change before continuing.", takenOverWork{takenOverStale, pr.changeKey()})
 			}
 		}
 		switch pr.Stage {
 		case "ambiguous", "closed", string(contract.DeliveryStagePrFailed), string(contract.DeliveryStageMqFailed):
-			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,
-				"The task has an ambiguous or blocked delivery. Inspect the linked changes before continuing.")
+			return "blocked delivery decision", time.Time{}, takenOverDeliveryDecision(q, t, e,
+				"The task has an ambiguous or blocked delivery. Inspect the linked changes before continuing.", blockedDeliveryWork(pr))
 		}
 		if !taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
 			return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e,
@@ -2363,10 +2363,14 @@ func reportedDeliveryGap(e *agentExecution, key string) bool {
 }
 
 func deliveredTaskDecision(q *Request, t db.Task, e *agentExecution, reason string) error {
+	return takenOverDeliveryDecision(q, t, e, reason, takenOverWork{})
+}
+
+func takenOverDeliveryDecision(q *Request, t db.Task, e *agentExecution, reason string, work takenOverWork) error {
 	if e == nil {
-		return taskRecoveryProblem(q, t, "", "", reason, "delivery")
+		return takenOverTaskProblem(q, t, "", "", reason, "delivery", work)
 	}
-	return taskRecoveryProblem(q, t, e.ID, e.SessionID, reason, "delivery")
+	return takenOverTaskProblem(q, t, e.ID, e.SessionID, reason, "delivery", work)
 }
 
 // Idle settlement also runs at startup, before a delivery wake can clear a

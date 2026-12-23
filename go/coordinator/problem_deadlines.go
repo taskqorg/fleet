@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -131,35 +132,106 @@ func (e *ageingTakeover) Error() string {
 // back, so the queries that announce a Problem once per cycle do not count this card (as with "coverage-reset").
 const takeoverWithdrawal = "takeover"
 
-// takeoverProblemWork: the task and run of a task recovery Problem that the person who took the pull request over can
-// solve; empty for every other Problem. Only a cause that Fleet states itself counts. A Problem that repeats or hides a
-// refusal is left out, because that refusal can need the owner (access, run budget, a revoked director).
-func takeoverProblemWork(p db.Problem) (taskID, executionID string) {
+// takenOverWork is what the writer of a task recovery Problem records for an external takeover: the state of the pull
+// request or of the run that the person who took it over solves, and the change it belongs to when the writer knows it.
+type takenOverWork struct {
+	State  takenOverState
+	Change string
+}
+
+// takenOverState: a writer that repeats a refusal, or cannot tell what blocks the task, leaves it empty, and the owner is asked.
+type takenOverState string
+
+const (
+	takenOverIdle            takenOverState = "pr-idle"
+	takenOverChecksFailed    takenOverState = "pr-checks-failed"
+	takenOverQueueFailed     takenOverState = "pr-queue-failed"
+	takenOverAmbiguous       takenOverState = "pr-ambiguous"
+	takenOverHeadBlocked     takenOverState = "pr-newer-head-blocked"
+	takenOverHeadUnconfirmed takenOverState = "pr-head-unconfirmed"
+	takenOverStale           takenOverState = "pr-observation-stale"
+	takenOverPrerequisite    takenOverState = "pr-prerequisite"
+	takenOverNoResult        takenOverState = "run-no-result"
+	takenOverRunFailed       takenOverState = "run-failed"
+	takenOverRunLost         takenOverState = "run-lost"
+)
+
+// blockedDeliveryWork: a closed change is no open pull request to work on, so it has no state here.
+func blockedDeliveryWork(pr deliveryMergedPR) takenOverWork {
+	switch pr.Stage {
+	case string(contract.DeliveryStagePrFailed):
+		return takenOverWork{takenOverChecksFailed, pr.changeKey()}
+	case string(contract.DeliveryStageMqFailed):
+		return takenOverWork{takenOverQueueFailed, pr.changeKey()}
+	case "ambiguous":
+		return takenOverWork{State: takenOverAmbiguous} // several changes: the record names only the first
+	}
+	return takenOverWork{}
+}
+
+// changeKey names a retained change as delivery recovery does; the URL stands for a change on another forge.
+func (pr deliveryMergedPR) changeKey() string {
+	if strings.HasPrefix(pr.URL, "https://github.com/") {
+		return fmt.Sprintf("github:github.com/%s#%d", pr.Repo, pr.Number)
+	}
+	return pr.URL
+}
+
+// takeoverProblemWork: the task, run and change of a task recovery Problem that describes what the person who took the
+// pull request over solves; empty task for every other Problem. It reads only recorded codes and states. A Problem
+// without them (a refusal, an unknown cause, a row of an older version) is left out. byRoute: the state is only that no
+// recovery route is left, so the refusals recorded for the change must say why.
+func takeoverProblemWork(p db.Problem) (taskID, executionID, change string, byRoute bool) {
 	taskID = jsonPathString(p.Data, "taskId")
 	if p.Source != "task-recovery" || taskID == "" || p.StallStage != nil || jsonPathString(p.Data, "ownerOnlyReason") != "" {
-		return "", ""
+		return "", "", "", false
 	}
-	reason, covered := jsonPathString(p.Data, "reason"), false
-	switch strings.TrimPrefix(p.Cause, taskRecoveryCause(taskID, "")) {
-	case "missing_result", "run_failed":
-		covered = true
-	case "abandoned":
-		covered = reason == abandonedRunReason // a host loss carries the refusal of its continuation
-	case "delivery":
-		covered = reason == idlePullRequestReason || reason == failedDeliveryChecksReason
-	case deliveryRecoveryCause:
+	executionID = jsonPathString(p.Data, "executionId")
+	if p.Cause == taskRecoveryCause(taskID, deliveryRecoveryCause) {
+		reason := jsonPathString(p.Data, "reason")
+		covered := false
 		switch deliveryRecoveryCode(jsonPathString(p.Data, "code")) {
-		case deliveryDecision, // the question, dependency or Problem it waits for is open on its own
-			deliveryExhausted, deliveryCheckCancelled: // the recovery turns ran, or the check was cancelled
+		case deliveryDecision, deliveryExhausted, deliveryCheckCancelled:
 			covered = true
+		case deliveryRoute:
+			covered, byRoute = true, true
 		case deliveryUnread:
-			covered = isTransientDeliveryObservationReason(reason) // never a missing grant or HTTP 401, 403, 404
+			covered = reason == deliveryHeadUnknownReason || isTransientDeliveryObservationReason(reason)
+		}
+		if covered {
+			return taskID, executionID, jsonPathString(p.Data, "change"), byRoute
+		}
+		return "", "", "", false
+	}
+	switch takenOverState(jsonPathString(p.Data, "takenOverState")) {
+	case takenOverIdle, takenOverChecksFailed, takenOverQueueFailed, takenOverAmbiguous, takenOverHeadBlocked,
+		takenOverHeadUnconfirmed, takenOverStale, takenOverPrerequisite, takenOverNoResult, takenOverRunFailed, takenOverRunLost:
+		return taskID, executionID, jsonPathString(p.Data, "takenOverChange"), false
+	}
+	return "", "", "", false
+}
+
+// takenOverChangeOpen: the Problem is about the pull request taken over (its newest published one), and every refusal
+// recorded for that change is technical. One that can need the owner (run budget, access), or an unknown one, gives false.
+func takenOverChangeOpen(q *Request, taskID, change string, byRoute bool) (bool, error) {
+	pub, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID)
+	if err != nil {
+		return false, err
+	}
+	taken := fmt.Sprintf("%s:%s/%s#%d", pub.Provider, pub.Host, pub.Repo, pub.Number)
+	if change != "" && !strings.EqualFold(change, taken) {
+		return false, nil
+	}
+	refusals, err := q.db().DeliveryRecoveryRefusals(q.ctx(), db.DeliveryRecoveryRefusalsParams{TaskTarget: "task:" + taskID, Change: taken})
+	if err != nil {
+		return false, err
+	}
+	for _, refusal := range refusals {
+		if !technicalDeliveryRefusal(refusal) {
+			return false, nil
 		}
 	}
-	if !covered {
-		return "", ""
-	}
-	return taskID, jsonPathString(p.Data, "executionId")
+	return !byRoute || len(refusals) > 0, nil
 }
 
 // takeoverCoversProblem: a verified external takeover covers the run this Problem names (externalHandoffCoversStall, the
@@ -167,7 +239,7 @@ func takeoverProblemWork(p db.Problem) (taskID, executionID string) {
 // comes due again after one limit. A takeover that only needs a newer observation is an ageingTakeover error, unless
 // this pass has read it already.
 func takeoverCoversProblem(q *Request, p db.Problem, refreshed map[string]bool) (bool, error) {
-	taskID, executionID := takeoverProblemWork(p)
+	taskID, executionID, change, byRoute := takeoverProblemWork(p)
 	if taskID == "" || executionID == "" {
 		return false, nil
 	}
@@ -180,14 +252,25 @@ func takeoverCoversProblem(q *Request, p db.Problem, refreshed map[string]bool) 
 	}
 	now := time.Now().UTC()
 	covered, err := externalHandoffCoversStall(q, t, executionID, now)
-	if err != nil || covered || refreshed[taskID] {
-		return covered, err
+	if err != nil || !covered && refreshed[taskID] {
+		return false, err
 	}
-	matches, err := externalHandoffValid(q, t, executionID, now, false)
-	if err == nil && matches {
-		err = &ageingTakeover{taskID}
+	matches := covered
+	if !covered {
+		if matches, err = externalHandoffValid(q, t, executionID, now, false); err != nil {
+			return false, err
+		}
 	}
-	return false, err
+	if !matches {
+		return false, nil
+	}
+	if open, err := takenOverChangeOpen(q, taskID, change, byRoute); err != nil || !open {
+		return false, err
+	}
+	if !covered {
+		return false, &ageingTakeover{taskID}
+	}
+	return true, nil
 }
 
 // withdrawTakenOverDeadlineCards ends the open owner cards of this rule that a takeover, just recorded or refreshed in

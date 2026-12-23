@@ -45,6 +45,9 @@ const (
 	deliveryExhausted    deliveryRecoveryCode = "delivery-no-progress"
 )
 
+// deliveryHeadUnknownReason: the forge read succeeded without naming the head (code deliveryUnread).
+const deliveryHeadUnknownReason = "Fleet could not establish the current published head"
+
 type deliveryRecoveryRung int
 
 const (
@@ -672,7 +675,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return problem(deliveryClosed, "The forge closed this published change without a merge")
 	}
 	if o.head == "" {
-		return problem(deliveryUnread, "Fleet could not establish the current published head")
+		return problem(deliveryUnread, deliveryHeadUnknownReason)
 	}
 	project := deref(t.ProjectID)
 	declared := contract.DeclaresNoMergeQueue(project, target.ref, w.BaseBranch)

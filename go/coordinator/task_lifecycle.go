@@ -600,9 +600,15 @@ func ownAwaitingRecoveryDeadEnd(q *Request, taskID, disposition string) error {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	return taskRecoveryProblem(q, t, latest.ID, deref(latest.SessionID), fmt.Sprintf(
+	var work takenOverWork
+	if wait, err := taskStallPrerequisite(q, t, time.Now()); err != nil {
+		return err
+	} else if wait.Reason != "" && wait.Reason == disposition {
+		work.State = takenOverPrerequisite
+	}
+	return takenOverTaskProblem(q, t, latest.ID, deref(latest.SessionID), fmt.Sprintf(
 		"Fleet left the task awaiting recovery with no run and no Problem (wake: %s). An authorized task operator can retry it.",
-		firstString(disposition, "no action")), "missing_result")
+		firstString(disposition, "no action")), "missing_result", work)
 }
 
 func wakeDependents(q *Request, now time.Time, w db.TaskWake) (string, time.Time, error) {
@@ -1057,6 +1063,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		_, err := settleIdleTask(q, t.ID)
 		return deliveredResult, time.Time{}, err
 	}
+	const idlePR = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
 	const pendingReply = "A retained answer still needs reconciliation."
 	const reviewEvidence = "Review the retained work and delivery evidence."
 	unfinishedDraft := false
@@ -1093,7 +1100,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 					if !lease.IsZero() {
 						return settleExpiredRecovery(q, now, lease, t, latest, "The newer delivery observation is stale; its current status is unknown.")
 					}
-					return "delivery observation stale", time.Time{}, deliveredTaskDecision(q, t, e, "The newer delivery observation is stale; its current status is unknown. Inspect the current linked change before continuing.")
+					return "delivery observation stale", time.Time{}, takenOverDeliveryDecision(q, t, e, "The newer delivery observation is stale; its current status is unknown. Inspect the current linked change before continuing.", takenOverWork{takenOverStale, pr.changeKey()})
 				}
 				inProgress := func() (string, time.Time, error) {
 					return "delivery in progress", now.Add(time.Minute), problemClose(q, taskRecoveryCause(t.ID, "delivery"))
@@ -1131,9 +1138,13 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 				case !lease.IsZero():
 					return settleExpiredRecovery(q, now, lease, t, latest, "Current delivery head could not be confirmed.")
 				case same && outcome == recoveryHeadBlocked:
-					return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e, "The newer head of the linked change is closed, needs a rebase or failed its checks. Inspect the current linked change before continuing.")
+					return "blocked delivery decision", time.Time{}, takenOverDeliveryDecision(q, t, e, "The newer head of the linked change is closed, needs a rebase or failed its checks. Inspect the current linked change before continuing.", takenOverWork{takenOverHeadBlocked, pr.changeKey()})
 				default:
-					return "delivery head unknown", time.Time{}, deliveredTaskDecision(q, t, e, "The current delivery head could not be confirmed. Inspect the current linked change before continuing.")
+					var work takenOverWork
+					if granted && !result.Refused { // a read without a grant or with an unknown error can need the owner
+						work = takenOverWork{takenOverHeadUnconfirmed, pr.changeKey()}
+					}
+					return "delivery head unknown", time.Time{}, takenOverDeliveryDecision(q, t, e, "The current delivery head could not be confirmed. Inspect the current linked change before continuing.", work)
 				}
 			}
 		}
@@ -1163,7 +1174,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 					return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
 				}
 				if stage == contract.DeliveryStagePrOpen {
-					return settleExpiredRecovery(q, now, lease, t, latest, idlePullRequestReason)
+					return settleExpiredRecovery(q, now, lease, t, latest, idlePR)
 				}
 				return settleExpiredRecovery(q, now, lease, t, latest, reviewEvidence)
 			}
@@ -1237,7 +1248,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
 			return "technical recovery blocked", time.Time{}, err
 		}
-		return "idle pull request", time.Time{}, taskRecoveryProblem(q, t, latest.ID, deref(latest.SessionID), idlePullRequestReason, "delivery")
+		return "idle pull request", time.Time{}, takenOverTaskProblem(q, t, latest.ID, deref(latest.SessionID), idlePR, "delivery", takenOverWork{State: takenOverIdle})
 	case deliveryInFlight(stage) || (lease.IsZero() && taskDeliveryPending(stage)):
 		return "delivery in progress", now.Add(time.Minute), nil
 	case !lease.IsZero():
@@ -1245,7 +1256,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if reply {
 			reason = pendingReply
 		} else if stage == contract.DeliveryStagePrOpen {
-			reason = idlePullRequestReason
+			reason = idlePR
 		} else if stage == "" {
 			awaitsDelivery, err := taskAwaitsDelivery(q, t)
 			if err != nil {
@@ -1262,7 +1273,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if woke, disposition, due, err := autoWakeFailedDelivery(q, now, t, e, recovery); err != nil || woke {
 			return disposition, due, err
 		}
-		return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e, failedDeliveryChecksReason)
+		return "blocked delivery decision", time.Time{}, takenOverDeliveryDecision(q, t, e, "Delivery checks failed. Inspect the existing pull request before authorizing corrective work.", blockedDeliveryWork(deliveryMergedPR{Stage: string(stage)}))
 	case stage != "":
 		offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
 		if err != nil || len(offers) > 0 {
@@ -1320,8 +1331,8 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if err := closeTaskRecoveryKind(q, t.ID, recoveryContinuationBlocked); err != nil {
 			return "", time.Time{}, err
 		}
-		return "recovery problem", time.Time{}, taskRecoveryProblem(q, t, e.ID, s.ID,
-			"Fleet stopped the automatic recovery at its deadline.", "missing_result")
+		return "recovery problem", time.Time{}, takenOverTaskProblem(q, t, e.ID, s.ID,
+			"Fleet stopped the automatic recovery at its deadline.", "missing_result", takenOverWork{State: takenOverNoResult})
 	}
 	if latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
 		latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" || e == nil {
@@ -1500,7 +1511,7 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 		if err := closeTaskRecoveryKind(q, t.ID, recoveryContinuationBlocked); err != nil {
 			return "", time.Time{}, err
 		}
-		return "recovery problem", time.Time{}, taskRecoveryProblem(q, t, e.ID, e.SessionID, reason, "missing_result")
+		return "recovery problem", time.Time{}, takenOverTaskProblem(q, t, e.ID, e.SessionID, reason, "missing_result", takenOverWork{State: takenOverNoResult})
 	}
 	if draftMarker != "" {
 		progress = append(progress, draftMarker)
@@ -2406,14 +2417,12 @@ func taskRecoveryReplayBlocked(q *Request, id string, sessionID *string) (bool, 
 	return false, nil
 }
 
-// Reasons that Fleet states itself. takeoverProblemWork recognizes them.
-const (
-	idlePullRequestReason      = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
-	failedDeliveryChecksReason = "Delivery checks failed. Inspect the existing pull request before authorizing corrective work."
-	abandonedRunReason         = "The last run was abandoned. Its outcome is unknown"
-)
-
 func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) error {
+	return takenOverTaskProblem(q, t, eid, sid, reason, kind, takenOverWork{})
+}
+
+// takenOverTaskProblem also records what an external takeover of the task solves (takeoverProblemWork).
+func takenOverTaskProblem(q *Request, t db.Task, eid, sid, reason, kind string, work takenOverWork) error {
 	cause := taskRecoveryCause(firstString(t.ID, sid, eid), kind)
 	subject := firstString(deref(t.Code), t.Title, "Conversation recovery")
 	next := " Inspect the retained execution and delivery evidence, then use problem_recover to choose an eligible control."
@@ -2436,6 +2445,12 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 		next = " Inspect retained receipts and confirm any external effects before authorizing corrective work."
 	}
 	data := map[string]string{"taskId": t.ID, "taskCode": deref(t.Code), "executionId": eid, "sessionId": sid, "reason": reason}
+	if work.State != "" {
+		data["takenOverState"] = string(work.State)
+		if work.Change != "" {
+			data["takenOverChange"] = work.Change
+		}
+	}
 	summary, deadEndActions, err := taskRecoveryProblemSummary(q, t, cause, eid, kind, data)
 	if err != nil {
 		return err
@@ -2994,8 +3009,8 @@ func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecu
 		return false, "", time.Time{}, err
 	}
 	if restarted {
-		return true, "stopped turn already restarted", time.Time{}, taskRecoveryProblem(q, current, latest.ID, deref(latest.SessionID),
-			"Fleet already restarted the task once after this stopped turn, and the restart left no newer execution.", "missing_result")
+		return true, "stopped turn already restarted", time.Time{}, takenOverTaskProblem(q, current, latest.ID, deref(latest.SessionID),
+			"Fleet already restarted the task once after this stopped turn, and the restart left no newer execution.", "missing_result", takenOverWork{State: takenOverNoResult})
 	}
 	var draftMarker string
 	if unfinishedDraft {

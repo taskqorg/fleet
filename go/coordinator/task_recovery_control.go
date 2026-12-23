@@ -913,12 +913,15 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 	}
 
 	duty := func(reason string) error {
+		return takenOverTaskProblem(q, t, loss.ID, deref(latest.SessionID), "Host loss: "+reason, "abandoned", takenOverWork{State: takenOverRunLost})
+	}
+	refused := func(reason string) error { // the refusal can need the owner
 		return taskRecoveryProblem(q, t, loss.ID, deref(latest.SessionID), "Host loss: "+reason, "abandoned")
 	}
 	fenced := func(err error) error {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code < 500 {
-			return duty(refusal.Msg)
+			return refused(refusal.Msg)
 		}
 		return err
 	}
@@ -990,7 +993,7 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 		if err := exec(q, "ROLLBACK TO SAVEPOINT host_loss_continuation"); err != nil {
 			return err
 		}
-		if err := duty(refusal.Msg); err != nil {
+		if err := refused(refusal.Msg); err != nil {
 			return err
 		}
 	}
