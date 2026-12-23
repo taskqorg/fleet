@@ -210,7 +210,7 @@ func recordChildren(q *Request, parentID string, children []any) error {
 		if len(c.Binding) > 0 && string(c.Binding) != "null" {
 			row.ConfigRef = c.Binding
 		}
-		if _, err := executionInsert(q, row); err != nil {
+		if _, err := executionInsert(q, row, goesOnWith(parentID, fleetToolCall)); err != nil {
 			return err
 		}
 	}
@@ -457,13 +457,16 @@ func executionPutSettling[T any](q *Request, v *T, settleIdle bool) error {
 	return json.Unmarshal(jsonBytes(r), v)
 }
 
-// executionWrite writes v as an execution record without reading back completed fields.
-func executionWrite(q *Request, v any) error {
+// executionStart is executionPut for a new record: from names who started it. executionPut refuses to create one.
+func executionStart[T any](q *Request, from starter, v *T) error {
 	var r rawObject
-	if err := json.Unmarshal(jsonBytes(v), &r); err != nil || r == nil {
+	if err := json.Unmarshal(jsonBytes(*v), &r); err != nil || r == nil {
 		return fmt.Errorf("execution record is not an object")
 	}
-	return executionPutRaw(q, r)
+	if err := writeExecutionRecord(q, r, from, true, false); err != nil {
+		return err
+	}
+	return json.Unmarshal(jsonBytes(r), v)
 }
 
 // executionBotAttr resolves bot attribution from an ancestor execution or originating session.
@@ -529,10 +532,10 @@ func executionPutRaw(q *Request, e rawObject) error {
 }
 
 func executionPutRawSettling(q *Request, e rawObject, settleIdle bool) error {
-	return writeExecutionRecord(q, e, settleIdle, false)
+	return writeExecutionRecord(q, e, nil, settleIdle, false)
 }
 
-func writeExecutionRecord(q *Request, e rawObject, settleIdle, restoreReceipt bool) error {
+func writeExecutionRecord(q *Request, e rawObject, from starter, settleIdle, restoreReceipt bool) error {
 	id := e.text("id")
 	previous, err := q.db().ExecutionStateOf(q.ctx(), id)
 	if err != nil {
@@ -632,6 +635,8 @@ func writeExecutionRecord(q *Request, e rawObject, settleIdle, restoreReceipt bo
 	}
 	inserted := false
 	if prev == "" {
+		e["startedBy"] = jsonBytes(from)
+		data["startedBy"] = e["startedBy"]
 		reviewTask := ""
 		if kind == "agent_run" && task == "" && project == sess.ProjectID && project != "" {
 			reviewTask = sess.ReviewTaskID
@@ -657,7 +662,7 @@ func writeExecutionRecord(q *Request, e rawObject, settleIdle, restoreReceipt bo
 			ProjectID: strPtr(project), TaskID: strPtr(task), ReviewTaskID: strPtr(reviewTask), SpendBotID: strPtr(spendBotID), BotID: strPtr(botID), ExperimentID: strPtr(experiment), Variant: strPtr(variant), ParentExecutionID: strPtr(parent),
 			SessionID: strPtr(e.val("sessionId")), AccountID: strPtr(account), HostID: strPtr(e.val("hostId")), Harness: strPtr(harness), Model: strPtr(e.val("model")),
 			ConfigRef: cfg, StartedAt: nullTime(e.val("startedAt")), EndedAt: nullTime(e.val("finishedAt")), Data: jsonBytes(data), DirectedBy: strPtr(directed),
-			ProfileID: strPtr(profileID), ProfileRevision: nullInt(profileRev), PipelineID: strPtr(pipelineID), PipelineRevision: nullInt(pipelineRev), StepID: strPtr(stepID)})
+			ProfileID: strPtr(profileID), ProfileRevision: nullInt(profileRev), PipelineID: strPtr(pipelineID), PipelineRevision: nullInt(pipelineRev), StepID: strPtr(stepID)}, from)
 		if err != nil {
 			return err
 		}

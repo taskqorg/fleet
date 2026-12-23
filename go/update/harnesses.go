@@ -241,7 +241,11 @@ func executable(st fs.FileInfo) bool {
 func (u *updater) retainedHarnesses(p *part) (map[string]bool, error) {
 	keep := map[string]bool{}
 	dirs := []string{"current", "previous"}
-	for ver := range activeReleaseLocks(p.dataDir) {
+	pinned, err := activeReleaseLocks(p.dataDir)
+	if err != nil {
+		return nil, err
+	}
+	for ver := range pinned {
 		if _, err := p.r.Stat(ver); err == nil {
 			dirs = append(dirs, ver)
 		}

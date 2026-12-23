@@ -184,7 +184,7 @@ var bwrapGuardOK = sync.OnceValue(func() bool {
 		return false
 	}
 	bwrap, err := exec.LookPath("bwrap")
-	return err == nil && exec.Command(bwrap, "--dev-bind", "/", "/", "true").Run() == nil
+	return err == nil && bwrapStarts(bwrap) == nil
 })
 
 // verifiedInstallPaths is the set a Linux guard binds, checked at bind time and never repaired here (the executor made
@@ -306,9 +306,17 @@ func reachesInstall(target, root string) bool {
 	}
 }
 
-// bwrapStarts is whether this bwrap runs a command here now: checked at every launch, never cached.
-func bwrapStarts(bwrap string) bool {
-	return exec.Command(bwrap, "--dev-bind", "/", "/", "true").Run() == nil
+// bwrapStarts runs a command in this bwrap, at every launch, never cached; the error is the end of bwrap's own message
+// on one line. The command has a full path: a worker's PATH holds only the pinned host tools (useManagedTools).
+func bwrapStarts(bwrap string) error {
+	out, err := exec.Command(bwrap, "--dev-bind", "/", "/", "/bin/true").CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if said := []rune(strings.Join(strings.Fields(string(out)), " ")); len(said) > 0 {
+		return errors.New(string(said[max(0, len(said)-200):]))
+	}
+	return err
 }
 
 // guardHarnessCommand runs an ACP harness process (Antigravity, `acp`) under the Linux install-path guard: the same
@@ -336,8 +344,8 @@ func guardHarnessCommand(cmd *exec.Cmd) error {
 	}
 	// bwrap can exist and still exit before it starts the agent (user namespaces denied): refuse here, before the
 	// worker's start reply, never as an agent that died after it.
-	if !bwrapStarts(bwrap) {
-		return errors.New("bwrap cannot start, so the trusted install paths cannot be guarded")
+	if err := bwrapStarts(bwrap); err != nil {
+		return fmt.Errorf("bwrap cannot start, so the trusted install paths cannot be guarded: %w", err)
 	}
 	target := cmd.Path
 	if !filepath.IsAbs(target) {

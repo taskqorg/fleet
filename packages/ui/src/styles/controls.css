@@ -63,6 +63,10 @@
   .badge.unconf { background: transparent; outline: 1px dashed var(--tone-fg); outline-offset: -1px; }
   .reason { color: var(--fg-muted); font-size: var(--font-size-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .reason.unconf { font-style: italic; }
+  /* A detail view shows the whole reason of its state (state-badge.md#behaviour); lists and cards keep one line. */
+  .detail > .state-line { flex-wrap: wrap; }
+  .detail > .state-line > .state { align-items: flex-start; }
+  .detail > .state-line > .state > .reason { overflow: visible; overflow-wrap: anywhere; white-space: normal; }
 
   /* Numbers & totals */
   .num { white-space: nowrap; border-radius: var(--radius-sm); transition: background-color var(--motion-fast) var(--motion-ease); }

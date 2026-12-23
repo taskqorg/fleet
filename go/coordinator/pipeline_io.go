@@ -474,7 +474,7 @@ func (run *runRecord) recordJob(q *Request, stepID, tool, jobID, connection stri
 		PipelineID: lineage.PipelineID, PipelineRevision: lineage.PipelineRevision, StepID: lineage.StepID,
 		StartedAt: jobNow, EndedAt: jobNow,
 		Data: pipelineJobCall{Tool: tool, RequestID: jobID, Outcome: "ok", Usage: usage, Connection: connection},
-	}); err != nil {
+	}, goesOnWith(stepID, fleetToolCall)); err != nil {
 		return err
 	}
 	var cost any

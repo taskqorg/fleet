@@ -9,7 +9,7 @@ export default function Scene() {
         <For each={cards}>{card => {
           const display = taskOutcomeDisplay(card.outcome)!;
           return <SessionCard name={card.name} project="preview" avatar={{ letter: 'P' }} state={card.session}
-            stateLabel={display.label} stateIndicator={display.indicator} meta={display.details} now="No message yet" />;
+            stateLabel={display.label} stateIndicator={display.indicator} meta={display.details} now={card.outcome.reason ?? 'No message yet'} />;
         }}</For>
       </div>
     </article>

@@ -47,17 +47,6 @@ func (q *Queries) BotWakesFailing(ctx context.Context, id string) (bool, error) 
 	return wakes_failing, err
 }
 
-const problemPausedTask = `-- name: ProblemPausedTask :one
-SELECT coalesce(problem_paused_task(p), '')::text AS code FROM problem p WHERE p.id = $1::text
-`
-
-func (q *Queries) ProblemPausedTask(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRow(ctx, problemPausedTask, id)
-	var code string
-	err := row.Scan(&code)
-	return code, err
-}
-
 const problemReturn = `-- name: ProblemReturn :exec
 UPDATE problem SET wake_reason = coalesce(wake_reason, $1::text), empty_run_by = coalesce($2::text, empty_run_by)
 WHERE id = $3::text AND state = 'open'

@@ -36,7 +36,7 @@ A stack of these reasons runs in this order from the bottom, so moving work sits
 
 **Compact.** Icon only. The word and the reason are in the tooltip and accessible name, never as visible text (OR-1, D14). Used in dense columns and the execution tree. Lists use the compact form (B1, [D8](../decisions.md)); the word next to the icon is for detail views only. The tooltip follows OR-20.
 
-**Behaviour.** A change fades in over `motion-fast`. The reason comes from the record; when none is recorded, the badge shows no reason rather than inventing one.
+**Behaviour.** A change fades in over `motion-fast`. The reason comes from the record; when none is recorded, the badge shows no reason rather than inventing one. In the state line of a detail view the reason wraps and is shown in full; elsewhere it keeps one line.
 
 **Accessibility.** Accessible name joins state, observation and reason: "Waiting, acceptance by you, since 12 minutes". The state word is always text, so colour is never the only signal.
 

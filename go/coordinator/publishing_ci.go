@@ -836,7 +836,7 @@ func ciRecoveryHandoff(q *Request, row db.PublishingCiRecovery, p ciRecoveryPayl
 		(task.State == db.TaskStateInProgress || task.State == db.TaskStateWaiting) {
 		if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &p.Session, RequestId: ptr("ci-recovery:" + row.ID),
 			Text: ptr(fmt.Sprintf("CI recovery needs your attention for %s#%d at %s (run %d). Inspect ci_recovery for the retained evidence, then investigate the current failure.\n\n%s",
-				row.Repo, row.Number, row.HeadSha, row.RunNumber, jsonBytes(p.Observation)))}, "wake"); err != nil {
+				row.Repo, row.Number, row.HeadSha, row.RunNumber, jsonBytes(p.Observation)))}, "wake", fleetFor(q, fleetDelivery)); err != nil {
 			return err
 		}
 		row.Handoff = ptr("submitted")

@@ -466,12 +466,9 @@ func withdrawReplacedCards(q *Request, p db.Problem, rows []db.Question) error {
 
 // problemWaiting: why and since when a Problem of the waiting list has no bot, and the operations that work now for the
 // caller. The recovery actions come from the check of problem_get.
-func problemWaiting(q *Request, p db.Problem, row contract.ProblemRow) (*contract.ProblemWaiting, error) {
-	since, err := q.db().ProblemWaitingSince(q.ctx(), p.ID)
-	if err != nil {
-		return nil, err
-	}
-	out := &contract.ProblemWaiting{Since: since.Time.UTC().Format(time.RFC3339), Reason: "No bot owns it.", Actions: []string{}}
+func problemWaiting(q *Request, listed db.ProblemsListRow, row contract.ProblemRow, owner db.ProblemOwnerInfoRow) (*contract.ProblemWaiting, error) {
+	p := listed.Problem
+	out := &contract.ProblemWaiting{Since: listed.WaitingSince.Time.UTC().Format(time.RFC3339), Reason: "No bot owns it.", Actions: []string{}}
 	if p.HeldAt != nil {
 		by := deref(p.HeldBy)
 		if id, ok := strings.CutPrefix(by, "bot:"); ok {
@@ -483,26 +480,16 @@ func problemWaiting(q *Request, p db.Problem, row contract.ProblemRow) (*contrac
 		}
 	} else if p.OwnerBotID != nil {
 		name := firstString(deref(row.OwnerName), *p.OwnerBotID)
-		failing, err := q.db().BotWakesFailing(q.ctx(), *p.OwnerBotID)
-		if err != nil {
-			return nil, err
-		}
 		switch {
 		case row.OwnerPaused != nil:
 			out.Reason = "Its owner bot " + name + " is paused or deleted."
-		case failing:
+		case owner.WakesFailing:
 			out.Reason = "Three runs of its owner bot " + name + " in a row failed. Close the Problem " + fmt.Sprintf(dutyCause, *p.OwnerBotID) + " after the repair: that wakes the bot."
 		case jsonPathString(p.Data, "affectedBotId") == *p.OwnerBotID:
 			out.Reason = "It is about its own owner bot " + name + "."
+		case listed.PausedTask != "":
+			out.Reason = "It rests at the paused task " + listed.PausedTask + ": continue or cancel the task, or close the Problem."
 		default:
-			paused, err := q.db().ProblemPausedTask(q.ctx(), p.ID)
-			if err != nil {
-				return nil, err
-			}
-			if paused != "" {
-				out.Reason = "It rests at the paused task " + paused + ": continue or cancel the task, or close the Problem."
-				break
-			}
 			out.Reason = "No trigger wakes its owner bot " + name + " for Problems."
 		}
 	}
@@ -518,10 +505,8 @@ func problemWaiting(q *Request, p db.Problem, row contract.ProblemRow) (*contrac
 			}
 		}
 	}
-	if q.hubProject == "" && row.OwnerPaused != nil {
-		if bot, err := readBotFull(q, *p.OwnerBotID); err == nil && bot.Paused && botDirects(q, bot.BotRecord) == nil {
-			out.Actions = append(out.Actions, "bot_pause paused=false")
-		}
+	if q.hubProject == "" && row.OwnerPaused != nil && owner.Paused && botDirects(q, contract.BotRecord{Director: owner.Director}) == nil {
+		out.Actions = append(out.Actions, "bot_pause paused=false")
 	}
 	if problemMayAct(q, p) == nil {
 		out.Actions = append(out.Actions, "problem_update", "problem_escalate")

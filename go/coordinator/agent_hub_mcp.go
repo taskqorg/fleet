@@ -902,7 +902,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		StartedAt:  &startedAtMs,
 		EndedAt:    &endedAtMs,
 		Data:       data,
-	})
+	}, asks(q, fleetToolCall))
 	if err == nil && !inserted && tool == siteCallTool && out.callID != "" {
 		// The gateway's line came first: the hub's record takes over that one row.
 		var n int64

@@ -489,7 +489,7 @@ func ensureForgeMergeProbe(q *Request, project string, probe forgeMergeProbe) (b
 	id := newID()
 	e := agentExecution{ID: id, ExecutionID: id, HostID: &probe.host, State: "preparing",
 		CreatedAt: nowMs(), Actor: "program-worker", ProjectID: project}
-	if err := executionPut(q, &e); err != nil {
+	if err := executionStart(q, fleetFor(q, fleetHostJob), &e); err != nil {
 		return false, err
 	}
 	type probeProject struct {
