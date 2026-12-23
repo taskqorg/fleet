@@ -2163,6 +2163,7 @@ AS $function$
 -- lost (also after Fleet gave the run up), or no host has the start after 30 minutes. The Problem stays its bot's, and the result still reaches the bot.
 DECLARE prev text := current_setting('fleet.project_ids', true); found text;
 BEGIN
+ IF p.work = '' THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
  SELECT string_agg(DISTINCT e.id, ', ') INTO found FROM regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m JOIN execution e ON e.id = lower(m[1])
   WHERE bot_started_run(p.owner_bot_id, e) AND e.tombstoned_at IS NULL AND (e.observation = 'unconfirmed' OR e.state = 'preparing' AND NOT run_alive(e)
