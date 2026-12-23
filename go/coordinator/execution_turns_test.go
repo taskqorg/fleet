@@ -477,6 +477,22 @@ func TestSQLRules(t *testing.T) {
 					t.Error(err)
 				}
 			}
+			// The next replan reopens the same Problem, also after one that ended without an execution: its requests are its own.
+			keys := map[string]bool{}
+			for range 2 {
+				p, r, err := reviewReplanLoad(q, task)
+				if err != nil || r.ExecutionID != "" || r.RestartKey == "" || keys[r.RestartKey] {
+					t.Errorf("replan %q with key %q, earlier keys %v, %v", r.ExecutionID, r.RestartKey, keys, err)
+				}
+				keys[r.RestartKey], r.Finished, r.Escalated = true, true, false
+				got, err := taskLoad(q, task)
+				if err = errors.Join(err, reviewReplanSave(q, p, r)); err != nil {
+					return err
+				}
+				if _, _, err := reviewReplanBegin(q, got, now, nil); err != nil {
+					return err
+				}
+			}
 			return nil
 		})
 	})

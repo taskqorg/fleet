@@ -140,13 +140,13 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	}
 	p, r, err := reviewReplanLoad(q, t.ID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && r.Finished {
-		return reviewReplanBegin(q, t, now, r.ExecutionID, nil)
+		return reviewReplanBegin(q, t, now, nil)
 	}
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if r.RestartState == replanRestartPending {
-		return reviewReplanBegin(q, t, now, "", &r)
+		return reviewReplanBegin(q, t, now, &r)
 	}
 	if r.Escalated {
 		withdrawn, err := withdrawnReviewReplanQuestion(q, t, p, r)
@@ -362,9 +362,8 @@ func reviewReplanStartWait(q *Request, id string) (string, error) {
 	return "Start command was never handed out on " + *run.HostID + ". Fleet has no recorded hand-out blocker.", nil
 }
 
-// reviewReplanBegin starts the replan somebody asked for. finished: the execution of the task's earlier, finished replan;
-// restart: the replan that ended without a proposal and starts again.
-func reviewReplanBegin(q *Request, t db.Task, now time.Time, finished string, restart *reviewReplan) (string, time.Time, error) {
+// reviewReplanBegin starts the replan somebody asked for. restart: the replan that ended without a proposal and starts again.
+func reviewReplanBegin(q *Request, t db.Task, now time.Time, restart *reviewReplan) (string, time.Time, error) {
 	var ref reviewConvergenceRefusal
 	if restart != nil {
 		ref = restart.Refusal
@@ -401,7 +400,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, finished string, re
 	}
 	check, _ := taskLiveCheck(t)
 	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check}
-	r.RestartKey = finished // a new replan of the same task has a start request of its own
+	r.RestartKey = newID() // a replan has requests of its own: the task's next one can reopen the same Problem
 	if restart != nil {
 		// One stable key for the one restart: the replan execution that ended, not a new id per replacement.
 		r.Restarted, r.RestartKey = true, firstString(restart.ExecutionID, restart.RestartKey)
