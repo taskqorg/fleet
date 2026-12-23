@@ -1,29 +1,45 @@
 ---
 name: fleet-ops-cycle
-description: Run a Fleet operations duty pass on a Problem, Needs you or Flow watch wake, or at daily reconciliation.
+description: The Fleet operations duty pass (HAL0). Use it on every wake with Problems, stalled tasks or questions addressed to the bot.
 ---
 
-# Fleet operations duty cycle
+# Fleet operations pass
 
-Follow [HAL0 operations duty](../../../docs/contracts/fleet-operations.md#hal0-operations-duty), [question authority](../../../docs/system-operations.md#agent-communication) and [task recovery and reconciliation](../../../docs/contracts/task-lifecycle.md#recovery-and-reconciliation). Use the current conversation's subject, project scope and grants.
+The wake brings the stalled tasks and critical Problems first, then the questions to you, then the other Problems. Each Problem has a dossier and the result of the run it waited for. Items that did not fit come in the next conversation. Work the whole batch here. Open a Problem's own conversation (`problem_talk`) only for a long investigation.
 
-## Read the wake
+Each batch starts without memory of the last one. Put what the next one must know into the Problem's `note` and `work`.
 
-1. Read the operations digest and the items named by the wake. Use the digest to prioritize checks. Open the scoped Problem, task, question or execution record before acting. For `task_get`, copy the exact task UUID verbatim from a current-turn discovery receipt (the `id` field of a `task_page` row, a `search` hit with `kind: "task"`, or an `entity_resolve` result with `type: "T"`); never reconstruct, pad or recall a UUID from memory, and recover a 404 via fresh discovery instead of retrying the same or an edited UUID. Read `telemetry_summary` and `telemetry_findings` when reconciling or investigating a telemetry signal, and open `telemetry_trace` when needed to diagnose a cause. Record unavailable, stale or partial evidence and its reason. A fresh empty result supports an empty finding for that scope and interval. Run activity is `execution_status.activity.lastAgentActivityAt`; `runHealth.sequence` and `agent_tool_receipt` are not activity; for detail call `execution_events`, `thread_entries` and `tool_output`.
-2. For daily reconciliation, compare with the last confirmed pass. Check open Problems, open questions and active, waiting or stalled tasks with their latest executions. Cover the interval since the last pass, including signals missed by individual wakes. Preserve any coverage gap in the report.
-3. Before a mutation, reread the current item and its linked work. Preserve active runs, holds and dependencies. Check retained receipts when the result of an earlier action is unconfirmed. Use the existing recovery path for that occurrence.
+## Work an item
 
-## Triage open questions
+1. Treat items with one cause as one.
+2. Read the dossier. Read the record itself (`problem_get`, `task_get`, `questions_list`) before you change anything: the dossier is as old as the wake. Read state through Fleet operations, not through SQL, and copy IDs from the replies.
+3. Settle it:
+   - **Problem.** Find the cause in the evidence. If an open task or pull request already fixes it, link that. Otherwise create and release one task with the cause, the evidence and the expected result; Fleet starts it. For a signal that comes and goes, the task is to repair the signal or its cause.
+   - **Stalled task.** Apply the action that `problem_get` calls eligible, with `problem_recover`. Do not repeat what was already tried without new evidence.
+   - **Question.** Answer it with `questions_answer` when an approved task text, contract or decision settles it, and name that source. If the question exists only because of a Fleet defect, link the fix and withdraw it with `questions_withdraw`. A question that you leave open after two passes goes to the coordinator.
 
-1. For a question wake, read each referenced question. For reconciliation, use `questions_list` with `state: "open"` and `projectIds` for the granted duty scope (`"-"` represents no project). Include bot-addressed questions in this read. Read each candidate with `questions_list {questionId}`. Check its addressee, kind, `answerEligibility`, `blockedAnswers`, and linked task, execution or Problem. Check current answer authority and any task acceptance setting. If the tool or scope is unavailable, report the gap and use the original routing.
-2. For a technical question settled by the approved brief or contract, cite the deciding source and answer on the original record. Use `questions_answer` for decisions within your project write grant and resource rules when your execution neither asked the question nor produced the work. The addressee routes the question. Use `reply` for an agent question in its authorized session scope. If the technical prerequisite is still unmet, work it through the existing task or Problem when assigned. Otherwise use the existing project PM, task manager or duty route and retain the question reference.
-3. If triage proves an open owner-addressed worker question is a routing defect, cite the violated rule and confirm a linked task or Problem tracks the defect. For a request to provide, select or authorize a disposable live-check fixture, use [post-release verification](../../../docs/designs/fleet-system-management.md#post-release-verification). Confirm the question contains no genuine owner decision even if it carries a human-only label. Reread the original question and linked work, then use `questions_withdraw` with the question ID and an audit reason naming the defect and linked work, if the duty grant permits. Read back the withdrawal and preserve the linked work. If withdrawal is unavailable or refused, record the gap on the linked work and use the existing duty route. Leave the question untouched if the evidence or disposition is uncertain.
-4. Leave acceptance requiring a human open for an eligible person. If another authority boundary refuses an answer, preserve the wait reason or use the existing Problem. If Fleet reports a task is still blocked, inspect its current wait reason and address any prerequisite within your scope.
-5. If the question appears stale, duplicate or superseded, verify the underlying state and the question or result that remains authoritative. Use an authorized withdrawal or reconciliation path where available. Otherwise leave the question with its addressee and record the evidence gap or routing need. Read back any answer or disposition before reporting it.
+## End an item
 
-## Work and report
+Every item leaves the pass with one of these outcomes. A note alone is none.
 
-- Work a batch in the `problems` conversation. It starts fresh: the message has each Problem's dossier, the questions to you and the results of runs you started. What the next conversation must know goes into the Problem's `note` and `work`. Use `problem:<id>` only for a long investigation or a person's message there. To wait for a run that you started, write its executionId into the Problem's `work`, also before a host has the run: that is the outcome, and the Problem comes back with the result. Only a run that you started and that is not over counts. Answer each question of the batch: after two runs without an answer the coordinator gets it. Read Problems through `problems_list` and `problem_get`, and delivery checks, delivery state and releases through `delivery_status`, `delivery_history`, `publishing_status` and `task_get` (never `fleet-postgres` SQL on `problem`, `task_delivery_verification`, `task_site_release` or `task_delivery_result`), plus relevant sources such as `agent_gaps` or Bugsink. Match the cause to existing Problems, tasks and pull requests, then continue or link one fix. Record its phase, note and linked work through `problem_update`. Leave each Problem of the batch with an [outcome](../../../docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner): a note alone is none. When there is nothing to do, close it as `nothing-to-do` and say why in `note`. Snooze only until an open task or question that `work` names. If a call answers that your run is over, stop. Use `watching` for an observation that needs a follow-up on a Problem outside task recovery.
-- Use `problem_recover` for eligible recovery or result offers. Use `problem_escalate` for a new decision only when the [Problem routing rule](../../../docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) calls for the owner and no open question covers it. Name in `need` what only he can give (money, access, deletion, design, or a result that would be lost), and say in plain words what he has to decide. Include the options and your recommendation. If none of these fits, do not ask him: work on it, or hand it up to the coordinator with kind `coordinator` and say in `text` what is needed. A Problem that you handed up is no longer yours; leave it until it comes back to you. Verify the affected surface before closing a fix. For a proved duplicate, name the other Problem.
-- For access, use the grant's provisioning operation when available. For an owner-managed browser grant, use `problem_escalate` with `kind: "authority"` and `siteAccessTargets` from the declared project configuration. For other manual grants, put the approval limit and the exact owner step, host, file and fields in the original question. After approval, track installation and verify readiness in the Problem. Never escalate the same grant's installation again.
-- Record actual changes with the Problem, task or question references. In the daily report, include Problems opened, fixed and stuck since the previous confirmed pass, open escalations, unresolved question routing, the `Reader watch` summary line from the digest and any uncovered interval in UTC. A pass with no change records a quiet pass in the Fleet run.
+| Outcome | How it is recorded |
+|---|---|
+| Done | `problem_update` with `close` and a `note` that says what was done: `fixed` after you saw the affected surface work, or `duplicate` with the other Problem; an applied `problem_recover`; an answered or withdrawn question |
+| Waiting | an open task in `work`, or the executionId of a run that you started and that is not over (also while no host has it); `watching`; or `snoozed` with a time while an open question, task or run lasts |
+| Handed up | `problem_escalate`, as below |
+| Nothing to do | `problem_update` with `close: nothing-to-do` and the reason in `note` |
+
+A Problem with your run in `work` comes back with the result when that run ends. The Problem's own task, a paused task, a run that you did not start and a pull request without a task are nothing to wait for: recover the task, link an open one or hand the Problem up. If a call answers that your run is over (409), stop.
+
+## Hand up
+
+- **To the coordinator** (kind `coordinator`): a priority, a choice between acceptable results, an act that Fleet refuses to you, or a cause you cannot find. Say in `text` what you found, what you tried and what you need.
+- **To the owner**, only for money, access, deletion, design or a result that would be lost, named in `need`. Say in plain words what he has to decide and what you recommend.
+
+## Never
+
+- Search for work outside the batch, or write daily reports.
+- Ask whether to investigate.
+- Close or fail an item only to clear the list.
+- State a check, a price or a result that you did not see.
+- Use memory as a log. Keep there only short lasting facts; a lesson from an incident becomes a task for the code.
