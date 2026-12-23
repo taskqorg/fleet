@@ -497,6 +497,7 @@ func pipelineStepAt(q *Request, now time.Time, c *kitClaim, run *runRecord, i in
 				if err := q.db().ReviewResultRecordPipeline(q.ctx(), db.ReviewResultRecordPipelineParams{
 					ExecutionID: step.ExecutionID, Status: "completed", ArtifactID: reportArtifactID,
 					ReviewHead: head, Verdict: verdict, VerdictSummary: summary,
+					EarlierFindings: reviewEarlierFindings(review.Report),
 				}); err != nil {
 					return err
 				}
@@ -643,12 +644,8 @@ func pipelinePrepared(q *Request, c *kitClaim, run *runRecord, i int, prepared *
 	return run.failStep(q, i, stepProblemWithDetail(problem, msg), msg)
 }
 
-// stepStartProblem: the step problem of a failed start. A refusal by the task's run budget is its own cause
-// (step:run-budget, the run-budget cause), not an infra or harness failure.
+// stepStartProblem: the step problem of a failed start.
 func stepStartProblem(err error) string {
-	if taskRunBudgetRefusal(err) {
-		return "step:run-budget"
-	}
 	if he, ok := err.(*HTTPError); ok && (he.Code == 409 || he.Code == 503) || strings.Contains(strings.ToLower(err.Error()), "reachable store") {
 		return "infra:start"
 	}
@@ -1191,12 +1188,8 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	outputMode, _ := jsonString(step.Output)
 	if step.Role == "reviewer" || reviewStep || outputMode == pipelineReviewReply {
 		convTaskID := firstString(run.DeliveryID, run.TaskID)
-		if ref, err := reviewConvergenceCheck(q, convTaskID, run.project(), "", "", run.reviewHead(), "pipeline_review"); err != nil {
+		if err := reviewAllowed(q, convTaskID); err != nil {
 			return "", err
-		} else if ref != nil {
-			app, baseCtx := q.app, context.WithoutCancel(q.ctx())
-			afterCommit(q, func() { recordReviewConvergenceRefusal(baseCtx, app, ref) })
-			return "", fail(409, reviewConvergenceRefusalMessage)
 		}
 		s.ReviewTaskID = convTaskID
 	}

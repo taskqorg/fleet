@@ -45,7 +45,17 @@ In the stored report, write each numbered finding as one plain line with no Mark
 F<number> [<level>] <clause>: <text>
 ```
 
-Number findings in order starting at `F1`. In later rounds keep the numbers of carried findings and number new ones after the highest number supplied from earlier rounds. Use one of the three literal level tags above. For the clause, use `task text L<number>` or a repository-relative design reference in `path#section-anchor` form. Use `-` when no clause applies, except that a `brief-design` finding always names its clause. The text describes the observed issue on the same line.
+Number findings in order starting at `F1`. In later rounds keep the numbers of carried findings and number new ones after the highest number supplied from earlier rounds. Later rounds also state what became of every earlier blocking finding, one plain line each before the new findings, with exactly one of the three marks and an optional reason after a colon:
+
+```text
+F<number> closed
+F<number> not fixed: <what still fails>
+F<number> new case: <the place or input>
+```
+
+`not fixed` means that the scenario of the finding still fails: the fix did not work. `new case` means that the reported scenario works, but the same rule is broken at another place or by another input. Fleet records these marks with the verdict. A finding marked `not fixed` or `new case` stays open under its number.
+
+Use one of the three literal level tags above. For the clause, use `task text L<number>` or a repository-relative design reference in `path#section-anchor` form. Use `-` when no clause applies, except that a `brief-design` finding always names its clause. The text describes the observed issue on the same line.
 
 A blocking `code` finding also carries:
 
@@ -109,7 +119,7 @@ Review `origin/<base>...HEAD` inside the managed worktree as a self-check, then 
    - **Later rounds (round 2+)**: pass the previous reviewed head (for reviewers with Git), the open numbered findings from earlier rounds, and the delta patch since that head (`git diff <prev_head>..HEAD`, inline when small or attached via `artifact_save` + `attachments`, so shell-less reviewers can inspect the exact changed lines). Ask the reviewer to check only those earlier findings plus the delta and apply [Findings and verdict](#findings-and-verdict).
    - Wait for the reviewer's result (`Review result stored as <artifactId>`) and read it with `artifact_get`. Only `Pass` on the exact head sets the check.
    - **Non-blocking remarks (on both `Pass` and `Fail`)**: never push a commit for non-blocking remarks. Record them as one line each in the PR description via an authorized PR-update tool (or, if the PR already exists and no PR-body edit tool is granted, include them in the delivery summary / task handoff without pushing).
-   - **On a cited `Fail`**: Fix only the blocking defects, and close each one as the result message states, including the sibling inputs you find. Commit, push with `publish_draft`, and request a review of the new head. For Fleet, a new test only under [the test rule](../../../fleet.md#tests). A fix that adds a button, identifier, retry or cooldown becomes a blocking finding "remove it". If reviewer admission returns `409 "review not converging"`, end the turn. Fleet handles the [replan and any owner decision](../../../docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded). Each review attests only to the head it names.
+   - **On a cited `Fail`**: Fix only the blocking defects, and close each one as the result message states, including the sibling inputs you find. Commit, push with `publish_draft`, and request a review of the new head. For Fleet, a new test only under [the test rule](../../../fleet.md#tests). A fix that adds a button, identifier, retry or cooldown becomes a blocking finding "remove it". From the second failed review in a row the result names every report of the series: read them, and before you change code decide whether the findings are places of one mistake. If they are, name the rule and fix it where the rule is decided. State the answer in the next review request. Failed reviews never stop the series; a start is refused only while the task waits for a [replan](../../../docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded): then end the turn. Each review attests only to the head it names.
    - **On an unsupported verdict**: if a `Fail` has no cited blocking code finding, record its remarks in the PR description and ask for a corrected verdict on the same head. If Fleet calls the verdict unreadable, ask for the same head's verdict in the required form.
 
 7. **Record and finish via `project-publishing`**

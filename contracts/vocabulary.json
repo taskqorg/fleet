@@ -12,7 +12,6 @@
     {"id": "provider-down", "match": ["step:provider-5", "infra:http-5", "infra:provider-unreachable", "infra:unreachable", "unknown:provider-"], "text": "The provider failed or did not answer. Run again later; if it keeps failing, check the provider's status."},
     {"id": "provider-rejected", "match": ["step:provider-4", "step:bad-request"], "text": "The provider rejected the request as invalid. Check the step's inputs and settings, then run again."},
     {"id": "key", "match": ["infra:no-usable-key", "infra:key-disabled-", "infra:unauthenticated", "infra:connection-unavailable", "infra:client-hash-mismatch", "step:not-granted"], "text": "The connection has no usable key, or the call is not granted. Fix the key or the grant in Connections, then run again."},
-    {"id": "run-budget", "match": ["step:run-budget"], "text": "The task reached its run budget (hard stop). The coordinator finishes the work outside Fleet; the run-budget Problem names the task."},
     {"id": "budget", "match": ["step:budget-reached", "budget:"], "text": "A budget limit was reached. Raise the budget or wait for the next period, then run again."},
     {"id": "draining", "match": ["step:draining"], "text": "The host was updating and took no new work. Run again: another host, or the updated one, takes it."},
     {"id": "download-cut", "match": ["step:download-cut"], "text": "A file download was cut off. Run again."},

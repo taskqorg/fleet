@@ -95,11 +95,12 @@ ORDER BY id FOR UPDATE;
 UPDATE review_result_work
 SET review_head = NULLIF(sqlc.arg(review_head)::text, ''),
     verdict = NULLIF(sqlc.arg(verdict)::text, ''),
-    verdict_summary = NULLIF(sqlc.arg(verdict_summary)::text, '')
+    verdict_summary = NULLIF(sqlc.arg(verdict_summary)::text, ''),
+    earlier_findings = sqlc.arg(earlier_findings)::text[]
 WHERE execution_id = sqlc.arg(execution_id);
 
 -- name: ReviewResultRecordPipeline :exec
-INSERT INTO review_result_work(execution_id, status, artifact_id, delivered_at, review_head, verdict, verdict_summary)
+INSERT INTO review_result_work(execution_id, status, artifact_id, delivered_at, review_head, verdict, verdict_summary, earlier_findings)
 VALUES (
   sqlc.arg(execution_id),
   sqlc.arg(status),
@@ -107,7 +108,8 @@ VALUES (
   now(),
   NULLIF(sqlc.arg(review_head)::text, ''),
   NULLIF(sqlc.arg(verdict)::text, ''),
-  NULLIF(sqlc.arg(verdict_summary)::text, '')
+  NULLIF(sqlc.arg(verdict_summary)::text, ''),
+  sqlc.arg(earlier_findings)::text[]
 )
 ON CONFLICT (execution_id) DO UPDATE SET
   status = EXCLUDED.status,
@@ -115,7 +117,26 @@ ON CONFLICT (execution_id) DO UPDATE SET
   delivered_at = COALESCE(review_result_work.delivered_at, EXCLUDED.delivered_at),
   review_head = COALESCE(EXCLUDED.review_head, review_result_work.review_head),
   verdict = COALESCE(EXCLUDED.verdict, review_result_work.verdict),
-  verdict_summary = COALESCE(EXCLUDED.verdict_summary, review_result_work.verdict_summary);
+  verdict_summary = COALESCE(EXCLUDED.verdict_summary, review_result_work.verdict_summary),
+  earlier_findings = COALESCE(EXCLUDED.earlier_findings, review_result_work.earlier_findings);
+
+-- name: TaskReviewFails :many
+-- The failed reviews of a task in a row, oldest first: since its last Pass and since its last applied replan (a review
+-- that started before the replan judged the old text). The report of each, and what its reviewer said of earlier findings.
+WITH verdicts AS (
+  SELECT e.id, e.started_at, coalesce(e.ended_at, w.delivered_at) AS at, w.review_head, w.verdict, w.artifact_id, w.verdict_summary, w.earlier_findings
+  FROM (SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
+    UNION SELECT x.id FROM execution x WHERE x.task_id = @task_id::text AND x.review_task_id IS NULL) reviewer
+  JOIN execution e ON e.id = reviewer.id JOIN review_result_work w ON w.execution_id = e.id
+  WHERE e.tombstoned_at IS NULL AND w.verdict <> ''
+)
+SELECT v.id AS execution_id, coalesce(v.review_head, '')::text AS head, coalesce(v.artifact_id, '')::text AS artifact_id,
+  coalesce(v.verdict_summary, '')::text AS summary, coalesce(v.earlier_findings, '{}')::text[] AS earlier_findings
+FROM verdicts v
+WHERE v.verdict = 'fail'
+  AND v.at > coalesce((SELECT max(p.at) FROM verdicts p WHERE p.verdict = 'pass'), '-infinity')
+  AND v.started_at > coalesce((SELECT max(a.at) FROM audit_log a WHERE a.target = 'task:' || @task_id::text AND a.field = 'review-replan'), '-infinity')
+ORDER BY v.at, v.id;
 
 -- name: ReviewAcceptedDelivery :one
 -- The automatic acceptance audit and accepted_at are written in the same transaction.

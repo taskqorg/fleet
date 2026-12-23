@@ -73,6 +73,7 @@ WITH hours AS (
     JOIN tasks t ON t.id=coalesce(p.data->>'taskId', q.task_id,
         CASE WHEN p.source='task-recovery' THEN split_part(p.cause,':',3) END)
     WHERE p.tombstoned_at IS NULL AND (p.state='open' OR p.closed_at IS NOT NULL)
+      AND p.source <> 'task-run-budget' -- a signal: the task goes on
     UNION ALL
     SELECT m.task_id, 'pending_wake', m.created_at, CASE WHEN m.state <> 'queued' THEN m.updated_at END
     FROM queued_message m JOIN tasks t ON t.id=m.task_id
