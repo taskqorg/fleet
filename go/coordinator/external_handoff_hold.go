@@ -288,15 +288,15 @@ func dispatchTakenOver(q *Request, e *dispatchExecution) (bool, error) {
 
 // takenBackTurn: what a turn had beyond its message, kept with the message that starts it again.
 type takenBackTurn struct {
-	Host               string `json:"host,omitempty"` // the turn was bound to this host
-	FreshReviewContext bool   `json:"freshReviewContext,omitempty"`
-	Reply              bool   `json:"reply,omitempty"` // admitted as the reply to a decision
+	Host         string `json:"host,omitempty"` // the turn was bound to this host
+	FreshContext bool   `json:"freshReviewContext,omitempty"`
+	Reply        bool   `json:"reply,omitempty"` // admitted as the reply to a decision
 }
 
 func (b *takenBackTurn) fields() any {
 	return struct {
-		FreshReviewContext bool `json:"freshReviewContext,omitempty"`
-	}{b.FreshReviewContext}
+		FreshContext bool `json:"freshReviewContext,omitempty"`
+	}{b.FreshContext}
 }
 
 // resumeAfterTakeover lets the automatic work go on. The time of the takeover does not count against the recovery

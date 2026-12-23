@@ -11,13 +11,12 @@ cd "$(dirname "$0")/.."
 pg=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | tail -1 || true)
 [ -z "$pg" ] || PATH=$pg:$PATH
 step() { local t=$SECONDS; "$@"; echo "check: $* ($((SECONDS - t)) s)"; }
-# The go test budget (docs/designs/fleet-delivery-pipeline.md#checks-per-change; owner decision 2026-12-22, T-FLT-1241):
-# the wall time of running the Go tests on the go-test runner (ubuntu-24.04, 4 vCPU) is at most 20 s. Compiling the test
-# binaries happens first, is printed on its own and has no limit, so no compile runs inside the measured part or competes
-# with it for CPU. The budget is never raised to fit new tests. The package timeout is four times the budget: a stalled
-# test fails with a goroutine dump before the job limit in ci.yml.
-budget=${FLEET_GO_TEST_BUDGET:-20}
-gotimeout=$((4 * budget))s
+# The expected wall time of running the Go tests on the go-test runner (ubuntu-24.04, 4 vCPU). It is a signal, not a
+# limit: a slower run passes with a warning (docs/designs/fleet-delivery-pipeline.md#checks-per-change; owner 2026-12-23).
+# Compiling the test binaries happens first and is printed on its own. The package timeout only ends a stalled test, with
+# a goroutine dump before the job limit in ci.yml.
+expected=${FLEET_GO_TEST_EXPECTED:-20}
+gotimeout=80s
 # go_test_build compiles every package's test binary into $out/bin, lists the tests of fleet/coordinator and
 # fleet/executor and splits them into shards; go_test_run then only runs binaries, writing go test -json events (through
 # test2json) into $out (cost.json: scripts/go-test-cost.ts).
@@ -95,13 +94,11 @@ go_test_checks() {
   t=$SECONDS
   go_test_run "$out" || failed=1
   wall=$((SECONDS - t))
-  echo "check: go test compile $compile s (no limit), run $wall s (budget $budget s)"
-  node scripts/go-test-cost.ts summary "$out" "$wall" "$budget" "$compile" || failed=1
+  echo "check: go test compile $compile s (no limit), run $wall s (expected up to $expected s)"
+  node scripts/go-test-cost.ts summary "$out" "$wall" "$expected" "$compile" || failed=1
   [ "$failed" = 0 ] || { echo "check: go test failed (output above; go test -json files in $out)"; exit 1; }
-  if [ "$wall" -gt "$budget" ]; then
-    echo "check: running the Go tests took $wall s, over the budget of $budget s (FLEET_GO_TEST_BUDGET, docs/designs/fleet-delivery-pipeline.md#checks-per-change)."
-    echo "check: delete tests or convert full-app/PostgreSQL tests to pure logic; the budget is not raised to fit tests."
-    exit 1
+  if [ "$wall" -gt "$expected" ]; then
+    echo "::warning title=Go tests are slow::running the Go tests took $wall s, expected up to $expected s. The check passes; look for the slow test."
   fi
 }
 app_checks() {

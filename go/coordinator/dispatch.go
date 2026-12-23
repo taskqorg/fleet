@@ -1057,7 +1057,7 @@ type dispatchExecution struct {
 	ForkOfNativeSessionID string               `json:"forkOfNativeSessionId,omitempty"`
 	HandoffID             string               `json:"handoffId,omitempty"`
 	ReviewReplan          bool                 `json:"reviewReplan,omitempty"`
-	FreshReviewContext    bool                 `json:"freshReviewContext,omitempty"`
+	FreshContext          bool                 `json:"freshReviewContext,omitempty"`
 	YieldsToOwnerInput    bool                 `json:"yieldsToOwnerInput,omitempty"`
 	AutomaticStart        bool                 `json:"automaticStart,omitempty"`
 	NativeResumeOf        string               `json:"nativeResumeOf,omitempty"`
@@ -2359,7 +2359,7 @@ func takeBackStart(q *Request, e *dispatchExecution, row db.BotTurnMessageRow, r
 		// A replan's writer turn spent its decision at admission: its context and host go with the message.
 		var back *takenBackTurn
 		if strings.HasPrefix(m.RequestID, "review-replan:continue") {
-			back = &takenBackTurn{FreshReviewContext: e.FreshReviewContext, Reply: true}
+			back = &takenBackTurn{FreshContext: e.FreshContext, Reply: true}
 			if e.Dispatch != nil {
 				back.Host = deref(e.Dispatch.Host)
 			}
@@ -3761,7 +3761,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		}
 	}
 	nativeReset := e.NativeResumeOf != ""
-	if d.NativeStale || accountChange || worktreeGone || nativeReset || e.FreshReviewContext {
+	if d.NativeStale || accountChange || worktreeGone || nativeReset || e.FreshContext {
 		p.NativeSessionId = nil
 	}
 	hostMoved := deref(d.Last) != "" && deref(d.Last) != host
@@ -3774,7 +3774,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		ProjectID: deref(d.ProjectID), WorkingDirectory: deref(d.WorkingDirectory), WorkspaceKey: deref(d.WorkspaceKey),
 		NativeSessionID: deref(p.NativeSessionId), ForkNativeSessionID: liveSession.ForkNativeSessionID, PendingHandoffID: liveSession.PendingHandoffID,
 		BotID: deref(liveSession.BotID)}
-	if e.FreshReviewContext {
+	if e.FreshContext {
 		sess.ForkNativeSessionID, sess.PendingHandoffID = "", ""
 	} else if nativeReset {
 		sess.ForkNativeSessionID = ""
@@ -3836,7 +3836,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// queued request, keeping the earlier request as history.
 	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == ""
 	rolloverRecovery := liveSession.PMRolloverSeq > 0 && deref(liveSession.NativeSessionID) == ""
-	if !e.FreshReviewContext && (hostMoved || moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
+	if !e.FreshContext && (hostMoved || moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
 		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, e.ID, e.NativeResumeOf)
 		if err != nil {
 			return none, err

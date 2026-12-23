@@ -858,6 +858,9 @@ func writeEnded(q *Request, id string) error {
 
 func init() {
 	op("execution_stop", func(q *Request, r *contract.ExecutionStopRequest) (contract.ExecutionStopReply, error) {
+		if err := botRunMayStop(q, r.ExecutionId); err != nil {
+			return contract.ExecutionStopReply{}, err
+		}
 		return executionStop(q, r.ExecutionId)
 	})
 }
@@ -1020,7 +1023,7 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 		if c, err = settleUnhandedCommands(q, c, neverHandedOut); err != nil {
 			return rep, err
 		}
-		e.State, e.StopDetail = "cancelled", stoppedBeforeDispatch
+		e.State, e.StopDetail, e.FinishedAt = "cancelled", stoppedBeforeDispatch, jsonBytes(nowMs())
 		if !known && e.HostID != nil {
 			e.StopDetail = "host never registered"
 		}
@@ -1424,6 +1427,9 @@ func init() {
 			return out, err
 		}
 		for _, id := range r.Ids {
+			if err := botRunMayStop(q, id); err != nil {
+				return out, err
+			}
 			state, err := executionAbandon(q, id, r.Reason)
 			if err != nil {
 				return out, err

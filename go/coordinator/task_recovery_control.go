@@ -46,8 +46,13 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err != nil {
 		return out, err
 	}
-	if bot, _ := problemCaller(q); bot != "" && p.HeldAt != nil {
-		return out, fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
+	if bot, _ := problemCaller(q); bot != "" {
+		if err := callerRunLives(q); err != nil {
+			return out, err
+		}
+		if p.HeldAt != nil {
+			return out, fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
+		}
 	}
 	if action == requestReviewAgain {
 		return requestReviewAgainOp(q, p, reason)
@@ -984,7 +989,7 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 			return duty("The host outbox may still contain requests with unconfirmed effects")
 		}
 	}
-	r, err := q.db().TaskRecoveryGet(q.ctx(), *id)
+	r, err := taskRecovery(q, *id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
@@ -1430,7 +1435,7 @@ func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, loc
 }
 
 func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, s *agentSession, dutyReason, operatorRequestID string) (*string, error) {
-	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+	r, err := taskRecovery(q, t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}

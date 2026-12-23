@@ -713,6 +713,8 @@ type Bot struct {
 	IdentityColor         string
 	IdentityPattern       string
 	UnpausedAt            *time.Time
+	FailedWakes           int32
+	WakesFailing          bool
 }
 
 type BotAutomation struct {
@@ -1740,6 +1742,8 @@ type Problem struct {
 	HeldBy        *string
 	HeldAt        *time.Time
 	HeldNeed      *string
+	GivenTo       *string
+	EmptyRunBy    *string
 }
 
 type ProblemDismissal struct {
@@ -2458,6 +2462,7 @@ type TaskRecovery struct {
 	ExecutionID   *string
 	Progress      []string
 	ExplicitRetry bool
+	ClockAt       time.Time
 }
 
 type TaskSiteRelease struct {

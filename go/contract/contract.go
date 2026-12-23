@@ -46,6 +46,7 @@ const BoardReadMaxWaitSeconds = 45
 // it (Agent: no, tool, or bound:<binder> when the coordinator binds its arguments to the calling session, project or focus)
 // and the tool description agents read.
 type Operation struct {
+	Group      string // contracts/ops-<group>.schema.json
 	Read, Long bool
 	// View: one screen's read (contract view: true, docs/designs/fleet-data-layer.md); db_explain explains its queries.
 	View                     bool
@@ -96,10 +97,11 @@ func Touches(kind, id string) []string {
 // ops-<domain> file fills it.
 var Operations = map[string]Operation{}
 
-func addOperation(name string, o Operation) {
+func addOperation(group, name string, o Operation) {
 	if _, ok := Operations[name]; ok {
 		panic("contract: operation " + name + " is in two ops-<domain>.schema.json files")
 	}
+	o.Group = group
 	Operations[name] = o
 }
 
@@ -198,13 +200,15 @@ type HostRoute[Req, Rep any] struct {
 	Long, Plain bool
 }
 
-// HostDiskFloorBytes and HostDiskFloorShare: placement refuses a host with less free space than the larger of the two.
+// HostDiskFloorBytes: placement refuses new work on a host with less free space. The coordinator's own host has a floor
+// of its own there (placementDiskFloor). HostDiskFloorShare applies to the executor's cleanup only (HostDiskFloor).
 const (
 	HostDiskFloorBytes = 30_000_000_000
 	HostDiskFloorShare = 0.05
 )
 
-// HostDiskFloor is the free-byte floor below which placement refuses the host; ok is false when the capacity is unknown.
+// HostDiskFloor is the free-byte floor that the executor's cleanup keeps twice over (HostDiskReserve); ok is false when
+// the capacity is unknown.
 func HostDiskFloor(total *float64) (floor float64, ok bool) {
 	if total == nil || !(*total > 0) || math.IsInf(*total, 0) {
 		return 0, false
@@ -212,13 +216,7 @@ func HostDiskFloor(total *float64) (floor float64, ok bool) {
 	return max(HostDiskFloorBytes, HostDiskFloorShare**total), true
 }
 
-// HostDiskLow is shared by the executor's urgent sweep and coordinator placement.
-func HostDiskLow(free, total *float64) bool {
-	floor, ok := HostDiskFloor(total)
-	return ok && free != nil && *free >= 0 && *free <= *total && *free < floor
-}
-
-// HostDiskReserveFactor: the free-space reserve is the refusal floor times this (the floor plus a margin of one floor).
+// HostDiskReserveFactor: the free-space reserve is the cleanup floor times this (the floor plus a margin of one floor).
 const HostDiskReserveFactor = 2
 
 // HostDiskReserve is the free-byte level the executor's cache sweeper restores: the floor plus a margin derived from it.

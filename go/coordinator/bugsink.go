@@ -661,7 +661,7 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 			if current.Phase == "watching" && is.dormantOnly() { // the owner started watching during issue_get
 				return nil
 			}
-			return problemsCloseIDs(q, []string{current.ID}, "cleared")
+			return problemsClear(q, []string{current.ID}, "The issue is resolved or gone in Bugsink.")
 		}); err != nil {
 			failed = errors.Join(failed, err)
 		}
@@ -691,6 +691,16 @@ func bugsinkReopenPass(ctx context.Context, a *App) error {
 	for _, c := range closed {
 		is, ok := bugsinkPassRead(ctx, a, c.Project, c.Cause, &failed)
 		if !ok || !is.failsSince(c.ClosedAt.Time) {
+			continue
+		}
+		// The bar of a new problem (bugsinkWaitingPass) counts the events after the close: one stray event is no regression.
+		events, err := bugsinkEventsRead(ctx, a, c.Project, strings.TrimPrefix(c.Cause, bugsinkCause))
+		if err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		events = slices.DeleteFunc(events, func(at time.Time) bool { return !at.After(c.ClosedAt.Time) })
+		if !bugsinkThresholdMet(events, bugsinkOpenThreshold, bugsinkOpenWindow) {
 			continue
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {

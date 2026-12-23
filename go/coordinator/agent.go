@@ -392,7 +392,7 @@ type agentExecution struct {
 	NativeSessionID      string          `json:"nativeSessionId,omitempty"`
 	ParentExecutionID    string          `json:"parentExecutionId,omitempty"`
 	ReviewReplan         bool            `json:"reviewReplan,omitempty"`
-	FreshReviewContext   bool            `json:"freshReviewContext,omitempty"`
+	FreshContext         bool            `json:"freshReviewContext,omitempty"`
 	YieldsToOwnerInput   bool            `json:"yieldsToOwnerInput,omitempty"` // yieldsToOwnerInput, fixed at admission
 	AutomaticStart       bool            `json:"automaticStart,omitempty"`     // automaticTaskStart, fixed at admission
 	ResumeReplacedBy     string          `json:"resumeReplacedBy,omitempty"`
