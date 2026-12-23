@@ -9,9 +9,10 @@ import (
 )
 
 // Requirement: the rules that reclaim a lost run, stop a silent one and release a dependent task are SQL functions and
-// queries (execution_offline_reclaimable, fleet_run_activity, task_result_ready, TaskDependencyCyclePath). Risk: a run
-// on a dead host is never reclaimed or is started twice, a working run is stopped as silent, or a task starts before
-// its predecessor has a result. The checks share one database, each with rows of its own.
+// queries (execution_offline_reclaimable, fleet_run_activity, task_result_ready, TaskDependencyCyclePath), and so is the
+// proof that Fleet authorized a published head whose receipt was lost (AuditDraftHeadAuthorized). Risk: a run on a dead
+// host is never reclaimed or is started twice, a working run is stopped as silent, a task starts before its predecessor
+// has a result, or a rebase is refused to its owner or allowed over a head that is not the task's. The checks share one database, each with rows of its own.
 func TestSQLRules(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	now := time.Now().UTC()
@@ -40,6 +41,35 @@ func TestSQLRules(t *testing.T) {
 			var got bool
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_offline_reclaimable(e,600) FROM execution e WHERE id=$1", run).Scan(&got); err != nil || got != c.want {
 				t.Errorf("%s: reclaimable %v, %v, want %v", c.name, got, err, c.want)
+			}
+		}
+	})
+
+	t.Run("published head", func(t *testing.T) {
+		const branch, head, foreign = "fleet/invented", "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+		for _, c := range []struct {
+			name, action, number, branch, head string // of the intent; the question is PR 7, branch and head
+			otherTask, want                    bool
+		}{
+			{name: "an ordinary publish names no PR", action: "publish_draft", branch: branch, head: head, want: true},
+			{name: "this PR", action: "republish_draft", number: "7", branch: branch, head: head, want: true},
+			{name: "another PR", action: "publish_draft", number: "8", branch: branch, head: head},
+			{name: "a republish without its PR", action: "republish_draft", branch: branch, head: head},
+			{name: "another head", action: "publish_draft", branch: branch, head: foreign},
+			{name: "another branch", action: "publish_draft", branch: "fleet/other", head: head},
+			{name: "another task", action: "publish_draft", branch: branch, head: head, otherTask: true},
+		} {
+			task, run := newID(), newID()
+			lifecycleTask(t, e, task, newID(), run, "running")
+			lifecycleSQL(t, e, "UPDATE execution SET project_id='fleet' WHERE id=$1", run)
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','execution:' || $1::text,'publishing_intent','fleet',
+				jsonb_strip_nulls(jsonb_build_object('action',$2::text,'number',nullif($3::text,'')::bigint,'branch',$4::text,'head',$5::text)))`, run, c.action, c.number, c.branch, c.head)
+			if c.otherTask {
+				task = newID()
+			}
+			got, err := db.New(e.ownerStore.pool).AuditDraftHeadAuthorized(e.ctx, db.AuditDraftHeadAuthorizedParams{TaskID: task, Branch: branch, HeadSha: head, Number: "7"})
+			if err != nil || got != c.want {
+				t.Errorf("%s: authorized %v, %v, want %v", c.name, got, err, c.want)
 			}
 		}
 	})

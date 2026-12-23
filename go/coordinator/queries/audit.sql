@@ -108,6 +108,7 @@ SELECT EXISTS (
 -- Fleet itself authorized a push of exactly this head to this task's branch and PR, so a lost
 -- publication receipt does not make the head foreign. A head nobody here authorized stays refused.
 -- A relayed remote push records no intent; its handed-out publishing command is Fleet's authorization.
+-- An intent that names a PR must name this one. An ordinary publish_draft sends no PR number, so its intent has none.
 -- The caller already proved the PR number and branch belong to this task.
 SELECT (EXISTS (
  SELECT 1 FROM execution e
@@ -115,7 +116,7 @@ SELECT (EXISTS (
  WHERE e.task_id = @task_id::text AND e.project_id = 'fleet' AND e.kind = 'agent_run'
    AND a.field = 'publishing_intent' AND a.value->>'branch' = @branch::text
    AND a.value->>'head' = @head_sha::text AND a.value->>'action' IN ('publish_draft','republish_draft')
-   AND a.value->>'number' = @number::text
+   AND (a.value->>'number' = @number::text OR a.value->>'action' = 'publish_draft' AND a.value->>'number' IS NULL)
 ) OR EXISTS (
  SELECT 1 FROM execution e
  JOIN command c ON c.payload->'payload'->>'sourceExecutionId' = e.id
