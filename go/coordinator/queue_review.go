@@ -51,7 +51,9 @@ func (a *App) carryQueueReview(ctx context.Context, h queueHead, read gitLabDeli
 		return nil
 	}
 	// Not the cached comparison: GitLab may still be collecting the new head's version, so a later read asks again.
-	same, _, err := gitLabRebasedPatch(ctx, read, h.number, from, h.head)
+	// The queue's question is the stable patch id (git patch-id --stable), which ignores whitespace. A clean rebase
+	// changes it only in context lines, so added and removed lines stay verbatim: a re-indent still needs a review.
+	same, _, err := gitLabRebasedPatch(ctx, read, h.number, from, h.head, true)
 	if err != nil || !same {
 		return err
 	}

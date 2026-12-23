@@ -434,7 +434,7 @@ func markGitLabRebasedPatches(ctx context.Context, read gitLabDeliveryRead, host
 		key := fmt.Sprintf("%s/%s!%d:%s:%s", strings.ToLower(host), strings.ToLower(repo), pr.Number, pub.Head, pr.HeadSHA)
 		cached, ok := gitLabPatchCache.Load(key)
 		if !ok {
-			same, reason, err := gitLabRebasedPatch(ctx, read, pr.Number, pub.Head, pr.HeadSHA)
+			same, reason, err := gitLabRebasedPatch(ctx, read, pr.Number, pub.Head, pr.HeadSHA, false)
 			if err != nil {
 				errs = errors.Join(errs, err)
 				continue
@@ -449,8 +449,9 @@ func markGitLabRebasedPatches(ctx context.Context, read gitLabDeliveryRead, host
 }
 
 // gitLabRebasedPatch reports whether the merge request versions at the two heads carry the same patch:
-// each version's diff against its own base, ignoring only hunk positions and index lines.
-func gitLabRebasedPatch(ctx context.Context, read gitLabDeliveryRead, number int64, published, merged string) (bool, string, error) {
+// each version's diff against its own base, ignoring only hunk positions and index lines, and with
+// anyContextSpace also the whitespace of unchanged context lines.
+func gitLabRebasedPatch(ctx context.Context, read gitLabDeliveryRead, number int64, published, merged string, anyContextSpace bool) (bool, string, error) {
 	iid := strconv.FormatInt(number, 10)
 	var versions []glMRVersion
 	if err := readGitLabDelivery(ctx, read, "delivery_mr_versions", map[string]string{"mr_iid": iid}, &versions); err != nil {
@@ -476,7 +477,7 @@ func gitLabRebasedPatch(ctx context.Context, read gitLabDeliveryRead, number int
 		if v.ID != id || !strings.EqualFold(v.HeadCommitSHA, head) {
 			return false, "", fmt.Errorf("GitLab returned another merge request version for %s", head)
 		}
-		patch, ok := gitLabPatchID(v)
+		patch, ok := gitLabPatchID(v, anyContextSpace)
 		if !ok || v.State != "collected" {
 			return false, "GitLab truncated the diff at " + head, nil
 		}
@@ -489,8 +490,9 @@ func gitLabRebasedPatch(ctx context.Context, read gitLabDeliveryRead, number int
 }
 
 // gitLabPatchID normalizes a version's diff: files in path order, hunk positions and index lines dropped,
-// every removed, added and context line kept verbatim. A truncated diff cannot be compared.
-func gitLabPatchID(v glMRVersion) (string, bool) {
+// every removed, added and context line kept verbatim (context lines without their whitespace with
+// anyContextSpace). A truncated diff cannot be compared.
+func gitLabPatchID(v glMRVersion, anyContextSpace bool) (string, bool) {
 	diffs := slices.Clone(v.Diffs)
 	slices.SortFunc(diffs, func(a, b glMRDiff) int {
 		return strings.Compare(a.OldPath+"\x00"+a.NewPath, b.OldPath+"\x00"+b.NewPath)
@@ -508,6 +510,9 @@ func gitLabPatchID(v glMRVersion) (string, bool) {
 			}
 			if strings.HasPrefix(line, "index ") {
 				continue // Blob ids change with any rebase.
+			}
+			if anyContextSpace && strings.HasPrefix(line, " ") {
+				line = " " + strings.Join(strings.Fields(line), "")
 			}
 			b.WriteString(line) // Content and whitespace count: a re-indent is a different patch.
 			b.WriteByte('\n')
