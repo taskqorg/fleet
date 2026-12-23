@@ -26,7 +26,7 @@ Keep the worktree and `$TMPDIR` read-only. Outside the `review_run` copy, write 
 - The required `code-review` check needs an independent reviewer. Fleet refuses `record_code_review` with an artifact from the writer's session. Never `message_send` another agent's or bot's session (`403: Session belongs to another agent`), open an unaddressed operator question via `question_ask`, or include raw commit SHAs or raw UUIDs in question text (`OR-38`; use entity codes such as `T-...`, `C-...`, `R-...`).
 - For an unpublished rebase review, the writer follows [reviewRecovery bundle preparation](../../../docs/contracts/project-publishing.md): keep a transport-only bundle optional unless the task requires it, and confirm stored identity, digest, size and candidate HEAD before starting the reviewer. A pending or unverified bundle cannot be handed off.
 
-For Fleet visual work, check normal routes and semantic changes that affect copy, visibility, ordering or actions, including server-derived behavior. Under [Design first](../../../docs/design-system/README.md#design-first), cite the owner selection, exact candidate, affected scopes and matching evidence in the report. Unmapped impact and missing runtime comparisons are open findings. Without the owner's chosen design and the browser comparison captures in the review input, a design-first finding does not block; list it as a question for the PM.
+For Fleet visual work, check normal routes and semantic changes that affect copy, visibility, ordering or actions, including server-derived behavior. Under [Design first](../../../docs/design-system/README.md#design-first), cite the owner selection, exact candidate, affected scopes and matching evidence in the report. Unmapped impact and missing runtime comparisons do not block by themselves; list them as questions for the PM.
 
 ## Findings and verdict
 
@@ -37,11 +37,7 @@ A finding blocks only when it shows harm: lost work or data, access for the wron
 - the proof: the command, input and observed output, or the exact line;
 - the broken rule and the other entry points, states and inputs you know that break it.
 
-Three cases always concern the main goal or an owner decision and block:
-
-- A departure from an acceptance item that an [agreement round](../fplan/SKILL.md) wrote into the task text. Cite its line.
-- A new condition on stored or reported data that waits for a state nobody writes. For each such condition, name in the report the file and line that writes the value, also when the writer has named one. For a value from outside the repository (a reply of GitHub, GitLab or another provider), name the place that reads or stores the reply. A recorded reply for that state without the awaited value blocks; with no recorded reply, report the condition as not verified.
-- A raised number in `tests/limits.txt` or a weaker design rule S12 without the owner's answer ([the test rule](../../../fleet.md#tests)).
+Everything under "What blocks" in the [shared rule](https://github.com/taskqorg/specq/blob/9390ee07281dfcdf61a7ca74a5c9b1b44d3be3b6/engineering/review.md#what-blocks) blocks, also an unapproved change to a rule the owner decided or to its protection, such as a raised number in `tests/limits.txt` or a weaker design rule S12 ([the test rule](../../../fleet.md#tests)). For each new condition on stored or reported data, name in the report the file and line that writes the value, also when the writer has named one.
 
 Everything else, a suspicion from reading included, is a remark: one line for the pull request, no push.
 

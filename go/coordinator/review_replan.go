@@ -1590,9 +1590,9 @@ func reviewReplanSamePR(pr db.TaskLatestPublishedPRRow, rc reviewConvergenceData
 }
 
 const (
-	replanContinueKeptHead = "Replan applied. Continue on the existing PR at its verified head. Review starts at round 1 using the revised task text."
+	replanContinueKeptHead = "Replan applied. Continue on the existing PR at its verified head. The next review is a full search against the revised task text."
 	replanContinueNarrowed = "Replan applied. Continue on the existing PR and its branch; Fleet keeps it open. " +
-		"Remove the work outside the revised task text, keep the rest, and push to the same branch. Review starts at round 1 using the revised task text."
+		"Remove the work outside the revised task text, keep the rest, and push to the same branch. The next review is a full search against the revised task text."
 )
 
 func reviewReplanContinue(q *Request, t db.Task, key string, rc reviewConvergenceData, lead string, from starter) (*agentExecution, error) {

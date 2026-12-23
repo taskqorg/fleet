@@ -17,7 +17,7 @@ const reviewResultQueue = "review-result"
 const reviewReportWait = 30 * time.Minute
 
 // reviewClosingRule goes with every message that tells an author about a failed review, so every author gets it, whatever the profile.
-const reviewClosingRule = " Repair only the blocking findings, and make the change simpler: before you add a mechanism, remove something, narrow the task or leave that case as it was. " +
+const reviewClosingRule = " Repair only the blocking findings, and make the change simpler: before you add a mechanism, remove something, narrow the task without dropping what the owner asked for, or leave that case as it was. " +
 	"The next review is a closing check of the repair, not a new search. In its request, state for each blocking finding what you changed and the result on the new head. " +
 	"Request it when every blocking finding is closed, or give the reason why you dispute one or cannot fix it."
 
