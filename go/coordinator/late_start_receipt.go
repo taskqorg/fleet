@@ -106,11 +106,7 @@ func closeAbandonedReceiptProblem(q *Request, e *agentExecution) error {
 			return err
 		}
 	}
-	if err := problemsCloseIDs(q, []string{p.ID}, "cleared"); err != nil {
-		return err
-	}
-	return audit(q, "problem:"+p.ID, "close", "open", "cleared",
-		auditExtra{ProjectID: strPtr(e.ProjectID), Reason: lateStartReceiptReason})
+	return problemsCloseIDsWithNote(q, []string{p.ID}, "cleared", lateStartReceiptReason)
 }
 
 // The receipt can confirm its own handoff but cannot take a newer turn's native
