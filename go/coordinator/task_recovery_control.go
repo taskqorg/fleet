@@ -181,7 +181,11 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest, humanOperator)
 	case "complete_with_gap":
 		var plan deliveredGap
+		var reads []forgeChangeRead
 		plan, err = planRecoveryDeliveredGapFor(q, t, nil)
+		if err == nil && plan.kind == gapStoredOriginal {
+			reads, err = confirmNoOpenChange(q, t)
+		}
 		if err == nil {
 			if plan.detail == "" {
 				plan.detail = reason
@@ -189,7 +193,15 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 					plan.detail = "No live check was admitted. " + reason
 				}
 			}
+			for _, read := range reads {
+				plan.detail += fmt.Sprintf(" The forge shows change %d of %s %s.", read.pr.Number, read.pr.Repo, read.pr.Stage)
+			}
 			err = completeDeliveredWithGap(q, t, plan)
+			for _, read := range reads {
+				if err == nil && read.pr.Stage == "closed" { // as a delivery pass records a closure that it reads
+					err = retainTaskDelivery(q, t, read.pr, read.at)
+				}
+			}
 		}
 	case "fail":
 		err = failTaskRecovery(q, t, latest, kind, reason, authorityDecision != "", operatorRetry, closedProblem)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -475,17 +476,13 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 
 // planStoredOriginalGap completes a waiting task that has no delivery proof from
 // its stored original report; the recorded gap text says what was not proved.
+// confirmNoOpenChange decides beside it, on the forge, when somebody asks for it.
 func planStoredOriginalGap(q *Request, t db.Task) (deliveredGap, error) {
 	if t.State != db.TaskStateWaiting {
 		return deliveredGap{}, errAcceptanceDeliveryProof
 	}
 	if t.HeldBy != nil {
 		return deliveredGap{}, fail(409, "The task is paused or Held")
-	}
-	if own, err := taskOwnChange(q, t); err != nil {
-		return deliveredGap{}, err
-	} else if own == "open" {
-		return deliveredGap{}, errStoredGapOpenChange
 	}
 	originals, err := q.db().TaskOriginalArtifacts(q.ctx(), &t.ID)
 	if err != nil {
@@ -501,7 +498,89 @@ func planStoredOriginalGap(q *Request, t db.Task) (deliveredGap, error) {
 	return plan, nil
 }
 
-var errStoredGapOpenChange = fail(409, "The task has an open, unmerged PR or MR. Merge or close it before completing with a gap.")
+// forgeChangeRead: what one read of a change on the forge said. at is the start of the read; err says why it said nothing.
+type forgeChangeRead struct {
+	pr  deliveryMergedPR // Stage: "open", "merged" or "closed"
+	at  time.Time
+	err error
+}
+
+// forgeReadNeeded asks Store.write to roll back, read the change outside the transaction and run it again.
+type forgeReadNeeded struct{ change forgeChange }
+
+func (e *forgeReadNeeded) Error() string { return "the change must be read on the forge" }
+
+func readForgeChange(ctx context.Context, a *App, c forgeChange) forgeChangeRead {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out := forgeChangeRead{at: time.Now().UTC()}
+	read, connection, keyed, err := forgeChangeReader(ctx, a, c)
+	if err == nil && !keyed {
+		err = fmt.Errorf("connection %s has no active key", connection)
+	}
+	if err == nil {
+		out.pr, err = forgeChangeState(ctx, c, read)
+	}
+	out.err = err
+	return out
+}
+
+func forgeChangeState(ctx context.Context, c forgeChange, read gitLabDeliveryRead) (deliveryMergedPR, error) {
+	number, state, merged := strconv.FormatInt(c.number, 10), "", ""
+	pr := deliveryMergedPR{Repo: c.ref.Slug}
+	if c.ref.Provider == "github" {
+		var p ghPull
+		if err := readGitLabDelivery(ctx, read, "pull_get", map[string]string{"number": number}, &p); err != nil {
+			return pr, err
+		}
+		pr.Number, pr.URL, pr.Branch, pr.HeadSHA, pr.ClosedAt, state, merged = p.Number, p.URL, p.Head.Ref, p.Head.SHA, deliveryTimestamp(p.ClosedAt), p.State, deref(p.MergedAt)
+	} else {
+		var m glMR
+		if err := readGitLabDelivery(ctx, read, "delivery_mr", map[string]string{"mr_iid": number}, &m); err != nil {
+			return pr, err
+		}
+		pr.Number, pr.URL, pr.Branch, pr.HeadSHA, pr.ClosedAt, state, merged = m.IID, m.WebURL, m.SourceBranch, m.SHA, deliveryTimestamp(m.ClosedAt), m.State, deref(m.MergedAt)
+	}
+	switch {
+	case pr.Number != c.number:
+		return pr, fmt.Errorf("the forge answered for change %d", pr.Number)
+	case merged != "" || state == "merged":
+		pr.Stage = "merged"
+	case state == "closed":
+		pr.Stage = "closed"
+	case state == "open" || state == "opened" || state == "locked":
+		pr.Stage = "open"
+	default:
+		return pr, fmt.Errorf("the forge answered with the unknown state %q", state)
+	}
+	return pr, nil
+}
+
+// confirmNoOpenChange refuses to complete t beside its open change. What Fleet last saw can be old: a person closes a
+// change on the forge and no later pass reads it. So each change it holds for open is read there first. It returns these
+// reads, for the record.
+func confirmNoOpenChange(q *Request, t db.Task) ([]forgeChangeRead, error) {
+	own, open, err := taskOwnChange(q, t)
+	if err != nil {
+		return nil, err
+	}
+	if own == "open" {
+		name := fmt.Sprintf("change %d of %s", open.number, open.repo)
+		if open.number == 0 {
+			return nil, fail(409, fmt.Sprintf("Fleet knows a change of this task on branch %q of %s only from a review, without its number, so it cannot read on the forge whether it is still open", open.branch, open.repo))
+		}
+		c := open.forge(deref(t.ProjectID))
+		read, ok := q.forgeReads[c]
+		if !ok {
+			return nil, &forgeReadNeeded{c}
+		}
+		if read.err != nil {
+			return nil, fail(409, fmt.Sprintf("Fleet last saw %s open and could not read it on the forge now: %s. Try again before completing with a gap", name, truncateRunes(read.err.Error(), 300)))
+		}
+		return nil, fail(409, fmt.Sprintf("The forge shows %s open. Merge or close it before completing with a gap", name))
+	}
+	return slices.Collect(maps.Values(q.forgeReads)), nil
+}
 
 // changeSeen: what one source saw of a change, and when. state is open, closed (without a merge) or merged.
 type changeSeen struct {
@@ -514,12 +593,16 @@ func (c changeSeen) repoKey() string {
 	return deliveryBlocker{Provider: c.provider, Host: strings.ToLower(c.host), Repo: c.repo}.repositoryKey()
 }
 
-// taskOwnChange: "open" when the task has an open change, "merged" when it has a merged or delivered one and none is open,
-// "" when it has none. One closed without merging is none. It reads every source: the retained proof, the publishing
-// records and receipts, the closures, the last forge read and the review references. A merge is final. Otherwise the newest
-// observation of a change decides (for a read of the forge, its start), and where the order is unknown the change counts as open: to complete a task beside its
-// open change is the worse mistake.
-func taskOwnChange(q *Request, t db.Task) (string, error) {
+func (c changeSeen) forge(project string) forgeChange {
+	return forgeChange{project, contract.RepoRef{Provider: c.provider, Host: strings.ToLower(c.host), Slug: c.repo}, c.number}
+}
+
+// taskOwnChange: "open" when the task has an open change, with that change; "merged" when it has a merged or delivered one
+// and none is open; "" when it has none. One closed without merging is none. It reads every source: the retained proof, the
+// publishing records and receipts, the closures, the last forge read and the review references. A merge is final. Otherwise
+// the newest observation of a change decides (for a read of the forge, its start), and where the order is unknown the change
+// counts as open: to complete a task beside its open change is the worse mistake.
+func taskOwnChange(q *Request, t db.Task) (string, changeSeen, error) {
 	project, newest := deref(t.ProjectID), map[string]changeSeen{}
 	see := func(c changeSeen) {
 		key := c.repoKey() + "#" + strconv.FormatInt(c.number, 10)
@@ -548,12 +631,12 @@ func taskOwnChange(q *Request, t db.Task) (string, error) {
 
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", err
+		return "", changeSeen{}, err
 	}
 	if err == nil {
 		pr, err := retainedDelivery(proof)
 		if err != nil || pr.Delivered || pr.MergedAt != "" {
-			return "merged", err
+			return "merged", changeSeen{}, err
 		}
 		provider := contract.PublishingProviderGithub
 		if isGitLabDelivery(pr) {
@@ -563,7 +646,7 @@ func taskOwnChange(q *Request, t db.Task) (string, error) {
 	}
 	receipts, err := q.db().TaskPublishingStatusReceipts(q.ctx(), db.TaskPublishingStatusReceiptsParams{TaskID: t.ID, ProjectIds: []string{project}})
 	if err != nil {
-		return "", err
+		return "", changeSeen{}, err
 	}
 	for _, row := range receipts {
 		if r, ok := decodeRetainedPublishingEntry(row.Value, row.Field, row.At, row.TimeUnknown, row.Superseded); ok {
@@ -595,11 +678,11 @@ func taskOwnChange(q *Request, t db.Task) (string, error) {
 	}
 	byBranch, err := branchTasks(q, branches)
 	if err != nil {
-		return "", err
+		return "", changeSeen{}, err
 	}
 	bySource, err := sourceTasks(q, slices.DeleteFunc(sources, func(id string) bool { return id == "" }))
 	if err != nil {
-		return "", err
+		return "", changeSeen{}, err
 	}
 	for _, r := range records {
 		if firstString(byBranch[branchSession(deref(r.Branch))], bySource[deref(r.SourceExecutionId)][1]) == t.ID {
@@ -615,7 +698,7 @@ func taskOwnChange(q *Request, t db.Task) (string, error) {
 	}
 	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
 	if err != nil {
-		return "", err
+		return "", changeSeen{}, err
 	}
 	for _, ref := range refs {
 		link := ""
@@ -650,7 +733,7 @@ func taskOwnChange(q *Request, t db.Task) (string, error) {
 	}
 	rows, err := q.db().RetainedPublishingDisplayHistory(q.ctx(), jsonBytes(history))
 	if err != nil {
-		return "", err
+		return "", changeSeen{}, err
 	}
 	for _, row := range rows {
 		var body contract.PublishingHostRecord
@@ -670,12 +753,15 @@ func taskOwnChange(q *Request, t db.Task) (string, error) {
 		if seen := forgeObservationAt(last.repos[c.repoKey()], project, c.number, c.at); c.state != "merged" && seen.state != "" {
 			c.state = seen.state
 		}
+		if read, ok := q.forgeReads[c.forge(project)]; ok && read.err == nil && c.state != "merged" {
+			c.state = read.pr.Stage
+		}
 		switch c.state {
 		case "closed":
 		case "merged":
 			own = "merged"
 		default:
-			return "open", nil
+			return "open", c, nil
 		}
 	}
 
@@ -684,10 +770,10 @@ func taskOwnChange(q *Request, t db.Task) (string, error) {
 		if !slices.ContainsFunc(slices.Collect(maps.Values(newest)), func(c changeSeen) bool {
 			return c.branch != "" && c.branch == ref.Branch && strings.EqualFold(c.repo, ref.Repo) && (ref.Host == "" || strings.EqualFold(c.host, ref.Host))
 		}) {
-			return "open", nil
+			return "open", changeSeen{provider: ref.Provider, host: ref.Host, repo: ref.Repo, branch: ref.Branch}, nil
 		}
 	}
-	return own, nil
+	return own, changeSeen{}, nil
 }
 
 func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification, allowUnadmitted bool) (deliveredGap, error) {

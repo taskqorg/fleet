@@ -1908,9 +1908,42 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: task %s, %s, %q", c.name, current.State, deref(current.WaitReason), offer.Summary)
 				continue
 			}
-			// A stored original completes the task with a gap, but not beside its open change.
-			if err := write(nil, func(q *Request) error { _, err := planStoredOriginalGap(q, current); return err }); errors.Is(err, errStoredGapOpenChange) != (c.wait == awaitingDeliveryProof && c.known != "record merged") {
-				t.Errorf("%s: completion with a gap: %v", c.name, err)
+			// A stored original completes the task with a gap, but not beside its open change, which is read on the forge first.
+			var asked *forgeReadNeeded
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error { _, err := confirmNoOpenChange(q, current); return err }); errors.As(err, &asked) != (c.wait == awaitingDeliveryProof && c.known != "record merged") ||
+				asked != nil && asked.change != (forgeChange{project, contract.RepoRef{Provider: "gitlab", Host: "gitlab.ufobe.com", Slug: repo}, 9}) {
+				t.Errorf("%s: completion with a gap: %v, asks for %+v", c.name, err, asked)
+			}
+			if c.known == "receipt" {
+				problem := newID()
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
+					VALUES($1,$2,'prod','h',1,'text/plain','answer.md',$3,$4,'stored')`, newID(), project, run, task)
+				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,'task-recovery',$3,'Invented',$4,'new',now())`,
+					problem, taskRecoveryCause(task, "delivery"), project, jsonBytes(doc{"taskId": task, "executionId": run}))
+				if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": "complete_with_gap", "reason": "Invented"}, e.ownerHeaders()); code != 409 || !strings.Contains(fmt.Sprint(reply["message"]), "could not read it") {
+					t.Errorf("%s: without a key: %d %v", c.name, code, reply["message"])
+				}
+				for _, state := range []string{"opened", "closed"} {
+					pr, err := forgeChangeState(e.ctx, asked.change, func(context.Context, string, map[string]string) ([]byte, error) {
+						return jsonBytes(doc{"iid": 9, "state": state, "web_url": link, "source_branch": "fleet/" + sid, "sha": strings.Repeat("a", 40)}), nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					err = write(&Person{Email: testOwnerEmail, Owner: true}, func(q *Request) error {
+						q.forgeReads = map[forgeChange]forgeChangeRead{asked.change: {pr: pr, at: time.Now()}}
+						_, err := problemRecoverOp(q, &contract.ProblemRecoverRequest{Id: problem, Action: "complete_with_gap", Reason: "Invented"})
+						return err
+					})
+					var stage string
+					if state == "opened" {
+						if err == nil || !strings.Contains(err.Error(), "shows change 9 of "+repo+" open") {
+							t.Errorf("%s: the forge shows it open: %v", c.name, err)
+						}
+					} else if e.ownerStore.pool.QueryRow(e.ctx, "SELECT t.state||' '||(d.proof->>'stage') FROM task t JOIN task_delivery_result d ON d.task_id=t.id WHERE t.id=$1", task).Scan(&stage); err != nil || stage != "completed closed" {
+						t.Errorf("%s: the forge shows it closed: %v, task %s", c.name, err, stage)
+					}
+				}
 			}
 			if c.wait != deliveredResult {
 				continue
