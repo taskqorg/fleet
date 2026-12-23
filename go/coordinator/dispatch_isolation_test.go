@@ -253,7 +253,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			}
 		}
 		began := rise.Format("2006-01-02 15:04") + " UTC"
-		findings("compared with the same time on 2 earlier days. These statements rose:\nInvented took 40 s of each minute, mostly for pass.invented: ",
+		findings("compared with the same time on 2 earlier days. These statements rose, by up to 38s of each minute:\nInvented took 40 s of each minute, mostly for pass.invented: ",
 			"highest earlier day: 2 s; hour before: ", "Began "+began+" in v2, which was installed less than a minute before. Its SQL text first ran "+began+".")
 		risen.Store(int64(2500 * time.Millisecond)) // above both days, by less than they differ
 		findings("No statement rose by more than those days differ. The most time:\nInvented took 2.5 s of each minute", "highest earlier day: 2 s; hour before: 2.5 s.")

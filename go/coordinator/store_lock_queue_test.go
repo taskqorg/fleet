@@ -95,8 +95,8 @@ func waitingRunsShareOneCard(t *testing.T, e *testCoordEnv) {
 			t.Fatal(err)
 		}
 		var texts string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(string_agg(text,E'\n' ORDER BY text),'') FROM problem
-			WHERE state='open' AND (cause LIKE 'problem:execution:run-%' OR cause LIKE 'problem:wait:%' OR cause='problem:work:stalled')`).Scan(&texts); err != nil {
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(string_agg(split_part(text,$1,1),E'\n' ORDER BY text),'') FROM problem
+			WHERE state='open' AND (cause LIKE 'problem:execution:run-%' OR cause LIKE 'problem:wait:%' OR cause='problem:work:stalled')`, databaseMark).Scan(&texts); err != nil {
 			t.Fatal(err)
 		}
 		return texts

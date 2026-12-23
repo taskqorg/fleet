@@ -202,6 +202,13 @@ ORDER BY id FOR UPDATE;
 -- name: ProblemsOpenOfSource :many
 SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening FROM problem WHERE state = 'open' AND source = @source::text AND cause LIKE 'problem:%' ORDER BY id;
 
+-- name: ProblemsSlow :many
+-- The open slowness cards. What the database does names other projects' work, so a card of a project is left out.
+SELECT id, rule, text FROM problem WHERE state = 'open' AND source = 'rules' AND rule = ANY(@rules::text[]) AND project_id IS NULL;
+
+-- name: ProblemSetText :exec
+UPDATE problem SET text = @text::text WHERE id = @id::text;
+
 -- name: OpenPlacementDefectCauses :many
 SELECT cause, project_id, severity FROM problem
 WHERE state = 'open' AND source = 'placement-defect' AND starts_with(cause, 'placement-defect:');

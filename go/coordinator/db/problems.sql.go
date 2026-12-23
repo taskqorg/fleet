@@ -1483,6 +1483,20 @@ func (q *Queries) ProblemRunEditDiagnostic(ctx context.Context, arg ProblemRunEd
 	return err
 }
 
+const problemSetText = `-- name: ProblemSetText :exec
+UPDATE problem SET text = $1::text WHERE id = $2::text
+`
+
+type ProblemSetTextParams struct {
+	Text string
+	ID   string
+}
+
+func (q *Queries) ProblemSetText(ctx context.Context, arg ProblemSetTextParams) error {
+	_, err := q.db.Exec(ctx, problemSetText, arg.Text, arg.ID)
+	return err
+}
+
 const problemSiteAccessDecision = `-- name: ProblemSiteAccessDecision :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
 WHERE project_id = $1::text AND kind = 'operator_decision'
@@ -2548,6 +2562,37 @@ func (q *Queries) ProblemsSetOwner(ctx context.Context, arg ProblemsSetOwnerPara
 		arg.Projects,
 	)
 	return err
+}
+
+const problemsSlow = `-- name: ProblemsSlow :many
+SELECT id, rule, text FROM problem WHERE state = 'open' AND source = 'rules' AND rule = ANY($1::text[]) AND project_id IS NULL
+`
+
+type ProblemsSlowRow struct {
+	ID   string
+	Rule string
+	Text string
+}
+
+// The open slowness cards. What the database does names other projects' work, so a card of a project is left out.
+func (q *Queries) ProblemsSlow(ctx context.Context, rules []string) ([]ProblemsSlowRow, error) {
+	rows, err := q.db.Query(ctx, problemsSlow, rules)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemsSlowRow
+	for rows.Next() {
+		var i ProblemsSlowRow
+		if err := rows.Scan(&i.ID, &i.Rule, &i.Text); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const problemsStale = `-- name: ProblemsStale :exec

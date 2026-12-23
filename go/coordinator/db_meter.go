@@ -410,6 +410,10 @@ const (
 	databaseTimeWindow = 10 * time.Minute
 	databaseTimeRows   = 3
 	databaseTimeOld    = 3 * time.Minute // a read this long ago missed its next ones
+
+	// The first words of the answer and those before the size of its rise: a card finds its largest rise by them (largestRise).
+	databaseHead = "Database time of the "
+	databaseRose = " These statements rose, by up to "
 )
 
 func init() {
@@ -455,12 +459,16 @@ func (m *statementMeter) databaseTime() string {
 	m.mu.Unlock()
 	var lines []string
 	if err != nil {
-		lines = append(lines, "Reading the telemetry store failed: "+cutRunes(oneLine(err.Error()), 200))
+		why := cutRunes(oneLine(err.Error()), 200)
+		if class := obs.Classify(err); class == "network" || class == "timeout" {
+			why = class // the error itself names the address of the store
+		}
+		lines = append(lines, "Reading the telemetry store failed: "+why)
 	}
 	if at.IsZero() {
 		lines = append(lines, "Which statements took more time than usual is unknown: no read succeeded since the coordinator started.")
 	} else {
-		head := "Database time of the " + minutesText(databaseTimeWindow) + " before " + dossierTime(at) + " UTC"
+		head := databaseHead + minutesText(databaseTimeWindow) + " before " + dossierTime(at) + " UTC"
 		if age := time.Since(at); age > databaseTimeOld {
 			head = "OLD, the last good read was " + minutesText(age) + " ago. " + head
 		}
@@ -468,7 +476,7 @@ func (m *statementMeter) databaseTime() string {
 		case days < 2:
 			head += fmt.Sprintf(". Whether a statement rose is unknown: the meter has %s to compare with, and it takes two. The most time:", daysText(days))
 		case len(rises) > 0 && rises[0].Rose:
-			head += fmt.Sprintf(", compared with the same time on %s. These statements rose:", daysText(days))
+			head += fmt.Sprintf(", compared with the same time on %s."+databaseRose+"%s of each minute:", daysText(days), rises[0].each(*rises[0].OverDays).Round(time.Millisecond))
 		default:
 			head += fmt.Sprintf(", compared with the same time on %s. No statement rose by more than those days differ. The most time:", daysText(days))
 		}
@@ -476,20 +484,24 @@ func (m *statementMeter) databaseTime() string {
 		for i := range rises {
 			lines = append(lines, rises[i].text())
 		}
+		lines[len(lines)-1] += "\n" // an empty line ends the part about the rises
 	}
-	running := m.now()
+	running, now := m.now(), time.Now()
 	for _, r := range running[:min(databaseTimeRows, len(running))] {
-		if age := time.Since(r.since); age >= time.Second {
-			lines = append(lines, fmt.Sprintf("Running now for %s: %s (%s).", secondsText(age), r.statement, r.operation))
+		if age := now.Sub(r.since); age >= time.Second {
+			lines = append(lines, fmt.Sprintf("Running at %s UTC for %s: %s (%s).", dossierTime(now), secondsText(age), r.statement, r.operation))
 		}
 	}
-	return strings.Join(lines, "\n")
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+// each is a time in the window as time of each metered minute.
+func (s *statementRise) each(d time.Duration) time.Duration {
+	return time.Duration(float64(d) * float64(time.Minute) / float64(s.Metered))
 }
 
 func (s *statementRise) text() string {
-	each := func(d time.Duration) time.Duration {
-		return time.Duration(float64(d) * float64(time.Minute) / float64(s.Metered))
-	}
+	each := s.each
 	what := "took"
 	if s.LockWait {
 		what = "waited for a lock"

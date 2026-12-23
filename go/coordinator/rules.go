@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"fleet/obs"
 )
 
@@ -208,8 +209,13 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		}
 		ps = append(ps, p)
 	}
+	database, waiting := a.store.meter.databaseTime(), waitsText(stalled)
 	if err := a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
-		return problemsSyncExcept(q, "rules", ps, func(cause string) (*Problem, bool) {
+		before, err := q.db().ProblemsSlow(q.ctx(), slowRules)
+		if err != nil {
+			return err
+		}
+		if err := problemsSyncExcept(q, "rules", ps, func(cause string) (*Problem, bool) {
 			if holdRequest(cause) {
 				return nil, true
 			}
@@ -223,7 +229,10 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 			}
 			p := holdDiskCapacityProblem(cause, active, diskReadings)
 			return p, p != nil
-		})
+		}); err != nil {
+			return err
+		}
+		return setDatabaseText(q, before, database, waiting)
 	}); err != nil {
 		return err
 	}
@@ -409,6 +418,68 @@ func readOpening(raw []byte) *problemOpening {
 	var o *problemOpening
 	_ = json.Unmarshal(raw, &o)
 	return o
+}
+
+// slowRules are the rules whose cards say what the database does, also a card whose own rule could not run.
+var slowRules = []string{"absence-pass", "latency", inboxReadBudgetRule, "work-stalled"}
+
+const (
+	databaseMark = "\n\nDatabase now:\n" // between the own text of such a card and what the database does
+	pastRiseMark = "Largest rise while this card was open: "
+)
+
+// setDatabaseText writes the present answer below each open slowness card. A card judges an hour or a day and the answer ten
+// minutes, so the card keeps the largest rise that its own text named (before: the cards as the last pass left them) until a
+// larger one comes.
+func setDatabaseText(q *Request, before []db.ProblemsSlowRow, database, waiting string) error {
+	old := map[string]string{}
+	for _, p := range before {
+		_, old[p.ID], _ = strings.Cut(p.Text, databaseMark)
+	}
+	cards, err := q.db().ProblemsSlow(q.ctx(), slowRules)
+	if err != nil {
+		return err
+	}
+	_, now := largestRise(database)
+	for _, p := range cards {
+		own, _, _ := strings.Cut(p.Text, databaseMark)
+		text := own + databaseMark + database
+		if p.Rule != "work-stalled" { // its own text has the waits
+			text += "\n\n" + waiting
+		}
+		if past, by := largestRise(old[p.ID]); by > now {
+			text += "\n\n" + pastRiseMark + past
+		}
+		if err := q.db().ProblemSetText(q.ctx(), db.ProblemSetTextParams{ID: p.ID, Text: text}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// largestRise finds the part of a card's database text, present or past, whose first statement rose the most, and by how much
+// of each minute; "" and 0 for none.
+func largestRise(below string) (rise string, by time.Duration) {
+	for _, part := range strings.Split(below, "\n\n") {
+		_, after, _ := strings.Cut(part, databaseRose)
+		size, _, _ := strings.Cut(after, " ")
+		if d, _ := time.ParseDuration(size); d > by {
+			rise, by = part[strings.Index(part, databaseHead):], d
+		}
+	}
+	return rise, by
+}
+
+// waitsText says who waits on whom, from the wait findings of this pass.
+func waitsText(stalled []contract.Finding) string {
+	var out []string
+	for _, f := range stalled {
+		out = append(out, "Waiting: "+cutRunes(oneLine(deref(f.Text)), 300))
+	}
+	if len(out) == 0 {
+		return "Waiting: no wait of " + minutesText(kitBusyStallAfter) + " or longer is recorded."
+	}
+	return strings.Join(out, "\n")
 }
 
 // sinceOpening keeps the opening value of the stored Problem and says in the text what it was and what it is now.
