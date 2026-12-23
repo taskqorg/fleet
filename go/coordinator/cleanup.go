@@ -20,6 +20,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -1175,7 +1176,10 @@ func runPurgeTasks(ctx context.Context, a *App, deadline time.Time) (int64, erro
 	gone := map[string]bool{}
 	for i := 0; i < len(all) && !time.Now().After(deadline); i += 500 {
 		part := all[i:min(i+500, len(all))]
-		if err := spanDeleteExecutions(ctx, part); err != nil {
+		if err := spanDeleteExecutions(ctx, part); errors.Is(err, obs.ErrSending) {
+			slog.Info("purge: spans wait for ClickHouse; the tasks stay for the next purge")
+			break
+		} else if err != nil {
 			slog.Warn("purge: spans", "err", err)
 			continue
 		}

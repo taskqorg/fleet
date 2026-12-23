@@ -143,6 +143,23 @@ SELECT coalesce(bot_id, '')::text FROM execution WHERE id=$1;
 SELECT coalesce(e.bot_id, e.spend_bot_id, '')::text AS bot, (s.bot_id IS NULL AND s.task_id IS NOT NULL)::bool AS worker
 FROM execution e LEFT JOIN session s ON s.id = e.session_id WHERE e.id=$1;
 
+-- name: ExecutionBehalfBot :one
+-- The bot on whose behalf a new run works ('' for none): the bot linked to its task, else the bot of the run that
+-- created the task, in any project, else the bot of the run that starts it: its parent, the one that opened, delegated
+-- or forked its conversation, or the one whose message it answers (traceActor; a wake or a trigger is no message).
+SELECT coalesce(
+ (SELECT l.bot_id FROM bot_task l JOIN bot b ON b.id=l.bot_id AND b.tombstoned_at IS NULL
+  WHERE l.task_id=sqlc.narg(task_id) AND l.tombstoned_at IS NULL ORDER BY l.seq DESC LIMIT 1),
+ (SELECT coalesce(c.bot_id,c.spend_bot_id) FROM task t JOIN execution c ON c.id=t.created_by_execution_id WHERE t.id=sqlc.narg(task_id)),
+ (SELECT coalesce(p.bot_id,p.spend_bot_id) FROM execution p WHERE p.id=sqlc.narg(parent_execution_id)),
+ (SELECT coalesce(o.bot_id,o.spend_bot_id) FROM session s JOIN execution o
+   ON o.id IN (s.created_by_execution_id,s.parent_execution_id,s.payload->'forkOf'->>'executionId')
+  WHERE s.id=sqlc.narg(session_id) AND coalesce(o.bot_id,o.spend_bot_id) IS NOT NULL LIMIT 1),
+ (SELECT coalesce(m.bot_id,m.spend_bot_id) FROM execution m
+  WHERE NOT coalesce(sqlc.narg(data)::jsonb,'{}') ?| ARRAY['automationSource','launchTriggerId']
+   AND m.id = substring(sqlc.narg(data)::jsonb->>'traceActor' FROM '^execution:(.*)$')),
+ '')::text;
+
 -- name: SessionBotID :one
 SELECT coalesce(bot_id, '')::text FROM session WHERE id=$1;
 

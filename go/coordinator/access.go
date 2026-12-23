@@ -814,6 +814,9 @@ func accessCheck(q *Request, r *contract.AccessCheckRequest) (contract.AccessChe
 			if q.person != nil && !fullAccess(q.person) && q.person.Email != c.Holder {
 				return no, fail(409, c.Name+" does not grant its check tool "+g.probe+"; its holder adds it under Tools")
 			}
+			if err := botMayCall(q, "connections_set_tools"); err != nil {
+				return no, err
+			}
 			if err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(q *Request) error {
 				_, err := connectionsSetTools(q, &contract.ConnectionsSetToolsRequest{Connection: c.Name, Tools: append(slices.Clone(c.Tools), g.probe)})
 				return err

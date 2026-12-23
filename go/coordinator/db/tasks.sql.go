@@ -1285,6 +1285,20 @@ func (q *Queries) TaskHasStartedExecution(ctx context.Context, taskID *string) (
 	return column_1, err
 }
 
+const taskHeldStartCount = `-- name: TaskHeldStartCount :one
+SELECT count(*) FROM execution e LEFT JOIN session s ON s.id=e.session_id
+WHERE (e.task_id= $1 OR e.task_id IS NULL AND s.task_id= $1) AND e.state='preparing' AND e.host_id IS NULL
+ AND e.kind='agent_run' AND e.data->>'automaticStart'='true' AND NOT (e.data ? 'receiptHistoryOnly')
+`
+
+// The automatic starts of a task that no host has yet: those a takeover outside Fleet holds. The caller knows of the takeover.
+func (q *Queries) TaskHeldStartCount(ctx context.Context, taskID *string) (int64, error) {
+	row := q.db.QueryRow(ctx, taskHeldStartCount, taskID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const taskHistory = `-- name: TaskHistory :many
 SELECT s.id, coalesce(s.code, '')::text AS code,
  coalesce(nullif(s.title, ''), nullif(left(split_part(btrim((SELECT m.text FROM message m WHERE m.session_id = s.id ORDER BY m.seq LIMIT 1)), E'\n', 1), 120), ''), 'Conversation')::text AS title,
@@ -1802,11 +1816,13 @@ const taskPendingWork = `-- name: TaskPendingWork :one
 SELECT (
  EXISTS (SELECT 1 FROM execution x WHERE x.task_id= $1
   AND x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
-  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly'))
+  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly')
+  AND NOT ($2::text<>'' AND x.state='preparing' AND x.host_id IS NULL AND x.data->>'automaticStart'='true'))
  OR EXISTS (SELECT 1 FROM session s JOIN execution x ON x.session_id=s.id
   WHERE s.task_id= $1 AND x.task_id IS NULL
   AND x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
-  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly'))
+  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly')
+  AND NOT ($2::text<>'' AND x.state='preparing' AND x.host_id IS NULL AND x.data->>'automaticStart'='true'))
  -- A helper conversation a task run started is the task's open handoff while it is preparing, running or waiting,
  -- however long a passing placement wait lasts. Only a run held by a defect-class placement cause (dispatch.go
  -- placementDefectWait) stops holding back the offer: it needs a fix, not time.
@@ -1817,21 +1833,24 @@ SELECT (
   AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly'))
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL
-  AND (qm.task_id= $1 OR ss.task_id= $1 OR ss.payload->>'deliveryId'= $1))
- OR ($2::boolean AND EXISTS (SELECT 1 FROM task_wake w WHERE w.kind='reply' AND w.disposition IS NULL AND w.task_id= $1))
+  AND (qm.task_id= $1 OR ss.task_id= $1 OR ss.payload->>'deliveryId'= $1)
+  AND NOT ($2::text<>'' AND starts_with(coalesce(qm.payload->>'error',''),$2::text)))
+ OR ($3::boolean AND EXISTS (SELECT 1 FROM task_wake w WHERE w.kind='reply' AND w.disposition IS NULL AND w.task_id= $1))
 )::boolean
 `
 
 type TaskPendingWorkParams struct {
 	TaskID         *string
+	HeldPrefix     string
 	IncludeReplies bool
 }
 
 // One EXISTS per way a run belongs to the task, each reached from the task through an index. Under row security the
 // enum state and kind conditions are not leakproof, so one EXISTS joining these ways with OR read every run in a
 // sequential scan (3.8 s on production, 2026-12-12, under the GLOBAL write lock; 5 ms this way).
+// held_prefix leaves out what a takeover outside Fleet holds: messages whose error starts with it, and held starts.
 func (q *Queries) TaskPendingWork(ctx context.Context, arg TaskPendingWorkParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskPendingWork, arg.TaskID, arg.IncludeReplies)
+	row := q.db.QueryRow(ctx, taskPendingWork, arg.TaskID, arg.HeldPrefix, arg.IncludeReplies)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

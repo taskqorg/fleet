@@ -1227,6 +1227,9 @@ func botTaskLinkOp(q *Request, r *contract.BotTaskLinkRequest) (contract.BotTask
 			return out, err
 		}
 	}
+	if err := botRunOwnOnly(q, b.Id); err != nil {
+		return out, err
+	}
 	t, err := taskLoad(q, r.TaskId)
 	if err != nil {
 		return out, err

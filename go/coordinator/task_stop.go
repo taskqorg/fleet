@@ -31,7 +31,7 @@ const (
 
 var (
 	errOutsideTaskTurn = fail(409, "The task is finishing outside Fleet. Use task_release to give it back to Fleet")
-	errPausedTaskMerge = fail(409, "The task is paused or held: Fleet does not merge its change. Resume or release the task first")
+	errPausedTaskMerge = fail(409, "The task is paused or held: Fleet neither marks its change ready nor merges it. Resume or release the task first")
 	errOutsideMerge    = fail(409, "The task is finishing outside Fleet: Fleet does not merge its change. Use task_release to give the task back to Fleet")
 )
 
@@ -41,13 +41,14 @@ func taskStopped(t db.Task) bool {
 
 // taskTurnStopped: the turn waits for the task to return to Fleet's hands; its message stays queued.
 func taskTurnStopped(err error) bool {
-	return errors.Is(err, errPausedTaskTurn) || errors.Is(err, errOutsideTaskTurn)
+	return errors.Is(err, errPausedTaskTurn) || errors.Is(err, errOutsideTaskTurn) || err != nil && takeoverHeld(err.Error())
 }
 
-// checkTaskMerge refuses a merge of a stopped task's change. sourceTask is the task of the calling execution; the
+// checkTaskMerge refuses request_merge of a stopped task's change, and mark_ready while the task is paused or held.
+// sourceTask is the task of the calling execution; the
 // change's own receipts name its task when the caller has none or another one. The task lock serializes the merge
 // with a pause, a hold or an answer that stops the task.
-func checkTaskMerge(q *Request, project, repo string, number int64, branch, sourceTask string) error {
+func checkTaskMerge(q *Request, action, project, repo string, number int64, branch, sourceTask string) error {
 	tasks := []string{sourceTask}
 	if number > 0 || branch != "" {
 		var n string
@@ -79,6 +80,9 @@ func checkTaskMerge(q *Request, project, repo string, number int64, branch, sour
 		}
 		if taskStopped(t) {
 			if finishingOutside(t) {
+				if action == "mark_ready" {
+					continue
+				}
 				return errOutsideMerge
 			}
 			return errPausedTaskMerge

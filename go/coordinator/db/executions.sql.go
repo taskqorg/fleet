@@ -114,6 +114,43 @@ func (q *Queries) ExecutionActiveOfSession(ctx context.Context, sessionID *strin
 	return i, err
 }
 
+const executionBehalfBot = `-- name: ExecutionBehalfBot :one
+SELECT coalesce(
+ (SELECT l.bot_id FROM bot_task l JOIN bot b ON b.id=l.bot_id AND b.tombstoned_at IS NULL
+  WHERE l.task_id=$1 AND l.tombstoned_at IS NULL ORDER BY l.seq DESC LIMIT 1),
+ (SELECT coalesce(c.bot_id,c.spend_bot_id) FROM task t JOIN execution c ON c.id=t.created_by_execution_id WHERE t.id=$1),
+ (SELECT coalesce(p.bot_id,p.spend_bot_id) FROM execution p WHERE p.id=$2),
+ (SELECT coalesce(o.bot_id,o.spend_bot_id) FROM session s JOIN execution o
+   ON o.id IN (s.created_by_execution_id,s.parent_execution_id,s.payload->'forkOf'->>'executionId')
+  WHERE s.id=$3 AND coalesce(o.bot_id,o.spend_bot_id) IS NOT NULL LIMIT 1),
+ (SELECT coalesce(m.bot_id,m.spend_bot_id) FROM execution m
+  WHERE NOT coalesce($4::jsonb,'{}') ?| ARRAY['automationSource','launchTriggerId']
+   AND m.id = substring($4::jsonb->>'traceActor' FROM '^execution:(.*)$')),
+ '')::text
+`
+
+type ExecutionBehalfBotParams struct {
+	TaskID            *string
+	ParentExecutionID *string
+	SessionID         *string
+	Data              []byte
+}
+
+// The bot on whose behalf a new run works (” for none): the bot linked to its task, else the bot of the run that
+// created the task, in any project, else the bot of the run that starts it: its parent, the one that opened, delegated
+// or forked its conversation, or the one whose message it answers (traceActor; a wake or a trigger is no message).
+func (q *Queries) ExecutionBehalfBot(ctx context.Context, arg ExecutionBehalfBotParams) (string, error) {
+	row := q.db.QueryRow(ctx, executionBehalfBot,
+		arg.TaskID,
+		arg.ParentExecutionID,
+		arg.SessionID,
+		arg.Data,
+	)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const executionBindReviewAlias = `-- name: ExecutionBindReviewAlias :one
 UPDATE execution SET data = jsonb_set(data, '{reviewAliases}',
  CASE WHEN data->'reviewAliases' ? $1::text THEN data->'reviewAliases'

@@ -2480,6 +2480,6 @@ func init() {
 		"lab_score_correct":     {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "architect", Agent: "tool", Description: "Correct a Lab score (scoreId, value, rationale)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"rationale\":{\"type\":\"string\"},\"scoreId\":{\"type\":\"string\"},\"value\":{}},\"required\":[\"scoreId\",\"value\"],\"type\":\"object\"}")},
 		"lab_view":              {Read: true, Long: false, Errors: []int{}, Auth: "architect", Agent: "tool", Description: "The Lab screen in one read: the experiments (lab_experiments_list), the use-case registry, the open rating questions and the last 30 days' leaderboard across use cases. A use case's or a suite's leaderboard is lab_leaderboard.", View: true, Changes: []string{"experiment", "score", "question", "execution", "activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"$comment\":\"The focus's ignored projects, left out.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"$comment\":\"The header focus: only these projects' experiments, their ratings and history ('-': outside projects); with one project the leaderboard is that project's.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 	} {
-		addOperation(n, o)
+		addOperation("lab", n, o)
 	}
 }
