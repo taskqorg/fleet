@@ -3611,6 +3611,65 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: %d Problems, %d on the coordinator's list, %q, %v; want %q", c.name, open, listed, text, err, c.says)
 			}
 		}
+		// Release runs that fail one after another have one Problem too, from the second failure to the next release: 23
+		// December 2026, with the reads GitHub answered.
+		at = time.Date(2026, 12, 23, 16, 25, 0, 0, time.UTC)
+		release := func(id int64, created, updated, conclusion string) dhRun {
+			return dhRun{ID: id, Branch: "main", Event: "push", HeadSHA: strings.Repeat(fmt.Sprint(id), 40), Status: "completed", Conclusion: &conclusion,
+				CreatedAt: "2026-12-23T" + created + "Z", UpdatedAt: "2026-12-23T" + updated + "Z", URL: fmt.Sprintf("https://invented/runs/%d", id)}
+		}
+		runs := []dhRun{release(1, "13:01:22", "13:05:36", "failure"), release(2, "15:41:31", "15:41:51", "success"), release(3, "15:44:43", "15:46:04", "failure"),
+			release(4, "15:53:41", "15:59:57", "failure"), release(5, "15:58:50", "16:01:20", "failure"), release(6, "16:11:00", "16:11:07", "cancelled"), release(7, "16:16:07", "16:20:13", "failure")}
+		merges := []contract.DeliveryPr{{Number: 2652, Title: "Send a cut read again", MergeSha: runs[2].HeadSHA}, {Number: 2660, Title: "Keep the list in Git", MergeSha: runs[6].HeadSHA}, {Number: 2649, Release: ptr("v66")}}
+		for _, c := range []struct {
+			name      string
+			runs      int // of the list above
+			published string
+			down      bool
+			says      []string // nil: no Problem
+		}{
+			{"one failure since the release", 3, "15:38:33", false, nil},
+			{"the second", 4, "15:38:33", false, []string{"since 15:44 UTC: 2 release runs in a row failed. Merges that wait: 2. Last release: v66.", `First failure: #2652 (Send a cut read again), step "Build": app/src/api.ts:7:34: ERROR: Could not resolve "ops.ts". https://invented/runs/3`}},
+			{"GitHub does not answer", 4, "15:38:33", true, []string{"2 release runs"}},
+			{"a cancelled run and a failed candidate check", 7, "15:38:33", false, []string{"since 15:44 UTC: 4 release runs", "#2652", `Latest failure: #2660 (Keep the list in Git), step "Wait for exact-candidate qualification": go of ci run 8: failure. https://invented/runs/7`}},
+			{"the next release", 7, "16:24:00", false, nil},
+		} {
+			err := watchReleaseRuns(e.ctx, e.app, at, func(into any, tool string, kv ...string) error {
+				args := map[string]string{}
+				for i := 0; i < len(kv); i += 2 {
+					args[kv[i]] = kv[i+1]
+				}
+				var reply any
+				switch build := args["run_id"] != "7" && args["id"] != "7"; {
+				case c.down:
+					return fmt.Errorf("invented")
+				case tool == "workflow_runs_day" && args["event"] == "push" && args["date"] == "2026-12-23":
+					reply = doc{"workflow_runs": runs[:c.runs]}
+				case tool == "workflow_runs_day":
+					reply = doc{}
+				case tool == "run_jobs" && build:
+					reply = doc{"jobs": []doc{{"id": 3, "name": "gate", "conclusion": "success"}, {"id": 4, "name": "build", "conclusion": "failure", "steps": []doc{{"name": "Build", "conclusion": "failure"}}}}}
+				case tool == "run_jobs":
+					reply = doc{"jobs": []doc{{"id": 7, "name": "gate", "conclusion": "failure", "steps": []doc{{"name": "Wait for exact-candidate qualification", "conclusion": "failure"}}}}}
+				case tool == "delivery_check_annotations" && build:
+					reply = []doc{{"annotation_level": "failure", "message": "Process completed with exit code 1."}}
+				case tool == "delivery_check_annotations":
+					reply = []doc{{"annotation_level": "warning", "message": "invented"}, {"annotation_level": "failure", "message": "go of ci run 8: failure"}}
+				case tool == "delivery_job_excerpt":
+					reply = doc{"excerpt": "2026-12-23T15:46:01.1Z Error: Build failed with 1 error:\n2026-12-23T15:46:01.2Z app/src/api.ts:7:34: ERROR: Could not resolve \"ops.ts\"\n"}
+				}
+				return json.Unmarshal(jsonBytes(reply), into)
+			}, map[string][]dhRun{}, []ghRelease{{Tag: "v66", Published: "2026-12-23T" + c.published + "Z"}, {Tag: "v67", Draft: true, Published: "2026-12-23T16:24:30Z"}}, merges)
+			var listed int
+			var text string
+			if serr := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE problem_waiting_since(p) IS NOT NULL),coalesce(max(text),'')
+				FROM problem p WHERE cause='problem:release-runs' AND closed_at IS NULL`).Scan(&listed, &text); serr != nil {
+				t.Fatal(serr)
+			}
+			if (err != nil) != c.down || listed != min(len(c.says), 1) || slices.ContainsFunc(c.says, func(s string) bool { return !strings.Contains(text, s) }) {
+				t.Errorf("%s: %d Problems, %q, %v; want %q", c.name, listed, text, err, c.says)
+			}
+		}
 	})
 
 	// A run that reported success and changed nothing, from its end to the decision. Only a task without a change of its own

@@ -684,7 +684,8 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 			relBy[releases[i].Tag] = &releases[i]
 		}
 	}
-	skipped = append(skipped, collectReleaseWorkflows(now, read, rels, relBy)...)
+	releaseDays := map[string][]dhRun{} // release.yml runs by day, read once in the pass
+	skipped = append(skipped, collectReleaseWorkflows(now, read, releaseDays, rels, relBy)...)
 	if err := watchVulnCheck(ctx, a, now, read); err != nil {
 		skipped = append(skipped, err.Error())
 	}
@@ -717,6 +718,9 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		runList = append(runList, r)
 	}
 	deliveryDerive(prs, runList, releases)
+	if err := watchReleaseRuns(ctx, a, now, read, releaseDays, rels, prs); err != nil {
+		skipped = append(skipped, err.Error())
+	}
 	newest, newestAt := "", ""
 	for _, r := range releases {
 		if deliveryReleaseTag(r.Tag) && r.Published > newestAt {
@@ -796,11 +800,11 @@ func watchVulnCheck(ctx context.Context, a *App, now time.Time, read func(any, s
 			return problemClose(q, cause)
 		}
 		return problemsSync(q, "vulnerability-check", []Problem{{Cause: cause, Text: text, ProjectID: ciProject, RefreshText: true, Unowned: true,
-			Data: vulnProblemData{[]string{link}}}})
+			Data: linksProblemData{[]string{link}}}})
 	})
 }
 
-type vulnProblemData struct {
+type linksProblemData struct {
 	Links []string `json:"links"`
 }
 
