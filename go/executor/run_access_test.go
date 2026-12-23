@@ -399,6 +399,12 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 	if out, err := command("echo ok > '" + filepath.Join(work, "ok") + "'").CombinedOutput(); err != nil {
 		t.Errorf("ordinary work did not run: %v %s", err, out)
 	}
+	if runtime.GOOS == "linux" { // a bwrap that does not start refuses the launch and says why
+		noErr(t, os.WriteFile(filepath.Join(os.Getenv("PATH"), "bwrap"), []byte("#!/bin/sh\necho 'bwrap: no user namespace' >&2\nexit 1\n"), 0o700))
+		if err := guardHarnessCommand(exec.Command("/bin/true")); err == nil || !strings.Contains(err.Error(), "guarded: bwrap: no user namespace") {
+			t.Errorf("the refusal does not say why bwrap failed: %v", err)
+		}
+	}
 }
 
 func privateFoldersAreDenied(t *testing.T) {
