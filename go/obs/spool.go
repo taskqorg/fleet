@@ -257,25 +257,23 @@ func (s *spool) evict() (lost int64, err error) {
 	if err != nil || lost == 0 {
 		return 0, err
 	}
-	if _, err := s.db.Exec(`PRAGMA incremental_vacuum`); err != nil {
-		return lost, err
-	}
-	_, err = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
-	return lost, err
+	return lost, s.release()
 }
 
-// size is the space the rows take; free pages from sent rows go back to the disk in small steps.
-func (s *spool) size() (int64, error) {
-	var pages, free, size int64
-	if err := s.db.QueryRow(`SELECT page_count, freelist_count, page_size FROM pragma_page_count, pragma_freelist_count, pragma_page_size`).Scan(&pages, &free, &size); err != nil {
-		return 0, err
+// release returns a limited number of free pages to the disk: hosts and the writer wait for the file meanwhile.
+func (s *spool) release() error {
+	if _, err := s.db.Exec("PRAGMA incremental_vacuum(" + strconv.Itoa(spoolVacuumStep) + ")"); err != nil {
+		return err
 	}
-	if free > spoolVacuumStep {
-		if _, err := s.db.Exec("PRAGMA incremental_vacuum(" + strconv.Itoa(spoolVacuumStep) + ")"); err != nil {
-			return 0, err
-		}
-	}
-	return (pages - free) * size, nil
+	_, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return err
+}
+
+// size is the space the rows take, and the number of free pages the file still holds.
+func (s *spool) size() (used, free int64, err error) {
+	var pages, size int64
+	err = s.db.QueryRow(`SELECT page_count, freelist_count, page_size FROM pragma_page_count, pragma_freelist_count, pragma_page_size`).Scan(&pages, &free, &size)
+	return (pages - free) * size, free, err
 }
 
 // remove deletes the rows of executions from the batches and the set-aside rows. The caller sees to it that no part exists.

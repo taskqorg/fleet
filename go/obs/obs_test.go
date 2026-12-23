@@ -327,6 +327,53 @@ func TestSpanWriter(t *testing.T) {
 		}
 	})
 
+	t.Run("a damaged group is reported", func(t *testing.T) {
+		w, e, _ := start(t, file(t), fake(), nil)
+		opened(t, w)
+		if _, err := w.store.Load().db.Exec(`INSERT INTO part(id, until, skip, rows) VALUES('g', 0, 0, 'x')`); err != nil {
+			t.Fatal(err)
+		}
+		add(t, w, "host:1", "a")
+		until(t, "the failure is reported", func() bool { e.Lock(); defer e.Unlock(); return e.down == 1 })
+	})
+
+	t.Run("free space goes back before rows go", func(t *testing.T) {
+		path := file(t)
+		s, err := openSpool(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.db.Close()
+		var sync int
+		if err := s.db.QueryRow(`PRAGMA synchronous`).Scan(&sync); err != nil || sync != 2 {
+			t.Fatalf("synchronous %d, %v; want 2, FULL", sync, err)
+		}
+		if _, err := s.add("", 1, bytes.Repeat([]byte("x"), 3*spoolVacuumStep*4096), 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`DELETE FROM batch`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.add("", 1, spanLines("a"), 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		_, before, _ := s.size()
+		if err := s.release(); err != nil {
+			t.Fatal(err)
+		}
+		if _, free, err := s.size(); err != nil || before-free != spoolVacuumStep {
+			t.Fatalf("one step returned %d pages, %v; want %d", before-free, err, spoolVacuumStep)
+		}
+		w := &Writer{Every: time.Minute, maxBytes: spoolMaxBytes, down: true, DiskLow: func() bool {
+			info, err := os.Stat(path)
+			return err != nil || info.Size() > 1<<20
+		}}
+		w.store.Store(s)
+		if err := w.enforce(); err != nil || w.DiskLow() || w.Loss().BoundDropped != 0 {
+			t.Fatalf("lost %d rows, disk low %t, %v", w.Loss().BoundDropped, w.DiskLow(), err)
+		}
+	})
+
 	t.Run("a store that takes no writes counts as behind", func(t *testing.T) {
 		w, _, _ := start(t, file(t), fake(), nil)
 		opened(t, w)
