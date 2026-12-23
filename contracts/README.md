@@ -74,7 +74,9 @@ JSON Schema contracts shared by the coordinator, the app, the executor and the g
 ## Generated types
 
 * TypeScript: `contracts/gen-ts.mjs` writes `contracts/generated/<name>.ts`. `pnpm run typecheck` and `pnpm run build`
-  run it first; `pnpm run contracts` runs it alone (for an editor). The output is not committed.
+  run it first; `pnpm run contracts` runs it alone (for an editor). The output is not committed,
+  so the app imports only types from it. The one list the app needs at run time, `read-ops.ts`, is committed; CI fails
+  when generation changes it.
 * Go: `go/gen` writes the same types into the shared package `go/contract` on `go generate` (`go/contract/<name>_gen.go`).
   The files are committed; CI fails when `go generate` changes them. The executor uses them for the poll reply, status receipts, event batches and the data of its own event types (`FleetEventType`); native harness records stay raw JSON (`HostEvent.data`).
 

@@ -103,7 +103,12 @@ go_test_checks() {
 }
 app_checks() {
   step pnpm install --frozen-lockfile
-  step pnpm run app:build
+  # Bundle first, without the generated types: the release and the design worker build from an archive that lacks them.
+  rm -rf contracts/generated
+  step node app/build.mjs
+  local before; before=$(git hash-object contracts/read-ops.ts)
+  step pnpm run typecheck
+  [ "$(git hash-object contracts/read-ops.ts)" = "$before" ] || { echo "check: contracts/read-ops.ts is out of date: run pnpm run contracts and commit it"; exit 1; }
   step node packages/ui/scripts/design-sources.mjs
   step node --test tests/ui/*.test.ts tests/ui/*.test.mjs
   # The host capture service is Python on Linux (/dev/shm staging); their tests run with the CI app job.
