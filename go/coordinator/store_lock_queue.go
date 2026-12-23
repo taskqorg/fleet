@@ -191,6 +191,8 @@ func recordedWaits(ctx context.Context, a *App) (out []contract.Finding, waits m
 		head := fmt.Sprintf("Queue %s: what holds it is unknown.", lock.name)
 		if holder != "" && explains(line[0].since, oldest) {
 			head = fmt.Sprintf("Queue %s: held by %s for %s.", lock.name, holder, minutes(line[0].since))
+		} else if holder != "" {
+			head = fmt.Sprintf("Queue %s: no holder has held long enough to explain it.", lock.name)
 		}
 		parts = append([]string{head}, parts...)
 		cause := waitCausePrefix + strings.ToLower(lock.name)

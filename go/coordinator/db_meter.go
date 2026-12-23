@@ -416,21 +416,28 @@ func init() {
 	onStart(func(ctx context.Context, a *App) { every(ctx, "database-time", time.Minute, a.store.meter.readRises) })
 }
 
-// readRises keeps what risingStatements finds for databaseTime. Earlier days are read once per window, so that a
-// daily job meets about its own time. A failed read keeps the last good one.
+// readRises keeps what risingStatements finds for databaseTime. Earlier days are read once per window, and again for exactly
+// this window before a rise is named: a daily job that began since the last read is no rise. A failed read keeps the last
+// good one.
 func (m *statementMeter) readRises(ctx context.Context) error {
 	if spanStore == nil {
 		return nil
 	}
 	now := time.Now()
 	from, rises, err := now.Add(-databaseTimeWindow), []statementRise(nil), error(nil)
-	if now.Sub(m.daysAt) >= databaseTimeWindow {
-		if m.days, err = statementDays(ctx, from, now); err == nil {
-			m.daysAt = now
+	judge := func() {
+		if now.Sub(m.daysAt) >= databaseTimeWindow {
+			var days []map[string]float64
+			if days, err = statementDays(ctx, from, now); err != nil {
+				return
+			}
+			m.days, m.daysAt = days, now
 		}
-	}
-	if err == nil {
 		rises, err = risingStatements(ctx, from, now, m.days, databaseTimeRows)
+	}
+	if judge(); err == nil && len(rises) > 0 && rises[0].Rose && m.daysAt != now {
+		m.daysAt = time.Time{}
+		judge()
 	}
 	m.mu.Lock()
 	if m.risesErr = err; err == nil {

@@ -104,7 +104,7 @@ func waitingRunsShareOneCard(t *testing.T, e *testCoordEnv) {
 	const own = "Execution run-7 has shown no activity for 69 minutes."
 	// All of them came a moment ago, which explains no wait of 15 or 42 minutes: no holder is named and no run joins.
 	if got := cards(); strings.Count(got, "has shown no activity") != 7 ||
-		!strings.Contains(got, "Queue import: what holds it is unknown. The oldest gateway call not imported is 42 minutes old.\n") ||
+		!strings.Contains(got, "Queue import: no holder has held long enough to explain it. The oldest gateway call not imported is 42 minutes old.\n") ||
 		!strings.Contains(got, "Queue pipeline: 2 due runs wait for a worker, the oldest (run-5) for 15 minutes. In work: run-1, run-2, run-3, run-4. What holds them is unknown.") {
 		t.Errorf("cards of a momentary hold:\n%s", got)
 	}
