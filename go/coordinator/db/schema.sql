@@ -2249,7 +2249,8 @@ CREATE TABLE youtrack_binding (
   "revision" integer NOT NULL,
   "disconnected" boolean NOT NULL,
   "tombstoned_at" timestamp with time zone,
-  "agent_handoff" boolean NOT NULL
+  "agent_handoff" boolean NOT NULL,
+  "notices_from" timestamp with time zone NOT NULL
 );
 CREATE TABLE youtrack_comment_work (
   "id" text NOT NULL,
@@ -2266,6 +2267,16 @@ CREATE TABLE youtrack_comment_work (
   "attempts" integer NOT NULL,
   "next_attempt_at" timestamp with time zone NOT NULL,
   "last_error" text,
+  "tombstoned_at" timestamp with time zone,
+  "task_id" text,
+  "detail" text
+);
+CREATE TABLE youtrack_follow_up (
+  "task_id" text NOT NULL,
+  "binding_id" text NOT NULL,
+  "issue_id" text NOT NULL,
+  "project_id" text NOT NULL,
+  "linked_at" timestamp with time zone NOT NULL,
   "tombstoned_at" timestamp with time zone
 );
 CREATE TABLE youtrack_inbox (

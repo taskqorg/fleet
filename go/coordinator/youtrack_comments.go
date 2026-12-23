@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,10 +31,19 @@ func youtrackCommentID(b db.YoutrackBinding, issue, milestone string) string {
 	return sha256hex([]byte(b.ID + " " + issue + " " + milestone))
 }
 
-func youtrackQueueComment(q *Request, b db.YoutrackBinding, issue, milestone, kind string) error {
+// youtrackTaskMilestone: the link and closing notices exist once for each task of a card. The first task keeps the plain name.
+func youtrackTaskMilestone(link db.YoutrackTask, taskID, milestone string) string {
+	if deref(link.TaskID) == taskID || milestone != "link" && milestone != "accepted" && milestone != "gap" {
+		return milestone
+	}
+	return milestone + ":" + taskID
+}
+
+func youtrackQueueComment(q *Request, b db.YoutrackBinding, link db.YoutrackTask, taskID, milestone, kind, detail string) error {
+	milestone = youtrackTaskMilestone(link, taskID, milestone)
 	n, err := q.db().YoutrackCommentInsert(q.ctx(), db.YoutrackCommentInsertParams{
-		ID: youtrackCommentID(b, issue, milestone), BindingID: b.ID, IssueID: issue,
-		ProjectID: b.ProjectID, Milestone: milestone, Kind: kind,
+		ID: youtrackCommentID(b, link.IssueID, milestone), BindingID: b.ID, IssueID: link.IssueID,
+		ProjectID: b.ProjectID, Milestone: milestone, Kind: kind, TaskID: &taskID, Detail: strPtr(detail),
 	})
 	if err != nil || n == 0 {
 		return err
@@ -41,8 +51,35 @@ func youtrackQueueComment(q *Request, b db.YoutrackBinding, issue, milestone, ki
 	return kitNotify(q, youtrackComments)
 }
 
-func queueYoutrackAcceptance(q *Request, taskID string) error {
-	link, err := q.db().YoutrackTaskByID(q.ctx(), &taskID)
+// youtrackOutcome: the closing notice of a completed task, "accepted" or "gap" with what is missing. Only a clean
+// acceptance may close the card. It reads the stored record, so a task completed by a direct database change counts too.
+func youtrackOutcome(t db.Task) (kind, gap string) {
+	var stored storedTaskAcceptance
+	_ = json.Unmarshal(t.AcceptanceEvidence, &stored)
+	switch {
+	case stored.Gap != "":
+		return "gap", stored.Gap
+	case t.AcceptedAt == nil:
+		return "gap", "The result was not accepted."
+	case stored.Actor == "":
+		// Fleet names the actor in every record it writes. A completion written by hand proves no declared check.
+		check, err := taskLiveCheck(t)
+		if err != nil || check != "" {
+			return "gap", strings.TrimSpace("The task was completed outside Fleet with its live check unproven. " + check)
+		}
+		if taskRequiresHuman(t) {
+			return "gap", "The task was completed outside Fleet, and it needs a person's acceptance."
+		}
+	case taskRequiresHuman(t) && stored.AutomaticBy != nil:
+		return "gap", "The task needs a person's acceptance, and none is recorded."
+	}
+	return "accepted", ""
+}
+
+// queueYoutrackOutcome queues the one closing notice of a completed task on its card. gap names what a completion without
+// an acceptance record left open.
+func queueYoutrackOutcome(q *Request, taskID, gap string) error {
+	link, err := q.db().YoutrackTaskByID(q.ctx(), taskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -53,15 +90,23 @@ func queueYoutrackAcceptance(q *Request, taskID string) error {
 	if err != nil || b.Disconnected {
 		return err
 	}
-	return youtrackQueueComment(q, b, link.IssueID, "accepted", "accepted")
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return err
+	}
+	kind, detail := youtrackOutcome(t)
+	if kind == "gap" {
+		detail = firstString(gap, detail)
+	}
+	return youtrackQueueComment(q, b, link, taskID, kind, kind, detail)
 }
 
 func youtrackCommentSync(q *Request, r *contract.YoutrackCommentSyncRequest) (contract.YoutrackCommentSyncReply, error) {
 	var out contract.YoutrackCommentSyncReply
-	if r.TaskId == "" || r.MilestoneId != "link" && r.MilestoneId != "accepted" && !botIDPattern.MatchString(r.MilestoneId) {
+	if r.TaskId == "" || r.MilestoneId != "link" && r.MilestoneId != "accepted" && r.MilestoneId != "gap" && !botIDPattern.MatchString(r.MilestoneId) {
 		return out, fail(400, "Expected a task and Fleet milestone ID")
 	}
-	link, err := q.db().YoutrackTaskByID(q.ctx(), &r.TaskId)
+	link, err := q.db().YoutrackTaskByID(q.ctx(), r.TaskId)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, errNotFound
 	}
@@ -78,10 +123,10 @@ func youtrackCommentSync(q *Request, r *contract.YoutrackCommentSyncRequest) (co
 	if err := acquireTxLock(q, "task:"+r.TaskId); err != nil {
 		return out, err
 	}
-	id := youtrackCommentID(b, link.IssueID, r.MilestoneId)
+	id := youtrackCommentID(b, link.IssueID, youtrackTaskMilestone(link, r.TaskId, r.MilestoneId))
 	work, err := q.db().YoutrackCommentGet(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if r.MilestoneId == "link" || r.MilestoneId == "accepted" {
+		if r.MilestoneId == "link" || r.MilestoneId == "accepted" || r.MilestoneId == "gap" {
 			return out, errNotFound
 		}
 		if b.Disconnected {
@@ -91,7 +136,7 @@ func youtrackCommentSync(q *Request, r *contract.YoutrackCommentSyncRequest) (co
 		if err != nil {
 			return out, err
 		}
-		if err := youtrackQueueComment(q, b, link.IssueID, r.MilestoneId, kind); err != nil {
+		if err := youtrackQueueComment(q, b, link, r.TaskId, r.MilestoneId, kind, ""); err != nil {
 			return out, err
 		}
 	} else if err != nil {
@@ -205,6 +250,7 @@ func (p youtrackPosted) valid() bool {
 type youtrackCommentResult struct {
 	Post              youtrackPosted
 	ResolutionVersion *int64
+	LeftOpen          bool // another task of the card is unfinished: the notice is done and the card stays open
 	Err               error
 }
 
@@ -249,7 +295,7 @@ func youtrackCommentStep(q *Request, now time.Time, c *kitClaim) error {
 		if result.Err != nil {
 			return result.Err
 		}
-		if work.Kind == "accepted" && result.ResolutionVersion == nil {
+		if work.Kind == "accepted" && result.ResolutionVersion == nil && !result.LeftOpen {
 			return q.db().YoutrackCommentRecordPost(q.ctx(), db.YoutrackCommentRecordPostParams{
 				ID: work.ID, CommentID: &result.Post.ID, ProviderCreatedMs: &result.Post.Created})
 		}
@@ -273,21 +319,23 @@ func youtrackCommentStep(q *Request, now time.Time, c *kitClaim) error {
 	if err != nil {
 		return err
 	}
+	taskID := firstString(deref(work.TaskID), deref(link.TaskID))
 	accepted := work.Kind == "accepted"
+	closing := accepted || work.Kind == "gap"
 	if work.SentAt != nil && !accepted {
 		c.Call = func(ctx context.Context) any { return youtrackCommentLookup(ctx, q.app, b, work) }
 		return nil
 	}
-	if link.BindingID != b.ID || link.TaskID == nil {
+	if link.BindingID != b.ID || taskID == "" {
 		return errKitSkip
 	}
 	if b.Disconnected {
 		return errKitSkip
 	}
-	if err := kitLock(q, "task:"+*link.TaskID); err != nil {
+	if err := kitLock(q, "task:"+taskID); err != nil {
 		return err
 	}
-	if !accepted {
+	if !closing {
 		_, bot, err := youtrackEnabled(q, b)
 		if err != nil {
 			return err
@@ -299,27 +347,30 @@ func youtrackCommentStep(q *Request, now time.Time, c *kitClaim) error {
 			return err
 		}
 	}
-	t, err := q.db().TaskGet(q.ctx(), *link.TaskID)
+	t, err := q.db().TaskGet(q.ctx(), taskID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && t.State == db.TaskStateCancelled {
 		return errKitSkip
 	}
 	if err != nil {
 		return err
 	}
+	if closing && t.State != db.TaskStateCompleted {
+		return errKitSkip
+	}
 	if accepted {
-		if t.State != db.TaskStateCompleted || t.AcceptedAt == nil {
-			return errKitSkip
+		if kind, _ := youtrackOutcome(t); kind != "accepted" {
+			return youtrackSkipComment(q, work.ID, "The task completed with a gap")
 		}
 		post := youtrackPosted{ID: deref(work.CommentID), Created: valueOr(work.ProviderCreatedMs)}
 		if post.valid() {
-			c.Call = func(ctx context.Context) any { return youtrackCloseAccepted(ctx, q.app, b, work.IssueID, post) }
+			c.Call = func(ctx context.Context) any { return youtrackCloseAccepted(ctx, q.app, b, work.IssueID, taskID, post) }
 			return nil
 		}
 		if work.SentAt != nil {
 			c.Call = func(ctx context.Context) any { return youtrackCommentLookup(ctx, q.app, b, work) }
 			return nil
 		}
-	} else if work.Kind != "link" {
+	} else if !closing && work.Kind != "link" {
 		if _, err := youtrackMilestone(q, b, t.ID, work.Milestone); err != nil {
 			if errors.Is(err, errNotFound) || errors.Is(err, errYoutrackMilestoneClosed) {
 				return youtrackSkipComment(q, work.ID, "Fleet milestone is closed or superseded")
@@ -335,7 +386,13 @@ func youtrackCommentStep(q *Request, now time.Time, c *kitClaim) error {
 		return err
 	}
 	work.SentAt = &now
-	text := youtrackCommentText(work, firstString(deref(t.Code), t.ID))
+	var holders []string
+	if accepted {
+		if holders, err = youtrackHolders(q, b, work.IssueID, taskID); err != nil {
+			return err
+		}
+	}
+	text := youtrackCommentText(work, firstString(deref(t.Code), t.ID), holders)
 	structuredLink := work.Kind == "link" && deref(t.CreatedBy) != "youtrack"
 	c.Call = func(ctx context.Context) any { return youtrackCommentPost(ctx, q.app, b, work, text, structuredLink) }
 	return nil
@@ -349,7 +406,7 @@ func youtrackCommentMarker(w db.YoutrackCommentWork) string {
 	return "<!-- Fleet handoff " + w.ID + " -->"
 }
 
-func youtrackCommentText(w db.YoutrackCommentWork, task string) string {
+func youtrackCommentText(w db.YoutrackCommentWork, task string, holders []string) string {
 	title := "Fleet is tracking this issue."
 	switch w.Kind {
 	case "question":
@@ -358,8 +415,28 @@ func youtrackCommentText(w db.YoutrackCommentWork, task string) string {
 		title = "A Fleet result is ready for the project reviewer."
 	case "accepted":
 		title = "The Fleet task was accepted."
+		if len(holders) > 0 {
+			title += " This issue stays open for now: " + strings.Join(holders, ", ") + " is not finished."
+		}
+	case "gap":
+		title = "The Fleet task ended with a gap. Fleet leaves this issue open for now and closes it when a later linked task is accepted without a gap. Not confirmed: " + youtrackGapText(deref(w.Detail))
 	}
 	return title + " [Open the Fleet task](https://fleet.ufobe.com/tasks/" + url.PathEscape(task) + ").\n\n" + youtrackCommentMarker(w)
+}
+
+const youtrackGapLimit = 300
+
+var youtrackGapPrivate = regexp.MustCompile(`[^\s<>@]+@[^\s<>@]+`)
+
+// youtrackGapText: the recorded gap on one short line, as plain text. Addresses are left out; a mention or markup in it
+// must not work in YouTrack.
+func youtrackGapText(gap string) string {
+	gap = youtrackGapPrivate.ReplaceAllString(strings.Join(strings.Fields(gap), " "), "(address)")
+	gap = strings.NewReplacer("`", "'", "@", "").Replace(gap)
+	if r := []rune(gap); len(r) > youtrackGapLimit {
+		gap = strings.TrimSpace(string(r[:youtrackGapLimit-1])) + "…"
+	}
+	return "`" + firstString(gap, "no reason recorded") + "`."
 }
 
 var (
@@ -380,8 +457,8 @@ func youtrackCommentPost(ctx context.Context, a *App, b db.YoutrackBinding, work
 	}
 	defer release()
 	issue, err := youtrackReadIssue(ctx, call, b, work.IssueID)
-	accepted := work.Kind == "accepted"
-	if err != nil || !accepted && !structuredLink && (issue.Resolved != nil || issue.assignee() != b.BotUserID && issue.assignee() != b.ReviewerUserID) {
+	closing := work.Kind == "accepted" || work.Kind == "gap"
+	if err != nil || !closing && !structuredLink && (issue.Resolved != nil || issue.assignee() != b.BotUserID && issue.assignee() != b.ReviewerUserID) {
 		return noPost("YouTrack issue is outside the active handoff")
 	}
 	line := call(ctx, "handoff_post_comment", map[string]string{"issue": work.IssueID, "text": text})
@@ -410,7 +487,7 @@ func youtrackLiveCommentGrant(ctx context.Context, a *App, b db.YoutrackBinding)
 	})
 }
 
-func youtrackCloseAccepted(ctx context.Context, a *App, b db.YoutrackBinding, id string, post youtrackPosted) youtrackCommentResult {
+func youtrackCloseAccepted(ctx context.Context, a *App, b db.YoutrackBinding, id, taskID string, post youtrackPosted) youtrackCommentResult {
 	unknown := youtrackCommentResult{Err: errYoutrackResolutionUnknown}
 	if err := youtrackLiveCommentGrant(ctx, a, b); err != nil {
 		return unknown
@@ -428,6 +505,16 @@ func youtrackCloseAccepted(ctx context.Context, a *App, b db.YoutrackBinding, id
 		if err := youtrackLiveCommentGrant(ctx, a, b); err != nil {
 			return unknown
 		}
+		var holders []string
+		if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+			holders, err = youtrackHolders(q, b, id, taskID)
+			return err
+		}); err != nil {
+			return unknown
+		}
+		if len(holders) > 0 {
+			return youtrackCommentResult{Post: post, LeftOpen: true}
+		}
 		call(ctx, "handoff_resolve", map[string]string{"issue": id})
 		// A successful command response or an ambiguous timeout both require the same readback.
 		issue, err = youtrackReadIssue(ctx, call, b, id)
@@ -436,6 +523,18 @@ func youtrackCloseAccepted(ctx context.Context, a *App, b db.YoutrackBinding, id
 		}
 	}
 	return youtrackCommentResult{Post: post, ResolutionVersion: &issue.Updated}
+}
+
+// youtrackHolders: the other tasks that keep the issue open, by code. Its last clean acceptance closes it.
+func youtrackHolders(q *Request, b db.YoutrackBinding, issue, taskID string) ([]string, error) {
+	tasks, err := q.db().YoutrackUnfinishedTasks(q.ctx(), db.YoutrackUnfinishedTasksParams{BindingID: b.ID, IssueID: &issue})
+	var out []string
+	for _, t := range tasks {
+		if t.ID != taskID {
+			out = append(out, firstString(deref(t.Code), t.ID))
+		}
+	}
+	return out, err
 }
 
 func youtrackDefiniteRefusal(line contract.CallLine) bool {

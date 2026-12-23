@@ -2515,12 +2515,16 @@ func acceptTaskResult(q *Request, id, by string, artifacts []string, basis accep
 		return err
 	}
 	evidence := basis.record(q, by)
+	gap, err := basis.recordedGap(q, id, evidence)
+	if err != nil {
+		return err
+	}
 	if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{
-		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...), Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Paused: basis.paused}),
+		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...), Evidence: jsonBytes(storedTaskAcceptance{TaskAcceptanceEvidence: evidence, Gap: gap, Paused: basis.paused}),
 	}); err != nil {
 		return err
 	}
-	if err := queueYoutrackAcceptance(q, id); err != nil {
+	if err := queueYoutrackOutcome(q, id, ""); err != nil {
 		return err
 	}
 	return deliveredTeardown(q, id)
@@ -3892,6 +3896,14 @@ func init() {
 				if _, err := settleIdleTask(q, id); err != nil {
 					return none, err
 				}
+			}
+		}
+		if r.YoutrackIssue != nil {
+			if q.taskYoutrack == nil {
+				return none, fail(409, "YouTrack issue verification is missing. Retry the update")
+			}
+			if err := q.taskYoutrack.attach(q, t); err != nil {
+				return none, err
 			}
 		}
 		if r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil {

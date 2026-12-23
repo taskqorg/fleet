@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const youtrackBindingAdvance = `-- name: YoutrackBindingAdvance :execrows
@@ -91,7 +93,7 @@ func (q *Queries) YoutrackBindingDisconnect(ctx context.Context, arg YoutrackBin
 }
 
 const youtrackBindingGet = `-- name: YoutrackBindingGet :one
-SELECT id, project_id, bot_id, instance, remote_project_id, remote_project_key, issue_ids, bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms, revision, disconnected, tombstoned_at, agent_handoff FROM youtrack_binding WHERE id = $1
+SELECT id, project_id, bot_id, instance, remote_project_id, remote_project_key, issue_ids, bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms, revision, disconnected, tombstoned_at, agent_handoff, notices_from FROM youtrack_binding WHERE id = $1
 `
 
 func (q *Queries) YoutrackBindingGet(ctx context.Context, id string) (YoutrackBinding, error) {
@@ -115,6 +117,7 @@ func (q *Queries) YoutrackBindingGet(ctx context.Context, id string) (YoutrackBi
 		&i.Disconnected,
 		&i.TombstonedAt,
 		&i.AgentHandoff,
+		&i.NoticesFrom,
 	)
 	return i, err
 }
@@ -161,7 +164,7 @@ func (q *Queries) YoutrackBindingInsert(ctx context.Context, arg YoutrackBinding
 }
 
 const youtrackBindingsActive = `-- name: YoutrackBindingsActive :many
-SELECT b.id, b.project_id, b.bot_id, b.instance, b.remote_project_id, b.remote_project_key, b.issue_ids, b.bot_user_id, b.reviewer_user_id, b.reviewer_person, b.token_sha256, b.started_ms, b.cursor_ms, b.revision, b.disconnected, b.tombstoned_at, b.agent_handoff, (t.last_error IS NOT NULL)::boolean AS failed_before FROM youtrack_binding b
+SELECT b.id, b.project_id, b.bot_id, b.instance, b.remote_project_id, b.remote_project_key, b.issue_ids, b.bot_user_id, b.reviewer_user_id, b.reviewer_person, b.token_sha256, b.started_ms, b.cursor_ms, b.revision, b.disconnected, b.tombstoned_at, b.agent_handoff, b.notices_from, (t.last_error IS NOT NULL)::boolean AS failed_before FROM youtrack_binding b
 JOIN trigger t ON t.id = b.id AND t.bot_id = b.bot_id
 JOIN bot ON bot.id = b.bot_id AND bot.tombstoned_at IS NULL
 JOIN definition p ON p.kind='project' AND p.id=b.project_id AND p.retired_at IS NULL AND p.deleted_at IS NULL
@@ -202,6 +205,7 @@ func (q *Queries) YoutrackBindingsActive(ctx context.Context, projectID *string)
 			&i.YoutrackBinding.Disconnected,
 			&i.YoutrackBinding.TombstonedAt,
 			&i.YoutrackBinding.AgentHandoff,
+			&i.YoutrackBinding.NoticesFrom,
 			&i.FailedBefore,
 		); err != nil {
 			return nil, err
@@ -282,7 +286,7 @@ func (q *Queries) YoutrackCommentConfirm(ctx context.Context, arg YoutrackCommen
 }
 
 const youtrackCommentGet = `-- name: YoutrackCommentGet :one
-SELECT id, binding_id, issue_id, project_id, milestone, kind, comment_id, provider_created_ms, sent_at, confirmed_at, skip_reason, attempts, next_attempt_at, last_error, tombstoned_at FROM youtrack_comment_work WHERE id = $1
+SELECT id, binding_id, issue_id, project_id, milestone, kind, comment_id, provider_created_ms, sent_at, confirmed_at, skip_reason, attempts, next_attempt_at, last_error, tombstoned_at, task_id, detail FROM youtrack_comment_work WHERE id = $1
 `
 
 func (q *Queries) YoutrackCommentGet(ctx context.Context, id string) (YoutrackCommentWork, error) {
@@ -304,13 +308,15 @@ func (q *Queries) YoutrackCommentGet(ctx context.Context, id string) (YoutrackCo
 		&i.NextAttemptAt,
 		&i.LastError,
 		&i.TombstonedAt,
+		&i.TaskID,
+		&i.Detail,
 	)
 	return i, err
 }
 
 const youtrackCommentInsert = `-- name: YoutrackCommentInsert :execrows
-INSERT INTO youtrack_comment_work(id,binding_id,issue_id,project_id,milestone,kind)
-VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING
+INSERT INTO youtrack_comment_work(id,binding_id,issue_id,project_id,milestone,kind,task_id,detail)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING
 `
 
 type YoutrackCommentInsertParams struct {
@@ -320,6 +326,8 @@ type YoutrackCommentInsertParams struct {
 	ProjectID string
 	Milestone string
 	Kind      string
+	TaskID    *string
+	Detail    *string
 }
 
 func (q *Queries) YoutrackCommentInsert(ctx context.Context, arg YoutrackCommentInsertParams) (int64, error) {
@@ -330,6 +338,8 @@ func (q *Queries) YoutrackCommentInsert(ctx context.Context, arg YoutrackComment
 		arg.ProjectID,
 		arg.Milestone,
 		arg.Kind,
+		arg.TaskID,
+		arg.Detail,
 	)
 	if err != nil {
 		return 0, err
@@ -403,8 +413,9 @@ SELECT w.id, w.attempts FROM youtrack_comment_work w
 JOIN youtrack_task l ON l.binding_id = w.binding_id AND l.issue_id = w.issue_id
 JOIN youtrack_binding b ON b.id = w.binding_id
 LEFT JOIN task t ON t.id = l.task_id
+LEFT JOIN task own ON own.id = w.task_id
 WHERE w.confirmed_at IS NULL AND w.skip_reason IS NULL AND w.next_attempt_at <= $1
-  AND (w.kind <> 'accepted' AND w.sent_at IS NOT NULL OR NOT b.disconnected AND t.state <> 'cancelled')
+  AND (w.kind <> 'accepted' AND w.sent_at IS NOT NULL OR NOT b.disconnected AND (CASE WHEN w.task_id IS NULL THEN t.state ELSE own.state END) <> 'cancelled')
 ORDER BY w.next_attempt_at, w.id LIMIT $2
 `
 
@@ -444,6 +455,62 @@ UPDATE trigger SET fires = fires + 1, last_fire_at = now() WHERE id = $1
 
 func (q *Queries) YoutrackCountWake(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, youtrackCountWake, id)
+	return err
+}
+
+const youtrackEarlyProblems = `-- name: YoutrackEarlyProblems :many
+SELECT id, cause FROM problem
+WHERE source = $1 AND state = 'open' AND tombstoned_at IS NULL AND starts_with(cause, $2::text)
+`
+
+type YoutrackEarlyProblemsParams struct {
+	Source string
+	Prefix string
+}
+
+type YoutrackEarlyProblemsRow struct {
+	ID    string
+	Cause string
+}
+
+func (q *Queries) YoutrackEarlyProblems(ctx context.Context, arg YoutrackEarlyProblemsParams) ([]YoutrackEarlyProblemsRow, error) {
+	rows, err := q.db.Query(ctx, youtrackEarlyProblems, arg.Source, arg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []YoutrackEarlyProblemsRow
+	for rows.Next() {
+		var i YoutrackEarlyProblemsRow
+		if err := rows.Scan(&i.ID, &i.Cause); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const youtrackFollowUpInsert = `-- name: YoutrackFollowUpInsert :exec
+INSERT INTO youtrack_follow_up(task_id,binding_id,issue_id,project_id) VALUES ($1,$2,$3,$4)
+`
+
+type YoutrackFollowUpInsertParams struct {
+	TaskID    string
+	BindingID string
+	IssueID   string
+	ProjectID string
+}
+
+func (q *Queries) YoutrackFollowUpInsert(ctx context.Context, arg YoutrackFollowUpInsertParams) error {
+	_, err := q.db.Exec(ctx, youtrackFollowUpInsert,
+		arg.TaskID,
+		arg.BindingID,
+		arg.IssueID,
+		arg.ProjectID,
+	)
 	return err
 }
 
@@ -612,8 +679,10 @@ func (q *Queries) YoutrackIssueObserveResolution(ctx context.Context, arg Youtra
 
 const youtrackLinkedIssueIDs = `-- name: YoutrackLinkedIssueIDs :many
 SELECT l.issue_id FROM youtrack_task l
-JOIN task t ON t.id = l.task_id AND t.project_id = l.project_id AND t.tombstoned_at IS NULL
-WHERE l.binding_id = $1 AND l.tombstoned_at IS NULL
+WHERE l.binding_id = $1 AND l.tombstoned_at IS NULL AND EXISTS (
+  SELECT 1 FROM task t WHERE t.project_id = l.project_id AND t.tombstoned_at IS NULL
+    AND (t.id = l.task_id OR t.id IN (
+      SELECT f.task_id FROM youtrack_follow_up f WHERE f.binding_id = l.binding_id AND f.issue_id = l.issue_id)))
 ORDER BY l.issue_id
 `
 
@@ -772,10 +841,13 @@ func (q *Queries) YoutrackTaskAttach(ctx context.Context, arg YoutrackTaskAttach
 }
 
 const youtrackTaskByID = `-- name: YoutrackTaskByID :one
-SELECT instance, issue_id, binding_id, project_id, task_id, decision_ms, assignment_ms, assignment_authorized, issue_updated_ms, tombstoned_at, issue_resolved FROM youtrack_task WHERE task_id = $1
+SELECT instance, issue_id, binding_id, project_id, task_id, decision_ms, assignment_ms, assignment_authorized, issue_updated_ms, tombstoned_at, issue_resolved FROM youtrack_task l WHERE l.task_id = $1::text
+UNION ALL
+SELECT l.instance, l.issue_id, l.binding_id, l.project_id, l.task_id, l.decision_ms, l.assignment_ms, l.assignment_authorized, l.issue_updated_ms, l.tombstoned_at, l.issue_resolved FROM youtrack_follow_up f JOIN youtrack_task l ON l.binding_id = f.binding_id AND l.issue_id = f.issue_id
+WHERE f.task_id = $1::text
 `
 
-func (q *Queries) YoutrackTaskByID(ctx context.Context, taskID *string) (YoutrackTask, error) {
+func (q *Queries) YoutrackTaskByID(ctx context.Context, taskID string) (YoutrackTask, error) {
 	row := q.db.QueryRow(ctx, youtrackTaskByID, taskID)
 	var i YoutrackTask
 	err := row.Scan(
@@ -905,4 +977,94 @@ func (q *Queries) YoutrackTaskWait(ctx context.Context, taskID *string) (Youtrac
 		&i.ProviderCreatedMs,
 	)
 	return i, err
+}
+
+const youtrackTasksWithoutNotice = `-- name: YoutrackTasksWithoutNotice :many
+SELECT t.id FROM youtrack_binding b
+JOIN (
+  SELECT l.binding_id, l.issue_id, l.task_id, true AS first FROM youtrack_task l
+  UNION ALL
+  SELECT f.binding_id, f.issue_id, f.task_id, false FROM youtrack_follow_up f
+) card ON card.binding_id = b.id
+JOIN task t ON t.id = card.task_id AND t.tombstoned_at IS NULL
+WHERE b.id = $1 AND NOT b.disconnected AND t.state = 'completed' AND coalesce(t.accepted_at, t.state_at) >= b.notices_from
+  AND NOT EXISTS (
+    SELECT 1 FROM youtrack_comment_work w
+    WHERE w.binding_id = b.id AND w.issue_id = card.issue_id AND w.kind IN ('accepted', 'gap')
+      AND (w.task_id = t.id OR w.task_id IS NULL AND card.first))
+ORDER BY t.state_at, t.id
+`
+
+// A linked task that completed without its closing notice, for example by a direct database change.
+func (q *Queries) YoutrackTasksWithoutNotice(ctx context.Context, bindingID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, youtrackTasksWithoutNotice, bindingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const youtrackUnfinishedTasks = `-- name: YoutrackUnfinishedTasks :many
+SELECT card.issue_id, t.id, t.code, t.state, coalesce(card.linked_at, t.created_at)::timestamptz AS linked_at FROM (
+  SELECT l.issue_id, l.task_id, NULL::timestamptz AS linked_at FROM youtrack_task l
+  WHERE l.binding_id = $1 AND ($2::text IS NULL OR l.issue_id = $2::text)
+  UNION ALL
+  SELECT f.issue_id, f.task_id, f.linked_at FROM youtrack_follow_up f
+  WHERE f.binding_id = $1 AND ($2::text IS NULL OR f.issue_id = $2::text)
+) card JOIN task t ON t.id = card.task_id AND t.tombstoned_at IS NULL
+WHERE t.state NOT IN ('completed', 'cancelled')
+ORDER BY t.created_at, t.id
+`
+
+type YoutrackUnfinishedTasksParams struct {
+	BindingID string
+	IssueID   *string
+}
+
+type YoutrackUnfinishedTasksRow struct {
+	IssueID  string
+	ID       string
+	Code     *string
+	State    TaskState
+	LinkedAt pgtype.Timestamptz
+}
+
+// The linked tasks of a binding, or of one issue, that are neither completed nor cancelled: a failed task can still be
+// retried or delivered. linked_at is when the issue got the task.
+func (q *Queries) YoutrackUnfinishedTasks(ctx context.Context, arg YoutrackUnfinishedTasksParams) ([]YoutrackUnfinishedTasksRow, error) {
+	rows, err := q.db.Query(ctx, youtrackUnfinishedTasks, arg.BindingID, arg.IssueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []YoutrackUnfinishedTasksRow
+	for rows.Next() {
+		var i YoutrackUnfinishedTasksRow
+		if err := rows.Scan(
+			&i.IssueID,
+			&i.ID,
+			&i.Code,
+			&i.State,
+			&i.LinkedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

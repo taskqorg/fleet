@@ -11,15 +11,16 @@ import (
 )
 
 type taskYoutrackLink struct {
-	binding db.YoutrackBinding
-	issue   youtrackIssue
+	binding  db.YoutrackBinding
+	issue    youtrackIssue
+	followUp bool // the issue may already have a task
 }
 
-func prepareTaskYoutrackOp(q *Request, rc *toolReceipt) error {
+func prepareTaskYoutrackOp(q *Request, rc *toolReceipt, op string) error {
 	var ref string
 	var bindings []db.YoutrackBindingsActiveRow
 	err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
-		if err := authorizeOp(q, "task_create"); err != nil {
+		if err := authorizeOp(q, op); err != nil {
 			return err
 		}
 		// The write dispatcher verifies and returns a prior receipt even during a YouTrack outage.
@@ -27,6 +28,18 @@ func prepareTaskYoutrackOp(q *Request, rc *toolReceipt) error {
 			if _, err := q.db().ReceiptOf(q.ctx(), *rc.key); !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
+		}
+		if op == "task_update" {
+			_, err := typedOp(func(q *Request, r *contract.TaskUpdateRequest) (struct{}, error) {
+				t, err := taskLoad(q, r.TaskId)
+				if err != nil {
+					return struct{}{}, err
+				}
+				ref = deref(r.YoutrackIssue)
+				bindings, err = taskYoutrackBindings(q, deref(t.ProjectID), ref)
+				return struct{}{}, err
+			})(q)
+			return err
 		}
 		_, err := typedOp(func(q *Request, r *contract.TaskCreateRequest) (struct{}, error) {
 			if r.RequestId != nil {
@@ -43,8 +56,11 @@ func prepareTaskYoutrackOp(q *Request, rc *toolReceipt) error {
 					}
 				}
 			}
-			var err error
-			bindings, err = taskYoutrackBindings(q, r, ref)
+			project, err := taskYoutrackProject(q, r)
+			if err != nil {
+				return struct{}{}, err
+			}
+			bindings, err = taskYoutrackBindings(q, project, ref)
 			return struct{}{}, err
 		})(q)
 		return err
@@ -75,13 +91,9 @@ func prepareTaskYoutrackOp(q *Request, rc *toolReceipt) error {
 	return errNotFound
 }
 
-func taskYoutrackBindings(q *Request, r *contract.TaskCreateRequest, ref string) ([]db.YoutrackBindingsActiveRow, error) {
+func taskYoutrackBindings(q *Request, project, ref string) ([]db.YoutrackBindingsActiveRow, error) {
 	if !youtrackEntityID.MatchString(ref) && !youtrackIssueKey.MatchString(ref) {
 		return nil, fail(400, "Expected youtrackIssue as a readable key or immutable ID")
-	}
-	project, err := taskYoutrackProject(q, r)
-	if err != nil {
-		return nil, err
 	}
 	if project == "" {
 		return nil, fail(400, "youtrackIssue requires a Fleet project")
@@ -153,6 +165,9 @@ func (l taskYoutrackLink) existing(q *Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if l.followUp && link.BindingID == b.ID {
+		return "", nil
+	}
 	if link.TaskID == nil {
 		return "", fail(409, "YouTrack issue is already correlated")
 	}
@@ -180,8 +195,40 @@ func (l taskYoutrackLink) adopt(q *Request, project, taskID string) error {
 	if err != nil {
 		return err
 	}
-	if n == 0 {
+	if n == 0 && !l.followUp {
 		return fail(409, "YouTrack issue is already correlated")
 	}
-	return youtrackQueueComment(q, b, l.issue.ID, "link", "link")
+	if n == 0 {
+		if err := q.db().YoutrackFollowUpInsert(q.ctx(), db.YoutrackFollowUpInsertParams{TaskID: taskID, BindingID: b.ID,
+			IssueID: l.issue.ID, ProjectID: b.ProjectID}); err != nil {
+			return err
+		}
+	}
+	link, err := q.db().YoutrackTaskByID(q.ctx(), taskID)
+	if err != nil {
+		return err
+	}
+	return youtrackQueueComment(q, b, link, taskID, "link", "link", "")
+}
+
+// attach links an open task that already exists. The issue may have other tasks.
+func (l taskYoutrackLink) attach(q *Request, t db.Task) error {
+	if !openTask[string(t.State)] {
+		return fail(409, "Task is closed")
+	}
+	l.followUp = true
+	if _, err := l.existing(q); err != nil {
+		return err
+	}
+	link, err := q.db().YoutrackTaskByID(q.ctx(), t.ID)
+	if err == nil && link.BindingID == l.binding.ID && link.IssueID == l.issue.ID {
+		return nil
+	}
+	if err == nil {
+		return fail(409, "The task is already linked to another YouTrack issue")
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return l.adopt(q, deref(t.ProjectID), t.ID)
 }

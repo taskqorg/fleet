@@ -134,12 +134,16 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 		}
 	}
 
+	if isTrue(r.YoutrackFollowUp) && r.YoutrackIssue == nil {
+		return none, fail(400, "youtrackFollowUp needs youtrackIssue")
+	}
 	var id string
 	var err error
 	if r.YoutrackIssue != nil {
 		if q.taskYoutrack == nil {
 			return none, fail(409, "YouTrack issue verification is missing. Retry task creation with the same requestId")
 		}
+		q.taskYoutrack.followUp = isTrue(r.YoutrackFollowUp)
 		id, err = q.taskYoutrack.existing(q)
 		if err != nil {
 			return none, err

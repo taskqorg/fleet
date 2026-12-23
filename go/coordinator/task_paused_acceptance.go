@@ -25,6 +25,7 @@ type pausedAcceptanceRecord struct {
 
 type storedTaskAcceptance struct {
 	contract.TaskAcceptanceEvidence
+	Gap    string                  `json:"gap,omitempty"` // what the acceptance left unproven; a linked YouTrack card then stays open
 	Paused *pausedAcceptanceRecord `json:"pausedAcceptance,omitempty"`
 }
 
