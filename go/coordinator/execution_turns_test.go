@@ -1847,7 +1847,7 @@ func TestSQLRules(t *testing.T) {
 			id, task := newID(), newID()
 			lifecycleSQL(t, e, "INSERT INTO task(id,title,state,state_at,directed_by) VALUES($1,$1,$2::task_state,now()-interval '1 minute',$3)", task, c.task, testOwnerEmail)
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,text,asked_by,asked_at,state,addressed_to,data)
-				VALUES($1,'operator_decision',$2,$3,'invented',now()-interval '1 minute','withdrawn',$4,jsonb_strip_nulls(jsonb_build_object('withdrawal',nullif($5,'')::jsonb)))`, id, task, name, owner, c.withdrawal)
+				VALUES($1,'operator_decision',$2,$3,'invented',now()-interval '1 minute','withdrawn',$4,jsonb_strip_nulls(jsonb_build_object('need','access','withdrawal',nullif($5,'')::jsonb)))`, id, task, name, owner, c.withdrawal)
 			if c.counts {
 				want = append(want, id)
 			}
