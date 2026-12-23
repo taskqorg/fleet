@@ -24,16 +24,16 @@ UPDATE problem SET seen_at = @seen::timestamptz, seen_read_at = @read_at::timest
  WHERE id = @id AND state = 'open' AND phase = 'watching';
 
 -- name: BugsinkClosedProblems :many
--- The newest closed row of each Bugsink cause without an open row, closed as fixed, duplicate or quiet-watch after since: the
+-- The newest closed row of each Bugsink cause without an open row, closed as fixed, nothing-to-do, duplicate or quiet-watch after since: the
 -- reopen check of the bugsink-reopen pass. A duplicate counts only while its canonical problem (the note
 -- "Duplicate of P-<seq>" problemUpdateOp writes) is closed too, so one error never holds two open problems.
 SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, closed_at::timestamptz AS closed_at,
  close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
  FROM (SELECT DISTINCT ON (cause) * FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'closed'
   ORDER BY cause, closed_at DESC) p
- WHERE p.close_reason IN ('fixed','duplicate','quiet-watch') AND (p.closed_at > @since::timestamptz OR p.close_reason = 'quiet-watch')
- AND (p.close_reason IN ('fixed','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
-  AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)$'))::bigint))
+ WHERE p.close_reason IN ('fixed','nothing-to-do','duplicate','quiet-watch') AND (p.closed_at > @since::timestamptz OR p.close_reason = 'quiet-watch')
+ AND (p.close_reason IN ('fixed','nothing-to-do','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
+  AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)'))::bigint))
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.state = 'open') ORDER BY p.seq;
 
 -- name: BugsinkClosedProblemLock :one
@@ -41,8 +41,8 @@ SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, close
 -- canonical problem still closed; no row when anything moved.
 SELECT p.id FROM problem p WHERE p.id = @id AND p.state = 'closed' AND p.closed_at = @closed_at::timestamptz
  AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.id <> p.id AND (o.state = 'open' OR o.closed_at > p.closed_at))
- AND (p.close_reason IN ('fixed','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
-  AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)$'))::bigint))
+ AND (p.close_reason IN ('fixed','nothing-to-do','quiet-watch') OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
+  AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)'))::bigint))
  FOR UPDATE OF p;
 
 -- name: BugsinkWaitingUpsert :exec

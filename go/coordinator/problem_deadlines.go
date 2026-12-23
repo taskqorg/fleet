@@ -307,6 +307,9 @@ func wakeDeadlineBot(q *Request, p db.Problem, botID string) (bool, error) {
 	if err != nil || bot == nil || bot.Paused {
 		return false, err
 	}
+	if failing, err := q.db().BotWakesFailing(q.ctx(), botID); err != nil || failing {
+		return false, err
+	}
 	var admitted bool
 	err = withSavepoint(q, func(q *Request) error {
 		if p.ProjectID != nil && *p.ProjectID != bot.ProjectId {
@@ -479,7 +482,21 @@ func problemWaiting(q *Request, p db.Problem, row contract.ProblemRow) (*contrac
 			out.Reason = "Handed up by " + by + " at " + at + ": " + *p.HeldNeed
 		}
 	} else if p.OwnerBotID != nil {
-		out.Reason = "Its owner bot " + firstString(deref(row.OwnerName), *p.OwnerBotID) + " is paused or deleted."
+		name := firstString(deref(row.OwnerName), *p.OwnerBotID)
+		failing, err := q.db().BotWakesFailing(q.ctx(), *p.OwnerBotID)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case row.OwnerPaused != nil:
+			out.Reason = "Its owner bot " + name + " is paused or deleted."
+		case failing:
+			out.Reason = "Three runs of its owner bot " + name + " in a row failed. Close the Problem " + fmt.Sprintf(dutyCause, *p.OwnerBotID) + " after the repair: that wakes the bot."
+		case jsonPathString(p.Data, "affectedBotId") == *p.OwnerBotID:
+			out.Reason = "It is about its own owner bot " + name + "."
+		default:
+			out.Reason = "No trigger wakes its owner bot " + name + " for Problems."
+		}
 	}
 	recovery, err := problemRecovery(q, p, &contract.ProblemGetRequest{})
 	var refusal *HTTPError

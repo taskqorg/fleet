@@ -116,7 +116,7 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
                         chip={phaseOf(x)}
                         fact={[problemPausedOwnerLabel(x) ?? x.ownerName, x.phase === 'snoozed'
                           ? (x.snoozedUntil ? `Until ${when(x.snoozedUntil)}` : 'Until cleared')
-                          : when(x.phaseAt)].filter(Boolean).join(' · ')}
+                          : when(x.phaseAt), x.waitsFor && `waits for ${x.waitsFor}`].filter(Boolean).join(' · ')}
                         factTip={x.phase === 'snoozed' && x.snoozedUntil ? moment(t(x.snoozedUntil), now()) : `changed ${moment(t(x.phaseAt), now())}`}
                         href={path(x.code)} current={x === open()} onOpen={() => p.onOpen(path(x.code))}
                         action={<Show when={x.phase === 'snoozed' && p.canSnooze}>
@@ -202,6 +202,7 @@ function ProblemDetail(props: { p: ProblemRow; onClose?: () => void; reload: () 
       <DetailHead crumb={`system · problems · ${p().code}`} title={p().count > 1 ? `${problemTitle(p().text)} ×${p().count}` : problemTitle(p().text)} onClose={props.onClose} />
       <KvRow icon="bot" label={p().ownerName ?? 'No bot owns it'} meta={<span class="muted">{p().note}</span>}
         value={<span>{p().state === 'closed' ? `Closed · ${p().closeReason ?? 'cleared'}` : phaseOf(p()).text}</span>} />
+      <Show when={p().waitsFor}>{what => <KvRow icon="clock" label="Waits for" value={<span>{what()}{p().snoozedUntil ? `, until ${moment(t(p().snoozedUntil!), Date.now())}` : ''}</span>} />}</Show>
       <Show when={linksOf(p()).length}>
         <DetailSection title="Links">
           <For each={linksOf(p())}>{l => <KvRow icon="link" label={l.label} value={<a href={l.href} target="_blank" rel="noreferrer">Open</a>} />}</For>

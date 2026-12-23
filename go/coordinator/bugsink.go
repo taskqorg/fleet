@@ -661,7 +661,7 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 			if current.Phase == "watching" && is.dormantOnly() { // the owner started watching during issue_get
 				return nil
 			}
-			return problemsCloseIDs(q, []string{current.ID}, "cleared")
+			return problemsClear(q, []string{current.ID}, "The issue is resolved or gone in Bugsink.")
 		}); err != nil {
 			failed = errors.Join(failed, err)
 		}
