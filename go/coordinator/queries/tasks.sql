@@ -45,21 +45,36 @@ UPDATE task SET state= @state,wait_reason=sqlc.narg(wait_reason),state_before_pa
 -- name: TaskCancelLinkedExecutions :many
 -- The open runs of a task (its own, those of its sessions, delegated children and pipeline steps of its runs), runs
 -- first, locked.
+-- Each way a run is linked is one branch reached through an index, as in TaskHasActiveLinkedExecutions: with the ways
+-- joined by OR this read every run without a task, or every run, under the GLOBAL and DISPATCH locks (FLT-114 A11).
+-- task_id is asked again beside the lock, so a delegated child or pipeline step that another transaction bound to a task
+-- while this one waited for its row stays out.
 WITH roots AS (
- SELECT r.id,r.kind FROM execution r
- WHERE r.task_id= sqlc.narg(task_id) OR (r.task_id IS NULL AND EXISTS (SELECT 1 FROM session s WHERE s.id=r.session_id AND s.task_id= sqlc.narg(task_id)))
+ SELECT r.id,r.kind FROM execution r WHERE r.task_id= sqlc.narg(task_id)
+ UNION ALL
+ SELECT r.id,r.kind FROM session s JOIN execution r ON r.session_id=s.id
+ WHERE s.task_id= sqlc.narg(task_id) AND r.task_id IS NULL
+), linked AS MATERIALIZED (
+ SELECT l.id,bool_or(l.root) AS root FROM (
+  SELECT r.id,true AS root FROM roots r
+  UNION ALL
+  SELECT e.id,false FROM roots r JOIN execution e ON e.parent_execution_id=r.id
+  WHERE e.task_id IS NULL AND e.delegation IS NOT NULL
+  UNION ALL
+  SELECT e.id,false FROM execution e WHERE EXISTS (SELECT 1 FROM roots r WHERE r.kind='pipeline_run')
+   AND e.task_id IS NULL AND e.state IN ('preparing','running','waiting')
+   AND e.data->>'pipelineRunId' IN (SELECT r.id FROM roots r WHERE r.kind='pipeline_run')
+ ) l GROUP BY l.id
 )
-SELECT e.id,e.kind FROM execution e
-WHERE e.state IN ('preparing','running','waiting')
+SELECT e.id,e.kind FROM linked l JOIN execution e ON e.id=l.id
+WHERE (l.root OR e.task_id IS NULL)
+AND e.state IN ('preparing','running','waiting')
 AND NOT (e.data ? 'receiptHistoryOnly')
-AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
- (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
- e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
-))) AND e.kind IN ('pipeline_run','agent_run','host_job')
+AND e.kind IN ('pipeline_run','agent_run','host_job')
  AND NOT (sqlc.narg(idle_before)::timestamptz IS NOT NULL AND e.task_id IS NOT DISTINCT FROM sqlc.narg(task_id)
   AND e.state='preparing' AND e.host_id IS NULL AND e.wait_reason IS NOT DISTINCT FROM 'permission'
   AND e.updated_at<=sqlc.narg(idle_before)::timestamptz)
-ORDER BY (e.kind='pipeline_run') DESC,e.seq FOR UPDATE;
+ORDER BY (e.kind='pipeline_run') DESC,e.seq FOR UPDATE OF e;
 
 -- name: TaskHasActiveLinkedExecutions :one
 -- Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
