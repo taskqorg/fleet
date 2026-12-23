@@ -35,6 +35,20 @@ CROSS JOIN LATERAL fleet_session_resource_lineage(root.id, sqlc.arg(total_only):
 WHERE root.id = ANY(sqlc.arg(row_ids)::text[])
   AND (NOT sqlc.arg(total_only)::boolean OR coalesce(root.actor, '') <> 'program-worker');
 
+-- name: AnalyticsSessionSpawnedTasks :one
+-- The tasks a session spawned, without the rollup's leaves: the function is inlined, so the leaf lists are not built.
+SELECT l.spawned_tasks::jsonb AS spawned_tasks
+FROM session root
+CROSS JOIN LATERAL fleet_session_resource_lineage(root.id, false) l
+WHERE root.id = sqlc.arg(session_id)::text;
+
+-- name: AnalyticsSessionTotalLeaves :one
+-- Every leaf of one session's lineage, each once, whoever its actor is (the head of session_view).
+SELECT l.leaf_ids::text[] AS leaf_ids
+FROM session root
+CROSS JOIN LATERAL fleet_session_resource_lineage(root.id, true) l
+WHERE root.id = sqlc.arg(session_id)::text;
+
 -- name: AnalyticsBoundaryLineage :one
 -- Each boundary execution with its direct tool_run children.
 WITH scoped_leaves AS (

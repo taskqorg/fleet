@@ -357,7 +357,8 @@ func (r trow) row() threadRow {
 
 // threadRows: the rows of executions ids from seq from in direction dir; pattern (a search, ILIKE pattern) keeps only
 // the messages and events whose text matches.
-func threadRows(q *Request, ids []string, dir string, from int64, limit int, pattern *string) ([]trow, error) {
+// session names the session whose agent runs ids all are; "" for a task's thread or a single run.
+func threadRows(q *Request, session string, ids []string, dir string, from int64, limit int, pattern *string) ([]trow, error) {
 	out := []trow{}
 	add := func(seq int64, src string, v []byte) { out = append(out, trow{seq, src, v}) }
 	switch {
@@ -368,13 +369,17 @@ func threadRows(q *Request, ids []string, dir string, from int64, limit int, pat
 		}
 		return out, err
 	case dir == "<":
-		rs, err := q.db().ThreadRowsBefore(q.ctx(), db.ThreadRowsBeforeParams{Ids: ids, FromSeq: from, Lim: int32(limit)})
+		rs, err := walkingIndex(q, func() ([]db.ThreadRowsBeforeRow, error) {
+			return q.db().ThreadRowsBefore(q.ctx(), db.ThreadRowsBeforeParams{SessionID: optStr(session), Ids: ids, FromSeq: from, Lim: int32(limit)})
+		})
 		for _, r := range rs {
 			add(r.Seq, r.Src, r.V)
 		}
 		return out, err
 	}
-	rs, err := q.db().ThreadRowsAfter(q.ctx(), db.ThreadRowsAfterParams{Ids: ids, FromSeq: from, Lim: int32(limit)})
+	rs, err := walkingIndex(q, func() ([]db.ThreadRowsAfterRow, error) {
+		return q.db().ThreadRowsAfter(q.ctx(), db.ThreadRowsAfterParams{SessionID: optStr(session), Ids: ids, FromSeq: from, Lim: int32(limit)})
+	})
 	for _, r := range rs {
 		add(r.Seq, r.Src, r.V)
 	}
@@ -529,7 +534,7 @@ func reverse(xs []threadBlock) []threadBlock {
 }
 
 // side: up to limit blocks strictly before ('<') or after ('>') from, nearest first; more says whether more remain.
-func side(q *Request, m map[string]member, ids []string, dir string, from *bkey, limit int, inclusive bool) ([]threadBlock, bool, error) {
+func side(q *Request, session string, m map[string]member, ids []string, dir string, from *bkey, limit int, inclusive bool) ([]threadBlock, bool, error) {
 	out, seen := []threadBlock{}, map[int64]bool{}
 	cursor := int64(0)
 	if dir == "<" {
@@ -552,7 +557,7 @@ func side(q *Request, m map[string]member, ids []string, dir string, from *bkey,
 		return c > 0
 	}
 	for {
-		batch, err := threadRows(q, ids, dir, cursor, limit+1, nil)
+		batch, err := threadRows(q, session, ids, dir, cursor, limit+1, nil)
 		if err != nil {
 			return nil, false, err
 		}
@@ -598,7 +603,8 @@ func side(q *Request, m map[string]member, ids []string, dir string, from *bkey,
 }
 
 func threadTotal(q *Request, m map[string]member, ids []string) (int64, error) {
-	n, err := q.db().ThreadTotal(q.ctx(), ids)
+	// Without JIT: compiling the count costs more than its index reads.
+	n, err := resourceLineageQuery(q, func() (int64, error) { return q.db().ThreadTotal(q.ctx(), ids) })
 	if err != nil {
 		return 0, err
 	}
@@ -752,7 +758,7 @@ func threadEntries(q *Request, b *contract.ThreadEntriesRequest) (contract.Threa
 		if err != nil {
 			return none, err
 		}
-		if entries, hasBefore, err = side(q, m, ids, "<", &k, limit, false); err != nil {
+		if entries, hasBefore, err = side(q, key.session, m, ids, "<", &k, limit, false); err != nil {
 			return none, err
 		}
 		hasAfter = true
@@ -761,7 +767,7 @@ func threadEntries(q *Request, b *contract.ThreadEntriesRequest) (contract.Threa
 		if err != nil {
 			return none, err
 		}
-		if entries, hasAfter, err = side(q, m, ids, ">", &k, limit, false); err != nil {
+		if entries, hasAfter, err = side(q, key.session, m, ids, ">", &k, limit, false); err != nil {
 			return none, err
 		}
 		hasBefore = true
@@ -775,24 +781,24 @@ func threadEntries(q *Request, b *contract.ThreadEntriesRequest) (contract.Threa
 		var l []threadBlock
 		lmore := false
 		if half > 0 {
-			if l, lmore, err = side(q, m, ids, "<", &k, half, false); err != nil {
+			if l, lmore, err = side(q, key.session, m, ids, "<", &k, half, false); err != nil {
 				return none, err
 			}
 		}
-		r, rmore, err := side(q, m, ids, ">", &k, limit-half, true)
+		r, rmore, err := side(q, key.session, m, ids, ">", &k, limit-half, true)
 		if err != nil {
 			return none, err
 		}
 		entries, hasBefore, hasAfter, withTotal = append(l, r...), lmore, rmore, true
 		if half == 0 && !hasBefore {
-			one, _, err := side(q, m, ids, "<", &k, 1, false)
+			one, _, err := side(q, key.session, m, ids, "<", &k, 1, false)
 			if err != nil {
 				return none, err
 			}
 			hasBefore = len(one) > 0
 		}
 	default:
-		if entries, hasBefore, err = side(q, m, ids, "<", nil, limit, false); err != nil {
+		if entries, hasBefore, err = side(q, key.session, m, ids, "<", nil, limit, false); err != nil {
 			return none, err
 		}
 		withTotal = true
@@ -1063,7 +1069,7 @@ func threadSearch(q *Request, b *contract.ThreadSearchRequest) (contract.ThreadS
 		if key.session != "" {
 			batch, err = threadRowsSearchSession(q, key.session, ids, cursor, limit+1, like)
 		} else {
-			batch, err = threadRows(q, ids, "<", cursor, limit+1, &like)
+			batch, err = threadRows(q, "", ids, "<", cursor, limit+1, &like)
 		}
 		if err != nil {
 			return none, err
@@ -1273,7 +1279,7 @@ func replyTextUpTo(q *Request, executionID string, maxRunes int) ([]string, erro
 	}
 	var after *bkey
 	for {
-		bs, more, err := side(q, m, ids, ">", after, page, false)
+		bs, more, err := side(q, "", m, ids, ">", after, page, false)
 		if err != nil {
 			return nil, err
 		}
@@ -1342,7 +1348,7 @@ func exportPages(q *Request, key threadKey, from, to *point, loc *time.Location,
 			if err != nil {
 				return err
 			}
-			bs, more, err = side(q, m, ids, ">", after, 500, firstPage && from != nil)
+			bs, more, err = side(q, key.session, m, ids, ">", after, 500, firstPage && from != nil)
 			return err
 		}
 		err := q.app.store.Read(q.ctx(), q, func(_ *Request) error { return read() })

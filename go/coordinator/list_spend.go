@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"slices"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func init() {
@@ -54,46 +57,73 @@ func listSpend(q *Request, r *contract.ListSpendRequest) (contract.ListSpendRepl
 				}
 			}
 		}
-		rows, err := q.db().ListSpendCached(q.ctx(), p)
+		return out, cachedCosts(q, p, out.Rows)
+	})
+}
+
+// cachedCosts fills each row id of costs with its leaves' total cost (p: the row and leaf pairs), from the cached
+// valuations, pricing live only the leaves without a current one. It carries no price references.
+func cachedCosts(q *Request, p db.ListSpendCachedParams, costs map[string][]contract.CostFigure) error {
+	rows, err := q.db().ListSpendCached(q.ctx(), p)
+	if err != nil {
+		return err
+	}
+	figures := make(map[string][]resourceLeafRow, len(costs))
+	var scopes, keys, live []string
+	for _, row := range rows {
+		if row.LiveLeaf != "" {
+			scopes, keys, live = append(scopes, "total"), append(keys, row.RowID), append(live, row.LiveLeaf)
+			continue
+		}
+		f := contract.CostFigure{Basis: contract.ResourceBasisUnavailable}
+		if row.Currency != "" {
+			f.Value, f.Currency, f.Basis = &row.Value, &row.Currency, contract.ResourceBasis(row.Basis)
+		}
+		if row.Unpriced != 0 {
+			f.Usages = &row.Unpriced
+		}
+		figures[row.RowID] = append(figures[row.RowID], resourceLeafRow{Costs: []contract.CostFigure{f}})
+	}
+	if len(live) != 0 {
+		summaries, err := summarizeResourceQuery(q, scopes, keys, live)
 		if err != nil {
-			return out, err
+			return err
 		}
-		figures := make(map[string][]resourceLeafRow, len(out.Rows))
-		var scopes, keys, live []string
-		for _, row := range rows {
-			if row.LiveLeaf != "" {
-				scopes, keys, live = append(scopes, "total"), append(keys, row.RowID), append(live, row.LiveLeaf)
-				continue
-			}
-			f := contract.CostFigure{Basis: contract.ResourceBasisUnavailable}
-			if row.Currency != "" {
-				f.Value, f.Currency, f.Basis = &row.Value, &row.Currency, contract.ResourceBasis(row.Basis)
-			}
-			if row.Unpriced != 0 {
-				f.Usages = &row.Unpriced
-			}
-			figures[row.RowID] = append(figures[row.RowID], resourceLeafRow{Costs: []contract.CostFigure{f}})
-		}
-		if len(live) != 0 {
-			summaries, err := summarizeResourceQuery(q, scopes, keys, live)
-			if err != nil {
-				return out, err
-			}
-			for _, id := range keys {
-				key := "total\x00" + id
-				if s, ok := summaries[key]; ok {
-					figures[id] = append(figures[id], resourceLeafRow{Costs: s.Cost})
-					delete(summaries, key)
-				}
+		for _, id := range keys {
+			key := "total\x00" + id
+			if s, ok := summaries[key]; ok {
+				figures[id] = append(figures[id], resourceLeafRow{Costs: s.Cost})
+				delete(summaries, key)
 			}
 		}
-		for id := range out.Rows {
-			cost := mergeCostFigures(figures[id])
-			for i := range cost {
-				cost[i].Prices = nil
-			}
-			out.Rows[id] = cost
+	}
+	for id := range costs {
+		cost := mergeCostFigures(figures[id])
+		for i := range cost {
+			cost[i].Prices = nil
 		}
-		return out, nil
+		costs[id] = cost
+	}
+	return nil
+}
+
+// sessionCost: one session's total cost over its resource lineage (session_view's head). Pricing every leaf of a long
+// conversation live, as the whole rollup does, took most of that read.
+func sessionCost(q *Request, sessionID string) ([]contract.CostFigure, error) {
+	return resourceLineageQuery(q, func() ([]contract.CostFigure, error) {
+		leaves, err := q.db().AnalyticsSessionTotalLeaves(q.ctx(), sessionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return []contract.CostFigure{}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		var p db.ListSpendCachedParams
+		for _, leaf := range leaves {
+			p.RowIds, p.LeafIds = append(p.RowIds, sessionID), append(p.LeafIds, leaf)
+		}
+		costs := map[string][]contract.CostFigure{sessionID: {}}
+		err = cachedCosts(q, p, costs)
+		return costs[sessionID], err
 	})
 }

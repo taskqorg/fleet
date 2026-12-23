@@ -87,11 +87,11 @@ func sessionTasks(q *Request, s agentSession, plan *contract.SessionPlan, bot []
 			}
 		}
 	}
-	roll, err := sessionResourceRollupQuery(q, s.ID)
+	spawned, err := sessionSpawnedTasks(q, s.ID)
 	if err != nil {
 		return out, err
 	}
-	for _, t := range roll.SpawnedTasks {
+	for _, t := range spawned {
 		add(contract.SessionTask{Id: t.TaskId, Code: t.Code, Title: t.Title, State: t.State})
 	}
 	for _, t := range bot {

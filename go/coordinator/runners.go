@@ -259,11 +259,67 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 			WallMs: r.wallMs, CpuMs: r.cpuMs, PeakMemoryBytes: r.peakMemoryBytes, Tokens: r.tokens, Calls: r.calls, FailedCalls: r.failedCalls,
 			ParentExecutionId: r.parentID, Attempt: r.attempt, Cost: r.runCost(prices)})
 	}
-	// Spend today and this month comes from spend_summary by host as rows of kind "all".
-	// Today's counts by kind have no tokens or cost. Runners shows wall and CPU time per run.
 	now := time.Now().UTC()
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	spend, err := runnerSpend(q, day)
+	if err != nil {
+		return contract.ExecutionsRunnersReply{}, err
+	}
+	out.Spend = append(out.Spend, spend...)
+	kinds, err := q.db().RunnerRunsByKind(q.ctx(), day)
+	if err != nil {
+		return contract.ExecutionsRunnersReply{}, err
+	}
+	for _, k := range kinds {
+		out.Spend = append(out.Spend, contract.RunnerSpend{HostId: optStr(k.HostID), Kind: k.Kind, Period: "today", Runs: k.Runs, Cost: []contract.CostFigure{}})
+	}
+	return out, nil
+}
+
+// runnerSpendAge: how long the today and month figures of executions_runners are read again from memory. Summing a
+// month of runs under row security takes seconds (over 110k runs), and the screen asks every 15 s. The run rows and
+// today's counts by kind are read every time.
+const runnerSpendAge = time.Minute
+
+type runnerSpendRead struct {
+	at   time.Time
+	rows []contract.RunnerSpend
+}
+
+// runnerSpend: today's and this month's spend per host of the caller's scope, at most runnerSpendAge old.
+func runnerSpend(q *Request, day time.Time) ([]contract.RunnerSpend, error) {
+	// The key is what row security reads: a change of the caller's projects is another key.
+	key := day.Format(time.DateOnly)
+	if scope := scopeOf(q.person); scope != nil {
+		key += "\x00" + scope.Person + "\x00" + scope.ProjectIDs
+	}
+	s := q.app.store
+	s.runnerSpendMu.Lock()
+	defer s.runnerSpendMu.Unlock()
+	if read, ok := s.runnerSpendReads[key]; ok && time.Since(read.at) < runnerSpendAge {
+		return read.rows, nil
+	}
+	rows, err := runnerSpendOf(q, day)
+	if err != nil {
+		return nil, err
+	}
+	if s.runnerSpendReads == nil {
+		s.runnerSpendReads = map[string]runnerSpendRead{}
+	}
+	for k, read := range s.runnerSpendReads {
+		if time.Since(read.at) >= runnerSpendAge {
+			delete(s.runnerSpendReads, k)
+		}
+	}
+	s.runnerSpendReads[key] = runnerSpendRead{at: time.Now(), rows: rows}
+	return rows, nil
+}
+
+// runnerSpendOf: spend today and this month from spend_summary by host, as rows of kind "all". Today's counts by kind
+// have no tokens or cost. Runners shows wall and CPU time per run.
+func runnerSpendOf(q *Request, day time.Time) ([]contract.RunnerSpend, error) {
+	out := []contract.RunnerSpend{}
+	month := time.Date(day.Year(), day.Month(), 1, 0, 0, 0, 0, time.UTC)
 	end := day.Add(24 * time.Hour)
 	for _, p := range []struct {
 		name     string
@@ -275,7 +331,7 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 		sp, err := spendSummaryRead(q, &contract.SpendSummaryRequest{By: contract.SpendGroupByHost, System: &include,
 			Window: contract.AnalyticsWindow{From: jsonBytes(p.from.Format(time.RFC3339)), To: jsonBytes(p.to.Format(time.RFC3339))}}, false, true)
 		if err != nil {
-			return contract.ExecutionsRunnersReply{}, err
+			return nil, err
 		}
 		for _, r := range sp.Rows {
 			host := r.Key
@@ -283,15 +339,8 @@ func executionsRunners(q *Request, _ *contract.ExecutionsRunnersRequest) (contra
 				host = ""
 			}
 			tokens := float64(r.Tokens)
-			out.Spend = append(out.Spend, contract.RunnerSpend{HostId: optStr(host), Kind: "all", Period: p.name, Runs: r.Runs, Tokens: &tokens, Cost: r.Cost})
+			out = append(out, contract.RunnerSpend{HostId: optStr(host), Kind: "all", Period: p.name, Runs: r.Runs, Tokens: &tokens, Cost: r.Cost})
 		}
-	}
-	kinds, err := q.db().RunnerRunsByKind(q.ctx(), day)
-	if err != nil {
-		return contract.ExecutionsRunnersReply{}, err
-	}
-	for _, k := range kinds {
-		out.Spend = append(out.Spend, contract.RunnerSpend{HostId: optStr(k.HostID), Kind: k.Kind, Period: "today", Runs: k.Runs, Cost: []contract.CostFigure{}})
 	}
 	return out, nil
 }
