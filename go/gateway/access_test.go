@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"fleet/contract"
 )
@@ -67,6 +69,29 @@ func (p *readOnlyProbe) QueryContext(context.Context, string, []driver.NamedValu
 	return p, nil
 }
 
+// wrongColumn answers a query for an unknown column as PostgreSQL does, and the schema read after it with one table.
+type wrongColumn struct {
+	readOnlyProbe
+	asked string
+	rows  int
+}
+
+func (p *wrongColumn) Connect(context.Context) (driver.Conn, error) { return p, nil }
+func (p *wrongColumn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if !strings.Contains(query, "information_schema") {
+		return nil, &pgconn.PgError{Severity: "ERROR", Code: "42703", Message: `column "titel" does not exist`}
+	}
+	p.asked, p.rows = query, 1
+	return p, nil
+}
+func (p *wrongColumn) Next(dest []driver.Value) error {
+	if p.rows == 0 {
+		return io.EOF
+	}
+	dest[0], p.rows = "task(id, title)", p.rows-1
+	return nil
+}
+
 // A write hidden in a WITH passes the text check, so sql_query runs every statement in a read-only
 // transaction that never commits, on a write grant too; sql_execute needs a write grant and the caller's person.
 func readOnlyTransaction(t *testing.T) {
@@ -92,6 +117,21 @@ func readOnlyTransaction(t *testing.T) {
 		if got.status != 200 || !probe.ran || !probe.readOnly || !probe.rolledBack || probe.committed {
 			t.Errorf("%s grant: sql_query answered %d %s with transaction %+v", level, got.status, got.body, *probe)
 		}
+	}
+}
+
+// A query with an unknown column answers with the columns that exist. The names come from the role's own view of the
+// schema, and no text of the query but its words reaches the second read.
+func unknownColumn(t *testing.T) {
+	probe, transport := &wrongColumn{}, contract.GatewayTransportPostgres
+	a := &contract.GatewayAccess{Level: contract.GatewayAccessLevelRead}
+	g := &gateway{config: &config{requestTimeout: time.Second}}
+	g.access.links = map[string]*accessLink{"db": {ident: accessIdent(a), db: sql.OpenDB(probe)}}
+	got := g.serveAccess(nil, t.Context(), &request{connection: "db", tool: "sql_query", p: provider{Transport: &transport}, c: connection{Access: a}},
+		map[string]json.RawMessage{"sql": json.RawMessage(`"SELECT titel FROM Task WHERE id='x'') OR 1=1'"`)}, "application/json")
+	if got.err != "query-refused" || got.sqlState != "42703" || !strings.Contains(string(got.body), "Columns: task(id, title)") ||
+		!strings.Contains(probe.asked, "IN ('select','titel','from','task','where','id','x','or')") || !probe.readOnly {
+		t.Errorf("answered %q %q %s after %s", got.err, got.sqlState, got.body, probe.asked)
 	}
 }
 
