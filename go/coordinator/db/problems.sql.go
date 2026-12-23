@@ -363,13 +363,14 @@ func (q *Queries) OpenDeliveryProblems(ctx context.Context, arg OpenDeliveryProb
 }
 
 const openPlacementDefectCauses = `-- name: OpenPlacementDefectCauses :many
-SELECT cause, project_id FROM problem
+SELECT cause, project_id, severity FROM problem
 WHERE state = 'open' AND source = 'placement-defect' AND starts_with(cause, 'placement-defect:')
 `
 
 type OpenPlacementDefectCausesRow struct {
 	Cause     string
 	ProjectID *string
+	Severity  string
 }
 
 func (q *Queries) OpenPlacementDefectCauses(ctx context.Context) ([]OpenPlacementDefectCausesRow, error) {
@@ -381,7 +382,7 @@ func (q *Queries) OpenPlacementDefectCauses(ctx context.Context) ([]OpenPlacemen
 	var items []OpenPlacementDefectCausesRow
 	for rows.Next() {
 		var i OpenPlacementDefectCausesRow
-		if err := rows.Scan(&i.Cause, &i.ProjectID); err != nil {
+		if err := rows.Scan(&i.Cause, &i.ProjectID, &i.Severity); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

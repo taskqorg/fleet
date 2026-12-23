@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
 	"slices"
 	"strings"
 	"time"
@@ -39,11 +38,17 @@ func (s *accountAuthState) backOff(now int64) {
 	s.AuthRetryAt = now + wait.Milliseconds()
 }
 
+// loginNoVerdict: the last login check failed without saying anything about the login (auth-failed), and nothing has
+// rejected it.
+func (b accountBinding) loginNoVerdict() bool {
+	check, _ := jsonAs[accountLastCheck](b.LastCheck)
+	return check.Reason == "auth-failed" && b.AuthFailedAt == 0
+}
+
 // loginRecheckPending: a login that worked failed one check without a verdict (auth-failed) and the retry is due. A
 // rejected login, a second failure or a retry that does not come is not pending.
 func (b accountBinding) loginRecheckPending(now int64) bool {
-	check, _ := jsonAs[accountLastCheck](b.LastCheck)
-	return check.Reason == "auth-failed" && b.AuthVerifiedAt > 0 && b.AuthFailedAt == 0 && b.AuthProbeErrors == 1 &&
+	return b.loginNoVerdict() && b.AuthVerifiedAt > 0 && b.AuthProbeErrors == 1 &&
 		now < b.AuthRetryAt+2*accountAuthPassInterval.Milliseconds()
 }
 
@@ -230,7 +235,9 @@ func accountAuthPass(app *App, q *Request) error {
 	}
 	hosts := map[string][]accountHost{}
 	for _, a := range accounts {
-		app.clearReadyLogin(q, a.ID, a.bindings(), live, now)
+		if err := app.clearReadyLogin(q, a, accounts, live, now); err != nil {
+			return err
+		}
 		if !contract.HasAccountAuthProbe(a.Harness) {
 			continue
 		}
@@ -254,20 +261,35 @@ func accountAuthPass(app *App, q *Request) error {
 	return nil
 }
 
-// clearReadyLogin closes the not-ready Problem of a subscription whose login passed its check on every host that is not removed. Without it
-// the Problem stays until a run starts on that subscription: never, while the subscription is paused. A refusal within
-// the last window keeps it, so a cause other than the login does not close and reopen it.
-func (a *App) clearReadyLogin(q *Request, id string, bindings []accountBinding, live []string, now int64) {
-	cause := defectProblemCause("subscription:"+id, RefusalSubscriptionNotReady)
-	if a.defectProducer == nil || len(bindings) == 0 || !a.defectProducer.openedAndQuiet(cause, time.UnixMilli(now)) ||
-		slices.ContainsFunc(bindings, func(b accountBinding) bool {
+// clearReadyLogin closes the not-ready Problem of a subscription that is paused, or whose login passed its check on every
+// host that is not removed. Without it the Problem stays until a run starts on that subscription. A refusal within the
+// last window keeps it, so a cause other than the login does not close and reopen it.
+func (a *App) clearReadyLogin(q *Request, account accountRec, accounts []accountRec, live []string, now int64) error {
+	cause := defectProblemCause("subscription:"+account.ID, RefusalSubscriptionNotReady)
+	if a.defectProducer == nil {
+		return nil
+	}
+	opened, quiet := a.defectProducer.openedAndQuiet(cause, time.UnixMilli(now))
+	if !opened {
+		return nil
+	}
+	links, err := activeQuotaLinks(q)
+	if err != nil {
+		return err
+	}
+	why, root := "subscription paused", quotaAccountID(account.ID, links.aliases)
+	if account.Intake != "paused" && !slices.ContainsFunc(accounts, func(x accountRec) bool { return x.ID == root && x.Intake == "paused" }) {
+		why = "login ready on every host"
+		bindings := account.bindings()
+		if !quiet || len(bindings) == 0 || slices.ContainsFunc(bindings, func(b accountBinding) bool {
 			return inList(live, deref(b.HostID)) && (b.AuthFailedAt > 0 || deref(b.Readiness) != "ready")
 		}) {
-		return
+			return nil
+		}
 	}
-	if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, "login ready on every host"); err != nil {
-		log.Printf("placement defect close %s: %v", cause, err)
-		return
+	if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, why); err != nil {
+		return err
 	}
 	afterCommit(q, func() { a.defectProducer.forgetCause(cause) })
+	return nil
 }

@@ -380,6 +380,8 @@ type candidate struct {
 	isHome           bool
 	probeWait        bool // a home whose capability is absent with no failed probe: the execution times this wait
 	loginRecheck     bool // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
+	loginNoVerdict   bool // refused after failed login checks that say nothing about the login: no work for the owner
+	loginPaused      bool // its subscription is paused: nobody needs this login now
 	unprobedModel    bool // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
 	mergeProbe       *forgeMergeProbe
 }
@@ -930,6 +932,14 @@ func causeOf(a dispatchAccountRec, host, message string) (RefusalCode, string) {
 	return RefusalSubscriptionRefused, "subscription:" + a.ID + ":refused"
 }
 
+// subscriptionPaused: the subscription, or the one whose quota it shares, is paused (as resolveAccount reads it).
+func (k *dispatchContext) subscriptionPaused(s *dispatchAccountRec) bool {
+	root := quotaAccountID(s.ID, k.quotaAliases)
+	return deref(s.Intake) == "paused" || slices.ContainsFunc(k.accounts, func(a dispatchAccountRec) bool {
+		return a.ID == root && deref(a.Intake) == "paused"
+	})
+}
+
 // bindingOn: the subscription's binding on host (the zero binding, which refuses nothing, when it has none).
 func bindingOn(s *dispatchAccountRec, host string) accountBinding {
 	for _, b := range s.parsedBindings {
@@ -1107,16 +1117,16 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 			continue
 		}
 		if code, res := ClassifyCauseString(c.Cause); code != "" {
-			if autoSpare && code == RefusalHostReviewHarness {
+			if autoSpare && code == RefusalHostReviewHarness || code == RefusalSubscriptionNotReady && c.loginPaused {
 				continue
 			}
 			// Refusals during a login recheck count towards the window, so a second failure is reported without a new wait.
 			// A run with no other route is reported by subscription-stall meanwhile.
-			if p := a.defectProducer.Observe(now, res, code, c.Skipped, projectID); p != nil && !c.loginRecheck {
+			if p := a.defectProducer.Observe(now, res, code, c.Skipped, projectID, c.loginNoVerdict); p != nil && !c.loginRecheck {
 				if err := problemRaise(q, "placement-defect", *p); err != nil {
 					log.Printf("placement defect raise %s: %v", p.Cause, err)
 				} else {
-					afterCommit(q, func() { a.defectProducer.MarkOpened(p.Cause, p.ProjectID) })
+					afterCommit(q, func() { a.defectProducer.MarkOpened(*p) })
 				}
 			}
 		}
@@ -1388,7 +1398,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			subscriptionRank: subscriptionRank{tier: -1}}
 		skipCandidate(c, RefusalSubscriptionNotReady, "subscription:"+*x.Account+":not-ready", "Subscription "+*x.Account+" is unavailable")
 		if requested != nil {
-			c.Subscription = subOf(requested)
+			c.Subscription, c.loginPaused = subOf(requested), k.subscriptionPaused(requested)
 			skipCandidate(c, RefusalSubscriptionNotReady, "subscription:"+requested.ID+":not-ready", "Selected account has no observed ready binding on this host")
 			if accountHarness(*requested) != harness {
 				skipCandidate(c, RefusalSubscriptionHarness, "subscription:"+requested.ID+":harness", fmt.Sprintf("%s is a %s subscription, not %s", deref(requested.Name), accountHarness(*requested), harness))
@@ -1814,7 +1824,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 						return nil, err
 					}
 					code, causeKey := causeOf(*s, id, he.Msg)
-					c.loginRecheck = code == RefusalSubscriptionNotReady && bindingOn(s, id).loginRecheckPending(nowMs())
+					if code == RefusalSubscriptionNotReady {
+						onHost := bindingOn(s, id)
+						c.loginRecheck, c.loginNoVerdict, c.loginPaused = onHost.loginRecheckPending(nowMs()), onHost.loginNoVerdict(), k.subscriptionPaused(s)
+					}
 					skip(code, he.Msg, causeKey)
 					continue
 				}
