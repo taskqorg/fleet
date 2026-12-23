@@ -3905,7 +3905,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		} else if worktreeGone && !accountChange && !d.NativeStale { // the same host and account, a new worktree
 			strategy, source = "native_reset", "session "+sess.ID+", whose worktree was removed after its last run"
 		} else if overfull && !hostMoved && !accountChange && !d.NativeStale {
-			strategy, source = "native_reset", "session "+sess.ID+", whose last native session began with more than the model reads"
+			strategy, source = "native_reset", fmt.Sprintf(`session %s, whose last native session began with more than the model reads (if you have the operation thread_entries, key {"session": %q} reads its older turns)`, sess.ID, sess.ID)
 		}
 		if rolloverRecovery {
 			strategy, source = pmRolloverStrategy, "session "+sess.ID+", after a launch left no reusable native session"

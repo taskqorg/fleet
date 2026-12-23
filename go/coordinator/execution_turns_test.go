@@ -586,24 +586,34 @@ func TestSQLRules(t *testing.T) {
 			must(err)
 			h, err := handoffGet(q, s.PendingHandoffID)
 			must(err)
-			if n := len([]rune(h.Text)); h.Strategy != "full_thread_summary" || len(h.Turns) < 2 || n > hostMoveRunes || !strings.Contains(h.Text, "end of "+with) || !strings.Contains(h.Text, `thread_entries, read it with key {"session": "`+sid) {
-				t.Errorf("%s of %d turns: %d characters", h.Strategy, len(h.Turns), n)
+			if h.Strategy != "full_thread_summary" || len([]rune(h.Text)) <= hostMoveRunes {
+				t.Errorf("the stored packet: %s, %d characters", h.Strategy, len([]rune(h.Text)))
 			}
+			startNext := func(name string, want ...string) {
+				t.Helper()
+				next, err := executionGetAs[dispatchExecution](q, with)
+				must(err)
+				next.ID, next.FreshContext, next.HandoffID, next.Dispatch.Last = newID(), false, "", ptr("outcome-host")
+				must(exec(q, "INSERT INTO execution(id,kind,state,observation,project_id,session_id,directed_by,started_at,data) SELECT $2,kind,'preparing',observation,project_id,session_id,directed_by,now(),data-'handoffId' FROM execution WHERE id=$1", with, next.ID))
+				start, err := e.app.startCommand(q, &next, "outcome-host", nil)
+				var p contract.StartPayload
+				must(errors.Join(err, lenientDecode(start.Payload, &p)))
+				packet, _, _ := strings.Cut(deref(p.Text), "\n\nCurrent request:\n")
+				for _, w := range append(want, "end of "+with, `key {"session": "`+sid+`"}`) {
+					if p.NativeSessionId != nil || len([]rune(packet)) > hostMoveRunes || !strings.Contains(packet, w) {
+						t.Errorf("%s: no %q, native session %q, packet of %d characters: %.60q", name, w, deref(p.NativeSessionId), len([]rune(packet)), packet)
+					}
+				}
+			}
+			startNext("start on another harness", "Fleet context handoff (full_thread_summary)")
 			// That handoff went out with the failed run, which reported the native session.
 			must(exec(q, "UPDATE execution SET data=data - 'freshReviewContext' || jsonb_build_object('handoffId',$2::text) WHERE id=$1", with, h.ID))
+			s, err = sessionByID(q, sid)
+			must(err)
 			s.PendingHandoffID, s.NativeSessionID = "", "overfull"
 			s.NativeSessions = map[string]agentNative{s.continuationKey(): {NativeSessionID: "overfull", ExecutionID: with}}
 			must(sessionPut(q, &s))
-			next, err := executionGetAs[dispatchExecution](q, with)
-			must(err)
-			next.ID, next.FreshContext, next.HandoffID, next.Dispatch.Last = newID(), false, "", ptr("outcome-host")
-			must(exec(q, "INSERT INTO execution(id,kind,state,observation,project_id,session_id,directed_by,started_at,data) SELECT $2,kind,'preparing',observation,project_id,session_id,directed_by,now(),data-'handoffId' FROM execution WHERE id=$1", with, next.ID))
-			start, err := e.app.startCommand(q, &next, "outcome-host", nil)
-			var p contract.StartPayload
-			must(errors.Join(err, lenientDecode(start.Payload, &p)))
-			if p.NativeSessionId != nil || !strings.Contains(deref(p.Text), "Fleet context handoff (native_reset)") || !strings.Contains(deref(p.Text), "end of "+with) {
-				t.Errorf("start after a refused first turn: native session %q, text %.60q", deref(p.NativeSessionId), deref(p.Text))
-			}
+			startNext("start after a refused first turn", "Fleet context handoff (native_reset)")
 			return errors.New("rolled back")
 		})
 		// A long list is several conversations, the most serious first; what does not fit keeps its wake.
