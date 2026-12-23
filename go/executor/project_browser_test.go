@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +30,7 @@ func TestProjectBrowser(t *testing.T) {
 	t.Run("production", browserKeepsCredentials)
 	t.Run("private production", browserHidesPrivatePages)
 	t.Run("revoked", browserStopsAfterRevocation)
+	t.Run("span outcome", browserSpanOutcome)
 }
 
 func browserFixture(t *testing.T, script, bindings string) (dir string) {
@@ -128,6 +131,45 @@ module.exports={chromium:{}};
 	})
 	if exists(marker) {
 		t.Error("a refused call started the browser")
+	}
+}
+
+// A refusal before dispatch is not an error of the executor: only outcome "error" counts for the error-spike rule. The
+// replies are the adapter's own, passed through the filter that records the span.
+func browserSpanOutcome(t *testing.T) {
+	dir := browserFixture(t, browserSiteFixture, enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
+	cfg, err := browserConfig(M{"projectId": "site"}, browserTestOrigin, "")
+	noErr(t, err)
+	call := func(id int, name string, args M) string {
+		return enc(M{"id": id, "method": "tools/call", "params": M{"name": name, "arguments": args}})
+	}
+	requests := []string{
+		call(1, "screenshot", M{}),
+		call(2, "navigate", M{"url": browserTestOrigin + ".evil.invalid"}),
+		call(3, "navigate", M{"url": browserTestOrigin}),
+		call(4, "click", M{"selector": "a"}), // the fixture page has no click: dispatched, then failed
+	}
+	c := browserCommand(cfg, dir, false)
+	pipe, err := browserPipe(browserTestAccess(browserTestOrigin))
+	noErr(t, err)
+	defer pipe.Close()
+	c.ExtraFiles = []*os.File{pipe}
+	c.Stdin = strings.NewReader(strings.Join(requests, "\n"))
+	replies, err := c.Output()
+	noErr(t, err)
+	root := t.TempDir()
+	noErr(t, os.Mkdir(filepath.Join(root, "spans"), 0o700))
+	noErr(t, filterMCP(strings.NewReader(strings.Join(requests, "\n")), io.Discard, io.Discard, bytes.NewReader(replies), dir,
+		[]any{"screenshot", "navigate", "click"}, "", &browserToolTelemetry{Root: root}))
+	raw, err := os.ReadFile(filepath.Join(root, "spans", "current.jsonl"))
+	noErr(t, err)
+	got := ""
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		span := decM(line)
+		got += fmt.Sprintf("%s %s/%s %s; ", jStr(span, "attrs", "fleet.operation"), jStr(span, "outcome"), jStr(span, "error_class"), jStr(span, "attrs", "fleet.reason"))
+	}
+	if got != "screenshot refused/ page-not-open; navigate refused/ origin-denied; navigate ok/ ; click error/internal ; " {
+		t.Errorf("the spans record %q", got)
 	}
 }
 
