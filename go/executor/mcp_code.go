@@ -738,21 +738,35 @@ func codeArgv(spec codeSpec) ([]string, error) {
 }
 
 // codeProfile is the macOS sandbox for the runtime: no network (Unix sockets included), no file writes except /dev/null,
-// signals only to itself, and no process but Node itself (no fork, no other exec). Mach services stay reachable.
-func codeProfile(node string) string {
-	quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(node)
-	return noNetworkProfile + `(deny file-write*)(allow file-write-data (literal "/dev/null"))(deny signal)(allow signal (target self))` +
-		`(deny process-exec)(allow process-exec (literal "` + quoted + `"))(deny process-fork)` + privateDenyProfile(privateFolders())
+// file contents only from the system's libraries, Node itself and the read roots, signals only to itself, and no process
+// but Node itself (no fork, no other exec). Mach services stay reachable.
+func codeProfile(node string, read []string) string {
+	var b strings.Builder
+	b.WriteString(noNetworkProfile + `(deny file-write*)(allow file-write-data (literal "/dev/null"))(deny signal)(allow signal (target self))` +
+		`(deny process-exec)(allow process-exec (literal "` + sbplQuote(node) + `"))(deny process-fork)` +
+		`(deny file-read-data)(allow file-read-data (literal "/") (literal "` + sbplQuote(node) + `")`)
+	for _, d := range []string{"/System", "/usr/lib", "/usr/share", "/dev", "/usr/local/lib", "/usr/local/opt", "/usr/local/Cellar",
+		"/opt/homebrew/lib", "/opt/homebrew/opt", "/opt/homebrew/Cellar"} { // the last six: the libraries of a Homebrew Node
+		b.WriteString(` (subpath "` + d + `")`)
+	}
+	b.WriteString(`)(deny file-read-data (subpath "/System/Volumes/Data"))`) // the same files as below /
+	for _, r := range read {
+		if r != "" {
+			b.WriteString(`(allow file-read-data (subpath "` + sbplQuote(resolvedPath(r)) + `"))`)
+		}
+	}
+	return b.String() + privateDenyProfile(privateFolders())
 }
 
-// sandboxArgv wraps a command in the OS sandbox: no network, no writes, no signals to other processes. On macOS Unix
+// sandboxArgv wraps a command in the OS sandbox: no network, no writes, no signals to other processes, reads only of the
+// read roots and what Node needs. On macOS Unix
 // sockets are refused too; on Linux a socket file inside a read root stays reachable, as it is for the harness's tools. On Linux the sandbox has its own PID namespace and sees only the system directories, Node's own install and
 // the read roots, read-only, with its own /tmp, /proc and /dev.
 // args[0] is Node's resolved path: on Linux only that file of its install is mounted.
 func sandboxArgv(sandbox string, read []string, args []string) ([]string, error) {
 	switch runtime.GOOS {
 	case "darwin":
-		return append([]string{sandbox, "-p", codeProfile(args[0])}, args...), nil
+		return append([]string{sandbox, "-p", codeProfile(args[0], read)}, args...), nil
 	case "linux":
 		argv := []string{sandbox, "--unshare-net", "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session"}
 		for _, d := range []string{"/usr", "/lib", "/lib64", "/lib32", "/bin", "/sbin", "/etc"} {
