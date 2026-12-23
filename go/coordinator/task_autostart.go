@@ -63,6 +63,11 @@ func autoStartTask(q *Request, id string) error {
 		return err
 	}
 	t := startable[0]
+	if row, err := taskLoad(q, id); err != nil {
+		return err
+	} else if hold, err := taskTakeoverHold(q, row); err != nil || hold != nil {
+		return err
+	}
 	if err := withSavepoint(q, func(q *Request) error {
 		return admitAutostartTask(q, t)
 	}); err != nil {

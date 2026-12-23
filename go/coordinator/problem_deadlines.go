@@ -88,16 +88,17 @@ func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) erro
 	if closed, err := reconcileAcceptedReviewEscalation(q, p); err != nil || closed {
 		return err
 	}
-	bot, rung, err := nextProblemActor(q, p)
+	// What the person who took the work over solves needs no bot turn either.
+	covered, err := takeoverCoversProblem(q, p, refreshed)
 	if err != nil {
 		return err
 	}
-	if bot == "" {
-		covered, err := takeoverCoversProblem(q, p, refreshed)
-		if err != nil {
+	bot, rung := "", "takeover"
+	if !covered {
+		if bot, rung, err = nextProblemActor(q, p); err != nil {
 			return err
 		}
-		if rung = "takeover"; !covered {
+		if bot == "" {
 			rung = "owner"
 			if err := askProblemOwnerDeadline(q, p); err != nil {
 				return err

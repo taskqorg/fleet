@@ -628,7 +628,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	if action == "retry" && !confirmedClosed {
 		if wait, err := taskStallPrerequisite(q, t, time.Now()); err != nil {
 			return err
-		} else if wait.Reason != "" {
+		} else if wait.Reason != "" && !(wait.Takeover && personRequests(q)) {
 			return fail(409, wait.Reason)
 		}
 	}
@@ -910,6 +910,9 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 	}
 	if blocked, err := waitReason(q, *id); err != nil || blocked != "" {
 		return err
+	}
+	if hold, err := taskTakeoverHold(q, t); err != nil || hold != nil {
+		return err // the task wake decides about the lost run when the task is given back
 	}
 
 	duty := func(reason string) error {

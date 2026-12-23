@@ -50,8 +50,9 @@ func handoffReceiptPrincipalMatches(q *Request, receipt db.ExternalHandoffReques
 	return *receipt.Principal == q.person.Email
 }
 
-// beginExternalHandoff records a handoff only. It does not stop work or grant publication. The only question
-// it ends is an owner card of the 30-minute rule that it makes false (withdrawTakenOverDeadlineCards).
+// beginExternalHandoff records a handoff. From then on Fleet starts no agent for the task by itself (taskTakeoverHold);
+// a run that is already going continues. It grants no publication. The only question it ends is an owner card of the
+// 30-minute rule that it makes false (withdrawTakenOverDeadlineCards).
 func beginExternalHandoff(q *Request, r *contract.TaskExternalHandoffRequest) (contract.TaskExternalHandoffReply, error) {
 	var out contract.TaskExternalHandoffReply
 	if !idOK(r.ProjectId) || !idOK(r.TaskId) || !idOK(r.ExecutionId) || strings.TrimSpace(r.RequestId) == "" {
@@ -188,7 +189,7 @@ func beginExternalHandoff(q *Request, r *contract.TaskExternalHandoffRequest) (c
 	return out, err
 }
 
-// endExternalHandoff invalidates a generation without granting any other action.
+// endExternalHandoff gives the task back: Fleet decides its next action again. It grants no other action.
 func endExternalHandoff(q *Request, r *contract.TaskExternalHandoffEndRequest) (contract.TaskExternalHandoffEndReply, error) {
 	var out contract.TaskExternalHandoffEndReply
 	if !idOK(r.ProjectId) || !idOK(r.TaskId) || !idOK(r.ExecutionId) || r.ExpectedGeneration <= 0 || strings.TrimSpace(r.RequestId) == "" {
@@ -247,5 +248,5 @@ func endExternalHandoff(q *Request, r *contract.TaskExternalHandoffEndRequest) (
 		return out, err
 	}
 	out.Generation = row.Generation
-	return out, nil
+	return out, resumeAfterTakeover(q, task)
 }

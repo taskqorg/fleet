@@ -252,6 +252,12 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		*s = fresh
 		turnTaskID = firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)
 	}
+	automaticStart := automaticTaskStart(q, s, turnTaskID, prov)
+	if automaticStart {
+		if err := checkTakeoverStart(q, s, turnTaskID, prov); err != nil {
+			return none, err
+		}
+	}
 	runBudget, err := taskRunBudgetCheck(q, s, turnTaskID, automaticTurn(prov))
 	if err != nil {
 		return none, err
@@ -324,7 +330,7 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), AvoidHost: agentOpt(q.avoidHost), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
 			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
 		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshReviewContext: freshReviewContext,
-		YieldsToOwnerInput: yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID)}
+		YieldsToOwnerInput: yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID), AutomaticStart: automaticStart}
 	if runBudget != nil && runBudget.count+1 >= runBudget.budget {
 		e.ReviewLastSlot = true
 	}
@@ -931,7 +937,8 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	// A person's message can pass automation requests held by Pause.
 	resumingReplan := q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID &&
 		(strings.HasPrefix(requestID, "review-replan:continue:") || strings.HasPrefix(requestID, "review-replan:continue-branch:"))
-	waitingAhead := len(waiting) != 0 && !resumingReplan
+	// A message that a takeover holds does not hold the ones after it: a person can still start a run.
+	waitingAhead := !resumingReplan && slices.ContainsFunc(waiting, func(m agentQueued) bool { return !takeoverHeld(m.Error) })
 	if s.BotID != "" && manualBotTurn(source, wake) {
 		waitingAhead = slices.ContainsFunc(waiting, func(m agentQueued) bool {
 			return m.Error != errBotAutomationsPaused.Error()
@@ -1262,7 +1269,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		}
 		earlier := false
 		for _, x := range queued[:i] {
-			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() {
+			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() && !takeoverHeld(x.Error) {
 				earlier = true
 			}
 		}
@@ -1425,11 +1432,12 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}
 				continue
 			}
-			if errors.Is(err, errBotAutomationsPaused) {
+			held := takeoverHeld(err.Error())
+			if errors.Is(err, errBotAutomationsPaused) || held {
 				queued[i].Error = err.Error()
 			}
 			var wait *botPermissionWait
-			if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errSessionTransitionPermission) || errors.Is(err, errTaskMessagePermission) || errors.As(err, &wait) ||
+			if held || errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errSessionTransitionPermission) || errors.Is(err, errTaskMessagePermission) || errors.As(err, &wait) ||
 				(errors.Is(err, errBotPendingTransition) && !technicalBlockerWake(m.Source, m.RequestID, m.BotWake)) {
 				// Keep work queued while an ordinary turn waits for access or a transition.
 				if m.Error != err.Error() {

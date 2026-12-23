@@ -952,6 +952,9 @@ FROM task_wake;
 -- name: TaskRecoveryReauthorize :exec
 UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,explicit_retry=false WHERE task_id=$1;
 
+-- name: TaskRecoveryExtend :exec
+UPDATE task_recovery SET deadline=greatest(deadline,sqlc.arg(deadline)::timestamptz) WHERE task_id=sqlc.arg(task_id)::text;
+
 -- name: TaskGeneratedRecoveryDecisions :many
 SELECT id,coalesce(data->>'taskRecovery','')::text AS cause FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data ? 'taskRecovery'

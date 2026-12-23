@@ -17,7 +17,8 @@ import (
 // host is never reclaimed or is started twice, a working run is stopped as silent, a task starts before its predecessor
 // has a result, or a rebase is refused to its owner or allowed over a head that is not the task's.
 // The 30-minute rule for a Problem with nobody able to act (ProblemsOwnerDue) asks the owner about a task that somebody
-// has taken over outside Fleet, or never asks again when the takeover ends.
+// has taken over outside Fleet, or never asks again when the takeover ends. Fleet starts an agent for that task by itself,
+// loses or doubles the start it held back, or a forgotten takeover stops the task in silence.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
@@ -495,6 +496,121 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now()-interval '10 minutes' WHERE task_id=$1", expired.task)
 		pass()
 		expect("expired", expired, 1, "escalated", "owner")
+
+		// While the takeover lasts Fleet starts no run by itself: its message stays queued and says why, whatever the age
+		// of the observation. A person can start one. The end sends the message exactly once.
+		held := add("task-recovery", "", "missing_result")
+		write := func(name string, fn func(q *Request) error) {
+			t.Helper()
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + held.session}, fn); err != nil {
+				t.Fatal(name, err)
+			}
+		}
+		send := func(q *Request, id, source string) (agentSubmitted, error) {
+			return agentSubmit(q, &contract.MessageSendRequest{SessionId: &held.session, RequestId: &id, Text: ptr("Invented")}, source)
+		}
+		runs := func(name string, want, waiting int) {
+			t.Helper()
+			var got, queued int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*),(SELECT count(*) FROM queued_message WHERE session_id=$1 AND state='queued')
+				FROM execution WHERE session_id=$1`, held.session).Scan(&got, &queued); err != nil || got != want || queued != waiting {
+				t.Errorf("%s: %d runs and %d queued messages, %v; want %d and %d", name, got, queued, err, want, waiting)
+			}
+		}
+		finish := func() {
+			lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',observation='confirmed',started_at=now(),ended_at=now() WHERE session_id=$1 AND state='preparing'", held.session)
+		}
+		promote := func(q *Request) error { return agentPromoteOnly(q, held.session) }
+		takeOver(held)
+		lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now()-interval '10 minutes' WHERE task_id=$1", held.task)
+		write("automatic start", func(q *Request) error {
+			sent, err := send(q, "invented-wake", "wake")
+			if err == nil && (sent.queued == nil || !takeoverHeld(sent.queued.Error)) {
+				t.Errorf("an automatic start is not held: %+v", sent)
+			}
+			return err
+		})
+		write("held promotion", promote)
+		runs("held", 1, 1)
+		write("task wake", func(q *Request) error {
+			why, due, err := decideTaskAction(q, time.Now(), db.TaskWake{ID: "task:" + held.task, Kind: "task", SourceID: held.task, TaskID: &held.task})
+			if err == nil && (!takeoverHeld(why) || due.IsZero()) {
+				t.Errorf("task wake %q, due %v, want the takeover", why, due)
+			}
+			return err
+		})
+		runs("task wake", 1, 1)
+		write("a person's start", func(q *Request) error {
+			q.person = q.peopleSnapshot().person(testOwnerEmail)
+			sent, err := send(q, "invented-person", "")
+			if err == nil && sent.execution == nil {
+				t.Errorf("a person's start is held: %+v", sent.queued)
+			}
+			return err
+		})
+		runs("a person's start", 2, 1)
+		finish()
+		write("after the person's run", promote)
+		runs("after the person's run", 2, 1)
+
+		// Nobody confirms the takeover for two days: the owner is asked, and still no run starts.
+		lifecycleSQL(t, e, "DELETE FROM problem WHERE id=$1", held.problem)
+		lifecycleSQL(t, e, "UPDATE external_handoff_request SET created_at=now()-interval '49 hours' WHERE task_id=$1", held.task)
+		for range 2 {
+			if err := auditForgottenTakeovers(e.ctx, e.app, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id FROM problem WHERE cause=$1", taskRecoveryCause(held.task, takeoverForgotten)).Scan(&held.problem); err != nil {
+			t.Fatal("forgotten takeover", err)
+		}
+		limitPassed(held)
+		pass()
+		expect("forgotten takeover", held, 1, "escalated", "owner")
+		runs("forgotten takeover", 2, 1)
+
+		write("end", func(q *Request) error {
+			q.person = q.peopleSnapshot().person(testOwnerEmail)
+			_, err := endExternalHandoff(q, &contract.TaskExternalHandoffEndRequest{ProjectId: project, TaskId: held.task,
+				ExecutionId: held.run, ExpectedGeneration: 1, RequestId: "invented-end"})
+			return err
+		})
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE id=$1", held.problem).Scan(&state); err != nil || state != "closed" {
+			t.Errorf("Problem of the ended takeover is %q, %v, want closed", state, err)
+		}
+		write("task wake after the end", func(q *Request) error {
+			_, _, err := decideTaskAction(q, time.Now(), db.TaskWake{ID: "task:" + held.task, Kind: "task", SourceID: held.task, TaskID: &held.task})
+			return err
+		})
+		runs("task wake after the end", 2, 1)
+		write("after the end", promote)
+		runs("after the end", 3, 0)
+		write("once", promote)
+		// A start that no host has yet waits as well when the next takeover begins; a merge gives the task back.
+		lifecycleSQL(t, e, "UPDATE external_handoff SET active=true,observed_at=now()-interval '1 minute' WHERE task_id=$1", held.task)
+		placement := func(name string, want bool) {
+			t.Helper()
+			write(name, func(q *Request) error {
+				var id string
+				if err := q.tx.QueryRow(q.ctx(), "SELECT id FROM execution WHERE session_id=$1 AND state='preparing'", held.session).Scan(&id); err != nil {
+					return err
+				}
+				run, err := executionGetAs[dispatchExecution](q, id)
+				if err != nil {
+					return err
+				}
+				waits, err := dispatchTakenOver(q, &run)
+				if err == nil && waits != want {
+					t.Errorf("%s: the start waits %v, want %v", name, waits, want)
+				}
+				return err
+			})
+		}
+		placement("unplaced start", true)
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','publishing:' || $1::text,'status',$2,
+			jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'state','MERGED'))`, repo, project, branch, head)
+		placement("merged", false)
+		runs("at the end", 3, 0)
 	})
 
 	t.Run("offered file", func(t *testing.T) {

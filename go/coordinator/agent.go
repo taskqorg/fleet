@@ -394,6 +394,7 @@ type agentExecution struct {
 	ReviewReplan         bool            `json:"reviewReplan,omitempty"`
 	FreshReviewContext   bool            `json:"freshReviewContext,omitempty"`
 	YieldsToOwnerInput   bool            `json:"yieldsToOwnerInput,omitempty"` // yieldsToOwnerInput, fixed at admission
+	AutomaticStart       bool            `json:"automaticStart,omitempty"`     // automaticTaskStart, fixed at admission
 	ResumeReplacedBy     string          `json:"resumeReplacedBy,omitempty"`
 	// ReadinessOfSessionID: a readiness host job's caller session, which may read its result (execution_status).
 	ReadinessExecutionID  string                 `json:"readinessExecutionId,omitempty"`

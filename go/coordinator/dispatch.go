@@ -1056,6 +1056,7 @@ type dispatchExecution struct {
 	ReviewReplan          bool                 `json:"reviewReplan,omitempty"`
 	FreshReviewContext    bool                 `json:"freshReviewContext,omitempty"`
 	YieldsToOwnerInput    bool                 `json:"yieldsToOwnerInput,omitempty"`
+	AutomaticStart        bool                 `json:"automaticStart,omitempty"`
 	NativeResumeOf        string               `json:"nativeResumeOf,omitempty"`
 	BotContext            *botExecutionContext `json:"botContext,omitempty"`
 	rest                  recordRest
@@ -2428,6 +2429,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		if blocked, err := q.db().TaskStartPauseBlocked(q.ctx(), id); err != nil || blocked {
+			return err
+		}
+		if held, err := dispatchTakenOver(q, &e); err != nil || held {
 			return err
 		}
 		if allowed, _, err := taskAutomaticStartAllowed(q, id); err != nil || !allowed {

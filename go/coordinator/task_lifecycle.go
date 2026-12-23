@@ -53,7 +53,9 @@ func init() {
 			}, [8]func(context.Context) error{
 				func(ctx context.Context) error { return auditTaskBlockers(ctx, a) },
 				func(ctx context.Context) error { return auditAutomaticDeadlines(ctx, a) },
-				func(ctx context.Context) error { return auditTaskLiveness(ctx, a, time.Now()) },
+				func(ctx context.Context) error {
+					return errors.Join(auditTaskLiveness(ctx, a, time.Now()), auditForgottenTakeovers(ctx, a, time.Now()))
+				},
 				func(ctx context.Context) error { return auditWorkStalls(ctx, a, time.Now()) },
 				func(ctx context.Context) error { return auditTaskLifecycle(ctx, a) },
 				func(ctx context.Context) error { return auditClosedConversations(ctx, a) },
@@ -939,6 +941,16 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if t.HeldBy != nil {
 		return "task held", deadlineWake, nil
+	}
+	if hold, err := taskTakeoverHold(q, t); err != nil {
+		return "", time.Time{}, err
+	} else if hold != nil {
+		active, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &t.ID})
+		if err == nil && !active {
+			_, err = settleTask(q, t.ID, "")
+		}
+		// The end of a run, the end of the takeover and an observed merge wake the task sooner.
+		return hold.Reason, now.Add(problemOwnerLimit), err
 	}
 	if deref(t.WaitReason) == awaitingReviewReplan {
 		return reviewReplanStep(q, t, now)
@@ -2439,6 +2451,8 @@ func takenOverTaskProblem(q *Request, t db.Task, eid, sid, reason, kind string, 
 		}
 	case "result":
 		next = " Check the retained report and required artifacts. Use problem_get to check whether duty can offer the result or retry within the remaining recovery budget."
+	case takeoverForgotten:
+		next = " If the work goes on, confirm it with task_external_handoff_refresh. Otherwise end the takeover or cancel the task. A person can also start a run while the takeover lasts."
 	case "reply":
 		next = " Inspect the retained answer and its message receipt. Confirm any external effects before authorizing corrective work."
 	case "abandoned", "wake_failed":

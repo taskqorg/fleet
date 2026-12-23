@@ -416,6 +416,15 @@ An active asker can acknowledge the answer by reading it. Otherwise admit at mos
 
 Resume or release ends a pause or a hold. `task_release` by a person gives a task that is finishing outside Fleet back to Fleet: Fleet then decides its next action from the current evidence, sends the queued messages and may request the merge again. A run cannot give the task back. A cancel that was still waiting for an offline publishing host can switch off a merge requested after that; delivery recovery then asks for the merge again.
 
+**Taken over outside Fleet.** While a task is taken over (`task_external_handoff`), Fleet starts no agent for it by itself until it is given back. This is not a stopped task: the merge rules, the independent reviews, the run budget of 15 and the cards that only the owner can solve stay as they are.
+
+- **Held:** continuations of the task wake (recovery, review follow-up, replan), delivery and host-loss recovery, answers to an agent's question, triggers, child results, messages from bots and from runs of other tasks, a first start from the queue, and a pipeline that no person starts. A message stays queued with the takeover as its reason, and later timed wakes of the same trigger join the one that waits. An automatic start that no host has yet waits too. None of this counts as a failure or spends a run.
+- **Not held:** a run that is already going, with its own starts and its pipeline steps; an independent reviewer; and a run that a person starts with a message, a retry or a decision that says to continue. A held answer goes first when a person's message waits behind it.
+- **Given back** means: `task_external_handoff_end`, the pull request is seen merged or closed, or the task is closed. A run a person starts, a new head, an old or failed observation, or a changed right of the operator does not give the task back.
+- After the end the recovery window starts again, the spent recovery turns stay spent, and the queue and the task wake decide the next run once.
+- The task's next action shows who took it over, the pull request and how to give it back.
+- An operator confirms a takeover by recording or refreshing it. After 48 hours without that, Fleet raises one Problem (`takeover_forgotten`). It follows the [30-minute rule](../designs/fleet-system-management.md) to the duty bot or the owner's card, and is raised again 48 hours after it was closed. The hold itself stays.
+
 Pause defers admission until resume. Closed tasks fence admission. An unavailable session or revoked authority requires a recovery decision for linked open work.
 
 A blocker created with explicit inverse dependency intent atomically links to the named open task in the same project under the caller’s current project grant and with a cycle check.

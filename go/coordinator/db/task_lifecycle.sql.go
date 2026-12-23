@@ -2937,6 +2937,20 @@ func (q *Queries) TaskRecoveryDecision(ctx context.Context, arg TaskRecoveryDeci
 	return id, err
 }
 
+const taskRecoveryExtend = `-- name: TaskRecoveryExtend :exec
+UPDATE task_recovery SET deadline=greatest(deadline,$1::timestamptz) WHERE task_id=$2::text
+`
+
+type TaskRecoveryExtendParams struct {
+	Deadline pgtype.Timestamptz
+	TaskID   string
+}
+
+func (q *Queries) TaskRecoveryExtend(ctx context.Context, arg TaskRecoveryExtendParams) error {
+	_, err := q.db.Exec(ctx, taskRecoveryExtend, arg.Deadline, arg.TaskID)
+	return err
+}
+
 const taskRecoveryGet = `-- name: TaskRecoveryGet :one
 SELECT task_id, project_id, deadline, generation, turns, execution_id, progress, explicit_retry FROM task_recovery WHERE task_id=$1
 `
