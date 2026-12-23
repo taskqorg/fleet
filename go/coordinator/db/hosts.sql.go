@@ -26,6 +26,39 @@ func (q *Queries) AddressQuestion(ctx context.Context, arg AddressQuestionParams
 	return err
 }
 
+const addressQuestionToBot = `-- name: AddressQuestionToBot :exec
+UPDATE question q SET addressed_to = 'bot:' || b.id
+FROM (SELECT b.id, b.bot_order FROM (
+  SELECT c.id, 0 AS bot_order, bt.created_at FROM bot_task bt JOIN bot c ON c.id = bt.bot_id
+   WHERE bt.task_id = $2::text AND bt.link_kind IN ('created', 'managed') AND bt.tombstoned_at IS NULL
+  UNION ALL SELECT $3::text, 1, now()) b
+ JOIN bot c ON c.id = b.id AND NOT c.paused AND c.tombstoned_at IS NULL
+ JOIN bot_revision r ON r.bot_id = c.id AND r.revision = c.revision AND (r.profile_id <> $4::text OR r.duty ? 'problems')
+ WHERE NOT EXISTS (SELECT 1 FROM question own JOIN execution e ON own.asked_by = 'execution:' || e.id WHERE own.id = $1::text AND e.bot_id = c.id)
+ ORDER BY b.bot_order, b.created_at LIMIT 1) b
+WHERE q.id = $1::text AND q.holds_work AND q.kind IN ('operator_decision', 'agent_question') AND q.class NOT IN ('owner_action', 'owner_decision')
+`
+
+type AddressQuestionToBotParams struct {
+	ID          string
+	TaskID      string
+	ParentBotID string
+	PmProfile   string
+}
+
+// A question that holds work and is not the owner's goes to the bot that created or manages its task (or started the
+// conversation that asks), when that bot is running, is not a PM bot and does not ask itself. A PM bot has the project's PM
+// profile and no Problems duty. Without such a bot the coordinator answers (classify_question, question_waiting_since).
+func (q *Queries) AddressQuestionToBot(ctx context.Context, arg AddressQuestionToBotParams) error {
+	_, err := q.db.Exec(ctx, addressQuestionToBot,
+		arg.ID,
+		arg.TaskID,
+		arg.ParentBotID,
+		arg.PmProfile,
+	)
+	return err
+}
+
 const clearObservationPollError = `-- name: ClearObservationPollError :exec
 UPDATE host_observation SET payload=payload-'pollError', updated_at=now() WHERE id=$1 AND payload ? 'pollError'
 `

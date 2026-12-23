@@ -219,7 +219,7 @@ func serviceGrantAskFrom(q *Request, r *contract.ServiceGrantAskRequest, restore
 	}
 	ask := questionAsk{Kind: "operator_decision", ProjectID: r.ProjectId,
 		Text:    approvalText(scope, approverNames(approvers(q, r.ProjectId, serviceGrantApproval))),
-		AskedBy: ptr(actor(q, "operator")), RequestID: &scope.RequestID, DirectToOwner: true,
+		AskedBy: ptr(actor(q, "operator")), RequestID: &scope.RequestID,
 		Options: options, Data: jsonBytes(struct {
 			Approval     approvalScope `json:"approval"`
 			RestoredFrom string        `json:"restoredFrom,omitempty"`

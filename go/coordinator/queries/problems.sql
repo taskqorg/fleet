@@ -806,21 +806,6 @@ FROM sampled
 GROUP BY project, source, reason
 ORDER BY victims DESC, project COLLATE "C", source COLLATE "C", reason COLLATE "C";
 
--- name: PublishingProblemsForTechnicalAsk :many
-SELECT * FROM problem
-WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
- AND state = 'open' AND tombstoned_at IS NULL
- AND data#>>'{delivery,taskId}' = sqlc.arg(task_id)::text
- AND data#>>'{delivery,sessionId}' = sqlc.arg(session_id)::text
- AND data#>>'{delivery,executionId}' = sqlc.arg(execution_id)::text
- AND data#>>'{delivery,headSha}' ~ '^[a-f0-9]{40}$'
-ORDER BY id LIMIT 2 FOR UPDATE;
-
--- name: PublishingProblemByTechnicalRequest :one
-SELECT * FROM problem
-WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
- AND tombstoned_at IS NULL AND data->'technicalBlockers' ? sqlc.arg(request_id)::text;
-
 -- name: ProblemNotifiedInCycle :one
 -- True when this open/reopen cycle of the Problem already delivered (or had answered) a non-suppressed
 -- notification at the current severity (or higher); a rise to critical is allowed one fresh notification

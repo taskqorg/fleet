@@ -141,7 +141,6 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 	}
 	ask.Options = jsonBytes(append(slices.Clone(choice.Options), designRework))
 	ask.Data = jsonBytes(productChoiceData{Choice: choice, SamePicturesAs: samePicturesAs})
-	ask.DirectToOwner = true
 	return person.Email, nil
 }
 

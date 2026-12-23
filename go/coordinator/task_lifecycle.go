@@ -2925,7 +2925,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 			}
 		}
 		holder := firstString(deref(question.AddressedTo), director)
-		if deref(question.Class) == "coordinator" {
+		if class := deref(question.Class); class != "owner_action" && class != "owner_decision" && !strings.HasPrefix(deref(question.AddressedTo), "bot:") {
 			holder = "coordinator"
 		}
 		switch question.Kind {

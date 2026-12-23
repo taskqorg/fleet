@@ -537,9 +537,6 @@ func TestSQLRules(t *testing.T) {
 		// would be lost, or for access.
 		lifecycleSQL(t, e, "DELETE FROM question WHERE id='to-bot'")
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			if err := recordWriterDecision(q, old.run, old.task, project, ptr("Decision needed: whose scope?")); err != nil {
-				return err
-			}
 			// The last stage of a stall without a recovery action: no bot of another duty, no card, one holder.
 			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=now()-interval '2 hours',stall_stage='owner',data=data||'{"stallKind":"idle"}' WHERE id=$1`, old.problem); err != nil {
 				return err
@@ -558,19 +555,73 @@ func TestSQLRules(t *testing.T) {
 			if p, err = q.db().ProblemGet(q.ctx(), old.problem); err != nil || asked != "" || p.QuestionID != nil || p.HeldAt == nil {
 				t.Errorf("a stall without a recovery action: question %q, held %v, %v", asked, p.HeldAt, err)
 			}
-			var covered bool // a stall that waits for the end of a takeover waits for nobody else
-			if err := q.tx.QueryRow(q.ctx(), `UPDATE problem SET held_by=NULL,held_at=NULL,held_need=NULL,data=data||'{"recoveryWait":{"takeover":true}}' WHERE id=$1
-				RETURNING problem_waiting_since(problem) IS NULL`, old.problem).Scan(&covered); err != nil || !covered {
-				t.Errorf("a stall of a taken-over task is on the list: %v", err)
+			// A takeover takes a stall off the list also after Fleet handed it up, but not one that somebody handed up for a need.
+			for _, c := range []struct {
+				active bool
+				by     string
+				listed bool
+			}{{true, "fleet", false}, {true, "invented", true}, {false, "fleet", true}} {
+				var listed bool
+				if _, err := q.tx.Exec(q.ctx(), `INSERT INTO external_handoff(task_id,project_id,execution_id,provider,host,repository,pull_number,branch,head_sha,observed_at,generation,active)
+					VALUES ($1,$2,$3,'github','github.com',$4,7,$5,$6,now(),1,$7) ON CONFLICT (task_id) DO UPDATE SET active=$7`, old.task, project, old.run, repo, branch, head, c.active); err != nil {
+					return err
+				}
+				if err := q.tx.QueryRow(q.ctx(), "UPDATE problem SET held_by=$2 WHERE id=$1 RETURNING problem_waiting_since(problem) IS NOT NULL", old.problem, c.by).Scan(&listed); err != nil || listed != c.listed {
+					t.Errorf("a held stall, takeover %v, handed up by %s: listed %v, %v", c.active, c.by, listed, err)
+				}
 			}
-			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=NULL,stall_stage=NULL,held_by=NULL,held_at=NULL,held_need=NULL,data=data-'stallKind'-'recoveryWait' WHERE id=$1`, old.problem); err != nil {
+			if _, err := q.tx.Exec(q.ctx(), "DELETE FROM external_handoff WHERE task_id=$1", old.task); err != nil {
+				return err
+			}
+			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=NULL,stall_stage=NULL,held_by=NULL,held_at=NULL,held_need=NULL,data=data-'stallKind' WHERE id=$1`, old.problem); err != nil {
+				return err
+			}
+			// A task whose own Problem is on the list waits for that Problem: it is not idle, and an idle stall that repeats it ends.
+			later := time.Now().Add(2 * taskIdleInterval())
+			for phase, idle := range map[string]int{"snoozed": 1, p.Phase: 0} {
+				if _, err := q.tx.Exec(q.ctx(), "UPDATE problem SET phase=$2 WHERE id=$1", old.problem, phase); err != nil {
+					return err
+				}
+				if ids, err := q.db().TaskLivenessDue(q.ctx(), db.TaskLivenessDueParams{IdleBefore: tsOf(&later), TaskID: &old.task}); err != nil || len(ids) != idle {
+					t.Errorf("own Problem %s: %d idle tasks, %v, want %d", phase, len(ids), err, idle)
+				}
+			}
+			if _, err := q.tx.Exec(q.ctx(), "UPDATE problem SET phase=$2 WHERE id=$1", old.problem, p.Phase); err != nil {
+				return err
+			}
+			task, err := taskLoad(q, old.task)
+			if err != nil {
+				return err
+			}
+			latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &old.task})
+			if err != nil {
+				return err
+			}
+			if err := recordWorkStall(q, now, idleStallSince(task, latest, taskIdleInterval()), project, "Invented", workStallEvidence{TaskID: old.task, ExecutionID: latest.ID, Kind: "idle", Reason: "Invented"}); err != nil {
+				return err
+			}
+			stalls, err := q.db().OpenWorkStalls(q.ctx())
+			if err != nil {
+				return err
+			}
+			for _, stall := range stalls {
+				if stall.TaskID == old.task {
+					if err := advanceWorkStall(q, later, stall, false, false); err != nil {
+						return err
+					}
+					if left, err := q.db().ProblemGet(q.ctx(), stall.ID); err != nil || left.State != "closed" {
+						t.Errorf("an idle stall beside the task's own Problem: %s, %v", left.State, err)
+					}
+				}
+			}
+			if err := recordWriterDecision(q, old.run, old.task, project, ptr("Decision needed: whose scope?")); err != nil {
 				return err
 			}
 			for id, data := range map[string]any{
 				"ask-review": questionData{ReviewConvergence: &reviewConvergenceData{}}, "ask-stall": workStallDecision{StallEscalation: true, Escalation: "work-stall"},
 				"ask-lost": questionData{ReviewConvergence: &reviewConvergenceData{}, Need: "lost_result"}, "ask-access": workStallDecision{StallEscalation: true, Escalation: "work-stall", Need: "access"},
 			} {
-				if _, err := askQuestionAs(q, questionAsk{ID: id, Kind: "operator_decision", ProjectID: project, Text: "Invented", AskedBy: ptr("fleet"), Data: jsonBytes(data), DirectToOwner: true}); err != nil {
+				if _, err := askQuestionAs(q, questionAsk{ID: id, Kind: "operator_decision", ProjectID: project, Text: "Invented", AskedBy: ptr("fleet"), Data: jsonBytes(data)}); err != nil {
 					return err
 				}
 			}
@@ -586,6 +637,48 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("who answers: %q, %v", answered, err)
 		}
 		lifecycleSQL(t, e, "DELETE FROM question WHERE id LIKE 'ask-%' OR request_id=$1", "writer-decision:"+old.run)
+		// Whatever a worker asks is recorded and has one addressee: the owner for access, the managing bot when it runs and is no
+		// PM bot, else the coordinator at once. HAL0-like bots have the PM profile and Problems duty.
+		lifecycleSQL(t, e, "INSERT INTO bot_task(bot_id,task_id,project_id,link_kind) VALUES ('paused-bot',$1,$2,'managed')", old.task, project)
+		worker := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail), agent: "execution:" + old.run}
+		for _, c := range []struct{ name, bot, blocker, want string }{
+			{"plain", "paused=true", "", "coordinator"}, {"plain, PM bot", "paused=false", "", "coordinator"},
+			{"technical, no PM bot runs", "paused=true", "technical", "coordinator"}, {"technical, PM bot", "paused=false", "technical", "coordinator"},
+			{"product", "paused=false", "product", "coordinator"}, {"access", "paused=false", "access", "owner"}, {"agent_question", "paused=false", "", "coordinator"},
+			{"technical, managing bot", "paused=false,duty", "technical", "bot:paused-bot"}, {"access, managing bot", "paused=false,duty", "access", "owner"},
+			{"technical, managing bot paused", "paused=true,duty", "technical", "coordinator"},
+		} {
+			paused, duty := strings.HasPrefix(c.bot, "paused=true"), "{}"
+			if strings.HasSuffix(c.bot, "duty") {
+				duty = `{"problems":{"projects":["` + project + `"]}}`
+			}
+			lifecycleSQL(t, e, "UPDATE bot SET paused=$1 WHERE id='paused-bot'", paused)
+			lifecycleSQL(t, e, "UPDATE bot_revision SET duty=$1::jsonb WHERE bot_id='paused-bot'", duty)
+			var err error
+			if c.name == "agent_question" {
+				err = e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return agentQuestionPut(q, &agentQuestion{ID: "asked", Question: "Invented?", TaskID: &old.task, ProjectID: ptr(project), ExecutionID: old.run, SessionID: old.session, State: "open", CreatedAt: nowMs()})
+				})
+			} else {
+				ask := doc{"projectId": project, "requestId": c.name, "text": "Invented?"}
+				if c.blocker != "" {
+					ask["blocker"] = c.blocker
+				}
+				_, err = e.app.runOp(worker, "question_ask", jsonBytes(ask), nil)
+			}
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+				continue
+			}
+			var got string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(CASE WHEN class LIKE 'owner_%' AND coalesce(addressed_to,'') NOT LIKE 'bot:%' THEN 'owner' WHEN class='coordinator' AND question_waiting_since(question)=asked_at AND addressed_to IS NULL THEN 'coordinator'
+				ELSE coalesce(addressed_to,'nobody') END,' ') FROM question WHERE state='open' AND task_id=$1`, old.task).Scan(&got); err != nil || got != c.want {
+				t.Errorf("%s: %q answers, %v, want %q", c.name, got, err, c.want)
+			}
+			lifecycleSQL(t, e, "DELETE FROM question WHERE state='open' AND task_id=$1", old.task)
+		}
+		lifecycleSQL(t, e, "DELETE FROM bot_task WHERE bot_id='paused-bot'")
+		lifecycleSQL(t, e, "UPDATE bot_revision SET duty='{}' WHERE bot_id='paused-bot'")
 		// A question that a conversation with a Telegram room asks about the same Problem is announced there as well.
 		lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,thread_id,kind,title,chat_title) VALUES ('taken-room',78,0,'group','Invented','Invented')`)
 		lifecycleSQL(t, e, `INSERT INTO telegram_work(id,room_id,session_id,title,created_by) VALUES ('taken-work','taken-room',$1,'Invented',$2)`, old.session, testOwnerEmail)
@@ -595,7 +688,7 @@ func TestSQLRules(t *testing.T) {
 				return err
 			}
 			asked, err := createProblemDecision(q, p, questionAsk{Kind: "operator_decision", Text: "Invented?", AskedBy: ptr("invented"),
-				ProjectID: project, SessionID: &old.session, Data: jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "only-you"}), DirectToOwner: true}, testOwnerEmail)
+				ProjectID: project, SessionID: &old.session, Data: jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "only-you"})}, testOwnerEmail)
 			if err != nil {
 				return err
 			}
@@ -663,7 +756,7 @@ func TestSQLRules(t *testing.T) {
 			t.Helper()
 			write(name, func(q *Request, p db.Problem) error {
 				reply, err := createProblemDecision(q, p, questionAsk{Kind: "operator_decision", Text: "Which way?", AskedBy: ptr("invented"), ProjectID: project,
-					Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you"}), DirectToOwner: true}, testOwnerEmail)
+					Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you"})}, testOwnerEmail)
 				asked = reply.QuestionId
 				return err
 			})

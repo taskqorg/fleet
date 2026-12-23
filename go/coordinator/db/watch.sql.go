@@ -223,7 +223,7 @@ func (q *Queries) LegacyTaskWakeDelivered(ctx context.Context, arg LegacyTaskWak
 const openQuestionTask = `-- name: OpenQuestionTask :one
 SELECT coalesce(task_id, '')::text AS task_id FROM question
 WHERE id=$1 AND state='open'
- AND (NOT $2::boolean OR NOT (data ? 'blocker'))
+ AND (NOT $2::boolean OR NOT (data ? 'blocker') OR addressed_to LIKE 'bot:%')
 `
 
 type OpenQuestionTaskParams struct {

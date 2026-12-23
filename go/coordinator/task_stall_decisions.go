@@ -225,7 +225,7 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	}
 	reply, err := createProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", ProjectID: deref(p.ProjectID), Text: text,
-		Options: jsonBytes(options), Data: jsonBytes(d), AskedBy: ptr("fleet"), DirectToOwner: true,
+		Options: jsonBytes(options), Data: jsonBytes(d), AskedBy: ptr("fleet"),
 	}, owner)
 	if err != nil {
 		return "", err

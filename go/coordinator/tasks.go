@@ -907,9 +907,9 @@ type questionAsk struct {
 	ProjectID, TaskID                          string
 	ExecutionID, SessionID, AskedBy, RequestID *string
 	AddressedTo                                *string
+	ParentBotID                                string // the bot whose conversation started the asking one
 	Options, Data                              []byte
 	AskedAt                                    *time.Time
-	DirectToOwner                              bool
 	TaskLaunch                                 bool
 }
 
@@ -986,45 +986,7 @@ func questionOptions(options []string) ([]byte, error) {
 	return jsonBytes(options), nil
 }
 
-const blockerPMRoutingReason = "No unambiguous project PM bot."
-const blockerPMUnavailable = blockerPMRoutingReason + " Record the prerequisite through task recovery."
-
-var errTechnicalBlockerPM = fail(409, blockerPMUnavailable)
-
-func technicalBlockerPM(q *Request, ask *questionAsk) (string, error) {
-	profile := firstString(presetSettingsOf(projectSettingsOf(q, ask.ProjectID)).Roles["pm"], "pm")
-	bots, err := q.db().ProjectBlockerPMs(q.ctx(), db.ProjectBlockerPMsParams{
-		TaskID: ask.TaskID, SessionID: deref(ask.SessionID), ExecutionID: deref(ask.ExecutionID),
-		ProjectID: ask.ProjectID, ProfileID: profile,
-	})
-	if err != nil {
-		return "", err
-	}
-	var selected db.ProjectBlockerPMsRow
-	for _, bot := range bots {
-		if selected.ID != "" && bot.Affinity < selected.Affinity {
-			break
-		}
-		err := verifyPersonProjectAccess(q, bot.Director, ask.ProjectID, "Bot director is no longer a person of this Fleet",
-			"Bot director no longer has access to project "+ask.ProjectID)
-		if err != nil {
-			var httpErr *HTTPError
-			if asHTTP(err, &httpErr) && httpErr.Code == 403 {
-				continue
-			}
-			return "", err
-		}
-		if selected.ID != "" {
-			selected.ID = ""
-			break
-		}
-		selected = bot
-	}
-	if selected.ID == "" {
-		return "", errTechnicalBlockerPM
-	}
-	return selected.ID, nil
-}
+const blockerPMUnavailable = "No unambiguous project PM bot. Record the prerequisite through task recovery."
 
 func configureTaskBlocker(q *Request, blocker string, ask *questionAsk) (string, error) {
 	if err := q.db().TaskLifecycleLock(q.ctx(), ask.TaskID); err != nil {
@@ -1040,57 +1002,14 @@ func configureTaskBlocker(q *Request, blocker string, ask *questionAsk) (string,
 	data := questionData{Blocker: blocker}
 	var holder string
 	switch data.Blocker {
-	case "technical":
-		botID, err := technicalBlockerPM(q, ask)
-		if err != nil {
-			return "", err
-		}
-		holder = "bot:" + botID
-		ask.AddressedTo = &holder
-	case "product", "authority", "access":
-		if director := deref(task.DirectedBy); director != "" {
-			recipient, err := resolvePersonLive(q, director)
-			if err != nil {
-				return "", err
-			}
-			if mayAccessProjectID(recipient, ask.ProjectID) && !isViewer(recipient) {
-				holder = director
-			}
-		}
+	case "technical", "product": // askQuestionAs finds the bot; without one the coordinator answers
+	case "authority", "access":
+		holder = ownerEmail(q)
 	default:
 		return "", fail(400, "Use technical, product, authority or access for blocker")
 	}
 	ask.Data = jsonBytes(data)
-	ask.DirectToOwner = true
 	return holder, nil
-}
-
-func wakeTaskBlockerPM(q *Request, botID string, row db.Question) error {
-	if err := acquireTxLock(q, "bot:"+botID); err != nil {
-		return err
-	}
-	bot, err := readBotFull(q, botID)
-	if errors.Is(err, errNotFound) {
-		return fail(409, blockerPMUnavailable)
-	}
-	if err != nil {
-		return err
-	}
-	if err := checkTechnicalBlockerBot(q, &bot, deref(row.ProjectID)); err != nil {
-		return err
-	}
-	_, _, sent, err := admitBotWake(q, &bot, botWakeReq{
-		Cause: "needs_you", DedupKey: "blocker:" + row.ID, Thread: "task:" + deref(row.TaskID),
-		Text:   fmt.Sprintf("Fleet assigned technical blocker %s to you. Read the task question and answer through questions_answer when you can resolve it within your authority.", deref(row.Code)),
-		SentBy: "Fleet", Source: "trigger",
-	})
-	if err != nil {
-		return err
-	}
-	if !sent {
-		return fail(409, blockerPMUnavailable)
-	}
-	return nil
 }
 
 // actingQuestionKinds are the kinds whose answer is applied by a handler (answerQuestion and its task, stall,
@@ -1174,8 +1093,8 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 		ExecutionID: a.ExecutionID, SessionID: a.SessionID, Text: a.Text, Options: a.Options, AskedBy: a.AskedBy, AskedAt: at, RequestID: a.RequestID, Data: a.Data, AddressedTo: a.AddressedTo}); err != nil {
 		return "", err
 	}
-	if !a.DirectToOwner {
-		if err := addressToManagingBot(q, a); err != nil {
+	if a.TaskID != "" || a.ParentBotID != "" {
+		if err := q.db().AddressQuestionToBot(q.ctx(), db.AddressQuestionToBotParams{ID: a.ID, TaskID: a.TaskID, ParentBotID: a.ParentBotID, PmProfile: projectPMProfile(q, a.ProjectID)}); err != nil {
 			return "", err
 		}
 	}
@@ -1210,25 +1129,8 @@ func recordEmptyQuestionRefusal(app *App, kind, task, project string) {
 	}
 }
 
-// addressToManagingBot routes task decisions and agent questions to the managing bot.
-// Acceptance offers, secret requests and the bot's own questions stay with people.
-func addressToManagingBot(q *Request, a questionAsk) error {
-	if a.TaskID == "" || (a.Kind != "operator_decision" && a.Kind != "agent_question") {
-		return nil
-	}
-	bot, err := q.db().TaskManagingBot(q.ctx(), a.TaskID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && bot == "" {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if eid, ok := strings.CutPrefix(deref(a.AskedBy), "execution:"); ok {
-		if own, err := q.db().ExecutionBotID(q.ctx(), eid); err == nil && own == bot {
-			return nil // the bot asks: its question goes where it asks
-		}
-	}
-	return q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: "bot:" + bot, ID: a.ID})
+func projectPMProfile(q *Request, project string) string {
+	return firstString(presetSettingsOf(projectSettingsOf(q, project)).Roles["pm"], "pm")
 }
 
 func designStageExecution(run db.TaskAcceptanceExecutionRow) bool {

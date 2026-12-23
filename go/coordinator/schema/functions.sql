@@ -14,11 +14,10 @@ BEGIN
   IF TG_OP = 'INSERT' OR NEW.data IS DISTINCT FROM OLD.data THEN
     NEW.class := classify_question(NEW.kind::text, NEW.data);
   END IF;
-  IF NEW.data->>'blocker' = 'technical'
-    AND (TG_OP = 'INSERT' OR NEW.addressed_to IS DISTINCT FROM OLD.addressed_to
-         OR OLD.data->>'blocker' IS DISTINCT FROM 'technical')
-    AND coalesce(NEW.addressed_to, '') NOT LIKE 'bot:%' THEN
-    RAISE EXCEPTION 'Technical blocker requires a bot addressee' USING ERRCODE = '23514';
+  -- A question that holds work has one addressee: the owner by its class, else the bot in addressed_to (AddressQuestionToBot),
+  -- else the coordinator, whose list shows it (question_waiting_since). A person's address never stands beside the coordinator.
+  IF NEW.holds_work AND NEW.addressed_to IS NOT NULL AND (NEW.class IN ('owner_action', 'owner_decision')) = (NEW.addressed_to LIKE 'bot:%') THEN
+    NEW.addressed_to := CASE WHEN TG_OP = 'UPDATE' AND NEW.class NOT IN ('owner_action', 'owner_decision') AND OLD.addressed_to LIKE 'bot:%' THEN OLD.addressed_to END;
   END IF;
   RETURN NEW;
 END
@@ -29,23 +28,22 @@ CREATE OR REPLACE FUNCTION public.classify_question(kind text, data jsonb)
  LANGUAGE sql
  IMMUTABLE
 AS $function$
-  -- Who answers. owner_action and owner_decision reach the owner; coordinator holds the task like them but goes to the
-  -- coordinator's list (question_waiting_since, owner decision 2026-12-23). A question that names in need what only the
-  -- owner can give (money, access, deletion, design, a result that would be lost) is the owner's.
+  -- Who answers (owner decision 2026-12-23). owner_action and owner_decision reach the owner: the question names money, access,
+  -- deletion, design or a result that would be lost. Every other question goes to a bot or the coordinator. information
+  -- is what Fleet asks beside its own recovery: it does not stop that recovery, while coordinator does.
   SELECT CASE
-    WHEN kind = 'acceptance' OR data->>'blocker' = 'technical'
+    WHEN kind IN ('acceptance', 'rating')
       OR data ?| ARRAY['taskRecovery', 'notice', 'rule', 'cause']
       OR data @> '{"idle":true}'::jsonb THEN 'information'
     WHEN kind = 'secret'
-      OR data ?| ARRAY['access', 'approval', 'budgetAsk', 'siteAccessKeys', 'ownerActionReason', 'need']
+      OR data ?| ARRAY['access', 'approval', 'budget', 'budgetAsk', 'siteAccessKeys', 'ownerActionReason', 'need']
       OR data->>'blocker' IN ('access', 'authority')
       OR data->>'escalation' IN ('only-you', 'authority') THEN 'owner_action'
     WHEN data ?| ARRAY['productChoice', 'designOffer', 'designUnsealedSelection',
                         'deliveryAuthority']
-      OR data->>'blocker' = 'product'
       OR data->>'escalation' = 'product' THEN 'owner_decision'
-    WHEN data ? 'reviewConvergence' OR data->>'escalation' = 'coordinator' THEN 'coordinator'
-    ELSE 'information'
+    WHEN data ?| ARRAY['stallEscalation', 'closedChange', 'taskFailureTriage'] THEN 'information'
+    ELSE 'coordinator'
   END
 $function$;
 
@@ -2124,8 +2122,9 @@ AS $function$
 -- question about it is open and no run it names is live. The answer is the time from which it waits, NULL when it does not.
 -- Left out while nobody holds it: a summary of other Problems, a review replan that its reducer still works on (not one that
 -- offers a restart or a branch, or whose question ended) and a task that a person took over outside Fleet (rung takeover,
--- which the hand-off checks again every limit, or a stall whose recorded wait is the takeover). Watching Problems and snoozed ones wait for their time; a held one that is
--- snoozed without an end is on the list.
+-- which the hand-off checks again every limit). A work stall of a taken-over task is left out also while it is held, unless
+-- somebody handed it up for a named need; it is back when the takeover ends. Watching Problems and snoozed ones wait for
+-- their time; a held one that is snoozed without an end is on the list.
 -- The answer does not depend on the reader: the scope is widened for the lookups and restored, as in question_subject_live.
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
 BEGIN
@@ -2134,10 +2133,11 @@ BEGIN
   OR p.held_at IS NULL AND (p.source IN ('reader-watch', 'stuck-cluster')
    OR p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', ''))
     AND p.data->>'escalated' IS DISTINCT FROM 'true'
-   OR p.stall_stage IS NOT NULL AND p.data #>> '{recoveryWait,takeover}' = 'true'
    OR p.owner_bot_id IS NULL AND p.stall_stage IS NULL AND p.data->>'ownerDeadlineRung' = 'takeover') THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
  IF (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL))
+  AND NOT (p.stall_stage IS NOT NULL AND (coalesce(p.held_need, '') = '' OR p.held_by = 'fleet')
+   AND EXISTS (SELECT 1 FROM external_handoff h WHERE h.project_id = p.project_id AND h.task_id = p.data->>'taskId' AND h.active))
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id OR q.data->>'problemId' = p.id))
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')) THEN
   -- Turning stuck, or a step of the coordinator on a Problem that it holds, is nothing new for whoever read the list.
@@ -2208,14 +2208,12 @@ CREATE OR REPLACE FUNCTION public.question_waiting_since(q question)
  LANGUAGE plpgsql
  STABLE
 AS $function$
--- The same for an open question: from when it waits for the coordinator, else NULL. His are the class coordinator, Fleet's
--- choice about a stalled task or a closed change (class information: it does not stop automatic recovery), and a question
--- to a paused or deleted bot.
+-- The same for an open question: from when it waits for the coordinator, else NULL. His is every question that holds work,
+-- is not the owner's by class and is not with a running bot.
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
 BEGIN
- IF q.state <> 'open' OR q.tombstoned_at IS NOT NULL OR NOT (coalesce(q.addressed_to, '') LIKE 'bot:%'
-   OR q.class = 'coordinator' OR q.class = 'information' AND q.data ?| ARRAY['stallEscalation', 'closedChange'])
-  OR NOT question_subject_live(q.id, q.task_id, q.data) THEN RETURN NULL; END IF;
+ IF q.state <> 'open' OR q.tombstoned_at IS NOT NULL OR q.class IN ('owner_action', 'owner_decision')
+  OR NOT question_blocks_work(q.holds_work OR coalesce(q.addressed_to, '') LIKE 'bot:%', q.id, q.task_id, q.data) THEN RETURN NULL; END IF;
  IF coalesce(q.addressed_to, '') NOT LIKE 'bot:%' THEN RETURN q.asked_at; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
  SELECT GREATEST(q.asked_at, coalesce(b.tombstoned_at, b.paused_at)) INTO since FROM bot b
