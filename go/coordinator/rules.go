@@ -168,7 +168,11 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		diskCapacityReadings = diskReadings
 	}
 	rulesMu.Unlock()
-	fs = groupFindings(append(fs, more...), active)
+	stalled, waits, err := recordedWaits(ctx, a)
+	if err != nil {
+		return err
+	}
+	fs = groupFindings(append(append(fs, more...), stalled...), active, waits)
 	rulesMu.Lock()
 	now := time.Now().UTC().Format(time.RFC3339)
 	since := map[string]string{}
@@ -692,11 +696,6 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]con
 			text(&f, fmt.Sprintf("Resource processing keeps failing for %d %s (%s). Retry pauses are up to %s.", len(items), noun, strings.Join(items, ", "), kitRetryEvery()))
 			out = append(out, f)
 		}
-		// work-stalled: a queue of this process's work kit whose own bookkeeping (selection, failure writes) keeps
-		// failing, which no item's attempts can show.
-		if f, ok := workStalled(a); ok {
-			out = append(out, f)
-		}
 		// Hosts the span rules may name: not removed, intake not paused.
 		hosts, err := q.db().DispatchableHostIDs(q.ctx())
 		if err != nil {
@@ -812,8 +811,9 @@ func cleanName(s string) string {
 }
 
 // groupFindings (Alertmanager-style inhibition): findings on a removed or paused host are dropped (active: the hosts
-// that may be named), a silent host absorbs every other finding on that host, and causes are unique.
-func groupFindings(fs []contract.Finding, active map[string]bool) []contract.Finding {
+// that may be named), a silent host absorbs every other finding on that host, a recorded wait absorbs those of the runs
+// and passes that wait (waits: their id to its cause), and causes are unique.
+func groupFindings(fs []contract.Finding, active map[string]bool, waits map[string]string) []contract.Finding {
 	silent, seen := map[string]string{}, map[string]bool{}
 	var kept []contract.Finding
 	for _, f := range fs {
@@ -829,6 +829,11 @@ func groupFindings(fs []contract.Finding, active map[string]bool) []contract.Fin
 	for i := range kept {
 		if f := &kept[i]; f.HostId != nil && f.Rule != "absence-host" && f.Rule != "absence-store" && silent[*f.HostId] != "" {
 			f.GroupCause = ptr(silent[*f.HostId])
+		} else if f.Rule == "stuck" || f.Rule == "absence-pass" {
+			run, _, _ := strings.Cut(f.Subject, ":step:") // a step waits with its run
+			if cause := waits[run]; cause != "" {
+				f.GroupCause = &cause
+			}
 		}
 	}
 	sort.Slice(kept, func(i, j int) bool { return kept[i].Cause < kept[j].Cause })

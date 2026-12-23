@@ -2,7 +2,7 @@
 -- the kit still has to move; the retry columns are the kit's (work_kit.go).
 
 -- name: PipelineWorkDue :many
-SELECT run_id,attempts FROM pipeline_work WHERE next_attempt_at<=sqlc.arg(now)::pg_catalog.timestamptz ORDER BY next_attempt_at,run_id LIMIT sqlc.arg(lim);
+SELECT run_id,attempts,next_attempt_at FROM pipeline_work WHERE next_attempt_at<=sqlc.arg(now)::pg_catalog.timestamptz ORDER BY next_attempt_at,run_id LIMIT sqlc.arg(lim);
 
 -- name: PipelineReviewerWaitsDueForWake :many
 -- No native execution exists yet. A dispatch wake also makes reviewer preflight due in wake-only mode.

@@ -281,6 +281,7 @@ Reconciliation preserves the current stall occurrence and its admitted passes wh
 | `problem:execution:<id>:orphans` | rule `orphan` | processes alive after end | stage 1 |
 | `problem:resource:failing` | rule `resource-failing` | a resource processor item paused at its maximum retry pause | built |
 | `problem:work:stalled` | rule `work-stalled` | a work kit queue whose selection or failure writes keep failing, at the maximum pause | built |
+| `problem:wait:<queue>` | rule `work-stalled` | a wait of 5 minutes for the import, GLOBAL or DISPATCH queue; the runs and passes that wait join it ([recorded waits](fleet-telemetry.md#6-rules)) | built |
 | `problem:backup:missing` | direct: backup check | no completed nightly PostgreSQL dump, newest older than 26 h, or freshness unknown | implemented for pds18 |
 | `problem:prices:<provider>` | direct: daily price refresh ([provider pricing](fleet-analytics.md#provider-pricing-refresh)) | an official pricing page cannot be read, lacks a rate for a model that ran and has no price, or shows a changed price or a zero; or a model ran in the last 14 days without a price; closes at the first run without a reason | implemented for pds18 |
 | `problem:design-verifier:pin-drift` | direct: pin check every 10 min | the host capture pin is neither the deployed release nor the one before it | implemented |
