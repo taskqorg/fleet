@@ -49,8 +49,9 @@ func TestMergeGate(t *testing.T) {
 		t.Errorf("a missing report carries the closing rule: %q", got)
 	}
 	// The second failed review in a row names both reports and what the reviewer said of the first one's findings.
-	marks := reviewEarlierFindings(report(head, "Fail: F1") + "\nF1: not fixed: the second entry point\n- **F2** closed\nF3 new case\nF4 [code] -: a new one\n```\nF5 closed\n```\n")
-	if want := []string{"F1 not fixed", "F2 closed", "F3 new case"}; !slices.Equal(marks, want) {
+	marks := reviewEarlierFindings(report(head, "Fail: F1") + "\nF1: not fixed: the second entry point\n- **F2** closed\nF3 new case\nF4 [code] -: a new one\n```\nF5 closed\n```\n" +
+		"F6 — not fixed\nF7 [code]: not fixed: still there\nF8: closed tabs stay open\nF9 [code] -: new case handling is missing\n")
+	if want := []string{"F1 not fixed", "F2 closed", "F3 new case", "F6 not fixed", "F7 not fixed"}; !slices.Equal(marks, want) {
 		t.Errorf("earlier findings %v, want %v", marks, want)
 	}
 	fails := []db.TaskReviewFailsRow{{ArtifactID: "first"}, {ArtifactID: "second", EarlierFindings: marks}}

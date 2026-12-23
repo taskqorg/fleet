@@ -1146,7 +1146,10 @@ func reviewVerdictDetail(content string) (head, verdict, summary string) {
 	return head, "", ""
 }
 
-var earlierFinding = regexp.MustCompile(`(?i)^(?:[-*] +)?(F[1-9][0-9]*):? +(closed|not fixed|new case)(?:$|[ .:;,])`)
+// earlierFinding: "F1 closed ...", or with a level tag, colon or dash before the mark. There a new finding's title can begin with
+// the same word ("F4: closed tabs"), so the mark must end the line or be followed by punctuation.
+var earlierFinding = regexp.MustCompile(`(?i)^(?:[-*] +)?(F[1-9][0-9]*)(?: +(closed|not fixed|new case)(?:$|[ .:;,])|` +
+	`(?: *\[[^\]]+\])?[ :–—-]+(closed|not fixed|new case)(?:$|[.:;,]| +[(–—-]))`)
 
 // reviewEarlierFindings: what a later review says of each earlier finding (config/skills/code-review), as "F1 not fixed".
 func reviewEarlierFindings(content string) (marks []string) {
@@ -1157,7 +1160,7 @@ func reviewEarlierFindings(content string) (marks []string) {
 		}
 		line = strings.TrimSpace(strings.NewReplacer("*", "", "`", "").Replace(line))
 		if m := earlierFinding.FindStringSubmatch(line); m != nil && !fenced {
-			marks = append(marks, strings.ToUpper(m[1])+" "+strings.ToLower(m[2]))
+			marks = append(marks, strings.ToUpper(m[1])+" "+strings.ToLower(m[2]+m[3]))
 		}
 	}
 	return marks
