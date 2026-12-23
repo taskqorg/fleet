@@ -64,9 +64,6 @@ func TestAcceptance(t *testing.T) {
 		{"Investigation task with no code change.", "The reviewed pull request", false},
 		{"Investigation task with no code change.\nLanding: wait", "", false},
 		{"Add the retry button.", "", false},
-		{"Read-only observation of the public site. There is nothing to build or fix.", "Work report in Fleet. No merge request.", true},
-		{"Read only. Change no file, make no commit. Reply with the output.", "", true},
-		{"Make the settings field read-only.", "", false},
 	} {
 		if got := reportOnlyTask(db.Task{ExpectedOutcome: &c.outcome, ResultDestination: &c.destination}); got != c.want {
 			t.Errorf("%q, %q settles without a delivery: %t, want %t", c.outcome, c.destination, got, c.want)

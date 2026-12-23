@@ -281,9 +281,8 @@ func taskRequiresPR(t db.Task, req taskCompletionReq) bool {
 }
 
 // A report-only task (an investigation or report that names no repository change
-// and no PR) is delivered by its stored report, never by a delivery proof. A brief that opens with "Read-only",
-// says there is nothing to build or fix, or says "change no file" declares the same (T-CBZ-226, T-FLT-1256).
-var reportOnlyPattern = regexp.MustCompile(`(?i)\b(?:report[- ]only|investigation[- ]only|investigation task|no (?:code|repository|repo) changes?)\b|^\s*read[- ]only\b|\bnothing to (?:build|fix)\b|\bchange no files?\b`)
+// and no PR) is delivered by its stored report, never by a delivery proof.
+var reportOnlyPattern = regexp.MustCompile(`(?i)\b(?:report[- ]only|investigation[- ]only|investigation task|no (?:code|repository|repo) changes?)\b`)
 
 func reportOnlyTask(t db.Task) bool {
 	req, _ := taskAcceptancePolicy(t)
