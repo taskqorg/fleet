@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fleet/contract"
@@ -34,20 +35,58 @@ type diskHeartbeat struct {
 	Unreadable              uint8
 }
 
-// diskLevel: the warning level of free bytes on a volume. Critical is the placement refusal (contract.HostDiskLow),
-// warning is free space below twice the refusal floor. Unknown capacity has no level.
-func diskLevel(free float64, total *float64) *contract.HostDiskCapacityLevel {
-	floor, ok := contract.HostDiskFloor(total)
-	return levelAgainstFloor(free, floor, ok)
+// nightlyDisk: what the nightly jobs of the coordinator's own host took from its disk at most, of the nights whose backup
+// is kept (readNightlyDisk). That host carries the Fleet database. The postgres-backup pass reads it; nil until its first
+// read.
+type nightlyDisk struct {
+	host  string
+	taken float64 // 0: no kept backup recorded it
+	day   string  // the night it comes from
 }
 
-func levelAgainstFloor(free, floor float64, ok bool) *contract.HostDiskCapacityLevel {
+var databaseHostDisk atomic.Pointer[nightlyDisk]
+
+// placementDiskFloor: placement refuses new work on the host below these free bytes. The database host keeps what its
+// nightly jobs take. As long as that is not known, the floor stays the larger one of the cleanup.
+func placementDiskFloor(hostID string, total *float64) (floor float64, ok bool) {
+	floor, ok = contract.HostDiskFloor(total)
+	switch night := databaseHostDisk.Load(); {
+	case !ok || night == nil || night.host == hostID && night.taken <= 0:
+		return floor, ok
+	case night.host == hostID:
+		return max(contract.HostDiskFloorBytes, night.taken), true
+	}
+	return contract.HostDiskFloorBytes, true
+}
+
+// placementDiskRefusal says why placement refuses new work on the host for disk; "" when it does not.
+func placementDiskRefusal(hostID string, free, total *float64) string {
+	floor, ok := placementDiskFloor(hostID, total)
+	if !ok || free == nil || !(*free >= 0) || *free > *total || *free >= floor {
+		return ""
+	}
+	return fmt.Sprintf("free disk %.1f GB, below the %.1f GB floor for new work%s", *free/1e9, floor/1e9, floorNight(hostID, floor))
+}
+
+// floorNight names the night that sets the host's floor.
+func floorNight(hostID string, floor float64) string {
+	if night := databaseHostDisk.Load(); night != nil && night.host == hostID && night.taken == floor {
+		return ", which the backup of " + night.day + " took"
+	}
+	return ""
+}
+
+// diskLevel: the warning level of free bytes on a host's volume. Critical is the placement refusal (placementDiskFloor),
+// warning is free space the executor's cleanup should have restored (contract.HostDiskReserve). Unknown capacity has no
+// level.
+func diskLevel(hostID string, free float64, total *float64) *contract.HostDiskCapacityLevel {
+	floor, ok := placementDiskFloor(hostID, total)
 	switch {
 	case !ok:
 		return nil
 	case free <= floor:
 		return ptr(contract.HostDiskCapacityLevelFailure)
-	case free < 2*floor:
+	case contract.HostDiskReclaim(&free, total):
 		return ptr(contract.HostDiskCapacityLevelWarning)
 	}
 	return nil
@@ -74,7 +113,7 @@ func diskCapacityByHost(rows []diskHeartbeat, now int64) (map[string]contract.Ho
 			if current.At == 0 {
 				current = point
 				reading.At, reading.FreeBytes, reading.TraceId = current.At, current.Free, &current.TraceID
-				if floor, ok := contract.HostDiskFloor(&current.Total); ok {
+				if floor, ok := placementDiskFloor(host, &current.Total); ok {
 					reading.TotalBytes, reading.RefusalFloorBytes = ptr(current.Total), ptr(floor)
 				}
 				reading.Stale = reading.Stale || now-current.At >= diskFreshMs
@@ -129,7 +168,7 @@ func diskCapacityByHost(rows []diskHeartbeat, now int64) (map[string]contract.Ho
 // evidence that the urgent sweep finished and the level still holds; a recovered volume opens none.
 func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHeartbeat) (contract.Finding, bool) {
 	title := "Disk space running low"
-	level := diskLevel(current.Free, r.TotalBytes)
+	level := diskLevel(current.HostID, current.Free, r.TotalBytes)
 	if h := r.HoursToRefusal; h != nil && (level == nil || *level != contract.HostDiskCapacityLevelFailure) {
 		switch {
 		case *h <= ruleDiskCriticalHours:
@@ -149,7 +188,7 @@ func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHea
 	case *level == contract.HostDiskCapacityLevelFailure:
 		title = "Disk space critical"
 	}
-	if diskLevel(current.Free, r.TotalBytes) == nil || current.Swept == 0 {
+	if diskLevel(current.HostID, current.Free, r.TotalBytes) == nil || current.Swept == 0 {
 		// A forecast alone escalates a low reserve and never opens a Problem; until the executor's urgent sweep has
 		// finished, self-healing may still restore the reserve.
 		return contract.Finding{}, false
@@ -158,7 +197,7 @@ func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHea
 		Cause: "problem:host:" + current.HostID + ":" + diskCapacityRule, Value: current.Free, Exemplars: []string{current.TraceID}}
 	message := fmt.Sprintf("%s on %s. The Fleet data volume has %.3g GB available", title, current.HostID, current.Free/1e9)
 	if r.RefusalFloorBytes != nil {
-		message += fmt.Sprintf("; placement refuses a host below %.3g GB", *r.RefusalFloorBytes/1e9)
+		message += fmt.Sprintf("; placement refuses a host below %.3g GB%s", *r.RefusalFloorBytes/1e9, floorNight(current.HostID, *r.RefusalFloorBytes))
 	}
 	message += "."
 	if r.HoursToRefusal != nil && !refused {
