@@ -161,7 +161,7 @@ func (q *Queries) YoutrackBindingInsert(ctx context.Context, arg YoutrackBinding
 }
 
 const youtrackBindingsActive = `-- name: YoutrackBindingsActive :many
-SELECT b.id, b.project_id, b.bot_id, b.instance, b.remote_project_id, b.remote_project_key, b.issue_ids, b.bot_user_id, b.reviewer_user_id, b.reviewer_person, b.token_sha256, b.started_ms, b.cursor_ms, b.revision, b.disconnected, b.tombstoned_at, b.agent_handoff FROM youtrack_binding b
+SELECT b.id, b.project_id, b.bot_id, b.instance, b.remote_project_id, b.remote_project_key, b.issue_ids, b.bot_user_id, b.reviewer_user_id, b.reviewer_person, b.token_sha256, b.started_ms, b.cursor_ms, b.revision, b.disconnected, b.tombstoned_at, b.agent_handoff, (t.last_error IS NOT NULL)::boolean AS failed_before FROM youtrack_binding b
 JOIN trigger t ON t.id = b.id AND t.bot_id = b.bot_id
 JOIN bot ON bot.id = b.bot_id AND bot.tombstoned_at IS NULL
 JOIN definition p ON p.kind='project' AND p.id=b.project_id AND p.retired_at IS NULL AND p.deleted_at IS NULL
@@ -172,6 +172,7 @@ ORDER BY b.id
 
 type YoutrackBindingsActiveRow struct {
 	YoutrackBinding YoutrackBinding
+	FailedBefore    bool
 }
 
 func (q *Queries) YoutrackBindingsActive(ctx context.Context, projectID *string) ([]YoutrackBindingsActiveRow, error) {
@@ -201,6 +202,7 @@ func (q *Queries) YoutrackBindingsActive(ctx context.Context, projectID *string)
 			&i.YoutrackBinding.Disconnected,
 			&i.YoutrackBinding.TombstonedAt,
 			&i.YoutrackBinding.AgentHandoff,
+			&i.FailedBefore,
 		); err != nil {
 			return nil, err
 		}
