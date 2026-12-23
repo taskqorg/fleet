@@ -46,8 +46,8 @@ func outboxSnapshot(ctx context.Context, db *sql.DB) (*contract.OutboxSnapshot, 
 		if lastError.Valid {
 			item.LastError = &lastError.String
 		}
-		// A span batch that waits its turn in a backlog is not delayed: only one that failed counts as the oldest row.
-		if item.Route == spansRoute && item.Attempts == 0 {
+		// A backlog of span batches that is being sent is not delayed: they count only while their last delivery failed.
+		if item.Route == spansRoute && !retryPending(spanRetryKey) {
 			continue
 		}
 		if out.Oldest == nil || item.AgeMs > out.Oldest.AgeMs {

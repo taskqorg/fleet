@@ -215,36 +215,47 @@ func queueSpanBatches(db *sql.DB, batches []contract.SpanBatchRequest, maxBytes 
 			return err
 		}
 	}
-	// octet_length reads no body. A batch over the request limit can never be sent. An evicted gap counts what it stands for.
+	// octet_length reads no body. A batch over the request limit can never be sent.
 	rows, err := tx.Query(`DELETE FROM outbox WHERE route=? AND rowid<>? AND (octet_length(body)>? OR rowid IN (
 			SELECT id FROM (SELECT rowid AS id, sum(octet_length(body)) OVER (ORDER BY rowid DESC) AS total FROM outbox WHERE route=?)
 			WHERE total>?))
-		RETURNING enqueued_at, CASE WHEN json_extract(body,'$.spans[0].name')=? THEN json_extract(body,'$.spans[0].items')
-			ELSE coalesce(json_array_length(body,'$.spans'),0) END`,
+		RETURNING enqueued_at, coalesce(json_array_length(body,'$.spans'),0),
+			CASE WHEN json_extract(body,'$.spans[0].name')=? THEN json_extract(body,'$.spans[0]') ELSE '' END`,
 		spansRoute, spanFlight.rows[db], maxRequestBytes, spansRoute, maxBytes, spanGap)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	var dropped uint64
+	var dropped, earlier uint64 // earlier: what evicted gaps stand for, counted when it went
 	var since, until int64
 	for rows.Next() {
-		var at int64
-		var n uint64
-		if err := rows.Scan(&at, &n); err != nil {
+		var from, n int64
+		var raw string
+		if err := rows.Scan(&from, &n, &raw); err != nil {
 			return err
 		}
-		if dropped += n; since == 0 {
-			since = at
+		to := from
+		var old obs.Span
+		if json.Unmarshal([]byte(raw), &old) == nil && old.Items != nil {
+			if start, err := time.Parse(obs.TimeFormat, old.Start); err == nil {
+				from = start.UnixMilli()
+				to = from + int64(old.DurationNs/1e6)
+			}
+			earlier += *old.Items
+		} else {
+			dropped += uint64(n)
 		}
-		since, until = min(since, at), max(until, at)
+		if since == 0 {
+			since = from
+		}
+		since, until = min(since, from), max(until, to)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	if dropped > 0 {
+	if lost := dropped + earlier; lost > 0 {
 		_, gap := obs.Start(context.Background(), spanGap, obs.KindCheck)
-		gap.Start, gap.DurationNs, gap.Items = time.UnixMilli(since).UTC().Format(obs.TimeFormat), uint64(until-since)*1e6, &dropped
+		gap.Start, gap.DurationNs, gap.Items = time.UnixMilli(since).UTC().Format(obs.TimeFormat), uint64(until-since)*1e6, &lost
 		if err := add(contract.SpanBatchRequest{BatchId: "gap-" + gap.SpanID, Spans: []json.RawMessage{json.RawMessage(enc(gap))}}); err != nil {
 			return err
 		}
@@ -268,10 +279,11 @@ func countSpanOutboxDrop(n uint64, reason string) {
 var spansRoute = contract.RouteSpans.Path
 
 // The span lane claims one row before reading its body. Eviction protects only that row.
+// heads: the oldest batch when a later one was last taken before it.
 var spanFlight = struct {
 	sync.Mutex
-	rows map[*sql.DB]int64
-}{rows: make(map[*sql.DB]int64)}
+	rows, heads map[*sql.DB]int64
+}{rows: make(map[*sql.DB]int64), heads: make(map[*sql.DB]int64)}
 
 const spanRetryKey = "row spans"
 
@@ -335,6 +347,9 @@ func (p *outboxPass) spanLane() error {
 		return err
 	}
 	clearRetry(spanRetryKey)
+	if err := passStuckSpans(db, rowID); err != nil {
+		return err
+	}
 	if refused {
 		batch := typed[contract.SpanBatchRequest](value)
 		countSpanOutboxDrop(uint64(len(batch.Spans)), fmt.Sprintf("HTTP %d", a.status))
@@ -345,6 +360,37 @@ func (p *outboxPass) spanLane() error {
 	p.mu.Unlock()
 	lastSent.Store(nowMs())
 	return nil
+}
+
+// passStuckSpans: when the coordinator twice took a later batch and the oldest one is still the same, the oldest goes to
+// the end of the queue under its id. One batch that always fails would hold up a backlog until the bound removes it.
+func passStuckSpans(db *sql.DB, done int64) error {
+	spanFlight.Lock()
+	defer spanFlight.Unlock()
+	var head int64
+	if err := db.QueryRow("SELECT rowid FROM outbox WHERE route=? ORDER BY rowid LIMIT 1", spansRoute).Scan(&head); errors.Is(err, sql.ErrNoRows) || err == nil && head > done {
+		delete(spanFlight.heads, db)
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if spanFlight.heads[db] != head {
+		spanFlight.heads[db] = head
+		return nil
+	}
+	delete(spanFlight.heads, db)
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO outbox(route,body,enqueued_at,attempts,last_error) SELECT route,body,enqueued_at,attempts,last_error FROM outbox WHERE rowid=?`, head); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM outbox WHERE rowid=?", head); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func durationMs(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }

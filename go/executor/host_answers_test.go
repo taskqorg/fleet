@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -90,13 +91,17 @@ func readinessDoesNotWaitForGit(t *testing.T) {
 // an update nor the outbox report.
 func spansSurviveAnOutage(t *testing.T) {
 	db := journal(t)
-	status := http.StatusGatewayTimeout
+	status, stuck := http.StatusGatewayTimeout, ""
 	var got []contract.SpanBatchRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b contract.SpanBatchRequest
 		json.NewDecoder(r.Body).Decode(&b)
 		got = append(got, b)
-		w.WriteHeader(status)
+		if b.BatchId == stuck {
+			w.WriteHeader(500)
+		} else {
+			w.WriteHeader(status)
+		}
 		io.WriteString(w, "{}")
 	}))
 	defer srv.Close()
@@ -140,16 +145,39 @@ func spansSurviveAnOutage(t *testing.T) {
 	if sent := ids(); !slices.Equal(sent, []string{"now", "0"}) {
 		t.Fatalf("after the return: sent %v, want the present minute, then the oldest", sent)
 	}
-	if s, err := outboxSnapshot(t.Context(), db); err != nil || s.Oldest != nil {
-		t.Fatalf("a backlog in delivery is reported as delayed: %+v, %v", s, err)
+	_, err = db.Exec("UPDATE outbox SET attempts=1") // each was tried once, in its own minute
+	noErr(t, err)
+	d := diagnosis(db)
+	if s, err := outboxSnapshot(t.Context(), db); err != nil || s.Oldest != nil || d.Outbox.OldestAt != nil {
+		t.Fatalf("a backlog in delivery is reported as delayed: %+v, %v, %+v", s, err, d.Outbox)
 	}
+	stuck = "1" // it always fails, and the present minute gets through before it
+	for _, id := range []string{"a", "b"} {
+		noErr(t, queueSpanBatches(db, []contract.SpanBatchRequest{batch(id)}, limit))
+		send()
+		send()
+	}
+	if sent := ids(); !slices.Equal(sent, []string{"a", "1", "b", "2"}) || count(db, "outbox") != 38 {
+		t.Fatalf("sent %v, %d left; want the stuck batch passed and kept", sent, count(db, "outbox"))
+	}
+	// Two evictions, the second takes the first gap along.
+	before, lost := count(db, "outbox"), spanOutboxDropped.Load()
 	noErr(t, queueSpanBatches(db, nil, limit/3))
+	_, err = db.Exec("UPDATE outbox SET enqueued_at=enqueued_at+86400000")
+	noErr(t, err)
+	for i := range 20 {
+		noErr(t, queueSpanBatches(db, []contract.SpanBatchRequest{batch(fmt.Sprint("new", i))}, limit/3))
+	}
+	var left, removed int
+	var longest int64
+	noErr(t, db.QueryRow(`SELECT count(*) FILTER (WHERE items IS NULL), sum(items), max(duration) FROM (SELECT json_extract(body,'$.spans[0].items') AS items,
+		json_extract(body,'$.spans[0].duration_ns') AS duration FROM outbox)`).Scan(&left, &removed, &longest))
+	if left+removed != before+20 || spanOutboxDropped.Load()-lost != uint64(removed) || longest < int64(23*time.Hour) {
+		t.Fatalf("%d spans left, %d in gaps, %d counted, of %d; the longest gap is %s", left, removed, spanOutboxDropped.Load()-lost, before+20, time.Duration(longest))
+	}
 	send()
 	var gap obs.Span
-	if len(got) != 1 || json.Unmarshal(got[0].Spans[0], &gap) != nil || gap.Name != spanGap || !obs.Valid(&gap) || gap.Items == nil {
+	if len(got) != 1 || json.Unmarshal(got[0].Spans[0], &gap) != nil || gap.Name != spanGap || !obs.Valid(&gap) {
 		t.Fatalf("after the bound: sent %+v, want the gap", got)
-	}
-	if left := count(db, "outbox"); int(*gap.Items)+left != 39 || left < 10 {
-		t.Fatalf("%d removed and %d left of 39", *gap.Items, left)
 	}
 }
