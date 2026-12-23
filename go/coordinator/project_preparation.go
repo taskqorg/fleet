@@ -847,7 +847,8 @@ func recheckProjectPreparation(q *Request, pid string) error {
 // no check failed, and every check that is not ok is an unknown forge check. A known failure, an unknown check of any
 // other kind, or no observation at all is not a retry case.
 func readinessForgeUnknown(row db.ProjectHostPreparationLatestRow) bool {
-	if row.ExecutionState != db.ExecutionStateSucceeded || len(row.ReadinessData) == 0 {
+	// The executor stores a check with ok=false as failed (go/executor/executor_launch.go), an ok one as succeeded.
+	if row.ExecutionState != db.ExecutionStateFailed && row.ExecutionState != db.ExecutionStateSucceeded || len(row.ReadinessData) == 0 {
 		return false
 	}
 	r := agentView[contract.Readiness](json.RawMessage(row.ReadinessData))
@@ -907,12 +908,17 @@ func (a *App) retryUnknownForgeReadiness(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		var withEnv []string
 		for id, hosts := range envs {
 			if len(hosts) != 0 {
-				projects = append(projects, id)
+				withEnv = append(withEnv, id)
 			}
 		}
-		return nil
+		if len(withEnv) == 0 {
+			return nil
+		}
+		projects, err = q.db().ProjectsReadinessRetryCandidates(q.ctx(), withEnv)
+		return err
 	}); err != nil {
 		return err
 	}
