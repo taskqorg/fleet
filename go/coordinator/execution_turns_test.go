@@ -402,6 +402,23 @@ func TestSQLRules(t *testing.T) {
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"waiting": true}, e.ownerHeaders()); code != 200 || !strings.Contains(string(jsonBytes(reply["questions"])), "to-bot") {
 			t.Errorf("question to a paused bot: %d %v", code, reply["questions"])
 		}
+		// A review replan is on the list when its reducer waits for somebody. What the bot hands up is there whatever its kind.
+		replan := func(state doc) work {
+			w := add("review-convergence", "review-nonconvergent:"+newID(), "")
+			lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot',data=data || $2 WHERE id=$1", w.problem, jsonBytes(state))
+			return w
+		}
+		cluster, working, adopt := add("stuck-cluster", "problem:stuck-cluster:invented", ""), replan(doc{}), replan(doc{"adoptState": "available"})
+		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='paused-bot' WHERE id=$1", cluster.problem)
+		list := waits("replans", doc{})
+		for name, w := range map[string]work{"restart": replan(doc{"restartState": "available"}), "adopt": adopt, "question ended": replan(doc{"escalated": true})} {
+			if waits(name, doc{})[w.problem].Reason == "" {
+				t.Errorf("replan, %s: not on the list", name)
+			}
+		}
+		if list[working.problem].Reason != "" || list[cluster.problem].Reason != "" {
+			t.Errorf("a working replan or a summary is on the list: %v", list)
+		}
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": paused.problem, "note": "Looking"}, e.ownerHeaders()); code != 200 {
 			t.Errorf("take: %d %v", code, reply)
 		}
@@ -410,6 +427,14 @@ func TestSQLRules(t *testing.T) {
 		asBot := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail), agent: "execution:" + handed.run}
 		if _, err := e.app.runOp(asBot, "problem_escalate", jsonBytes(doc{"id": handed.problem, "kind": "coordinator", "text": "Restart the invented service"}), nil); err != nil {
 			t.Errorf("hand up: %v", err)
+		}
+		for _, w := range []work{cluster, working} {
+			if _, err := e.app.runOp(asBot, "problem_escalate", jsonBytes(doc{"id": w.problem, "kind": "coordinator", "text": "Invented"}), nil); err != nil {
+				t.Errorf("hand up: %v", err)
+			}
+		}
+		if _, err := e.app.runOp(run, "problem_update", jsonBytes(doc{"id": handed.problem, "giveBack": true}), nil); !errors.As(err, &refused) || refused.Code != 403 {
+			t.Errorf("a run gives a held Problem back: %v", err)
 		}
 		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(doc{"id": handed.problem, "note": "Mine"}), nil); !errors.As(err, &refused) || refused.Code != 409 {
 			t.Errorf("the bot works on a Problem that it handed up: %v", err)
@@ -428,7 +453,11 @@ func TestSQLRules(t *testing.T) {
 		}
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=CASE WHEN held_at IS NULL THEN NULL ELSE 'changed' END WHERE owner_bot_id='paused-bot'")
 		woken("held", false)
-		if list := waits("held", doc{}); !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+testOwnerEmail) ||
+		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='changed' WHERE id=$1", adopt.problem)
+		woken("adopt", true)
+		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=NULL WHERE id=$1", adopt.problem)
+		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
+		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || list[working.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+testOwnerEmail) ||
 			!strings.HasPrefix(list[handed.problem].Reason, "Handed up by Invented at ") || !strings.HasSuffix(list[handed.problem].Reason, ": Restart the invented service") {
 			t.Errorf("held Problems: %v", list)
 		}
