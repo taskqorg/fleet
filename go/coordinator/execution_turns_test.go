@@ -381,6 +381,24 @@ func TestSQLRules(t *testing.T) {
 			}
 			return err
 		})
+		write(func(q *Request) error { // two changes of one task are one wake for a duty bot too, whatever its profile
+			wake, err := q.db().TriggerGet(q.ctx(), "outcome-bot-wake")
+			if err != nil {
+				return err
+			}
+			target, err := triggerTargetOfRow(q, wake)
+			if err != nil {
+				return err
+			}
+			target.bot.Settings.ProfileId = "fleet-ops"
+			for _, want := range []bool{true, false} {
+				if sent, err := triggerSendOne(q, wake, target, newID(), []string{"Invented"}, "task:"+openTask, time.Now(), false); err != nil || sent != want {
+					t.Errorf("a wake for a task change: sent %v, %v, want %v", sent, err, want)
+				}
+			}
+			return nil
+		})
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE bot_id='outcome-bot' AND state='preparing'")
 		batch := func(name string, want ...string) (run string) {
 			t.Helper()
 			var text string
