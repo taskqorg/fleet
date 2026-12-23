@@ -355,7 +355,7 @@ var publishingTools = []any{
 	},
 	M{
 		"name":        "publish_draft",
-		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For remote Fleet drafts, read status after a pending pack and resume the same request and exact head with packArtifactId. For rebase recovery, supply number and expectedRemoteHeadSha. Omit artifactId to rebase your own open draft and request review after push. For a ready PR/MR, supply the stored passing review artifactId.",
+		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For remote Fleet drafts, read status after a pending pack and resume the same request and exact head with packArtifactId. For rebase recovery, supply number and expectedRemoteHeadSha. Omit artifactId to rebase your own open draft and request review after push. Only the Fleet repository rebases a ready PR, with the stored passing review artifactId.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -534,6 +534,8 @@ type gitlabMRView struct {
 	TargetBranch              string   `json:"target_branch"`
 	SourceBranch              string   `json:"source_branch"`
 	SHA                       string   `json:"sha"`
+	SourceProjectID           int64    `json:"source_project_id"`
+	TargetProjectID           int64    `json:"target_project_id"`
 	MergeStatus               string   `json:"merge_status"`
 	DetailedMergeStatus       string   `json:"detailed_merge_status"`
 	HasConflicts              bool     `json:"has_conflicts"`
@@ -1403,6 +1405,9 @@ func (a gitlabAdapter) findOpen(ctx forgeContext) (pubView, bool, error) {
 	rawList, _ := dec(string(b))
 	rawArr, _ := rawList.([]any)
 	for i, mr := range mrs {
+		if mr.SourceProjectID != mr.TargetProjectID {
+			continue // a fork's branch of the same name is not the branch pushed here
+		}
 		var raw any
 		if i < len(rawArr) {
 			raw = rawArr[i]
@@ -2189,11 +2194,11 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Without a review artifact only the writer's own open draft is replaced; its review follows the push.
-	draftOnly := args.ArtifactId == nil
+	// Only the writer's own open draft is replaced; its review follows the push. A ready request is refused: no
+	// reviewer can check out an unpushed head here, so an artifactId could not prove a review of it.
 	if !validForgeHex40(expectedSha) || !validForgeHex40(args.leaseSHA) || expectedSha == args.leaseSHA ||
-		args.Number == nil || *args.Number <= 0 || !draftOnly && !validForgeArtifact(*args.ArtifactId) || reqID == "" {
-		return nil, errors.New("rebase recovery requires the existing PR/MR number, distinct exact local and remote heads, requestId and, if given, a valid review artifact ID; read status and use the owning branch")
+		args.Number == nil || *args.Number <= 0 || reqID == "" {
+		return nil, errors.New("rebase recovery requires the existing PR/MR number, distinct exact local and remote heads and requestId; read status and use the owning branch")
 	}
 	if ctx.SkipWorktreeHead || ctx.Branch == "main" || ctx.Branch == strings.TrimPrefix(ctx.Base, "refs/heads/") {
 		return nil, errors.New("publication authority unavailable")
@@ -2220,8 +2225,8 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 	if existing.AutoMergeEnabled || existing.MergeQueued {
 		return nil, errors.New("rebase recovery requires an open PR/MR with no active merge request; contact the orchestrator")
 	}
-	if draftOnly && !existing.IsDraft {
-		return nil, fmt.Errorf("PR/MR #%d is ready for review; rebasing it needs the stored passing review artifactId", existing.Number)
+	if !existing.IsDraft {
+		return nil, fmt.Errorf("PR/MR #%d is ready for review; only a draft can be rebased here", existing.Number)
 	}
 	ctx.pushSource = expectedSha
 	if err := adapter.pushBranch(ctx, ref, args.leaseSHA); err != nil {
@@ -2237,9 +2242,6 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 		"provider": ref.Provider, "host": ref.Host, "repo": ref.Slug, "branch": ctx.Branch, "baseBranch": ctx.Base,
 		"kind": adapter.kind(), "number": updated.Number, "url": updated.URL, "headSha": updated.HeadRefOid,
 		"isDraft": updated.IsDraft, "existing": true, "requestId": reqID,
-	}
-	if !draftOnly {
-		out["artifactId"] = *args.ArtifactId
 	}
 	if srcExec != "" {
 		out["sourceExecutionId"] = srcExec
