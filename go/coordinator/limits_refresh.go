@@ -230,6 +230,12 @@ func hostAntigravityQuota(q *Request, req *contract.AntigravityQuotaRequest) (co
 	if req.HostId != hostOf(q) || req.Binding == "" {
 		return reply, fail(403, "Host or binding rejected")
 	}
+	// The sandbox write probe asks before each paid turn: a host that does not allow Antigravity gets none.
+	if allowed, err := harnessAllowed(q, req.HostId, "antigravity"); err != nil {
+		return reply, err
+	} else if !allowed {
+		return reply, fail(403, "antigravity is not allowed on "+req.HostId)
+	}
 	groups := []string{contract.AntigravityGeminiGroup, contract.AntigravityClaudeGPTGroup}
 	if group := contract.AntigravityQuotaGroup(deref(req.Model)); group != "" {
 		groups = []string{group}

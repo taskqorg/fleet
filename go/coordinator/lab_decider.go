@@ -90,6 +90,9 @@ func labGateDecide(q *Request, id string) error {
 			reason += ": " + strings.Join(why[:min(len(why), 3)], "; ")
 		}
 	}
+	if st.Skipped != "" {
+		reason += "; skipped " + st.Skipped
+	}
 	if err := q.db().LabExperimentDecide(q.ctx(), db.LabExperimentDecideParams{ID: id, Decision: &decision, DecisionReason: &reason, DecidedBy: ptr(labGateDecider)}); err != nil {
 		return err
 	}

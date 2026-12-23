@@ -74,7 +74,7 @@ func pinsRunEnd(a db.PinsTrialAgentsRow) (refusal, fault string) {
 }
 
 // pinsTrials: the trials of experiment id; those of a host qualification that did not succeed carry the CLI's
-// refusal or their fault.
+// refusal or their fault. An ended trial whose host does not allow its CLI carries only that: it neither counts nor runs again.
 func pinsTrials(q *Request, id string) ([]*labRun, error) {
 	runs, err := expRuns(q, id)
 	if err != nil {
@@ -89,7 +89,14 @@ func pinsTrials(q *Request, id string) ([]*labRun, error) {
 		return nil, err
 	}
 	for _, t := range trials {
-		if !t.terminal() || t.State == "succeeded" {
+		if !t.terminal() {
+			continue
+		}
+		of := pinsLabelled(deref(t.Variant))
+		if t.NotAllowed, err = pinsNotAllowed(q, of.Host, of.Harness); err != nil {
+			return nil, err
+		}
+		if t.NotAllowed != "" || t.State == "succeeded" {
 			continue
 		}
 		t.Fault = "did not start"
