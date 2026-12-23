@@ -91,8 +91,8 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	digestFindings, digestErr := digestStateRules(ctx, a, time.Now())
 	// The Postgres rules run even when the span store fails; its own question (problem:telemetry:clickhouse) covers that.
 	outboxKnown := map[string]bool{}
-	usual := map[string]float64{}
-	more, active, err := stateRules(ctx, a, outboxKnown, usual)
+	history := &passHistory{usual: map[string]float64{}}
+	more, active, err := stateRules(ctx, a, outboxKnown, history)
 	if err != nil {
 		return err
 	}
@@ -100,7 +100,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	var spanErr, latencyErr, inboxBudgetErr, healthErr error
 	var spanEvaluated, latencyEvaluated bool
 	if spanStore != nil {
-		fs, spanErr = spanRules(ctx, usual)
+		fs, spanErr = spanRules(ctx, history)
 		spanEvaluated = spanErr == nil
 		if spanEvaluated {
 			var c []contract.Finding
@@ -461,9 +461,9 @@ func spanProblemHeld(cause string, evaluated bool, active map[string]bool) bool 
 }
 
 // spanRules: absence-host, absence-pass, error-spike and host pressure rules over the span table.
-// Silence of a host is measured up to the moment the table is complete to (spanLag). usual has the longest run that an
-// open absence-pass Problem was opened against, by cause.
-func spanRules(ctx context.Context, usual map[string]float64) ([]contract.Finding, error) {
+// Silence of a host is measured up to the moment the table is complete to (spanLag). history is what
+// the absence-pass Problems tell of earlier runs.
+func spanRules(ctx context.Context, history *passHistory) ([]contract.Finding, error) {
 	lag, err := spanLag()
 	if err != nil {
 		return nil, err
@@ -487,7 +487,8 @@ func spanRules(ctx context.Context, usual map[string]float64) ([]contract.Findin
 		}
 	}
 	// A pass publishes its span at completion: the table knows how long its runs take, and the scheduler (passRuns) knows
-	// what it does now. A run that a release cut short does not count: it may be the very run that hung.
+	// what it does now. A run that a release cut short does not count, nor does one with a Problem of its own: a hung run
+	// is not how long the pass usually takes, also after its Problem has closed.
 	var passes []struct {
 		Name, TraceID     string
 		Longest           float64
@@ -495,10 +496,14 @@ func spanRules(ctx context.Context, usual map[string]float64) ([]contract.Findin
 	}
 	read := &contract.PayloadStorageAbsenceRead{DispatchUs: time.Now().UnixMicro()}
 	err = spanStore.Query(ctx, `SELECT name AS Name, argMax(trace_id, start) AS TraceID,
-	maxIf(duration_ns, start >= now64() - INTERVAL 7 DAY AND outcome != 'cancelled') / 1e9 AS Longest,
+	maxIf(duration_ns, start >= now64() - INTERVAL 7 DAY AND outcome != 'cancelled'
+		AND NOT arrayExists((pass, opened, closed) -> pass = name AND toUnixTimestamp64Micro(start) <= closed
+			AND toUnixTimestamp64Micro(start) + toInt64(intDiv(duration_ns, 1000)) >= opened,
+			{passes:Array(String)}, {opened:Array(Int64)}, {closed:Array(Int64)})) / 1e9 AS Longest,
 	if(name = {payloadPass:String}, toUnixTimestamp64Micro(now64()), 0) AS ClickHouseClockUs FROM span
 	WHERE service = 'coordinator' AND name LIKE 'pass.%' AND kind = 'pass' AND host_id = {h:String} GROUP BY name`,
-		map[string]string{"h": obs.HostID, "payloadPass": obs.PayloadStoragePass}, &passes)
+		map[string]string{"h": obs.HostID, "payloadPass": obs.PayloadStoragePass, "passes": clickhouseStrings(history.passes),
+			"opened": "[" + strings.Join(history.opened, ",") + "]", "closed": "[" + strings.Join(history.closed, ",") + "]"}, &passes)
 	read.ReturnUs, read.Ok = time.Now().UnixMicro(), err == nil
 	if read.Ok {
 		for _, p := range passes {
@@ -529,7 +534,7 @@ func spanRules(ctx context.Context, usual map[string]float64) ([]contract.Findin
 		}
 		f := contract.Finding{Rule: "absence-pass", Subject: p.Name, Value: since.Seconds(), Cause: "problem:absence:" + p.Name, Exemplars: []string{p.TraceID}}
 		period, longest := d.(time.Duration), p.Longest
-		if kept := usual[f.Cause]; kept > 0 {
+		if kept := history.usual[f.Cause]; kept > 0 {
 			longest = kept
 		}
 		limit := period.Seconds() * float64(rulePassMisses)
@@ -702,8 +707,8 @@ func inboxReadBudgetFindings(ctx context.Context) ([]contract.Finding, map[strin
 }
 
 // stateRules: rules over Postgres state (store-fill, absence-store, stuck, unknown) and the host filter of the span rules.
-// It also fills usual, the longest run that each open absence-pass Problem was opened against.
-func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool, usual map[string]float64) ([]contract.Finding, map[string]bool, error) {
+// It also fills history for spanRules.
+func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool, history *passHistory) ([]contract.Finding, map[string]bool, error) {
 	var out []contract.Finding
 	active := map[string]bool{}
 	err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -713,8 +718,17 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool, usual 
 		}
 		for _, p := range open {
 			if o := readOpening(p.Opening); o != nil && o.Baseline != nil && strings.HasPrefix(p.Cause, "problem:absence:") {
-				usual[p.Cause] = *o.Baseline
+				history.usual[p.Cause] = *o.Baseline
 			}
+		}
+		cards, err := q.db().RulesPassCards(q.ctx())
+		if err != nil {
+			return err
+		}
+		for _, c := range cards {
+			history.passes = append(history.passes, c.Pass)
+			history.opened = append(history.opened, strconv.FormatInt(c.OpenedUs, 10))
+			history.closed = append(history.closed, strconv.FormatInt(c.ClosedUs, 10))
 		}
 		stores, err := q.db().RulesStoresDown(q.ctx())
 		if err != nil {
@@ -754,7 +768,8 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool, usual 
 			idle[s.ID] = s.Idle >= ruleStuck.Seconds()
 		}
 		for _, s := range stuck {
-			if !idle[s.ID] || idle[deref(s.ParentExecutionID)] { // a step is the same work as its run
+			// A step is the same work as its run; any other child is work of its own.
+			if !idle[s.ID] || s.Kind == "pipeline_step" && idle[deref(s.ParentExecutionID)] {
 				continue
 			}
 			id := s.ID
@@ -947,6 +962,13 @@ func telemetryFindings(q *Request, r *contract.TelemetryFindingsRequest) (contra
 		out.Findings = append(out.Findings, f)
 	}
 	return out, nil
+}
+
+// passHistory: the longest run that each open absence-pass Problem was opened against, by cause, and when each such Problem
+// of the last 7 days was open (Unix microseconds, one entry per opening in the three lists).
+type passHistory struct {
+	usual                  map[string]float64
+	passes, opened, closed []string
 }
 
 // passRuns is the scheduler's own record of each pass: whether a run is in progress, and when that run started or the last

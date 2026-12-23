@@ -108,7 +108,7 @@ func TestRequestDecoding(t *testing.T) {
 			t.Fatalf("waiting %+v, %v; want each batch once", got, err)
 		}
 		ruleHostSilent = 0
-		_, err := spanRules(ctx, nil)
+		_, err := spanRules(ctx, &passHistory{})
 		_, _, latency := requestLatencyFindings(ctx)
 		_, _, inbox := inboxReadBudgetFindings(ctx)
 		for _, err := range []error{err, latency, inbox} {
@@ -145,7 +145,7 @@ func TestRequestDecoding(t *testing.T) {
 			passRuns.Lock()
 			passRuns.m[c.pass] = passRun{c.running, time.Now().Add(-c.ago)}
 			passRuns.Unlock()
-			found, err := spanRules(ctx, map[string]float64{"problem:absence:pass." + c.pass: c.usual})
+			found, err := spanRules(ctx, &passHistory{usual: map[string]float64{"problem:absence:pass." + c.pass: c.usual}})
 			got := ""
 			for _, f := range found {
 				got += deref(f.Text)

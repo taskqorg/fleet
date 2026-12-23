@@ -3345,7 +3345,8 @@ func TestSQLRules(t *testing.T) {
 		// asks for nobody, and "nothing to do" records what the rule still measured.
 		const cause = "problem:execution:idle:stuck"
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,started_at,parent_execution_id) VALUES
-			('idle','pipeline_run','running','confirmed',now()-interval '69 minutes',NULL),('idle:step:0','pipeline_step','running','confirmed',now()-interval '69 minutes','idle')`)
+			('idle','pipeline_run','running','confirmed',now()-interval '69 minutes',NULL),('idle:step:0','pipeline_step','running','confirmed',now()-interval '69 minutes','idle'),
+			('reviewer','agent_run','running','confirmed',now()-interval '69 minutes','idle')`)
 		pass := func(want string) (id string, change int64) {
 			t.Helper()
 			if err := rulesPass(e.ctx, e.app); err == nil {
@@ -3359,6 +3360,10 @@ func TestSQLRules(t *testing.T) {
 			return id, change
 		}
 		_, before := pass("Execution idle has shown no activity for 69 minutes.")
+		var own bool // a run under a stuck run is work of its own
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT EXISTS(SELECT 1 FROM problem WHERE state='open' AND cause='problem:execution:reviewer:stuck')").Scan(&own); err != nil || !own {
+			t.Errorf("the stuck reviewer has no Problem: %v", err)
+		}
 		lifecycleSQL(t, e, "UPDATE execution SET started_at=started_at-interval '1 hour' WHERE id LIKE 'idle%'")
 		now := "Execution idle has shown no activity for 129 minutes. At opening: 69 minutes. Now: 129 minutes."
 		id, after := pass(now)
@@ -3374,7 +3379,23 @@ func TestSQLRules(t *testing.T) {
 			t.Errorf("closed with %q and %q, %v", note, reason, err)
 		}
 		pass("Execution idle has shown no activity for 129 minutes.") // it returns with an opening value of its own
-		lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'idle%'")
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'idle%' OR id='reviewer'")
+
+		// A run with a Problem of its own never becomes usual: the rule names to the span table when each was open, also after
+		// it has closed (23 December 2026: a pass hung for 7 minutes, and the next hang would have shown after 7).
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,text,data,phase,phase_at) VALUES ('hung','problem:absence:pass.hung','rules','absence-pass','Invented','{}','new',now())`)
+		for field, minutes := range map[string]int{"open": 60, "close": 50} {
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,seq,actor,target,field,at) SELECT $1,(SELECT max(seq) FROM audit_log)+100-$3::int,'fleet','problem:P-' || seq,$2,now()-make_interval(mins=>$3::int) FROM problem WHERE id='hung'`, newID(), field, minutes)
+		}
+		history := &passHistory{usual: map[string]float64{}}
+		if _, _, err := stateRules(e.ctx, e.app, map[string]bool{}, history); err != nil {
+			t.Fatal(err)
+		}
+		if i := slices.Index(history.passes, "pass.hung"); i < 0 || slices.Contains(history.passes[i+1:], "pass.hung") {
+			t.Errorf("openings of the hung pass: %v", history.passes)
+		} else if from, to := history.opened[i], history.closed[i]; len(from) != 16 || len(to) != 16 || to <= from {
+			t.Errorf("the hung pass had a Problem from %s to %s", from, to)
+		}
 	})
 
 	// A person finished the change of a refused review outside Fleet; it is merged and installed at a head that Fleet neither
