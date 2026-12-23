@@ -323,9 +323,10 @@ func (r *reviewCopy) closed(command string) (string, int, error) {
 		return "", 0, err
 	}
 	defer status.Close()
-	argv := r.argv(command)
-	c := newCmd(argv[0], "/")
-	c.Args = argv
+	// The shell in front keeps the run marker, by which the end of the run finds the command. bwrap starts without it:
+	// its first process stays visible in the copy, with the environment that bwrap got.
+	c := newCmd("/bin/sh", "/")
+	c.Args = append([]string{"/bin/sh", "-c", `/usr/bin/env -i "$@"; exit $?`, "sh"}, r.argv(command)...)
 	c.ExtraFiles = []*os.File{status} // --json-status-fd 3
 	r.runs++
 	unit := fmt.Sprintf("%s#%d", r.dir, r.runs)
@@ -384,7 +385,8 @@ func (r *reviewCopy) argv(command string) []string {
 	} {
 		argv = append(argv, "--setenv", kv[0], kv[1])
 	}
-	return append(argv, "--chdir", "/src", "--", "/bin/bash", "-c", command)
+	// bwrap leaves the status file open for the command.
+	return append(argv, "--chdir", "/src", "--", "/bin/bash", "-c", `exec /bin/bash -c "$1" 3>&-`, "bash", command)
 }
 
 // postgresBin is the folder of the host's newest PostgreSQL programs (Debian and Ubuntu keep them out of PATH), or "".
