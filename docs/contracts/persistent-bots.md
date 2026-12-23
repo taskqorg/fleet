@@ -6,7 +6,7 @@ A saved bot has a director, allowed projects, Fleet profile, versioned instructi
 
 A bot's run controls no bot and needs the owner's grant to merge, deploy or delete (owner decision 2026-12-23). Fleet refuses these to it with 403, whatever its director may do. `go/coordinator/bot_limits.go` holds the lists.
 
-In the groups of operations that hold access (`contracts/ops-<group>.schema.json` for `accounts`, `people`, `projects`, `bots` and `telegram`) every write is refused, a new operation too, unless `botAllowedOps` names it with a reason. Allowed are asking a person (`access_grant_ask`, `budget_ask`, `connections_key_request`, `project_app_ask`, `service_grant_ask`), reading from a provider or a host (`access_check`, `account_discover`, `subscription_limits_refresh`), `price_refresh`, `focus_set`, `project_create`, `project_update`, `project_prepare_checkout`, its own `bot_memory_save`, `bot_run`, `bot_stop` and `bot_task_link`, and `youtrack_comment_sync`. `access_check` does not add a check tool to a connection for a bot.
+In the groups of operations that hold access (`contracts/ops-<group>.schema.json` for `accounts`, `people`, `projects`, `bots` and `telegram`, and the operations `hosts_*`) every write is refused, a new operation too, unless `botAllowedOps` names it with a reason. Allowed are asking a person (`access_grant_ask`, `budget_ask`, `connections_key_request`, `project_app_ask`, `service_grant_ask`), reading from a provider or a host (`access_check`, `account_discover`, `subscription_limits_refresh`), `price_refresh`, `focus_set`, `project_create`, `project_update`, `project_prepare_checkout`, its own `bot_memory_save`, `bot_run`, `bot_stop` and `bot_task_link`, and `youtrack_comment_sync`. `access_check` does not add a check tool to a connection for a bot.
 
 So a bot's run is refused:
 
@@ -14,8 +14,8 @@ So a bot's run is refused:
 - starting or stopping another bot, by `bot_run`, `bot_stop`, `problem_talk` or a stop of a run in the other bot's conversation, saving another bot's memory and linking tasks to it;
 - starting its own bot while that bot is paused, by `bot_run`, `trigger_run` or `problem_talk`;
 - publishing a profile, a skill or another shared definition: the bot proposes it as a pull request in the repository;
-- changing the project settings for merge, acceptance, approvals, access or routing. With `project_update` it changes only `name`, `description`, `domain`, colours, context, `environments`, `worktree`, `scripts`, `setupStart`, `cleanup` and `artifact_rules`; any other setting, also one that Fleet does not know, is refused. A project it creates with `project_create` starts with `integration.autoMerge` off and without `risks`, until a person sets them;
-- changing people, groups, accounts, budgets, project apps and service grants, the tools, access, policy, keys and tokens of a connection, and the audience or life of an access grant;
+- changing the project settings for merge, acceptance, approvals, access or routing. With `project_update` it changes only `name`, `description`, `domain`, colours, context, `environments`, `worktree`, `scripts`, `setupStart`, `cleanup` and `artifact_rules`; any other setting, also one that Fleet does not know, is refused. A project it creates with `project_create` takes from the bot only these, `repos`, `roles`, `placement`, and `data` when it is `personal`, stricter than the default. Every other setting stays at its default and the reply's `note` names it; `integration.autoMerge` is off. A person sets the rest;
+- changing people, groups, accounts, budgets, hosts, project apps and service grants, the tools, access, policy, keys and tokens of a connection, and the audience or life of an access grant;
 - answering an approval card, closing a pull request, and deleting a Fleet object, project, definition, account, connection or host;
 - the connection tools that merge, deploy or run a pipeline again (`mr_merge`, `auto_merge_enable`, `pipeline_run`, `pipeline_retry`, `job_retry`). The gateway refuses them on the run's token, on every connection.
 
@@ -27,7 +27,9 @@ A bot's run is a run in the bot's conversation or one that works on the bot's be
 - a conversation it opened, forked or delegated, with or without a task, and a pipeline run with its steps;
 - the run that its message starts in another agent's conversation. The next run there, started by somebody else, does not work for the bot. A message that joins a running turn changes nothing for that turn, and Fleet's own wakes and triggers are no message of the bot.
 
-A shell stays an open way: on a host with a stored forge or site login a run can merge, close or deploy with that login's own command, and Fleet does not see it. One difference between the bot and the worker of a task: the worker keeps `pipeline_retry` and `job_retry`, because `publishing_rerun_failed` works on GitHub only and a GitLab worker has no other way to run a failed CI job again. A bot still saves its own memory and manages its own triggers. A person, the coordinator's login and an agent that works for no bot keep their rights.
+Two ways stay open. A shell on a host with a stored forge or site login can merge, close or deploy with that login's own command, and Fleet does not see it. A YouTrack issue that a bot creates becomes a Fleet task that no run created, so Fleet does not know that its worker works for the bot.
+
+One difference between the bot and the worker of a task: the worker keeps `pipeline_retry` and `job_retry`, because `publishing_rerun_failed` works on GitHub only and a GitLab worker has no other way to run a failed CI job again. A bot still saves its own memory and manages its own triggers. A person, the coordinator's login and an agent that works for no bot keep their rights.
 
 Queued promotion and direct message admission read the bot's director, project, profile, and current settings and memory revisions together. They use that turn context for the authority and compatibility checks and pin it when they admit a run. The same live automation check applies before an automatic turn is admitted.
 

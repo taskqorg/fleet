@@ -19,7 +19,7 @@ import (
 const (
 	botHandUp         = ". Hand it up: problem_escalate with kind coordinator and the reason, or, without a Problem in hand, end the run with the request in its report"
 	botNoControl      = "A bot's run cannot change a bot: its settings, instructions, duty, pause or picture, its own included" + botHandUp
-	botNoAccess       = "A bot's run cannot change people, access, accounts, connections, budgets or a project's apps, or archive a project" + botHandUp
+	botNoAccess       = "A bot's run cannot change people, access, accounts, connections, budgets, hosts or a project's apps, or archive a project" + botHandUp
 	botNoDefinitions  = "A bot's run cannot publish a profile, a skill or another shared definition. Propose the change as a pull request in the repository"
 	botNoClose        = "A bot's run cannot close a pull request" + botHandUp
 	botNoDelete       = "A bot's run cannot delete" + botHandUp
@@ -28,7 +28,7 @@ const (
 
 // botGuarded: the groups of operations (contracts/ops-<group>.schema.json) that hold access. A bot's run may write in
 // them only by an operation of botAllowedOps, so a new one is refused until it gets a line there.
-var botGuarded = map[string]string{"accounts": botNoAccess, "people": botNoAccess, "projects": botNoAccess, "telegram": botNoAccess, "bots": botNoControl}
+var botGuarded = map[string]string{"accounts": botNoAccess, "people": botNoAccess, "projects": botNoAccess, "telegram": botNoAccess, "hosts": botNoAccess, "bots": botNoControl}
 
 // botAllowedOps: the writes a bot's run may do in the guarded groups, each with its reason.
 var botAllowedOps = map[string]string{
@@ -44,7 +44,7 @@ var botAllowedOps = map[string]string{
 	"price_refresh":               "saves only prices that the official pages confirm",
 
 	"focus_set":                "sets the focus of a conversation inside the director's projects",
-	"project_create":           "the project starts without auto-merge and without risks (botProjectStart)",
+	"project_create":           "takes only the settings a new project needs (botProjectStart)",
 	"project_update":           "changes only botProjectSettings",
 	"project_prepare_checkout": "prepares a checkout with the host's own login",
 
@@ -64,13 +64,17 @@ var botRefusedOps = map[string]string{
 	"publishing_close_pr": botNoClose,
 
 	"object_delete": botNoDelete, "system_purge": botNoDelete, "artifact_purge": botNoDelete,
-	"definition_delete": botNoDelete, "hosts_remove": botNoDelete,
+	"definition_delete": botNoDelete,
 }
 
 // botRefusal: why a bot's run may not call the operation, "" when it may.
 func botRefusal(name string) string {
 	o := contract.Operations[name]
-	if reason := botGuarded[o.Group]; reason != "" && !o.Read && botAllowedOps[name] == "" {
+	group := o.Group
+	if strings.HasPrefix(name, "hosts_") { // in ops-executions
+		group = "hosts"
+	}
+	if reason := botGuarded[group]; reason != "" && !o.Read && botAllowedOps[name] == "" {
 		return reason
 	}
 	return botRefusedOps[name]
@@ -187,21 +191,30 @@ func botMaySaveProject(q *Request, before, after json.RawMessage) error {
 	return nil
 }
 
-// botProjectStart: a project that a bot's run creates starts with auto-merge off, written into its settings, since the
-// default is on, and without the risks that free an action from approval. A person sets both: botMaySaveProject refuses
-// that to a bot.
-func botProjectStart(q *Request, bundle rawObject) error {
+// botProjectStart: a project that a bot's run creates takes only botProjectSettings and what a new project needs to work.
+// Every other setting is dropped to its default and named in left, except auto-merge: its default is on, so it is
+// written off. A person sets the rest.
+func botProjectStart(q *Request, bundle rawObject) (left []string, err error) {
 	caller, err := callingBot(q)
 	if err != nil || caller.Bot == "" {
-		return err
+		return nil, err
 	}
 	settings := recOf(bundle["settings"])
-	integration := recOf(settings["integration"])
-	integration["autoMerge"] = jsonBytes(false)
-	settings["integration"] = jsonBytes(integration)
-	delete(settings, "risks")
+	for _, k := range slices.Sorted(maps.Keys(settings)) {
+		stricter := k == "data" && rawText(settings[k]) == "personal" // than the default, internal
+		if !stricter && !slices.Contains(botProjectSettings, k) && !slices.Contains([]string{"id", "repos", "roles", "placement"}, k) {
+			delete(settings, k)
+			left = append(left, k)
+		}
+	}
+	if _, unknown, err := projectSettings(settings); err != nil {
+		return nil, err
+	} else if len(unknown) > 0 { // inside a setting
+		return nil, fail(403, fmt.Sprintf(botNoProjectGrant, unknown[0]))
+	}
+	settings["integration"] = jsonBytes(rawObject{"autoMerge": jsonBytes(false)})
 	bundle["settings"] = jsonBytes(settings)
-	return nil
+	return left, nil
 }
 
 // botRunOwnOnly: a bot's run starts and stops only its own bot, saves only that bot's memory and links only its tasks.
