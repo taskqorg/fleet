@@ -37,6 +37,7 @@ const (
 	gapCheckNotAdmitted  = "live_check_not_admitted"
 	gapStoredOriginal    = "stored_original"
 	gapChangeClosed      = "change_closed_unmerged"
+	gapMergeOnly         = "merged_installation_unobserved"
 )
 
 const installedRequiredOriginalGap = "No eligible result supplies the required originals for the installed head."
@@ -415,6 +416,14 @@ func planRecoveryDeliveredGapFor(q *Request, t db.Task, cache *recoveryReadiness
 		return deliveredGap{delivery: pr, kind: gapChangeClosed,
 			detail: "The linked change was closed without a merge, so nothing was delivered."}, nil
 	}
+	if taskDeliveryEndsAtMerge(pr) {
+		// Fleet observes no installation of this repository, so none can be waited for: the gap is what the merge leaves open.
+		if err := checkRecoveryOriginalUpload(q, t, pr); err != nil {
+			return deliveredGap{}, err
+		}
+		return deliveredGap{delivery: pr, kind: gapMergeOnly,
+			detail: "The linked change was merged. Fleet observes no installation of its repository."}, checkInstalledAdmittedVerificationAttempts(q, t, pr)
+	}
 	if taskDeliveryInstalled(pr) {
 		// Select only after the upload probe so a newly verified receipt
 		// participates in ordinary selection, including on locked apply.
@@ -525,35 +534,97 @@ func readForgeChange(ctx context.Context, a *App, c forgeChange) forgeChangeRead
 	return out
 }
 
+// forgeChangeState: a closed or merged change comes as a delivery pass builds it.
 func forgeChangeState(ctx context.Context, c forgeChange, read gitLabDeliveryRead) (deliveryMergedPR, error) {
-	number, state, merged := strconv.FormatInt(c.number, 10), "", ""
-	pr := deliveryMergedPR{Repo: c.ref.Slug}
+	number, state, answered := strconv.FormatInt(c.number, 10), "", int64(0)
+	var pr deliveryMergedPR
 	if c.ref.Provider == "github" {
 		var p ghPull
 		if err := readGitLabDelivery(ctx, read, "pull_get", map[string]string{"number": number}, &p); err != nil {
 			return pr, err
 		}
-		pr.Number, pr.URL, pr.Branch, pr.HeadSHA, pr.ClosedAt, state, merged = p.Number, p.URL, p.Head.Ref, p.Head.SHA, deliveryTimestamp(p.ClosedAt), p.State, deref(p.MergedAt)
+		_, _, ended := deliveryStagesWithMerged(c.project, c.ref.Slug, ghRepo{closed: []ghPull{p}}, taskDeliveryRollout{}, time.Now())
+		answered, state, pr = p.Number, p.State, ended[0]
 	} else {
 		var m glMR
 		if err := readGitLabDelivery(ctx, read, "delivery_mr", map[string]string{"mr_iid": number}, &m); err != nil {
 			return pr, err
 		}
-		pr.Number, pr.URL, pr.Branch, pr.HeadSHA, pr.ClosedAt, state, merged = m.IID, m.WebURL, m.SourceBranch, m.SHA, deliveryTimestamp(m.ClosedAt), m.State, deref(m.MergedAt)
+		_, ended := gitlabDeliveryStages(c.project, c.ref.Host, c.ref.Slug, glRepo{merged: []glMR{m}}, time.Now())
+		if answered, state, pr = m.IID, m.State, ended[0]; state != "merged" {
+			pr = deliveryMergedPR{Repo: c.ref.Slug, Number: m.IID, URL: m.WebURL, Branch: m.SourceBranch, HeadSHA: m.SHA, Stage: "closed", ClosedAt: deliveryTimestamp(m.ClosedAt)}
+		}
 	}
 	switch {
-	case pr.Number != c.number:
-		return pr, fmt.Errorf("the forge answered for change %d", pr.Number)
-	case merged != "" || state == "merged":
-		pr.Stage = "merged"
-	case state == "closed":
-		pr.Stage = "closed"
+	case answered != c.number:
+		return pr, fmt.Errorf("the forge answered for change %d", answered)
 	case state == "open" || state == "opened" || state == "locked":
 		pr.Stage = "open"
-	default:
+	case state != "closed" && state != "merged":
 		return pr, fmt.Errorf("the forge answered with the unknown state %q", state)
+	case pr.Stage == "merged" && (pr.MergedAt == "" || !validCommitSHA(pr.HeadSHA) || !validCommitSHA(pr.MergeSHA)):
+		return pr, errors.New("the forge answered with a merge without its time or commits")
 	}
 	return pr, nil
+}
+
+// readOpenChange returns the fresh read of a change that Fleet last saw open, when the forge shows it closed or merged.
+func readOpenChange(q *Request, c forgeChange) (forgeChangeRead, error) {
+	read, ok := q.forgeReads[c]
+	if !ok {
+		return read, &forgeReadNeeded{c}
+	}
+	name := fmt.Sprintf("change %d of %s", c.number, c.ref.Slug)
+	if read.err != nil {
+		return read, fail(409, fmt.Sprintf("Fleet last saw %s open and could not read it on the forge now: %s. Try again before completing with a gap", name, truncateRunes(read.err.Error(), 300)))
+	}
+	if read.pr.Stage == "open" {
+		return read, fail(409, fmt.Sprintf("The forge shows %s open. Merge or close it before completing with a gap", name))
+	}
+	return read, nil
+}
+
+// confirmNoOpenProof: as confirmNoOpenChange, for a stored delivery proof that says open. A closure is returned for the
+// record, and scopedRetainedDelivery already answers with it. A merge is the task's delivery after all: it is recorded as a
+// delivery pass records it, and the completion is refused, so that ordinary delivery can finish the task first.
+func confirmNoOpenProof(q *Request, t db.Task) (*forgeChangeRead, error) {
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && deref(proof.ProjectID) != deref(t.ProjectID) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	pr, err := retainedDelivery(proof)
+	if err != nil || pr.Delivered || pr.MergedAt != "" || !openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) {
+		return nil, err
+	}
+	read, err := readOpenChange(q, proofForgeChange(proof, pr))
+	if err != nil || read.pr.Stage == "closed" {
+		return &read, err
+	}
+	d, err := parseGitLabDeployment(projectSettingsOf(q, deref(t.ProjectID))["delivery"])
+	if err != nil {
+		return nil, err
+	}
+	merged, next := applyGitLabInstallation(d, read.pr, nil), "Fleet follows its installation"
+	if taskDeliveryEndsAtMerge(merged) {
+		next = "Fleet observes no installation of this repository, so it waits for none"
+	} else if !gitLabMerge(merged) {
+		merged.Stage = string(contract.DeliveryStageReleasing) // Fleet's own repository
+	}
+	if err := retainTaskDelivery(q, t, merged, read.at); err != nil {
+		return nil, err
+	}
+	return nil, &committedRefusal{reason: fmt.Sprintf("The forge shows change %d of %s merged. It is now recorded as the task's delivery, and ordinary delivery goes on. %s. If the task still waits after that, complete it with a gap again", pr.Number, pr.Repo, next)}
+}
+
+func proofForgeChange(proof db.TaskDeliveryResult, pr deliveryMergedPR) forgeChange {
+	c := changeSeen{provider: string(contract.PublishingProviderGithub), host: urlHost(pr.URL), repo: pr.Repo, number: pr.Number}
+	if isGitLabDelivery(pr) {
+		c.provider = string(contract.PublishingProviderGitlab)
+	}
+	return c.forge(deref(proof.ProjectID))
 }
 
 // confirmNoOpenChange refuses to complete t beside its open change. What Fleet last saw can be old: a person closes a
@@ -565,19 +636,12 @@ func confirmNoOpenChange(q *Request, t db.Task) ([]forgeChangeRead, error) {
 		return nil, err
 	}
 	if own == "open" {
-		name := fmt.Sprintf("change %d of %s", open.number, open.repo)
 		if open.number == 0 {
 			return nil, fail(409, fmt.Sprintf("Fleet knows a change of this task on branch %q of %s only from a review, without its number, so it cannot read on the forge whether it is still open", open.branch, open.repo))
 		}
-		c := open.forge(deref(t.ProjectID))
-		read, ok := q.forgeReads[c]
-		if !ok {
-			return nil, &forgeReadNeeded{c}
+		if _, err := readOpenChange(q, open.forge(deref(t.ProjectID))); err != nil {
+			return nil, err
 		}
-		if read.err != nil {
-			return nil, fail(409, fmt.Sprintf("Fleet last saw %s open and could not read it on the forge now: %s. Try again before completing with a gap", name, truncateRunes(read.err.Error(), 300)))
-		}
-		return nil, fail(409, fmt.Sprintf("The forge shows %s open. Merge or close it before completing with a gap", name))
 	}
 	return slices.Collect(maps.Values(q.forgeReads)), nil
 }
@@ -963,6 +1027,8 @@ func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
 	installation := fmt.Sprintf("PR #%d was installed in %s.", pr.Number, pr.Release)
 	if plan.kind == gapChangeClosed {
 		installation = fmt.Sprintf("PR #%d was closed without a merge.", pr.Number)
+	} else if plan.kind == gapMergeOnly {
+		installation = fmt.Sprintf("Change %d of %s was merged.", pr.Number, pr.Repo)
 	} else if pr.GitLab != nil {
 		installation = fmt.Sprintf("MR !%d was installed by pipeline %d.", pr.Number, pr.GitLab.Pipeline)
 	}

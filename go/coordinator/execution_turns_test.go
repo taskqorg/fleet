@@ -1923,25 +1923,72 @@ func TestSQLRules(t *testing.T) {
 				if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": "complete_with_gap", "reason": "Invented"}, e.ownerHeaders()); code != 409 || !strings.Contains(fmt.Sprint(reply["message"]), "could not read it") {
 					t.Errorf("%s: without a key: %d %v", c.name, code, reply["message"])
 				}
-				for _, state := range []string{"opened", "closed"} {
-					pr, err := forgeChangeState(e.ctx, asked.change, func(context.Context, string, map[string]string) ([]byte, error) {
-						return jsonBytes(doc{"iid": 9, "state": state, "web_url": link, "source_branch": "fleet/" + sid, "sha": strings.Repeat("a", 40)}), nil
-					})
-					if err != nil {
-						t.Fatal(err)
-					}
-					err = write(&Person{Email: testOwnerEmail, Owner: true}, func(q *Request) error {
-						q.forgeReads = map[forgeChange]forgeChangeRead{asked.change: {pr: pr, at: time.Now()}}
-						_, err := problemRecoverOp(q, &contract.ProblemRecoverRequest{Id: problem, Action: "complete_with_gap", Reason: "Invented"})
-						return err
-					})
-					var stage string
-					if state == "opened" {
-						if err == nil || !strings.Contains(err.Error(), "shows change 9 of "+repo+" open") {
-							t.Errorf("%s: the forge shows it open: %v", c.name, err)
+				// Each step starts from the same task, without a delivery proof or with one that still says open.
+				undo := errors.New("undo")
+				hash := strings.Repeat("a", 40)
+				for _, step := range []struct{ proof, state, want string }{
+					{"", "opened", "waiting , shows change 9 of " + repo + " open"},
+					{"", "closed", "completed closed, "},
+					{link, "opened", "waiting pr_ci, shows change 9 of " + repo + " open"},
+					{link, "closed", "completed closed, "},
+					{link, "merged", "waiting merged, ordinary delivery goes on"},
+					{"https://github.com/" + repo + "/pull/9", "closed", "completed closed, "},
+					{"https://github.com/" + githubPublicRepo + "/pull/9", "merged", "waiting releasing, Fleet follows its installation"},
+				} {
+					if err := write(&Person{Email: testOwnerEmail, Owner: true}, func(q *Request) error {
+						q.forgeReads = map[forgeChange]forgeChangeRead{}
+						recover := func() error {
+							_, err := problemRecoverOp(q, &contract.ProblemRecoverRequest{Id: problem, Action: "complete_with_gap", Reason: "Invented"})
+							return err
 						}
-					} else if e.ownerStore.pool.QueryRow(e.ctx, "SELECT t.state||' '||(d.proof->>'stage') FROM task t JOIN task_delivery_result d ON d.task_id=t.id WHERE t.id=$1", task).Scan(&stage); err != nil || stage != "completed closed" {
-						t.Errorf("%s: the forge shows it closed: %v, task %s", c.name, err, stage)
+						if step.proof != "" {
+							of := repo
+							if strings.Contains(step.proof, githubPublicRepo) {
+								of = githubPublicRepo
+							}
+							pr := deliveryMergedPR{Number: 9, Repo: of, URL: step.proof, Branch: "fleet/" + sid, HeadSHA: hash, Stage: "pr_ci"}
+							if err := exec(q, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
+								string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr})), deliveryCheckKey(task, "", pr)); err != nil {
+								return err
+							}
+						}
+						var asks *forgeReadNeeded
+						if err := recover(); !errors.As(err, &asks) {
+							return fmt.Errorf("the forge is not asked: %w", err)
+						}
+						pr, err := forgeChangeState(e.ctx, asks.change, func(context.Context, string, map[string]string) ([]byte, error) {
+							answer := doc{"iid": 9, "state": step.state, "web_url": link, "source_branch": "fleet/" + sid, "sha": hash}
+							if asks.change.ref.Provider == "github" { // GitHub says closed for a merged one too
+								answer = doc{"number": 9, "state": "closed", "html_url": step.proof, "closed_at": now.Format(time.RFC3339), "head": doc{"ref": "fleet/" + sid, "sha": hash}}
+							}
+							if step.state == "merged" {
+								answer["merged_at"], answer["merge_commit_sha"] = now.Format(time.RFC3339), strings.Repeat("b", 40)
+							}
+							return jsonBytes(answer), nil
+						})
+						if err != nil {
+							return err
+						}
+						q.forgeReads[asks.change] = forgeChangeRead{pr: pr, at: time.Now()}
+						err = recover()
+						got := func() (out string) {
+							if err := q.tx.QueryRow(q.ctx(), "SELECT t.state||' '||coalesce(d.proof->>'stage','') FROM task t LEFT JOIN task_delivery_result d ON d.task_id=t.id WHERE t.id=$1", task).Scan(&out); err != nil {
+								t.Fatal(err)
+							}
+							return out
+						}
+						state, text, _ := strings.Cut(step.want, ", ")
+						if got() != state || (err == nil) != (text == "") || err != nil && !strings.Contains(err.Error(), text) {
+							t.Errorf("%s: proof %q, the forge shows it %s: %v, task %s", c.name, step.proof, step.state, err, got())
+						}
+						if state == "waiting merged" { // nothing more follows this merge, so asking again completes the task
+							if err := recover(); err != nil || got() != "completed merged" {
+								t.Errorf("%s: after the merge: %v, task %s", c.name, err, got())
+							}
+						}
+						return undo
+					}); !errors.Is(err, undo) {
+						t.Fatal(c.name, err)
 					}
 				}
 			}
