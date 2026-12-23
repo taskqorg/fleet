@@ -4,7 +4,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -23,6 +25,8 @@ import (
 	"fleet/projectpublisher"
 
 	goversion "go/version"
+
+	"golang.org/x/mod/modfile"
 )
 
 const (
@@ -171,13 +175,11 @@ func (r *reviewCopy) git(args ...string) (string, error) {
 }
 
 // officialGo is the form of a released Go version; any other toolchain name in go.mod is refused.
-var (
-	officialGo = regexp.MustCompile(`^go1\.[0-9]+(\.[0-9]+|rc[0-9]+)?$`)
-	goModLine  = regexp.MustCompile(`(?m)^[ \t]*(go|toolchain)[ \t]+([^ \t\r\n]+)`)
-)
+var officialGo = regexp.MustCompile(`^go1\.[0-9]+(\.[0-9]+|rc[0-9]+)?$`)
 
 // goModules brings the Go toolchain and the modules that go.mod and go.sum of the head name into the copy, outside the
-// sandbox. Only those two files of the head are read, by an official Go program, and no code of the head runs. Go checks
+// sandbox. An official Go program reads only those files, at their places in an otherwise empty tree without links, and
+// no code of the head runs. Go checks
 // every module with go.sum and sum.golang.org, and the toolchain always with sum.golang.org.
 func (r *reviewCopy) goModules() error {
 	list, err := r.git("ls-tree", "-r", "-z", "--name-only", r.Head)
@@ -186,12 +188,14 @@ func (r *reviewCopy) goModules() error {
 	}
 	need, dirs := "", []string{}
 	for name := range strings.SplitSeq(list, "\x00") {
-		if path.Base(name) != "go.mod" || slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool {
-			return part == "testdata" || part == "vendor" || strings.HasPrefix(part, "_") || strings.HasPrefix(part, ".")
-		}) {
+		parts := strings.Split(name, "/")
+		if path.Base(name) != "go.mod" || slices.Contains(parts, "vendor") {
 			continue
 		}
-		dir := filepath.Join(r.at("fetch"), fmt.Sprint(len(dirs)))
+		if !filepath.IsLocal(name) {
+			return fmt.Errorf("the head has a file at %q", name)
+		}
+		dir := filepath.Join(r.at("fetch"), path.Dir(name))
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
@@ -204,13 +208,28 @@ func (r *reviewCopy) goModules() error {
 			os.WriteFile(filepath.Join(dir, "go.sum"), []byte(sum), 0o600)); err != nil {
 			return err
 		}
-		for _, m := range goModLine.FindAllStringSubmatch(mod, -1) {
-			v := m[2]
-			if m[1] == "go" {
-				v = "go" + v
-			} else if v == "default" {
-				continue
+		if slices.ContainsFunc(parts, func(part string) bool {
+			return part == "testdata" || strings.HasPrefix(part, "_") || strings.HasPrefix(part, ".")
+		}) {
+			continue // no module of its own for Go, but another go.mod may name its folder
+		}
+		file, err := modfile.Parse(name, []byte(mod), nil)
+		if err != nil {
+			return fmt.Errorf("the head's go.mod is not readable: %w", err)
+		}
+		for _, replace := range file.Replace { // the only line that names a folder
+			if to := replace.New; to.Version == "" && (path.IsAbs(to.Path) || !filepath.IsLocal(path.Join(path.Dir(name), to.Path))) {
+				return fmt.Errorf("go.mod may only name folders of the head: %s names %q", name, to.Path)
 			}
+		}
+		var versions []string
+		if file.Go != nil {
+			versions = append(versions, "go"+file.Go.Version)
+		}
+		if file.Toolchain != nil && file.Toolchain.Name != "default" {
+			versions = append(versions, file.Toolchain.Name)
+		}
+		for _, v := range versions {
 			if !officialGo.MatchString(v) {
 				return fmt.Errorf("%s names %q, which is no official Go release", name, v)
 			}
@@ -250,7 +269,7 @@ func (r *reviewCopy) goModules() error {
 			_, err := r.goFetch(filepath.Join(r.goroot, "bin", "go"), dir, "local", proxy, public, "mod", "download")
 			return err
 		}); err != nil {
-			return fmt.Errorf("a Go module of the head is not on this host: %w", err)
+			return fmt.Errorf("the Go modules of the head could not be brought into the copy: %w", err)
 		}
 	}
 	return nil
@@ -292,21 +311,32 @@ func (r *reviewCopy) goFetch(program, dir, toolchain, proxy string, sumDB bool, 
 }
 
 // closed runs a shell command in the sandbox and in a systemd scope of its own, so that memory running out there ends
-// the command and never the review.
+// the command and never the review. The exit code is the one that bwrap reports of the command itself: without it systemd
+// or the sandbox failed, which says nothing about the head.
 func (r *reviewCopy) closed(command string) (string, int, error) {
 	// No process outlives a command, so its /tmp and HOME (a PostgreSQL of the tests) start empty.
 	if err := errors.Join(removeTree(r.at("tmp")), os.MkdirAll(r.at("tmp/home"), 0o700)); err != nil {
 		return "", 0, err
 	}
+	status, err := os.OpenFile(r.at("status"), os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", 0, err
+	}
+	defer status.Close()
 	argv := r.argv(command)
 	c := newCmd(argv[0], "/")
 	c.Args = argv
+	c.ExtraFiles = []*os.File{status} // --json-status-fd 3
 	r.runs++
 	unit := fmt.Sprintf("%s#%d", r.dir, r.runs)
 	scopeWorkerCommand(c, unit, fmt.Sprintf("--property=MemoryMax=%d", reviewRunMemory), "--property=MemorySwapMax=0")
-	out, code, err := r.bounded(c, reviewRunWait)
-	if code == 0 && err == nil {
+	out, _, err := r.bounded(c, reviewRunWait)
+	code, ended := commandExit(r.at("status"))
+	if ended && err == nil && code == 0 {
 		return out, 0, nil
+	}
+	if !ended && err == nil {
+		err = errors.New("the sandbox stopped before the command ended")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeWait)
 	defer cancel()
@@ -323,10 +353,24 @@ func (r *reviewCopy) closed(command string) (string, int, error) {
 	}
 }
 
+// commandExit reads the exit code that bwrap wrote when the command itself ended.
+func commandExit(status string) (code int, ended bool) {
+	b, _ := os.ReadFile(status)
+	for line := range bytes.Lines(b) {
+		var s struct {
+			ExitCode *int `json:"exit-code"`
+		}
+		if json.Unmarshal(line, &s) == nil && s.ExitCode != nil {
+			code, ended = *s.ExitCode, true
+		}
+	}
+	return code, ended
+}
+
 // argv is the sandbox: no network, no process or file of the host but the system's programs, Go and the copy. /run is
 // absent and the loopback is its own, so no service of the host, such as its PostgreSQL, can be reached.
 func (r *reviewCopy) argv(command string) []string {
-	argv := []string{"/usr/bin/bwrap", "--unshare-net", "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--clearenv"}
+	argv := []string{"/usr/bin/bwrap", "--unshare-net", "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session", "--clearenv", "--json-status-fd", "3"}
 	for _, d := range []string{"/usr", "/lib", "/lib64", "/lib32", "/bin", "/sbin", "/etc/passwd", "/etc/group", "/etc/nsswitch.conf",
 		"/etc/hosts", "/etc/localtime", "/etc/alternatives", "/etc/ld.so.cache"} {
 		argv = append(argv, "--ro-bind-try", d, d)
