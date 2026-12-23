@@ -16,8 +16,8 @@ import (
 const reviewResultQueue = "review-result"
 const reviewReportWait = 30 * time.Minute
 
-// reviewClosingRule goes to the requester with a failed review, so every author gets it, whatever the profile.
-const reviewClosingRule = " The verdict is Fail. In the next review request, state for each open blocking finding: the broken rule, the entry points, states and inputs you checked, and the result on the new head. Add no other behaviour. Do not request a review while a blocking finding is open."
+// reviewClosingRule goes with every message that tells an author about a failed review, so every author gets it, whatever the profile.
+const reviewClosingRule = " In the next review request, state for each blocking finding: the broken rule, the entry points, states and inputs you checked, and the result on the new head. Add no other behaviour. Do not request a review while a blocking finding is not fixed. If you dispute a finding or cannot fix it, request the review and give the reason."
 
 func init() {
 	kitRegister(&kitQueue{
@@ -230,7 +230,7 @@ func reviewResultText(artifactID *string, verdict string) string {
 	}
 	text := fmt.Sprintf(" Review result stored as %s. Read it with artifact_get.", *artifactID)
 	if verdict == reviewFail {
-		text += reviewClosingRule
+		text += " The verdict is Fail." + reviewClosingRule
 	}
 	return text
 }
