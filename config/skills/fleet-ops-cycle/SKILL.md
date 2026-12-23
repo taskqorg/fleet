@@ -14,7 +14,7 @@ Each batch starts without memory of the last one. Put what the next one must kno
 1. Treat items with one cause as one.
 2. Read the dossier. Read the record itself (`problem_get`, `task_get`, `questions_list`) before you change anything: the dossier is as old as the wake. Read state through Fleet operations, not through SQL, and copy IDs from the replies.
 3. Settle it:
-   - **Problem.** Find the cause in the evidence. If an open task or pull request already fixes it, link that. If not, read what was merged and released since the Problem opened (`delivery_history`) and measure the signal again (a slow page: `db_explain`). If it is repaired, set `watching`. Otherwise create and release one task with the cause, your measurements and the expected result; Fleet starts it. The worker has no `db_explain` or `telemetry_trace`: never ask it to use them. For a signal that comes and goes, the task repairs the signal or its cause.
+   - **Problem.** Find the cause in the evidence. If an open task or pull request already fixes it, link that. If not, read what was merged and released since the Problem opened (`delivery_history`) and measure the signal again (a slow page: `db_explain`). If it is repaired, set `watching`. Otherwise create and release one task with the cause and your measurements; Fleet starts it. Its goal is the repair, which the worker can show before the merge. The time after the release is yours: when the task is done, set `watching`. The worker has no `db_explain` or `telemetry_trace`: never ask it to use them.
    - **Stalled task.** Apply the action that `problem_get` calls eligible, with `problem_recover`. Do not repeat what was already tried without new evidence.
    - **Question.** Answer it with `questions_answer` when an approved task text, contract or decision settles it, and name that source. If the question exists only because of a Fleet defect, link the fix and withdraw it with `questions_withdraw`. A question that you leave open after two passes goes to the coordinator.
 
@@ -33,8 +33,10 @@ A Problem with your run in `work` comes back with the result when that run ends.
 
 ## Hand up
 
-- **To the coordinator** (kind `coordinator`): a priority, a choice between acceptable results, an act that Fleet refuses to you, or a cause you cannot find. Say in `text` what you found, what you tried and what you need.
-- **To the owner**, only for money, access, deletion, design or a result that would be lost, named in `need`. Say in plain words what he has to decide and what you recommend.
+First read what you can read yourself: the linked task's state, the last event, whether it repeated, the measurement. Close an old Problem that had no new event for a week and shows no harm, and name the gap in `note`; access, money, deletion, design or a lost result still goes up. Hand up one clear question with your recommendation.
+
+- **To the coordinator** (kind `coordinator`): a priority, a choice between acceptable results, an act that Fleet refuses to you, or a cause you cannot find. Say in `text` what you found and tried.
+- **To the owner**, only for money, access, deletion, design or a result that would be lost, named in `need`. Say in plain words what he has to decide.
 
 ## Never
 
