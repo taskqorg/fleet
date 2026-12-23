@@ -264,7 +264,7 @@ SELECT coalesce((
   JOIN question prev ON prev.id <> q.id
     AND prev.data->>'problemId' = q.data->>'problemId'
     AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
-    AND coalesce(prev.data #>> '{withdrawal,kind}', '') <> 'takeover'
+    AND coalesce(prev.data #>> '{withdrawal,kind}', '') NOT IN ('takeover', 'replaced')
     AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
     AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
     AND (
@@ -303,7 +303,7 @@ WITH alert_card AS MATERIALIZED (
   JOIN question prev ON prev.id = c.question_id
   WHERE prev.data ? 'problemId'
     AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
-    AND coalesce(prev.data #>> '{withdrawal,kind}', '') <> 'takeover'
+    AND coalesce(prev.data #>> '{withdrawal,kind}', '') NOT IN ('takeover', 'replaced')
     AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
 )
 SELECT q.id, q.kind::text AS kind, q.text, q.options, w.session_id::text AS session_id, w.id AS work_id, r.chat_id, r.thread_id
@@ -389,7 +389,7 @@ WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::te
         AND prev.id <> q.id
         AND prev.data->>'problemId' = q.data->>'problemId'
         AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
-        AND coalesce(prev.data #>> '{withdrawal,kind}', '') <> 'takeover'
+        AND coalesce(prev.data #>> '{withdrawal,kind}', '') NOT IN ('takeover', 'replaced')
         AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
         AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
         AND (

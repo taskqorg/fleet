@@ -394,6 +394,7 @@ SELECT (p.phase_at <= qu.answered_at AND coalesce(p.note_at, p.phase_at) <= qu.a
     OR (b.id = $2::text AND (cur.duty -> 'problems') IS DISTINCT FROM (was.duty -> 'problems')))
 ))::bool
 FROM problem p JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' AND qu.answered_at IS NOT NULL
+  AND qu.asked_by = 'fleet'
 WHERE p.id = $3
 `
 
@@ -407,7 +408,8 @@ type ProblemAnsweredCardHoldsParams struct {
 // phase and note did not change, and none of the given live actors (the duty bot the ladder would pick, the project
 // PM bots) was unpaused (manual or breaker) or created after answered_at, or gained its role by a revision saved after
 // it: a PM bot whose revision at the answer was not a PM, a duty bot whose Problems duty differs from the one at the
-// answer. A save that leaves the role alone does not count; losing a bot never does.
+// answer. A save that leaves the role alone does not count; losing a bot never does. A question of an agent or a person
+// never holds.
 func (q *Queries) ProblemAnsweredCardHolds(ctx context.Context, arg ProblemAnsweredCardHoldsParams) (bool, error) {
 	row := q.db.QueryRow(ctx, problemAnsweredCardHolds, arg.Pms, arg.Duty, arg.ID)
 	var column_1 bool
@@ -821,7 +823,7 @@ SELECT EXISTS (
  WHERE q.data->>'problemId' = $1::text
   AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
   AND coalesce(q.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
-  AND coalesce(q.data #>> '{withdrawal,kind}', '') <> 'takeover'
+  AND coalesce(q.data #>> '{withdrawal,kind}', '') NOT IN ('takeover', 'replaced')
   AND coalesce(q.data->'stallActions'->>0, '') <> 'wait'
   AND (
    q.state = 'answered'
@@ -852,7 +854,8 @@ type ProblemNotifiedInCycleParams struct {
 // True when this open/reopen cycle of the Problem already delivered (or had answered) a non-suppressed
 // notification at the current severity (or higher); a rise to critical is allowed one fresh notification
 // (even on a second rise after dropping back to normal), and an unsent/pending/failed card withdrawn
-// before Telegram delivery, at the coverage reset or by an external takeover does not suppress its replacement.
+// before Telegram delivery, at the coverage reset, by an external takeover or for an agent's or person's question does
+// not suppress its replacement.
 func (q *Queries) ProblemNotifiedInCycle(ctx context.Context, arg ProblemNotifiedInCycleParams) (bool, error) {
 	row := q.db.QueryRow(ctx, problemNotifiedInCycle,
 		arg.ProblemID,
@@ -2235,15 +2238,71 @@ func (q *Queries) ProblemsOpenOfWork(ctx context.Context, work string) ([]Proble
 	return items, nil
 }
 
+const problemsOwnerCardDue = `-- name: ProblemsOwnerCardDue :one
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p JOIN question q ON q.id = p.question_id
+WHERE p.state = 'open' AND p.source = 'task-recovery' AND p.tombstoned_at IS NULL AND p.stall_stage IS NULL
+  AND p.phase = 'escalated' AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= $1::timestamptz
+  AND q.state = 'open' AND q.tombstoned_at IS NULL AND q.data->>'ownerDeadline' = 'true'
+ORDER BY coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity'), p.id
+LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED
+`
+
+// Task recovery Problems whose open 30-minute owner card was last checked before the limit: the card's text and answers
+// are compared with what the owner can apply now. A card of an older version has no recorded attempt. A snoozed or
+// otherwise moved Problem keeps its phase, so its card waits.
+func (q *Queries) ProblemsOwnerCardDue(ctx context.Context, before pgtype.Timestamptz) (Problem, error) {
+	row := q.db.QueryRow(ctx, problemsOwnerCardDue, before)
+	var i Problem
+	err := row.Scan(
+		&i.ID,
+		&i.Seq,
+		&i.Cause,
+		&i.Source,
+		&i.Rule,
+		&i.ProjectID,
+		&i.Text,
+		&i.Data,
+		&i.State,
+		&i.Phase,
+		&i.OwnerBotID,
+		&i.Note,
+		&i.Work,
+		&i.QuestionID,
+		&i.Count,
+		&i.Misses,
+		&i.QuietWakes,
+		&i.Reopened,
+		&i.OpenedAt,
+		&i.SeenAt,
+		&i.PhaseAt,
+		&i.ClosedAt,
+		&i.CloseReason,
+		&i.TombstonedAt,
+		&i.WokenAt,
+		&i.WakeReason,
+		&i.StallSince,
+		&i.StallStage,
+		&i.StallDeadline,
+		&i.StallPassID,
+		&i.Severity,
+		&i.SnoozedUntil,
+		&i.WatchNoisyAt,
+		&i.SeenReadAt,
+		&i.NoteAt,
+	)
+	return i, err
+}
+
 const problemsOwnerDue = `-- name: ProblemsOwnerDue :one
-SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p
-WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bot_id IS NULL
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p LEFT JOIN question ended ON ended.id = p.question_id AND p.phase = 'escalated'
+  AND (ended.state <> 'open' OR ended.tombstoned_at IS NOT NULL)
+WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id IS NOT NULL) AND p.owner_bot_id IS NULL
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%')
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
-  AND GREATEST(p.phase_at, $1::timestamptz) <= $2::timestamptz
+  AND GREATEST(p.phase_at, ended.updated_at, $1::timestamptz) <= $2::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.
   AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= $2::timestamptz
   -- Only an open question that holds work stops the ladder; an informational card (the 30-minute one) does not.
@@ -2262,6 +2321,7 @@ type ProblemsOwnerDueParams struct {
 
 // Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot, no open owner card,
 // no stall ladder of their own and no live run named in their evidence. Owner-only sources keep their own route.
+// An escalated Problem counts again from the end of the question it waited for.
 func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDueParams) (Problem, error) {
 	row := q.db.QueryRow(ctx, problemsOwnerDue, arg.Started, arg.Before)
 	var i Problem
@@ -2682,22 +2742,22 @@ WITH merged AS (
   SELECT
     id,
     (
-      coalesce($3::jsonb, '{}'::jsonb)
+      coalesce($4::jsonb, '{}'::jsonb)
       || CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
            THEN jsonb_build_object('suppressTelegram', true)
            ELSE '{}'::jsonb END
-      || CASE WHEN data ? 'notifyCycle' AND NOT (coalesce($3::jsonb, '{}'::jsonb) ? 'notifyCycle')
+      || CASE WHEN data ? 'notifyCycle' AND NOT (coalesce($4::jsonb, '{}'::jsonb) ? 'notifyCycle')
            THEN jsonb_build_object('notifyCycle', data->'notifyCycle')
            ELSE '{}'::jsonb END
-      || CASE WHEN data ? 'notifySeverity' AND NOT (coalesce($3::jsonb, '{}'::jsonb) ? 'notifySeverity')
+      || CASE WHEN data ? 'notifySeverity' AND NOT (coalesce($4::jsonb, '{}'::jsonb) ? 'notifySeverity')
            THEN jsonb_build_object('notifySeverity', data->'notifySeverity')
            ELSE '{}'::jsonb END
-      || CASE WHEN data ? 'notifyRiseSeq' AND NOT (coalesce($3::jsonb, '{}'::jsonb) ? 'notifyRiseSeq')
+      || CASE WHEN data ? 'notifyRiseSeq' AND NOT (coalesce($4::jsonb, '{}'::jsonb) ? 'notifyRiseSeq')
            THEN jsonb_build_object('notifyRiseSeq', data->'notifyRiseSeq')
            ELSE '{}'::jsonb END
     ) AS next_data,
-    holds_work OR ($4::text IS NOT NULL
-      AND question_holds_work_at_creation(kind::text, $3::jsonb, $4::text)) AS next_holds_work
+    holds_work OR ($3::text IS NOT NULL
+      AND question_holds_work_at_creation(kind::text, $4::jsonb, $3::text)) AS next_holds_work
   FROM question
   WHERE id = $5::text AND state = 'open'
 )
@@ -2705,6 +2765,7 @@ UPDATE question q SET
   text = $1::text,
   options = coalesce(q.options, $2::jsonb),
   data = m.next_data,
+  asked_by = CASE WHEN m.next_holds_work AND NOT q.holds_work THEN $3::text ELSE q.asked_by END,
   holds_work = m.next_holds_work
 FROM merged m
 WHERE q.id = m.id
@@ -2719,21 +2780,22 @@ WHERE q.id = m.id
 type QuestionUpdateInPlaceParams struct {
 	Text    string
 	Options []byte
-	Data    []byte
 	AskedBy *string
+	Data    []byte
 	ID      string
 }
 
 // Never overwrite existing non-null options so delivered Telegram button indices stay bound to their original labels.
 // Preserve suppressTelegram, notifyCycle, and notifySeverity delivery state when updating decision data in place.
-// A new ask that reuses the open card (asked_by given) sets holds_work when that ask holds work: an agent's decision
-// may take over Fleet's informational card. A refresh (asked_by NULL) keeps the flag.
+// A new ask that reuses the open card (asked_by given) sets holds_work when that ask holds work: a decision may take
+// over Fleet's informational card (never the 30-minute one, which ends instead), and its asker becomes the asker of
+// record. A refresh (asked_by NULL) keeps both.
 func (q *Queries) QuestionUpdateInPlace(ctx context.Context, arg QuestionUpdateInPlaceParams) error {
 	_, err := q.db.Exec(ctx, questionUpdateInPlace,
 		arg.Text,
 		arg.Options,
-		arg.Data,
 		arg.AskedBy,
+		arg.Data,
 		arg.ID,
 	)
 	return err

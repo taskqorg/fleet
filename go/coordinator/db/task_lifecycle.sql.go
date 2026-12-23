@@ -237,6 +237,9 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
     AND coalesce(q.data->>'escalation','') NOT IN ('product','authority','only-you')
     AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
   OR (t.id=q.task_id AND p.state='closed' AND q.data ? 'closedChange')
+  -- Fleet's own informational "only you" card (the 30-minute one, a critical alert) has no purpose without its Problem.
+  -- A question of an agent or a person has its own asker, and holds work even where an older version kept Fleet as asker.
+  OR (p.state='closed' AND NOT q.holds_work AND q.data->>'escalation'='only-you')
   OR (t.id=q.task_id AND t.state='cancelled'
     AND q.session_id IS NULL AND q.execution_id IS NULL
     AND q.data->>'escalation' IN ('authority','closed-change')
@@ -1372,6 +1375,32 @@ WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fle
 func (q *Queries) TaskFailureDecisions(ctx context.Context, taskID *string) ([]string, error) {
 	row := q.db.QueryRow(ctx, taskFailureDecisions, taskID)
 	var column_1 []string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskFinishedOutside = `-- name: TaskFinishedOutside :one
+SELECT EXISTS (SELECT 1 FROM question o WHERE o.task_id=$1::text AND o.state='answered' AND o.data ? 'reviewConvergence'
+ AND o.answer=$2::text AND o.answered_by IS NOT NULL
+ AND o.answered_at>=(SELECT max(coalesce(CASE WHEN pg_input_is_valid(p.value#>>'{result,observedAt}','timestamp with time zone')
+    THEN (p.value#>>'{result,observedAt}')::timestamptz END,p.at)) FROM audit_log p
+  WHERE p.publishing_receipt_source_key=md5($3::text) AND p.target LIKE 'publishing:%'
+   AND p.field IN ('publish_draft','republish_draft') AND p.value->>'sourceExecutionId'=$3::text
+   AND coalesce(p.value->>'outcome','completed')='completed' AND coalesce(p.value->>'error','')=''))::boolean
+`
+
+type TaskFinishedOutsideParams struct {
+	TaskID      string
+	Answer      string
+	PublisherID string
+}
+
+// A person answered the replan question with "finish outside Fleet" after this run's last publication. The audit record
+// alone does not say so: Fleet writes the same record when that question is withdrawn without an answer. The forge's time counts, because a
+// receipt can reach the coordinator late (as in DeliveryReplacementPublications).
+func (q *Queries) TaskFinishedOutside(ctx context.Context, arg TaskFinishedOutsideParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskFinishedOutside, arg.TaskID, arg.Answer, arg.PublisherID)
+	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
 }
