@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -66,8 +67,6 @@ var (
 	rulesDigests    map[string]string
 	rulesDigestAt   time.Time
 	rulesSince      = map[string]string{} // cause to when it first fired, while it keeps firing
-	rulesDropped    int64                 // the writer's drop count when it last rose
-	rulesDroppedAt  time.Time             // when it last rose
 	passIntervals   sync.Map              // pass name to its period, filled by every
 )
 
@@ -186,6 +185,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	rulesMu.Unlock()
 	holdRequest := func(cause string) bool {
 		return !spanEvaluated && strings.HasPrefix(cause, "problem:error-spike:coordinator:") ||
+			spanErr != nil && spanProblemHeld(cause, spanEvaluated, active) ||
 			!latencyEvaluated && strings.HasPrefix(cause, requestLatencyPrefix) ||
 			strings.HasPrefix(cause, inboxReadBudgetPrefix) && !inboxBudgetEvaluated[cause]
 	}
@@ -396,8 +396,23 @@ func text(f *contract.Finding, s string) { f.Text = &s }
 
 var spanRule = map[string]bool{"absence-host": true, "absence-pass": true, "error-spike": true, hostSaturationRule: true, hostCPUHogRule: true, hostSwapThrashRule: true, "disk-growth": true, "orphan": true}
 
+// spanCause: the causes of the rules in spanRule, with the host and the two rules of cleanupSpanRules apart.
+var spanCause = regexp.MustCompile(`^problem:(?:host:([^:]+):(?:silent|saturated|cpu-hog|swap-thrash|(disk-growth))|execution:[^:]+:(orphans)|absence:.+|error-spike:.+)$`)
+
+// spanProblemHeld: the span rule of an open Problem did not run, so the Problem stays. The findings of the last pass do
+// not say so after a restart. The Problem of a removed or paused host closes as usual.
+func spanProblemHeld(cause string, evaluated bool, active map[string]bool) bool {
+	m := spanCause.FindStringSubmatch(cause)
+	return m != nil && (!evaluated || m[2]+m[3] != "") && (m[1] == "" || active[m[1]])
+}
+
 // spanRules: absence-host, absence-pass, error-spike and host pressure rules over the span table.
+// Silence is measured up to the moment the table is complete to (spanLag).
 func spanRules(ctx context.Context) ([]contract.Finding, error) {
+	lag, err := spanLag()
+	if err != nil {
+		return nil, err
+	}
 	var out []contract.Finding
 	// absence-host: a host that ever sent a heartbeat and none for ruleHostSilent. Removed and paused hosts
 	// are dropped in stateRules' host filter (hostsActive).
@@ -410,7 +425,7 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		return nil, err
 	}
 	for _, h := range hosts {
-		if h.Age >= ruleHostSilent.Seconds() {
+		if h.Age-lag.Seconds() >= ruleHostSilent.Seconds() {
 			f := contract.Finding{Rule: "absence-host", Subject: h.HostID, Value: h.Age, Cause: "problem:host:" + h.HostID + ":silent", HostId: ptr(h.HostID), Exemplars: []string{}}
 			text(&f, fmt.Sprintf("Host %s has sent no heartbeat for %d minutes.", h.HostID, int(h.Age/60)))
 			out = append(out, f)
@@ -424,7 +439,7 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		ClickHouseClockUs int64
 	}
 	read := &contract.PayloadStorageAbsenceRead{DispatchUs: time.Now().UnixMicro()}
-	err := spanStore.Query(ctx, `SELECT name AS Name, dateDiff('millisecond', max(start), now64()) / 1000 AS Age,
+	err = spanStore.Query(ctx, `SELECT name AS Name, dateDiff('millisecond', max(start), now64()) / 1000 AS Age,
 	argMax(duration_ns, start) / 1e9 AS Duration, argMax(trace_id, start) AS TraceID,
 	if(name = {payloadPass:String}, toUnixTimestamp64Micro(now64()), 0) AS ClickHouseClockUs FROM span
 	WHERE service = 'coordinator' AND name LIKE 'pass.%' AND kind = 'pass' AND host_id = {h:String} GROUP BY name`,
@@ -451,7 +466,7 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		}
 		// A restart stops every pass for a while: silence before this process started is the deploy, not a stuck pass
 		// (2026-11-24: each coordinator release opened pass.dispatch, pass.lost and pass.watch questions).
-		silence := min(p.Age-p.Duration, float64(nowMs()-processStarted)/1000)
+		silence := min(p.Age-p.Duration-lag.Seconds(), float64(nowMs()-processStarted)/1000)
 		if limit := d.(time.Duration) * time.Duration(rulePassMisses); silence >= limit.Seconds() && limit > 0 {
 			f := contract.Finding{Rule: "absence-pass", Subject: p.Name, Value: silence, Cause: "problem:absence:" + p.Name, Exemplars: []string{p.TraceID}}
 			text(&f, fmt.Sprintf("Coordinator pass %s last completed %d seconds ago.", p.Name, int(silence)))
@@ -503,6 +518,9 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 // Read the seven-day baseline from merge states. Look back into raw spans only
 // for the recent exemplar traces of operations that crossed the threshold.
 func requestLatencyFindings(ctx context.Context) ([]contract.Finding, bool, error) {
+	if _, err := spanLag(); err != nil {
+		return nil, false, fmt.Errorf("request latency: %w", err)
+	}
 	var rows []struct {
 		Name          string
 		P95, Baseline float64
@@ -559,6 +577,9 @@ func requestLatencyFindings(ctx context.Context) ([]contract.Finding, bool, erro
 // Read the span table by its (service, name, start) key. The general request
 // rollup combines list and detail calls for questions_list.
 func inboxReadBudgetFindings(ctx context.Context) ([]contract.Finding, map[string]bool, error) {
+	if _, err := spanLag(); err != nil {
+		return nil, nil, fmt.Errorf("inbox read budgets: %w", err)
+	}
 	names := make([]string, 0, len(inboxReadBudgets))
 	for name := range inboxReadBudgets {
 		names = append(names, "'"+name+"'")
@@ -726,14 +747,11 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]con
 		}
 		return nil
 	})
-	// unknown: spans were dropped within ruleDroppedFor; the question stays while drops go on.
+	// unknown: spans were lost within ruleDroppedFor; the question stays while losses go on.
 	if spanWriter != nil {
-		if d := spanWriter.Dropped(); d > rulesDropped {
-			rulesDropped, rulesDroppedAt = d, time.Now()
-		}
-		if !rulesDroppedAt.IsZero() && time.Since(rulesDroppedAt) < ruleDroppedFor {
-			f := contract.Finding{Rule: "unknown", Subject: "dropped-spans", Value: float64(rulesDropped), Cause: "problem:unknown:dropped-spans", Exemplars: []string{}}
-			text(&f, fmt.Sprintf("Telemetry dropped spans (%d since start); the last drop was at %s.", rulesDropped, rulesDroppedAt.UTC().Format(time.RFC3339)))
+		if loss := spanWriter.Loss(); !loss.LastAt.IsZero() && time.Since(loss.LastAt) < ruleDroppedFor {
+			f := contract.Finding{Rule: "unknown", Subject: "dropped-spans", Value: float64(loss.Dropped()), Cause: "problem:unknown:dropped-spans", Exemplars: []string{}}
+			text(&f, fmt.Sprintf("Telemetry lost spans (%d in all); the last loss was at %s.", loss.Dropped(), loss.LastAt.UTC().Format(time.RFC3339)))
 			out = append(out, f)
 		}
 	}

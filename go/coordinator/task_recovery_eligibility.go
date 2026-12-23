@@ -58,7 +58,7 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 	} else if restart != nil {
 		evaluated = append(evaluated, *restart)
 	}
-	if recoveryActionsDeadEnd(evaluated) {
+	if (r.Id != nil || r.Cause != nil) && recoveryActionsDeadEnd(evaluated) { // the waiting list reads many Problems and records none
 		recordRecoveryDeadEnd(q, "eligibility_read", deref(t.ProjectID), t.ID, latest.ID, p.ID, p.Cause, "", evaluated)
 	}
 	return &contract.ProblemRecoveryEligibility{State: "current", Actions: evaluated}, nil
@@ -83,6 +83,9 @@ func evaluateRecoveryActionsWith(q *Request, p db.Problem, t db.Task, latest db.
 
 func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, operator, operatorRetry, closedProblem bool, sourceID, prURL string, cache *recoveryReadinessCache, check func(action string) error) (contract.ProblemRecoveryAction, error) {
 	item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
+	if action == "retry" {
+		defer sendsPersonDecision(q)()
+	}
 	useSavepoint := q.tx != nil
 	if useSavepoint {
 		if err := exec(q, "SAVEPOINT recovery_action_eval"); err != nil {

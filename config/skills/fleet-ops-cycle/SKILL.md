@@ -29,7 +29,7 @@ Every item leaves the pass with one of these outcomes. A note explains an outcom
 
 ## Hand up
 
-- **To the coordinator** (kind `coordinator`): a priority, a choice between acceptable results, an act that Fleet refuses to you, or a cause you cannot find. Say what you found, what you tried and what you need.
+- **To the coordinator** (kind `coordinator`): a priority, a choice between acceptable results, an act that Fleet refuses to you, or a cause you cannot find. Say in `text` what you found, what you tried and what you need. A Problem that you handed up is no longer yours; leave it until it comes back to you.
 - **To the owner**, only for money, access, deletion, design or a result that would be lost, named in `need`. Say in plain words what he has to decide and what you recommend.
 
 ## Never

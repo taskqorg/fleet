@@ -409,6 +409,9 @@ func closeDeliveryBlocker(q *Request, p db.Problem, closeReason, reason string) 
 }
 
 func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateRequest, session, bot string) (contract.ProblemEscalateReply, error) {
+	if bot == "" { // the choices are applied in the owner bot's conversation
+		return contract.ProblemEscalateReply{}, fail(409, "Only a run of the Problem's owner bot asks for a delivery decision, because the answer works in its conversation")
+	}
 	var d publishingBlockerData
 	if err := json.Unmarshal(p.Data, &d); err != nil {
 		return contract.ProblemEscalateReply{}, err
@@ -749,6 +752,7 @@ func continueDeliveryAuthority(q *Request, asked db.Question, data deliveryAutho
 	// current provider state and use the original, fenced publishing operation.
 	body := fmt.Sprintf("Fleet delivery decision for %s:\n%s\n\nAnswer by %s: %s\n\nTarget evidence: %s\nRecheck the exact delivery and current grants before acting. This reply changes no grant and authorizes no action on a different head or run.",
 		data.Problem, asked.Text, actor(q, "fleet"), answer, jsonBytes(data.Target))
+	defer sendsPersonDecision(q)()
 	if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: ptr("reply:" + asked.ID), Text: &body}, "wake"); err != nil {
 		return err
 	}
