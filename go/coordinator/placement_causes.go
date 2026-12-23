@@ -266,8 +266,9 @@ func defectProblemCause(resource string, code RefusalCode) string {
 // Observe records a refusal at `at`. If the code is defect-class and has persisted contiguously
 // for at least the producer's window, it returns the Problem to raise. Call MarkOpened after
 // problemRaise succeeds so a failed raise does not suppress future attempts. A defect that only a person can fix is
-// critical and climbs to the owner, except while no refusal gave a verdict; the first one that does raises it again.
-func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code RefusalCode, humanText, projectID string, noVerdict bool) *Problem {
+// critical and climbs to the owner, except while no refusal gave a verdict; the first one that does raises it
+// again. noVerdict: what to do after a refusal without a verdict, else empty.
+func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code RefusalCode, humanText, projectID, noVerdict string) *Problem {
 	if code == RefusalHostBrowserGrant {
 		return nil // a grant of one project, not a fault of the host: the waiting work says so
 	}
@@ -291,7 +292,7 @@ func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code Re
 			lastSeen:  at,
 			text:      humanText,
 			projectID: projectID,
-			verdict:   !noVerdict,
+			verdict:   noVerdict == "",
 		}
 		return nil
 	}
@@ -299,10 +300,10 @@ func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code Re
 		// Gap longer than the persistence window resets the contiguous observation window.
 		o.firstSeen = at
 		o.lastSeen = at
-		o.verdict = !noVerdict
+		o.verdict = noVerdict == ""
 		return nil
 	}
-	o.verdict = o.verdict || !noVerdict
+	o.verdict = o.verdict || noVerdict == ""
 	if at.Before(o.firstSeen) {
 		o.firstSeen = at
 	}
@@ -318,7 +319,7 @@ func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code Re
 		sev = contract.ProblemSeverityCritical
 	}
 	if !o.verdict {
-		action = "Find out why the login check fails on the host; no check has rejected the login"
+		action = noVerdict
 	}
 	text := fmt.Sprintf("%s. Action: %s.", strings.TrimSuffix(humanText, "."), action)
 	return &Problem{

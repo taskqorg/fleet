@@ -83,6 +83,7 @@ type reviewConvergenceRefusal struct {
 	PRHead               string
 	PRURL                string
 	PersonDecision       bool // a person asked for the replan: a takeover outside Fleet does not hold it
+	DecidedBy            string
 }
 
 type reviewConvergenceAudit struct {
@@ -233,7 +234,8 @@ func requestReviewReplan(q *Request, t db.Task, reason string) error {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	ref.WriterExecutionID, ref.WriterSessionID, ref.PersonDecision = active.ID, deref(active.SessionID), personRequests(q)
+	ref.WriterExecutionID, ref.WriterSessionID = active.ID, deref(active.SessionID)
+	ref.PersonDecision, ref.DecidedBy = decidesReplan(q)
 	if err := stopReviewConvergenceWriter(q, active.ID); err != nil {
 		return err
 	}
@@ -687,7 +689,7 @@ func continueReviewConvergenceWriter(q *Request, t db.Task, questionID, sid, inp
 	}
 	reqID := "review-convergence:continue:" + questionID
 	defer sendsPersonDecision(q)()
-	run, err := submitTaskContinuation(q, &s, reqID, input)
+	run, err := submitTaskContinuation(q, &s, reqID, input, fleetFor(q, fleetReview))
 	if err != nil {
 		return err
 	}
@@ -696,7 +698,7 @@ func continueReviewConvergenceWriter(q *Request, t db.Task, questionID, sid, inp
 		// durably on the session so it starts as soon as the stopping turn finishes.
 		if _, err := agentSubmit(q, &contract.MessageSendRequest{
 			SessionId: &s.ID, RequestId: &reqID, Text: &input,
-		}, "wake"); err != nil {
+		}, "wake", fleetFor(q, fleetReview)); err != nil {
 			return err
 		}
 	}

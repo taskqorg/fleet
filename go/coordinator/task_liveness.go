@@ -147,7 +147,7 @@ func deliverProblemWake(q *Request, now time.Time, w db.TaskWake) (string, time.
 		return "", time.Time{}, err
 	}
 	if !blocked && deref(latest.Problem) != "unknown:abandoned" {
-		run, err := admitTaskContinuation(q, t, e, w.ID, message)
+		run, err := admitTaskContinuation(q, t, e, w.ID, message, fleetFor(q, fleetRecovery))
 		var conflict *HTTPError
 		if err == nil && run != nil {
 			return "ordinary message admitted", time.Time{}, nil

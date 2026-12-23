@@ -38,17 +38,34 @@ func (s *accountAuthState) backOff(now int64) {
 	s.AuthRetryAt = now + wait.Milliseconds()
 }
 
-// loginNoVerdict: the last login check failed without saying anything about the login (auth-failed), and nothing has
-// rejected it.
-func (b accountBinding) loginNoVerdict() bool {
+// loginNoVerdict: what to do when the last login check said nothing about the login and nothing has rejected it. Empty
+// when a person must act on the login: the provider rejected it, or the host has no login or no reviewed entry for it.
+func (b accountBinding) loginNoVerdict() string {
+	if b.AuthFailedAt > 0 {
+		return ""
+	}
 	check, _ := jsonAs[accountLastCheck](b.LastCheck)
-	return check.Reason == "auth-failed" && b.AuthFailedAt == 0
+	host := deref(b.HostID)
+	switch check.Reason {
+	case "auth-failed":
+		return "Find out why the login check fails on " + host + "; no check has rejected the login"
+	case "configuration-error", "executable-missing":
+		program := "the vendor program"
+		if roots, _ := jsonAs[contract.AccountRoots](b.Roots); deref(roots.Executable) != "" {
+			program += " " + *roots.Executable
+		}
+		return "Repair " + host + ": it could not read its login registry (the FLEET_NATIVE_ACCOUNTS file), or could not use its login directories or run " +
+			program + "; no check has rejected the login"
+	case "status-unknown":
+		return "Find out whether the login on " + host + " works; this harness has no login check, and nothing has rejected the login"
+	}
+	return ""
 }
 
-// loginRecheckPending: a login that worked failed one check without a verdict (auth-failed) and the retry is due. A
-// rejected login, a second failure or a retry that does not come is not pending.
+// loginRecheckPending: a login that worked failed one check without a verdict and the retry is due. A rejected
+// login, a second failure or a retry that does not come is not pending.
 func (b accountBinding) loginRecheckPending(now int64) bool {
-	return b.loginNoVerdict() && b.AuthVerifiedAt > 0 && b.AuthProbeErrors == 1 &&
+	return b.loginNoVerdict() != "" && b.AuthVerifiedAt > 0 && b.AuthProbeErrors == 1 &&
 		now < b.AuthRetryAt+2*accountAuthPassInterval.Milliseconds()
 }
 

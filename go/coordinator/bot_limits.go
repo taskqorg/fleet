@@ -17,10 +17,12 @@ import (
 )
 
 const (
-	botHandUp         = ". Hand it up: problem_escalate with kind coordinator and the reason, or, without a Problem in hand, end the run with the request in its report"
+	// botPersonMay: what the run tells a person who asked for the act.
+	botPersonMay      = ". If a person asked for it: this run is limited because a bot started it or wrote its task's text. The person can do it himself, or start a new conversation or task of his own"
+	botHandUp         = ". Hand it up: problem_escalate with kind coordinator and the reason, or, without a Problem in hand, end the run with the request in its report" + botPersonMay
 	botNoControl      = "A bot's run cannot change a bot: its settings, instructions, duty, pause or picture, its own included" + botHandUp
 	botNoAccess       = "A bot's run cannot change people, access, accounts, connections, budgets, hosts or a project's apps, or archive a project" + botHandUp
-	botNoDefinitions  = "A bot's run cannot publish a profile, a skill or another shared definition. Propose the change as a pull request in the repository"
+	botNoDefinitions  = "A bot's run cannot publish a profile, a skill or another shared definition. Propose the change as a pull request in the repository" + botPersonMay
 	botNoClose        = "A bot's run cannot close a pull request" + botHandUp
 	botNoDelete       = "A bot's run cannot delete" + botHandUp
 	botNoProjectGrant = "A bot's run cannot change this project setting: %s. Merge, acceptance, approvals, access and routing are a person's" + botHandUp
@@ -80,16 +82,186 @@ func botRefusal(name string) string {
 }
 
 // botRefusedTools: the connection tools that merge, deploy or run a pipeline again. The gateway refuses them on the
-// run's token, on every connection.
-var botRefusedTools = []string{"mr_merge", "auto_merge_enable", "pipeline_run", "pipeline_retry", "job_retry"}
+// run's token, on every connection. botWorkerTools: those the worker of a bot's task keeps, because Fleet's own CI
+// rerun (publishing_rerun_failed) does not reach a GitLab project.
+var (
+	botRefusedTools = []string{"mr_merge", "auto_merge_enable", "pipeline_run", "pipeline_retry", "job_retry"}
+	botWorkerTools  = []string{"pipeline_retry", "job_retry"}
+)
+
+// botLimitLine: the line in the prompt of a run that works for a bot. The tools of botRefusedTools are missing from its
+// tool list, so no refusal explains them.
+const botLimitLine = "This run works for a bot: a bot started it or wrote its task's text. So it has no tool to merge, deploy or run a pipeline, and Fleet refuses it changes of access, settings and approvals. If a person asks for one of these, say so: the person can do it himself, or start a new conversation or task of his own."
 
 // botProjectSettings: the settings a bot's run may change. Any other one, a new or unknown one too, is a person's:
 // integration.autoMerge is the owner's grant for merges in the project.
 var botProjectSettings = []string{"name", "description", "domain", "color", "pattern", "contextFiles", "artifact_rules", "contextSources", "environments", "worktree", "scripts", "setupStart", "cleanup"}
 
-// runBot: the bot a run works for ("" for none): bot_id for its own runs and the runs they started
-// (resolveExecutionBotID), spend_bot_id for the worker of a task linked to the bot (writeExecutionRecord). Worker: a
-// run on a task outside the bot's conversations; it keeps its rights, but controls no bot either.
+// behalfBot: on whose behalf a new run works, "" for nobody: the one answer, which executionInsert writes into
+// works_for_bot_id. A run hands its bot on to all that it starts.
+func behalfBot(q *Request, row db.ExecutionInsertParams, from starter) (string, error) {
+	if len(from) == 0 {
+		return "", fmt.Errorf("execution %s: nobody is named as its starter", row.ID)
+	}
+	task := row.TaskID
+	if task == nil {
+		task = row.ReviewTaskID
+	}
+	return unscoped(q, func() (bot string, err error) {
+		if task != nil {
+			if bot, err = q.db().TaskTextBot(q.ctx(), *task); err != nil {
+				return "", err
+			}
+		}
+		return q.db().ExecutionBehalfBot(q.ctx(), db.ExecutionBehalfBotParams{TaskBot: bot, ParentExecutionID: row.ParentExecutionID, SessionID: row.SessionID,
+			ExperimentID: row.ExperimentID, Starters: from})
+	})
+}
+
+// takesTaskText: the run gets the task's text now, at its placement, as it reads now (taskStartText).
+func takesTaskText(q *Request, executionID, taskID string) error {
+	_, err := unscoped(q, func() (string, error) {
+		bot, err := q.db().TaskTextBot(q.ctx(), taskID)
+		if err != nil || bot == "" {
+			return "", err
+		}
+		return bot, q.db().ExecutionTakesTaskBot(q.ctx(), db.ExecutionTakesTaskBotParams{ID: executionID, Bot: bot})
+	})
+	return err
+}
+
+// taskEdited records who changed which fields of the task. It is how Fleet knows whose text a run on the task gets
+// (TaskTextBot). The values stay in the task. by: the run that wrote the text, when the caller only applies it.
+func taskEdited(q *Request, t db.Task, by string, next db.TaskUpdateFieldsParams) error {
+	var fields []string
+	for _, f := range []struct {
+		name    string
+		changed bool
+	}{
+		{"title", next.Title != nil && *next.Title != t.Title},
+		{"expectedOutcome", next.ExpectedOutcome != nil && *next.ExpectedOutcome != deref(t.ExpectedOutcome)},
+		{"liveCheck", next.LiveCheck != nil && liveCheckWriteChanges(t, *next.LiveCheck)},
+		{"priority", next.Priority != nil && *next.Priority != t.Priority},
+		{"resultDestination", next.ResultDestination != nil && *next.ResultDestination != deref(t.ResultDestination)},
+		{"notBefore", next.SetNotBefore},
+		{"repositoryId", next.SetRepository && deref(next.RepositoryID) != deref(t.RepositoryID)},
+	} {
+		if f.changed {
+			fields = append(fields, f.name)
+		}
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	if by != "" {
+		writer := *q
+		writer.agent, q = "execution:"+by, &writer
+	}
+	return audit(q, "task:"+t.ID, "edited", nil, fields, auditExtra{ProjectID: t.ProjectID})
+}
+
+// starter: who started a run, as actors: runs ("execution:<id>"), people, or Fleet itself ("fleet:<reason>"). Every
+// start names one: whoever wrote the text that the run gets, whoever sends it on. A person who sends, posts, answers or
+// retries is that writer. Only for Fleet alone does the bot follow from whoever opened the conversation
+// (ExecutionBehalfBot). Whose text the task is, executionInsert adds itself (TaskTextBot). Made by asks, fleetFor,
+// goesOnWith, childEnd and actedBy only.
+type starter []string
+
+// fleetReason: why Fleet starts a run by itself, and why no run stands behind it.
+type fleetReason string
+
+const (
+	fleetHostJob  fleetReason = "host-job"  // a check or a copy on a host that Fleet itself needs; no agent works in it
+	fleetWake     fleetReason = "wake"      // Fleet tells a conversation what happened, in its own words
+	fleetRecovery fleetReason = "recovery"  // the run before it stopped, and Fleet's timer continues the task
+	fleetReview   fleetReason = "review"    // a review round that Fleet's rule or a person's answer opens
+	fleetDelivery fleetReason = "delivery"  // the forge or the live site changed, not a run
+	fleetTask     fleetReason = "task"      // a task's first start, when it becomes ready; who wrote the task counts beside this
+	fleetSchedule fleetReason = "schedule"  // the clock fires a trigger; who saved it is named beside this
+	fleetPipeline fleetReason = "pipeline"  // a person or the Lab starts the pipeline, outside any run
+	fleetLab      fleetReason = "lab"       // the Lab's own queue; its experiment names who asked (ExecutionBehalfBot)
+	fleetToolCall fleetReason = "tool-call" // a call on a person's token or by Fleet, outside any run
+	fleetDerived  fleetReason = "derived"   // queued by a release that named no starter; Fleet derived it (startedFrom)
+)
+
+// fleetActor: Fleet's own act, by the closed list of names that Fleet writes for itself: "" and "operator" stand for a
+// request without a login. Any other name is a run or a login that Fleet admitted: a person, his outside agent, or a
+// machine such as site-agents that acts for one. A name that nobody knows counts as such a login too: a limit needs a
+// bot's run behind it, and a new login must not lose its rights only because this list does not know it.
+func fleetActor(actor string) bool {
+	return slices.Contains([]string{"", "fleet", "Fleet", "operator"}, actor) || strings.HasPrefix(actor, "fleet:") || strings.HasPrefix(actor, "system:")
+}
+
+// actedBy: the start of a recorded actor, or Fleet's own (fleetActor).
+func actedBy(actor string, why fleetReason) starter {
+	if fleetActor(actor) {
+		return starter{"fleet:" + string(why)}
+	}
+	return starter{actor}
+}
+
+// asks: the run or the login that makes this request, or whose recorded decision it carries out; Fleet for neither.
+func asks(q *Request, why fleetReason) starter {
+	switch {
+	case q.asker != "":
+		return actedBy(q.asker, why)
+	case q.agent == "" && q.host != nil:
+		return actedBy("", why)
+	}
+	return actedBy(actor(q, ""), why)
+}
+
+// fleetFor: Fleet's own start. In a request that a run makes, it is that run's. It is a login's when it carries out what
+// that login decided (sendsPersonDecision, carriesPerson); any other request of a login leaves it Fleet's.
+func fleetFor(q *Request, why fleetReason) starter {
+	if by := asks(q, why); q.decided || strings.HasPrefix(by[0], "execution:") {
+		return by
+	}
+	return actedBy("", why)
+}
+
+// fleetStart: nobody but Fleet is named.
+func fleetStart(from starter) bool { return fleetActor(from[0]) && len(from) == 1 }
+
+// goesOnWith: a start that goes on with the work of a run; Fleet's when there is none.
+func goesOnWith(run string, why fleetReason) starter {
+	if run == "" {
+		return actedBy("", why)
+	}
+	return starter{"execution:" + run}
+}
+
+// childEnd: the end of a run in a conversation that another run opened. The report is the ended run's text.
+func childEnd(run, openedBy string) starter {
+	return goesOnWith(openedBy, fleetWake).and(goesOnWith(run, fleetWake))
+}
+
+// triggerSaver: who saved the trigger last. A run that saved it wrote its text; a person's trigger stays the person's.
+func triggerSaver(q *Request, id string) (starter, error) {
+	by, err := q.db().AuditTriggerSaver(q.ctx(), id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	return actedBy(by, fleetSchedule), nil
+}
+
+// limitsSteer: the text works for a bot, and the running turn for nobody. Joined to that turn it would get around the
+// limits, so it waits for a turn of its own.
+func limitsSteer(q *Request, session, running string, from starter) (bool, error) {
+	run, err := runBot(q, running)
+	if err != nil || run.Bot != "" {
+		return false, err
+	}
+	bot, err := unscoped(q, func() (string, error) {
+		return q.db().ExecutionBehalfBot(q.ctx(), db.ExecutionBehalfBotParams{SessionID: &session, Starters: from})
+	})
+	return bot != "", err
+}
+
+func (s starter) and(other starter) starter { return slices.Concat(s, other) }
+
+// runBot: the bot a run works for ("" for none), as behalfBot answered. Worker: a run on a task outside the bot's
+// conversations; it may do no more than the bot, except botWorkerTools.
 func runBot(q *Request, id string) (workingBot, error) {
 	if q.tx == nil { // the gate of a long operation
 		var bot workingBot
@@ -101,9 +273,6 @@ func runBot(q *Request, id string) (workingBot, error) {
 }
 
 type workingBot db.ExecutionBotRow
-
-// own: the run is the bot's, not the worker of a task.
-func (c workingBot) own() bool { return c.Bot != "" && !c.Worker }
 
 // callingBot: runBot of the calling run; none for a person.
 func callingBot(q *Request) (workingBot, error) {
@@ -121,7 +290,7 @@ func callingBot(q *Request) (workingBot, error) {
 // botWithheldAnswers: the fields of a question's data whose answer gives access, money or a higher limit. A new question
 // of this kind gets its field here. A request for site access or a key is answered by a person outside a run only
 // (personalDecision, mayAnswerKeyRequest).
-var botWithheldAnswers = []string{"approval", "budgetAsk", "budget"}
+var botWithheldAnswers = []string{"approval", "budgetAsk", "budget", "deliveryAuthority"}
 
 // botMayAnswer: such an answer never comes from a run that works for a bot, the worker of its task included.
 func botMayAnswer(q *Request, data rawObject) error {
@@ -131,7 +300,7 @@ func botMayAnswer(q *Request, data rawObject) error {
 	if caller, err := callingBot(q); err != nil || caller.Bot == "" {
 		return err
 	}
-	return fail(403, "A bot's run cannot give an approval, access or a higher limit, whatever its director may. The question waits for a person")
+	return fail(403, "A bot's run cannot give an approval, access or a higher limit, whatever its director may. The question waits for a person"+botPersonMay)
 }
 
 func botMayCall(q *Request, name string) error {
@@ -139,20 +308,23 @@ func botMayCall(q *Request, name string) error {
 	if reason == "" {
 		return nil
 	}
-	if caller, err := callingBot(q); err != nil || !caller.own() && (caller.Bot == "" || reason != botNoControl) {
+	if caller, err := callingBot(q); err != nil || caller.Bot == "" {
 		return err
 	}
 	return fail(403, reason)
 }
 
-// botToolsRefused: botRefusedTools for a token of a bot's own run; none for a worker, a person's token or Fleet's own.
+// botToolsRefused: botRefusedTools for a token of a bot's run; none for a person's token or Fleet's own.
 func botToolsRefused(q *Request, executionID string) ([]string, error) {
 	bot, err := runBot(q, executionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
-	if err != nil || !bot.own() {
+	if err != nil || bot.Bot == "" {
 		return nil, err
+	}
+	if bot.Worker {
+		return slices.DeleteFunc(slices.Clone(botRefusedTools), func(t string) bool { return slices.Contains(botWorkerTools, t) }), nil
 	}
 	return botRefusedTools, nil
 }
@@ -160,7 +332,7 @@ func botToolsRefused(q *Request, executionID string) ([]string, error) {
 // botMaySaveProject compares the settings with their defaults filled in, as Fleet applies them.
 func botMaySaveProject(q *Request, before, after json.RawMessage) error {
 	caller, err := callingBot(q)
-	if err != nil || !caller.own() {
+	if err != nil || caller.Bot == "" {
 		return err
 	}
 	was, wasUnknown, err := projectSettings(before)
@@ -195,7 +367,7 @@ func botMaySaveProject(q *Request, before, after json.RawMessage) error {
 // written off. A person sets the rest.
 func botProjectStart(q *Request, bundle rawObject) (left []string, err error) {
 	caller, err := callingBot(q)
-	if err != nil || !caller.own() {
+	if err != nil || caller.Bot == "" {
 		return nil, err
 	}
 	settings := recOf(bundle["settings"])

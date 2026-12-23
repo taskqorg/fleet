@@ -775,7 +775,7 @@ func telegramDeliver(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 						return err
 					}
 				}
-				if _, err := agentSubmit(pq, &contract.MessageSendRequest{SessionId: &sid, RequestId: &rid, Text: &text}, "telegram"); err != nil {
+				if _, err := agentSubmit(pq, &contract.MessageSendRequest{SessionId: &sid, RequestId: &rid, Text: &text}, "telegram", asks(pq, fleetWake)); err != nil {
 					return err
 				}
 				if t.newHome {
@@ -803,7 +803,7 @@ func telegramDeliver(q *Request, c *kitClaim, row *db.TelegramUpdate, room db.Te
 						}
 					}
 				}
-			} else if _, err := agentSubmit(pq, &contract.MessageSendRequest{SessionId: &sid, RequestId: &rid, Text: &text}, "telegram"); err != nil {
+			} else if _, err := agentSubmit(pq, &contract.MessageSendRequest{SessionId: &sid, RequestId: &rid, Text: &text}, "telegram", asks(pq, fleetWake)); err != nil {
 				return err
 			}
 			var work *string

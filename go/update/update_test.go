@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -433,20 +434,68 @@ func runningWorkerKeepsItsRelease(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.root, "1.261111.0")); err != nil {
 		t.Fatalf("pinned release pruned while lock held: %v", err)
 	}
-	if got := activeReleaseLocks(dataDir); !got["1.261111.0"] {
-		t.Fatalf("activeReleaseLocks = %v, want 1.261111.0", got)
+	if got, err := activeReleaseLocks(dataDir); err != nil || !got["1.261111.0"] {
+		t.Fatalf("activeReleaseLocks = %v, %v, want 1.261111.0", got, err)
+	}
+	lf.Close()
+
+	// Without a readable lock folder the releases in use are unknown: updates go on, nothing is deleted, and the log
+	// says why once.
+	var said bytes.Buffer
+	log.SetOutput(&said)
+	defer log.SetOutput(os.Stderr)
+	aside := locksDir + "-aside"
+	if err := os.Rename(locksDir, aside); err != nil {
+		t.Fatal(err)
+	}
+	for i, unreadable := range []func() error{
+		func() error { return nil },                                // missing, as on a new host
+		func() error { return os.WriteFile(locksDir, nil, 0o600) }, // not a folder, so root cannot read it either
+	} {
+		if err := unreadable(); err != nil {
+			t.Fatal(err)
+		}
+		said.Reset()
+		ver := fmt.Sprintf("1.261111.%d", 3+i)
+		f.release(ver, 0)
+		if r := f.run(ver); r == nil || string(r.State) != "ok" {
+			t.Fatalf("install %s without readable locks: %+v", ver, r)
+		}
+		f.run(ver)
+		if _, err := os.Stat(filepath.Join(f.root, "1.261111.0")); err != nil {
+			t.Fatalf("release deleted without readable locks: %v", err)
+		}
+		if n := strings.Count(said.String(), "old releases stay"); n != 1 {
+			t.Fatalf("the reason is logged %d times:\n%s", n, said.String())
+		}
+	}
+	if err := errors.Join(os.Remove(locksDir), os.Rename(aside, locksDir)); err != nil {
+		t.Fatal(err)
 	}
 
-	// Releasing LOCK_SH lets the next cycle prune 1.261111.0 and clean up its lock file.
-	lf.Close()
-	f.release("1.261111.3", 0)
-	if r := f.run("1.261111.3"); r == nil || string(r.State) != "ok" {
-		t.Fatalf("fourth install: %+v", r)
+	// With the folder readable and no lock held, the next cycle prunes 1.261111.0 and cleans up its lock file.
+	f.release("1.261111.5", 0)
+	if r := f.run("1.261111.5"); r == nil || string(r.State) != "ok" {
+		t.Fatalf("install with readable locks: %+v", r)
+	}
+	if exists(filepath.Join(f.root, "prune-held")) {
+		t.Fatal("the note outlives its reason")
 	}
 	if _, err := os.Stat(filepath.Join(f.root, "1.261111.0")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unpinned release still exists: %v", err)
 	}
 	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stale release lock still exists: %v", err)
+	}
+	// An empty folder is an answer too: nothing is in use.
+	if left, err := os.ReadDir(locksDir); err != nil || len(left) != 0 {
+		t.Fatalf("lock folder: %v, %v", left, err)
+	}
+	if err := os.Mkdir(filepath.Join(f.root, "1.261111.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.run("1.261111.5")
+	if exists(filepath.Join(f.root, "1.261111.0")) {
+		t.Fatal("an empty lock folder stopped the deletion")
 	}
 }

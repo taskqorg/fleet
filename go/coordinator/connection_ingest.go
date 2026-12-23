@@ -484,7 +484,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	inserted, err := insertExecution(q, callExecution{ID: id, Kind: "tool_run", State: state, ProjectID: t.ProjectID, ParentExecutionID: parent,
 		ExperimentID: t.ExperimentID, TaskID: pr.TaskID, SessionID: pr.SessionID, DirectedBy: directedBy, StartedAt: startedAt, EndedAt: endedAt,
 		PipelineID: pr.PipelineID, PipelineRevision: pr.PipelineRevision, StepID: pr.StepID, ProfileID: pr.ProfileID, ProfileRevision: pr.ProfileRevision,
-		SystemActor: t.SystemActor, Data: data})
+		SystemActor: t.SystemActor, Data: data}, goesOnWith(deref(parent), fleetToolCall))
 	if err == nil && !inserted && site {
 		// The hub's record came first: this line's key accounting runs once, when it marks that record.
 		outcome, _ := siteOutcomeSplit(data)

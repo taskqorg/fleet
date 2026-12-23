@@ -42,15 +42,20 @@ func executionEnds(state string) bool {
 	return ok && executionTransitions[state] == nil
 }
 
-// executionInsert: the one insert of an execution row, in any state; false when its id or request_id exists.
-func executionInsert(q *Request, row db.ExecutionInsertParams) (bool, error) {
+// executionInsert: the one insert of an execution row, in any state; false when its id or request_id exists. from: who started it.
+func executionInsert(q *Request, row db.ExecutionInsertParams, from starter) (bool, error) {
 	if row.State == "" {
 		row.State = db.ExecutionStatePreparing
 	}
 	if _, ok := executionTransitions[string(row.State)]; !ok {
 		return false, fmt.Errorf("execution %s: unknown state %q", row.ID, row.State)
 	}
-	_, err := q.db().ExecutionInsert(q.ctx(), row)
+	bot, err := behalfBot(q, row, from)
+	if err != nil {
+		return false, err
+	}
+	row.WorksForBotID = &bot
+	_, err = q.db().ExecutionInsert(q.ctx(), row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
