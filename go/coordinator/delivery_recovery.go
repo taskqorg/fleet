@@ -350,16 +350,37 @@ func workerNumber(s string) int64 {
 }
 
 func auditDeliveryRecoverySkip(q *Request, target deliveryRecoveryTarget, head, reason string) error {
+	_, err := deliveryRecoverySkippedSince(q, target, head, reason)
+	return err
+}
+
+// deliveryRecoverySkippedSince records a skip once and answers when it was first recorded.
+func deliveryRecoverySkippedSince(q *Request, target deliveryRecoveryTarget, head, reason string) (time.Time, error) {
 	task := "task:" + deref(target.worker.TaskID)
 	project := target.worker.ProjectID
 	value := map[string]string{"change": target.key(), "head": firstString(head, target.worker.Head), "reason": reason}
-	recorded, err := q.db().DeliveryRecoverySkipRecorded(q.ctx(), db.DeliveryRecoverySkipRecordedParams{
+	since, err := q.db().DeliveryRecoverySkippedAt(q.ctx(), db.DeliveryRecoverySkippedAtParams{
 		TaskTarget: task, ProjectID: deref(project), Skip: jsonBytes(value),
 	})
-	if err != nil || recorded {
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return since, err
+	}
+	return time.Now(), audit(q, task, "delivery-recovery-skip", nil, value, auditExtra{ProjectID: project, Reason: reason})
+}
+
+// waitForStopRead: without the forge's record of who stopped the change a turn could undo a person's stop, so it waits for
+// the next pass. A wait past the limit of the other delivery waits becomes the task's delivery Problem, whose reason the
+// stall row shows.
+func waitForStopRead(q *Request, target deliveryRecoveryTarget, o deliveryRecoveryObservation, unread error) error {
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: target.worker.TaskID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	return audit(q, task, "delivery-recovery-skip", nil, value, auditExtra{ProjectID: project, Reason: reason})
+	since, err := deliveryRecoverySkippedSince(q, target, o.head, "forge-stops-unread after run "+latest.ID)
+	if err != nil || time.Since(since) < deliveryProofStallLimit {
+		return err
+	}
+	return admitDeliveryCIWorker(q, target, o, unread)
 }
 
 func recordDeliveryRecoverySkip(ctx context.Context, a *App, target deliveryRecoveryTarget, head, reason string) error {
@@ -436,9 +457,15 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	if err == nil && o.missingCI == nil && o.work(true).code == deliveryCheckFailed {
 		readDeliveryCheckExcerpt(ctx, target, readProject, &o)
 	}
-	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-		return admitDeliveryCIWorker(q, target, o, err)
+	readErr := err
+	err = a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		return admitDeliveryCIWorker(q, target, o, readErr)
 	})
+	if unread := (*forgeStopsUnread)(nil); errors.As(err, &unread) {
+		log.Printf("delivery recovery %s: %v", target.key(), unread)
+		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { return waitForStopRead(q, target, o, unread) })
+	}
+	return err
 }
 
 // observeDeliveryRecovery reads the change on its forge. A GitHub pull request the delivery pass saw in a merge
@@ -505,6 +532,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	if readErr == nil && (landed || o.head != "") {
 		if err := withdrawStaleRecoveryDecisions(q, target, o, landed); err != nil {
+			return err
+		}
+	}
+	if landed || o.closed && readErr == nil {
+		if err := endSettledTakeover(q, t, target.ref.Slug, w.Number, "The forge shows "+target.key()+" merged or closed"); err != nil {
 			return err
 		}
 	}
@@ -627,6 +659,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		} else {
 			ignoreLegacyClosedQID = qid
 		}
+	}
+	if hold, err := taskTakeoverHold(q, t); err != nil {
+		return err
+	} else if hold != nil {
+		return skip("taken-over-outside-fleet") // an open Problem and its card stay as they are
 	}
 	readinessSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.readiness")
 	readinessErr := recoveryControlReadyWithCache(q, t, latest, prCIRecovery, "retry", true, false, ignoreLegacyClosedQID, nil, confirmedClosed)
@@ -922,6 +959,14 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			input += "\nThe lost run's host is not polling. Commits it did not publish stayed on that host: continue from the published head and say so in the report."
 		}
 	}
+	change := forgeChange{deref(t.ProjectID), target.ref, workerNumber(w.Number)}
+	stops, stopsRead, err := knownHumanStops(q, id, change)
+	if err != nil {
+		return err
+	}
+	if len(stops) > 0 {
+		return holdStoppedOnForge(q, t, change, stops)
+	}
 	for ; rung < deliveryPerson; rung++ {
 		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))
 		rungSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.submit-rung")
@@ -944,6 +989,10 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 				}
 			}
 			continue
+		}
+		if !stopsRead {
+			// A turn is about to start. Roll it back and read first whether somebody else stopped the change.
+			return &forgeStopsNeeded{change}
 		}
 		admission := deliveryRecoveryAdmission{
 			Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID, GitHubFailedHead: githubFailedHead,

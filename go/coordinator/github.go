@@ -782,6 +782,9 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 				(line.Status >= 400 && line.Status < 500 && line.Status != http.StatusRequestTimeout && line.Status != http.StatusTooManyRequests)) {
 				return nil, reply, fail(int(line.Status), fmt.Sprintf("GitLab %s: HTTP %d", tool, line.Status))
 			}
+			if tool == forgeStopTool { // its Problem quotes the forge
+				return nil, reply, fmt.Errorf("%s %s: %s %d %s", provider, tool, code, line.Status, line.Output)
+			}
 			return nil, reply, fmt.Errorf("%s %s: %s %d", provider, tool, code, line.Status)
 		}
 		return line.Output, reply, nil

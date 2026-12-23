@@ -181,8 +181,13 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 			}
 			sourceTask = publishingTask(e, s)
 		}
-		if err := checkTaskMerge(q, project, ref.Slug, b.Number, b.Branch, sourceTask); err != nil {
+		if err := checkTaskMerge(q, "request_merge", project, ref.Slug, b.Number, b.Branch, sourceTask); err != nil {
 			return "", err
+		}
+		if c.Kind != string(contract.CommandKindPublishing) { // that command was checked when it was requested
+			if err := checkHumanStop(q, project, ref, b.Number, b.Branch, sourceTask); err != nil {
+				return "", err
+			}
 		}
 		code, err := openMergePermissionCode(q, project, d)
 		if err != nil {

@@ -964,6 +964,14 @@ FROM task_wake;
 -- name: TaskRecoveryReauthorize :exec
 UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,explicit_retry=false WHERE task_id=$1;
 
+-- name: TaskRecoveryExtend :exec
+-- The recovery turn and the delivery checks of a task get a new window; a check only while no host has it.
+WITH checks AS (
+ UPDATE task_delivery_verification v SET deadline=greatest(v.deadline,sqlc.arg(deadline)::timestamptz)
+ FROM execution e WHERE v.task_id=sqlc.arg(task_id)::text AND e.id=v.execution_id AND e.state='preparing' AND e.host_id IS NULL
+)
+UPDATE task_recovery SET deadline=greatest(deadline,sqlc.arg(deadline)::timestamptz) WHERE task_id=sqlc.arg(task_id)::text;
+
 -- name: TaskGeneratedRecoveryDecisions :many
 SELECT id,coalesce(data->>'taskRecovery','')::text AS cause FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data ? 'taskRecovery'
@@ -1096,6 +1104,9 @@ SELECT e.id FROM (
  SELECT execution_id,deadline FROM task_delivery_verification WHERE deadline<=now()
 ) automatic JOIN execution e ON e.id=automatic.execution_id
 WHERE e.state IN ('preparing','running','waiting') AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
+-- A start that a takeover holds waits without a deadline and takes no place here (startHeldByTakeover).
+AND NOT (e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true'
+ AND EXISTS (SELECT 1 FROM external_handoff h WHERE h.project_id=e.project_id AND h.task_id=e.task_id AND h.active))
 ORDER BY automatic.deadline,e.id LIMIT $1;
 
 -- name: TaskProblemWake :many
@@ -1415,6 +1426,7 @@ WHERE p.cause='delivery-verification-gap:'||sqlc.arg(task_id)::text
 SELECT EXISTS (
  SELECT 1 FROM execution e WHERE e.task_id= @task_id AND e.session_id IS DISTINCT FROM sqlc.arg(session_id)::text
  AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
+ AND NOT (sqlc.arg(beside_takeover)::boolean AND e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true')
 )::boolean;
 
 -- name: TaskLatestReworkedDesign :one

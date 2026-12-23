@@ -104,20 +104,20 @@ func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) erro
 			return err
 		}
 	}
-	var bot, rung string
-	// A critical Problem of a paused bot keeps its owner bot, a held one its holder: they only take the owner's card.
-	if p.OwnerBotID == nil && p.HeldAt == nil {
-		var err error
-		if bot, rung, err = nextProblemActor(q, p); err != nil {
-			return err
-		}
+	// What the person who took the work over solves needs no bot turn either.
+	covered, err := takeoverCoversProblem(q, p, refreshed)
+	if err != nil {
+		return err
 	}
-	if bot == "" {
-		covered, err := takeoverCoversProblem(q, p, refreshed)
-		if err != nil {
-			return err
+	bot, rung := "", "takeover"
+	if !covered {
+		// A critical Problem of a paused bot keeps its owner bot, a held one its holder: they only take the owner's card.
+		if p.OwnerBotID == nil && p.HeldAt == nil {
+			if bot, rung, err = nextProblemActor(q, p); err != nil {
+				return err
+			}
 		}
-		if rung = "takeover"; !covered {
+		if bot == "" {
 			rung = "coordinator"
 			if linked, err := linkOpenProblemQuestion(q, p, false); err != nil {
 				return err
@@ -366,7 +366,7 @@ func ownerAlert(p db.Problem) string {
 	case p.Cause == postgresBackupCause || strings.HasPrefix(p.Cause, backupRunCausePrefix):
 		return what + " Until a copy succeeds, a failure can lose Fleet's newest data. Give access to repair the backup, or decide that Fleet may run without a fresh copy."
 	case p.Cause == telemetryDatabaseCause:
-		return what + " Until then Fleet records no measurements and its rules see nothing. Give access to repair that database."
+		return what + " Until then Fleet's rules see no new measurements. Give access to repair that database."
 	case p.Rule == "placement-defect": // critical only when its registered fixer is a person (FixerPerson)
 		return what + " It needs a sign-in, a key or an access right that only you can give."
 	}

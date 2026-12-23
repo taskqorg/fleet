@@ -63,6 +63,21 @@ func autoStartTask(q *Request, id string) error {
 		return err
 	}
 	t := startable[0]
+	if row, err := taskLoad(q, id); err != nil {
+		return err
+	} else if hold, err := taskTakeoverHold(q, row); err != nil {
+		return err
+	} else if hold != nil {
+		// A design that a person selected starts its implementation.
+		choice, err := designSelection(q, row)
+		if err != nil || !hasDesignSelection(choice) {
+			return err
+		}
+		defer carriesPerson(q, deref(choice.AnsweredBy))()
+		if !q.personDecision {
+			return nil
+		}
+	}
 	if err := withSavepoint(q, func(q *Request) error {
 		return admitAutostartTask(q, t)
 	}); err != nil {
@@ -124,6 +139,7 @@ func admitAutostartTask(q *Request, t db.DispStartableTasksRow) error {
 	}
 	r := contract.SessionStartRequest{ProjectId: &t.ProjectID, TaskId: &t.ID, Role: &role, RequestId: &key, Text: &text}
 	person, body := q.person, q.body
+	defer borrowsPerson(q)()
 	q.person, q.body = director, jsonBytes(r)
 	defer func() { q.person, q.body = person, body }()
 	out, err := sessionStart(q, &r)

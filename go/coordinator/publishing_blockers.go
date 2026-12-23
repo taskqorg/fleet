@@ -752,6 +752,7 @@ func continueDeliveryAuthority(q *Request, asked db.Question, data deliveryAutho
 	// current provider state and use the original, fenced publishing operation.
 	body := fmt.Sprintf("Fleet delivery decision for %s:\n%s\n\nAnswer by %s: %s\n\nTarget evidence: %s\nRecheck the exact delivery and current grants before acting. This reply changes no grant and authorizes no action on a different head or run.",
 		data.Problem, asked.Text, actor(q, "fleet"), answer, jsonBytes(data.Target))
+	defer sendsPersonDecision(q)()
 	if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: ptr("reply:" + asked.ID), Text: &body}, "wake"); err != nil {
 		return err
 	}
