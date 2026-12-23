@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -100,51 +103,92 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		t.Fatalf("dispatch Problems=%d err=%v", problems, err)
 	}
 
-	// A refusal that depends on a project's browser grant is not repeated (T-FCNR-92: six starts in one minute). The
-	// host's report keeps the run waiting before any start; a refused start does it for a host that has not reported;
-	// a grant lets the run start by itself.
+	// A refusal that depends on a project's browser grant is not repeated (T-FCNR-92: six starts in one minute), also
+	// when the coordinator holds a binding this host does not get. The report keeps the run waiting before any start, a
+	// refused start does it for a host that has not reported, and a grant lets the run start by itself. The missing
+	// grant is no defect of the host and hides none: node, really missing, is still reported.
 	const project, host = "browser-project", "healthy-host"
+	secretRoot := t.TempDir()
+	t.Setenv("FLEET_SECRET_DIR", secretRoot)
+	if err := errors.Join(os.Mkdir(filepath.Join(secretRoot, "project-browser"), 0o700),
+		os.WriteFile(filepath.Join(secretRoot, "project-browser", project+".binding.json"), []byte("{}"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	e.app.defectProducer = NewPlacementDefectProducer(PlacementDefectWindow)
 	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
 		"settings": doc{"id": project, "name": "Browser fixture", "contextFiles": []string{"rules.md"},
-			"execution":    doc{"tools": []string{"browser"}, "profiles": []string{"codex-researcher"}},
+			"execution":    doc{"tools": []string{"node", "browser"}, "profiles": []string{"codex-researcher"}},
 			"environments": []doc{{"hostId": host, "checkoutPath": "/invented/checkout"}}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}}, e.ownerHeaders(), &doc{})
-	report := func(state contract.ReadinessProbeState) {
+	lifecycleSQL(t, e, `UPDATE host SET holder='agents@trial.test' WHERE host_id=$1`, host) // no owner: gets no binding
+	headers := map[string]string{"Authorization": "Bearer " + secrets[host]}
+	report := func(state contract.ReadinessProbeState, tools ...string) {
 		t.Helper()
 		var readiness []contract.HostReadinessEntry
 		if state != "" {
-			readiness = []contract.HostReadinessEntry{{Project: ptr(project), Check: contract.ReadinessCheckBrowserGrant, State: state, CheckedAt: ptr(nowMs() + 1)}}
+			readiness = []contract.HostReadinessEntry{{Project: ptr(project), Check: contract.ReadinessCheckBrowserGrant, State: state, Since: ptr(nowMs() + 1)}}
 		}
-		if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: host, Platform: contract.PlatformLinux, Load: &contract.HostLoad{MemTotal: ptr(30e9), MemFree: ptr(15e9)}, Readiness: readiness,
-			Capabilities: []string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityAgentSiteAccessV1), contract.ToolCapability("browser"), "codex"},
-		}, map[string]string{"Authorization": "Bearer " + secrets[host]}); code != 200 {
+		caps := []string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityAgentSiteAccessV1), "codex"}
+		for _, tool := range tools {
+			caps = append(caps, contract.ToolCapability(tool))
+		}
+		if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
+			Load: &contract.HostLoad{MemTotal: ptr(30e9), MemFree: ptr(15e9)}, Readiness: readiness, Capabilities: caps}, headers); code != 200 {
 			t.Fatalf("poll: %d %v", code, reply)
 		}
 	}
-	report(contract.ReadinessProbeStateFailed)
+	report(contract.ReadinessProbeStateFailed, "node", "browser")
 	var session contract.SessionStartReply
 	e.opInto(t, "session_start", doc{"hostId": host, "projectId": project, "profileId": "codex-researcher",
 		"requestId": "browser", "text": "Run the invented browser fixture."}, e.ownerHeaders(), &session)
 	run, _ := jsonText(session.ExecutionId)
-	starts := func(step string, want int) {
+	// Each step runs two passes a defect window apart: a defect opens on the second one.
+	step := func(name string, starts int, wait, defect string) {
 		t.Helper()
-		if err := e.app.dispatchPass(e.ctx, true); err != nil {
-			t.Fatalf("%s: %v", step, err)
+		for range 2 {
+			if err := e.app.dispatchPass(e.ctx, true); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			for _, o := range e.app.defectProducer.obs {
+				o.firstSeen = o.firstSeen.Add(-PlacementDefectWindow)
+			}
 		}
 		var got int
-		var wait string
+		var detail, defects string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM command WHERE execution_id=$1 AND kind='start'),
-			coalesce(data->>'waitDetail', '') FROM execution WHERE id=$1`, run).Scan(&got, &wait); err != nil || got != want ||
-			(want == 0) != strings.Contains(wait, "no browser grant names project "+project) {
-			t.Fatalf("%s: %d starts, want %d; wait %q, err %v", step, got, want, wait, err)
+			coalesce(data->>'waitDetail', ''), (SELECT coalesce(string_agg(text, ' '), '') FROM problem WHERE state='open' AND cause LIKE 'placement-defect:%')
+			FROM execution WHERE id=$1`, run).Scan(&got, &detail, &defects); err != nil || got != starts || !strings.Contains(detail, wait) ||
+			(defect == "") != (defects == "") || !strings.Contains(defects, defect) {
+			t.Fatalf("%s: %d starts, want %d; wait %q, want %q; defects %q, want %q; err %v", name, got, starts, detail, wait, defects, defect, err)
 		}
 	}
-	starts("the host reports no grant", 0)
-	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,host_id,problem,ended_at)
-		VALUES ('refused-start','agent_run','failed','confirmed',$1,$2,$3,now())`, project, host, browserGrantRefusal)
-	report("")
-	starts("the host refused a start and has not reported", 0)
-	report(contract.ReadinessProbeStatePassed)
-	starts("the host reports the grant", 1)
+	const noGrant = "no browser grant for project " + project
+	step("the host reports no grant", 0, noGrant, "")
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1 AND text LIKE '%'||$2`,
+		"host:"+host+":"+project+browserGrantCause, browserGrantFix).Scan(&problems); err != nil || problems != 1 {
+		t.Fatalf("the general wait names who acts: %d Problems, err %v", problems, err)
+	}
+	report(contract.ReadinessProbeStateFailed, "browser")
+	step("the host lacks node too", 0, "node on "+host, "coding tool unavailable: node")
+	report("", "node", "browser")
+	step("the host does not report", 1, "", "")
+	var command string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM command WHERE execution_id=$1 AND kind='start'`, run).Scan(&command); err != nil {
+		t.Fatal(err)
+	}
+	if code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{HostId: host, ExecutionId: run, CommandId: command,
+		Status: contract.ReceiptStatusFailed, Error: ptr(browserGrantRefusal)}, headers); code != 200 {
+		t.Fatalf("receipt: %d %v", code, reply)
+	}
+	step("the host refused the start", 0, noGrant, "")
+	report(contract.ReadinessProbeStatePassed, "node", "browser")
+	step("the host reports the grant", 1, "", "")
+
+	checked := func(at int64) string {
+		return hostStateSignature(hostPollObservation{hostPollObservationPayload: hostPollObservationPayload{
+			Readiness: &[]contract.HostReadinessEntry{{Check: contract.ReadinessCheckBrowserGrant, CheckedAt: &at}}}})
+	}
+	if checked(1) != checked(2) {
+		t.Error("a check that only ran again is a new state of the host")
+	}
 }

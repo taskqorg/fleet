@@ -40,10 +40,17 @@ type worktreeProbeSlot struct {
 	detail         string
 }
 
+// browserGrantSlot: whether the host grants the project its browser, and since when it says so.
+type browserGrantSlot struct {
+	granted bool
+	since   int64
+}
+
 type hostReadinessCache struct {
 	mu      sync.Mutex
 	targets []contract.HostReadinessTarget
 	slots   map[worktreeProbeKey]*worktreeProbeSlot
+	browser map[string]browserGrantSlot // project -> its grant as last read
 	probeFn func(sessions, checkoutPath string) error
 }
 
@@ -299,21 +306,30 @@ func (c *hostReadinessCache) observeAll(
 
 	// 3. Browser grant of the projects that depend on this host for it. Read on every snapshot, so a grant the owner
 	// adds counts at the next poll.
-	seenBrowser := map[string]bool{}
+	grants := map[string]browserGrantSlot{}
 	for _, t := range targets {
-		if t.Browser == nil || !*t.Browser || seenBrowser[t.Project] {
+		if _, seen := grants[t.Project]; seen || t.Browser == nil || !*t.Browser {
 			continue
 		}
-		seenBrowser[t.Project] = true
-		proj, ts := t.Project, now.UnixMilli()
+		proj, checkedAt := t.Project, now.UnixMilli()
+		c.mu.Lock()
+		slot, known := c.browser[proj]
+		c.mu.Unlock()
+		if granted := hostGrantsBrowser(proj); !known || slot.granted != granted {
+			slot = browserGrantSlot{granted: granted, since: checkedAt}
+		}
+		grants[proj] = slot
 		entry := contract.HostReadinessEntry{Project: &proj, Check: contract.ReadinessCheckBrowserGrant,
-			State: contract.ReadinessProbeStatePassed, CheckedAt: &ts}
-		if !hostGrantsBrowser(proj) {
+			State: contract.ReadinessProbeStatePassed, CheckedAt: &checkedAt, Since: &slot.since}
+		if !slot.granted {
 			cause := contract.BrowserNotGranted
 			entry.State, entry.Cause = contract.ReadinessProbeStateFailed, &cause
 		}
 		out = append(out, entry)
 	}
+	c.mu.Lock()
+	c.browser = grants
+	c.mu.Unlock()
 
 	// 4. Claude login credential presence on windows-wsl.
 	if pl, err := claudePlacementHere(); err == nil && pl == "windows-wsl" {

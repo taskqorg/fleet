@@ -116,7 +116,7 @@ function hostReadinessSub(h: HostRow, problems: readonly ProblemRecord[]): strin
   if (!entries.length) return undefined;
   const parts = entries.slice(0, 3).map(e => {
     const waiting = readinessWaitingLabel(h.id, e, problems);
-    const label = e.check === 'claude-login' ? 'harness sign-in' : e.check;
+    const label = e.check === 'browser-grant' ? readinessCheckLabel(e) : e.check === 'claude-login' ? 'harness sign-in' : e.check;
     return waiting ? `${label}: ${e.state} (${waiting})` : `${label}: ${e.state}`;
   });
   return entries.length > 3 ? `${parts.join(' · ')} +${entries.length - 3}` : parts.join(' · ');

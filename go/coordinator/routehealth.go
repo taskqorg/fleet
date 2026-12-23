@@ -156,7 +156,8 @@ func routeObserveRun(q *Request, e db.Execution) error {
 	}
 	ev := routeEvent{Success: e.State == db.ExecutionStateSucceeded,
 		Failure: e.State == db.ExecutionStateFailed && e.StartedAt == nil && hostFaultKind(deref(e.Problem)) != "" &&
-			deref(e.Problem) != browserGrantRefusal, Cause: cause, // a missing project grant says nothing about the route
+			// Placement itself waits on the grant the refusal names (hostLacksBrowserGrant): it says nothing about the route.
+			!(deref(e.Problem) == browserGrantRefusal && projectNeedsBrowserGrant(deref(e.ProjectID), agentView[runSettings](projectSettingsOf(q, deref(e.ProjectID))))), Cause: cause,
 		Started: e.StartedAt != nil}
 	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), e.ID, ev)
 }

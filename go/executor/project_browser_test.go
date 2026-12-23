@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -107,14 +108,17 @@ module.exports={chromium:{}};
 	}
 	// The host reports the grant of the projects that ask for it, so the coordinator sends no run it must refuse.
 	targets := []contract.HostReadinessTarget{{Project: "project", Browser: new(true)}, {Project: "other", Browser: new(true)}, {Project: "other", Browser: new(true)}, {Project: "plain"}}
-	reported := ""
-	for _, e := range (&hostReadinessCache{}).observeAll(time.Now(), dir, nil, nil, targets) {
-		if e.Check == contract.ReadinessCheckBrowserGrant {
-			reported += *e.Project + " " + string(e.State) + "; "
+	cache, first := &hostReadinessCache{}, time.Now()
+	for _, now := range []time.Time{first, first.Add(time.Minute)} {
+		reported := ""
+		for _, e := range cache.observeAll(now, dir, nil, nil, targets) {
+			if e.Check == contract.ReadinessCheckBrowserGrant {
+				reported += fmt.Sprintf("%s %s since the first read %v; ", *e.Project, e.State, *e.Since == first.UnixMilli())
+			}
 		}
-	}
-	if reported != "project passed; other failed; " {
-		t.Errorf("the host reports the browser grants %q", reported)
+		if reported != "project passed since the first read true; other failed since the first read true; " {
+			t.Errorf("the host reports the browser grants %q", reported)
+		}
 	}
 	marker := filepath.Join(dir, "spawned")
 	cfg["marker"] = marker
