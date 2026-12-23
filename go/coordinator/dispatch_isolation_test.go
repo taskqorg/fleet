@@ -216,12 +216,34 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		for _, err := spanWriter.Waiting(); err != nil && ctx.Err() == nil; _, err = spanWriter.Waiting() {
 			time.Sleep(time.Millisecond)
 		}
-		got, err := risingStatements(ctx, from, until, 3)
+		days, err := statementDays(ctx, from, until)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := risingStatements(ctx, from, until, days, 3)
 		if err != nil || len(got) != 1 || got[0].Operation != "pass.invented" || got[0].Total != 40*time.Minute || got[0].OverDays != nil ||
 			got[0].OverHour == nil || got[0].OverHour.Round(time.Second) != 19*time.Minute+30*time.Second ||
 			got[0].Since == nil || !got[0].Since.Equal(rise) || got[0].Release != "v2" || got[0].TextSince == nil || !got[0].TextSince.Equal(rise) {
 			t.Errorf("rising statements: %s, %v", jsonBytes(got), err)
 		}
+
+		// telemetry_findings gives them in plain words, and says so when the store does not answer.
+		findings := func(want ...string) {
+			t.Helper()
+			err := meter.readRises(ctx)
+			_, reply := e.callJSON(t, "POST", "/api/ops/telemetry_findings", doc{}, e.ownerHeaders())
+			text, _ := reply["databaseTime"].(string)
+			for _, w := range want {
+				if !strings.Contains(text, w) {
+					t.Errorf("database time %q (%v), want %q", text, err, w)
+				}
+			}
+		}
+		began := rise.Format("2006-01-02 15:04") + " UTC"
+		findings("Invented took 40 s of each minute, mostly for pass.invented: ", "same time on earlier days: unknown; hour before: ",
+			"Began "+began+" in v2, which was installed less than a minute before. Its SQL text first ran "+began+".")
+		store.Close()
+		findings("Which statements took more time than usual is unknown. Reading the telemetry store failed: ")
 	}()
 	if code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{HostId: "healthy-host", ExecutionId: healthy, CommandId: start,
 		Status: contract.ReceiptStatusAccepted}, bearer); code != 200 {
