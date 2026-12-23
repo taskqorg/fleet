@@ -322,6 +322,16 @@ func syncUpdatedPrivateWorktree(ctx forgeContext, newHead string) {
 	_, _ = boundedOutput(hardenedGit("-C", ctx.privateWorkdir, "reset", "--hard", newHead), probeWait)
 }
 
+// reviewBaseBranch: the default branch a review compares its head with.
+func reviewBaseBranch(project contract.ProjectContext, boundRepo *contract.ProjectRepo) string {
+	if boundRepo != nil && boundRepo.DefaultBranch != nil && *boundRepo.DefaultBranch != "" {
+		return *boundRepo.DefaultBranch
+	} else if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil && *repos[0].DefaultBranch != "" {
+		return *repos[0].DefaultBranch
+	}
+	return "main"
+}
+
 // checkReviewHeadStaleBase fetches fresh origin/<defaultBranch> and fails closed if freshness
 // cannot be established or if head's merge base is older than staleBaseDays.
 func checkReviewHeadStaleBase(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, head string) error {
@@ -329,12 +339,7 @@ func checkReviewHeadStaleBase(top string, project contract.ProjectContext, bound
 	if days <= 0 {
 		return nil
 	}
-	def := "main"
-	if boundRepo != nil && boundRepo.DefaultBranch != nil && *boundRepo.DefaultBranch != "" {
-		def = *boundRepo.DefaultBranch
-	} else if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil && *repos[0].DefaultBranch != "" {
-		def = *repos[0].DefaultBranch
-	}
+	def := reviewBaseBranch(project, boundRepo)
 	if err := fetchOriginBranch(top, project, def); err != nil {
 		return fmt.Errorf("stale-base: could not fetch origin/%s to verify review head %s freshness: %w", def, head, err)
 	}
