@@ -1,0 +1,13 @@
+<!-- Install as /home/fleet/.config/fleet/clickhouse-logs.xml. Switches off ClickHouse's own service log tables that grow
+     without a limit and that nothing reads (owner decision 2026-12-23). The messages of text_log are also in the
+     server's rotated log file inside the container. error_log, backup_log and the small logs stay on. -->
+<clickhouse>
+    <text_log remove="1"/>
+    <trace_log remove="1"/>
+    <part_log remove="1"/>
+    <query_log remove="1"/>
+    <query_views_log remove="1"/>
+    <processors_profile_log remove="1"/>
+    <metric_log remove="1"/>
+    <asynchronous_metric_log remove="1"/>
+</clickhouse>
