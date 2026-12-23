@@ -810,25 +810,24 @@ func (q *Queries) DeliveryRecoveryReviewed(ctx context.Context, arg DeliveryReco
 	return column_1, err
 }
 
-const deliveryRecoverySkipRecorded = `-- name: DeliveryRecoverySkipRecorded :one
-SELECT EXISTS (
- SELECT 1 FROM audit_log
- WHERE target = $1::text AND project_id = $2::text
-   AND field = 'delivery-recovery-skip' AND value @> $3::jsonb
-)::boolean
+const deliveryRecoverySkippedAt = `-- name: DeliveryRecoverySkippedAt :one
+SELECT at FROM audit_log
+WHERE target = $1::text AND project_id = $2::text
+  AND field = 'delivery-recovery-skip' AND value @> $3::jsonb
+ORDER BY seq LIMIT 1
 `
 
-type DeliveryRecoverySkipRecordedParams struct {
+type DeliveryRecoverySkippedAtParams struct {
 	TaskTarget string
 	ProjectID  string
 	Skip       []byte
 }
 
-func (q *Queries) DeliveryRecoverySkipRecorded(ctx context.Context, arg DeliveryRecoverySkipRecordedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, deliveryRecoverySkipRecorded, arg.TaskTarget, arg.ProjectID, arg.Skip)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
+func (q *Queries) DeliveryRecoverySkippedAt(ctx context.Context, arg DeliveryRecoverySkippedAtParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, deliveryRecoverySkippedAt, arg.TaskTarget, arg.ProjectID, arg.Skip)
+	var at time.Time
+	err := row.Scan(&at)
+	return at, err
 }
 
 const deliveryRecoveryTurns = `-- name: DeliveryRecoveryTurns :one

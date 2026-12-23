@@ -79,6 +79,7 @@ var taskRules = map[string]taskRule{
 	"operator_fail":         {[]string{"in_progress", "waiting"}, "failed"},
 	"pause":                 {[]string{"queued", "in_progress", "waiting"}, "paused"},
 	"hold":                  {[]string{"queued", "waiting"}, "paused"},
+	"hold_from_forge":       {[]string{"queued", "in_progress", "waiting"}, "paused"},
 	"release":               {[]string{"paused"}, "previous"},
 	"given_back":            {[]string{"waiting"}, "in_progress"},
 	"resume":                {[]string{"paused"}, "previous"},
@@ -303,6 +304,11 @@ func taskSetPausedWaitReason(q *Request, t db.Task, reason string) error {
 }
 
 func taskTransition(q *Request, id, trigger, reason string) (string, error) {
+	return taskTransitionBy(q, id, trigger, reason, "", "")
+}
+
+// taskTransitionBy: by and byName hold the task for somebody who acted on the forge (hold_from_forge, human_stop.go).
+func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (string, error) {
 	failing := trigger == "operator_fail" || trigger == "recovery_fail"
 	withGap := trigger == "delivered_with_gap"
 	if failing || withGap {
@@ -316,6 +322,10 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		return "", err
 	}
 	rule := taskRules[trigger]
+	fromForge := trigger == "hold_from_forge"
+	if fromForge {
+		trigger = "hold"
+	}
 	state := string(t.State)
 	if !slices.Contains(rule.from, state) {
 		return "", fail(409, fmt.Sprintf("Task %s cannot %s", state, strings.Replace(trigger, "_", " ", 1)))
@@ -380,7 +390,10 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if trigger == "hold" && state == "waiting" && deref(t.WaitReason) == awaitingReviewReplan {
 		return "", fail(409, "Task waiting for its review replan cannot hold")
 	}
-	if trigger == "hold" && reason != "" && reason != holdReasonFplan {
+	if (trigger == "release" || trigger == "resume") && heldFromForge(t) && !answersInPerson(q) {
+		return "", fail(403, "Somebody else stopped this change on the forge: "+firstString(deref(t.HoldReason), forgeStopRelease))
+	}
+	if trigger == "hold" && !fromForge && reason != "" && reason != holdReasonFplan {
 		return "", fail(400, "Expected reason fplan")
 	}
 	to := rule.to
@@ -422,7 +435,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	if trigger == "hold" {
 		set.PauseReason = strPtr("held")
 		set.HoldReason = strPtr(reason)
-		if set.HeldBy, set.HeldByName, err = taskHolder(q); err != nil {
+		if fromForge {
+			set.HeldBy, set.HeldByName = &by, &byName
+		} else if set.HeldBy, set.HeldByName, err = taskHolder(q); err != nil {
 			return "", err
 		}
 	}
@@ -432,6 +447,11 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	}
 	if changed != 1 {
 		return "", fail(409, "Task state changed concurrently")
+	}
+	if trigger == "release" || trigger == "resume" || trigger == "given_back" {
+		if err := personLetsTaskGo(q, id, t.ProjectID, trigger); err != nil {
+			return "", err
+		}
 	}
 	stops := trigger == "pause" || trigger == "hold" || trigger == "blocked" && strings.HasPrefix(reason, finishingOutsideFleet)
 	if stops {
@@ -2064,14 +2084,6 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 			return "unavailable", err
 		}
 		options := tgChoices(row.Options)
-		if blocked != nil && len(stall.RecoveryActions) > 0 {
-			// The card stays answerable in the person's own words when no option can be applied.
-			answers, err := blockedOwnerCardAnswers(q, row, stall)
-			if err != nil {
-				return "", err
-			}
-			*blocked = append(*blocked, answers...)
-		}
 		if isDeliveryCancelDecision(row, stall) {
 			if blocked != nil {
 				*blocked = append(*blocked, options...)
@@ -2171,7 +2183,7 @@ func observeRowEligibility(q *Request, row db.Question, blocked *[]string, text 
 	var stall workStallDecision
 	_ = lenientDecode(row.Data, &stall)
 	authority, delivery := deliveryAuthorityOf(row.Data)
-	recovery := delivery || stall.ClosedChange != nil || len(stall.RecoveryActions) > 0 || isDeliveryCancelDecision(row, stall) ||
+	recovery := delivery || stall.ClosedChange != nil || isDeliveryCancelDecision(row, stall) ||
 		stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
 	state, err := questionEligibility(q, row, blocked)
 	if err != nil {
@@ -2223,7 +2235,7 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 		return cur, nil
 	}
 	var stall workStallDecision
-	if lenientDecode(cur.Data, &stall) == nil && (stall.DeliveryPremise != nil || stall.ClosedChange != nil || len(stall.RecoveryActions) > 0 || isDeliveryCancelDecision(cur, stall)) {
+	if lenientDecode(cur.Data, &stall) == nil && (stall.DeliveryPremise != nil || stall.ClosedChange != nil || isDeliveryCancelDecision(cur, stall)) {
 		return cur, nil
 	}
 	var prob struct {
@@ -2288,7 +2300,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			if err := withdrawLifecycleDecision(q, cur.ID, cur.ProjectID, reason); err != nil {
 				return nil, err
 			}
-			return nil, &withdrawnQuestionRefusal{reason: reason}
+			return nil, &committedRefusal{reason: reason}
 		}
 	}
 	ownerAction := ownerActionOf(cur.Options)
@@ -2323,8 +2335,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	autoStall := stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
 	closedChange := stall.ClosedChange != nil
 	deliveryCancel := isDeliveryCancelDecision(cur, stall)
-	ownerCard := ownerCardAction(cur, stall, answer) != ""
-	managedRecovery := autoStall || closedChange || deliveryCancel || ownerCard
+	managedRecovery := autoStall || closedChange || deliveryCancel
 	delivery, authority := deliveryAuthorityOf(cur.Data)
 	if cur.State == db.QuestionStateAnswered {
 		if deref(cur.Answer) != answer {
@@ -2341,7 +2352,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if jsonPathString(cur.Data, "withdrawal.kind") == stallPrerequisiteWithdrawal {
 			return nil, fail(409, jsonPathString(cur.Data, "withdrawal.reason"))
 		}
-		if closedChange || deliveryCancel || len(stall.RecoveryActions) > 0 {
+		if closedChange || deliveryCancel {
 			if reason := jsonPathString(cur.Data, "withdrawal.reason"); reason != "" {
 				return nil, fail(409, reason)
 			}
@@ -2460,11 +2471,6 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if autoStall {
 		if err := applyWorkStallAnswer(q, cur, stall, answer); err != nil {
-			return nil, err
-		}
-	}
-	if ownerCard {
-		if err := answerOwnerCard(q, cur, stall, answer); err != nil {
 			return nil, err
 		}
 	}
@@ -4124,8 +4130,9 @@ func init() {
 				}
 			} else if to, err := taskTransition(q, r.TaskId, x.trig, x.reason(r)); err != nil {
 				return contract.TaskDetail{}, err
-			} else if x.trig == "release" && to == "waiting" {
-				// A task held while waiting gets its wait reason back, as resume settles a paused one.
+			} else if x.trig == "release" && to != "queued" {
+				// A task held while waiting gets its wait reason back, as resume settles a paused one. A stop on the
+				// forge also holds a task in progress, whose run can have ended meanwhile.
 				if _, err := settleTask(q, r.TaskId, ""); err != nil {
 					return contract.TaskDetail{}, err
 				}

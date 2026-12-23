@@ -17,7 +17,10 @@ import (
 	"fleet/contract"
 )
 
-const postgresBackupCause = "problem:backup:missing"
+const (
+	postgresBackupCause  = "problem:backup:missing"
+	backupRunCausePrefix = "problem:backup-run:"
+)
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {

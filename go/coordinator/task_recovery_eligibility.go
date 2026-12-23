@@ -58,7 +58,7 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 	} else if restart != nil {
 		evaluated = append(evaluated, *restart)
 	}
-	if recoveryActionsDeadEnd(evaluated) {
+	if (r.Id != nil || r.Cause != nil) && recoveryActionsDeadEnd(evaluated) { // the waiting list reads many Problems and records none
 		recordRecoveryDeadEnd(q, "eligibility_read", deref(t.ProjectID), t.ID, latest.ID, p.ID, p.Cause, "", evaluated)
 	}
 	return &contract.ProblemRecoveryEligibility{State: "current", Actions: evaluated}, nil

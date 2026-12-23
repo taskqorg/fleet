@@ -184,6 +184,107 @@ func TestForgeRepliesToFacts(t *testing.T) {
 		}
 	})
 
+	// The timeline of taskqorg/fleet#2594 on 2026-12-23 as GitHub answered it, with the times of Fleet's own receipts. A
+	// person stopped the change and Fleet undid that a minute later.
+	t.Run("who stopped it", func(t *testing.T) {
+		stops2594 := `{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[
+			{"__typename":"ReadyForReviewEvent","id":"RFRE_lADOVnSip88AAAABrZaaCc8AAAAJZuhF4A","createdAt":"2026-12-23T05:53:44Z","actor":{"login":"taskqorg-fleet-publisher"}},
+			{"__typename":"AutoMergeEnabledEvent","id":"AMEE_lADOVnSip88AAAABrZaaCc8AAAAJZuh2cA","createdAt":"2026-12-23T05:53:52Z","actor":{"login":"taskqorg-fleet-publisher"}},
+			{"__typename":"AddedToMergeQueueEvent","id":"ATMQE_lADOVnSip88AAAABrZaaCc8AAAAJZupOwg","createdAt":"2026-12-23T05:55:10Z","actor":{"login":"taskqorg-fleet-publisher"}},
+			{"__typename":"RemovedFromMergeQueueEvent","id":"RFMQE_lADOVnSip88AAAABrZaaCc8AAAAJZusQww","createdAt":"2026-12-23T05:55:43Z","reason":"manual","actor":{"login":"alexkirs"}},
+			{"__typename":"ConvertToDraftEvent","id":"CTDE_lADOVnSip88AAAABrZaaCc8AAAAJZuuypA","createdAt":"2026-12-23T05:56:11Z","actor":{"login":"alexkirs"}},
+			{"__typename":"ReadyForReviewEvent","id":"RFRE_lADOVnSip88AAAABrZaaCc8AAAAJZu205g","createdAt":"2026-12-23T05:57:39Z","actor":{"login":"taskqorg-fleet-publisher"}},
+			{"__typename":"AddedToMergeQueueEvent","id":"ATMQE_lADOVnSip88AAAABrZaaCc8AAAAJZu3gxQ","createdAt":"2026-12-23T05:57:46Z","actor":{"login":"taskqorg-fleet-publisher"}},
+			{"__typename":"RemovedFromMergeQueueEvent","id":"RFMQE_lADOVnSip88AAAABrZaaCc8AAAAJZu8Hag","createdAt":"2026-12-23T05:58:37Z","reason":"merged","actor":{"login":"github-merge-queue"}}
+		]}}}}}`
+		note := func(id int, body, who, at string) string {
+			return string(jsonBytes(doc{"id": id, "system": true, "body": body, "created_at": "2026-12-23T" + at + "Z", "author": doc{"username": who}}))
+		}
+		receipt := func(field, at string) db.ChangeStopHistoryRow {
+			when, err := time.Parse(time.RFC3339, "2026-12-23T"+at+"Z")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return db.ChangeStopHistoryRow{Field: field, At: when}
+		}
+		receipts := []db.ChangeStopHistoryRow{receipt("mark_ready", "05:53:46.35"), receipt("request_merge", "05:53:54.29")}
+		github := forgeChange{"fleet", contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/fleet"}, 2594}
+		shared := forgeChange{"canary", contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/fleet-canary"}, 2594}
+		gitlab := forgeChange{"web", contract.RepoRef{Provider: "gitlab", Host: "gitlab.example.test", Slug: "g/web"}, 7}
+		const byPerson = "alexkirs took it out of the merge queue at 2026-12-23 05:55:43 UTC; alexkirs set it to draft at 2026-12-23 05:56:11 UTC"
+		// Fleet acts through the person's account: only its receipts tell the two apart.
+		oneAccount := strings.ReplaceAll(stops2594, "taskqorg-fleet-publisher", "alexkirs")
+		draft, ready := note(3, "marked this merge request as **draft**", "anna", "06:00:00"), note(4, "marked this merge request as **ready**", "anna", "06:10:00")
+		cancel := note(5, "canceled the automatic merge", "fleet", "06:20:00")
+		for _, c := range []struct {
+			name    string
+			change  forgeChange
+			reply   string
+			history []db.ChangeStopHistoryRow
+			want    string // "": nobody else stopped it
+		}{
+			{"GitHub", github, stops2594, receipts, byPerson},
+			{"GitHub, by Fleet", github, strings.ReplaceAll(stops2594, "alexkirs", "taskqorg-fleet-publisher"), receipts, ""},
+			{"GitHub, released", github, stops2594, append(receipts, receipt(forgeStopReleased, "06:00:00")), ""},
+			{"GitHub, stopped again after the release", github, stops2594, append(receipts, receipt(forgeStopReleased, "05:56:00")), "alexkirs set it to draft at 2026-12-23 05:56:11 UTC"},
+			{"GitHub, no account named", github, strings.ReplaceAll(stops2594, `{"login":"alexkirs"}`, "null"), receipts, "an account the forge does not name set it to draft"},
+			{"one account for both", shared, oneAccount, append(receipts, receipt("mark_ready", "05:57:40.64"), receipt("request_merge", "05:57:47.95")), byPerson},
+			{"one account, the person started it again", shared, oneAccount, receipts, ""},
+			{"GitLab", gitlab, "[" + draft + "]", nil, "anna set it to draft at 2026-12-23 06:00:00 UTC"},
+			{"GitLab, ready again", gitlab, "[" + ready + "," + draft + "]", nil, ""},
+			{"GitLab, by Fleet", gitlab, "[" + cancel + "]", []db.ChangeStopHistoryRow{receipt("cancel_merge_request", "06:20:01")}, ""},
+			{"GitLab, a run pushed a fixup commit", gitlab, "[" + note(6, "marked this merge request as **draft** from 1a2b3c4d", "fleet", "06:00:00") + "]", nil, ""},
+			{"GitLab, no receipt", gitlab, "[" + cancel + "]", nil, "fleet switched off its auto-merge"},
+		} {
+			events, err := forgeStopEvents(t.Context(), c.change, func(_ context.Context, tool string, _ map[string]string) ([]byte, error) {
+				if tool != forgeStopTool {
+					return unexpected(tool)
+				}
+				return []byte(c.reply), nil
+			})
+			if err != nil {
+				t.Fatal(c.name, err)
+			}
+			got := ""
+			if stops := humanStops(c.change, events, c.history); len(stops) > 0 {
+				got = humanStopReason(c.change, stops)
+			}
+			if c.want == "" && got != "" || !strings.Contains(got, c.want) {
+				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			}
+		}
+	})
+
+	// A passing fault waits for the next pass; a lasting refusal must not stop every delivery of the connection.
+	t.Run("stops unread", func(t *testing.T) {
+		change := forgeChange{"fleet", contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/fleet"}, 2594}
+		graph := func(kind, text string) string {
+			return string(jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": nil}}, "errors": []doc{{"type": kind, "message": text}}}))
+		}
+		for _, c := range []struct {
+			name, reply string
+			err         error
+			passes      bool
+			text        string // of the forge, for the Problem
+		}{
+			{"HTTP 503", "", &forgeTransientError{"github", forgeStopTool, "http-503", 503}, true, "503"},
+			{"rate limit", graph("RATE_LIMITED", "API rate limit exceeded"), nil, true, "rate limit"},
+			{"rate limit as 403", "", errors.New(`github delivery_stop_events: http-403 403 {"message":"You have exceeded a secondary rate limit"}`), true, "rate limit"},
+			{"GitHub's own timeout", graph("", "Something went wrong while executing your query"), nil, true, "went wrong"},
+			{"no installation token", "", errors.Join(errors.New("github-app-mint-failed"), errGitHubAppAuth), true, "mint-failed"},
+			{"a fault nobody knows", graph("NEW", "Try later"), nil, true, "Try later"},
+			{"hidden repository", graph("NOT_FOUND", "Could not resolve to a Repository"), nil, false, "Could not resolve"},
+			{"missing right", graph("FORBIDDEN", "Resource not accessible by integration"), nil, false, "Resource not accessible by integration"},
+			{"unknown field", `{"errors":[{"message":"Field 'reasonCode' doesn't exist on type 'AutoMergeDisabledEvent'"}]}`, nil, false, "doesn't exist"},
+			{"not granted", "", errNotGranted, false, "not granted"},
+		} {
+			_, err := forgeStopEvents(t.Context(), change, func(context.Context, string, map[string]string) ([]byte, error) { return []byte(c.reply), c.err })
+			if err == nil || forgeStopRefused(err) == c.passes || !strings.Contains(err.Error(), c.text) {
+				t.Errorf("%s: %v, want it to pass %v", c.name, err, c.passes)
+			}
+		}
+	})
+
 	// A repository that declares its CI has no queue and no readable rules: the declared check of the exact head decides.
 	t.Run("declared CI", func(t *testing.T) {
 		target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/lead-assistant"},

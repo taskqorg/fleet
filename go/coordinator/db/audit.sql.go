@@ -899,6 +899,55 @@ func (q *Queries) ChangeMergeStop(ctx context.Context, arg ChangeMergeStopParams
 	return i, err
 }
 
+const changeStopHistory = `-- name: ChangeStopHistory :many
+SELECT field, at FROM audit_log
+WHERE project_id = $1::text AND publishing_target = lower($2::text) AND publishing_number = $3::text
+  AND field IN ('mark_ready', 'request_merge', 'cancel_merge_request') AND coalesce(value->>'error', '') = ''
+  AND coalesce(value#>>'{result,alreadyReady}', '') <> 'true' AND coalesce(value#>>'{result,alreadyInactive}', '') <> 'true'
+UNION ALL
+SELECT field, at FROM audit_log WHERE target = $4::text AND field = 'forge_stop_released'
+ORDER BY at
+`
+
+type ChangeStopHistoryParams struct {
+	ProjectID  string
+	Target     string
+	Number     string
+	TaskTarget string
+}
+
+type ChangeStopHistoryRow struct {
+	Field string
+	At    time.Time
+}
+
+// Fleet's effective receipts for a change's draft state and merge, and the times a person let its task go on
+// (human_stop.go).
+func (q *Queries) ChangeStopHistory(ctx context.Context, arg ChangeStopHistoryParams) ([]ChangeStopHistoryRow, error) {
+	rows, err := q.db.Query(ctx, changeStopHistory,
+		arg.ProjectID,
+		arg.Target,
+		arg.Number,
+		arg.TaskTarget,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ChangeStopHistoryRow
+	for rows.Next() {
+		var i ChangeStopHistoryRow
+		if err := rows.Scan(&i.Field, &i.At); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const fleetGarageRestoreProofs = `-- name: FleetGarageRestoreProofs :many
 SELECT value FROM audit_log
 WHERE target LIKE 'backup:%' AND field='garage-restore' AND value->>'status'='ok'
