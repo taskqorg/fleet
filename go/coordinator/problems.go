@@ -134,7 +134,7 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 			}
 			p, data = filtered, filteredData
 		}
-		if err := q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey}); err != nil {
+		if err := problemReopen(q, db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey}); err != nil {
 			return id, err
 		}
 		if p.Count > 0 {
@@ -151,8 +151,12 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		return "", err
 	}
 	id = newID()
-	if err := q.db().ProblemInsert(q.ctx(), db.ProblemInsertParams{ID: id, Cause: p.Cause, Source: source, Rule: p.Rule,
-		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()}); err != nil {
+	seq, err := q.db().ProblemInsert(q.ctx(), db.ProblemInsertParams{ID: id, Cause: p.Cause, Source: source, Rule: p.Rule,
+		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()})
+	if err != nil {
+		return id, err
+	}
+	if err := problemHistory(q, seq, optStr(p.ProjectID), "open", nil, "new", p.Text); err != nil {
 		return id, err
 	}
 	if p.Count > 0 {
@@ -164,6 +168,23 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		return id, linkAutoHeldTask(q, id, p)
 	}
 	return id, nil
+}
+
+// problemHistory records one opening, return or close of a Problem in the audit: the row itself is overwritten in place.
+func problemHistory(q *Request, seq int64, projectID *string, field string, prev, next any, reason string) error {
+	return audit(q, "problem:"+problemCode(seq), field, prev, next, auditExtra{ProjectID: projectID, Reason: cutRunes(reason, 300)})
+}
+
+// problemReopen returns a closed Problem to open and keeps in the audit why it had closed, which the row loses.
+func problemReopen(q *Request, r db.ProblemReopenParams) error {
+	was, err := q.db().ProblemGet(q.ctx(), r.ID)
+	if err != nil {
+		return err
+	}
+	if err := q.db().ProblemReopen(q.ctx(), r); err != nil {
+		return err
+	}
+	return problemHistory(q, was.Seq, was.ProjectID, "open", was.CloseReason, "back", r.Text)
 }
 
 func filterCoveredOwnerQuestions(q *Request, source, problemID string, p Problem) (Problem, []byte, bool, error) {
@@ -440,9 +461,16 @@ func problemsCloseIDsWithNote(q *Request, ids []string, reason, note string) err
 	if len(ids) == 0 {
 		return nil
 	}
-	closed, err := q.db().ProblemsClose(q.ctx(), db.ProblemsCloseParams{Ids: ids, Reason: reason, CloseNote: note})
+	rows, err := q.db().ProblemsClose(q.ctx(), db.ProblemsCloseParams{Ids: ids, Reason: reason, CloseNote: note})
 	if err != nil {
 		return err
+	}
+	closed := make([]string, 0, len(rows))
+	for _, p := range rows {
+		if err := problemHistory(q, p.Seq, p.ProjectID, "close", nil, reason, note); err != nil {
+			return err
+		}
+		closed = append(closed, p.ID)
 	}
 	asked, err := q.db().ProblemQuestionIDs(q.ctx(), closed)
 	if err != nil {
@@ -1103,9 +1131,6 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			err = problemsCloseIDs(q, []string{p.ID}, reason)
 		}
 		if err != nil {
-			return contract.ProblemUpdateReply{}, err
-		}
-		if err := audit(q, "problem:"+problemCode(p.Seq), "close", nil, reason, auditExtra{ProjectID: p.ProjectID}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		}
 	}

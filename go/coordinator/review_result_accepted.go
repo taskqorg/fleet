@@ -67,9 +67,6 @@ func reconcileAcceptedReviewResult(q *Request, project, run, problemID string) (
 		if err := problemsCloseIDsWithNote(q, []string{id}, "cleared", note); err != nil {
 			return false, err
 		}
-		if err := audit(q, "problem:"+id, "close", "open", "cleared", auditExtra{ProjectID: &project, Reason: note}); err != nil {
-			return false, err
-		}
 	}
 	return problemID == "" || len(ids) != 0, nil
 }
