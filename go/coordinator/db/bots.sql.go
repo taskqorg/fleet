@@ -214,7 +214,7 @@ SELECT (
   OR EXISTS (SELECT 1 FROM audit_log al WHERE al.actor = 'execution:' || $1::text
       AND (al.target IS DISTINCT FROM 'trigger:' || (SELECT data->>'launchTriggerId' FROM execution WHERE id = $1::text)
            OR al.field <> 'revision' OR al.previous IS NOT DISTINCT FROM '0'::jsonb))
-  OR EXISTS (SELECT 1 FROM change ch WHERE ch.actor = 'execution:' || $1::text AND ch.kind IN ('task', 'question', 'session', 'bot', 'board', 'delivery'))
+  OR EXISTS (SELECT 1 FROM change ch WHERE ch.actor = 'execution:' || $1::text AND ch.kind IN ('task', 'question', 'session', 'bot', 'board', 'delivery', 'problem'))
 )::boolean AS mutated
 `
 

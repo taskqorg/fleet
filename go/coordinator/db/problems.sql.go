@@ -634,9 +634,10 @@ func (q *Queries) ProblemGet(ctx context.Context, id string) (Problem, error) {
 	return i, err
 }
 
-const problemInsert = `-- name: ProblemInsert :exec
+const problemInsert = `-- name: ProblemInsert :one
 INSERT INTO problem(id, cause, source, rule, project_id, text, data, owner_bot_id, severity)
 VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)
+RETURNING seq
 `
 
 type ProblemInsertParams struct {
@@ -651,8 +652,8 @@ type ProblemInsertParams struct {
 	Severity   string
 }
 
-func (q *Queries) ProblemInsert(ctx context.Context, arg ProblemInsertParams) error {
-	_, err := q.db.Exec(ctx, problemInsert,
+func (q *Queries) ProblemInsert(ctx context.Context, arg ProblemInsertParams) (int64, error) {
+	row := q.db.QueryRow(ctx, problemInsert,
 		arg.ID,
 		arg.Cause,
 		arg.Source,
@@ -663,7 +664,9 @@ func (q *Queries) ProblemInsert(ctx context.Context, arg ProblemInsertParams) er
 		arg.OwnerBotID,
 		arg.Severity,
 	)
-	return err
+	var seq int64
+	err := row.Scan(&seq)
+	return seq, err
 }
 
 const problemIsOpen = `-- name: ProblemIsOpen :one
@@ -1809,7 +1812,7 @@ UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text,
    ELSE data
  END
 WHERE id = ANY($3::text[]) AND state = 'open'
-RETURNING id
+RETURNING id, seq, project_id
 `
 
 type ProblemsCloseParams struct {
@@ -1818,19 +1821,25 @@ type ProblemsCloseParams struct {
 	Ids       []string
 }
 
-func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([]string, error) {
+type ProblemsCloseRow struct {
+	ID        string
+	Seq       int64
+	ProjectID *string
+}
+
+func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([]ProblemsCloseRow, error) {
 	rows, err := q.db.Query(ctx, problemsClose, arg.Reason, arg.CloseNote, arg.Ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ProblemsCloseRow
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i ProblemsCloseRow
+		if err := rows.Scan(&i.ID, &i.Seq, &i.ProjectID); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

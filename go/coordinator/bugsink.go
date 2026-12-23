@@ -744,7 +744,7 @@ func bugsinkReopen(q *Request, c db.BugsinkClosedProblemsRow, is bugsinkIssue) e
 	if err != nil {
 		return err
 	}
-	return q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: c.ID, Text: bugsinkReopenText(issue, project, c.CloseReason),
+	return problemReopen(q, db.ProblemReopenParams{ID: c.ID, Text: bugsinkReopenText(issue, project, c.CloseReason),
 		Data: data, OwnerBotID: owner, Severity: p.severity()})
 }
 
