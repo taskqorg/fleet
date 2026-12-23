@@ -857,6 +857,9 @@ func writeEnded(q *Request, id string) error {
 
 func init() {
 	op("execution_stop", func(q *Request, r *contract.ExecutionStopRequest) (contract.ExecutionStopReply, error) {
+		if err := botRunMayStop(q, r.ExecutionId); err != nil {
+			return contract.ExecutionStopReply{}, err
+		}
 		return executionStop(q, r.ExecutionId)
 	})
 }
@@ -1423,6 +1426,9 @@ func init() {
 			return out, err
 		}
 		for _, id := range r.Ids {
+			if err := botRunMayStop(q, id); err != nil {
+				return out, err
+			}
 			state, err := executionAbandon(q, id, r.Reason)
 			if err != nil {
 				return out, err

@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -363,6 +364,7 @@ func main() {
 			ops = append(ops, n)
 		}
 		sort.Strings(ops)
+		group := strings.TrimPrefix(strings.TrimSuffix(filepath.Base(os.Args[1]), ".schema.json"), "ops-")
 		// Each domain file adds its operations to the one Operations map (go/contract/contract.go); a name in two files fails at start.
 		b.WriteString("func init() {\n\tfor n, o := range map[string]Operation{\n")
 		for _, n := range ops {
@@ -391,7 +393,7 @@ func main() {
 			}
 			fmt.Fprintf(&b, "\t\t%q: {Read: %v, Long: %v, Errors: %#v, Auth: %q, Agent: %q, Description: %q%s, InputSchema: json.RawMessage(%q)},\n", n, o.Read, o.Long, o.Errors, o.Auth, o.Agent, o.Description, changes, string(raw))
 		}
-		b.WriteString("\t} {\n\t\taddOperation(n, o)\n\t}\n}\n\n")
+		b.WriteString("\t} {\n\t\taddOperation(" + strconv.Quote(group) + ", n, o)\n\t}\n}\n\n")
 	}
 	if len(root.Routes) > 0 {
 		routes(&b, root.Routes, root.Defs)

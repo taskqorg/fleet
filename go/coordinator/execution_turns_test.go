@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,6 +31,9 @@ import (
 // start it held back, or a forgotten takeover stops the task in silence.
 // Past the run mark (docs/contracts/task-lifecycle.md#run-budget) a task is stopped, or nobody is told that it needs a look, or
 // that it still changes nothing after somebody looked.
+// A bot's run (execution.bot_id) controls no bot, approves, merges and deletes nothing past the owner's grant and does not
+// widen that grant, though its director may; the worker of its task (also spend_bot_id) only controls no bot. Risk: a
+// run rewrites a bot or its own rights, or its workers stop working.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
@@ -61,6 +65,151 @@ func TestSQLRules(t *testing.T) {
 			var got bool
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_offline_reclaimable(e,600) FROM execution e WHERE id=$1", run).Scan(&got); err != nil || got != c.want {
 				t.Errorf("%s: reclaimable %v, %v, want %v", c.name, got, err, c.want)
+			}
+		}
+	})
+
+	t.Run("bot controls", func(t *testing.T) {
+		own, other := newID(), newID()
+		settings := doc{"name": "Invented", "purpose": "", "profileId": "pm", "instructions": "", "soul": ""}
+		for _, bot := range []string{own, other} {
+			e.opInto(t, "bot_settings_save", doc{"projectId": "specq", "botId": bot, "baseRevision": 0, "settings": settings}, e.ownerHeaders(), &doc{})
+		}
+		seed := func(sessionBot, bot, spendBot, task string) string {
+			session, run := newID(), newID()
+			if task != "" {
+				lifecycleTask(t, e, task, session, run, "running")
+			} else {
+				lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,subject) VALUES ($1,$2,$1)`, session, testOwnerEmail)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,started_at) VALUES ($1,'agent_run','running','confirmed',$2,now())`, run, session)
+			}
+			lifecycleSQL(t, e, `UPDATE session SET project_id='specq', bot_id=nullif($2,'') WHERE id=$1`, session, sessionBot)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id='specq', bot_id=nullif($2,''), spend_bot_id=nullif($3,'') WHERE id=$1`, run, bot, spendBot)
+			return run
+		}
+		otherRun, card, trigger := seed(other, other, "", ""), newID(), newID()
+		e.opInto(t, "trigger_save", doc{"id": trigger, "botId": own, "baseRevision": 0, "settings": doc{"name": "Invented", "text": "", "when": "manual", "ifChanged": []string{}, "enabled": true}}, e.ownerHeaders(), &doc{})
+		ask := func(id, data string) {
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,data) VALUES ($1,'operator_decision','Invented','specq','open',$2::text::jsonb)`, id, data)
+		}
+		budget, lab := newID(), newID()
+		ask(card, `{"approval":{"action":"live-deploy"}}`)
+		ask(budget, `{"budgetAsk":{"budgetId":"unknown","limit":500}}`)
+		ask(lab, `{"experimentId":"unknown","budget":{}}`)
+		var stored string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT r.content FROM definition_revision r JOIN definition d ON d.kind=r.kind AND d.id=r.id AND d.head=r.revision WHERE d.kind='project' AND d.id='specq'`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		project := func(key string, value any) doc { // a save with an old base: the refusal comes first, and nothing is saved
+			var content doc
+			if err := json.Unmarshal([]byte(stored), &content); err != nil {
+				t.Fatal(err)
+			}
+			content["settings"].(map[string]any)[key] = value
+			return doc{"projectId": "specq", "requestId": newID(), "baseRevision": 99, "content": content}
+		}
+		const itself, worker, agent = "the bot", "a worker", "another"
+		runs := []struct{ name, run, who string }{{"the bot", seed(own, own, "", ""), itself}, {"its child", seed("", own, "", ""), itself},
+			{"a worker it started", seed("", own, "", newID()), worker}, {"its task's worker", seed("", "", own, newID()), worker},
+			{"another agent", seed("", "", "", ""), agent}, {"a person", "", agent}}
+		const nobody, workers, bots = "", "workers", "bots" // who of a bot may; anybody else with the same director may do all of them
+		for _, c := range []struct {
+			op   string
+			body doc
+			may  string
+		}{
+			{"bot_settings_save", doc{"projectId": "specq", "botId": own, "baseRevision": 1, "settings": settings}, nobody},
+			{"bot_settings_save", doc{"projectId": "specq", "botId": other, "baseRevision": 1, "settings": settings}, nobody},
+			{"bot_run", doc{"botId": own, "requestId": "invented"}, bots},
+			{"bot_pause", doc{"botId": own, "paused": true}, nobody}, // the other two do pause it
+			{"bot_run", doc{"botId": own, "requestId": "invented"}, nobody},
+			{"bot_memory_save", doc{"botId": own, "baseRevision": 0, "memory": ""}, bots},
+			{"bot_memory_save", doc{"botId": other, "baseRevision": 0, "memory": ""}, nobody},
+			{"bot_run", doc{"botId": other, "requestId": "invented"}, nobody},
+			{"bot_stop", doc{"botId": other}, nobody},
+			{"execution_stop", doc{"executionId": otherRun}, nobody},
+			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, nobody},
+			{"question_answer", doc{"questionId": budget, "answer": "approve"}, nobody},
+			{"questions_answer", doc{"questionId": lab, "answer": "resume"}, nobody},
+			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, workers},
+			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, workers},
+			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, workers},
+			{"access_grant_revoke", doc{"grant": "unknown"}, workers},
+			{"bot_avatar_clear", doc{"botId": other}, nobody},
+			{"bot_task_link", doc{"botId": other, "taskId": "unknown"}, nobody},
+			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, workers},
+			{"definition_save", doc{"kind": "agent", "id": "pm", "baseRevision": 99, "content": "{}", "message": "Invented"}, workers},
+			{"project_update", project("description", "Invented"), bots},
+			{"project_update", project("invented", true), workers},
+			{"project_update", project("recommendedMethod", "invented"), workers},
+			{"project_update", project("integration", doc{"mode": "pr", "autoMerge": true}), workers},
+			{"project_update", project("risks", doc{"live-deploy": "free"}), workers},
+		} {
+			for _, r := range runs {
+				q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+				if r.run != "" {
+					q.agent = "execution:" + r.run
+				}
+				_, err := e.app.runOp(q, c.op, jsonBytes(c.body), nil)
+				want := r.who == agent || c.may == bots || c.may == workers && r.who == worker
+				if refused := err != nil && strings.Contains(err.Error(), "A bot's run cannot"); refused == want {
+					t.Errorf("%s %v by %s: %v, allowed should be %v", c.op, c.body, r.name, err, want)
+				}
+			}
+		}
+		for _, name := range strings.Fields(`hosts_update hosts_remove hosts_register people_set people_update people_access_sync person_group_change project_person_groups_change agent_connection_disconnect
+			agent_connections_revoke_person person_settings_set balance_set access_grant_people access_onboard access_server_add account_create account_delete budget_set
+			budget_delete connections_create connections_delete connections_key_state connections_set_http connections_set_intake connections_set_key_policy
+			connections_token_set connections_token_revoke bot_settings_save bot_identity_set bot_avatar_set youtrack_project_connect youtrack_hooks_connect
+			project_app_set project_app_revoke project_app_key_take project_archive project_initial_access_revoke service_grant_revoke service_grant_maintain telegram_person_set`) {
+			if _, exists := contract.Operations[name]; !exists || botRefusal(name) == "" {
+				t.Errorf("%s is open to a bot's run", name)
+			}
+		}
+		for name := range botAllowedOps {
+			if o := contract.Operations[name]; o.Read || botGuarded[o.Group] == "" {
+				t.Errorf("%s needs no line in botAllowedOps", name)
+			}
+		}
+		for i, r := range runs { // a project that a bot creates takes only what a new project needs; the run's gateway token names the merge and deploy tools
+			q, id := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), "bot-made-"+newID()
+			if r.run != "" {
+				q.agent = "execution:" + r.run
+			}
+			reply, err := e.app.runOp(q, "project_create", jsonBytes(doc{"id": id, "requestId": id, "content": doc{"contextFiles": []doc{},
+				"settings": doc{"id": id, "name": "Invented", "description": "Invented", "data": []string{"personal", "public"}[i%2], "contextFiles": []string{}, "integration": doc{"mode": "direct"}, "risks": doc{"live-deploy": "free"},
+					"approvals": doc{"live-deploy": []string{testOwnerEmail}}, "outsideAgents": true, "agentSiteAccess": doc{"mode": "not_a_web_app"}, "invented": true}}}), nil)
+			var stored rawObject
+			if err == nil {
+				err = e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					head, err := headOf(q, "project", id, false)
+					if err == nil {
+						stored = recOf(recOf(head.Content)["settings"])
+					}
+					return err
+				})
+			}
+			keys, integration, note := "agentSiteAccess approvals contextFiles data description id integration invented name outsideAgents risks", `{"mode":"direct"}`, ""
+			if r.who == itself {
+				keys, integration, note = "contextFiles data description id integration name", `{"autoMerge":false}`, "Not taken from a bot's run, a person sets them: agentSiteAccess, approvals, integration, invented, outsideAgents, risks"
+				if i%2 == 1 { // public is wider than the default
+					keys, note = strings.Replace(keys, "data ", "", 1), strings.Replace(note, "approvals, ", "approvals, data, ", 1)
+				}
+			}
+			if got := strings.Join(slices.Sorted(maps.Keys(stored)), " "); err != nil || got != keys || !sameJSON(stored["integration"], json.RawMessage(integration)) || rawText(recOf(jsonBytes(reply))["note"]) != note {
+				t.Errorf("project created by %s: %s, integration %s, reply %s, %v", r.name, got, stored["integration"], jsonBytes(reply), err)
+			}
+			if r.who == itself {
+				if _, err := e.app.runOp(q, "trigger_run", jsonBytes(doc{"id": trigger}), nil); err == nil || !strings.Contains(err.Error(), "A bot's run cannot") {
+					t.Errorf("trigger of the paused bot run by %s: %v", r.name, err)
+				}
+			}
+			if r.run == "" {
+				continue
+			}
+			var tools []string
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err }); err != nil || (len(tools) > 0) != (r.who == itself) {
+				t.Errorf("tools refused to %s: %v, %v", r.name, tools, err)
 			}
 		}
 	})
@@ -1770,6 +1919,248 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// A run that reported success and changed nothing, from its end to the decision. Only a task without a change of its own
+	// waits for the judgement; every other one goes the way of its delivery.
+	t.Run("no change", func(t *testing.T) {
+		const project, repo = "nochange", "gradus/cyprusbz"
+		const link = "https://gitlab.ufobe.com/" + repo + "/-/merge_requests/9"
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
+			"repos": []doc{{"id": "main", "remote": "git@gitlab.ufobe.com:" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		const said, noCheck = "This run changed nothing. The worker reported: No change is needed.", "This run changed nothing. The live check did not run. The worker reported: No change is needed."
+		repos, cached := deliveryLast.repos, pubRecords
+		t.Cleanup(func() { deliveryLast.repos, pubRecords = repos, cached })
+		machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Grants: []personGrant{{Kind: "project", ID: project}}}
+		for _, c := range []struct {
+			name, requirements string
+			outcome            string // expected outcome; "": it asks for a change
+			destination, file  string
+			change             string // stage of the task's own change
+			known              string // instead of change, what is known of it without a proof
+			sample             string // state of the worktree samples; "": observed
+			failed             bool   // the run ends as failed
+			wait, summary      string // "": completed without a judgement
+			person             bool   // only a person may decide
+			asked              bool   // the worker asks for the acceptance
+			bot                bool   // a bot manages the task
+			reopen             bool
+		}{
+			{name: "accepted", wait: deliveredResult, summary: said},
+			{name: "reopened", wait: deliveredResult, summary: said, reopen: true},
+			{name: "asked for by the worker", asked: true, wait: deliveredResult, summary: said},
+			{name: "destination without a file", destination: "Report to the coordinator", wait: deliveredResult, summary: said},
+			{name: "review file only, task of a bot", file: "code-review-1.md", bot: true, wait: deliveredResult, summary: said},
+			{name: "acceptance by a person", requirements: `"acceptance":"human"`, wait: deliveredResult, summary: said, person: true},
+			{name: "result only", requirements: `"resultOnly":true`},
+			{name: "live check", requirements: `"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
+			{name: "own change closed", change: "closed", wait: deliveredResult, summary: said},
+			{name: "own change open", change: "pr_open", wait: awaitingDeliveryProof},
+			{name: "own change open, the text names report-only", outcome: "The report-only pattern is not widened.", change: "pr_open", wait: awaitingDeliveryProof},
+			{name: "report-only", outcome: "A report-only answer."},
+			{name: "report-only with a live check", outcome: "A report-only answer.", requirements: `"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
+			{name: "result only with a live check", requirements: `"resultOnly":true,"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
+			{name: "closed on the forge after the record", known: "record open, then closed", wait: deliveredResult, summary: said},
+			{name: "the record says closed", known: "record closed", wait: deliveredResult, summary: said},
+			{name: "the record says merged", known: "record merged", wait: awaitingDeliveryProof},
+			{name: "published after the closure was read", known: "closed, then record open", wait: awaitingDeliveryProof},
+			{name: "reopened, then a failed read", known: "reopened", wait: awaitingDeliveryProof},
+			{name: "reopened, read for another project", known: "reopened, other project", wait: awaitingDeliveryProof},
+			{name: "reopened beside a newer closed one", change: "closed", known: "reopened, older", wait: awaitingDeliveryProof},
+			{name: "report-only, open change known from its receipt", outcome: "A report-only answer.", known: "receipt", wait: awaitingDeliveryProof},
+			{name: "own change installed", change: "installed", asked: true},
+			{name: "stored file and a destination", destination: "Report to the coordinator", file: "answer.md"},
+			{name: "no worktree", sample: "no_worktree", failed: true},
+		} {
+			task, sid, run := newID(), newID(), newID()
+			requirements := `{"visualImpact":"nonvisual"`
+			if c.requirements != "" {
+				requirements += "," + c.requirements
+			}
+			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by,expected_outcome,result_destination,completion_requirements) VALUES($1,$2,$3,'in_progress',$4,coalesce(nullif($7,''),'Fix the guard.'),nullif($5,''),$6::text::jsonb)",
+				task, project, c.name, testOwnerEmail, c.destination, requirements+"}", c.outcome)
+			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, task, project, testOwnerEmail)
+			sample := func(phase string) doc {
+				if c.sample != "" {
+					return doc{"phase": phase, "state": c.sample}
+				}
+				return doc{"phase": phase, "state": "observed", "head": "618421ea", "worktreeDigest": "e3b0", "changedFiles": 0}
+			}
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,data)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now()-interval '5 minutes',now(),$6::text::jsonb)`, run, task, sid, project, testOwnerEmail,
+				string(jsonBytes(doc{"report": doc{"outcome": "succeeded", "summary": "No change is needed."},
+					"runHealth": doc{"work": doc{"state": "observed"}, "start": sample("start"), "last": sample("exit")}})))
+			if c.file != "" {
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
+					VALUES($1,$2,'prod','h',1,'text/plain',$3,$4,$5,'stored')`, newID(), project, c.file, run, task)
+			}
+			if c.bot {
+				lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES($1,$2,$3,1) ON CONFLICT DO NOTHING", "nochange-pm", project, testOwnerEmail)
+				lifecycleSQL(t, e, "INSERT INTO bot_task(bot_id,task_id,project_id,link_kind,created_by) VALUES('nochange-pm',$1,$2,'managed',$3)", task, project, testOwnerEmail)
+			}
+			if c.change != "" {
+				head := strings.Repeat("a", 40)
+				pr := deliveryMergedPR{Number: 9, Repo: repo, URL: link, Branch: "fleet/" + sid, HeadSHA: head, Stage: c.change}
+				if c.known != "" {
+					pr.Number, pr.URL = 10, strings.TrimSuffix(link, "9")+"10"
+				}
+				if c.change == "installed" {
+					at := now.Add(-time.Hour).Format(time.RFC3339)
+					pr.MergeSHA, pr.MergedAt, pr.DeliveredAt, pr.Delivered = strings.Repeat("b", 40), at, at, true
+					pr.GitLab = &gitLabInstallation{Policy: "p", Pipeline: 7}
+				}
+				lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'code-review',$3,now(),$4::text::jsonb)", newID(), "forge:"+repo, project,
+					string(jsonBytes(doc{"provider": "gitlab", "host": "gitlab.ufobe.com", "repo": repo, "number": 9, "branch": pr.Branch, "headSha": head, "taskId": task})))
+				lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
+					string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered})), deliveryCheckKey(task, "", pr))
+			}
+			forge, records := map[string]*deliveryRepo{}, map[string]cachedPublishingRecord{}
+			if c.known != "" {
+				body := contract.PublishingHostRecord{ProjectId: ptr(project), Provider: "gitlab", Host: "gitlab.ufobe.com", Repo: repo, Kind: "mr", Number: 9, Url: link,
+					Branch: "fleet/" + sid, HeadSha: strings.Repeat("a", 40), State: "OPEN", SourceExecutionId: &run}
+				if state, ok := strings.CutPrefix(c.known, "record "); ok && !strings.Contains(state, ",") {
+					body.State = strings.ToUpper(state)
+				}
+				read := 10 * time.Minute // the forge read, before now; the record is 30 minutes old
+				if c.known == "closed, then record open" {
+					read = time.Hour
+				}
+				if strings.HasPrefix(c.known, "reopened") { // closed by close_pr, then listed as open
+					body.State = "CLOSED"
+					lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'close_pr',$3,now()-interval '30 minutes',$4::text::jsonb)",
+						newID(), "publishing:"+repo, project, string(jsonBytes(body)))
+					at := time.Now().Add(-read)
+					last := &deliveryRepo{projects: []string{project}, problem: "timeout", ci: deliveryEvidence{ReadAt: at, ReadProject: project, OpenListStartedAt: at, OpenListReadAt: at},
+						items: []contract.DeliveryItem{{Provider: ptr("gitlab"), Host: ptr(body.Host), Repo: repo, Number: 9, Url: link, Branch: &body.Branch, HeadSha: &body.HeadSha, Stage: "pr_open"}}}
+					if c.known == "reopened, other project" {
+						last.problem, last.ci.ReadProject = "", "other"
+					}
+					forge["gitlab:gitlab.ufobe.com/"+repo] = last
+				} else if c.known == "receipt" { // published after the last forge read, then a restart
+					lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'publish_draft',$3,now()-interval '1 minute',$4::text::jsonb)",
+						newID(), "publishing:"+repo, project, string(jsonBytes(body)))
+				} else {
+					rec := publishingRecordToContract(&body, now.Format(time.RFC3339))
+					records[publishingRecordKey(project, rec)] = cachedPublishingRecord{PublishingRecord: rec, observedAt: time.Now().Add(-30 * time.Minute)}
+				}
+				if body.State == "OPEN" && c.known != "receipt" {
+					at := time.Now().Add(-read)
+					forge["gitlab:gitlab.ufobe.com/"+repo] = &deliveryRepo{ci: deliveryEvidence{ReadAt: at, LinkedClosed: map[string]linkedClosure{project + "|9": {StartedAt: at, ReadAt: at, Project: project}}}}
+				}
+			}
+			deliveryMu.Lock()
+			deliveryLast.repos = forge
+			deliveryMu.Unlock()
+			pubMu.Lock()
+			pubRecords = records
+			pubMu.Unlock()
+			write := func(person *Person, f func(q *Request) error) error {
+				return e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					q.person = person
+					return f(q)
+				})
+			}
+			ended := ""
+			if err := write(nil, func(q *Request) error {
+				record, err := executionRawMaybe(q, run)
+				if err == nil {
+					err = qualifyRunWork(q, record, task)
+				}
+				ended = record.text("state")
+				return err
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+			if (ended == "failed") != c.failed {
+				t.Errorf("%s: the run ended as %s", c.name, ended)
+			}
+			if c.failed {
+				continue
+			}
+			settle := func() (current db.Task) {
+				if err := write(nil, func(q *Request) error {
+					_, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: task})
+					if err == nil {
+						current, err = taskLoad(q, task)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(c.name, err)
+				}
+				return current
+			}
+			if c.asked {
+				if code, reply := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": task}, e.ownerHeaders()); code != 200 {
+					t.Errorf("%s: %d %v", c.name, code, reply["message"])
+				}
+			}
+			current := settle()
+			offer, _ := deliveredTaskResultOf(current)
+			if c.wait == "" {
+				if current.State != db.TaskStateCompleted {
+					t.Errorf("%s: task %s, %s, %q", c.name, current.State, deref(current.WaitReason), offer.Summary)
+				}
+				continue
+			}
+			if current.State != db.TaskStateWaiting || deref(current.WaitReason) != c.wait || offer.Summary != c.summary {
+				t.Errorf("%s: task %s, %s, %q", c.name, current.State, deref(current.WaitReason), offer.Summary)
+				continue
+			}
+			// A stored original completes the task with a gap, but not beside its open change.
+			if err := write(nil, func(q *Request) error { _, err := planStoredOriginalGap(q, current); return err }); errors.Is(err, errStoredGapOpenChange) != (c.wait == awaitingDeliveryProof && c.known != "record merged") {
+				t.Errorf("%s: completion with a gap: %v", c.name, err)
+			}
+			if c.wait != deliveredResult {
+				continue
+			}
+			// What the card says and what the operation does are one answer, here for the coordinator's machine login.
+			may := false
+			err := write(machine, func(q *Request) error {
+				may = deliveredTaskResultFor(q, current).CanSettle
+				_, err := settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID}, c.reopen)
+				return err
+			})
+			if may == c.person || (err == nil) != may {
+				t.Errorf("%s: may settle %v, settled with %v", c.name, may, err)
+			}
+			want := db.TaskStateCompleted
+			if c.person || c.reopen {
+				want = db.TaskStateWaiting
+			}
+			if current = settle(); c.reopen {
+				if again, ok := deliveredTaskResultOf(current); ok {
+					t.Errorf("%s: the same report is offered again: %q", c.name, again.Summary)
+				}
+			} else if current.State != want {
+				t.Errorf("%s: task %s after the decision", c.name, current.State)
+			}
+		}
+	})
+
+	// An automatic recovery turn without a host is withdrawn when its task finishes outside Fleet, a person's retry is not.
+	t.Run("turn of a task finished outside", func(t *testing.T) {
+		for _, person := range []bool{false, true} {
+			task, sid, run, turn := newID(), newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, "succeeded")
+			reason := finishingOutsideFleet + " (owner invented)"
+			lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1", task, reason)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,wait_reason) VALUES($1,'agent_run','preparing','confirmed',$2,$3,$4,'placement')`, turn, task, sid, testOwnerEmail)
+			lifecycleSQL(t, e, "INSERT INTO task_recovery(task_id,deadline,execution_id,turns,explicit_retry) VALUES($1,now()+interval '1 hour',$2,1,$3)", task, turn, person)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				_, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: task})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var state, wait string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT e.state,t.wait_reason FROM execution e JOIN task t ON t.id=e.task_id WHERE e.id=$1", turn).Scan(&state, &wait); err != nil ||
+				(state == "preparing") != person || wait != reason {
+				t.Errorf("person %v: turn %s, task waits for %q, %v", person, state, wait, err)
+			}
+		}
+	})
+
 	// The clock of a recovery stands still while the task waits; it has no fixed number of turns.
 	t.Run("recovery clock", func(t *testing.T) {
 		for _, c := range []struct {
@@ -1921,9 +2312,18 @@ func TestSQLRules(t *testing.T) {
 				if !ends[0].Equal(ends[1]) || !deadlines[0].Equal(deadlines[1]) {
 					t.Errorf("%s: a second stop moves the end %v and the deadline %v", c.name, ends, deadlines)
 				}
+				// It is no run of the task: neither its last writer nor a run without a price.
+				lifecycleSQL(t, e, "UPDATE execution SET project_id='specq' WHERE task_id=$1", task)
+				reads := db.New(e.ownerStore.pool)
+				last, err := reads.TaskLastWriterExecution(e.ctx, task)
+				runs, runsErr := reads.SpendConfigurationRuns(e.ctx, db.SpendConfigurationRunsParams{ProjectID: ptr("specq"), TaskIds: []string{task}, WinTo: time.Now().Add(time.Hour)})
+				if err != nil || runsErr != nil || last.ID != run || len(runs) != 1 || runs[0].ID != run {
+					t.Errorf("%s: last writer %s, %v; runs of the task %v, %v; want only %s", c.name, last.ID, err, runs, runsErr, run)
+				}
 			}
 		}
-		// A recovery turn admitted beside a recorded change starts on it, and a newer state of the change withdraws it.
+		// A recovery turn admitted beside a recorded change starts on it, and a newer state of the change withdraws it. An open
+		// draft is the task's own change, whatever its text says: the task waits for it and starts no turn.
 		for _, c := range []struct{ name, outcome, stage string }{
 			{"draft of a task whose text names the report-only rule", "The report-only pattern is not widened.", "pr_open"},
 			{"failed checks", "Change the rule.", "pr_failed"},
@@ -1948,6 +2348,9 @@ func TestSQLRules(t *testing.T) {
 						return err
 					}
 					r, err := taskRecovery(q, task)
+					if errors.Is(err, pgx.ErrNoRows) {
+						return nil
+					}
 					if err != nil || r.ExecutionID == nil {
 						return err
 					}
@@ -1965,6 +2368,12 @@ func TestSQLRules(t *testing.T) {
 			}
 			head := strings.Repeat("a", 40)
 			disposition, turn, state, allowed := step(head)
+			if c.stage == "pr_open" {
+				if turn != "" {
+					t.Errorf("%s: %s, turn %s", c.name, disposition, state)
+				}
+				continue
+			}
 			if state != "preparing" || !allowed {
 				t.Errorf("%s: %s, turn %s, may start %v", c.name, disposition, state, allowed)
 			}

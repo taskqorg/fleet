@@ -240,7 +240,7 @@ JOIN session s ON s.id = e.session_id
 WHERE e.tombstoned_at IS NULL
   AND s.tombstoned_at IS NULL
   AND e.kind = 'agent_run'
-  AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.observation = 'confirmed' AND e.ended_at IS NOT NULL
+  AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.observation = 'confirmed' AND e.started_at IS NOT NULL AND e.ended_at IS NOT NULL
   AND (e.task_id = sqlc.arg(task_id)::text OR s.task_id = sqlc.arg(task_id)::text)
   AND COALESCE(s.payload->>'branch', 'true') <> 'false'
   AND COALESCE(s.payload->>'role', '') <> 'reviewer'
