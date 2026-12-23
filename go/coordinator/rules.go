@@ -432,13 +432,13 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 	// A single-flight pass publishes its span at completion and waits its interval before running again.
 	// Measure silence from that completion, since the span's start includes time the pass was working.
 	var passes []struct {
-		Name, TraceID     string
-		Age, Duration     float64
-		ClickHouseClockUs int64
+		Name, TraceID              string
+		Age, Duration, MaxDuration float64
+		ClickHouseClockUs          int64
 	}
 	read := &contract.PayloadStorageAbsenceRead{DispatchUs: time.Now().UnixMicro()}
 	err = spanStore.Query(ctx, `SELECT name AS Name, dateDiff('millisecond', max(start), now64()) / 1000 AS Age,
-	argMax(duration_ns, start) / 1e9 AS Duration, argMax(trace_id, start) AS TraceID,
+	argMax(duration_ns, start) / 1e9 AS Duration, maxIf(duration_ns, start > now64() - INTERVAL 1 HOUR) / 1e9 AS MaxDuration, argMax(trace_id, start) AS TraceID,
 	if(name = {payloadPass:String}, toUnixTimestamp64Micro(now64()), 0) AS ClickHouseClockUs FROM span
 	WHERE service = 'coordinator' AND name LIKE 'pass.%' AND kind = 'pass' AND host_id = {h:String} GROUP BY name`,
 		map[string]string{"h": obs.HostID, "payloadPass": obs.PayloadStoragePass}, &passes)
@@ -465,10 +465,12 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		// A restart stops every pass for a while: silence before this process started is the deploy, not a stuck pass
 		// (2026-11-24: each coordinator release opened pass.dispatch, pass.lost and pass.watch questions).
 		silence := min(p.Age-p.Duration-lag.Seconds(), float64(nowMs()-processStarted)/1000)
-		// The next completion is due one run plus one wait after the last: a pass that runs 69 s on a 3 s wait is
-		// quiet for 72 s between completions on schedule (2026-12: pass.connections, pass.read-tokens).
+		// A run longer than the wait delays the next completion by the excess: a pass that runs 69 s on a 3 s wait completes
+		// every 72 s on schedule (2026-12: pass.connections, pass.read-tokens). The longest run of the last hour is the
+		// allowance, so a short run before a long one does not fire; a run within the period (the Telegram poll's
+		// interval already includes its long poll) adds nothing.
 		period := d.(time.Duration)
-		limit := period*time.Duration(rulePassMisses) + time.Duration(p.Duration*float64(time.Second))
+		limit := period*time.Duration(rulePassMisses) + time.Duration(max(p.MaxDuration-period.Seconds(), 0)*float64(time.Second))
 		if silence >= limit.Seconds() && period > 0 {
 			f := contract.Finding{Rule: "absence-pass", Subject: p.Name, Value: silence, Cause: "problem:absence:" + p.Name, Exemplars: []string{p.TraceID}}
 			text(&f, fmt.Sprintf("Coordinator pass %s last completed %d seconds ago.", p.Name, int(silence)))
