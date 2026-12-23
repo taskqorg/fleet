@@ -2166,8 +2166,8 @@ DECLARE prev text := current_setting('fleet.project_ids', true); found text;
 BEGIN
  IF p.work = '' THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
- SELECT string_agg(DISTINCT e.id, ', ') INTO found FROM execution e
-   WHERE e.id = ANY (ARRAY(SELECT lower(m[1]) FROM regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m)) AND bot_started_run(p.owner_bot_id, e) AND e.tombstoned_at IS NULL AND (e.observation = 'unconfirmed' OR e.state = 'preparing' AND NOT run_alive(e)
+ SELECT string_agg(DISTINCT e.id, ', ') INTO found FROM problem_runs(p) e
+  WHERE e.tombstoned_at IS NULL AND (e.observation = 'unconfirmed' OR e.state = 'preparing' AND NOT run_alive(e)
    AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) < now() - interval '30 minutes');
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN found;
@@ -2193,6 +2193,24 @@ BEGIN
    AND t.state = 'paused' AND t.tombstoned_at IS NULL AND NOT EXISTS (SELECT 1 FROM external_handoff h WHERE h.task_id = t.id AND h.active);
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN found;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.problem_runs(p problem)
+ RETURNS SETOF execution
+ LANGUAGE plpgsql
+ STABLE
+ SET plan_cache_mode TO 'force_generic_plan'
+AS $function$
+-- The runs that a Problem's work names by id and that its bot started. Here and nowhere else, because work is a value here:
+-- in a query over problem the row policies keep the lookup from the key, and it reads the whole execution table.
+DECLARE prev text := current_setting('fleet.project_ids', true);
+BEGIN
+ PERFORM set_config('fleet.project_ids', '*', true);
+ RETURN QUERY SELECT e.* FROM execution e
+  WHERE e.id = ANY (ARRAY(SELECT lower(m[1]) FROM regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m))
+   AND bot_started_run(p.owner_bot_id, e);
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
 END
 $function$;
 
@@ -2271,8 +2289,7 @@ BEGIN
   UNION ALL
   SELECT 'run ' || e.id FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run' AND run_alive(e)
   UNION ALL
-  SELECT 'run ' || e.id FROM execution e
-   WHERE e.id = ANY (ARRAY(SELECT lower(m[1]) FROM regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m)) AND bot_started_run(p.owner_bot_id, e) AND NOT run_over(e)) w;
+  SELECT 'run ' || e.id FROM problem_runs(p) e WHERE NOT run_over(e)) w;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN found;
 END

@@ -37,6 +37,10 @@ const releasesURL = "https://github.com/taskqorg/fleet/releases"
 
 const pdsCoordinatorReleases = "/home/fleet/releases"
 
+// pdsExecutorData is the data directory of PDS18's executor (FLEET_DATA_DIR in its env file): its real path, so that
+// it does not depend on a link at the default path, which the install-path guard refuses.
+const pdsExecutorData = "/home/fleet-agent/data/executor-pds18"
+
 const repoURL = "https://github.com/taskqorg/fleet.git"
 
 func main() {
@@ -201,7 +205,7 @@ func (u *updater) runPDS18() error {
 	stateFile := filepath.Join(s, "pds18-state.json")
 	var st contract.Pds18StateFile
 	readJSON(stateFile, &st)
-	const execSignal = "/home/fleet-agent/.local/state/fleet/executor/update/update.json"
+	const execSignal = pdsExecutorData + "/update/update.json"
 	var sig signalFile
 	hostChanged := false
 	if readUpdateSignal(execSignal, &sig) && sig.HostId != "" && sig.HostId != str(st.HostId) {
@@ -271,7 +275,7 @@ func (u *updater) runPDS18() error {
 	coord := &part{r: coordR, name: "coordinator", root: coordRoot, stage: stage, dump: true, app: "dist/app", uiPool: "/home/fleet/ui",
 		bins: []string{"fleet-coordinator", "fleet-gateway", "fleet-executor", "fleet-update"}, drainHome: "/home/fleet",
 		restart: restartPDS18Coordinator, coordinatorHealth: u.coordinatorHealth, saveState: save, st: &st.Coordinator}
-	exec := &part{r: execR, name: "executor", root: execRoot, stage: stage, dataDir: filepath.Dir(filepath.Dir(execSignal)), drainHome: "/home/fleet-agent", selfExec: true, bins: []string{"fleet-executor"},
+	exec := &part{r: execR, name: "executor", root: execRoot, stage: stage, dataDir: pdsExecutorData, drainHome: "/home/fleet-agent", selfExec: true, bins: []string{"fleet-executor"},
 		restart:        command("systemctl", "--user", "-M", "fleet-agent@", "restart", "fleet-executor"),
 		executorSignal: execSignal, st: &st.Executor}
 	// The host's autoUpdate holds its executor only. The coordinator side (coordinator, gateway, guard, UI) serves every

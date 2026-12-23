@@ -1230,7 +1230,11 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		if manual {
 			defer sendsPersonDecision(q)()
 		}
-		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, wake, nil)
+		saver, err := triggerSaver(q, t.ID)
+		if err != nil {
+			return false, err
+		}
+		_, err = agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, wake, nil, fleetFor(q, fleetSchedule).and(saver))
 		if errors.Is(err, errArchivedRecipient) {
 			return false, nil // P-2845: an archived conversation is no eligible recipient; history stays archived
 		}

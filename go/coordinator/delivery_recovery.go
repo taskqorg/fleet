@@ -830,11 +830,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if work.code == deliveryDraft || work.code == deliveryRebase && o.draft {
 		// A failed review of this head is its own recovery identity: one fix turn per report, and a new Fail
 		// gets a fresh ladder even when generic draft recovery has run out.
-		if artifactID, _, err := failedReviewForHead(q, id, o.head); err != nil {
+		if review, err := failedReviewForHead(q, id, o.head); err != nil {
 			return err
-		} else if artifactID != "" {
-			failedReview = artifactID
-			fingerprint = sha256hex(jsonBytes([]string{string(work.code), "failed-review", o.head, artifactID}))
+		} else if review.ArtifactID != "" {
+			failedReview = review.ArtifactID
+			fingerprint = sha256hex(jsonBytes([]string{string(work.code), "failed-review", o.head, review.ArtifactID}))
 		}
 	}
 	if work.code == deliveryCheckFailed && (o.failedGitLabPipeline > 0 || o.canceledGitLabPipeline > 0) {
@@ -915,6 +915,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return problem(deliveryExhausted, fmt.Sprintf("%s. This change has had %d recovery turns, the most Fleet gives one change", work.evidence, turns))
 	}
 	rung := nextDeliveryRung(previous, fingerprint)
+	reviewer := "" // whose verdict the turn quotes
 	input := fmt.Sprintf("Fleet delivery recovery for %s at %s targeting %s. %s.\nUse the existing task, published branch %s and managed publishing grants. Read current forge status before editing or publishing, and use the exact-head CI logs where a check failed. Preserve existing work, and verify the next exact head through the normal review and merge policy.",
 		o.url, o.head, w.BaseBranch, work.evidence, w.Branch)
 	if cause := failedDeliveryCause(q, t); cause != "" {
@@ -922,14 +923,15 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	if work.code == deliveryDraft || work.code == deliveryRebase && o.draft {
 		// The recovery wake names the failed review report so the writer fixes its findings.
-		if artifactID, summary, err := failedReviewForHead(q, id, o.head); err != nil {
+		if review, err := failedReviewForHead(q, id, o.head); err != nil {
 			return err
-		} else if artifactID != "" {
+		} else if review.ArtifactID != "" {
 			fails, err := q.db().TaskReviewFails(q.ctx(), id)
 			if err != nil {
 				return err
 			}
-			input += "\n" + failedReviewFixText(artifactID, summary, fails)
+			input += "\n" + failedReviewFixText(review.ArtifactID, review.Summary, fails)
+			reviewer = review.ExecutionID
 		} else {
 			input += "\nIf an earlier independent review of this change failed, start a new independent review of this exact head after your fix."
 		}
@@ -974,7 +976,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	for ; rung < deliveryPerson; rung++ {
 		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))
 		rungSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.submit-rung")
-		run, refusal, err := submitDeliveryRecovery(q, session, execution, rung, req, input, o.head, w.Branch)
+		run, refusal, err := submitDeliveryRecovery(q, session, execution, rung, req, input, reviewer, o.head, w.Branch)
 		rungSpan.End(nil)
 		if err != nil {
 			return err

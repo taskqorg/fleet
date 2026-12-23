@@ -31,7 +31,8 @@ func latestTaskProof(observations []taskProofObservation) taskProofObservation {
 	return latest
 }
 
-func projectTaskOutcome(t db.Task, delivery string, waitsForViewer bool, proof taskProofObservation) *contract.TaskOutcomeFacts {
+// projectTaskOutcome: startWait is why the task's only open run has no host (taskStartWait), "" when nothing waits so.
+func projectTaskOutcome(t db.Task, delivery string, waitsForViewer bool, startWait string, proof taskProofObservation) *contract.TaskOutcomeFacts {
 	out := contract.TaskOutcomeFacts{State: "moving", Delivery: delivery}
 	switch {
 	case delivery == "installed":
@@ -43,6 +44,8 @@ func projectTaskOutcome(t db.Task, delivery string, waitsForViewer bool, proof t
 		out.State = "lost"
 	case waitsForViewer:
 		out.State = "waiting_for_you"
+	case startWait != "":
+		out.State = "waiting"
 	}
 	if delivery != "not_delivered" {
 		out.Proof = &proof.verdict
@@ -60,9 +63,22 @@ func projectTaskOutcome(t db.Task, delivery string, waitsForViewer bool, proof t
 				reason = firstString(reason, deref(t.PauseReason), "Paused")
 			}
 		}
+		if out.State == "waiting" {
+			reason = startWait
+		}
 		out.Reason = strPtr(reason)
 	}
 	return &out
+}
+
+// taskStartWait: the text of the stall list (preparingStallReason) for a run that no host has taken for
+// executionDispatchWaitLimit, so the task and Live name one reason.
+func taskStartWait(row db.TaskOutcomeInputsRow, showDetail bool) string {
+	if !row.StartWaits {
+		return ""
+	}
+	return preparingStallReason(db.WorkStallsViewRow{Reason: row.StartWaitKind, WaitDetail: row.StartWaitDetail,
+		QuotaWait: row.StartQuotaWait, PlacementCode: row.StartPlacementCode}, db.ExecutionUnhandedStartsRow{}, nowMs(), showDetail)
 }
 
 // taskOutcomes is shared by the read operations. Proof reconciliation and
@@ -78,10 +94,12 @@ func taskOutcomes(q *Request, ids []string) (map[string]contract.TaskOutcomeFact
 	}
 	rows, err := q.db().TaskOutcomeInputs(q.ctx(), db.TaskOutcomeInputsParams{
 		TaskIds: ids, Viewer: viewer, Since: pgtype.Timestamptz{Time: taskOutcomeSince, Valid: true},
+		DispatchWaitSecs: executionDispatchWaitLimit.Seconds(),
 	})
 	if err != nil {
 		return nil, err
 	}
+	showDetail := scopeOf(q.person) == nil // a refusal can name host-local paths, as in work_stalls_view
 	policies := make(map[string]deliveryProjectPolicy)
 	policyOf := func(projectID string) deliveryProjectPolicy {
 		if p, ok := policies[projectID]; ok {
@@ -96,7 +114,7 @@ func taskOutcomes(q *Request, ids []string) (map[string]contract.TaskOutcomeFact
 		if err != nil {
 			return nil, err
 		}
-		if facts := projectTaskOutcome(row.Task, delivery, row.WaitsForViewer, proof); facts != nil {
+		if facts := projectTaskOutcome(row.Task, delivery, row.WaitsForViewer, taskStartWait(row, showDetail), proof); facts != nil {
 			out[row.Task.ID] = *facts
 		}
 	}

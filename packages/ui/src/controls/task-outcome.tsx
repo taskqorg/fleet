@@ -1,12 +1,13 @@
 import type { TaskOutcomeFacts } from '../../../../contracts/generated/ops.ts';
 import { Show } from 'solid-js';
-import type { Life } from '../states.ts';
+import { states, type Life } from '../states.ts';
 import { DetailSection, KvRow } from './primitives.tsx';
 
 export type { TaskOutcomeFacts };
 
 const outcomes: Record<TaskOutcomeFacts['state'], { label: string; indicator: Life }> = {
   moving: { label: 'Moving', indicator: 'working' },
+  waiting: { label: 'Waiting', indicator: 'waiting' },
   waiting_for_you: { label: 'Waiting for you', indicator: 'waiting' },
   delivered: { label: 'Delivered', indicator: 'done' },
   lost: { label: 'Lost', indicator: 'failed' },
@@ -14,7 +15,8 @@ const outcomes: Record<TaskOutcomeFacts['state'], { label: string; indicator: Li
 
 export function taskOutcomeDisplay(facts: TaskOutcomeFacts | undefined) {
   if (!facts) return undefined;
-  const display = outcomes[facts.state];
+  // A tab older than the server can get a state that it does not know: it says so instead of failing.
+  const display = (outcomes as Partial<typeof outcomes>)[facts.state] ?? { label: states.trial.unknown.label, indicator: 'asleep' as const };
   const details = [facts.delivery === 'merged' ? 'Merged · installation pending' : undefined, facts.proofReason]
     .filter((fact): fact is string => !!fact);
   const label = facts.state === 'delivered' && facts.proof !== 'proven' ? 'Delivered · unproven' : display.label;

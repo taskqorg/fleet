@@ -698,7 +698,7 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		}
 	}
 	if restore {
-		if err := writeExecutionRecord(q, recOf(e), true, true); err != nil {
+		if err := writeExecutionRecord(q, recOf(e), nil, true, true); err != nil {
 			return nil, "", err
 		}
 		if err := audit(q, "execution:"+e.ID, "terminalReceiptRestored", "unknown:abandoned", status,

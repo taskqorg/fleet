@@ -154,7 +154,7 @@ func logBlockedTrigger(q *Request, s agentSession, t *db.Trigger, requestID, cau
 
 // agentEnqueue: a queued execution and its message. Late choice: host and subscription are picked at dispatch.
 // execution: a struct of the fields another area adds to the execution record (a pipeline step's); nil: none.
-func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload map[string]json.RawMessage, execution any, host string, prov *agentProvenance) (agentExecution, error) {
+func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload map[string]json.RawMessage, execution any, host string, prov *agentProvenance, from starter) (agentExecution, error) {
 	// The one owner of the Narrow reply: a Fleet-sent continuation that the stored linkage confirms as the answered,
 	// applied Narrow decision's reply is admitted as that reply (replan writer turn, ordinary budget admission) and
 	// fulfils the decision in the same transaction. Callers classify nothing.
@@ -163,7 +163,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		sub.reviewReplanTask = s.TaskID
 		reply := *prov
 		reply.Reply = true
-		e, err := agentEnqueueTurn(&sub, s, input, requestID, payload, execution, host, &reply)
+		e, err := agentEnqueueTurn(&sub, s, input, requestID, payload, execution, host, &reply, from)
 		if err != nil {
 			return e, err
 		}
@@ -173,7 +173,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		}
 		return e, reviewReplanFinish(q, p, &r)
 	}
-	return agentEnqueueTurn(q, s, input, requestID, payload, execution, host, prov)
+	return agentEnqueueTurn(q, s, input, requestID, payload, execution, host, prov, from)
 }
 
 // yieldsToOwnerInput: whether owner input that arrives before a host claims this turn may start first
@@ -187,7 +187,7 @@ func yieldsToOwnerInput(prov *agentProvenance, replanTurn bool) bool {
 // The next coordinator stores the frozen writer scope under this key in the session and dispatch.
 const taskWriterRepositoryField = "taskWriterRepo"
 
-func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payload map[string]json.RawMessage, execution any, host string, prov *agentProvenance) (agentExecution, error) {
+func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payload map[string]json.RawMessage, execution any, host string, prov *agentProvenance, from starter) (agentExecution, error) {
 	var none agentExecution
 	if s.BotID != "" {
 		if prov == nil {
@@ -433,7 +433,7 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 			e.BotContext.Cause = prov.BotWake.Cause
 		}
 	}
-	if err := executionPut(q, &e); err != nil {
+	if err := executionStart(q, from, &e); err != nil {
 		return none, err
 	}
 	m := agentMessage{ID: newID(), SessionID: s.ID, ExecutionID: id, RequestID: requestID, Text: input, ProjectID: s.ProjectID, SentBy: director(q)}
@@ -512,8 +512,9 @@ func attachmentIDs(xs []string) ([]string, error) {
 
 // agentSubmit: a message starts a turn, or is queued (or steered) behind an active execution; nothing is refused for
 // being busy. source is internal provenance, never taken from the caller's arguments.
-func agentSubmit(q *Request, r *contract.MessageSendRequest, source string) (agentSubmitted, error) {
-	return agentSubmitFrom(q, r, source, "", nil, nil)
+// from: who starts the turn, now or when the message leaves the queue.
+func agentSubmit(q *Request, r *contract.MessageSendRequest, source string, from starter) (agentSubmitted, error) {
+	return agentSubmitFrom(q, r, source, "", nil, nil, from)
 }
 
 // messageRunTarget resolves the effective grant scope without updating the stored conversation.
@@ -763,7 +764,7 @@ func fleetGeneratedMessage(source string, wake *botWakeProvenance) bool {
 }
 
 // For a reply, answeredAt preserves the owner's place in the conversation queue.
-func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, triggerID string, wake *botWakeProvenance, answeredAt *time.Time) (agentSubmitted, error) {
+func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, triggerID string, wake *botWakeProvenance, answeredAt *time.Time, from starter) (agentSubmitted, error) {
 	const changedComposerTarget = "Composer target changed. Review the new target and send again."
 	var none agentSubmitted
 	sid := deref(r.SessionId)
@@ -1012,7 +1013,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 				BotContext *botExecutionContext `json:"botContext,omitempty"`
 			}{botForHome}
 		}
-		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: sender == "Fleet" && strings.HasPrefix(requestID, "reply:"), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, AuthoritySender: authoritySender, SenderProject: senderProject, Automatic: &automatic})
+		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: sender == "Fleet" && strings.HasPrefix(requestID, "reply:"), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, AuthoritySender: authoritySender, SenderProject: senderProject, Automatic: &automatic}, from)
 		switch {
 		case err == nil:
 			return agentSubmitted{execution: &e}, nil
@@ -1025,12 +1026,13 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		}
 	}
 	m := agentQueued{ID: newID(), SessionID: sid, ProjectID: s.ProjectID, TaskID: s.TaskID, RequestID: requestID, Text: text, State: "queued",
-		CreatedAt: createdAt.UnixMilli(), queuedAt: &createdAt, SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, Error: queueReason, AuthoritySender: authoritySender, SenderProject: senderProject, Automatic: &automatic}
+		CreatedAt: createdAt.UnixMilli(), queuedAt: &createdAt, SentBy: sender, Source: source, StartedBy: from, TriggerID: triggerID, BotWake: wake, Error: queueReason, AuthoritySender: authoritySender, SenderProject: senderProject, Automatic: &automatic}
 	if len(attachments) > 0 {
 		m.Attachments, m.AttachmentRequest = jsonBytes(attachments), ids
 	}
 	// A message with attachments is queued, never steered: its files are staged before a turn starts.
 	// A run asked to stop takes no steer: the message waits for the next turn (cancelWithStop).
+	// A bot's text does not join a turn that works for nobody (limitsSteer).
 	steer := (queueReason == "" || queueReason == "conversation busy" || queueReason == "earlier queued message") &&
 		deref(r.Delivery) == "steer" && active != nil && active.State == "running" && !isTrue(active.StopRequested) &&
 		len(attachments) == 0 && (r.Composer == nil || r.Composer.ExecutionId != nil) &&
@@ -1050,6 +1052,13 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			}
 			steer = allowed && active.ProjectID == s.ProjectID && active.TaskID == s.TaskID
 		}
+	}
+	if steer {
+		limits, err := limitsSteer(q, sid, active.ID, from)
+		if err != nil {
+			return none, err
+		}
+		steer = !limits
 	}
 	if steer {
 		// The steer goes to the host running the turn, whoever sends it (composer, MCP or agent).
@@ -1361,12 +1370,17 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				host, extra = back.Host, back.fields()
 			}
 			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
-			reply := false
+			reply, from := false, starter{}
 			for _, j := range turn {
+				by, err := queued[j].startedFrom(q)
+				if err != nil {
+					return agentExecution{}, err
+				}
+				from = from.and(by)
 				reply = reply || queued[j].SentBy == "Fleet" && strings.HasPrefix(queued[j].RequestID, "reply:")
 			}
 			automatic := !slices.ContainsFunc(turn, func(j int) bool { return (j == i || s.BotID != "") && !queued[j].automatic() })
-			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, host, &agentProvenance{Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic})
+			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, host, &agentProvenance{Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic}, from)
 			endPromoteSpan(call, err, m)
 			return e, err
 		}()
@@ -1676,7 +1690,7 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 			return nil
 		}
 	}
-	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: &requestID, Text: &text}, "wake")
+	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: &requestID, Text: &text}, "wake", childEnd(e.ID, s.CreatedByExecutionID))
 	if !reviewDelivery && pgCode(err) == "" {
 		return nil
 	}

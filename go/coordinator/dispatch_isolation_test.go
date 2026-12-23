@@ -164,14 +164,34 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatalf("%s: %d starts, want %d; wait %q, want %q; defects %q, want %q; err %v", name, got, starts, detail, wait, defects, defect, err)
 		}
 	}
+	// refuses: hosts_list says that the host refuses starts. One project's missing grant is no such refusal.
+	refuses := func(want bool) {
+		t.Helper()
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			hosts, err := hostsRefusingStarts(q)
+			if _, got := hosts[host]; got != want {
+				t.Errorf("the host refuses starts: %t, want %t (%v)", got, want, hosts)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const noGrant = "no browser grant for project " + project
 	step("the host reports no grant", 0, noGrant, "")
+	var waitCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data #>> '{dispatchPlacementWait,code}','') FROM execution WHERE id=$1`, run).
+		Scan(&waitCode); err != nil || waitCode != string(RefusalHostBrowserGrant) {
+		t.Errorf("the wait records code %q, want %q; err %v", waitCode, RefusalHostBrowserGrant, err)
+	}
+	refuses(false)
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1 AND text LIKE '%'||$2`,
 		"host:"+host+":"+project+browserGrantCause, browserGrantFix).Scan(&problems); err != nil || problems != 1 {
 		t.Fatalf("the general wait names who acts: %d Problems, err %v", problems, err)
 	}
 	report(contract.ReadinessProbeStateFailed, "browser")
 	step("the host lacks node too", 0, "node on "+host, "coding tool unavailable: node")
+	refuses(true)
 	report("", "node", "browser")
 	step("the host does not report", 1, "", "")
 	var command string
@@ -189,7 +209,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	// P-4663: one failed login check without a verdict is no defect while its retry is due, however many runs pass the
 	// login on their way to another subscription. The watchdog asks again after 5 minutes. A second failure, a retry
 	// that never came and a rejected login open the Problem; it closes when the login passes again, although a removed
-	// host still has a login entry. Only a rejected login is work for the owner, and none is while he has paused the
+	// host still has a login entry. Only a rejected or missing login is work for the owner, and none is while he has paused the
 	// subscription. Checks go through the pass and the host's report.
 	lifecycleSQL(t, e, `DROP TRIGGER reject_test_dispatch ON command`) // the pass may also check the login of that host
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES ('checked','checked','codex',$1,'all',$2)`,
@@ -234,11 +254,27 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		{"the login is rejected after all", 200, 7, "auth-expired", true, true, ""},
 		{"the login passes", 50, 8, "auth-verified", true, true, ""},
 		{"closed", 5, 8, "", false, false, ""},
-		{"failure without an answer to the retry", 50, 9, "auth-failed", false, false, ""},
-		{"the retry is asked", 5, 10, "", false, false, ""},
-		{"no answer, not asked twice", 4, 10, "", false, false, ""},
-		{"no answer, 13 minutes", 4, 10, "", false, false, ""},
-		{"no answer, over 15 minutes", 3, 10, "", true, false, ""},
+		{"the host cannot run the check", 50, 9, "configuration-error", false, false, ""},
+		{"3 minutes after that", 3, 9, "", false, false, ""},
+		{"nor the retry", 2, 10, "configuration-error", true, false, ""},
+		{"rejected after it", 200, 11, "auth-expired", true, true, ""},
+		{"rejected, then the host cannot run the check", 50, 12, "configuration-error", true, true, ""},
+		{"paused once more", 1, 12, "", false, false, "paused"},
+		{"resumed, still rejected", 1, 12, "", false, false, "all"},
+		{"nor can the retry run", 3, 13, "configuration-error", false, false, ""},
+		{"still rejected, 5 minutes", 2, 13, "", true, true, ""},
+		{"signed in once more", 200, 14, "auth-verified", true, true, ""},
+		{"closed once more", 5, 14, "", false, false, ""},
+		{"no login on the host", 50, 15, "binding-absent", false, false, ""},
+		{"no login, 3 minutes", 3, 15, "", false, false, ""},
+		{"still no login", 2, 16, "binding-absent", true, true, ""},
+		{"set up on the host", 200, 17, "auth-verified", true, true, ""},
+		{"closed after it", 5, 17, "", false, false, ""},
+		{"failure without an answer to the retry", 50, 18, "auth-failed", false, false, ""},
+		{"the retry is asked", 5, 19, "", false, false, ""},
+		{"no answer, not asked twice", 4, 19, "", false, false, ""},
+		{"no answer, 13 minutes", 4, 19, "", false, false, ""},
+		{"no answer, over 15 minutes", 3, 19, "", true, false, ""},
 	} {
 		age(time.Duration(c.minutes) * time.Minute)
 		lifecycleSQL(t, e, `UPDATE managed_account SET intake=coalesce(nullif($1,''),intake) WHERE id='checked'`, c.intake)
@@ -253,10 +289,10 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatalf("%s: %d login checks queued, want %d (err %v)", c.name, checks, c.checks, err)
 		}
 		if c.reason != "" {
-			readiness := map[string]string{"auth-verified": "ready", "auth-expired": "unavailable", "auth-failed": "unknown"}[c.reason]
+			readiness := map[string]string{"auth-verified": "ready", "auth-expired": "unavailable", "binding-absent": "unavailable"}[c.reason]
 			if code, reply := e.callJSON(t, "POST", contract.RouteAccountsReport.Path, contract.AccountReceipt{HostId: host, ExecutionId: execution, CommandId: command,
 				AccountObservation: &contract.AccountObservation{AccountId: "checked", Binding: "checked-login", Platform: contract.PlatformLinux, Quota: "unknown",
-					Readiness: readiness, Reason: c.reason}}, headers); code != 200 {
+					Readiness: firstString(readiness, "unknown"), Reason: c.reason}}, headers); code != 200 {
 				t.Fatalf("%s: report %d %v", c.name, code, reply)
 			}
 			if code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{HostId: host, ExecutionId: execution, CommandId: command,
@@ -279,6 +315,9 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			Scan(&elsewhere, &open, &p.Rule, &p.Severity, &p.Text); err != nil || !elsewhere || open != c.open || (ownerAlert(p) != "") != c.owner ||
 			open && strings.Contains(p.Text, "Complete or refresh the subscription login") != c.owner {
 			t.Fatalf("%s: started elsewhere=%t, Problem open=%t, want %t; for the owner %q, want %t; text %q (err %v)", c.name, elsewhere, open, c.open, ownerAlert(p), c.owner, p.Text, err)
+		}
+		if c.reason == "configuration-error" && open && !c.owner && !strings.Contains(p.Text, "could not read its login registry") {
+			t.Fatalf("%s: the Problem does not say what the host could not read or run: %q", c.name, p.Text)
 		}
 		lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, id) // frees the slot
 	}

@@ -180,7 +180,11 @@ func (u *updater) cycle(p *part, autoUpdate string, candidate func() string) *Re
 			return nil
 		}
 		defer unlock()
-		pruneReleases(p.r, activeReleaseLocks(p.dataDir), p.dataDir)
+		pinned, err := activeReleaseLocks(p.dataDir)
+		if err == nil {
+			pruneReleases(p.r, pinned, p.dataDir)
+		}
+		p.notePruneHeld(err)
 	}
 	running := rootVersion(p.r, "current")
 	// A release without a healthy marker is still being checked (pending, an interrupted run, a first install).
@@ -999,14 +1003,15 @@ func flock(f *os.File) (unlock func(), ok bool, err error) {
 
 // activeReleaseLocks inspects <dataDir>/active-releases/<ver>.lock with LOCK_EX|LOCK_NB and returns versions pinned
 // by live detached workers holding LOCK_SH. Opens read-only so root (PDS18) never creates files in executor dataDir.
-func activeReleaseLocks(dataDir string) map[string]bool {
+// An error means that the versions in use are unknown: the caller deletes nothing. The first worker makes the folder.
+func activeReleaseLocks(dataDir string) (map[string]bool, error) {
 	if dataDir == "" {
-		return nil
+		return nil, nil
 	}
 	dir := filepath.Join(dataDir, "active-releases")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	pinned := map[string]bool{}
 	for _, e := range entries {
@@ -1016,15 +1021,35 @@ func activeReleaseLocks(dataDir string) map[string]bool {
 			continue
 		}
 		f, err := os.Open(filepath.Join(dir, name))
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			pinned[ver] = true
 		}
 		f.Close()
 	}
-	return pinned
+	return pinned, nil
+}
+
+// notePruneHeld logs why no old release is deleted once per reason: the updater is a new process every 10 seconds, so
+// the reason that it logged stays in the releases root until the locks can be read again.
+func (p *part) notePruneHeld(why error) {
+	const note = "prune-held"
+	if why == nil {
+		_ = p.r.Remove(note)
+		return
+	}
+	if said, err := p.r.ReadFile(note); err == nil && string(said) == why.Error() {
+		return
+	}
+	log.Printf("%s: old releases stay, because the releases in use cannot be read: %v", p.name, why)
+	if err := p.r.WriteFile(note, []byte(why.Error()), 0o644); err != nil {
+		log.Printf("%s: %v", p.name, err)
+	}
 }
 
 // pruneReleases keeps current, previous, and any release pinned by an active worker lock: removes every other <ver>/,
