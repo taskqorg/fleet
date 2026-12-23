@@ -268,6 +268,15 @@ type BaseStateObservation struct {
 	ReadAt time.Time
 }
 
+// GitLabMergeQueueLabel marks a merge request that waits in the project's own merge queue; the queue rebases it itself.
+const GitLabMergeQueueLabel = "merge-queue"
+
+// GitLabQueueWaits: a queue-labelled merge request that GitLab only asks to rebase waits for its turn. A conflict
+// or a removed label is not waiting.
+func GitLabQueueWaits(queued bool, detailedMergeStatus string, hasConflicts bool) bool {
+	return queued && !hasConflicts && detailedMergeStatus == "need_rebase"
+}
+
 // ForgeBaseState classifies forge mergeability fields into current, behind, conflict or unknown.
 // Unknown is never reported as conflict or current.
 func ForgeBaseState(provider, mergeable, mergeState string, hasConflicts bool, head string, readAt time.Time) BaseStateObservation {

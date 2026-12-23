@@ -581,6 +581,36 @@ func (q *Queries) DeliveryLinkedReplacement(ctx context.Context, arg DeliveryLin
 	return column_1, err
 }
 
+const deliveryNewestReview = `-- name: DeliveryNewestReview :one
+SELECT value FROM audit_log
+WHERE project_id = $1::text AND split_part(target, ':', 1) = 'forge' AND field = 'code-review'
+ AND lower(value->>'repo') = lower($2::text) AND value->>'branch' = $3::text
+ AND value->>'host' = $4::text AND value->>'provider' = $5::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type DeliveryNewestReviewParams struct {
+	ProjectID string
+	Repo      string
+	Branch    string
+	Host      string
+	Provider  string
+}
+
+// The branch's newest passing review record.
+func (q *Queries) DeliveryNewestReview(ctx context.Context, arg DeliveryNewestReviewParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, deliveryNewestReview,
+		arg.ProjectID,
+		arg.Repo,
+		arg.Branch,
+		arg.Host,
+		arg.Provider,
+	)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
+}
+
 const deliveryQuestionPublication = `-- name: DeliveryQuestionPublication :one
 SELECT lower(a.value->>'state')::text AS state, coalesce(a.value->>'headSha', '')::text AS head, a.at
 FROM execution e JOIN audit_log a ON a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id

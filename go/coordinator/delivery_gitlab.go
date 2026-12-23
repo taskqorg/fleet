@@ -430,21 +430,29 @@ func markGitLabRebasedPatches(ctx context.Context, read gitLabDeliveryRead, host
 			!validCommitSHA(pr.HeadSHA) || strings.EqualFold(pr.HeadSHA, pub.Head) || pr.gitLabPatchFrom != "" {
 			continue
 		}
-		key := fmt.Sprintf("%s/%s!%d:%s:%s", strings.ToLower(host), strings.ToLower(repo), pr.Number, pub.Head, pr.HeadSHA)
-		cached, ok := gitLabPatchCache.Load(key)
-		if !ok {
-			same, reason, err := gitLabRebasedPatch(ctx, read, pr.Number, pub.Head, pr.HeadSHA)
-			if err != nil {
-				errs = errors.Join(errs, err)
-				continue
-			}
-			cached = gitLabPatchResult{same, reason}
-			gitLabPatchCache.Store(key, cached)
+		same, reason, err := gitLabRebasedPatchCached(ctx, read, host, repo, pr.Number, pub.Head, pr.HeadSHA)
+		if err != nil {
+			errs = errors.Join(errs, err)
+			continue
 		}
-		r := cached.(gitLabPatchResult)
-		pr.gitLabPatchFrom, pr.gitLabPatchSame, pr.gitLabPatchReason = pub.Head, r.same, r.reason
+		pr.gitLabPatchFrom, pr.gitLabPatchSame, pr.gitLabPatchReason = pub.Head, same, reason
 	}
 	return errs
+}
+
+// gitLabRebasedPatchCached is gitLabRebasedPatch with its settled answers kept.
+func gitLabRebasedPatchCached(ctx context.Context, read gitLabDeliveryRead, host, repo string, number int64, published, merged string) (bool, string, error) {
+	key := fmt.Sprintf("%s/%s!%d:%s:%s", strings.ToLower(host), strings.ToLower(repo), number, published, merged)
+	if cached, ok := gitLabPatchCache.Load(key); ok {
+		r := cached.(gitLabPatchResult)
+		return r.same, r.reason, nil
+	}
+	same, reason, err := gitLabRebasedPatch(ctx, read, number, published, merged)
+	if err != nil {
+		return false, "", err
+	}
+	gitLabPatchCache.Store(key, gitLabPatchResult{same, reason})
+	return same, reason, nil
 }
 
 // gitLabRebasedPatch reports whether the merge request versions at the two heads carry the same patch:

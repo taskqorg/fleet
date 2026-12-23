@@ -1367,7 +1367,7 @@ func gitlabMRState(state string) string {
 	}
 }
 
-const gitlabMergeQueueLabel = "merge-queue"
+const gitlabMergeQueueLabel = contract.GitLabMergeQueueLabel
 
 func gitlabToPubView(mr gitlabMRView, raw any) pubView {
 	checks := ""
