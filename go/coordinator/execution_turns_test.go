@@ -95,11 +95,11 @@ func TestSQLRules(t *testing.T) {
 		runs := []struct{ name, run, who string }{{"the bot", seed(own, own, "", ""), itself}, {"its child", seed("", own, "", ""), itself},
 			{"a worker it started", seed("", own, "", newID()), worker}, {"its task's worker", seed("", "", own, newID()), worker},
 			{"another agent", seed("", "", "", ""), agent}, {"a person", "", agent}}
-		const nobody, workers, bots = "", "workers", "bots" // who of a bot may; anybody else with the same director may do all of them
+		const nobody, bots = false, true // whether a run of a bot may; anybody else with the same director may do all of them
 		for _, c := range []struct {
 			op   string
 			body doc
-			may  string
+			may  bool
 		}{
 			{"bot_settings_save", doc{"projectId": "specq", "botId": own, "baseRevision": 1, "settings": settings}, nobody},
 			{"bot_settings_save", doc{"projectId": "specq", "botId": other, "baseRevision": 1, "settings": settings}, nobody},
@@ -111,16 +111,16 @@ func TestSQLRules(t *testing.T) {
 			{"bot_run", doc{"botId": other, "requestId": "invented"}, nobody},
 			{"bot_stop", doc{"botId": other}, nobody},
 			{"execution_stop", doc{"executionId": otherRun}, nobody},
-			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, workers},
-			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, workers},
-			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, workers},
-			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, workers},
-			{"access_grant_revoke", doc{"grant": "unknown"}, workers},
-			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, workers},
-			{"definition_save", doc{"kind": "agent", "id": "pm", "baseRevision": 99, "content": "{}", "message": "Invented"}, workers},
+			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, nobody},
+			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, nobody},
+			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, nobody},
+			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, nobody},
+			{"access_grant_revoke", doc{"grant": "unknown"}, nobody},
+			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, nobody},
+			{"definition_save", doc{"kind": "agent", "id": "pm", "baseRevision": 99, "content": "{}", "message": "Invented"}, nobody},
 			{"project_update", project("description", "Invented"), bots},
-			{"project_update", project("integration", doc{"mode": "pr", "autoMerge": true}), workers},
-			{"project_update", project("risks", doc{"live-deploy": "free"}), workers},
+			{"project_update", project("integration", doc{"mode": "pr", "autoMerge": true}), nobody},
+			{"project_update", project("risks", doc{"live-deploy": "free"}), nobody},
 		} {
 			for _, r := range runs {
 				q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
@@ -128,7 +128,7 @@ func TestSQLRules(t *testing.T) {
 					q.agent = "execution:" + r.run
 				}
 				_, err := e.app.runOp(q, c.op, jsonBytes(c.body), nil)
-				want := r.who == agent || c.may == bots || c.may == workers && r.who == worker
+				want := r.who == agent || c.may
 				if refused := err != nil && strings.Contains(err.Error(), "A bot's run cannot"); refused == want {
 					t.Errorf("%s %v by %s: %v, allowed should be %v", c.op, c.body, r.name, err, want)
 				}
@@ -148,7 +148,7 @@ func TestSQLRules(t *testing.T) {
 			if err == nil {
 				err = e.app.store.Read(e.ctx, nil, func(q *Request) error { return json.Unmarshal(projectSettingsOf(q, id)["integration"], &integration) })
 			}
-			if err != nil || integration.Mode != "pr" || integration.AutoMerge != (r.who != itself) {
+			if err != nil || integration.Mode != "pr" || integration.AutoMerge != (r.who == agent) {
 				t.Errorf("project created by %s: %+v, %v", r.name, integration, err)
 			}
 			if r.who == itself {
@@ -160,7 +160,7 @@ func TestSQLRules(t *testing.T) {
 				continue
 			}
 			var tools []string
-			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err }); err != nil || (len(tools) > 0) != (r.who == itself) {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err }); err != nil || len(tools) != map[string]int{itself: 5, worker: 3}[r.who] {
 				t.Errorf("tools refused to %s: %v, %v", r.name, tools, err)
 			}
 		}

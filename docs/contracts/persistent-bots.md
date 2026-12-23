@@ -17,7 +17,7 @@ A bot's run controls no bot and needs the owner's grant to merge, deploy or dele
 
 The project setting `integration.autoMerge`, set by a person, is the owner's grant for merges in that project: `publishing_request_merge` works under it for a bot's run too. The bot hands a refused act up to the coordinator with the reason.
 
-A bot's run is a run in the bot's conversation or one it started, unless that one works on a task. The worker of a task keeps its rights; only the first three points apply to it, by `bot_id` or `spend_bot_id` of its execution. A bot still saves its own memory and manages its own triggers. A person, the coordinator's login and an agent that works for no bot keep their rights.
+A bot's run is a run in the bot's conversation or one it started, or the worker of a task linked to the bot, by `bot_id` or `spend_bot_id` of its execution: work that a bot started may do no more than the bot. One difference: the worker keeps `pipeline_retry` and `job_retry`, because `publishing_rerun_failed` works on GitHub only and a GitLab worker has no other way to run a failed CI job again. A bot still saves its own memory and manages its own triggers. A person, the coordinator's login and an agent that works for no bot keep their rights.
 
 Queued promotion and direct message admission read the bot's director, project, profile, and current settings and memory revisions together. They use that turn context for the authority and compatibility checks and pin it when they admit a run. The same live automation check applies before an automatic turn is admitted.
 

@@ -76,7 +76,7 @@
       "errors": [400, 403, 404, 409, 502],
       "auth": "person",
       "agent": "tool",
-      "description": "Close an unmerged GitHub pull request or GitLab merge request and delete its managed remote head branch. Requires the exact request number, branch and head SHA. An already closed request is a read-only success. Refused to a bot's own run."
+      "description": "Close an unmerged GitHub pull request or GitLab merge request and delete its managed remote head branch. Requires the exact request number, branch and head SHA. An already closed request is a read-only success. Refused to a bot's run."
     },
     "publishing_cancel_merge_request": {
       "read": false,
