@@ -3140,6 +3140,26 @@ func TestSQLRules(t *testing.T) {
 			if c.queued {
 				const none = "No host assigned · no host has room"
 				reads("waits", "waiting", none)
+				// Live heads a wait for a grant with permission, not capacity, and a defect on every route with a refusal.
+				for _, w := range []struct{ code, defect, cause string }{
+					{string(RefusalHostConcurrency), "false", "start_capacity"},
+					{string(RefusalHostBrowserGrant), "false", "start_permission"},
+					{string(RefusalHostBrowserGrant), "true", "start_refused"},
+				} {
+					lifecycleSQL(t, e, `UPDATE execution SET data=data||jsonb_build_object('placementDefect',$3::boolean,
+						'dispatchPlacementWait',jsonb_build_object('code',$2::text,'detail','no host has room')) WHERE id=$1`, *turn, w.code, w.defect)
+					if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+						view, err := readWorkStallsView(q, &contract.WorkStallsViewRequest{})
+						i := slices.IndexFunc(view.Stalls, func(s contract.WorkStallRow) bool { return s.TaskId == task })
+						if i < 0 || view.Stalls[i].Cause != w.cause {
+							t.Errorf("%s: %+v is headed %+v, want %s", c.name, w, view.Stalls, w.cause)
+						}
+						return err
+					}); err != nil {
+						t.Fatal(c.name, err)
+					}
+				}
+				lifecycleSQL(t, e, "UPDATE execution SET data=data-'placementDefect'-'dispatchPlacementWait' WHERE id=$1", *turn)
 				other := newID()
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id,directed_by,started_at) VALUES($1,'agent_run','running','confirmed',$2,$3,now())`, other, task, testOwnerEmail)
 				reads("a reviewer works", "moving", awaitingResult)

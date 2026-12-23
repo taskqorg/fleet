@@ -177,6 +177,11 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	}
 	const noGrant = "no browser grant for project " + project
 	step("the host reports no grant", 0, noGrant, "")
+	var waitCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data #>> '{dispatchPlacementWait,code}','') FROM execution WHERE id=$1`, run).
+		Scan(&waitCode); err != nil || waitCode != string(RefusalHostBrowserGrant) {
+		t.Errorf("the wait records code %q, want %q; err %v", waitCode, RefusalHostBrowserGrant, err)
+	}
 	refuses(false)
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1 AND text LIKE '%'||$2`,
 		"host:"+host+":"+project+browserGrantCause, browserGrantFix).Scan(&problems); err != nil || problems != 1 {
