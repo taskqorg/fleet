@@ -1052,10 +1052,14 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 	if href := telegramFleetLink("/results/", r.OldTextArtifact); r.OldTextArtifact != "" && href != "" {
 		text += "\nOriginal task text: " + href
 	}
+	need := "" // the coordinator answers, unless a result that the owner asked for would be lost
+	if r.Proposal != nil && (r.Proposal.OwnerDecision != nil || r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText)) {
+		need = string(contract.ProblemEscalationNeedLostResult)
+	}
 	if _, err := createProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", ProjectID: deref(t.ProjectID), TaskID: t.ID, SessionID: optStr(rc.WriterSessionID),
 		Text: text, Options: jsonBytes(reviewConvergenceOptions(*rc)), AskedBy: ptr("fleet"),
-		Data: jsonBytes(questionData{ReviewConvergence: rc}),
+		Data: jsonBytes(questionData{ReviewConvergence: rc, Need: need}),
 	}, ""); err != nil {
 		return err
 	}
@@ -1481,12 +1485,8 @@ func reviewReplanAdopt(q *Request, t db.Task, p db.Problem, r *reviewReplan) err
 	}
 	wait, retry := replanFreshRetry(refusal, r.FreshStartRefusals+1)
 	if !retry {
-		r.AdoptState = replanAdoptAvailable
-		r.AdoptBlocker = strings.TrimRight(refusal.Msg, ".")
-		if err := reviewReplanSave(q, p, *r); err != nil {
-			return err
-		}
-		return reviewReplanNote(q, p, "The fresh writer on the open PR's branch was refused: "+r.AdoptBlocker+". The PR stays open.")
+		// The offer returns with its reason and wakes whoever chose it; before, it returned in silence.
+		return offerReplanBranchAdoption(q, t, p, r, "the fresh writer on its branch was refused ("+strings.TrimRight(refusal.Msg, ".")+")")
 	}
 	r.FreshStartRefusals++
 	r.freshRetryAt = time.Now().Add(wait)

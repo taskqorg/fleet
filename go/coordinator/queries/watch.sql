@@ -53,7 +53,7 @@ SELECT EXISTS (
 -- name: OpenQuestionTask :one
 SELECT coalesce(task_id, '')::text AS task_id FROM question
 WHERE id=sqlc.arg(id) AND state='open'
- AND (NOT sqlc.arg(bot_target)::boolean OR NOT (data ? 'blocker'));
+ AND (NOT sqlc.arg(bot_target)::boolean OR NOT (data ? 'blocker') OR addressed_to LIKE 'bot:%');
 
 -- name: AnsweredQuestionTaskForBot :one
 SELECT coalesce(answered.task_id,'')::text AS task_id FROM question answered
