@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"fleet/obs"
 )
 
@@ -208,8 +209,9 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		}
 		ps = append(ps, p)
 	}
+	database, waiting := a.store.meter.databaseTime(), waitsText(stalled)
 	if err := a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
-		return problemsSyncExcept(q, "rules", ps, func(cause string) (*Problem, bool) {
+		if err := problemsSyncExcept(q, "rules", ps, func(cause string) (*Problem, bool) {
 			if holdRequest(cause) {
 				return nil, true
 			}
@@ -223,7 +225,14 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 			}
 			p := holdDiskCapacityProblem(cause, active, diskReadings)
 			return p, p != nil
-		})
+		}); err != nil {
+			return err
+		}
+		if err := q.db().ProblemsSetDatabaseText(q.ctx(), db.ProblemsSetDatabaseTextParams{Mark: databaseMark, Block: database + "\n" + waiting,
+			Rules: []string{"absence-pass", "latency", inboxReadBudgetRule}}); err != nil {
+			return err
+		}
+		return q.db().ProblemsSetDatabaseText(q.ctx(), db.ProblemsSetDatabaseTextParams{Mark: databaseMark, Block: database, Rules: []string{"work-stalled"}})
 	}); err != nil {
 		return err
 	}
@@ -409,6 +418,21 @@ func readOpening(raw []byte) *problemOpening {
 	var o *problemOpening
 	_ = json.Unmarshal(raw, &o)
 	return o
+}
+
+// databaseMark stands between the own text of a slowness card and what the database does (ProblemsSetDatabaseText).
+const databaseMark = "\n\nDatabase now:\n"
+
+// waitsText says who waits on whom, from the wait findings of this pass.
+func waitsText(stalled []contract.Finding) string {
+	var out []string
+	for _, f := range stalled {
+		out = append(out, "Waiting: "+cutRunes(oneLine(deref(f.Text)), 300))
+	}
+	if len(out) == 0 {
+		return "Waiting: no wait of " + minutesText(kitBusyStallAfter) + " or longer is recorded."
+	}
+	return strings.Join(out, "\n")
 }
 
 // sinceOpening keeps the opening value of the stored Problem and says in the text what it was and what it is now.

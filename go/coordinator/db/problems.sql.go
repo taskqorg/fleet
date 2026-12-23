@@ -2523,6 +2523,24 @@ func (q *Queries) ProblemsQuietWatch(ctx context.Context, arg ProblemsQuietWatch
 	return items, nil
 }
 
+const problemsSetDatabaseText = `-- name: ProblemsSetDatabaseText :exec
+UPDATE problem SET text = split_part(text, $1::text, 1) || $1::text || $2::text
+WHERE state = 'open' AND source = 'rules' AND rule = ANY($3::text[]) AND project_id IS NULL
+`
+
+type ProblemsSetDatabaseTextParams struct {
+	Mark  string
+	Block string
+	Rules []string
+}
+
+// What the database does, below the text of each open slowness card, also of one whose own rule could not run. It names other
+// projects' work, so a card of a project does not get it.
+func (q *Queries) ProblemsSetDatabaseText(ctx context.Context, arg ProblemsSetDatabaseTextParams) error {
+	_, err := q.db.Exec(ctx, problemsSetDatabaseText, arg.Mark, arg.Block, arg.Rules)
+	return err
+}
+
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL AND held_at IS NULL
  AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'task-run-budget')

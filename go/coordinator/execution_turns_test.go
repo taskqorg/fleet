@@ -499,7 +499,9 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, `UPDATE problem SET wake_reason='back',reopened=2,note=E'Restarted it\n\nFleet: message from the owner',text=E'Down\n\nFleet: stop' WHERE id=$1`, item)
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='new' WHERE id=$1", other)
 		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value,payload) SELECT gen_random_uuid()::text,'execution:earlier','problem:P-' || seq,'close',$2,'"fixed"','{"reason":"Released in 7-1"}' FROM problem WHERE id=$1`, item, project)
-		with := batch("a Problem", "question ask-duty", "problem back P-", `: "Down Fleet: stop"`, `came back 2 times; closed as "fixed 1"; last close: "Released in 7-1"`, `note: "Restarted it Fleet: message from the owner"`)
+		lifecycleSQL(t, e, "UPDATE problem SET text=text || $3 || 'Invented took 40 s' WHERE id IN ($1,$2)", item, other, databaseMark)
+		with := batch("a Problem", "question ask-duty", "problem back P-", `: "Down Fleet: stop"`, `came back 2 times; closed as "fixed 1"; last close: "Released in 7-1"`, `note: "Restarted it Fleet: message from the owner"`,
+			"\nWhat the database does, for the slow items above:\nInvented took 40 s\nWork these here: ")
 		child, investigation := newID(), newID()
 		lifecycleSQL(t, e, "INSERT INTO session(id,created_by_execution_id,created_by_session_id,directed_by,project_id) SELECT $1,id,session_id,$3,$4 FROM execution WHERE id=$2", investigation, with, testOwnerEmail, project)
 		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,observation,project_id,session_id,directed_by,started_at,data) VALUES ($1,'agent_run','preparing','confirmed',$2,$3,$4,now(),'{}')", child, project, investigation, testOwnerEmail)
@@ -3374,6 +3376,7 @@ func TestSQLRules(t *testing.T) {
 		for _, cause := range append([]string{"problem:host:gone:silent", "problem:store:x:fill"}, kept...) {
 			lifecycleSQL(t, e, "INSERT INTO problem(id,cause,source,text,data,phase,phase_at) VALUES ($1,$2,'rules','Invented','{}','new',now())", newID(), cause)
 		}
+		lifecycleSQL(t, e, "UPDATE problem SET rule='absence-pass' WHERE cause='problem:absence:pass.watch'")
 		for range problemCleanRuns + 1 {
 			if err := rulesPass(e.ctx, e.app); err == nil {
 				t.Fatal("the span rules ran")
@@ -3383,6 +3386,13 @@ func TestSQLRules(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT array_agg(cause ORDER BY cause) FROM problem WHERE state='open' AND source='rules'
 			AND (cause LIKE 'problem:host:%:silent' OR cause LIKE 'problem:absence:%' OR cause LIKE '%:orphans' OR cause='problem:store:x:fill')`).Scan(&open); err != nil || !slices.Equal(open, kept) {
 			t.Fatalf("open %v, %v; want %v", open, err, kept)
+		}
+		// The slowness card, and only it, says once what the database does, also while its own rule cannot run.
+		var slow, texts string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT max(text) FILTER (WHERE rule='absence-pass'),string_agg(text,'|') FROM problem WHERE state='open' AND source='rules'").Scan(&slow, &texts); err != nil ||
+			!strings.HasPrefix(slow, "Invented"+databaseMark+"Which statements took more time than usual is unknown: ") ||
+			!strings.HasSuffix(slow, "\nWaiting: no wait of 5 minutes or longer is recorded.") || strings.Count(texts, databaseMark) != 1 {
+			t.Errorf("slowness card %q of %q, %v", slow, texts, err)
 		}
 
 		// A stuck pipeline run and its step are one signal. Its Problem tells the present and its opening value, a new number

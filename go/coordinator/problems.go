@@ -1275,7 +1275,8 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		} else {
 			signal := "" // what the rule still measures while somebody says that there is nothing to do
 			if (p.Source == "rules" || p.Source == "digest-rules") && *r.Close == contract.ProblemCloseNothingToDo {
-				signal = "Signal at close, read " + p.SeenAt.UTC().Format("2006-01-02 15:04 UTC") + ": " + p.Text
+				own, _, _ := strings.Cut(p.Text, databaseMark)
+				signal = "Signal at close, read " + p.SeenAt.UTC().Format("2006-01-02 15:04 UTC") + ": " + own
 			}
 			err = problemsCloseBecause(q, []string{p.ID}, reason, signal, "")
 		}
@@ -1907,6 +1908,7 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 		return nil, nil, nil, err
 	}
 	var first, rest []batchItem
+	database, slow := "", map[string]bool{} // what the database does, once for all slowness cards of the batch
 	for _, p := range rows {
 		what := "problem " + p.Phase
 		switch p.Reason {
@@ -1927,8 +1929,12 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 		case wakeRunEnded:
 			what = "the run that its work names has ended: problem"
 		}
+		own, below, found := strings.Cut(p.Text, databaseMark)
+		if found {
+			database, slow[p.ID] = "What the database does, for the slow items above:\n"+below, true
+		}
 		line := fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
-			what, problemCode(p.Seq), p.Count, oneLine(p.Cause), p.Phase, quoted(p.Text, 300)) + dossiers[p.ID]
+			what, problemCode(p.Seq), p.Count, oneLine(p.Cause), p.Phase, quoted(own, 300)) + dossiers[p.ID]
 		item := batchItem{id: p.ID, line: line, since: p.WaitsSince.Time, problem: &p}
 		if p.First {
 			first = append(first, item)
@@ -1943,8 +1949,8 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 			oldest = i
 		}
 	}
-	used := utf8.RuneCountInString(items[oldest].line)
-	hasDigest, hasCoverage, hasNoisyWatch := false, false, false
+	used := utf8.RuneCountInString(items[oldest].line) + utf8.RuneCountInString(database)
+	hasDigest, hasCoverage, hasNoisyWatch, hasSlow := false, false, false, false
 	full := false
 	for i, x := range items {
 		if i != oldest {
@@ -1961,6 +1967,7 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 		}
 		problems = append(problems, x.id)
 		hasNoisyWatch = hasNoisyWatch || p.Reason == "watch-expired"
+		hasSlow = hasSlow || slow[p.ID]
 		if strings.HasPrefix(p.Cause, "problem:coverage:") {
 			hasCoverage = true
 		}
@@ -1970,6 +1977,9 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 	}
 	if len(problems) == 0 {
 		return lines, nil, questions, nil
+	}
+	if hasSlow {
+		lines = append(lines, database)
 	}
 	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. To wait for a run that you started, write its executionId into work, also when the run has no host yet: that is an outcome, and the Problem comes back with the result when that run ends. The next batch starts without this conversation, so put what it must know into note and work. Leave each with an outcome: closed, snoozed until a time, watching, an open task or your own run in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
 	if hasNoisyWatch {
@@ -2145,7 +2155,11 @@ func problemTalkOp(q *Request, r *contract.ProblemTalkRequest) (contract.Problem
 	if rid := strings.TrimSpace(deref(r.RequestId)); rid != "" {
 		dedup = "problem:" + p.ID + ":" + rid
 	}
-	head := fmt.Sprintf("About %s ×%d (cause %s, phase %s): %s\n\n", problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 400))
+	own, database, slow := strings.Cut(p.Text, databaseMark)
+	head := fmt.Sprintf("About %s ×%d (cause %s, phase %s): %s\n\n", problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(own, 400))
+	if slow {
+		head += "What the database does:\n" + database + "\n\n"
+	}
 	_, sid, admitted, err := admitBotWake(q, &b, botWakeReq{Cause: "manual", DedupKey: dedup, Text: head + text, SentBy: director(q),
 		Source: "problem", Thread: problemSubject(p.ID)})
 	if err != nil {
