@@ -164,14 +164,34 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatalf("%s: %d starts, want %d; wait %q, want %q; defects %q, want %q; err %v", name, got, starts, detail, wait, defects, defect, err)
 		}
 	}
+	// refuses: hosts_list says that the host refuses starts. One project's missing grant is no such refusal.
+	refuses := func(want bool) {
+		t.Helper()
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			hosts, err := hostsRefusingStarts(q)
+			if _, got := hosts[host]; got != want {
+				t.Errorf("the host refuses starts: %t, want %t (%v)", got, want, hosts)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const noGrant = "no browser grant for project " + project
 	step("the host reports no grant", 0, noGrant, "")
+	var waitCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data #>> '{dispatchPlacementWait,code}','') FROM execution WHERE id=$1`, run).
+		Scan(&waitCode); err != nil || waitCode != string(RefusalHostBrowserGrant) {
+		t.Errorf("the wait records code %q, want %q; err %v", waitCode, RefusalHostBrowserGrant, err)
+	}
+	refuses(false)
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE state='open' AND cause=$1 AND text LIKE '%'||$2`,
 		"host:"+host+":"+project+browserGrantCause, browserGrantFix).Scan(&problems); err != nil || problems != 1 {
 		t.Fatalf("the general wait names who acts: %d Problems, err %v", problems, err)
 	}
 	report(contract.ReadinessProbeStateFailed, "browser")
 	step("the host lacks node too", 0, "node on "+host, "coding tool unavailable: node")
+	refuses(true)
 	report("", "node", "browser")
 	step("the host does not report", 1, "", "")
 	var command string

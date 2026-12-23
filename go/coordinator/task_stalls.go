@@ -231,7 +231,8 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
 			Cause: workStallCause(row.Kind, row.Observation, row.HostID, row.Reason,
 				row.HostRefused || row.PlacementCode != "" || len(row.QuotaWait) > 0 || strings.Contains(row.WaitDetail, hostRefusalSeparator),
-				row.HostRefused, capacityWait(row.PlacementCode, row.QuotaWait), row.PlacementDefect),
+				row.HostRefused, capacityWait(row.PlacementCode, row.QuotaWait), row.PlacementDefect,
+				RefusalCode(row.PlacementCode) == RefusalHostBrowserGrant),
 		})
 	}
 	_, recovery := obs.Start(q.ctx(), "work_stalls_view.recovery", obs.KindInternal)
@@ -248,8 +249,10 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 // an update drain) waits on a healthy fleet at its limit: start_capacity, never start_refused (OR-56).
 // A placement defect (placementDefect: every route refused for a defect, or no route at all) is a fault that needs a
 // fix, also when no host is named: start_refused, never a prerequisite or capacity wait (T-FLT-1233 review 3).
+// A start that waits for a project's browser grant (needsGrant) while another host is only full or excluded waits for a
+// person: start_permission, never start_capacity, because time adds no grant.
 // Other stalls keep their recorded kind. Kinds Live does not know are "other".
-func workStallCause(kind, observation, hostID, waitKind string, placementRan, hostRefused, capacity, defect bool) string {
+func workStallCause(kind, observation, hostID, waitKind string, placementRan, hostRefused, capacity, defect, needsGrant bool) string {
 	if observation == "preparing" {
 		switch {
 		case hostID != "":
@@ -260,6 +263,8 @@ func workStallCause(kind, observation, hostID, waitKind string, placementRan, ho
 			return "start_access"
 		case defect:
 			return "start_refused"
+		case needsGrant:
+			return "start_permission"
 		case !placementRan:
 			return "start_pending" // gated before host candidates exist, not refused by hosts
 		case capacity || !hostRefused:

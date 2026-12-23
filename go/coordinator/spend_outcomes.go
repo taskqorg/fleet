@@ -101,7 +101,7 @@ func spendTaskOutcomes(q *Request, params db.AnalyticsSpendSummaryParams, ids []
 			if err != nil {
 				return nil, err
 			}
-			if facts := projectTaskOutcome(t, delivery, false, taskProofObservation{}); facts != nil {
+			if facts := projectTaskOutcome(t, delivery, false, "", taskProofObservation{}); facts != nil {
 				result.fallback = false
 				switch facts.State {
 				case "delivered":
