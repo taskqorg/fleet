@@ -454,8 +454,8 @@ type TaskCancelLinkedExecutionsRow struct {
 // first, locked.
 // Each way a run is linked is one branch reached through an index, as in TaskHasActiveLinkedExecutions: with the ways
 // joined by OR this read every run without a task, or every run, under the GLOBAL and DISPATCH locks (FLT-114 A11).
-// task_id is asked again beside the lock, so a run that another transaction bound to a task while this one waited for
-// its row stays out.
+// task_id is asked again beside the lock, so a delegated child or pipeline step that another transaction bound to a task
+// while this one waited for its row stays out.
 func (q *Queries) TaskCancelLinkedExecutions(ctx context.Context, arg TaskCancelLinkedExecutionsParams) ([]TaskCancelLinkedExecutionsRow, error) {
 	rows, err := q.db.Query(ctx, taskCancelLinkedExecutions, arg.IdleBefore, arg.TaskID)
 	if err != nil {

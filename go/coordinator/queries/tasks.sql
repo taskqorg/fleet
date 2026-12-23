@@ -47,8 +47,8 @@ UPDATE task SET state= @state,wait_reason=sqlc.narg(wait_reason),state_before_pa
 -- first, locked.
 -- Each way a run is linked is one branch reached through an index, as in TaskHasActiveLinkedExecutions: with the ways
 -- joined by OR this read every run without a task, or every run, under the GLOBAL and DISPATCH locks (FLT-114 A11).
--- task_id is asked again beside the lock, so a run that another transaction bound to a task while this one waited for
--- its row stays out.
+-- task_id is asked again beside the lock, so a delegated child or pipeline step that another transaction bound to a task
+-- while this one waited for its row stays out.
 WITH roots AS (
  SELECT r.id,r.kind FROM execution r WHERE r.task_id= sqlc.narg(task_id)
  UNION ALL
