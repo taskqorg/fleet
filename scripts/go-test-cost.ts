@@ -3,7 +3,7 @@
 // Usage:
 //   node scripts/go-test-cost.ts shards <list file> <n> <out dir> <pkg>   writes <pkg>-shard-<i>.regex (even work by
 //                                                                    SECONDS); fails unless the shards partition the list
-//   node scripts/go-test-cost.ts summary <out dir> <wall s> <budget s> [<compile s>]   reads <out dir>/*.json (go test -json), prints
+//   node scripts/go-test-cost.ts summary <out dir> <wall s> <expected s> [<compile s>]   reads <out dir>/*.json (go test -json), prints
 //                                                                    the failures and per-package seconds, writes cost.json;
 //                                                                    fails on a failed test or package, or when a test
 //                                                                    listed in <out dir>/<pkg>.list ran in no shard
@@ -13,7 +13,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 export type Pkg = { tests: number; pg: number; pure: number; seconds: number; cached: boolean; failed: boolean };
-// wall: running the tests, the part the budget limits; compile: building the test binaries before it, no limit.
+// wall: running the tests, the part the expected time (budget) is about, a signal and no limit; compile: building the test binaries before it, no limit.
 export type Cost = { sha: string; wall: number; budget: number; compile?: number; packages: Record<string, Pkg> };
 
 // The helpers that give a test the full app or the test PostgreSQL (docs/designs/fleet-delivery-pipeline.md "Checks per change").

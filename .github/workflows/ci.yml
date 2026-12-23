@@ -132,8 +132,8 @@ jobs:
     needs: reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    # The compile of the test binaries (about 1 minute cold), the package timeout in scripts/check.sh (four times the 20 s
-    # budget, 80 s) and the setup: a stalled test fails by its package timeout with a goroutine dump before this limit.
+    # The compile of the test binaries (about 1 minute cold), the package timeout in scripts/check.sh
+    # (80 s) and the setup: a stalled test fails by its package timeout with a goroutine dump before this limit.
     timeout-minutes: 8
     permissions:
       contents: read
