@@ -177,6 +177,12 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	return agentEnqueueTurn(q, s, input, requestID, payload, execution, host, prov)
 }
 
+// The built-in starts that hand work to a child run and bring its result back.
+const (
+	automationDelegation  = "delegation"
+	automationChildResult = "child-result"
+)
+
 // yieldsToOwnerInput: whether owner input that arrives before a host claims this turn may start first
 // (supersedePreparingWake). A yielding turn is its message and nothing else, so the queue can hold it. These keep their
 // place: a person's message, the reply to a decision, a replan's writer turn (its context and its decision are spent at

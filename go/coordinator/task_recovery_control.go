@@ -997,7 +997,12 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 		if err := exec(q, "ROLLBACK TO SAVEPOINT host_loss_continuation"); err != nil {
 			return err
 		}
-		if err := errors.Join(raiseTaskLook(q, err), refused(refusal.Msg)); err != nil {
+		if errors.As(err, new(*taskLookWait)) {
+			err = errors.Join(raiseTaskLook(q, err), wakeTask(q, t.ID)) // one wait, one Problem; the wake decides again
+		} else {
+			err = refused(refusal.Msg)
+		}
+		if err != nil {
 			return err
 		}
 	}

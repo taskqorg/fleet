@@ -955,7 +955,10 @@ WITH runs AS (
     SELECT p.id FROM execution p WHERE p.task_id = $1::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
 )
 SELECT e.id, e.state::text AS state, coalesce(e.problem, '')::text AS problem, e.started_at::timestamptz AS started_at, e.ended_at,
-  (CASE WHEN e.review_task_id = $1::text THEN 'review'
+  -- A run without a result was stopped or died before it could report: its host was lost, its quota ended, Fleet restarted it.
+  (e.state = 'succeeded' OR e.data ? 'report' OR coalesce(e.problem, '') = 'nothing_delivered')::boolean AS result,
+  -- A reviewer that an agent of the task starts for the task itself has task_id and no review_task_id.
+  (CASE WHEN e.review_task_id = $1::text OR EXISTS (SELECT 1 FROM review_result_work w WHERE w.execution_id = e.id) THEN 'review'
         WHEN e.task_id IS DISTINCT FROM $1::text THEN 'step' ELSE 'work' END)::text AS kind
 FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
 WHERE e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
@@ -969,6 +972,7 @@ type TaskAgentRunsRow struct {
 	Problem   string
 	StartedAt pgtype.Timestamptz
 	EndedAt   *time.Time
+	Result    bool
 	Kind      string
 }
 
@@ -989,6 +993,7 @@ func (q *Queries) TaskAgentRuns(ctx context.Context, taskID string) ([]TaskAgent
 			&i.Problem,
 			&i.StartedAt,
 			&i.EndedAt,
+			&i.Result,
 			&i.Kind,
 		); err != nil {
 			return nil, err
@@ -1102,6 +1107,10 @@ func (q *Queries) TaskRunBudgetRuns(ctx context.Context, taskID string) (TaskRun
 }
 
 const taskRunNews = `-- name: TaskRunNews :many
+WITH child AS (
+  SELECT c.id FROM execution p JOIN execution c ON c.parent_execution_id = p.id
+  WHERE p.task_id = $1::text AND c.task_id IS NULL AND c.delegation IS NOT NULL AND c.tombstoned_at IS NULL
+)
 SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   SELECT CASE a.field WHEN 'mark_ready' THEN 'ready' WHEN 'request_merge' THEN 'merge' ELSE 'head' END AS kind,
     lower(a.value->>'headSha') AS ref, a.at
@@ -1119,32 +1128,40 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   WHERE split_part(target, ':', 1) = 'forge' AND field = 'code-review' AND value->>'taskId' = $1::text AND value->>'headSha' <> ''
   UNION ALL
   SELECT 'verdict', lower(coalesce(w.review_head, '')) || ' ' || w.verdict, coalesce(e.ended_at, w.delivered_at)
-  -- A reviewer that an agent of the task starts for the task itself has task_id and no review_task_id.
   FROM (SELECT x.id FROM execution x WHERE x.review_task_id = $1::text
-    UNION SELECT x.id FROM execution x WHERE x.task_id = $1::text) reviewer
+    UNION SELECT x.id FROM execution x WHERE x.task_id = $1::text
+    UNION SELECT id FROM child) reviewer
   JOIN execution e ON e.id = reviewer.id JOIN review_result_work w ON w.execution_id = e.id
   WHERE e.tombstoned_at IS NULL AND w.verdict <> ''
   UNION ALL
+  -- A person signs with an e-mail address and the coordinator with its login; a run signs execution:<id>.
   SELECT 'answer', id, answered_at FROM question
   WHERE task_id = $1::text AND state = 'answered' AND kind IN ('agent_question', 'operator_decision')
-    AND coalesce(answered_by, '') <> 'fleet' AND tombstoned_at IS NULL
+    AND (answered_by LIKE '%@%' OR answered_by = 'site-agents') AND tombstoned_at IS NULL
   UNION ALL
-  SELECT 'delivery', verification_key, stage_since FROM task_delivery_result WHERE task_id = $1::text
+  -- The row holds the present state only; a state that comes back is in the audit (deliveryFact).
+  SELECT 'delivery', concat_ws(' ', proof->>'stage', coalesce(proof->>'headSha', ''), coalesce(proof->>'mergeSha', ''),
+    coalesce(proof->>'release', ''), proof->>'delivered'), stage_since FROM task_delivery_result WHERE task_id = $1::text
   UNION ALL
-  SELECT 'result', a.id, a.created_at FROM artifact a
+  SELECT 'delivery', value->>'fact', at FROM audit_log WHERE target = 'task:' || $1::text AND field = 'delivery-fact'
+  UNION ALL
+  -- A file is new by its name and content. Saving the same file again brings nothing.
+  SELECT 'result', a.name || ' ' || a.content_hash, a.created_at FROM artifact a
   WHERE a.task_id = $1::text AND a.state = 'stored' AND a.role = 'original' AND a.required
     AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
   UNION ALL
-  SELECT 'result', a.id, a.created_at FROM execution e JOIN artifact a ON a.execution_id = e.id
-  WHERE e.task_id = $1::text AND a.task_id IS NULL AND a.state = 'stored' AND a.role = 'original' AND a.required
+  SELECT 'result', a.name || ' ' || a.content_hash, a.created_at
+  FROM (SELECT id, false AS child FROM execution WHERE task_id = $1::text UNION ALL SELECT id, true FROM child) e
+  JOIN artifact a ON a.execution_id = e.id
+  WHERE a.task_id IS NULL AND a.state = 'stored' AND a.role = 'original' AND (a.required OR e.child)
     AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
   UNION ALL
   SELECT 'dependency', b.id, b.state_at FROM task_dependency d JOIN task b ON b.id = d.depends_on_task_id
   WHERE d.task_id = $1::text AND d.kind = 'blocks' AND b.state = 'completed'
   UNION ALL
-  -- An applied replan, and the look that let the task continue.
+  -- A replan that changed the task, and the look that let the task continue.
   SELECT CASE field WHEN 'review-replan' THEN 'replan' ELSE 'continue' END, id, at FROM audit_log
-  WHERE target = 'task:' || $1::text AND field IN ('review-replan', 'run-budget-continue')
+  WHERE target = 'task:' || $1::text AND (field = 'run-budget-continue' OR field = 'review-replan' AND value->>'Applied' = 'true')
 ) news WHERE at IS NOT NULL
 GROUP BY kind, ref ORDER BY 3, 1, 2
 `
@@ -1156,7 +1173,8 @@ type TaskRunNewsRow struct {
 }
 
 // What is new on a task, each fact once at the time it was first recorded. The same head, verdict or delivery state again
-// is not new. Receipts are read by their generated source key (TaskLatestPublishedPR).
+// is not new. Receipts are read by their generated source key (TaskLatestPublishedPR). A child that a run of the task
+// delegated work to names no task: its files and its verdict count, not its end.
 func (q *Queries) TaskRunNews(ctx context.Context, taskID string) ([]TaskRunNewsRow, error) {
 	rows, err := q.db.Query(ctx, taskRunNews, taskID)
 	if err != nil {

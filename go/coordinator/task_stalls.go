@@ -424,6 +424,11 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
 			return nil
 		}
+		if evidence.OwnerOnlyReason == ownerOnlyNone {
+			if look, err := taskLookOpen(q, t.ID); err != nil || look {
+				return err
+			}
+		}
 		taskRow = t
 		evidence.Key = new(evidence.stallKey(t, since))
 		evidence.BlockedTaskCodes, err = q.db().TaskStallBlockedTaskCodes(q.ctx(), t.ID)

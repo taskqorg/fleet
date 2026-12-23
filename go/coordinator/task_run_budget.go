@@ -113,20 +113,25 @@ func taskRunsOf(q *Request, taskID string, mark int64) (r taskRuns, err error) {
 	})
 }
 
-// last: the run that finished last.
+// last: the work run that finished last with a result. A review, and a run that died, is no run that changed nothing.
 func (r taskRuns) last() (last db.TaskAgentRunsRow) {
 	for _, run := range r.runs {
-		if run.EndedAt != nil && (last.EndedAt == nil || run.EndedAt.After(*last.EndedAt)) {
+		if run.EndedAt != nil && run.Result && run.Kind != "review" && (last.EndedAt == nil || run.EndedAt.After(*last.EndedAt)) {
 			last = run
 		}
 	}
 	return last
 }
 
-// new: something was first recorded since the last finished run started, or no run has finished yet.
+// new: something was first recorded since the last run with a result started, or there is no such run yet.
 func (r taskRuns) new() bool {
 	last := r.last()
 	return last.EndedAt == nil || slices.ContainsFunc(r.news, func(n db.TaskRunNewsRow) bool { return !n.At.Time.Before(last.StartedAt.Time) })
+}
+
+// waits: the wait still holds: no run has finished since, and nothing new is recorded.
+func (r taskRuns) waits(w *taskRunWait) bool {
+	return w != nil && w.ExecutionID == r.last().ID && !r.new()
 }
 
 func (r taskRuns) signal(t db.Task, mark int64) taskRunSignal {
@@ -161,7 +166,10 @@ func (s taskRunSignal) text() string {
 		"write to the task's conversation, or fix the cause and finish the task another way."
 }
 
-const taskWaitsForLook = "The task waits for a look"
+const (
+	taskWaitsForLook = "The task waits for a look"
+	waitsForALook    = "waits for a look" // the disposition of a task wake
+)
 
 // taskLookWait refuses a start that Fleet makes by itself (409).
 type taskLookWait struct {
@@ -187,10 +195,11 @@ func automaticTurn(prov *agentProvenance) bool {
 
 // checkTaskLook is the only effect of the mark on a start (task-lifecycle.md#run-budget): past it, a start that Fleet makes
 // by itself needs something new since the last finished run. A person's message, the reply to an answer, an explicit
-// retry, a replan's writer turn, a review, a step or child of work already running, and a start admitted before are never held.
+// retry, a replan's writer turn, a review, a pipeline step, and a start admitted before are never held.
 func checkTaskLook(q *Request, s *agentSession, taskID string, prov *agentProvenance) error {
+	child := prov != nil && (prov.AutomationSource == automationDelegation || prov.AutomationSource == automationChildResult)
 	if taskID == "" || s.BotID != "" || q.taskStartNew || prov != nil && prov.Admitted || s.Role == "reviewer" || s.ReviewTaskID != "" || s.ReviewHead != "" ||
-		!yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID) {
+		!child && !yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID) {
 		return nil
 	}
 	t, err := q.db().TaskGet(q.ctx(), taskID)
@@ -246,6 +255,23 @@ func raiseTaskRunSignal(q *Request, t db.Task, s taskRunSignal) error {
 	return problemRaise(q, taskRunBudgetSource, Problem{Cause: taskRunBudgetCause(t.ID), ProjectID: deref(t.ProjectID), Text: s.text(), RefreshText: true, Data: s})
 }
 
+// taskLookOpen: the task's open signal says that it waits, and it still does. Nothing else then reports that it stands still.
+func taskLookOpen(q *Request, taskID string) (bool, error) {
+	p, err := q.db().ProblemOpenGet(q.ctx(), taskRunBudgetCause(taskID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	var s taskRunSignal
+	if err := json.Unmarshal(p.Data, &s); err != nil || s.Waiting == nil {
+		return false, err
+	}
+	runs, err := taskRunsOf(q, taskID, 0)
+	return err == nil && runs.waits(s.Waiting), err
+}
+
 // reconcileTaskRuns gives the signal once at the mark and keeps an open one current. A finished task, a disabled mark or
 // a count under it clears the signal. apply false only reports whether there is something to write.
 func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
@@ -294,7 +320,7 @@ func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
 		if err := json.Unmarshal(p.Data, &old); err != nil {
 			return false, err
 		}
-		if old.Waiting != nil && old.Waiting.ExecutionID == s.ExecutionID && !runs.new() {
+		if runs.waits(old.Waiting) {
 			s.Waiting = old.Waiting
 		}
 		// Runs is missing in a Problem of the former hard stop.
@@ -356,6 +382,9 @@ func taskLookContinuable(q *Request, p db.Problem) (taskRunSignal, error) {
 		return s, err
 	}
 	bot, _ := problemCaller(q)
+	if q.agent != "" && bot == "" {
+		return s, fail(403, "A run cannot let a task continue: that is for a person, the coordinator or a bot on duty")
+	}
 	project := deref(p.ProjectID)
 	if duty, err := recoveryDutyCaller(q, p, bot); err != nil {
 		// A project PM bot that owns the Problem holds no recovery duty, but may let its own project's task continue.
@@ -391,7 +420,7 @@ func taskLookEligibility(q *Request, p db.Problem) (*contract.ProblemRecoveryEli
 }
 
 // continueTaskRunsOp records the look as something new, so the next automatic run starts, and starts it: the message that
-// waits in the conversation, or a new one when the refused start left none.
+// or child result that waits in the conversation, or a new message when the refused start left none.
 func continueTaskRunsOp(q *Request, p db.Problem, reason string) (contract.ProblemRecoverReply, error) {
 	var out contract.ProblemRecoverReply
 	s, err := taskLookContinuable(q, p)
@@ -428,6 +457,12 @@ func continueTaskRunsOp(q *Request, p db.Problem, reason string) (contract.Probl
 		}
 	} else if queued, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sessionID, State: ptr("queued")}); err != nil {
 		return out, err
+	} else if child, err := q.db().DelegationResultWaits(q.ctx(), sessionID); err != nil {
+		return out, err
+	} else if child {
+		if err := q.app.delegationReconcile(q); err != nil { // the op holds DISPATCH, as the dispatch pass does
+			return out, err
+		}
 	} else if !slices.ContainsFunc(queued, waitsForLook) {
 		sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sessionID, RequestId: ptr("run-budget-continue:" + s.Waiting.ExecutionID),
 			Text: ptr("Fleet: somebody looked at this task and lets it continue: " + reason + "\nThe last run changed nothing. Read the current state of the task and its delivery first.")}, "wake")

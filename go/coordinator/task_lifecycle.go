@@ -527,7 +527,13 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 			if disposition != "" && disposition != "operator pause" {
 				err = clearSupersededTaskRecovery(q, w.SourceID)
 			}
+			var look bool
 			if err == nil {
+				look, err = taskLookOpen(q, w.SourceID)
+			}
+			if err == nil && look {
+				disposition, due = waitsForALook, now.Add(taskLifecycleAuditPeriod)
+			} else if err == nil {
 				err = ownAwaitingRecoveryDeadEnd(q, w.SourceID, disposition)
 			}
 		}
@@ -1469,6 +1475,9 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 	if wait, err := taskStallPrerequisite(q, t, now); err != nil || wait.Reason != "" {
 		return wait.Reason, time.Time{}, err
 	}
+	if look, err := taskLookOpen(q, t.ID); err != nil || look {
+		return waitsForALook, time.Time{}, err
+	}
 	s, err := taskContinuationSession(q, t, e)
 	if err != nil {
 		return blockedResultContinuation(q, t, e, err)
@@ -1863,6 +1872,9 @@ func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, reque
 }
 
 func blockedResultContinuation(q *Request, t db.Task, e *agentExecution, err error) (string, time.Time, error) {
+	if errors.As(err, new(*taskLookWait)) {
+		return waitsForALook, time.Time{}, nil // its own Problem is open
+	}
 	var he *HTTPError
 	if errors.As(err, &he) && he.Code < 500 {
 		// The old execution remains the evidence link. The old session is not a recovery target.
