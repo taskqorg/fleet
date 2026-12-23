@@ -146,6 +146,12 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		}
 		return err
 	}
+	var reads []forgeChangeRead
+	if action == "complete_with_gap" { // before the control below, which refuses a pending delivery
+		if reads, err = confirmNoOpenChange(q, t); err != nil {
+			return out, recordRefusal(err)
+		}
+	}
 	if err := recoveryControlReadyFor(q, t, latest, kind, action, true, operatorRetry, ignoreQuestionID); err != nil {
 		return out, recordRefusal(err)
 	}
@@ -193,6 +199,11 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	case "complete_with_gap":
 		var plan deliveredGap
 		plan, err = planRecoveryDeliveredGapFor(q, t, nil)
+		for _, read := range reads {
+			if err == nil && read.pr.URL == plan.delivery.URL {
+				err = retainClosedProof(q, t, read) // not earlier: its wake would refuse the control above
+			}
+		}
 		if err == nil {
 			if plan.detail == "" {
 				plan.detail = reason
@@ -200,7 +211,15 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 					plan.detail = "No live check was admitted. " + reason
 				}
 			}
+			for _, read := range reads {
+				plan.detail += fmt.Sprintf(" The forge shows change %d of %s %s.", read.pr.Number, read.pr.Repo, read.pr.Stage)
+			}
 			err = completeDeliveredWithGap(q, t, plan)
+			for _, read := range reads {
+				if err == nil && plan.kind == gapStoredOriginal { // as a delivery pass records a closure that it reads
+					err = retainTaskDelivery(q, t, read.pr, read.at)
+				}
+			}
 		}
 	case "fail":
 		err = failTaskRecovery(q, t, latest, kind, reason, authorityDecision != "", operatorRetry, closedProblem)

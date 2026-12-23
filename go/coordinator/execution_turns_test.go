@@ -3173,9 +3173,91 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: task %s, %s, %q", c.name, current.State, deref(current.WaitReason), offer.Summary)
 				continue
 			}
-			// A stored original completes the task with a gap, but not beside its open change.
-			if err := write(nil, func(q *Request) error { _, err := planStoredOriginalGap(q, current); return err }); errors.Is(err, errStoredGapOpenChange) != (c.wait == awaitingDeliveryProof && c.known != "record merged") {
-				t.Errorf("%s: completion with a gap: %v", c.name, err)
+			// A stored original completes the task with a gap, but not beside its open change, which is read on the forge first.
+			var asked *forgeReadNeeded
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error { _, err := confirmNoOpenChange(q, current); return err }); errors.As(err, &asked) != (c.wait == awaitingDeliveryProof && c.known != "record merged") ||
+				asked != nil && asked.change != (forgeChange{project, contract.RepoRef{Provider: "gitlab", Host: "gitlab.ufobe.com", Slug: repo}, 9}) {
+				t.Errorf("%s: completion with a gap: %v, asks for %+v", c.name, err, asked)
+			}
+			if c.known == "receipt" {
+				problem := newID()
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
+					VALUES($1,$2,'prod','h',1,'text/plain','answer.md',$3,$4,'stored')`, newID(), project, run, task)
+				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,'task-recovery',$3,'Invented',$4,'new',now())`,
+					problem, taskRecoveryCause(task, "delivery"), project, jsonBytes(doc{"taskId": task, "executionId": run}))
+				if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": "complete_with_gap", "reason": "Invented"}, e.ownerHeaders()); code != 409 || !strings.Contains(fmt.Sprint(reply["message"]), "could not read it") {
+					t.Errorf("%s: without a key: %d %v", c.name, code, reply["message"])
+				}
+				// Each step starts from the same task, whose receipt says that GitLab's change 9 is open; proof: a stored delivery
+				// proof that says open too, of that change or of a GitHub one, which is closed; field and
+				// patch: what Fleet records while the forge is read, a publishing receipt or a review of a branch without a change.
+				undo := errors.New("undo")
+				hash, hub := strings.Repeat("a", 40), "https://github.com/"+repo+"/pull/9"
+				for _, step := range []struct {
+					proof, state, field, patch, want string
+				}{
+					{"", "opened", "", "", "waiting , shows change 9 of " + repo + " open"},
+					{"", "merged", "", "", "waiting , ordinary delivery records the merge"},
+					{"", "closed", "", "", "completed closed, "},
+					{"", "merged", "publish_draft", `{"state":"MERGED"}`, "completed , "},
+					{"", "unknown", "", "", "waiting , could not read it on the forge now"},
+					{"", "unknown", "publish_draft", `{"state":"CLOSED"}`, "completed , "},
+					{"", "closed", "code-review", `{"branch":"fleet/other"}`, "waiting , only from a review"},
+					{link, "closed", "code-review", `{"branch":"fleet/other"}`, "completed closed, "},
+					{link, "opened", "", "", "waiting pr_ci, shows change 9 of " + repo + " open"},
+					{link, "merged", "", "", "waiting pr_ci, ordinary delivery records the merge"},
+					{link, "closed", "publish_draft", `{"number":10}`, "waiting pr_ci, now publishes change 10"},
+					{link, "closed", "", "", "completed closed, "},
+					{hub, "opened", "", "", "waiting pr_ci, shows change 9 of " + repo + " open"},
+					{hub, "closed", "", "", "completed closed, "},
+				} {
+					if err := write(&Person{Email: testOwnerEmail, Owner: true}, func(q *Request) error {
+						q.forgeReads = map[forgeChange]forgeChangeRead{}
+						if step.proof != "" {
+							pr := deliveryMergedPR{Number: 9, Repo: repo, URL: step.proof, Branch: "fleet/" + sid, HeadSHA: hash, Stage: "pr_ci"}
+							if err := exec(q, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
+								string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr})), deliveryCheckKey(task, "", pr)); err != nil {
+								return err
+							}
+						}
+						var err error
+						for {
+							var asks *forgeReadNeeded
+							if _, err = problemRecoverOp(q, &contract.ProblemRecoverRequest{Id: problem, Action: "complete_with_gap", Reason: "Invented"}); !errors.As(err, &asks) {
+								break
+							}
+							answer := doc{"iid": 9, "state": step.state, "web_url": fmt.Sprint(strings.TrimSuffix(link, "9"), asks.change.number), "source_branch": "fleet/" + sid, "sha": hash}
+							if asks.change.ref.Provider == "github" {
+								answer = doc{"number": 9, "state": "closed", "html_url": hub, "head": doc{"ref": "fleet/" + sid, "sha": hash}}
+							}
+							give := func(context.Context, string, map[string]string) ([]byte, error) { return jsonBytes(answer), nil }
+							other := asks.change
+							other.ref.Slug += "-other"
+							if _, err := forgeChangeState(e.ctx, other, give); err == nil {
+								t.Errorf("%s: an answer about another repository counts", c.name)
+							}
+							pr, err := forgeChangeState(e.ctx, asks.change, give)
+							if step.field != "" && len(q.forgeReads) == 0 {
+								if err := exec(q, `INSERT INTO audit_log(id,actor,target,field,project_id,at,value) SELECT $1,actor,CASE $3 WHEN 'code-review' THEN 'forge:'||$5 ELSE target END,$3,project_id,now(),
+									value||$4::text::jsonb||jsonb_build_object('taskId',$6::text) FROM audit_log WHERE field='publish_draft' AND value->>'sourceExecutionId'=$2`, newID(), run, step.field, step.patch, repo, task); err != nil {
+									return err
+								}
+							}
+							q.forgeReads[asks.change] = forgeChangeRead{pr: pr, at: time.Now(), err: err}
+						}
+						var got string
+						if err := q.tx.QueryRow(q.ctx(), "SELECT t.state||' '||CASE WHEN d.task_id IS NULL THEN '' ELSE coalesce(nullif(d.proof->>'stage',''),'empty proof') END FROM task t LEFT JOIN task_delivery_result d ON d.task_id=t.id WHERE t.id=$1", task).Scan(&got); err != nil {
+							return err
+						}
+						state, text, _ := strings.Cut(step.want, ", ")
+						if got != state || (err == nil) != (text == "") || err != nil && !strings.Contains(err.Error(), text) {
+							t.Errorf("%s: proof %q, the forge shows it %s: %v, task %s", c.name, step.proof, step.state, err, got)
+						}
+						return undo
+					}); !errors.Is(err, undo) {
+						t.Fatal(c.name, err)
+					}
+				}
 			}
 			if c.wait != deliveredResult {
 				continue

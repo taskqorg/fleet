@@ -184,7 +184,7 @@ var bwrapGuardOK = sync.OnceValue(func() bool {
 		return false
 	}
 	bwrap, err := exec.LookPath("bwrap")
-	return err == nil && exec.Command(bwrap, "--dev-bind", "/", "/", "true").Run() == nil
+	return err == nil && bwrapStarts(bwrap)
 })
 
 // verifiedInstallPaths is the set a Linux guard binds, checked at bind time and never repaired here (the executor made
@@ -306,9 +306,10 @@ func reachesInstall(target, root string) bool {
 	}
 }
 
-// bwrapStarts is whether this bwrap runs a command here now: checked at every launch, never cached.
+// bwrapStarts is whether this bwrap runs a command here now: checked at every launch, never cached. The command has a
+// full path: a worker's PATH holds only the pinned host tools (useManagedTools).
 func bwrapStarts(bwrap string) bool {
-	return exec.Command(bwrap, "--dev-bind", "/", "/", "true").Run() == nil
+	return exec.Command(bwrap, "--dev-bind", "/", "/", "/bin/true").Run() == nil
 }
 
 // guardHarnessCommand runs an ACP harness process (Antigravity, `acp`) under the Linux install-path guard: the same

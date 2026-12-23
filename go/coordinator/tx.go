@@ -137,10 +137,11 @@ func (s *Store) write(ctx context.Context, q *Request, locks []string, retry boo
 	}
 	var publications map[db.DeliveryTaskNewerChangeParams]deliveryPublication
 	var forgeStops map[forgeChange][]forgeStopEvent
+	forgeReads := map[forgeChange]forgeChangeRead{}
 	var refusal *committedRefusal
 	run := func(wq *Request) error {
-		wq.deliveryPublications, wq.forgeStops = publications, forgeStops
-		defer func() { wq.deliveryPublications, wq.forgeStops = nil, nil }()
+		wq.deliveryPublications, wq.forgeStops, wq.forgeReads = publications, forgeStops, forgeReads
+		defer func() { wq.deliveryPublications, wq.forgeStops, wq.forgeReads = nil, nil, nil }()
 		refusal = nil
 		err := fn(wq)
 		if errors.As(err, &refusal) {
@@ -161,6 +162,13 @@ func (s *Store) write(ctx context.Context, q *Request, locks []string, retry boo
 				return &forgeStopsUnread{err}
 			}
 			forgeStops = map[forgeChange][]forgeStopEvent{stops.change: events}
+			continue
+		}
+		var unread *forgeReadNeeded
+		if errors.As(err, &unread) {
+			if forgeReads[unread.change] = readForgeChange(ctx, s.appOf(), unread.change); ctx.Err() != nil {
+				return ctx.Err()
+			}
 			continue
 		}
 		var need *deliveryPublicationNeeded
