@@ -288,7 +288,7 @@ func taskReportOnly(q *Request, t db.Task) (bool, error) {
 	if !reportOnlyTask(t) {
 		return false, nil
 	}
-	own, err := taskOwnChange(q, t)
+	own, _, err := taskOwnChange(q, t)
 	return own == "", err
 }
 
@@ -323,7 +323,7 @@ func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	if refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID}); err != nil || len(refs) != 0 {
 		return err == nil, err
 	}
-	own, err := taskOwnChange(q, t)
+	own, _, err := taskOwnChange(q, t)
 	return own != "", err
 }
 

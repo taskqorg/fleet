@@ -1102,9 +1102,12 @@ func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *st
 			return x, nil
 		}
 		if trigger == accountAuthWatchdog && x.Mode == "status" {
+			// Suppress requeue while the executor has not reported the observation. A reported failure sets a retry time
+			// after the inspection; the pass has already waited for it.
 			at, _ := jsonAs[int64](x.CreatedAt)
-			if nowMs()-at < accountAuthInterval.Milliseconds() {
-				return x, nil // suppress requeue if the executor never reports the observation
+			b := a.binding(host, binding, true)
+			if reported := b != nil && b.AuthRetryAt > at; !reported && nowMs()-at < accountAuthInterval.Milliseconds() {
+				return x, nil
 			}
 		}
 	}

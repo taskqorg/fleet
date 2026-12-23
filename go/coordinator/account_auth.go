@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +14,10 @@ import (
 )
 
 const accountAuthInterval = 50 * time.Minute
+
+// accountAuthPassInterval is also the retry time after a first failed check, so one failure that says nothing about the
+// login (a slow or busy host) does not keep a good login out of placement for hours.
+const accountAuthPassInterval = 5 * time.Minute
 
 const accountAuthWatchdog = "account-auth-watchdog"
 
@@ -26,7 +31,25 @@ type accountAuthState struct {
 
 func (s *accountAuthState) backOff(now int64) {
 	s.AuthProbeErrors = min(s.AuthProbeErrors+1, 6)
-	s.AuthRetryAt = now + (accountAuthInterval << s.AuthProbeErrors).Milliseconds()
+	wait := accountAuthInterval << s.AuthProbeErrors
+	if s.AuthProbeErrors == 1 {
+		wait = accountAuthPassInterval
+	}
+	s.AuthRetryAt = now + wait.Milliseconds()
+}
+
+// loginNoVerdict: the last login check failed without saying anything about the login (auth-failed), and nothing has
+// rejected it.
+func (b accountBinding) loginNoVerdict() bool {
+	check, _ := jsonAs[accountLastCheck](b.LastCheck)
+	return check.Reason == "auth-failed" && b.AuthFailedAt == 0
+}
+
+// loginRecheckPending: a login that worked failed one check without a verdict (auth-failed) and the retry is due. A
+// rejected login, a second failure or a retry that does not come is not pending.
+func (b accountBinding) loginRecheckPending(now int64) bool {
+	return b.loginNoVerdict() && b.AuthVerifiedAt > 0 && b.AuthProbeErrors == 1 &&
+		now < b.AuthRetryAt+2*accountAuthPassInterval.Milliseconds()
 }
 
 func applyAccountAuthObservation(out *accountBindingOut, previous *accountBinding, harness string, sentAt int64) bool {
@@ -186,7 +209,7 @@ func accountAuthDue(b accountBinding, h *accountHost, now int64) bool {
 		h.Inspector != nil && *h.Inspector != h.ID || !contract.AccountBindingName.MatchString(deref(b.Binding)) {
 		return false
 	}
-	if now < b.AuthRetryAt || now-max(b.AuthVerifiedAt, b.AuthFailedAt) < accountAuthInterval.Milliseconds() {
+	if now < b.AuthRetryAt || b.AuthProbeErrors == 0 && now-max(b.AuthVerifiedAt, b.AuthFailedAt) < accountAuthInterval.Milliseconds() {
 		return false
 	}
 	return b.Login == nil || b.Login.State != "waiting" || now-b.Login.StartedAt >= contract.AccountLoginWindow.Milliseconds()
@@ -194,20 +217,27 @@ func accountAuthDue(b accountBinding, h *accountHost, now int64) bool {
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
-		everyWake(ctx, "account-auth", 5*time.Minute, nil, true, func(ctx context.Context, _ bool) error {
-			return a.store.Write(ctx, nil, []string{GLOBAL}, accountAuthPass)
+		everyWake(ctx, "account-auth", accountAuthPassInterval, nil, true, func(ctx context.Context, _ bool) error {
+			return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error { return accountAuthPass(a, q) })
 		})
 	})
 }
 
-func accountAuthPass(q *Request) error {
+func accountAuthPass(app *App, q *Request) error {
 	accounts, err := accountRecs(q)
 	if err != nil {
 		return err
 	}
 	now := nowMs()
+	live, err := executionHostIDs(q)
+	if err != nil {
+		return err
+	}
 	hosts := map[string][]accountHost{}
 	for _, a := range accounts {
+		if err := app.clearReadyLogin(q, a, accounts, live, now); err != nil {
+			return err
+		}
 		if !contract.HasAccountAuthProbe(a.Harness) {
 			continue
 		}
@@ -228,5 +258,38 @@ func accountAuthPass(q *Request) error {
 			}
 		}
 	}
+	return nil
+}
+
+// clearReadyLogin closes the not-ready Problem of a subscription that is paused, or whose login passed its check on every
+// host that is not removed. Without it the Problem stays until a run starts on that subscription. A refusal within the
+// last window keeps it, so a cause other than the login does not close and reopen it.
+func (a *App) clearReadyLogin(q *Request, account accountRec, accounts []accountRec, live []string, now int64) error {
+	cause := defectProblemCause("subscription:"+account.ID, RefusalSubscriptionNotReady)
+	if a.defectProducer == nil {
+		return nil
+	}
+	opened, quiet := a.defectProducer.openedAndQuiet(cause, time.UnixMilli(now))
+	if !opened {
+		return nil
+	}
+	links, err := activeQuotaLinks(q)
+	if err != nil {
+		return err
+	}
+	why, root := "subscription paused", quotaAccountID(account.ID, links.aliases)
+	if account.Intake != "paused" && !slices.ContainsFunc(accounts, func(x accountRec) bool { return x.ID == root && x.Intake == "paused" }) {
+		why = "login ready on every host"
+		bindings := account.bindings()
+		if !quiet || len(bindings) == 0 || slices.ContainsFunc(bindings, func(b accountBinding) bool {
+			return inList(live, deref(b.HostID)) && (b.AuthFailedAt > 0 || deref(b.Readiness) != "ready")
+		}) {
+			return nil
+		}
+	}
+	if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, why); err != nil {
+		return err
+	}
+	afterCommit(q, func() { a.defectProducer.forgetCause(cause) })
 	return nil
 }
