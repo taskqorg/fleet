@@ -246,7 +246,7 @@ The rules pass reads the past 24 hours of executor disk heartbeat observations f
 The cleanup and the refusal of new work have separate floors (owner decision 2026-12-23):
 
 * **Cleanup.** `contract.HostDiskFloor`, the larger of 30 GB and 5% of the volume's total bytes, which the heartbeat carries as `fleet.disk_total`. The sweep starts below twice this floor.
-* **New work.** `placementDiskFloor`: 30 GB on every host. The host that carries the Fleet database keeps what its nightly jobs take: the largest difference between `free_before_bytes` and `free_lowest_sample_bytes` in the recorded receipts of `fleet-backup`, and at least 30 GB. The coordinator reads the receipts every minute. Until the first read, and on the database host without a recorded difference, the cleanup floor applies. The refusal names the free space and the floor.
+* **New work.** `placementDiskFloor`: 30 GB on every host. The host that carries the Fleet database keeps what its nightly jobs take: the largest difference between `free_before_bytes` and `free_lowest_sample_bytes` in the recorded receipts of `fleet-backup`, and at least 30 GB. Only nights whose backup is still kept count (`FLEET_BACKUP_KEEP_DAYS` in [fleet-backup.sh](../../go/update/fleet-backup.sh)), so one odd night leaves the floor with its backup. The coordinator reads this every minute. Until the first read, and on the database host without a recorded difference, the cleanup floor applies. The refusal names the free space, the floor and the night that sets it.
 
 The levels use both. Without a total there is no level and no forecast.
 

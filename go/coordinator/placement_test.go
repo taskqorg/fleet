@@ -139,11 +139,11 @@ func TestPlacement(t *testing.T) {
 		free       float64
 		reason     string
 	}{
-		{"28 GB", "h", &nightlyDisk{"db", 57.4 * gb}, 28 * gb, "h is overloaded (free disk 28.0 GB, below the 30.0 GB floor for new work)"},
-		{"31 GB", "h", &nightlyDisk{"db", 57.4 * gb}, 31 * gb, ""},
-		{"57 GB on the database host", "db", &nightlyDisk{"db", 57.4 * gb}, 57 * gb, "db is overloaded (free disk 57.0 GB, below the 57.4 GB floor for new work)"},
-		{"a small nightly dip", "db", &nightlyDisk{"db", 8 * gb}, 29 * gb, "db is overloaded (free disk 29.0 GB, below the 30.0 GB floor for new work)"},
-		{"no recorded nightly dip", "db", &nightlyDisk{"db", 0}, 49 * gb, "db is overloaded (free disk 49.0 GB, below the 50.0 GB floor for new work)"},
+		{"28 GB", "h", &nightlyDisk{"db", 57.4 * gb, "2026-12-14"}, 28 * gb, "h is overloaded (free disk 28.0 GB, below the 30.0 GB floor for new work)"},
+		{"31 GB", "h", &nightlyDisk{"db", 57.4 * gb, "2026-12-14"}, 31 * gb, ""},
+		{"57 GB on the database host", "db", &nightlyDisk{"db", 57.4 * gb, "2026-12-14"}, 57 * gb, "db is overloaded (free disk 57.0 GB, below the 57.4 GB floor for new work, which the backup of 2026-12-14 took)"},
+		{"a small nightly dip", "db", &nightlyDisk{"db", 8 * gb, "2026-12-23"}, 29 * gb, "db is overloaded (free disk 29.0 GB, below the 30.0 GB floor for new work)"},
+		{"no recorded nightly dip", "db", &nightlyDisk{"db", 0, ""}, 49 * gb, "db is overloaded (free disk 49.0 GB, below the 50.0 GB floor for new work)"},
 		{"the database host not known yet", "h", nil, 49 * gb, "h is overloaded (free disk 49.0 GB, below the 50.0 GB floor for new work)"},
 	} {
 		databaseHostDisk.Store(c.night)

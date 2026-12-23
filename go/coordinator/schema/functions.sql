@@ -2360,16 +2360,22 @@ CREATE OR REPLACE FUNCTION public.task_recovery_deadline(r task_recovery)
  LANGUAGE sql
  STABLE
 AS $function$
- -- The deadline of a recovery with the time the task waited since clock_at: for its delivery proof, or for a host or quota
- -- to start the recovery turn. A deadline that passed before the wait began stays passed.
- SELECT r.deadline + coalesce(max(w.until - w.since) FILTER (WHERE w.since < r.deadline AND w.until > w.since), interval '0')
+ -- The deadline of a recovery with the time the task waited since clock_at: first for a host or quota to start the
+ -- recovery turn, and after that turn for the delivery proof or for a person who paused the task. A deadline that passed
+ -- before a wait began stays passed. What ends a wait stores the result (TaskSetState, TaskDeliveryProofPut,
+ -- TaskRecoveryAdmit); the start of the turn keeps its own time.
+ SELECT q.deadline + CASE WHEN w.since < least(q.deadline, now()) THEN now() - w.since ELSE interval '0' END
  FROM (
-  SELECT greatest(t.state_at, r.clock_at) AS since, now() AS until FROM task t
-  WHERE t.id = r.task_id AND t.state = 'waiting' AND t.wait_reason = 'awaiting delivery proof (project delivery observer)'
-   AND NOT EXISTS (SELECT 1 FROM task_delivery_result p WHERE p.task_id = t.id AND p.proof->>'delivered' = 'true')
-  UNION ALL
-  SELECT r.clock_at, coalesce(e.started_at, e.ended_at, now()) FROM execution e WHERE e.id = r.execution_id
- ) w
+  SELECT r.deadline + CASE WHEN e.id IS NOT NULL AND r.clock_at < r.deadline
+    THEN greatest(coalesce(e.started_at, e.ended_at, now()) - r.clock_at, interval '0') ELSE interval '0' END AS deadline,
+   coalesce(e.state IN ('preparing', 'running', 'waiting'), false) AS active, e.ended_at
+  FROM (SELECT 1) one LEFT JOIN execution e ON e.id = r.execution_id
+ ) q LEFT JOIN LATERAL (
+  SELECT greatest(t.state_at, r.clock_at, q.ended_at) AS since FROM task t
+  WHERE t.id = r.task_id AND NOT q.active AND (t.state = 'paused'
+   OR t.state = 'waiting' AND t.wait_reason = 'awaiting delivery proof (project delivery observer)'
+    AND NOT EXISTS (SELECT 1 FROM task_delivery_result p WHERE p.task_id = t.id AND p.proof->>'delivered' = 'true'))
+ ) w ON true
 $function$;
 
 CREATE OR REPLACE FUNCTION public.task_recovery_offer_retired(offer_id text)

@@ -4044,7 +4044,9 @@ func init() {
 				if v, err = priorityClass(v); err != nil {
 					return none, err
 				}
-			} else if err := taskTextLimit(f.name, v); err != nil {
+			} else if err := taskTextLimit(f.name, v); err != nil &&
+				// A replan's text has no limit of its own: here it is narrowed by hand, or edited after the replan.
+				!(f.name == "expectedOutcome" && (deref(t.WaitReason) == awaitingReviewReplan || taskTextLimit(f.name, deref(t.ExpectedOutcome)) != nil)) {
 				return none, err
 			}
 			*f.to = &v

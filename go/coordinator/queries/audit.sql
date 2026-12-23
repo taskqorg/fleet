@@ -37,12 +37,15 @@ SELECT DISTINCT ON (target) target, (payload || jsonb_strip_nulls(jsonb_build_ob
  'onBehalfOf', on_behalf_of, 'holder', holder, 'projectId', project_id, 'at', (extract(epoch FROM at) * 1000)::bigint)))::jsonb AS data
 FROM audit_log WHERE target = ANY(@targets::text[]) ORDER BY target, seq DESC;
 
--- name: AuditBackupDiskTaken :one
--- The most free space one nightly backup took on the database host: free before it minus the lowest sample during it, as
--- fleet-backup.sh reports both in its receipt (importBackupReceipt). 0: no receipt has them.
-SELECT coalesce(max(substring(value->>'detail' FROM 'free_before_bytes=([0-9]{1,18})')::bigint
-  - substring(value->>'detail' FROM 'free_lowest_sample_bytes=([0-9]{1,18})')::bigint), 0)::bigint AS taken
-FROM audit_log WHERE target LIKE 'backup:%' AND field = 'fleet-backup';
+-- name: AuditBackupDiskTaken :many
+-- The free space each nightly backup took on the database host, most first: free before it minus the lowest sample during
+-- it, as fleet-backup.sh reports both in its receipt (importBackupReceipt). A failed backup has no such numbers.
+SELECT day::text AS day, taken::bigint AS taken FROM (
+  SELECT substring(value->>'detail' FROM 'day=([0-9]{4}-[0-9]{2}-[0-9]{2})') AS day,
+    substring(value->>'detail' FROM 'free_before_bytes=([0-9]{1,18})')::bigint
+      - substring(value->>'detail' FROM 'free_lowest_sample_bytes=([0-9]{1,18})')::bigint AS taken
+  FROM audit_log WHERE target LIKE 'backup:%' AND field = 'fleet-backup'
+) night WHERE day IS NOT NULL AND taken > 0 ORDER BY taken DESC;
 
 -- name: AuditAppPackResult :one
 SELECT value FROM audit_log

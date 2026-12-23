@@ -40,22 +40,34 @@ func init() {
 			})
 			receiptsErr := a.importBackupReceipts(ctx, filepath.Join(account.HomeDir, "data", "backup-receipts"),
 				fmt.Sprintf("/run/user/%d/fleet-backup-receipts", os.Getuid()))
-			return errors.Join(freshnessErr, receiptsErr, a.readNightlyDisk(ctx, pds18Host()))
+			return errors.Join(freshnessErr, receiptsErr, a.readNightlyDisk(ctx, pds18Host(), "/backup/fleet"))
 		})
 	})
 }
 
-// readNightlyDisk sets the placement floor of this machine's host (placementDiskFloor) from the backup receipts.
-func (a *App) readNightlyDisk(ctx context.Context, host string) error {
+// readNightlyDisk sets the placement floor of this machine's host (placementDiskFloor) from the receipts of the nights whose
+// backup is still kept under root. fleet-backup.sh owns that retention (FLEET_BACKUP_KEEP_DAYS, dated_garage_trees), so an
+// odd night leaves the floor together with its backup.
+func (a *App) readNightlyDisk(ctx context.Context, host, root string) error {
 	if host == "" {
 		return nil
 	}
 	return a.store.Read(ctx, nil, func(q *Request) error {
-		taken, err := q.db().AuditBackupDiskTaken(q.ctx())
-		if err == nil {
-			databaseHostDisk.Store(&nightlyDisk{host: host, taken: float64(taken)})
+		nights, err := q.db().AuditBackupDiskTaken(q.ctx())
+		if err != nil {
+			return err
 		}
-		return err
+		largest := &nightlyDisk{host: host}
+		for _, night := range nights {
+			if _, err := os.Stat(filepath.Join(root, night.Day, "garage", "fleet")); err == nil {
+				largest.taken, largest.day = float64(night.Taken), night.Day
+				break
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		databaseHostDisk.Store(largest)
+		return nil
 	})
 }
 

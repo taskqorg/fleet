@@ -35,11 +35,13 @@ type diskHeartbeat struct {
 	Unreadable              uint8
 }
 
-// nightlyDisk: what the nightly jobs of the coordinator's own host took from its disk at most (AuditBackupDiskTaken).
-// That host carries the Fleet database. The postgres-backup pass reads it; nil until its first read.
+// nightlyDisk: what the nightly jobs of the coordinator's own host took from its disk at most, of the nights whose backup
+// is kept (readNightlyDisk). That host carries the Fleet database. The postgres-backup pass reads it; nil until its first
+// read.
 type nightlyDisk struct {
 	host  string
-	taken float64 // 0: no backup recorded it
+	taken float64 // 0: no kept backup recorded it
+	day   string  // the night it comes from
 }
 
 var databaseHostDisk atomic.Pointer[nightlyDisk]
@@ -57,9 +59,21 @@ func placementDiskFloor(hostID string, total *float64) (floor float64, ok bool) 
 	return contract.HostDiskFloorBytes, true
 }
 
-func placementDiskLow(hostID string, free, total *float64) bool {
+// placementDiskRefusal says why placement refuses new work on the host for disk; "" when it does not.
+func placementDiskRefusal(hostID string, free, total *float64) string {
 	floor, ok := placementDiskFloor(hostID, total)
-	return ok && free != nil && *free >= 0 && *free <= *total && *free < floor
+	if !ok || free == nil || !(*free >= 0) || *free > *total || *free >= floor {
+		return ""
+	}
+	return fmt.Sprintf("free disk %.1f GB, below the %.1f GB floor for new work%s", *free/1e9, floor/1e9, floorNight(hostID, floor))
+}
+
+// floorNight names the night that sets the host's floor.
+func floorNight(hostID string, floor float64) string {
+	if night := databaseHostDisk.Load(); night != nil && night.host == hostID && night.taken == floor {
+		return ", which the backup of " + night.day + " took"
+	}
+	return ""
 }
 
 // diskLevel: the warning level of free bytes on a host's volume. Critical is the placement refusal (placementDiskFloor),
@@ -183,7 +197,7 @@ func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHea
 		Cause: "problem:host:" + current.HostID + ":" + diskCapacityRule, Value: current.Free, Exemplars: []string{current.TraceID}}
 	message := fmt.Sprintf("%s on %s. The Fleet data volume has %.3g GB available", title, current.HostID, current.Free/1e9)
 	if r.RefusalFloorBytes != nil {
-		message += fmt.Sprintf("; placement refuses a host below %.3g GB", *r.RefusalFloorBytes/1e9)
+		message += fmt.Sprintf("; placement refuses a host below %.3g GB%s", *r.RefusalFloorBytes/1e9, floorNight(current.HostID, *r.RefusalFloorBytes))
 	}
 	message += "."
 	if r.HoursToRefusal != nil && !refused {

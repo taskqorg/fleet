@@ -465,7 +465,9 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
           THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
           WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
           THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
-          ELSE dr.task_id IS NULL OR (
+          ELSE dr.task_id IS NULL OR NOT a.explicit_retry AND coalesce(dr.proof->>'delivered','false')='false'
+            AND ('delivery:'||dr.verification_key)=ANY(a.progress)
+            AND NOT EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%') OR (
             NOT a.explicit_retry AND dr.project_id=t.project_id AND dr.verification_key<>''
             AND dr.proof->>'stage'='pr_open'
             AND coalesce(dr.proof->>'delivered','false')='false'
@@ -507,7 +509,9 @@ type TaskAutomaticStartAllowedRow struct {
 
 // Absence means an ordinary (non-automatic) turn. Preview can read this
 // predicate in its snapshot, while dispatch first locks the task row.
-// The automatic draft marker matches draftRecoveryProofMarker in lifecycle.
+// A recovery turn starts on the delivery recorded at its admission (its progress holds that verification key); without
+// it, a turn admitted beside any recorded change could never start. reconcileAutomaticTurns withdraws a waiting turn by
+// the same rule. An automatic draft turn is bound to its open draft instead: the marker matches draftRecoveryProofMarker.
 func (q *Queries) TaskAutomaticStartAllowed(ctx context.Context, executionID string) (TaskAutomaticStartAllowedRow, error) {
 	row := q.db.QueryRow(ctx, taskAutomaticStartAllowed, executionID)
 	var i TaskAutomaticStartAllowedRow
@@ -963,6 +967,11 @@ func (q *Queries) TaskDeliveryProof(ctx context.Context, taskID string) (TaskDel
 }
 
 const taskDeliveryProofPut = `-- name: TaskDeliveryProofPut :execrows
+WITH waited AS (
+ UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now() WHERE r.task_id=$1
+  AND coalesce(($3::jsonb)->>'delivered','') IS DISTINCT FROM
+   coalesce((SELECT p.proof->>'delivered' FROM task_delivery_result p WHERE p.task_id=$1),'')
+)
 INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
 VALUES ($1,$2,$3,$4)
 ON CONFLICT (task_id) DO UPDATE SET proof=excluded.proof,verification_key=excluded.verification_key,
@@ -986,6 +995,7 @@ type TaskDeliveryProofPutParams struct {
 	VerificationKey string
 }
 
+// A proof that ends the wait for delivery, or starts it again, stores the wait in the recovery deadline first.
 func (q *Queries) TaskDeliveryProofPut(ctx context.Context, arg TaskDeliveryProofPutParams) (int64, error) {
 	result, err := q.db.Exec(ctx, taskDeliveryProofPut,
 		arg.TaskID,
@@ -3064,16 +3074,17 @@ func (q *Queries) TaskRecoveryProgress(ctx context.Context, taskID *string) ([]s
 }
 
 const taskRecoveryReauthorize = `-- name: TaskRecoveryReauthorize :exec
-UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,clock_at=now(),explicit_retry=false WHERE task_id=$1
+UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,clock_at=$3,explicit_retry=false WHERE task_id=$1
 `
 
 type TaskRecoveryReauthorizeParams struct {
 	TaskID   string
 	Deadline time.Time
+	ClockAt  time.Time
 }
 
 func (q *Queries) TaskRecoveryReauthorize(ctx context.Context, arg TaskRecoveryReauthorizeParams) error {
-	_, err := q.db.Exec(ctx, taskRecoveryReauthorize, arg.TaskID, arg.Deadline)
+	_, err := q.db.Exec(ctx, taskRecoveryReauthorize, arg.TaskID, arg.Deadline, arg.ClockAt)
 	return err
 }
 
@@ -3978,9 +3989,9 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
     AND t.wait_reason IN ('awaiting result','awaiting recovery',
       'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
     AND coalesce(CASE WHEN recovery.deadline<=now() THEN task_recovery_deadline(recovery) ELSE recovery.deadline END,
-      CASE WHEN t.wait_reason<>'awaiting delivery proof (project delivery observer)' OR EXISTS (
-        SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id AND dr.proof->>'delivered'='true')
-      THEN greatest(t.state_at,latest.ended_at) + $1::int * interval '1 second' END) <= now()
+      CASE WHEN t.wait_reason<>'awaiting delivery proof (project delivery observer)' THEN greatest(t.state_at,latest.ended_at)
+        ELSE (SELECT greatest(t.state_at,latest.ended_at,dr.stage_since) FROM task_delivery_result dr
+          WHERE dr.task_id=t.id AND dr.proof->>'delivered'='true') END + $1::int * interval '1 second') <= now()
     AND NOT (coalesce(latest.state='cancelled',false) AND EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition='technical recovery blocked'))
     AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
       AND qq.tombstoned_at IS NULL AND (qq.kind<>'acceptance' OR coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'))
