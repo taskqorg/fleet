@@ -19,8 +19,19 @@ func TestParseProfile(t *testing.T) {
 			continue
 		}
 		raw, _ := os.ReadFile(f)
-		if _, err := ParseProfile(raw); err != nil {
+		p, err := ParseProfile(raw)
+		if err != nil {
 			t.Errorf("%s: %v", f, err)
+		}
+		// HAL0 must not reach the login files of its host: no native tool, on the one harness that can withhold them.
+		if p.Id == "fleet-ops" {
+			effort := "medium"
+			if _, err := p.ProfileForCandidate(ModelClassCandidate{Harness: ProfileHarnessCodex, Model: "m", Effort: &effort}); err == nil {
+				t.Errorf("%s runs on codex, which has its own shell", f)
+			}
+			if fixed, err := p.ProfileForCandidate(ModelClassCandidate{Harness: ProfileHarnessClaude, Model: "m"}); err != nil || fixed.Tools == nil || len(fixed.Tools) > 0 {
+				t.Errorf("%s: native tools %v, %v", f, fixed.Tools, err)
+			}
 		}
 	}
 	for _, good := range []string{

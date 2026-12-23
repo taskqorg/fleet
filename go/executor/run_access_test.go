@@ -243,6 +243,7 @@ func codeModeFollowsProfile(t *testing.T) {
 		{"claude", `{"sandbox":false}`, M{}, true, true, 2},
 		{"claude", "null", M{"readOnly": true}, false, false, 2},
 		{"claude", "null", M{"tools": []any{"Edit"}}, false, true, 0},
+		{"claude", "null", M{"tools": []any{}}, false, false, 0}, // HAL0: Fleet operations only
 		{"antigravity", "null", M{"settings": M{"sandbox": false}}, false, false, 2},
 	} {
 		file := filepath.Join(t.TempDir(), "runs", "x.code.json")
