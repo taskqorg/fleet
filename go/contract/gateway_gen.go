@@ -468,6 +468,7 @@ type GatewayRunToken struct {
 	ExperimentId    string   `json:"experimentId"`
 	FileDownloads   []string `json:"fileDownloads,omitempty"`
 	ProjectId       string   `json:"projectId"`
+	RefusedTools    []string `json:"refusedTools,omitempty"`
 	Sha256          string   `json:"sha256"`
 	SystemActor     *string  `json:"systemActor,omitempty"`
 }

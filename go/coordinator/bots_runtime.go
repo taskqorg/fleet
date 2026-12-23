@@ -835,6 +835,9 @@ func botRunOp(q *Request, r *contract.BotRunRequest) (contract.BotRunReply, erro
 	if err := botDirects(q, b.BotRecord); err != nil {
 		return out, err
 	}
+	if err := botRunMayStart(q, b.BotRecord); err != nil {
+		return out, err
+	}
 	dedupKey := ""
 	if rid := strings.TrimSpace(deref(r.RequestId)); rid != "" {
 		dedupKey = "manual:" + rid
@@ -971,6 +974,9 @@ func botStopOp(q *Request, r *contract.BotStopRequest) (contract.BotStopReply, e
 		return out, err
 	}
 	if err := botDirects(q, b.BotRecord); err != nil {
+		return out, err
+	}
+	if err := botRunOwnOnly(q, b.Id); err != nil {
 		return out, err
 	}
 	execID, err := q.db().BotRunActive(q.ctx(), &b.Id)
@@ -1187,6 +1193,9 @@ func botTaskLinkOp(q *Request, r *contract.BotTaskLinkRequest) (contract.BotTask
 		if err := botAuthorityCheck(q, &b); err != nil {
 			return out, err
 		}
+	}
+	if err := botRunOwnOnly(q, b.Id); err != nil {
+		return out, err
 	}
 	t, err := taskLoad(q, r.TaskId)
 	if err != nil {

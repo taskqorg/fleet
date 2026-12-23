@@ -363,6 +363,53 @@ func (h runHealth) emptyExit() bool {
 		observedWorkChange(h.Start, h.Last) == ""
 }
 
+// noChangeReport: the run ended with an observed unchanged worktree (runHealth, written by ingestRunHealth) and sent a
+// worker report (written by workerDone) with outcome succeeded and a non-blank summary. It is a finished run, not a
+// failed one, for every task, and its summary is the written result.
+func noChangeReport(e rawObject) bool {
+	var r struct {
+		Outcome string `json:"outcome"`
+		Summary string `json:"summary"`
+	}
+	lenientDecode(e["report"], &r)
+	h := readRunHealth(e["runHealth"])
+	return r.Outcome == "succeeded" && strings.TrimSpace(r.Summary) != "" && h.emptyExit() &&
+		h.Start.State == "observed" && h.Last.State == "observed"
+}
+
+// noChangeResult: the summary of a noChangeReport is all the task has: no result file, no result of an earlier run, no
+// handed-off work and no change of its own. judge: one judgement decides about it, never an automatic acceptance. Only a
+// task that declares it asks for no change (resultOnly or reportOnlyTask) and has no live check goes without.
+func noChangeResult(q *Request, t db.Task, runID string) (noChange, judge bool, err error) {
+	if runID == "" {
+		return false, false, nil
+	}
+	e, err := executionRawMaybe(q, runID)
+	if err != nil || e == nil || !noChangeReport(e) || readRunHealth(e["runHealth"]).Handoff {
+		return false, false, err
+	}
+	req, policyErr := taskAcceptancePolicy(t)
+	check, checkErr := taskLiveCheck(t)
+	if policyErr != nil || checkErr != nil {
+		return false, false, nil // the task waits for the correction of its policy
+	}
+	if stored, err := runStoredResult(q, runID, req); err != nil || stored {
+		return false, false, err
+	}
+	if delivered, err := sessionDeliveredRun(q, t, runID); err != nil || delivered != "" {
+		return false, false, err
+	}
+	if own, err := taskOwnChange(q, t); err != nil || own != "" {
+		return false, false, err
+	}
+	return true, check != "" || !req.ResultOnly && !reportOnlyTask(t), nil
+}
+
+func runStoredResult(q *Request, runID string, req taskCompletionReq) (bool, error) {
+	names, err := q.db().RunHealthResultNames(q.ctx(), &runID)
+	return req.ResultOnly && len(names) > 0 || slices.ContainsFunc(names, runResultArtifact), err
+}
+
 func runResultArtifact(name string) bool {
 	// Verification artifacts attest to a change. A standalone review or UI
 	// regression report is not the work it claims to verify.
@@ -397,8 +444,7 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 	if !req.ResultOnly && h.Work.State == "observed" && !h.emptyExit() {
 		return nil
 	}
-	names, err := q.db().RunHealthResultNames(q.ctx(), &id)
-	if err != nil || req.ResultOnly && len(names) > 0 || slices.ContainsFunc(names, runResultArtifact) {
+	if stored, err := runStoredResult(q, id, req); err != nil || stored {
 		return err
 	}
 	// A wake or child-result turn of a conversation whose earlier run delivered
@@ -457,6 +503,9 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 		e["runHealth"] = jsonBytes(h)
 		e["state"], e["error"] = jsonBytes("failed"), jsonBytes(siteAccessBlockedText(reason))
 		return recordExecutionProblem(q, id, siteAccessBlockedText(reason))
+	}
+	if noChangeReport(e) {
+		return nil
 	}
 	h.Work.NothingDelivered = new(true)
 	e["runHealth"] = jsonBytes(h)

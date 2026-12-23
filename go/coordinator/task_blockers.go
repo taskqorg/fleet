@@ -114,6 +114,9 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 		return fail(403, "Answering a question requires project access with write permission")
 	}
 	data := recOf(row.Data)
+	if err := botMayAnswer(q, data); err != nil {
+		return err
+	}
 	if q.agent != "" {
 		if q.agent == deref(row.AskedBy) {
 			return fail(403, "The asking execution cannot answer its own question")
