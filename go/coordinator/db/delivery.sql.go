@@ -440,6 +440,8 @@ SELECT p.task_id,p.repo,p.host,p.number,p.head_sha,p.branch FROM publications p 
   WHERE r.project_id=p.project_id AND lower(r.forge_host)=lower(p.host) AND lower(r.repo)=lower(p.repo)
    AND r.request_number=p.number AND r.deleted_at IS NULL AND r.state IN ('closed','done')
    AND pg_input_is_valid(r.closed_at,'timestamp with time zone') AND r.closed_at::timestamptz>=p.published_at)
+ AND NOT EXISTS (SELECT 1 FROM audit_log o
+  WHERE o.target='task:'||p.task_id AND o.field='review-replan-finish-outside' AND o.at>=p.published_at)
 `
 
 type DeliveryReplacementPublicationsRow struct {
@@ -457,6 +459,7 @@ type DeliveryReplacementPublicationsRow struct {
 // under the GLOBAL write lock; 0.14 s this way).
 // A latest publication that Fleet retired afterwards (a review replan closes it) is no longer current:
 // the task's next writer opens a new request, which the observer must be free to link.
+// The same holds once a person took the task to finish outside Fleet: Fleet does not publish the final head then.
 func (q *Queries) DeliveryReplacementPublications(ctx context.Context, projectIds []string) ([]DeliveryReplacementPublicationsRow, error) {
 	rows, err := q.db.Query(ctx, deliveryReplacementPublications, projectIds)
 	if err != nil {
