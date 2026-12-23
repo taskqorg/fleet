@@ -375,8 +375,11 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 		return exec.Command("/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"+installWriteDeny(), "/bin/sh", "-c", script)
 	}
 	if runtime.GOOS == "linux" {
+		scripts := os.Environ()
+		t.Setenv("PATH", t.TempDir()) // the guard starts in a worker: only the pinned host tools, no system folder
 		command = func(script string) *exec.Cmd {
 			cmd := exec.Command("/bin/sh", "-c", script)
+			cmd.Env = scripts
 			noErr(t, guardHarnessCommand(cmd))
 			return cmd
 		}
