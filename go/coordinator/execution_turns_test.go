@@ -19,8 +19,6 @@ import (
 // has a result, or a rebase is refused to its owner or allowed over a head that is not the task's.
 // The 30-minute rule for a Problem with nobody able to act (ProblemsOwnerDue) asks the owner about a task that somebody
 // has taken over outside Fleet, or never asks again when the takeover ends.
-// A technical question goes to the bot that made the task, also to a duty bot with a profile of its own (fleet-ops).
-// Risk: the duty bot leaves the profile pm and the questions of its workers go to a PM bot, or are refused.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
@@ -56,6 +54,37 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	t.Run("published head", func(t *testing.T) {
+		const branch, head, foreign = "fleet/invented", "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+		for _, c := range []struct {
+			name, action, number, branch, head string // of the intent; the question is PR 7, branch and head
+			otherTask, want                    bool
+		}{
+			{name: "an ordinary publish names no PR", action: "publish_draft", branch: branch, head: head, want: true},
+			{name: "this PR", action: "republish_draft", number: "7", branch: branch, head: head, want: true},
+			{name: "another PR", action: "publish_draft", number: "8", branch: branch, head: head},
+			{name: "a republish without its PR", action: "republish_draft", branch: branch, head: head},
+			{name: "another head", action: "publish_draft", branch: branch, head: foreign},
+			{name: "another branch", action: "publish_draft", branch: "fleet/other", head: head},
+			{name: "another task", action: "publish_draft", branch: branch, head: head, otherTask: true},
+		} {
+			task, run := newID(), newID()
+			lifecycleTask(t, e, task, newID(), run, "running")
+			lifecycleSQL(t, e, "UPDATE execution SET project_id='fleet' WHERE id=$1", run)
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','execution:' || $1::text,'publishing_intent','fleet',
+				jsonb_strip_nulls(jsonb_build_object('action',$2::text,'number',nullif($3::text,'')::bigint,'branch',$4::text,'head',$5::text)))`, run, c.action, c.number, c.branch, c.head)
+			if c.otherTask {
+				task = newID()
+			}
+			got, err := db.New(e.ownerStore.pool).AuditDraftHeadAuthorized(e.ctx, db.AuditDraftHeadAuthorizedParams{TaskID: task, Branch: branch, HeadSha: head, Number: "7"})
+			if err != nil || got != c.want {
+				t.Errorf("%s: authorized %v, %v, want %v", c.name, got, err, c.want)
+			}
+		}
+	})
+
+	// A technical question goes to the bot that made the task, also to a duty bot with a profile of its own (fleet-ops).
+	// Risk: the duty bot leaves the profile pm and the questions of its workers go to a PM bot, or are refused.
 	t.Run("question of a duty bot's task", func(t *testing.T) {
 		const project = "specq"
 		duty, pm, made, foreign := newID(), newID(), newID(), newID()
@@ -87,35 +116,6 @@ func TestSQLRules(t *testing.T) {
 			return nil
 		}); err != nil {
 			t.Fatal(err)
-		}
-	})
-
-	t.Run("published head", func(t *testing.T) {
-		const branch, head, foreign = "fleet/invented", "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
-		for _, c := range []struct {
-			name, action, number, branch, head string // of the intent; the question is PR 7, branch and head
-			otherTask, want                    bool
-		}{
-			{name: "an ordinary publish names no PR", action: "publish_draft", branch: branch, head: head, want: true},
-			{name: "this PR", action: "republish_draft", number: "7", branch: branch, head: head, want: true},
-			{name: "another PR", action: "publish_draft", number: "8", branch: branch, head: head},
-			{name: "a republish without its PR", action: "republish_draft", branch: branch, head: head},
-			{name: "another head", action: "publish_draft", branch: branch, head: foreign},
-			{name: "another branch", action: "publish_draft", branch: "fleet/other", head: head},
-			{name: "another task", action: "publish_draft", branch: branch, head: head, otherTask: true},
-		} {
-			task, run := newID(), newID()
-			lifecycleTask(t, e, task, newID(), run, "running")
-			lifecycleSQL(t, e, "UPDATE execution SET project_id='fleet' WHERE id=$1", run)
-			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','execution:' || $1::text,'publishing_intent','fleet',
-				jsonb_strip_nulls(jsonb_build_object('action',$2::text,'number',nullif($3::text,'')::bigint,'branch',$4::text,'head',$5::text)))`, run, c.action, c.number, c.branch, c.head)
-			if c.otherTask {
-				task = newID()
-			}
-			got, err := db.New(e.ownerStore.pool).AuditDraftHeadAuthorized(e.ctx, db.AuditDraftHeadAuthorizedParams{TaskID: task, Branch: branch, HeadSha: head, Number: "7"})
-			if err != nil || got != c.want {
-				t.Errorf("%s: authorized %v, %v, want %v", c.name, got, err, c.want)
-			}
 		}
 	})
 
