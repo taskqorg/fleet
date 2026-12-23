@@ -1640,9 +1640,9 @@ func (e *executor) drainWorkerEvents(execution string, l *live) error {
 
 func (e *executor) applyWorkerRecord(execution string, l *live, rec workerRecord) error {
 	var binding string
-	var reset int64
+	var stops antigravityQuotaStops
 	if rec.Kind == "native_event" && rec.EventType == string(contract.FleetEventTypeLimitReading) {
-		binding, reset = antigravityRunQuota(l.command, rec.Data)
+		binding, stops = antigravityRunQuota(l.command, rec.Data)
 	}
 	if binding != "" {
 		e.antigravityQuotaMu.Lock()
@@ -1685,7 +1685,7 @@ func (e *executor) applyWorkerRecord(execution string, l *live, rec workerRecord
 			l.native = rec.Native
 		case "native_event":
 			if binding != "" {
-				if err := putAntigravityQuota(e.ex, binding, reset); err != nil {
+				if err := putAntigravityQuota(e.ex, binding, stops); err != nil {
 					return err
 				}
 			}

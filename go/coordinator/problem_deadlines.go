@@ -384,7 +384,7 @@ func askProblemOwnerDeadline(q *Request, p db.Problem) error {
 		return errors.New("the Fleet owner is unavailable")
 	}
 	_, err := createProblemDecision(q, p, questionAsk{
-		Kind: "operator_decision", Text: ownerCardText(p), AskedBy: ptr("fleet"), ProjectID: deref(p.ProjectID), DirectToOwner: true,
+		Kind: "operator_decision", Text: ownerCardText(p), AskedBy: ptr("fleet"), ProjectID: deref(p.ProjectID),
 		Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you", OwnerDeadline: true}),
 	}, owner)
 	return err

@@ -358,7 +358,7 @@ func createDesignOffer(q *Request, r *contract.DesignOfferRequest) (contract.Des
 	if err != nil {
 		return out, err
 	}
-	id, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: e.ProjectID, TaskID: e.TaskID, ExecutionID: &e.ID, SessionID: &e.SessionID, AskedBy: &q.agent, Text: text, Options: jsonBytes(options), Data: jsonBytes(designData{Offer: &seal}), DirectToOwner: true})
+	id, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", ProjectID: e.ProjectID, TaskID: e.TaskID, ExecutionID: &e.ID, SessionID: &e.SessionID, AskedBy: &q.agent, Text: text, Options: jsonBytes(options), Data: jsonBytes(designData{Offer: &seal})})
 	if err != nil {
 		return out, err
 	}

@@ -265,8 +265,9 @@ func (v *AntigravityQuotaReply) Validate() error {
 }
 
 type AntigravityQuotaRequest struct {
-	Binding string `json:"binding"`
-	HostId  string `json:"hostId"`
+	Binding string  `json:"binding"`
+	HostId  string  `json:"hostId"`
+	Model   *string `json:"model,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

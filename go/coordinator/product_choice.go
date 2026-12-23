@@ -86,6 +86,10 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 	if err := validateProductChoiceDetails(q, ask.ProjectID, choice); err != nil {
 		return "", err
 	}
+	ask.Options, ask.Data = jsonBytes(append(slices.Clone(choice.Options), designRework)), jsonBytes(productChoiceData{Choice: choice})
+	if choice.Need == nil && len(choice.UnsealedArtifacts) == 0 {
+		return "", nil // nothing only the owner can give: a bot or the coordinator answers (classify_question)
+	}
 	holder := firstString(strings.ToLower(deref(r.AddressedTo)), deref(task.DirectedBy), ownerEmail(q))
 	if len(choice.UnsealedArtifacts) > 0 {
 		if r.AddressedTo == nil {
@@ -139,9 +143,7 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 			return "", err
 		}
 	}
-	ask.Options = jsonBytes(append(slices.Clone(choice.Options), designRework))
 	ask.Data = jsonBytes(productChoiceData{Choice: choice, SamePicturesAs: samePicturesAs})
-	ask.DirectToOwner = true
 	return person.Email, nil
 }
 
@@ -256,6 +258,10 @@ var proseChoiceItem = regexp.MustCompile(`(?m)^[\t ]*([0-9]+)[.)][\t ]+\S`)
 
 func productChoiceHint(r *contract.QuestionAskRequest) *string {
 	if r.Choice != nil {
+		pictures := func(option string) bool { return len(r.Choice.OptionDetails[option].ImageArtifactIds) > 0 }
+		if r.Choice.Need == nil && len(r.Choice.UnsealedArtifacts) == 0 && slices.ContainsFunc(r.Choice.Options, pictures) {
+			return ptr("A bot or the coordinator answers this choice. A design choice with pictures is the owner's only with choice.need design or with choice.unsealedArtifacts.")
+		}
 		if !hasProductChoiceDetails(r.Choice) {
 			return ptr("Put each option's actual consequence in choice.optionDetails, with choice.decision and choice.onSilence. For drafts, attach retained preview images to each option. Use choice.unsealedArtifacts for drafts the owner can select. Fleet adds Rework, so omit a separate rework option.")
 		}

@@ -167,7 +167,7 @@ func pinsViewOf(ctx context.Context, a *App, k harnessrelease.Kind, open, closed
 				failures = slices.DeleteFunc(slices.Clone(failures), func(f string) bool { return slices.Contains(st.Unscored, f) })
 			}
 			p.Trials = &contract.SystemPinsTrials{Passed: int64(st.Ok), Failed: int64(len(failures)), Total: int64(st.Trials)}
-			p.Failures = append(p.Failures, failures...)
+			p.Failures = append(append(p.Failures, failures...), st.Unchecked...)
 			return nil
 		}); err != nil {
 			return pinsViewKind{}, err

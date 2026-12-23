@@ -1536,7 +1536,7 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	fence := photoCard || o.Kind == "text" && telegramPrivateCardID(o.ID)
 	if o.Kind == "text" && strings.HasPrefix(o.ID, "qn:") {
 		row, err := q.db().TaskQuestionForAnswer(q.ctx(), questionID)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && (row.State != db.QuestionStateOpen || row.Class == "information") {
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && (row.State != db.QuestionStateOpen || row.Class == "information" || row.Class == "coordinator") {
 			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 		}
 		if err != nil {

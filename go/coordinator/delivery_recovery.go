@@ -1356,7 +1356,7 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	}
 	cc.Actions = eligible
 	ask := questionAsk{Kind: "operator_decision", Text: baseText, AskedBy: ptr("fleet"),
-		TaskID: t.ID, ProjectID: deref(t.ProjectID), DirectToOwner: true,
+		TaskID: t.ID, ProjectID: deref(t.ProjectID),
 		Options: jsonBytes(labels), Data: jsonBytes(decision),
 	}
 	if _, err = createProblemDecision(q, open, ask, owner); err != nil {

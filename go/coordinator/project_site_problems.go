@@ -82,7 +82,7 @@ func askProblemSiteAccess(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		"Run project_readiness for " + project + " and verify each target on an eligible host.\n\n" + reason
 	by := actor(q, "fleet")
 	ask := questionAsk{Kind: "operator_decision", Text: text, Options: jsonBytes([]string{approveSiteAccess, declineOwnerAction}),
-		AskedBy: &by, TaskID: task.ID, ProjectID: project, SessionID: optStr(session), DirectToOwner: true,
+		AskedBy: &by, TaskID: task.ID, ProjectID: project, SessionID: optStr(session),
 		Data: jsonBytes(siteAccessDecisionData{ProblemID: p.ID, Keys: keys})}
 	return createProblemDecision(q, p, ask, holder)
 }
