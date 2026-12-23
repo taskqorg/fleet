@@ -46,8 +46,13 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err != nil {
 		return out, err
 	}
-	if bot, _ := problemCaller(q); bot != "" && p.HeldAt != nil {
-		return out, fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
+	if bot, _ := problemCaller(q); bot != "" {
+		if err := callerRunLives(q); err != nil {
+			return out, err
+		}
+		if p.HeldAt != nil {
+			return out, fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
+		}
 	}
 	if action == requestReviewAgain {
 		return requestReviewAgainOp(q, p, reason)

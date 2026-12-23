@@ -160,7 +160,7 @@ func clearObservedBotLaunch(q *Request, executionID, cause string, late bool) er
 			return err
 		}
 	}
-	return problemClose(q, cause)
+	return problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, "A later run of the bot did work.")
 }
 
 func suppressedBotFailures(q *Request, bot string, ids []string) ([]string, error) {
