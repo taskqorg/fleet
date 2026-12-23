@@ -33,6 +33,13 @@ func TestMergeGate(t *testing.T) {
 		if got := passingRepublishReview(reviewReportText(c.report), head); got != c.want {
 			t.Errorf("review for a republish, %s: %t, want a pass %t", c.name, got, c.want)
 		}
+		_, verdict := reviewVerdict(reviewReportText(c.report))
+		if got, want := strings.Contains(reviewResultText(ptr("report"), verdict), reviewClosingRule), strings.HasPrefix(c.name, "fail"); got != want {
+			t.Errorf("result message, %s: closing rule %t, want %t", c.name, got, want)
+		}
+	}
+	if got := reviewResultText(nil, reviewFail); strings.Contains(got, reviewClosingRule) {
+		t.Errorf("a missing report carries the closing rule: %q", got)
 	}
 	for session, want := range map[string]bool{"writer": false, "reviewer": true, "": false} {
 		if got := independentReviewIdentity(agentExecution{ID: "x", SessionID: session}, "", "writer"); got != want {

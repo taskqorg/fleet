@@ -73,13 +73,6 @@ Check these three sources within the task scope. Classify findings and determine
 
 Raising a number in `tests/limits.txt` or weakening design rule S12 without the owner's answer is a blocking `code` finding ([the test rule](../../../fleet.md#tests)).
 
-Before publishing a change or handing it to review:
-
-- Make a proportionate checklist of applicable acceptance items, repository rules, and current open blocking findings. Mark non-applicable items; use the smoke run, the live check, unchanged source or concrete process evidence as appropriate, with the base and head runs quoted in the PR. Do not resurrect findings absent from the latest report.
-- Use supplied review reports and accessible retained evidence. If artifacts, pagination, grants or history are unavailable, record the missing evidence and authority as unknown; do not claim a complete history.
-- Fix in-scope blocking code defects and record non-blocking remarks under [Findings and verdict](#findings-and-verdict). Put the checklist in the PR description when authorized; otherwise retain it in the delivery summary or a task artifact and pass it to the reviewer with current open findings.
-- When a turn ends on a blocker without publication or a PR, report the blocker promptly through the normal `worker_done` path; no PR description is required.
-
 ## Publishing worker workflow
 
 Review `origin/<base>...HEAD` inside the managed worktree as a self-check, then get an independent review of the exact head. Only the independent reviewer's stored artifact sets the `code-review` check through `project-publishing` `record_code_review`.
@@ -89,7 +82,7 @@ Review `origin/<base>...HEAD` inside the managed worktree as a self-check, then 
    - Verify clean status (`git status --short`), exact head (`git rev-parse HEAD`), merge base (`git merge-base origin/<base> HEAD`), whitespace/conflict hygiene (`git diff --check origin/<base>...HEAD`), and commit list (`git log --oneline origin/<base>..HEAD`).
    - Inspect `git diff --stat origin/<base>...HEAD` and read all changed files and relevant callers/contracts in full context.
 
-2. **Evaluate both review axes** (and complete the [contracts checklist](#contracts-the-reviewer-checks))
+2. **Evaluate both review axes** against the [contracts](#contracts-the-reviewer-checks)
    - **Task fit and acceptance**: judge against the scope stated in the task text, including any narrowed scope written there. Apply [Findings and verdict](#findings-and-verdict).
    - **Implementation quality and rules**: correctness, shallow single-purpose functions without duplicated logic, security/secret/path boundaries preserved, error handling and retry safety, UI/design rules when UI changed, and project verification checks run and passing on the exact reviewed commit.
 
@@ -116,7 +109,7 @@ Review `origin/<base>...HEAD` inside the managed worktree as a self-check, then 
    - **Later rounds (round 2+)**: pass the previous reviewed head (for reviewers with Git), the open numbered findings from earlier rounds, and the delta patch since that head (`git diff <prev_head>..HEAD`, inline when small or attached via `artifact_save` + `attachments`, so shell-less reviewers can inspect the exact changed lines). Ask the reviewer to check only those earlier findings plus the delta and apply [Findings and verdict](#findings-and-verdict).
    - Wait for the reviewer's result (`Review result stored as <artifactId>`) and read it with `artifact_get`. Only `Pass` on the exact head sets the check.
    - **Non-blocking remarks (on both `Pass` and `Fail`)**: never push a commit for non-blocking remarks. Record them as one line each in the PR description via an authorized PR-update tool (or, if the PR already exists and no PR-body edit tool is granted, include them in the delivery summary / task handoff without pushing).
-   - **On a cited `Fail`**: On `Fail`, fix the findings, commit, push with `publish_draft`, and request a review of the new head. Fix only the blocking defects, and close each defect class: check every input the finding names plus the sibling inputs you find, and list the inputs checked in the reply to the reviewer. For Fleet, a new test only under [the test rule](../../../fleet.md#tests). Add no behaviour the findings do not require; a fix that adds a button, identifier, retry or cooldown becomes a blocking finding "remove it". If reviewer admission returns `409 "review not converging"`, end the turn. Fleet handles the [replan and any owner decision](../../../docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded). Each review attests only to the head it names.
+   - **On a cited `Fail`**: Fix only the blocking defects, and close each one as the result message states, including the sibling inputs you find. Commit, push with `publish_draft`, and request a review of the new head. For Fleet, a new test only under [the test rule](../../../fleet.md#tests). A fix that adds a button, identifier, retry or cooldown becomes a blocking finding "remove it". If reviewer admission returns `409 "review not converging"`, end the turn. Fleet handles the [replan and any owner decision](../../../docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded). Each review attests only to the head it names.
    - **On an unsupported verdict**: if a `Fail` has no cited blocking code finding, record its remarks in the PR description and ask for a corrected verdict on the same head. If Fleet calls the verdict unreadable, ask for the same head's verdict in the required form.
 
 7. **Record and finish via `project-publishing`**
