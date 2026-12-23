@@ -1793,6 +1793,248 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// A run that reported success and changed nothing, from its end to the decision. Only a task without a change of its own
+	// waits for the judgement; every other one goes the way of its delivery.
+	t.Run("no change", func(t *testing.T) {
+		const project, repo = "nochange", "gradus/cyprusbz"
+		const link = "https://gitlab.ufobe.com/" + repo + "/-/merge_requests/9"
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
+			"repos": []doc{{"id": "main", "remote": "git@gitlab.ufobe.com:" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		const said, noCheck = "This run changed nothing. The worker reported: No change is needed.", "This run changed nothing. The live check did not run. The worker reported: No change is needed."
+		repos, cached := deliveryLast.repos, pubRecords
+		t.Cleanup(func() { deliveryLast.repos, pubRecords = repos, cached })
+		machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Grants: []personGrant{{Kind: "project", ID: project}}}
+		for _, c := range []struct {
+			name, requirements string
+			outcome            string // expected outcome; "": it asks for a change
+			destination, file  string
+			change             string // stage of the task's own change
+			known              string // instead of change, what is known of it without a proof
+			sample             string // state of the worktree samples; "": observed
+			failed             bool   // the run ends as failed
+			wait, summary      string // "": completed without a judgement
+			person             bool   // only a person may decide
+			asked              bool   // the worker asks for the acceptance
+			bot                bool   // a bot manages the task
+			reopen             bool
+		}{
+			{name: "accepted", wait: deliveredResult, summary: said},
+			{name: "reopened", wait: deliveredResult, summary: said, reopen: true},
+			{name: "asked for by the worker", asked: true, wait: deliveredResult, summary: said},
+			{name: "destination without a file", destination: "Report to the coordinator", wait: deliveredResult, summary: said},
+			{name: "review file only, task of a bot", file: "code-review-1.md", bot: true, wait: deliveredResult, summary: said},
+			{name: "acceptance by a person", requirements: `"acceptance":"human"`, wait: deliveredResult, summary: said, person: true},
+			{name: "result only", requirements: `"resultOnly":true`},
+			{name: "live check", requirements: `"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
+			{name: "own change closed", change: "closed", wait: deliveredResult, summary: said},
+			{name: "own change open", change: "pr_open", wait: awaitingDeliveryProof},
+			{name: "own change open, the text names report-only", outcome: "The report-only pattern is not widened.", change: "pr_open", wait: awaitingDeliveryProof},
+			{name: "report-only", outcome: "A report-only answer."},
+			{name: "report-only with a live check", outcome: "A report-only answer.", requirements: `"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
+			{name: "result only with a live check", requirements: `"resultOnly":true,"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
+			{name: "closed on the forge after the record", known: "record open, then closed", wait: deliveredResult, summary: said},
+			{name: "the record says closed", known: "record closed", wait: deliveredResult, summary: said},
+			{name: "the record says merged", known: "record merged", wait: awaitingDeliveryProof},
+			{name: "published after the closure was read", known: "closed, then record open", wait: awaitingDeliveryProof},
+			{name: "reopened, then a failed read", known: "reopened", wait: awaitingDeliveryProof},
+			{name: "reopened, read for another project", known: "reopened, other project", wait: awaitingDeliveryProof},
+			{name: "reopened beside a newer closed one", change: "closed", known: "reopened, older", wait: awaitingDeliveryProof},
+			{name: "report-only, open change known from its receipt", outcome: "A report-only answer.", known: "receipt", wait: awaitingDeliveryProof},
+			{name: "own change installed", change: "installed", asked: true},
+			{name: "stored file and a destination", destination: "Report to the coordinator", file: "answer.md"},
+			{name: "no worktree", sample: "no_worktree", failed: true},
+		} {
+			task, sid, run := newID(), newID(), newID()
+			requirements := `{"visualImpact":"nonvisual"`
+			if c.requirements != "" {
+				requirements += "," + c.requirements
+			}
+			lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by,expected_outcome,result_destination,completion_requirements) VALUES($1,$2,$3,'in_progress',$4,coalesce(nullif($7,''),'Fix the guard.'),nullif($5,''),$6::text::jsonb)",
+				task, project, c.name, testOwnerEmail, c.destination, requirements+"}", c.outcome)
+			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, task, project, testOwnerEmail)
+			sample := func(phase string) doc {
+				if c.sample != "" {
+					return doc{"phase": phase, "state": c.sample}
+				}
+				return doc{"phase": phase, "state": "observed", "head": "618421ea", "worktreeDigest": "e3b0", "changedFiles": 0}
+			}
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,data)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now()-interval '5 minutes',now(),$6::text::jsonb)`, run, task, sid, project, testOwnerEmail,
+				string(jsonBytes(doc{"report": doc{"outcome": "succeeded", "summary": "No change is needed."},
+					"runHealth": doc{"work": doc{"state": "observed"}, "start": sample("start"), "last": sample("exit")}})))
+			if c.file != "" {
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
+					VALUES($1,$2,'prod','h',1,'text/plain',$3,$4,$5,'stored')`, newID(), project, c.file, run, task)
+			}
+			if c.bot {
+				lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES($1,$2,$3,1) ON CONFLICT DO NOTHING", "nochange-pm", project, testOwnerEmail)
+				lifecycleSQL(t, e, "INSERT INTO bot_task(bot_id,task_id,project_id,link_kind,created_by) VALUES('nochange-pm',$1,$2,'managed',$3)", task, project, testOwnerEmail)
+			}
+			if c.change != "" {
+				head := strings.Repeat("a", 40)
+				pr := deliveryMergedPR{Number: 9, Repo: repo, URL: link, Branch: "fleet/" + sid, HeadSHA: head, Stage: c.change}
+				if c.known != "" {
+					pr.Number, pr.URL = 10, strings.TrimSuffix(link, "9")+"10"
+				}
+				if c.change == "installed" {
+					at := now.Add(-time.Hour).Format(time.RFC3339)
+					pr.MergeSHA, pr.MergedAt, pr.DeliveredAt, pr.Delivered = strings.Repeat("b", 40), at, at, true
+					pr.GitLab = &gitLabInstallation{Policy: "p", Pipeline: 7}
+				}
+				lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'code-review',$3,now(),$4::text::jsonb)", newID(), "forge:"+repo, project,
+					string(jsonBytes(doc{"provider": "gitlab", "host": "gitlab.ufobe.com", "repo": repo, "number": 9, "branch": pr.Branch, "headSha": head, "taskId": task})))
+				lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
+					string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered})), deliveryCheckKey(task, "", pr))
+			}
+			forge, records := map[string]*deliveryRepo{}, map[string]cachedPublishingRecord{}
+			if c.known != "" {
+				body := contract.PublishingHostRecord{ProjectId: ptr(project), Provider: "gitlab", Host: "gitlab.ufobe.com", Repo: repo, Kind: "mr", Number: 9, Url: link,
+					Branch: "fleet/" + sid, HeadSha: strings.Repeat("a", 40), State: "OPEN", SourceExecutionId: &run}
+				if state, ok := strings.CutPrefix(c.known, "record "); ok && !strings.Contains(state, ",") {
+					body.State = strings.ToUpper(state)
+				}
+				read := 10 * time.Minute // the forge read, before now; the record is 30 minutes old
+				if c.known == "closed, then record open" {
+					read = time.Hour
+				}
+				if strings.HasPrefix(c.known, "reopened") { // closed by close_pr, then listed as open
+					body.State = "CLOSED"
+					lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'close_pr',$3,now()-interval '30 minutes',$4::text::jsonb)",
+						newID(), "publishing:"+repo, project, string(jsonBytes(body)))
+					at := time.Now().Add(-read)
+					last := &deliveryRepo{projects: []string{project}, problem: "timeout", ci: deliveryEvidence{ReadAt: at, ReadProject: project, OpenListStartedAt: at, OpenListReadAt: at},
+						items: []contract.DeliveryItem{{Provider: ptr("gitlab"), Host: ptr(body.Host), Repo: repo, Number: 9, Url: link, Branch: &body.Branch, HeadSha: &body.HeadSha, Stage: "pr_open"}}}
+					if c.known == "reopened, other project" {
+						last.problem, last.ci.ReadProject = "", "other"
+					}
+					forge["gitlab:gitlab.ufobe.com/"+repo] = last
+				} else if c.known == "receipt" { // published after the last forge read, then a restart
+					lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'publish_draft',$3,now()-interval '1 minute',$4::text::jsonb)",
+						newID(), "publishing:"+repo, project, string(jsonBytes(body)))
+				} else {
+					rec := publishingRecordToContract(&body, now.Format(time.RFC3339))
+					records[publishingRecordKey(project, rec)] = cachedPublishingRecord{PublishingRecord: rec, observedAt: time.Now().Add(-30 * time.Minute)}
+				}
+				if body.State == "OPEN" && c.known != "receipt" {
+					at := time.Now().Add(-read)
+					forge["gitlab:gitlab.ufobe.com/"+repo] = &deliveryRepo{ci: deliveryEvidence{ReadAt: at, LinkedClosed: map[string]linkedClosure{project + "|9": {StartedAt: at, ReadAt: at, Project: project}}}}
+				}
+			}
+			deliveryMu.Lock()
+			deliveryLast.repos = forge
+			deliveryMu.Unlock()
+			pubMu.Lock()
+			pubRecords = records
+			pubMu.Unlock()
+			write := func(person *Person, f func(q *Request) error) error {
+				return e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					q.person = person
+					return f(q)
+				})
+			}
+			ended := ""
+			if err := write(nil, func(q *Request) error {
+				record, err := executionRawMaybe(q, run)
+				if err == nil {
+					err = qualifyRunWork(q, record, task)
+				}
+				ended = record.text("state")
+				return err
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+			if (ended == "failed") != c.failed {
+				t.Errorf("%s: the run ended as %s", c.name, ended)
+			}
+			if c.failed {
+				continue
+			}
+			settle := func() (current db.Task) {
+				if err := write(nil, func(q *Request) error {
+					_, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: task})
+					if err == nil {
+						current, err = taskLoad(q, task)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(c.name, err)
+				}
+				return current
+			}
+			if c.asked {
+				if code, reply := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": task}, e.ownerHeaders()); code != 200 {
+					t.Errorf("%s: %d %v", c.name, code, reply["message"])
+				}
+			}
+			current := settle()
+			offer, _ := deliveredTaskResultOf(current)
+			if c.wait == "" {
+				if current.State != db.TaskStateCompleted {
+					t.Errorf("%s: task %s, %s, %q", c.name, current.State, deref(current.WaitReason), offer.Summary)
+				}
+				continue
+			}
+			if current.State != db.TaskStateWaiting || deref(current.WaitReason) != c.wait || offer.Summary != c.summary {
+				t.Errorf("%s: task %s, %s, %q", c.name, current.State, deref(current.WaitReason), offer.Summary)
+				continue
+			}
+			// A stored original completes the task with a gap, but not beside its open change.
+			if err := write(nil, func(q *Request) error { _, err := planStoredOriginalGap(q, current); return err }); errors.Is(err, errStoredGapOpenChange) != (c.wait == awaitingDeliveryProof && c.known != "record merged") {
+				t.Errorf("%s: completion with a gap: %v", c.name, err)
+			}
+			if c.wait != deliveredResult {
+				continue
+			}
+			// What the card says and what the operation does are one answer, here for the coordinator's machine login.
+			may := false
+			err := write(machine, func(q *Request) error {
+				may = deliveredTaskResultFor(q, current).CanSettle
+				_, err := settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: offer.ResultID}, c.reopen)
+				return err
+			})
+			if may == c.person || (err == nil) != may {
+				t.Errorf("%s: may settle %v, settled with %v", c.name, may, err)
+			}
+			want := db.TaskStateCompleted
+			if c.person || c.reopen {
+				want = db.TaskStateWaiting
+			}
+			if current = settle(); c.reopen {
+				if again, ok := deliveredTaskResultOf(current); ok {
+					t.Errorf("%s: the same report is offered again: %q", c.name, again.Summary)
+				}
+			} else if current.State != want {
+				t.Errorf("%s: task %s after the decision", c.name, current.State)
+			}
+		}
+	})
+
+	// An automatic recovery turn without a host is withdrawn when its task finishes outside Fleet, a person's retry is not.
+	t.Run("turn of a task finished outside", func(t *testing.T) {
+		for _, person := range []bool{false, true} {
+			task, sid, run, turn := newID(), newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, "succeeded")
+			reason := finishingOutsideFleet + " (owner invented)"
+			lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1", task, reason)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,wait_reason) VALUES($1,'agent_run','preparing','confirmed',$2,$3,$4,'placement')`, turn, task, sid, testOwnerEmail)
+			lifecycleSQL(t, e, "INSERT INTO task_recovery(task_id,deadline,execution_id,turns,explicit_retry) VALUES($1,now()+interval '1 hour',$2,1,$3)", task, turn, person)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				_, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: task})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var state, wait string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT e.state,t.wait_reason FROM execution e JOIN task t ON t.id=e.task_id WHERE e.id=$1", turn).Scan(&state, &wait); err != nil ||
+				(state == "preparing") != person || wait != reason {
+				t.Errorf("person %v: turn %s, task waits for %q, %v", person, state, wait, err)
+			}
+		}
+	})
+
 	// The clock of a recovery stands still while the task waits; it has no fixed number of turns.
 	t.Run("recovery clock", func(t *testing.T) {
 		for _, c := range []struct {
@@ -1954,7 +2196,8 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 		}
-		// A recovery turn admitted beside a recorded change starts on it, and a newer state of the change withdraws it.
+		// A recovery turn admitted beside a recorded change starts on it, and a newer state of the change withdraws it. An open
+		// draft is the task's own change, whatever its text says: the task waits for it and starts no turn.
 		for _, c := range []struct{ name, outcome, stage string }{
 			{"draft of a task whose text names the report-only rule", "The report-only pattern is not widened.", "pr_open"},
 			{"failed checks", "Change the rule.", "pr_failed"},
@@ -1979,6 +2222,9 @@ func TestSQLRules(t *testing.T) {
 						return err
 					}
 					r, err := taskRecovery(q, task)
+					if errors.Is(err, pgx.ErrNoRows) {
+						return nil
+					}
 					if err != nil || r.ExecutionID == nil {
 						return err
 					}
@@ -1996,6 +2242,12 @@ func TestSQLRules(t *testing.T) {
 			}
 			head := strings.Repeat("a", 40)
 			disposition, turn, state, allowed := step(head)
+			if c.stage == "pr_open" {
+				if turn != "" {
+					t.Errorf("%s: %s, turn %s", c.name, disposition, state)
+				}
+				continue
+			}
 			if state != "preparing" || !allowed {
 				t.Errorf("%s: %s, turn %s, may start %v", c.name, disposition, state, allowed)
 			}

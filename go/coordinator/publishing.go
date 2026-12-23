@@ -914,6 +914,15 @@ func observedPublishing(last deliveryState, rec contract.PublishingRecord, recor
 }
 
 func publishingObservationAt(repo *deliveryRepo, project string, number int64, recordedAt time.Time) publishingObservation {
+	observation := forgeObservationAt(repo, project, number, recordedAt)
+	if !validCommitSHA(observation.head) {
+		return publishingObservation{}
+	}
+	return observation
+}
+
+// forgeObservationAt is publishingObservationAt with a closed request too, which has no head.
+func forgeObservationAt(repo *deliveryRepo, project string, number int64, recordedAt time.Time) publishingObservation {
 	if repo == nil || repo.problem != "" || recordedAt.IsZero() {
 		return publishingObservation{}
 	}
@@ -948,9 +957,6 @@ func publishingObservationAt(repo *deliveryRepo, project string, number int64, r
 	}
 	if closure, ok := ci.LinkedClosed[key]; ok && closure.Project == project {
 		consider("", "closed", "", closure.StartedAt, closure.ReadAt)
-	}
-	if !validCommitSHA(observation.head) {
-		return publishingObservation{}
 	}
 	return observation
 }
