@@ -41,7 +41,6 @@ var botAllowedOps = map[string]string{
 	"access_check":                "reads a provider's answer; without the check tool on the connection it is refused",
 	"account_discover":            "reads a host's model catalogue",
 	"subscription_limits_refresh": "reads the limits",
-	"price_refresh":               "saves only prices that the official pages confirm",
 
 	"focus_set":                "sets the focus of a conversation inside the director's projects",
 	"project_create":           "takes only the settings a new project needs (botProjectStart)",
