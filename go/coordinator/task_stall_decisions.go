@@ -807,9 +807,6 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 		if _, err := retryTaskRecovery(q, t, latest, d.Key.recoveryKind(), "", ""); err != nil {
 			return err
 		}
-		if err := personLetsTaskGo(q, t.ID, t.ProjectID, "answer retry"); err != nil {
-			return err
-		}
 		return recordStallRetry(q, t, ownerStallRetry, signature)
 	case "diagnose", "recheck":
 		if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{

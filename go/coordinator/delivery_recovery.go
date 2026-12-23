@@ -350,16 +350,37 @@ func workerNumber(s string) int64 {
 }
 
 func auditDeliveryRecoverySkip(q *Request, target deliveryRecoveryTarget, head, reason string) error {
+	_, err := deliveryRecoverySkippedSince(q, target, head, reason)
+	return err
+}
+
+// deliveryRecoverySkippedSince records a skip once and answers when it was first recorded.
+func deliveryRecoverySkippedSince(q *Request, target deliveryRecoveryTarget, head, reason string) (time.Time, error) {
 	task := "task:" + deref(target.worker.TaskID)
 	project := target.worker.ProjectID
 	value := map[string]string{"change": target.key(), "head": firstString(head, target.worker.Head), "reason": reason}
-	recorded, err := q.db().DeliveryRecoverySkipRecorded(q.ctx(), db.DeliveryRecoverySkipRecordedParams{
+	since, err := q.db().DeliveryRecoverySkippedAt(q.ctx(), db.DeliveryRecoverySkippedAtParams{
 		TaskTarget: task, ProjectID: deref(project), Skip: jsonBytes(value),
 	})
-	if err != nil || recorded {
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return since, err
+	}
+	return time.Now(), audit(q, task, "delivery-recovery-skip", nil, value, auditExtra{ProjectID: project, Reason: reason})
+}
+
+// waitForStopRead: without the forge's record of who stopped the change a turn could undo a person's stop, so it waits for
+// the next pass. A wait past the limit of the other delivery waits becomes the task's delivery Problem, whose reason the
+// stall row shows.
+func waitForStopRead(q *Request, target deliveryRecoveryTarget, o deliveryRecoveryObservation, unread error) error {
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: target.worker.TaskID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	return audit(q, task, "delivery-recovery-skip", nil, value, auditExtra{ProjectID: project, Reason: reason})
+	since, err := deliveryRecoverySkippedSince(q, target, o.head, "forge-stops-unread after run "+latest.ID)
+	if err != nil || time.Since(since) < deliveryProofStallLimit {
+		return err
+	}
+	return admitDeliveryCIWorker(q, target, o, unread)
 }
 
 func recordDeliveryRecoverySkip(ctx context.Context, a *App, target deliveryRecoveryTarget, head, reason string) error {
@@ -441,9 +462,8 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 		return admitDeliveryCIWorker(q, target, o, readErr)
 	})
 	if unread := (*forgeStopsUnread)(nil); errors.As(err, &unread) {
-		// Without that record the turn could undo a person's stop, so it waits for the next pass.
 		log.Printf("delivery recovery %s: %v", target.key(), unread)
-		return recordDeliveryRecoverySkip(ctx, a, target, o.head, "forge-read-deferred")
+		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { return waitForStopRead(q, target, o, unread) })
 	}
 	return err
 }

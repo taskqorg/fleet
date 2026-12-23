@@ -172,9 +172,6 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		if kind == recoveryExhaustedStall {
 			auditNote = recoveryExhaustedStall
 		}
-		if err == nil {
-			err = personLetsTaskGo(q, t.ID, t.ProjectID, "problem_recover retry")
-		}
 	case "offer":
 		humanOperator := operator && checkHumanAcceptance(q, t, "", true) == nil
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest, humanOperator)

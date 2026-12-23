@@ -271,12 +271,15 @@ func TestForgeRepliesToFacts(t *testing.T) {
 			{"rate limit", graph("RATE_LIMITED", "API rate limit exceeded"), nil, true, "rate limit"},
 			{"rate limit as 403", "", errors.New(`github delivery_stop_events: http-403 403 {"message":"You have exceeded a secondary rate limit"}`), true, "rate limit"},
 			{"GitHub's own timeout", graph("", "Something went wrong while executing your query"), nil, true, "went wrong"},
+			{"no installation token", "", errors.Join(errors.New("github-app-mint-failed"), errGitHubAppAuth), true, "mint-failed"},
+			{"a fault nobody knows", graph("NEW", "Try later"), nil, true, "Try later"},
+			{"hidden repository", graph("NOT_FOUND", "Could not resolve to a Repository"), nil, false, "Could not resolve"},
 			{"missing right", graph("FORBIDDEN", "Resource not accessible by integration"), nil, false, "Resource not accessible by integration"},
 			{"unknown field", `{"errors":[{"message":"Field 'reasonCode' doesn't exist on type 'AutoMergeDisabledEvent'"}]}`, nil, false, "doesn't exist"},
 			{"not granted", "", errNotGranted, false, "not granted"},
 		} {
 			_, err := forgeStopEvents(t.Context(), change, func(context.Context, string, map[string]string) ([]byte, error) { return []byte(c.reply), c.err })
-			if err == nil || forgeStopFaultPasses(err) != c.passes || !strings.Contains(err.Error(), c.text) {
+			if err == nil || forgeStopRefused(err) == c.passes || !strings.Contains(err.Error(), c.text) {
 				t.Errorf("%s: %v, want it to pass %v", c.name, err, c.passes)
 			}
 		}

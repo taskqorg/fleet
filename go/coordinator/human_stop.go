@@ -77,8 +77,8 @@ func (e *forgeStopsUnread) Unwrap() []error {
 func (e *forgeStopsUnread) Error() string { return "read who stopped the change: " + e.err.Error() }
 
 // readForgeStops reads the events. A passing fault is an error: the action waits. A lasting refusal is not, because it
-// would stop every delivery of the connection: Fleet acts as if nobody stopped the change, and one Problem per connection
-// says that it cannot see it. The next complete answer closes that Problem.
+// would stop every delivery of the repository: Fleet acts as if nobody stopped the change, and one Problem per connection
+// and repository says that it cannot see it. The next complete answer for that repository closes the Problem.
 func readForgeStops(ctx context.Context, a *App, c forgeChange) ([]forgeStopEvent, error) {
 	owner, repo, _ := strings.Cut(c.ref.Slug, "/")
 	var connection string
@@ -99,7 +99,7 @@ func readForgeStops(ctx context.Context, a *App, c forgeChange) ([]forgeStopEven
 		return nil, err
 	}
 	var events []forgeStopEvent
-	err := errors.New("the connection has no active key")
+	err := fmt.Errorf("%w: the connection has no active key", errForgeStopRefused)
 	if keyed {
 		// No poll backoff: after a lasting refusal it would read as a passing fault, and the action would wait for it.
 		ctx := context.WithValue(ctx, forgePollRepoKey{}, nil)
@@ -113,23 +113,29 @@ func readForgeStops(ctx context.Context, a *App, c forgeChange) ([]forgeStopEven
 			return readGitlab(ctx, a, c.project, c.ref.Host, owner, connection, tool, args, 0)
 		})
 	}
-	if ctx.Err() != nil || err != nil && forgeStopFaultPasses(err) {
+	if ctx.Err() != nil || err != nil && !forgeStopRefused(err) {
 		return nil, cmp.Or(err, ctx.Err())
 	}
 	return events, forgeStopsBlind(ctx, a, connection, c, err)
 }
 
-// forgeStopFaultPasses: the forge can answer the next pass. GitHub reports its rate limit and its own timeouts also in a
-// GraphQL reply or a 403.
-func forgeStopFaultPasses(err error) bool {
+// errForgeStopRefused: no key to ask with, or GitHub answered the query with a refusal.
+var errForgeStopRefused = errors.New("the read is refused")
+
+// forgeStopRefused: the forge or the connection answered no, and would do so again. Everything else, also a token that
+// GitHub did not issue, is a passing fault. GitHub reports a rate limit also as a 403.
+func forgeStopRefused(err error) bool {
 	text := strings.ToLower(err.Error())
-	return isDeferredDeliveryReadError(err) || isTransientForgeReadError(err) || strings.Contains(text, "rate limit") ||
-		strings.Contains(text, "rate_limit") || strings.Contains(text, "something went wrong") || strings.Contains(text, "timeout")
+	if isDeferredDeliveryReadError(err) || isTransientForgeReadError(err) || errors.Is(err, errGitHubAppAuth) ||
+		strings.Contains(text, "rate limit") || strings.Contains(text, "rate_limit") || strings.Contains(text, "abuse detection") {
+		return false
+	}
+	return errors.Is(err, errForgeStopRefused) || isForgeAuthorityObservationReason(text)
 }
 
-// forgeStopsBlind keeps the connection's Problem in step with its last read: open with the forge's own text, or closed.
+// forgeStopsBlind keeps the repository's Problem in step with its last read: open with the forge's own text, or closed.
 func forgeStopsBlind(ctx context.Context, a *App, connection string, c forgeChange, cause error) error {
-	id := "problem:forge-stops:" + connection
+	id := "problem:forge-stops:" + connection + ":" + strings.ToLower(c.ref.Slug)
 	if cause == nil {
 		open := false
 		if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
@@ -146,8 +152,8 @@ func forgeStopsBlind(ctx context.Context, a *App, connection string, c forgeChan
 		return problemRaise(q, "direct", Problem{Cause: id, RefreshText: true, Data: struct {
 			Connection string `json:"connection"`
 			Repository string `json:"repository"`
-		}{connection, c.ref.Slug}, Text: fmt.Sprintf("Fleet cannot see who stopped a change (set it to draft, took it out of the merge queue or switched off its auto-merge) through connection %s, last on %s. Until it can, Fleet may undo a person's stop. Give the connection's key the right to read pull request events. The forge answered: %s",
-			connection, c.ref.Slug, truncateRunes(cause.Error(), 500))})
+		}{connection, c.ref.Slug}, Text: fmt.Sprintf("Fleet cannot see who stopped a change (set it to draft, took it out of the merge queue or switched off its auto-merge) in %s through connection %s. Until it can, Fleet may undo a person's stop. Give the connection's key the right to read pull request events. The forge answered: %s",
+			c.ref.Slug, connection, truncateRunes(cause.Error(), 500))})
 	})
 }
 
@@ -219,7 +225,18 @@ func forgeStopEvents(ctx context.Context, c forgeChange, read gitLabDeliveryRead
 			return nil, err
 		}
 		if len(reply.Errors) > 0 {
-			return nil, errors.New("GraphQL errors " + string(reply.Errors))
+			var refusals []struct {
+				Type, Message string
+			}
+			err := errors.New("GraphQL errors " + string(reply.Errors))
+			if json.Unmarshal(reply.Errors, &refusals) == nil {
+				for _, r := range refusals {
+					if slices.Contains([]string{"FORBIDDEN", "INSUFFICIENT_SCOPES", "NOT_FOUND"}, r.Type) || strings.Contains(r.Message, "doesn't exist on type") {
+						return nil, fmt.Errorf("%w: %w", errForgeStopRefused, err)
+					}
+				}
+			}
+			return nil, err
 		}
 		if reply.Data.Repository.PullRequest == nil {
 			return nil, fmt.Errorf("github %s: no timeline of pull request %s", forgeStopTool, number)
@@ -323,7 +340,7 @@ func humanStopReason(c forgeChange, stops []forgeStopEvent) string {
 		}
 		parts = append(parts, fmt.Sprintf("%s %s at %s", who, forgeStopText[s.Kind], s.At.UTC().Format("2006-01-02 15:04:05 UTC")))
 	}
-	return fmt.Sprintf("%s%s%d: %s", c.ref.Slug, mark, c.number, strings.Join(parts, "; "))
+	return fmt.Sprintf("%s%s%d: %s. %s", c.ref.Slug, mark, c.number, strings.Join(parts, "; "), forgeStopRelease)
 }
 
 // holdStoppedOnForge holds the task with who stopped the change and how. A task that cannot be held keeps its state.
@@ -337,11 +354,15 @@ func holdStoppedOnForge(q *Request, t db.Task, c forgeChange, stops []forgeStopE
 	return err
 }
 
-// personLetsTaskGo: a person released, resumed or retried the task, took it back from outside Fleet, or told Fleet to reopen
-// its change, continue on its branch, mark it ready or merge it. That ends every earlier stop, whatever held the task, and also when the forge names Fleet's
-// own account for what Fleet then does.
+// forgeStopRelease says who ends a stop, and where.
+const forgeStopRelease = "Only a signed-in person ends this stop: Release on the task page in Fleet. An agent or a machine login (site-agents, an outside agent) cannot"
+
+// personLetsTaskGo: a person released or resumed the task, took it back from outside Fleet, or told Fleet to reopen its
+// change, continue on its branch, mark it ready or merge it. That ends every earlier stop, whatever held the task, and also
+// when the forge names Fleet's own account for what Fleet then does. An agent or a machine login that does the same ends no
+// stop, and a retry ends none either: whoever retries a failed run was not shown the stop.
 func personLetsTaskGo(q *Request, task string, project *string, act string) error {
-	if task == "" || q.agent != "" || q.person == nil {
+	if task == "" || !answersInPerson(q) {
 		return nil
 	}
 	return audit(q, "task:"+task, forgeStopReleased, nil, act, auditExtra{ProjectID: project})
@@ -393,5 +414,5 @@ func checkHumanStop(q *Request, project string, ref contract.RepoRef, number int
 		return err
 	}
 	return &committedRefusal{reason: "Somebody else stopped this change on the forge. " + humanStopReason(c, stops) +
-		". Fleet does not undo that and holds the task. Report the state of your work and end the turn; the work continues when a person releases the task (task_release)"}
+		". Fleet does not undo that and holds the task. Report the state of your work and end the turn; the work continues after that release"}
 }
