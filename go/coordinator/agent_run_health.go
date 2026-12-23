@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"path"
 	"regexp"
 	"slices"
@@ -9,6 +10,8 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const nothingDelivered = "nothing_delivered"
@@ -363,6 +366,25 @@ func (h runHealth) emptyExit() bool {
 		observedWorkChange(h.Start, h.Last) == ""
 }
 
+// runWrittenResult: the run gave a result as text. The worker report (written by workerDone) counts when it says
+// succeeded with a summary; a run with no worker report counts by the final reply of its completed turn
+// (ReviewFinalReply). A failed report never counts.
+func runWrittenResult(q *Request, e rawObject, id string) (bool, error) {
+	var r struct {
+		Outcome string `json:"outcome"`
+		Summary string `json:"summary"`
+	}
+	if raw := e["report"]; len(raw) > 0 && string(raw) != "null" {
+		lenientDecode(raw, &r)
+		return r.Outcome == "succeeded" && strings.TrimSpace(r.Summary) != "", nil
+	}
+	final, err := q.db().ReviewFinalReply(q.ctx(), db.ReviewFinalReplyParams{ExecutionID: &id, Completed: true})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return strings.TrimSpace(final) != "", err
+}
+
 func runResultArtifact(name string) bool {
 	// Verification artifacts attest to a change. A standalone review or UI
 	// regression report is not the work it claims to verify.
@@ -394,6 +416,12 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 		return err
 	}
 	req, _ := taskAcceptancePolicy(t)
+	// A report-only task asks for no change: a written result with a success report is its delivery.
+	if reportOnlyTask(t) {
+		if written, err := runWrittenResult(q, e, id); err != nil || written {
+			return err
+		}
+	}
 	if !req.ResultOnly && h.Work.State == "observed" && !h.emptyExit() {
 		return nil
 	}
