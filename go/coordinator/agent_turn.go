@@ -259,10 +259,6 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 			return none, err
 		}
 	}
-	runBudget, err := taskRunBudgetCheck(q, s, turnTaskID, automaticTurn(prov))
-	if err != nil {
-		return none, err
-	}
 	if s.DirectedBy == "" {
 		d := ""
 		for _, id := range []string{s.CreatedByExecutionID, s.ParentExecutionID} {
@@ -326,8 +322,9 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 	id := newID()
 	freshContext := q.reviewReplanTask == s.TaskID && q.reviewReplanTask != "" &&
 		strings.HasPrefix(requestID, "review-replan:continue:")
-	if s.BotID != "" && prov != nil && !prov.Reply && strings.EqualFold(prov.SentBy, "fleet") {
-		// What Fleet sends to a duty bot's list conversation starts without the earlier turns: the message is the dossier.
+	if s.BotID != "" && prov != nil && !prov.Reply && (prov.Automatic == nil || *prov.Automatic) && strings.EqualFold(prov.SentBy, "fleet") {
+		// What Fleet sends by itself to a duty bot's list conversation starts without the earlier turns: the message is the
+		// dossier. The answer to a person, and the result of a run that a person asked for, keep the history.
 		list, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: &s.BotID, Subject: ptr(problemsSubject)})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return none, err
@@ -340,9 +337,6 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
 		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshContext: freshContext,
 		YieldsToOwnerInput: yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID), AutomaticStart: automaticStart}
-	if runBudget != nil && runBudget.count+1 >= runBudget.budget {
-		e.ReviewLastSlot = true
-	}
 	e.SiteTargetID, e.SiteTargetFromTask = runSiteTarget(q, *s)
 	if s.ReviewPending && s.ProjectID != "" && s.Access == "read" && s.Branch != nil && !*s.Branch {
 		e.Dispatch.Reviewer = s.ReviewChoice
@@ -374,12 +368,6 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 			e.Dispatch.rest = recordRest{}
 		}
 		e.Dispatch.rest[taskWriterRepositoryField] = pin
-	}
-	if runBudget != nil && runBudget.progress != nil {
-		if e.Dispatch == nil {
-			return none, fail(409, "Delivery progress needs a dispatch input")
-		}
-		e.Dispatch.Input = taskProgressInput(e.Dispatch.Input, runBudget.progress)
 	}
 	if pid := s.ProjectID; pid != "" {
 		snap, err := projectSnapshotOf(q, pid) // effective roles frozen with the run (role_defaults.go)
@@ -467,9 +455,6 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		m.Automatic = prov.Automatic
 	}
 	if err := messagePut(q, &m); err != nil {
-		return none, err
-	}
-	if err := recordTaskRunBudgetReached(q, runBudget, e.ID); err != nil {
 		return none, err
 	}
 	return e, nil
@@ -1206,14 +1191,6 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if busy {
 			continue
 		}
-		consumed, err := settleConsumedWriterWake(q, &m)
-		if err != nil {
-			return err
-		}
-		if consumed {
-			queued[i] = m
-			continue
-		}
 		covered, err := installedReviewWake(q, m)
 		if err != nil {
 			return err
@@ -1258,15 +1235,6 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		var before *time.Time
 		var questionID *string
 		if id, reply := strings.CutPrefix(m.RequestID, "reply:"); reply && m.SentBy == "Fleet" {
-			if m.Source == "wake" && m.TaskID != "" {
-				question, err := q.db().TaskQuestion(q.ctx(), id)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-				if deref(question.TaskID) == m.TaskID && budgetReviewAnswer(question) {
-					continue // the answer wake owns delivery to a reviewer, even behind an older message
-				}
-			}
 			questionID = &id
 		} else if !generated {
 			before = m.queuedAt
@@ -1354,7 +1322,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}
 				if covered, err := installedReviewWake(q, x); err != nil {
 					return err
-				} else if covered { // a folded wake would start a run the budget refused
+				} else if covered { // a folded wake would start a run with nothing to do
 					x.State, queued[j].State, x.Error = "cancelled", "cancelled", installedReviewWakeNote
 					if err := queuedMessagePut(q, &x); err != nil {
 						return err
@@ -1433,7 +1401,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			for _, j := range turn {
 				reply = reply || queued[j].SentBy == "Fleet" && strings.HasPrefix(queued[j].RequestID, "reply:")
 			}
-			automatic := m.automatic()
+			automatic := !slices.ContainsFunc(turn, func(j int) bool { return (j == i || s.BotID != "") && !queued[j].automatic() })
 			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, host, &agentProvenance{Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic})
 			endPromoteSpan(call, err, m)
 			return e, err
@@ -1727,8 +1695,8 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 		return err
 	}
 	defer restore()
-	if !reviewDelivery {
-		// A Problem that waited for this run brings its result with the next batch.
+	if !reviewDelivery && !q.personDecision {
+		// A Problem whose work names this run brings its result with the next batch. A person's result goes to his conversation.
 		if n, err := q.db().ProblemsRunEnded(q.ctx(), e.ID); err != nil {
 			return err
 		} else if n > 0 {

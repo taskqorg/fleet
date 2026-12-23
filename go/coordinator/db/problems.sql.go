@@ -87,19 +87,26 @@ func (q *Queries) BotFailedSessions(ctx context.Context) ([]BotFailedSessionsRow
 }
 
 const botRunRates = `-- name: BotRunRates :many
-WITH since AS (
- SELECT id, CASE WHEN paused OR unpaused_at > now() - interval '7 days' THEN coalesce(paused_at, now()) ELSE now() END AS usual_end FROM bot WHERE tombstoned_at IS NULL
-), runs AS (
- SELECT e.bot_id, since.usual_end, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
- FROM since JOIN execution e ON e.bot_id = since.id WHERE e.kind = 'agent_run'
-  AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > since.usual_end - interval '7 days'
-), hours AS (SELECT bot_id, date_trunc('hour', at) AS h, count(*) AS n FROM runs WHERE at <= least(usual_end, now() - make_interval(mins => $1::int)) GROUP BY 1, 2)
-SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at,
- (SELECT count(*) FROM runs r WHERE r.bot_id = b.id AND r.at > now() - make_interval(mins => $1::int))::int AS recent,
- coalesce((SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY n) FROM hours WHERE hours.bot_id = b.id), 0)::float8 AS median
-FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+WITH runs AS (
+ SELECT e.bot_id, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
+ FROM bot JOIN execution e ON e.bot_id = bot.id WHERE bot.tombstoned_at IS NULL AND e.kind = 'agent_run'
+), rates AS MATERIALIZED (
+ SELECT bot_id, count(*) AS recent FROM runs WHERE at > now() - make_interval(mins => $2::int) GROUP BY 1
+)
+SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(r.recent, 0)::int AS recent,
+ coalesce(CASE WHEN r.recent >= $1::int THEN (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY h.n) FROM (
+  SELECT count(*) AS n FROM runs u WHERE u.bot_id = b.id AND u.at <= now() - make_interval(mins => $2::int)
+   AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'bot:' || b.id AND a.field = 'paused' AND a.payload->>'reason' = 'burst'
+    AND a.at >= u.at AND a.at < u.at + make_interval(mins => $2::int))
+  GROUP BY date_trunc('hour', u.at) ORDER BY date_trunc('hour', u.at) DESC LIMIT 168) h) END, 0)::float8 AS median
+FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision LEFT JOIN rates r ON r.bot_id = b.id
 WHERE b.tombstoned_at IS NULL ORDER BY b.id
 `
+
+type BotRunRatesParams struct {
+	Floor         int32
+	WindowMinutes int32
+}
 
 type BotRunRatesRow struct {
 	ID       string
@@ -111,11 +118,11 @@ type BotRunRatesRow struct {
 	Median   float64
 }
 
-// Each live bot's runs in the last window against its usual: the median of its runs per hour over 7 days (hours with
-// runs, before the window), for the run-rate breaker (problems.go botBreaker). A pause of the last 7 days does not lower
-// the usual rate: the 7 days then end with it.
-func (q *Queries) BotRunRates(ctx context.Context, windowMinutes int32) ([]BotRunRatesRow, error) {
-	rows, err := q.db.Query(ctx, botRunRates, windowMinutes)
+// Each live bot's runs in the last window against its usual, for the run-rate breaker (problems.go botBreaker): the median
+// of its runs per hour over its last 168 hours with runs, however long ago a pause puts them. Without this window and the
+// windows that ended in an earlier trip, so a burst never becomes the usual rate. Read only when the window can trip.
+func (q *Queries) BotRunRates(ctx context.Context, arg BotRunRatesParams) ([]BotRunRatesRow, error) {
+	rows, err := q.db.Query(ctx, botRunRates, arg.Floor, arg.WindowMinutes)
 	if err != nil {
 		return nil, err
 	}
@@ -596,6 +603,16 @@ func (q *Queries) ProblemDutyHealth(ctx context.Context) ([]ProblemDutyHealthRow
 		return nil, err
 	}
 	return items, nil
+}
+
+const problemForgetWork = `-- name: ProblemForgetWork :exec
+UPDATE problem SET work = '', snoozed_until = NULL WHERE cause = $1 AND (work <> '' OR snoozed_until IS NOT NULL)
+`
+
+// The next raise of the cause is new to the one who looks, whatever work or snooze an earlier occurrence had (ProblemReopen).
+func (q *Queries) ProblemForgetWork(ctx context.Context, cause string) error {
+	_, err := q.db.Exec(ctx, problemForgetWork, cause)
+	return err
 }
 
 const problemGet = `-- name: ProblemGet :one
@@ -2368,7 +2385,7 @@ WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id I
   AND (p.owner_bot_id IS NULL OR p.severity = 'critical' AND (p.held_at IS NOT NULL OR NOT EXISTS (
     SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL)))
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
-  AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
+  AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster', 'task-run-budget')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%')
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
@@ -2482,7 +2499,7 @@ func (q *Queries) ProblemsQuietWatch(ctx context.Context, arg ProblemsQuietWatch
 
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL AND held_at IS NULL
- AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'task-run-budget')
 
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
   OR project_id = ANY($4::text[]))
@@ -2496,7 +2513,7 @@ type ProblemsSetOwnerParams struct {
 }
 
 // Problems without an owner get one (a duty saved after they opened).
-// Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4).
+// Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4). A task past its run mark is the coordinator's.
 func (q *Queries) ProblemsSetOwner(ctx context.Context, arg ProblemsSetOwnerParams) error {
 	_, err := q.db.Exec(ctx, problemsSetOwner,
 		arg.Bot,

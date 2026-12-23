@@ -512,7 +512,16 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		}
 		workspaceSessionChanged = workspaceSession != "" && workspaceSession != liveSession.ID
 	}
-	if !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !accountChanged {
+	// The native session of a batch knows nothing of the turns before it: this turn gets them with the history.
+	afterBatch := false
+	if reporter := nativeReporter(liveSession); reporter != "" {
+		batch, err := executionMaybeAs[dispatchExecution](q, reporter)
+		if err != nil {
+			return err
+		}
+		afterBatch = batch != nil && batch.FreshContext
+	}
+	if !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !accountChanged && !afterBatch {
 		return nil
 	}
 	// Bounded, as the other handoffs dispatch makes on its own: this runs under DISPATCH, and reading every reply of
@@ -542,10 +551,12 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		source = "conversation workspace change"
 	case workspaceChanged:
 		source = "workspace change"
+	case afterBatch:
+		source = "conversation before the last batch"
 	}
 	// An account change alone keeps the account's own native thread of this conversation, as a session transition
 	// does (sessionTransition): resume it with the turns since its last run.
-	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !d.NativeStale {
+	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !afterBatch && !d.NativeStale {
 		native, since, err := botAccountThread(q, e, liveSession, effectiveAccount, host, effectiveBotWorkingDir(deref(d.WorkingDirectory), snap.Settings, host), d, turns)
 		if err != nil {
 			return err
@@ -787,15 +798,15 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		if at.IsZero() {
 			at = time.Now()
 		}
-		asked, open, due, err := questionWakeBatch(q, b.Id, at)
+		asked, open, err := questionWakeBatch(q, b.Id, at)
 		if err != nil {
 			return nil, s.ID, false, err
 		}
 		lines, ids, err := problemWakeBatch(q, b.Id, at, utf8.RuneCountInString(strings.Join(asked, "")))
-		if err != nil || len(ids) == 0 && !due {
+		if err != nil || len(ids)+len(open) == 0 {
 			return nil, s.ID, false, err
 		}
-		text = fmt.Sprintf("Fleet: %d items for you in project %s.\n\n%s", len(ids)+len(open), b.ProjectId, strings.Join(append(asked, lines...), "\n\n"))
+		text = fmt.Sprintf("Fleet: %d items for you in project %s. "+quotedNote+"\n\n%s", len(ids)+len(open), b.ProjectId, strings.Join(append(asked, lines...), "\n\n"))
 		problems, questions = ids, open
 	}
 	if t := req.Trigger; t != nil {

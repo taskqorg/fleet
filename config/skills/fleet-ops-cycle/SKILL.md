@@ -5,7 +5,7 @@ description: The Fleet operations duty pass (HAL0). Use it on every wake with Pr
 
 # Fleet operations pass
 
-The wake brings the Problems with a dossier for each, the questions to you and the results of runs you started, the most serious first. Items that did not fit come in the next conversation. Work the whole batch here. Open a Problem's own conversation (`problem_talk`) only for a long investigation; the Problem then waits for that run.
+The wake brings the questions to you and the Problems, the most serious first, each with a dossier and the report of the run it waited for. Items that did not fit come in the next conversation. Work the whole batch here. Open a Problem's own conversation (`problem_talk`) only for a long investigation.
 
 Each batch starts without memory of the last one. Put what the next one must know into the Problem's `note` and `work`.
 
@@ -25,7 +25,7 @@ Every item leaves the pass with one of these outcomes. A note alone is none.
 | Outcome | How it is recorded |
 |---|---|
 | Done | `problem_update` with `close` and a `note` that says what was done: `fixed` after you saw the affected surface work, or `duplicate` with the other Problem; an applied `problem_recover`; an answered or withdrawn question |
-| Waiting | an open task in `work`; `watching`; or `snoozed` with a time while an open question or task lasts |
+| Waiting | an open task or the id of a run that you started in `work`; `watching`; or `snoozed` with a time while an open question, task or run lasts |
 | Handed up | `problem_escalate`, as below |
 | Nothing to do | `problem_update` with `close: nothing-to-do` and the reason in `note` |
 

@@ -1483,9 +1483,11 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 			return nil, t.ChangeCursor, t.LimitsSignaled, err
 		}
 		if !pending && listsQuestions(target.bot, t) {
-			if _, _, pending, err = questionWakeBatch(q, target.bot.Id, now); err != nil {
+			_, open, err := questionWakeBatch(q, target.bot.Id, now)
+			if err != nil {
 				return nil, t.ChangeCursor, t.LimitsSignaled, err
 			}
+			pending = len(open) > 0
 		}
 		if pending {
 			// Reserve the subject here. Admission reads the current batch while holding its locks.

@@ -665,7 +665,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             </Show>
             <Show when={display()} fallback={<StateBadge family="task" state={lifecycle()} unconfirmed={unconfirmed()} reason={t()!.waitReason ?? undefined}
               label={runBudgetText(t()!.runBudgetRuns)} />}>
-              {state => <StateBadge family="life" state={t()!.runBudgetRuns != null ? 'waiting' : state().indicator} label={runBudgetText(t()!.runBudgetRuns) ?? state().label} unconfirmed={unconfirmed()} reason={outcomeReason()} />}
+              {state => <StateBadge family="life" state={state().indicator} label={runBudgetText(t()!.runBudgetRuns) ?? state().label} unconfirmed={unconfirmed()} reason={outcomeReason()} />}
             </Show>
             <Show when={t()!.pauseReason === 'held' && t()!.heldByName}>{who => <span class="muted">by {who()}</span>}</Show>
             <Show when={t()!.createdBy && !(t()!.pauseReason === 'held' && t()!.heldByName && t()!.heldBy === t()!.createdBy)}>

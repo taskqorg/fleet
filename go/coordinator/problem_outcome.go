@@ -18,10 +18,10 @@ const (
 	wakeInterrupted  = "interrupted"      // the run failed for a reason outside the Problem
 	wakeInterrupted2 = "interrupted-wait" // again, or somebody stopped the run: the next try waits
 	wakeIdle         = "idle"             // nothing wakes, holds or delays it and it waits for nothing
-	wakeRunEnded     = "run-ended"        // a run that the bot started for it has ended
+	wakeRunEnded     = "run-ended"        // the run that its work names has ended
 )
 
-// settleRunProblems returns to the bot's pending list every Problem that an ended run left without an outcome. After
+// settleRunProblems returns to the bot's pending list every Problem and question that an ended run left without an outcome. After
 // the bot's second run that looked at it for nothing, whatever came between the two, the coordinator gets it. A run that
 // failed for a reason outside its Problems is counted for the bot instead (BotWakeEnded).
 func settleRunProblems(q *Request, e *agentExecution) error {
@@ -46,6 +46,11 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 			return err
 		}
 	}
+	if looked {
+		if err := q.db().RunQuestionsSettle(q.ctx(), db.RunQuestionsSettleParams{Bot: bot, ExecutionID: e.ID}); err != nil {
+			return err
+		}
+	}
 	rows, err := q.db().RunProblemsWithoutOutcome(q.ctx(), e.ID)
 	if err != nil {
 		return err
@@ -62,12 +67,6 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 		why = "The run " + e.State + ": " + firstString(deref(run.Problem), "no reason recorded")
 	}
 	for _, p := range rows {
-		if p.StartedRun != "" { // the run started another one for it, which is still at work
-			if err := q.db().ProblemWaitsForRun(q.ctx(), db.ProblemWaitsForRunParams{ID: p.ID, ExecutionID: p.StartedRun}); err != nil {
-				return err
-			}
-			continue
-		}
 		back, before := db.ProblemReturnParams{ID: p.ID, Reason: wakeReturned}, given[p.ID]
 		switch {
 		case looked && deref(p.EmptyRunBy) == bot:

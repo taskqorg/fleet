@@ -130,13 +130,7 @@ func reviewResultStep(q *Request, now time.Time, claim *kitClaim) error {
 			if review.Experiment != nil {
 				scope = "lab"
 			}
-			head, verdict, summary := reviewVerdictDetail(reviewReportText(final))
-			if head == "" && verdict != reviewPass {
-				head = s.ReviewHead
-			}
-			if err := q.db().ReviewResultSetVerdict(q.ctx(), db.ReviewResultSetVerdictParams{
-				ExecutionID: e.ID, ReviewHead: head, Verdict: verdict, VerdictSummary: summary,
-			}); err != nil {
+			if _, err := recordReviewVerdict(q, &s, e.ID, reviewReportText(final)); err != nil {
 				return err
 			}
 			id := work.ArtifactID
@@ -178,9 +172,21 @@ func reviewResultStep(q *Request, now time.Time, claim *kitClaim) error {
 		if err != nil {
 			return err
 		}
-		_, verdict = reviewVerdict(final)
+		if verdict, err = recordReviewVerdict(q, &s, e.ID, final); err != nil {
+			return err
+		}
 	}
 	return deliverReviewResult(q, &s, &e, work.Status, work.ArtifactID, verdict, missingReason)
+}
+
+func recordReviewVerdict(q *Request, s *agentSession, execution, report string) (string, error) {
+	head, verdict, summary := reviewVerdictDetail(report)
+	if head == "" && verdict != reviewPass {
+		head = s.ReviewHead
+	}
+	return verdict, q.db().ReviewResultSetVerdict(q.ctx(), db.ReviewResultSetVerdictParams{
+		ExecutionID: execution, ReviewHead: head, Verdict: verdict, VerdictSummary: summary, EarlierFindings: reviewEarlierFindings(report),
+	})
 }
 
 func confirmedReviewStopReason(e *agentExecution) string {
@@ -202,7 +208,17 @@ func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status 
 			return err
 		}
 		if !frozen {
-			if err := wakeRequester(q, s, e, status, reviewResultText(artifactID, verdict), artifactID != nil); err != nil {
+			var fails []db.TaskReviewFailsRow
+			if verdict == reviewFail {
+				task, err := reviewResultTask(q, s, e.ProjectID, optStr(firstString(e.TaskID, s.ReviewTaskID)))
+				if err != nil {
+					return err
+				}
+				if fails, err = q.db().TaskReviewFails(q.ctx(), deref(task)); err != nil {
+					return err
+				}
+			}
+			if err := wakeRequester(q, s, e, status, reviewResultText(artifactID, verdict, fails), artifactID != nil); err != nil {
 				return err
 			}
 		}
@@ -215,22 +231,34 @@ func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status 
 			return err
 		}
 	}
-	if artifactID != nil {
-		if err := refreshReviewConvergenceReportLinks(q, s, e, *artifactID); err != nil {
-			return err
-		}
-	}
 	return q.db().ReviewResultDelivered(q.ctx(), e.ID)
 }
 
+// reviewSeriesText: from the second failed review in a row the author gets every report of the series and answers one question first.
+func reviewSeriesText(fails []db.TaskReviewFailsRow) string {
+	if len(fails) < reviewSeriesLook {
+		return ""
+	}
+	var reports []string
+	for _, f := range fails {
+		if f.ArtifactID != "" {
+			reports = append(reports, f.ArtifactID)
+		}
+	}
+	return fmt.Sprintf(" This is failed review %d in a row. Read every report of the series: %s. Before you change code, decide whether the findings, "+
+		"earlier and new, are places of one mistake. If they are, name the broken rule and fix it where the rule is decided, not at each place. "+
+		"Say in the next review request which of the two it is and why. If the task text itself has to change, say so in your final reply: "+
+		"whoever looks at the task can ask for a replan.", len(fails), strings.Join(reports, ", "))
+}
+
 // reviewResultText: the result part of the requester's wake. Only a readable Fail adds the closing rule.
-func reviewResultText(artifactID *string, verdict string) string {
+func reviewResultText(artifactID *string, verdict string, fails []db.TaskReviewFailsRow) string {
 	if artifactID == nil {
 		return " Fleet has no final review reply to store."
 	}
 	text := fmt.Sprintf(" Review result stored as %s. Read it with artifact_get.", *artifactID)
 	if verdict == reviewFail {
-		text += " The verdict is Fail." + reviewClosingRule
+		text += " The verdict is Fail." + reviewClosingRule + reviewSeriesText(fails)
 	}
 	return text
 }
