@@ -4,7 +4,8 @@ import { onCleanup } from 'solid-js';
 import { cell } from './signal.ts';
 import { AccessChanged, access, accessGeneration, accessSignal, assertAccessGeneration, ensureAccessGeneration } from './access.ts';
 export { AccessChanged } from './access.ts';
-import { readOps, type Ops } from '../../contracts/generated/ops.ts';
+import type { Ops } from '../../contracts/generated/ops.ts';
+import { readOps } from '../../contracts/read-ops.ts';
 import { setDraftBackend } from '../../packages/ui/src/drafts.ts';
 import { fleetFetch, objectReply, reportFleetReply } from './errors.ts';
 
