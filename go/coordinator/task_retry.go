@@ -107,6 +107,7 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 		firstString(deref(t.Code), id), t.Title, reason)
 	req := contract.SessionStartRequest{ProjectId: t.ProjectID, TaskId: &id, Role: ptr("worker"), RequestId: &key, Text: &text}
 	person, body := q.person, q.body
+	defer borrowsPerson(q)()
 	q.person, q.body, q.avoidHost = director, jsonBytes(req), host
 	out, err := sessionStart(q, &req)
 	q.person, q.body, q.avoidHost = person, body, ""

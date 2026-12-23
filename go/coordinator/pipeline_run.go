@@ -298,6 +298,12 @@ func admitPrimaryPipeline(q *Request, taskID, rerunOf string) error {
 		return err
 	} else if taskStopped(t) {
 		return errOutsideTaskTurn
+	} else if !personRequests(q) && q.agentRunTask != taskID {
+		if hold, err := taskTakeoverHold(q, t); err != nil {
+			return err
+		} else if hold != nil {
+			return fail(409, hold.Reason)
+		}
 	}
 	if rerunOf != "" {
 		ids, err := q.db().TaskPipelineRerunIdleDecisions(q.ctx(), db.TaskPipelineRerunIdleDecisionsParams{TaskID: &taskID, ExecutionID: &rerunOf})
