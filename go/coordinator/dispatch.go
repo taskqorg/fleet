@@ -378,11 +378,11 @@ type candidate struct {
 	move             *placementMove
 	HoldsHome        bool `json:"holdsHome,omitempty"`
 	isHome           bool
-	probeWait        bool // a home whose capability is absent with no failed probe: the execution times this wait
-	loginRecheck     bool // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
-	loginNoVerdict   bool // refused after failed login checks that say nothing about the login: no work for the owner
-	loginPaused      bool // its subscription is paused: nobody needs this login now
-	unprobedModel    bool // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
+	probeWait        bool   // a home whose capability is absent with no failed probe: the execution times this wait
+	loginRecheck     bool   // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
+	loginNoVerdict   string // what to do after login checks that say nothing about the login: no work for the owner
+	loginPaused      bool   // its subscription is paused: nobody needs this login now
+	unprobedModel    bool   // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
 	mergeProbe       *forgeMergeProbe
 }
 
