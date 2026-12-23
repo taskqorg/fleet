@@ -29,6 +29,7 @@ type Store struct {
 	pool           *pgxpool.Pool
 	readPool       *pgxpool.Pool
 	backgroundPool *pgxpool.Pool
+	meter          *statementMeter
 	app            *App
 	globalQueue    transactionQueue
 	dispatchQueue  transactionQueue
@@ -565,13 +566,14 @@ func openStore(ctx context.Context, url string) (*Store, error) {
 	cfg.ConnConfig.RuntimeParams["statement_timeout"] = dbTimeoutMillis("FLEET_DB_STATEMENT_TIMEOUT_MS", 120000)
 	cfg.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = dbTimeoutMillis("FLEET_DB_IDLE_TX_TIMEOUT_MS", 30000)
 	acquireTimeout := dbTimeout("FLEET_DB_ACQUIRE_TIMEOUT_MS", 5000)
-	cfg.ConnConfig.Tracer = &dbPoolTracer{name: "write", timeout: acquireTimeout}
+	meter := newStatementMeter()
+	cfg.ConnConfig.Tracer = &dbPoolTracer{name: "write", timeout: acquireTimeout, meter: meter}
 	p, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	readCfg := cfg.Copy()
-	readCfg.ConnConfig.Tracer = &dbPoolTracer{name: "read", timeout: acquireTimeout}
+	readCfg.ConnConfig.Tracer = &dbPoolTracer{name: "read", timeout: acquireTimeout, meter: meter}
 	r, err := pgxpool.NewWithConfig(ctx, readCfg)
 	if err != nil {
 		p.Close()
@@ -579,7 +581,7 @@ func openStore(ctx context.Context, url string) (*Store, error) {
 	}
 	backgroundCfg := readCfg.Copy()
 	backgroundCfg.MaxConns = 4
-	backgroundCfg.ConnConfig.Tracer = &dbPoolTracer{name: "background-read", timeout: acquireTimeout}
+	backgroundCfg.ConnConfig.Tracer = &dbPoolTracer{name: "background-read", timeout: acquireTimeout, meter: meter}
 	background, err := pgxpool.NewWithConfig(ctx, backgroundCfg)
 	if err != nil {
 		r.Close()
@@ -589,7 +591,7 @@ func openStore(ctx context.Context, url string) (*Store, error) {
 	observerCfg := readCfg.ConnConfig.Copy()
 	observerCfg.Tracer = nil
 	observerCfg.RuntimeParams["statement_timeout"] = strconv.FormatInt(executionLockSampleTimeout.Milliseconds(), 10)
-	return &Store{pool: p, readPool: r, backgroundPool: background, lockObserver: executionLockObserver{config: observerCfg}}, nil
+	return &Store{pool: p, readPool: r, backgroundPool: background, meter: meter, lockObserver: executionLockObserver{config: observerCfg}}, nil
 }
 
 func (s *Store) Close() {

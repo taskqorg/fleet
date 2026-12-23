@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +19,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 // Requirement: one broken run or command is refused or retried alone. Risk: it fails the whole dispatch pass or every
@@ -133,6 +138,91 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatalf("start with its run token: %d, %d commands, stored name %q, value waits %t, err %v", code, len(got.Commands), stored, waits, err)
 		}
 	}
+	// The meter names what the dispatch ran, shows a statement while it runs, and dates a rise by its first minute.
+	func() {
+		var rows []*obs.Span
+		obs.SetSink(func(s *obs.Span) {
+			if strings.HasPrefix(s.Name, "db.") {
+				rows = append(rows, s)
+			}
+		})
+		defer obs.SetSink(nil)
+		meter, row := e.app.store.meter, func(name, operation string) *obs.Span {
+			for _, s := range rows {
+				if s.Name == name && s.Attrs["fleet.operation"] == operation {
+					return s
+				}
+			}
+			return nil
+		}
+		meter.writeOut()
+		if s := row("db.statement.CommandUpsert", "dispatch.place"); s == nil || *s.Items != 2 || s.DurationNs == 0 || s.Attrs["db.statement.errors"] != "1" || len(s.Attrs["db.statement.hash"]) != 12 {
+			t.Errorf("the start commands of the dispatch: %+v", s)
+		}
+		if err := e.app.store.Read(withDBPoolOperation(e.ctx, "invented"), nil, func(q *Request) error {
+			open, err := q.tx.Query(q.ctx(), "SELECT 1")
+			if err != nil {
+				return err
+			}
+			defer open.Close()
+			if now := meter.now(); len(now) == 0 || now[len(now)-1].operation != "invented" || now[len(now)-1].since.IsZero() {
+				t.Errorf("running statements: %+v", now)
+			}
+			rows = nil
+			meter.writeOut()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if s := row("db.statement.unnamed", "invented"); s == nil || s.DurationNs == 0 {
+			t.Errorf("a statement that still runs: %+v", s)
+		}
+
+		// Two quiet hours, then 40 s of each minute from the minute that release v2 started; the days before have no meter.
+		until := time.Now().UTC().Truncate(time.Minute)
+		rise, from := until.Add(-90*time.Minute), until.Add(-time.Hour)
+		store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			micro := func(name string) time.Time {
+				n, _ := strconv.ParseInt(r.URL.Query().Get("param_"+name), 10, 64)
+				return time.UnixMicro(n)
+			}
+			ns, metered := time.Duration(0), time.Duration(0)
+			for at := until.Add(-3 * time.Hour); at.Before(until); at = at.Add(time.Minute) {
+				use, version := time.Second, "v1"
+				if !at.Before(rise) {
+					use, version = 40*time.Second, "v2"
+				}
+				if at.Before(micro("from")) || !at.Before(micro("until")) {
+					continue
+				}
+				ns, metered = ns+use, metered+time.Minute
+				if strings.Contains(string(body), "GROUP BY start") {
+					fmt.Fprintln(w, string(jsonBytes(doc{"At": at.UnixMicro(), "Version": version, "Hash": version, "Ns": use, "Metered": time.Minute, "Runs": 1})))
+				}
+			}
+			if metered > 0 && !strings.Contains(string(body), "GROUP BY start") {
+				fmt.Fprintln(w, string(jsonBytes(doc{"Name": "db.meter", "Ns": metered})))
+				fmt.Fprintln(w, string(jsonBytes(doc{"Name": "db.statement.Invented", "Operation": "pass.invented", "Ns": ns, "Calls": 60, "Us": 5})))
+			}
+		}))
+		defer store.Close()
+		oldStore, oldWriter := spanStore, spanWriter
+		defer func() { spanStore, spanWriter = oldStore, oldWriter }()
+		spanStore, spanWriter = &obs.ClickHouse{URL: store.URL}, &obs.Writer{CH: &obs.ClickHouse{URL: store.URL}, Path: filepath.Join(t.TempDir(), "spans.sqlite"), Every: time.Millisecond}
+		ctx, stop := context.WithCancel(e.ctx)
+		defer func() { stop(); spanWriter.Wait(10 * time.Second) }()
+		spanWriter.Run(ctx)
+		for _, err := spanWriter.Waiting(); err != nil && ctx.Err() == nil; _, err = spanWriter.Waiting() {
+			time.Sleep(time.Millisecond)
+		}
+		got, err := risingStatements(ctx, from, until, 3)
+		if err != nil || len(got) != 1 || got[0].Operation != "pass.invented" || got[0].Total != 40*time.Minute || got[0].OverDays != nil ||
+			got[0].OverHour == nil || got[0].OverHour.Round(time.Second) != 19*time.Minute+30*time.Second ||
+			got[0].Since == nil || !got[0].Since.Equal(rise) || got[0].Release != "v2" || got[0].TextSince == nil || !got[0].TextSince.Equal(rise) {
+			t.Errorf("rising statements: %s, %v", jsonBytes(got), err)
+		}
+	}()
 	if code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{HostId: "healthy-host", ExecutionId: healthy, CommandId: start,
 		Status: contract.ReceiptStatusAccepted}, bearer); code != 200 {
 		t.Fatalf("receipt: %d %v", code, reply)

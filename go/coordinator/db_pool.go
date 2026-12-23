@@ -37,6 +37,7 @@ var errDBPoolExhausted = errors.New("coordinator PostgreSQL pool exhausted")
 type dbPoolTracer struct {
 	name      string
 	timeout   time.Duration
+	meter     *statementMeter
 	lastAlert atomic.Pointer[time.Time]
 
 	mu      sync.Mutex
@@ -70,13 +71,13 @@ type dbCheckout struct {
 
 type dbRowLockSpanKey struct{}
 
-// dbQuerySQLKey carries the running statement from TraceQueryStart to TraceQueryEnd.
-type dbQuerySQLKey struct{}
+// dbStatementKey carries the running statement from TraceQueryStart to TraceQueryEnd.
+type dbStatementKey struct{}
 
 // Trace the row-lock queries at the pool boundary so all callers, including
 // terminal receipts and savepoints, retain their existing lock scopes.
-func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	ctx = context.WithValue(ctx, dbQuerySQLKey{}, data.SQL)
+func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = context.WithValue(ctx, dbStatementKey{}, t.meter.start(ctx, conn, t.name, statementTimeoutName(data.SQL), data.SQL))
 	if t.name != "write" {
 		return ctx
 	}
@@ -106,41 +107,44 @@ func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 	return context.WithValue(ctx, dbRowLockSpanKey{}, span)
 }
 
-func (t *dbPoolTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	sql, _ := ctx.Value(dbQuerySQLKey{}).(string)
-	reportStatementTimeout(ctx, t.name, statementTimeoutName(sql), data.Err)
+func (t *dbPoolTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if running, _ := ctx.Value(dbStatementKey{}).(*runningStatement); running != nil {
+		t.meter.end(conn, running, data.Err)
+		reportStatementTimeout(ctx, t.name, running.statement, data.Err)
+	}
 	span, _ := ctx.Value(dbRowLockSpanKey{}).(*obs.Span)
 	span.End(data.Err)
 }
 
 // A batch reports only its end to the tracer on every path (a cached-statement Exec error skips TraceBatchQuery), and
 // pgx cannot say which statement of the batch timed out, so the event names the batch's statements.
-// pgx can call TraceBatchEnd twice for one batch (an early error, then the caller's Close), so a batch reports once.
+// pgx can call TraceBatchEnd twice for one batch (an early error, then the caller's Close), so a batch counts and reports once.
 type dbBatchKey struct{}
 
 type dbBatch struct {
-	names    string
-	reported atomic.Bool
+	*runningStatement
+	ended atomic.Bool
 }
 
-func (*dbPoolTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	var names []string
+func (t *dbPoolTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	var names, sql []string
 	for _, q := range data.Batch.QueuedQueries {
 		if name := statementTimeoutName(q.SQL); !slices.Contains(names, name) {
-			names = append(names, name)
+			names, sql = append(names, name), append(sql, q.SQL)
 		}
 	}
-	return context.WithValue(ctx, dbBatchKey{}, &dbBatch{names: strings.Join(names, ",")})
+	return context.WithValue(ctx, dbBatchKey{}, &dbBatch{runningStatement: t.meter.start(ctx, conn, t.name, strings.Join(names, ","), sql...)})
 }
 
 func (*dbPoolTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (t *dbPoolTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+func (t *dbPoolTracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	b, _ := ctx.Value(dbBatchKey{}).(*dbBatch)
-	if b == nil || !isStatementTimeout(data.Err) || !b.reported.CompareAndSwap(false, true) {
+	if b == nil || !b.ended.CompareAndSwap(false, true) {
 		return
 	}
-	reportStatementTimeout(ctx, t.name, b.names, data.Err)
+	t.meter.end(conn, b.runningStatement, data.Err)
+	reportStatementTimeout(ctx, t.name, b.statement, data.Err)
 }
 
 // statementTimeoutName: the sqlc name of a statement ("-- name: X :many"), or "unnamed".
@@ -165,13 +169,7 @@ func reportStatementTimeout(ctx context.Context, pool, stmt string, err error) {
 	if !isStatementTimeout(err) {
 		return
 	}
-	op := writeOperation(ctx) // the work queue's or dispatch step's own label, else the pass span's name
-	if op == "unknown" {
-		op, _ = ctx.Value(dbPoolOperationKey{}).(string) // the route pattern or operation name
-		if op == "" {
-			op = "unknown"
-		}
-	}
+	op := statementOperation(ctx)
 	if op == "db_explain" {
 		return // its own 20 s limit (dbExplainTimeout) is intended, not a fault
 	}
@@ -244,6 +242,7 @@ func (t *dbPoolTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseDa
 	t.mu.Lock()
 	delete(t.holders, data.Conn)
 	t.mu.Unlock()
+	t.meter.release(data.Conn)
 }
 
 func (t *dbPoolTracer) recordHolders(span *obs.Span) {

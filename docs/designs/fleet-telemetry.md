@@ -117,7 +117,6 @@ One unit of timed work is one `span` row. Rates, error ratios and percentiles co
 | `tokens_in`, `tokens_out`, `tokens_cache_read`, `tokens_cache_write` | `Nullable(UInt64)` | model calls |
 | `units`, `unit_kind` | `Nullable(Float64)`, `LowCardinality(String)` | gateway cost units, credits |
 | `bytes`, `items`, `retries` | `Nullable(UInt64)` | |
-| `pg_calls`, `pg_ms` | `Nullable(UInt32)`, `Nullable(Float32)` | Postgres sums per span (stage 2) |
 | `load1`, `mem_free`, `disk_free`, `store_free` | `Nullable(Float64)` | `check` spans only |
 | `cpu_seconds`, `rss_bytes`, `peak_rss_bytes`, `open_files` | `Nullable(Float64)`, `Nullable(UInt64)`, `Nullable(UInt64)`, `Nullable(UInt32)` | `process.reading` spans (CPU since last beat, RSS, open files) and execution spans (CPU and peak memory of the harness process tree) |
 | `attrs` | `Map(LowCardinality(String), String)` | everything else |
@@ -147,6 +146,7 @@ Rules for the values:
 | Coordinator HTTP | one `server` span per request, wrapper outside both route tables (registered operations and the trial table) |
 | Coordinator operations | the same `server` span, `name` = operation name, `actor` set |
 | Coordinator passes | one `pass` span per run with `items` and outcome; dispatch, reconcile, totals, placement, update check, rules, backup |
+| Database statements | `check` spans once a minute, see [Statement meter](#statement-meter) |
 | Route decisions | `internal` span `dispatch.route` per execution placed: host and subscription chosen in attrs; rejected candidate count in `items` (reasons per candidate: stage 2, in `event` rows) |
 | Outbound calls | `client` span per ClickHouse, Garage, GitHub and provider call, via the `RoundTripper` wrapper |
 | Executor | each command, execution start and end, each artifact upload, each failed poll; polls that carry work are recorded each |
@@ -249,6 +249,27 @@ Item failures use the existing Problems path with a stable cause per pass. Furth
 | CI recovery admission | Measured by [admission stage spans](#5-query-surface); GLOBAL wait contributors are not yet attributed. |
 | Task lifecycle audit | Measured by [phase spans](#1-record-model) for the backlog and eight phases. The run-budget phase reports measured GLOBAL holds separately from the existing wait spans. |
 | Other scheduled scans | Some loops retain shared snapshots or checkpoint transactions. Bounded task audits outside stale-decision withdrawal still start each tick from the first page. The delivery audit records each pass's behavior. |
+
+### Statement meter
+
+Owner decision 2026-12-23. The pool tracer (`go/coordinator/db_pool.go`) times every statement of the coordinator's three PostgreSQL pools. [`db_meter.go`](../../go/coordinator/db_meter.go) adds the times up in memory under pool, operation and statement. It holds names, times and a hash, never parameters or values. New timings by hand are for waits, file reads and commits, not for SQL.
+
+Once a minute, and at a stop after the last request, it writes `check` spans of service `coordinator` that start with the covered period:
+
+| Span | Content |
+|---|---|
+| `db.statement.<name>` | `items`: calls that ended. `duration_ns`: total time. `fleet.pool` and `fleet.operation`: the pair that spent most of that time, `db.statement.operation_us` its share. `db.statement.longest_us`: the longest single call so far. `db.statement.errors`: failed calls. `db.statement.hash`: start of the SHA-256 of the SQL text, so a changed statement shows. The release is the `version` column. |
+| `db.meter` | `duration_ns`: the period covered. `items`: keys in memory. A minute without a statement thus differs from a minute without a meter. |
+
+*   **Names.** The sqlc name. A batch is one entry with the names of its statements, because pgx reports only its end. SQL without a name counts as `unnamed` per operation, without a hash; `BEGIN` and `COMMIT` are among it.
+*   **Running statements.** A statement that has not ended adds its time so far to each write-out, with no call. `statementMeter.now` lists the running ones with pool, operation and start time.
+*   **What the time includes.** Row lock waits, triggers and functions, and the reading of the rows by the caller. `AdvisoryXactLock` is a wait for a lock and is marked so.
+*   **Rows.** One per statement, not one per pool and operation. An estimate from the statements each operation runs in the test suite and the operations active in production gives up to 2,000 pairs a minute, against at most about 600 statement names, some 0.9 million rows a day.
+*   **Bound.** 5,000 keys a minute; calls of further keys count under `db.statement.rest`.
+*   **Cost.** Below 1 microsecond per statement. The meter only adds under a mutex, and a full span channel drops and counts, so it never delays or fails a statement.
+*   **Not seen.** Migrations, the lock observer and connection grants use other connections. A hard kill loses up to a minute.
+
+**What added time.** `risingStatements` names the statements that added the most time in a window: total time above the median of the same window on the seven days before, and above the hour before. Both are scaled by the metered time. Without earlier days it ranks by the hour, and without both by the total. It adds when the rise began, the release that ran then, and when the SQL text first ran. The beginning is searched in the window and the day before it. It is unknown when the rise is older than that or than the meter. An unreachable or late span store is an error, never an empty answer. It judges nothing and opens no Problem.
 
 ### Host health and pressure attribution
 
@@ -651,7 +672,7 @@ Wave 1 renames Go files, so this list names packages and areas, not file paths.
 ### Stage 2 (after a week of data)
 
 1.  `coordinator_request_minute` and the coordinator HTTP `latency` rule are implemented. The general `span_minute` rollup, `error-burn`, `cost`, latency for other services, `stuck` from p99 and the baseline column in `telemetry_summary` remain targets.
-2.  `telemetry_query`; `pg_calls`, `pg_ms` summed in the store transaction wrapper; per-candidate route reasons as `event` rows.
+2.  `telemetry_query`; per-candidate route reasons as `event` rows.
 3.  The duty bot reads a problem's exemplar links in its problem conversation.
 
 ### Stage 3

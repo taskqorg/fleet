@@ -1063,6 +1063,7 @@ func TestDesignTransactions(t *testing.T) {
 // database boundary, the work kit, the run-time SQL builder and the ClickHouse queries, which sqlc cannot generate.
 var designRulesOwned = map[string][]string{
 	"db_explain.go":    {"R-TX"},
+	"db_meter.go":      {"R-SQL"},
 	"store.go":         {"R-TX"},
 	"tx.go":            {"R-TX"},
 	"wake_outbox.go":   {"R-TX"},

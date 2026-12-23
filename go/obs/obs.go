@@ -245,7 +245,16 @@ func (s *Span) Fail(class string) {
 
 // End finishes the span once (by the goroutine that owns it): err (when the outcome is still ok) marks it an error, classed by Classify; the span goes to the sink.
 func (s *Span) End(err error) {
-	if s == nil || s.ended {
+	if s != nil {
+		s.finish(err, uint64(time.Since(s.begin)))
+	}
+}
+
+// EndReading finishes a span whose DurationNs its maker set: a sum over a period, not the time since its start.
+func (s *Span) EndReading() { s.finish(nil, s.DurationNs) }
+
+func (s *Span) finish(err error, ns uint64) {
+	if s.ended {
 		return
 	}
 	s.ended = true
@@ -257,7 +266,7 @@ func (s *Span) End(err error) {
 		}
 	}
 	s.Start = s.begin.UTC().Format(TimeFormat)
-	s.DurationNs = uint64(time.Since(s.begin))
+	s.DurationNs = ns
 	if f := sink.Load(); f != nil {
 		(*f)(s)
 	}
