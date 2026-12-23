@@ -260,6 +260,10 @@ WHERE target = 'trigger:' || @trigger_id::text AND field = 'revision' AND value 
   AND at >= @created_at::timestamptz
 ORDER BY seq DESC LIMIT 1;
 
+-- name: AuditTriggerSaver :one
+-- Who saved the trigger last; a deleted trigger can still have a turn in the queue.
+SELECT actor FROM audit_log WHERE target = 'trigger:' || @trigger_id::text AND field = 'revision' ORDER BY seq DESC LIMIT 1;
+
 -- name: AuditReviewBranchHeadPublished :one
 -- Scope receipt lookup to writer runs before reading audit. A previous execution of the writer can have published.
 WITH writer_runs AS MATERIALIZED (

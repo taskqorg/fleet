@@ -660,7 +660,7 @@ func removeUnusedConnections(q *Request, conns []string) ([]string, error) {
 				continue
 			}
 			xid := newID() // a host job: no session
-			if err := executionWrite(q, struct {
+			if err := executionStart(q, fleetFor(q, fleetHostJob), &struct {
 				ID          string `json:"id"`
 				ExecutionID string `json:"executionId"`
 				HostID      string `json:"hostId"`

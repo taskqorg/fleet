@@ -438,7 +438,7 @@ func startDesignCapture(q *Request, scope contract.DesignCaptureScope, r *contra
 		Actor: "program-worker", ProjectID: scope.Project, ParentExecutionID: scope.Execution,
 		Traceparent: traceparent,
 		DirectedBy:  q.person.Email, RequiredArtifacts: []string{"receipt.json", "capture.tar"}}
-	if err := executionWrite(q, record); err != nil {
+	if err := executionStart(q, goesOnWith(scope.Execution, fleetHostJob), &record); err != nil {
 		return out, err
 	}
 	out.State = "preparing"

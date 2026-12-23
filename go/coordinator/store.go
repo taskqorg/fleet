@@ -1066,7 +1066,7 @@ func executionTime(v any) any {
 
 // insertExecution inserts a typed execution row unless its id or request_id exists. v is the caller's record of it
 // (executionNew names the fields read).
-func insertExecution(q *Request, v any) (bool, error) {
+func insertExecution(q *Request, v any, from starter) (bool, error) {
 	x, err := asT[executionNew](v)
 	if err != nil {
 		return false, err
@@ -1083,7 +1083,7 @@ func insertExecution(q *Request, v any) (bool, error) {
 	}
 	row := executionRow(x)
 	row.Data = jsonBytes(data)
-	return executionInsert(q, row)
+	return executionInsert(q, row, from)
 }
 
 // writeConnectionCost upserts the connection_cost total and measured duration of one tool_run.

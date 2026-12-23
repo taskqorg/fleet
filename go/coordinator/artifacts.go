@@ -1441,7 +1441,7 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 	return contract.ArtifactStateReply{State: "verifying"}, nil
 }
 
-// jobExecution: the queued tool execution record, written through executionWrite (executions.go).
+// jobExecution: the queued tool execution record, written through executionStart (executions.go).
 type jobExecution struct {
 	ID          string `json:"id"`
 	ExecutionID string `json:"executionId"`
@@ -1459,7 +1459,7 @@ func queueCommand(ctx context.Context, a *App, hostID, kind, artifactID string, 
 	return txCtx(ctx, a, func(tx pgx.Tx) error {
 		q := backgroundRequest(ctx, a, tx) // carries app: put wakes the host's held poll once the command commits
 		id := newID()
-		if err := executionWrite(q, jobExecution{ID: id, ExecutionID: id, HostID: hostID, State: "preparing", CreatedAt: nowMs(), Actor: "program-worker",
+		if err := executionStart(q, fleetFor(q, fleetHostJob), &jobExecution{ID: id, ExecutionID: id, HostID: hostID, State: "preparing", CreatedAt: nowMs(), Actor: "program-worker",
 			ArtifactID: artifactID}); err != nil {
 			return err
 		}

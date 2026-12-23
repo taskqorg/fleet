@@ -153,7 +153,7 @@ func admitRegisteredLiveCheck(q *Request, t db.Task, s *agentSession, key, input
 		return out, fail(409, "The verification request already has an unreconciled message receipt")
 	}
 	defer sendsPersonDecision(q)()
-	continued, err := submitTaskContinuation(q, s, requestID, input)
+	continued, err := submitTaskContinuation(q, s, requestID, input, fleetFor(q, fleetDelivery))
 	if err != nil {
 		return out, err
 	}

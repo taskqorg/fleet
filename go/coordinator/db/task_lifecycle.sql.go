@@ -1234,8 +1234,8 @@ func (q *Queries) TaskFailedDeliveryWoken(ctx context.Context, arg TaskFailedDel
 }
 
 const taskFailedDraftReview = `-- name: TaskFailedDraftReview :one
-SELECT r.artifact_id::text AS artifact_id, coalesce(r.verdict_summary, '')::text AS summary FROM (
- SELECT w.artifact_id, w.verdict, w.verdict_summary
+SELECT r.artifact_id::text AS artifact_id, coalesce(r.verdict_summary, '')::text AS summary, r.execution_id FROM (
+ SELECT w.execution_id, w.artifact_id, w.verdict, w.verdict_summary
  FROM review_result_work w
  JOIN execution e ON e.id = w.execution_id
  LEFT JOIN session s ON s.id = e.session_id
@@ -1252,17 +1252,18 @@ type TaskFailedDraftReviewParams struct {
 }
 
 type TaskFailedDraftReviewRow struct {
-	ArtifactID string
-	Summary    string
+	ArtifactID  string
+	Summary     string
+	ExecutionID string
 }
 
 // The task's newest delivered independent review at this head, when its verdict is Fail and its report is stored:
-// the report artifact and summary. A later Pass on the head clears it. A review belongs to the task by its own
+// the report artifact, its summary and the run that wrote them. A later Pass on the head clears it. A review belongs to the task by its own
 // execution, its review binding or its session.
 func (q *Queries) TaskFailedDraftReview(ctx context.Context, arg TaskFailedDraftReviewParams) (TaskFailedDraftReviewRow, error) {
 	row := q.db.QueryRow(ctx, taskFailedDraftReview, arg.TaskID, arg.Head)
 	var i TaskFailedDraftReviewRow
-	err := row.Scan(&i.ArtifactID, &i.Summary)
+	err := row.Scan(&i.ArtifactID, &i.Summary, &i.ExecutionID)
 	return i, err
 }
 
@@ -2056,27 +2057,57 @@ SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_
   WHERE q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
    AND q.state='open' AND q.tombstoned_at IS NULL AND $1::text<>''
    AND q.addressed_to=$1::text AND (q.data->>'blockerBot') IS NULL
- ) AS waits_for_viewer
+ ) AS waits_for_viewer,
+ (x.id IS NOT NULL)::boolean AS start_waits, coalesce(nullif(x.wait_reason,''),x.data->>'waitReason','')::text AS start_wait_kind,
+ coalesce(x.data->>'waitDetail','')::text AS start_wait_detail, (x.data->'dispatchQuotaWait')::jsonb AS start_quota_wait,
+ coalesce(CASE WHEN x.data #>> '{dispatchPlacementWait,detail}' = x.data->>'waitDetail'
+   THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS start_placement_code
 FROM task t LEFT JOIN task_delivery_result p
  ON p.task_id=t.id AND p.project_id IS NOT DISTINCT FROM t.project_id
-WHERE t.id=ANY($2::text[]) AND t.tombstoned_at IS NULL AND t.created_at>$3::timestamptz
+LEFT JOIN LATERAL (
+ SELECT r.id, r.state, r.host_id, r.wait_reason, r.data, coalesce(
+   CASE WHEN r.data->>'createdAt' ~ '^[1-9][0-9]{0,14}$' THEN to_timestamp((r.data->>'createdAt')::float8 / 1000) END,
+   r.started_at, r.updated_at) AS since
+ FROM (
+  SELECT own.id, own.kind, own.state, own.observation, own.last_seen_at, own.project_id, own.task_id, own.experiment_id, own.variant, own.parent_execution_id, own.session_id, own.account_id, own.host_id, own.environment_id, own.harness, own.harness_version, own.model, own.config_ref, own.problem, own.started_at, own.ended_at, own.updated_at, own.delegation, own.data, own.seq, own.request_id, own.directed_by, own.wait_reason, own.definitions, own.profile_id, own.profile_revision, own.pipeline_id, own.pipeline_revision, own.step_id, own.tombstoned_at, own.system_actor, own.bot_id, own.app_id, own.review_task_id, own.spend_bot_id, own.works_for_bot_id FROM execution own WHERE own.task_id=t.id
+  UNION ALL
+  SELECT review.id, review.kind, review.state, review.observation, review.last_seen_at, review.project_id, review.task_id, review.experiment_id, review.variant, review.parent_execution_id, review.session_id, review.account_id, review.host_id, review.environment_id, review.harness, review.harness_version, review.model, review.config_ref, review.problem, review.started_at, review.ended_at, review.updated_at, review.delegation, review.data, review.seq, review.request_id, review.directed_by, review.wait_reason, review.definitions, review.profile_id, review.profile_revision, review.pipeline_id, review.pipeline_revision, review.step_id, review.tombstoned_at, review.system_actor, review.bot_id, review.app_id, review.review_task_id, review.spend_bot_id, review.works_for_bot_id FROM execution review WHERE review.review_task_id=t.id AND review.task_id IS DISTINCT FROM t.id
+ ) r
+ WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND NOT task_scheduled(t.state, t.not_before, now())
+  AND r.kind<>'tool_run' AND r.tombstoned_at IS NULL AND r.state IN ('preparing','running','waiting')
+ ORDER BY (r.state='preparing' AND r.host_id IS NULL), r.seq DESC LIMIT 1
+) x ON x.state='preparing' AND x.host_id IS NULL AND x.since < now() - make_interval(secs => $2::float8)
+WHERE t.id=ANY($3::text[]) AND t.tombstoned_at IS NULL AND t.created_at>$4::timestamptz
 `
 
 type TaskOutcomeInputsParams struct {
-	Viewer  string
-	TaskIds []string
-	Since   pgtype.Timestamptz
+	Viewer           string
+	DispatchWaitSecs float64
+	TaskIds          []string
+	Since            pgtype.Timestamptz
 }
 
 type TaskOutcomeInputsRow struct {
-	Task            Task
-	Proof           []byte
-	VerificationKey string
-	WaitsForViewer  bool
+	Task               Task
+	Proof              []byte
+	VerificationKey    string
+	WaitsForViewer     bool
+	StartWaits         bool
+	StartWaitKind      string
+	StartWaitDetail    string
+	StartQuotaWait     []byte
+	StartPlacementCode string
 }
 
+// The run that no host has taken for the dispatch wait limit, when no other run of the task or its review is open: a run
+// with a host sorts first and does not match. The age is the one of WorkStallsView.
 func (q *Queries) TaskOutcomeInputs(ctx context.Context, arg TaskOutcomeInputsParams) ([]TaskOutcomeInputsRow, error) {
-	rows, err := q.db.Query(ctx, taskOutcomeInputs, arg.Viewer, arg.TaskIds, arg.Since)
+	rows, err := q.db.Query(ctx, taskOutcomeInputs,
+		arg.Viewer,
+		arg.DispatchWaitSecs,
+		arg.TaskIds,
+		arg.Since,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -2125,6 +2156,11 @@ func (q *Queries) TaskOutcomeInputs(ctx context.Context, arg TaskOutcomeInputsPa
 			&i.Proof,
 			&i.VerificationKey,
 			&i.WaitsForViewer,
+			&i.StartWaits,
+			&i.StartWaitKind,
+			&i.StartWaitDetail,
+			&i.StartQuotaWait,
+			&i.StartPlacementCode,
 		); err != nil {
 			return nil, err
 		}

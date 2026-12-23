@@ -44,6 +44,8 @@ var gatewayUses = []gatewayUse{
 	{"gitlab", "", "CI job health (go/coordinator/host_health_gitlab.go)", []string{"delivery_mr", "host_pressure_pipeline_jobs", "host_pressure_job"}},
 	{"github", "", "Stops made by a person (go/coordinator/human_stop.go)", []string{forgeStopTool}},
 	{"gitlab", "", "Stops made by a person (go/coordinator/human_stop.go)", []string{forgeStopTool}},
+	{"github", "", "Completion beside a change last seen open (go/coordinator/task_delivery_gap.go)", []string{"pull_get"}},
+	{"gitlab", "", "Completion beside a change last seen open (go/coordinator/task_delivery_gap.go)", []string{"delivery_mr"}},
 	{"github", "", "Publishing retirement (go/coordinator/publishing_gc.go)", []string{"publishing_gc_request", "publishing_gc_commits"}},
 	{"gitlab", "", "Publishing retirement (go/coordinator/publishing_gc.go)", []string{"publishing_gc_request", "publishing_gc_commits"}},
 	{"github-pins", pinsWriteConn, "Pin publishing (go/coordinator/pins_publish.go, pins_watch.go)", []string{"status_create"}},

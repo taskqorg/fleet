@@ -50,28 +50,6 @@ func (q *Queries) BotWakesFailing(ctx context.Context, id string) (bool, error) 
 	return wakes_failing, err
 }
 
-const problemLostRun = `-- name: ProblemLostRun :one
-SELECT coalesce(problem_lost_run(p), '')::text AS run FROM problem p WHERE p.id = $1::text
-`
-
-func (q *Queries) ProblemLostRun(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRow(ctx, problemLostRun, id)
-	var run string
-	err := row.Scan(&run)
-	return run, err
-}
-
-const problemPausedTask = `-- name: ProblemPausedTask :one
-SELECT coalesce(problem_paused_task(p), '')::text AS code FROM problem p WHERE p.id = $1::text
-`
-
-func (q *Queries) ProblemPausedTask(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRow(ctx, problemPausedTask, id)
-	var code string
-	err := row.Scan(&code)
-	return code, err
-}
-
 const problemReturn = `-- name: ProblemReturn :exec
 UPDATE problem SET wake_reason = coalesce(wake_reason, $1::text), empty_run_by = coalesce($2::text, empty_run_by)
 WHERE id = $3::text AND state = 'open'
@@ -101,10 +79,8 @@ func (q *Queries) ProblemWaitsFor(ctx context.Context, id string) (string, error
 }
 
 const problemWorkRuns = `-- name: ProblemWorkRuns :many
-SELECT DISTINCT lower(m[1])::text AS id, (e.id IS NOT NULL)::bool AS known,
- CASE WHEN bot_started_run(p.owner_bot_id, e) AND NOT run_over(e) AND e.id <> $1::text THEN true ELSE false END::bool AS waits
-FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m LEFT JOIN execution e ON e.id = lower(m[1])
-WHERE p.id = $2::text
+SELECT DISTINCT lower(m[1])::text AS id, EXISTS (SELECT 1 FROM problem_runs(p) e WHERE e.id = lower(m[1]) AND NOT run_over(e) AND e.id <> $1::text)::bool AS waits
+FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m WHERE p.id = $2::text
 `
 
 type ProblemWorkRunsParams struct {
@@ -114,7 +90,6 @@ type ProblemWorkRunsParams struct {
 
 type ProblemWorkRunsRow struct {
 	ID    string
-	Known bool
 	Waits bool
 }
 
@@ -128,7 +103,7 @@ func (q *Queries) ProblemWorkRuns(ctx context.Context, arg ProblemWorkRunsParams
 	var items []ProblemWorkRunsRow
 	for rows.Next() {
 		var i ProblemWorkRunsRow
-		if err := rows.Scan(&i.ID, &i.Known, &i.Waits); err != nil {
+		if err := rows.Scan(&i.ID, &i.Waits); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -152,7 +127,7 @@ SELECT p.id, p.opened_at, p.seen_at, p.reopened, p.note, p.work, coalesce(proble
    GROUP BY h.actor ORDER BY max(h.at) DESC LIMIT 3) a), '')::text AS tried,
  coalesce((SELECT h.payload->>'reason' FROM audit_log h WHERE h.target = 'problem:P-' || p.seq AND h.field = 'returned' ORDER BY h.seq DESC LIMIT 1), '')::text AS last_return,
  coalesce((SELECT 'run ' || e.id || ' in conversation ' || e.session_id || ' ' || e.state || CASE WHEN e.observation = 'unconfirmed' THEN ' (lost)' ELSE '' END
-   || coalesce(': ' || (e.data->'report'->>'summary'), '') FROM regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m JOIN execution e ON e.id = lower(m[1]) ORDER BY e.seq DESC LIMIT 1), '')::text AS started_run
+   || coalesce(': ' || (e.data->'report'->>'summary'), '') FROM problem_runs(p) e ORDER BY e.seq DESC LIMIT 1), '')::text AS started_run
 FROM problem p WHERE p.id = ANY($1::text[]) ORDER BY p.seq
 `
 
@@ -397,6 +372,8 @@ SELECT p.id, p.seq, p.project_id, p.empty_run_by
 FROM problem p
 WHERE p.given_to = $1::text AND p.state = 'open' AND p.held_at IS NULL AND p.stall_stage IS NULL
  AND p.phase NOT IN ('snoozed', 'watching') AND problem_waits_for(p) IS NULL AND problem_paused_task(p) IS NULL
+ AND NOT EXISTS (SELECT 1 FROM problem_runs(p) e JOIN execution r ON r.id = $1::text
+  WHERE e.ended_at > coalesce(to_timestamp((r.data->>'createdAt')::float8 / 1000), r.started_at))
 ORDER BY p.seq FOR UPDATE OF p
 `
 
@@ -408,7 +385,8 @@ type RunProblemsWithoutOutcomeRow struct {
 }
 
 // The Problems of an ended run that nothing closed, holds or delays and that wait for nothing. A stalled task has its own
-// ladder. One that rests at a paused task is on the coordinator's list. A Problem that a newer run has is that run's.
+// ladder. One that rests at a paused task is on the coordinator's list. A run that work names and that ended after this one was
+// given its Problems was waited for: the next batch brings the result. A Problem that a newer run has is that run's.
 func (q *Queries) RunProblemsWithoutOutcome(ctx context.Context, executionID string) ([]RunProblemsWithoutOutcomeRow, error) {
 	rows, err := q.db.Query(ctx, runProblemsWithoutOutcome, executionID)
 	if err != nil {

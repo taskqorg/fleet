@@ -192,11 +192,11 @@ SELECT (value->>'state')::text AS state, COALESCE(value->>'headSha', '')::text A
  seq
 FROM audit_log
 WHERE project_id = sqlc.arg(project_id)::text
- AND target = 'publishing:' || sqlc.arg(repo)::text
+ AND publishing_target = lower('publishing:' || sqlc.arg(repo)::text) AND target = 'publishing:' || sqlc.arg(repo)::text
  AND value->>'provider' = sqlc.arg(provider)::text
  AND value->>'host' = sqlc.arg(forge_host)::text
  AND value->>'branch' = sqlc.arg(branch)::text
- AND value->>'number' = sqlc.arg(number)::bigint::text
+ AND publishing_number = sqlc.arg(number)::bigint::text
  AND field IN ('status', 'request_merge', 'mark_ready', 'record_code_review', 'publish_draft', 'republish_draft')
  AND COALESCE(value->>'outcome', 'completed') = 'completed'
  AND COALESCE(value->>'error', '') = ''

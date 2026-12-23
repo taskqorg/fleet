@@ -255,11 +255,11 @@ SELECT (value->>'state')::text AS state, COALESCE(value->>'headSha', '')::text A
  seq
 FROM audit_log
 WHERE project_id = $1::text
- AND target = 'publishing:' || $2::text
+ AND publishing_target = lower('publishing:' || $2::text) AND target = 'publishing:' || $2::text
  AND value->>'provider' = $3::text
  AND value->>'host' = $4::text
  AND value->>'branch' = $5::text
- AND value->>'number' = $6::bigint::text
+ AND publishing_number = $6::bigint::text
  AND field IN ('status', 'request_merge', 'mark_ready', 'record_code_review', 'publish_draft', 'republish_draft')
  AND COALESCE(value->>'outcome', 'completed') = 'completed'
  AND COALESCE(value->>'error', '') = ''

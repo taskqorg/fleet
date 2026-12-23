@@ -3435,6 +3435,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	if outcome, ok := outcomes[id]; ok {
 		d.Outcome = &outcome
+		if outcome.State == "waiting" {
+			d.WaitReason = outcome.Reason
+		}
 	}
 	if d.LiveCheckAttestations, err = taskLiveCheckAttestationFacts(q, t); err != nil {
 		return none, err
@@ -3696,6 +3699,9 @@ func taskListRows(q *Request, sql string, p []any, err error) ([]contract.TaskRo
 	for i := range out {
 		if outcome, ok := outcomes[out[i].Id]; ok {
 			out[i].Outcome = &outcome
+			if outcome.State == "waiting" {
+				out[i].WaitReason = outcome.Reason
+			}
 		}
 		if s, ok := stages[out[i].Id]; ok {
 			out[i].Stage = &s
@@ -3993,11 +3999,8 @@ func init() {
 					return none, err
 				}
 			}
-			if q.person != nil && q.person.MachineProjects != nil {
-				// Field values remain in the task. The audit ties the edit to its machine actor.
-				if err := audit(q, "task:"+id, "edited", nil, true, auditExtra{ProjectID: t.ProjectID}); err != nil {
-					return none, err
-				}
+			if err := taskEdited(q, t, "", set); err != nil {
+				return none, err
 			}
 			if err := wakeTask(q, id); err != nil {
 				return none, err

@@ -3,9 +3,9 @@
 
 -- name: ExecutionInsert :one
 -- A new execution in its first state; nothing when its id or request_id exists.
-INSERT INTO execution(id,kind,state,observation,project_id,task_id,review_task_id,spend_bot_id,bot_id,experiment_id,variant,parent_execution_id,session_id,account_id,host_id,
+INSERT INTO execution(id,kind,state,observation,project_id,task_id,review_task_id,spend_bot_id,works_for_bot_id,bot_id,experiment_id,variant,parent_execution_id,session_id,account_id,host_id,
  harness,model,config_ref,started_at,ended_at,data,directed_by,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,request_id,system_actor,definitions)
-VALUES(sqlc.arg(id),sqlc.arg(kind),sqlc.arg(state),coalesce(sqlc.narg(observation)::observation,'confirmed'),sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(review_task_id),sqlc.narg(spend_bot_id),sqlc.narg(bot_id),
+VALUES(sqlc.arg(id),sqlc.arg(kind),sqlc.arg(state),coalesce(sqlc.narg(observation)::observation,'confirmed'),sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(review_task_id),sqlc.narg(spend_bot_id),sqlc.narg(works_for_bot_id),sqlc.narg(bot_id),
  sqlc.narg(experiment_id),sqlc.narg(variant),sqlc.narg(parent_execution_id),sqlc.narg(session_id),sqlc.narg(account_id),sqlc.narg(host_id),
  sqlc.narg(harness),sqlc.narg(model),sqlc.narg(config_ref),sqlc.narg(started_at),sqlc.narg(ended_at),coalesce(sqlc.narg(data)::jsonb,'{}'),
  sqlc.narg(directed_by),sqlc.narg(profile_id),sqlc.narg(profile_revision),sqlc.narg(pipeline_id),sqlc.narg(pipeline_revision),sqlc.narg(step_id),
@@ -139,9 +139,53 @@ SELECT pipeline_id, pipeline_revision, step_id FROM execution WHERE id=$1;
 SELECT coalesce(bot_id, '')::text FROM execution WHERE id=$1;
 
 -- name: ExecutionBot :one
--- The bot a run works for ('' for none), and whether the run works on a task outside the bot's conversations.
-SELECT coalesce(e.bot_id, e.spend_bot_id, '')::text AS bot, (s.bot_id IS NULL AND s.task_id IS NOT NULL)::bool AS worker
+-- The bot a run works for ('' for none), and whether the run works on a task outside the bot's conversations. A run
+-- from before works_for_bot_id has its bot in bot_id or spend_bot_id only.
+SELECT coalesce(e.works_for_bot_id, e.bot_id, e.spend_bot_id, '')::text AS bot, (s.bot_id IS NULL AND s.task_id IS NOT NULL)::bool AS worker
 FROM execution e LEFT JOIN session s ON s.id = e.session_id WHERE e.id=$1;
+
+-- name: TaskTextBot :one
+-- The bot whose run wrote the task ('' for none), and so the text that Fleet puts at the head of every run on it: a run
+-- that created the task, in any project, or the task it retries, or the last one that changed its title, expected
+-- outcome or live check (audit field 'edited'). A person's later edit of the same field takes that run's place. An
+-- edit of a retried task counts until the retry copied its text.
+WITH RECURSIVE tasks(id, before) AS (
+ SELECT sqlc.arg(task_id)::text, NULL::bigint
+ UNION SELECT a.value#>>'{}', a.seq FROM tasks k JOIN audit_log a ON a.target='task:'||k.id AND a.field='retry_of'
+), edits AS (
+ SELECT DISTINCT ON (f.name) a.actor FROM tasks k
+  JOIN audit_log a ON a.target='task:'||k.id AND a.field='edited' AND (k.before IS NULL OR a.seq < k.before)
+  CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(a.value)='array' THEN a.value ELSE '[]'::jsonb END) f(name)
+ WHERE f.name IN ('title','expectedOutcome','liveCheck') ORDER BY f.name, a.seq DESC
+)
+SELECT coalesce((SELECT nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') FROM execution c
+ WHERE c.id IN (SELECT t.created_by_execution_id FROM tasks k JOIN task t ON t.id=k.id UNION SELECT substring(actor FROM '^execution:(.*)$') FROM edits)
+  AND nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') IS NOT NULL LIMIT 1),'')::text;
+
+-- name: ExecutionTakesTaskBot :exec
+-- The task's text is read when the run is placed, so a bot's edit since the insert makes a free run the bot's.
+UPDATE execution SET works_for_bot_id=sqlc.arg(bot)::text WHERE id=sqlc.arg(id) AND coalesce(works_for_bot_id,bot_id,spend_bot_id,'')='';
+
+-- name: ExecutionBehalfBot :one
+-- The bot on whose behalf a new run works ('' for none): the bot whose conversation it is, else the bot that wrote its
+-- task (TaskTextBot), else that of the runs that started it (final: a person has none). A start by Fleet alone (starter
+-- 'fleet:<reason>') takes the bot of its parent, else that of the run that opened, delegated or forked its conversation,
+-- else that of the run that asked for its experiment.
+SELECT coalesce(
+ (SELECT s.bot_id FROM session s WHERE s.id=sqlc.narg(session_id)),
+ nullif(sqlc.arg(task_bot)::text,''),
+ CASE WHEN EXISTS(SELECT 1 FROM unnest(sqlc.arg(starters)::text[]) a WHERE a NOT LIKE 'fleet:%') THEN coalesce(
+  (SELECT nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') FROM execution m WHERE m.id IN (SELECT substring(a FROM '^execution:(.*)$') FROM unnest(sqlc.arg(starters)::text[]) a)
+   AND nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') IS NOT NULL LIMIT 1),'') END,
+ (SELECT nullif(coalesce(p.works_for_bot_id,p.bot_id,p.spend_bot_id),'') FROM execution p WHERE p.id=sqlc.narg(parent_execution_id)),
+ (SELECT nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') FROM session s JOIN execution o
+   ON o.id IN (s.created_by_execution_id,s.parent_execution_id,s.payload->'forkOf'->>'executionId')
+  WHERE s.id=sqlc.narg(session_id) AND nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') IS NOT NULL LIMIT 1),
+ (SELECT nullif(coalesce(r.works_for_bot_id,r.bot_id,r.spend_bot_id),'') FROM experiment x JOIN execution r ON r.id=x.requested_by_execution WHERE x.id=sqlc.narg(experiment_id)),
+ '')::text;
+
+-- name: SessionLatestRun :one
+SELECT id FROM execution WHERE session_id=$1 AND kind='agent_run' ORDER BY seq DESC LIMIT 1;
 
 -- name: SessionBotID :one
 SELECT coalesce(bot_id, '')::text FROM session WHERE id=$1;

@@ -1,11 +1,12 @@
 import type { TaskRow } from '../../contracts/generated/ops.ts';
 
-type LiveTaskActivity = Pick<TaskRow, 'activeState'>;
+type LiveTaskActivity = Pick<TaskRow, 'activeState' | 'outcome'>;
 type LiveProjectTask = LiveTaskActivity & Pick<TaskRow, 'projectId' | 'state' | 'pauseReason'>;
 type LiveProjectTaskCounts = { running: number; open: number; queued: number };
 
+/** An agent works on the task, or its run is about to start. A run that no host takes is not work: the outcome says Waiting. */
 export const isLiveTaskActive = (task: LiveTaskActivity) =>
-  task.activeState === 'running' || task.activeState === 'preparing';
+  task.outcome?.state !== 'waiting' && (task.activeState === 'running' || task.activeState === 'preparing');
 
 export function countLiveProjectTasks(tasks: readonly LiveProjectTask[]): Map<string | null, LiveProjectTaskCounts> {
   const projects = new Map<string | null, LiveProjectTaskCounts>();

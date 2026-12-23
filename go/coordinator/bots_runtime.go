@@ -800,7 +800,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		return nil, s.ID, false, nil // a person's message goes first; the items stay pending
 	}
 	if activeExec != nil || pending {
-		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil)
+		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil, asks(q, fleetWake))
 		if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
 			return nil, s.ID, false, logBlockedTrigger(q, s, req.Trigger, firstString(req.LegacyKey, rid), req.Cause, err)
 		}
@@ -815,12 +815,12 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	provenance := &agentProvenance{SentBy: req.SentBy, Source: req.Source, TriggerID: triggerID, BotWake: wake}
 	e, err := agentEnqueue(q, &s, text, rid, nil, struct {
 		BotContext *botExecutionContext `json:"botContext,omitempty"`
-	}{botContextOf(b, req.Cause)}, "", provenance)
+	}{botContextOf(b, req.Cause)}, "", provenance, asks(q, fleetWake))
 	if errors.Is(err, errBotAutomationsPaused) && addressedBotRequest(triggerID, rid, wake) {
 		if logErr := logBlockedTrigger(q, s, req.Trigger, firstString(req.LegacyKey, rid), req.Cause, err); logErr != nil {
 			return nil, s.ID, false, logErr
 		}
-		_, err = agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil)
+		_, err = agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil, asks(q, fleetWake))
 		return nil, s.ID, err == nil, err
 	}
 	if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
@@ -954,7 +954,7 @@ func botPauseOp(q *Request, r *contract.BotPauseRequest) (contract.BotPauseReply
 				return out, err
 			}
 			_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &resumeSession.ID,
-				RequestId: ptr("bot-resume:" + newID()), Text: &text}, "wake")
+				RequestId: ptr("bot-resume:" + newID()), Text: &text}, "wake", fleetFor(q, fleetWake))
 			if err != nil {
 				return out, err
 			}
