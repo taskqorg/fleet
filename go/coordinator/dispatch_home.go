@@ -227,7 +227,7 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 func hardHomeRefusal(cause string) bool {
 	code, _ := ClassifyCauseString(cause)
 	switch code {
-	case RefusalHostPathMissing, RefusalHostTool, RefusalHostCapabilityVersion, RefusalHostWorkspaceVersion, RefusalHostSubscriptionHarness, RefusalHostReviewHarness, RefusalHostDesignCheckout,
+	case RefusalHostPathMissing, RefusalHostTool, RefusalHostBrowserGrant, RefusalHostCapabilityVersion, RefusalHostWorkspaceVersion, RefusalHostSubscriptionHarness, RefusalHostReviewHarness, RefusalHostDesignCheckout,
 		RefusalHostStartAccess, RefusalHostWorktreeReadOnly,
 		RefusalHostRoots, RefusalHostReviewCheckout, RefusalHostRequiredPlatform, RefusalHostAvoided:
 		return true
@@ -257,7 +257,7 @@ func staticRefusal(cs []*candidate) bool {
 			continue
 		}
 		// A missing tool (a browser, say) is installable or may exist on a host that is not registered yet: it waits.
-		if code, _ := ClassifyCauseString(c.Cause); c.Skipped == "" || !hardHomeRefusal(c.Cause) || code == RefusalHostTool {
+		if code, _ := ClassifyCauseString(c.Cause); c.Skipped == "" || !hardHomeRefusal(c.Cause) || code == RefusalHostTool || code == RefusalHostBrowserGrant {
 			return false
 		}
 		eligible++

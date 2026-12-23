@@ -218,7 +218,7 @@ func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status 
 					return err
 				}
 			}
-			if err := wakeRequester(q, s, e, status, reviewResultText(artifactID, verdict, fails)); err != nil {
+			if err := wakeRequester(q, s, e, status, reviewResultText(artifactID, verdict, fails), artifactID != nil); err != nil {
 				return err
 			}
 		}

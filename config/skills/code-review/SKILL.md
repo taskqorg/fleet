@@ -31,7 +31,7 @@ For Fleet visual work, check normal routes and semantic changes that affect copy
 
 ## Findings and verdict
 
-On the first round, examine the complete candidate within the assigned scope and report all independently observed eligible defects in one report. For an observed defect, check related in-scope entry points, states and failure paths so the report identifies the defect class and known breaking inputs. Check whether cited evidence exercises the intended behavior and distinguishes the failure. Do not expand the task or make a speculative issue blocking. Later rounds remain limited to open findings and the delta since the prior reviewed head.
+On the first round, examine the complete candidate within the assigned scope and report all independently observed eligible defects in one report. For an observed defect, check related in-scope entry points, states and failure paths so the report identifies the defect class and known breaking inputs. For each new condition on stored or reported data, find and name in the report the file and line that writes the value it reads, also when the writer has named one. If the state the condition waits for is never written, the verdict is Fail. Cite the acceptance item the change then does not meet; the writing line is the evidence. Do not expand the task or make a speculative issue blocking. Later rounds remain limited to open findings and the delta since the prior reviewed head.
 
 Use the task's stated scope, including any narrowed scope written into the task text. A defect is wrong behaviour, lost data, an access hole, or a crash within that scope. Check the result against the acceptance items an [agreement round](../fplan/SKILL.md) wrote into the task text: a departure from an accepted item is a blocking `code` finding that cites that item's task text line, with the item and the observed departure as evidence ([review](https://github.com/taskqorg/specq/blob/99b735d52fbd65d578859e8068a02de6775efc71/engineering/review.md#review)). Tag each finding with exactly one level:
 
@@ -60,7 +60,7 @@ Use one of the three literal level tags above. For the clause, use `task text L<
 A blocking `code` finding also carries:
 
 - The defect class: the rule that is broken and every input the reviewer knows that breaks it, not one example.
-- Evidence: a reproducible scenario: the commands, inputs and observed output. A failing test is not required. A hypothetical race or a suspicion from reading alone is one non-blocking line in the PR description.
+- Evidence: a reproducible scenario: the commands, inputs and observed output, or the line that shows the awaited state is never written. A failing test is not required. A hypothetical race or a suspicion from reading alone is one non-blocking line in the PR description.
 - In rounds 2+, a list of behaviour that is present in the new head, absent in the previous reviewed head and not required by an open finding. Each item is a blocking finding "remove it", not "finish it".
 
 For a task with visual impact the review input must include the owner's chosen design and the browser comparison captures. Without them a design-first finding does not block; list it as a question for the PM.

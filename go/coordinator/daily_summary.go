@@ -575,7 +575,8 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 			add(id+" takes no work", onset)
 		}
 		for _, entry := range k.readiness[id] {
-			if entry.State != contract.ReadinessProbeStateFailed {
+			// A missing browser grant is a setup of the project, not a state of the host: the waiting task tells it.
+			if entry.State != contract.ReadinessProbeStateFailed || entry.Check == contract.ReadinessCheckBrowserGrant {
 				continue
 			}
 			if entry.Project != nil && (slices.Contains(ignored, *entry.Project) || !mayAccessProjectID(owner, *entry.Project)) {
