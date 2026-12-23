@@ -438,6 +438,103 @@ func TestSQLRules(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+
+		// Far under the mark, the second failed review in a row gives the same signal and stops nothing.
+		task, session = newID(), newID()
+		lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,$2,'Invented','in_progress',$3)", task, project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", session, task, project, testOwnerEmail)
+		reviewed := func(head, verdict string, marks []string) {
+			t.Helper()
+			id := newID()
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id,project_id,directed_by,started_at,ended_at)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,clock_timestamp(),clock_timestamp())`, id, task, project, testOwnerEmail)
+			lifecycleSQL(t, e, "INSERT INTO review_result_work(execution_id,status,review_head,verdict,earlier_findings,delivered_at) VALUES($1,'completed',$2,$3,$4,now())",
+				id, strings.Repeat(head, 40), verdict, marks)
+		}
+		reviewed("a", "fail", nil)
+		signal("one failed review", false)
+		reviewed("b", "pass", nil)
+		reviewed("c", "fail", nil)
+		signal("a Pass between two failed reviews", false)
+		reviewed("d", "fail", []string{"F1 not fixed"})
+		if text, _ = signal("two failed reviews in a row", true); !strings.Contains(text, "2 reviews in a row failed") || !strings.Contains(text, "A fix did not work: F1 not fixed") {
+			t.Errorf("the signal of failed reviews: %q", text)
+		}
+		looked()
+		reviewed("e", "fail", nil)
+		signal("a third failed review of a new head", false)
+		reviewed("e", "fail", nil)
+		reviewed("e", "fail", nil)
+		signal("the same head failed again and again", true)
+		// A new series reaches the one who looks, also when the signal of the last one is snoozed.
+		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed',snoozed_until=now()+interval '1 day' WHERE cause=$1", taskRunBudgetCause(task))
+		reviewed("e", "pass", nil)
+		reviewed("f", "fail", nil)
+		reviewed("a", "fail", nil)
+		signal("a second series while the first is snoozed", true)
+		var problem string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id FROM problem WHERE cause=$1 AND state='open'", taskRunBudgetCause(task)).Scan(&problem); err != nil {
+			t.Fatal(err)
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": replanTask, "reason": "Invented"}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("replan: %d %v", code, reply)
+		}
+		signal("the replan's Problem takes over", false)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + session}, func(q *Request) error {
+			if person, err := reviewReplanByPerson(q, task); err != nil || !person {
+				t.Errorf("a takeover outside Fleet holds the replan that a person asked for: %v", err)
+			}
+			// The test keeps no artifacts, so the replan ends in a question. No review starts before or after that.
+			for _, want := range []string{awaitingReviewReplan, "question"} {
+				got, err := taskLoad(q, task)
+				if err != nil || deref(got.WaitReason) != want {
+					t.Errorf("after replan the task waits for %q, %v, want %q", deref(got.WaitReason), err, want)
+				}
+				if err := reviewAllowed(q, task); !errors.Is(err, errTaskWaitingReviewReplan) {
+					t.Errorf("a review while the task waits for %q: %v", want, err)
+				}
+				if _, _, err := reviewReplanStep(q, got, now); err != nil {
+					t.Error(err)
+				} else if _, err := taskTransition(q, task, "blocked", "question"); err != nil {
+					t.Error(err)
+				}
+			}
+			// The next replan reopens the same Problem, also after one that ended without an execution: its requests are its own.
+			keys := map[string]bool{}
+			for range 2 {
+				p, r, err := reviewReplanLoad(q, task)
+				if err != nil || r.ExecutionID != "" || r.RestartKey == "" || keys[r.RestartKey] {
+					t.Errorf("replan %q with key %q, earlier keys %v, %v", r.ExecutionID, r.RestartKey, keys, err)
+				}
+				keys[r.RestartKey], r.Finished, r.Escalated = true, true, false
+				got, err := taskLoad(q, task)
+				if err = errors.Join(err, reviewReplanSave(q, p, r)); err != nil {
+					return err
+				}
+				if _, _, err := reviewReplanBegin(q, got, now, nil); err != nil {
+					return err
+				}
+			}
+			// The same request without a person stays held by a takeover.
+			p, r, err := reviewReplanLoad(q, task)
+			if err != nil {
+				return err
+			}
+			r.Finished = true
+			got, err := taskLoad(q, task)
+			if err = errors.Join(err, reviewReplanSave(q, p, r)); err != nil {
+				return err
+			}
+			if err := requestReviewReplan(q, got, "Invented"); err != nil {
+				return err
+			}
+			if person, err := reviewReplanByPerson(q, task); err != nil || person {
+				t.Errorf("a replan that no person asked for passes a takeover: %v", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	t.Run("takeover", func(t *testing.T) {

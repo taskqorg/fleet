@@ -439,8 +439,10 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
 GROUP BY kind, ref ORDER BY 3, 1, 2;
 
 -- name: TaskRunSignalled :one
--- Whether the signal was given since it was last cleared, and when somebody last closed it. Records of the former hard stop
--- count as given.
+-- Whether the signal was given since it was last cleared, when somebody last closed it, and the first failed review of the
+-- series it was last given for. Records of the former hard stop count as given.
 SELECT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || @task_id::text AND a.field = 'run-budget'
     AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = 'task:' || @task_id::text AND b.field = 'run-budget-cleared'), 0))::boolean AS signalled,
-  coalesce((SELECT max(p.closed_at) FROM problem p WHERE p.cause = 'task-run-budget:' || @task_id::text AND p.state = 'closed'), 'epoch')::timestamptz AS closed_at;
+  coalesce((SELECT max(p.closed_at) FROM problem p WHERE p.cause = 'task-run-budget:' || @task_id::text AND p.state = 'closed'), 'epoch')::timestamptz AS closed_at,
+  coalesce((SELECT a.value->>'executionId' FROM audit_log a WHERE a.target = 'task:' || @task_id::text AND a.field = 'run-budget-reviews'
+    ORDER BY a.seq DESC LIMIT 1), '')::text AS reviews_from;

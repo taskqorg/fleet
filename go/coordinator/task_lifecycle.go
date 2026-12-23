@@ -951,9 +951,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	} else if hold != nil {
 		if deref(t.WaitReason) == awaitingReviewReplan {
 			// A person's decision about the replan goes on; Fleet's own next step waits.
-			if _, r, err := reviewReplanLoad(q, t.ID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			if person, err := reviewReplanByPerson(q, t.ID); err != nil {
 				return "", time.Time{}, err
-			} else if err == nil && r.PersonDecision && !r.Finished && !r.Escalated {
+			} else if person {
 				before := q.personDecision
 				q.personDecision = true
 				defer func() { q.personDecision = before }()
@@ -3214,9 +3214,9 @@ func deliveryObservationFresh(now, observed time.Time) bool {
 
 // failedReviewFixText: the writer's fix turn for a failed review, naming its artifact and findings. The delivery
 // recovery wake (delivery_recovery.go) owns the turn; its ladder and recovery turn limit bound its turns.
-func failedReviewFixText(artifactID, summary string) string {
+func failedReviewFixText(artifactID, summary string, fails []db.TaskReviewFailsRow) string {
 	text := "The independent review of your pushed head failed. Read the review report (artifact " + artifactID +
-		") and fix every blocking finding in it, push the fix, then start an independent re-review of the new head." + reviewClosingRule
+		") and fix every blocking finding in it, push the fix, then start an independent re-review of the new head." + reviewClosingRule + reviewSeriesText(fails)
 	if summary != "" {
 		text += " Verdict: " + summary
 	}

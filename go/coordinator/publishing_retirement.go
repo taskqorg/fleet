@@ -93,7 +93,7 @@ func checkPublishingRetirementOwner(q *Request, project, prefix, branch string, 
 }
 
 // General PR retirement requires full access. A scoped operator may carry out
-// the close bound to their recorded review-convergence answer.
+// the close bound to their recorded replan answer.
 func mayRetirePublishingBranch(q *Request, operator *Person, p contract.PublishingCommandPayload) (bool, error) {
 	projectID, requestID := p.ProjectId, p.RequestId
 	if isViewer(operator) || !mayAccessProjectID(operator, projectID) {
@@ -102,24 +102,7 @@ func mayRetirePublishingBranch(q *Request, operator *Person, p contract.Publishi
 	if strings.HasPrefix(requestID, reviewReplanClosePrefix) {
 		return reviewReplanRetirementAuthorized(q, operator, p)
 	}
-	if fullAccess(operator) {
-		return true, nil
-	}
-	if !strings.HasPrefix(requestID, reviewConvergenceClosePrefix) {
-		return false, nil
-	}
-	row, err := q.db().ReviewConvergenceQuestionByCloseRequest(q.ctx(), requestID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if deref(row.ProjectID) != projectID || row.State != db.QuestionStateAnswered {
-		return false, nil
-	}
-	data, ok := jsonAs[questionData](row.Data)
-	return ok && data.ReviewConvergence != nil && data.ReviewConvergence.AuthorizedActorEmail == operator.Email, nil
+	return fullAccess(operator), nil
 }
 
 func publishingRetirementRoute(q *Request, b *contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
@@ -308,8 +291,8 @@ func advanceRetirement(q *Request, current db.ForgeRetirement, next string, at, 
 				delete(pubRecords, key)
 			}
 		})
-		if strings.HasPrefix(row.RequestID, reviewConvergenceClosePrefix) {
-			if err := completeReviewConvergenceAfterPRClose(q, row); err != nil {
+		if strings.HasPrefix(row.RequestID, reviewReplanClosePrefix) {
+			if err := reviewReplanRetirementResult(q, row.RequestID, deref(row.ClosedAt), ""); err != nil {
 				return row, err
 			}
 		}
@@ -317,8 +300,8 @@ func advanceRetirement(q *Request, current db.ForgeRetirement, next string, at, 
 	if next == "blocked" {
 		err = audit(q, "publishing:"+row.Repo, "retirement_blocked", current.State, row.State,
 			auditExtra{ProjectID: &row.ProjectID, Reason: deref(reason)})
-		if err == nil && strings.HasPrefix(row.RequestID, reviewConvergenceClosePrefix) {
-			err = failReviewConvergencePRClose(q, row, deref(reason))
+		if err == nil && strings.HasPrefix(row.RequestID, reviewReplanClosePrefix) {
+			err = reviewReplanRetirementResult(q, row.RequestID, "", deref(reason))
 		}
 	}
 	if next == "closed" && strings.HasPrefix(row.RequestID, publishingGCRequestPrefix) {

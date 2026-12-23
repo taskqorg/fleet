@@ -1195,20 +1195,23 @@ func (q *Queries) TaskRunFacts(ctx context.Context, taskID string) ([]TaskRunFac
 const taskRunSignalled = `-- name: TaskRunSignalled :one
 SELECT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field = 'run-budget'
     AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = 'task:' || $1::text AND b.field = 'run-budget-cleared'), 0))::boolean AS signalled,
-  coalesce((SELECT max(p.closed_at) FROM problem p WHERE p.cause = 'task-run-budget:' || $1::text AND p.state = 'closed'), 'epoch')::timestamptz AS closed_at
+  coalesce((SELECT max(p.closed_at) FROM problem p WHERE p.cause = 'task-run-budget:' || $1::text AND p.state = 'closed'), 'epoch')::timestamptz AS closed_at,
+  coalesce((SELECT a.value->>'executionId' FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field = 'run-budget-reviews'
+    ORDER BY a.seq DESC LIMIT 1), '')::text AS reviews_from
 `
 
 type TaskRunSignalledRow struct {
-	Signalled bool
-	ClosedAt  pgtype.Timestamptz
+	Signalled   bool
+	ClosedAt    pgtype.Timestamptz
+	ReviewsFrom string
 }
 
-// Whether the signal was given since it was last cleared, and when somebody last closed it. Records of the former hard stop
-// count as given.
+// Whether the signal was given since it was last cleared, when somebody last closed it, and the first failed review of the
+// series it was last given for. Records of the former hard stop count as given.
 func (q *Queries) TaskRunSignalled(ctx context.Context, taskID string) (TaskRunSignalledRow, error) {
 	row := q.db.QueryRow(ctx, taskRunSignalled, taskID)
 	var i TaskRunSignalledRow
-	err := row.Scan(&i.Signalled, &i.ClosedAt)
+	err := row.Scan(&i.Signalled, &i.ClosedAt, &i.ReviewsFrom)
 	return i, err
 }
 
