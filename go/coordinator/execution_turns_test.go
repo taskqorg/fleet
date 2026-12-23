@@ -1486,13 +1486,22 @@ func TestSQLRules(t *testing.T) {
 			if want := []contract.EarlierReview{{ArtifactId: "report-1", Head: head("1"), SameChange: true}, {ArtifactId: "report-3", Head: head("3")}, {ArtifactId: "report-4", Head: head("4")}}; err != nil || fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
 				t.Errorf("earlier reviews: %+v, %v", got, err)
 			}
-			// The checkout of a review conversation stays at its head, so a message cannot ask it for the newest one.
-			reviewer := newID()
-			insert("INSERT INTO session(id,project_id,payload,directed_by) VALUES($1,$2,jsonb_build_object('reviewHead',$3::text,'reviewTaskId',$4::text),$5)", reviewer, project, head("1"), task, testOwnerEmail)
-			for text, refused := range map[string]bool{"new head " + head("3"): true, "git diff 1111111..3333333": true, "Restate the verdict of " + head("1"): false} {
-				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &reviewer, RequestId: ptr(newID()), Text: &text}, "", fleetFor(q, fleetWake))
-				if got := err != nil && strings.Contains(err.Error(), "reviewHeadSha \""+head("3")+"\""); got != refused {
-					t.Errorf("message %q to a review of another head: %v, want refused %v", text, err, refused)
+			// The checkout of a review conversation stays at its head, so message_send cannot ask it for a later one of its
+			// change. Head 9 was pushed without a receipt: its review may be told of the head reviewed before it.
+			q.person = q.peopleSnapshot().person(testOwnerEmail)
+			for _, c := range []struct {
+				at, text string
+				refused  bool
+			}{
+				{"1", "new head " + head("2"), true}, {"1", "git diff 1111111..2222222", true}, {"1", "Restate the verdict of " + head("1"), false},
+				{"9", "new head " + head("9") + ", last reviewed " + head("2"), false},
+			} {
+				reviewer := newID()
+				insert("INSERT INTO session(id,project_id,payload,directed_by) VALUES($1,$2,jsonb_build_object('reviewHead',$3::text,'reviewTaskId',$4::text),$5)", reviewer, project, head(c.at), task, testOwnerEmail)
+				q.body = jsonBytes(doc{"sessionId": reviewer, "requestId": newID(), "text": c.text})
+				_, err := operations["message_send"].h(q)
+				if hinted := err != nil && strings.Contains(err.Error(), "reviewHeadSha \""+head("2")+"\""); hinted != c.refused || err != nil && !hinted {
+					t.Errorf("message %q to the review of head %s: %v, want refused %v", c.text, c.at, err, c.refused)
 				}
 			}
 			return undo

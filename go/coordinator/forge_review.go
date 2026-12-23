@@ -500,26 +500,29 @@ func reviewCheckoutRefusal(checkout, head, branch string) string {
 	return "This reviewer " + saw + ", not head " + head + ", so its review does not set the check. " + startReviewerHint(head, branch)
 }
 
-// reviewKeepsItsHead refuses a message that asks a review conversation for the newest pushed head when it was started at
-// another one: its checkout and its review_run copy stay at the head of session_start, on every host.
-func reviewKeepsItsHead(q *Request, s *agentSession, text string) error {
-	task := firstString(s.TaskID, s.ReviewTaskID)
-	if s.ReviewHead == "" || s.ReviewRecovery != nil || task == "" {
-		return nil
+// reviewKeepsItsHead refuses a message that asks a review conversation for the head published after its own on the same
+// change: its checkout and its review_run copy stay at the head of session_start, on every host. A head without a
+// publishing receipt has no place in that order, so a review of it takes every message.
+func reviewKeepsItsHead(q *Request, sid, text string) error {
+	s, err := sessionMaybe(q, sid)
+	if err != nil || s == nil || s.ReviewHead == "" {
+		return err
 	}
-	pr, err := q.db().TaskLatestPublishedPR(q.ctx(), task)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
+	published, err := q.db().TaskReviewPublishedChanges(q.ctx(), firstString(s.TaskID, s.ReviewTaskID))
 	if err != nil {
 		return err
 	}
-	repo := reviewRepoKey(contract.RepoRef{Provider: pr.Provider, Host: pr.Host, Slug: pr.Repo})
-	if pr.HeadSha == s.ReviewHead || !forgeSHAPattern.MatchString(pr.HeadSha) || s.StartRepo != "" && s.StartRepo != repo ||
-		!strings.Contains(text, pr.HeadSha[:7]) {
+	var newest db.TaskReviewPublishedChangesRow
+	for _, p := range published {
+		if p.HeadSha == s.ReviewHead || newest.HeadSha != "" && reviewChangeKeyOf(p) == reviewChangeKeyOf(newest) {
+			newest = p
+		}
+	}
+	if newest.HeadSha == "" || newest.HeadSha == s.ReviewHead || !strings.Contains(text, newest.HeadSha[:min(7, len(newest.HeadSha))]) {
 		return nil
 	}
-	return fail(409, reviewCheckoutRefusal(s.ReviewHead, pr.HeadSha, pr.Branch))
+	return fail(409, reviewCheckoutRefusal(s.ReviewHead, newest.HeadSha, newest.Branch)+
+		" If the message is about "+s.ReviewHead+" itself, send it without the newer head.")
 }
 
 // passingReview: the report attests head and passes; otherwise a refusal that names the case and the next step.
