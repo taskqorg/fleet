@@ -1908,7 +1908,7 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 		return nil, nil, nil, err
 	}
 	var first, rest []batchItem
-	database, slow := "", map[string]bool{} // what the database does, once for all slowness cards of the batch
+	database, most, slow := "", time.Duration(0), map[string]bool{} // what the database does, once for all slowness cards of the batch
 	for _, p := range rows {
 		what := "problem " + p.Phase
 		switch p.Reason {
@@ -1930,8 +1930,9 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 			what = "the run that its work names has ended: problem"
 		}
 		own, below, found := strings.Cut(p.Text, databaseMark)
-		if slow[p.ID] = found; len(below) > len(database) { // the fullest one: it has the waits and the last rise
-			database = below
+		slow[p.ID] = found
+		if _, by := largestRise(below); by > most || by == most && len(below) > len(database) { // the card with the largest rise, then the waits
+			database, most = below, by
 		}
 		line := fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
 			what, problemCode(p.Seq), p.Count, oneLine(p.Cause), p.Phase, quoted(own, 300)) + dossiers[p.ID]

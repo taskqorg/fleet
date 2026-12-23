@@ -425,30 +425,30 @@ var slowRules = []string{"absence-pass", "latency", inboxReadBudgetRule, "work-s
 
 const (
 	databaseMark = "\n\nDatabase now:\n" // between the own text of such a card and what the database does
-	lastRiseMark = "Last rise while this card was open: "
+	pastRiseMark = "Largest rise while this card was open: "
 )
 
 // setDatabaseText writes the present answer below each open slowness card. A card judges an hour or a day and the answer ten
-// minutes, so while nothing rises the card keeps the last rise that its own text named (before: the cards as the last pass
-// left them).
+// minutes, so the card keeps the largest rise that its own text named (before: the cards as the last pass left them) until a
+// larger one comes.
 func setDatabaseText(q *Request, before []db.ProblemsSlowRow, database, waiting string) error {
-	last := map[string]string{}
+	old := map[string]string{}
 	for _, p := range before {
-		_, below, _ := strings.Cut(p.Text, databaseMark)
-		last[p.ID] = lastRise(below)
+		_, old[p.ID], _ = strings.Cut(p.Text, databaseMark)
 	}
 	cards, err := q.db().ProblemsSlow(q.ctx(), slowRules)
 	if err != nil {
 		return err
 	}
+	_, now := largestRise(database)
 	for _, p := range cards {
 		own, _, _ := strings.Cut(p.Text, databaseMark)
 		text := own + databaseMark + database
 		if p.Rule != "work-stalled" { // its own text has the waits
 			text += "\n\n" + waiting
 		}
-		if past := last[p.ID]; past != "" && lastRise(database) == "" {
-			text += "\n\n" + past
+		if past, by := largestRise(old[p.ID]); by > now {
+			text += "\n\n" + pastRiseMark + past
 		}
 		if err := q.db().ProblemSetText(q.ctx(), db.ProblemSetTextParams{ID: p.ID, Text: text}); err != nil {
 			return err
@@ -457,14 +457,17 @@ func setDatabaseText(q *Request, before []db.ProblemsSlowRow, database, waiting 
 	return nil
 }
 
-// lastRise is the part of a card's database text that names a rise, present or past, as a past one; "" for none.
-func lastRise(below string) string {
+// largestRise finds the part of a card's database text, present or past, whose first statement rose the most, and by how much
+// of each minute; "" and 0 for none.
+func largestRise(below string) (rise string, by time.Duration) {
 	for _, part := range strings.Split(below, "\n\n") {
-		if i := strings.Index(part, databaseHead); i >= 0 && strings.Contains(part, databaseRose) {
-			return lastRiseMark + part[i:]
+		_, after, _ := strings.Cut(part, databaseRose)
+		size, _, _ := strings.Cut(after, " ")
+		if d, _ := time.ParseDuration(size); d > by {
+			rise, by = part[strings.Index(part, databaseHead):], d
 		}
 	}
-	return ""
+	return rise, by
 }
 
 // waitsText says who waits on whom, from the wait findings of this pass.

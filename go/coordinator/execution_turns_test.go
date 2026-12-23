@@ -3388,7 +3388,7 @@ func TestSQLRules(t *testing.T) {
 			t.Fatalf("open %v, %v; want %v", open, err, kept)
 		}
 		// The slowness card, and only it, says what the database does, also while its own rule cannot run: during a rise the
-		// rise, and after it the present and that rise as a past one.
+		// rise, and after it the present and that rise as a past one, also beside a later smaller one.
 		meter, waits := e.app.store.meter, "\n\nWaiting: no wait of 5 minutes or longer is recorded."
 		defer func() { meter.rises, meter.risesDays, meter.risesAt = nil, 0, time.Time{} }()
 		card := func(name, want string) (slow string) {
@@ -3400,25 +3400,42 @@ func TestSQLRules(t *testing.T) {
 			}
 			return slow
 		}
-		if text := card("nothing read", "Which statements took more time than usual is unknown: "); strings.Contains(text, lastRiseMark) {
+		if text := card("nothing read", "Which statements took more time than usual is unknown: "); strings.Contains(text, pastRiseMark) {
 			t.Errorf("a rise that nobody saw: %q", text)
 		}
-		rise := statementRise{Statement: "InventedSlow", Operation: "pass.invented", Total: 9 * time.Minute, Metered: 10 * time.Minute, OverDays: ptr(9 * time.Minute), Rose: true}
+		rise := func(name string, total time.Duration) []statementRise {
+			return []statementRise{{Statement: name, Operation: "pass.invented", Total: total, Metered: 10 * time.Minute, OverDays: &total, Rose: true}}
+		}
+		const past = pastRiseMark + databaseHead
+		big := databaseRose + "54s of each minute:\nInventedSlow took 54 s of each minute"
 		for _, step := range []struct {
-			name, want string
-			rises      []statementRise
-			past       bool
-		}{{"rise", databaseHead, []statementRise{rise}, false}, {"after it", databaseHead, nil, true}, {"later", databaseHead, nil, true}} {
+			name  string
+			rises []statementRise
+			past  bool
+		}{{"rise", rise("InventedSlow", 9*time.Minute), false}, {"after it", nil, true}, {"a smaller rise", rise("InventedNoise", 14*time.Second), true}} {
 			meter.rises, meter.risesDays, meter.risesAt = step.rises, 2, time.Now()
 			if err := rulesPass(e.ctx, e.app); err == nil {
 				t.Fatal("the span rules ran")
 			}
-			text := card(step.name, step.want)
-			_, past, found := strings.Cut(text, waits+"\n\n"+lastRiseMark+databaseHead)
-			if found != step.past || found && !strings.Contains(past, databaseRose+"\nInventedSlow took 54 s of each minute") || strings.Count(text, "InventedSlow") != 1 {
+			text := card(step.name, databaseHead)
+			if strings.Contains(text, waits+"\n\n"+past) != step.past || strings.Count(text, big) != 1 || strings.Contains(text, "InventedNoise") != (step.name == "a smaller rise") {
 				t.Errorf("slowness card, %s: %q", step.name, text)
 			}
 		}
+		// The batch takes the text of the card with the largest rise, not of one that opened later.
+		lifecycleSQL(t, e, "INSERT INTO problem(id,cause,source,text,data,phase,phase_at) VALUES ('slow-later','problem:invented:slow-later','rules',$1,'{}','new',now())", "Later"+databaseMark+strings.Repeat("Invented ", 200))
+		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id='outcome-bot',wake_reason='new' WHERE id='slow-later' OR cause='problem:absence:pass.watch'")
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			lines, _, _, err := wakeBatch(q, "outcome-bot", time.Now())
+			if text := strings.Join(lines, "\n"); strings.Count(text, past) != 1 || strings.Count(text, big) != 1 {
+				t.Errorf("the batch after a smaller rise: %q", text)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, "DELETE FROM problem WHERE id='slow-later'")
+		lifecycleSQL(t, e, "UPDATE problem SET owner_bot_id=NULL,wake_reason=NULL WHERE cause='problem:absence:pass.watch'")
 
 		// A stuck pipeline run and its step are one signal. Its Problem tells the present and its opening value, a new number
 		// asks for nobody, and "nothing to do" records what the rule still measured.

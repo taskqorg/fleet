@@ -411,9 +411,9 @@ const (
 	databaseTimeRows   = 3
 	databaseTimeOld    = 3 * time.Minute // a read this long ago missed its next ones
 
-	// The first words of the answer and those before its rises: a card finds its last rise by them (lastRise).
+	// The first words of the answer and those before the size of its rise: a card finds its largest rise by them (largestRise).
 	databaseHead = "Database time of the "
-	databaseRose = " These statements rose:"
+	databaseRose = " These statements rose, by up to "
 )
 
 func init() {
@@ -476,7 +476,7 @@ func (m *statementMeter) databaseTime() string {
 		case days < 2:
 			head += fmt.Sprintf(". Whether a statement rose is unknown: the meter has %s to compare with, and it takes two. The most time:", daysText(days))
 		case len(rises) > 0 && rises[0].Rose:
-			head += fmt.Sprintf(", compared with the same time on %s."+databaseRose, daysText(days))
+			head += fmt.Sprintf(", compared with the same time on %s."+databaseRose+"%s of each minute:", daysText(days), rises[0].each(*rises[0].OverDays).Round(time.Millisecond))
 		default:
 			head += fmt.Sprintf(", compared with the same time on %s. No statement rose by more than those days differ. The most time:", daysText(days))
 		}
@@ -495,10 +495,13 @@ func (m *statementMeter) databaseTime() string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
+// each is a time in the window as time of each metered minute.
+func (s *statementRise) each(d time.Duration) time.Duration {
+	return time.Duration(float64(d) * float64(time.Minute) / float64(s.Metered))
+}
+
 func (s *statementRise) text() string {
-	each := func(d time.Duration) time.Duration {
-		return time.Duration(float64(d) * float64(time.Minute) / float64(s.Metered))
-	}
+	each := s.each
 	what := "took"
 	if s.LockWait {
 		what = "waited for a lock"
