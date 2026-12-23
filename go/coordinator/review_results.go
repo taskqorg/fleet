@@ -202,7 +202,7 @@ func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status 
 			return err
 		}
 		if !frozen {
-			if err := wakeRequester(q, s, e, status, reviewResultText(artifactID, verdict)); err != nil {
+			if err := wakeRequester(q, s, e, status, reviewResultText(artifactID, verdict), artifactID != nil); err != nil {
 				return err
 			}
 		}

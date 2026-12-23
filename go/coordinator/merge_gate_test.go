@@ -38,6 +38,12 @@ func TestMergeGate(t *testing.T) {
 			t.Errorf("result message, %s: closing rule %t, want %t", c.name, got, want)
 		}
 	}
+	for stored, result := range map[bool]string{true: reviewResultText(ptr("report"), reviewFail), false: reviewResultText(nil, "")} {
+		text := wakeText("Fleet: your session", "s", " (reviewer)", "e", "completed", "", result, stored)
+		if n := strings.Count(text, "Read it with"); n != 1 || wakeResult(text, "e") != "e: completed."+result {
+			t.Errorf("wake with a stored result %t names %d places to read, result %q", stored, n, wakeResult(text, "e"))
+		}
+	}
 	if got := reviewResultText(nil, reviewFail); strings.Contains(got, reviewClosingRule) {
 		t.Errorf("a missing report carries the closing rule: %q", got)
 	}
