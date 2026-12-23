@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -67,9 +70,13 @@ type dbCheckout struct {
 
 type dbRowLockSpanKey struct{}
 
+// dbQuerySQLKey carries the running statement from TraceQueryStart to TraceQueryEnd.
+type dbQuerySQLKey struct{}
+
 // Trace the row-lock queries at the pool boundary so all callers, including
 // terminal receipts and savepoints, retain their existing lock scopes.
 func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = context.WithValue(ctx, dbQuerySQLKey{}, data.SQL)
 	if t.name != "write" {
 		return ctx
 	}
@@ -99,9 +106,42 @@ func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 	return context.WithValue(ctx, dbRowLockSpanKey{}, span)
 }
 
-func (*dbPoolTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (t *dbPoolTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	reportStatementTimeout(ctx, t.name, data.Err)
 	span, _ := ctx.Value(dbRowLockSpanKey{}).(*obs.Span)
 	span.End(data.Err)
+}
+
+// statementTimeoutName: the sqlc name of a statement ("-- name: X :many"), or "unnamed".
+func statementTimeoutName(sql string) string {
+	if rest, ok := strings.CutPrefix(sql, "-- name: "); ok {
+		if name, _, _ := strings.Cut(rest, " "); name != "" {
+			return name
+		}
+	}
+	return "unnamed"
+}
+
+// isStatementTimeout: SQLSTATE 57014 also covers a user cancel; only the statement-timeout diagnostic is a timeout.
+func isStatementTimeout(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "57014" && pgErr.Message == "canceling statement due to statement timeout"
+}
+
+// reportStatementTimeout names the operation, pool and statement of a statement timeout. The request's own 500 carries
+// neither (FLEET-COORDINATOR-29 had no way to tell which query timed out), so this one event per timeout does.
+func reportStatementTimeout(ctx context.Context, pool string, err error) {
+	if !isStatementTimeout(err) {
+		return
+	}
+	op, _ := ctx.Value(dbPoolOperationKey{}).(string)
+	if op == "" {
+		op = "unknown"
+	}
+	sql, _ := ctx.Value(dbQuerySQLKey{}).(string)
+	stmt := statementTimeoutName(sql)
+	log.Printf("statement timeout: pool=%s operation=%s statement=%s", pool, op, stmt)
+	errtrack.Capture(fmt.Errorf("statement timeout in %s", stmt), map[string]string{"pool": pool, "operation": op, "statement": stmt})
 }
 
 func (t *dbPoolTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
