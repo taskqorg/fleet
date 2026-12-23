@@ -23,11 +23,12 @@ func systemdUserEnv(cmd *exec.Cmd) {
 	passEnv(cmd, "DBUS_SESSION_BUS_ADDRESS")
 }
 
-func scopeWorkerCommand(cmd *exec.Cmd, dir string) {
+func scopeWorkerCommand(cmd *exec.Cmd, dir string, properties ...string) {
 	cmd.Path = "/usr/bin/systemd-run"
-	cmd.Args = append([]string{cmd.Path, "--user", "--scope", "--quiet", "--no-ask-password",
+	scope := append([]string{cmd.Path, "--user", "--scope", "--quiet", "--no-ask-password",
 		"--slice=" + workerSlice, "--unit=" + workerScope(dir),
-		"--property=OOMPolicy=kill", "--property=MemoryAccounting=yes", "--"}, cmd.Args...)
+		"--property=OOMPolicy=kill", "--property=MemoryAccounting=yes"}, properties...)
+	cmd.Args = append(append(scope, "--"), cmd.Args...)
 	systemdUserEnv(cmd)
 }
 

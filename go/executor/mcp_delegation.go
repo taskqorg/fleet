@@ -53,6 +53,7 @@ type delegationContext struct {
 	FleetDesigner       bool             `json:"fleetDesigner"`
 	HideQueueList       bool             `json:"hideQueueList"`
 	HideSessionHandoffs bool             `json:"hideSessionHandoffs"`
+	Review              *reviewRunSpec   `json:"review"` // only a reviewer that may run commands (reviewRunFor)
 }
 
 // execution: the context's execution id, and whether it is a string.
@@ -235,7 +236,7 @@ func mcpTools(ctx any) M {
 	out := []any{}
 	names := []string{}
 	for _, t := range mcpToolEntries {
-		if hideByGrant(t.Name) || c.FleetDesigner && slices.Contains(agentTools, t.Name) && !contract.FleetDesignerAgentTool(t.Name) {
+		if hideByGrant(t.Name) || t.Name == "review_run" && c.Review == nil || c.FleetDesigner && slices.Contains(agentTools, t.Name) && !contract.FleetDesignerAgentTool(t.Name) {
 			continue
 		}
 		entry := decM(t.raw)
@@ -326,7 +327,9 @@ func delegationServer(ctx any, journal, contextFile string) (M, error) {
 	}
 	names := mcpToolNames(mcpTools(ctx))
 	server := M{"command": exe(), "args": []any{"mcp", "delegation", journal, "@" + contextFile}, "tools": names}
-	if slices.Contains(names, any("design_capture")) {
+	if slices.Contains(names, any("review_run")) {
+		server["toolTimeoutSec"] = longToolSeconds
+	} else if slices.Contains(names, any("design_capture")) {
 		server["toolTimeoutSec"] = 60 // authorization, bounded journal wait and handoff readback
 	} else if slices.Contains(names, any("board_read")) {
 		// Keep Codex's native MCP call open through the maximum journal wait, with time for the local handoff.
@@ -586,6 +589,9 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 			value = settledToolError(value, stored.operation())
 		}
 		return mcpText(value, &isErr), nil
+	}
+	if name == "review_run" && c.Review != nil {
+		return reviewRunCall(c, q)
 	}
 	if slices.Contains(artifactTools, name) && str0(c.Workdir) != "" {
 		return artifactCall(c, name, q, dbExec{db})

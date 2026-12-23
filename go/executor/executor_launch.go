@@ -649,6 +649,10 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		if sp.HideSessionHandoffs != nil && *sp.HideSessionHandoffs {
 			context["hideSessionHandoffs"] = true
 		}
+		_, repo := hostEnvironmentForCheckout(project, e.host, checkoutRef, explicitCheckout)
+		if review := e.reviewRunFor(name, sp, project, repo); review != nil {
+			context["review"] = review
+		}
 		journal := filepath.Join(e.root, "journal.sqlite")
 		if err := os.MkdirAll(filepath.Join(e.root, "runs"), 0o700); err != nil {
 			return err

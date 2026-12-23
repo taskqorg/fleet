@@ -259,13 +259,15 @@ func projectEnvCall(name string, args any, cfg projectEnvConfig) (any, error) {
 	return nil, errors.New("Unsupported tool or arguments")
 }
 
+// longToolSeconds: above env_exec's longest bound (build 45 min + setup 30 min, or a 60 min command), so the harness
+// never cuts a call podman is still running.
+const longToolSeconds = 5400
+
 // projectEnvServer: the launch's project-env server spec, when the project declares an environment.
 func projectEnvServer(project string, spec *contract.ProjectDevEnvironment, workspace, worktree string) M {
 	cfg := projectEnvConfig{Pod: projectEnvPod(workspace), Project: project, Worktree: worktree, Spec: *spec,
 		Home: os.Getenv("HOME"), Runtime: os.Getenv("XDG_RUNTIME_DIR"), Path: os.Getenv("PATH")}
-	// toolTimeoutSec: above env_exec's longest bound (build 45 min + setup 30 min, or a 60 min command), so the harness
-	// never cuts a call podman is still running.
-	return M{"command": exe(), "args": []any{"mcp", "project-env", enc(cfg)}, "tools": []any{"env_exec", "env_reset"}, "toolTimeoutSec": 5400}
+	return M{"command": exe(), "args": []any{"mcp", "project-env", enc(cfg)}, "tools": []any{"env_exec", "env_reset"}, "toolTimeoutSec": longToolSeconds}
 }
 
 // removeProjectEnv: teardown's step; a host without podman has no pod to remove.
