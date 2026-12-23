@@ -5,7 +5,7 @@ description: Agreement round (fplan, «Согласование») with the owne
 
 # fplan
 
-The rule is [Agreement round (fplan)](https://github.com/taskqorg/specq/blob/99b735d52fbd65d578859e8068a02de6775efc71/engineering/task-planning.md#agreement-round-fplan) in specq at the commit pinned in `AGENTS.md`; read it from `$FLEET_INPUT_DIR/context-sources/` when staged there. Follow it; this file adds only where the round lives in Fleet.
+The rule is [Agreement round (fplan)](https://github.com/taskqorg/specq/blob/9390ee07281dfcdf61a7ca74a5c9b1b44d3be3b6/engineering/task-planning.md#agreement-round-fplan) in specq at the commit pinned in `AGENTS.md`; read it from `$FLEET_INPUT_DIR/context-sources/` when staged there. Follow it; this file adds only where the round lives in Fleet.
 
 - PM: hold the draft task through the round ([pm-tasks](../pm-tasks/SKILL.md)) with the hold reason `fplan`: `task_create {held: true, holdReason: "fplan"}`, or `task_hold {reason: "fplan"}`. It is released like any other hold, by anyone who can control the task; never use this reason for another wait (an agency's consent is an ordinary hold or a `Depends on` task).
 - Store the round on the task: save its points, options and the owner's answers as an artifact (`artifact_save`) or as a task `question_ask` (`artifact_save` needs a task-bound execution; in a conversation without a task use `question_ask` with the task's `taskId`), and put its id in `expectedOutcome`. A round that lives only in chat is not a round to link.

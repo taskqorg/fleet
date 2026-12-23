@@ -99,7 +99,7 @@ The docs report runs on request (`node scripts/docs-report.ts`); CI runs no docs
 
 ## Shared rule (specq)
 
-The canonical shared home is [Project documents in principles.md](https://github.com/taskqorg/specq/blob/99b735d52fbd65d578859e8068a02de6775efc71/engineering/principles.md#project-documents), published in [specq PR140](https://github.com/taskqorg/specq/pull/140). Fleet adopts that exact revision through its agent entrypoint, contract references and CI checkout; it does not copy the shared rule here.
+The canonical shared home is [Project documents in principles.md](https://github.com/taskqorg/specq/blob/9390ee07281dfcdf61a7ca74a5c9b1b44d3be3b6/engineering/principles.md#project-documents), published in [specq PR140](https://github.com/taskqorg/specq/pull/140). Fleet adopts that exact revision through its agent entrypoint, contract references and CI checkout; it does not copy the shared rule here.
 
 Fleet-specific rules remain the document paths and kinds above, the EGM artifact directory, and the report IDs. The accepted-reference-picture exception in the shared rule preserves pictures used by a specification or check; it does not turn review screenshots into permanent records merely because they exist.
 

@@ -17,7 +17,9 @@ const reviewResultQueue = "review-result"
 const reviewReportWait = 30 * time.Minute
 
 // reviewClosingRule goes with every message that tells an author about a failed review, so every author gets it, whatever the profile.
-const reviewClosingRule = " In the next review request, state for each blocking finding: the broken rule, the entry points, states and inputs you checked, and the result on the new head. Add no other behaviour. Do not request a review while a blocking finding is not fixed. If you dispute a finding or cannot fix it, request the review and give the reason."
+const reviewClosingRule = " Repair only the blocking findings, and make the change simpler: before you add a mechanism, remove something, narrow the task or leave that case as it was. " +
+	"The next review is a closing check of the repair, not a new search. In its request, state for each blocking finding what you changed and the result on the new head. " +
+	"Request it when every blocking finding is closed, or give the reason why you dispute one or cannot fix it."
 
 func init() {
 	kitRegister(&kitQueue{

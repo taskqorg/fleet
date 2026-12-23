@@ -33,7 +33,7 @@ Transitions (the only ones):
 | `recovering` | a real run or probe succeeds at the step | next step; after the last step `healthy` |
 | `recovering` | any failure input | `down` (the cause is already confirmed, so no second chance) |
 
-A route with no observation is `healthy`. Unknown inputs (a collection error, a stale or replayed receipt) change nothing and read `unknown` in the cause; they never count as a success ([evidence](https://github.com/taskqorg/specq/blob/99b735d52fbd65d578859e8068a02de6775efc71/engineering/verification.md#unknown-is-never-healthy)).
+A route with no observation is `healthy`. Unknown inputs (a collection error, a stale or replayed receipt) change nothing and read `unknown` in the cause; they never count as a success ([evidence](https://github.com/taskqorg/specq/blob/9390ee07281dfcdf61a7ca74a5c9b1b44d3be3b6/engineering/verification.md#unknown-is-never-healthy)).
 
 ## Inputs
 
@@ -118,7 +118,7 @@ The starting values follow from this:
 | All-down Problem | 30 minutes | Three probe cycles. |
 | Return steps | 25% → 50% → 100%, one success each; with no work the step advances on a passing probe | A step takes one run (3 to 8 minutes), so full share returns in about 15 minutes of work or 30 of idle probing. |
 
-These are starting values, shown to the owner here; each is a constant in one place and changes from telemetry ([observe, do not gate](https://github.com/taskqorg/specq/blob/99b735d52fbd65d578859e8068a02de6775efc71/engineering/performance.md#observe-do-not-gate)).
+These are starting values, shown to the owner here; each is a constant in one place and changes from telemetry ([observe, do not gate](https://github.com/taskqorg/specq/blob/9390ee07281dfcdf61a7ca74a5c9b1b44d3be3b6/engineering/performance.md#observe-do-not-gate)).
 
 ## Slices
 
