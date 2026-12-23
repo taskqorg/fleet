@@ -593,10 +593,10 @@ func startFreshReviewConvergenceTurn(q *Request, t db.Task, questionID string, r
 			"Your worktree starts from its branch origin/%s. Keep only the work within the revised task text and publish it; "+
 			"commits that were never pushed to that branch are not in it. "+
 			"State in the new pull request body that it supersedes %s, and once it exists comment the new pull request's URL on %s if the forge lets you comment. "+
-			"Review starts at round 1 using the revised task text.",
+			"The next review is a full search against the revised task text.",
 			old, base, old, old)
 	} else {
-		fmt.Fprintf(&b, "\nReplan applied. Start fresh from %s on a new branch. Review starts at round 1 using the revised task text.", base)
+		fmt.Fprintf(&b, "\nReplan applied. Start fresh from %s on a new branch. The next review is a full search against the revised task text.", base)
 	}
 	text := b.String()
 	reqID := "review-convergence:narrow-scope:" + questionID
