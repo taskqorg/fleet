@@ -540,7 +540,12 @@ func TestSQLRules(t *testing.T) {
 			if p, err = q.db().ProblemGet(q.ctx(), old.problem); err != nil || asked != "" || p.QuestionID != nil || p.HeldAt == nil {
 				t.Errorf("a stall without a recovery action: question %q, held %v, %v", asked, p.HeldAt, err)
 			}
-			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=NULL,stall_stage=NULL,held_by=NULL,held_at=NULL,held_need=NULL,data=data-'stallKind' WHERE id=$1`, old.problem); err != nil {
+			var covered bool // a stall that waits for the end of a takeover waits for nobody else
+			if err := q.tx.QueryRow(q.ctx(), `UPDATE problem SET held_by=NULL,held_at=NULL,held_need=NULL,data=data||'{"recoveryWait":{"takeover":true}}' WHERE id=$1
+				RETURNING problem_waiting_since(problem) IS NULL`, old.problem).Scan(&covered); err != nil || !covered {
+				t.Errorf("a stall of a taken-over task is on the list: %v", err)
+			}
+			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=NULL,stall_stage=NULL,held_by=NULL,held_at=NULL,held_need=NULL,data=data-'stallKind'-'recoveryWait' WHERE id=$1`, old.problem); err != nil {
 				return err
 			}
 			for id, data := range map[string]any{

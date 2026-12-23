@@ -2124,7 +2124,7 @@ AS $function$
 -- question about it is open and no run it names is live. The answer is the time from which it waits, NULL when it does not.
 -- Left out while nobody holds it: a summary of other Problems, a review replan that its reducer still works on (not one that
 -- offers a restart or a branch, or whose question ended) and a task that a person took over outside Fleet (rung takeover,
--- which the hand-off checks again every limit). Watching Problems and snoozed ones wait for their time; a held one that is
+-- which the hand-off checks again every limit, or a stall whose recorded wait is the takeover). Watching Problems and snoozed ones wait for their time; a held one that is
 -- snoozed without an end is on the list.
 -- The answer does not depend on the reader: the scope is widened for the lookups and restored, as in question_subject_live.
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
@@ -2134,6 +2134,7 @@ BEGIN
   OR p.held_at IS NULL AND (p.source IN ('reader-watch', 'stuck-cluster')
    OR p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', ''))
     AND p.data->>'escalated' IS DISTINCT FROM 'true'
+   OR p.stall_stage IS NOT NULL AND p.data #>> '{recoveryWait,takeover}' = 'true'
    OR p.owner_bot_id IS NULL AND p.stall_stage IS NULL AND p.data->>'ownerDeadlineRung' = 'takeover') THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
  IF (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL))
