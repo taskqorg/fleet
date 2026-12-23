@@ -127,8 +127,9 @@ WHERE NOT b.disconnected AND b.tombstoned_at IS NULL
   AND (CASE WHEN t.state = 'completed' THEN coalesce(t.accepted_at, t.state_at) ELSE t.state_at END)
       < sqlc.arg(observed_at)::timestamptz - interval '24 hours'
   AND NOT EXISTS (
-    SELECT 1 FROM youtrack_follow_up f JOIN task more ON more.id = f.task_id AND more.tombstoned_at IS NULL
-    WHERE f.binding_id = b.id AND f.issue_id = l.issue_id AND more.state IN ('queued', 'in_progress', 'waiting', 'paused'))
+    SELECT 1 FROM youtrack_follow_up f
+    WHERE f.binding_id = b.id AND f.issue_id = l.issue_id
+      AND (SELECT more.state FROM task more WHERE more.id = f.task_id AND more.tombstoned_at IS NULL) IN ('queued', 'in_progress', 'waiting', 'paused'))
   AND NOT coalesce(l.issue_resolved, EXISTS (
     SELECT 1 FROM youtrack_comment_work w
     WHERE w.binding_id = b.id AND w.issue_id = l.issue_id AND w.kind = 'accepted'

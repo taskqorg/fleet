@@ -107,9 +107,10 @@ SELECT * FROM youtrack_comment_work WHERE id = $1;
 SELECT w.id, w.attempts FROM youtrack_comment_work w
 JOIN youtrack_task l ON l.binding_id = w.binding_id AND l.issue_id = w.issue_id
 JOIN youtrack_binding b ON b.id = w.binding_id
-LEFT JOIN task t ON t.id = coalesce(w.task_id, l.task_id)
+LEFT JOIN task t ON t.id = l.task_id
+LEFT JOIN task own ON own.id = w.task_id
 WHERE w.confirmed_at IS NULL AND w.skip_reason IS NULL AND w.next_attempt_at <= @at
-  AND (w.kind <> 'accepted' AND w.sent_at IS NOT NULL OR NOT b.disconnected AND t.state <> 'cancelled')
+  AND (w.kind <> 'accepted' AND w.sent_at IS NOT NULL OR NOT b.disconnected AND (CASE WHEN w.task_id IS NULL THEN t.state ELSE own.state END) <> 'cancelled')
 ORDER BY w.next_attempt_at, w.id LIMIT @lim;
 
 -- name: YoutrackCommentStart :execrows
