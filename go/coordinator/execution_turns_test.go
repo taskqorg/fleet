@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
