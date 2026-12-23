@@ -116,12 +116,39 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 	if err != nil || !contract.ValidPublishingSHA(change.HeadSha) {
 		return none, err
 	}
+	if open {
+		// The merge of a change that a person finished outside Fleet reaches the retained delivery only: the publishing
+		// receipts still show the refused head as open, and a merged change waits for no review replan.
+		merged, err := retainedChangeMerged(q, t, change)
+		if err != nil {
+			return none, err
+		}
+		open = !merged
+	}
 	if open && deref(t.WaitReason) != awaitingReviewReplan {
 		if wait, err := externalDeliveryStallWait(q, t, change); err != nil || wait != none {
 			return wait, err
 		}
 	}
 	return reviewReplanStallWait(q, t, change, open)
+}
+
+func retainedChangeMerged(q *Request, t db.Task, change db.TaskLatestPublishedPRRow) (bool, error) {
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && deref(proof.ProjectID) != deref(t.ProjectID) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	pr, err := retainedDelivery(proof)
+	return err == nil && pr.MergedAt != "" && publishedChangeIs(change, pr), err
+}
+
+// publishedChangeIs: the change Fleet published last is the retained one; its head may be newer.
+func publishedChangeIs(change db.TaskLatestPublishedPRRow, pr deliveryMergedPR) bool {
+	return change.Number == pr.Number && strings.EqualFold(change.Repo, pr.Repo) &&
+		strings.EqualFold(change.Host, urlHost(pr.URL)) && change.Branch == pr.Branch
 }
 
 type stallPublicationProbe struct {

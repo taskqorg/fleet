@@ -744,8 +744,13 @@ func deliveredGapResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAccepta
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo,
 		Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA,
 	})
+	outside := false
 	if errors.Is(findErr, pgx.ErrNoRows) || findErr == nil && publisher == "" {
-		return result, err
+		publisher, findErr = finishedOutsidePublisher(q, t, pr)
+		outside = publisher != ""
+		if findErr == nil && !outside {
+			return result, err
+		}
 	}
 	if findErr != nil {
 		return taskAcceptanceResult{}, findErr
@@ -761,10 +766,39 @@ func deliveredGapResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAccepta
 	abandoned := run.State == db.ExecutionStateFailed && run.Observation == db.ObservationUnconfirmed &&
 		deref(run.Problem) == "unknown:abandoned"
 	if run.Kind != db.ExecutionKindAgentRun || designStageExecution(run) || deref(run.ProjectID) != deref(t.ProjectID) ||
-		run.EndedAt == nil || run.Outcome == "failed" || !finished && !abandoned {
+		run.EndedAt == nil {
+		return result, err
+	}
+	if outside {
+		// A person finished the change after this run, so the run's own end says nothing about the delivered result.
+		if run.Observation != db.ObservationConfirmed {
+			return result, err
+		}
+	} else if run.Outcome == "failed" || !finished && !abandoned {
 		return result, err
 	}
 	return installedPublisherArtifacts(q, t, run, pr)
+}
+
+// finishedOutsidePublisher: the last run that published the delivered change, when a person then answered that the task
+// finishes outside Fleet (a withdrawn question is no such answer) and the task names exactly this request as its result; "" otherwise. Fleet has no publication or review
+// receipt for the final head of such a change (DeliveryReplacementPublications links its merge by the same two facts).
+func finishedOutsidePublisher(q *Request, t db.Task, pr deliveryMergedPR) (string, error) {
+	if pr.URL == "" || strings.TrimSpace(deref(t.ResultDestination)) != pr.URL {
+		return "", nil
+	}
+	change, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !publishedChangeIs(change, pr) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	outside, err := q.db().TaskFinishedOutside(q.ctx(), db.TaskFinishedOutsideParams{TaskID: t.ID, PublisherID: change.SourceExecutionID, Answer: reviewReplanFinishOutside})
+	if err != nil || !outside {
+		return "", err
+	}
+	return change.SourceExecutionID, nil
 }
 
 func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
