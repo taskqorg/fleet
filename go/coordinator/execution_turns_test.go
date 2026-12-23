@@ -921,6 +921,49 @@ func TestSQLRules(t *testing.T) {
 			runs(name, total, 2) // Fleet's own answer waits behind the other held message
 			finish()
 		}
+
+		// The result of a helper conversation starts a run when a person asked the helper. A timed trigger did not, although
+		// Fleet sends it in the name of the person who saved it. Without the mark the sender of the message decides.
+		held = add("task-recovery", "", "missing_result") // the runs above have spent the other task's budget
+		takeOver(held)
+		total = 1
+		helper, timer, waiting := newID(), newID(), 0
+		lifecycleSQL(t, e, "INSERT INTO session(id,project_id,created_by_session_id,directed_by,payload) SELECT $1,project_id,id,$3,payload-'deliveryId' FROM session WHERE id=$2", helper, held.session, testOwnerEmail)
+		if code, reply := e.callJSON(t, "POST", "/api/ops/trigger_save", doc{"id": timer, "baseRevision": 0, "sessionId": helper,
+			"settings": doc{"name": "Invented", "text": "Invented", "when": "every", "everyMs": 3600000, "enabled": true}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		for _, by := range []string{"timed trigger", "timed trigger without the mark", "person"} {
+			if by == "person" {
+				if code, reply := e.callJSON(t, "POST", "/api/ops/message_send", doc{"sessionId": helper, "requestId": "invented-helper", "text": "Invented"}, e.ownerHeaders()); code != 200 {
+					t.Fatal(code, reply)
+				}
+				total++
+			} else {
+				lifecycleSQL(t, e, "UPDATE trigger SET next_at=now()-interval '1 minute' WHERE id=$1", timer)
+				if err := triggerPass(e.ctx, e.app, time.Now()); err != nil {
+					t.Fatal(by, err)
+				}
+				waiting++
+			}
+			var run, actor string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id,data->>'traceActor' FROM execution WHERE session_id=$1 AND state='preparing'", helper).Scan(&run, &actor); err != nil || actor != testOwnerEmail {
+				t.Fatalf("%s: helper run %q in the name of %q, %v; want the owner's name", by, run, actor, err)
+			}
+			if by == "timed trigger without the mark" {
+				lifecycleSQL(t, e, "UPDATE message SET payload=payload-'automatic' WHERE execution_id=$1", run)
+			}
+			lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',observation='confirmed',started_at=now(),ended_at=now() WHERE id=$1", run)
+			inTask(by+": the helper's result", func(q *Request) error {
+				ended, err := getExecution(q, run)
+				if err != nil {
+					return err
+				}
+				return wake(q, &ended, "completed")
+			})
+			runs(by+": the helper's result", total, waiting)
+			finish()
+		}
 	})
 
 	// A person finished the change of a refused review outside Fleet; it is merged and installed at a head that Fleet neither

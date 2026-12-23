@@ -83,7 +83,7 @@ func sendsPersonDecision(q *Request) func() {
 }
 
 // carriesPerson is sendsPersonDecision for what Fleet does later, in its own request, with what by has decided or sent:
-// a recorded answer, the actor of a run.
+// a recorded answer, the actor of a run. A name that Fleet can also carry in its own act needs more proof (carriesAsker).
 func carriesPerson(q *Request, by string) func() {
 	before := q.personDecision
 	p := q.peopleSnapshot().person(by)
@@ -166,10 +166,32 @@ func automaticMessage(q *Request, taskID, source string) bool {
 
 // automatic: automaticMessage of a queued message. One queued before Fleet recorded it is judged by its sender.
 func (m *agentQueued) automatic() bool {
-	if m.Automatic != nil {
-		return *m.Automatic
+	return sentAutomatically(m.Automatic, m.SentBy, m.TraceActor)
+}
+
+func sentAutomatically(mark *bool, sentBy, traceActor string) bool {
+	if mark != nil {
+		return *mark
 	}
-	return m.SentBy == "Fleet" || strings.HasPrefix(m.TraceActor, "execution:")
+	return sentBy == "Fleet" || strings.HasPrefix(traceActor, "execution:")
+}
+
+// carriesAsker is carriesPerson for the result of a run: who asked for it. The name alone proves nothing, because a timed
+// trigger is sent in the name of the person who saved it: a run that started automatically is no person's act.
+func carriesAsker(q *Request, executionID string) (func(), error) {
+	none := func() {}
+	asked, err := q.db().BotTurnMessage(q.ctx(), &executionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil {
+		return none, err
+	}
+	m, err := messageOf(asked.Message)
+	if err != nil || sentAutomatically(m.Automatic, m.SentBy, asked.TraceActor) {
+		return none, err
+	}
+	return carriesPerson(q, asked.TraceActor), nil
 }
 
 // automaticTaskStart: nobody asked for this start of the task's own conversation. Not automatic: a person's message or
