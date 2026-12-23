@@ -1376,6 +1376,24 @@ func (q *Queries) TaskFailureDecisions(ctx context.Context, taskID *string) ([]s
 	return column_1, err
 }
 
+const taskFinishedOutsideSince = `-- name: TaskFinishedOutsideSince :one
+SELECT EXISTS (SELECT 1 FROM audit_log WHERE target='task:'||$1::text
+ AND field='review-replan-finish-outside' AND at>=$2::timestamptz)::boolean
+`
+
+type TaskFinishedOutsideSinceParams struct {
+	TaskID      string
+	PublishedAt pgtype.Timestamptz
+}
+
+// A person took the task to finish outside Fleet at or after this publication.
+func (q *Queries) TaskFinishedOutsideSince(ctx context.Context, arg TaskFinishedOutsideSinceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskFinishedOutsideSince, arg.TaskID, arg.PublishedAt)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskFirstPendingMessage = `-- name: TaskFirstPendingMessage :one
 SELECT m.id FROM queued_message m JOIN session s ON s.id=m.session_id
 WHERE coalesce(nullif(m.task_id,''),s.task_id)=$1 AND m.state IN ('queued','steering') ORDER BY m.seq LIMIT 1

@@ -2064,6 +2064,14 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 			return "unavailable", err
 		}
 		options := tgChoices(row.Options)
+		if blocked != nil && len(stall.RecoveryActions) > 0 {
+			// The card stays answerable in the person's own words when no option can be applied.
+			answers, err := blockedOwnerCardAnswers(q, row, stall)
+			if err != nil {
+				return "", err
+			}
+			*blocked = append(*blocked, answers...)
+		}
 		if isDeliveryCancelDecision(row, stall) {
 			if blocked != nil {
 				*blocked = append(*blocked, options...)
@@ -2163,7 +2171,7 @@ func observeRowEligibility(q *Request, row db.Question, blocked *[]string, text 
 	var stall workStallDecision
 	_ = lenientDecode(row.Data, &stall)
 	authority, delivery := deliveryAuthorityOf(row.Data)
-	recovery := delivery || stall.ClosedChange != nil || isDeliveryCancelDecision(row, stall) ||
+	recovery := delivery || stall.ClosedChange != nil || len(stall.RecoveryActions) > 0 || isDeliveryCancelDecision(row, stall) ||
 		stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
 	state, err := questionEligibility(q, row, blocked)
 	if err != nil {
@@ -2315,7 +2323,8 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	autoStall := stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
 	closedChange := stall.ClosedChange != nil
 	deliveryCancel := isDeliveryCancelDecision(cur, stall)
-	managedRecovery := autoStall || closedChange || deliveryCancel
+	ownerCard := ownerCardAction(cur, stall, answer) != ""
+	managedRecovery := autoStall || closedChange || deliveryCancel || ownerCard
 	delivery, authority := deliveryAuthorityOf(cur.Data)
 	if cur.State == db.QuestionStateAnswered {
 		if deref(cur.Answer) != answer {
@@ -2451,6 +2460,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if autoStall {
 		if err := applyWorkStallAnswer(q, cur, stall, answer); err != nil {
+			return nil, err
+		}
+	}
+	if ownerCard {
+		if err := answerOwnerCard(q, cur, stall, answer); err != nil {
 			return nil, err
 		}
 	}

@@ -76,6 +76,7 @@ type workStallDecision struct {
 	Key                *workStallKey            `json:"stallKey,omitempty"`
 	Actions            []string                 `json:"stallActions,omitempty"`
 	CardEvidence       []string                 `json:"stallCardEvidence,omitempty"`
+	RecoveryActions    []string                 `json:"recoveryActions,omitempty"` // of the 30-minute owner card, one per option
 	ClosedChange       *closedChangeDecision    `json:"closedChange,omitempty"`
 	DeliveryPremise    *deliveryQuestionPremise `json:"deliveryPremise,omitempty"`
 }

@@ -497,6 +497,119 @@ func TestSQLRules(t *testing.T) {
 		expect("expired", expired, 1, "escalated", "owner")
 	})
 
+	// A person finished the change of a refused review outside Fleet; it is merged and installed at a head that Fleet neither
+	// published nor reviewed. The owner card of its recovery Problem must offer what the owner can apply, and apply it.
+	t.Run("finished outside", func(t *testing.T) {
+		const project, host, repo, branch = "outside", "gitlab.ufobe.com", "gradus/cyprusbz", "fleet/outside"
+		const url = "https://" + host + "/" + repo + "/-/merge_requests/7"
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
+			"repos": []doc{{"id": "main", "remote": "git@" + host + ":" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		refused, head, merge := strings.Repeat("d", 40), strings.Repeat("e", 40), strings.Repeat("f", 40)
+		retry, complete := say("en", "owner_card_retry", ""), say("en", "owner_card_complete_with_gap", "")
+		at := func(minutes int) time.Time {
+			return now.Add(time.Duration(minutes-180) * time.Minute).Truncate(time.Second)
+		}
+		for _, c := range []struct {
+			name, change string // SQL before the card; $1 is the task
+			later        string // SQL after the card
+			failed       bool   // the live check failed; otherwise it found no evidence
+			options      []string
+			answer       string
+			state        string
+		}{
+			{name: "no evidence", options: []string{retry, complete}, answer: complete, state: "completed"},
+			{name: "failed check", failed: true, options: []string{retry}, answer: retry},
+			{name: "not merged", options: nil, change: `UPDATE task_delivery_result SET proof=proof || '{"stage":"pr_ci","mergedAt":"","deliveredAt":"","delivered":false}' WHERE task_id=$1`},
+			{name: "another change is the result", options: []string{retry}, change: `UPDATE task SET result_destination='https://gitlab.ufobe.com/gradus/cyprusbz/-/merge_requests/8' WHERE id=$1`,
+				later: `UPDATE task SET result_destination='` + url + `' WHERE id=$1`, answer: complete, state: "completed"},
+			{name: "not taken outside Fleet", options: []string{retry}, change: `DELETE FROM audit_log WHERE target='task:' || $1::text AND field='review-replan-finish-outside'`},
+		} {
+			task, sid, writer, verifier, problem := newID(), newID(), newID(), newID(), newID()
+			pr := deliveryMergedPR{Number: 7, Repo: repo, URL: url, Branch: branch, HeadSHA: head, MergeSHA: merge, Stage: "installed", Delivered: true,
+				MergedAt: at(60).Format(time.RFC3339), DeliveredAt: at(70).Format(time.RFC3339), GitLab: &gitLabInstallation{Policy: "p", Pipeline: 7}}
+			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by,result_destination,completion_requirements)
+				VALUES($1,$2,$1,'waiting','awaiting recovery',$3,$4,'{"visualImpact":"nonvisual","liveCheck":"Open the page"}')`, task, project, testOwnerEmail, url)
+			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, task, project, testOwnerEmail)
+			key := deliveryCheckKey(task, "Open the page", pr)
+			report := doc{"outcome": "failed", "summary": "Invented", "liveCheck": key}
+			if !c.failed {
+				report["liveCheckGap"] = "unavailable_evidence"
+			}
+			for _, run := range []struct {
+				id       string
+				from, to int
+				data     doc
+			}{{writer, 0, 20, doc{}}, {verifier, 80, 90, doc{"report": report}}} {
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,data)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,$7,$8::text::jsonb)`, run.id, task, sid, project, testOwnerEmail, at(run.from), at(run.to), string(jsonBytes(run.data)))
+			}
+			for _, a := range []struct {
+				target, field string
+				minute        int
+				value         any
+			}{
+				{"publishing:" + repo, "publish_draft", 10, doc{"provider": "gitlab", "host": host, "repo": repo, "number": 7, "branch": branch, "headSha": refused, "url": url, "state": "OPEN", "sourceExecutionId": writer}},
+				{"task:" + task, "review-not-converging", 30, reviewConvergenceAudit{Action: "replan_pending", RequestedHead: refused, WriterExecutionID: writer, WriterSessionID: sid}},
+				{"task:" + task, "review-replan-finish-outside", 40, doc{}},
+			} {
+				lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,$3,$4,$5,$6::text::jsonb)",
+					newID(), a.target, a.field, project, at(a.minute), string(jsonBytes(a.value)))
+			}
+			lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
+				string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true})), key)
+			lifecycleSQL(t, e, "INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline) VALUES($1,$2,$3,$4,$5)", key, task, project, verifier, at(95))
+			if c.change != "" {
+				lifecycleSQL(t, e, c.change, task)
+			}
+			// The card as the previous version asked it: the duty's controls in its text and no options.
+			card := newID()
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,'task-recovery',$3,'Invented. Eligible controls: none (Problems duty). Next.',$4,'escalated',now())`,
+				problem, taskRecoveryCause(task, "delivery"), project, jsonBytes(doc{"taskId": task, "executionId": verifier, "ownerDeadlineRung": "owner", "ownerDeadlineAt": at(100)}))
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,cause,text,asked_by,state,data) SELECT $1,'operator_decision',$2,cause,
+				'P-' || seq || ' had nobody able to act for 30m0s. Eligible controls: none (Problems duty).','fleet','open',jsonb_build_object('problemId',id,'escalation','only-you') FROM problem WHERE id=$3`, card, project, problem)
+			lifecycleSQL(t, e, "UPDATE problem SET question_id=$2 WHERE id=$1", problem, card)
+			if err := refreshOwnerCards(e.ctx, e.app, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			var text string
+			var raw []byte
+			var holds bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text,options,holds_work FROM question WHERE id=$1 AND state='open'", card).Scan(&text, &raw, &holds); err != nil {
+				t.Fatal(c.name, err)
+			}
+			if options := tgChoices(raw); !slices.Equal(options, c.options) || holds || strings.Contains(text, "Eligible controls") || !strings.Contains(text, "Invented. Next.") {
+				t.Errorf("%s: options %q, holds work %v, text %q; want %q", c.name, options, holds, text, c.options)
+				continue
+			}
+			if c.later != "" { // another action becomes possible: a new card replaces the one with the old buttons
+				lifecycleSQL(t, e, c.later, task)
+				lifecycleSQL(t, e, "UPDATE problem SET data=data || jsonb_build_object('ownerDeadlineAt',$2::timestamptz) WHERE id=$1", problem, at(120))
+				if err := refreshOwnerCards(e.ctx, e.app, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				var old string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT o.state,n.id,n.options FROM question o,question n JOIN problem p ON p.question_id=n.id WHERE o.id=$1 AND p.id=$2", card, problem).
+					Scan(&old, &card, &raw); err != nil || old != "withdrawn" || !slices.Equal(tgChoices(raw), []string{retry, complete}) {
+					t.Errorf("%s: old card %s, new options %s, %v", c.name, old, raw, err)
+				}
+			}
+			if c.answer == "" {
+				continue
+			}
+			code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": card, "answer": c.answer}, e.ownerHeaders())
+			var state, problemState string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT t.state,p.state FROM task t,problem p WHERE t.id=$1 AND p.id=$2", task, problem).Scan(&state, &problemState); err != nil {
+				t.Fatal(c.name, err)
+			}
+			if code != 200 || problemState != "closed" || c.state != "" && state != c.state || c.state == "" && state == "completed" {
+				t.Errorf("%s: answer %d %v, task %s, Problem %s", c.name, code, reply["message"], state, problemState)
+			}
+		}
+	})
+
 	t.Run("offered file", func(t *testing.T) {
 		const merged, installed = "merged", "installed"
 		head, merge := strings.Repeat("a", 40), strings.Repeat("b", 40)

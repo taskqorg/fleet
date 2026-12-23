@@ -2235,6 +2235,60 @@ func (q *Queries) ProblemsOpenOfWork(ctx context.Context, work string) ([]Proble
 	return items, nil
 }
 
+const problemsOwnerCardDue = `-- name: ProblemsOwnerCardDue :one
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p JOIN question q ON q.id = p.question_id
+WHERE p.state = 'open' AND p.source = 'task-recovery' AND p.tombstoned_at IS NULL AND p.stall_stage IS NULL
+  AND p.data->>'ownerDeadlineRung' = 'owner' AND (p.data->>'ownerDeadlineAt')::timestamptz <= $1::timestamptz
+  AND q.state = 'open' AND q.tombstoned_at IS NULL AND q.asked_by = 'fleet' AND q.data->>'escalation' = 'only-you'
+ORDER BY (p.data->>'ownerDeadlineAt')::timestamptz, p.id
+LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED
+`
+
+// Task recovery Problems whose open 30-minute owner card was last checked before the limit: the card's text and answers
+// are compared with what the owner can apply now.
+func (q *Queries) ProblemsOwnerCardDue(ctx context.Context, before pgtype.Timestamptz) (Problem, error) {
+	row := q.db.QueryRow(ctx, problemsOwnerCardDue, before)
+	var i Problem
+	err := row.Scan(
+		&i.ID,
+		&i.Seq,
+		&i.Cause,
+		&i.Source,
+		&i.Rule,
+		&i.ProjectID,
+		&i.Text,
+		&i.Data,
+		&i.State,
+		&i.Phase,
+		&i.OwnerBotID,
+		&i.Note,
+		&i.Work,
+		&i.QuestionID,
+		&i.Count,
+		&i.Misses,
+		&i.QuietWakes,
+		&i.Reopened,
+		&i.OpenedAt,
+		&i.SeenAt,
+		&i.PhaseAt,
+		&i.ClosedAt,
+		&i.CloseReason,
+		&i.TombstonedAt,
+		&i.WokenAt,
+		&i.WakeReason,
+		&i.StallSince,
+		&i.StallStage,
+		&i.StallDeadline,
+		&i.StallPassID,
+		&i.Severity,
+		&i.SnoozedUntil,
+		&i.WatchNoisyAt,
+		&i.SeenReadAt,
+		&i.NoteAt,
+	)
+	return i, err
+}
+
 const problemsOwnerDue = `-- name: ProblemsOwnerDue :one
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p
 WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bot_id IS NULL

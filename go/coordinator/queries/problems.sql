@@ -881,6 +881,16 @@ WHERE p.state = 'open' AND p.phase IN ('new', 'working', 'stuck') AND p.owner_bo
 ORDER BY p.phase_at, p.seq
 LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED;
 
+-- name: ProblemsOwnerCardDue :one
+-- Task recovery Problems whose open 30-minute owner card was last checked before the limit: the card's text and answers
+-- are compared with what the owner can apply now.
+SELECT p.* FROM problem p JOIN question q ON q.id = p.question_id
+WHERE p.state = 'open' AND p.source = 'task-recovery' AND p.tombstoned_at IS NULL AND p.stall_stage IS NULL
+  AND p.data->>'ownerDeadlineRung' = 'owner' AND (p.data->>'ownerDeadlineAt')::timestamptz <= @before::timestamptz
+  AND q.state = 'open' AND q.tombstoned_at IS NULL AND q.asked_by = 'fleet' AND q.data->>'escalation' = 'only-you'
+ORDER BY (p.data->>'ownerDeadlineAt')::timestamptz, p.id
+LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED;
+
 -- name: ProblemMarkOwnerDeadline :exec
 -- Records the hand-off attempt and its rung in the Problem's evidence.
 UPDATE problem SET data = data || jsonb_build_object('ownerDeadlineAt', now(), 'ownerDeadlineRung', @rung::text)

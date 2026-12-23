@@ -464,6 +464,11 @@ WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='pu
 GROUP BY sources.id
 ORDER BY max(a.seq) DESC LIMIT 1;
 
+-- name: TaskFinishedOutsideSince :one
+-- A person took the task to finish outside Fleet at or after this publication.
+SELECT EXISTS (SELECT 1 FROM audit_log WHERE target='task:'||sqlc.arg(task_id)::text
+ AND field='review-replan-finish-outside' AND at>=sqlc.arg(published_at)::timestamptz)::boolean;
+
 -- name: TaskDeliveryReviewPublisher :one
 SELECT coalesce(nullif(value->>'sourceExecutionId',''),value->>'executionId','')::text AS execution_id
 FROM audit_log

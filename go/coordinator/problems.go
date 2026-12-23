@@ -744,7 +744,7 @@ func init() {
 		interval := envMs("FLEET_PROBLEMS_WATCH_TICK_MS", 60_000)
 		every(ctx, "problems-watch", interval, func(ctx context.Context) error {
 			watchErr := a.store.Write(ctx, nil, []string{"problems:watch"}, problemsWatch)
-			return errors.Join(watchErr, assignDueProblemOwners(ctx, a, time.Now()), a.reconcileProjectSiteProblems(ctx),
+			return errors.Join(watchErr, assignDueProblemOwners(ctx, a, time.Now()), refreshOwnerCards(ctx, a, time.Now()), a.reconcileProjectSiteProblems(ctx),
 				retireIdleProblemTasks(ctx, a))
 		})
 		every(ctx, "accepted-review-problems", interval, func(ctx context.Context) error {
