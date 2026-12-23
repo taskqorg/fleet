@@ -323,14 +323,14 @@ func checkedAcceptanceBasis(q *Request, t db.Task, pr *deliveryMergedPR, policy 
 	return basis, err
 }
 
-func isEvidenceOnlyResult(t db.Task, policy deliveryProjectPolicy) bool {
+func isEvidenceOnlyResult(t db.Task, policy deliveryProjectPolicy, noChange bool) bool {
 	req, err := taskAcceptancePolicy(t)
 	impact := designImpactOf(t.CompletionRequirements)
 	return err == nil && impact != "visual" && impact != "unknown" && impact != minorUIImpact && !taskRequiresHuman(t) && (req.AutoAccept == nil || *req.AutoAccept) &&
 		(!policy.autoAcceptConfigured || policy.autoAccept) &&
 		!taskRequiresPR(t, req) && req.LiveCheck == nil &&
 		!needsDesignSelection(t) && !minorUITask(t) &&
-		(req.ResultOnly || strings.TrimSpace(deref(t.ResultDestination)) != "")
+		(req.ResultOnly || strings.TrimSpace(deref(t.ResultDestination)) != "" || noChange && reportOnlyTask(t))
 }
 
 // Convert valid pre-cutover cards through the same result checks and audited

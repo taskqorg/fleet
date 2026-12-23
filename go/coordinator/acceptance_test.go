@@ -70,6 +70,45 @@ func TestAcceptance(t *testing.T) {
 		}
 	}
 
+	// The runs as stored: runHealth start and last (observed, same head and digest, last phase exit) and the worker
+	// report. A finished read reports without a change qualifies; no report, a failed report or a blank summary does not.
+	observed := func(phase string) string {
+		return `{"head":"618421ea","phase":"` + phase + `","state":"observed","changedFiles":0,"worktreeDigest":"e3b0"}`
+	}
+	changed := `{"head":"618421ea","phase":"exit","state":"observed","changedFiles":1,"worktreeDigest":"aaaa"}`
+	for _, c := range []struct {
+		name, report, last string
+		want               bool
+	}{
+		{"T-CBZ-226 and T-FLT-1259 runs", `{"outcome":"succeeded","summary":"No change is needed."}`, observed("exit"), true},
+		{"T-FLT-1256 run: final reply only", `null`, observed("exit"), false},
+		{"failed report", `{"outcome":"failed","summary":"Blocked."}`, observed("exit"), false},
+		{"blank summary", `{"outcome":"succeeded","summary":"  "}`, observed("exit"), false},
+		{"worktree changed", `{"outcome":"succeeded","summary":"Done."}`, changed, false},
+	} {
+		e := rawObject{"report": []byte(c.report), "runHealth": []byte(`{"work":{"state":"observed"},"start":` + observed("start") + `,"last":` + c.last + `}`)}
+		if got := noChangeReport(e); got != c.want {
+			t.Errorf("%s: a finished run with no change: %t, want %t", c.name, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		requirements, outcome string
+		change                bool
+	}{
+		{`{}`, "Fix the guard.", true},
+		{`{"resultOnly":true}`, "Fix the guard.", false},
+		{`{}`, "Investigation task with no code change.", false},
+	} {
+		task := db.Task{ExpectedOutcome: &c.outcome, CompletionRequirements: []byte(c.requirements)}
+		if _, judge, _ := noChangeJudgement(nil, task, ""); judge {
+			t.Errorf("%s: a missing run waits for a judgement", c.outcome)
+		}
+		req, _ := taskAcceptancePolicy(task)
+		if declared := req.ResultOnly || reportOnlyTask(task); declared == c.change {
+			t.Errorf("%s %s: declares no change: %t, want %t", c.outcome, c.requirements, declared, !c.change)
+		}
+	}
+
 	file := func(name, state string, required bool) []db.Artifact {
 		return []db.Artifact{{Name: name, State: state, Required: required}}
 	}

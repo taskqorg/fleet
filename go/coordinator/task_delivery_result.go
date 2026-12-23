@@ -507,6 +507,9 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 		}
 		legacy = append(legacy, offer.ID)
 	}
+	if _, judge, err := noChangeJudgement(q, t, run.ID); err != nil || judge {
+		return false, err
+	}
 	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: run.SessionID})
 	if err != nil || reply {
 		return false, err
