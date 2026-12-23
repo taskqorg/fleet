@@ -41,7 +41,7 @@ func taskStopped(t db.Task) bool {
 
 // taskTurnStopped: the turn waits for the task to return to Fleet's hands; its message stays queued.
 func taskTurnStopped(err error) bool {
-	return errors.Is(err, errPausedTaskTurn) || errors.Is(err, errOutsideTaskTurn)
+	return errors.Is(err, errPausedTaskTurn) || errors.Is(err, errOutsideTaskTurn) || err != nil && takeoverHeld(err.Error())
 }
 
 // checkTaskMerge refuses a merge of a stopped task's change. sourceTask is the task of the calling execution; the

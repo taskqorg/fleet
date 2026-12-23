@@ -827,6 +827,7 @@ type TelemetrySummaryReply struct {
 	Processes                 []ProcessReading           `json:"processes"`
 	RulesLastRun              *string                    `json:"rulesLastRun"`
 	Runs                      []RunReading               `json:"runs"`
+	Waiting                   *TelemetryWaiting          `json:"waiting,omitempty"`
 	Window                    TelemetryWindow            `json:"window"`
 	WriterLoss                *TelemetryWriterLoss       `json:"writerLoss,omitempty"`
 }
@@ -867,6 +868,11 @@ func (v *TelemetrySummaryReply) Validate() error {
 	}
 	for i := range v.Runs {
 		if err := Check(&v.Runs[i], "runs"); err != nil {
+			return err
+		}
+	}
+	if v.Waiting != nil {
+		if err := Check(v.Waiting, "waiting"); err != nil {
 			return err
 		}
 	}
@@ -949,6 +955,18 @@ func (v *TelemetryTraceRequest) Validate() error {
 	return nil
 }
 
+// TelemetryWaiting: Spans on the coordinator's disk that ClickHouse does not have yet, for callers with full access; oldestAt: when the oldest reached the disk. Absent while this process does not hold the store.
+type TelemetryWaiting struct {
+	Bytes    int64   `json:"bytes"`
+	OldestAt *string `json:"oldestAt,omitempty"`
+	Rows     int64   `json:"rows"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TelemetryWaiting) Validate() error {
+	return nil
+}
+
 type TelemetryWindow string
 
 const (
@@ -971,14 +989,15 @@ func (v TelemetryWindow) Valid() bool {
 	return false
 }
 
-// TelemetryWriterLoss: Process-local coordinator writer losses for callers with full access. Counters are cumulative since start. Latest UTC times and failed-batch details appear only after the corresponding loss.
+// TelemetryWriterLoss: Lost spans for callers with full access, counted over restarts: queueDropped at the full memory channel, boundDropped removed from the store at a bound, setAside refused by ClickHouse as a row. The lastInsert fields describe the latest failed insert since the coordinator started; its spans wait and are not lost.
 type TelemetryWriterLoss struct {
-	InsertDropped        int64   `json:"insertDropped"`
+	BoundDropped         int64   `json:"boundDropped"`
 	LastInsertBatchSize  *int64  `json:"lastInsertBatchSize,omitempty"`
 	LastInsertErrorClass *string `json:"lastInsertErrorClass,omitempty"`
 	LastInsertFailureAt  *string `json:"lastInsertFailureAt,omitempty"`
 	LastQueueDropAt      *string `json:"lastQueueDropAt,omitempty"`
 	QueueDropped         int64   `json:"queueDropped"`
+	SetAside             int64   `json:"setAside"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
