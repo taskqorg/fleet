@@ -54,6 +54,8 @@ type agentProvenance struct {
 	BotWake   *botWakeProvenance `json:"botWake,omitempty"`
 	// Reply: the turn answers an owner decision (request `reply:<question>` from Fleet, also when folded into one turn).
 	Reply bool
+	// Admitted: the start was admitted before and taken back for owner input (supersedePreparingWake).
+	Admitted bool
 }
 
 var errSessionTransitionPermission = errors.New("Waiting for current project authority to apply the session transition.")
@@ -252,8 +254,7 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		*s = fresh
 		turnTaskID = firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)
 	}
-	runBudget, err := taskRunBudgetCheck(q, s, turnTaskID, automaticTurn(prov))
-	if err != nil {
+	if err := checkTaskLook(q, s, turnTaskID, prov); err != nil {
 		return none, err
 	}
 	if s.DirectedBy == "" {
@@ -325,9 +326,6 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
 		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshReviewContext: freshReviewContext,
 		YieldsToOwnerInput: yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID)}
-	if runBudget != nil && runBudget.count+1 >= runBudget.budget {
-		e.ReviewLastSlot = true
-	}
 	e.SiteTargetID, e.SiteTargetFromTask = runSiteTarget(q, *s)
 	if s.ReviewPending && s.ProjectID != "" && s.Access == "read" && s.Branch != nil && !*s.Branch {
 		e.Dispatch.Reviewer = s.ReviewChoice
@@ -359,12 +357,6 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 			e.Dispatch.rest = recordRest{}
 		}
 		e.Dispatch.rest[taskWriterRepositoryField] = pin
-	}
-	if runBudget != nil && runBudget.progress != nil {
-		if e.Dispatch == nil {
-			return none, fail(409, "Delivery progress needs a dispatch input")
-		}
-		e.Dispatch.Input = taskProgressInput(e.Dispatch.Input, runBudget.progress)
 	}
 	if pid := s.ProjectID; pid != "" {
 		snap, err := projectSnapshotOf(q, pid) // effective roles frozen with the run (role_defaults.go)
@@ -451,9 +443,6 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		m.BotWake = prov.BotWake
 	}
 	if err := messagePut(q, &m); err != nil {
-		return none, err
-	}
-	if err := recordTaskRunBudgetReached(q, runBudget, e.ID); err != nil {
 		return none, err
 	}
 	return e, nil
@@ -931,7 +920,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	// A person's message can pass automation requests held by Pause.
 	resumingReplan := q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID &&
 		(strings.HasPrefix(requestID, "review-replan:continue:") || strings.HasPrefix(requestID, "review-replan:continue-branch:"))
-	waitingAhead := len(waiting) != 0 && !resumingReplan
+	waitingAhead := !resumingReplan && slices.ContainsFunc(waiting, func(m agentQueued) bool { return !waitsForLook(m) })
 	if s.BotID != "" && manualBotTurn(source, wake) {
 		waitingAhead = slices.ContainsFunc(waiting, func(m agentQueued) bool {
 			return m.Error != errBotAutomationsPaused.Error()
@@ -1023,6 +1012,11 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		case errors.Is(err, errBotAutomationsPaused) && addressedBotRequest(triggerID, requestID, wake):
 			queueReason = err.Error()
 		case errors.Is(err, errSessionTransitionPermission), errors.Is(err, errTaskMessagePermission), taskTurnStopped(err):
+			queueReason = err.Error()
+		case errors.As(err, new(*taskLookWait)):
+			if err := raiseTaskLook(q, err); err != nil {
+				return none, err
+			}
 			queueReason = err.Error()
 		default:
 			return none, err
@@ -1188,14 +1182,6 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if busy {
 			continue
 		}
-		consumed, err := settleConsumedWriterWake(q, &m)
-		if err != nil {
-			return err
-		}
-		if consumed {
-			queued[i] = m
-			continue
-		}
 		covered, err := installedReviewWake(q, m)
 		if err != nil {
 			return err
@@ -1240,15 +1226,6 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		var before *time.Time
 		var questionID *string
 		if id, reply := strings.CutPrefix(m.RequestID, "reply:"); reply && m.SentBy == "Fleet" {
-			if m.Source == "wake" && m.TaskID != "" {
-				question, err := q.db().TaskQuestion(q.ctx(), id)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-				if deref(question.TaskID) == m.TaskID && budgetReviewAnswer(question) {
-					continue // the answer wake owns delivery to a reviewer, even behind an older message
-				}
-			}
 			questionID = &id
 		} else if !generated {
 			before = m.queuedAt
@@ -1262,7 +1239,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		}
 		earlier := false
 		for _, x := range queued[:i] {
-			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() {
+			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() && !waitsForLook(x) {
 				earlier = true
 			}
 		}
@@ -1336,7 +1313,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}
 				if covered, err := installedReviewWake(q, x); err != nil {
 					return err
-				} else if covered { // a folded wake would start a run the budget refused
+				} else if covered { // a folded wake would start a run with nothing to do
 					x.State, queued[j].State, x.Error = "cancelled", "cancelled", installedReviewWakeNote
 					if err := queuedMessagePut(q, &x); err != nil {
 						return err
@@ -1407,11 +1384,12 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}{promotedBot}
 			}
 			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
-			reply := false
+			reply, admitted := false, false
 			for _, j := range turn {
+				admitted = admitted || queued[j].Admitted
 				reply = reply || queued[j].SentBy == "Fleet" && strings.HasPrefix(queued[j].RequestID, "reply:")
 			}
-			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject})
+			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: reply, Admitted: admitted, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject})
 			endPromoteSpan(call, err, m)
 			return e, err
 		}()
@@ -1442,6 +1420,20 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 			if pgCode(err) != "" {
 				return err
+			}
+			if errors.As(err, new(*taskLookWait)) { // every wake of the turn waits, so none keeps a later message waiting
+				if err := raiseTaskLook(q, err); err != nil {
+					return err
+				}
+				for _, j := range turn {
+					if x := &queued[j]; x.Error != err.Error() {
+						x.Error = err.Error()
+						if err := queuedMessagePut(q, x); err != nil {
+							return err
+						}
+					}
+				}
+				continue
 			}
 			if taskTurnStopped(err) || !isBotHome && m.Error == err.Error() {
 				continue

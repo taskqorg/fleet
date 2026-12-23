@@ -1149,13 +1149,9 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			_, key := value["agentToolKey"]
 			if deleg || key {
 				problem := typedRaw[struct {
-					Message     string `json:"message"`
-					RequestKept bool   `json:"requestKept"`
+					Message string `json:"message"`
 				}]([]byte(a.text))
 				response = M{"error": "Coordinator rejected delegation", "statusCode": a.status, "message": problem.Message}
-				if problem.RequestKept {
-					response.(M)["requestKept"] = true // Fleet retained the request: not a gap (config/agent-gaps.json)
-				}
 				if serverFailed {
 					// The waiting agent gets the error; the owner sees the set-aside row on the run (outbox.failed).
 					if err := p.poisoned(r, value, a, reason+" (server error on every retry for 30 minutes)"); err != nil {

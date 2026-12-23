@@ -19,6 +19,8 @@ import (
 // has a result, or a rebase is refused to its owner or allowed over a head that is not the task's.
 // The 30-minute rule for a Problem with nobody able to act (ProblemsOwnerDue) asks the owner about a task that somebody
 // has taken over outside Fleet, or never asks again when the takeover ends.
+// Past the run mark (docs/contracts/task-lifecycle.md#run-budget) a task whose runs bring something new is stopped, or one
+// that goes in a circle keeps starting runs, waits in silence, or keeps a person's message waiting.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
@@ -166,6 +168,149 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("predecessor %s: ready %v, %v, want %v", step.name, ready, err, step.ready)
 			}
 		}
+	})
+
+	t.Run("run mark", func(t *testing.T) {
+		const project = "desiign"
+		task, session := newID(), newID()
+		lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,$2,'Invented','in_progress',$3)", task, project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", session, task, project, testOwnerEmail)
+		var last string
+		for i := range defaultTaskRunBudget {
+			last = newID()
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,problem,started_at,ended_at)
+				VALUES($1,'agent_run','failed','confirmed',$2,$3,$4,$5,'Invented error',$6::timestamptz,$6::timestamptz+interval '1 minute')`,
+				last, task, session, project, testOwnerEmail, now.Add(time.Duration(i-60)*time.Minute))
+		}
+		publish := func(head string, at time.Time) {
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES (gen_random_uuid()::text,'invented','publishing:invented/project','publish_draft',$1,$2,
+				jsonb_build_object('headSha',$3::text,'sourceExecutionId',$4::text))`, project, at, head, last)
+		}
+		write := func(fn func(q *Request) error) {
+			t.Helper()
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + session}, fn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		send := func(id, source string) {
+			t.Helper()
+			write(func(q *Request) error {
+				if source == "" {
+					q.person = q.peopleSnapshot().person(testOwnerEmail)
+				}
+				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: &id, Text: ptr("Invented")}, source)
+				return err
+			})
+		}
+		// A dispatch pass and the audit, then: runs that work, messages that wait, and the signal: closed, open or waiting.
+		expect := func(name string, working, queued int, signal string) (problem string) {
+			t.Helper()
+			for range 2 {
+				write(func(q *Request) error { return agentPromoteOnly(q, session) })
+				if err := auditTaskRunBudgets(e.ctx, e.app); err != nil {
+					t.Fatal(name, err)
+				}
+			}
+			var runs, waiting, waits int
+			got := "closed"
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM execution WHERE session_id=$1 AND state='preparing'),
+				(SELECT count(*) FROM queued_message WHERE session_id=$1 AND state='queued'),
+				coalesce((SELECT CASE WHEN data ? 'waiting' THEN 'waiting' ELSE 'open' END FROM problem WHERE cause=$2 AND state='open'),'closed'),
+				coalesce((SELECT id FROM problem WHERE cause=$2 AND state='open'),''),
+				(SELECT count(*) FROM audit_log WHERE target='task:' || $3::text AND field='run-budget-wait')`, session, taskRunBudgetCause(task), task).
+				Scan(&runs, &waiting, &got, &problem, &waits); err != nil || runs != working || waiting != queued || got != signal {
+				t.Fatalf("%s: %d runs, %d queued, signal %s, %v; want %d, %d, %s", name, runs, waiting, got, err, working, queued, signal)
+			}
+			return problem
+		}
+		finish := func() {
+			t.Helper()
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `UPDATE execution SET state='succeeded',observation='confirmed',started_at=clock_timestamp(),ended_at=clock_timestamp()
+				WHERE session_id=$1 AND state='preparing' RETURNING id`, session).Scan(&last); err != nil {
+				t.Fatal(err)
+			}
+		}
+		closeSignal := func() { write(func(q *Request) error { return problemClose(q, taskRunBudgetCause(task)) }) }
+
+		// Useful runs go on past the mark, and a signal somebody closed does not come back for each of them.
+		publish(strings.Repeat("a", 40), now.Add(-time.Minute))
+		expect("at the mark", 0, 0, "open")
+		closeSignal()
+		for _, head := range []string{"b", "c"} {
+			send("useful-"+head, "wake")
+			expect("a run after a new head", 1, 0, "closed")
+			finish()
+			publish(strings.Repeat(head, 40), time.Now())
+		}
+		// A circle: the run publishes the same head again. The next start waits, and the wait opens the closed signal.
+		send("circle", "wake")
+		send("wake:invented-one", "wake") // folded into one turn
+		send("wake:invented-two", "wake")
+		finish()
+		publish(strings.Repeat("c", 40), time.Now())
+		expect("the last run changed nothing", 0, 2, "waiting")
+		var pending, held bool
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
+			if pending, err = q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &task}); err == nil {
+				held, err = q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &task, IgnoreLookWaits: true})
+			}
+			return err
+		}); err != nil || !pending || held {
+			t.Errorf("both wakes wait and hold back no recovery: pending %t, holding %t, %v", pending, held, err)
+		}
+		closeSignal()
+		expect("closed during the same wait", 0, 2, "closed")
+		send("person", "")
+		expect("a person's message passes the waiting ones", 1, 2, "closed")
+		send("second", "")
+		lifecycleSQL(t, e, "UPDATE problem SET work='Invented',phase='snoozed',snoozed_until=now()+interval '1 day' WHERE cause=$1", taskRunBudgetCause(task))
+		finish()
+		expect("the message sent during the run goes first", 1, 2, "closed")
+		finish()
+		problem := expect("the person's runs changed nothing either", 0, 2, "waiting")
+		var phase string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT phase FROM problem WHERE id=$1", problem).Scan(&phase); err != nil || phase != "new" {
+			t.Errorf("a new wait of a snoozed signal: phase %s, %v", phase, err)
+		}
+		var actions []any
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_get", doc{"id": problem}, e.ownerHeaders()); code == 200 {
+			recovery, _ := reply["recovery"].(map[string]any)
+			actions, _ = recovery["actions"].([]any)
+		}
+		if len(actions) != 1 || actions[0].(map[string]any)["status"] != "eligible" {
+			t.Errorf("the look has no action: %v", actions)
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": continueTaskRuns, "reason": "Invented"}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("continue: %d %v", code, reply)
+		}
+		expect("continued without anything new", 1, 0, "closed")
+		finish()
+		// A review is never held, and a refused recovery turn leaves no message: continue then starts the turn itself.
+		write(func(q *Request) error {
+			s, err := sessionLocked(q, session)
+			if err != nil {
+				return err
+			}
+			wake := &agentProvenance{SentBy: "Fleet", Source: "wake"}
+			if err := checkTaskLook(q, &agentSession{ID: "invented", ProjectID: project, ReviewTaskID: task, ReviewHead: strings.Repeat("c", 40)}, task, wake); err != nil {
+				t.Errorf("a review is held: %v", err)
+			}
+			wake.Admitted = true
+			if err := checkTaskLook(q, &s, task, wake); err != nil {
+				t.Errorf("a start taken back for owner input is held: %v", err)
+			}
+			if run, err := submitTaskContinuation(q, &s, "invented-recovery", "Invented"); run != nil || err == nil || !strings.HasPrefix(err.Error(), taskWaitsForLook) {
+				t.Errorf("a recovery turn after a run that changed nothing: %v, %v", run, err)
+			}
+			return nil
+		})
+		problem = expect("the refused recovery", 0, 0, "waiting")
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": continueTaskRuns, "reason": "Invented"}, e.ownerHeaders()); code != 200 || reply["executionId"] == nil {
+			t.Fatalf("continue after a refused recovery: %d %v", code, reply)
+		}
+		finish()
+		lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", task)
+		expect("finished", 0, 0, "closed")
 	})
 
 	t.Run("takeover", func(t *testing.T) {
@@ -548,7 +693,7 @@ func TestSQLRules(t *testing.T) {
 			{"ambiguous delivery", retained(deliveryMergedPR{Number: 6, URL: url, Stage: "ambiguous"}), nil, true},
 			{"stale observation", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_ci"}), nil, true},
 			{"failed checks, technical refusals", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), []string{noHost, noClass}, true},
-			{"failed checks, run budget refused", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), []string{noHost, taskRunBudgetMessage(15)}, false},
+			{"failed checks, run budget refused", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), []string{noHost, "run budget reached (15 runs)"}, false},
 			{"failed checks of another change", retained(deliveryMergedPR{Number: 6, URL: url, Stage: "pr_failed"}), nil, false},
 			{"closed change", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "closed"}), nil, false},
 			{"unverified delivery", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "invented"}), nil, false},
@@ -570,7 +715,7 @@ func TestSQLRules(t *testing.T) {
 			{"cancelled check", recovery(deliveryCheckCancelled, "Invented", "7"), nil, true},
 			{"draft without a route", recovery(deliveryRoute, draft, "7"), []string{noHost, noClass, deliveryUnavailableRoute(deliveryOtherAgent)}, true},
 			{"draft, review replan", recovery(deliveryRoute, draft, "7"), []string{errTaskWaitingReviewReplan.Msg}, true},
-			{"no route, run budget", recovery(deliveryRoute, draft, "7"), []string{noHost, taskRunBudgetMessage(15)}, false},
+			{"no route, run budget", recovery(deliveryRoute, draft, "7"), []string{noHost, "run budget reached (15 runs)"}, false},
 			{"no route, access", recovery(deliveryRoute, draft, "7"), []string{noHost, "not granted: connection github lacks it"}, false},
 			{"no route, empty refusal", recovery(deliveryRoute, draft, "7"), []string{""}, false},
 			{"no route, nothing recorded", recovery(deliveryRoute, draft, "7"), nil, false},

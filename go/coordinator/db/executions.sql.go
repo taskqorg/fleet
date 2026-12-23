@@ -12,48 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const consumedWriterReply = `-- name: ConsumedWriterReply :one
-SELECT EXISTS (
- SELECT 1 FROM question q
- JOIN audit_log o ON o.target='question:' || q.id AND o.project_id=q.project_id
-   AND o.field='run-budget-owner-answer' AND o.actor=q.answered_by AND o.on_behalf_of IS NULL
-   AND o.value->>'answer'=q.answer AND o.value->>'taskId'=q.task_id
- JOIN audit_log a ON a.target='task:' || q.task_id AND a.project_id=q.project_id
-   AND a.field='run-budget-single-run' AND a.value->>'questionId'=q.id
-   AND a.value->>'answer'=q.answer AND a.value->>'sessionId'=$1::text
- JOIN execution e ON e.id=a.value->>'executionId' AND e.task_id=q.task_id AND e.project_id=q.project_id
-   AND e.session_id=$1::text AND e.kind='agent_run' AND e.state='succeeded'
-   AND e.observation='confirmed' AND e.started_at IS NOT NULL AND e.ended_at IS NOT NULL AND e.tombstoned_at IS NULL
- WHERE q.id=$2::text AND q.task_id=$3::text AND q.project_id=$4::text
-   AND q.kind='operator_decision' AND q.state='answered' AND q.tombstoned_at IS NULL
-   AND q.data->>'escalation'='authority' AND q.answer='Allow one writer turn'
-   AND jsonb_typeof(q.options)='array' AND q.options ? q.answer
-   AND (SELECT count(*) FROM audit_log other WHERE other.target='task:' || q.task_id
-        AND other.project_id=q.project_id AND other.field='run-budget-single-run'
-        AND other.value->>'questionId'=q.id)=1
-)::boolean
-`
-
-type ConsumedWriterReplyParams struct {
-	SessionID  string
-	QuestionID string
-	TaskID     string
-	ProjectID  string
-}
-
-// A spent personal writer decision only covers the exact task, project and writer conversation.
-func (q *Queries) ConsumedWriterReply(ctx context.Context, arg ConsumedWriterReplyParams) (bool, error) {
-	row := q.db.QueryRow(ctx, consumedWriterReply,
-		arg.SessionID,
-		arg.QuestionID,
-		arg.TaskID,
-		arg.ProjectID,
-	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const executionActiveOfSession = `-- name: ExecutionActiveOfSession :one
 SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution
 WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
@@ -121,7 +79,7 @@ UPDATE execution SET data = jsonb_set(data, '{reviewAliases}',
 WHERE id = $2 AND tombstoned_at IS NULL
  AND (NOT $3::boolean OR (
    kind = 'agent_run' AND state = 'preparing' AND host_id IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true'))
-RETURNING coalesce(data->>'reviewLastSlot' = 'true', false)::boolean AS last_slot
+RETURNING id
 `
 
 type ExecutionBindReviewAliasParams struct {
@@ -131,11 +89,11 @@ type ExecutionBindReviewAliasParams struct {
 }
 
 // Updates only the alias metadata. Reuse must still be eligible at the write, after any intervening placement or stop.
-func (q *Queries) ExecutionBindReviewAlias(ctx context.Context, arg ExecutionBindReviewAliasParams) (bool, error) {
+func (q *Queries) ExecutionBindReviewAlias(ctx context.Context, arg ExecutionBindReviewAliasParams) (string, error) {
 	row := q.db.QueryRow(ctx, executionBindReviewAlias, arg.StartRequest, arg.ExecutionID, arg.WaitingOnly)
-	var last_slot bool
-	err := row.Scan(&last_slot)
-	return last_slot, err
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const executionBotID = `-- name: ExecutionBotID :one
@@ -987,139 +945,51 @@ func (q *Queries) StoppedRequestBefore(ctx context.Context, executionID string) 
 	return text, err
 }
 
-const taskAgentRunCount = `-- name: TaskAgentRunCount :one
-WITH runs AS (
-  SELECT x.id FROM execution x WHERE x.task_id = $3::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.review_task_id = $3::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = $3::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
-),
-visible_replacement_keys AS MATERIALIZED (
-  SELECT CASE WHEN jsonb_typeof(r.data->'hostFaultOf') = 'string' THEN r.data->>'hostFaultOf' END AS host_fault_of,
-         CASE WHEN jsonb_typeof(r.data->'nativeResumeOf') = 'string' THEN r.data->>'nativeResumeOf' END AS native_resume_of
-  FROM execution r
-  WHERE jsonb_typeof(r.data->'hostFaultOf') = 'string' OR jsonb_typeof(r.data->'nativeResumeOf') = 'string'
-)
-SELECT count(*)::bigint
-FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
-WHERE e.kind = 'agent_run'
-  AND e.tombstoned_at IS NULL
-  AND NOT (e.data ? 'hostFaultOf')
-  AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
-  AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-  AND ($1::boolean OR NOT (CASE WHEN e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
-    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
-    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
-    AND NOT (e.data ? 'hostOfflineLost')
-    AND NOT (e.data ? 'hostFaultOf') AND NOT (e.data ? 'nativeResumeOf') AND NOT (e.data ? 'resumeReplacedBy')
-    AND (
-      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-      OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-    THEN NOT EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
-    ELSE false END))
-  AND (CASE WHEN NOT (e.data ? 'nativeLaunchRejected') THEN true
-    WHEN $2::boolean
-    THEN NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)
-    ELSE false END)
-`
-
-type TaskAgentRunCountParams struct {
-	WithReleased        bool
-	WithPendingRejected bool
-	TaskID              string
-}
-
-// Non-tombstoned agent_run executions counted once per task over its lifetime (writer, reviewer, replan, recovery
-// and agent steps of pipeline runs bound to the task); no narrowing, answer or replan resets it. Not counted:
-// host-fault attempt copies, rejected native launches, runs cancelled because review is not converging, and runs
-// that failed in preparation before the agent started. With with_pending_rejected a rejected native launch whose
-// replacement (nativeResumeOf) is not admitted yet still counts. Not counted either: a released slot, a run cancelled
-// as superseded before any handout (never started, confirmed, every start command unhanded, or unplaced - no host, only unhanded stop commands; missing
-// command history is not provable); with with_released it still counts, as for an automatic admission (task-lifecycle.md#run-budget).
-// Each branch of runs uses its own index (task_id, review_task_id, pipelineRunId; execution_data).
-// Share visible string replacement keys across release checks in this count. The producer is read only when
-// the command history could release a slot. Pending rejection has its own live-only replacement rule.
-func (q *Queries) TaskAgentRunCount(ctx context.Context, arg TaskAgentRunCountParams) (int64, error) {
-	row := q.db.QueryRow(ctx, taskAgentRunCount, arg.WithReleased, arg.WithPendingRejected, arg.TaskID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskAgentRunKinds = `-- name: TaskAgentRunKinds :many
+const taskAgentRuns = `-- name: TaskAgentRuns :many
 WITH runs AS (
   SELECT x.id FROM execution x WHERE x.task_id = $1::text
   UNION
   SELECT x.id FROM execution x WHERE x.review_task_id = $1::text
   UNION
   SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = $1::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
-SELECT CASE WHEN e.review_task_id = $1::text THEN 'reviewer'
-            WHEN e.task_id IS DISTINCT FROM $1::text THEN 'step' ELSE 'writer' END::text AS kind,
-       count(DISTINCT e.id)::bigint AS runs,
-       coalesce(s.cost_currency, '')::text AS currency,
-       coalesce(sum(s.cost_value), 0)::float8 AS spend,
-       count(DISTINCT e.id) FILTER (WHERE s.cost_value IS NULL)::bigint AS unpriced
+    SELECT p.id FROM execution p WHERE p.task_id = $1::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
+)
+SELECT e.id, e.state::text AS state, coalesce(e.problem, '')::text AS problem, e.started_at::timestamptz AS started_at, e.ended_at,
+  (CASE WHEN e.review_task_id = $1::text THEN 'review'
+        WHEN e.task_id IS DISTINCT FROM $1::text THEN 'step' ELSE 'work' END)::text AS kind
 FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
-LEFT JOIN execution_spend s ON s.execution_id = e.id AND s.tombstoned_at IS NULL AND s.cost_value IS NOT NULL
-WHERE e.kind = 'agent_run'
-  AND e.tombstoned_at IS NULL
-  AND NOT (e.data ? 'hostFaultOf')
-  AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
-  AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-  AND NOT (CASE WHEN e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
-    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
-    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
-    AND NOT (e.data ? 'hostOfflineLost')
-    AND NOT (e.data ? 'hostFaultOf') AND NOT (e.data ? 'nativeResumeOf') AND NOT (e.data ? 'resumeReplacedBy')
-    AND (
-      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-      OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-    THEN NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
-    ELSE false END)
-  AND NOT (e.data ? 'nativeLaunchRejected')
-GROUP BY 1, 3
-ORDER BY 1, 3
+WHERE e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
+  AND NOT e.data ?| ARRAY['hostFaultOf', 'resumeReplacedBy', 'nativeLaunchRejected']
+ORDER BY e.started_at, e.id
 `
 
-type TaskAgentRunKindsRow struct {
-	Kind     string
-	Runs     int64
-	Currency string
-	Spend    float64
-	Unpriced int64
+type TaskAgentRunsRow struct {
+	ID        string
+	State     string
+	Problem   string
+	StartedAt pgtype.Timestamptz
+	EndedAt   *time.Time
+	Kind      string
 }
 
-// The counted agent_run executions of a task (same rules as TaskAgentRunCount) by kind (reviewer when attributed by
-// review_task_id, step for a pipeline agent step, else writer) with observed priced spend per currency and the runs
-// without a priced spend row.
-func (q *Queries) TaskAgentRunKinds(ctx context.Context, taskID string) ([]TaskAgentRunKindsRow, error) {
-	rows, err := q.db.Query(ctx, taskAgentRunKinds, taskID)
+// The agent runs of a task that really started, oldest first: its writers, its reviewers and the agent steps of its
+// pipeline runs. A copy or a replaced launch of the same run counts once. Each branch of runs uses its own index.
+func (q *Queries) TaskAgentRuns(ctx context.Context, taskID string) ([]TaskAgentRunsRow, error) {
+	rows, err := q.db.Query(ctx, taskAgentRuns, taskID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []TaskAgentRunKindsRow
+	var items []TaskAgentRunsRow
 	for rows.Next() {
-		var i TaskAgentRunKindsRow
+		var i TaskAgentRunsRow
 		if err := rows.Scan(
+			&i.ID,
+			&i.State,
+			&i.Problem,
+			&i.StartedAt,
+			&i.EndedAt,
 			&i.Kind,
-			&i.Runs,
-			&i.Currency,
-			&i.Spend,
-			&i.Unpriced,
 		); err != nil {
 			return nil, err
 		}
@@ -1162,121 +1032,6 @@ func (q *Queries) TaskEnvironmentBlockers(ctx context.Context, taskID *string) (
 		return nil, err
 	}
 	return items, nil
-}
-
-const taskRunBudgetAuditedCount = `-- name: TaskRunBudgetAuditedCount :one
-SELECT coalesce((SELECT (a.value->>'count')::bigint FROM audit_log a
-  WHERE a.target = 'task:' || $1::text AND a.field IN ('run-budget', 'run-budget-single-run', 'run-budget-progress')
-   AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = a.target AND b.field = 'run-budget-cleared'), 0)
-  ORDER BY a.seq DESC LIMIT 1), -1)::bigint
-`
-
-// The count of the latest run-budget or run-budget-single-run audit when the stop was not cleared after it, else -1.
-// A run admitted by a single-run decision is recorded, so it never reopens the Problem. run-budget-applied audits of
-// earlier builds are ignored: the budget is a lifetime hard stop.
-func (q *Queries) TaskRunBudgetAuditedCount(ctx context.Context, taskID string) (int64, error) {
-	row := q.db.QueryRow(ctx, taskRunBudgetAuditedCount, taskID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskRunBudgetAuditedLiveNoop = `-- name: TaskRunBudgetAuditedLiveNoop :one
-WITH runs AS (
-  SELECT x.id FROM execution x WHERE x.task_id = $3::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.review_task_id = $3::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = $3::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
-),
-items AS MATERIALIZED (
-  SELECT e.id, e.host_id, (
-    e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL
-    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
-    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
-    AND NOT (e.data ? 'hostOfflineLost') AND NOT (e.data ? 'nativeResumeOf')
-  ) AS possibly_released
-  FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
-  WHERE e.kind = 'agent_run'
-    AND e.tombstoned_at IS NULL
-    AND NOT (e.data ? 'hostFaultOf')
-    AND NOT (e.data ? 'resumeReplacedBy')
-    AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
-    AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-    AND NOT (e.data ? 'nativeLaunchRejected')
-),
-visible_replacement_keys AS MATERIALIZED (
-  SELECT CASE WHEN jsonb_typeof(r.data->'hostFaultOf') = 'string' THEN r.data->>'hostFaultOf' END AS host_fault_of,
-         CASE WHEN jsonb_typeof(r.data->'nativeResumeOf') = 'string' THEN r.data->>'nativeResumeOf' END AS native_resume_of
-  FROM execution r
-  WHERE jsonb_typeof(r.data->'hostFaultOf') = 'string' OR jsonb_typeof(r.data->'nativeResumeOf') = 'string'
-),
-bounds AS (
-  SELECT count(*) FILTER (WHERE NOT possibly_released) AS lower_count, count(*) AS upper_count
-  FROM items
-),
-classified AS (
-  SELECT lower_count, upper_count, (lower_count >= $2::bigint AND upper_count <= $1::bigint)::boolean AS interval_noop,
-    (lower_count >= $2::bigint AND lower_count <= $1::bigint AND upper_count > $1::bigint)::boolean AS release_threshold_eligible
-  FROM bounds
-)
-SELECT interval_noop, release_threshold_eligible, (CASE WHEN interval_noop THEN true
- WHEN release_threshold_eligible THEN (
-  SELECT count(*) = upper_count - $1::bigint
-  FROM (
-    SELECT 1 FROM items e
-    WHERE NOT (CASE WHEN e.possibly_released AND (
-          (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-           AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-             AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-          OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
-           AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-             AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-        THEN EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
-        ELSE true END)
-    LIMIT greatest(0, upper_count - $1::bigint)
-  ) AS proven_releases
- ) ELSE (
-  SELECT count(*) BETWEEN $2::bigint AND $1::bigint
-  FROM items e
-  WHERE CASE WHEN e.possibly_released AND (
-    (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-     AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-       AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-    OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
-     AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-       AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-  THEN EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
-  ELSE true END
-) END)::boolean AS noop
-FROM classified
-`
-
-type TaskRunBudgetAuditedLiveNoopParams struct {
-	Audited int64
-	Budget  int64
-	TaskID  string
-}
-
-type TaskRunBudgetAuditedLiveNoopRow struct {
-	IntervalNoop             bool
-	ReleaseThresholdEligible bool
-	Noop                     bool
-}
-
-// Read-only audit for an enabled budget and an audited count at or above it.
-// Use TaskAgentRunCount's live attribution and exclusions. A run that could
-// release a slot widens the interval until the command and replacement checks
-// establish its exact contribution. An interval inside the unchanged-stop
-// range needs neither of those checks. When the lower bound reaches the budget
-// and the upper bound exceeds the audited count, stop at the number of
-// releases needed to prove the count is within the audited range.
-func (q *Queries) TaskRunBudgetAuditedLiveNoop(ctx context.Context, arg TaskRunBudgetAuditedLiveNoopParams) (TaskRunBudgetAuditedLiveNoopRow, error) {
-	row := q.db.QueryRow(ctx, taskRunBudgetAuditedLiveNoop, arg.Audited, arg.Budget, arg.TaskID)
-	var i TaskRunBudgetAuditedLiveNoopRow
-	err := row.Scan(&i.IntervalNoop, &i.ReleaseThresholdEligible, &i.Noop)
-	return i, err
 }
 
 const taskRunBudgetCandidates = `-- name: TaskRunBudgetCandidates :many
@@ -1323,8 +1078,8 @@ func (q *Queries) TaskRunBudgetCandidates(ctx context.Context) ([]string, error)
 	return items, nil
 }
 
-const taskRunBudgetRuns = `-- name: TaskRunBudgetRuns :many
-SELECT (pb.data->>'count')::bigint AS runs FROM problem pb
+const taskRunBudgetRuns = `-- name: TaskRunBudgetRuns :one
+SELECT (pb.data->>'count')::bigint AS runs, (pb.data ? 'waiting')::boolean AS waits FROM problem pb
 JOIN task t ON t.id = $1::text AND t.state::text IN ('queued', 'in_progress', 'waiting', 'paused')
 WHERE pb.cause = 'task-run-budget:' || $1::text AND pb.state = 'open' AND pb.tombstoned_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = $1::text AND e.kind <> 'tool_run' AND e.state IN ('preparing', 'running') AND e.tombstoned_at IS NULL)
@@ -1332,231 +1087,83 @@ WHERE pb.cause = 'task-run-budget:' || $1::text AND pb.state = 'open' AND pb.tom
 LIMIT 1
 `
 
-// The run count of the open run-budget Problem of an open task while no live non-tool run of the task (a pipeline
-// run or step included), nor a live reviewer run attributed to it by review_task_id, is preparing or running
-// (sqlRunBudgetRuns in sql_builder.go).
-func (q *Queries) TaskRunBudgetRuns(ctx context.Context, taskID string) ([]int64, error) {
-	rows, err := q.db.Query(ctx, taskRunBudgetRuns, taskID)
+type TaskRunBudgetRunsRow struct {
+	Runs  int64
+	Waits bool
+}
+
+// What the page says of an open task whose run-budget Problem is open while none of its runs, reviewers included, is
+// preparing or running: the runs so far, and whether Fleet waits for a look (sqlRunBudgetRuns in sql_builder.go).
+func (q *Queries) TaskRunBudgetRuns(ctx context.Context, taskID string) (TaskRunBudgetRunsRow, error) {
+	row := q.db.QueryRow(ctx, taskRunBudgetRuns, taskID)
+	var i TaskRunBudgetRunsRow
+	err := row.Scan(&i.Runs, &i.Waits)
+	return i, err
+}
+
+const taskRunNews = `-- name: TaskRunNews :many
+SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
+  SELECT CASE a.field WHEN 'mark_ready' THEN 'ready' WHEN 'request_merge' THEN 'merge' ELSE 'head' END AS kind,
+    lower(a.value->>'headSha') AS ref, a.at
+  FROM (SELECT id FROM execution WHERE task_id = $1::text AND tombstoned_at IS NULL) source
+  CROSS JOIN LATERAL (
+    SELECT p.field, p.at, p.value FROM audit_log p
+    WHERE p.publishing_receipt_source_key = md5(source.id) AND p.target LIKE 'publishing:%'
+      AND p.field IN ('publish_draft', 'republish_draft', 'mark_ready', 'request_merge')
+    OFFSET 0
+  ) a
+  WHERE a.value->>'sourceExecutionId' = source.id AND coalesce(a.value->>'outcome', 'completed') = 'completed'
+    AND coalesce(a.value->>'error', '') = '' AND coalesce(a.value->>'headSha', '') <> ''
+  UNION ALL
+  SELECT 'reviewed', lower(value->>'headSha'), at FROM audit_log
+  WHERE split_part(target, ':', 1) = 'forge' AND field = 'code-review' AND value->>'taskId' = $1::text AND value->>'headSha' <> ''
+  UNION ALL
+  SELECT 'verdict', lower(coalesce(w.review_head, '')) || ' ' || w.verdict, coalesce(e.ended_at, w.delivered_at)
+  FROM execution e JOIN review_result_work w ON w.execution_id = e.id
+  WHERE e.review_task_id = $1::text AND e.tombstoned_at IS NULL AND w.verdict <> ''
+  UNION ALL
+  SELECT 'answer', id, answered_at FROM question
+  WHERE task_id = $1::text AND state = 'answered' AND kind IN ('agent_question', 'operator_decision')
+    AND coalesce(answered_by, '') <> 'fleet' AND tombstoned_at IS NULL
+  UNION ALL
+  SELECT 'delivery', verification_key, stage_since FROM task_delivery_result WHERE task_id = $1::text
+  UNION ALL
+  SELECT 'result', a.id, a.created_at FROM artifact a
+  WHERE a.task_id = $1::text AND a.state = 'stored' AND a.role = 'original' AND a.required
+    AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
+  UNION ALL
+  SELECT 'result', a.id, a.created_at FROM execution e JOIN artifact a ON a.execution_id = e.id
+  WHERE e.task_id = $1::text AND a.task_id IS NULL AND a.state = 'stored' AND a.role = 'original' AND a.required
+    AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
+  UNION ALL
+  SELECT 'dependency', b.id, b.state_at FROM task_dependency d JOIN task b ON b.id = d.depends_on_task_id
+  WHERE d.task_id = $1::text AND d.kind = 'blocks' AND b.state = 'completed'
+  UNION ALL
+  -- An applied replan, and the look that let the task continue.
+  SELECT CASE field WHEN 'review-replan' THEN 'replan' ELSE 'continue' END, id, at FROM audit_log
+  WHERE target = 'task:' || $1::text AND field IN ('review-replan', 'run-budget-continue')
+) news WHERE at IS NOT NULL
+GROUP BY kind, ref ORDER BY 3, 1, 2
+`
+
+type TaskRunNewsRow struct {
+	Kind string
+	Ref  string
+	At   pgtype.Timestamptz
+}
+
+// What is new on a task, each fact once at the time it was first recorded. The same head, verdict or delivery state again
+// is not new. Receipts are read by their generated source key (TaskLatestPublishedPR).
+func (q *Queries) TaskRunNews(ctx context.Context, taskID string) ([]TaskRunNewsRow, error) {
+	rows, err := q.db.Query(ctx, taskRunNews, taskID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []int64
+	var items []TaskRunNewsRow
 	for rows.Next() {
-		var runs int64
-		if err := rows.Scan(&runs); err != nil {
-			return nil, err
-		}
-		items = append(items, runs)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const taskRunBudgetUnauditedLiveNoop = `-- name: TaskRunBudgetUnauditedLiveNoop :one
-WITH runs AS (
-  SELECT x.id FROM execution x WHERE x.task_id = $1::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.review_task_id = $1::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = $1::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
-),
-items AS MATERIALIZED (
-  SELECT e.id, e.host_id, (
-    e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL
-    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
-    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
-    AND NOT (e.data ? 'hostOfflineLost') AND NOT (e.data ? 'nativeResumeOf')
-  ) AS possibly_released
-  FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
-  WHERE e.kind = 'agent_run'
-    AND e.tombstoned_at IS NULL
-    AND NOT (e.data ? 'hostFaultOf')
-    AND NOT (e.data ? 'resumeReplacedBy')
-    AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
-    AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-    AND NOT (e.data ? 'nativeLaunchRejected')
-),
-visible_replacement_keys AS MATERIALIZED (
-  SELECT CASE WHEN jsonb_typeof(r.data->'hostFaultOf') = 'string' THEN r.data->>'hostFaultOf' END AS host_fault_of,
-         CASE WHEN jsonb_typeof(r.data->'nativeResumeOf') = 'string' THEN r.data->>'nativeResumeOf' END AS native_resume_of
-  FROM execution r
-  WHERE jsonb_typeof(r.data->'hostFaultOf') = 'string' OR jsonb_typeof(r.data->'nativeResumeOf') = 'string'
-),
-bounds AS (
-  SELECT count(*) FILTER (WHERE NOT possibly_released) AS lower_count, count(*) AS upper_count
-  FROM items
-),
-classified AS (
-  SELECT lower_count, upper_count,
-    upper_count < $2::bigint AS upper_below_budget,
-    lower_count >= $2::bigint AS lower_at_budget
-  FROM bounds
-)
-SELECT (CASE
-  WHEN lower_at_budget THEN 'at_or_over'
-  WHEN upper_below_budget THEN (CASE WHEN EXISTS (
-    SELECT 1 FROM problem WHERE cause = 'task-run-budget:' || $1::text AND state = 'open'
-  ) THEN 'below_open' ELSE 'below_clear' END)
-  WHEN EXISTS (
-    SELECT 1 FROM items e
-    WHERE CASE WHEN e.possibly_released AND (
-      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-      OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-    THEN NOT EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
-    ELSE false END
-    -- The zero-based offset selects the (upper count - budget + 1)th proven release.
-    LIMIT 1 OFFSET greatest(0, upper_count - $2::bigint)
-  ) THEN (CASE WHEN EXISTS (
-    SELECT 1 FROM problem WHERE cause = 'task-run-budget:' || $1::text AND state = 'open'
-  ) THEN 'below_open' ELSE 'below_clear' END)
-  ELSE 'at_or_over'
-END)::text AS outcome
-FROM classified
-`
-
-type TaskRunBudgetUnauditedLiveNoopParams struct {
-	TaskID string
-	Budget int64
-}
-
-// Background read-only audit with an enabled budget and no recorded stop.
-// Use the same live attribution and exclusions as TaskRunBudgetAuditedLiveNoop.
-// Between the bounds, count only as many proven releases as are needed to put
-// the live count below budget. Check the open stop only for a below-budget result.
-func (q *Queries) TaskRunBudgetUnauditedLiveNoop(ctx context.Context, arg TaskRunBudgetUnauditedLiveNoopParams) (string, error) {
-	row := q.db.QueryRow(ctx, taskRunBudgetUnauditedLiveNoop, arg.TaskID, arg.Budget)
-	var outcome string
-	err := row.Scan(&outcome)
-	return outcome, err
-}
-
-const taskRunBudgetUpperBoundBelowLimit = `-- name: TaskRunBudgetUpperBoundBelowLimit :one
-SELECT (CASE WHEN EXISTS (
-  SELECT 1 FROM execution p
-  WHERE p.task_id = $1::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL
-) THEN false ELSE (
-  SELECT count(*) FROM (
-    (SELECT x.id FROM execution x WHERE x.task_id = $1::text AND x.kind = 'agent_run'
-      AND x.tombstoned_at IS NULL LIMIT $2::bigint)
-    UNION
-    (SELECT x.id FROM execution x WHERE x.review_task_id = $1::text AND x.kind = 'agent_run'
-      AND x.tombstoned_at IS NULL LIMIT $2::bigint)
-    LIMIT $2::bigint
-  ) capped
-) < $2::bigint END)::boolean
-`
-
-type TaskRunBudgetUpperBoundBelowLimitParams struct {
-	TaskID string
-	Budget int64
-}
-
-// No visible live pipeline parent means no pipeline steps to attribute. Count distinct direct and reviewer
-// runs before applying any exclusions. Each arm has unique IDs, so any arm reaching the cap proves the
-// bound is at least the budget. If neither reaches it, the union sees both complete sets.
-func (q *Queries) TaskRunBudgetUpperBoundBelowLimit(ctx context.Context, arg TaskRunBudgetUpperBoundBelowLimitParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskRunBudgetUpperBoundBelowLimit, arg.TaskID, arg.Budget)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const taskSingleRunApprovals = `-- name: TaskSingleRunApprovals :many
-SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class, q.holds_work FROM question q
-WHERE q.task_id = $1::text
-  AND q.kind = 'operator_decision'
-  AND q.state = 'answered'
-  AND q.tombstoned_at IS NULL
-  AND q.data->>'escalation' = 'authority'
-  AND q.answer IN ('Allow one writer turn', 'Allow one exact-head review')
-  AND EXISTS (
-    SELECT 1 FROM audit_log o
-    WHERE o.target = 'question:' || q.id
-      AND o.field = 'run-budget-owner-answer'
-      AND o.actor = q.answered_by
-      AND o.on_behalf_of IS NULL
-      AND o.value->>'answer' = q.answer
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM audit_log a
-    WHERE a.target = 'task:' || $1::text
-      AND a.field = 'run-budget-single-run'
-      AND a.value->>'questionId' = q.id
-      AND ($2::boolean OR NOT EXISTS (
-        SELECT 1 FROM execution x WHERE x.id = a.value->>'executionId'
-          AND (x.state IS NOT DISTINCT FROM 'cancelled' AND x.observation IS NOT DISTINCT FROM 'confirmed' AND x.started_at IS NULL AND x.tombstoned_at IS NULL
-    AND x.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
-    AND x.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
-    AND NOT (x.data ? 'hostOfflineLost')
-    AND NOT (x.data ? 'hostFaultOf') AND NOT (x.data ? 'nativeResumeOf') AND NOT (x.data ? 'resumeReplacedBy')
-    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', x.id) OR r.data @> jsonb_build_object('nativeResumeOf', x.id))
-    AND (
-      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script'))
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script')
-         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-      OR (x.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind = 'stop')
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id
-         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped'))))))))
-  )
-ORDER BY q.answered_at, q.seq
-`
-
-type TaskSingleRunApprovalsParams struct {
-	TaskID       string
-	WithReleased bool
-}
-
-// Answered, unspent single-run decisions of a task that the Fleet owner answered personally, oldest first
-// (docs/contracts/task-lifecycle.md#run-budget). The owner's own answer is the "run-budget-owner-answer" question
-// audit entry written with the answer; an agent, outside agent, bot or operator answer has none. A decision is spent
-// by its "run-budget-single-run" task audit entry, written in the admitting transaction: a rolled-back admission
-// leaves it unspent, and nothing after the commit (failure, tombstone, restart, replan) makes it unspent again. The one
-// exception is a spend whose admitted run was cancelled as superseded before any handout (provably unstarted, as
-// TaskAgentRunCount): it frees the decision once per such run, never when any attempt may have run, or its execution is
-// missing or tombstoned. With with_released (an automatic admission) that spend stays spent.
-func (q *Queries) TaskSingleRunApprovals(ctx context.Context, arg TaskSingleRunApprovalsParams) ([]Question, error) {
-	rows, err := q.db.Query(ctx, taskSingleRunApprovals, arg.TaskID, arg.WithReleased)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Question
-	for rows.Next() {
-		var i Question
-		if err := rows.Scan(
-			&i.ID,
-			&i.Kind,
-			&i.ProjectID,
-			&i.TaskID,
-			&i.ExecutionID,
-			&i.SessionID,
-			&i.Text,
-			&i.Options,
-			&i.AskedBy,
-			&i.AskedAt,
-			&i.Answer,
-			&i.AnsweredBy,
-			&i.AnsweredAt,
-			&i.State,
-			&i.UpdatedAt,
-			&i.Data,
-			&i.Seq,
-			&i.Cause,
-			&i.AddressedTo,
-			&i.RequestID,
-			&i.Code,
-			&i.TombstonedAt,
-			&i.Class,
-			&i.HoldsWork,
-		); err != nil {
+		var i TaskRunNewsRow
+		if err := rows.Scan(&i.Kind, &i.Ref, &i.At); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1565,6 +1172,29 @@ func (q *Queries) TaskSingleRunApprovals(ctx context.Context, arg TaskSingleRunA
 		return nil, err
 	}
 	return items, nil
+}
+
+const taskRunSignalled = `-- name: TaskRunSignalled :one
+SELECT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field IN ('run-budget', 'run-budget-wait')
+    AND a.seq > cleared.seq)::boolean AS signalled,
+  coalesce((SELECT a.value->>'executionId' FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field = 'run-budget-wait'
+    AND a.seq > cleared.seq ORDER BY a.seq DESC LIMIT 1), '')::text AS waited_for
+FROM (SELECT coalesce(max(b.seq), 0) AS seq FROM audit_log b
+  WHERE b.target = 'task:' || $1::text AND b.field = 'run-budget-cleared') cleared
+`
+
+type TaskRunSignalledRow struct {
+	Signalled bool
+	WaitedFor string
+}
+
+// Whether the signal was given since it was last cleared, and the run that a wait was last raised for. Records of the
+// former hard stop count as given.
+func (q *Queries) TaskRunSignalled(ctx context.Context, taskID string) (TaskRunSignalledRow, error) {
+	row := q.db.QueryRow(ctx, taskRunSignalled, taskID)
+	var i TaskRunSignalledRow
+	err := row.Scan(&i.Signalled, &i.WaitedFor)
+	return i, err
 }
 
 const totalsConfirmedUsage = `-- name: TotalsConfirmedUsage :exec

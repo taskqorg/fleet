@@ -577,6 +577,16 @@ func (q *Queries) ProblemDutyHealth(ctx context.Context) ([]ProblemDutyHealthRow
 	return items, nil
 }
 
+const problemForgetWork = `-- name: ProblemForgetWork :exec
+UPDATE problem SET work = '', snoozed_until = NULL WHERE cause = $1 AND (work <> '' OR snoozed_until IS NOT NULL)
+`
+
+// The next raise of the cause is new to the one who looks, whatever work or snooze an earlier occurrence had (ProblemReopen).
+func (q *Queries) ProblemForgetWork(ctx context.Context, cause string) error {
+	_, err := q.db.Exec(ctx, problemForgetWork, cause)
+	return err
+}
+
 const problemGet = `-- name: ProblemGet :one
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at FROM problem WHERE id = $1
 `
@@ -2301,6 +2311,8 @@ WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id I
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%')
+  -- A task past its run mark asks the owner only when it waits for a look; the signal alone stays in Problems.
+  AND NOT (p.source = 'task-run-budget' AND NOT p.data ? 'waiting')
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
   AND GREATEST(p.phase_at, ended.updated_at, $1::timestamptz) <= $2::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.

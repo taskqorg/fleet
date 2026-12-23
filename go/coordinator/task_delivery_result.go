@@ -62,9 +62,6 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 			}
 		}
 	}
-	if err := armProgressReconsiderationsFromCompleteLists(q, repos); err != nil {
-		return err
-	}
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -214,11 +211,6 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObserv
 		}
 		landing.URL = *t.Code
 		if err := wakeLandedProblemFixes(q, []string{*t.ProjectID}, []deliveryMergedPR{landing}); err != nil {
-			return err
-		}
-	}
-	if len(sourceObservation) > 0 {
-		if err := armProgressReconsiderations(q, t, incoming, sourceObservation[0]); err != nil {
 			return err
 		}
 	}
@@ -2371,6 +2363,12 @@ func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID
 	if err != nil || continued == nil {
 		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT fresh_delivery_check"); rollbackErr != nil {
 			return nil, rollbackErr
+		}
+		if wait := new(taskLookWait); errors.As(err, &wait) {
+			wait.session = "" // rolled back with the savepoint
+		}
+		if err := raiseTaskLook(q, err); err != nil {
+			return nil, err
 		}
 	}
 	if releaseErr := exec(q, "RELEASE SAVEPOINT fresh_delivery_check"); releaseErr != nil {

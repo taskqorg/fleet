@@ -113,7 +113,7 @@ func recordQuestionAnswer(q *Request, row db.Question, answer, by string) (bool,
 		auditExtra{ProjectID: project, AskedBy: row.AskedBy, AnsweredBy: &by}); err != nil {
 		return true, err
 	}
-	return true, recordSingleRunOwnerAnswer(q, row, answer, project)
+	return true, nil
 }
 
 func wakeAfterQuestionWithdrawal(q *Request, id string) error {

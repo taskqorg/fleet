@@ -55,6 +55,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if action == restartReviewReplan {
 		return restartReviewReplanOp(q, p, reason)
 	}
+	if action == continueTaskRuns {
+		return continueTaskRunsOp(q, p, reason)
+	}
 	if action == adoptReplanBranch {
 		return adoptReplanBranchOp(q, p, reason)
 	}
@@ -589,7 +592,8 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	} else {
 		pending, err := unscoped(q, func() (bool, error) {
 			finishPending := q.startQuestionListGenericStall(questionListGenericStallPendingBeforeLinked)
-			pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+			// A wake that waits for a look holds back no recovery that somebody asks for.
+			pending, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &t.ID, IncludeReplies: true, IgnoreLookWaits: true})
 			finishPending()
 			if err != nil || pending {
 				return pending, err
@@ -993,7 +997,7 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 		if err := exec(q, "ROLLBACK TO SAVEPOINT host_loss_continuation"); err != nil {
 			return err
 		}
-		if err := refused(refusal.Msg); err != nil {
+		if err := errors.Join(raiseTaskLook(q, err), refused(refusal.Msg)); err != nil {
 			return err
 		}
 	}

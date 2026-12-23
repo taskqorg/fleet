@@ -349,7 +349,6 @@ func (d agentDispatch) MarshalJSON() ([]byte, error) {
 
 // agentExecution: the execution record (agent_run, host_job; executionPutRaw writes it).
 type agentExecution struct {
-	ReviewLastSlot   bool            `json:"reviewLastSlot,omitempty"`
 	ReviewAliases    []string        `json:"reviewAliases,omitempty"`
 	ID               string          `json:"id"`
 	ExecutionID      string          `json:"executionId,omitempty"`
@@ -505,6 +504,7 @@ type agentQueued struct {
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	Error             string          `json:"error,omitempty"`
+	Admitted          bool            `json:"admitted,omitempty"`
 	rest              recordRest
 	queuedAt          *time.Time
 
@@ -662,6 +662,7 @@ type queuedMessagePayload struct {
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	Error             string          `json:"error,omitempty"`
+	Admitted          bool            `json:"admitted,omitempty"`
 
 	BotWake *botWakeProvenance `json:"botWake,omitempty"`
 }
@@ -728,6 +729,7 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 		Attachments:       m.Attachments,
 		AttachmentRequest: m.AttachmentRequest,
 		Error:             m.Error,
+		Admitted:          m.Admitted,
 	}
 	payload, err := restEncode(p, m.rest)
 	if err != nil {

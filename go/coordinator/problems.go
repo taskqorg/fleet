@@ -912,6 +912,8 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 		out.Recovery, err = reviewReplanRestartEligibility(q, p)
 	} else if missingReviewReportProblem(p) {
 		out.Recovery, err = reviewRetryEligibility(q, p)
+	} else if p.Source == taskRunBudgetSource {
+		out.Recovery, err = taskLookEligibility(q, p)
 	}
 	return out, err
 }

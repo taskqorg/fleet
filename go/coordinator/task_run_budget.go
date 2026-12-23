@@ -7,11 +7,8 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,25 +17,13 @@ import (
 )
 
 const (
-	defaultTaskRunBudget = 15
+	defaultTaskRunBudget = 15               // the mark where a task asks for a look; it stops nothing
 	maxTaskRunBudget     = int64(1<<53 - 1) // exact IEEE-754 / JSON safe integer bound preserved by openObject
 	taskRunBudgetSource  = "task-run-budget"
 )
 
 func taskRunBudgetCause(taskID string) string {
 	return "task-run-budget:" + taskID
-}
-
-func taskRunBudgetMessage(count int64) string {
-	return fmt.Sprintf("%s (%d runs)", taskRunBudgetReached, count)
-}
-
-const taskRunBudgetReached = "run budget reached"
-
-// taskRunBudgetRefusal: err is the admission refusal of a task at its run budget (a 409 from taskRunBudgetCheck).
-func taskRunBudgetRefusal(err error) bool {
-	var he *HTTPError
-	return errors.As(err, &he) && he.Code == 409 && strings.HasPrefix(he.Msg, taskRunBudgetReached)
 }
 
 // parseTaskRunBudget parses taskRunBudget as a non-negative whole number in any valid JSON number form
@@ -86,69 +71,112 @@ func taskRunBudgetFromSettings(settings rawObject) int64 {
 	return v
 }
 
-type taskRunBudgetPending struct {
-	task     db.Task
-	count    int64
-	budget   int64
-	approval *singleRunApproval // set when a recorded single-run decision admits this run at the budget
-	progress *taskProgressAdmission
+// taskRunSignal is the evidence of a run-budget Problem: what each run so far changed, for the one who looks.
+type taskRunSignal struct {
+	TaskID        string        `json:"taskId"`
+	TaskCode      string        `json:"taskCode,omitempty"`
+	ExecutionID   string        `json:"executionId,omitempty"` // the last finished run
+	Count         int64         `json:"count"`
+	Budget        int64         `json:"budget"`
+	Runs          []taskRunFact `json:"runs"`
+	RepeatedError string        `json:"repeatedError,omitempty"`
+	Waiting       *taskRunWait  `json:"waiting,omitempty"`
 }
 
-type taskRunBudgetAudit struct {
+type taskRunFact struct {
+	ExecutionID string   `json:"executionId"`
+	Kind        string   `json:"kind"`
+	State       string   `json:"state"`
+	Error       string   `json:"error,omitempty"`
+	Changed     []string `json:"changed"` // empty: nothing
+}
+
+// taskRunWait: Fleet refused to start the next run by itself after this run, for this conversation (none: a check that
+// needs a fresh one).
+type taskRunWait struct {
 	ExecutionID string `json:"executionId"`
-	Count       int64  `json:"count"`
-	Budget      int64  `json:"budget"`
+	SessionID   string `json:"sessionId,omitempty"`
 }
 
-type taskRunBudgetProblemData struct {
-	TaskID      string                 `json:"taskId"`
-	TaskCode    string                 `json:"taskCode,omitempty"`
-	ExecutionID string                 `json:"executionId"`
-	Count       int64                  `json:"count"`
-	Budget      int64                  `json:"budget"`
-	Kinds       []taskRunBudgetKind    `json:"kinds,omitempty"`
-	Proposal    *taskRunBudgetProposal `json:"proposal,omitempty"`
+// taskRuns: the agent runs of a task and the facts recorded on it. A step's run can have no project: read unscoped.
+type taskRuns struct {
+	runs []db.TaskAgentRunsRow
+	news []db.TaskRunNewsRow
 }
 
-// taskRunBudgetKind: runs of one kind with the priced spend observed in one currency. Runs without a
-// priced spend row are counted as unpriced, never as zero spend.
-type taskRunBudgetKind struct {
-	Kind     string   `json:"kind"`
-	Runs     int64    `json:"runs"`
-	Currency string   `json:"currency,omitempty"`
-	Spend    *float64 `json:"spend,omitempty"`
-	Unpriced int64    `json:"unpriced"`
-}
-
-// taskRunBudgetProposal describes remaining choices when no progress admission is available.
-type taskRunBudgetProposal struct {
-	Kind string `json:"kind"`
-	Text string `json:"text"`
-}
-
-// taskRunBudgetProposalFor builds the owner question for a task stopped at count runs.
-func taskRunBudgetProposalFor(t db.Task, count, budget int64) *taskRunBudgetProposal {
-	return &taskRunBudgetProposal{Kind: "question", Text: fmt.Sprintf(
-		"%s stopped at %d runs (budget %d, a hard stop without qualifying delivery progress: narrowing, Continue, a replan or restart_replan add no runs). 1. Finish outside Fleet: plus: the work is finished from the retained branch; minus: manual work. 2. Allow one writer turn (your own answer only): plus: one more Fleet run; minus: more spend, one run only. 3. Cancel: plus: no more spend; minus: the task stays unfinished. Recommended: finish outside Fleet.",
-		taskReference(t.ID, t.Code), count, budget)}
-}
-
-// taskRunBudgetCount: every counted agent_run of the task over its lifetime. Nothing resets the count, except that a
-// released slot (a run cancelled as superseded before any handout, TaskAgentRunCount) is not counted. An automatic
-// admission (withReleased) still counts it, so cancelled automatic turns never take a returned slot from the
-// ordinary writer reply. The command history of an execution can have no project: read unscoped.
-func taskRunBudgetCount(q *Request, taskID string, withReleased bool) (int64, error) {
-	name := "task.budget.count-live"
-	if withReleased {
-		name = "task.budget.count-automatic"
-	}
-	span := startCIAdmissionSpan(q.ctx(), name)
-	count, err := unscoped(q, func() (int64, error) {
-		return q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: taskID, WithReleased: withReleased})
+func taskRunsOf(q *Request, taskID string, mark int64) (r taskRuns, err error) {
+	return unscoped(q, func() (r taskRuns, err error) {
+		if r.runs, err = q.db().TaskAgentRuns(q.ctx(), taskID); err == nil && int64(len(r.runs)) >= mark {
+			r.news, err = q.db().TaskRunNews(q.ctx(), taskID)
+		}
+		return r, err
 	})
-	span.End(nil) // timing only: no error data in the span
-	return count, err
 }
+
+// last: the run that finished last.
+func (r taskRuns) last() (last db.TaskAgentRunsRow) {
+	for _, run := range r.runs {
+		if run.EndedAt != nil && (last.EndedAt == nil || run.EndedAt.After(*last.EndedAt)) {
+			last = run
+		}
+	}
+	return last
+}
+
+// new: something was first recorded since the last finished run started, or no run has finished yet.
+func (r taskRuns) new() bool {
+	last := r.last()
+	return last.EndedAt == nil || slices.ContainsFunc(r.news, func(n db.TaskRunNewsRow) bool { return !n.At.Time.Before(last.StartedAt.Time) })
+}
+
+func (r taskRuns) signal(t db.Task, mark int64) taskRunSignal {
+	s := taskRunSignal{TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: r.last().ID, Count: int64(len(r.runs)), Budget: mark, Runs: []taskRunFact{}}
+	errs, most := map[string]int{}, 1
+	for _, run := range r.runs {
+		fact := taskRunFact{ExecutionID: run.ID, Kind: run.Kind, State: run.State, Error: run.Problem, Changed: []string{}}
+		for _, n := range r.news {
+			if !n.At.Time.Before(run.StartedAt.Time) && (run.EndedAt == nil || !n.At.Time.After(*run.EndedAt)) {
+				fact.Changed = append(fact.Changed, strings.TrimSpace(n.Kind+" "+n.Ref))
+			}
+		}
+		s.Runs = append(s.Runs, fact)
+		if run.Problem != "" {
+			if errs[run.Problem]++; errs[run.Problem] > most {
+				most, s.RepeatedError = errs[run.Problem], run.Problem
+			}
+		}
+	}
+	return s
+}
+
+func (s taskRunSignal) text() string {
+	text := fmt.Sprintf("%s needs a look: %d agent runs so far (mark %d).", taskReference(s.TaskID, optStr(s.TaskCode)), s.Count, s.Budget)
+	if s.RepeatedError != "" {
+		text += " Runs ended with the same error more than once: " + cutRunes(s.RepeatedError, 200) + "."
+	}
+	if s.Waiting == nil {
+		return text + " Fleet goes on while the runs bring something new."
+	}
+	return text + " The last run changed nothing, so Fleet waits and does not start the next one by itself. Let it continue (problem_recover, action continue), " +
+		"write to the task's conversation, or fix the cause and finish the task another way."
+}
+
+const taskWaitsForLook = "The task waits for a look"
+
+// taskLookWait refuses a start that Fleet makes by itself (409).
+type taskLookWait struct {
+	refusal *HTTPError
+	task    db.Task
+	mark    int64
+	session string
+	runs    taskRuns
+}
+
+func (e *taskLookWait) Error() string { return e.refusal.Msg }
+func (e *taskLookWait) Unwrap() error { return e.refusal }
+
+// waitsForLook: a queued message is held by checkTaskLook. It never keeps a later message or an explicit retry waiting.
+func waitsForLook(m agentQueued) bool { return strings.HasPrefix(m.Error, taskWaitsForLook) }
 
 // automaticTurn: the turn is generated by Fleet (a wake, recovery, delivery verification or other automation), not an
 // owner or writer message and not the reply to an owner decision. Read from provenance, never from the request id:
@@ -157,663 +185,142 @@ func automaticTurn(prov *agentProvenance) bool {
 	return prov != nil && !prov.Reply && (prov.AutomationSource != "" || prov.SentBy == "Fleet")
 }
 
-// taskRunBudgetCheck enforces the per-task agent_run budget under the task row lock before a new
-// task-bound agent_run is admitted. Bot turns are outside it; a pipeline agent step is gated through
-// the task of its pipeline run.
-func taskRunBudgetCheck(q *Request, s *agentSession, taskID string, automatic bool) (*taskRunBudgetPending, error) {
-	if s.BotID != "" {
-		return nil, nil
-	}
-	if taskID == "" {
-		taskID = s.ReviewTaskID
-	}
-	if taskID == "" && s.ReviewHead != "" && s.ProjectID != "" {
-		if id, writer, _ := resolveSessionStartReviewTask(q, "", "", s.ProjectID, s.CreatedByExecutionID, s.CreatedBySessionID); writer != "" {
-			taskID = id
-		}
-	}
-	if taskID == "" && s.PipelineRunID != "" {
-		id, err := q.db().PipelineRunTaskID(q.ctx(), s.PipelineRunID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		taskID = deref(id)
-	}
-	if taskID == "" {
-		return nil, nil
-	}
-	if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
-		return nil, err
+// checkTaskLook is the only effect of the mark on a start (task-lifecycle.md#run-budget): past it, a start that Fleet makes
+// by itself needs something new since the last finished run. A person's message, the reply to an answer, an explicit
+// retry, a replan's writer turn, a review, a step or child of work already running, and a start admitted before are never held.
+func checkTaskLook(q *Request, s *agentSession, taskID string, prov *agentProvenance) error {
+	if taskID == "" || s.BotID != "" || q.taskStartNew || prov != nil && prov.Admitted || s.Role == "reviewer" || s.ReviewTaskID != "" || s.ReviewHead != "" ||
+		!yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID) {
+		return nil
 	}
 	t, err := q.db().TaskGet(q.ctx(), taskID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
 	if err != nil {
-		return nil, err
-	}
-	return taskRunBudgetAdmission(q, s, t, automatic)
-}
-
-// taskRunBudgetAdmission is the read-only admission rule: the run is admitted under the budget, admitted at it by a
-// recorded single-run approval, or refused 409. The apply path (taskRunBudgetCheck, under the task row lock) and
-// the recovery eligibility preview share it.
-func taskRunBudgetAdmission(q *Request, s *agentSession, t db.Task, automatic bool) (*taskRunBudgetPending, error) {
-	budget := projectTaskRunBudget(q, firstString(deref(t.ProjectID), s.ProjectID))
-	if budget <= 0 {
-		if q.budgetReview != nil {
-			return nil, fail(409, "The run budget no longer needs this review approval")
-		}
-		return nil, nil
-	}
-	count, err := taskRunBudgetCount(q, t.ID, false) // the live count: the stop's records never read the automatic one
-	if err != nil {
-		return nil, err
-	}
-	gate := count
-	if automatic {
-		if gate, err = taskRunBudgetCount(q, t.ID, true); err != nil {
-			return nil, err
-		}
-	}
-	if q.budgetReview != nil {
-		if err := checkBudgetReviewAdmission(q, s, t); err != nil {
-			return nil, err
-		}
-		if count < budget {
-			return nil, fail(409, "The run budget no longer needs this review approval")
-		}
-	}
-	if gate >= budget {
-		if count < budget { // a released slot is held for the ordinary reply: no automatic turn takes it, approval or not
-			return nil, fail(409, taskRunBudgetMessage(gate))
-		}
-		var approval *singleRunApproval
-		var err error
-		if q.budgetReview == nil || q.budgetReview.Progress == nil {
-			approval, err = findSingleRunApproval(q, s, t, automatic)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if approval == nil {
-			if q.budgetReview != nil && q.budgetReview.Progress == nil {
-				return nil, fail(409, taskRunBudgetMessage(gate))
-			}
-			progress, err := taskProgressReviewAdmission(q, s, t)
-			if err != nil {
-				var pending *progressObservationPending
-				if errors.As(err, &pending) {
-					return nil, fmt.Errorf("%w: %w", fail(409, taskRunBudgetMessage(gate)), err)
-				}
-				return nil, err
-			}
-			if progress == nil {
-				return nil, fail(409, taskRunBudgetMessage(gate))
-			}
-			return &taskRunBudgetPending{task: t, count: count, budget: budget, progress: progress}, nil
-		}
-		return &taskRunBudgetPending{task: t, count: count, budget: budget, approval: approval}, nil
-	}
-	return &taskRunBudgetPending{task: t, count: count, budget: budget}, nil
-}
-
-// taskProgressAdmission records one use of an independently observable delivery milestone.
-// The task lifecycle row lock serializes admission and the audit is committed with the run.
-type taskProgressAdmission struct {
-	Kind        string `json:"kind"`
-	Head        string `json:"head"`
-	Evidence    string `json:"evidence,omitempty"`
-	ExecutionID string `json:"executionId,omitempty"`
-	Count       int64  `json:"count"`
-	Budget      int64  `json:"budget"`
-	binding     progressObservationPending
-}
-
-func (p *taskProgressAdmission) matchesReview(binding progressObservationPending) bool {
-	return p != nil && p.Kind == "review" && p.binding == binding
-}
-
-// taskProgressInput preserves the original message and names the milestone that admitted this turn.
-func taskProgressInput(input string, progress *taskProgressAdmission) string {
-	if progress == nil {
-		return input
-	}
-	action := ""
-	switch progress.Kind {
-	case "writer-request-review":
-		action = "The current published or authorized head needs an independent review. Reconcile publication and request review of this head using the normal tools and permissions."
-	case "writer":
-		action = "A stored passing independent review is available for this head. Read the review and continue the normal delivery of this head."
-	case "review":
-		action = "Review this exact head independently using the normal review and publishing rules."
-	default:
-		return input
-	}
-	return input + "\n\n[Fleet delivery progress] Head " + progress.Head + ". " + action
-}
-
-// progressFreshOpenDelivery only inspects an already completed delivery read; it
-// never performs provider I/O while admission holds GLOBAL. Unknown is refused.
-func progressFreshOpenDelivery(project string, pr db.TaskLatestPublishedPRRow, now time.Time) bool {
-	deliveryMu.Lock()
-	defer deliveryMu.Unlock()
-	match := false
-	for _, repo := range deliveryLast.repos {
-		if repo == nil || repo.problem != "" || !slices.Contains(repo.projects, project) {
-			continue
-		}
-		start := repo.ci.OpenListStartedAt
-		if start.IsZero() || now.Before(start) || now.Sub(start) > reviewLiveMaxAge {
-			continue
-		}
-		for _, it := range repo.items {
-			if !strings.EqualFold(deref(it.Provider), pr.Provider) ||
-				!strings.EqualFold(deref(it.Host), pr.Host) || !strings.EqualFold(it.Repo, pr.Repo) || it.Number != pr.Number {
-				continue
-			}
-			if deref(it.Branch) != pr.Branch || !strings.EqualFold(deref(it.HeadSha), pr.HeadSha) || !openRecoveryDeliveryStage(it.Stage) {
-				return false
-			}
-			match = true
-		}
-	}
-	return match
-}
-
-func taskProgressReviewAdmission(q *Request, s *agentSession, t db.Task) (*taskProgressAdmission, error) {
-	// Bound the automatic extension so a stream of changing heads cannot run indefinitely.
-	const maxProgressTurns = 4
-	if t.State == db.TaskStatePaused || t.HeldBy != nil {
-		return nil, nil // a pause or Hold keeps its authority
-	}
-	if t.TombstonedAt != nil || t.State == db.TaskStateCompleted || t.State == db.TaskStateCancelled || t.State == db.TaskStateFailed {
-		return nil, nil // only an open task continues
-	}
-	used, err := q.db().TaskAutomaticProgressSpends(q.ctx(), t.ID)
-	if err != nil || used >= maxProgressTurns {
-		return nil, err
-	}
-	project := firstString(deref(t.ProjectID), s.ProjectID)
-	pr, open, err := liveReviewConvergencePR(q, t.ID, project)
-	if err != nil || !open {
-		return nil, err
-	}
-	head := strings.ToLower(pr.HeadSha)
-	// Observed status can include an external push. Only a head backed by the retained
-	// managed publish receipt is evidence of this writer's progress.
-	receipt, err := q.db().TaskLatestPublishedPR(q.ctx(), t.ID)
-	if err != nil {
-		return nil, err
-	}
-	if receipt.SourceExecutionID != pr.SourceExecutionID {
-		return nil, nil
-	}
-	publishedBy, err := q.db().ExecutionByID(q.ctx(), pr.SourceExecutionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	author := deref(publishedBy.SessionID)
-	if author == "" || deref(publishedBy.TaskID) != t.ID {
-		return nil, nil
-	}
-	missingReceipt := !strings.EqualFold(receipt.HeadSha, head)
-	if missingReceipt {
-		authorized, authErr := q.db().TaskProgressAuthorizedHead(q.ctx(), db.TaskProgressAuthorizedHeadParams{TaskID: t.ID, WriterSessionID: author, Branch: pr.Branch, HeadSha: head, Number: strconv.FormatInt(pr.Number, 10), Provider: pr.Provider, Host: pr.Host, Repo: pr.Repo})
-		if authErr != nil || !authorized {
-			return nil, authErr
-		}
-	}
-	if !contract.ValidPublishingSHA(head) {
-		return nil, nil
-	}
-	declined, err := q.db().TaskProgressOwnerDeclined(q.ctx(), db.TaskProgressOwnerDeclinedParams{TaskID: t.ID, HeadSha: head, Number: strconv.FormatInt(pr.Number, 10), Repo: pr.Repo, Branch: pr.Branch, Provider: pr.Provider, Host: pr.Host})
-	if err != nil || declined {
-		return nil, err
-	}
-	// The existing publishing fence: a session superseded by a fresh writer is not the current author.
-	superseded, err := q.db().SessionPublishingSuperseded(q.ctx(), db.SessionPublishingSupersededParams{TaskID: t.ID, ProjectID: project, SessionID: author})
-	if err != nil || superseded {
-		return nil, err
-	}
-	kind, evidence := "review", ""
-	if isSingleRunReviewSession(q, s, project) {
-		if missingReceipt || deref(publishedBy.ProjectID) != project {
-			return nil, nil
-		}
-		if !strings.EqualFold(s.ReviewHead, head) || s.CreatedBySessionID != author {
-			return nil, nil
-		}
-		n, lookupErr := q.db().TaskProgressExistingReview(q.ctx(), db.TaskProgressExistingReviewParams{ProjectID: project, TaskID: t.ID, Head: head})
-		if lookupErr != nil || n != 0 {
-			return nil, lookupErr
-		}
-		evidence = "published-head:" + head + " reviewer-checkout:" + strings.ToLower(s.ReviewHead)
-	} else {
-		if s.ID != author || s.PipelineRunID != "" {
-			return nil, nil
-		}
-		passes, err := q.db().TaskProgressReviewResult(q.ctx(), db.TaskProgressReviewResultParams{
-			TaskID: t.ID, ProjectID: project, WriterSessionID: s.ID, Head: head,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if len(passes) == 0 {
-			kind = "writer-request-review"
-			n, lookupErr := q.db().TaskProgressExistingReview(q.ctx(), db.TaskProgressExistingReviewParams{
-				ProjectID: project, TaskID: t.ID, Head: head,
-			})
-			if lookupErr != nil || n != 0 {
-				return nil, lookupErr
-			}
-			evidence = "published-head:" + head
-			if missingReceipt {
-				evidence = "authorized-head:" + head
-			}
-		} else {
-			kind = "writer"
-			// Any stored Pass that meets the ordinary independent-review eligibility admits the continuation; the query
-			// binds each reviewer's checkout to the head.
-			for _, id := range passes {
-				if reviewConvergencePassEligible(q, pr, id, head) {
-					evidence = "review-execution:" + id + " head:" + head + " reviewer-checkout:" + head
-					break
-				}
-			}
-			if evidence == "" {
-				return nil, nil
-			}
-		}
-		if missingReceipt && kind != "writer-request-review" {
-			return nil, nil
-		}
-	}
-	n, err := q.db().TaskAutomaticProgressSpent(q.ctx(), db.TaskAutomaticProgressSpentParams{TaskID: t.ID, Kind: kind, Head: head})
-	if err != nil || n != 0 {
-		return nil, err
-	}
-	binding := progressBindingFor(t.ID, project, author, pr)
-	if q.budgetReview != nil && q.budgetReview.Progress != nil && binding != *q.budgetReview.Progress {
-		return nil, fail(409, "The retained review request no longer matches the published change")
-	}
-	if !progressFreshOpenDelivery(project, pr, time.Now()) {
-		if kind == "review" {
-			return nil, &binding
-		}
-		return nil, nil
-	}
-	return &taskProgressAdmission{Kind: kind, Head: head, Evidence: evidence, binding: binding}, nil
-}
-
-const (
-	singleRunWriterAnswer = "Allow one writer turn"
-	singleRunReviewAnswer = "Allow one exact-head review"
-	singleRunAuditField   = "run-budget-single-run"
-)
-
-type singleRunApproval struct {
-	QuestionID   string `json:"questionId"`
-	QuestionCode string `json:"questionCode,omitempty"`
-	Answer       string `json:"answer"`
-	SessionID    string `json:"sessionId"`
-	Head         string `json:"head,omitempty"`
-	ExecutionID  string `json:"executionId,omitempty"`
-	Count        int64  `json:"count"`
-	Budget       int64  `json:"budget"`
-}
-
-var (
-	singleRunHexToken       = regexp.MustCompile(`(?i)\b([0-9a-f]{7,40})\b`)
-	singleRunExcludedClause = regexp.MustCompile(`(?i)\b(?:superseded|excluded)\b`)
-)
-
-// isSingleRunReviewSession is the single predicate classifying a session as a review run for single-run
-// approval matching: reviewer role, review task, review head, review choice, or a reviewer profile
-// (standard reviewer profile or the project's mapped roles.reviewer profile).
-func isSingleRunReviewSession(q *Request, s *agentSession, projectID string) bool {
-	if s.Role == "reviewer" || s.ReviewTaskID != "" || s.ReviewHead != "" || s.ReviewChoice != "" {
-		return true
-	}
-	if prof, ok := profileOf(s.AgentConfig); ok && prof.ID != "" {
-		if standardReviewChoice(prof.ID) != "" {
-			return true
-		}
-		if projectID != "" && presetSettingsOf(projectSettingsOf(q, projectID)).Roles["reviewer"] == prof.ID {
-			return true
-		}
-	}
-	return false
-}
-
-// singleRunTextNamesHead reports whether text contains a standalone 7-40 character hex prefix of head
-// outside clauses marked superseded or excluded. Short prefixes (< 40 chars) must include at least one
-// hex letter (a-f) so pure-decimal build counters or dates never match.
-func singleRunTextNamesHead(text, head string) bool {
-	head = strings.ToLower(head)
-	if !contract.ValidPublishingSHA(head) {
-		return false
-	}
-	clauses := strings.FieldsFunc(text, func(r rune) bool { return r == '.' || r == ';' || r == '\n' })
-	for _, clause := range clauses {
-		if singleRunExcludedClause.MatchString(clause) {
-			continue
-		}
-		for _, m := range singleRunHexToken.FindAllStringSubmatch(strings.ToLower(clause), -1) {
-			tok := m[1]
-			if len(tok) < 40 && !strings.ContainsAny(tok, "abcdef") {
-				continue
-			}
-			if strings.HasPrefix(head, tok) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// findSingleRunApproval finds the oldest answered, unconsumed authority decision of this task that approves
-// exactly this admission: one writer turn for a non-review run, or one review of the task's current open
-// linked PR/MR head when the decision text contains a 7-40 character hex prefix of that head as a token.
-// The decision must be addressed to the Fleet owner and answered by the owner personally (singleRunOwnerAnswer);
-// it is spent by the admission that uses it. The admitted run is counted in the lifetime count.
-func findSingleRunApproval(q *Request, s *agentSession, t db.Task, automatic bool) (*singleRunApproval, error) {
-	projectID := firstString(deref(t.ProjectID), s.ProjectID)
-	review := isSingleRunReviewSession(q, s, projectID)
-	want := singleRunWriterAnswer
-	head := ""
-	if review {
-		want = singleRunReviewAnswer
-		head = strings.ToLower(s.ReviewHead)
-		if !contract.ValidPublishingSHA(head) {
-			return nil, nil
-		}
-		pr, open, err := liveReviewConvergencePR(q, t.ID, projectID)
-		if err != nil {
-			return nil, err
-		}
-		if !open || !contract.ValidPublishingSHA(strings.ToLower(pr.HeadSha)) || strings.ToLower(pr.HeadSha) != head {
-			return nil, nil
-		}
-	}
-	rows, err := unscoped(q, func() ([]db.Question, error) {
-		return q.db().TaskSingleRunApprovals(q.ctx(), db.TaskSingleRunApprovalsParams{TaskID: t.ID, WithReleased: automatic})
-	})
-	if err != nil {
-		return nil, err
-	}
-	owner := ownerEmail(q)
-	for _, row := range rows {
-		if q.budgetReview != nil && row.ID != q.budgetReview.QuestionID {
-			continue
-		}
-		if deref(row.Answer) != want || row.AnsweredAt == nil || owner == "" || deref(row.AddressedTo) != owner ||
-			deref(row.ProjectID) != deref(t.ProjectID) {
-			continue
-		}
-		if approver := q.peopleSnapshot().person(deref(row.AnsweredBy)); approver == nil || !approver.Owner || approver.machine() ||
-			deref(row.AnsweredBy) != owner {
-			continue
-		}
-		var options []string
-		_ = json.Unmarshal(row.Options, &options)
-		if !slices.Contains(options, want) {
-			continue
-		}
-		if review && !singleRunTextNamesHead(row.Text, head) {
-			continue
-		}
-		return &singleRunApproval{QuestionID: row.ID, QuestionCode: deref(row.Code), Answer: want,
-			SessionID: s.ID, Head: head}, nil
-	}
-	return nil, nil
-}
-
-const singleRunOwnerAnswerField = "run-budget-owner-answer"
-
-// singleRunOwnerAnswer reports whether q is the Fleet owner answering personally: a signed-in human owner, not an
-// agent execution acting for the owner, an outside agent on the owner's hub connection, a project app, a host, a bot
-// or an operator such as site-agents. Only such an answer admits a run past the task run budget.
-func singleRunOwnerAnswer(q *Request) bool {
-	if !answersInPerson(q) || !q.person.Owner {
-		return false
-	}
-	entry := q.peopleSnapshot().person(q.person.Email)
-	return entry != nil && entry.Owner
-}
-
-// recordSingleRunOwnerAnswer marks, with the answer, a single-run decision the owner answered personally. Without
-// this entry the decision never admits a run (TaskSingleRunApprovals).
-func recordSingleRunOwnerAnswer(q *Request, row db.Question, answer string, project *string) error {
-	if row.Kind != db.QuestionKindOperatorDecision || row.TaskID == nil ||
-		(answer != singleRunWriterAnswer && answer != singleRunReviewAnswer) || !singleRunOwnerAnswer(q) {
-		return nil
-	}
-	return audit(q, "question:"+row.ID, singleRunOwnerAnswerField, nil, map[string]string{"answer": answer, "taskId": *row.TaskID},
-		auditExtra{ProjectID: project, Reason: "the Fleet owner answered personally: one run past the task run budget"})
-}
-
-// recordTaskRunBudgetReached reconciles the stop after a run was admitted: the admitted run is the +1.
-func recordTaskRunBudgetReached(q *Request, pending *taskRunBudgetPending, executionID string) error {
-	if pending == nil {
-		return nil
-	}
-	if p := pending.progress; p != nil {
-		p.ExecutionID, p.Count, p.Budget = executionID, pending.count+1, pending.budget
-		if err := audit(q, "task:"+pending.task.ID, "run-budget-progress", nil, p,
-			auditExtra{ProjectID: pending.task.ProjectID, Reason: "observed delivery progress admitted one run"}); err != nil {
-			return err
-		}
-		// An open stop Problem shows the live count; a closed one stays closed.
-		if _, err := q.db().ProblemOpenGet(q.ctx(), taskRunBudgetCause(pending.task.ID)); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			return err
-		}
-		return raiseTaskRunBudgetProblem(q, pending.task, pending.budget, p.Count, executionID, true) // never reopens a concurrently closed Problem
-	}
-	if a := pending.approval; a != nil {
-		// Consume the decision in the admission's transaction: a refused or failed admission rolls it back and
-		// leaves it unconsumed, a replayed admission finds it consumed. The Problem stays as raised.
-		a.ExecutionID, a.Count, a.Budget = executionID, pending.count+1, pending.budget
-		return audit(q, "task:"+pending.task.ID, singleRunAuditField, nil, a, auditExtra{ProjectID: pending.task.ProjectID,
-			Reason: "single-run decision " + a.QuestionCode + " admitted one run past the budget (" + a.Answer + ")"})
-	}
-	return reconcileTaskRunBudget(q, pending.task, pending.budget, pending.count+1, executionID)
-}
-
-// reconcileTaskRunBudget writes the stop's records from the live count (state table in the task lifecycle
-// contract). At or over the budget, a count above the recorded one is audited once and opens the Problem; the
-// recorded count itself changes nothing, so a Problem the owner closed stays closed until the count rises. A
-// finished task, a disabled budget or a count under it clears the stop. The caller holds the task lifecycle
-// lock. Admission and the reconciler call it; nothing else writes these records.
-func reconcileTaskRunBudget(q *Request, t db.Task, budget, count int64, executionID string) error {
-	cause := taskRunBudgetCause(t.ID)
-	audited, err := q.db().TaskRunBudgetAuditedCount(q.ctx(), t.ID)
-	if err != nil {
-		return err
-	}
-	if finished := t.TombstonedAt != nil || t.State == db.TaskStateCompleted || t.State == db.TaskStateCancelled || t.State == db.TaskStateFailed; finished {
-		return clearTaskRunBudget(q, t, cause, audited, count, budget, "task finished")
-	}
-	if budget <= 0 {
-		return clearTaskRunBudget(q, t, cause, audited, count, budget, "budget disabled")
-	}
-	if count < budget {
-		// A rejected native launch leaves the count before its replacement is admitted; until a replacement
-		// (nativeResumeOf) exists it keeps the stop, so the stop is not closed and reopened around it.
-		held, err := unscoped(q, func() (int64, error) {
-			return q.db().TaskAgentRunCount(q.ctx(), db.TaskAgentRunCountParams{TaskID: t.ID, WithPendingRejected: true})
-		})
-		if err != nil {
-			return err
-		}
-		if held >= budget {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
-		return clearTaskRunBudget(q, t, cause, audited, count, budget, "under budget")
+		return err
 	}
-	if count <= audited {
+	mark := projectTaskRunBudget(q, firstString(deref(t.ProjectID), s.ProjectID))
+	if mark <= 0 {
 		return nil
 	}
-	msg := taskRunBudgetMessage(count)
-	if err := audit(q, "task:"+t.ID, "run-budget", nil, taskRunBudgetAudit{
-		ExecutionID: executionID, Count: count, Budget: budget,
-	}, auditExtra{ProjectID: t.ProjectID, Reason: msg}); err != nil {
+	runs, err := taskRunsOf(q, t.ID, mark)
+	if err != nil || int64(len(runs.runs)) < mark || runs.new() {
 		return err
 	}
-	return raiseTaskRunBudgetProblem(q, t, budget, count, executionID, false)
+	return &taskLookWait{task: t, mark: mark, session: s.ID, runs: runs, refusal: &HTTPError{Code: 409, Msg: fmt.Sprintf(
+		"%s: its last run changed nothing and it has had %d agent runs", taskWaitsForLook, len(runs.runs))}}
 }
 
-// raiseTaskRunBudgetProblem writes the stop's Problem with the live count and its evidence.
-func raiseTaskRunBudgetProblem(q *Request, t db.Task, budget, count int64, executionID string, keepClosed bool) error {
-	cause := taskRunBudgetCause(t.ID)
-	msg := taskRunBudgetMessage(count)
-	kinds, err := unscoped(q, func() ([]db.TaskAgentRunKindsRow, error) { return q.db().TaskAgentRunKinds(q.ctx(), t.ID) })
-	if err != nil {
-		return err
-	}
-	data := taskRunBudgetProblemData{
-		TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: executionID, Count: count, Budget: budget,
-		Proposal: taskRunBudgetProposalFor(t, count, budget),
-	}
-	for _, k := range kinds {
-		data.Kinds = append(data.Kinds, taskRunBudgetKind{Kind: k.Kind, Runs: k.Runs, Currency: k.Currency, Spend: pricedSpend(k), Unpriced: k.Unpriced})
-	}
-	_, err = problemRaiseID(q, taskRunBudgetSource, Problem{
-		Cause:       cause,
-		ProjectID:   deref(t.ProjectID),
-		Text:        fmt.Sprintf("%s · %s (budget %d).", taskReference(t.ID, t.Code), msg, budget),
-		RefreshText: true,
-		KeepClosed:  keepClosed,
-		Data:        data,
-	})
-	return err
-}
-
-// clearTaskRunBudget closes the stop: when a Problem is open or a count is recorded, it records
-// "run-budget-cleared" (so a later stop audits and opens again) and closes the Problem.
-func clearTaskRunBudget(q *Request, t db.Task, cause string, audited, count, budget int64, reason string) error {
-	_, err := q.db().ProblemOpenGet(q.ctx(), cause)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	if errors.Is(err, pgx.ErrNoRows) && audited < 0 {
+// raiseTaskLook opens the task's signal for a refused start, once per wait, also when somebody closed it before. The caller
+// commits it: a caller that rolls the refused start back calls it again after the rollback.
+func raiseTaskLook(q *Request, err error) error {
+	var wait *taskLookWait
+	if !errors.As(err, &wait) {
 		return nil
 	}
-	if err := audit(q, "task:"+t.ID, "run-budget-cleared", nil, struct {
-		Count  int64  `json:"count"`
-		Budget int64  `json:"budget"`
-		Reason string `json:"reason"`
-	}{count, budget, reason}, auditExtra{ProjectID: t.ProjectID, Reason: "run budget stop cleared: " + reason}); err != nil {
+	t := wait.task
+	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
 		return err
 	}
-	return problemClose(q, cause)
+	given, err := q.db().TaskRunSignalled(q.ctx(), t.ID)
+	s := wait.runs.signal(t, wait.mark)
+	if err != nil || given.WaitedFor == s.ExecutionID {
+		return err
+	}
+	s.Waiting = &taskRunWait{ExecutionID: s.ExecutionID, SessionID: wait.session}
+	if err := audit(q, "task:"+t.ID, "run-budget-wait", nil, s.Waiting, auditExtra{ProjectID: t.ProjectID, Reason: wait.Error()}); err != nil {
+		return err
+	}
+	// The signal can be snoozed, or watched for some other work: opening it anew reaches the one who looks.
+	if err := q.db().ProblemForgetWork(q.ctx(), taskRunBudgetCause(t.ID)); err != nil {
+		return err
+	}
+	if err := problemClose(q, taskRunBudgetCause(t.ID)); err != nil {
+		return err
+	}
+	return raiseTaskRunSignal(q, t, s)
 }
 
-// taskRunBudgetAuditNoop recognizes only cases that cannot change the stop in this
-// read-only snapshot. A possible mutation must run the full reconciler with fresh
-// reads under GLOBAL and the task lock.
-func taskRunBudgetAuditNoop(q *Request, id string) (bool, error) {
+func raiseTaskRunSignal(q *Request, t db.Task, s taskRunSignal) error {
+	return problemRaise(q, taskRunBudgetSource, Problem{Cause: taskRunBudgetCause(t.ID), ProjectID: deref(t.ProjectID), Text: s.text(), RefreshText: true, Data: s})
+}
+
+// reconcileTaskRuns gives the signal once at the mark and keeps an open one current. A finished task, a disabled mark or
+// a count under it clears the signal. apply false only reports whether there is something to write.
+func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
 	t, err := q.db().TaskGet(q.ctx(), id)
-	if err != nil || t.TombstonedAt != nil || !openTask[string(t.State)] {
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
 		return false, err
 	}
-	budget := int64(defaultTaskRunBudget)
-	if projectID := deref(t.ProjectID); projectID != "" {
-		settings, err := projectSettingsByID(q, projectID)
-		if err != nil || settings == nil {
+	mark := projectTaskRunBudget(q, deref(t.ProjectID))
+	given, err := q.db().TaskRunSignalled(q.ctx(), id)
+	if err != nil {
+		return false, err
+	}
+	p, err := q.db().ProblemOpenGet(q.ctx(), taskRunBudgetCause(id))
+	open := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	live := t.TombstonedAt == nil && openTask[string(t.State)] && mark > 0
+	var runs taskRuns
+	if live {
+		if runs, err = taskRunsOf(q, id, mark); err != nil {
 			return false, err
 		}
-		budget = taskRunBudgetFromSettings(settings)
 	}
-	if budget <= 0 {
-		return false, nil
-	}
-	audited, err := q.db().TaskRunBudgetAuditedCount(q.ctx(), id)
-	if err != nil {
-		return false, err
-	}
-	if audited >= budget {
-		span := startCIAdmissionSpan(q.ctx(), "task.budget.count-live")
-		result, err := unscoped(q, func() (db.TaskRunBudgetAuditedLiveNoopRow, error) {
-			return q.db().TaskRunBudgetAuditedLiveNoop(q.ctx(), db.TaskRunBudgetAuditedLiveNoopParams{
-				TaskID: id, Budget: budget, Audited: audited,
-			})
-		})
-		if err == nil {
-			span.Set("fleet.task.budget.interval_noop", strconv.FormatBool(result.IntervalNoop))
-			threshold := "ineligible"
-			switch {
-			case result.ReleaseThresholdEligible && result.Noop:
-				threshold = "proved"
-			case result.ReleaseThresholdEligible:
-				threshold = "insufficient"
-			}
-			span.Set("fleet.task.budget.release_threshold", threshold)
+	if !live || int64(len(runs.runs)) < mark {
+		if !open && !given.Signalled || !apply {
+			return open || given.Signalled, nil
 		}
-		span.End(nil)
-		return result.Noop, err
+		if err := audit(q, "task:"+id, "run-budget-cleared", nil, struct {
+			Count  int   `json:"count"`
+			Budget int64 `json:"budget"`
+		}{len(runs.runs), mark}, auditExtra{ProjectID: t.ProjectID, Reason: "the task finished or is under the mark"}); err != nil {
+			return true, err
+		}
+		return true, problemClose(q, taskRunBudgetCause(id))
 	}
-	var stopOpen bool
-	if audited == -1 {
-		below, err := unscoped(q, func() (bool, error) {
-			return q.db().TaskRunBudgetUpperBoundBelowLimit(q.ctx(), db.TaskRunBudgetUpperBoundBelowLimitParams{
-				TaskID: id, Budget: budget,
-			})
-		})
-		if err != nil {
+	s := runs.signal(t, mark)
+	if !open && given.Signalled {
+		return false, nil // somebody closed it: only a wait opens it again
+	}
+	if open {
+		var old taskRunSignal
+		if err := json.Unmarshal(p.Data, &old); err != nil {
 			return false, err
 		}
-		if below {
-			stopOpen, err = q.db().ProblemIsOpen(q.ctx(), taskRunBudgetCause(id))
-			if err != nil || !stopOpen {
-				return err == nil, err
-			}
-		} else if q.person == nil {
-			// The background audit reads the live count and stop Problem with the same visibility.
-			return taskRunBudgetUnauditedLiveNoop(q, id, budget)
+		if old.Waiting != nil && old.Waiting.ExecutionID == s.ExecutionID && !runs.new() {
+			s.Waiting = old.Waiting
+		}
+		// Runs is missing in a Problem of the former hard stop.
+		if old.Runs != nil && old.Count == s.Count && old.Budget == s.Budget && old.ExecutionID == s.ExecutionID && (old.Waiting == nil) == (s.Waiting == nil) {
+			return false, nil
 		}
 	}
-	count, err := taskRunBudgetCount(q, id, false)
-	if err != nil {
-		return false, err
+	if !apply {
+		return true, nil
 	}
-	if count >= budget {
-		return count <= audited, nil
+	if !given.Signalled {
+		if err := audit(q, "task:"+id, "run-budget", nil, struct {
+			ExecutionID string `json:"executionId"`
+			Count       int64  `json:"count"`
+			Budget      int64  `json:"budget"`
+		}{s.ExecutionID, s.Count, mark}, auditExtra{ProjectID: t.ProjectID, Reason: s.text()}); err != nil {
+			return true, err
+		}
 	}
-	if audited >= 0 || stopOpen {
-		return false, nil
-	}
-	// Pending rejected launches could preserve a stop, but cannot create one.
-	open, err := q.db().ProblemIsOpen(q.ctx(), taskRunBudgetCause(id))
-	return err == nil && !open, err
+	return true, raiseTaskRunSignal(q, t, s)
 }
 
-func taskRunBudgetUnauditedLiveNoop(q *Request, id string, budget int64) (bool, error) {
-	span := startCIAdmissionSpan(q.ctx(), "task.budget.count-live")
-	outcome, err := q.db().TaskRunBudgetUnauditedLiveNoop(q.ctx(), db.TaskRunBudgetUnauditedLiveNoopParams{
-		TaskID: id, Budget: budget,
-	})
-	if err != nil {
-		span.Set("fleet.task.budget.unaudited", "error")
-		span.End(nil)
-		return false, err
-	}
-	span.Set("fleet.task.budget.unaudited", outcome)
-	span.End(nil)
-	return outcome == "below_clear", nil
-}
-
-// auditTaskRunBudgets is the reconciler pass: it reconciles each candidate task's stop with its live count.
+// auditTaskRunBudgets is the reconciler pass. Only a task with something to write takes the write lock.
 func auditTaskRunBudgets(ctx context.Context, a *App) error {
 	var ids []string
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		var err error
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		ids, err = q.db().TaskRunBudgetCandidates(q.ctx())
 		return err
 	}); err != nil {
@@ -821,38 +328,125 @@ func auditTaskRunBudgets(ctx context.Context, a *App) error {
 	}
 	var failed error
 	for _, id := range ids {
-		var noop bool
-		if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-			noop, err = taskRunBudgetAuditNoop(q, id)
+		var due bool
+		err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+			due, err = reconcileTaskRuns(q, id, false)
 			return err
-		}); err == nil && noop {
-			continue
+		})
+		if err == nil && due {
+			err = a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+					return err
+				}
+				_, err := reconcileTaskRuns(q, id, true)
+				return err
+			})
 		}
-		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
-				return err
-			}
-			t, err := q.db().TaskGet(q.ctx(), id)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			count, err := taskRunBudgetCount(q, id, false)
-			if err != nil {
-				return err
-			}
-			return reconcileTaskRunBudget(q, t, projectTaskRunBudget(q, deref(t.ProjectID)), count, "")
-		}))
+		failed = errors.Join(failed, err)
 	}
 	return failed
 }
 
-// pricedSpend: the priced spend of a group, absent (unknown) when the group has no priced run.
-func pricedSpend(k db.TaskAgentRunKindsRow) *float64 {
-	if k.Currency == "" {
-		return nil
+const continueTaskRuns = "continue"
+
+// taskLookContinuable: the caller may let the waiting task of this Problem go on.
+func taskLookContinuable(q *Request, p db.Problem) (taskRunSignal, error) {
+	var s taskRunSignal
+	if err := json.Unmarshal(p.Data, &s); err != nil {
+		return s, err
 	}
-	return &k.Spend
+	bot, _ := problemCaller(q)
+	project := deref(p.ProjectID)
+	if duty, err := recoveryDutyCaller(q, p, bot); err != nil {
+		// A project PM bot that owns the Problem holds no recovery duty, but may let its own project's task continue.
+		if !assignedRecoveryBot(q, p, bot) {
+			return s, err
+		}
+	} else if !duty && (bot != "" || !mayEditProject(q) || !mayAccessProjectID(q.person, project)) {
+		return s, fail(403, "Only the Problem's owner bot, assigned duty or a project operator can let this task continue")
+	}
+	if p.State != "open" || s.Waiting == nil {
+		return s, fail(409, "The task does not wait for a look: Fleet starts its next run by itself when there is work for it")
+	}
+	t, err := taskLoad(q, s.TaskID)
+	if err != nil {
+		return s, err
+	}
+	if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+		return s, fail(409, "The task is held, paused or finished")
+	}
+	return s, nil
+}
+
+func taskLookEligibility(q *Request, p db.Problem) (*contract.ProblemRecoveryEligibility, error) {
+	action := contract.ProblemRecoveryAction{Action: continueTaskRuns, Status: "eligible"}
+	if _, err := taskLookContinuable(q, p); err != nil {
+		var refusal *HTTPError
+		if !errors.As(err, &refusal) || refusal.Code >= 500 {
+			return nil, err
+		}
+		action.Status, action.Reason = "blocked", &refusal.Msg
+	}
+	return &contract.ProblemRecoveryEligibility{State: "current", Actions: []contract.ProblemRecoveryAction{action}}, nil
+}
+
+// continueTaskRunsOp records the look as something new, so the next automatic run starts, and starts it: the message that
+// waits in the conversation, or a new one when the refused start left none.
+func continueTaskRunsOp(q *Request, p db.Problem, reason string) (contract.ProblemRecoverReply, error) {
+	var out contract.ProblemRecoverReply
+	s, err := taskLookContinuable(q, p)
+	if err != nil {
+		return out, err
+	}
+	sessionID := s.Waiting.SessionID
+	if sessionID != "" {
+		if err := kitLock(q, "session:"+sessionID); err != nil {
+			return out, err
+		}
+		if _, err := sessionLocked(q, sessionID); err != nil {
+			return out, err
+		}
+	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), s.TaskID); err != nil {
+		return out, err
+	}
+	if p, err = problemFindLocked(q, p.ID); err != nil {
+		return out, err
+	}
+	if s, err = taskLookContinuable(q, p); err != nil {
+		return out, err
+	}
+	if s.Waiting.SessionID != sessionID {
+		return out, fail(409, "The waiting conversation changed. Read the Problem again.")
+	}
+	if err := audit(q, "task:"+s.TaskID, "run-budget-continue", nil, s.Waiting, auditExtra{ProjectID: p.ProjectID, Reason: reason}); err != nil {
+		return out, err
+	}
+	if sessionID == "" {
+		if err := wakeTask(q, s.TaskID); err != nil {
+			return out, err
+		}
+	} else if queued, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sessionID, State: ptr("queued")}); err != nil {
+		return out, err
+	} else if !slices.ContainsFunc(queued, waitsForLook) {
+		sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sessionID, RequestId: ptr("run-budget-continue:" + s.Waiting.ExecutionID),
+			Text: ptr("Fleet: somebody looked at this task and lets it continue: " + reason + "\nThe last run changed nothing. Read the current state of the task and its delivery first.")}, "wake")
+		if err != nil {
+			return out, err
+		}
+		if sent.execution != nil {
+			out.ExecutionId = &sent.execution.ID
+		}
+	}
+	wakeDispatchAfter(q)
+	if err := audit(q, "problem:"+p.ID, "recovery", nil, continueTaskRuns, auditExtra{ProjectID: p.ProjectID, Reason: reason}); err != nil {
+		return out, err
+	}
+	if err := problemClose(q, p.Cause); err != nil {
+		return out, err
+	}
+	if p, err = q.db().ProblemGet(q.ctx(), p.ID); err == nil {
+		out.Problem = problemOut(q, p)
+	}
+	return out, err
 }

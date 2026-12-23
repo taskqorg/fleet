@@ -864,6 +864,7 @@ type TaskRow struct {
 	Priority          string            `json:"priority"`
 	ProjectId         *string           `json:"projectId"`
 	RunBudgetRuns     *int64            `json:"runBudgetRuns,omitempty"`
+	RunBudgetWaits    *bool             `json:"runBudgetWaits,omitempty"`
 	RunWork           *RunWork          `json:"runWork,omitempty"`
 	SortKey           []SortKeyPart     `json:"sortKey"`
 	Stage             *DeliveryStage    `json:"stage,omitempty"`

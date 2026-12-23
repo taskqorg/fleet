@@ -1022,13 +1022,17 @@ var sqlActiveExec = `(SELECT e.state::text AS active_state,` + sqlJSONTime("e.st
 	`EXISTS (SELECT 1 FROM problem pb WHERE pb.cause='problem:execution:'||e.id||':stuck' AND pb.state='open') AS active_stalled ` +
 	`FROM execution e WHERE e.task_id=t.id AND e.kind<>'tool_run' AND e.state IN ('preparing','running') ORDER BY e.seq DESC LIMIT 1)`
 
-// sqlRunBudgetRuns: for an open task t (openTask), the run count of its open run-budget Problem while no live non-tool
+// sqlRunBudgetRuns: for an open task t (openTask), the runs so far of its open run-budget Problem while no live non-tool
 // run of the task (a pipeline run or step included), nor a live reviewer run attributed to it by review_task_id, is
-// preparing or running; NULL otherwise (TaskRunBudgetRuns, queries/executions.sql, is the task_get read).
-var sqlRunBudgetRuns = `(SELECT (pb.data->>'count')::bigint FROM problem pb WHERE t.state::text IN ('queued','in_progress','waiting','paused') ` +
-	`AND pb.cause='task-run-budget:'||t.id AND pb.state='open' AND pb.tombstoned_at IS NULL ` +
-	`AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind<>'tool_run' AND e.state IN ('preparing','running') AND e.tombstoned_at IS NULL) ` +
-	`AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id=t.id AND e.state IN ('preparing','running') AND e.tombstoned_at IS NULL) LIMIT 1) AS run_budget_runs`
+// preparing or running, and whether it waits for a look; NULL otherwise (TaskRunBudgetRuns, queries/executions.sql, is the task_get read).
+var sqlRunBudgetRuns = sqlRunBudget(`(pb.data->>'count')::bigint`) + ` AS run_budget_runs,` + sqlRunBudget(`(pb.data ? 'waiting')`) + ` AS run_budget_waits`
+
+func sqlRunBudget(value string) string {
+	return `(SELECT ` + value + ` FROM problem pb WHERE t.state::text IN ('queued','in_progress','waiting','paused') ` +
+		`AND pb.cause='task-run-budget:'||t.id AND pb.state='open' AND pb.tombstoned_at IS NULL ` +
+		`AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind<>'tool_run' AND e.state IN ('preparing','running') AND e.tombstoned_at IS NULL) ` +
+		`AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id=t.id AND e.state IN ('preparing','running') AND e.tombstoned_at IS NULL) LIMIT 1)`
+}
 
 // sqlScheduledWait: scheduledWait (tasks.go) for a task row t.
 const sqlScheduledWait = `CASE WHEN task_scheduled(t.state, t.not_before, now()) THEN 'scheduled until ' || to_char(t.not_before AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') || ' UTC' ELSE t.wait_reason END`

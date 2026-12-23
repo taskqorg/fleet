@@ -152,7 +152,9 @@ func admitRegisteredLiveCheck(q *Request, t db.Task, s *agentSession, key, input
 	if conflicting || receipt != "" {
 		return out, fail(409, "The verification request already has an unreconciled message receipt")
 	}
-	continued, err := submitTaskContinuation(q, s, requestID, input)
+	start := *q
+	start.taskStartNew = true // an operator asks for this check
+	continued, err := submitTaskContinuation(&start, s, requestID, input)
 	if err != nil {
 		return out, err
 	}

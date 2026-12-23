@@ -1817,21 +1817,23 @@ SELECT (
   AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly'))
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL
-  AND (qm.task_id= $1 OR ss.task_id= $1 OR ss.payload->>'deliveryId'= $1))
- OR ($2::boolean AND EXISTS (SELECT 1 FROM task_wake w WHERE w.kind='reply' AND w.disposition IS NULL AND w.task_id= $1))
+  AND (qm.task_id= $1 OR ss.task_id= $1 OR ss.payload->>'deliveryId'= $1)
+  AND NOT ($2::boolean AND starts_with(coalesce(qm.payload->>'error',''), 'The task waits for a look')))
+ OR ($3::boolean AND EXISTS (SELECT 1 FROM task_wake w WHERE w.kind='reply' AND w.disposition IS NULL AND w.task_id= $1))
 )::boolean
 `
 
 type TaskPendingWorkParams struct {
-	TaskID         *string
-	IncludeReplies bool
+	TaskID          *string
+	IgnoreLookWaits bool
+	IncludeReplies  bool
 }
 
 // One EXISTS per way a run belongs to the task, each reached from the task through an index. Under row security the
 // enum state and kind conditions are not leakproof, so one EXISTS joining these ways with OR read every run in a
 // sequential scan (3.8 s on production, 2026-12-12, under the GLOBAL write lock; 5 ms this way).
 func (q *Queries) TaskPendingWork(ctx context.Context, arg TaskPendingWorkParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskPendingWork, arg.TaskID, arg.IncludeReplies)
+	row := q.db.QueryRow(ctx, taskPendingWork, arg.TaskID, arg.IgnoreLookWaits, arg.IncludeReplies)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

@@ -61,8 +61,8 @@ const taskWorkLife = (t: { state: string; activeState?: string | null }): Life =
   return lifeOfTask(t.state);
 };
 /** The server states the budget only with no active non-tool run; the row shows it on its own work-status line, so a stall reason keeps its full width. */
-const budgetLabel = (t?: { runBudgetRuns?: number | null } | null) => runBudgetText(t?.runBudgetRuns);
-const taskWorkLabel = (t: { state: string; activeState?: string | null; runBudgetRuns?: number | null }): string => {
+const budgetLabel = runBudgetText;
+const taskWorkLabel = (t: { state: string; activeState?: string | null; runBudgetRuns?: number | null; runBudgetWaits?: boolean | null }): string => {
   if (budgetLabel(t) && !isLiveTaskActive(t)) return budgetLabel(t)!;
   if (t.state === 'in_progress' && !isLiveTaskActive(t)) return 'In progress · idle';
   return states.task[t.state as keyof typeof states.task]?.label ?? t.state;
@@ -558,7 +558,7 @@ export function Live(props: { wall: boolean }) {
     const start = () => isStartStall(stall());
     return <LiveRow kind="task" state={start() ? 'waiting' : taskWorkLife(task() ?? { state: 'waiting' })} stateLabel={start() ? 'Start stalled' : undefined}
       code={stall().code ?? undefined} title={stall().title}
-      workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))}
+      workStatus={liveWorkStatus(task(), runWorkText(task()?.runWork, now()))}
       stale={stale() || kept(liveTasks)} returnKey={!stall().code ? undefined : `/tasks/${encodeURIComponent(stall().code!)}`}
       stallReturnKey={props.wall ? undefined : 'row:' + key()}
       onOpen={props.wall ? undefined : opener => openStallRow(key(), opener, recovery.scope())}
@@ -654,7 +654,7 @@ export function Live(props: { wall: boolean }) {
                   const task = () => row().task;
                   const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
                   return <LiveRow kind="task" state={taskWorkLife(task() ?? { state: 'waiting' })} code={row().code ?? undefined}
-                    title={row().title} workStatus={liveWorkStatus(task()?.runBudgetRuns, runWorkText(task()?.runWork, now()))} stale={stale() || kept(liveTasks)} returnKey={path()}
+                    title={row().title} workStatus={liveWorkStatus(task(), runWorkText(task()?.runWork, now()))} stale={stale() || kept(liveTasks)} returnKey={path()}
                     stallReturnKey={props.wall ? undefined : 'row:' + (row().code ?? row().id)}
                     onOpen={props.wall ? undefined : () => go(path())}
                     facts={<WorkFacts attempts={task()?.executions} attemptsFence={attemptsFence()} lastAt={timeAt(task()?.lastStartedAt ?? task()?.activeStartedAt) - offset()}

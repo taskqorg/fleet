@@ -145,6 +145,10 @@ UPDATE problem SET
  wake_reason = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'severity-regressed' ELSE wake_reason END
 WHERE problem.id = @id AND problem.state = 'open';
 
+-- name: ProblemForgetWork :exec
+-- The next raise of the cause is new to the one who looks, whatever work or snooze an earlier occurrence had (ProblemReopen).
+UPDATE problem SET work = '', snoozed_until = NULL WHERE cause = $1 AND (work <> '' OR snoozed_until IS NOT NULL);
+
 -- name: ProblemMissed :exec
 UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text),
  data = CASE WHEN sqlc.narg(data)::jsonb IS NULL THEN data
@@ -874,6 +878,8 @@ WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id I
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%')
+  -- A task past its run mark asks the owner only when it waits for a look; the signal alone stays in Problems.
+  AND NOT (p.source = 'task-run-budget' AND NOT p.data ? 'waiting')
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
   AND GREATEST(p.phase_at, ended.updated_at, @started::timestamptz) <= @before::timestamptz
   -- One hand-off attempt per limit: a refused or skipped attempt waits one more limit.

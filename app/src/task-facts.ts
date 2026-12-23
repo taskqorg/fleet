@@ -116,12 +116,12 @@ export function runWorkText(work: RunWork | null | undefined, now: number): stri
   return work.nothingDelivered ? `Nothing delivered after ${elapsed}` : `Nothing landed since start, ${elapsed}`;
 }
 
-/** The reached run budget the server states for an open task with no active run (task_get, task_page runBudgetRuns). */
-export function runBudgetText(runs: number | null | undefined): string | undefined {
-  return runs != null ? `run budget reached (${runs} runs)` : undefined;
+/** An open task past its run mark with no active run (task_get, task_page runBudgetRuns): it needs a look, and with runBudgetWaits Fleet waits for it. */
+export function runBudgetText(t: { runBudgetRuns?: number | null; runBudgetWaits?: boolean | null } | null | undefined): string | undefined {
+  return t?.runBudgetRuns != null ? `${t.runBudgetWaits ? 'waits for' : 'needs'} a look (${t.runBudgetRuns} runs so far)` : undefined;
 }
 
-/** A Live task row's work-status line: the reached run budget first, then the latest run's work; none when both are absent. */
-export function liveWorkStatus(runs: number | null | undefined, work: string | undefined): string | undefined {
-  return [runBudgetText(runs), work].filter(Boolean).join(' · ') || undefined;
+/** A Live task row's work-status line: the look it needs first, then the latest run's work; none when both are absent. */
+export function liveWorkStatus(t: Parameters<typeof runBudgetText>[0], work: string | undefined): string | undefined {
+  return [runBudgetText(t), work].filter(Boolean).join(' · ') || undefined;
 }

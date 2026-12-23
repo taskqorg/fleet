@@ -1702,10 +1702,6 @@ func branchPrefix(branch string) string {
 
 const reviewReplanFreshRefused = "review replan fresh start refused"
 
-// reviewReplanBudgetRetry: how often a replan parked on the task run budget
-// tries its fresh writer again, so a raised budget needs no other wake.
-const reviewReplanBudgetRetry = 15 * time.Minute
-
 // Refusals that no later wake can resolve: the start fails the wake as before.
 var replanFreshPermanent = []string{
 	"The task has no project",
@@ -1721,16 +1717,13 @@ func replanFreshRetry(refusal *HTTPError, refusals int) (time.Duration, bool) {
 	case refusal.Code >= 500 || refusal.Code == 400 || refusal.Code == 403 || refusal.Code == 404 ||
 		slices.Contains(replanFreshPermanent, refusal.Msg):
 		return 0, false
-	case strings.HasPrefix(refusal.Msg, "run budget reached"):
-		return reviewReplanBudgetRetry, true
 	default:
 		return replanAdmissionBackoff(refusals), true
 	}
 }
 
 // A refused fresh start leaves the replan open and unfinished. The savepoint
-// drops the refused admission's writes. A reached run budget retries every
-// reviewReplanBudgetRetry; another conflict (such as an open conversation)
+// drops the refused admission's writes. A conflict (such as an open conversation)
 // retries after the growing admission backoff. Permission, missing records and
 // the permanent refusals above still fail the wake.
 func reviewReplanFresh(q *Request, t db.Task, p db.Problem, r *reviewReplan) error {

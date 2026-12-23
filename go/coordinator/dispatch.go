@@ -2321,7 +2321,7 @@ func supersedePreparingWake(q *Request, e *dispatchExecution) (bool, error) {
 		if err := queuedMessagePut(q, &agentQueued{ID: newID(), SessionID: m.SessionID, ProjectID: m.ProjectID, TaskID: session.TaskID,
 			RequestID: m.RequestID, Text: m.Text, State: "queued", CreatedAt: e.CreatedAt, SentBy: m.SentBy, Source: m.Source,
 			TriggerID: m.TriggerID, BotWake: m.BotWake, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest,
-			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Error: "earlier owner input"}); err != nil {
+			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Error: "earlier owner input", Admitted: true}); err != nil {
 			return true, err
 		}
 	}
