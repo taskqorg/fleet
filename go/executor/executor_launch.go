@@ -433,6 +433,23 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	}
 	if name == "claude" {
 		resolved.Runtime = claudeLaunchInstructions(cmd, inputDir, outputDir)
+		if (hasW || sp.ReviewBundle != nil) && exactHeadReview(sp, project) {
+			base := "main" // a recovery review compares with Fleet main, which its checkout fetched
+			if hasW {
+				_, boundRepo := hostEnvironmentForCheckout(project, e.host, top, explicitCheckout)
+				base = reviewBaseBranch(project, boundRepo)
+				if projectStaleBaseDays(project) <= 0 { // otherwise the stale-base check has just fetched it
+					if err := fetchOriginBranch(top, project, base); err != nil {
+						return fail(1, "review-change-unavailable: "+err.Error())
+					}
+				}
+			}
+			change, err := stageReviewChange(work, inputDir, base, *project.Worktree.BaseRef)
+			if err != nil {
+				return fail(1, err.Error())
+			}
+			resolved.Runtime += change
+		}
 	}
 	p, evidence = prepareInstructions(name, p, str0(sp.Instructions), resolved, evidence)
 	if bunDir != "" {

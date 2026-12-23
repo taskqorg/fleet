@@ -142,7 +142,8 @@ func reviewReadsThePushedCommit(t *testing.T) {
 	runGit(t, top, "clone", "-q", "--bare", top, remote)
 	runGit(t, top, "remote", "add", "origin", remote)
 	runGit(t, top, "clone", "-q", remote, writer)
-	runGit(t, writer, "commit", "-q", "--allow-empty", "-m", "the change under review")
+	mustWriteCleanup(t, filepath.Join(writer, "tracked"), "under review")
+	runGit(t, writer, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qam", "the change under review")
 	runGit(t, writer, "push", "-q", "origin", "HEAD:refs/heads/fleet/writer")
 	head := runGit(t, writer, "rev-parse", "HEAD")
 	review := func(dir, sha string) (string, error) {
@@ -152,6 +153,16 @@ func reviewReadsThePushedCommit(t *testing.T) {
 	w, err := review(t.TempDir(), head)
 	if err != nil || runGit(t, w, "rev-parse", "HEAD") != head {
 		t.Fatalf("the reviewer does not read the pushed commit: %v", err)
+	}
+	// A reviewer without a shell gets the change of exactly that commit as a file.
+	input := t.TempDir()
+	text, err := stageReviewChange(w, input, "main", head)
+	noErr(t, err)
+	if diff, err := os.ReadFile(filepath.Join(input, "review-change", head+".diff")); err != nil || !strings.Contains(string(diff), "+under review") || !strings.Contains(text, head) {
+		t.Errorf("the staged change: %v\n%s\n%s", err, diff, text)
+	}
+	if _, err := stageReviewChange(top, input, "main", head); err == nil {
+		t.Error("a change was staged for a checkout at another commit")
 	}
 	if _, err := review(t.TempDir(), strings.Repeat("e", 40)); err == nil || !strings.Contains(err.Error(), "review-head-unreachable") {
 		t.Errorf("review of a commit that was not pushed: %v", err)
