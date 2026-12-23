@@ -211,7 +211,7 @@ func approvalMayAnswer(q *Request, questionID string) error {
 	}
 	if caller, err := callingBot(q); err != nil {
 		return err
-	} else if caller != "" {
+	} else if caller.own() {
 		return fail(403, "A bot's run cannot give an approval, whatever its director may approve. The card waits for a person")
 	}
 	var scope approvalScope

@@ -4,13 +4,18 @@ Bot memory and session boundaries, wake admission, automation scheduling, and ex
 
 A saved bot has a director, allowed projects, Fleet profile, versioned instructions and SOUL, and durable project-scoped memory. Settings and memory grant no new authority. Apply the profile and current grants to placement, runtime, native tools and Code Mode. Pin settings and memory revisions and execution project per turn.
 
-A bot's run controls no bot (owner decision 2026-12-23). Fleet refuses these to it with 403, whatever its director may do:
+A bot's run controls no bot and needs the owner's grant to merge, deploy or delete (owner decision 2026-12-23). Fleet refuses these to it with 403, whatever its director may do. `go/coordinator/bot_limits.go` holds the list:
 
 - changing the settings, instructions, SOUL, duty or pause of any bot, its own included, and creating one;
 - starting or stopping another bot, by `bot_run`, `bot_stop`, `problem_talk` or a stop of a run in the other bot's conversation, and saving another bot's memory;
-- answering an approval card, and deleting: `object_delete`, `system_purge`, `artifact_purge`, `project_archive`, `definition_delete`, `account_delete`, `connections_delete` and `hosts_remove`.
+- publishing a profile, a skill or another shared definition: the bot proposes it as a pull request in the repository;
+- changing the project settings for merge, acceptance, approvals, access or routing. With `project_update` it changes only `name`, `description`, `domain`, colours, context, `environments`, `worktree`, `scripts`, `setupStart`, `cleanup` and artifact rules;
+- answering an approval card, closing a pull request, and deleting a Fleet object, project, definition, account, connection or host;
+- the connection tools that merge, deploy or run a pipeline again (`mr_merge`, `auto_merge_enable`, `pipeline_run`, `pipeline_retry`, `job_retry`). The gateway refuses them on the run's token, on every connection.
 
-It still saves its own memory and manages its own triggers. The same rule covers the runs a bot started and the workers of its tasks: the execution carries the bot in `bot_id` or `spend_bot_id`. A person, the coordinator's login and an agent that works for no bot keep their rights.
+The project setting `integration.autoMerge`, set by a person, is the owner's grant for merges in that project: `publishing_request_merge` works under it for a bot's run too. The bot hands a refused act up to the coordinator with the reason.
+
+A bot's run is a run in the bot's conversation or one it started, unless that one works on a task. The worker of a task keeps its rights; only the first two points apply to it, by `bot_id` or `spend_bot_id` of its execution. A bot still saves its own memory and manages its own triggers. A person, the coordinator's login and an agent that works for no bot keep their rights.
 
 Queued promotion and direct message admission read the bot's director, project, profile, and current settings and memory revisions together. They use that turn context for the authority and compatibility checks and pin it when they admit a run. The same live automation check applies before an automatic turn is admitted.
 

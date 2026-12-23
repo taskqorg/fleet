@@ -357,6 +357,7 @@ type runToken struct {
 	CreatedAt               json.RawMessage `json:"createdAt,omitempty"`
 	BugsinkProjects         []string        `json:"bugsinkProjects,omitempty"`
 	FileDownloads           []string        `json:"fileDownloads,omitempty"`
+	RefusedTools            []string        `json:"refusedTools,omitempty"`
 	Step                    bool            `json:"step,omitempty"`
 	Personal                *string         `json:"personal,omitempty"`
 	SystemActor             *string         `json:"systemActor,omitempty"`
@@ -381,6 +382,7 @@ type runTokenPayload struct {
 	Connections        []string              `json:"connections"`
 	BugsinkProjects    []string              `json:"bugsinkProjects,omitempty"`
 	FileDownloads      []string              `json:"fileDownloads,omitempty"`
+	RefusedTools       []string              `json:"refusedTools,omitempty"`
 	SystemActor        *string               `json:"systemActor,omitempty"`
 	Calls              map[string]tokenCalls `json:"calls,omitempty"`
 }
@@ -393,7 +395,7 @@ func runTokenOf(r db.RunToken) (runToken, error) {
 	return runToken{
 		ID: r.ID, Sha256: deref(r.Sha256), ExecutionID: r.ExecutionID, DirectedBy: r.DirectedBy,
 		ProjectID: r.ProjectID, ExperimentID: p.ExperimentID, PipelineRunID: r.PipelineRunID, SubscriptionHolder: p.SubscriptionHolder,
-		Connections: p.Connections, CreatedAt: msRaw(r.CreatedAt), FileDownloads: p.FileDownloads, BugsinkProjects: p.BugsinkProjects,
+		Connections: p.Connections, CreatedAt: msRaw(r.CreatedAt), FileDownloads: p.FileDownloads, BugsinkProjects: p.BugsinkProjects, RefusedTools: p.RefusedTools,
 		Step: r.Step != nil && *r.Step, Personal: r.Personal, SystemActor: p.SystemActor,
 		RevokedAt: msRaw(r.RevokedAt), DirectorAccessRevokedAt: msRaw(r.DirectorAccessRevokedAt), Calls: p.Calls,
 	}, nil
@@ -460,6 +462,7 @@ func runTokenPayloadBytes(t runToken) []byte {
 		Connections:        t.Connections,
 		FileDownloads:      t.FileDownloads,
 		BugsinkProjects:    t.BugsinkProjects,
+		RefusedTools:       t.RefusedTools,
 		SystemActor:        t.SystemActor,
 		Calls:              t.Calls,
 	})

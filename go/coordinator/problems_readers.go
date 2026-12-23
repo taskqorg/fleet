@@ -533,5 +533,5 @@ func isBotResumableByCaller(q *Request, botID string) bool {
 	if errors.Is(err, errNotFound) || errors.Is(err, pgx.ErrNoRows) || err != nil {
 		return false
 	}
-	return b.Paused && botDirects(q, b.BotRecord) == nil && botRunRefused(q) == nil
+	return b.Paused && botDirects(q, b.BotRecord) == nil && botMayCall(q, "bot_pause") == nil
 }

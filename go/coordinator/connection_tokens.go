@@ -214,7 +214,7 @@ func mintGrantFor(q *Request, run mintRun, requested []string) (mintGrant, error
 	}
 	row := runToken{ID: "run-token:" + sha, Sha256: sha, ExecutionID: run.ExecutionID, DirectedBy: run.DirectedBy, ProjectID: project,
 		ExperimentID: run.ExperimentID, PipelineRunID: run.PipelineRunID, Connections: names, CreatedAt: jsonBytes(nowMs()), FileDownloads: g.fileDownloads,
-		Step: run.Step, SubscriptionHolder: run.SubscriptionHolder, Personal: run.Personal, SystemActor: run.SystemActor, BugsinkProjects: g.bugsinkProjects} // systemActor: its calls are Fleet's own activity (connRecord)
+		Step: run.Step, SubscriptionHolder: run.SubscriptionHolder, Personal: run.Personal, SystemActor: run.SystemActor, BugsinkProjects: g.bugsinkProjects, RefusedTools: g.refusedTools} // systemActor: its calls are Fleet's own activity (connRecord)
 	if err := runTokenPut(q, row); err != nil {
 		return mintGrant{}, err
 	}
@@ -228,6 +228,7 @@ func mintGrantFor(q *Request, run mintRun, requested []string) (mintGrant, error
 type mintedSpecs struct {
 	mintGrant
 	names, fileDownloads, bugsinkProjects []string
+	refusedTools                          []string
 	projectWorker                         bool
 }
 
@@ -267,6 +268,10 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 	if len(granted) == 0 {
 		return mintedSpecs{mintGrant: mintGrant{Refused: uniq, Connections: []connSpec{}}, projectWorker: projectWorker}, nil
 	}
+	refusedTools, err := botToolsRefused(q, deref(run.ExecutionID))
+	if err != nil {
+		return mintedSpecs{}, err
+	}
 	names, specs, refused := []string{}, []connSpec{}, []string{}
 	var fileDownloads []string
 	for _, c := range granted {
@@ -278,7 +283,7 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 		spec := connSpec{Name: c.Name, Instructions: orNull(p.Rest["instructions"]), Tools: []toolSpec{}}
 		for _, t := range c.Tools {
 			tool, ok := p.Tools[t]
-			if !ok || tool.CoordinatorRequires != nil {
+			if !ok || tool.CoordinatorRequires != nil || slices.Contains(refusedTools, t) {
 				continue
 			}
 			spec.Tools = append(spec.Tools, connectionToolSpec(t, tool))
@@ -300,7 +305,7 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 		bugsinkProjects = nil
 	}
 	return mintedSpecs{mintGrant: mintGrant{Refused: refused, Connections: specs}, names: names, fileDownloads: fileDownloads,
-		bugsinkProjects: bugsinkProjects, projectWorker: projectWorker}, nil
+		bugsinkProjects: bugsinkProjects, refusedTools: refusedTools, projectWorker: projectWorker}, nil
 }
 
 func connAllowedForPerson(q *Request, c apiConnection, run mintRun) bool {

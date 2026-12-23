@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -19,8 +20,9 @@ import (
 // has a result, or a rebase is refused to its owner or allowed over a head that is not the task's.
 // The 30-minute rule for a Problem with nobody able to act (ProblemsOwnerDue) asks the owner about a task that somebody
 // has taken over outside Fleet, or never asks again when the takeover ends.
-// A bot's run (execution.bot_id or spend_bot_id) controls no bot, gives no approval and deletes nothing, though its
-// director may. Risk: a run rewrites or resumes a bot, or its worker does it for it.
+// A bot's run (execution.bot_id) controls no bot, approves, merges and deletes nothing past the owner's grant and does not
+// widen that grant, though its director may; the worker of its task (also spend_bot_id) only controls no bot. Risk: a
+// run rewrites a bot or its own rights, or its workers stop working.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
@@ -62,36 +64,57 @@ func TestSQLRules(t *testing.T) {
 		for _, bot := range []string{own, other} {
 			e.opInto(t, "bot_settings_save", doc{"projectId": "specq", "botId": bot, "baseRevision": 0, "settings": settings}, e.ownerHeaders(), &doc{})
 		}
-		seed := func(sessionBot, bot, spendBot string) string {
+		seed := func(sessionBot, bot, spendBot, task string) string {
 			session, run := newID(), newID()
-			lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,bot_id,subject) VALUES ($1,'specq',$2,nullif($3,''),$1)`, session, testOwnerEmail, sessionBot)
-			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,bot_id,spend_bot_id,started_at)
-				VALUES ($1,'agent_run','running','confirmed',$2,'specq',nullif($3,''),nullif($4,''),now())`, run, session, bot, spendBot)
+			if task != "" {
+				lifecycleTask(t, e, task, session, run, "running")
+			} else {
+				lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,subject) VALUES ($1,$2,$1)`, session, testOwnerEmail)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,started_at) VALUES ($1,'agent_run','running','confirmed',$2,now())`, run, session)
+			}
+			lifecycleSQL(t, e, `UPDATE session SET project_id='specq', bot_id=nullif($2,'') WHERE id=$1`, session, sessionBot)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id='specq', bot_id=nullif($2,''), spend_bot_id=nullif($3,'') WHERE id=$1`, run, bot, spendBot)
 			return run
 		}
-		otherRun, card := seed(other, other, ""), newID()
+		otherRun, card := seed(other, other, "", ""), newID()
 		lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,data) VALUES ($1,'agent_question','Invented','specq','open','{"approval":{"action":"live-deploy"}}')`, card)
-		runs := []struct {
-			name, run string
-			bot       bool
-		}{{"the bot", seed(own, own, ""), true}, {"its child", seed("", own, ""), true}, {"its task's worker", seed("", "", own), true},
-			{"another agent", seed("", "", ""), false}, {"a person", "", false}}
+		var stored string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT r.content FROM definition_revision r JOIN definition d ON d.kind=r.kind AND d.id=r.id AND d.head=r.revision WHERE d.kind='project' AND d.id='specq'`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		project := func(key string, value any) doc { // a save with an old base: the refusal comes first, and nothing is saved
+			var content doc
+			if err := json.Unmarshal([]byte(stored), &content); err != nil {
+				t.Fatal(err)
+			}
+			content["settings"].(map[string]any)[key] = value
+			return doc{"projectId": "specq", "requestId": newID(), "baseRevision": 99, "content": content}
+		}
+		const itself, worker, agent = "the bot", "a worker", "another"
+		runs := []struct{ name, run, who string }{{"the bot", seed(own, own, "", ""), itself}, {"its child", seed("", own, "", ""), itself},
+			{"a worker it started", seed("", own, "", newID()), worker}, {"its task's worker", seed("", "", own, newID()), worker},
+			{"another agent", seed("", "", "", ""), agent}, {"a person", "", agent}}
+		const nobody, workers, bots = "", "workers", "bots" // who of a bot may; anybody else with the same director may do all of them
 		for _, c := range []struct {
 			op   string
 			body doc
-			bots bool // a bot's run may; anybody else with the same director may do all of them
+			may  string
 		}{
-			{"bot_settings_save", doc{"projectId": "specq", "botId": own, "baseRevision": 1, "settings": settings}, false},
-			{"bot_settings_save", doc{"projectId": "specq", "botId": other, "baseRevision": 1, "settings": settings}, false},
-			{"bot_pause", doc{"botId": own, "paused": false}, false},
-			{"bot_pause", doc{"botId": other, "paused": false}, false},
-			{"bot_memory_save", doc{"botId": own, "baseRevision": 0, "memory": ""}, true},
-			{"bot_memory_save", doc{"botId": other, "baseRevision": 0, "memory": ""}, false},
-			{"bot_run", doc{"botId": other, "requestId": "invented"}, false},
-			{"bot_stop", doc{"botId": other}, false},
-			{"execution_stop", doc{"executionId": otherRun}, false},
-			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, false},
-			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, false},
+			{"bot_settings_save", doc{"projectId": "specq", "botId": own, "baseRevision": 1, "settings": settings}, nobody},
+			{"bot_settings_save", doc{"projectId": "specq", "botId": other, "baseRevision": 1, "settings": settings}, nobody},
+			{"bot_pause", doc{"botId": own, "paused": false}, nobody},
+			{"bot_memory_save", doc{"botId": own, "baseRevision": 0, "memory": ""}, bots},
+			{"bot_memory_save", doc{"botId": other, "baseRevision": 0, "memory": ""}, nobody},
+			{"bot_run", doc{"botId": other, "requestId": "invented"}, nobody},
+			{"bot_stop", doc{"botId": other}, nobody},
+			{"execution_stop", doc{"executionId": otherRun}, nobody},
+			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, workers},
+			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, workers},
+			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, workers},
+			{"definition_save", doc{"kind": "agent", "id": "pm", "baseRevision": 99, "content": "{}", "message": "Invented"}, workers},
+			{"project_update", project("description", "Invented"), bots},
+			{"project_update", project("integration", doc{"mode": "pr", "autoMerge": true}), workers},
+			{"project_update", project("risks", doc{"live-deploy": "free"}), workers},
 		} {
 			for _, r := range runs {
 				q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
@@ -99,10 +122,19 @@ func TestSQLRules(t *testing.T) {
 					q.agent = "execution:" + r.run
 				}
 				_, err := e.app.runOp(q, c.op, jsonBytes(c.body), nil)
-				want := !r.bot || c.bots
+				want := r.who == agent || c.may == bots || c.may == workers && r.who == worker
 				if refused := err != nil && strings.Contains(err.Error(), "A bot's run cannot"); refused == want {
 					t.Errorf("%s %v by %s: %v, allowed should be %v", c.op, c.body, r.name, err, want)
 				}
+			}
+		}
+		for _, r := range runs { // the run's gateway token names the merge and deploy tools
+			if r.run == "" {
+				continue
+			}
+			var tools []string
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err }); err != nil || (len(tools) > 0) != (r.who == itself) {
+				t.Errorf("tools refused to %s: %v, %v", r.name, tools, err)
 			}
 		}
 	})

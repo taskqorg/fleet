@@ -131,6 +131,11 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 			return nil, fail(403, "Changing the CI rerun grant requires Fleet administration access")
 		}
 	}
+	if !create && head != nil {
+		if err := botMaySaveProject(q, recOf(head.Content)["settings"], bundle["settings"]); err != nil {
+			return nil, err
+		}
+	}
 	if create {
 		if head != nil {
 			return nil, fail(409, "Project exists")

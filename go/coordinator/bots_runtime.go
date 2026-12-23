@@ -928,9 +928,6 @@ func botPauseOp(q *Request, r *contract.BotPauseRequest) (contract.BotPauseReply
 	if err := botDirects(q, b.BotRecord); err != nil {
 		return out, err
 	}
-	if err := botRunRefused(q); err != nil {
-		return out, err
-	}
 	prev := b.Paused
 	if prev != r.Paused {
 		var resumeSession agentSession
