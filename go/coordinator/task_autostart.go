@@ -203,12 +203,15 @@ func designAutoStart(q *Request, id string) (string, string, error) {
 
 const firstStartInstruction = "\nDo the task under the project rules. Check for existing work before making changes."
 
-func taskText(code, title, outcome, id string) string {
+func taskText(code, title, outcome, destination, id string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Task %s: %s\n", code, title)
 	fmt.Fprintf(&b, "Task UUID (taskId): %s\n", id)
 	if s := strings.TrimSpace(outcome); s != "" {
 		fmt.Fprintf(&b, "\nExpected outcome:\n%s\n", s)
+	}
+	if s := strings.TrimSpace(destination); s != "" {
+		fmt.Fprintf(&b, "\nResult destination of the task: %s\n", s)
 	}
 	return b.String()
 }

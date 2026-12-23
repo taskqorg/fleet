@@ -1338,7 +1338,16 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		}
 		switch reason := deref(current.WaitReason); reason {
 		case awaitingDeliveryProof:
-			if !reportOnly {
+			if reportOnly {
+				break
+			}
+			// A run that ended without a success report and left no change has nothing to prove: it goes on to the recovery
+			// of a missing result below.
+			own, _, err := taskOwnChange(q, current)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			if own != "" || latest.Kind != db.ExecutionKindAgentRun || !recoveryTurnUnfinished(latest) {
 				return reason, time.Time{}, nil
 			}
 		case awaitingLiveCheckProof, awaitingAcceptancePolicy:
@@ -2335,8 +2344,8 @@ func taskNeverStarted(q *Request, taskID string) (string, error) {
 	return latest.ID, nil
 }
 
-// taskStartText is the task's current title and expected outcome, read when the run is placed so a brief edited
-// while the run was preparing is the one the run receives.
+// taskStartText is the task's current title, expected outcome and result destination, read when the run is placed so a
+// brief edited while the run was preparing is the one the run receives.
 func taskStartText(q *Request, taskID, project string) (string, error) {
 	t, err := q.db().TaskGet(q.ctx(), taskID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -2348,7 +2357,7 @@ func taskStartText(q *Request, taskID, project string) (string, error) {
 	if deref(t.ProjectID) != project {
 		return "", fail(403, "Task brief project mismatch")
 	}
-	return taskText(firstString(deref(t.Code), t.ID), t.Title, deref(t.ExpectedOutcome), t.ID), nil
+	return taskText(firstString(deref(t.Code), t.ID), t.Title, deref(t.ExpectedOutcome), deref(t.ResultDestination), t.ID), nil
 }
 
 // Clear recovery evidence that now belongs to an older run, while retaining open human escalations.
