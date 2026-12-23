@@ -461,6 +461,27 @@ func (q *Queries) DeliveryCompletionReceipt(ctx context.Context, executionID str
 	return i, err
 }
 
+const deliveryHeadPushed = `-- name: DeliveryHeadPushed :one
+SELECT EXISTS (
+ SELECT FROM audit_log WHERE target = 'publishing:' || $1::text AND project_id = $2::text
+ AND field IN ('publish_draft', 'republish_draft') AND value->>'headSha' = $3::text
+)::boolean
+`
+
+type DeliveryHeadPushedParams struct {
+	Repo      string
+	ProjectID string
+	Head      string
+}
+
+// Fleet itself pushed this head: no queue rebase made it.
+func (q *Queries) DeliveryHeadPushed(ctx context.Context, arg DeliveryHeadPushedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryHeadPushed, arg.Repo, arg.ProjectID, arg.Head)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deliveryLinkedReplacement = `-- name: DeliveryLinkedReplacement :one
 SELECT EXISTS (
  SELECT 1 FROM forge_retirement r
