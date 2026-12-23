@@ -962,7 +962,8 @@ func runWorker(args []string) error {
 		// A final native result on a plain-stdout harness (Claude) starts the same grace: the result records the
 		// harness outcome only, so the leader and every owned descendant must still be seen to settle.
 		// An error result is final too: it settles the run the same way, and the leader's status decides the outcome.
-		finalResult := !protocol && spec.Kind == "harness" && (kind == "result" || ev.event() == "result")
+		// A task notification's result is not the prompt's: the run goes on to the prompt's own.
+		finalResult := !protocol && spec.Kind == "harness" && (kind == "result" && !ev.notificationResult() || ev.event() == "result")
 		if finalResult {
 			mu.Lock()
 			resultSeen = true
