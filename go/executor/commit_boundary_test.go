@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -27,6 +28,8 @@ func TestCommitBoundary(t *testing.T) {
 	t.Run("repository", credentialsOnlyForGrantedRepository)
 	t.Run("publishing route", publishingRouteSurvivesShortFault)
 	t.Run("lease", gitlabRebaseKeepsNewerHead)
+	t.Run("draft rebase", gitlabDraftRebaseNeedsNoReview)
+	t.Run("ready rebase", gitlabReadyRebaseNeedsReview)
 	t.Run("review commit", reviewReadsThePushedCommit)
 	t.Run("review commands", reviewerRunsOnlyTheHead)
 	t.Run("start origin", startNeedsItsRepository)
@@ -381,7 +384,32 @@ func publishingRouteSurvivesShortFault(t *testing.T) {
 }
 
 func gitlabRebaseKeepsNewerHead(t *testing.T) {
-	expected, rebased, newer := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	_, pushed, err := gitlabRebase(t, strings.Repeat("c", 40), false, "art_1")
+	if err == nil || !strings.Contains(err.Error(), "stale remote lease") || pushed != "" {
+		t.Fatalf("a rebase over a newer remote commit: %v, pushed %q", err, pushed)
+	}
+}
+
+// The request still names the leased head after the push, as GitLab does for a while.
+func gitlabDraftRebaseNeedsNoReview(t *testing.T) {
+	leased, rebased := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	out, pushed, err := gitlabRebase(t, leased, true, "")
+	if err != nil || !strings.Contains(pushed, "--force-with-lease=refs/heads/fleet/fixture:"+leased) ||
+		!strings.Contains(pushed, rebased+"^{commit}") || !strings.Contains(enc(out), rebased) {
+		t.Fatalf("a draft rebase without a review: %v, pushed %q, answered %s", err, pushed, enc(out))
+	}
+}
+
+func gitlabReadyRebaseNeedsReview(t *testing.T) {
+	_, pushed, err := gitlabRebase(t, strings.Repeat("a", 40), false, "")
+	if err == nil || !strings.Contains(err.Error(), "is ready for review") || pushed != "" {
+		t.Fatalf("a ready merge request rebased without a review: %v, pushed %q", err, pushed)
+	}
+}
+
+// gitlabRebase republishes the rebased head b over leased head a while GitLab shows head; it returns the push arguments.
+func gitlabRebase(t *testing.T, head string, draft bool, artifact string) (any, string, error) {
+	leased, rebased := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	bin, work, credentials := t.TempDir(), t.TempDir(), t.TempDir()
 	pushed := filepath.Join(work, "pushed")
 	for name, script := range map[string]string{
@@ -390,10 +418,10 @@ func gitlabRebaseKeepsNewerHead(t *testing.T) {
 "symbolic-ref "*|"rev-parse --abbrev-ref") echo fleet/fixture; exit 0 ;;
 "rev-parse "*) echo ` + rebased + `; exit 0 ;;
 esac
-for arg; do [ "$arg" != push ] || touch '` + pushed + `'; done
+for arg; do [ "$arg" != push ] || echo "$*" > '` + pushed + `'; done
 `,
 		"glab": `[ "$1 $2" != "auth status" ] || exit 0
-echo '[{"iid":131,"web_url":"https://gitlab.example.com/group/app/-/merge_requests/131","state":"opened","source_branch":"fleet/fixture","target_branch":"main","sha":"` + newer + `","draft":false}]'
+echo '[{"iid":131,"web_url":"https://gitlab.example.com/group/app/-/merge_requests/131","state":"opened","source_branch":"fleet/fixture","target_branch":"main","sha":"` + head + `","draft":` + strconv.FormatBool(draft) + `,"labels":[],"merge_when_pipeline_succeeds":false}]'
 `,
 	} {
 		noErr(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script), 0o700))
@@ -402,14 +430,17 @@ echo '[{"iid":131,"web_url":"https://gitlab.example.com/group/app/-/merge_reques
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FLEET_FORGE_REPOSITORIES", "gitlab.example.com/group/app")
 	t.Chdir(work)
-	_, err := publishingCall("publish_draft", M{"requestId": "r1", "title": "rebased", "body": "rebased", "expectedHeadSha": rebased,
-		"expectedRemoteHeadSha": expected, "number": 131, "artifactId": "art_1"}, forgeContext{
+	args := M{"requestId": "r1", "title": "rebased", "body": "rebased", "expectedHeadSha": rebased,
+		"expectedRemoteHeadSha": leased, "number": 131}
+	if artifact != "" {
+		args["artifactId"] = artifact
+	}
+	out, err := publishingCall("publish_draft", args, forgeContext{
 		Repositories: "gitlab.example.com/group/app", CredentialHome: credentials, Store: credentials, GlabStore: filepath.Join(credentials, "glab-cli"),
 		Workdir: work, Repo: "group/app", Provider: "gitlab", Host: "gitlab.example.com", Remote: "https://gitlab.example.com/group/app.git",
 		Branch: "fleet/fixture", SessionBranch: "fleet/fixture", Prefix: "fleet", Base: "main", MergeMethod: "merge"})
-	if err == nil || !strings.Contains(err.Error(), "stale remote lease") || exists(pushed) {
-		t.Fatalf("a rebase over a newer remote commit: %v, pushed %t", err, exists(pushed))
-	}
+	sent, _ := os.ReadFile(pushed)
+	return out, string(sent), err
 }
 
 func reviewReadsThePushedCommit(t *testing.T) {

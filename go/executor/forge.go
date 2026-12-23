@@ -355,7 +355,7 @@ var publishingTools = []any{
 	},
 	M{
 		"name":        "publish_draft",
-		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For remote Fleet drafts, read status after a pending pack and resume the same request and exact head with packArtifactId. For rebase recovery, supply number and expectedRemoteHeadSha. Omit artifactId for a managed Fleet draft rebase and request review after push. For a ready PR/MR, supply the stored passing review artifactId.",
+		"description": "Push this execution branch to its granted project repository and open or reuse a draft pull request (GitHub) or draft merge request (GitLab). For remote Fleet drafts, read status after a pending pack and resume the same request and exact head with packArtifactId. For rebase recovery, supply number and expectedRemoteHeadSha. Omit artifactId to rebase your own open draft and request review after push. For a ready PR/MR, supply the stored passing review artifactId.",
 		"inputSchema": M{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -2189,9 +2189,11 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Without a review artifact only the writer's own open draft is replaced; its review follows the push.
+	draftOnly := args.ArtifactId == nil
 	if !validForgeHex40(expectedSha) || !validForgeHex40(args.leaseSHA) || expectedSha == args.leaseSHA ||
-		args.Number == nil || *args.Number <= 0 || !validForgeArtifact(str0(args.ArtifactId)) || reqID == "" {
-		return nil, errors.New("rebase recovery requires the existing PR/MR number, distinct exact local and remote heads, a stored review artifact and requestId; read status and use the owning branch")
+		args.Number == nil || *args.Number <= 0 || !draftOnly && !validForgeArtifact(*args.ArtifactId) || reqID == "" {
+		return nil, errors.New("rebase recovery requires the existing PR/MR number, distinct exact local and remote heads, requestId and, if given, a valid review artifact ID; read status and use the owning branch")
 	}
 	if ctx.SkipWorktreeHead || ctx.Branch == "main" || ctx.Branch == strings.TrimPrefix(ctx.Base, "refs/heads/") {
 		return nil, errors.New("publication authority unavailable")
@@ -2215,20 +2217,29 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 	if existing.HeadRefOid != args.leaseSHA {
 		return nil, fmt.Errorf("stale remote lease: PR/MR #%d is on %s; read status and reconcile the branch before retrying", existing.Number, existing.HeadRefOid)
 	}
-	if existing.AutoMergeEnabled {
+	if existing.AutoMergeEnabled || existing.MergeQueued {
 		return nil, errors.New("rebase recovery requires an open PR/MR with no active merge request; contact the orchestrator")
 	}
+	if draftOnly && !existing.IsDraft {
+		return nil, fmt.Errorf("PR/MR #%d is ready for review; rebasing it needs the stored passing review artifactId", existing.Number)
+	}
+	ctx.pushSource = expectedSha
 	if err := adapter.pushBranch(ctx, ref, args.leaseSHA); err != nil {
 		return nil, err
 	}
 	updated, ok, err := adapter.findOpen(ctx)
-	if err != nil || !ok || updated.HeadRefOid != expectedSha {
+	// The accepted lease push moved the branch; the request may still name the leased head for a while.
+	if err != nil || !ok || updated.Number != existing.Number || updated.HeadRefOid != expectedSha && updated.HeadRefOid != args.leaseSHA {
 		return nil, errors.New("rebase recovery readback unconfirmed; read the existing PR/MR status before retrying")
 	}
+	updated = withPushedHead(updated, expectedSha)
 	out := M{
 		"provider": ref.Provider, "host": ref.Host, "repo": ref.Slug, "branch": ctx.Branch, "baseBranch": ctx.Base,
 		"kind": adapter.kind(), "number": updated.Number, "url": updated.URL, "headSha": updated.HeadRefOid,
-		"isDraft": updated.IsDraft, "existing": true, "artifactId": *args.ArtifactId, "requestId": reqID,
+		"isDraft": updated.IsDraft, "existing": true, "requestId": reqID,
+	}
+	if !draftOnly {
+		out["artifactId"] = *args.ArtifactId
 	}
 	if srcExec != "" {
 		out["sourceExecutionId"] = srcExec
