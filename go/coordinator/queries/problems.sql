@@ -210,7 +210,11 @@ WHERE state = 'open' AND source = 'placement-defect' AND starts_with(cause, 'pla
 SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1 AND state = 'open');
 
 -- name: ProblemsList :many
-SELECT * FROM problem
+-- What each row shows beside the Problem comes with it, once per listed row: what it waits for (problemOut) and, in the
+-- waiting list, since when it waits and the paused task at which it rests (problemWaiting).
+SELECT sqlc.embed(problem), CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for,
+ w.since::timestamptz AS waiting_since, CASE WHEN @waiting::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task
+FROM problem CROSS JOIN LATERAL (SELECT CASE WHEN @waiting::bool AND problem.state = 'open' THEN problem_waiting_since(problem) END AS since OFFSET 0) w
 WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
  AND (sqlc.narg(phase)::text IS NULL OR phase = sqlc.narg(phase)::text)
  AND (coalesce(sqlc.narg(include_snoozed)::bool, true) OR phase <> 'snoozed')
@@ -221,7 +225,7 @@ WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
  AND (sqlc.narg(owner_bot_id)::text IS NULL OR owner_bot_id = sqlc.narg(owner_bot_id)::text)
  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text)
  AND (sqlc.narg(before)::bigint IS NULL OR seq < sqlc.narg(before)::bigint)
- AND (NOT @waiting::bool OR state = 'open' AND problem_waiting_since(problem) IS NOT NULL)
+ AND (NOT @waiting::bool OR w.since IS NOT NULL)
 ORDER BY seq DESC LIMIT @lim;
 
 -- name: ProblemGet :one
@@ -601,8 +605,8 @@ FOR SHARE OF p, q NOWAIT;
 SELECT s.name FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision WHERE b.id = $1;
 
 -- name: ProblemOwnerInfo :one
--- A problem owner's display name and availability (problemOut): one light read, not the bot page's.
-SELECT s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable
+-- A problem owner's display name, availability (problemOut) and what the waiting list says of it (problemWaiting): one light read, not the bot page's.
+SELECT s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable, b.paused, b.wakes_failing, b.director
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.id = $1;
 
@@ -888,10 +892,6 @@ WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id I
     AND e.state IN ('preparing', 'running', 'waiting'))
 ORDER BY p.phase_at, p.seq
 LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED;
-
--- name: ProblemWaitingSince :one
--- A Problem that got an actor since the list was read answers its phase time.
-SELECT coalesce(problem_waiting_since(p), p.phase_at)::timestamptz AS since FROM problem p WHERE p.id = $1;
 
 -- name: ProblemHold :execrows
 -- The coordinator holds the Problem from now on: its bot handed it up and said what is needed, or somebody took it from the
