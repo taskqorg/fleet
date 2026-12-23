@@ -9,8 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,12 +47,10 @@ func (c *ClickHouse) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// Insert writes JSONEachRow rows into table; token makes a retried batch idempotent (insert_deduplication_token).
+// Insert writes JSONEachRow rows into table in one synchronous insert (the server's default is asynchronous since
+// 26.2); token makes a retried batch idempotent (insert_deduplication_token).
 func (c *ClickHouse) Insert(ctx context.Context, table string, rows []byte, token string) error {
-	p := url.Values{}
-	if token != "" {
-		p.Set("insert_deduplication_token", token)
-	}
+	p := url.Values{"async_insert": {"0"}, "insert_deduplication_token": {token}}
 	_, err := c.do(ctx, "INSERT INTO "+table+" FORMAT JSONEachRow", p, rows)
 	return err
 }
@@ -126,18 +127,34 @@ func (c *ClickHouse) do(ctx context.Context, query string, p url.Values, body []
 		return nil, err
 	}
 	if resp.StatusCode != 200 {
-		return nil, &clickHouseResponseError{statusCode: resp.StatusCode, detail: strings.TrimSpace(string(b[:min(len(b), 300)]))}
+		code, _ := strconv.Atoi(resp.Header.Get("X-ClickHouse-Exception-Code"))
+		return nil, &clickHouseResponseError{statusCode: resp.StatusCode, code: code, detail: strings.TrimSpace(string(b[:min(len(b), 300)]))}
 	}
 	return b, nil
 }
 
 type clickHouseResponseError struct {
 	statusCode int
+	code       int // ClickHouse's exception code, 0 when the answer names none
 	detail     string
 }
 
 func (e *clickHouseResponseError) Error() string {
 	return fmt.Sprintf("clickhouse: %d %s", e.statusCode, e.detail)
+}
+
+// rowErrorCodes: the exceptions an INSERT gives for the content of a row (ErrorCodes.cpp, 26.8). Every other failure
+// says nothing about the rows, whatever its HTTP status: the same rows go again.
+var rowErrorCodes = map[int]bool{
+	6: true, 25: true, 26: true, 27: true, // CANNOT_PARSE_TEXT, _ESCAPE_SEQUENCE, _QUOTED_STRING, _INPUT_ASSERTION_FAILED
+	38: true, 41: true, 72: true, // CANNOT_PARSE_DATE, _DATETIME, _NUMBER
+	117: true, 131: true, // INCORRECT_DATA, TOO_LARGE_STRING_SIZE
+	321: true, 349: true, 691: true, // VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, UNKNOWN_ELEMENT_OF_ENUM
+}
+
+func isRowError(err error) bool {
+	var response *clickHouseResponseError
+	return errors.As(err, &response) && rowErrorCodes[response.code]
 }
 
 func insertErrorClass(err error) string {
@@ -159,22 +176,26 @@ func insertErrorClass(err error) string {
 	}
 }
 
-// WriterLoss is a process-local snapshot. A zero timestamp means that cause has not occurred.
+// WriterLoss counts spans that will never reach ClickHouse, by cause; the store keeps the counts over restarts. The
+// LastInsert fields describe the latest failed insert since the process started, which loses nothing. A zero time: never.
 type WriterLoss struct {
-	QueueDropped         int64
-	InsertDropped        int64
-	LastQueueDropAt      time.Time
-	LastInsertFailureAt  time.Time
-	LastInsertBatchSize  int64
-	LastInsertErrorClass string
-	discarded            int64
+	QueueDropped, BoundDropped, SetAside int64
+	LastAt                               time.Time // of any loss
+	LastQueueDropAt                      time.Time
+	LastInsertFailureAt                  time.Time
+	LastInsertBatchSize                  int64
+	LastInsertErrorClass                 string
+	discarded                            int64
 }
 
-func (l WriterLoss) Dropped() int64 { return l.QueueDropped + l.InsertDropped + l.discarded }
+func (l WriterLoss) Dropped() int64 {
+	return l.QueueDropped + l.BoundDropped + l.SetAside + l.discarded
+}
 
 const PayloadStoragePass = "pass.payload-storage"
 
-// PayloadStorageWrite timestamps a coordinator payload-storage root in the local writer.
+// PayloadStorageWrite timestamps a coordinator payload-storage root in the local writer; dispatch and return are those
+// of the latest insert that carried it.
 type PayloadStorageWrite struct {
 	TraceID          string
 	CompletedUs      int64
@@ -183,27 +204,48 @@ type PayloadStorageWrite struct {
 	DispatchUs       int64
 	ReturnUs         int64
 	InsertErrorClass string
+	seq              int64
+	settled          bool
 }
 
-// Writer feeds finished spans to ClickHouse from one goroutine: a full channel or a failed insert drops and counts,
-// a request never waits. After Fails failed flushes in a row OnDown runs once; the next good flush runs OnUp with the
-// count dropped meanwhile and writes one telemetry.recovered check span.
+// ErrSending: a saved group whose insert is not confirmed holds rows that nothing may change yet.
+var ErrSending = errors.New("telemetry store: a group is still being sent")
+
+var errStoreClosed = errors.New("telemetry store: not open in this process")
+
+// Writer brings finished spans to ClickHouse through a store on disk. Add puts them in memory and never waits; one
+// goroutine moves them to the store, another sends from it, so a hanging insert holds up neither. After Fails failed
+// attempts in a row OnDown runs once; the next stored group runs OnUp and writes one telemetry.recovered check span with
+// the count lost meanwhile. OnUp also runs for the first stored group of a process: the one before may have ended down.
 type Writer struct {
 	CH          *ClickHouse
+	Path        string      // the store's file
+	DiskLow     func() bool // free space of the store's disk is below its floor
 	Every       time.Duration
 	Rows, Fails int
 	OnDown      func()
-	OnUp        func(dropped int64)
-	ch          chan *Span
-	done        chan struct{}
-	notes       chan struct{}
-	loss        atomic.Pointer[WriterLoss]
-	discarded   atomic.Int64
+	OnUp        func(lost int64)
 
-	insertMu   sync.Mutex
+	ch       chan *Span
+	done     chan struct{}
+	notes    chan struct{}
+	wake     chan struct{}
+	opened   chan struct{}
+	store    atomic.Pointer[spool]
+	sendMu   sync.Mutex // held for one attempt, from reading its group to settling it
+	maxBytes int64
+	retry    time.Duration // the first pause after a failure; it doubles up to 30 times this
+
+	queueDropped, queueDropAt atomic.Int64 // drops at the full channel; time in Unix ms
+	queueSaved                int64        // of those, counted in the store (writer goroutine)
+	discarded                 atomic.Int64
+
+	mu         sync.Mutex
+	loss       WriterLoss
 	downDrop   int64
 	failed     int
-	down       bool
+	down, up   bool // up: a group was stored since the process started
+	closeStale bool
 	recoveries []int64
 
 	payloadWritesMu sync.Mutex
@@ -211,27 +253,76 @@ type Writer struct {
 	payloadWriteSeq uint64
 }
 
-// Dropped is the count of spans dropped since start.
+// Dropped is the count of spans lost, over restarts.
 func (w *Writer) Dropped() int64 { return w.Loss().Dropped() }
 
-// Loss returns the cause breakdown and the compatible total from the same snapshot.
+// Loss is the present count of lost spans by cause.
 func (w *Writer) Loss() WriterLoss {
-	var snapshot WriterLoss
-	if current := w.loss.Load(); current != nil {
-		snapshot = *current
+	w.mu.Lock()
+	l := w.loss
+	w.mu.Unlock()
+	l.QueueDropped, l.discarded = w.queueDropped.Load(), w.discarded.Load()
+	if at := w.queueDropAt.Load(); at > 0 {
+		l.LastQueueDropAt = time.UnixMilli(at)
 	}
-	snapshot.discarded = w.discarded.Load()
-	return snapshot
+	if l.LastQueueDropAt.After(l.LastAt) {
+		l.LastAt = l.LastQueueDropAt
+	}
+	return l
 }
 
-// PayloadStorageWrites copies the bounded insert history, oldest first.
+// Waiting is what the store holds for ClickHouse; an error when this process does not hold the store.
+func (w *Writer) Waiting() (Waiting, error) {
+	s := w.store.Load()
+	if s == nil {
+		return Waiting{}, errStoreClosed
+	}
+	return s.waiting()
+}
+
+// AddBatch stores a host's rows under its key before it returns; a key stored before is accepted and changes nothing.
+func (w *Writer) AddBatch(key string, rows int, body []byte) error {
+	s := w.store.Load()
+	if s == nil {
+		return errStoreClosed
+	}
+	_, err := s.add(key, int64(rows), body, 0, 0)
+	w.wakeSender()
+	return err
+}
+
+// Remove deletes the rows of executions from the store. ErrSending: a group sent before may still hold some, so a
+// delete in ClickHouse would miss them; the caller comes again later.
+func (w *Writer) Remove(executions []string) error {
+	s := w.store.Load()
+	if s == nil {
+		return errStoreClosed
+	}
+	ids := map[string]bool{}
+	for _, id := range executions {
+		ids[id] = true
+	}
+	if err := s.remove(ids); err != nil {
+		return err
+	}
+	w.sendMu.Lock() // the attempt under way settles first
+	defer w.sendMu.Unlock()
+	if saved, err := s.hasPart(); err != nil || saved {
+		return errors.Join(err, ErrSending)
+	}
+	return nil
+}
+
+// PayloadStorageWrites copies the bounded insert history, oldest first, without the roots no insert carried yet.
 func (w *Writer) PayloadStorageWrites() []PayloadStorageWrite {
 	w.payloadWritesMu.Lock()
 	defer w.payloadWritesMu.Unlock()
 	n := min(w.payloadWriteSeq, uint64(len(w.payloadWrites)))
 	out := make([]PayloadStorageWrite, 0, n)
 	for i := w.payloadWriteSeq - n; i < w.payloadWriteSeq; i++ {
-		out = append(out, w.payloadWrites[i%uint64(len(w.payloadWrites))])
+		if p := w.payloadWrites[i%uint64(len(w.payloadWrites))]; p.DispatchUs != 0 {
+			out = append(out, p)
+		}
 	}
 	return out
 }
@@ -248,7 +339,12 @@ func (w *Writer) Wait(d time.Duration) {
 }
 
 // Discard counts n spans dropped without a store (telemetry off).
-func (w *Writer) Discard(n int) { w.discarded.Add(int64(n)) }
+func (w *Writer) Discard(n int) {
+	w.discarded.Add(int64(n))
+	w.mu.Lock()
+	w.loss.LastAt = time.Now()
+	w.mu.Unlock()
+}
 
 // Add queues a span; never blocks.
 func (w *Writer) Add(s *Span) {
@@ -258,7 +354,8 @@ func (w *Writer) Add(s *Span) {
 	select {
 	case w.ch <- s:
 	default:
-		w.recordLoss(1, "")
+		w.queueDropped.Add(1)
+		w.queueDropAt.Store(time.Now().UnixMilli())
 	}
 }
 
@@ -267,30 +364,6 @@ func markWriterDequeue(s *Span) *Span {
 		s.writerDequeueUs = time.Now().UnixMicro()
 	}
 	return s
-}
-
-// Publish the count and event metadata together without making producers wait for the writer or any I/O.
-func (w *Writer) recordLoss(n int64, errorClass string) {
-	next := new(WriterLoss)
-	for {
-		previous := w.loss.Load()
-		if previous != nil {
-			*next = *previous
-		}
-		at := time.Now().UTC()
-		if errorClass == "" {
-			next.QueueDropped += n
-			next.LastQueueDropAt = at
-		} else {
-			next.InsertDropped += n
-			next.LastInsertFailureAt = at
-			next.LastInsertBatchSize = n
-			next.LastInsertErrorClass = errorClass
-		}
-		if w.loss.CompareAndSwap(previous, next) {
-			return
-		}
-	}
 }
 
 // Run starts the writer; it stops when ctx ends.
@@ -304,8 +377,15 @@ func (w *Writer) Run(ctx context.Context) {
 	if w.Fails == 0 {
 		w.Fails = 3
 	}
-	w.ch, w.done, w.notes = make(chan *Span, 10*w.Rows), make(chan struct{}), make(chan struct{}, 1)
-	go func() { // OnDown and OnUp in order, off the writer goroutine
+	if w.maxBytes == 0 {
+		w.maxBytes = spoolMaxBytes
+	}
+	if w.retry == 0 {
+		w.retry = time.Second
+	}
+	w.ch, w.done = make(chan *Span, 10*w.Rows), make(chan struct{})
+	w.notes, w.wake, w.opened = make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+	go func() { // OnDown and OnUp in order, off the sender goroutine
 		notifiedDown := false
 		for ctx.Err() == nil {
 			select {
@@ -316,38 +396,93 @@ func (w *Writer) Run(ctx context.Context) {
 			notifiedDown = w.notifyInsertProblem(notifiedDown)
 		}
 	}()
+	var both sync.WaitGroup
+	both.Go(func() { w.write(ctx) })
+	both.Go(func() { w.send(ctx) })
 	go func() {
-		defer close(w.done)
-		t := time.NewTicker(w.Every)
-		defer t.Stop()
-		var batch []*Span
-		for {
-			select {
-			case <-ctx.Done():
-				// Shutdown: the batch and whatever is queued get one last flush.
-				for len(w.ch) > 0 && len(batch) < 10*w.Rows {
-					batch = append(batch, markWriterDequeue(<-w.ch))
-				}
-				if len(batch) > 0 {
-					w.flush(context.WithoutCancel(ctx), batch)
-				}
-				return
-			case s := <-w.ch:
-				if batch = append(batch, markWriterDequeue(s)); len(batch) >= w.Rows {
-					w.flush(ctx, batch)
-					batch = nil
-				}
-			case <-t.C:
-				if len(batch) > 0 {
-					w.flush(ctx, batch)
-					batch = nil
-				}
-			}
+		both.Wait()
+		if s := w.store.Load(); s != nil {
+			s.db.Close()
 		}
+		close(w.done)
 	}()
 }
 
-func (w *Writer) flush(ctx context.Context, batch []*Span) {
+// write moves spans from the channel to the store. A batch the store refuses stays here and is tried again; the channel
+// fills behind it, then drops and counts.
+func (w *Writer) write(ctx context.Context) {
+	t := time.NewTicker(w.Every)
+	defer t.Stop()
+	var batch []*Span
+	said := ""
+	try := func(f func() error) bool {
+		err := f()
+		if err != nil && err.Error() != said {
+			said = err.Error()
+			log.Printf("telemetry store: %v", err)
+		}
+		return err == nil
+	}
+	flush := func() {
+		if w.store.Load() == nil && !try(w.open) {
+			return
+		}
+		if len(batch) > 0 && try(func() error { return w.save(batch) }) {
+			batch = nil
+		}
+	}
+	for {
+		in := w.ch
+		if len(batch) >= w.Rows {
+			in = nil
+		}
+		select {
+		case <-ctx.Done():
+			for len(w.ch) > 0 {
+				batch = append(batch, markWriterDequeue(<-w.ch))
+			}
+			if flush(); len(batch) > 0 {
+				log.Printf("telemetry store: %d spans lost at the stop", len(batch))
+			}
+			return
+		case s := <-in:
+			if batch = append(batch, markWriterDequeue(s)); len(batch) >= w.Rows {
+				flush()
+			}
+		case <-t.C:
+			if flush(); w.store.Load() != nil {
+				try(w.enforce)
+			}
+		}
+	}
+}
+
+// open takes the store when no other process holds it.
+func (w *Writer) open() error {
+	s, err := openSpool(w.Path)
+	if err != nil {
+		return err
+	}
+	n, last, err := s.lost()
+	if err != nil {
+		s.db.Close()
+		return err
+	}
+	w.queueSaved = n[lostQueue]
+	w.queueDropped.Add(n[lostQueue])
+	w.queueDropAt.CompareAndSwap(0, last[lostQueue])
+	w.mu.Lock()
+	w.loss.BoundDropped, w.loss.SetAside = n[lostBound], n[lostAside]
+	if at := max(last[lostBound], last[lostAside]); at > 0 {
+		w.loss.LastAt = time.UnixMilli(at)
+	}
+	w.mu.Unlock()
+	w.store.Store(s)
+	close(w.opened)
+	return nil
+}
+
+func (w *Writer) save(batch []*Span) error {
 	var b bytes.Buffer
 	var payloadRoots []*Span
 	for _, s := range batch {
@@ -358,28 +493,165 @@ func (w *Writer) flush(ctx context.Context, batch []*Span) {
 			payloadRoots = append(payloadRoots, s)
 		}
 	}
-	c, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var dispatchUs int64
-	if len(payloadRoots) > 0 {
-		dispatchUs = time.Now().UnixMicro()
+	if len(payloadRoots) > 0 { // the sender records its insert only after the roots are listed
+		w.payloadWritesMu.Lock()
+		defer w.payloadWritesMu.Unlock()
 	}
-	err := w.CH.Insert(c, "span", b.Bytes(), "")
-	if len(payloadRoots) > 0 {
-		w.recordPayloadStorageWrites(payloadRoots, dispatchUs, time.Now().UnixMicro(), err)
+	dropped := w.queueDropped.Load()
+	seq, err := w.store.Load().add("", int64(len(batch)), b.Bytes(), dropped-w.queueSaved, w.queueDropAt.Load())
+	if err != nil {
+		return err
 	}
-	w.ObserveInsert(ctx, len(batch), err)
+	w.queueSaved = dropped
+	for _, s := range payloadRoots {
+		w.payloadWrites[w.payloadWriteSeq%uint64(len(w.payloadWrites))] = PayloadStorageWrite{
+			TraceID: s.TraceID, CompletedUs: s.begin.Add(time.Duration(s.DurationNs)).UnixMicro(),
+			EnqueueUs: s.writerEnqueueUs, DequeueUs: s.writerDequeueUs, seq: seq,
+		}
+		w.payloadWriteSeq++
+	}
+	w.wakeSender()
+	return nil
 }
 
-// ObserveInsert accounts for both local flushes and host batch inserts in completion order.
-func (w *Writer) ObserveInsert(ctx context.Context, count int, err error) {
-	w.insertMu.Lock()
-	defer w.insertMu.Unlock()
+// enforce removes the oldest waiting rows while the store is at a bound. Free disk space counts only while sending fails:
+// otherwise the rows leave by themselves, and the space is somebody else's. It works for one tick at most, so the channel
+// drains in between.
+func (w *Writer) enforce() error {
+	s := w.store.Load()
+	for end := time.Now().Add(w.Every); ; {
+		used, err := s.size()
+		if err != nil {
+			return err
+		}
+		w.mu.Lock()
+		failing := w.failed > 0
+		w.mu.Unlock()
+		if used <= w.maxBytes && !(failing && w.DiskLow != nil && w.DiskLow()) {
+			return nil
+		}
+		lost, err := s.evict()
+		if lost > 0 {
+			w.mu.Lock()
+			w.loss.BoundDropped, w.loss.LastAt = w.loss.BoundDropped+lost, time.Now()
+			w.mu.Unlock()
+		}
+		if err != nil || lost == 0 || time.Now().After(end) {
+			return err
+		}
+	}
+}
+
+func (w *Writer) wakeSender() {
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+// send inserts what the store holds, oldest first, one group at a time.
+func (w *Writer) send(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-w.opened:
+	}
+	migrated, delay := false, time.Duration(0)
+	for ctx.Err() == nil {
+		if !migrated {
+			err := w.CH.Migrate(ctx)
+			if migrated = err == nil; err != nil {
+				w.observe(ctx, 0, err)
+			}
+		}
+		more, ok := false, false
+		if migrated {
+			more, ok = w.sendOne(ctx)
+		}
+		var pause <-chan time.Time
+		switch {
+		case !ok:
+			delay = min(max(2*delay, w.retry), 30*w.retry)
+			pause = time.After(delay/2 + rand.N(delay/2)) // half of it random: jitter
+		case more:
+			delay = 0
+			continue
+		default:
+			delay = 0
+		}
+		wake := w.wake
+		if pause != nil {
+			wake = nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-pause:
+		case <-wake:
+		}
+	}
+}
+
+// sendOne makes one attempt. No transaction is open during the insert; ok false: the same group goes again after a pause.
+func (w *Writer) sendOne(ctx context.Context) (more, ok bool) {
+	w.sendMu.Lock()
+	defer w.sendMu.Unlock()
+	s := w.store.Load()
+	p, err := s.next(int64(10 * w.Rows))
+	if err != nil {
+		log.Printf("telemetry store: %v", err)
+		return false, false
+	}
+	if p == nil {
+		return false, true
+	}
+	dispatchUs := time.Now().UnixMicro()
+	err = w.CH.Insert(ctx, "span", p.body, p.id)
+	if ctx.Err() != nil {
+		return false, false // stopping: the group stays saved and goes again after the start
+	}
+	w.recordPayloadStorageWrites(p.until, dispatchUs, time.Now().UnixMicro(), err)
+	settle := func() error { return s.sent(p) }
+	if isRowError(err) {
+		cause := err
+		settle = func() error { return s.refused(p, cause) }
+		w.noteFailure(p.rows, err)
+	} else if w.observe(ctx, p.rows, err); err != nil {
+		return false, false
+	}
+	if err := settle(); err != nil {
+		log.Printf("telemetry store: %v", err) // a stored group goes again; its id makes the repeat harmless
+		return false, false
+	}
+	if isRowError(err) && p.rows == 1 {
+		w.mu.Lock()
+		w.loss.SetAside, w.loss.LastAt = w.loss.SetAside+1, time.Now()
+		w.mu.Unlock()
+	}
+	return true, true
+}
+
+func (w *Writer) noteFailure(rows int64, err error) {
+	log.Printf("telemetry: ClickHouse did not take %d spans: %v", rows, err)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.loss.LastInsertFailureAt, w.loss.LastInsertBatchSize, w.loss.LastInsertErrorClass = time.Now().UTC(), rows, insertErrorClass(err)
+}
+
+// observe follows the outcome of the attempts in order: the failures in a row, the outage and its end.
+func (w *Writer) observe(ctx context.Context, rows int64, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		w.noteFailure(rows, err)
+	}
+	dropped := w.Dropped()
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if err != nil {
 		if w.failed == 0 {
-			w.downDrop = w.Dropped()
+			w.downDrop = dropped
 		}
-		w.recordLoss(int64(count), insertErrorClass(err))
 		if w.failed++; w.failed >= w.Fails && !w.down {
 			w.down = true
 			w.wakeInsertProblem()
@@ -389,22 +661,29 @@ func (w *Writer) ObserveInsert(ctx context.Context, count int, err error) {
 	w.failed = 0
 	if w.down {
 		w.down = false
-		lost := w.Dropped() - w.downDrop
+		lost := dropped - w.downDrop
 		w.recoveries = append(w.recoveries, lost)
 		_, s := Start(ctx, "telemetry.recovered", KindCheck)
 		u := uint64(lost)
 		s.Items = &u
 		s.End(nil)
 		w.wakeInsertProblem()
+	} else if !w.up {
+		w.closeStale = true
+		w.wakeInsertProblem()
 	}
+	w.up = true
 }
 
 // Report recovered outages in order, even when the Problem worker was busy.
 func (w *Writer) notifyInsertProblem(notifiedDown bool) bool {
-	w.insertMu.Lock()
-	down, recoveries := w.down, w.recoveries
-	w.recoveries = nil
-	w.insertMu.Unlock()
+	w.mu.Lock()
+	down, recoveries, closeStale := w.down, w.recoveries, w.closeStale
+	w.recoveries, w.closeStale = nil, false
+	w.mu.Unlock()
+	if closeStale && w.OnUp != nil {
+		w.OnUp(0)
+	}
 	for _, lost := range recoveries {
 		if !notifiedDown && w.OnDown != nil {
 			w.OnDown()
@@ -428,19 +707,17 @@ func (w *Writer) wakeInsertProblem() {
 	}
 }
 
-func (w *Writer) recordPayloadStorageWrites(roots []*Span, dispatchUs, returnUs int64, err error) {
+// recordPayloadStorageWrites puts the outcome of an insert on the roots of the batches up to seq until.
+func (w *Writer) recordPayloadStorageWrites(until, dispatchUs, returnUs int64, err error) {
 	var errorClass string
 	if err != nil {
 		errorClass = insertErrorClass(err)
 	}
 	w.payloadWritesMu.Lock()
 	defer w.payloadWritesMu.Unlock()
-	for _, s := range roots {
-		w.payloadWrites[w.payloadWriteSeq%uint64(len(w.payloadWrites))] = PayloadStorageWrite{
-			TraceID: s.TraceID, CompletedUs: s.begin.Add(time.Duration(s.DurationNs)).UnixMicro(),
-			EnqueueUs: s.writerEnqueueUs, DequeueUs: s.writerDequeueUs,
-			DispatchUs: dispatchUs, ReturnUs: returnUs, InsertErrorClass: errorClass,
+	for i := range w.payloadWrites {
+		if p := &w.payloadWrites[i]; p.TraceID != "" && p.seq <= until && !p.settled {
+			p.DispatchUs, p.ReturnUs, p.InsertErrorClass, p.settled = dispatchUs, returnUs, errorClass, err == nil
 		}
-		w.payloadWriteSeq++
 	}
 }

@@ -35,7 +35,7 @@ The result: when Fleet is slow, a host goes quiet, a provider fails or a run cos
 1.  One span shape for coordinator, executor, gateway and harness, with the columns of [Record model](#1-record-model).
 2.  Trace context across every hop in the [hop table](#3-trace-context), so one trace runs from dispatch to a harness tool call.
 3.  Always-on capture of the sources in [What is recorded](#2-what-is-recorded). No sampling of work.
-4.  Telemetry never blocks or fails a request: with ClickHouse stopped, every request still succeeds and a drop counter rises.
+4.  Telemetry never blocks or fails a request: with ClickHouse stopped, every request still succeeds and the spans wait on disk until it answers.
 5.  Stage 1 rules (absence, stuck, error spike, unknown) open one needs-you question per cause and close it when the cause clears.
 6.  Operations `telemetry_summary`, `telemetry_trace`, `telemetry_findings` for the app and the PM agent, under the data foundation permission model.
 7.  The read half of the System screen: services with RED and version, hosts with heartbeat age and USE readings, open findings, trace view.
@@ -74,8 +74,8 @@ The result: when Fleet is slow, a host goes quiet, a provider fails or a run cos
 ### CUJ 4: ClickHouse is down
 
 *   **Given:** ClickHouse refuses connections.
-*   **When:** 3 coordinator flushes in a row fail (setting `telemetry.failedFlushes`).
-*   **Then:** requests succeed. The coordinator counts dropped spans in memory and opens `problem:telemetry:clickhouse` in Postgres directly, without a ClickHouse query. On the next good flush it writes one `check` span with the dropped count and closes the question.
+*   **When:** 3 insert attempts in a row fail.
+*   **Then:** requests succeed and hosts get their usual reply. The spans wait in the [store on the coordinator's disk](#store-on-the-coordinators-disk). The coordinator opens `problem:telemetry:clickhouse` in Postgres directly, without a ClickHouse query; its text says that the spans are waiting. When ClickHouse answers, everything that waited is stored, one `check` span `telemetry.recovered` carries the number of spans lost meanwhile (normally 0), and the Problem closes.
 
 ### CUJ 5: The PM looks at its director's projects
 
@@ -160,7 +160,7 @@ Rules for the values:
 | Harness | turns, model calls, tool calls and shell commands (stage 3, data foundation Phase 4 adapters) |
 | Lab | trials are executions; scores join by `execution_id` at read time |
 | Self-update | each step is a span under one `update` trace per run |
-| Telemetry itself | spans dropped on a refused insert are counted; one `check` span `telemetry.recovered` with the count is written on recovery |
+| Telemetry itself | one `check` span `telemetry.recovered` after an outage, with the number of spans lost during it; one `telemetry.gap` after rows were removed at a bound, with their number, from the arrival of the first removed batch to the last |
 
 Detached harness cleanup uses fixed reason codes. `observe_owned` records `process_scan_failed`, `settle_owned` records `settlement_scan_failed`, `owned_identity_unreadable` or `owned_processes_remaining`, and `shutdown_grace` records `harness_exit_unconfirmed`. `mcp_owner`, `mcp_groups`, `cleanup_owned` and `protocol` record `owner_close_failed`, `group_cleanup_unconfirmed`, `owned_cleanup_failed` and `protocol_outcome_unconfirmed` respectively. The observation carries no process identifiers, error text, arguments or output. Interrupted drains, other reader exits without EOF, successful cleanup and workers without this evidence omit the attributes. Use `process.closed` for the close flags and the command record for receipt state. This span does not attest to delivery of either.
 
@@ -273,16 +273,30 @@ System › Runners uses the existing Fleet GitHub Actions snapshot for active jo
 
 ### 4. Storage, transport, retention
 
-*   **Table** `span`: plain `MergeTree`, `PARTITION BY toYYYYMM(start)`, `ORDER BY (service, name, start)`, bloom-filter skip indexes on `trace_id`, `execution_id`, `project_id`. Plain `MergeTree` because `ReplacingMergeTree` dedups by sort key, and `span_id` is not in it. Table setting `non_replicated_deduplication_window = 1000` (a plain `MergeTree` ignores insert tokens without it). Retried batches are idempotent through `insert_deduplication_token` set to the batch id, within the last 1,000 inserted blocks. Rare duplicates outside that window barely move rates.
-*   **Coordinator writes** its own spans through `net/http` to the ClickHouse HTTP interface: `INSERT INTO span FORMAT JSONEachRow` as one plain synchronous insert per batch (no `async_insert`: with `wait_for_async_insert=0` a failed write never reaches the caller, so drops could not be counted). A buffered channel feeds one writer goroutine that flushes each second or at 1,000 rows; the request goroutine never waits. When the channel is full or the insert fails, the span is dropped and counted (help, never block). The counter is in memory and is reported by `telemetry_summary` and the absence rule.
-*   **Coordinator loss diagnostics.** For callers with full system access, `telemetry_summary.writerLoss` reports process-lifetime counts for spans dropped at the full local queue and spans dropped in failed local and host batch inserts. Each cause has a latest UTC event time when observed. The latest failed insert also records its batch size and a fixed error category: `timeout`, `cancelled`, `network`, `http_4xx`, `http_5xx`, `http_other`, or `internal`. The snapshot stays in memory and can be read when ClickHouse queries fail. It contains no error text, request data, or credentials. The existing aggregate still includes discards with telemetry switched off. Failed host batch inserts share the insert-loss counter, error categories and ClickHouse Problem with coordinator batches. A successful insert clears the failure streak and closes the Problem after recovery.
-*   **Payload-storage visibility diagnostics.** Full-access callers can opt in with `telemetry_summary {payloadStorageDiagnostics: true}`. The coordinator keeps observations for up to 64 `pass.payload-storage` roots from settled writer inserts, with completion, enqueue attempt, dequeue, INSERT dispatch and return times joined by trace ID. An insert failure includes only its error class. The latest absence SELECT records its dispatch and return, success, and, when it selected a payload-storage root, that trace ID and the ClickHouse clock used for the age calculation. The SELECT establishes that the selected root was visible during the read. Its clock is sampled during query analysis, so the precise snapshot and first visibility remain unknown. `telemetry_trace` can independently bracket visibility of the same root. Times use Unix microseconds. These process-local diagnostics emit no spans or extra queries. Queue-full events remain in the writer loss counters.
-*   **Host ingest.** `POST /api/hosts/spans` validates and attributes the batch before inserting it with its deduplication token. If ClickHouse cannot take the batch, the coordinator counts the valid spans as dropped and acknowledges the batch using the normal reply. `accepted` counts valid spans settled by the request, including counted drops. `skipped` counts invalid or unauthorized spans. ClickHouse failures do not return 503 to the host. The existing `problem:telemetry:clickhouse` opens after three consecutive failed inserts across coordinator and host batches and clears on successful insertion. An outage that qualifies before the Problem writer catches up still opens and closes the Problem.
+*   **Table** `span`: plain `MergeTree`, `PARTITION BY toYYYYMM(start)`, `ORDER BY (service, name, start)`, bloom-filter skip indexes on `trace_id`, `execution_id`, `project_id`. Plain `MergeTree` because `ReplacingMergeTree` dedups by sort key, and `span_id` is not in it. Table setting `non_replicated_deduplication_window = 1000` (a plain `MergeTree` ignores insert tokens without it). A repeated group is idempotent through `insert_deduplication_token` set to its saved id, within the last 1,000 inserted blocks. Only the store's sender inserts, and it repeats an unconfirmed group before any other, so the window does not move in between. The rollup `coordinator_request_minute` has no such window: a repeat after an insert that failed between the table and its view can count a group twice there. That small error is accepted; the `span` table is exact.
+*   **Coordinator writes.** A finished span goes into a memory channel; the request goroutine never waits. When the channel is full, the span is dropped and counted. The [store on the coordinator's disk](#store-on-the-coordinators-disk) takes the spans from there.
+*   **Waiting and lost.** For callers with full system access, `telemetry_summary.waiting` reports the rows and bytes on the coordinator's disk and when the oldest reached it. It is absent while the process does not hold the store. `telemetry_summary.writerLoss` counts lost spans by cause: `queueDropped` (full memory channel), `boundDropped` (removed at a bound) and `setAside` (a row ClickHouse refuses). The store keeps these counts, so they survive a restart. `droppedSpans` is their sum, plus discards while telemetry is off. The latest failed insert reports its time, row count and a fixed error category: `timeout`, `cancelled`, `network`, `http_4xx`, `http_5xx`, `http_other`, or `internal`. It is process-local and is not a loss: its rows wait. The snapshot can be read when ClickHouse queries fail and contains no error text, request data or credentials.
+*   **Payload-storage visibility diagnostics.** Full-access callers can opt in with `telemetry_summary {payloadStorageDiagnostics: true}`. The coordinator keeps observations for up to 64 `pass.payload-storage` roots that an insert has carried, with completion, enqueue attempt, dequeue, and the dispatch and return times of the latest INSERT, joined by trace ID. An insert failure includes only its error class. The latest absence SELECT records its dispatch and return, success, and, when it selected a payload-storage root, that trace ID and the ClickHouse clock used for the age calculation. The SELECT establishes that the selected root was visible during the read. Its clock is sampled during query analysis, so the precise snapshot and first visibility remain unknown. `telemetry_trace` can independently bracket visibility of the same root. Times use Unix microseconds. These process-local diagnostics emit no spans or extra queries. Queue-full events remain in the writer loss counters.
+*   **Host ingest.** `POST /api/hosts/spans` validates and attributes the batch and writes it to the store before it answers. The host deletes its copy on the 200. ClickHouse is not involved, so its outage does not reach the hosts. A batch is known by host and batch id: a repeat gets 200 and is not stored again, also after the batch was sent. The reply is 503 only when the write to the store fails or this process does not hold the store; the host then keeps the batch. `accepted` counts the valid spans of the batch, `skipped` the invalid or unauthorized ones.
 *   **Executor outbox.** The existing minute pass moves staged JSONL spans into the journal under stable batch IDs. `FLEET_SPAN_OUTBOX_MAX_BATCHES` is a positive integer with a default of 32. Unset or invalid values use the default. Batches have at most 1,000 spans and 960 KiB of serialized payload, so the default bounds queued span payload to 30 MiB. Enqueue and eviction commit together. Eviction removes the oldest waiting batches by journal insertion order, including batches already present when the cap changes. The single in-flight batch occupies a slot until delivery settles. Oversized rows already present are dropped. The shared staged file uses the default outbox payload budget of 30 MiB across the executor and its sidecars. When the file is full, a shared counter in the spool lock file records dropped spans. Busy staging drops input without waiting. The minute pass consumes one rotation at a time and removes the source before enqueue so a restart or unlink failure cannot replay it. A crash between unlink and journal commit can lose that file’s spans. The executor logs loss counts and reports the process-lifetime total on its heartbeat as `fleet.span_outbox_dropped`. Span batch retries, including unreachable, timeout, 429 and 503, stay in the span lane. A permanently rejected span batch is dropped and counted. After repeated delivery timeouts, the failed journal retains only span failure metadata within the existing diagnosis row limit and counts the dropped spans. Other delivery lanes retain their existing behavior.
 *   **Retention:** spans expire 90 days after their start time. A self-growth line in `telemetry_summary` shows bytes per day.
 *   **ClickHouse's own service logs:** the `system` log tables that grow without a limit and have no reader are switched off in [fleet-clickhouse-logs.xml](../../deploy/infrastructure/fleet-clickhouse-logs.xml) (owner decision 2026-12-23). For a slow query or merge, read the server's rotated log file in the container; it is lost when the container is recreated.
 *   **Request latency rollup:** the `coordinator_request_minute` materialized view keeps counts and p95 merge states by UTC minute and coordinator request name. It starts collecting on installation. The latency baseline reads this rollup. Raw spans supply exemplars from the latest hour. Other baseline rules still require the general `span_minute` rollup.
 *   **Off switch:** setting `telemetry.enabled` (default on). Off stops writes and the rules pass; the drop counter keeps counting.
+
+#### Store on the coordinator's disk
+
+Owner decision 2026-12-23. All spans, the coordinator's own and those of the hosts, are on the coordinator's disk before they go to ClickHouse (`go/obs/spool.go`, `Writer` in `go/obs/clickhouse.go`).
+
+*   **File.** SQLite at `/home/fleet/data/telemetry/spans.sqlite`, in WAL mode with `synchronous=FULL` and `auto_vacuum=INCREMENTAL`; one row per batch. The process holds it with SQLite's exclusive lock. A process without the lock serves requests, sends nothing, answers host batches with 503 and tries the lock again each second. A build without a release version uses a temporary file, so a trial coordinator never takes the released one's.
+*   **Two goroutines.** One moves the channel into the store each second or at 1,000 rows. The other sends. A hanging insert therefore does not hold up the channel, and no store transaction is open during an insert.
+*   **Sending** starts after the schema is applied and goes oldest first. Waiting batches form a group of up to 10,000 rows. The group and its random id are saved before its first insert. When the outcome is unknown, the same group goes again under the same id before any other. A pause after a failure starts at 1 s, doubles up to 30 s, and half of it is random. `async_insert` is set to 0 for these inserts, because the server's default is 1 since version 26.2.
+*   **Errors** are read from ClickHouse's exception code, never from the HTTP status alone. The codes for the content of a row (`rowErrorCodes`) split the group in two saved halves, down to the one bad row. That row is set aside, counted, and the rest goes on; the store keeps the last 100 such rows. After every other error the group waits and goes again: network, timeout, memory, too many parts, login, missing table, and any code not in the list.
+*   **Bounds.** The store holds at most 10 GB. While sending fails, it also gives way when the disk is below the free-space floor of its host. At a bound the oldest rows go in steps of 100 batches and their space returns to the disk. Hosts still get 200. The removed interval becomes one `telemetry.gap` span with the next stored group. While sending works, a low disk removes nothing: the rows leave within a second or two anyway.
+*   **Stop and start.** At a stop the channel goes into the store and a running insert is cut off; its group goes again after the start. A crash loses what was in memory, about a second of the coordinator's own spans, and does not count it.
+*   **Purge.** The rows of purged executions first leave the store, then the insert under way settles, then the delete runs in ClickHouse. While an earlier group is unconfirmed, nothing is deleted in ClickHouse, because the group may still bring rows back. The purge task stays, `system_purge` reports it in `retryLater`, and the next purge takes it up.
+*   **Host batch keys** are kept for 90 days, the retention of the `span` table. A repeat later than that brings rows that expire at once.
+*   **Rollback.** An older release does not know the file. It sends its own spans directly to ClickHouse, and the file stays as it is. The next release with the store sends the rows and forgets nothing: keys and counts are in the file. Without such a release the waiting rows are lost, normally about one second of them. Two duplicates are possible. A group unconfirmed at the rollback can be stored twice when the older release has made more than 1,000 inserts since. A host batch whose answer was lost exactly at the change between the releases can be stored by both, because the older release does not read the keys.
 
 ### 5. Query surface
 
@@ -357,7 +371,7 @@ On the ordinary work-stall card's read-only projection, `generic_stall_observe_u
   "TelemetrySummaryRequest": {"type": "object", "properties": {"window": {"$ref": "#/$defs/TelemetryWindow"}, "projectId": {"type": "string"}, "service": {"type": "string"}}},
   "TelemetrySummaryReply": {"type": "object", "required": ["window", "operations", "droppedSpans", "rulesLastRun"], "properties": {
     "window": {"$ref": "#/$defs/TelemetryWindow"}, "operations": {"type": "array", "items": {"$ref": "#/$defs/OperationStats"}},
-    "droppedSpans": {"type": "integer"}, "rulesLastRun": {"type": "string", "format": "date-time"}, "bytesPerDay": {"type": "integer"}}},
+    "droppedSpans": {"type": "integer"}, "waiting": {"type": "object"}, "rulesLastRun": {"type": "string", "format": "date-time"}, "bytesPerDay": {"type": "integer"}}},
   "Span": {"type": "object", "required": ["traceId", "spanId", "service", "name", "kind", "start", "durationMs", "outcome"], "properties": {
     "traceId": {"type": "string"}, "spanId": {"type": "string"}, "parentSpanId": {"type": "string"}, "service": {"type": "string"},
     "hostId": {"type": "string"}, "name": {"type": "string"}, "kind": {"$ref": "#/$defs/SpanKind"}, "start": {"type": "string", "format": "date-time"},
@@ -412,7 +426,7 @@ Existing telemetry access, trace linkage and Bugsink alert fields apply.
 | `stuck` | 1 | a running execution its host still confirms, with no stop requested and no activity for 30 minutes (`fleet_run_activity` for `agent_run`, non-delta events other than `resource.observation` for other kinds, or fresh pipeline handoff). A pipeline run or step with a reserved child already reporting a placement wait is excluded. Span activity and CPU progress from `execution.alive` are target inputs. | execution | `problem:execution:<id>:stuck` |
 | `error-spike` | 1 | an operation's error ratio over 5 minutes above 50% with at least 10 calls | operation (client spans: `server.address`) | `problem:error-spike:<service>:<name>` |
 | `error-spike` (coordinator HTTP) | 1 | the same five-minute error-spike condition over coordinator server spans | coordinator HTTP operation or route | `problem:error-spike:coordinator:http:<name>` |
-| `unknown` | 1 | executions ended with no terminal span; `outbox_failed` rows; dropped spans above 0 | kind | `problem:unknown:<kind>` |
+| `unknown` | 1 | executions ended with no terminal span; `outbox_failed` rows; spans lost in the last 10 minutes, by any cause; waiting spans are not lost | kind | `problem:unknown:<kind>` |
 | `orphan` | 1 | an execution end span with `fleet.orphans` above 0, or a `fleet-launch@…:<execution>` unit still running for an ended execution | execution | `problem:execution:<id>:orphans` |
 | `host-saturation` | 1 | each of 5 beats has load above core count, free memory below 5%, or swap occupancy above 80% | host | `problem:host:<id>:saturated` |
 | `host-cpu-hog` | 1 | same non-worker process sustains at least 80% of a logical CPU across 5 beats | host | `problem:host:<id>:cpu-hog` |
@@ -465,7 +479,9 @@ Coordinator HTTP findings use server spans named for the known operation or the 
 
 Every rules pass checks the last 24 hours of completed coordinator server calls for the five [inbox budgets](fleet-data-layer.md#what-keeps-it-from-drifting). The query includes successful and failed calls. For `questions_list`, it counts only spans marked as list reads. A rule opens one Problem per operation when p95 exceeds its budget and reports the sample count and slow trace examples. Fewer than 200 calls or an unavailable telemetry read leaves the operation unknown and preserves any open budget Problem. An observed p95 within budget advances the normal clean-pass count.
 
-**When the watcher is down.** The coordinator counts failed inserts in memory. After 3 failed flushes in a row it opens `problem:telemetry:clickhouse` in Postgres directly. Telemetry reads report the last successful rules evaluation. The findings reply marks its snapshot stale when the span store is unconfigured, after a failed evaluation, before the first successful pass, or when the last successful pass is older than 3 minutes. If the coordinator itself is down, nothing fires; `/api/health` and the existing provider checks remain the outside view.
+**When the span table is behind.** Rows wait on the coordinator's disk during and after an outage, so a missing row need not mean silence. The rules know the age of the oldest waiting row. `absence-host` and `absence-pass` measure silence up to that moment, so a pause of a few seconds changes nothing. From the silence limit of a host (3 minutes) on, the span rules, the latency rule and the inbox budgets do not evaluate and keep their previous findings, as they do when the span store does not answer. Host health and disk capacity need no such check: they already treat a host without a fresh heartbeat as unknown and keep its open Problems.
+
+**When the watcher is down.** After 3 failed insert attempts in a row the coordinator opens `problem:telemetry:clickhouse` in Postgres directly. The first stored group closes it, also when the coordinator restarted during the outage. Telemetry reads report the last successful rules evaluation. The findings reply marks its snapshot stale when the span store is unconfigured, after a failed evaluation, before the first successful pass, or when the last successful pass is older than 3 minutes. If the coordinator itself is down, nothing fires; `/api/health` and the existing provider checks remain the outside view.
 
 ### 7. Spans and the audit journal
 
@@ -475,7 +491,7 @@ These are two records with two jobs. Neither replaces the other.
 |---|---|---|
 | Question it answers | how long, did it work, where | who changed what, from what to what |
 | Store | ClickHouse | Postgres, same transaction as the change |
-| Loss | may be dropped (drop and count) | never: the change fails if the entry fails |
+| Loss | possible at a bound (counted) and in a crash (about the last second, not counted) | never: the change fails if the entry fails |
 | Volume | every unit of work | only state changes by people, agents or Fleet |
 | Content | metadata | previous and new value of the changed field |
 
@@ -523,7 +539,6 @@ All numbers in this design are settings; these are their defaults, tuned from th
 |---|---|
 | `telemetry.enabled` | true |
 | `telemetry.flushSeconds`, `telemetry.flushRows` | 1, 1000 |
-| `telemetry.failedFlushes` | 3 |
 | `telemetry.staleMinutes` | 3 |
 | `telemetry.attrMaxBytes` | 256 |
 | `telemetry.lsofEvery` | 10 beats |
@@ -589,7 +604,7 @@ All numbers in this design are settings; these are their defaults, tuned from th
 
 ## Non-Functional Requirements
 
-*   **Never blocks.** The writer channel is non-blocking; a full channel drops. Insert and shipping run off request goroutines. Measured by the stage 1 test "ClickHouse stopped".
+*   **Never blocks.** The writer channel is non-blocking; a full channel drops. The writes to the store and the inserts run off request goroutines. Measured by the stage 1 test "ClickHouse stopped".
 *   **Overhead.** One span is about 300 bytes in memory and one map; the target is under 1% CPU on the coordinator at current load, checked with `go test -bench` on the handler wrapper.
 *   **Privacy.** Attributes are set only through `Span.Set`, which refuses keys outside an allow list per kind (counted in `attrs['missing.attrs']`, not silently lost) (`http.*`, `server.*`, `db.*`, `gen_ai.request.model`, `fleet.*`) and values longer than 256 bytes. Error messages never go into spans; `error_class` does.
 *   **Cardinality.** `name` comes from route patterns and fixed pass and call names. A test fails when a span name contains a digit run longer than 6 or a UUID.
@@ -597,7 +612,7 @@ All numbers in this design are settings; these are their defaults, tuned from th
 
 ## Risks & Mitigations
 
-*   **Span loss during an outage.** A ClickHouse failure drops and counts coordinator and host spans without changing a work outcome. If an executor cannot reach Fleet, its bounded span outbox keeps the newest batches. Host-side evictions and coordinator-side drops are observed separately. SQLite reuses freed journal pages and checkpoints the WAL automatically. The span payload bound does not compact the journal or cap the space used by other tables.
+*   **Span loss during an outage.** A ClickHouse failure loses nothing until the [store on the coordinator's disk](#store-on-the-coordinators-disk) reaches a bound, and changes no work outcome. If an executor cannot reach Fleet, its bounded span outbox keeps the newest batches. Host-side evictions and coordinator-side drops are observed separately. SQLite reuses freed journal pages and checkpoints the WAL automatically. The span payload bound does not compact the journal or cap the space used by other tables.
 *   **A rule that fires on noise.** Every factor is a setting; the owner bot changes it through a pull request, and a noisy problem never reaches Needs you.
 *   **Attrs growing without bound.** The allow list and value cap in `Span.Set`.
 
@@ -611,12 +626,12 @@ Wave 1 renames Go files, so this list names packages and areas, not file paths.
 
 ### Stage 1
 
-1.  **Package `obs`** (create): span type, context keys, `Start`, `End`, `Set` with the allow list, `Handler`, `Transport`, `Pass`, the writer (channel, flush, drop counter), W3C `traceparent` parse and format, `error_class` list, HTTP outcome mapping. Tests: parse and format round trip; outcome mapping table; full channel drops and counts; `Set` refuses keys outside the allow list.
+1.  **Package `obs`** (create): span type, context keys, `Start`, `End`, `Set` with the allow list, `Handler`, `Transport`, `Pass`, the writer (channel, store, sender, loss counters), W3C `traceparent` parse and format, `error_class` list, HTTP outcome mapping. Tests: parse and format round trip; outcome mapping table; full channel drops and counts; `Set` refuses keys outside the allow list.
 2.  **Coordinator main and router:** wrap the whole mux with `obs.Handler` outside both route tables; set span `name` from the matched route pattern or operation name; map the status and the new `HTTPError.reason` to outcomes. Wrap the HTTP clients for ClickHouse, Garage, GitHub and providers with `obs.Transport`.
 3.  **Coordinator passes:** wrap each pass call site with `obs.Pass`: dispatch, reconcile, totals, placement, update check, connections refresh, Lab scheduler loops, rules, backup. Stage 1 starts by listing every `go`-started loop in the coordinator package with a grep for `time.NewTicker` and `time.Tick`; each found loop is wrapped or recorded as not a pass in the PR description.
 4.  **Coordinator dispatch:** `dispatch.route` span per placed execution.
-5.  **Coordinator ClickHouse writer:** synchronous HTTP insert, settings `clickhouse.url` and `telemetry.enabled`; on 3 failed flushes open `problem:telemetry:clickhouse` with `problems.open`, close it with `problems.close` on the next good flush.
-6.  **Coordinator route `POST /api/hosts/spans`:** host-secret auth as other host routes; decode `SpanBatchRequest`, refuse rows with another `host_id`, forward to ClickHouse with `insert_deduplication_token = batchId`.
+5.  **Coordinator ClickHouse writer:** synchronous HTTP insert from the store, settings `clickhouse.url` and `telemetry.enabled`; on 3 failed attempts open `problem:telemetry:clickhouse` with `problems.open`, close it with `problems.close` on the next stored group.
+6.  **Coordinator route `POST /api/hosts/spans`:** host-secret auth as other host routes; decode `SpanBatchRequest`, refuse rows with another `host_id`, write the rest to the store under host and batch id.
 7.  **Coordinator rules pass:** embedded SQL per stage 1 rule; each returns `(subject, value, baseline, exemplars)`; results go to `problems.sync` of system management with source `rules`.
 8.  **Coordinator operations:** `telemetry_summary`, `telemetry_trace`, `telemetry_findings`, with the project filter for non-owners; `executions_get` gains `traceId`.
 9.  **ClickHouse schema** (the coordinator's ClickHouse migration area): create `span` with the indexes of §4.
@@ -639,7 +654,7 @@ Wave 1 renames Go files, so this list names packages and areas, not file paths.
 
 ### Tests (Go, `tests/go` and package tests)
 
-1.  ClickHouse stopped: 100 requests succeed; drop counter is 100+; `problem:telemetry:clickhouse` opens; after restart one `telemetry.recovered` span and the question closes.
+1.  ClickHouse stopped: 100 requests succeed and their spans wait on disk; `problem:telemetry:clickhouse` opens; after restart every span is stored once, one `telemetry.recovered` span follows and the Problem closes.
 2.  A span batch posted twice with the same `batchId` yields one set of rows.
 3.  One trace spans dispatch pass, executor command and a fake harness span through `TRACEPARENT`.
 4.  An injected error ratio on one operation opens one question; a clean window closes it.
