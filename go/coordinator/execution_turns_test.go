@@ -298,7 +298,12 @@ func TestSQLRules(t *testing.T) {
 			for name, lookup := range map[string]func() error{"the bot of a new run, by its starter": behalf(db.ExecutionBehalfBotParams{Starters: goesOnWith("invented", fleetToolCall)}),
 				"the bot of a new run, by its conversation": behalf(db.ExecutionBehalfBotParams{SessionID: &forked, Starters: starter{"fleet:wake"}}),
 				// The audit asks this of every open task.
-				"the runs of a task": func() error { _, err := q.db().TaskAgentRuns(q.ctx(), "invented"); return err }} {
+				"the runs of a task": func() error { _, err := q.db().TaskAgentRuns(q.ctx(), "invented"); return err },
+				// Dispatch asks this under the lock that receipts wait for.
+				"the earlier writers of a task": func() error {
+					_, err := q.db().TaskPriorDesignWriterSessions(q.ctx(), ptr("invented"))
+					return err
+				}} {
 				err := q.tx.QueryRow(q.ctx(), read).Scan(&before)
 				if err == nil {
 					err = lookup()

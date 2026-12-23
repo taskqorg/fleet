@@ -96,6 +96,11 @@ LEFT JOIN LATERAL jsonb_to_record(e.data) AS x(dispatch jsonb, "agentConfig" jso
 WHERE e.kind IN ('agent_run','host_job') AND e.session_id = @session_id::text
 ORDER BY e.seq;
 
+-- name: ExecutionTurnNumber :one
+-- The place of a run among its session's runs and host jobs, in the order of ExecutionTurnsOfSession.
+SELECT count(*) FROM execution e
+WHERE e.kind IN ('agent_run','host_job') AND e.session_id = @session_id::text AND e.seq <= (SELECT x.seq FROM execution x WHERE x.id = @id::text);
+
 -- name: ExecutionActiveOfSession :one
 -- The session's oldest open run or host job (agentActive), found by the state column: no ended run's row is read.
 -- Reading every run to find it cost 45 MB and 2.8 s per call on a bot session of 391 runs (2026-11-30).

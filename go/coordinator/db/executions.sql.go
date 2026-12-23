@@ -616,6 +616,24 @@ func (q *Queries) ExecutionTaskOf(ctx context.Context, id string) (*string, erro
 	return task_id, err
 }
 
+const executionTurnNumber = `-- name: ExecutionTurnNumber :one
+SELECT count(*) FROM execution e
+WHERE e.kind IN ('agent_run','host_job') AND e.session_id = $1::text AND e.seq <= (SELECT x.seq FROM execution x WHERE x.id = $2::text)
+`
+
+type ExecutionTurnNumberParams struct {
+	SessionID string
+	ID        string
+}
+
+// The place of a run among its session's runs and host jobs, in the order of ExecutionTurnsOfSession.
+func (q *Queries) ExecutionTurnNumber(ctx context.Context, arg ExecutionTurnNumberParams) (int64, error) {
+	row := q.db.QueryRow(ctx, executionTurnNumber, arg.SessionID, arg.ID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const executionTurnsOfSession = `-- name: ExecutionTurnsOfSession :many
 SELECT e.id, e.kind::text AS kind, e.state::text AS state, e.observation, coalesce(e.project_id, '')::text AS project_id, coalesce(e.host_id, '')::text AS host_id,
   (CASE WHEN jsonb_typeof(x.dispatch->'projectId') = 'string' THEN x.dispatch->>'projectId' ELSE '' END)::text AS dispatch_project_id,
