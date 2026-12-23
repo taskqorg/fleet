@@ -561,48 +561,18 @@ func forgeChangeState(ctx context.Context, c forgeChange, read gitLabDeliveryRea
 	return pr, nil
 }
 
-// readClosedChange returns the fresh read of a change that Fleet last saw open, when the forge shows it closed. Any other
-// answer refuses. A merge is recorded by a delivery pass only, which compares it with what the task published.
-func readClosedChange(q *Request, c forgeChange) (forgeChangeRead, error) {
-	read, ok := q.forgeReads[c]
-	if !ok {
-		return read, &forgeReadNeeded{c}
-	}
-	name := fmt.Sprintf("change %d of %s", c.number, c.ref.Slug)
-	switch {
-	case read.err != nil:
-		return read, fail(409, fmt.Sprintf("Fleet last saw %s open and could not read it on the forge now: %s. Try again before completing with a gap", name, truncateRunes(read.err.Error(), 300)))
-	case read.pr.Stage == "merged":
-		return read, fail(409, fmt.Sprintf("The forge shows %s merged. The ordinary delivery records the merge; the task is not completed with a gap", name))
-	case read.pr.Stage != "closed":
-		return read, fail(409, fmt.Sprintf("The forge shows %s open. Merge or close it before completing with a gap", name))
-	}
-	return read, nil
-}
-
-// confirmNoOpenProof: as confirmNoOpenChange, for a stored delivery proof that says open. It returns the closure for the
-// record; scopedRetainedDelivery already answers with it.
-func confirmNoOpenProof(q *Request, t db.Task) (*forgeChangeRead, error) {
-	var none *recoveryReadinessCache
-	proof, pr, found, err := none.loadProof(q, t)
-	if err != nil || !found || deref(proof.ProjectID) != deref(t.ProjectID) {
-		return nil, err
-	}
-	c := proofForgeChange(proof, pr)
-	if _, read := q.forgeReads[c]; !read && !openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) {
-		return nil, nil
-	}
+// retainClosedProof replaces a stored proof that says open by the closure that was read, for the change that t publishes now.
+func retainClosedProof(q *Request, t db.Task, read forgeChangeRead) error {
 	current, err := q.db().DeliveryReplacementPublications(q.ctx(), []string{deref(t.ProjectID)})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, p := range current {
-		if p.TaskID == t.ID && (p.Number != c.number || !strings.EqualFold(p.Repo, c.ref.Slug) || !strings.EqualFold(p.Host, c.ref.Host)) {
-			return nil, fail(409, fmt.Sprintf("The task now publishes change %d of %s, but its delivery proof is still about change %d of %s", p.Number, p.Repo, c.number, c.ref.Slug))
+		if p.TaskID == t.ID && (p.Number != read.pr.Number || !strings.EqualFold(p.Repo, read.pr.Repo) || !strings.EqualFold(p.Host, urlHost(read.pr.URL))) {
+			return fail(409, fmt.Sprintf("The task now publishes change %d of %s, but its delivery proof is still about change %d of %s", p.Number, p.Repo, read.pr.Number, read.pr.Repo))
 		}
 	}
-	read, err := readClosedChange(q, c)
-	return &read, err
+	return retainTaskDelivery(q, t, read.pr, read.at)
 }
 
 func proofForgeChange(proof db.TaskDeliveryResult, pr deliveryMergedPR) forgeChange {
@@ -618,22 +588,28 @@ func proofChange(pr deliveryMergedPR) changeSeen {
 }
 
 // confirmNoOpenChange refuses to complete t beside its open change. What Fleet last saw can be old: a person closes a
-// change on the forge and no later pass reads it. So each change it holds for open is read there first. It returns these
-// reads, for the record.
+// change on the forge and no later pass reads it. So each change it holds for open is read there first, and only a closure
+// lets the completion go on. A merge is recorded by a delivery pass only, which compares it with what the task published.
+// It returns these reads, for the record.
 func confirmNoOpenChange(q *Request, t db.Task) ([]forgeChangeRead, error) {
 	own, open, err := taskOwnChange(q, t)
-	if err != nil {
-		return nil, err
+	if err != nil || own != "open" {
+		return slices.Collect(maps.Values(q.forgeReads)), err
 	}
-	if own == "open" {
-		if open.number == 0 {
-			return nil, fail(409, fmt.Sprintf("Fleet knows a change of this task on branch %q of %s only from a review, without its number, so it cannot read on the forge whether it is still open", open.branch, open.repo))
-		}
-		if _, err := readClosedChange(q, open.forge(deref(t.ProjectID))); err != nil {
-			return nil, err
-		}
+	if open.number == 0 {
+		return nil, fail(409, fmt.Sprintf("Fleet knows a change of this task on branch %q of %s only from a review, without its number, so it cannot read on the forge whether it is still open", open.branch, open.repo))
 	}
-	return slices.Collect(maps.Values(q.forgeReads)), nil
+	c, name := open.forge(deref(t.ProjectID)), fmt.Sprintf("change %d of %s", open.number, open.repo)
+	read, ok := q.forgeReads[c]
+	switch {
+	case !ok:
+		return nil, &forgeReadNeeded{c}
+	case read.err != nil:
+		return nil, fail(409, fmt.Sprintf("Fleet last saw %s open and could not read it on the forge now: %s. Try again before completing with a gap", name, truncateRunes(read.err.Error(), 300)))
+	case read.pr.Stage == "merged":
+		return nil, fail(409, fmt.Sprintf("The forge shows %s merged. The ordinary delivery records the merge; the task is not completed with a gap", name))
+	}
+	return nil, fail(409, fmt.Sprintf("The forge shows %s open. Merge or close it before completing with a gap", name))
 }
 
 // changeSeen: what one source saw of a change, and when. state is open, closed (without a merge) or merged.

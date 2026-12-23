@@ -2634,7 +2634,7 @@ func TestSQLRules(t *testing.T) {
 							if _, err = problemRecoverOp(q, &contract.ProblemRecoverRequest{Id: problem, Action: "complete_with_gap", Reason: "Invented"}); !errors.As(err, &asks) {
 								break
 							}
-							answer := doc{"iid": 9, "state": step.state, "web_url": link, "source_branch": "fleet/" + sid, "sha": hash}
+							answer := doc{"iid": 9, "state": step.state, "web_url": fmt.Sprint(strings.TrimSuffix(link, "9"), asks.change.number), "source_branch": "fleet/" + sid, "sha": hash}
 							if asks.change.ref.Provider == "github" {
 								answer = doc{"number": 9, "state": "closed", "html_url": hub, "head": doc{"ref": "fleet/" + sid, "sha": hash}}
 							}

@@ -269,8 +269,8 @@ func scopedRetainedDelivery(q *Request, row db.TaskDeliveryResult) (deliveryMerg
 	if err != nil {
 		return pr, err
 	}
-	if read, ok := q.forgeReads[proofForgeChange(row, pr)]; ok && read.err == nil && read.pr.Stage == "closed" && pr.MergedAt == "" {
-		return read.pr, nil // read just now for this write, which stores it (confirmNoOpenProof)
+	if read, ok := q.forgeReads[proofForgeChange(row, pr)]; ok && read.err == nil && read.pr.Stage == "closed" && openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) {
+		return read.pr, nil // read just now for this write, which stores it (retainClosedProof)
 	}
 	if !gitLabMerge(pr) {
 		return pr, nil

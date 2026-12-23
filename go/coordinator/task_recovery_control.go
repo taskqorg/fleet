@@ -146,9 +146,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		}
 		return err
 	}
-	var closed *forgeChangeRead
+	var reads []forgeChangeRead
 	if action == "complete_with_gap" { // before the control below, which refuses a pending delivery
-		if closed, err = confirmNoOpenProof(q, t); err != nil {
+		if reads, err = confirmNoOpenChange(q, t); err != nil {
 			return out, recordRefusal(err)
 		}
 	}
@@ -198,13 +198,11 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest, humanOperator)
 	case "complete_with_gap":
 		var plan deliveredGap
-		var reads []forgeChangeRead
 		plan, err = planRecoveryDeliveredGapFor(q, t, nil)
-		if err == nil && (plan.kind == gapStoredOriginal || plan.kind == gapChangeClosed) {
-			reads, err = confirmNoOpenChange(q, t)
-		}
-		if err == nil && closed != nil {
-			err = retainTaskDelivery(q, t, closed.pr, closed.at) // not earlier: its wake would refuse the control above
+		for _, read := range reads {
+			if err == nil && read.pr.URL == plan.delivery.URL {
+				err = retainClosedProof(q, t, read) // not earlier: its wake would refuse the control above
+			}
 		}
 		if err == nil {
 			if plan.detail == "" {
