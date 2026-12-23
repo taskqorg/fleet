@@ -1548,8 +1548,11 @@ const wakeResultOpen, wakeResultClose = " finished execution ", " Read it with e
 // opening words cannot move it.
 func wakeResult(text, executionID string) string {
 	i, j := strings.Index(text, wakeResultOpen+executionID+": "), strings.LastIndex(text, wakeResultClose)
-	if i < 0 || j < i+len(wakeResultOpen) {
+	if i < 0 {
 		return text
+	}
+	if j < i+len(wakeResultOpen) { // a stored review result ends the text
+		j = len(text)
 	}
 	return text[i+len(wakeResultOpen) : j]
 }
@@ -1637,10 +1640,19 @@ func wake(q *Request, e *agentExecution, status string) error {
 		// Keep this path for terminal receipts that settle an already-ended execution.
 		return queueReviewResult(q, e.ID, status)
 	}
-	return wakeRequester(q, &s, e, status, "")
+	return wakeRequester(q, &s, e, status, "", false)
 }
 
-func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, result string) error {
+// wakeText: the wake's one place to read is the stored review result, which its result part names, else execution_status.
+func wakeText(prefix, sessionID, role, executionID, status, report, result string, resultStored bool) string {
+	text := fmt.Sprintf(`%s %s%s`+wakeResultOpen+`%s: %s.%s%s`, prefix, sessionID, role, executionID, status, report, result)
+	if resultStored {
+		return text
+	}
+	return text + fmt.Sprintf(wakeResultClose+`{sessionId:"%s"}.`, sessionID)
+}
+
+func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, result string, resultStored bool) error {
 	parentSid := s.CreatedBySessionID
 	if canAcquireTxLock(q.tx, "session:"+parentSid) {
 		if err := acquireTxLock(q, "session:"+parentSid); err != nil {
@@ -1671,7 +1683,7 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 		prefix = "Fleet: a late terminal receipt corrected the outcome of your session"
 		result += " Use the retained result and check current task state before acting."
 	}
-	text := fmt.Sprintf(`%s %s%s`+wakeResultOpen+`%s: %s.%s%s`+wakeResultClose+`{sessionId:"%s"}.`, prefix, s.ID, role, e.ID, status, report, result, s.ID)
+	text := wakeText(prefix, s.ID, role, e.ID, status, report, result, resultStored)
 	if reviewDelivery {
 		// An earlier wake for this execution kept the id with other text (for example before its result
 		// was stored). Retrying that id would conflict forever; the stored result gets its own stable id.

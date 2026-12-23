@@ -193,7 +193,7 @@ SELECT (
   OR EXISTS (SELECT 1 FROM audit_log al WHERE al.actor = 'execution:' || @execution_id::text
       AND (al.target IS DISTINCT FROM 'trigger:' || (SELECT data->>'launchTriggerId' FROM execution WHERE id = @execution_id::text)
            OR al.field <> 'revision' OR al.previous IS NOT DISTINCT FROM '0'::jsonb))
-  OR EXISTS (SELECT 1 FROM change ch WHERE ch.actor = 'execution:' || @execution_id::text AND ch.kind IN ('task', 'question', 'session', 'bot', 'board', 'delivery'))
+  OR EXISTS (SELECT 1 FROM change ch WHERE ch.actor = 'execution:' || @execution_id::text AND ch.kind IN ('task', 'question', 'session', 'bot', 'board', 'delivery', 'problem'))
 )::boolean AS mutated;
 
 -- name: BotLastSessionDispatch :one
