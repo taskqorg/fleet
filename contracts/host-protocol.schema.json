@@ -966,7 +966,8 @@
         "project": {"type": "string"},
         "checkoutPath": {"type": "string"},
         "forge": {"type": "string"},
-        "forgeHost": {"type": "string"}
+        "forgeHost": {"type": "string"},
+        "browser": {"type": "boolean", "description": "the project's runs need a browser grant from this host: it reports the check browser-grant"}
       }
     },
     "EdgeProblem": {

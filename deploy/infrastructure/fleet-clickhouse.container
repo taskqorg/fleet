@@ -17,6 +17,7 @@ PublishPort=127.0.0.1:9480:8123
 UserNS=keep-id:uid=101,gid=101
 Volume=/home/fleet/data/clickhouse:/var/lib/clickhouse:Z
 Volume=/home/fleet/.config/fleet/clickhouse-backup.xml:/etc/clickhouse-server/config.d/fleet-backup.xml:ro,Z
+Volume=/home/fleet/.config/fleet/clickhouse-logs.xml:/etc/clickhouse-server/config.d/fleet-logs.xml:ro,Z
 Volume=/backup/fleet:/backups:z
 Ulimit=nofile=262144:262144
 

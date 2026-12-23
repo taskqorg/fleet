@@ -7,7 +7,48 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const browserGrantRefusals = `-- name: BrowserGrantRefusals :many
+SELECT host_id::text AS host, max(ended_at)::timestamptz AS refused_at FROM execution
+WHERE project_id = $1::text AND kind = 'agent_run' AND state = 'failed' AND started_at IS NULL
+ AND host_id IS NOT NULL AND ended_at > $2::timestamptz AND problem = $3::text
+GROUP BY host_id
+`
+
+type BrowserGrantRefusalsParams struct {
+	ProjectID string
+	Since     pgtype.Timestamptz
+	Problem   string
+}
+
+type BrowserGrantRefusalsRow struct {
+	Host      string
+	RefusedAt pgtype.Timestamptz
+}
+
+// The hosts that lately refused a start of the project because no grant names it for the browser, with the last time.
+func (q *Queries) BrowserGrantRefusals(ctx context.Context, arg BrowserGrantRefusalsParams) ([]BrowserGrantRefusalsRow, error) {
+	rows, err := q.db.Query(ctx, browserGrantRefusals, arg.ProjectID, arg.Since, arg.Problem)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BrowserGrantRefusalsRow
+	for rows.Next() {
+		var i BrowserGrantRefusalsRow
+		if err := rows.Scan(&i.Host, &i.RefusedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const executionHostFaultAttempt = `-- name: ExecutionHostFaultAttempt :exec
 

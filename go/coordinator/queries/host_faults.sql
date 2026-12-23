@@ -54,3 +54,10 @@ WHERE id = @attempt_id::text;
 -- The loss's place in the sequence (hostfault.go): a start counts as later than the loss only when its command was
 -- created after it.
 SELECT nextval('fleet_seq')::bigint;
+
+-- name: BrowserGrantRefusals :many
+-- The hosts that lately refused a start of the project because no grant names it for the browser, with the last time.
+SELECT host_id::text AS host, max(ended_at)::timestamptz AS refused_at FROM execution
+WHERE project_id = @project_id::text AND kind = 'agent_run' AND state = 'failed' AND started_at IS NULL
+ AND host_id IS NOT NULL AND ended_at > @since::timestamptz AND problem = @problem::text
+GROUP BY host_id;

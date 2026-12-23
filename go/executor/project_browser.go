@@ -115,7 +115,7 @@ func browserRuntime() bool {
 func browserConfig(payload any, origin, targetID string) (M, error) {
 	projectID := browserProject(payload)
 	if projectID == "" || (origin == contract.ProductionBrowserOrigin && projectID != contract.ProductionBrowserProject) {
-		return nil, errors.New("browser-project-not-granted")
+		return nil, errors.New(contract.BrowserNotGranted)
 	}
 	var binding browserBinding
 	path := os.Getenv("FLEET_BROWSER_BINDINGS")
@@ -127,7 +127,7 @@ func browserConfig(payload any, origin, targetID string) (M, error) {
 		return nil, err
 	}
 	if len(previews) == 0 && origin == "" {
-		return nil, errors.New("browser-project-not-granted")
+		return nil, errors.New(contract.BrowserNotGranted)
 	}
 	if !browserRuntime() {
 		return nil, errors.New("browser-runtime-unready")
@@ -158,6 +158,16 @@ func browserConfig(payload any, origin, targetID string) (M, error) {
 		}
 	}
 	return config, nil
+}
+
+// hostGrantsBrowser: this host's bindings name the project. A start without that, and without a grant from the
+// coordinator, ends as browser-project-not-granted; a named but broken grant keeps its own start failure.
+func hostGrantsBrowser(projectID string) bool {
+	if _, local, _ := localBrowserAccess(projectID); local {
+		return true
+	}
+	previews, err := previewOrigins(readBrowserBinding(os.Getenv("FLEET_BROWSER_BINDINGS"), projectID))
+	return err != nil || len(previews) != 0
 }
 
 func previewOrigins(binding browserBinding) ([]any, error) {
@@ -476,7 +486,7 @@ func managedBrowserRuntime(config M) (string, error) {
 func (e *executor) prepareBrowser(payload any, home string) (M, *browserAuthority, error) {
 	projectID := browserProject(payload)
 	if projectID == "" {
-		return nil, nil, errors.New("browser-project-not-granted")
+		return nil, nil, errors.New(contract.BrowserNotGranted)
 	}
 	access, local, productionErr := localBrowserAccess(projectID)
 	if !local {

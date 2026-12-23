@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 func init() {
@@ -55,14 +57,81 @@ func productionBrowserGranted(q *Request, projectID string) (bool, error) {
 		}
 		return false, err
 	}
-	project := agentView[contract.ProjectContext](settings)
+	project := agentView[runSettings](settings)
 	if project.AgentSiteAccess != nil || legacySiteRetired(secretDir(), projectID) {
 		return false, nil
 	}
-	return project.Execution != nil && slices.Contains(project.Execution.Tools, "browser") &&
-		slices.ContainsFunc(project.Environments, func(env contract.ProjectEnvironment) bool {
-			return deref(env.HostId) == q.hostID()
-		}), nil
+	return coordinatorServesBrowser(q, project, q.hostID(), q.host.Holder), nil
+}
+
+// coordinatorServesBrowser: the one rule for which hosts get a project's browser binding from the coordinator: those in
+// the project's environments that an owner holds. The browser access route and placement both ask it.
+func coordinatorServesBrowser(q *Request, project runSettings, hostID, holder string) bool {
+	person := q.peopleSnapshot().person(holder)
+	return person != nil && person.Owner && project.Execution != nil && slices.Contains(project.Execution.Tools, "browser") &&
+		slices.ContainsFunc(project.Environments, func(env projectEnvironment) bool { return env.HostID == hostID })
+}
+
+// projectNeedsBrowserGrant: a start of the project's runs is refused where no grant gives it the browser. Declared site
+// access (its findings are advisory) and Fleet itself never end a start that way.
+func projectNeedsBrowserGrant(projectID string, settings runSettings) bool {
+	return projectID != "" && projectID != contract.ProductionBrowserProject && settings.AgentSiteAccess == nil &&
+		settings.Execution != nil && slices.Contains(settings.Execution.Tools, "browser") && !legacySiteRetired(secretDir(), projectID)
+}
+
+// hostNeedsBrowserGrant: the host gets no binding of the project from the coordinator, so it needs a grant of its own.
+func hostNeedsBrowserGrant(q *Request, projectID string, settings runSettings, hostID, holder string) bool {
+	if !filepath.IsAbs(secretDir()) || !filepath.IsLocal(projectID) || !coordinatorServesBrowser(q, settings, hostID, holder) {
+		return true
+	}
+	_, err := os.Lstat(filepath.Join(secretDir(), "project-browser", projectID+".binding.json"))
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// browserGrantRefusal: the recorded problem of a start the executor refused for the missing browser grant.
+const browserGrantRefusal = "preparation failed: coding-tool-unready: browser (" + contract.BrowserNotGranted + ")"
+
+// browserGrantRefusals: when each host last refused a start of the project for the missing browser grant.
+func browserGrantRefusals(q *Request, projectID string) (map[string]time.Time, error) {
+	since := time.Now().Add(-routeProbeEvery)
+	rows, err := q.db().BrowserGrantRefusals(q.ctx(), db.BrowserGrantRefusalsParams{
+		ProjectID: projectID, Since: tsOf(&since), Problem: browserGrantRefusal})
+	out := make(map[string]time.Time, len(rows))
+	for _, r := range rows {
+		out[r.Host] = r.RefusedAt.Time
+	}
+	return out, err
+}
+
+// hostLacksBrowserGrant: the latest word on the host is that no grant gives it the project's browser. The refusal cannot
+// change by trying again, so placement skips the host. needed: the host depends on a grant of its own, so its report
+// counts. A refused start counts on every host, whatever withheld the grant, until the host reports a grant that began
+// after it; without such a report the host is asked again after ten minutes.
+func hostLacksBrowserGrant(entries []contract.HostReadinessEntry, projectID string, needed bool, refused, now time.Time) bool {
+	for _, e := range entries {
+		if !needed || e.Check != contract.ReadinessCheckBrowserGrant || deref(e.Project) != projectID {
+			continue
+		}
+		if e.State == contract.ReadinessProbeStateFailed {
+			return true
+		}
+		if e.State == contract.ReadinessProbeStatePassed && valueOr(e.Since) > refused.UnixMilli() {
+			return false
+		}
+	}
+	return !refused.IsZero() && now.Sub(refused) < routeProbeEvery
+}
+
+// browserGrantCause ends the wait cause host:<host>:<project>:browser-grant. It names the project: one project's missing
+// grant is no other project's wait.
+const (
+	browserGrantCause = ":browser-grant"
+	browserGrantFix   = "Fleet starts it by itself once the owner has added the grant."
+)
+
+// isBrowserWaitCause: a host that cannot give the run its browser: the tool is missing there, or the project's grant.
+func isBrowserWaitCause(cause string) bool {
+	return strings.HasSuffix(cause, ":tool:browser") || strings.HasSuffix(cause, browserGrantCause)
 }
 
 func readGenericBrowserAccess(root, projectID string) (contract.BrowserAccessReply, error) {

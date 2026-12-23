@@ -2238,6 +2238,7 @@ func (v *HostReadinessEntry) Validate() error {
 }
 
 type HostReadinessTarget struct {
+	Browser      *bool   `json:"browser,omitempty"`
 	CheckoutPath *string `json:"checkoutPath,omitempty"`
 	Forge        *string `json:"forge,omitempty"`
 	ForgeHost    *string `json:"forgeHost,omitempty"`
