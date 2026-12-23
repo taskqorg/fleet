@@ -1418,7 +1418,18 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		latest.Observation == db.ObservationConfirmed {
 		return true, recordTaskStallSignal(q, task.ID, time.Now(), false)
 	}
-	return true, taskRecoveryProblem(q, task, t.LatestID, deref(t.LatestSession), reason, cause)
+	var work takenOverWork
+	switch cause {
+	case "abandoned":
+		work.State = takenOverRunLost
+	case "missing_result":
+		work.State = takenOverNoResult
+	case "run_failed":
+		if deref(latest.Problem) == "" || strings.HasPrefix(*latest.Problem, "unknown:") { // another recorded cause can need the owner
+			work.State = takenOverRunFailed
+		}
+	}
+	return true, takenOverTaskProblem(q, task, t.LatestID, deref(t.LatestSession), reason, cause, work)
 }
 
 type acceptanceRefusalAudit struct {

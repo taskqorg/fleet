@@ -25,6 +25,7 @@ type recoveryHeadResult struct {
 	Binding   recoveryHeadBinding
 	Started   time.Time
 	Outcome   recoveryHeadOutcome
+	Refused   bool // the read failed for a reason that is not passing, for example access
 	UsedTools []string
 }
 
@@ -243,6 +244,8 @@ func confirmRecoveryHead(ctx context.Context, app *App, b recoveryHeadBinding) r
 		out.Outcome = recoveryHeadDeferred
 	case err == nil:
 		out.Outcome = observation.recoveryOutcome(b.Failed, out.Started)
+	default:
+		out.Refused = true
 	}
 	return out
 }

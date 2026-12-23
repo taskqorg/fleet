@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -13,7 +15,10 @@ import (
 // queries (execution_offline_reclaimable, fleet_run_activity, task_result_ready, TaskDependencyCyclePath), and so is the
 // proof that Fleet authorized a published head whose receipt was lost (AuditDraftHeadAuthorized). Risk: a run on a dead
 // host is never reclaimed or is started twice, a working run is stopped as silent, a task starts before its predecessor
-// has a result, or a rebase is refused to its owner or allowed over a head that is not the task's. The checks share one database, each with rows of its own.
+// has a result, or a rebase is refused to its owner or allowed over a head that is not the task's.
+// The 30-minute rule for a Problem with nobody able to act (ProblemsOwnerDue) asks the owner about a task that somebody
+// has taken over outside Fleet, or never asks again when the takeover ends.
+// The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
 func TestSQLRules(t *testing.T) {
@@ -160,6 +165,336 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("predecessor %s: ready %v, %v, want %v", step.name, ready, err, step.ready)
 			}
 		}
+	})
+
+	t.Run("takeover", func(t *testing.T) {
+		start := coordinatorStart
+		coordinatorStart = now.Add(-2 * time.Hour)
+		t.Cleanup(func() { coordinatorStart = start })
+		const project, repo, branch, head = "desiign", "invented/project", "fleet/taken", "3333333333333333333333333333333333333333"
+		type work struct{ task, session, run, problem string }
+		// A run that published PR 7, and a Problem about it that nobody has acted on for 40 minutes.
+		add := func(source, kind, code string) work {
+			w := work{newID(), newID(), newID(), newID()}
+			lifecycleTask(t, e, w.task, w.session, w.run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting recovery' WHERE id=$1", w.task, project)
+			lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", w.session, project)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", w.run, project)
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','publishing:' || $1::text,'publish_draft',$2,
+				jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'sourceExecutionId',$5::text))`, repo, project, branch, head, w.run)
+			state := takenOverState("")
+			if code == "missing_result" {
+				state = takenOverNoResult
+			}
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,$3,$4,'Invented',$5,'new',now()-interval '40 minutes')`,
+				w.problem, firstString(kind, taskRecoveryCause(w.task, code)), source, project,
+				jsonBytes(doc{"taskId": w.task, "executionId": w.run, "code": deliveryDecision, "takenOverState": state}))
+			return w
+		}
+		takeOver := func(w work) {
+			lifecycleSQL(t, e, `INSERT INTO external_handoff(task_id,project_id,execution_id,provider,host,repository,pull_number,branch,head_sha,observed_at,generation,active)
+				VALUES ($1,$2,$3,'github','github.com',$4,7,$5,$6,now(),1,true)`, w.task, project, w.run, repo, branch, head)
+			lifecycleSQL(t, e, `INSERT INTO external_handoff_request(project_id,request_id,task_id,payload_sha,generation,actor,principal)
+				VALUES ($1,$2,$2,repeat('0',64),1,$3,$3)`, project, w.task, testOwnerEmail)
+		}
+		pass := func() {
+			t.Helper()
+			if err := assignDueProblemOwners(e.ctx, e.app, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		limitPassed := func(w work) {
+			lifecycleSQL(t, e, `UPDATE problem SET phase_at=now()-interval '40 minutes',
+				data=data || jsonb_build_object('ownerDeadlineAt',now()-interval '31 minutes') WHERE id=$1`, w.problem)
+		}
+		expect := func(name string, w work, cards int, phase, rung string) {
+			t.Helper()
+			var open int
+			var state, gotPhase, gotRung string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,phase,coalesce(data->>'ownerDeadlineRung',''),(SELECT count(*) FROM question q
+				WHERE q.state='open' AND q.data->>'problemId'=p.id AND q.text LIKE '%had nobody able to act%') FROM problem p WHERE id=$1`, w.problem).
+				Scan(&state, &gotPhase, &gotRung, &open); err != nil || state != "open" || open != cards || gotPhase != phase || gotRung != rung {
+				t.Errorf("%s: Problem %s %s, rung %q, %d cards, %v; want open %s, %q, %d", name, state, gotPhase, gotRung, open, err, phase, rung, cards)
+			}
+		}
+
+		taken := add("task-recovery", "", deliveryRecoveryCause)
+		takeOver(taken)
+		late := add("task-recovery", "", "missing_result") // its card is open when the takeover starts
+		others := map[string]work{
+			"nobody took the task over": add("task-recovery", "", "missing_result"),
+			"run budget":                add("task-recovery", "", recoveryContinuationBlocked),
+			"not a task Problem":        add("direct", "problem:invented", ""),
+		}
+		for name, w := range others {
+			if name != "nobody took the task over" {
+				takeOver(w)
+			}
+		}
+		pass()
+		// The owner reads the card in Telegram: a takeover ends that message, and only then a later card is announced again.
+		card := func(name string, announced bool) string {
+			t.Helper()
+			var id string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT question_id FROM problem WHERE id=$1", late.problem).Scan(&id); err != nil {
+				t.Fatal(name, err)
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				rows, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{})
+				if err != nil {
+					return err
+				}
+				sends := slices.ContainsFunc(rows, func(row db.TelegramPrivateDecisionsRow) bool {
+					var data telegramDecisionData
+					return row.ID == id && row.Pushed == "" && lenientDecode(row.Data, &data) == nil && !data.SuppressTelegram
+				})
+				gate, err := telegramProblemAlertGate(q, id)
+				if err == nil && (sends != announced || (gate == "allow") != announced) {
+					t.Errorf("%s: Telegram candidate %v, send gate %q, want announced %v", name, sends, gate, announced)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(name, err)
+			}
+			lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,text,state,telegram_message_id,sent_at)
+				VALUES ('qp:' || $1::text,77,'text','Invented','sent',(SELECT 900+count(*) FROM telegram_outbox),now())`, id)
+			return id
+		}
+		ended := func(name, id string) {
+			t.Helper()
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				rows, err := q.db().TelegramQuestionsEnded(q.ctx())
+				if err == nil && !slices.ContainsFunc(rows, func(row db.TelegramQuestionsEndedRow) bool { return row.ID == id && row.State == "withdrawn" }) {
+					t.Errorf("%s: the sent message is not closed", name)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(name, err)
+			}
+		}
+		first := card("first card", true)
+		expect("taken over", taken, 0, "new", "takeover")
+		expect("before the takeover", late, 1, "escalated", "owner")
+		for name, w := range others {
+			expect(name, w, 1, "escalated", "owner")
+		}
+		// The next look at the task rewrites the Problem; that does not make it due before the next limit.
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			p, err := q.db().ProblemGet(q.ctx(), taken.problem)
+			if err != nil {
+				return err
+			}
+			return refreshTaskRecoveryProblem(q, p, Problem{Cause: p.Cause, ProjectID: project, Text: "Another reason",
+				Data: doc{"taskId": taken.task, "executionId": taken.run, "code": deliveryDecision}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var due int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE id=$1 AND (data->>'ownerDeadlineAt')::timestamptz > now()-interval '30 minutes'`, taken.problem).Scan(&due); err != nil || due != 1 {
+			t.Errorf("a covered Problem is due again before the next limit: %d, %v", due, err)
+		}
+
+		takeOver(late)
+		const product = "takeover-product-question"
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,state) VALUES ($1,'agent_question',$2,$3,'Which colour?','invented','open')`, product, project, late.task)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return withdrawTakenOverDeadlineCards(q, late.task) }); err != nil {
+			t.Fatal(err)
+		}
+		expect("card open at the takeover", late, 0, "working", "takeover")
+		ended("card open at the takeover", first)
+		// A question that a conversation with a Telegram room asks about the same Problem is announced there as well.
+		lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,thread_id,kind,title,chat_title) VALUES ('taken-room',78,0,'group','Invented','Invented')`)
+		lifecycleSQL(t, e, `INSERT INTO telegram_work(id,room_id,session_id,title,created_by) VALUES ('taken-work','taken-room',$1,'Invented',$2)`, late.session, testOwnerEmail)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			p, err := q.db().ProblemGet(q.ctx(), late.problem)
+			if err != nil {
+				return err
+			}
+			asked, err := createProblemDecision(q, p, questionAsk{Kind: "operator_decision", Text: "Invented?", AskedBy: ptr("invented"),
+				ProjectID: project, SessionID: &late.session, Data: jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "only-you"}), DirectToOwner: true}, testOwnerEmail)
+			if err != nil {
+				return err
+			}
+			rows, err := q.db().TelegramQuestionsToPush(q.ctx())
+			if err == nil && !slices.ContainsFunc(rows, func(row db.TelegramQuestionsToPushRow) bool { return row.ID == asked.QuestionId }) {
+				t.Error("a room question after the takeover is not announced")
+			}
+			if err != nil {
+				return err
+			}
+			if err := questionsWithdrawReason(q, []string{asked.QuestionId}, "Invented"); err != nil {
+				return err
+			}
+			return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var state string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", product).Scan(&state); err != nil || state != "open" {
+			t.Errorf("product question %q, %v, want open", state, err)
+		}
+
+		// The takeover ends, or another run becomes the latest: the rule asks again after one limit.
+		lifecycleSQL(t, e, "UPDATE external_handoff SET active=false,generation=2 WHERE task_id=$1", late.task)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,started_at,ended_at)
+			VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now(),now())`, newID(), project, taken.task, taken.session, testOwnerEmail)
+		limitPassed(late)
+		limitPassed(taken)
+		pass()
+		expect("takeover ended", late, 1, "escalated", "owner")
+		second := card("takeover ended", true)
+		// Another takeover ends the second card, and its return is one more message. A card withdrawn for any other
+		// reason still counts as announced.
+		for _, again := range []struct {
+			name, kind string
+			announced  bool
+		}{{"second takeover ended", takeoverWithdrawal, true}, {"another withdrawal", "", false}} {
+			if again.kind != "" {
+				lifecycleSQL(t, e, "UPDATE external_handoff SET active=true,generation=1,observed_at=now() WHERE task_id=$1", late.task)
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if again.kind == "" {
+					return withdrawLifecycleDecision(q, second, ptr(project), "Invented")
+				}
+				return withdrawTakenOverDeadlineCards(q, late.task)
+			}); err != nil {
+				t.Fatal(again.name, err)
+			}
+			ended(again.name, second)
+			pass()
+			if again.kind != "" {
+				expect(again.name+", before the limit", late, 0, "working", "takeover")
+			}
+			lifecycleSQL(t, e, "UPDATE external_handoff SET active=false,generation=2 WHERE task_id=$1", late.task)
+			lifecycleSQL(t, e, "UPDATE problem SET phase='working',question_id=NULL WHERE id=$1", late.problem)
+			limitPassed(late)
+			pass()
+			expect(again.name, late, 1, "escalated", "owner")
+			second = card(again.name, again.announced)
+		}
+		expect("a newer run", taken, 1, "escalated", "owner")
+
+		// What the person who took the pull request over solves gives no card; a refusal, an unknown cause and another
+		// change keep it. The production writers raise each Problem, so a cause without a recorded state is seen here.
+		rows := add("task-recovery", "", "result")
+		takeOver(rows)
+		lifecycleSQL(t, e, "DELETE FROM problem WHERE id=$1", rows.problem)
+		noHost, noClass := deliveryUnavailableRoute(deliveryOtherHost), deliveryUnavailableRoute(deliveryStrongerClass)
+		const url = "https://github.com/invented/project/pull/7"
+		type writer func(q *Request, tk db.Task, run *agentExecution) error
+		retained := func(pr deliveryMergedPR) writer {
+			return func(q *Request, tk db.Task, run *agentExecution) error {
+				pr.Repo, pr.Branch, pr.HeadSHA = repo, branch, head
+				_, _, err := decideDeliveredTask(q, time.Now(), tk, run, db.TaskDeliveryResult{TaskID: tk.ID, ProjectID: tk.ProjectID}, pr, db.TaskAcceptanceExecutionRow{ID: run.ID}, false)
+				return err
+			}
+		}
+		recovery := func(code deliveryRecoveryCode, reason, number string) writer {
+			return func(q *Request, tk db.Task, run *agentExecution) error {
+				target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: repo},
+					worker: db.DeliveryCIWorkersRow{Number: number, Branch: branch, Head: head, ExecutionID: run.ID}}
+				return deliveryRecoveryProblemWith(q, tk, target, db.TaskAcceptanceExecutionRow{ID: run.ID, SessionID: &run.SessionID}, deliveryRecoveryObservation{head: head}, code, reason)
+			}
+		}
+		stated := func(kind, reason string, state takenOverState) writer {
+			return func(q *Request, tk db.Task, run *agentExecution) error {
+				return takenOverTaskProblem(q, tk, run.ID, run.SessionID, reason, kind, takenOverWork{State: state})
+			}
+		}
+		const draft = "The change is still a draft. Fleet has no remaining eligible recovery route"
+		for _, c := range []struct {
+			name     string
+			write    writer
+			refusals []string
+			covered  bool
+		}{
+			{"failed checks", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), nil, true},
+			{"failed merge queue", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "mq_failed"}), nil, true},
+			{"ambiguous delivery", retained(deliveryMergedPR{Number: 6, URL: url, Stage: "ambiguous"}), nil, true},
+			{"stale observation", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_ci"}), nil, true},
+			{"failed checks, technical refusals", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), []string{noHost, noClass}, true},
+			{"failed checks, run budget refused", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), []string{noHost, taskRunBudgetMessage(15)}, false},
+			{"failed checks of another change", retained(deliveryMergedPR{Number: 6, URL: url, Stage: "pr_failed"}), nil, false},
+			{"closed change", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "closed"}), nil, false},
+			{"unverified delivery", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "invented"}), nil, false},
+			{"idle pull request", stated("delivery", "Invented", takenOverIdle), nil, true},
+			{"newer head blocked", stated("delivery", "Invented", takenOverHeadBlocked), nil, true},
+			{"head unconfirmed", stated("delivery", "Invented", takenOverHeadUnconfirmed), nil, true},
+			{"pending prerequisite", stated("missing_result", "Invented", takenOverPrerequisite), nil, true},
+			{"failed run", stated("run_failed", "Invented", takenOverRunFailed), nil, true},
+			{"lost run", stated("abandoned", "Invented", takenOverRunLost), nil, true},
+			{"no recorded state", stated("missing_result", "Invented", ""), nil, false},
+			{"task left waiting for an access grant", func(q *Request, tk db.Task, _ *agentExecution) error {
+				return ownAwaitingRecoveryDeadEnd(q, tk.ID, "awaiting access grant")
+			}, nil, false},
+			{"unknown state", stated("missing_result", "Invented", "invented"), nil, false},
+			{"decision pending", recovery(deliveryDecision, "Invented", "7"), nil, true},
+			{"decision pending, unknown refusal", recovery(deliveryDecision, "Invented", "7"), []string{"Invented"}, false},
+			{"decision pending on another change", recovery(deliveryDecision, "Invented", "6"), nil, false},
+			{"no progress", recovery(deliveryExhausted, draft, "7"), nil, true},
+			{"cancelled check", recovery(deliveryCheckCancelled, "Invented", "7"), nil, true},
+			{"draft without a route", recovery(deliveryRoute, draft, "7"), []string{noHost, noClass, deliveryUnavailableRoute(deliveryOtherAgent)}, true},
+			{"draft, review replan", recovery(deliveryRoute, draft, "7"), []string{errTaskWaitingReviewReplan.Msg}, true},
+			{"no route, run budget", recovery(deliveryRoute, draft, "7"), []string{noHost, taskRunBudgetMessage(15)}, false},
+			{"no route, access", recovery(deliveryRoute, draft, "7"), []string{noHost, "not granted: connection github lacks it"}, false},
+			{"no route, empty refusal", recovery(deliveryRoute, draft, "7"), []string{""}, false},
+			{"no route, nothing recorded", recovery(deliveryRoute, draft, "7"), nil, false},
+			{"head not established", recovery(deliveryUnread, deliveryHeadUnknownReason, "7"), nil, true},
+			{"forge timeout", recovery(deliveryUnread, "delivery_required_checks: provider-timeout", "7"), nil, true},
+			{"forge 403", recovery(deliveryUnread, "delivery_required_checks: http-403", "7"), nil, false},
+			{"forge timeout and missing grant", recovery(deliveryUnread, "delivery_required_checks: provider-timeout\nnot granted: connection github lacks it (connections_set_tools)", "7"), nil, false},
+			{"custody", recovery(deliveryCustody, "Invented", "7"), nil, false},
+			{"publishing authority", recovery(deliveryAuthority, "Invented", "7"), nil, false},
+			{"merge veto", recovery(deliveryVeto, "Invented", "7"), nil, false},
+			{"undelivered answer", recovery(deliveryReplyPending, "Invented", "7"), nil, false},
+		} {
+			lifecycleSQL(t, e, "DELETE FROM problem WHERE data->>'taskId'=$1", rows.task)
+			lifecycleSQL(t, e, "DELETE FROM audit_log WHERE target='task:' || $1::text AND field='delivery-route-unavailable'", rows.task)
+			lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now() WHERE task_id=$1", rows.task)
+			for i, reason := range c.refusals {
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','task:' || $1::text,'delivery-route-unavailable',$2,$3)`,
+					rows.task, project, jsonBytes(deliveryRecoveryRefusal{Change: "github:github.com/" + repo + "#7", Rung: deliveryRecoveryRung(i), Reason: reason}))
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				tk, err := taskLoad(q, rows.task)
+				if err != nil {
+					return err
+				}
+				run, err := executionMaybe(q, rows.run)
+				if err != nil {
+					return err
+				}
+				if err := c.write(q, tk, run); err != nil {
+					return err
+				}
+				raised, err := q.db().TaskRecoveryProblems(q.ctx(), rows.task)
+				if err != nil {
+					return err
+				}
+				if len(raised) != 1 {
+					t.Errorf("%s: %d Problems, want 1", c.name, len(raised))
+					return nil
+				}
+				p, err := q.db().ProblemGet(q.ctx(), raised[0].ID)
+				if err != nil {
+					return err
+				}
+				covered, err := takeoverCoversProblem(q, p, map[string]bool{rows.task: true})
+				if err == nil && covered != c.covered {
+					t.Errorf("%s: covered %v, want %v (%s)", c.name, covered, c.covered, p.Data)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+		}
+
+		// An old observation that GitHub no longer confirms does not cover.
+		expired := add("task-recovery", "", "missing_result")
+		takeOver(expired)
+		lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now()-interval '10 minutes' WHERE task_id=$1", expired.task)
+		pass()
+		expect("expired", expired, 1, "escalated", "owner")
 	})
 
 	t.Run("offered file", func(t *testing.T) {

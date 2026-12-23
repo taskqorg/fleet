@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -27,12 +29,18 @@ var coordinatorStart = time.Now()
 // PM bot, then an owner card. The expiry grants exactly this hand-off; each
 // rung's own controls (problem_update, problem_escalate, the card's answer)
 // stay under their usual checks. Each attempt is recorded on the Problem and a
-// failed row is skipped for one limit, never failing the pass.
+// failed row is skipped for one limit, never failing the pass. A task's external
+// takeover replaces the owner card (takeoverCoversProblem); an ageing one is read
+// again between two transactions, once per task and pass.
 func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
+	refreshed, failed := map[string]bool{}, map[string]bool{}
 	for range limitPassCap {
 		var handled bool
+		var ageing string
 		// Each hand-off can take its own bot conversation and session locks.
 		err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			ageing = ""
+			q.handoffRefreshFailed = failed
 			p, err := q.db().ProblemsOwnerDue(q.ctx(), db.ProblemsOwnerDueParams{
 				Before: tstz(now.Add(-problemOwnerLimit)), Started: tstz(coordinatorStart),
 			})
@@ -50,8 +58,13 @@ func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
 					}
 					return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "answered"})
 				}
-				return handOffDueProblem(q, p)
+				return handOffDueProblem(q, p, refreshed)
 			}); err != nil {
+				var stale *ageingTakeover
+				if errors.As(err, &stale) {
+					ageing = stale.taskID
+					return nil // rolled back: the row stays due until its takeover is read again
+				}
 				log.Printf("problem owner deadline %s: %v", problemCode(p.Seq), err)
 				return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "failed"})
 			}
@@ -60,11 +73,18 @@ func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
 		if err != nil || !handled {
 			return err
 		}
+		if ageing != "" {
+			refreshed[ageing] = true
+			if err := refreshStallHandoff(ctx, a, ageing); err != nil {
+				failed[ageing] = true
+				log.Printf("problem owner deadline: takeover of task %s: %v", ageing, err)
+			}
+		}
 	}
 	return nil
 }
 
-func handOffDueProblem(q *Request, p db.Problem) error {
+func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) error {
 	if closed, err := reconcileAcceptedReviewEscalation(q, p); err != nil || closed {
 		return err
 	}
@@ -73,9 +93,15 @@ func handOffDueProblem(q *Request, p db.Problem) error {
 		return err
 	}
 	if bot == "" {
-		rung = "owner"
-		if err := askProblemOwnerDeadline(q, p); err != nil {
+		covered, err := takeoverCoversProblem(q, p, refreshed)
+		if err != nil {
 			return err
+		}
+		if rung = "takeover"; !covered {
+			rung = "owner"
+			if err := askProblemOwnerDeadline(q, p); err != nil {
+				return err
+			}
 		}
 	}
 	if err := q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: rung}); err != nil {
@@ -93,6 +119,201 @@ func handOffDueProblem(q *Request, p db.Problem) error {
 	}
 	return audit(q, "problem:"+p.ID, "owner-deadline", nil, rung+":"+bot,
 		auditExtra{ProjectID: p.ProjectID, Reason: problemOwnerDeadlineReason(p)})
+}
+
+// ageingTakeover: the task's takeover matches, but its provider observation is too old to rely on.
+type ageingTakeover struct{ taskID string }
+
+func (e *ageingTakeover) Error() string {
+	return "the takeover of task " + e.taskID + " needs a fresh observation"
+}
+
+// takeoverWithdrawal marks an owner card that an external takeover made false. The withdrawal takes the notification
+// back, so the queries that announce a Problem once per cycle do not count this card (as with "coverage-reset").
+const takeoverWithdrawal = "takeover"
+
+// takenOverWork is what the writer of a task recovery Problem records for an external takeover: the state of the pull
+// request or of the run that the person who took it over solves, and the change it belongs to when the writer knows it.
+type takenOverWork struct {
+	State  takenOverState
+	Change string
+}
+
+// takenOverState: a writer that repeats a refusal, or cannot tell what blocks the task, leaves it empty, and the owner is asked.
+type takenOverState string
+
+const (
+	takenOverIdle            takenOverState = "pr-idle"
+	takenOverChecksFailed    takenOverState = "pr-checks-failed"
+	takenOverQueueFailed     takenOverState = "pr-queue-failed"
+	takenOverAmbiguous       takenOverState = "pr-ambiguous"
+	takenOverHeadBlocked     takenOverState = "pr-newer-head-blocked"
+	takenOverHeadUnconfirmed takenOverState = "pr-head-unconfirmed"
+	takenOverStale           takenOverState = "pr-observation-stale"
+	takenOverPrerequisite    takenOverState = "pr-prerequisite"
+	takenOverNoResult        takenOverState = "run-no-result"
+	takenOverRunFailed       takenOverState = "run-failed"
+	takenOverRunLost         takenOverState = "run-lost"
+)
+
+// blockedDeliveryWork: a closed change is no open pull request to work on, so it has no state here.
+func blockedDeliveryWork(pr deliveryMergedPR) takenOverWork {
+	switch pr.Stage {
+	case string(contract.DeliveryStagePrFailed):
+		return takenOverWork{takenOverChecksFailed, pr.changeKey()}
+	case string(contract.DeliveryStageMqFailed):
+		return takenOverWork{takenOverQueueFailed, pr.changeKey()}
+	case "ambiguous":
+		return takenOverWork{State: takenOverAmbiguous} // several changes: the record names only the first
+	}
+	return takenOverWork{}
+}
+
+// changeKey names a retained change as delivery recovery does; the URL stands for a change on another forge.
+func (pr deliveryMergedPR) changeKey() string {
+	if strings.HasPrefix(pr.URL, "https://github.com/") {
+		return fmt.Sprintf("github:github.com/%s#%d", pr.Repo, pr.Number)
+	}
+	return pr.URL
+}
+
+// takeoverProblemWork: the task, run and change of a task recovery Problem that describes what the person who took the
+// pull request over solves; empty task for every other Problem. It reads only recorded codes and states. A Problem
+// without them (a refusal, an unknown cause, a row of an older version) is left out. byRoute: the state is only that no
+// recovery route is left, so the refusals recorded for the change must say why.
+func takeoverProblemWork(p db.Problem) (taskID, executionID, change string, byRoute bool) {
+	taskID = jsonPathString(p.Data, "taskId")
+	if p.Source != "task-recovery" || taskID == "" || p.StallStage != nil || jsonPathString(p.Data, "ownerOnlyReason") != "" {
+		return "", "", "", false
+	}
+	executionID = jsonPathString(p.Data, "executionId")
+	if p.Cause == taskRecoveryCause(taskID, deliveryRecoveryCause) {
+		reason := jsonPathString(p.Data, "reason")
+		covered := false
+		switch deliveryRecoveryCode(jsonPathString(p.Data, "code")) {
+		case deliveryDecision, deliveryExhausted, deliveryCheckCancelled:
+			covered = true
+		case deliveryRoute:
+			covered, byRoute = true, true
+		case deliveryUnread:
+			covered = reason == deliveryHeadUnknownReason || isTransientDeliveryObservationReason(reason)
+		}
+		if covered {
+			return taskID, executionID, jsonPathString(p.Data, "change"), byRoute
+		}
+		return "", "", "", false
+	}
+	switch takenOverState(jsonPathString(p.Data, "takenOverState")) {
+	case takenOverIdle, takenOverChecksFailed, takenOverQueueFailed, takenOverAmbiguous, takenOverHeadBlocked,
+		takenOverHeadUnconfirmed, takenOverStale, takenOverPrerequisite, takenOverNoResult, takenOverRunFailed, takenOverRunLost:
+		return taskID, executionID, jsonPathString(p.Data, "takenOverChange"), false
+	}
+	return "", "", "", false
+}
+
+// takenOverChangeOpen: the Problem is about the pull request taken over (its newest published one), and every refusal
+// recorded for that change is technical. One that can need the owner (run budget, access), or an unknown one, gives false.
+func takenOverChangeOpen(q *Request, taskID, change string, byRoute bool) (bool, error) {
+	pub, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID)
+	if err != nil {
+		return false, err
+	}
+	taken := fmt.Sprintf("%s:%s/%s#%d", pub.Provider, pub.Host, pub.Repo, pub.Number)
+	if change != "" && !strings.EqualFold(change, taken) {
+		return false, nil
+	}
+	refusals, err := q.db().DeliveryRecoveryRefusals(q.ctx(), db.DeliveryRecoveryRefusalsParams{TaskTarget: "task:" + taskID, Change: taken})
+	if err != nil {
+		return false, err
+	}
+	for _, refusal := range refusals {
+		if !technicalDeliveryRefusal(refusal) {
+			return false, nil
+		}
+	}
+	return !byRoute || len(refusals) > 0, nil
+}
+
+// takeoverCoversProblem: a verified external takeover covers the run this Problem names (externalHandoffCoversStall, the
+// check of the work-stall cards), so the owner gets no card. The attempt is recorded as rung "takeover" and the Problem
+// comes due again after one limit. A takeover that only needs a newer observation is an ageingTakeover error, unless
+// this pass has read it already.
+func takeoverCoversProblem(q *Request, p db.Problem, refreshed map[string]bool) (bool, error) {
+	taskID, executionID, change, byRoute := takeoverProblemWork(p)
+	if taskID == "" || executionID == "" {
+		return false, nil
+	}
+	t, err := taskLoad(q, taskID)
+	if errors.Is(err, errNotFound) || err == nil && deref(t.ProjectID) != deref(p.ProjectID) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	now := time.Now().UTC()
+	covered, err := externalHandoffCoversStall(q, t, executionID, now)
+	if err != nil || !covered && refreshed[taskID] {
+		return false, err
+	}
+	matches := covered
+	if !covered {
+		if matches, err = externalHandoffValid(q, t, executionID, now, false); err != nil {
+			return false, err
+		}
+	}
+	if !matches {
+		return false, nil
+	}
+	if open, err := takenOverChangeOpen(q, taskID, change, byRoute); err != nil || !open {
+		return false, err
+	}
+	if !covered {
+		return false, &ageingTakeover{taskID}
+	}
+	return true, nil
+}
+
+// withdrawTakenOverDeadlineCards ends the open owner cards of this rule that a takeover, just recorded or refreshed in
+// this transaction, makes false. The Problem stays open in phase working and its clock starts again,
+// so the owner hears about it at most once per limit, and only after another takeover ended a card.
+func withdrawTakenOverDeadlineCards(q *Request, taskID string) error {
+	rows, err := q.db().TaskRecoveryProblems(q.ctx(), taskID)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.QuestionID == nil {
+			continue
+		}
+		p, err := q.db().ProblemGet(q.ctx(), row.ID)
+		if err != nil {
+			return err
+		}
+		card, err := linkedRecoveryQuestion(q, p)
+		if err != nil {
+			return err
+		}
+		if card.ID == "" || deref(card.AskedBy) != "fleet" || !strings.HasPrefix(card.Text, problemOwnerDeadlineReason(p)) {
+			continue
+		}
+		covered, err := takeoverCoversProblem(q, p, map[string]bool{taskID: true})
+		if err != nil {
+			return err
+		}
+		if !covered {
+			continue
+		}
+		if err := withdrawLifecycleDecisionWithKind(q, card.ID, p.ProjectID, "The task was taken over outside Fleet", takeoverWithdrawal); err != nil {
+			return err
+		}
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true}); err != nil {
+			return err
+		}
+		if err := q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "takeover"}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A deadline handoff admits a turn in the Problem conversation even when the

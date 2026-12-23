@@ -280,6 +280,14 @@ func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
 	currObj, currErr := openObject(data)
 	delete(prevObj, "recoveryBlocked")
 	delete(prevObj, "readerMovedAt")
+	// A new text or run does not make the 30-minute rule due again before its limit (ProblemObserve keeps the same keys).
+	marks := map[string]json.RawMessage{}
+	for _, key := range []string{"ownerDeadlineAt", "ownerDeadlineRung"} {
+		if mark, ok := prevObj[key]; ok {
+			marks[key] = mark
+			delete(prevObj, key)
+		}
+	}
 	comparable := prevErr == nil && currErr == nil
 	if comparable && open.Text == p.Text && sameOwner && maps.EqualFunc(prevObj, currObj, func(a, b json.RawMessage) bool {
 		return string(a) == string(b)
@@ -295,6 +303,14 @@ func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
 		if !wake {
 			recordRecoveryWakeSkippedUnchanged(q, open, "same_execution")
 		}
+	}
+	if comparable && len(marks) > 0 {
+		kept := maps.Clone(currObj)
+		if kept == nil {
+			kept = rawObject{}
+		}
+		maps.Copy(kept, marks)
+		data = jsonBytes(kept)
 	}
 	if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
 		ID: open.ID, Text: p.Text, Data: data, OwnerBotID: owner, Wake: wake,

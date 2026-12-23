@@ -1944,8 +1944,8 @@ func closedRunOutboxDuty(q *Request, c db.DispLostCandidatesRow) error {
 	if err != nil {
 		return err
 	}
-	return taskRecoveryProblem(q, t, c.ID, e.SessionID, "Host loss: "+hostOfflineText(deref(c.HostID), c.LastPoll)+
-		"; the closed run's undelivered host outbox work keeps it open until the host delivers it or duty reconciles it", "abandoned")
+	return takenOverTaskProblem(q, t, c.ID, e.SessionID, "Host loss: "+hostOfflineText(deref(c.HostID), c.LastPoll)+
+		"; the closed run's undelivered host outbox work keeps it open until the host delivers it or duty reconciles it", "abandoned", takenOverWork{State: takenOverRunLost})
 }
 
 func settleLostCandidate(q *Request, c db.DispLostCandidatesRow, reason string) (string, error) {
