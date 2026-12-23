@@ -2139,7 +2139,9 @@ BEGIN
   AND NOT (p.stall_stage IS NOT NULL AND (coalesce(p.held_need, '') = '' OR p.held_by = 'fleet')
    AND EXISTS (SELECT 1 FROM external_handoff h WHERE h.project_id = p.project_id AND h.task_id = p.data->>'taskId' AND h.active))
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id OR q.data->>'problemId' = p.id))
-  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')) THEN
+  -- A live run works on its Problem, unless that the run lives is the fault: it hangs, or nothing can place it.
+  AND (p.rule IN ('stuck', 'missing-capability', 'native_inactivity') OR p.data->>'stallKind' IN ('handoff', 'silent')
+   OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting'))) THEN
   -- Turning stuck, or a step of the coordinator on a Problem that it holds, is nothing new for whoever read the list.
   since := GREATEST(CASE WHEN p.phase = 'stuck' OR p.held_at IS NOT NULL AND p.phase <> 'new' THEN p.opened_at ELSE p.phase_at END, CASE WHEN p.held_need <> '' THEN p.held_at END,
    (SELECT coalesce(b.tombstoned_at, b.paused_at) FROM bot b WHERE b.id = p.owner_bot_id),
