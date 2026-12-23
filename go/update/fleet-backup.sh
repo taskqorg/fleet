@@ -170,10 +170,11 @@ if [[ ! $keep =~ ^[1-9][0-9]{0,2}$ ]]; then
 fi
 stage=clickhouse
 # ClickHouse refuses an existing same-day destination. Pass credentials through stdin.
+# The server does the copy, so this unit's limits do not bind it: at full speed it stalled PDS18 every night (P-602).
 mkdir -p -- "$dest/garage"
 clickhouse_result=$(printf 'X-ClickHouse-User: %s\nX-ClickHouse-Key: %s\n' "$CLICKHOUSE_USER" "$CLICKHOUSE_PASSWORD" |
     curl -fsS -H @- -H 'X-ClickHouse-Format: TabSeparated' 'http://127.0.0.1:9480/?wait_end_of_query=1' \
-        --data-binary "BACKUP DATABASE fleet TO File('$day/clickhouse')")
+        --data-binary "BACKUP DATABASE fleet TO File('$day/clickhouse') SETTINGS max_backup_bandwidth = 20000000")
 [[ $clickhouse_result == *$'\t'BACKUP_CREATED ]]
 
 # A successful new ClickHouse copy supersedes every earlier day's copy.

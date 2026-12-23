@@ -138,6 +138,11 @@ SELECT pipeline_id, pipeline_revision, step_id FROM execution WHERE id=$1;
 -- name: ExecutionBotID :one
 SELECT coalesce(bot_id, '')::text FROM execution WHERE id=$1;
 
+-- name: ExecutionBot :one
+-- The bot a run works for ('' for none), and whether the run works on a task outside the bot's conversations.
+SELECT coalesce(e.bot_id, e.spend_bot_id, '')::text AS bot, (s.bot_id IS NULL AND s.task_id IS NOT NULL)::bool AS worker
+FROM execution e LEFT JOIN session s ON s.id = e.session_id WHERE e.id=$1;
+
 -- name: SessionBotID :one
 SELECT coalesce(bot_id, '')::text FROM session WHERE id=$1;
 

@@ -96,6 +96,24 @@ func (q *Queries) ExecutionBindReviewAlias(ctx context.Context, arg ExecutionBin
 	return id, err
 }
 
+const executionBot = `-- name: ExecutionBot :one
+SELECT coalesce(e.bot_id, e.spend_bot_id, '')::text AS bot, (s.bot_id IS NULL AND s.task_id IS NOT NULL)::bool AS worker
+FROM execution e LEFT JOIN session s ON s.id = e.session_id WHERE e.id=$1
+`
+
+type ExecutionBotRow struct {
+	Bot    string
+	Worker bool
+}
+
+// The bot a run works for (” for none), and whether the run works on a task outside the bot's conversations.
+func (q *Queries) ExecutionBot(ctx context.Context, id string) (ExecutionBotRow, error) {
+	row := q.db.QueryRow(ctx, executionBot, id)
+	var i ExecutionBotRow
+	err := row.Scan(&i.Bot, &i.Worker)
+	return i, err
+}
+
 const executionBotID = `-- name: ExecutionBotID :one
 SELECT coalesce(bot_id, '')::text FROM execution WHERE id=$1
 `

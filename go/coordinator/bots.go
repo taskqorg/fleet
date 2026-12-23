@@ -175,7 +175,7 @@ func readBot(q *Request, id string) (contract.BotRecord, error) {
 
 func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error) {
 	bot, err := readBot(q, r.BotId)
-	canEdit := botDirects(q, bot) == nil
+	canEdit := botDirects(q, bot) == nil && botMayCall(q, "bot_settings_save") == nil
 	out := contract.BotGetReply{Bot: bot, CanEdit: &canEdit}
 	if err != nil || !bot.Paused {
 		return out, err
@@ -345,6 +345,9 @@ func botMemorySave(q *Request, r *contract.BotMemorySaveRequest) (contract.BotMe
 		return out, err
 	}
 	if err := botDirects(q, bot); err != nil {
+		return out, err
+	}
+	if err := botRunOwnOnly(q, bot.Id); err != nil {
 		return out, err
 	}
 	if (bot.MemoryRevision == r.BaseRevision || bot.MemoryRevision-1 == r.BaseRevision) && bot.Memory == r.Memory {
