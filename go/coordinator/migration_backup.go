@@ -47,7 +47,7 @@ const (
 // call is a finding, so add a function here only after reading its manual page. An overload in the repository would
 // take the call, so a name that schema/ or the migration defines does not count.
 var harmlessFunctions = nameSet(`abs array_agg array_length btrim cardinality ceil char_length concat concat_ws count date_trunc decode
-	digest encode first_value floor format gen_random_uuid greatest hashtext jsonb_agg jsonb_array_elements
+	digest encode extract first_value floor format gen_random_uuid greatest hashtext jsonb_agg jsonb_array_elements
 	jsonb_array_elements_text jsonb_array_length jsonb_build_array jsonb_build_object jsonb_each jsonb_each_text
 	jsonb_object_agg jsonb_object_keys jsonb_populate_record jsonb_set jsonb_strip_nulls jsonb_typeof lag
 	last_value lead left length lower ltrim make_interval max md5 min nextval now octet_length pg_input_is_valid
