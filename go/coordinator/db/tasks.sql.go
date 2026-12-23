@@ -1951,15 +1951,21 @@ func (q *Queries) TaskPipelineResultArtifact(ctx context.Context, id string) (Ta
 }
 
 const taskPriorDesignWriterSessions = `-- name: TaskPriorDesignWriterSessions :many
-SELECT DISTINCT coalesce(e.session_id,'')::text AS session_id FROM execution e LEFT JOIN session s ON s.id=e.session_id
- WHERE (e.task_id=$1 OR s.task_id=$1 OR e.data->>'deliveryId'=$1
-        OR s.payload->>'deliveryId'=$1)
- AND e.kind IN ('agent_run','pipeline_step','child_agent')
+WITH runs AS MATERIALIZED (
+ SELECT x.id FROM execution x WHERE x.task_id=$1
+ UNION
+ SELECT e.id FROM session s JOIN execution e ON e.session_id=s.id WHERE s.task_id=$1
+)
+SELECT DISTINCT coalesce(e.session_id,'')::text AS session_id FROM runs r JOIN execution e ON e.id=r.id LEFT JOIN session s ON s.id=e.session_id
+ WHERE e.kind IN ('agent_run','pipeline_step','child_agent')
  AND (e.started_at IS NOT NULL OR EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start'))
  AND coalesce(e.data->'dispatch'->>'access',s.payload->>'access','write')<>'read'
  AND NOT (coalesce(e.profile_id,e.data->'agentConfig'->>'id','')='codex-designer' AND coalesce(s.payload->>'role','')='designer')
 `
 
+// The task's runs are found first, each way through its index. One OR over the run and its session read every run and
+// its whole record: 20 s in each dispatch pass, under DISPATCH, while a task without its declaration waited (2026-12-23).
+// A run's own deliveryId, else its conversation's, is its task_id (executionPutRaw).
 func (q *Queries) TaskPriorDesignWriterSessions(ctx context.Context, taskID *string) ([]string, error) {
 	rows, err := q.db.Query(ctx, taskPriorDesignWriterSessions, taskID)
 	if err != nil {

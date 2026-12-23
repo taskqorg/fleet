@@ -153,21 +153,15 @@ func agentCaptureNative(q *Request, e *agentExecution, id string) error {
 	if err != nil {
 		return err
 	}
-	es, err := agentExecutions(q, s.ID)
+	seen, err := q.db().ExecutionTurnNumber(q.ctx(), db.ExecutionTurnNumberParams{SessionID: s.ID, ID: e.ID})
 	if err != nil {
 		return err
-	}
-	seen := 0
-	for i, x := range es {
-		if x.ID == e.ID {
-			seen = i + 1
-		}
 	}
 	key := baseContinuation(firstString(e.ContinuationKey, s.continuationKey()))
 	if s.NativeSessions == nil {
 		s.NativeSessions = map[string]agentNative{}
 	}
-	s.NativeSessions[key] = agentNative{NativeSessionID: id, Seen: seen, CapturedAt: nowMs(), ExecutionID: e.ID}
+	s.NativeSessions[key] = agentNative{NativeSessionID: id, Seen: int(seen), CapturedAt: nowMs(), ExecutionID: e.ID}
 	if key == s.continuationKey() {
 		s.NativeSessionID, s.ForkNativeSessionID = id, ""
 	}

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,7 +23,12 @@ const (
 	filterWake   = "wake"        // the bot at once
 	filterWait   = "wait"        // the bot only if the signal is still open at Until
 	filterRepair = "repair-task" // the signal joins the one task that repairs it or its cause
+	// filterPending: the decision needs the usual clearing time, which decidePendingFilters reads.
+	filterPending = "pending"
 )
+
+// pendingFilterWindow: decidePendingFilters looks at the Problems seen this recently.
+const pendingFilterWindow = time.Hour
 
 // problemFilterDecision: the value of an audit row "wake-filter".
 type problemFilterDecision struct {
@@ -81,19 +87,57 @@ func decideWakeFilter(q *Request, p db.Problem, was *db.Problem) (problemFilterD
 			return d, "back twice in a row without new evidence", nil
 		}
 	}
-	kind := firstString(p.Rule, p.Source)
-	usual, err := q.db().ProblemTypicalClear(q.ctx(), kind)
+	d.Would = filterPending
+	return d, "", nil
+}
+
+// decidePendingFilters takes the decisions that wait for the usual clearing time, read once for each kind. That read
+// walks the whole history of a kind, 8 s in a receipt on 23 December 2026, so it runs in the problems-watch pass, under no lock.
+func (a *App) decidePendingFilters(ctx context.Context) error {
+	var pending []db.ProblemFilterPendingRow
+	usual := map[string]db.ProblemTypicalClearRow{}
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		if pending, err = q.db().ProblemFilterPending(q.ctx(), tstz(time.Now().Add(-pendingFilterWindow))); err != nil {
+			return err
+		}
+		for _, p := range pending {
+			if _, read := usual[p.Kind]; !read {
+				if usual[p.Kind], err = q.db().ProblemTypicalClear(q.ctx(), p.Kind); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil || len(pending) == 0 {
+		return err
+	}
+	return a.store.Write(ctx, nil, nil, func(q *Request) error {
+		for _, p := range pending {
+			var d problemFilterDecision
+			if err := json.Unmarshal(p.Value, &d); err != nil {
+				return err
+			}
+			why := decideByUsual(&d, p.Kind, p.At, usual[p.Kind])
+			if err := q.db().ProblemFilterDecide(q.ctx(), db.ProblemFilterDecideParams{ID: p.ID, Value: jsonBytes(d), Reason: why}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// decideByUsual decides about a signal that opened at opened by how long its kind usually stays open, and says why.
+func decideByUsual(d *problemFilterDecision, kind string, opened time.Time, usual db.ProblemTypicalClearRow) string {
+	d.Would = filterWake
 	switch {
-	case err != nil:
-		return d, "", err
 	case !usual.Known:
-		return d, "no history of " + kind, nil
+		return "no history of " + kind
 	case math.IsInf(usual.Seconds, 1):
-		return d, kind + " usually does not clear by itself", nil
+		return kind + " usually does not clear by itself"
 	}
 	wait := time.Duration(usual.Seconds * float64(time.Second))
-	d.Would, d.Until = filterWait, new(time.Now().Add(wait).UTC().Truncate(time.Second))
-	return d, fmt.Sprintf("%s usually clears by itself within %s", kind, wait.Round(time.Second)), nil
+	d.Would, d.Until = filterWait, new(opened.Add(wait).UTC().Truncate(time.Second))
+	return fmt.Sprintf("%s usually clears by itself within %s", kind, wait.Round(time.Second))
 }
 
 func sameEvidence(source string, before, after []byte) bool {

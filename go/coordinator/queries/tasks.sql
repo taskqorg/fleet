@@ -631,10 +631,16 @@ SELECT EXISTS (SELECT 1 FROM audit_log a
  AND jsonb_exists(a.value->'waitingWriters',sqlc.arg(execution_id)::text));
 
 -- name: TaskPriorDesignWriterSessions :many
-SELECT DISTINCT coalesce(e.session_id,'')::text AS session_id FROM execution e LEFT JOIN session s ON s.id=e.session_id
- WHERE (e.task_id=sqlc.arg(task_id) OR s.task_id=sqlc.arg(task_id) OR e.data->>'deliveryId'=sqlc.arg(task_id)
-        OR s.payload->>'deliveryId'=sqlc.arg(task_id))
- AND e.kind IN ('agent_run','pipeline_step','child_agent')
+-- The task's runs are found first, each way through its index. One OR over the run and its session read every run and
+-- its whole record: 20 s in each dispatch pass, under DISPATCH, while a task without its declaration waited (2026-12-23).
+-- A run's own deliveryId, else its conversation's, is its task_id (executionPutRaw).
+WITH runs AS MATERIALIZED (
+ SELECT x.id FROM execution x WHERE x.task_id=sqlc.arg(task_id)
+ UNION
+ SELECT e.id FROM session s JOIN execution e ON e.session_id=s.id WHERE s.task_id=sqlc.arg(task_id)
+)
+SELECT DISTINCT coalesce(e.session_id,'')::text AS session_id FROM runs r JOIN execution e ON e.id=r.id LEFT JOIN session s ON s.id=e.session_id
+ WHERE e.kind IN ('agent_run','pipeline_step','child_agent')
  AND (e.started_at IS NOT NULL OR EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start'))
  AND coalesce(e.data->'dispatch'->>'access',s.payload->>'access','write')<>'read'
  AND NOT (coalesce(e.profile_id,e.data->'agentConfig'->>'id','')='codex-designer' AND coalesce(s.payload->>'role','')='designer');

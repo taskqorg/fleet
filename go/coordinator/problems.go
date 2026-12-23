@@ -816,7 +816,7 @@ func init() {
 			watchErr := a.store.Write(ctx, nil, []string{"problems:watch"}, problemsWatch)
 			return errors.Join(watchErr, assignDueProblemOwners(ctx, a, time.Now()),
 				a.store.Write(ctx, nil, []string{"problems:watch"}, warnUnwatchedProblems), a.reconcileProjectSiteProblems(ctx),
-				retireIdleProblemTasks(ctx, a))
+				retireIdleProblemTasks(ctx, a), a.decidePendingFilters(ctx))
 		})
 		every(ctx, "accepted-review-problems", interval, func(ctx context.Context) error {
 			return reconcileAcceptedReviewProblems(ctx, a, taskWakeCohort)
