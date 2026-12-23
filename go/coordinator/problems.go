@@ -163,6 +163,11 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	if err := problemHistory(q, seq, optStr(p.ProjectID), "open", nil, "new", p.Text); err != nil {
 		return id, err
 	}
+	if !p.Unowned {
+		if err := recordWakeFilter(q, id, nil); err != nil {
+			return id, err
+		}
+	}
 	if p.Count > 0 {
 		if err := problemTally(q, id, p, nil, nil); err != nil {
 			return id, err
@@ -188,7 +193,10 @@ func problemReopen(q *Request, r db.ProblemReopenParams) error {
 	if err := q.db().ProblemReopen(q.ctx(), r); err != nil {
 		return err
 	}
-	return problemHistory(q, was.Seq, was.ProjectID, "open", was.CloseReason, "back", r.Text)
+	if err := problemHistory(q, was.Seq, was.ProjectID, "open", was.CloseReason, "back", r.Text); err != nil {
+		return err
+	}
+	return recordWakeFilter(q, was.ID, &was)
 }
 
 func filterCoveredOwnerQuestions(q *Request, source, problemID string, p Problem) (Problem, []byte, bool, error) {
@@ -485,6 +493,9 @@ func problemsCloseBecause(q *Request, ids []string, reason, note, because string
 			why = p.Note // the evidence, or the Problem it repeats; a later note replaces it in the row
 		}
 		if err := problemHistory(q, p.Seq, p.ProjectID, "close", nil, reason, why); err != nil {
+			return err
+		}
+		if err := recordWakeFilterResult(q, p.Seq, p.ProjectID, reason); err != nil {
 			return err
 		}
 		if bot, ok := strings.CutPrefix(strings.TrimSuffix(p.Cause, ":down"), "duty:"); ok {

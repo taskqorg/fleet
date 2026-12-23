@@ -625,6 +625,65 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE cause='burst:outcome-bot'")
 		lifecycleSQL(t, e, "DELETE FROM person_visit WHERE page LIKE 'problems-waiting%'") // the reading case starts unread
 
+		// The wake filter only records: a latency signal as production had it on 23 December 2026 came back every few minutes
+		// with nothing new. Risk: a signal that needs the bot is recorded as one that may wait, or the record changes the wake.
+		for _, c := range []struct {
+			name     string
+			kind     string // the rule; another signal of the same kind has its own cause
+			severity contract.ProblemSeverity
+			run      string // evidence: the run that the signal names
+			close    string
+			want     string // the decision and what became of it
+		}{
+			{"no history", "latency", "", "", "cleared", "wake/no history of latency cleared/600"},
+			{"back", "latency", "", "", "cleared", "wait/latency usually clears by itself within 10m0s cleared/600"},
+			{"back again", "latency", "", "", "cleared", "repair-task/back twice in a row without new evidence cleared/600"},
+			{"new evidence", "latency", "", "another-run", "fixed", "wake/back with new evidence fixed/600"},
+			{"after a fix", "latency", "", "another-run", "cleared", "wake/back after a close as fixed cleared/600"},
+			{"critical", "latency", contract.ProblemSeverityCritical, "another-run", "cleared", "wake/critical cleared/600"},
+			{"first by hand", "hand", "", "", "fixed", "wake/no history of hand fixed/600"},
+			{"another by hand", "hand", "", "", "fixed", "wake/hand usually does not clear by itself fixed/600"},
+		} {
+			p := Problem{Cause: "problem:invented:" + c.kind, Rule: c.kind, ProjectID: project, Text: "Invented", Severity: c.severity, Data: doc{"value": 36.5, "executionId": c.run}}
+			if c.name == "another by hand" {
+				p.Cause += ":other"
+			}
+			var signalID string
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) (err error) {
+				signalID, err = problemRaiseID(q, "rules", p)
+				return err
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+			var woken string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(wake_reason,'') FROM problem WHERE id=$1", signalID).Scan(&woken); err != nil || woken == "" {
+				t.Errorf("%s: the bot is not woken: %q, %v", c.name, woken, err)
+			}
+			// The signal stays open for ten minutes.
+			lifecycleSQL(t, e, "UPDATE problem SET opened_at=opened_at-interval '10 minutes' WHERE id=$1", signalID)
+			lifecycleSQL(t, e, `UPDATE audit_log a SET at=a.at-interval '10 minutes' FROM problem p WHERE p.id=$1 AND a.target='problem:P-' || p.seq`, signalID)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return problemsCloseIDs(q, []string{signalID}, c.close) }); err != nil {
+				t.Fatal(c.name, err)
+			}
+			var got string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(entry, ' ' ORDER BY seq) FROM (SELECT a.seq, CASE WHEN a.previous IS NULL
+				THEN concat_ws('/', a.value->>'would', a.payload->>'reason') ELSE concat_ws('/', a.value->>'closed', (a.value->>'openSeconds')::int/60*60) END AS entry
+				FROM audit_log a JOIN problem p ON a.target='problem:P-' || p.seq WHERE p.id=$1 AND a.field='wake-filter' ORDER BY a.seq DESC LIMIT 2) last`, signalID).Scan(&got); err != nil || got != c.want {
+				t.Errorf("%s: filter %q, %v, want %q", c.name, got, err, c.want)
+			}
+			// Who closes the Problem writes the row, but tried nothing by it: the dossier leaves it out.
+			lifecycleSQL(t, e, `UPDATE audit_log a SET actor=$2 FROM problem p WHERE p.id=$1 AND a.target='problem:P-' || p.seq AND a.field='wake-filter'`, signalID, testOwnerEmail)
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				rows, err := q.db().ProblemsDossier(q.ctx(), []string{signalID})
+				if err == nil && (len(rows) != 1 || rows[0].Tried != "") {
+					t.Errorf("%s: the dossier names the record: %+v", c.name, rows)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+		}
+
 		// The history of a Problem keeps its first opening and why a person or a bot closed it. A deleted project gets no
 		// Problem, and the pass that raised it goes on.
 		lifecycleSQL(t, e, "INSERT INTO definition(kind,id,path,head,ever_shipped,access_version,deleted_at) VALUES ('project','invented-gone','invented-gone',1,false,1,now())")
