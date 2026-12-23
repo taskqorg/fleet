@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"fleet/contract"
@@ -30,8 +33,7 @@ const (
 
 // Only scan days that can explain a release in the history feed. Cache the day
 // and job reads during the pass, since several tags can need the same reads.
-func collectReleaseWorkflows(now time.Time, read func(any, string, ...string) error, rels []ghRelease, stored map[string]*contract.DeliveryRelease) []string {
-	days := map[string][]dhRun{}
+func collectReleaseWorkflows(now time.Time, read func(any, string, ...string) error, days map[string][]dhRun, rels []ghRelease, stored map[string]*contract.DeliveryRelease) []string {
 	attempts := map[ciRunKey]dhRun{}
 	jobs := map[ciRunKey][]releaseWorkflowJob{}
 	var failures []string
@@ -80,34 +82,149 @@ func collectReleaseWorkflows(now time.Time, read func(any, string, ...string) er
 }
 
 func releaseWorkflowRuns(read func(any, string, ...string) error, days map[string][]dhRun, day time.Time) ([]dhRun, error) {
-	var runs []dhRun
-	for _, d := range []time.Time{day, day.AddDate(0, 0, -1)} {
-		date := d.Format(time.DateOnly)
-		found, ok := days[date]
-		if !ok {
-			for _, event := range []string{"push", "schedule", "workflow_dispatch"} {
-				for page := 1; ; page++ {
-					var result struct {
-						Runs []dhRun `json:"workflow_runs"`
-					}
-					err := read(&result, "workflow_runs_day", "workflow", "release.yml", "event", event, "date", date, "page", strconv.Itoa(page))
-					if err != nil {
-						return nil, err
-					}
-					found = append(found, result.Runs...)
-					if len(result.Runs) < 100 {
-						break
-					}
-					if page == 10 { // GitHub caps a filtered query at 1,000 rows.
-						return nil, fmt.Errorf("incomplete release run listing for %s on %s", event, date)
-					}
-				}
-			}
-			days[date] = found
-		}
-		runs = append(runs, found...)
+	runs, err := releaseRunsOfDay(read, days, day)
+	if err != nil {
+		return nil, err
 	}
-	return runs, nil
+	before, err := releaseRunsOfDay(read, days, day.AddDate(0, 0, -1))
+	return slices.Concat(runs, before), err
+}
+
+func releaseRunsOfDay(read func(any, string, ...string) error, days map[string][]dhRun, day time.Time) ([]dhRun, error) {
+	date := day.Format(time.DateOnly)
+	found, ok := days[date]
+	if ok {
+		return found, nil
+	}
+	for _, event := range []string{"push", "schedule", "workflow_dispatch"} {
+		for page := 1; ; page++ {
+			var result struct {
+				Runs []dhRun `json:"workflow_runs"`
+			}
+			err := read(&result, "workflow_runs_day", "workflow", "release.yml", "event", event, "date", date, "page", strconv.Itoa(page))
+			if err != nil {
+				return nil, err
+			}
+			found = append(found, result.Runs...)
+			if len(result.Runs) < 100 {
+				break
+			}
+			if page == 10 { // GitHub caps a filtered query at 1,000 rows.
+				return nil, fmt.Errorf("incomplete release run listing for %s on %s", event, date)
+			}
+		}
+	}
+	days[date] = found
+	return found, nil
+}
+
+// watchReleaseRuns keeps one Problem, on the coordinator's list: since the newest published release, two or more release
+// runs failed. One failure is usually gone with the next run. A cancelled run was replaced by a newer one, and a
+// successful run that published nothing (paused, superseded, no runtime change) brings no repair to production either:
+// neither counts, and only a published release closes the Problem.
+func watchReleaseRuns(ctx context.Context, a *App, now time.Time, read func(any, string, ...string) error, days map[string][]dhRun, rels []ghRelease, prs []contract.DeliveryPr) error {
+	var last ghRelease
+	for _, r := range rels {
+		if !r.Draft && deliveryReleaseTag(r.Tag) && r.Published > last.Published {
+			last = r
+		}
+	}
+	published := forgeTime(last.Published)
+	if published.IsZero() {
+		return nil
+	}
+	var failed []dhRun
+	first := max(published.Format(time.DateOnly), now.AddDate(0, 0, -releaseWatchDays).Format(time.DateOnly))
+	for day := now; day.Format(time.DateOnly) >= first; day = day.AddDate(0, 0, -1) {
+		runs, err := releaseRunsOfDay(read, days, day)
+		if err != nil {
+			return fmt.Errorf("release runs: %w", err)
+		}
+		for _, r := range runs {
+			if r.Branch == "main" && r.Status == "completed" && failedRequiredCI(deref(r.Conclusion)) && r.UpdatedAt > last.Published {
+				failed = append(failed, r)
+			}
+		}
+	}
+	const cause = "problem:release-runs"
+	if len(failed) < 2 {
+		return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error { return problemClose(q, cause) })
+	}
+	slices.SortFunc(failed, func(a, b dhRun) int { return strings.Compare(a.CreatedAt, b.CreatedAt) })
+	oldest, newest := failed[0], failed[len(failed)-1]
+	since, form := forgeTime(max(oldest.CreatedAt, last.Published)).UTC(), "15:04 UTC"
+	if since.Format(time.DateOnly) != now.UTC().Format(time.DateOnly) {
+		form = "15:04 UTC on 2 January"
+	}
+	waiting := 0
+	for _, p := range prs {
+		if p.Release == nil {
+			waiting++
+		}
+	}
+	text := fmt.Sprintf("Repairs do not reach production since %s: %d release runs in a row failed. Merges that wait: %d. Last release: %s.\nFirst failure: %s\nLatest failure: %s",
+		since.Format(form), len(failed), waiting, last.Tag, releaseFailure(read, oldest, prs), releaseFailure(read, newest, prs))
+	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return problemsSync(q, "release-runs", []Problem{{Cause: cause, Text: text, ProjectID: ciProject, RefreshText: true, RefreshData: true, Unowned: true,
+			Data: linksProblemData{[]string{oldest.URL, newest.URL}}}})
+	})
+}
+
+// releaseWatchDays bounds the reads when nothing was published for long.
+const releaseWatchDays = 7
+
+var ciLogTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT[\d:.]+Z `)
+
+// releaseFailure says where one release run failed: its merge, the failed step and the error line. What GitHub does not
+// answer is left out; the Problem does not wait for it.
+func releaseFailure(read func(any, string, ...string) error, run dhRun, prs []contract.DeliveryPr) string {
+	merge := run.HeadSHA[:min(9, len(run.HeadSHA))]
+	if i := slices.IndexFunc(prs, func(p contract.DeliveryPr) bool { return p.MergeSha == run.HeadSHA }); i >= 0 {
+		merge = fmt.Sprintf("#%d (%s)", prs[i].Number, truncateRunes(prs[i].Title, 100))
+	}
+	var result struct {
+		Jobs []releaseWorkflowJob `json:"jobs"`
+	}
+	_ = read(&result, "run_jobs", "run_id", strconv.FormatInt(run.ID, 10))
+	i := slices.IndexFunc(result.Jobs, func(j releaseWorkflowJob) bool { return failedRequiredCI(deref(j.Conclusion)) })
+	if i < 0 {
+		return merge + ": " + run.URL
+	}
+	job := result.Jobs[i]
+	step := job.Name
+	if i := slices.IndexFunc(job.Steps, func(s releaseWorkflowStep) bool { return failedRequiredCI(s.Conclusion) }); i >= 0 {
+		step = job.Steps[i].Name
+	}
+	text := merge + ", step \"" + step + "\""
+	if line := releaseErrorLine(read, run, job.ID); line != "" {
+		text += ": " + truncateRunes(line, 200)
+	}
+	return text + ". " + run.URL
+}
+
+// releaseErrorLine: the step's own error annotation, else the first line of the log excerpt that states an error.
+func releaseErrorLine(read func(any, string, ...string) error, run dhRun, job int64) string {
+	id := strconv.FormatInt(job, 10)
+	var annotations []struct {
+		Level   string `json:"annotation_level"`
+		Message string `json:"message"`
+	}
+	_ = read(&annotations, "delivery_check_annotations", "id", id)
+	for _, a := range annotations {
+		if a.Level == "failure" && !strings.HasPrefix(a.Message, "Process completed with exit code") {
+			line, _, _ := strings.Cut(strings.TrimSpace(a.Message), "\n")
+			return line
+		}
+	}
+	var log contract.PublishingCILogsReply
+	_ = read(&log, "delivery_job_excerpt", "host", "github.com", "branch", run.Branch, "head", run.HeadSHA, "job_id", id)
+	for line := range strings.Lines(log.Excerpt) {
+		line = ciLogTime.ReplaceAllString(strings.TrimSpace(line), "")
+		if deliveryFailureLine(line) != "" && !strings.HasSuffix(line, ":") {
+			return line
+		}
+	}
+	return ""
 }
 
 // GitHub lists the latest attempt per run. Check earlier attempts whose run

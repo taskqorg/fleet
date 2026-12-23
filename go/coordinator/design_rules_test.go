@@ -1,13 +1,10 @@
 package main
 
 import (
-	"errors"
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
-	osexec "os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -159,32 +156,18 @@ func designLimits(src string) (map[string]designLimit, []string) {
 	return limits, bad
 }
 
-// designLimitsBase: the limits file on the base of this change. On GitHub Actions the base is the first parent of the
-// checked out commit: main in a pull request's merge commit, the entry before it in the merge queue, the previous main
-// on a push (the go-test job fetches two commits); an unreadable base fails the check. Elsewhere it is the merge base
-// with origin/main, and "" with the reason when there is none: only the comparison is skipped, CI makes it.
+// designLimitsBase: the limits file on the base of this change (changeBase). On GitHub Actions an unreadable base fails
+// the check. Elsewhere it is "" with the reason: only the comparison is skipped, CI makes it.
 func designLimitsBase(t *testing.T) (src, skipped string) {
 	t.Helper()
-	git := func(args ...string) (string, error) {
-		out, err := osexec.Command("git", args...).Output()
-		var exit *osexec.ExitError
-		if errors.As(err, &exit) {
-			err = fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(exit.Stderr)))
-		}
-		return string(out), err
-	}
-	ci := os.Getenv("GITHUB_ACTIONS") == "true"
-	base, err := "HEAD^1", error(nil)
-	if !ci {
-		base, err = git("merge-base", "HEAD", "origin/main")
-	}
+	base, err := changeBase()
 	if err == nil {
-		src, err = git("show", strings.TrimSpace(base)+":./"+designLimitsFile)
+		src, err = testGit("show", base+":./"+designLimitsFile)
 	}
 	if err != nil && strings.Contains(err.Error(), "exists on disk, but not in") {
 		return "", "the base has no " + designLimitsFile
 	}
-	if err != nil && ci {
+	if err != nil && os.Getenv("GITHUB_ACTIONS") == "true" {
 		t.Fatalf("cannot read the base version of %s, so S12 cannot tell whether a limit grew: %v", designLimitsFile, err)
 	}
 	if err != nil {

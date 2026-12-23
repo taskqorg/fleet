@@ -34,12 +34,16 @@ import (
 // A bot's run (execution.bot_id) controls no bot, approves, merges and deletes nothing past the owner's grant and does not
 // widen that grant, though its director may; nor does any run that works on its behalf (behalfBot), in any project. Risk: a
 // run rewrites a bot or its own rights, itself or through work it starts, or a run that works for no bot is refused.
+// A new or changed statement whose key row security takes away reads a whole table for each call (checkStatementPlans);
+// that is a warning in CI, not a failure.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
 func TestSQLRules(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	now := time.Now().UTC()
+
+	t.Run("statement plans", func(t *testing.T) { checkStatementPlans(t, e) })
 
 	t.Run("reclaim", func(t *testing.T) {
 		for host, age := range map[string]string{"dead-host": "11 minutes", "live-host": "1 minute"} {
@@ -252,6 +256,12 @@ func TestSQLRules(t *testing.T) {
 		}
 		forked := newID()
 		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,project_id,payload) VALUES ($1,$2,$3,'{"forkOf":{"executionId":"invented"}}')`, forked, testOwnerEmail, project)
+		piped := newID()
+		lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,'specq','Invented','paused',$2)", piped, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,directed_by,task_id,parent_execution_id,started_at,data) VALUES
+			('step-run','pipeline_run','succeeded','confirmed','specq',$2,$1,NULL,now(),'{}'),
+			('step-step','pipeline_step','succeeded','confirmed','specq',$2,NULL,'step-run',now(),'{}'),
+			('step-agent','agent_run','succeeded','confirmed','specq',$2,NULL,'step-step',now(),'{"pipelineRunId":"step-run"}')`, piped, testOwnerEmail)
 		// Per listed Problem, this lookup reads the tasks and runs that work names, not the whole tables (P-4662). The planner may scan
 		// a table as small as this one, so it is told not to: a query that has no way to a key scans it all the same.
 		write(func(q *Request) error {
@@ -282,11 +292,16 @@ func TestSQLRules(t *testing.T) {
 			// Each new run and tool call asks for its bot. A scan there holds back the call records, and the pipelines with them. The
 			// ids are of no run, so a lookup by key reads no run at all, and a walk of any index shows too.
 			const read = "SELECT seq_tup_read+idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relname='execution'"
-			for name, start := range map[string]db.ExecutionBehalfBotParams{"starter": {Starters: goesOnWith("invented", fleetToolCall)},
-				"conversation": {SessionID: &forked, Starters: starter{"fleet:wake"}}} {
+			behalf := func(start db.ExecutionBehalfBotParams) func() error {
+				return func() error { _, err := q.db().ExecutionBehalfBot(q.ctx(), start); return err }
+			}
+			for name, lookup := range map[string]func() error{"the bot of a new run, by its starter": behalf(db.ExecutionBehalfBotParams{Starters: goesOnWith("invented", fleetToolCall)}),
+				"the bot of a new run, by its conversation": behalf(db.ExecutionBehalfBotParams{SessionID: &forked, Starters: starter{"fleet:wake"}}),
+				// The audit asks this of every open task.
+				"the runs of a task": func() error { _, err := q.db().TaskAgentRuns(q.ctx(), "invented"); return err }} {
 				err := q.tx.QueryRow(q.ctx(), read).Scan(&before)
 				if err == nil {
-					_, err = q.db().ExecutionBehalfBot(q.ctx(), start)
+					err = lookup()
 				}
 				if err == nil {
 					err = q.tx.QueryRow(q.ctx(), read).Scan(&after)
@@ -295,10 +310,21 @@ func TestSQLRules(t *testing.T) {
 					return err
 				}
 				if after != before {
-					t.Errorf("the bot of a new run, by its %s, reads %d other runs", name, after-before)
+					t.Errorf("%s: the lookup reads %d other runs", name, after-before)
 				}
 			}
-			return nil
+			steps, err := q.db().TaskAgentRuns(q.ctx(), piped)
+			if err != nil {
+				return err
+			}
+			if len(steps) != 1 || steps[0].ID != "step-agent" || steps[0].Kind != "step" {
+				t.Errorf("the agent runs of a task's pipeline: %+v", steps)
+			}
+			candidates, err := q.db().TaskRunBudgetCandidates(q.ctx())
+			if err == nil && !slices.Contains(candidates, piped) {
+				t.Error("the audit skips a task whose only agent runs are pipeline steps")
+			}
+			return err
 		})
 		finish(run, "succeeded", "")
 		update("a run that is over", 409, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
@@ -1559,6 +1585,24 @@ func TestSQLRules(t *testing.T) {
 			got, err := earlierReviews(q, "next", task, head("2"))
 			if want := []contract.EarlierReview{{ArtifactId: "report-1", Head: head("1"), SameChange: true}, {ArtifactId: "report-3", Head: head("3")}, {ArtifactId: "report-4", Head: head("4")}}; err != nil || fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
 				t.Errorf("earlier reviews: %+v, %v", got, err)
+			}
+			// The checkout of a review conversation stays at its head, so message_send cannot ask it for a later one of its
+			// change. Head 9 was pushed without a receipt: its review may be told of the head reviewed before it.
+			q.person = q.peopleSnapshot().person(testOwnerEmail)
+			for _, c := range []struct {
+				at, text string
+				refused  bool
+			}{
+				{"1", "new head " + head("2"), true}, {"1", "git diff 1111111..2222222", true}, {"1", "Restate the verdict of " + head("1"), false},
+				{"9", "new head " + head("9") + ", last reviewed " + head("3"), false},
+			} {
+				reviewer := newID()
+				insert("INSERT INTO session(id,project_id,payload,directed_by) VALUES($1,$2,jsonb_build_object('reviewHead',$3::text,'reviewTaskId',$4::text),$5)", reviewer, project, head(c.at), task, testOwnerEmail)
+				q.body = jsonBytes(doc{"sessionId": reviewer, "requestId": newID(), "text": c.text})
+				_, err := operations["message_send"].h(q)
+				if hinted := err != nil && strings.Contains(err.Error(), "reviewHeadSha \""+head("2")+"\""); hinted != c.refused || err != nil && !hinted {
+					t.Errorf("message %q to the review of head %s: %v, want refused %v", c.text, c.at, err, c.refused)
+				}
 			}
 			return undo
 		}); !errors.Is(err, undo) {
@@ -3569,6 +3613,65 @@ func TestSQLRules(t *testing.T) {
 			}
 			if want := min(len(c.says), 1); (err != nil) != (c.runs == nil) || open != want || listed != want || !strings.Contains(text, c.says) {
 				t.Errorf("%s: %d Problems, %d on the coordinator's list, %q, %v; want %q", c.name, open, listed, text, err, c.says)
+			}
+		}
+		// Release runs that fail one after another have one Problem too, from the second failure to the next release: 23
+		// December 2026, with the reads GitHub answered.
+		at = time.Date(2026, 12, 23, 16, 25, 0, 0, time.UTC)
+		release := func(id int64, created, updated, conclusion string) dhRun {
+			return dhRun{ID: id, Branch: "main", Event: "push", HeadSHA: strings.Repeat(fmt.Sprint(id), 40), Status: "completed", Conclusion: &conclusion,
+				CreatedAt: "2026-12-23T" + created + "Z", UpdatedAt: "2026-12-23T" + updated + "Z", URL: fmt.Sprintf("https://invented/runs/%d", id)}
+		}
+		runs := []dhRun{release(1, "13:01:22", "13:05:36", "failure"), release(2, "15:41:31", "15:41:51", "success"), release(3, "15:44:43", "15:46:04", "failure"),
+			release(4, "15:53:41", "15:59:57", "failure"), release(5, "15:58:50", "16:01:20", "failure"), release(6, "16:11:00", "16:11:07", "cancelled"), release(7, "16:16:07", "16:20:13", "failure")}
+		merges := []contract.DeliveryPr{{Number: 2652, Title: "Send a cut read again", MergeSha: runs[2].HeadSHA}, {Number: 2660, Title: "Keep the list in Git", MergeSha: runs[6].HeadSHA}, {Number: 2649, Release: ptr("v66")}}
+		for _, c := range []struct {
+			name      string
+			runs      int // of the list above
+			published string
+			down      bool
+			says      []string // nil: no Problem
+		}{
+			{"one failure since the release", 3, "15:38:33", false, nil},
+			{"the second", 4, "15:38:33", false, []string{"since 15:44 UTC: 2 release runs in a row failed. Merges that wait: 2. Last release: v66.", `First failure: #2652 (Send a cut read again), step "Build": app/src/api.ts:7:34: ERROR: Could not resolve "ops.ts". https://invented/runs/3`}},
+			{"GitHub does not answer", 4, "15:38:33", true, []string{"2 release runs"}},
+			{"a cancelled run and a failed candidate check", 7, "15:38:33", false, []string{"since 15:44 UTC: 4 release runs", "#2652", `Latest failure: #2660 (Keep the list in Git), step "Wait for exact-candidate qualification": go of ci run 8: failure. https://invented/runs/7`}},
+			{"the next release", 7, "16:24:00", false, nil},
+		} {
+			err := watchReleaseRuns(e.ctx, e.app, at, func(into any, tool string, kv ...string) error {
+				args := map[string]string{}
+				for i := 0; i < len(kv); i += 2 {
+					args[kv[i]] = kv[i+1]
+				}
+				var reply any
+				switch build := args["run_id"] != "7" && args["id"] != "7"; {
+				case c.down:
+					return fmt.Errorf("invented")
+				case tool == "workflow_runs_day" && args["event"] == "push" && args["date"] == "2026-12-23":
+					reply = doc{"workflow_runs": runs[:c.runs]}
+				case tool == "workflow_runs_day":
+					reply = doc{}
+				case tool == "run_jobs" && build:
+					reply = doc{"jobs": []doc{{"id": 3, "name": "gate", "conclusion": "success"}, {"id": 4, "name": "build", "conclusion": "failure", "steps": []doc{{"name": "Build", "conclusion": "failure"}}}}}
+				case tool == "run_jobs":
+					reply = doc{"jobs": []doc{{"id": 7, "name": "gate", "conclusion": "failure", "steps": []doc{{"name": "Wait for exact-candidate qualification", "conclusion": "failure"}}}}}
+				case tool == "delivery_check_annotations" && build:
+					reply = []doc{{"annotation_level": "failure", "message": "Process completed with exit code 1."}}
+				case tool == "delivery_check_annotations":
+					reply = []doc{{"annotation_level": "warning", "message": "invented"}, {"annotation_level": "failure", "message": "go of ci run 8: failure"}}
+				case tool == "delivery_job_excerpt":
+					reply = doc{"excerpt": "2026-12-23T15:46:01.1Z Error: Build failed with 1 error:\n2026-12-23T15:46:01.2Z app/src/api.ts:7:34: ERROR: Could not resolve \"ops.ts\"\n"}
+				}
+				return json.Unmarshal(jsonBytes(reply), into)
+			}, map[string][]dhRun{}, []ghRelease{{Tag: "v66", Published: "2026-12-23T" + c.published + "Z"}, {Tag: "v67", Draft: true, Published: "2026-12-23T16:24:30Z"}}, merges)
+			var listed int
+			var text string
+			if serr := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE problem_waiting_since(p) IS NOT NULL),coalesce(max(text),'')
+				FROM problem p WHERE cause='problem:release-runs' AND closed_at IS NULL`).Scan(&listed, &text); serr != nil {
+				t.Fatal(serr)
+			}
+			if (err != nil) != c.down || listed != min(len(c.says), 1) || slices.ContainsFunc(c.says, func(s string) bool { return !strings.Contains(text, s) }) {
+				t.Errorf("%s: %d Problems, %q, %v; want %q", c.name, listed, text, err, c.says)
 			}
 		}
 	})

@@ -101,6 +101,19 @@ leakproof. Plain comparisons of timestamps, numbers and text, and `IS NULL`, are
 casts and enum comparisons are not. So a screen query chooses its rows by such columns (or reads an index-only
 summary such as `execution_spend`), and only then joins and builds what it returns. Sums that a screen rereads are
 kept by a pass or at ingest (`runner_call_hour`), not recomputed per read ([data layer](fleet-data-layer.md)).
+The whole condition must be leakproof. A key compared with a value taken from another row's JSON
+(`t.id = c.payload->>'runToken'`) or cut out of a text is not, and each call then reads the whole table (`run_token`,
+`execution`, 2026-12-23). Compute the value first (a parameter, a scalar subquery or a `MATERIALIZED` step), then
+compare the key with the finished value.
+
+*Two-role plan check.* The go-test job plans every sqlc statement that a change adds or alters, as `fleet_app` and as a
+role that bypasses RLS (`checkStatementPlans` in `go/coordinator/plan_check_test.go`, run by `TestSQLRules`). A key used
+only in the second plan is a CI warning with the statement, the table and the lost key. It never stops a merge: weigh
+the size of the table and how often the statement runs. When the schema or a migration changes, it plans all statements
+and lists the losses in a notice that may name old ones, because there is no base schema to compare with. It does not
+see SQL inside functions and triggers, nor SQL written by hand outside `queries/`. It shows neither time nor table size.
+EXPLAIN through the read connection (`sql_query`) shows a false good plan: its role bypasses RLS, and it showed an index
+scan for a statement that read all of `execution` in the app.
 
 **S9 App.** A screen reads one view operation (`view: true` in its contract) through `useView(name, request)`.
 Other reads use `useOp(name, request)`: the cache key is the operation and its canonical request, and invalidation

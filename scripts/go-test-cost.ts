@@ -4,7 +4,8 @@
 //   node scripts/go-test-cost.ts shards <list file> <n> <out dir> <pkg>   writes <pkg>-shard-<i>.regex (stable hash of
 //                                                                    the name); fails unless the shards partition the list
 //   node scripts/go-test-cost.ts summary <out dir> <wall s> <expected s> [<compile s>]   reads <out dir>/*.json (go test -json), prints
-//                                                                    the failures and per-package seconds, writes cost.json;
+//                                                                    the failures, the warnings and notices of the tests
+//                                                                    and per-package seconds, writes cost.json;
 //                                                                    fails on a failed test or package, or when a test
 //                                                                    listed in <out dir>/<pkg>.list ran in no shard
 //   node scripts/go-test-cost.ts --self-check
@@ -115,6 +116,8 @@ function summaryCmd(out: string, wall: number, budget: number, compile?: number)
       try { e = JSON.parse(line); } catch { console.log(`${f}: ${line}`); continue; }
       // A compile error has no package event of its own: print the compiler output as it comes.
       if (e.Action === 'build-output') process.stdout.write(e.Output ?? '');
+      // A signal of a test that passes (the two-role plan check, fleet-standard.md S2a): GitHub shows it on the change.
+      if (e.Action === 'output' && /^(::warning|::notice|check: )/.test(e.Output ?? '')) process.stdout.write(e.Output!);
       events.push(e);
     }
   const listed = new Map(readdirSync(out).filter(f => f.endsWith('.list')).sort()
