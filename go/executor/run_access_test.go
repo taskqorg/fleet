@@ -480,7 +480,7 @@ func privateFoldersAreDenied(t *testing.T) {
 		c := exec.Command("claude", "--tools", tools, "--settings", claudePrivateSettings(tools, folders, ""))
 		launch := c.Args[4]
 		c.Env = []string{"CLAUDE_CODE_SHELL_PREFIX=" + filepath.Join(t.TempDir(), "guard", "sh")}
-		noErr(t, claudeBindCodeSpec(c, M{"code": M{"command": exe(), "args": []any{"mcp", "code", filepath.Join(t.TempDir(), "e.code.json")}}}, folders))
+		noErr(t, claudeBindLaunches(c, M{"code": M{"command": exe(), "args": []any{"mcp", "code", filepath.Join(t.TempDir(), "e.code.json")}}}, folders))
 		for _, settings := range []string{launch, c.Args[4]} {
 			if strings.Contains(settings, `"Read(//**)"`) != all {
 				t.Errorf("tools %q: %s", tools, settings)
@@ -518,6 +518,36 @@ func onlyExactLaunchIsUnwrapped(t *testing.T) {
 		if out, _ := exec.Command(script, command).Output(); strings.TrimSpace(string(out)) != want {
 			t.Errorf("%q ran %q, want %q", command, out, want)
 		}
+	}
+	// project-browser's launch, in the form Claude Code passes it (recorded with 2.1.357): it runs Fleet's words, not the
+	// caller's, without the caller's environment, and only when everything it runs is in the install paths.
+	before := installGuard
+	t.Cleanup(func() { installGuard = before })
+	installGuard = &installSet{Paths: []string{canonPath(dir)}}
+	exe := program("release/executor", `"$1 $2 ${AGENT_SET:-clean} $PATH"`)
+	host := filepath.Join(dir, "host")
+	noErr(t, os.Mkdir(host, 0o700))
+	servers := func(browser string) M {
+		return M{"project-browser": M{"command": exe, "args": []any{"mcp", "stdio", "/tmp/o.sock", enc(M{"hostFiles": []any{exe, exe, browser}, "x": "it's $HOME"}), "/w d"}}}
+	}
+	env := []string{"PATH=" + filepath.Join(dir, "release") + ":/tmp/agent-bin"}
+	line := exe + ` mcp stdio /tmp/o.sock '{"hostFiles":["` + exe + `","` + exe + `","` + exe + `"],"x":"it'"'"'s $HOME"}' '/w d'`
+	script = write(t, filepath.Join(dir, "browser.sh"), privateShellScript(filepath.Join(dir, "p.sb"), exe, "", sandbox, browserLaunch(servers(exe), env, host, 7)))
+	noErr(t, os.Chmod(script, 0o700))
+	for command, want := range map[string]string{
+		line:                  "mcp stdio clean " + filepath.Join(dir, "release") + ":/usr/bin:/bin",
+		line + " x":           "wrapped",
+		line + "; cat x":      "wrapped",
+		"AGENT_SET=1 " + line: "wrapped",
+	} {
+		c := exec.Command(script, command)
+		c.Env = []string{"AGENT_SET=1"}
+		if out, _ := c.Output(); strings.TrimSpace(string(out)) != want {
+			t.Errorf("%q ran %q, want %q", command, out, want)
+		}
+	}
+	if got := browserLaunch(servers("/tmp/agent-chromium"), env, host, 7); got != "" {
+		t.Errorf("a browser outside the install paths leaves the guard: %s", got)
 	}
 	// A wrapped command replaces neither the executable nor the spec of the allowed launch, nor a folder above them.
 	deny := exceptionWriteDeny("/nonexistent/v1/fleet-executor", "/nonexistent/runs/e.code.json")

@@ -77,6 +77,8 @@ function stderrTail() {
   return text.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '?').trim().slice(-stderrShown);
 }
 let browserFault;
+// Set while Chromium is being started and connected: a timeout then is a browser that did not start, not a slow page.
+let starting;
 const crashedPages = new WeakSet();
 function bounded(promise, onTimeout) {
  let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>{
@@ -600,6 +602,7 @@ async function prepareBrowser(production) {
   }
 }
 async function open(production = false) {
+  starting=undefined;
   if(closing)await closing;
   if(browser && (cfg.production?.managed || damOrigin) && production !== productionContext)await close();
   if(browser)return;
@@ -616,6 +619,7 @@ async function open(production = false) {
   const owned=Boolean(process.env.FLEET_MCP_GENERATION);
   const executable=owned ? cfg.ownedExecutor : cfg.executable;
   if(!executable)throw Error('browser-owned-dependency-unready');
+  starting='no DevTools endpoint before timeout';
   // Match Playwright's credential-store isolation; macOS must not open the user's Keychain.
   launched=require('node:child_process').spawn(executable,['--headless','--password-store=basic','--use-mock-keychain','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--remote-debugging-address=127.0.0.1',...pixelFlags,'--user-data-dir='+profileDir,'about:blank'],{stdio:['ignore','ignore','pipe'],...(owned?{argv0:'fleet-browser-chromium'}:{})});
   launched.on('error',()=>failClosed('launch'));
@@ -673,6 +677,7 @@ async function open(production = false) {
     child.off('error',spawnError);
   }
   const [port,socketPath]=endpoint;
+  starting='CDP connect failed';
   try {
     browser=await bounded(chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout}));
   } catch(error) {
@@ -700,6 +705,7 @@ async function open(production = false) {
   page=context.pages()[0] || await context.newPage();
   observePage(page);
   await applyEmulation(page);
+  starting=undefined;
 }
 function actionTool(name, description, properties, required) {
   return {
@@ -1089,6 +1095,7 @@ async function call(req, signal, progress = {}) {
   return {content:[{type:'text',text:redactedJSON({result:name === 'read' ? undefined : evaluated ?? null,url:current.url(),title,text:body})}]};
 }
 function describeFailure(error, name, previousPage) {
+  if (starting && error instanceof BrowserProblem && error.reason === 'timeout') return new BrowserLaunchProblem(starting, stderrTail());
   if (error instanceof BrowserLaunchProblem && (!browserFault || browserFault === 'launch')) return error;
   if (browserFault) return new BrowserProblem(browserFault === 'timeout' && name === 'navigate' ? 'navigationTimeout' : browserFault);
   if (error instanceof BrowserProblem && error.reason !== 'timeout') return error;
@@ -1232,14 +1239,16 @@ async function checkProduction(grant) {
        progress.frames[progress.index] = {status:reason};
        reply.result = textResult(progress.frames);
      } else {
-       const effect = problem.beforeAction ? 'Action refused before dispatch.' : 'Outcome unknown. No replay performed.';
+       const effect = problem.beforeAction ? 'Action refused before dispatch.'
+         : problem instanceof BrowserLaunchProblem ? 'The browser did not start; no page was reached.'
+         : 'Outcome unknown. No replay performed.';
        const cause = problem instanceof BrowserLaunchProblem ? ` Cause: ${problem.launchCause}.` : '';
        // Chromium stderr never reaches the MCP caller; its redacted tail goes to the adapter's private log.
        if (problem instanceof BrowserLaunchProblem && problem.stderrTail) process.stderr.write(`browser launch failed (${problem.launchCause}); Chromium stderr tail, redacted:\n${problem.stderrTail}\n`);
        reply.error={code:-32602,message:`Browser operation ${outcome} [${reason}]. ${effect} ${next}${cause}`};
      }
    } finally {
-     browserFault = undefined;
+     browserFault = starting = undefined;
    }
    process.stdout.write(JSON.stringify(reply)+'\n');
  }} finally{await close();}

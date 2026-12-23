@@ -10,7 +10,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   Hosts probe readiness before launch, including Fleet navigation and identity. Generic file probes stay on-origin
   and refuse redirects. Launch waits for Chromium's complete endpoint. Readiness findings distinguish startup
   failures. Browser errors give redacted reasons and next actions. Refusals preserve healthy pages. Never replay
-  uncertain operations. Fence loss closes the browser. See [coding execution](../configuration.md#coding-execution).
+  uncertain operations. A browser that does not start in time is `launch-failed`, never `navigation-timeout`. On
+  macOS, readiness also opens the browser the way a Claude run does, through its
+  [shell prefix](../designs/fleet-code-mode.md). Fence loss closes the browser. See [coding execution](../configuration.md#coding-execution).
 - Existing launch probes and browser calls may report a fixed spawn error code, exit status or signal before the
   browser endpoint is ready. They never report executable paths, error text or Chromium stderr. Readiness keeps
   the existing background target probes and execution checks, with no extra browser starts per account.

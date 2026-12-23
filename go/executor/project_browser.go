@@ -8,12 +8,14 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +25,7 @@ import (
 
 	"fleet/contract"
 	"fleet/errtrack"
+	"fleet/executor/supervise"
 	"fleet/obs"
 
 	"golang.org/x/sys/unix"
@@ -80,7 +83,11 @@ func projectBrowserServer(config M, managed bool) M {
 	if config["requestOutcomeOps"] != nil {
 		tools = append(tools, "request_outcomes")
 	}
+	// What the launch runs besides this executable. Claude's shell prefix lets the launch out of its guard only when
+	// no run can write any of them (browserLaunch).
+	node, _ := exec.LookPath("node")
 	return M{
+		"hostFiles":         []any{node, os.Getenv("FLEET_PLAYWRIGHT_MODULE"), os.Getenv("FLEET_BROWSER_EXECUTABLE")},
 		"command":           exe(),
 		"args":              []any{"mcp", "project-browser", arg},
 		"tools":             tools,
@@ -275,7 +282,7 @@ func browserNodeCommand(node string, config any, home string, check bool) *exec.
 	}
 	c := exec.Command(node, args...)
 	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + os.TempDir()}
-	for _, key := range []string{"FLEET_MCP_OWNER", "FLEET_MCP_GENERATION"} {
+	for _, key := range []string{"FLEET_MCP_OWNER", "FLEET_MCP_GENERATION", mcpOwnerPIDKey} {
 		if value := os.Getenv(key); value != "" {
 			c.Env = append(c.Env, key+"="+value)
 		}
@@ -683,7 +690,128 @@ func probeLocalBrowser(ctx context.Context, runtime localBrowserRuntime) error {
 	if err := browserProbeCommand(ctx, cmd, false); err != nil {
 		return err
 	}
-	return probeOwnedBrowserLaunch(ctx, runtime.executable, home)
+	if err := probeOwnedBrowserLaunch(ctx, runtime.executable, home); err != nil {
+		return err
+	}
+	return probeBrowserAsRun(ctx, cfg, runtime.path, home)
+}
+
+// probeBrowserAsRun opens the browser the way a Claude run on macOS does: project-browser as wrapMCPServers writes it,
+// started through the run's shell prefix, under an MCP owner (this process), and asked over MCP for one call that
+// needs a started browser. A guard or a prefix that breaks a run's browser turns this check red. The other checks
+// start Chromium directly and stay green then.
+func probeBrowserAsRun(ctx context.Context, config M, path, home string) error {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	failed := errors.New("browser-check-failed")
+	pid := os.Getpid()
+	id, err := identity(pid)
+	if err != nil {
+		return failed
+	}
+	owner, err := newLocalMCPOwner(&workerMCPStore{root: pid, rootID: id, groupsFile: filepath.Join(home, "mcp_groups.jsonl"), groups: map[int]string{}}, "browser-probe")
+	if err != nil {
+		return failed
+	}
+	defer func() {
+		_ = owner.close()
+		removeMCPOwnerDir(owner.dir)
+	}()
+	owner.readyOnce.Do(func() { close(owner.ready) })
+	cfg := maps.Clone(config)
+	cfg["ownedExecutor"], cfg["timeoutMs"] = exe(), (probeWait / 2).Milliseconds() // the adapter answers before the probe ends
+	servers, err := wrapMCPServers(M{"project-browser": projectBrowserServer(cfg, false)}, owner.socket, home)
+	if err != nil {
+		return failed
+	}
+	guard := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "shell-guard", "browser-probe")
+	host, env := filepath.Join(guard, "host"), []string{"PATH=" + path, "HOME=" + home, "TMPDIR=" + os.TempDir()}
+	if err := freshHostDir(host); err != nil {
+		return failed
+	}
+	wrapper, err := writePrivateShell(guard, selfPath, "", privateFolders(), browserLaunch(servers, env, host, pid))
+	if err != nil {
+		return failed
+	}
+	command, _ := jAt(servers, "project-browser", "command").(string)
+	cmd := exec.Command(wrapper, claudeLine(append([]string{command}, jStrings(jAt(servers, "project-browser", "args"))...)...))
+	cmd.Env, cmd.Dir = env, home
+	return browserCallProbe(ctx, cmd)
+}
+
+// browserCallProbe starts an MCP server command and asks for one call that starts the browser.
+func browserCallProbe(ctx context.Context, cmd *exec.Cmd) error {
+	failed := errors.New("browser-check-failed")
+	in, input, err := os.Pipe()
+	if err != nil {
+		return failed
+	}
+	defer in.Close()
+	defer input.Close()
+	output, out, err := os.Pipe()
+	if err != nil {
+		return failed
+	}
+	defer output.Close()
+	defer out.Close()
+	cmd.Stdin, cmd.Stdout = in, out
+	process, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: probeWait, KillLeftovers: true})
+	if err != nil {
+		return failed
+	}
+	defer func() {
+		input.Close() // the server ends at the end of its input
+		select {
+		case <-process.Done():
+		case <-ctx.Done():
+			process.Kill()
+		}
+		_ = process.Wait()
+	}()
+	in.Close()
+	out.Close()
+	stop := context.AfterFunc(ctx, process.Kill)
+	defer stop()
+	for _, request := range []M{
+		{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": M{"protocolVersion": "2025-06-18", "capabilities": M{}, "clientInfo": M{"name": "fleet-readiness", "version": "1"}}},
+		{"jsonrpc": "2.0", "method": "notifications/initialized"},
+		{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": M{"name": "emulate", "arguments": M{"viewport": "desktop", "colorScheme": "light"}}},
+	} {
+		if _, err := io.WriteString(input, enc(request)+"\n"); err != nil {
+			return failed
+		}
+	}
+	for replies := json.NewDecoder(output); ; {
+		var reply struct {
+			ID     int `json:"id"`
+			Result *struct {
+				IsError bool `json:"isError"`
+			} `json:"result"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := replies.Decode(&reply); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return failed
+		}
+		switch {
+		case reply.ID != 2:
+		case reply.Error != nil:
+			_, cause, _ := strings.Cut(reply.Error.Message, "Cause: ")
+			if launch := browserLaunchProbeOutput.FindStringSubmatch("launch_failed: " + strings.TrimSuffix(cause, ".")); launch != nil {
+				return browserLaunchProbeError(launch[1])
+			}
+			return failed
+		case reply.Result == nil || reply.Result.IsError:
+			return failed
+		default:
+			return nil
+		}
+	}
 }
 
 // chromiumOwnedFlags must stay the prefix of the adapter's launch arguments.
@@ -833,6 +961,12 @@ func (e *executor) probeProductionBrowser() (bool, string) {
 			return false, "Production browser launch failed: " + string(launch)
 		}
 		return false, "Production browser failed the site-agents identity check"
+	}
+	if local := configuredLocalBrowser(); local.node != "" {
+		cfg := M{"module": local.module, "executable": local.executable, "previewOrigins": []any{}}
+		if err := probeBrowserAsRun(e.baseCtx(), cfg, local.path, home); err != nil {
+			return false, "Production browser does not start the way a run starts it: " + err.Error()
+		}
 	}
 	return true, ""
 }

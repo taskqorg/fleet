@@ -1220,7 +1220,7 @@ func resolvedRoots(roots []string) []any {
 	return out
 }
 
-// writeCodeSpec writes the spec (0600). An earlier launch of the run may have left it read-only (claudePrivateCodeSpec),
+// writeCodeSpec writes the spec (0600). An earlier launch of the run may have left it read-only (claudePrivateLaunches),
 // so the old file goes first.
 func writeCodeSpec(specFile, text string) error {
 	if err := os.MkdirAll(filepath.Dir(specFile), 0o700); err != nil {

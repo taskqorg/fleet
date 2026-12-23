@@ -135,7 +135,7 @@ func wrapperEnv() []any {
 
 func mcpChildEnv(path string) []string {
 	env := []string{"PATH=" + path}
-	for _, name := range append([]string{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMROOT"}, projectCacheVars()...) {
+	for _, name := range append([]string{"HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMROOT", mcpOwnerPIDKey}, projectCacheVars()...) {
 		if value, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+value)
 		}

@@ -180,9 +180,18 @@ func (u *updater) runExecutor() error {
 		log.Print("no update.json yet: the executor has not polled")
 		return nil
 	}
-	if res := u.cycle(p, in.AutoUpdate, func() string { return str(in.Target) }); res != nil {
+	res := u.cycle(p, in.AutoUpdate, func() string { return str(in.Target) })
+	if res != nil {
 		st.Last = res
-		return writeJSON(stateFile, st, 0o600)
+		if err := writeJSON(stateFile, st, 0o600); err != nil {
+			return err
+		}
+	}
+	if runtime.GOOS == "darwin" && !u.held(in.AutoUpdate) {
+		launchctl := func(args ...string) error { return command(append([]string{"launchctl"}, args...)...)() }
+		if err := syncExecutorAgent(p, home, launchctl, 30*time.Second); err != nil {
+			log.Print("executor: LaunchAgent not updated: ", err)
+		}
 	}
 	return nil
 }

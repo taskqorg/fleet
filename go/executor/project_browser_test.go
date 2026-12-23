@@ -28,6 +28,26 @@ func TestProjectBrowser(t *testing.T) {
 	t.Run("production", browserKeepsCredentials)
 	t.Run("private production", browserHidesPrivatePages)
 	t.Run("revoked", browserStopsAfterRevocation)
+	t.Run("did not start", browserThatDidNotStartSaysSo)
+}
+
+// The request's own timer ends a start that hangs: that is a launch failure, never a slow page.
+func browserThatDidNotStartSaysSo(t *testing.T) {
+	// A Chromium that publishes its DevTools endpoint and never accepts the connection, as a nested sandbox leaves it.
+	dir := browserFixture(t, "module.exports={chromium:{connectOverCDP:()=>new Promise(()=>{})}};", enc(M{"site": M{"previewOrigins": []string{browserTestPreview}}}))
+	chromium := filepath.Join(dir, "chromium")
+	noErr(t, os.WriteFile(chromium, []byte("#!/bin/sh\nfor a; do case $a in --user-data-dir=*) printf '9\\n/devtools/browser/00000000-0000-0000-0000-000000000000' > \"${a#*=}/DevToolsActivePort\";; esac; done\nexec sleep 30\n"), 0o700))
+	cfg, err := browserConfig(M{"projectId": "site"}, "", "")
+	noErr(t, err)
+	cfg["executable"], cfg["timeoutMs"] = chromium, 1000
+	c := browserCommand(cfg, dir, false)
+	c.Stdin = strings.NewReader(enc(M{"id": 1, "method": "tools/call", "params": M{"name": "navigate", "arguments": M{"url": browserTestPreview}}}))
+	out, err := c.Output()
+	noErr(t, err)
+	want := "Browser operation failed [launch-failed]. The browser did not start; no page was reached. Check project-browser host readiness before opening the page again. Cause: CDP connect failed."
+	if got := jStr(decM(strings.TrimSpace(string(out))), "error", "message"); got != want {
+		t.Errorf("reply: %s", got)
+	}
 }
 
 func browserFixture(t *testing.T, script, bindings string) (dir string) {

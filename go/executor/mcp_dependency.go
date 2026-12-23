@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -183,12 +184,32 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 	}, nil
 }
 
-// mcpOwnerCall sends one request to the owner and answers its answer, as decoded: the caller passes its members on.
-func mcpOwnerCall(socket string, request M) (M, *net.UnixConn, error) {
+// The launch that runs outside Claude's shell guard (browserLaunch) names the owner process it may answer to and the
+// folder its wrapper keeps its private folders in.
+const mcpOwnerPIDKey, mcpHostDirKey = "FLEET_MCP_OWNER_PID", "FLEET_MCP_HOST_DIR"
+
+// dialMCPOwner connects to the owner socket. With mcpOwnerPIDKey set, only that process may be listening: the socket's
+// folder is one a run's shells can write.
+func dialMCPOwner(socket string) (*net.UnixConn, error) {
 	if err := privateSocket(socket); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	if want := os.Getenv(mcpOwnerPIDKey); want != "" {
+		if pid, _, err := mcpPeer(c); err != nil || strconv.Itoa(pid) != want {
+			c.Close()
+			return nil, errors.New("MCP owner socket is not served by this run's owner")
+		}
+	}
+	return c, nil
+}
+
+// mcpOwnerCall sends one request to the owner and answers its answer, as decoded: the caller passes its members on.
+func mcpOwnerCall(socket string, request M) (M, *net.UnixConn, error) {
+	c, err := dialMCPOwner(socket)
 	if err != nil {
 		return nil, nil, err
 	}

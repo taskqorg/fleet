@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -189,15 +190,79 @@ func shellWords(v string) []string {
 // through bash under the profile. One line runs as it is: Code Mode's server launch for this run, Fleet's executable,
 // "mcp code" and the spec path Fleet wrote (spec), each word bare or quoted, and nothing else. That server starts its
 // own sandboxes, and a sandbox cannot nest in another. The profile keeps the executable and the spec unwritable (exceptionWriteDeny), so the
-// exception never runs another spec. Without a spec there is no exception.
-func privateShellScript(profile, executor, spec, sandbox string) string {
-	return privateShellScriptExec(executor, spec, "exec "+shQuote(sandbox)+" -f "+shQuote(profile)+" /bin/bash -c \"$cmd\"\n")
+// exception never runs another spec. Without a spec there is no exception. launches are browserLaunch's lines.
+func privateShellScript(profile, executor, spec, sandbox string, launches ...string) string {
+	return privateShellScriptExec(executor, spec, "exec "+shQuote(sandbox)+" -f "+shQuote(profile)+" /bin/bash -c \"$cmd\"\n", launches...)
+}
+
+// claudeLine is a command and its arguments as Claude Code passes a stdio MCP server to the prefix (recorded with
+// 2.1.357): a word of safe characters bare, every other word single-quoted, a single quote in it written '"'"'.
+func claudeLine(words ...string) string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		if !claudeBareWord.MatchString(w) {
+			w = "'" + strings.ReplaceAll(w, "'", `'"'"'`) + "'"
+		}
+		out[i] = w
+	}
+	return strings.Join(out, " ")
+}
+
+var claudeBareWord = regexp.MustCompile(`^[A-Za-z0-9_\-./:=@%+,]+$`)
+
+// installed is whether p lies in a trusted install path, which no shell of a run can write.
+func installed(p string) bool {
+	if !filepath.IsAbs(p) {
+		return false
+	}
+	c := canonPath(p)
+	return slices.ContainsFunc(installPaths(), func(root string) bool { return c == root || strings.HasPrefix(c, root+"/") })
+}
+
+// browserLaunch is the prefix line for project-browser's launch as Fleet wrote it for this run (servers, after
+// wrapMCPServers): Chromium sandboxes its own processes, which fails inside another sandbox. Outside the guard the
+// launch takes nothing a run can write. The line runs Fleet's own words, never the caller's, in an environment Fleet
+// wrote: PATH keeps only trusted folders; HOME, TMPDIR, the working folder and the wrapper's private folders are host,
+// a folder in the install paths; and the wrapper answers only to the MCP owner process ownerPID (the owner's socket
+// lies in a temporary folder that shells can write). "" when there is no such launch, or Fleet's executable, Node,
+// Playwright or the browser is not in an install path: the launch then stays guarded.
+func browserLaunch(servers M, env []string, host string, ownerPID int) string {
+	command, _ := jAt(servers, "project-browser", "command").(string)
+	args := jStrings(jAt(servers, "project-browser", "args"))
+	if len(args) != 5 || args[0] != "mcp" || args[1] != "stdio" {
+		return ""
+	}
+	spec, _ := dec(args[3])
+	files := jStrings(jAt(spec, "hostFiles")) // projectBrowserServer: Node, Playwright and the browser
+	if len(files) != 3 || slices.ContainsFunc(append(files, command), func(f string) bool { return !installed(f) }) {
+		return ""
+	}
+	var path []string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = slices.DeleteFunc(filepath.SplitList(v), func(d string) bool { return !installed(d) })
+		}
+	}
+	path = append(path, "/usr/bin", "/bin")
+	run := []string{"/usr/bin/env", "-i"}
+	for _, kv := range []string{"HOME=" + host, "TMPDIR=" + host, "PATH=" + strings.Join(path, ":"),
+		mcpOwnerPIDKey + "=" + strconv.Itoa(ownerPID), mcpHostDirKey + "=" + host} {
+		run = append(run, shQuote(kv))
+	}
+	for _, key := range []string{"LANG", runMarkerKey, runOwnerKey} { // cleanup finds the run's processes by its markers
+		run = append(run, key+`="$`+key+`"`)
+	}
+	for _, w := range []string{command, "mcp", "stdio", args[2], args[3], host} {
+		run = append(run, shQuote(w))
+	}
+	line := claudeLine(append([]string{command}, args...)...)
+	return "[ \"$cmd\" = " + shQuote(line) + " ] && cd " + shQuote(host) + " && exec " + strings.Join(run, " ") + "\n"
 }
 
 func shQuote(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
 
 // privateShellScriptExec is the prefix script with its final line (what runs every other command).
-func privateShellScriptExec(executor, spec, last string) string {
+func privateShellScriptExec(executor, spec, last string, launches ...string) string {
 	sq := shQuote
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\ncmd=$*\n")
@@ -208,13 +273,13 @@ func privateShellScriptExec(executor, spec, last string) string {
 			}
 		}
 	}
-	b.WriteString(last)
+	b.WriteString(strings.Join(launches, "") + last)
 	return b.String()
 }
 
 // writePrivateShell writes Claude's shell prefix and its profile (everything allowed but the folders, and writes to
 // the spec) into dir and returns the prefix's path.
-func writePrivateShell(dir, executor, spec string, folders []string) (string, error) {
+func writePrivateShell(dir, executor, spec string, folders []string, launches ...string) (string, error) {
 	if err := requireInstallSet(); err != nil {
 		return "", err
 	}
@@ -246,41 +311,71 @@ func writePrivateShell(dir, executor, spec string, folders []string) (string, er
 		}
 		return wrapper, os.WriteFile(wrapper, []byte(privateShellScriptExec(executor, spec, "exec "+strings.Join(argv, " ")+" "+shQuote(shellPath())+" -c \"$cmd\"\n")), 0o700)
 	}
-	return wrapper, os.WriteFile(wrapper, []byte(privateShellScript(profile, executor, spec, "/usr/bin/sandbox-exec")), 0o700)
+	return wrapper, os.WriteFile(wrapper, []byte(privateShellScript(profile, executor, spec, "/usr/bin/sandbox-exec", launches...)), 0o700)
 }
 
-// claudePrivateCodeSpec binds Claude's private-folder guards to the run's Code Mode spec once the MCP servers are known:
-// the shell prefix lets that one launch through, and the profile and the Edit rules keep the spec unwritable.
-func claudePrivateCodeSpec(c *exec.Cmd, servers M) error {
-	return claudeBindCodeSpec(c, servers, privateFolders())
-}
-
-// claudeBindCodeSpec is claudePrivateCodeSpec for a given folder list (none: no guards, nothing to bind).
-func claudeBindCodeSpec(c *exec.Cmd, servers M, folders []string) error {
-	args, _ := jAt(servers, "code", "args").([]any)
-	executor, _ := jAt(servers, "code", "command").(string)
-	if len(args) != 3 || executor == "" {
+// freshHostDir empties and makes browserLaunch's folder: what a killed wrapper left goes here.
+func freshHostDir(host string) error {
+	filepath.WalkDir(host, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			os.Chmod(p, 0o700) // mcpPrivatePath leaves its folder read-only
+		}
 		return nil
+	})
+	if err := os.RemoveAll(host); err != nil {
+		return err
 	}
-	spec, _ := args[2].(string)
+	return os.MkdirAll(host, 0o700)
+}
+
+// claudePrivateLaunches binds Claude's private-folder guards to the run's MCP servers once they are known: the shell
+// prefix lets Code Mode's and, on macOS, project-browser's launch through, and the profile and the Edit rules keep
+// Code Mode's spec unwritable.
+func claudePrivateLaunches(c *exec.Cmd, servers M) error {
+	return claudeBindLaunches(c, servers, privateFolders())
+}
+
+// claudeBindLaunches is claudePrivateLaunches for a given folder list (none: no guards, nothing to bind). The MCP
+// owner is this process (the worker).
+func claudeBindLaunches(c *exec.Cmd, servers M, folders []string) error {
 	wrapper := ""
 	for _, kv := range c.Env {
 		if v, ok := strings.CutPrefix(kv, "CLAUDE_CODE_SHELL_PREFIX="); ok {
 			wrapper = v
 		}
 	}
-	if spec == "" || wrapper == "" {
+	if wrapper == "" {
 		return nil
 	}
-	if i := slices.Index(c.Args, "--settings"); i >= 0 && i+1 < len(c.Args) {
-		tools := ""
-		if t := slices.Index(c.Args, "--tools"); t >= 0 && t+1 < len(c.Args) {
-			tools = c.Args[t+1]
+	spec, executor := "", ""
+	if args := jStrings(jAt(servers, "code", "args")); len(args) == 3 {
+		if executor, _ = jAt(servers, "code", "command").(string); executor != "" {
+			spec = args[2]
 		}
-		c.Args[i+1] = claudePrivateSettings(tools, folders, spec, executor)
 	}
-	_ = os.Chmod(spec, 0o400)
-	_, err := writePrivateShell(filepath.Dir(wrapper), executor, spec, folders)
+	browser := ""
+	if runtime.GOOS == "darwin" && len(folders) > 0 {
+		host := filepath.Join(filepath.Dir(wrapper), "host")
+		if browser = browserLaunch(servers, c.Env, host, os.Getpid()); browser != "" {
+			if err := freshHostDir(host); err != nil {
+				return err
+			}
+		}
+	}
+	if spec == "" && browser == "" {
+		return nil
+	}
+	if spec != "" {
+		if i := slices.Index(c.Args, "--settings"); i >= 0 && i+1 < len(c.Args) {
+			tools := ""
+			if t := slices.Index(c.Args, "--tools"); t >= 0 && t+1 < len(c.Args) {
+				tools = c.Args[t+1]
+			}
+			c.Args[i+1] = claudePrivateSettings(tools, folders, spec, executor)
+		}
+		_ = os.Chmod(spec, 0o400)
+	}
+	_, err := writePrivateShell(filepath.Dir(wrapper), executor, spec, folders, browser)
 	return err
 }
 
