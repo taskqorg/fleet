@@ -3785,15 +3785,28 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	// Removing the working area also removes the native resume binding.
 	// The next turn rebuilds the checkout and gets the retained transcript.
-	worktreeGone := false
+	worktreeGone, overfull := false, false
 	if reporter := nativeReporter(&liveSession); p.NativeSessionId != nil && reporter != "" {
+		// A native session whose first turn, with the handoff, was refused as too long holds nothing else and is refused
+		// again. A longer session that fills up is Claude's own to compact.
+		row, err := q.db().ExecutionByID(q.ctx(), reporter)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		if err == nil && row.State == db.ExecutionStateFailed && strings.Contains(deref(row.Problem), "Prompt is too long") {
+			x, err := executionAs[dispatchExecution](row)
+			if err != nil {
+				return none, err
+			}
+			overfull = x.HandoffID != ""
+		}
 		if worktreeGone, err = q.db().DispWorktreeRemoved(q.ctx(), db.DispWorktreeRemovedParams{
 			SessionID: liveSession.ID, HostID: host, WorkspaceKey: deref(d.WorkspaceKey), ReportedBy: reporter}); err != nil {
 			return none, err
 		}
 	}
 	nativeReset := e.NativeResumeOf != ""
-	if d.NativeStale || accountChange || worktreeGone || nativeReset || e.FreshContext {
+	if d.NativeStale || accountChange || worktreeGone || overfull || nativeReset || e.FreshContext {
 		p.NativeSessionId = nil
 	}
 	hostMoved := deref(d.Last) != "" && deref(d.Last) != host
@@ -3891,6 +3904,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			strategy, source = "native_reset", "session "+sess.ID+", which has no reusable Codex thread"
 		} else if worktreeGone && !accountChange && !d.NativeStale { // the same host and account, a new worktree
 			strategy, source = "native_reset", "session "+sess.ID+", whose worktree was removed after its last run"
+		} else if overfull && !hostMoved && !accountChange && !d.NativeStale {
+			strategy, source = "native_reset", fmt.Sprintf(`session %s, whose last native session began with more than the model reads (if you have the operation thread_entries, key {"session": %q} reads its older turns)`, sess.ID, sess.ID)
 		}
 		if rolloverRecovery {
 			strategy, source = pmRolloverStrategy, "session "+sess.ID+", after a launch left no reusable native session"
