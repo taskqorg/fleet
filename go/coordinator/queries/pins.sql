@@ -10,16 +10,21 @@ WHERE e.kind IN ('agent_run','child_agent') AND e.started_at > now()-interval '8
 GROUP BY 1,2,3;
 
 -- name: PinsRunning :many
--- The host qualifications (pins_qualify.go) that have not ended, with their group (pins:cli:<head sha>), and the stopped
--- ones that still have a run without a start: it was at a host, or not created yet, when its qualification ended.
-SELECT x.id, coalesce(x.lab_group,'')::text AS lab_group, (x.state='stopped')::boolean AS stopped, coalesce(x.stop_reason,'')::text AS stop_reason
-FROM experiment x WHERE x.pipeline_id=sqlc.arg(pipeline)::text AND x.tombstoned_at IS NULL AND (x.state IN ('running','paused')
- OR x.state='stopped' AND EXISTS(SELECT 1 FROM execution e WHERE e.experiment_id=x.id AND e.kind='agent_run' AND e.state='preparing' AND e.tombstoned_at IS NULL))
-ORDER BY x.seq;
+-- The host qualifications (pins_qualify.go) that may need an end, with their group (pins:cli:<head sha>): the ones that
+-- run, the stopped ones with a run left without a start (it was at a host, or not created yet, when its qualification
+-- ended), and the ones that ended as not checked (labGateDecide) and still count for their head (pinsReleased).
+SELECT id, lab_group, state, ended, leftover, stop_reason FROM (
+ SELECT x.id, x.seq, coalesce(x.lab_group,'')::text AS lab_group, x.state::text AS state, (x.state IN ('done','stopped'))::boolean AS ended,
+  coalesce(x.stop_reason,'')::text AS stop_reason, coalesce(x.decision_reason,'')::text AS decision_reason,
+  (x.state='stopped' AND EXISTS(SELECT 1 FROM execution e WHERE e.experiment_id=x.id AND e.kind='agent_run' AND e.state='preparing' AND e.tombstoned_at IS NULL))::boolean AS leftover
+ FROM experiment x WHERE x.pipeline_id=sqlc.arg(pipeline)::text AND x.state<>'draft' AND x.tombstoned_at IS NULL) x
+WHERE NOT ended OR leftover OR decision_reason LIKE '%not checked%' AND stop_reason NOT LIKE '%superseded by head %'
+ AND stop_reason NOT LIKE '%the pull request was merged or closed%'
+ORDER BY seq;
 
 -- name: PinsTrialAgents :many
 -- The agent run of each trial of a host qualification: whether the CLI started, and why the run waits or ended.
 SELECT id, coalesce(data->>'pipelineRunId','')::text AS run_id, state::text AS state, coalesce(problem,'')::text AS problem,
  (started_at IS NOT NULL)::boolean AS started, coalesce((data->>'createdAt')::numeric,0)::bigint AS created_at,
- coalesce(data->>'waitDetail','')::text AS wait_detail, coalesce(data->>'automaticStop','')::text AS automatic_stop, coalesce(data->'error'->>'message','')::text AS error
+ coalesce(data->>'waitDetail','')::text AS wait_detail, coalesce(data->'error'->>'message','')::text AS error
 FROM execution WHERE experiment_id=sqlc.arg(experiment_id)::text AND kind='agent_run' AND tombstoned_at IS NULL AND NOT data ? 'hostFaultOf' ORDER BY seq;

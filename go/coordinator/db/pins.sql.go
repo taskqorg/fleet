@@ -12,21 +12,28 @@ import (
 )
 
 const pinsRunning = `-- name: PinsRunning :many
-SELECT x.id, coalesce(x.lab_group,'')::text AS lab_group, (x.state='stopped')::boolean AS stopped, coalesce(x.stop_reason,'')::text AS stop_reason
-FROM experiment x WHERE x.pipeline_id=$1::text AND x.tombstoned_at IS NULL AND (x.state IN ('running','paused')
- OR x.state='stopped' AND EXISTS(SELECT 1 FROM execution e WHERE e.experiment_id=x.id AND e.kind='agent_run' AND e.state='preparing' AND e.tombstoned_at IS NULL))
-ORDER BY x.seq
+SELECT id, lab_group, state, ended, leftover, stop_reason FROM (
+ SELECT x.id, x.seq, coalesce(x.lab_group,'')::text AS lab_group, x.state::text AS state, (x.state IN ('done','stopped'))::boolean AS ended,
+  coalesce(x.stop_reason,'')::text AS stop_reason, coalesce(x.decision_reason,'')::text AS decision_reason,
+  (x.state='stopped' AND EXISTS(SELECT 1 FROM execution e WHERE e.experiment_id=x.id AND e.kind='agent_run' AND e.state='preparing' AND e.tombstoned_at IS NULL))::boolean AS leftover
+ FROM experiment x WHERE x.pipeline_id=$1::text AND x.state<>'draft' AND x.tombstoned_at IS NULL) x
+WHERE NOT ended OR leftover OR decision_reason LIKE '%not checked%' AND stop_reason NOT LIKE '%superseded by head %'
+ AND stop_reason NOT LIKE '%the pull request was merged or closed%'
+ORDER BY seq
 `
 
 type PinsRunningRow struct {
 	ID         string
 	LabGroup   string
-	Stopped    bool
+	State      string
+	Ended      bool
+	Leftover   bool
 	StopReason string
 }
 
-// The host qualifications (pins_qualify.go) that have not ended, with their group (pins:cli:<head sha>), and the stopped
-// ones that still have a run without a start: it was at a host, or not created yet, when its qualification ended.
+// The host qualifications (pins_qualify.go) that may need an end, with their group (pins:cli:<head sha>): the ones that
+// run, the stopped ones with a run left without a start (it was at a host, or not created yet, when its qualification
+// ended), and the ones that ended as not checked (labGateDecide) and still count for their head (pinsReleased).
 func (q *Queries) PinsRunning(ctx context.Context, pipeline string) ([]PinsRunningRow, error) {
 	rows, err := q.db.Query(ctx, pinsRunning, pipeline)
 	if err != nil {
@@ -39,7 +46,9 @@ func (q *Queries) PinsRunning(ctx context.Context, pipeline string) ([]PinsRunni
 		if err := rows.Scan(
 			&i.ID,
 			&i.LabGroup,
-			&i.Stopped,
+			&i.State,
+			&i.Ended,
+			&i.Leftover,
 			&i.StopReason,
 		); err != nil {
 			return nil, err
@@ -55,20 +64,19 @@ func (q *Queries) PinsRunning(ctx context.Context, pipeline string) ([]PinsRunni
 const pinsTrialAgents = `-- name: PinsTrialAgents :many
 SELECT id, coalesce(data->>'pipelineRunId','')::text AS run_id, state::text AS state, coalesce(problem,'')::text AS problem,
  (started_at IS NOT NULL)::boolean AS started, coalesce((data->>'createdAt')::numeric,0)::bigint AS created_at,
- coalesce(data->>'waitDetail','')::text AS wait_detail, coalesce(data->>'automaticStop','')::text AS automatic_stop, coalesce(data->'error'->>'message','')::text AS error
+ coalesce(data->>'waitDetail','')::text AS wait_detail, coalesce(data->'error'->>'message','')::text AS error
 FROM execution WHERE experiment_id=$1::text AND kind='agent_run' AND tombstoned_at IS NULL AND NOT data ? 'hostFaultOf' ORDER BY seq
 `
 
 type PinsTrialAgentsRow struct {
-	ID            string
-	RunID         string
-	State         string
-	Problem       string
-	Started       bool
-	CreatedAt     int64
-	WaitDetail    string
-	AutomaticStop string
-	Error         string
+	ID         string
+	RunID      string
+	State      string
+	Problem    string
+	Started    bool
+	CreatedAt  int64
+	WaitDetail string
+	Error      string
 }
 
 // The agent run of each trial of a host qualification: whether the CLI started, and why the run waits or ended.
@@ -89,7 +97,6 @@ func (q *Queries) PinsTrialAgents(ctx context.Context, experimentID string) ([]P
 			&i.Started,
 			&i.CreatedAt,
 			&i.WaitDetail,
-			&i.AutomaticStop,
 			&i.Error,
 		); err != nil {
 			return nil, err

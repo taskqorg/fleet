@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -20,6 +19,11 @@ const (
 	pinsTrialAttempts = 3             // runs of one trial before it stays unchecked
 	pinsTrialRetry    = time.Hour     // between two of them
 	pinsTrialStart    = 6 * time.Hour // to start, before the wait counts as a fault: three attempts fit in the day between two proposals
+
+	pinsGroup        = "pins:cli:" // and the head's SHA: the Lab group of a proposal's qualification
+	pinsVerdictStop  = "verdict: "
+	pinsReplacedStop = "superseded by head "
+	pinsClosedStop   = "the pull request was merged or closed"
 
 	pinsTrialWaitStop = "pins-trial-not-started"
 	pinsTrialEndStop  = "pins-qualification-ended"
@@ -31,42 +35,46 @@ func pinsTrial(e *dispatchExecution) bool {
 	return ok && deref(e.ExperimentID) != "" && strings.HasPrefix(p.ID, pinsQualifyPipeline+"-")
 }
 
-// pinsBadPayload: the host refused the proposed CLI itself while it staged it (fleet-update stage-candidate): its
-// digest, archive or --version. Any other failure there (a download, a busy host) may pass.
-var pinsBadPayload = regexp.MustCompile(`harness candidate .*harness-(manifest|checksum|archive|version)`)
+// pinsProposalTrial: a trial that belongs to a proposal, whose line on the coordinator's list says why it waits.
+func pinsProposalTrial(q *Request, e *dispatchExecution) (bool, error) {
+	if !pinsTrial(e) {
+		return false, nil
+	}
+	exp, err := unscoped(q, func() (*labExperiment, error) { return expRow(q, *e.ExperimentID) })
+	return err == nil && strings.HasPrefix(deref(exp.LabGroup), pinsGroup), err
+}
 
-// pinsQuotaRefusal: the provider's own words for a used-up quota or a rate limit, which reach a run as its turn's error.
-var pinsQuotaRefusal = regexp.MustCompile(`(?i)\b(usage|session|weekly|monthly|hourly|rate|spend|spending|5-hour)[ _-]limit|quota|too many requests|resource_exhausted`)
+// pinsRefusals: how a trial that did not run to its end proves that its CLI is at fault. Every other end is a fault that
+// is not the CLI's, also with a text that nobody has seen before: a wrong fault costs two more attempts, a wrong
+// refusal holds a good update until the next head.
+var pinsRefusals = []*regexp.Regexp{
+	// The host refused the payload while it staged it (fleet-update stage-candidate): its digest, the archive itself
+	// (not a full disk under it), or an answered --version (not one that was killed).
+	regexp.MustCompile(`(?s)^preparation failed: .*harness candidate .*(harness-checksum|harness-archive: (gzip|archive/tar|zip|flate|unexpected EOF|payload|executable)\b|harness-version: \S+ --version: (<nil>|exit status|[^"]*(exec format error|bad CPU type)))`),
+	// The CLI refused its arguments or its configuration, in the last line of its stderr.
+	regexp.MustCompile(`(?i)^harness exited \d+: .*(unexpected argument|(unknown|unrecognized) (option|argument|flag|command|subcommand)|flag provided but not defined|try '--help'|error loading config)`),
+	// The CLI refused the protocol: no such method, invalid parameters, another ACP version.
+	regexp.MustCompile(`^harness protocol failed: (native protocol request failed: -3260[12]$|ACP request failed \(code -3260[12]\)|unqualified ACP protocol version)`),
+}
 
-// pinsRunFault: why the end of a trial's agent run says nothing about the CLI, "" when it does. A run that did not start
-// never used the CLI, unless the CLI itself was refused. One that did is Fleet's or the provider's fault when Fleet lost
-// or stopped it, or when the login or its quota refused it.
-func pinsRunFault(a db.PinsTrialAgentsRow) string {
+// pinsRunEnd: what a trial's agent run says when the trial did not succeed: the CLI's refusal, or else the fault.
+func pinsRunEnd(a db.PinsTrialAgentsRow) (refusal, fault string) {
 	why := firstString(a.Error, a.Problem, a.WaitDetail, "no reason recorded")
 	switch {
 	case a.State == "succeeded":
-		return ""
-	case pinsBadPayload.MatchString(a.Problem + " " + a.Error):
-		return ""
+		return "", "the CLI finished, but Fleet did not finish the trial"
+	case a.State == "failed" && slices.ContainsFunc(pinsRefusals, func(r *regexp.Regexp) bool { return r.MatchString(a.Problem) }):
+		return a.Problem, ""
 	case !a.Started:
-		return "did not start: " + why
+		return "", "did not start: " + why
 	case a.State == "cancelled":
-		return "stopped: " + why
-	case accountAuthFailureCause(a.Problem) != "", pinsQuotaRefusal.MatchString(a.Problem + " " + a.Error):
-		return why
+		return "", "stopped: " + why
 	}
-	if f := contract.PlainCause(a.Problem, ""); f != nil {
-		switch f.Cause {
-		case "abandoned", "interrupted", "stopped", "draining", "unreported", "unregistered", "key", "budget", "run-budget",
-			"provider-limit", "provider-down", "host-login", "preparation",
-			"process_closed_no_receipt", "process_closed_host_offline", "process_closed_host_missing":
-			return why
-		}
-	}
-	return ""
+	return "", "ended without a verdict: " + why
 }
 
-// pinsTrials: the trials of experiment id; those of a host qualification carry their fault (labRun.Fault).
+// pinsTrials: the trials of experiment id; those of a host qualification that did not succeed carry the CLI's
+// refusal or their fault.
 func pinsTrials(q *Request, id string) ([]*labRun, error) {
 	runs, err := expRuns(q, id)
 	if err != nil {
@@ -87,10 +95,7 @@ func pinsTrials(q *Request, id string) ([]*labRun, error) {
 		t.Fault = "did not start"
 		for _, a := range agents {
 			if a.RunID == t.ID {
-				t.Fault = pinsRunFault(a)
-				if a.Started && a.AutomaticStop == nativeInactivity && t.cell().Attempt+1 >= pinsTrialAttempts {
-					t.Fault = "" // silent in every attempt: the CLI hangs
-				}
+				t.Refusal, t.Fault = pinsRunEnd(a)
 			}
 		}
 	}
@@ -187,7 +192,7 @@ func pinsTrialsStep(q *Request, exp *labExperiment, scores []labScore, now time.
 	st := pinsTrialOutcome(labels, trials, scores)
 	for _, f := range st.Failures {
 		if !slices.Contains(st.Unscored, f) {
-			return false, pinsEnd(q, exp.ID, "verdict: "+f)
+			return false, pinsEnd(q, exp.ID, pinsVerdictStop+f)
 		}
 	}
 	agents, err := pinsUnstarted(q, exp.ID)
@@ -238,8 +243,17 @@ func pinsOpenAccount(v *labVariant) *labVariant {
 	return &out
 }
 
+// pinsReleased: the experiment lost its proposal before it gave a verdict. When a proposal has its head again, such as a
+// reopened pull request, a new experiment checks it.
+func pinsReleased(stopReason string) bool {
+	return !strings.HasPrefix(stopReason, pinsVerdictStop) &&
+		(strings.Contains(stopReason, pinsReplacedStop) || strings.Contains(stopReason, pinsClosedStop))
+}
+
 // pinsEndStale ends the experiments of heads that no open proposal has: a newer head replaced them, or the pull request
-// was merged or closed. It also cancels what an ended experiment left without a start. The open list holds the 100 newest pull requests; a full one cannot prove that one is closed.
+// was merged or closed. An experiment that already ended as not checked gets that reason too, so its head starts anew
+// when a proposal has it again. It also cancels what an ended experiment left without a start. The open list holds the
+// 100 newest pull requests; a full one cannot prove that one is closed.
 func pinsEndStale(ctx context.Context, a *App, open []ghPull) error {
 	head := ""
 	for _, pr := range open {
@@ -257,22 +271,29 @@ func pinsEndStale(ctx context.Context, a *App, open []ghPull) error {
 		return err
 	}
 	for _, e := range running {
-		sha, ok := strings.CutPrefix(e.LabGroup, "pins:cli:")
-		if !ok || !e.Stopped && (sha == head || head == "" && len(open) >= 100) {
+		sha, ok := strings.CutPrefix(e.LabGroup, pinsGroup)
+		stale := sha != head && (head != "" || len(open) < 100)
+		if !ok || !stale && !e.Leftover {
 			continue
 		}
-		reason := "the pull request was merged or closed"
+		reason := pinsClosedStop
 		if head != "" {
-			reason = "superseded by head " + head[:12]
+			reason = pinsReplacedStop + head[:12]
 		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL, "experiment:" + e.ID}, func(q *Request) error {
 			if err := pinsAsOwner(q); err != nil {
 				return err
 			}
-			if e.Stopped {
-				return pinsEndUnstarted(q, e.ID, e.StopReason)
+			if !e.Ended {
+				return pinsEnd(q, e.ID, reason)
 			}
-			return pinsEnd(q, e.ID, reason)
+			if stale && !pinsReleased(e.StopReason) {
+				reason = strings.TrimPrefix(e.StopReason+"; "+reason, "; ")
+				if _, err := experimentTransition(q, e.ID, experimentEvent{To: e.State, From: []string{e.State}, StopReason: &reason}); err != nil {
+					return err
+				}
+			}
+			return pinsEndUnstarted(q, e.ID, firstString(e.StopReason, reason))
 		}); err != nil {
 			return err
 		}

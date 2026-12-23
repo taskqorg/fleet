@@ -62,21 +62,45 @@ func TestPinProposal(t *testing.T) {
 		}
 	}
 
+	// Only what a trial proves refuses its CLI; an unknown text never does (#2627, first review).
+	const staging = "preparation failed: executor error before the harness started: harness candidate codex 1.2.3: "
 	for _, c := range []struct {
-		name  string
-		run   db.PinsTrialAgentsRow
-		fault bool
+		problem string
+		refused bool
 	}{
-		{"no host took it", db.PinsTrialAgentsRow{State: "failed", Problem: "unknown:unreported"}, true},
-		{"the host lost it", db.PinsTrialAgentsRow{State: "failed", Started: true, Problem: "unknown:abandoned"}, true},
-		{"used-up quota", db.PinsTrialAgentsRow{State: "failed", Started: true, Problem: "turn.failed: You've hit your usage limit"}, true},
-		{"the download failed", db.PinsTrialAgentsRow{State: "failed", Problem: "preparation failed: harness candidate codex 1.2.3: connection reset"}, true},
-		{"the payload does not run", db.PinsTrialAgentsRow{State: "failed", Problem: "preparation failed: harness candidate codex 1.2.3: harness-version: codex --version"}, false},
-		{"the CLI crashed", db.PinsTrialAgentsRow{State: "failed", Started: true, Problem: "harness exited 1"}, false},
+		{staging + "harness-checksum: got a, expected b", true},
+		{staging + `harness-version: codex --version: <nil> "codex 1.2.2"`, true},
+		{staging + `harness-version: codex --version: exit status 1 "missing library"`, true},
+		{staging + `harness-version: codex --version: signal: killed ""`, false},
+		{staging + "harness-archive: executable bin/codex is missing", true},
+		{staging + "harness-archive: write /var/lib/fleet/codex: no space left on device", false},
+		{staging + "connection reset", false},
+		{"harness exited 2: For more information, try '--help'.", true},
+		{"harness exited 1: error: unknown option '--strict-mcp-config'", true},
+		{"harness protocol failed: native protocol request failed: -32602", true},
+		{"harness protocol failed: native protocol request failed: -32603", false},
+		{"harness exited 137", false},
+		{"harness exited 1", false},
+		{"unknown:abandoned", false},
+		{"turn.failed: other: workspace routing discovery timed out", false},
+		{"turn.failed: serverOverloaded: try again later", false},
+		{"turn.failed: internalServerError: unknown option", false},
+		{"turn.failed: responseStreamDisconnected: stream closed", false},
+		{"harness result error: API Error: 529 Overloaded", false},
+		{"harness result error: API Error: 500 Internal server error", false},
+		{"harness result error: Unable to connect to API (ENOTFOUND)", false},
+		{"harness result error: You've hit your limit · resets 3pm", false},
+		{"harness result error: Credit balance is too low", false},
+		{"harness exited 2: panic at quota.go:17", false},
+		{"a text that nobody has seen before", false},
 	} {
-		if fault := pinsRunFault(c.run); (fault != "") != c.fault {
-			t.Errorf("%s: fault %q, want %v", c.name, fault, c.fault)
+		refusal, fault := pinsRunEnd(db.PinsTrialAgentsRow{State: "failed", Started: true, Problem: c.problem})
+		if (refusal != "") != c.refused || (fault == "") != c.refused {
+			t.Errorf("%q: refusal %q, fault %q, want refused %v", c.problem, refusal, fault, c.refused)
 		}
+	}
+	if refusal, fault := pinsRunEnd(db.PinsTrialAgentsRow{State: "succeeded", Started: true}); refusal != "" || fault == "" {
+		t.Errorf("a trial that Fleet did not finish refuses the CLI: %q", refusal)
 	}
 
 	var calls []string

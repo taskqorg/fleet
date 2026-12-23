@@ -292,7 +292,7 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 			}
 		case r.State != "succeeded":
 			st.Passed = false
-			st.Failures = append(st.Failures, fmt.Sprintf("%s: run %s", v, r.State))
+			st.Failures = append(st.Failures, v+": "+firstString(r.Refusal, "run "+r.State))
 		case !passed[r.ID]:
 			st.Passed = false
 			st.Failures = append(st.Failures, v+": shell, Fleet tool or result check failed")
@@ -317,7 +317,7 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 // Answers nil while it starts, then its progress. Without a live host that can run a trial, it waits; when no login offers
 // a configured model of some changed CLI on any host, it answers that failure at once (pinsUnrunnable).
 func pinsQualifyHead(ctx context.Context, a *App, pr ghPull, candidate pinsCandidate) (*pinsQualifyState, error) {
-	group := "pins:cli:" + pr.Head.SHA
+	group := pinsGroup + pr.Head.SHA
 	// Read the experiment of this head; a GLOBAL write only when it must be created.
 	state, err := pinsHeadState(ctx, a, pr.Head.SHA)
 	if err != nil || state != nil {
@@ -379,7 +379,7 @@ func pinsExperimentProgress(q *Request, group string) (pinsQualifyState, bool, e
 		return pinsQualifyState{}, false, err
 	}
 	for _, e := range exps.Experiments {
-		if deref(e.LabGroup) != group {
+		if deref(e.LabGroup) != group || pinsReleased(deref(e.StopReason)) {
 			continue
 		}
 		runs, err := pinsTrials(q, e.Id)
@@ -505,18 +505,19 @@ func pinsHostPass(ctx context.Context, a *App, open []ghPull) map[string]string 
 		} else if s == "failure" || s == "error" { // a result is posted; its experiment still says why
 			waits[pr.Head.SHA] = "the host qualification did not pass (see qualify-hosts on the pull request)"
 			st, err := pinsHeadState(ctx, a, pr.Head.SHA)
-			if err != nil || st == nil {
+			if err != nil || st == nil && s == "failure" {
 				continue
 			}
-			if !st.Done {
+			if st != nil && !st.Done {
 				waits[pr.Head.SHA] = firstString(st.Waiting, "its check runs again on the hosts")
 				continue
 			}
-			if !st.Passed {
+			if st != nil && !st.Passed {
 				waits[pr.Head.SHA] = pinsVerdictText(st)
 			}
-			// "error" is no verdict: when a trial that ran again gave one, it is posted below.
-			if s == "failure" || !st.Passed && len(st.Failures) == 0 {
+			// "error" is no verdict: a trial that ran again and gave one is posted below, and a head without an
+			// experiment (pinsReleased) gets a new one.
+			if s == "failure" || st != nil && !st.Passed && len(st.Failures) == 0 {
 				continue
 			}
 			delete(waits, pr.Head.SHA)
@@ -589,7 +590,7 @@ func pinsHeadState(ctx context.Context, a *App, sha string) (state *pinsQualifyS
 		if err := pinsAsOwner(q); err != nil {
 			return err
 		}
-		st, ok, err := pinsExperimentProgress(q, "pins:cli:"+sha)
+		st, ok, err := pinsExperimentProgress(q, pinsGroup+sha)
 		if ok {
 			state = &st
 		}

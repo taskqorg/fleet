@@ -83,6 +83,9 @@ func labGateDecide(q *Request, id string) error {
 		if !st.Done {
 			reason += "; stopped before every variant ran"
 		}
+		if row.PipelineID == pinsQualifyPipeline && len(st.Failures) == len(st.Unscored) {
+			reason += "; not checked" // PinsRunning reads it
+		}
 		if why := append(slices.Clone(st.Failures), st.Unchecked...); len(why) > 0 {
 			reason += ": " + strings.Join(why[:min(len(why), 3)], "; ")
 		}

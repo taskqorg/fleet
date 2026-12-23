@@ -43,6 +43,7 @@ func expLaunch(q *Request, id string) error {
 type labRun struct {
 	run                *runRecord
 	Fault              string          `json:"-"` // a pins trial's end that says nothing about its CLI (pins_trials.go)
+	Refusal            string          `json:"-"` // a pins trial's end that proves its CLI at fault
 	ID                 string          `json:"id"`
 	Kind               string          `json:"kind"`
 	ExperimentID       string          `json:"experimentId"`

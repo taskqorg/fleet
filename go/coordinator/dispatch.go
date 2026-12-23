@@ -3025,8 +3025,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		if pinsTrial(cur) {
-			return nil // the proposal's line on the coordinator's list names the wait (pins_proposals.go), never the subscription's Problem
+		if proposal, err := pinsProposalTrial(q, cur); err != nil || proposal {
+			return err // the proposal's line on the coordinator's list names the wait (pins_proposals.go), never the subscription's Problem
 		}
 		if !eligibility {
 			afterCommit(q, func() {
