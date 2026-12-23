@@ -50,7 +50,8 @@ func handoffReceiptPrincipalMatches(q *Request, receipt db.ExternalHandoffReques
 	return *receipt.Principal == q.person.Email
 }
 
-// beginExternalHandoff records a handoff only. It does not stop work, suppress questions, or grant publication.
+// beginExternalHandoff records a handoff only. It does not stop work or grant publication. The only question
+// it ends is an owner card of the 30-minute rule that it makes false (withdrawTakenOverDeadlineCards).
 func beginExternalHandoff(q *Request, r *contract.TaskExternalHandoffRequest) (contract.TaskExternalHandoffReply, error) {
 	var out contract.TaskExternalHandoffReply
 	if !idOK(r.ProjectId) || !idOK(r.TaskId) || !idOK(r.ExecutionId) || strings.TrimSpace(r.RequestId) == "" {
@@ -176,6 +177,9 @@ func beginExternalHandoff(q *Request, r *contract.TaskExternalHandoffRequest) (c
 			return err
 		}
 		if err := audit(w, "task:"+r.TaskId, "external-handoff", nil, row, auditExtra{ProjectID: &r.ProjectId}); err != nil {
+			return err
+		}
+		if err := withdrawTakenOverDeadlineCards(w, r.TaskId); err != nil {
 			return err
 		}
 		out.Generation = row.Generation

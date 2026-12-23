@@ -12,7 +12,9 @@ import (
 // queries (execution_offline_reclaimable, fleet_run_activity, task_result_ready, TaskDependencyCyclePath), and so is the
 // proof that Fleet authorized a published head whose receipt was lost (AuditDraftHeadAuthorized). Risk: a run on a dead
 // host is never reclaimed or is started twice, a working run is stopped as silent, a task starts before its predecessor
-// has a result, or a rebase is refused to its owner or allowed over a head that is not the task's. The checks share one database, each with rows of its own.
+// has a result, or a rebase is refused to its owner or allowed over a head that is not the task's.
+// The 30-minute rule for a Problem with nobody able to act (ProblemsOwnerDue) asks the owner about a task that somebody
+// has taken over outside Fleet, or never asks again when the takeover ends. The checks share one database, each with rows of its own.
 func TestSQLRules(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	now := time.Now().UTC()
@@ -157,5 +159,117 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("predecessor %s: ready %v, %v, want %v", step.name, ready, err, step.ready)
 			}
 		}
+	})
+
+	t.Run("takeover", func(t *testing.T) {
+		start := coordinatorStart
+		coordinatorStart = now.Add(-2 * time.Hour)
+		t.Cleanup(func() { coordinatorStart = start })
+		const project, repo, branch, head = "desiign", "invented/project", "fleet/taken", "3333333333333333333333333333333333333333"
+		type work struct{ task, session, run, problem string }
+		// A run that published PR 7, and a Problem about it that nobody has acted on for 40 minutes.
+		add := func(source, kind, code string) work {
+			w := work{newID(), newID(), newID(), newID()}
+			lifecycleTask(t, e, w.task, w.session, w.run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting recovery' WHERE id=$1", w.task, project)
+			lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", w.session, project)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", w.run, project)
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','publishing:' || $1::text,'publish_draft',$2,
+				jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'sourceExecutionId',$5::text))`, repo, project, branch, head, w.run)
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,$3,$4,'Invented',$5,'new',now()-interval '40 minutes')`,
+				w.problem, firstString(kind, taskRecoveryCause(w.task, code)), source, project,
+				jsonBytes(doc{"taskId": w.task, "executionId": w.run, "code": deliveryRoute}))
+			return w
+		}
+		takeOver := func(w work) {
+			lifecycleSQL(t, e, `INSERT INTO external_handoff(task_id,project_id,execution_id,provider,host,repository,pull_number,branch,head_sha,observed_at,generation,active)
+				VALUES ($1,$2,$3,'github','github.com',$4,7,$5,$6,now(),1,true)`, w.task, project, w.run, repo, branch, head)
+			lifecycleSQL(t, e, `INSERT INTO external_handoff_request(project_id,request_id,task_id,payload_sha,generation,actor,principal)
+				VALUES ($1,$2,$2,repeat('0',64),1,$3,$3)`, project, w.task, testOwnerEmail)
+		}
+		pass := func() {
+			t.Helper()
+			if err := assignDueProblemOwners(e.ctx, e.app, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		limitPassed := func(w work) {
+			lifecycleSQL(t, e, `UPDATE problem SET phase_at=now()-interval '40 minutes',
+				data=data || jsonb_build_object('ownerDeadlineAt',now()-interval '31 minutes') WHERE id=$1`, w.problem)
+		}
+		expect := func(name string, w work, cards int, phase, rung string) {
+			t.Helper()
+			var open int
+			var state, gotPhase, gotRung string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,phase,coalesce(data->>'ownerDeadlineRung',''),(SELECT count(*) FROM question q
+				WHERE q.state='open' AND q.data->>'problemId'=p.id AND q.text LIKE '%had nobody able to act%') FROM problem p WHERE id=$1`, w.problem).
+				Scan(&state, &gotPhase, &gotRung, &open); err != nil || state != "open" || open != cards || gotPhase != phase || gotRung != rung {
+				t.Errorf("%s: Problem %s %s, rung %q, %d cards, %v; want open %s, %q, %d", name, state, gotPhase, gotRung, open, err, phase, rung, cards)
+			}
+		}
+
+		taken := add("task-recovery", "", deliveryRecoveryCause)
+		takeOver(taken)
+		late := add("task-recovery", "", "missing_result") // its card is open when the takeover starts
+		others := map[string]work{
+			"nobody took the task over": add("task-recovery", "", "missing_result"),
+			"run budget":                add("task-recovery", "", recoveryContinuationBlocked),
+			"not a task Problem":        add("direct", "problem:invented", ""),
+		}
+		for name, w := range others {
+			if name != "nobody took the task over" {
+				takeOver(w)
+			}
+		}
+		pass()
+		expect("taken over", taken, 0, "new", "takeover")
+		expect("before the takeover", late, 1, "escalated", "owner")
+		for name, w := range others {
+			expect(name, w, 1, "escalated", "owner")
+		}
+		// The next look at the task rewrites the Problem; that does not make it due before the next limit.
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			p, err := q.db().ProblemGet(q.ctx(), taken.problem)
+			if err != nil {
+				return err
+			}
+			return refreshTaskRecoveryProblem(q, p, Problem{Cause: p.Cause, ProjectID: project, Text: "Another reason",
+				Data: doc{"taskId": taken.task, "executionId": taken.run, "code": deliveryRoute}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var due int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE id=$1 AND (data->>'ownerDeadlineAt')::timestamptz > now()-interval '30 minutes'`, taken.problem).Scan(&due); err != nil || due != 1 {
+			t.Errorf("a covered Problem is due again before the next limit: %d, %v", due, err)
+		}
+
+		takeOver(late)
+		const product = "takeover-product-question"
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,state) VALUES ($1,'agent_question',$2,$3,'Which colour?','invented','open')`, product, project, late.task)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return withdrawTakenOverDeadlineCards(q, late.task) }); err != nil {
+			t.Fatal(err)
+		}
+		expect("card open at the takeover", late, 0, "working", "takeover")
+		var state string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", product).Scan(&state); err != nil || state != "open" {
+			t.Errorf("product question %q, %v, want open", state, err)
+		}
+
+		// The takeover ends, or another run becomes the latest: the rule asks again after one limit.
+		lifecycleSQL(t, e, "UPDATE external_handoff SET active=false,generation=2 WHERE task_id=$1", late.task)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,started_at,ended_at)
+			VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now(),now())`, newID(), project, taken.task, taken.session, testOwnerEmail)
+		limitPassed(late)
+		limitPassed(taken)
+		pass()
+		expect("takeover ended", late, 1, "escalated", "owner")
+		expect("a newer run", taken, 1, "escalated", "owner")
+
+		// An old observation that GitHub no longer confirms does not cover.
+		expired := add("task-recovery", "", "delivery")
+		takeOver(expired)
+		lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now()-interval '10 minutes' WHERE task_id=$1", expired.task)
+		pass()
+		expect("expired", expired, 1, "escalated", "owner")
 	})
 }
