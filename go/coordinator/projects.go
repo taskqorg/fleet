@@ -938,7 +938,7 @@ func init() {
 			if originalText != r.Text || !reflect.DeepEqual(d.OwnerAction, r.OwnerAction) || !reflect.DeepEqual(data.Choice, r.Choice) ||
 				data.Blocker != deref(r.Blocker) || data.TaskLaunch != taskLaunch || data.ResumePlacement != valueOr(r.ResumePlacement) ||
 				r.Choice == nil && r.OwnerAction == nil && !slices.Equal(d.Options, r.Options) ||
-				r.AddressedTo != nil && strings.ToLower(*r.AddressedTo) != deref(row.AddressedTo) ||
+				r.AddressedTo != nil && strings.HasPrefix(row.Class, "owner_") && strings.ToLower(*r.AddressedTo) != deref(row.AddressedTo) ||
 				taskID != nil && *taskID != deref(row.TaskID) {
 				return contract.QuestionAskReply{}, fail(409, "Question identity conflict")
 			}
@@ -953,9 +953,6 @@ func init() {
 			return replay(found[0])
 		}
 		v := contract.QuestionAskReply{Hint: productChoiceHint(r), Id: newID(), ProjectId: r.ProjectId, RequestId: r.RequestId, Text: r.Text, State: "waiting", CreatedAt: nowMs(), Actor: actor(q, "operator")}
-		if prior, err := replayPublishingTechnicalAsk(q, r, v, eid); prior.Id != "" || err != nil {
-			return prior, err
-		}
 		if r.ResumePlacement != nil {
 			if err := retainEnvironmentBlocker(q, eid, deref(taskID), r.ProjectId, string(*r.ResumePlacement)); err != nil {
 				return v, err
@@ -963,7 +960,6 @@ func init() {
 		}
 		at := time.UnixMilli(v.CreatedAt).UTC()
 		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at, Options: options, TaskLaunch: taskLaunch}
-		var parentBotID string
 		if r.Blocker != nil || r.OwnerAction != nil {
 			ask.TaskID, ask.SessionID, ask.ExecutionID, ask.AskedBy = *taskID, link.SessionID, &eid, &q.agent
 		} else if fromExecution {
@@ -976,11 +972,6 @@ func init() {
 				return contract.QuestionAskReply{}, err
 			}
 			ask.TaskID, ask.SessionID, ask.ExecutionID, ask.AskedBy = firstString(s.TaskID, ex.TaskID), &s.ID, &ex.ID, &q.agent
-			if ask.TaskID == "" && s.CreatedBySessionID != "" {
-				if ps, err := sessionMaybe(q, s.CreatedBySessionID); err == nil && ps != nil {
-					parentBotID = ps.BotID
-				}
-			}
 		}
 		var holder string
 		if r.OwnerAction != nil {
@@ -991,9 +982,6 @@ func init() {
 			holder, err = configureProductChoice(q, r, &ask)
 		}
 		if err != nil {
-			if errors.Is(err, errTechnicalBlockerPM) && !taskLaunch && taskDecisionReference(r.Text) == "" {
-				return routeTechnicalAskToPublishingProblem(q, ask, v, r.Options)
-			}
 			return v, err
 		}
 		if r.ResumePlacement != nil {
@@ -1028,19 +1016,11 @@ func init() {
 				return v, err
 			}
 		}
-		if parentBotID != "" && holder == "" {
-			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: "bot:" + parentBotID, ID: ask.ID}); err != nil {
-				return v, err
-			}
-		}
 		row, err := q.db().TaskQuestion(q.ctx(), ask.ID)
 		if err != nil {
 			return v, err
 		}
 		v.Code, v.Choice, v.AddressedTo, v.Class = row.Code, r.Choice, row.AddressedTo, strPtr(row.Class)
-		if deref(r.Blocker) == "technical" {
-			return v, wakeTaskBlockerPM(q, strings.TrimPrefix(holder, "bot:"), row)
-		}
 		return v, nil
 	})
 	op("question_answer", func(q *Request, r *contract.QuestionAnswerRequest) (contract.QuestionAnswerReply, error) {

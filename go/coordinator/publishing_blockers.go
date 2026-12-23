@@ -169,7 +169,7 @@ func raiseDeliveryBlocker(q *Request, project, taskCode string, d deliveryBlocke
 	}
 	id, err := problemRaiseID(q, publishingBlockerSource, Problem{
 		Cause: d.cause(project), Text: label, ProjectID: project, RefreshText: true,
-		Data: data, PreserveDataKey: ptr(publishingTechnicalBlockersKey),
+		Data: data,
 	})
 	if err != nil {
 		return db.Problem{}, err
@@ -541,7 +541,6 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	ask := questionAsk{
 		Kind: "operator_decision", Text: text, Options: jsonBytes(deliveryAuthorityOptions{Choices: choices, DeliveryAuthority: true}),
 		AskedBy: &by, ProjectID: project, TaskID: taskID, SessionID: optStr(session), Data: jsonBytes(data),
-		DirectToOwner: true,
 	}
 	if target.mergePermission() {
 		return createProblemDecision(q, p, ask, "")

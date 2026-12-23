@@ -2928,6 +2928,9 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 			}
 		}
 		holder := firstString(deref(question.AddressedTo), director)
+		if class := deref(question.Class); class != "owner_action" && class != "owner_decision" && !strings.HasPrefix(deref(question.AddressedTo), "bot:") {
+			holder = "coordinator"
+		}
 		switch question.Kind {
 		case "agent_question", "operator_decision", "secret":
 			return makeAction(contract.TaskNextActionKindQuestion, holder, question.Id, "The addressee answers or an authorized operator withdraws the question."), nil
