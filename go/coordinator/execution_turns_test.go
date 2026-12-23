@@ -157,13 +157,13 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s needs no line in botAllowedOps", name)
 			}
 		}
-		for _, r := range runs { // a project that a bot creates takes only what a new project needs; the run's gateway token names the merge and deploy tools
+		for i, r := range runs { // a project that a bot creates takes only what a new project needs; the run's gateway token names the merge and deploy tools
 			q, id := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), "bot-made-"+newID()
 			if r.run != "" {
 				q.agent = "execution:" + r.run
 			}
 			reply, err := e.app.runOp(q, "project_create", jsonBytes(doc{"id": id, "requestId": id, "content": doc{"contextFiles": []doc{},
-				"settings": doc{"id": id, "name": "Invented", "description": "Invented", "data": "personal", "contextFiles": []string{}, "integration": doc{"mode": "direct"}, "risks": doc{"live-deploy": "free"},
+				"settings": doc{"id": id, "name": "Invented", "description": "Invented", "data": []string{"personal", "public"}[i%2], "contextFiles": []string{}, "integration": doc{"mode": "direct"}, "risks": doc{"live-deploy": "free"},
 					"approvals": doc{"live-deploy": []string{testOwnerEmail}}, "outsideAgents": true, "agentSiteAccess": doc{"mode": "not_a_web_app"}, "invented": true}}}), nil)
 			var stored rawObject
 			if err == nil {
@@ -178,6 +178,9 @@ func TestSQLRules(t *testing.T) {
 			keys, integration, note := "agentSiteAccess approvals contextFiles data description id integration invented name outsideAgents risks", `{"mode":"direct"}`, ""
 			if r.who == itself {
 				keys, integration, note = "contextFiles data description id integration name", `{"autoMerge":false}`, "Not taken from a bot's run, a person sets them: agentSiteAccess, approvals, integration, invented, outsideAgents, risks"
+				if i%2 == 1 { // public is wider than the default
+					keys, note = strings.Replace(keys, "data ", "", 1), strings.Replace(note, "approvals, ", "approvals, data, ", 1)
+				}
 			}
 			if got := strings.Join(slices.Sorted(maps.Keys(stored)), " "); err != nil || got != keys || !sameJSON(stored["integration"], json.RawMessage(integration)) || rawText(recOf(jsonBytes(reply))["note"]) != note {
 				t.Errorf("project created by %s: %s, integration %s, reply %s, %v", r.name, got, stored["integration"], jsonBytes(reply), err)

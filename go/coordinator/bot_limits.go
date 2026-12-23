@@ -185,7 +185,8 @@ func botProjectStart(q *Request, bundle rawObject) (left []string, err error) {
 	}
 	settings := recOf(bundle["settings"])
 	for _, k := range slices.Sorted(maps.Keys(settings)) {
-		if !slices.Contains(botProjectSettings, k) && !slices.Contains([]string{"id", "repos", "roles", "placement", "data"}, k) {
+		stricter := k == "data" && rawText(settings[k]) == "personal" // than the default, internal
+		if !stricter && !slices.Contains(botProjectSettings, k) && !slices.Contains([]string{"id", "repos", "roles", "placement"}, k) {
 			delete(settings, k)
 			left = append(left, k)
 		}
