@@ -91,7 +91,7 @@ func TestRequestDecoding(t *testing.T) {
 			}
 		}
 		// A stalled upload is no refusal of the body.
-		for body, want := range map[io.Reader]int{io.MultiReader(strings.NewReader(`{"a`), iotest.ErrReader(os.ErrDeadlineExceeded)): 503, strings.NewReader(`{a`): 400} {
+		for body, want := range map[io.Reader]int{io.MultiReader(strings.NewReader(`{"a`), iotest.ErrReader(os.ErrDeadlineExceeded)): 504, strings.NewReader(`{a`): 400} {
 			var he *HTTPError
 			if err := (&App{}).readBody(&Request{r: httptest.NewRequest("POST", contract.RouteSpans.Path, body)}); !errors.As(err, &he) || he.Code != want {
 				t.Errorf("a broken body: %v, want %d", err, want)

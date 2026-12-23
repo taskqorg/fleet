@@ -20,6 +20,9 @@ var journalObservationPosition atomic.Int64
 // stuckSpanReport: from this age the report names a span batch that alone does not get through.
 const stuckSpanReport = 24 * time.Hour
 
+// stuckSpanTries: how long it must have failed alone, so that one bad answer while a long backlog leaves is no report.
+const stuckSpanTries = 10 * time.Minute
+
 func outboxSnapshot(ctx context.Context, db *sql.DB) (*contract.OutboxSnapshot, error) {
 	position := journalObservationPosition.Add(1)
 	rows, err := db.QueryContext(ctx, `SELECT route, enqueued_at, attempts, last_error,
@@ -81,7 +84,7 @@ func outboxSnapshot(ctx context.Context, db *sql.DB) (*contract.OutboxSnapshot, 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if stuck := stuckSpans(db, false); len(stuck) > 0 {
+	if stuck := stuckSpans(func(h *hold) bool { return at-h.firstAt >= stuckSpanTries.Milliseconds() }); len(stuck) > 0 {
 		// One span batch that fails while others are taken: after a day the report names it.
 		item := contract.OutboxOldest{Route: spansRoute}
 		var enqueued int64

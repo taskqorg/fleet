@@ -678,7 +678,7 @@ func (a *App) readBody(q *Request) error {
 		}
 		var syntax *json.SyntaxError
 		if !errors.As(err, &syntax) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return fail(503, "Body not received") // the upload stalled: the sender's JSON may be good and goes again
+			return fail(504, "Body not received") // the upload stalled: the JSON may be good. 503 would stop all lanes of a host
 		}
 		return fail(400, "Invalid JSON body")
 	}
