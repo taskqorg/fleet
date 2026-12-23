@@ -3732,6 +3732,133 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// A run that ends with edits, no report and no change of its own (T-FLT-1267): the task goes on by itself with one
+	// recovery turn, whose text names the result destination, and does not wait for a delivery that nobody made. How that
+	// turn ends decides the rest, and no end starts a third run by itself. Risk: finished edits lie in a worktree for good,
+	// or a worker that never publishes is started again and again.
+	t.Run("edits left without a change", func(t *testing.T) {
+		const project, repo = "leftedits", "gradus/leftedits"
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoAccept": true},
+			"repos": []doc{{"id": "main", "remote": "git@gitlab.ufobe.com:" + repo + ".git", "forge": "gitlab", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		health := func(start, last string) doc {
+			sample := func(phase, digest string) doc {
+				return doc{"phase": phase, "state": "observed", "head": "618421ea", "worktreeDigest": digest, "changedFiles": 3}
+			}
+			return doc{"work": doc{"state": "observed"}, "start": sample("start", start), "last": sample("exit", last)}
+		}
+		for _, c := range []struct {
+			name      string
+			reported  bool   // the first run reported success
+			waits     bool   // the task already waits for its delivery, as Fleet left it before
+			published bool   // the recovery turn published its change
+			report    bool   // the recovery turn reported success
+			edits     bool   // the recovery turn edited files
+			wait      string // what the task waits for after the recovery turn; after the first run when it reported
+			problem   string // the kind of the open recovery Problem
+		}{
+			{name: "a report of success waits as before", reported: true, wait: awaitingDeliveryProof},
+			{name: "the turn publishes and stays silent", waits: true, published: true, wait: awaitingDeliveryProof},
+			{name: "the turn publishes and reports", published: true, report: true, wait: awaitingDeliveryProof},
+			{name: "the turn only edits again", edits: true, wait: awaitingDeliveryProof, problem: "missing_result"},
+			{name: "the turn does nothing", wait: awaitingRecovery, problem: "run_failed"},
+			{name: "the turn reports success without a change", report: true, wait: deliveredResult},
+			{name: "the turn edits and reports success", report: true, edits: true, wait: awaitingDeliveryProof},
+		} {
+			task, sid, run := newID(), newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by,expected_outcome,result_destination,completion_requirements)
+				VALUES($1,$2,$3,'in_progress',$4,'The tail is fixed.','PR','{"visualImpact":"nonvisual"}')`, task, project, c.name, testOwnerEmail)
+			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, task, project, testOwnerEmail)
+			first := doc{"runHealth": health("clean", "edited")}
+			if c.reported {
+				first["report"] = doc{"outcome": "succeeded", "summary": "Done."}
+			}
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,data)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now()-interval '5 minutes',now(),$6::text::jsonb)`, run, task, sid, project, testOwnerEmail, string(jsonBytes(first)))
+			if c.waits {
+				lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1", task, awaitingDeliveryProof)
+			}
+			// Fleet's wake of the task, then the pass that retries a stall.
+			settle := func() (current db.Task, runs []string) {
+				t.Helper()
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					if _, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: task}); err != nil {
+						return err
+					}
+					if err := recordTaskStallSignal(q, task, time.Now(), true); err != nil {
+						return err
+					}
+					if err := q.tx.QueryRow(q.ctx(), "SELECT array_agg(id ORDER BY seq) FROM execution WHERE task_id=$1", task).Scan(&runs); err != nil {
+						return err
+					}
+					var err error
+					current, err = taskLoad(q, task)
+					return err
+				}); err != nil {
+					t.Fatal(c.name, err)
+				}
+				return current, runs
+			}
+			current, runs := settle()
+			if c.reported {
+				if len(runs) != 1 || deref(current.WaitReason) != c.wait {
+					t.Errorf("%s: %d runs, task waits for %q", c.name, len(runs), deref(current.WaitReason))
+				}
+				continue
+			}
+			if len(runs) != 2 {
+				t.Errorf("%s: %d runs after the first one ended, task waits for %q", c.name, len(runs), deref(current.WaitReason))
+				continue
+			}
+			turn, last := runs[1], "edited"
+			if c.edits {
+				last = "edited again"
+			}
+			record := doc{"runHealth": health("edited", last)}
+			if c.report {
+				record["report"] = doc{"outcome": "succeeded", "summary": "Done."}
+			}
+			if c.published {
+				lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'publish_draft',$3,now(),$4::text::jsonb)", newID(), "publishing:"+repo, project,
+					string(jsonBytes(contract.PublishingHostRecord{ProjectId: ptr(project), Provider: "gitlab", Host: "gitlab.ufobe.com", Repo: repo, Kind: "mr", Number: 9,
+						Url: "https://gitlab.ufobe.com/" + repo + "/-/merge_requests/9", Branch: "fleet/" + sid, HeadSha: strings.Repeat("a", 40), State: "OPEN", SourceExecutionId: &turn})))
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if text, err := taskStartText(q, task, project); err != nil || !strings.Contains(text, "Result destination of the task: PR\n") {
+					t.Errorf("%s: the start text of the turn is %q, %v", c.name, text, err)
+				}
+				raw, err := executionRawMaybe(q, turn)
+				if err != nil {
+					return err
+				}
+				raw["state"] = jsonBytes("succeeded")
+				for k, v := range record {
+					raw[k] = jsonBytes(v)
+				}
+				if err := exec(q, "UPDATE execution SET state='succeeded',observation='confirmed',wait_reason=NULL,started_at=now(),ended_at=now(),data=data||$2::text::jsonb WHERE id=$1", turn, string(jsonBytes(record))); err != nil {
+					return err
+				}
+				if err := qualifyRunWork(q, raw, task); err != nil || raw.text("state") == "succeeded" {
+					return err
+				}
+				return exec(q, "UPDATE execution SET state='failed',data=data||jsonb_build_object('runHealth',$2::text::jsonb) WHERE id=$1", turn, string(raw["runHealth"]))
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+			settle()
+			current, runs = settle()
+			var problems []string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(array_agg(split_part(cause,':',4)),'{}') FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=$1", task).Scan(&problems); err != nil {
+				t.Fatal(c.name, err)
+			}
+			if len(runs) != 2 || deref(current.WaitReason) != c.wait || c.problem == "" && len(problems) > 0 || c.problem != "" && !slices.Contains(problems, c.problem) {
+				t.Errorf("%s: %d runs, task waits for %q, Problems %v; want 2, %q, %q", c.name, len(runs), deref(current.WaitReason), problems, c.wait, c.problem)
+			}
+		}
+	})
+
 	// A run that reported success and changed nothing, from its end to the decision. Only a task without a change of its own
 	// waits for the judgement; every other one goes the way of its delivery.
 	t.Run("no change", func(t *testing.T) {
