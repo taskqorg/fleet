@@ -1440,9 +1440,10 @@
       "additionalProperties": true,
       "properties": {
         "reviewBundle": {"$ref": "#/$defs/ReviewBundleCheckout"},
-        "reviewedHead": {
-          "$comment": "A closing check only: the last head of this change that a review judged. The executor stages the difference since then; an older one ignores it.",
-          "type": "string"
+        "earlierReviews": {
+          "$comment": "A review of an exact head only: the earlier reviews of the task, oldest first. The executor stages each report and difference it can get; an older one ignores them.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/EarlierReview"}
         },
         "contextSourceBindings": {
           "$comment": "Instruction-source-only bindings retained when an exact review restricts the worktree to one repository.",
@@ -1593,6 +1594,16 @@
         "mediaType",
         "size"
       ]
+    },
+    "EarlierReview": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "artifactId": {"type": "string"},
+        "head": {"$comment": "The commit the reviewer was started at.", "type": "string"},
+        "sameChange": {"$comment": "Publish receipts put both heads in the same pull request.", "type": "boolean"}
+      },
+      "required": ["artifactId", "head", "sameChange"]
     },
     "InputArtifact": {
       "type": "object",

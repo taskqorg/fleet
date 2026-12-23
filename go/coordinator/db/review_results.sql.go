@@ -158,34 +158,30 @@ func (q *Queries) ReviewAcceptedDeliveryProblems(ctx context.Context, arg Review
 }
 
 const reviewEarlierReports = `-- name: ReviewEarlierReports :many
-SELECT w.review_head::text AS head, w.verdict::text AS verdict, a.id AS artifact_id
+SELECT (s.payload->>'reviewHead')::text AS head, w.artifact_id::text AS artifact_id
 FROM review_result_work w
 JOIN execution e ON e.id = w.execution_id
 JOIN session s ON s.id = e.session_id
-JOIN artifact a ON a.id = w.artifact_id AND a.state = 'stored' AND a.tombstoned_at IS NULL
-WHERE s.created_by_session_id = $1::text AND s.id <> $2::text
-  AND coalesce(e.review_task_id, e.task_id) = $3::text AND e.tombstoned_at IS NULL
-  AND w.verdict <> '' AND w.review_head <> ''
-  AND e.started_at > coalesce((SELECT max(l.at) FROM audit_log l WHERE l.target = 'task:' || $3::text AND l.field = 'review-replan'), '-infinity')
+WHERE coalesce(e.review_task_id, e.task_id) = $1::text AND e.tombstoned_at IS NULL AND s.id <> $2::text
+  AND s.payload->>'reviewHead' <> '' AND w.artifact_id IS NOT NULL
+  AND e.started_at > coalesce((SELECT max(l.at) FROM audit_log l WHERE l.target = 'task:' || $1::text AND l.field = 'review-replan'), '-infinity')
 ORDER BY coalesce(e.ended_at, w.delivered_at), e.id
 `
 
 type ReviewEarlierReportsParams struct {
-	WriterSessionID string
-	SessionID       string
-	TaskID          string
+	TaskID    string
+	SessionID string
 }
 
 type ReviewEarlierReportsRow struct {
 	Head       string
-	Verdict    string
 	ArtifactID string
 }
 
-// The earlier reviews of the change under review, oldest first: readable verdicts of reviews that the same writer
-// conversation asked for on this task, since its last applied replan (an earlier review judged the old text).
+// The reports of other reviews of an exact head on this task, oldest first, since its last applied replan (an earlier
+// review judged the old text). The head is the one the reviewer was started at, not the one its report states.
 func (q *Queries) ReviewEarlierReports(ctx context.Context, arg ReviewEarlierReportsParams) ([]ReviewEarlierReportsRow, error) {
-	rows, err := q.db.Query(ctx, reviewEarlierReports, arg.WriterSessionID, arg.SessionID, arg.TaskID)
+	rows, err := q.db.Query(ctx, reviewEarlierReports, arg.TaskID, arg.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +189,7 @@ func (q *Queries) ReviewEarlierReports(ctx context.Context, arg ReviewEarlierRep
 	var items []ReviewEarlierReportsRow
 	for rows.Next() {
 		var i ReviewEarlierReportsRow
-		if err := rows.Scan(&i.Head, &i.Verdict, &i.ArtifactID); err != nil {
+		if err := rows.Scan(&i.Head, &i.ArtifactID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

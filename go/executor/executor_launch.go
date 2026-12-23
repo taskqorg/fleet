@@ -452,9 +452,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			}
 			resolved.Runtime += change
 		}
-		if reviewed := str0(sp.ReviewedHead); validForgeHex40(reviewed) {
-			resolved.Runtime += stageReviewDelta(work, inputDir, base, reviewed, *project.Worktree.BaseRef)
-		}
+		resolved.Runtime += e.stageEarlierReviews(sp.EarlierReviews, work, inputDir, execution, base, *project.Worktree.BaseRef)
 	}
 	p, evidence = prepareInstructions(name, p, str0(sp.Instructions), resolved, evidence)
 	if bunDir != "" {
@@ -596,18 +594,18 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			branchSession = workspaceSession(session, key)
 		}
 		context := forgeContext{
-			Repositories:       os.Getenv("FLEET_FORGE_REPOSITORIES"),
-			CredentialHome:     os.Getenv("HOME"),
-			Provider:           ref.Provider,
-			Host:               ref.Host,
-			Repo:               ref.Slug,
-			Remote:             str0(repo.Remote),
-			Connection:         str0(repo.Connection),
-			ConnectionsDir:     connectionsDir(),
-			Base:               base,
-			Branch:             strings.TrimSpace(string(branchBytes)),
-			SessionBranch:      contract.SessionBranch(project, branchSession),
-			Prefix:             prefix,
+			Repositories:     os.Getenv("FLEET_FORGE_REPOSITORIES"),
+			CredentialHome:   os.Getenv("HOME"),
+			Provider:         ref.Provider,
+			Host:             ref.Host,
+			Repo:             ref.Slug,
+			Remote:           str0(repo.Remote),
+			Connection:       str0(repo.Connection),
+			ConnectionsDir:   connectionsDir(),
+			Base:             base,
+			Branch:           strings.TrimSpace(string(branchBytes)),
+			SessionBranch:    contract.SessionBranch(project, branchSession),
+			Prefix:           prefix,
 			AutoMerge:          autoMerge,
 			MergeMethod:        mergeMethod,
 			StaleBaseDays:      staleDays,
@@ -615,17 +613,17 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			AuthorName:         authorName,
 			AuthorEmail:        authorEmail,
 			Workdir:            work,
-			Home:               commandHome(cmd),
-			Store:              store,
-			GlabStore:          resolveGlabStore(store),
-			HostId:             e.host,
-			CommandId:          cid,
-			ExecutionId:        execution,
-			ProjectId:          str0(sp.ProjectId),
-			RepoId:             str0(repo.Id),
-			Journal:            filepath.Join(e.root, "journal.sqlite"),
-			ReadOnly:           sp.ReadOnly != nil && *sp.ReadOnly,
-			ReportPublishing:   true,
+			Home:             commandHome(cmd),
+			Store:            store,
+			GlabStore:        resolveGlabStore(store),
+			HostId:           e.host,
+			CommandId:        cid,
+			ExecutionId:      execution,
+			ProjectId:        str0(sp.ProjectId),
+			RepoId:           str0(repo.Id),
+			Journal:          filepath.Join(e.root, "journal.sqlite"),
+			ReadOnly:         sp.ReadOnly != nil && *sp.ReadOnly,
+			ReportPublishing: true,
 		}
 		servers["project-publishing"] = M{"command": exe(), "args": []any{"mcp", "project-publishing", enc(context)}, "tools": []any{"capabilities", "publish_draft", "status", "ci_logs", "rerun_failed", "ci_recovery", "record_code_review", "mark_ready", "request_merge", "cancel_merge_request"}}
 		servers["project-forge"] = M{"command": exe(), "args": []any{"mcp", "project-forge", enc(context)}, "tools": []any{"publish_draft", "delivery", "ci_logs"}}

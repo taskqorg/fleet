@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -440,13 +442,19 @@ func reviewReadsThePushedCommit(t *testing.T) {
 		t.Errorf("shared attributes or grafts changed the staged change:\n%s", got)
 	}
 	noErr(t, os.Remove(filepath.Join(top, ".git", "info", "grafts")))
-	// A closing check reads what the writer changed since the last reviewed head: nothing after a clean merge of the base,
-	// then only the repair.
-	delta := func(reviewed, now string) (string, string) {
+	// The next reviewer reads what the writer changed since an earlier reviewed head: nothing after a clean merge of the
+	// base, then only the repair. A report that cannot be fetched is named and stops nothing.
+	gone := httptest.NewServer(http.NotFoundHandler())
+	defer gone.Close()
+	e := &executor{url: gone.URL, token: "invented", host: "fixture"}
+	earlier := func(reviewed, now string, same bool) (string, string) {
 		t.Helper()
 		at, err := review(t.TempDir(), now)
 		noErr(t, err)
-		text := stageReviewDelta(at, input, "main", reviewed, now)
+		text := e.stageEarlierReviews([]contract.EarlierReview{{ArtifactId: "invented-report", Head: reviewed, SameChange: same}}, at, input, "invented", "main", now)
+		if !strings.Contains(text, "only if one of these reports searched this change") || !strings.Contains(text, "invented-report is missing") {
+			t.Errorf("a report that cannot be fetched: %s", text)
+		}
 		diff, _ := os.ReadFile(filepath.Join(input, "review-change", "since-"+reviewed+".diff"))
 		return text, string(diff)
 	}
@@ -459,18 +467,21 @@ func reviewReadsThePushedCommit(t *testing.T) {
 	runGit(t, writer, "merge", "-q", "--no-edit", "main")
 	runGit(t, writer, "push", "-q", "origin", "HEAD:refs/heads/fleet/writer")
 	merged := runGit(t, writer, "rev-parse", "HEAD")
-	if text, diff := delta(head, merged); !strings.Contains(text, "Empty: the change itself is the same") || diff != "" {
+	if text, diff := earlier(head, merged, true); !strings.Contains(text, "Difference since then: empty") || diff != "" {
 		t.Errorf("a clean merge of the base: %s\n%s", text, diff)
 	}
 	mustWriteCleanup(t, filepath.Join(writer, "repair"), "the repair")
 	runGit(t, writer, "add", "repair")
 	runGit(t, writer, "commit", "-qm", "repair")
 	runGit(t, writer, "push", "-q", "origin", "HEAD:refs/heads/fleet/writer")
-	if _, diff := delta(head, runGit(t, writer, "rev-parse", "HEAD")); !strings.Contains(diff, "+the repair") || strings.Contains(diff, "from main") {
+	if _, diff := earlier(head, runGit(t, writer, "rev-parse", "HEAD"), true); !strings.Contains(diff, "+the repair") || strings.Contains(diff, "from main") {
 		t.Errorf("the difference of a repair after a merge of the base:\n%s", diff)
 	}
-	if text, _ := delta(strings.Repeat("e", 40), merged); !strings.Contains(text, "could not produce it") {
+	if text, _ := earlier(strings.Repeat("e", 40), merged, true); !strings.Contains(text, "could not produce it") {
 		t.Errorf("an unknown reviewed head: %s", text)
+	}
+	if text, diff := earlier(strings.Repeat("f", 40), merged, false); !strings.Contains(text, "cannot confirm that it was the same pull request") || diff != "" {
+		t.Errorf("a review of perhaps another change: %s\n%s", text, diff)
 	}
 	if _, err := stageReviewChange(top, input, "main", head); err == nil {
 		t.Error("a change was staged for a checkout at another commit")

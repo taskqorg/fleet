@@ -1396,22 +1396,36 @@ func TestSQLRules(t *testing.T) {
 		}
 		reviewed("a", "fail", nil)
 		signal("one failed review", false)
-		// The next reviewer gets the earlier reports of the same writer's change, a reviewer for another writer none.
-		reviewer, report := newID(), newID()
-		lifecycleSQL(t, e, "INSERT INTO session(id,project_id,created_by_session_id,directed_by) VALUES($1,$2,$3,$4)", reviewer, project, session, testOwnerEmail)
-		lifecycleSQL(t, e, "UPDATE execution SET session_id=$1 WHERE review_task_id=$2", reviewer, task)
-		lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,task_id,state)
-			VALUES($1,$2,'prod',$3,1,'text/markdown','review-reply.md',$4,'stored')`, report, project, strings.Repeat("c", 64), task)
-		lifecycleSQL(t, e, "UPDATE review_result_work SET artifact_id=$1 WHERE execution_id IN (SELECT id FROM execution WHERE review_task_id=$2)", report, task)
-		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-			for writer, want := range map[string]int{session: 1, "another": 0} {
-				text, head, inputs, err := closingCheck(q, "next", writer, task)
-				if err != nil || len(inputs) != want || strings.Contains(text, "closing check") != (want == 1) || (head == strings.Repeat("a", 40)) != (want == 1) {
-					t.Errorf("earlier reports for writer %s: %q, %q, %v, %v", writer, text, head, inputs, err)
+		// The next reviewer gets every earlier report with the head its reviewer was started at, whatever the report
+		// states, and only a head of the same pull request counts as the same change. Rolled back.
+		undo := errors.New("undo")
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			insert := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := q.tx.Exec(q.ctx(), sql, args...); err != nil {
+					t.Fatal(err)
 				}
 			}
-			return nil
-		}); err != nil {
+			head := func(c string) string { return strings.Repeat(c, 40) }
+			writer, now := newID(), time.Now()
+			insert("INSERT INTO execution(id,kind,state,observation,task_id,project_id,directed_by) VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4)", writer, task, project, testOwnerEmail)
+			for number, c := range []string{"1", "2", "3"} {
+				insert(`INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES(gen_random_uuid()::text,'invented','publishing:invented/project','publish_draft',$1,
+					jsonb_build_object('headSha',$2::text,'number',$3::int,'sourceExecutionId',$4::text))`, project, head(c), max(number, 1), writer)
+			}
+			for i, c := range []string{"1", "3", "4"} {
+				reviewer, run := newID(), newID()
+				insert("INSERT INTO session(id,project_id,payload,directed_by) VALUES($1,$2,jsonb_build_object('reviewHead',$3::text),$4)", reviewer, project, head(c), testOwnerEmail)
+				insert(`INSERT INTO execution(id,kind,state,observation,review_task_id,session_id,project_id,directed_by,started_at,ended_at)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,$6)`, run, task, reviewer, project, testOwnerEmail, now.Add(time.Duration(i)*time.Second))
+				insert("INSERT INTO review_result_work(execution_id,status,review_head,verdict,artifact_id,delivered_at) VALUES($1,'completed','unverified','fail',$2,now())", run, "report-"+c)
+			}
+			got, err := earlierReviews(q, "next", task, head("2"))
+			if want := []contract.EarlierReview{{ArtifactId: "report-1", Head: head("1"), SameChange: true}, {ArtifactId: "report-3", Head: head("3")}, {ArtifactId: "report-4", Head: head("4")}}; err != nil || fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
+				t.Errorf("earlier reviews: %+v, %v", got, err)
+			}
+			return undo
+		}); !errors.Is(err, undo) {
 			t.Fatal(err)
 		}
 		reviewed("b", "pass", nil)

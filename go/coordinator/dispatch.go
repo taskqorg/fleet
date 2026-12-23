@@ -3533,18 +3533,13 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			input = head + "\n" + input
 		}
 	}
-	var reviewed string
-	var reports []contract.InputArtifact
-	if liveSession.ReviewHead != "" {
-		var closing string
-		if closing, reviewed, reports, err = closingCheck(q, liveSession.row.ID, deref(liveSession.row.CreatedBySessionID), briefTask); err != nil {
+	var earlier []contract.EarlierReview
+	if liveSession.ReviewHead != "" && briefTask != "" {
+		if earlier, err = earlierReviews(q, liveSession.row.ID, briefTask, liveSession.ReviewHead); err != nil {
 			return none, err
 		}
-		if closing != "" {
-			input = closing + "\n" + input
-		}
 	}
-	p := &contract.StartPayload{ReviewedHead: optStr(reviewed), Harness: ptr(harnessOfProfile(liveSession.AgentConfig)), Text: strPtr(input), Setup: strPtr(setup),
+	p := &contract.StartPayload{EarlierReviews: earlier, Harness: ptr(harnessOfProfile(liveSession.AgentConfig)), Text: strPtr(input), Setup: strPtr(setup),
 		WorkspaceKey: strPtr(d.WorkspaceKey), WorkingDirectory: strPtr(d.WorkingDirectory), Model: strPtr(e.Model), Effort: strPtr(effort),
 		Instructions: ptr(defaultInstructions), ObserveNativeSpawn: ptr(e.LaunchTriggerID != "")}
 	if binding != nil {
@@ -3702,7 +3697,6 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			return none, failf(400, "execution %s: pipeline inputs are not [{artifactId, path}]: %v", e.ID, err)
 		}
 	}
-	p.Inputs = append(p.Inputs, reports...)
 	if len(dp.Attachments) > 0 {
 		inputs, attachments := startAttachments(e.ID, dp.Attachments)
 		p.Inputs, p.Attachments = append(p.Inputs, inputs...), attachments

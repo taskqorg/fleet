@@ -139,16 +139,14 @@ WHERE v.verdict = 'fail'
 ORDER BY v.at, v.id;
 
 -- name: ReviewEarlierReports :many
--- The earlier reviews of the change under review, oldest first: readable verdicts of reviews that the same writer
--- conversation asked for on this task, since its last applied replan (an earlier review judged the old text).
-SELECT w.review_head::text AS head, w.verdict::text AS verdict, a.id AS artifact_id
+-- The reports of other reviews of an exact head on this task, oldest first, since its last applied replan (an earlier
+-- review judged the old text). The head is the one the reviewer was started at, not the one its report states.
+SELECT (s.payload->>'reviewHead')::text AS head, w.artifact_id::text AS artifact_id
 FROM review_result_work w
 JOIN execution e ON e.id = w.execution_id
 JOIN session s ON s.id = e.session_id
-JOIN artifact a ON a.id = w.artifact_id AND a.state = 'stored' AND a.tombstoned_at IS NULL
-WHERE s.created_by_session_id = @writer_session_id::text AND s.id <> @session_id::text
-  AND coalesce(e.review_task_id, e.task_id) = @task_id::text AND e.tombstoned_at IS NULL
-  AND w.verdict <> '' AND w.review_head <> ''
+WHERE coalesce(e.review_task_id, e.task_id) = @task_id::text AND e.tombstoned_at IS NULL AND s.id <> @session_id::text
+  AND s.payload->>'reviewHead' <> '' AND w.artifact_id IS NOT NULL
   AND e.started_at > coalesce((SELECT max(l.at) FROM audit_log l WHERE l.target = 'task:' || @task_id::text AND l.field = 'review-replan'), '-infinity')
 ORDER BY coalesce(e.ended_at, w.delivered_at), e.id;
 
