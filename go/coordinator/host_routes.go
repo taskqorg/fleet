@@ -4,7 +4,10 @@ package main
 // (contracts/host-protocol.schema.json routes, contract.Route<Name>). The descriptor names the request and reply types,
 // whether the route runs without a surrounding transaction (long), and how its body is read (plain or checked).
 
-import "fleet/contract"
+import (
+	"fleet/contract"
+	"fleet/obs"
+)
 
 // hostRoute registers route r: the body decodes into Req (plain: decoded only; checked: required keys at every depth,
 // Validate, and unknown keys refused when Req is closed), the handler answers Rep. A host request always names its host
@@ -29,15 +32,19 @@ func hostRouteObserved[Req, Rep any, P interface {
 	_, closed := any(P(nil)).(interface{ Closed() bool })
 	serve := func(q *Request) (any, error) {
 		b := new(Req)
+		var decodeSpan *obs.Span // nil without a request span: End is then a no-op
+		if obs.From(q.baseCtx()) != nil {
+			_, decodeSpan = obs.Start(q.baseCtx(), "hosts.decode", obs.KindInternal)
+		}
+		var err error
 		if r.Plain {
-			if err := decode(q.body, b); err != nil {
-				return nil, err
-			}
+			err = decode(q.body, b)
 		} else {
-			var err error
-			if b, err = decodeValid[Req, P](q.body, closed); err != nil {
-				return nil, err
-			}
+			b, err = decodeValid[Req, P](q.body, closed)
+		}
+		decodeSpan.End(err)
+		if err != nil {
+			return nil, err
 		}
 		out, err := h(q, b)
 		if err != nil {

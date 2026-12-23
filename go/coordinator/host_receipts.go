@@ -20,11 +20,15 @@ import (
 
 func init() {
 	hostRoute(contract.RouteReceipts, func(q *Request, b *contract.Receipt) (contract.ReceiptReply, error) {
+		end := stageSpans(q, "receipt.plan-locks")
 		locks, err := hostReceiptLocks(q, b)
+		end(err)
 		if err != nil {
 			return contract.ReceiptReply{}, err
 		}
 		var refused error
+		endTx := stageSpans(q, "receipt.tx")
+		defer func() { endTx(nil) }()
 		out, err := receiptTx(q, true, locks, func() (any, string, error) {
 			reply, ended, err := q.app.statusReceiptIn(q, b, locks)
 			refused = nil

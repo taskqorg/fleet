@@ -844,7 +844,7 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 			case DISPATCH:
 				name = "tx.lock-wait.dispatch"
 			default:
-				if ctx.Value(phaseKey{}) != nil && obs.From(ctx) != nil {
+				if (ctx.Value(phaseKey{}) != nil || stageSpansOn(ctx)) && obs.From(ctx) != nil {
 					name = "tx.lock-wait.entity"
 				}
 			}
@@ -934,9 +934,14 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		if timing != nil {
 			start = time.Now()
 		}
+		var postCommit *obs.Span
+		if stageSpansOn(ctx) {
+			_, postCommit = obs.Start(ctx, "tx.post-commit", obs.KindInternal)
+		}
 		for _, h := range callbacks {
 			h(err == nil)
 		}
+		postCommit.End(nil)
 		if timing != nil {
 			timing.endHooks += time.Since(start)
 			timing.hooks += len(callbacks)

@@ -71,6 +71,8 @@ type dbCheckout struct {
 
 type dbRowLockSpanKey struct{}
 
+type dbStatementSpanKey struct{}
+
 // dbStatementKey carries the running statement from TraceQueryStart to TraceQueryEnd.
 type dbStatementKey struct{}
 
@@ -78,6 +80,13 @@ type dbStatementKey struct{}
 // terminal receipts and savepoints, retain their existing lock scopes.
 func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	ctx = context.WithValue(ctx, dbStatementKey{}, t.meter.start(ctx, conn, t.name, statementTimeoutName(data.SQL), data.SQL))
+	if stageSpansOn(ctx) {
+		// One span per statement of an opted-in route, so a row-lock or statement wait shows where the time went.
+		_, span := obs.Start(ctx, "db.statement", obs.KindInternal)
+		span.Set("db.statement_name", statementTimeoutName(data.SQL))
+		span.Set("fleet.pool", t.name)
+		ctx = context.WithValue(ctx, dbStatementSpanKey{}, span)
+	}
 	if t.name != "write" {
 		return ctx
 	}
@@ -114,6 +123,8 @@ func (t *dbPoolTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data p
 	}
 	span, _ := ctx.Value(dbRowLockSpanKey{}).(*obs.Span)
 	span.End(data.Err)
+	stmt, _ := ctx.Value(dbStatementSpanKey{}).(*obs.Span)
+	stmt.End(data.Err)
 }
 
 // A batch reports only its end to the tracer on every path (a cached-statement Exec error skips TraceBatchQuery), and
