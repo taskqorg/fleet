@@ -223,7 +223,7 @@ func harnessAllowed(q *Request, host, harness string) (bool, error) {
 	return ok, err
 }
 
-// accountJobExecution: the execution record of an inspection's host job, as executionWrite writes it.
+// accountJobExecution: the execution record of an inspection's host job, as executionStart writes it.
 type accountJobExecution struct {
 	ID          string  `json:"id"`
 	ExecutionID string  `json:"executionId"`

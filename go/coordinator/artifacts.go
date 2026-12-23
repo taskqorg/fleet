@@ -1441,7 +1441,7 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 	return contract.ArtifactStateReply{State: "verifying"}, nil
 }
 
-// jobExecution: the queued tool execution record, written through executionWrite (executions.go).
+// jobExecution: the queued tool execution record, written through executionStart (executions.go).
 type jobExecution struct {
 	ID          string `json:"id"`
 	ExecutionID string `json:"executionId"`
