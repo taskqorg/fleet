@@ -107,10 +107,22 @@ func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 }
 
 func (t *dbPoolTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	reportStatementTimeout(ctx, t.name, data.Err)
+	sql, _ := ctx.Value(dbQuerySQLKey{}).(string)
+	reportStatementTimeout(ctx, t.name, sql, data.Err)
 	span, _ := ctx.Value(dbRowLockSpanKey{}).(*obs.Span)
 	span.End(data.Err)
 }
+
+// A batch (SendBatch) reports each statement through these callbacks, not through TraceQueryEnd.
+func (*dbPoolTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (t *dbPoolTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	reportStatementTimeout(ctx, t.name, data.SQL, data.Err)
+}
+
+func (*dbPoolTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // statementTimeoutName: the sqlc name of a statement ("-- name: X :many"), or "unnamed".
 func statementTimeoutName(sql string) string {
@@ -130,15 +142,17 @@ func isStatementTimeout(err error) bool {
 
 // reportStatementTimeout names the operation, pool and statement of a statement timeout. The request's own 500 carries
 // neither (FLEET-COORDINATOR-29 had no way to tell which query timed out), so this one event per timeout does.
-func reportStatementTimeout(ctx context.Context, pool string, err error) {
+func reportStatementTimeout(ctx context.Context, pool, sql string, err error) {
 	if !isStatementTimeout(err) {
 		return
 	}
-	op, _ := ctx.Value(dbPoolOperationKey{}).(string)
-	if op == "" {
-		op = "unknown"
+	op := writeOperation(ctx) // the work queue's or dispatch step's own label, else the pass span's name
+	if op == "unknown" {
+		op, _ = ctx.Value(dbPoolOperationKey{}).(string) // the route pattern or operation name
+		if op == "" {
+			op = "unknown"
+		}
 	}
-	sql, _ := ctx.Value(dbQuerySQLKey{}).(string)
 	stmt := statementTimeoutName(sql)
 	log.Printf("statement timeout: pool=%s operation=%s statement=%s", pool, op, stmt)
 	errtrack.Capture(fmt.Errorf("statement timeout in %s", stmt), map[string]string{"pool": pool, "operation": op, "statement": stmt})
