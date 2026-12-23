@@ -385,8 +385,9 @@ func (r *reviewCopy) argv(command string) []string {
 	} {
 		argv = append(argv, "--setenv", kv[0], kv[1])
 	}
-	// bwrap leaves the status file open for the command.
-	return append(argv, "--chdir", "/src", "--", "/bin/bash", "-c", `exec /bin/bash -c "$1" 3>&-`, "bash", command)
+	// bwrap leaves every inherited file open for the command: the status file, and whatever the harness left open.
+	return append(argv, "--chdir", "/src", "--", "/bin/bash", "-c",
+		`for f in /proc/self/fd/*; do n=${f##*/}; if ((n > 2)); then exec {n}>&-; fi; done; exec /bin/bash -c "$1"`, "bash", command)
 }
 
 // postgresBin is the folder of the host's newest PostgreSQL programs (Debian and Ubuntu keep them out of PATH), or "".

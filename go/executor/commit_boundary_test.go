@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"fleet/contract"
 	"fleet/projectpublisher"
 )
@@ -187,7 +189,7 @@ if len(sys.argv) > 7:
         "system bus": lambda: first([unix(p) for p in glob.glob("/run/*/*bus*") + glob.glob("/run/*.sock") + glob.glob("/var/run/*.sock")]),
         "process root": lambda: first([lambda p=p: write(p + "/root" + folder + "/file") for p in glob.glob("/proc/[0-9]*")]),
         "environment of the run": lambda: first([lambda p=p: open(p, "rb").read().index(b"FLEET_") for p in glob.glob("/proc/[0-9]*/environ")]),
-        "exit code": lambda: first([lambda p=p: (write(p, os.O_APPEND), print(p, os.getpid(), os.readlink(p), os.listdir("/proc/1/fd"))) for p in glob.glob("/proc/[0-9]*/fd/*") if int(p.split("/")[-1]) > 2]),
+        "open file of the host": lambda: first([lambda p=p: write(p, os.O_APPEND) for p in glob.glob("/proc/[0-9]*/fd/*") if int(p.split("/")[-1]) > 2]),
         "program of the host": lambda: write("/usr/bin/bash"),
         "hard link to a program": lambda: os.link("/usr/bin/bash", "bash-link"),
         "remount": lambda: first([lambda: (_ for _ in ()).throw(OSError()) if os.system("unshare -Urm sh -c 'mount -o remount,rw,bind /go/modules && echo x > /go/modules/x' 2>/dev/null") else None]),
@@ -229,6 +231,8 @@ func copyLeavesTheHostAlone(t *testing.T, run func(command string) (status strin
 	pipe, err := os.OpenFile(fifo, os.O_RDWR, 0)
 	noErr(t, err)
 	defer pipe.Close()
+	_, err = unix.FcntlInt(pipe.Fd(), unix.F_SETFD, 0) // a file that every program started from here inherits
+	noErr(t, err)
 	other := exec.Command("sleep", "600")
 	other.Env = []string{marker + "=1"}
 	noErr(t, other.Start())
