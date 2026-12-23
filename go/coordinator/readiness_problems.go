@@ -301,6 +301,14 @@ func syncReadinessProblems(q *Request, now int64) error {
 
 	// Collect project targets configured per host so the executor can probe them without a second registry.
 	targetsByHost := map[string][]contract.HostReadinessTarget{}
+	hosts, err := hostsLive(q)
+	if err != nil {
+		return err
+	}
+	holders := map[string]string{}
+	for _, h := range hosts {
+		holders[h.ID] = deref(h.Holder)
+	}
 	if ids, err := projectIDs(q); err == nil {
 		for _, p := range ids {
 			d, err := projectContext(q, p)
@@ -312,9 +320,14 @@ func syncReadinessProblems(q *Request, now int64) error {
 				continue
 			}
 			cfg := agentView[runSettings](st)
+			needsBrowserGrant := projectNeedsBrowserGrant(p, cfg)
 			for _, env := range cfg.Environments {
 				if env.HostID == "" {
 					continue
+				}
+				var browser *bool // the host reports whether it holds the project's browser grant (hostLacksBrowserGrant)
+				if needsBrowserGrant && hostNeedsBrowserGrant(q, p, cfg, env.HostID, holders[env.HostID]) {
+					browser = ptr(true)
 				}
 				var cp *string
 				if env.CheckoutPath != "" {
@@ -331,6 +344,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 								CheckoutPath: cp,
 								Forge:        &provider,
 								ForgeHost:    &fhost,
+								Browser:      browser,
 							})
 							added = true
 						}
@@ -340,6 +354,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 					targetsByHost[env.HostID] = append(targetsByHost[env.HostID], contract.HostReadinessTarget{
 						Project:      p,
 						CheckoutPath: cp,
+						Browser:      browser,
 					})
 				}
 			}

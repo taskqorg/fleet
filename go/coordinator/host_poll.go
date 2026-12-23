@@ -1800,7 +1800,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 		obs.Update = upd
 	}
 
-	stateSig := canonical(obs)
+	stateSig := hostStateSignature(obs)
 	storesSig := canonical(stores)
 	outboxSig := pollOutboxSignature(b.Outbox)
 	// Keep the cache check, SQL write and commit callback in order for this
@@ -2274,6 +2274,19 @@ type hostPollObservationPayload struct {
 	// AntigravitySandboxProbeCurrent: the host's last poll carried the probe.
 	AntigravitySandboxProbeCurrent bool                           `json:"antigravitySandboxProbeCurrent,omitempty"`
 	Readiness                      *[]contract.HostReadinessEntry `json:"readiness,omitempty"`
+}
+
+// hostStateSignature: what makes a report a new state of the host. The time a readiness check last ran is left out: a
+// check that only ran again is written with the next heartbeat and wakes no dispatch.
+func hostStateSignature(obs hostPollObservation) string {
+	if obs.Readiness != nil {
+		entries := slices.Clone(*obs.Readiness)
+		for i := range entries {
+			entries[i].CheckedAt = nil
+		}
+		obs.Readiness = &entries
+	}
+	return canonical(obs)
 }
 
 // hostPollObservation: what a poll observes of its host (the host-observation record): its platform, capabilities,

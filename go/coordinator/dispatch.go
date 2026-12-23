@@ -811,7 +811,7 @@ func placementDefectWait(cs []*candidate) bool {
 func staticPlacementRefusals(cs []*candidate) bool {
 	static := false
 	for _, c := range cs {
-		if c.Host == "" || c.Skipped == "" || c.Stop || strings.HasSuffix(c.Cause, ":tool:browser") {
+		if c.Host == "" || c.Skipped == "" || c.Stop || isBrowserWaitCause(c.Cause) {
 			return false
 		}
 		code, _ := ClassifyCauseString(c.Cause)
@@ -1324,6 +1324,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			return nil, err
 		}
 	}
+	needsBrowserGrant := !design && requirements != nil && projectNeedsBrowserGrant(deref(projectID), settings)
+	var browserRefusals map[string]time.Time
+	if needsBrowserGrant {
+		if browserRefusals, err = browserGrantRefusals(q, *projectID); err != nil {
+			return nil, err
+		}
+	}
 	cos := settings.Environments
 	accounts := []dispatchAccountRec{}
 	for _, s := range k.accounts {
@@ -1625,6 +1632,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					reason += " (profile " + prof.ID + " is not granted the browser)"
 				}
 				skip(RefusalHostTool, reason, "host:"+id+":tool:"+missingTool)
+				continue
+			}
+			// Checked after the tools: a tool the host really lacks stays that host's defect.
+			if needsBrowserGrant && hostLacksBrowserGrant(k.readiness[id], *projectID,
+				hostNeedsBrowserGrant(q, *projectID, settings, id, deref(hv.Holder)), browserRefusals[id], time.Now()) {
+				skip(RefusalHostBrowserGrant, "coding tool unavailable: browser on "+id+" (no browser grant for project "+*projectID+
+					" on this host; the owner adds it there)", "host:"+id+":"+*projectID+browserGrantCause)
 				continue
 			}
 			// A read-only or branchless start (a preset), a workspace key or message attachments run only where the
@@ -2707,9 +2721,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			// own Problem, whatever host-level Problem the refusal also raises (T-FLT-1130). A candidate ranked first
 			// for another reason (a host the project excludes) does not hide it (T-FLT-1142).
 			browserReason := ""
-			if first != nil && first.browserNeeded && strings.HasSuffix(cause, ":tool:browser") {
+			if first != nil && first.browserNeeded && isBrowserWaitCause(cause) {
 				browserReason = reason
-			} else if i := slices.IndexFunc(cs, func(c *candidate) bool { return c.browserNeeded && strings.HasSuffix(c.Cause, ":tool:browser") }); i >= 0 && !slices.ContainsFunc(cs, func(c *candidate) bool { return c.Skipped == "" }) {
+			} else if i := slices.IndexFunc(cs, func(c *candidate) bool { return c.browserNeeded && isBrowserWaitCause(c.Cause) }); i >= 0 && !slices.ContainsFunc(cs, func(c *candidate) bool { return c.Skipped == "" }) {
 				browserReason = cs[i].Skipped
 			}
 			if browserReason != "" {
@@ -2982,6 +2996,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			s := dispatchStall{reason: reason, director: deref(cur.DirectedBy), ask: holder, projectID: deref(cur.projectID())}
 			if first != nil && first.unprobedModel {
 				s.fix = unprobedModelFix
+			}
+			if strings.HasSuffix(cause, browserGrantCause) {
+				s.ask, s.fix = "", browserGrantFix // the owner acts, not the host's holder
 			}
 			if eligibility {
 				s.reason, s.fix = eligibilityCause, eligibilityFix
@@ -3966,9 +3983,9 @@ func dispatchChoice(cs []*candidate) (best, wait, held *candidate) {
 	if len(cs) > 0 {
 		wait = cs[0]
 		// A host the project's placement excludes is no route: its refusal never hides the browser wait either (T-FLT-1142).
-		if wait.browserNeeded && (strings.Contains(wait.Cause, ":tool:") || strings.HasPrefix(wait.Cause, "placement:only:")) && !strings.HasSuffix(wait.Cause, ":tool:browser") {
+		if wait.browserNeeded && (strings.Contains(wait.Cause, ":tool:") || strings.HasPrefix(wait.Cause, "placement:only:")) && !isBrowserWaitCause(wait.Cause) {
 			for _, c := range cs { // a missing browser outranks another missing tool on any host (T-FLT-1130)
-				if causeHost.MatchString(c.Cause) && strings.HasSuffix(c.Cause, ":tool:browser") {
+				if causeHost.MatchString(c.Cause) && isBrowserWaitCause(c.Cause) {
 					wait = c
 					break
 				}
@@ -4169,7 +4186,7 @@ func raiseTaskBrowserWait(q *Request, taskID, projectID, executionID, reason str
 	return problemRaise(q, "dispatch", Problem{
 		Cause: cause, Rule: "missing-capability", ProjectID: projectID,
 		Text: fmt.Sprintf("%s waits for the browser: no host and profile the project grants project-browser can run it (%s). "+
-			"Action: bring a host with the browser online, or the owner grants the browser to the profile in the project settings.", name, reason),
+			"Action: bring a host with the browser online, or the owner grants the browser: to the profile in the project settings, or to the project on a host.", name, reason),
 		Data: struct {
 			TaskID            string `json:"taskId"`
 			ExecutionID       string `json:"executionId"`
