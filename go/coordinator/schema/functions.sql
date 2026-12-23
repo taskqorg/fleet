@@ -2156,10 +2156,12 @@ BEGIN
  IF (p.held_at IS NOT NULL OR (p.data->>'affectedBotId') = p.owner_bot_id OR problem_paused_task(p) IS NOT NULL
    OR NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND NOT b.wakes_failing AND b.tombstoned_at IS NULL
     AND (p.stall_stage IS NOT NULL OR EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed)))))
-  -- A Problem that a run has is that run's.
-  AND (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND (e.state IN ('preparing', 'running', 'waiting') OR e.observation = 'unconfirmed')))
+  -- A Problem that a run has is that run's, unless it is about that run (decided below).
+  AND (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND e.id IS DISTINCT FROM p.data->>'executionId' AND (e.state IN ('preparing', 'running', 'waiting') OR e.observation = 'unconfirmed')))
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id OR q.data->>'problemId' = p.id))
-  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')) THEN
+  -- A live run works on its Problem, unless that the run lives is the fault: it hangs, or nothing can place it.
+  AND (p.rule IN ('stuck', 'missing-capability', 'native_inactivity') OR p.data->>'stallKind' IN ('handoff', 'silent')
+   OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting'))) THEN
   -- Turning stuck, or a step of the coordinator on a Problem that it holds, is nothing new for whoever read the list.
   since := GREATEST(CASE WHEN p.phase = 'stuck' OR p.held_at IS NOT NULL AND p.phase <> 'new' THEN p.opened_at ELSE p.phase_at END, CASE WHEN p.held_need <> '' THEN p.held_at END,
    (SELECT coalesce(b.tombstoned_at, b.paused_at) FROM bot b WHERE b.id = p.owner_bot_id),

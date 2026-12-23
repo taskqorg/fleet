@@ -88,6 +88,8 @@ var youtrackOpen = func(ctx context.Context, a *App, project string) (youtrackCa
 	}, release, nil
 }
 
+var errYoutrackIdentity = fail(503, "Could not confirm the bound YouTrack connection identity")
+
 func youtrackBoundOpen(ctx context.Context, a *App, b db.YoutrackBinding) (youtrackCall, func(), error) {
 	call, release, err := youtrackOpen(ctx, a, b.ProjectID)
 	if err != nil {
@@ -96,7 +98,7 @@ func youtrackBoundOpen(ctx context.Context, a *App, b db.YoutrackBinding) (youtr
 	me, err := youtrackRead[youtrackRef](ctx, call, "handoff_identity", struct{}{})
 	if err != nil || me.ID != b.BotUserID {
 		release()
-		return nil, nil, fail(503, "Could not confirm the bound YouTrack connection identity")
+		return nil, nil, errYoutrackIdentity
 	}
 	return call, release, nil
 }

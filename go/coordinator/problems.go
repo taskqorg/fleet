@@ -772,7 +772,7 @@ func problemsAdoptOnResume(q *Request, botID string) error {
 
 // problemsAdoptOwnerless: every watchdog pass gives open Problems without an owner to an unpaused duty bot that
 // names them (owner decision 2026-12-13, A). A Problem of a project whose duty is paused stays ownerless for the
-// owner: a paused project duty never hands it to the system duty. The ownerless rule alerts after an hour.
+// owner: a paused project duty never hands it to the system duty. It waits on the coordinator's list.
 func problemsAdoptOwnerless(q *Request) error {
 	duties, err := problemDuties(q)
 	if err != nil {
