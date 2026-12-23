@@ -244,6 +244,11 @@ func moveCommand(q *Request, id, to string, detail *string, restoreAbandoned boo
 	if !slices.Contains(commandTransitions[from], to) && !(from == "stopped" && restoreAbandoned) {
 		return fail(409, fmt.Sprintf("command %s cannot move from %s to %s", id, from, to))
 	}
+	if from == "pending" { // the host has the start, or will never get it
+		if err := q.db().RunTokenValueDrop(q.ctx(), id); err != nil {
+			return err
+		}
+	}
 	return q.db().CommandMove(q.ctx(), db.CommandMoveParams{ID: id, Status: db.CommandStatus(to), StopDetail: detail})
 }
 

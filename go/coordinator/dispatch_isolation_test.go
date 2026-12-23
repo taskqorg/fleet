@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -68,6 +69,8 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		}
 		return id
 	}
+	lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,holder,payload) VALUES ('connection:tavily','tavily','tavily',$1,$2)`,
+		testOwnerEmail, jsonBytes(doc{"access": doc{"projects": []string{"*"}}, "intake": "all", "tools": []string{"web_search"}}))
 	poison := queue("poison-host")
 	healthy := queue("healthy-host")
 	lifecycleSQL(t, e, `CREATE FUNCTION reject_test_dispatch() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -103,6 +106,39 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		WHERE cause=$1 AND state='open' AND text=$2`, "dispatch-failure:"+poison, reason).
 		Scan(&problems); err != nil || problems != 1 {
 		t.Fatalf("dispatch Problems=%d err=%v", problems, err)
+	}
+
+	// The start command names its run token; the host gets the token on every poll until its receipt.
+	token := func() (command, stored string, waits bool) {
+		t.Helper()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT c.id, c.payload->'payload'->>'runToken', t.payload ? 'value' FROM command c
+			JOIN run_token t ON t.execution_id=c.execution_id WHERE c.execution_id=$1 AND c.kind='start'`, healthy).Scan(&command, &stored, &waits); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	bearer := map[string]string{"Authorization": "Bearer " + secrets["healthy-host"]}
+	start, stored, waits := token()
+	for range 2 {
+		code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: "healthy-host", Platform: contract.PlatformLinux,
+			Load: &contract.HostLoad{MemTotal: ptr(30e9), MemFree: ptr(15e9)}, Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"}}, bearer)
+		var got struct {
+			Commands []struct {
+				ID      string                `json:"id"`
+				Payload contract.StartPayload `json:"payload"`
+			} `json:"commands"`
+		}
+		if err := json.Unmarshal(jsonBytes(reply), &got); code != 200 || err != nil || len(got.Commands) != 1 || got.Commands[0].ID != start ||
+			!waits || stored != "run-token:"+sha256hex([]byte(deref(got.Commands[0].Payload.RunToken))) {
+			t.Fatalf("start with its run token: %d, %d commands, stored name %q, value waits %t, err %v", code, len(got.Commands), stored, waits, err)
+		}
+	}
+	if code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{HostId: "healthy-host", ExecutionId: healthy, CommandId: start,
+		Status: contract.ReceiptStatusAccepted}, bearer); code != 200 {
+		t.Fatalf("receipt: %d %v", code, reply)
+	}
+	if _, after, waits := token(); after != stored || waits {
+		t.Errorf("after the receipt: name %q, want %q, value waits %t", after, stored, waits)
 	}
 
 	// A refusal that depends on a project's browser grant is not repeated (T-FCNR-92: six starts in one minute), also

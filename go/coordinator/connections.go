@@ -365,6 +365,8 @@ type runToken struct {
 	DirectorAccessRevokedAt json.RawMessage `json:"directorAccessRevokedAt,omitempty"`
 	// Calls: a personal token's last call per connection (local agents' report, fleet-connections.md §13).
 	Calls map[string]tokenCalls `json:"calls,omitempty"`
+	// Value: the token itself, kept for the start's hand-out until the host's receipt (startWithRunToken).
+	Value *string `json:"-"`
 }
 
 // tokenCalls: one connection's last successful and last failed call of a personal token.
@@ -385,6 +387,7 @@ type runTokenPayload struct {
 	RefusedTools       []string              `json:"refusedTools,omitempty"`
 	SystemActor        *string               `json:"systemActor,omitempty"`
 	Calls              map[string]tokenCalls `json:"calls,omitempty"`
+	Value              *string               `json:"value,omitempty"`
 }
 
 func runTokenOf(r db.RunToken) (runToken, error) {
@@ -397,7 +400,7 @@ func runTokenOf(r db.RunToken) (runToken, error) {
 		ProjectID: r.ProjectID, ExperimentID: p.ExperimentID, PipelineRunID: r.PipelineRunID, SubscriptionHolder: p.SubscriptionHolder,
 		Connections: p.Connections, CreatedAt: msRaw(r.CreatedAt), FileDownloads: p.FileDownloads, BugsinkProjects: p.BugsinkProjects, RefusedTools: p.RefusedTools,
 		Step: r.Step != nil && *r.Step, Personal: r.Personal, SystemActor: p.SystemActor,
-		RevokedAt: msRaw(r.RevokedAt), DirectorAccessRevokedAt: msRaw(r.DirectorAccessRevokedAt), Calls: p.Calls,
+		RevokedAt: msRaw(r.RevokedAt), DirectorAccessRevokedAt: msRaw(r.DirectorAccessRevokedAt), Calls: p.Calls, Value: p.Value,
 	}, nil
 }
 
@@ -465,6 +468,7 @@ func runTokenPayloadBytes(t runToken) []byte {
 		RefusedTools:       t.RefusedTools,
 		SystemActor:        t.SystemActor,
 		Calls:              t.Calls,
+		Value:              t.Value,
 	})
 }
 

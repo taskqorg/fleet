@@ -3952,7 +3952,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			return none, err
 		}
 		if minted.Token != nil {
-			p.RunToken, p.Connections = strPtr(minted.Token), rawList(minted.Connections)
+			id, err := runTokenForStart(q, *minted.Token)
+			if err != nil {
+				return none, err
+			}
+			p.RunToken, p.Connections = &id, rawList(minted.Connections)
 			runConns = minted.Connections
 		}
 		if len(minted.Refused) > 0 {
