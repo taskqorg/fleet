@@ -179,8 +179,8 @@ var officialGo = regexp.MustCompile(`^go1\.[0-9]+(\.[0-9]+|rc[0-9]+)?$`)
 
 // goModules brings the Go toolchain and the modules that go.mod and go.sum of the head name into the copy, outside the
 // sandbox. An official Go program reads only those files, at their places in an otherwise empty tree without links, and
-// no code of the head runs. Go checks
-// every module with go.sum and sum.golang.org, and the toolchain always with sum.golang.org.
+// no code of the head runs. Go checks every module with go.sum and sum.golang.org, and the toolchain always with
+// sum.golang.org.
 func (r *reviewCopy) goModules() error {
 	list, err := r.git("ls-tree", "-r", "-z", "--name-only", r.Head)
 	if err != nil {
