@@ -160,6 +160,13 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   No session `siteTargetId` is required. The host must advertise both `browser` and `agent-site-access-v1` and the
   project must grant the profile the browser. The advisory exemption does not apply. With no fit, the task waits
   with `coding tool unavailable: browser on <host>`, which takes precedence over other missing tools.
+  A project whose `execution.tools` include `browser`, without declared site access and without a binding on the
+  coordinator, also needs a grant on the host that runs it. Each executor reports that grant as the readiness check
+  `browser-grant`, and a host without it is skipped before any start with
+  `coding tool unavailable: browser on <host> (no browser grant names project <id>; ...)`. The refusal is not tried
+  again: the run waits and starts by itself once a host reports the grant. A start refused with
+  `browser-project-not-granted` has the same effect for ten minutes on a host that does not report the check, and it
+  does not lower the health of the route.
   At delivery a required start checks both capabilities again. If one is missing, the original command waits.
   The same host can receive it once both capabilities return. Receipts for previously delivered commands still
   apply. Optional browser tools follow the legacy filtering rule.

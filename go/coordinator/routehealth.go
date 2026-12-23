@@ -155,7 +155,8 @@ func routeObserveRun(q *Request, e db.Execution) error {
 		}
 	}
 	ev := routeEvent{Success: e.State == db.ExecutionStateSucceeded,
-		Failure: e.State == db.ExecutionStateFailed && e.StartedAt == nil && hostFaultKind(deref(e.Problem)) != "", Cause: cause,
+		Failure: e.State == db.ExecutionStateFailed && e.StartedAt == nil && hostFaultKind(deref(e.Problem)) != "" &&
+			deref(e.Problem) != browserGrantRefusal, Cause: cause, // a missing project grant says nothing about the route
 		Started: e.StartedAt != nil}
 	return routeObserve(q, deref(e.HostID), deref(e.Harness), deref(e.AccountID), deref(e.ProjectID), e.ID, ev)
 }

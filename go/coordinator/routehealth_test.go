@@ -23,9 +23,10 @@ func TestRouteState(t *testing.T) {
 			"preparation failed: readiness-check-failed: checkout missing":                  "host-checkout",
 			"preparation failed: git worktree add: no space left on device":                 "host-files",
 			"preparation failed: project-forge-unready":                                     "host-not-ready",
-			"preparation failed: native account/session binding mismatch":                   "",
-			"preparation failed: " + contract.ForgePermissionDenied + ": push":              "",
-			"harness exited with status 1":                                                  "",
+			browserGrantRefusal: "host-not-ready", // requeued, no route failure
+			"preparation failed: native account/session binding mismatch":      "",
+			"preparation failed: " + contract.ForgePermissionDenied + ": push": "",
+			"harness exited with status 1":                                     "",
 		} {
 			if got := hostFaultKind(problem); got != want {
 				t.Errorf("%s: host fault %q, want %q", problem, got, want)

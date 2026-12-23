@@ -1321,6 +1321,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			return nil, err
 		}
 	}
+	needsBrowserGrant := !design && requirements != nil && hostBrowserGrantNeeded(deref(projectID), settings)
+	var browserRefusals map[string]time.Time
+	if needsBrowserGrant {
+		if browserRefusals, err = browserGrantRefusals(q, *projectID); err != nil {
+			return nil, err
+		}
+	}
 	cos := settings.Environments
 	accounts := []dispatchAccountRec{}
 	for _, s := range k.accounts {
@@ -1616,10 +1623,17 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				browserStartCapable(k.caps[id])) {
 				missingTool = "browser"
 			}
+			ungranted := (missingTool == "" || missingTool == "browser") && needsBrowserGrant &&
+				hostLacksBrowserGrant(k.readiness[id], *projectID, browserRefusals[id], time.Now())
+			if ungranted {
+				missingTool = "browser"
+			}
 			if missingTool != "" {
 				reason := "coding tool unavailable: " + missingTool + " on " + id
 				if missingTool == "browser" && siteBrowserProfileDenied(needsBrowser, settings.Execution, prof.ID) {
 					reason += " (profile " + prof.ID + " is not granted the browser)"
+				} else if ungranted {
+					reason += " (no browser grant names project " + *projectID + "; the owner adds it on the host, the run then starts by itself)"
 				}
 				skip(RefusalHostTool, reason, "host:"+id+":tool:"+missingTool)
 				continue
@@ -4166,7 +4180,7 @@ func raiseTaskBrowserWait(q *Request, taskID, projectID, executionID, reason str
 	return problemRaise(q, "dispatch", Problem{
 		Cause: cause, Rule: "missing-capability", ProjectID: projectID,
 		Text: fmt.Sprintf("%s waits for the browser: no host and profile the project grants project-browser can run it (%s). "+
-			"Action: bring a host with the browser online, or the owner grants the browser to the profile in the project settings.", name, reason),
+			"Action: bring a host with the browser online, or the owner grants the browser: to the profile in the project settings, or to the project on a host.", name, reason),
 		Data: struct {
 			TaskID            string `json:"taskId"`
 			ExecutionID       string `json:"executionId"`

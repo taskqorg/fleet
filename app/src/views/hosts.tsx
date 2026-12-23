@@ -230,7 +230,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
         h.sandboxWriteProof ? sandboxWriteText(h.sandboxWriteProof as SandboxProof, now()) : undefined,
         hostReadinessSub(h, openProblems),
       ].filter((x): x is string => !!x) : [];
-      const hasReadinessFailure = isFresh && (h.readiness ?? []).some(e => e.state === 'failed');
+      const hasReadinessFailure = isFresh && (h.readiness ?? []).some(e => e.state === 'failed' && e.check !== 'browser-grant'); // a project's setup, not the host's
       return {
         id: nodeId,
         label: h.id,

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -103,6 +104,17 @@ module.exports={chromium:{}};
 	}
 	if _, err := browserConfig(M{"projectId": "other"}, contract.ProductionBrowserOrigin, ""); err == nil {
 		t.Error("another project got the production of Fleet")
+	}
+	// The host reports the grant of the projects that ask for it, so the coordinator sends no run it must refuse.
+	targets := []contract.HostReadinessTarget{{Project: "project", Browser: new(true)}, {Project: "other", Browser: new(true)}, {Project: "other", Browser: new(true)}, {Project: "plain"}}
+	reported := ""
+	for _, e := range (&hostReadinessCache{}).observeAll(time.Now(), dir, nil, nil, targets) {
+		if e.Check == contract.ReadinessCheckBrowserGrant {
+			reported += *e.Project + " " + string(e.State) + "; "
+		}
+	}
+	if reported != "project passed; other failed; " {
+		t.Errorf("the host reports the browser grants %q", reported)
 	}
 	marker := filepath.Join(dir, "spawned")
 	cfg["marker"] = marker

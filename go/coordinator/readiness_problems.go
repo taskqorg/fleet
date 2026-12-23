@@ -312,6 +312,10 @@ func syncReadinessProblems(q *Request, now int64) error {
 				continue
 			}
 			cfg := agentView[runSettings](st)
+			var browser *bool // the host reports whether it holds the project's browser grant (hostLacksBrowserGrant)
+			if hostBrowserGrantNeeded(p, cfg) {
+				browser = ptr(true)
+			}
 			for _, env := range cfg.Environments {
 				if env.HostID == "" {
 					continue
@@ -331,6 +335,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 								CheckoutPath: cp,
 								Forge:        &provider,
 								ForgeHost:    &fhost,
+								Browser:      browser,
 							})
 							added = true
 						}
@@ -340,6 +345,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 					targetsByHost[env.HostID] = append(targetsByHost[env.HostID], contract.HostReadinessTarget{
 						Project:      p,
 						CheckoutPath: cp,
+						Browser:      browser,
 					})
 				}
 			}

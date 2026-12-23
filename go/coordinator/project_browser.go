@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 func init() {
@@ -63,6 +65,53 @@ func productionBrowserGranted(q *Request, projectID string) (bool, error) {
 		slices.ContainsFunc(project.Environments, func(env contract.ProjectEnvironment) bool {
 			return deref(env.HostId) == q.hostID()
 		}), nil
+}
+
+// hostBrowserGrantNeeded: the project's runs get the browser only through a binding on the host that runs them. Declared
+// site access (its findings are advisory), Fleet itself and a binding the coordinator holds do not depend on it.
+func hostBrowserGrantNeeded(projectID string, settings runSettings) bool {
+	if projectID == "" || projectID == contract.ProductionBrowserProject || settings.AgentSiteAccess != nil ||
+		settings.Execution == nil || !slices.Contains(settings.Execution.Tools, "browser") || legacySiteRetired(secretDir(), projectID) {
+		return false
+	}
+	if !filepath.IsAbs(secretDir()) || !filepath.IsLocal(projectID) {
+		return true
+	}
+	_, err := os.Lstat(filepath.Join(secretDir(), "project-browser", projectID+".binding.json"))
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// browserGrantRefusal: the recorded problem of a start the executor refused for the missing browser grant.
+const browserGrantRefusal = "preparation failed: coding-tool-unready: browser (" + contract.BrowserNotGranted + ")"
+
+// browserGrantRefusals: when each host last refused a start of the project for the missing browser grant.
+func browserGrantRefusals(q *Request, projectID string) (map[string]time.Time, error) {
+	since := time.Now().Add(-routeProbeEvery)
+	rows, err := q.db().BrowserGrantRefusals(q.ctx(), db.BrowserGrantRefusalsParams{
+		ProjectID: projectID, Since: tsOf(&since), Problem: browserGrantRefusal})
+	out := make(map[string]time.Time, len(rows))
+	for _, r := range rows {
+		out[r.Host] = r.RefusedAt.Time
+	}
+	return out, err
+}
+
+// hostLacksBrowserGrant: the host's latest word is that no grant names the project for the browser. The refusal cannot
+// change by trying again, so placement skips the host until it reports the grant. A refused start speaks for a host
+// that has not reported since (an older executor, a project just set up); such a host is asked again after ten minutes.
+func hostLacksBrowserGrant(entries []contract.HostReadinessEntry, projectID string, refused, now time.Time) bool {
+	for _, e := range entries {
+		if e.Check != contract.ReadinessCheckBrowserGrant || deref(e.Project) != projectID {
+			continue
+		}
+		if e.State == contract.ReadinessProbeStateFailed {
+			return true
+		}
+		if e.State == contract.ReadinessProbeStatePassed && valueOr(e.CheckedAt) > refused.UnixMilli() {
+			return false
+		}
+	}
+	return !refused.IsZero() && now.Sub(refused) < routeProbeEvery
 }
 
 func readGenericBrowserAccess(root, projectID string) (contract.BrowserAccessReply, error) {

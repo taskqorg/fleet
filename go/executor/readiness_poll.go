@@ -297,7 +297,25 @@ func (c *hostReadinessCache) observeAll(
 		out = append(out, entry)
 	}
 
-	// 3. Claude login credential presence on windows-wsl.
+	// 3. Browser grant of the projects that depend on this host for it. Read on every snapshot, so a grant the owner
+	// adds counts at the next poll.
+	seenBrowser := map[string]bool{}
+	for _, t := range targets {
+		if t.Browser == nil || !*t.Browser || seenBrowser[t.Project] {
+			continue
+		}
+		seenBrowser[t.Project] = true
+		proj, ts := t.Project, now.UnixMilli()
+		entry := contract.HostReadinessEntry{Project: &proj, Check: contract.ReadinessCheckBrowserGrant,
+			State: contract.ReadinessProbeStatePassed, CheckedAt: &ts}
+		if !hostGrantsBrowser(proj) {
+			cause := contract.BrowserNotGranted
+			entry.State, entry.Cause = contract.ReadinessProbeStateFailed, &cause
+		}
+		out = append(out, entry)
+	}
+
+	// 4. Claude login credential presence on windows-wsl.
 	if pl, err := claudePlacementHere(); err == nil && pl == "windows-wsl" {
 		for _, name := range accounts {
 			b := registry[name]

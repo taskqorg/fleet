@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -36,8 +37,10 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 
 	e := openTestCoordinator(t, false)
 	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
+	secrets := map[string]string{}
 	for _, host := range []string{"poison-host", "healthy-host"} {
-		headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+		secrets[host] = e.registerHost(t, host)
+		headers := map[string]string{"Authorization": "Bearer " + secrets[host]}
 		code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
 			HostId: host, Platform: contract.PlatformLinux, Load: &contract.HostLoad{MemTotal: ptr(30e9), MemFree: ptr(15e9)},
 			Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
@@ -96,4 +99,52 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		Scan(&problems); err != nil || problems != 1 {
 		t.Fatalf("dispatch Problems=%d err=%v", problems, err)
 	}
+
+	// A refusal that depends on a project's browser grant is not repeated (T-FCNR-92: six starts in one minute). The
+	// host's report keeps the run waiting before any start; a refused start does it for a host that has not reported;
+	// a grant lets the run start by itself.
+	const project, host = "browser-project", "healthy-host"
+	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+		"settings": doc{"id": project, "name": "Browser fixture", "contextFiles": []string{"rules.md"},
+			"execution":    doc{"tools": []string{"browser"}, "profiles": []string{"codex-researcher"}},
+			"environments": []doc{{"hostId": host, "checkoutPath": "/invented/checkout"}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}}, e.ownerHeaders(), &doc{})
+	report := func(state contract.ReadinessProbeState) {
+		t.Helper()
+		var readiness []contract.HostReadinessEntry
+		if state != "" {
+			readiness = []contract.HostReadinessEntry{{Project: ptr(project), Check: contract.ReadinessCheckBrowserGrant, State: state, CheckedAt: ptr(nowMs() + 1)}}
+		}
+		if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+			HostId: host, Platform: contract.PlatformLinux, Load: &contract.HostLoad{MemTotal: ptr(30e9), MemFree: ptr(15e9)}, Readiness: readiness,
+			Capabilities: []string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityAgentSiteAccessV1), contract.ToolCapability("browser"), "codex"},
+		}, map[string]string{"Authorization": "Bearer " + secrets[host]}); code != 200 {
+			t.Fatalf("poll: %d %v", code, reply)
+		}
+	}
+	report(contract.ReadinessProbeStateFailed)
+	var session contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"hostId": host, "projectId": project, "profileId": "codex-researcher",
+		"requestId": "browser", "text": "Run the invented browser fixture."}, e.ownerHeaders(), &session)
+	run, _ := jsonText(session.ExecutionId)
+	starts := func(step string, want int) {
+		t.Helper()
+		if err := e.app.dispatchPass(e.ctx, true); err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		var got int
+		var wait string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM command WHERE execution_id=$1 AND kind='start'),
+			coalesce(data->>'waitDetail', '') FROM execution WHERE id=$1`, run).Scan(&got, &wait); err != nil || got != want ||
+			(want == 0) != strings.Contains(wait, "no browser grant names project "+project) {
+			t.Fatalf("%s: %d starts, want %d; wait %q, err %v", step, got, want, wait, err)
+		}
+	}
+	starts("the host reports no grant", 0)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,host_id,problem,ended_at)
+		VALUES ('refused-start','agent_run','failed','confirmed',$1,$2,$3,now())`, project, host, browserGrantRefusal)
+	report("")
+	starts("the host refused a start and has not reported", 0)
+	report(contract.ReadinessProbeStatePassed)
+	starts("the host reports the grant", 1)
 }
