@@ -165,9 +165,14 @@ func claudePrivateRules(folders []string, protect ...string) []string {
 	return deny
 }
 
-// claudePrivateSettings is the --settings JSON carrying claudePrivateRules.
-func claudePrivateSettings(folders []string, protect ...string) string {
-	return enc(M{"permissions": M{"deny": append(claudePrivateRules(folders, protect...), claudeInstallRules()...)}})
+// claudePrivateSettings is the --settings JSON carrying claudePrivateRules. Tools without Read (the value of --tools) also
+// deny Read on every path: Claude applies the rule to the files that it adds to a message by itself.
+func claudePrivateSettings(tools string, folders []string, protect ...string) string {
+	deny := append(claudePrivateRules(folders, protect...), claudeInstallRules()...)
+	if !slices.Contains(strings.Split(tools, ","), "Read") {
+		deny = append(deny, "Read(//**)")
+	}
+	return enc(M{"permissions": M{"deny": deny}})
 }
 
 // shellWords are the ways a shell quoting library may write one word: bare, single-quoted, double-quoted and with
@@ -268,7 +273,11 @@ func claudeBindCodeSpec(c *exec.Cmd, servers M, folders []string) error {
 		return nil
 	}
 	if i := slices.Index(c.Args, "--settings"); i >= 0 && i+1 < len(c.Args) {
-		c.Args[i+1] = claudePrivateSettings(folders, spec, executor)
+		tools := ""
+		if t := slices.Index(c.Args, "--tools"); t >= 0 && t+1 < len(c.Args) {
+			tools = c.Args[t+1]
+		}
+		c.Args[i+1] = claudePrivateSettings(tools, folders, spec, executor)
 	}
 	_ = os.Chmod(spec, 0o400)
 	_, err := writePrivateShell(filepath.Dir(wrapper), executor, spec, folders)
