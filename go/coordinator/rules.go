@@ -462,21 +462,27 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		if !ok || p.Name == "pass.rules" {
 			continue
 		}
-		// A pass that is running is not overdue, however long its run: its schedule is the wait after a completion
+		// A running pass is overdue against the run bound, not the wait: its schedule is the wait after a completion
 		// (2026-12: pass.connections ran 69 s on a 3 s wait, pass.read-tokens 44 s on 10 s). The scheduler owns that
 		// state, so one read decides it with no span lag. A restart starts the clock at registration, not before it
-		// (2026-11-24: each release opened pass.dispatch, pass.lost and pass.watch questions). ponytail: a pass hung
-		// inside a run is not reported here; a run-time bound needs an owner decision.
-		idle, ok := passIdleFor(strings.TrimPrefix(p.Name, "pass."))
+		// (2026-11-24: each release opened pass.dispatch, pass.lost and pass.watch questions).
+		since, running, ok := passSince(strings.TrimPrefix(p.Name, "pass."))
 		if !ok {
 			continue
 		}
-		silence := idle.Seconds()
+		silence := since.Seconds()
 		period := d.(time.Duration)
 		limit := period * time.Duration(rulePassMisses)
+		if running {
+			limit = passRunBound
+		}
 		if silence >= limit.Seconds() && period > 0 {
 			f := contract.Finding{Rule: "absence-pass", Subject: p.Name, Value: silence, Cause: "problem:absence:" + p.Name, Exemplars: []string{p.TraceID}}
-			text(&f, fmt.Sprintf("Coordinator pass %s last completed %d seconds ago.", p.Name, int(silence)))
+			if running {
+				text(&f, fmt.Sprintf("Coordinator pass %s has been running for %d seconds.", p.Name, int(silence)))
+			} else {
+				text(&f, fmt.Sprintf("Coordinator pass %s last completed %d seconds ago.", p.Name, int(silence)))
+			}
 			out = append(out, f)
 		}
 	}
@@ -866,8 +872,12 @@ func telemetryFindings(q *Request, r *contract.TelemetryFindingsRequest) (contra
 	return out, nil
 }
 
-// passRuns is the scheduler's own record of each pass: whether a run is in progress and when the last one ended (or the
-// pass was registered). everyWake writes it; the absence-pass rule reads it.
+// passRunBound is how long one run may last before absence-pass reports it as hung. No pass or lease bound exists in the
+// code, so this is ten minutes (task T-FLT-1266); the longest known run is 69 s.
+const passRunBound = 10 * time.Minute
+
+// passRuns is the scheduler's own record of each pass: whether a run is in progress, and when that run started or the last
+// one ended (the pass was registered). everyWake writes it; the absence-pass rule reads it.
 var passRuns = struct {
 	sync.Mutex
 	m map[string]passRun
@@ -875,28 +885,20 @@ var passRuns = struct {
 
 type passRun struct {
 	running bool
-	end     time.Time
+	at      time.Time
 }
 
 // passSet records a run starting (running) or ending; the first call also registers the pass.
 func passSet(name string, running bool) {
 	passRuns.Lock()
-	r := passRuns.m[name]
-	if !running || r.end.IsZero() {
-		r.end = time.Now()
-	}
-	r.running = running
-	passRuns.m[name] = r
+	passRuns.m[name] = passRun{running, time.Now()}
 	passRuns.Unlock()
 }
 
-// passIdleFor is how long a pass has been idle; false while it runs or before it is registered.
-func passIdleFor(name string) (time.Duration, bool) {
+// passSince is how long the pass has been in its state (running or idle); false before it is registered.
+func passSince(name string) (since time.Duration, running, ok bool) {
 	passRuns.Lock()
 	defer passRuns.Unlock()
 	r, ok := passRuns.m[name]
-	if !ok || r.running {
-		return 0, false
-	}
-	return time.Since(r.end), true
+	return time.Since(r.at), r.running, ok
 }
