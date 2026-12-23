@@ -3,7 +3,8 @@
 -- name: ProblemTypicalClear :one
 -- How long this kind of signal (its rule, else its source) usually stays open: the median of its finished openings. One
 -- that somebody worked on or closed by hand counts as "never by itself" (infinity). The row of a Problem that never
--- returned holds its one opening; a return overwrites the row, so the others are read from the audit.
+-- returned holds its one opening; a return overwrites the row, so the others are read from the audit: one
+-- read by key for each Problem (OFFSET 0 keeps that order), whose rows count to the opening before them.
 WITH signal AS (
   SELECT p.* FROM problem p WHERE coalesce(nullif(p.rule, ''), p.source) = @kind::text
 ), finished AS (
@@ -11,13 +12,13 @@ WITH signal AS (
     p.close_reason = 'cleared' AND p.phase = 'new' AND p.work = '' AS by_itself
   FROM signal p WHERE p.state = 'closed' AND p.reopened = 0
   UNION ALL
-  SELECT extract(epoch FROM c.at - o.at)::float8,
-    c.value #>> '{}' = 'cleared' AND NOT EXISTS (SELECT 1 FROM audit_log w
-      WHERE w.target = c.target AND w.field IN ('phase', 'work') AND w.seq BETWEEN o.seq AND c.seq)
-  FROM signal p JOIN audit_log c ON c.target = 'problem:P-' || p.seq AND c.field = 'close'
-  CROSS JOIN LATERAL (SELECT b.at, b.seq FROM audit_log b
-    WHERE b.target = c.target AND b.field = 'open' AND b.seq < c.seq ORDER BY b.seq DESC LIMIT 1) o
-  WHERE p.reopened > 0
+  SELECT extract(epoch FROM max(h.at) FILTER (WHERE h.field = 'close') - max(h.at) FILTER (WHERE h.field = 'open'))::float8,
+    bool_and(CASE h.field WHEN 'close' THEN h.value #>> '{}' = 'cleared' ELSE h.field = 'open' END)
+  FROM (SELECT p.seq AS problem, a.*, count(*) FILTER (WHERE a.field = 'open') OVER (PARTITION BY p.seq ORDER BY a.seq) AS opening
+    FROM signal p CROSS JOIN LATERAL (SELECT l.seq, l.at, l.field, l.value FROM audit_log l
+      WHERE l.target = 'problem:P-' || p.seq AND l.field IN ('open', 'close', 'phase', 'work') OFFSET 0) a
+    WHERE p.reopened > 0) h
+  WHERE h.opening > 0 GROUP BY h.problem, h.opening HAVING bool_or(h.field = 'close')
 )
 SELECT (count(*) > 0)::bool AS known,
   coalesce(percentile_disc(0.5) WITHIN GROUP (ORDER BY CASE WHEN by_itself THEN seconds ELSE 'infinity' END), 'infinity')::float8 AS seconds

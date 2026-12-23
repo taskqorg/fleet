@@ -671,6 +671,17 @@ func TestSQLRules(t *testing.T) {
 				FROM audit_log a JOIN problem p ON a.target='problem:P-' || p.seq WHERE p.id=$1 AND a.field='wake-filter' ORDER BY a.seq DESC LIMIT 2) last`, signalID).Scan(&got); err != nil || got != c.want {
 				t.Errorf("%s: filter %q, %v, want %q", c.name, got, err, c.want)
 			}
+			// Who closes the Problem writes the row, but tried nothing by it: the dossier leaves it out.
+			lifecycleSQL(t, e, `UPDATE audit_log a SET actor=$2 FROM problem p WHERE p.id=$1 AND a.target='problem:P-' || p.seq AND a.field='wake-filter'`, signalID, testOwnerEmail)
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				rows, err := q.db().ProblemsDossier(q.ctx(), []string{signalID})
+				if err == nil && (len(rows) != 1 || rows[0].Tried != "") {
+					t.Errorf("%s: the dossier names the record: %+v", c.name, rows)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
 		}
 
 		// The history of a Problem keeps its first opening and why a person or a bot closed it. A deleted project gets no

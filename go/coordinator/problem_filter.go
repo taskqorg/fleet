@@ -114,7 +114,8 @@ func lastWakeFilter(q *Request, seq int64) (*problemFilterDecision, error) {
 		return nil, err
 	}
 	var d problemFilterDecision
-	return &d, json.Unmarshal(row.Value, &d)
+	_ = json.Unmarshal(row.Value, &d) // an unreadable decision counts as none: the record never fails the Problem
+	return &d, nil
 }
 
 // recordWakeFilterResult adds, when a Problem closes, how long the signal really stayed open to the filter's decision.
