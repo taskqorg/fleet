@@ -4,6 +4,28 @@ Bot memory and session boundaries, wake admission, automation scheduling, and ex
 
 A saved bot has a director, allowed projects, Fleet profile, versioned instructions and SOUL, and durable project-scoped memory. Settings and memory grant no new authority. Apply the profile and current grants to placement, runtime, native tools and Code Mode. Pin settings and memory revisions and execution project per turn.
 
+A bot's run controls no bot and needs the owner's grant to merge, deploy or delete (owner decision 2026-12-23). Fleet refuses these to it with 403, whatever its director may do. `go/coordinator/bot_limits.go` holds the lists.
+
+In the groups of operations that hold access (`contracts/ops-<group>.schema.json` for `accounts`, `people`, `projects`, `bots` and `telegram`, and the operations `hosts_*`) every write is refused, a new operation too, unless `botAllowedOps` names it with a reason. Allowed are asking a person (`access_grant_ask`, `budget_ask`, `connections_key_request`, `project_app_ask`, `service_grant_ask`), reading from a provider or a host (`access_check`, `account_discover`, `subscription_limits_refresh`), `price_refresh`, `focus_set`, `project_create`, `project_update`, `project_prepare_checkout`, its own `bot_memory_save`, `bot_run`, `bot_stop` and `bot_task_link`, and `youtrack_comment_sync`. `access_check` does not add a check tool to a connection for a bot.
+
+So a bot's run is refused:
+
+- changing the settings, instructions, SOUL, duty, pause, name or picture of any bot, its own included, and creating one;
+- starting or stopping another bot, by `bot_run`, `bot_stop`, `problem_talk` or a stop of a run in the other bot's conversation, saving another bot's memory and linking tasks to it;
+- starting its own bot while that bot is paused, by `bot_run`, `trigger_run` or `problem_talk`;
+- publishing a profile, a skill or another shared definition: the bot proposes it as a pull request in the repository;
+- changing the project settings for merge, acceptance, approvals, access or routing. With `project_update` it changes only `name`, `description`, `domain`, colours, context, `environments`, `worktree`, `scripts`, `setupStart`, `cleanup` and `artifact_rules`; any other setting, also one that Fleet does not know, is refused. A project it creates with `project_create` takes from the bot only these, `repos`, `roles`, `placement`, and `data` when it is `personal`, stricter than the default. Every other setting stays at its default and the reply's `note` names it; `integration.autoMerge` is off. A person sets the rest;
+- changing people, groups, accounts, budgets, hosts, project apps and service grants, the tools, access, policy, keys and tokens of a connection, and the audience or life of an access grant;
+- answering a question whose answer gives an approval, access, money or a higher limit: an approval card, a budget or Lab budget question (`botWithheldAnswers`; a request for site access or a key is answered only outside a run). This holds for the worker of a bot's task too;
+- closing a pull request, and deleting a Fleet object, project, definition, account, connection or host;
+- the connection tools that merge, deploy or run a pipeline again (`mr_merge`, `auto_merge_enable`, `pipeline_run`, `pipeline_retry`, `job_retry`). The gateway refuses them on the run's token, on every connection.
+
+The project setting `integration.autoMerge`, set by a person, is the owner's grant for merges in that project: `publishing_request_merge` works under it for a bot's run too. The bot hands a refused act up: `problem_escalate` with kind `coordinator` and the reason, or, without a Problem in hand, it ends the run with the request in its report. The refusal says so.
+
+Two ways stay open. A shell on a host with a stored forge or site login can merge, close or deploy with that login's own command, and Fleet does not see it. A YouTrack issue that a bot creates becomes a Fleet task that no run created, so Fleet does not know that its worker works for the bot.
+
+A bot's run is a run in the bot's conversation or one it started, unless that one works on a task. The worker of a task keeps its rights; only the first three points and the one on answers apply to it, by `bot_id` or `spend_bot_id` of its execution. A bot still saves its own memory and manages its own triggers. A person, the coordinator's login and an agent that works for no bot keep their rights.
+
 Queued promotion and direct message admission read the bot's director, project, profile, and current settings and memory revisions together. They use that turn context for the authority and compatibility checks and pin it when they admit a run. The same live automation check applies before an automatic turn is admitted.
 
 Give a fresh native thread the memory body once in its instructions. A resumed Codex run with `bot_get` gets stable instructions pointing to that operation and the current memory revision after its request. Other resumed runs keep the body in their instructions.
