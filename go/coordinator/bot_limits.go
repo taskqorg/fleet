@@ -119,6 +119,22 @@ func callingBot(q *Request) (workingBot, error) {
 	return bot, err
 }
 
+// botWithheldAnswers: the fields of a question's data whose answer gives access, money or a higher limit. A new question
+// of this kind gets its field here. A request for site access or a key is answered by a person outside a run only
+// (personalDecision, mayAnswerKeyRequest).
+var botWithheldAnswers = []string{"approval", "budgetAsk", "budget"}
+
+// botMayAnswer: such an answer never comes from a run that works for a bot, the worker of its task included.
+func botMayAnswer(q *Request, data rawObject) error {
+	if !slices.ContainsFunc(botWithheldAnswers, func(k string) bool { return jsonGiven(data[k]) }) {
+		return nil
+	}
+	if caller, err := callingBot(q); err != nil || caller.Bot == "" {
+		return err
+	}
+	return fail(403, "A bot's run cannot give an approval, access or a higher limit, whatever its director may. The question waits for a person")
+}
+
 func botMayCall(q *Request, name string) error {
 	reason := botRefusal(name)
 	if reason == "" {

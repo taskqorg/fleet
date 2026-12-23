@@ -83,7 +83,13 @@ func TestSQLRules(t *testing.T) {
 		}
 		otherRun, card, trigger := seed(other, other, "", ""), newID(), newID()
 		e.opInto(t, "trigger_save", doc{"id": trigger, "botId": own, "baseRevision": 0, "settings": doc{"name": "Invented", "text": "", "when": "manual", "ifChanged": []string{}, "enabled": true}}, e.ownerHeaders(), &doc{})
-		lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,data) VALUES ($1,'agent_question','Invented','specq','open','{"approval":{"action":"live-deploy"}}')`, card)
+		ask := func(id, data string) {
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,data) VALUES ($1,'operator_decision','Invented','specq','open',$2::text::jsonb)`, id, data)
+		}
+		budget, lab := newID(), newID()
+		ask(card, `{"approval":{"action":"live-deploy"}}`)
+		ask(budget, `{"budgetAsk":{"budgetId":"unknown","limit":500}}`)
+		ask(lab, `{"experimentId":"unknown","budget":{}}`)
 		var stored string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT r.content FROM definition_revision r JOIN definition d ON d.kind=r.kind AND d.id=r.id AND d.head=r.revision WHERE d.kind='project' AND d.id='specq'`).Scan(&stored); err != nil {
 			t.Fatal(err)
@@ -116,7 +122,9 @@ func TestSQLRules(t *testing.T) {
 			{"bot_run", doc{"botId": other, "requestId": "invented"}, nobody},
 			{"bot_stop", doc{"botId": other}, nobody},
 			{"execution_stop", doc{"executionId": otherRun}, nobody},
-			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, workers},
+			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, nobody},
+			{"question_answer", doc{"questionId": budget, "answer": "approve"}, nobody},
+			{"questions_answer", doc{"questionId": lab, "answer": "resume"}, nobody},
 			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, workers},
 			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, workers},
 			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, workers},

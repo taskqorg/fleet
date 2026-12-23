@@ -209,11 +209,6 @@ func approvalMayAnswer(q *Request, questionID string) error {
 	if err != nil {
 		return err
 	}
-	if caller, err := callingBot(q); err != nil {
-		return err
-	} else if caller.own() {
-		return fail(403, "A bot's run cannot give an approval, whatever its director may approve. The card waits for a person")
-	}
 	var scope approvalScope
 	_ = json.Unmarshal(a.Approval, &scope)
 	if scope.Action == serviceGrantApproval {
