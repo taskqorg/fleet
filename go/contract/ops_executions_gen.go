@@ -3704,7 +3704,7 @@ func (v *RunnerRun) Validate() error {
 	return nil
 }
 
-// RunnerSpend: Spend per host and period (today, month: UTC). kind "all": the host's runs, tokens and cost from execution_spend (as spend_summary by host); kind of an execution (today only): that kind's run count, no tokens or cost. measured, wallMs and cpuMs are not summed (0, null).
+// RunnerSpend: Spend per host and period (today, month: UTC). kind "all": the host's runs, tokens and cost from execution_spend (as spend_summary by host, without the compact tool-call receipts, which have neither); kind of an execution (today only): that kind's run count, no tokens or cost. measured, wallMs and cpuMs are not summed (0, null).
 type RunnerSpend struct {
 	Cost     []CostFigure `json:"cost"`
 	CpuMs    *float64     `json:"cpuMs"`

@@ -86,15 +86,21 @@ func projectsView(q *Request, r *contract.ProjectsViewRequest) (contract.Project
 	if err != nil {
 		return out, err
 	}
-	out.Setup = map[string]contract.ProjectSetupState{}
-	now := nowMs()
-	hosts, _ := projectSetupHosts(q, now)
-	for _, head := range heads {
-		if !mayAccessProjectID(q.person, head.id) {
-			continue
+	out.Setup, err = memoReads(q, func(q *Request) (map[string]contract.ProjectSetupState, error) {
+		states := map[string]contract.ProjectSetupState{}
+		now := nowMs()
+		hosts, _ := projectSetupHosts(q, now)
+		for _, head := range heads {
+			if !mayAccessProjectID(q.person, head.id) {
+				continue
+			}
+			setup, _ := projectSetupFor(q, head.id, projectHeadSettings(head.id, head.text), hosts, now)
+			states[head.id] = setup.State
 		}
-		setup, _ := projectSetupFor(q, head.id, projectHeadSettings(head.id, head.text), hosts, now)
-		out.Setup[head.id] = setup.State
+		return states, nil
+	})
+	if err != nil {
+		return out, err
 	}
 
 	// Pull requests in flight in the focus: publishing_status's items, without the projects' capabilities.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Requirement: the rules that reclaim a lost run, stop a silent one and release a dependent task are SQL functions and
@@ -1386,6 +1389,55 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// The lists on every open page ask the same facts for each of their rows, or sum rows they do not show. Risk: Live and
+	// the balance line answer only after seconds, and a shared answer or a dropped branch changes what they say.
+	t.Run("list reads", func(t *testing.T) {
+		until := now.Add(3 * time.Hour).UnixMilli()
+		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,holder,harness,intake,payload) VALUES('invented','Invented',$1,'codex','paused','{}')`, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,payload) VALUES('invented','invented','account:invented','intake',jsonb_build_object('until',$1::bigint))`, until)
+		runs := []string{newID(), newID(), newID()}
+		for _, run := range runs {
+			lifecycleTask(t, e, newID(), newID(), run, "preparing")
+			lifecycleSQL(t, e, `UPDATE execution SET data='{"dispatch":{"account":"invented","harness":"codex"}}' WHERE id=$1`, run)
+		}
+		lifecycleSQL(t, e, "INSERT INTO tool_call_receipt(id,connection,tool,started_at) VALUES('invented-call','invented','read',now())")
+		var line contract.BalanceSummaryReply
+		var spend contract.ExecutionsRunnersReply
+		counted, subscriptions := &countedTx{}, 0
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) {
+			st, _ := txLockStates.Load(q.tx)
+			counted.Tx = q.tx
+			txLockStates.Store(counted, st)
+			defer txLockStates.Delete(counted)
+			q.tx = counted
+			defer func() { q.tx = counted.Tx }()
+			if line, err = balanceSummary(q, nil); err != nil {
+				return err
+			}
+			subscriptions = counted.accounts
+			spend, err = executionsRunners(q, nil)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		want := "Subscription Invented is Paused until " + time.UnixMilli(until).UTC().Format("Jan 2, 15:04 UTC")
+		if waits := string(jsonBytes(line.Groups)); !strings.Contains(waits, want) || subscriptions > 2 {
+			t.Errorf("%d reads of the subscriptions for %d waiting runs, waits %s; want one shared read and %q", subscriptions, len(runs), waits, want)
+		}
+		calls := int64(0)
+		for _, s := range spend.Spend {
+			if s.Kind == "all" && s.HostId != nil && *s.HostId == "@coordinator" {
+				t.Errorf("spend row %+v counts tool receipts, which carry no spend", s)
+			}
+			if s.Kind == "tool_run" {
+				calls += s.Runs
+			}
+		}
+		if calls != 1 {
+			t.Errorf("%d tool calls today, want 1", calls)
+		}
+	})
+
 	// After a restart no finding is in memory. While the span table is behind, nobody judged a silent host, so its Problem
 	// stays; one whose rule did run closes.
 	t.Run("span table behind", func(t *testing.T) {
@@ -1912,4 +1964,17 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 	})
+}
+
+// countedTx counts the reads of every subscription.
+type countedTx struct {
+	pgx.Tx
+	accounts int
+}
+
+func (c *countedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.HasPrefix(sql, "-- name: AccountRows ") {
+		c.accounts++
+	}
+	return c.Tx.Query(ctx, sql, args...)
 }
