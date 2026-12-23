@@ -434,7 +434,7 @@ func markGitLabRebasedPatches(ctx context.Context, read gitLabDeliveryRead, host
 		key := fmt.Sprintf("%s/%s!%d:%s:%s", strings.ToLower(host), strings.ToLower(repo), pr.Number, pub.Head, pr.HeadSHA)
 		cached, ok := gitLabPatchCache.Load(key)
 		if !ok {
-			same, reason, err := gitLabRebasedPatch(ctx, read, pr.Number, pub.Head, pr.HeadSHA, false)
+			same, reason, err := gitLabRebasedPatch(ctx, read, pr.Number, pub.Head, pr.HeadSHA)
 			if err != nil {
 				errs = errors.Join(errs, err)
 				continue
@@ -449,8 +449,8 @@ func markGitLabRebasedPatches(ctx context.Context, read gitLabDeliveryRead, host
 }
 
 // gitLabRebasedPatch reports whether the merge request versions at the two heads carry the same patch:
-// each version's diff against its own base, compared by gitLabPatchID (stable: as git patch-id --stable does).
-func gitLabRebasedPatch(ctx context.Context, read gitLabDeliveryRead, number int64, published, merged string, stable bool) (bool, string, error) {
+// each version's diff against its own base, ignoring only hunk positions and index lines.
+func gitLabRebasedPatch(ctx context.Context, read gitLabDeliveryRead, number int64, published, merged string) (bool, string, error) {
 	iid := strconv.FormatInt(number, 10)
 	var versions []glMRVersion
 	if err := readGitLabDelivery(ctx, read, "delivery_mr_versions", map[string]string{"mr_iid": iid}, &versions); err != nil {
@@ -476,7 +476,7 @@ func gitLabRebasedPatch(ctx context.Context, read gitLabDeliveryRead, number int
 		if v.ID != id || !strings.EqualFold(v.HeadCommitSHA, head) {
 			return false, "", fmt.Errorf("GitLab returned another merge request version for %s", head)
 		}
-		patch, ok := gitLabPatchID(v, stable)
+		patch, ok := gitLabPatchID(v)
 		if !ok || v.State != "collected" {
 			return false, "GitLab truncated the diff at " + head, nil
 		}
@@ -488,39 +488,28 @@ func gitLabRebasedPatch(ctx context.Context, read gitLabDeliveryRead, number int
 	return true, "", nil
 }
 
-// gitWhitespace drops the bytes git counts as whitespace (space, tab, CR); a non-breaking space is not one.
-var gitWhitespace = strings.NewReplacer(" ", "", "\t", "", "\r", "")
-
 // gitLabPatchID normalizes a version's diff: files in path order, hunk positions and index lines dropped,
-// every removed, added and context line kept verbatim. With stable it equates what git patch-id --stable equates:
-// the bytes of a file's lines without git's whitespace, line ends included. A truncated diff cannot be compared,
-// nor with stable a binary one, whose text does not show its content.
-func gitLabPatchID(v glMRVersion, stable bool) (string, bool) {
+// every removed, added and context line kept verbatim. A truncated diff cannot be compared.
+func gitLabPatchID(v glMRVersion) (string, bool) {
 	diffs := slices.Clone(v.Diffs)
 	slices.SortFunc(diffs, func(a, b glMRDiff) int {
 		return strings.Compare(a.OldPath+"\x00"+a.NewPath, b.OldPath+"\x00"+b.NewPath)
 	})
 	var b strings.Builder
 	for _, d := range diffs {
-		if d.TooLarge || d.Collapsed || stable && strings.HasPrefix(d.Diff, "Binary files ") {
+		if d.TooLarge || d.Collapsed {
 			return "", false
 		}
 		fmt.Fprintf(&b, "file %q %q %s %s %t %t %t\n", d.OldPath, d.NewPath, d.AMode, d.BMode, d.NewFile, d.RenamedFile, d.DeletedFile)
 		for _, line := range strings.Split(d.Diff, "\n") {
-			switch {
-			case strings.HasPrefix(line, "index "): // Blob ids change with any rebase.
-			case stable:
-				if !strings.HasPrefix(line, "@@") && !strings.HasPrefix(line, `\`) {
-					b.WriteString(gitWhitespace.Replace(line))
-				}
-			case strings.HasPrefix(line, "@@"):
+			if strings.HasPrefix(line, "@@") {
 				b.WriteString("@@\n")
-			default:
-				b.WriteString(line) // Content and whitespace count: a re-indent is a different patch.
-				b.WriteByte('\n')
+				continue
 			}
-		}
-		if stable {
+			if strings.HasPrefix(line, "index ") {
+				continue // Blob ids change with any rebase.
+			}
+			b.WriteString(line) // Content and whitespace count: a re-indent is a different patch.
 			b.WriteByte('\n')
 		}
 	}

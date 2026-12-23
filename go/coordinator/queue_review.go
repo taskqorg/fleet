@@ -27,9 +27,8 @@ type queueHead struct {
 	head    string
 }
 
-// carryQueueReview records the branch's newest passing review for h.head when Fleet did not push h.head and GitLab's
-// versions of the merge request at the reviewed head and at h.head have the same stable patch id. A changed patch
-// records nothing, so it needs a review.
+// carryQueueReview records the branch's newest passing review for h.head when GitLab's versions of the merge request
+// at the reviewed head and at h.head carry the same patch. A changed patch records nothing, so it needs a review.
 func (a *App) carryQueueReview(ctx context.Context, h queueHead, read gitLabDeliveryRead) error {
 	var review forgeAuditEntry
 	newest := func(q *Request) error {
@@ -44,21 +43,15 @@ func (a *App) carryQueueReview(ctx context.Context, h queueHead, read gitLabDeli
 		}
 		return json.Unmarshal(raw, &review)
 	}
-	var pushed bool
-	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		if pushed, err = q.db().DeliveryHeadPushed(q.ctx(), db.DeliveryHeadPushedParams{ProjectID: h.project, Repo: h.ref.Slug, Head: h.head}); err != nil {
-			return err
-		}
-		return newest(q)
-	}); err != nil {
+	if err := a.store.Read(ctx, nil, newest); err != nil {
 		return err
 	}
 	from := review.HeadSha
-	if pushed || !validCommitSHA(from) || !validCommitSHA(h.head) || strings.EqualFold(from, h.head) {
+	if !validCommitSHA(from) || !validCommitSHA(h.head) || strings.EqualFold(from, h.head) {
 		return nil
 	}
 	// Not the cached comparison: GitLab may still be collecting the new head's version, so a later read asks again.
-	same, _, err := gitLabRebasedPatch(ctx, read, h.number, from, h.head, true)
+	same, _, err := gitLabRebasedPatch(ctx, read, h.number, from, h.head)
 	if err != nil || !same {
 		return err
 	}

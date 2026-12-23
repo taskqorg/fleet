@@ -622,10 +622,3 @@ WHERE project_id = sqlc.arg(project_id)::text AND split_part(target, ':', 1) = '
  AND lower(value->>'repo') = lower(sqlc.arg(repo)::text) AND value->>'branch' = sqlc.arg(branch)::text
  AND value->>'host' = sqlc.arg(host)::text AND value->>'provider' = sqlc.arg(provider)::text
 ORDER BY seq DESC LIMIT 1;
-
--- name: DeliveryHeadPushed :one
--- Fleet itself pushed this head: no queue rebase made it.
-SELECT EXISTS (
- SELECT FROM audit_log WHERE target = 'publishing:' || sqlc.arg(repo)::text AND project_id = sqlc.arg(project_id)::text
- AND field IN ('publish_draft', 'republish_draft') AND value->>'headSha' = sqlc.arg(head)::text
-)::boolean;
