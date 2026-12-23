@@ -938,7 +938,7 @@ func init() {
 			if originalText != r.Text || !reflect.DeepEqual(d.OwnerAction, r.OwnerAction) || !reflect.DeepEqual(data.Choice, r.Choice) ||
 				data.Blocker != deref(r.Blocker) || data.TaskLaunch != taskLaunch || data.ResumePlacement != valueOr(r.ResumePlacement) ||
 				r.Choice == nil && r.OwnerAction == nil && !slices.Equal(d.Options, r.Options) ||
-				r.AddressedTo != nil && strings.ToLower(*r.AddressedTo) != deref(row.AddressedTo) ||
+				r.AddressedTo != nil && strings.HasPrefix(row.Class, "owner_") && strings.ToLower(*r.AddressedTo) != deref(row.AddressedTo) ||
 				taskID != nil && *taskID != deref(row.TaskID) {
 				return contract.QuestionAskReply{}, fail(409, "Question identity conflict")
 			}
@@ -972,11 +972,6 @@ func init() {
 				return contract.QuestionAskReply{}, err
 			}
 			ask.TaskID, ask.SessionID, ask.ExecutionID, ask.AskedBy = firstString(s.TaskID, ex.TaskID), &s.ID, &ex.ID, &q.agent
-			if ask.TaskID == "" && s.CreatedBySessionID != "" {
-				if ps, err := sessionMaybe(q, s.CreatedBySessionID); err == nil && ps != nil {
-					ask.ParentBotID = ps.BotID
-				}
-			}
 		}
 		var holder string
 		if r.OwnerAction != nil {

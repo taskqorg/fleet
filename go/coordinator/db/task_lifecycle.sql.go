@@ -1955,11 +1955,18 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
    AND (coalesce(qq.addressed_to,'') NOT LIKE 'bot:%' OR qq.kind='secret'
     OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>$1::timestamptz))
- -- A task with an open recovery Problem of its own, or any own Problem on the coordinator's list, waits for that Problem: it
- -- is not idle. Its stall is such a Problem, too; include_open_stall looks past it, to see whether it still holds.
+ -- A task waits for an own Problem, and is not idle, only while somebody has that Problem: it is on the coordinator's list,
+ -- or it is a recovery Problem whose running bot has a pending wake or a live run for it, or that a person or an outside
+ -- agent snoozed to a date (the last audit row of the snooze names a run for a bot). Its stall has its own deadlines;
+ -- include_open_stall looks past it, to see whether it still holds.
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.data->>'taskId'=t.id
    AND CASE WHEN p.stall_since IS NOT NULL THEN p.source='task-recovery' AND NOT $3::boolean
-     ELSE p.source='task-recovery' OR problem_waiting_since(p) IS NOT NULL END)
+     ELSE problem_waiting_since(p) IS NOT NULL OR p.source='task-recovery' AND CASE WHEN p.phase='snoozed'
+      THEN p.snoozed_until>now() AND (SELECT a.actor NOT LIKE 'execution:%' FROM audit_log a WHERE a.target='problem:P-'||p.seq
+       AND a.field IN ('phase','snoozedUntil') ORDER BY a.seq DESC LIMIT 1)
+      ELSE EXISTS (SELECT 1 FROM bot b WHERE b.id=p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL
+       AND (p.wake_reason IS NOT NULL OR EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id=s.id
+        WHERE s.bot_id=b.id AND s.subject IN ('problems','problem:'||p.id) AND e.state IN ('preparing','running','waiting')))) END END)
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:task-recovery:'||t.id||':stalled'
    AND p.closed_at>$1::timestamptz)
 ORDER BY t.updated_at,t.id

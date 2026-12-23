@@ -1097,6 +1097,9 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}
 		phase, deadline = ptr("snoozed"), &until
 	}
+	if phase != nil && *phase == "snoozed" && p.StallStage != nil && strings.HasPrefix(q.agent, "execution:") {
+		return contract.ProblemUpdateReply{}, fail(409, "A bot's snooze does not stop the deadlines of a stalled task. Act on it, or hand it up with problem_escalate, kind coordinator.")
+	}
 	if phase != nil && *phase == "snoozed" && p.Source == "digest-rules" {
 		if bot, _ := problemCaller(q); bot != "" && (r.Note == nil || strings.TrimSpace(*r.Note) == "") {
 			return contract.ProblemUpdateReply{}, fail(400, "Snoozing a digest problem requires a note explaining the reason")

@@ -90,18 +90,17 @@ UPDATE store SET state='unreachable' WHERE host_id=$1;
 UPDATE question SET addressed_to= @holder::text WHERE id= @id::text;
 
 -- name: AddressQuestionToBot :exec
--- A question that holds work and is not the owner's goes to the bot that created or manages its task (or started the
--- conversation that asks), when that bot is running, is not a PM bot and does not ask itself. A PM bot has the project's PM
--- profile and no Problems duty. Without such a bot the coordinator answers (classify_question, question_waiting_since).
+-- A question that holds work and is not the owner's goes to the bot that created or manages its task, when that bot is
+-- running, is woken for questions, is not a PM bot and does not ask itself. A PM bot has the project's PM profile and no
+-- Problems duty. Without such a bot the coordinator answers (classify_question, question_waiting_since). So he does for a
+-- conversation without a task: the bot that started it gets no signal from it (triggerChanges leaves its children out).
 UPDATE question q SET addressed_to = 'bot:' || b.id
-FROM (SELECT b.id, b.bot_order FROM (
-  SELECT c.id, 0 AS bot_order, bt.created_at FROM bot_task bt JOIN bot c ON c.id = bt.bot_id
-   WHERE bt.task_id = @task_id::text AND bt.link_kind IN ('created', 'managed') AND bt.tombstoned_at IS NULL
-  UNION ALL SELECT @parent_bot_id::text, 1, now()) b
- JOIN bot c ON c.id = b.id AND NOT c.paused AND c.tombstoned_at IS NULL
+FROM (SELECT c.id FROM bot_task bt JOIN bot c ON c.id = bt.bot_id AND NOT c.paused AND c.tombstoned_at IS NULL
  JOIN bot_revision r ON r.bot_id = c.id AND r.revision = c.revision AND (r.profile_id <> @pm_profile::text OR r.duty ? 'problems')
- WHERE NOT EXISTS (SELECT 1 FROM question own JOIN execution e ON own.asked_by = 'execution:' || e.id WHERE own.id = @id::text AND e.bot_id = c.id)
- ORDER BY b.bot_order, b.created_at LIMIT 1) b
+ WHERE bt.task_id = @task_id::text AND bt.link_kind IN ('created', 'managed') AND bt.tombstoned_at IS NULL
+  AND EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = c.id AND t.enabled AND NOT t.shadow AND 'question' = ANY(t.if_changed))
+  AND NOT EXISTS (SELECT 1 FROM question own JOIN execution e ON own.asked_by = 'execution:' || e.id WHERE own.id = @id::text AND e.bot_id = c.id)
+ ORDER BY bt.created_at LIMIT 1) b
 WHERE q.id = @id::text AND q.holds_work AND q.kind IN ('operator_decision', 'agent_question') AND q.class NOT IN ('owner_action', 'owner_decision');
 
 -- name: RunningByHostHarness :many

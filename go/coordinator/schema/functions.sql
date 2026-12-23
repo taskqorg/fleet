@@ -39,8 +39,8 @@ AS $function$
       OR data ?| ARRAY['access', 'approval', 'budget', 'budgetAsk', 'siteAccessKeys', 'ownerActionReason', 'need']
       OR data->>'blocker' IN ('access', 'authority')
       OR data->>'escalation' IN ('only-you', 'authority') THEN 'owner_action'
-    WHEN data ?| ARRAY['productChoice', 'designOffer', 'designUnsealedSelection',
-                        'deliveryAuthority']
+    WHEN data ?| ARRAY['designOffer', 'designUnsealedSelection', 'deliveryAuthority']
+      OR data->'productChoice' ?| ARRAY['unsealedArtifacts', 'need']
       OR data->>'escalation' = 'product' THEN 'owner_decision'
     WHEN data ?| ARRAY['stallEscalation', 'closedChange', 'taskFailureTriage'] THEN 'information'
     ELSE 'coordinator'

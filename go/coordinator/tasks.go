@@ -907,7 +907,6 @@ type questionAsk struct {
 	ProjectID, TaskID                          string
 	ExecutionID, SessionID, AskedBy, RequestID *string
 	AddressedTo                                *string
-	ParentBotID                                string // the bot whose conversation started the asking one
 	Options, Data                              []byte
 	AskedAt                                    *time.Time
 	TaskLaunch                                 bool
@@ -1093,8 +1092,8 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 		ExecutionID: a.ExecutionID, SessionID: a.SessionID, Text: a.Text, Options: a.Options, AskedBy: a.AskedBy, AskedAt: at, RequestID: a.RequestID, Data: a.Data, AddressedTo: a.AddressedTo}); err != nil {
 		return "", err
 	}
-	if a.TaskID != "" || a.ParentBotID != "" {
-		if err := q.db().AddressQuestionToBot(q.ctx(), db.AddressQuestionToBotParams{ID: a.ID, TaskID: a.TaskID, ParentBotID: a.ParentBotID, PmProfile: projectPMProfile(q, a.ProjectID)}); err != nil {
+	if a.TaskID != "" {
+		if err := q.db().AddressQuestionToBot(q.ctx(), db.AddressQuestionToBotParams{ID: a.ID, TaskID: a.TaskID, PmProfile: projectPMProfile(q, a.ProjectID)}); err != nil {
 			return "", err
 		}
 	}

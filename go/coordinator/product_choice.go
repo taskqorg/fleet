@@ -86,6 +86,10 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 	if err := validateProductChoiceDetails(q, ask.ProjectID, choice); err != nil {
 		return "", err
 	}
+	ask.Options, ask.Data = jsonBytes(append(slices.Clone(choice.Options), designRework)), jsonBytes(productChoiceData{Choice: choice})
+	if choice.Need == nil && len(choice.UnsealedArtifacts) == 0 {
+		return "", nil // nothing only the owner can give: a bot or the coordinator answers (classify_question)
+	}
 	holder := firstString(strings.ToLower(deref(r.AddressedTo)), deref(task.DirectedBy), ownerEmail(q))
 	if len(choice.UnsealedArtifacts) > 0 {
 		if r.AddressedTo == nil {
@@ -139,7 +143,6 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 			return "", err
 		}
 	}
-	ask.Options = jsonBytes(append(slices.Clone(choice.Options), designRework))
 	ask.Data = jsonBytes(productChoiceData{Choice: choice, SamePicturesAs: samePicturesAs})
 	return person.Email, nil
 }

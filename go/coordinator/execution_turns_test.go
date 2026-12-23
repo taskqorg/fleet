@@ -610,6 +610,11 @@ func TestSQLRules(t *testing.T) {
 		woken("held", false)
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='changed' WHERE id=$1", adopt.problem)
 		woken("adopt", true)
+		lifecycleSQL(t, e, "UPDATE problem SET stall_stage='diagnosis',stall_since=now() WHERE id=$1", adopt.problem)
+		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(doc{"id": adopt.problem, "phase": "snoozed", "snoozedUntil": "2099-01-01T00:00:00Z"}), nil); !errors.As(err, &refused) || refused.Code != 409 {
+			t.Errorf("a bot snoozes a stall: %v", err)
+		}
+		lifecycleSQL(t, e, "UPDATE problem SET stall_stage=NULL,stall_since=NULL WHERE id=$1", adopt.problem)
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=NULL WHERE id=$1", adopt.problem)
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			p, err := q.db().ProblemGet(q.ctx(), adopt.problem)
@@ -689,6 +694,8 @@ func TestSQLRules(t *testing.T) {
 		// does not converge go to the coordinator, although the project has a live PM bot. The owner is asked when a result
 		// would be lost, or for access.
 		lifecycleSQL(t, e, "DELETE FROM question WHERE id='to-bot'")
+		lifecycleSQL(t, e, "INSERT INTO session(id,project_id,bot_id,directed_by,subject) VALUES ('problem-talk',$1,'paused-bot',$2,'problems')", project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,session_id,bot_id,data) VALUES ('problem-run','agent_run','succeeded',$1,'problem-talk','paused-bot','{}')", project)
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			// The last stage of a stall without a recovery action: no bot of another duty, no card, one holder.
 			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=now()-interval '2 hours',stall_stage='owner',data=data||'{"stallKind":"idle"}' WHERE id=$1`, old.problem); err != nil {
@@ -729,15 +736,42 @@ func TestSQLRules(t *testing.T) {
 			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=NULL,stall_stage=NULL,held_by=NULL,held_at=NULL,held_need=NULL,data=data-'stallKind' WHERE id=$1`, old.problem); err != nil {
 				return err
 			}
-			// A task with an open recovery Problem of its own waits for that Problem: it is not idle, and an idle stall that
-			// repeats it ends.
+			// A task waits for its own recovery Problem only while somebody has that Problem; then an idle stall that repeats it ends.
 			later := time.Now().Add(2 * taskIdleInterval())
-			for _, state := range []string{"closed", "snoozed", p.Phase} {
-				if _, err := q.tx.Exec(q.ctx(), "UPDATE problem SET state=CASE WHEN $2='closed' THEN 'closed' ELSE 'open' END,phase=CASE WHEN $2='closed' THEN phase ELSE $2 END WHERE id=$1", old.problem, state); err != nil {
+			if _, err := q.tx.Exec(q.ctx(), "UPDATE execution SET updated_at=now()-interval '9 days' WHERE bot_id='paused-bot'"); err != nil {
+				return err
+			}
+			bot, snoozed := "phase='working',owner_bot_id='paused-bot',wake_reason=NULL", "phase='snoozed',wake_reason=NULL,snoozed_until=now()+interval '60 days'"
+			for _, c := range []struct {
+				name, set, by string
+				idle          bool
+			}{{"closed", "state='closed'", "", true}, {"stuck at a running bot", bot + ",phase='stuck'", "", true}, {"at a bot after its last wake", bot, "", true},
+				{"with a pending wake", bot + ",wake_reason='changed'", "", false}, {"with a live run", bot, "running", false},
+				{"snoozed by a bot", snoozed, "execution:" + handed.run, true}, {"snoozed by a person", snoozed, testOwnerEmail, false},
+				{"snoozed by a person until now", snoozed + ",snoozed_until=now()", testOwnerEmail, true}, {"on the list", "phase='working',owner_bot_id=NULL", "", false}} {
+				set := map[string]string{}
+				for _, v := range strings.Split("state='open',"+c.set, ",") {
+					column, value, _ := strings.Cut(v, "=")
+					set[column] = value
+				}
+				columns, values := slices.Collect(maps.Keys(set)), []string{}
+				for _, column := range columns {
+					values = append(values, set[column])
+				}
+				if _, err := q.tx.Exec(q.ctx(), "UPDATE problem SET ("+strings.Join(columns, ",")+")=ROW("+strings.Join(values, ",")+") WHERE id=$1", old.problem); err != nil {
 					return err
 				}
-				if ids, err := q.db().TaskLivenessDue(q.ctx(), db.TaskLivenessDueParams{IdleBefore: tsOf(&later), TaskID: &old.task}); err != nil || len(ids) == 1 != (state == "closed") {
-					t.Errorf("own Problem %s: %d idle tasks, %v", state, len(ids), err)
+				state := firstString(map[bool]string{true: "running"}[c.by == "running"], "succeeded")
+				if _, err := q.tx.Exec(q.ctx(), "UPDATE execution SET state=$2::execution_state WHERE id=$1", "problem-run", state); err != nil {
+					return err
+				}
+				if c.by != "" && c.by != "running" {
+					if _, err := q.tx.Exec(q.ctx(), "INSERT INTO audit_log(id,actor,target,field,project_id,value) SELECT gen_random_uuid()::text,$2,'problem:P-'||seq,'phase',project_id,'\"snoozed\"' FROM problem WHERE id=$1", old.problem, c.by); err != nil {
+						return err
+					}
+				}
+				if ids, err := q.db().TaskLivenessDue(q.ctx(), db.TaskLivenessDueParams{IdleBefore: tsOf(&later), TaskID: &old.task}); err != nil || len(ids) == 1 != c.idle {
+					t.Errorf("own Problem %s: %d idle tasks, %v", c.name, len(ids), err)
 				}
 			}
 			task, err := taskLoad(q, old.task)
@@ -792,7 +826,18 @@ func TestSQLRules(t *testing.T) {
 		// PM bot, else the coordinator at once. HAL0-like bots have the PM profile and Problems duty.
 		lifecycleSQL(t, e, "INSERT INTO bot_task(bot_id,task_id,project_id,link_kind) VALUES ('paused-bot',$1,$2,'managed')", old.task, project)
 		worker := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail), agent: "execution:" + old.run}
+		lifecycleSQL(t, e, `INSERT INTO trigger(id,bot_id,project_id,revision,name,text,when_kind,every_ms,if_changed,enabled) VALUES ('for-questions','paused-bot',$1,1,'Invented','Invented','every',600000,'{question}',true)`, project)
+		choice := func(need string) doc {
+			c := doc{"decision": "Which sorting?", "onSilence": "It stays.", "options": []string{"old", "new"},
+				"optionDetails": doc{"old": doc{"label": "Old order", "effect": "Nothing changes."}, "new": doc{"label": "New order", "effect": "The newest is first."}}}
+			if need != "" {
+				c["need"] = need
+			}
+			return c
+		}
 		for _, c := range []struct{ name, bot, blocker, want string }{
+			{"choice", "paused=false", "choice:", "coordinator"}, {"choice, managing bot", "paused=false,duty", "choice:", "bot:paused-bot"}, {"choice of money", "paused=false,duty", "choice:money", "owner"},
+			{"no trigger for questions", "paused=false,duty", "technical", "coordinator"},
 			{"plain", "paused=true", "", "coordinator"}, {"plain, PM bot", "paused=false", "", "coordinator"},
 			{"technical, no PM bot runs", "paused=true", "technical", "coordinator"}, {"technical, PM bot", "paused=false", "technical", "coordinator"},
 			{"product", "paused=false", "product", "coordinator"}, {"access", "paused=false", "access", "owner"}, {"agent_question", "paused=false", "", "coordinator"},
@@ -805,6 +850,7 @@ func TestSQLRules(t *testing.T) {
 			}
 			lifecycleSQL(t, e, "UPDATE bot SET paused=$1 WHERE id='paused-bot'", paused)
 			lifecycleSQL(t, e, "UPDATE bot_revision SET duty=$1::jsonb WHERE bot_id='paused-bot'", duty)
+			lifecycleSQL(t, e, "UPDATE trigger SET enabled=$1 WHERE id='for-questions'", c.name != "no trigger for questions")
 			var err error
 			if c.name == "agent_question" {
 				err = e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -812,7 +858,9 @@ func TestSQLRules(t *testing.T) {
 				})
 			} else {
 				ask := doc{"projectId": project, "requestId": c.name, "text": "Invented?"}
-				if c.blocker != "" {
+				if need, ok := strings.CutPrefix(c.blocker, "choice:"); ok {
+					ask["choice"], ask["addressedTo"] = choice(need), testOwnerEmail
+				} else if c.blocker != "" {
 					ask["blocker"] = c.blocker
 				}
 				_, err = e.app.runOp(worker, "question_ask", jsonBytes(ask), nil)
@@ -828,32 +876,35 @@ func TestSQLRules(t *testing.T) {
 			}
 			lifecycleSQL(t, e, "DELETE FROM question WHERE state='open' AND task_id=$1", old.task)
 		}
+		// A conversation without a task that the running bot started: its trigger leaves the question out, so the coordinator gets it.
+		lifecycleSQL(t, e, "UPDATE bot SET paused=false WHERE id='paused-bot'")
+		lifecycleSQL(t, e, "INSERT INTO session(id,project_id,bot_id,directed_by) VALUES ('bot-talk',$1,'paused-bot',$2)", project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO session(id,project_id,created_by_session_id,directed_by) VALUES ('child-talk',$1,'bot-talk',$2)", project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,session_id,data) VALUES ('child-run','agent_run','running',$1,'child-talk','{}')", project)
+		if _, err := e.app.runOp(&Request{app: e.app, person: worker.person, agent: "execution:child-run"}, "question_ask", jsonBytes(doc{"projectId": project, "requestId": "child", "text": "Invented?"}), nil); err != nil {
+			t.Error(err)
+		}
+		var listed bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT addressed_to IS NULL AND question_waiting_since(question)=asked_at FROM question WHERE asked_by='execution:child-run'").Scan(&listed); err != nil || !listed {
+			t.Errorf("a question without a task is on the coordinator's list: %v, %v", listed, err)
+		}
+		lifecycleSQL(t, e, "DELETE FROM question WHERE asked_by='execution:child-run'")
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE id='child-run'")
+		lifecycleSQL(t, e, "DELETE FROM session WHERE id IN ('child-talk','bot-talk')")
 		lifecycleSQL(t, e, "DELETE FROM bot_task WHERE bot_id='paused-bot'")
-		// A stall that waits only for an acceptance (an overdue offer of an older release) is the coordinator's, too.
+		// A task that waits only for an acceptance is the coordinator's: the offer is on his list and raises no stall for the owner.
 		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,asked_at,state) VALUES ('old-offer','acceptance',$1,$2,'Invented','fleet',now()-interval '90 days','open')`, project, old.task)
-		lifecycleSQL(t, e, "UPDATE question SET class='owner_decision' WHERE id='old-offer'")
-		undo := errors.New("undo")
-		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			if err := recordTaskStallSignal(q, old.task, time.Now(), false); err != nil {
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			var listed bool
+			if err := q.tx.QueryRow(q.ctx(), "SELECT class NOT LIKE 'owner_%' AND question_waiting_since(question)=asked_at FROM question WHERE id='old-offer'").Scan(&listed); err != nil {
 				return err
 			}
-			p, err := q.db().TaskWorkStallProblem(q.ctx(), old.task)
-			if err != nil {
-				return err
+			stalls, err := workStallSignals(q, old.task, time.Now())
+			if err == nil && (!listed || slices.ContainsFunc(stalls, func(s db.TaskStallSignalsRow) bool { return s.QuestionID != "" })) {
+				t.Errorf("an overdue acceptance offer: on the coordinator's list %v, stalls %v", listed, stalls)
 			}
-			// The last stage; an owner-only reason would have gone there at once.
-			p.StallStage = ptr("owner")
-			asked, err := askWorkStallDecision(q, p, "")
-			if err != nil {
-				return err
-			}
-			var owners, listed int
-			if err := q.tx.QueryRow(q.ctx(), `SELECT count(*) FILTER (WHERE q.class LIKE 'owner_%'),count(*) FILTER (WHERE coalesce(question_waiting_since(q),problem_waiting_since(p)) IS NOT NULL)
-				FROM problem p LEFT JOIN question q ON q.id=nullif($2,'') WHERE p.id=$1`, p.ID, asked).Scan(&owners, &listed); err != nil || owners != 0 || listed != 1 {
-				t.Errorf("a stall that waits for an acceptance: question %q, %d for the owner, %d on the coordinator's list, %v", asked, owners, listed, err)
-			}
-			return undo
-		}); !errors.Is(err, undo) {
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		lifecycleSQL(t, e, "DELETE FROM question WHERE id='old-offer'")
@@ -1428,6 +1479,7 @@ func TestSQLRules(t *testing.T) {
 		retry("a person's retry behind a held start", 1)
 
 		// The answer to an agent's question starts its run when a person gave it, although Fleet delivers it later.
+		var answers []string
 		for _, byPerson := range []bool{false, true} {
 			name, asked := fmt.Sprintf("an answer, by a person %v", byPerson), newID()
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,session_id,execution_id,text,asked_by,data)
@@ -1455,6 +1507,18 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "UPDATE task_wake SET disposition='invented' WHERE id=$1", "reply:"+asked)
 			runs(name, total, 2) // Fleet's own answer waits behind the other held message
 			finish()
+			answers = append(answers, "reply:"+asked)
+		}
+		// When the takeover ends, the held answer is delivered once. The older message stays: the session's run budget is used up.
+		lifecycleSQL(t, e, "UPDATE external_handoff SET active=false WHERE task_id=$1", held.task)
+		for range 4 {
+			inTask("the takeover ended", promote)
+			finish()
+		}
+		runs("the takeover ended", total+1, 1)
+		var delivered int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM message WHERE session_id=$1 AND request_id=$2", held.session, answers[0]).Scan(&delivered); err != nil || delivered != 1 {
+			t.Errorf("the held answer is delivered %d times, %v", delivered, err)
 		}
 
 		// The result of a helper conversation starts a run when a person asked the helper. A timed trigger did not, although
