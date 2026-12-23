@@ -399,7 +399,7 @@ func noChangeResult(q *Request, t db.Task, runID string) (noChange, judge bool, 
 	if delivered, err := sessionDeliveredRun(q, t, runID); err != nil || delivered != "" {
 		return false, false, err
 	}
-	if own, err := taskHasOwnChange(q, t.ID); err != nil || own {
+	if own, err := taskHasOwnChange(q, t); err != nil || own {
 		return false, false, err
 	}
 	return true, check != "" || !req.ResultOnly && !reportOnlyTask(t), nil

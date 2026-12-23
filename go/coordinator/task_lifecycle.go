@@ -1285,6 +1285,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	if noChange {
+		stage = "" // decided above: an older record that still says open holds nothing
+	}
 	if unfinishedDraft && (stage == "" || stage == contract.DeliveryStagePrOpen) {
 		pending, err := q.db().AccessGrantPendingForExecution(q.ctx(), db.AccessGrantPendingForExecutionParams{
 			ExecutionID: latest.ID, ProjectID: deref(t.ProjectID),

@@ -296,7 +296,7 @@ func taskReportOnly(q *Request, t db.Task) (bool, error) {
 	if !reportOnlyTask(t) {
 		return false, nil
 	}
-	own, err := taskHasOwnChange(q, t.ID)
+	own, err := taskHasOwnChange(q, t)
 	return !own, err
 }
 
@@ -328,8 +328,10 @@ func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	if err != nil || stages[t.ID] != "" {
 		return stages[t.ID] != "", err
 	}
-	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
-	return len(refs) != 0, err
+	if refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID}); err != nil || len(refs) != 0 {
+		return err == nil, err
+	}
+	return taskHasOwnChange(q, t)
 }
 
 func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (contract.DeliveryStage, error) {

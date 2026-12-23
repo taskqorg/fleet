@@ -1359,12 +1359,15 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(code, reply)
 		}
 		const said, noCheck = "This run changed nothing. The worker reported: No change is needed.", "This run changed nothing. The live check did not run. The worker reported: No change is needed."
+		repos, cached := deliveryLast.repos, pubRecords
+		t.Cleanup(func() { deliveryLast.repos, pubRecords = repos, cached })
 		machine := &Person{Email: "site-agents", AccessCommonName: "site-agents", Grants: []personGrant{{Kind: "project", ID: project}}}
 		for _, c := range []struct {
 			name, requirements string
 			outcome            string // expected outcome; "": it asks for a change
 			destination, file  string
 			change             string // stage of the task's own change
+			known              string // instead of change, what is known of it without a proof
 			sample             string // state of the worktree samples; "": observed
 			failed             bool   // the run ends as failed
 			wait, summary      string // "": completed without a judgement
@@ -1385,6 +1388,12 @@ func TestSQLRules(t *testing.T) {
 			{name: "own change open", change: "pr_open", wait: awaitingDeliveryProof},
 			{name: "own change open, the text names report-only", outcome: "The report-only pattern is not widened.", change: "pr_open", wait: awaitingDeliveryProof},
 			{name: "report-only", outcome: "A report-only answer."},
+			{name: "report-only with a live check", outcome: "A report-only answer.", requirements: `"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
+			{name: "result only with a live check", requirements: `"resultOnly":true,"liveCheck":"Open the page"`, wait: deliveredResult, summary: noCheck},
+			{name: "closed on the forge after the record", known: "record open, then closed", wait: deliveredResult, summary: said},
+			{name: "the record says closed", known: "record closed", wait: deliveredResult, summary: said},
+			{name: "published after the closure was read", known: "closed, then record open", wait: awaitingDeliveryProof},
+			{name: "report-only, open change known from its receipt", outcome: "A report-only answer.", known: "receipt", wait: awaitingDeliveryProof},
 			{name: "own change installed", change: "installed", asked: true},
 			{name: "stored file and a destination", destination: "Report to the coordinator", file: "answer.md"},
 			{name: "no worktree", sample: "no_worktree", failed: true},
@@ -1428,6 +1437,35 @@ func TestSQLRules(t *testing.T) {
 				lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
 					string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered})), deliveryCheckKey(task, "", pr))
 			}
+			forge, records := map[string]*deliveryRepo{}, map[string]cachedPublishingRecord{}
+			if c.known != "" {
+				body := contract.PublishingHostRecord{ProjectId: ptr(project), Provider: "gitlab", Host: "gitlab.ufobe.com", Repo: repo, Kind: "mr", Number: 9, Url: link,
+					Branch: "fleet/" + sid, HeadSha: strings.Repeat("a", 40), State: "OPEN", SourceExecutionId: &run}
+				if c.known == "record closed" {
+					body.State = "CLOSED"
+				}
+				read := 10 * time.Minute // the forge read, before now; the record is 30 minutes old
+				if c.known == "closed, then record open" {
+					read = time.Hour
+				}
+				if c.known == "receipt" { // published after the last forge read, then a restart
+					lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'publish_draft',$3,now()-interval '1 minute',$4::text::jsonb)",
+						newID(), "publishing:"+repo, project, string(jsonBytes(body)))
+				} else {
+					rec := publishingRecordToContract(&body, now.Format(time.RFC3339))
+					records[publishingRecordKey(project, rec)] = cachedPublishingRecord{PublishingRecord: rec, observedAt: time.Now().Add(-30 * time.Minute)}
+				}
+				if c.known != "record closed" && c.known != "receipt" {
+					at := time.Now().Add(-read)
+					forge["gitlab:gitlab.ufobe.com/"+repo] = &deliveryRepo{ci: deliveryEvidence{ReadAt: at, LinkedClosed: map[string]linkedClosure{project + "|9": {StartedAt: at, ReadAt: at, Project: project}}}}
+				}
+			}
+			deliveryMu.Lock()
+			deliveryLast.repos = forge
+			deliveryMu.Unlock()
+			pubMu.Lock()
+			pubRecords = records
+			pubMu.Unlock()
 			write := func(person *Person, f func(q *Request) error) error {
 				return e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					q.person = person
