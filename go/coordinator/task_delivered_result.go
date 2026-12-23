@@ -308,16 +308,9 @@ func checkedAcceptanceBasis(q *Request, t db.Task, pr *deliveryMergedPR, policy 
 	// Offers serialize the delivery reference without its verified state.
 	// Read current retained proof before recording the live check on acceptance.
 	if !pr.Delivered {
-		req, err := taskAcceptancePolicy(t)
+		current, err := offeredDelivery(q, t, pr)
 		if err != nil {
 			return basis, err
-		}
-		current, err := requestedAcceptanceDelivery(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
-		if err != nil {
-			return basis, err
-		}
-		if current == nil || !sameDeliveryRef(current, pr) {
-			return basis, errAcceptanceDeliveryProof
 		}
 		basis.delivery = current
 		basis.liveCheck = key
