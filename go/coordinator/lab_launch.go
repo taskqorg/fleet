@@ -276,7 +276,7 @@ func labStartRun(q *Request, exp *labExperiment, s labRunStart) (string, error) 
 			overrides = jsonBytes(v.Overrides)
 		}
 	}
-	ok, err := insertExecution(q, row)
+	ok, err := insertExecution(q, row, fleetFor(q, fleetLab))
 	if err != nil || !ok {
 		return "", err
 	}

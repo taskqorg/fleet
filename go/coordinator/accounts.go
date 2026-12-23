@@ -223,7 +223,7 @@ func harnessAllowed(q *Request, host, harness string) (bool, error) {
 	return ok, err
 }
 
-// accountJobExecution: the execution record of an inspection's host job, as executionWrite writes it.
+// accountJobExecution: the execution record of an inspection's host job, as executionStart writes it.
 type accountJobExecution struct {
 	ID          string  `json:"id"`
 	ExecutionID string  `json:"executionId"`
@@ -250,7 +250,7 @@ func accountInspectionOnProject(q *Request, host string, p contract.AccountInspe
 	if isAccountLoginMode(deref(p.Mode)) && q.person != nil {
 		job.DirectedBy = q.person.Email
 	}
-	if err := executionWrite(q, job); err != nil {
+	if err := executionStart(q, fleetFor(q, fleetHostJob), &job); err != nil {
 		return "", err
 	}
 	return eid, commandPut(q, &agentCommand{ID: newID(), ExecutionID: eid, HostID: host, Kind: string(contract.CommandKindAccountInspect),

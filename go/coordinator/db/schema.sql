@@ -720,7 +720,8 @@ CREATE TABLE execution (
   "bot_id" text,
   "app_id" text,
   "review_task_id" text,
-  "spend_bot_id" text
+  "spend_bot_id" text,
+  "works_for_bot_id" text
 );
 -- view
 CREATE TABLE execution_observation (

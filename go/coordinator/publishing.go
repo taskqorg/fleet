@@ -2067,7 +2067,7 @@ func insertPublishingCommand(q *Request, targetHost, cmdID string, payload contr
 		projectpublisher.Required(contract.RepoRef{Provider: payload.Provider, Host: payload.Host, Slug: payload.Repo})) {
 		director = q.person.Email
 	}
-	if err := executionWrite(q, struct {
+	if err := executionStart(q, fleetFor(q, fleetHostJob), &struct {
 		ID          string `json:"id"`
 		ExecutionID string `json:"executionId"`
 		HostID      string `json:"hostId"`

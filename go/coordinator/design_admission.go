@@ -390,7 +390,7 @@ func askDesignerForPictures(q *Request, t db.Task) (bool, error) {
 	}
 	var turn *agentExecution
 	err = withSavepoint(q, func(sub *Request) (err error) {
-		turn, err = admitTaskContinuation(sub, t, designer, "design-pictures:"+t.ID, designPicturesRequest)
+		turn, err = admitTaskContinuation(sub, t, designer, "design-pictures:"+t.ID, designPicturesRequest, fleetFor(sub, fleetTask))
 		return err
 	})
 	var refused *HTTPError

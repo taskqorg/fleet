@@ -11,7 +11,7 @@
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Create a project (requestId, id, content). A project that a bot's own run creates takes only the settings that a new project needs; the reply's note names those left at their default, and integration.autoMerge is off, until a person sets them"
+      "description": "Create a project (requestId, id, content). A project that a bot's run creates takes only the settings that a new project needs; the reply's note names those left at their default, and integration.autoMerge is off, until a person sets them"
     },
     "project_update": {
       "read": false,
@@ -23,7 +23,7 @@
       ],
       "auth": "project:projectId",
       "agent": "bound:project",
-      "description": "Save a new revision of a project (requestId, projectId, baseRevision, content, optional repoSha); refused when the head moved. content.settings carries name and the optional description (one line, at most 160 characters) and domain (a host name such as example.com) that the project head shows, and the identity color (rose, violet, sky, teal, lime, sand, coral, slate) and pattern (solid, hatch) of its tile, absent for automatic; read the current content with project_detail first. A bot's own run cannot change the settings for merge, acceptance, approvals, access or routing."
+      "description": "Save a new revision of a project (requestId, projectId, baseRevision, content, optional repoSha); refused when the head moved. content.settings carries name and the optional description (one line, at most 160 characters) and domain (a host name such as example.com) that the project head shows, and the identity color (rose, violet, sky, teal, lime, sand, coral, slate) and pattern (solid, hatch) of its tile, absent for automatic; read the current content with project_detail first. A bot's run cannot change the settings for merge, acceptance, approvals, access or routing."
     },
     "project_prepare_checkout": {
       "read": false,
