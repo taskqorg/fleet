@@ -1329,6 +1329,210 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// Delivery recovery is about to wake the writer of a draft. A draft that Fleet left gets its turn; one that a person set
+	// holds the task until a person releases it, and a run can neither mark it ready nor release it.
+	t.Run("stopped on the forge", func(t *testing.T) {
+		const project, repo = "stopped", "invented/stopped"
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr"}, "execution": doc{"forge": true},
+			"branchPrefix": "fleet", "repos": []doc{{"id": "main", "remote": "git@github.com:" + repo + ".git", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		head, at := strings.Repeat("9", 40), time.Now().UTC()
+		ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: repo}
+		change := forgeChange{project, ref, 7}
+		for _, byPerson := range []bool{false, true} {
+			task, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", task, project)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload=payload || '{"access":"write","branch":true,"harness":"codex"}' WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2,harness='codex',ended_at=now()-interval '1 minute' WHERE id=$1", run, project)
+			var events []forgeStopEvent
+			if byPerson {
+				events = []forgeStopEvent{{"1", forgeDraft, "anna", at.Add(-time.Second)}}
+			}
+			target := deliveryRecoveryTarget{ref: ref, sole: true, latestChange: true, worker: db.DeliveryCIWorkersRow{TaskID: &task, ProjectID: ptr(project),
+				SessionID: &sid, ExecutionID: run, Number: "7", Branch: "fleet/" + sid, BaseBranch: "main", Head: head}}
+			var asked *forgeStopsNeeded
+			admit := func(events map[forgeChange][]forgeStopEvent) error {
+				return e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					q.forgeStops = events
+					err := admitDeliveryCIWorker(q, target, deliveryRecoveryObservation{head: head, draft: true, readAt: at, startedAt: at}, nil)
+					if errors.As(err, &asked) {
+						return errKitSkip
+					}
+					return err
+				})
+			}
+			if err := admit(nil); !errors.Is(err, errKitSkip) || asked == nil || asked.change != change {
+				t.Fatalf("a turn started without a read of who made the draft: %v, %+v", err, asked)
+			}
+			if err := admit(map[forgeChange][]forgeStopEvent{change: events}); err != nil {
+				t.Fatal(err)
+			}
+			state := func() (state, reason, by string, runs int) {
+				t.Helper()
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,coalesce(hold_reason,''),coalesce(held_by_name,''),
+					(SELECT count(*) FROM execution WHERE task_id=t.id) FROM task t WHERE id=$1`, task).Scan(&state, &reason, &by, &runs); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			got, reason, by, runs := state()
+			if !byPerson {
+				if got != "in_progress" || runs != 2 {
+					t.Errorf("a draft of Fleet: task %s (%s), %d runs, want a second one", got, reason, runs)
+				}
+				continue
+			}
+			if got != "paused" || runs != 1 || by != "anna on GitHub" || !strings.Contains(reason, repo+"#7: anna set it to draft at ") {
+				t.Errorf("a draft of a person: task %s by %q (%s), %d runs", got, by, reason, runs)
+			}
+			ready := func() error {
+				return e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					if err := checkTaskMerge(q, "mark_ready", project, repo, 7, "", task); err != nil {
+						return err
+					}
+					q.forgeStops = map[forgeChange][]forgeStopEvent{change: events}
+					return checkHumanStop(q, project, ref, 7, "", task)
+				})
+			}
+			if err := ready(); !errors.Is(err, errPausedTaskMerge) {
+				t.Errorf("mark ready while held: %v", err)
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				q.agent = "execution:" + run
+				_, err := taskTransition(q, task, "release", "")
+				return err
+			}); err == nil || !strings.Contains(err.Error(), "Only a signed-in person") {
+				t.Errorf("release by a run: %v", err)
+			}
+			if code, reply := e.callJSON(t, "POST", "/api/ops/task_release", doc{"taskId": task}, e.ownerHeaders()); code != 200 {
+				t.Fatal(code, reply)
+			}
+			if got, _, _, _ := state(); got == "paused" {
+				t.Error("the release left the task held")
+			}
+			if err := ready(); err != nil {
+				t.Errorf("mark ready after the release: %v", err)
+			}
+			// A machine login and an outside agent on a person's connection cannot release it. They can release an ordinary
+			// hold, and like a retry that leaves the person's stop in force: the task is held again for the same reason.
+			events = []forgeStopEvent{{"2", forgeDraft, "anna", time.Now()}}
+			for _, c := range []struct {
+				name, trigger string
+				who           func(*Request)
+			}{
+				{"site-agents", "release", func(q *Request) { q.person = &Person{Email: "site-agents", Owner: true} }},
+				{"an outside agent", "release", func(q *Request) { q.person, q.hubProject = &Person{Email: testOwnerEmail, Owner: true}, project }},
+				{"a person's retry", "retry", func(q *Request) { q.person = &Person{Email: testOwnerEmail, Owner: true} }},
+			} {
+				move := func() error {
+					return e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						c.who(q)
+						_, err := taskTransition(q, task, c.trigger, "")
+						return err
+					})
+				}
+				if c.trigger == "retry" {
+					lifecycleSQL(t, e, "UPDATE task SET state='failed',state_before_pause=NULL,wait_reason=NULL,pause_reason=NULL,held_by=NULL WHERE id=$1", task)
+				} else {
+					lifecycleSQL(t, e, "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL,pause_reason='held',held_by='someone' WHERE id=$1", task)
+				}
+				if err := move(); err != nil {
+					t.Errorf("%s: %v", c.name, err)
+				}
+				if err := ready(); err == nil || !strings.Contains(err.Error(), "anna set it to draft") || !strings.Contains(err.Error(), forgeStopRelease) {
+					t.Errorf("mark ready after the release or retry by %s: %v", c.name, err)
+				}
+				if got, reason, _, _ := state(); got != "paused" || !strings.Contains(reason, "anna set it to draft") || !strings.Contains(reason, forgeStopRelease) {
+					t.Errorf("after the release or retry by %s the task is %s (%s)", c.name, got, reason)
+				}
+				if c.trigger == "release" {
+					if err := move(); err == nil || !strings.Contains(err.Error(), forgeStopRelease) {
+						t.Errorf("%s released a person's stop: %v", c.name, err)
+					}
+				}
+			}
+			// An ordinary hold and a pause cover the stops too, and so does the person's own request to go on.
+			for i, letGo := range []func() (int, map[string]any){
+				func() (int, map[string]any) {
+					lifecycleSQL(t, e, "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL,pause_reason='held',held_by=$2 WHERE id=$1", task, testOwnerEmail)
+					return e.callJSON(t, "POST", "/api/ops/task_release", doc{"taskId": task}, e.ownerHeaders())
+				},
+				func() (int, map[string]any) {
+					lifecycleSQL(t, e, "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL WHERE id=$1", task)
+					return e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task, "action": "resume"}, e.ownerHeaders())
+				},
+				func() (int, map[string]any) {
+					// The same request by a machine login ends nothing.
+					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						q.person, q.forgeStops = &Person{Email: "site-agents", Owner: true}, map[forgeChange][]forgeStopEvent{change: events}
+						_, _, _, err := resolvePublishingTarget(q, publishingMutationParams{action: "mark_ready", requestID: newID(), projectID: ptr(project), sourceExecutionID: &run, number: ptr(int64(7)), hostID: ptr("stop-host")})
+						return err
+					}); err == nil || !strings.Contains(err.Error(), forgeStopRelease) {
+						t.Errorf("mark ready by site-agents: %v", err)
+					}
+					lifecycleSQL(t, e, "UPDATE task SET state='in_progress',state_before_pause=NULL,wait_reason=NULL,pause_reason=NULL,held_by=NULL,held_by_name=NULL,hold_reason=NULL WHERE id=$1", task)
+					return 200, map[string]any{"error": e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						q.person = &Person{Email: testOwnerEmail, Owner: true}
+						_, _, _, err := resolvePublishingTarget(q, publishingMutationParams{action: "mark_ready", requestID: newID(), projectID: ptr(project), sourceExecutionID: &run, number: ptr(int64(7)), hostID: ptr("stop-host")})
+						if err != nil && strings.Contains(err.Error(), "is not online") { // the last step: this test has no host
+							return nil
+						}
+						return err
+					})}
+				},
+			} {
+				events = []forgeStopEvent{{"2", forgeDraft, "anna", time.Now()}}
+				if code, reply := letGo(); code != 200 || reply["error"] != nil && reply["error"] != error(nil) {
+					t.Errorf("let go %d: %d %v", i, code, reply)
+				} else if err := ready(); err != nil {
+					t.Errorf("mark ready after a person let the task go on (%d): %v", i, err)
+				}
+			}
+			// A key that may not read who stopped a change: the run goes on, and one Problem of the repository says so until
+			// a good answer for the same repository.
+			cause, other := "problem:forge-stops:github:"+repo, forgeChange{project, contract.RepoRef{Provider: "github", Host: "github.com", Slug: "invented/other"}, 1}
+			refused := errors.New("FORBIDDEN: Resource not accessible by integration")
+			for _, c := range []struct {
+				change forgeChange
+				err    error
+				open   int
+			}{{change, refused, 1}, {change, refused, 1}, {other, nil, 1}, {change, nil, 0}} {
+				if err := forgeStopsBlind(e.ctx, e.app, "github", c.change, c.err); err != nil {
+					t.Fatal(err)
+				}
+				var open int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM problem WHERE cause=$1 AND state='open' AND text LIKE '%Resource not accessible by integration%'", cause).Scan(&open); err != nil || open != c.open {
+					t.Errorf("read error %v: %d open Problems, %v, want %d", c.err, open, err, c.open)
+				}
+			}
+			// A fault that does not pass shows in the stall row after the limit of the other delivery waits, not before.
+			for _, late := range []bool{false, true} {
+				if late {
+					lifecycleSQL(t, e, "UPDATE audit_log SET at=at-interval '1 hour' WHERE target='task:'||$1::text AND field='delivery-recovery-skip'", task)
+				}
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					return waitForStopRead(q, target, deliveryRecoveryObservation{head: head, draft: true, readAt: at, startedAt: at}, &forgeStopsUnread{errors.New("provider-timeout")})
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var shown int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM problem WHERE cause=$1 AND state='open' AND data->>'reason' LIKE '%who stopped the change: provider-timeout'", taskRecoveryCause(task, deliveryRecoveryCause)).Scan(&shown); err != nil || (shown == 1) != late {
+					t.Errorf("a read that keeps failing, past the limit %v: %d Problems, %v", late, shown, err)
+				}
+			}
+			events = append(events, forgeStopEvent{"3", forgeDequeued, "anna", time.Now().Add(time.Second)})
+			if err := ready(); err == nil || !strings.Contains(err.Error(), "anna took it out of the merge queue") {
+				t.Errorf("mark ready after a new stop: %v", err)
+			}
+			if got, _, _, _ := state(); got != "paused" {
+				t.Errorf("the refused run left the task %s", got)
+			}
+		}
+	})
+
 	// A person finished the change of a refused review outside Fleet; it is merged and installed at a head that Fleet neither
 	// published nor reviewed. The owner card of its recovery Problem must offer what the owner can apply, and apply it.
 	t.Run("finished outside", func(t *testing.T) {

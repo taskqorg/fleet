@@ -45,6 +45,18 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	// fences outstanding tickets before the transaction admits the durable veto.
 	fenced := b.Action == projectpublisher.RepublishDraft || b.Action == "request_merge"
 	remoteDraft := b.HostId != projectpublisher.Executor && b.Action == "publish_draft"
+	if b.Action == "mark_ready" || b.Action == "request_merge" {
+		if err := q.app.store.Write(q.ctx(), q, []string{GLOBAL}, func(rq *Request) error {
+			scope, err := appPublishingScope(rq, b)
+			if err != nil || !scope.directMutation { // a publishing command was checked when it was requested
+				return err
+			}
+			ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
+			return checkHumanStop(rq, "fleet", ref, scope.op.Number, scope.op.Branch, scope.op.TaskID)
+		}); err != nil {
+			return reply, err
+		}
+	}
 	err := q.app.store.Write(q.ctx(), q, nil, func(rq *Request) error {
 		if fenced || remoteDraft {
 			if err := acquireTxLock(rq, appRecoveryLock); err != nil {
@@ -524,8 +536,8 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		}
 	}
 	g.person = person
-	if op.Action == "request_merge" {
-		if err := checkTaskMerge(q, projectID, ref.Slug, op.Number, op.Branch, publishingTask(e, session)); err != nil {
+	if op.Action == "mark_ready" || op.Action == "request_merge" {
+		if err := checkTaskMerge(q, op.Action, projectID, ref.Slug, op.Number, op.Branch, publishingTask(e, session)); err != nil {
 			return g, err
 		}
 	}

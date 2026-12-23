@@ -639,6 +639,9 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 	}
 	if action == closedActionReopen {
 		record.ReopenState = closedReopenPending
+		if err := personLetsTaskGo(q, t.ID, t.ProjectID, "answer reopen"); err != nil {
+			return err
+		}
 	}
 	if err := audit(q, "task:"+t.ID, "delivery-closed-decision", nil, record,
 		auditExtra{ProjectID: t.ProjectID, Reason: answer}); err != nil {
