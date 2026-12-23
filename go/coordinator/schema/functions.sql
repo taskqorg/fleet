@@ -83,6 +83,20 @@ BEGIN
 END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.run_alive(x execution)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+ -- The one definition of a run that is alive: it runs, it waits for its artifacts (their retry window ends that), or it is
+ -- preparing with a start command that is not over, or with a quota wait whose reset is still ahead. A run that is preparing
+ -- because no host takes it has no end and keeps nothing quiet, and so does one that is unconfirmed (its host was lost).
+ -- The caller reads all projects.
+ SELECT x.tombstoned_at IS NULL AND x.observation = 'confirmed' AND (x.state IN ('running', 'waiting') OR x.state = 'preparing' AND (
+  EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind = 'start' AND c.status IN ('pending', 'accepted', 'started', 'unknown'))
+  OR coalesce((x.data->'dispatchQuotaWait'->>'resetAt')::float8, 0) > extract(epoch FROM now()) * 1000))
+$function$;
+
 CREATE OR REPLACE FUNCTION public.execution_spend_on_conn()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -2159,8 +2173,8 @@ BEGIN
  IF (p.held_at IS NOT NULL OR (p.data->>'affectedBotId') = p.owner_bot_id OR problem_paused_task(p) IS NOT NULL
    OR NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND NOT b.wakes_failing AND b.tombstoned_at IS NULL
     AND (p.stall_stage IS NOT NULL OR EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed)))))
-  -- A Problem that a run has is that run's.
-  AND (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND (e.state IN ('preparing', 'running', 'waiting') OR e.observation = 'unconfirmed')))
+  -- A Problem that a run has is that run's, unless it is about that run (decided below).
+  AND (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND e.id IS DISTINCT FROM p.data->>'executionId' AND (e.state IN ('preparing', 'running', 'waiting') OR e.observation = 'unconfirmed')))
   AND NOT (p.stall_stage IS NOT NULL AND (coalesce(p.held_need, '') = '' OR p.held_by = 'fleet')
    AND EXISTS (SELECT 1 FROM external_handoff h WHERE h.project_id = p.project_id AND h.task_id = p.data->>'taskId' AND h.active))
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id OR q.data->>'problemId' = p.id))

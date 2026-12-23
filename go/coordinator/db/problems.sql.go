@@ -2800,7 +2800,10 @@ func (q *Queries) QuestionsBotAddressees(ctx context.Context) ([]QuestionsBotAdd
 }
 
 const questionsWaiting = `-- name: QuestionsWaiting :many
-SELECT q.id, q.code, q.project_id, q.text, w.since::timestamptz AS since
+SELECT q.id, q.code, q.project_id, q.text, w.since::timestamptz AS since,
+ -- As exactQuestionEligibility: only a person's own login may accept this result.
+ (q.kind = 'acceptance' AND (coalesce(q.data->>'failedCheckExecutionId', '') <> ''
+  OR EXISTS (SELECT 1 FROM task t WHERE t.id = q.task_id AND t.completion_requirements->>'acceptance' = 'human')))::boolean AS person_accepts
 FROM question q CROSS JOIN LATERAL (SELECT question_waiting_since(q) AS since) w
 WHERE q.state = 'open' AND w.since IS NOT NULL
  AND ($1::text IS NULL OR q.project_id = $1::text)
@@ -2808,11 +2811,12 @@ ORDER BY q.seq
 `
 
 type QuestionsWaitingRow struct {
-	ID        string
-	Code      *string
-	ProjectID *string
-	Text      string
-	Since     pgtype.Timestamptz
+	ID            string
+	Code          *string
+	ProjectID     *string
+	Text          string
+	Since         pgtype.Timestamptz
+	PersonAccepts bool
 }
 
 // The open questions of the coordinator's list (question_waiting_since).
@@ -2831,6 +2835,7 @@ func (q *Queries) QuestionsWaiting(ctx context.Context, projectID *string) ([]Qu
 			&i.ProjectID,
 			&i.Text,
 			&i.Since,
+			&i.PersonAccepts,
 		); err != nil {
 			return nil, err
 		}

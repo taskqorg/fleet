@@ -968,7 +968,14 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 			return out, err
 		}
 		for _, row := range questions {
-			out.Questions = append(out.Questions, contract.WaitingQuestion{Id: row.ID, Code: row.Code, ProjectId: row.ProjectID, Text: row.Text, Since: row.Since.Time.UTC().Format(time.RFC3339), Actions: []string{"question_answer"}})
+			text, actions := row.Text, []string{"question_answer"}
+			if row.PersonAccepts {
+				text += "\nA person's own login must accept this result."
+				if checkHumanAcceptance(q, db.Task{}, actor(q, "operator"), true) != nil {
+					actions = []string{}
+				}
+			}
+			out.Questions = append(out.Questions, contract.WaitingQuestion{Id: row.ID, Code: row.Code, ProjectId: row.ProjectID, Text: text, Since: row.Since.Time.UTC().Format(time.RFC3339), Actions: actions})
 		}
 	}
 	if waiting && (state == nil || *state == "open") && r.Phase == nil && r.OwnerBotId == nil && r.MinSeverity == nil && (r.IncludeSnoozed == nil || *r.IncludeSnoozed) {

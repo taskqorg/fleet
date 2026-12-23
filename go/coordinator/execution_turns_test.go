@@ -841,11 +841,20 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "UPDATE execution SET state=CASE WHEN $2 IN ('missing-capability','handoff') THEN 'preparing' ELSE 'running' END::execution_state,ended_at=NULL WHERE id=$1", w.run, fault)
 			lifecycleSQL(t, e, "UPDATE problem SET rule=CASE WHEN $2 IN ('handoff','silent') THEN '' ELSE $2 END,data=data || jsonb_build_object('stallKind',$2::text) WHERE id=$1", w.problem, fault)
 		}
-		onList := waits("live runs", doc{})
-		for fault, w := range live {
-			if _, waiting := onList[w.problem]; waiting != (fault != "") {
-				t.Errorf("live run, fault %q: on the list %v", fault, waiting)
+		for _, given := range []string{"nobody", "the run that it is about", "another run"} { // the run that has the Problem
+			onList := waits("live runs", doc{})
+			for fault, w := range live {
+				if _, waiting := onList[w.problem]; waiting != (fault != "" && given != "another run") {
+					t.Errorf("live run, fault %q, given to %s: on the list %v", fault, given, waiting)
+				}
+				if given == "nobody" {
+					lifecycleSQL(t, e, "UPDATE problem SET given_to=data->>'executionId' WHERE id=$1", w.problem)
+				} else {
+					lifecycleSQL(t, e, "UPDATE problem SET given_to=$2 WHERE id=$1", w.problem, live[""].run)
+				}
 			}
+		}
+		for _, w := range live {
 			lifecycleSQL(t, e, "UPDATE problem SET state='closed' WHERE id=$1", w.problem)
 		}
 

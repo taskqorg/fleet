@@ -33,6 +33,8 @@ FROM (SELECT c.id FROM bot_task bt JOIN bot c ON c.id = bt.bot_id AND NOT c.paus
  WHERE bt.task_id = $3::text AND bt.link_kind IN ('created', 'managed') AND bt.tombstoned_at IS NULL
   AND EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = c.id AND t.enabled AND NOT t.shadow AND 'question' = ANY(t.if_changed))
   AND NOT EXISTS (SELECT 1 FROM question own JOIN execution e ON own.asked_by = 'execution:' || e.id WHERE own.id = $1::text AND e.bot_id = c.id)
+  AND NOT EXISTS (SELECT 1 FROM question own JOIN session s ON s.id = own.session_id JOIN session by ON by.id = s.created_by_session_id
+   WHERE own.id = $1::text AND by.bot_id = c.id)
  ORDER BY bt.created_at LIMIT 1) b
 WHERE q.id = $1::text AND q.holds_work AND q.kind IN ('operator_decision', 'agent_question') AND q.class NOT IN ('owner_action', 'owner_decision')
 `
@@ -46,7 +48,7 @@ type AddressQuestionToBotParams struct {
 // A question that holds work and is not the owner's goes to the bot that created or manages its task, when that bot is
 // running without failing wakes, is woken for questions, is not a PM bot and does not ask itself. A PM bot has the project's PM profile and no
 // Problems duty. Without such a bot the coordinator answers (classify_question, question_waiting_since). So he does for a
-// conversation without a task: the bot that started it gets no signal from it (triggerChanges leaves its children out).
+// conversation without a task, and for one that the bot itself started: its trigger leaves its children out (triggerChanges).
 func (q *Queries) AddressQuestionToBot(ctx context.Context, arg AddressQuestionToBotParams) error {
 	_, err := q.db.Exec(ctx, addressQuestionToBot, arg.ID, arg.PmProfile, arg.TaskID)
 	return err
