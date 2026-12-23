@@ -211,8 +211,8 @@ SELECT execution_id, coalesce(markdown, '')::text AS markdown, delta_of FROM (
 -- so the sum reads no payload of a one-block event: opening every payload of a session of 240k events took 48 s.
 -- A linked observation is found by its indexed source key, one probe per ended execution.
 SELECT ((SELECT count(*) FROM message WHERE execution_id = ANY (@ids::text[]))
- +(SELECT count(*) FROM event WHERE NOT delta AND execution_id = ANY (@ids::text[]) AND jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) = 1)
- +(SELECT coalesce(sum(jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))),0) FROM event WHERE NOT delta AND execution_id = ANY (@ids::text[]) AND jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) > 1)
+ +(SELECT count(*) FROM event WHERE NOT delta AND type IS DISTINCT FROM 'execution.ended' AND execution_id = ANY (@ids::text[]) AND jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) = 1)
+ +(SELECT coalesce(sum(jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))),0) FROM event WHERE NOT delta AND type IS DISTINCT FROM 'execution.ended' AND execution_id = ANY (@ids::text[]) AND jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) > 1)
  +(SELECT count(*) FROM question WHERE execution_id = ANY (@ids::text[]))
  +(SELECT count(*) FROM event v WHERE NOT v.delta AND v.type='execution.ended' AND v.execution_id = ANY (@ids::text[])
    AND (EXISTS (SELECT 1 FROM artifact a WHERE a.execution_id=v.execution_id AND a.state='stored')

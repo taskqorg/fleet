@@ -1,4 +1,4 @@
--- The stored block counts of events (thread_block_indexes.go), read by ThreadTotal (threads.sql). Built outside the
+-- The builder of the indexes that store event block counts (thread_block_indexes.go, indexes/). Built outside the
 -- migrations: a plain build over every event outlasts the migration statement timeout and blocks event writes.
 
 -- name: ThreadBlockIndexLock :one

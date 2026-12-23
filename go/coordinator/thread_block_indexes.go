@@ -2,22 +2,22 @@ package main
 
 import (
 	"context"
+	"embed"
 	"errors"
+	"io/fs"
 	"os"
+	"path"
+	"strings"
 	"time"
 
 	"fleet/coordinator/db"
 )
 
-// threadBlockIndexes: event_blocks_one holds the row-security columns too, so a count of one-block events reads the
-// index alone; the few events with more blocks are read for their number.
-var threadBlockIndexes = []struct{ name, on string }{
-	{"event_blocks_one", "ON event(execution_id) INCLUDE (project_id, session_id, tombstoned_at) WHERE NOT delta AND " + eventBlockCount + " = 1"},
-	{"event_blocks_many", "ON event(execution_id) WHERE NOT delta AND " + eventBlockCount + " > 1"},
-}
-
-// eventBlockCount is written as ThreadTotal (queries/threads.sql) writes it: the planner matches the index by it.
-const eventBlockCount = "jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))"
+// indexFS holds the DDL of the indexes built outside the migrations: one file per index, named after it, its statements
+// split at a semicolon that ends a line. Each runs alone, as CONCURRENTLY requires.
+//
+//go:embed indexes
+var indexFS embed.FS
 
 // The block counts of events are stored in two partial indexes, which PostgreSQL keeps exact on every write. They are
 // built after start, concurrently: the build reads every event's payload (minutes on production) and must not hold
@@ -56,20 +56,29 @@ func buildThreadBlockIndexes(ctx context.Context, url string) error {
 	if err := d.ThreadBlockIndexTimeouts(ctx); err != nil {
 		return err
 	}
-	for _, index := range threadBlockIndexes {
-		valid, err := d.ThreadBlockIndexValid(ctx, index.name)
+	files, err := fs.Glob(indexFS, "indexes/*.sql")
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		valid, err := d.ThreadBlockIndexValid(ctx, strings.TrimSuffix(path.Base(file), ".sql"))
 		if err != nil {
 			return err
 		}
 		if valid {
 			continue
 		}
-		// DROP and CREATE INDEX CONCURRENTLY run outside a transaction, each alone.
-		if _, err := conn.Exec(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+index.name); err != nil {
+		ddl, err := indexFS.ReadFile(file)
+		if err != nil {
 			return err
 		}
-		if _, err := conn.Exec(ctx, "CREATE INDEX CONCURRENTLY "+index.name+" "+index.on); err != nil {
-			return err
+		for _, statement := range strings.SplitAfter(string(ddl), ";\n") {
+			if strings.TrimSpace(statement) == "" {
+				continue
+			}
+			if _, err := conn.Exec(ctx, statement); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

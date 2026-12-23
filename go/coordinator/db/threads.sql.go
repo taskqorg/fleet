@@ -1041,8 +1041,8 @@ func (q *Queries) ThreadTaskExists(ctx context.Context, id string) (bool, error)
 
 const threadTotal = `-- name: ThreadTotal :one
 SELECT ((SELECT count(*) FROM message WHERE execution_id = ANY ($1::text[]))
- +(SELECT count(*) FROM event WHERE NOT delta AND execution_id = ANY ($1::text[]) AND jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) = 1)
- +(SELECT coalesce(sum(jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))),0) FROM event WHERE NOT delta AND execution_id = ANY ($1::text[]) AND jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) > 1)
+ +(SELECT count(*) FROM event WHERE NOT delta AND type IS DISTINCT FROM 'execution.ended' AND execution_id = ANY ($1::text[]) AND jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) = 1)
+ +(SELECT coalesce(sum(jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))),0) FROM event WHERE NOT delta AND type IS DISTINCT FROM 'execution.ended' AND execution_id = ANY ($1::text[]) AND jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb)) > 1)
  +(SELECT count(*) FROM question WHERE execution_id = ANY ($1::text[]))
  +(SELECT count(*) FROM event v WHERE NOT v.delta AND v.type='execution.ended' AND v.execution_id = ANY ($1::text[])
    AND (EXISTS (SELECT 1 FROM artifact a WHERE a.execution_id=v.execution_id AND a.state='stored')
