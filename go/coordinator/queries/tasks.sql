@@ -170,14 +170,17 @@ WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
 -- One EXISTS per way a run belongs to the task, each reached from the task through an index. Under row security the
 -- enum state and kind conditions are not leakproof, so one EXISTS joining these ways with OR read every run in a
 -- sequential scan (3.8 s on production, 2026-12-12, under the GLOBAL write lock; 5 ms this way).
+-- held_prefix leaves out what a takeover outside Fleet holds: messages whose error starts with it, and held starts.
 SELECT (
  EXISTS (SELECT 1 FROM execution x WHERE x.task_id= @task_id
   AND x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
-  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly'))
+  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly')
+  AND NOT (sqlc.arg(held_prefix)::text<>'' AND x.state='preparing' AND x.host_id IS NULL AND x.data->>'automaticStart'='true'))
  OR EXISTS (SELECT 1 FROM session s JOIN execution x ON x.session_id=s.id
   WHERE s.task_id= @task_id AND x.task_id IS NULL
   AND x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
-  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly'))
+  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly')
+  AND NOT (sqlc.arg(held_prefix)::text<>'' AND x.state='preparing' AND x.host_id IS NULL AND x.data->>'automaticStart'='true'))
  -- A helper conversation a task run started is the task's open handoff while it is preparing, running or waiting,
  -- however long a passing placement wait lasts. Only a run held by a defect-class placement cause (dispatch.go
  -- placementDefectWait) stops holding back the offer: it needs a fix, not time.
@@ -189,9 +192,16 @@ SELECT (
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL
   AND (qm.task_id= @task_id OR ss.task_id= @task_id OR ss.payload->>'deliveryId'= @task_id)
-  AND NOT (sqlc.arg(ignore_look_waits)::boolean AND starts_with(coalesce(qm.payload->>'error',''), 'The task waits for a look')))
+  AND NOT (sqlc.arg(ignore_look_waits)::boolean AND starts_with(coalesce(qm.payload->>'error',''), 'The task waits for a look'))
+  AND NOT (sqlc.arg(held_prefix)::text<>'' AND starts_with(coalesce(qm.payload->>'error',''),sqlc.arg(held_prefix)::text)))
  OR (sqlc.arg(include_replies)::boolean AND EXISTS (SELECT 1 FROM task_wake w WHERE w.kind='reply' AND w.disposition IS NULL AND w.task_id= @task_id))
 )::boolean;
+
+-- name: TaskHeldStartCount :one
+-- The automatic starts of a task that no host has yet: those a takeover outside Fleet holds. The caller knows of the takeover.
+SELECT count(*) FROM execution e LEFT JOIN session s ON s.id=e.session_id
+WHERE (e.task_id= @task_id OR e.task_id IS NULL AND s.task_id= @task_id) AND e.state='preparing' AND e.host_id IS NULL
+ AND e.kind='agent_run' AND e.data->>'automaticStart'='true' AND NOT (e.data ? 'receiptHistoryOnly');
 
 -- name: TaskIdle :one
 -- A task with no open question or rejection of its latest primary run.

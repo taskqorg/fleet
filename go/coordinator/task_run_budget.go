@@ -245,9 +245,11 @@ func automaticTurn(prov *agentProvenance) bool {
 // by itself needs something new since the last finished run. A person's message, the reply to an answer, an explicit
 // retry, a replan's writer turn, a review, a pipeline step, and a start admitted before are never held.
 func checkTaskLook(q *Request, s *agentSession, taskID string, prov *agentProvenance) error {
+	// A person decides here, also when Fleet writes the message (sendsPersonDecision).
+	person := q.personDecision || prov != nil && prov.Automatic != nil && !*prov.Automatic
 	child := prov != nil && (prov.AutomationSource == automationDelegation || prov.AutomationSource == automationChildResult)
 	if taskID == "" || s.BotID != "" || q.taskStartNew || prov != nil && prov.Admitted || s.Role == "reviewer" || s.ReviewTaskID != "" || s.ReviewHead != "" ||
-		!child && !yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID) {
+		!child && (person || !yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID)) {
 		return nil
 	}
 	t, err := q.db().TaskGet(q.ctx(), taskID)
