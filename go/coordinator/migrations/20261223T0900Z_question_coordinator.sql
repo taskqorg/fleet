@@ -55,12 +55,14 @@ $function$;
 UPDATE question q SET state = 'withdrawn', data = q.data || jsonb_build_object('withdrawal', jsonb_build_object('kind', 'replaced',
   'reason', 'The owner is not asked about a stalled task; the Problem waits on the coordinator''s list', 'actor', 'fleet', 'automatic', true))
 WHERE q.state = 'open' AND q.asked_by = 'fleet' AND q.data->>'stallEscalation' = 'true' AND q.addressed_to NOT LIKE 'bot:%'
-  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.id = q.data->>'problemId' AND p.state = 'open' AND p.data->>'ownerOnlyReason' <> '');
+  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.id = q.data->>'problemId' AND p.state = 'open' AND p.data->>'ownerOnlyReason' IN ('access', 'connection_grant'));
 UPDATE problem p SET phase = CASE WHEN p.phase = 'escalated' THEN 'working' ELSE p.phase END, question_id = NULL
 WHERE p.state = 'open' AND EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'
   AND starts_with(q.data #>> '{withdrawal,reason}', 'The owner is not asked about a stalled task'));
+-- An acceptance is no need of the owner: the coordinator may give it.
+UPDATE problem SET data = data - 'ownerOnlyReason' WHERE state = 'open' AND data->>'ownerOnlyReason' = 'human_acceptance';
 UPDATE question q SET data = q.data || jsonb_build_object('need', p.data->>'ownerOnlyReason')
-FROM problem p WHERE q.state = 'open' AND q.asked_by = 'fleet' AND q.data->>'stallEscalation' = 'true' AND p.id = q.data->>'problemId' AND p.data->>'ownerOnlyReason' <> '';
+FROM problem p WHERE q.state = 'open' AND q.asked_by = 'fleet' AND q.data->>'stallEscalation' = 'true' AND p.id = q.data->>'problemId' AND p.data->>'ownerOnlyReason' IN ('access', 'connection_grant');
 UPDATE question SET data = data || '{"need":"lost_result"}'::jsonb
 WHERE state = 'open' AND data ? 'reviewConvergence' AND strpos(text, 'Decision for the owner: ') > 0;
 UPDATE question q SET class = classify_question(q.kind::text, q.data),

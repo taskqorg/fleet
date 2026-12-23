@@ -33,8 +33,6 @@ const (
 
 	ownerOnlyAccess          OwnerOnlyReason = "access"
 	ownerOnlyConnectionGrant OwnerOnlyReason = "connection_grant"
-
-	ownerOnlyHumanAcceptance OwnerOnlyReason = "human_acceptance"
 )
 
 type workStallEvidence struct {
@@ -897,9 +895,6 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 	if s.StallKind == deliveryProofStall {
 		// Its own Problem cause: recovery cleanup of stalled/pre-install Problems must not close it while proof is missing.
 		evidence.RecoveryKind = deliveryProofStall
-	}
-	if s.QuestionKind == "acceptance" {
-		evidence.OwnerOnlyReason = ownerOnlyHumanAcceptance
 	}
 	if q.limitBudget != nil && (s.StallKind == handoffStall || s.StallKind == silentStall) {
 		current, err := existingExecutionAgeStall(q, evidence, s.Since.Time)

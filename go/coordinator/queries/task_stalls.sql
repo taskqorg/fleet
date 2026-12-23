@@ -2,7 +2,6 @@
 WITH signals AS (
   SELECT t.id AS task_id, t.project_id, t.code, t.title,
     coalesce(lease.execution_id,e.id,CASE WHEN age.kind <> '' THEN age.id END,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
-    coalesce(q.kind::text,'')::text AS question_kind,
     coalesce(lease.kind,e.recovery_kind,CASE WHEN age.kind <> '' THEN 'stalled' END,'')::text AS recovery_kind,
     coalesce(e.blocker,'')::text AS blocker,
     CASE WHEN q.id IS NOT NULL THEN 'question'
@@ -54,7 +53,7 @@ WITH signals AS (
     ORDER BY ex.seq DESC LIMIT 1
   ) e ON e.blocked
   LEFT JOIN LATERAL (
-    SELECT qq.id, qq.asked_at, qq.kind FROM question qq
+    SELECT qq.id, qq.asked_at FROM question qq
     WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
       -- Owner classes, and any other question that makes the task wait (an agent's plain question is class information,
       -- which no inbox shows): the ladder must reach someone who can answer it.

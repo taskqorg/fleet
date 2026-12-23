@@ -680,6 +680,34 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "DELETE FROM question WHERE state='open' AND task_id=$1", old.task)
 		}
 		lifecycleSQL(t, e, "DELETE FROM bot_task WHERE bot_id='paused-bot'")
+		// A stall that waits only for an acceptance (an overdue offer of an older release) is the coordinator's, too.
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,asked_at,state) VALUES ('old-offer','acceptance',$1,$2,'Invented','fleet',now()-interval '90 days','open')`, project, old.task)
+		lifecycleSQL(t, e, "UPDATE question SET class='owner_decision' WHERE id='old-offer'")
+		undo := errors.New("undo")
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			if err := recordTaskStallSignal(q, old.task, time.Now(), false); err != nil {
+				return err
+			}
+			p, err := q.db().TaskWorkStallProblem(q.ctx(), old.task)
+			if err != nil {
+				return err
+			}
+			// The last stage; an owner-only reason would have gone there at once.
+			p.StallStage = ptr("owner")
+			asked, err := askWorkStallDecision(q, p, "")
+			if err != nil {
+				return err
+			}
+			var owners, listed int
+			if err := q.tx.QueryRow(q.ctx(), `SELECT count(*) FILTER (WHERE q.class LIKE 'owner_%'),count(*) FILTER (WHERE coalesce(question_waiting_since(q),problem_waiting_since(p)) IS NOT NULL)
+				FROM problem p LEFT JOIN question q ON q.id=nullif($2,'') WHERE p.id=$1`, p.ID, asked).Scan(&owners, &listed); err != nil || owners != 0 || listed != 1 {
+				t.Errorf("a stall that waits for an acceptance: question %q, %d for the owner, %d on the coordinator's list, %v", asked, owners, listed, err)
+			}
+			return undo
+		}); !errors.Is(err, undo) {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, "DELETE FROM question WHERE id='old-offer'")
 		lifecycleSQL(t, e, "UPDATE bot_revision SET duty='{}' WHERE bot_id='paused-bot'")
 		// A question that a conversation with a Telegram room asks about the same Problem is announced there as well.
 		lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,thread_id,kind,title,chat_title) VALUES ('taken-room',78,0,'group','Invented','Invented')`)
