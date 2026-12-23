@@ -56,16 +56,6 @@ SELECT ('execution '||execution_id)::text AS item FROM (SELECT DISTINCT executio
 UNION ALL SELECT ('build of project '||project_id)::text FROM resource_build WHERE NOT ready AND attempts>=sqlc.arg(attempts)::int
 UNION ALL SELECT ('metadata repair '||repair_id::text)::text FROM resource_metadata_repair WHERE attempts>=sqlc.arg(attempts)::int ORDER BY 1;
 
--- name: RulesProblemsOwnerless :many
--- Open Problems with no owner bot and no holder whose phase last changed over secs ago (problem-ownerless), oldest first, whatever
--- route they wait on. Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4), and the
--- finding's own Problem is not counted.
-SELECT seq FROM problem
-WHERE state='open' AND tombstoned_at IS NULL AND owner_bot_id IS NULL AND held_at IS NULL
-  AND source NOT IN ('reader-watch','watchdog','breaker') AND cause<>sqlc.arg(own_cause)::text
-  AND phase_at<=now()-make_interval(secs => sqlc.arg(secs)::float8)
-ORDER BY phase_at, seq;
-
 -- name: RulesActivityGroups :many
 WITH grouped AS (
  SELECT kind, group_key, title, count(*) AS n
@@ -242,8 +232,13 @@ WITH bounds AS (
         coalesce(q.data->>'blocker', '')::text AS blocker,
         coalesce(q.data->>'escalation', '')::text AS escalation,
         q.asked_at >= b.today AS asked_today,
-        q.state = 'withdrawn' AND q.answered_at IS NULL AND q.answer IS NULL
-          AND q.updated_at <= b.observed AS withdrawn,
+        -- An agent or a person took the question back while its task went on. Fleet's own withdrawals carry no actor, its
+        -- own name or the automatic mark; those at the end of the task say nothing about the routing either.
+        q.state = 'withdrawn' AND q.answered_at IS NULL AND q.answer IS NULL AND q.updated_at <= b.observed
+          AND coalesce(q.data#>>'{withdrawal,actor}', 'fleet') <> 'fleet' AND q.data#>>'{withdrawal,actor}' NOT LIKE 'system:%'
+          AND coalesce(q.data#>>'{withdrawal,automatic}', '') <> 'true'
+          AND NOT EXISTS (SELECT 1 FROM task t WHERE t.id = q.task_id AND t.state IN ('completed', 'cancelled', 'failed')
+            AND t.state_at <= q.updated_at) AS withdrawn,
         q.updated_at >= b.today AS updated_today,
         q.state <> 'open' AND coalesce(q.answered_at, q.updated_at)
           BETWEEN b.decision AND b.observed AS closed_since_decision,

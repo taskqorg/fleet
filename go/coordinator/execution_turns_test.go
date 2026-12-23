@@ -536,6 +536,22 @@ func TestSQLRules(t *testing.T) {
 		waits("read again", doc{})
 		warned("read again", 0)
 
+		// A live run works on its Problem, unless that the run lives is the fault.
+		live := map[string]work{}
+		for _, fault := range []string{"", "stuck", "missing-capability", nativeInactivity, handoffStall, silentStall} {
+			w := add("direct", "problem:invented:live:"+fault, "")
+			live[fault] = w
+			lifecycleSQL(t, e, "UPDATE execution SET state=CASE WHEN $2 IN ('missing-capability','handoff') THEN 'preparing' ELSE 'running' END::execution_state,ended_at=NULL WHERE id=$1", w.run, fault)
+			lifecycleSQL(t, e, "UPDATE problem SET rule=CASE WHEN $2 IN ('handoff','silent') THEN '' ELSE $2 END,data=data || jsonb_build_object('stallKind',$2::text) WHERE id=$1", w.problem, fault)
+		}
+		onList := waits("live runs", doc{})
+		for fault, w := range live {
+			if _, waiting := onList[w.problem]; waiting != (fault != "") {
+				t.Errorf("live run, fault %q: on the list %v", fault, waiting)
+			}
+			lifecycleSQL(t, e, "UPDATE problem SET state='closed' WHERE id=$1", w.problem)
+		}
+
 		// Asking the owner needs the name of what only he can give.
 		escalate := doc{"id": later.problem, "kind": "product", "text": "Which of the two pages do you want?"}
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_escalate", escalate, e.ownerHeaders()); code != 400 {
@@ -1535,6 +1551,63 @@ func TestSQLRules(t *testing.T) {
 			if got, _, _, _ := state(); got != "paused" {
 				t.Errorf("the refused run left the task %s", got)
 			}
+		}
+	})
+
+	// A rule that fires without a fault sends an agent to look at nothing. A closed Bugsink problem comes back at the bar of
+	// a new one, counted after its close; a withdrawn owner question counts only when somebody took it back in mid-task.
+	t.Run("rules without a fault", func(t *testing.T) {
+		keyed, read, events := bugsinkKeyed, bugsinkIssueRead, bugsinkEventsRead
+		t.Cleanup(func() { bugsinkKeyed, bugsinkIssueRead, bugsinkEventsRead = keyed, read, events })
+		bugsinkKeyed = func(context.Context, *App) (bool, error) { return true, nil }
+		bugsinkIssueRead = func(context.Context, *App, string, string) (bugsinkIssue, error) {
+			return bugsinkIssue{LastSeen: &now, Title: "Invented"}, nil
+		}
+		issue, times := newID(), []time.Time{now, now, now, now, now.Add(-2 * time.Hour)}
+		bugsinkEventsRead = func(context.Context, *App, string, string) ([]time.Time, error) { return slices.Clone(times), nil }
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data,state,phase,phase_at,closed_at,close_reason,project_id)
+			VALUES($1,$2,'bugsink','Invented','{}','closed','new',now(),now()-interval '1 hour','fixed','specq')`, newID(), bugsinkCause+issue)
+		for _, want := range []string{"closed", "open"} { // four events after the close and one before it, then five after it
+			if err := bugsinkReopenPass(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", bugsinkCause+issue).Scan(&state); err != nil || state != want {
+				t.Errorf("the problem is %s after %d events, %v, want %s", state, len(times), err, want)
+			}
+			times = append(times, now)
+		}
+
+		const owner = "routing@example.test"
+		want := []string{}
+		for name, c := range map[string]struct {
+			withdrawal, task string
+			counts           bool
+		}{
+			"by its agent":     {`{"actor":"execution:invented","reason":"Invented"}`, "in_progress", true},
+			"after the task":   {`{"actor":"execution:invented","reason":"Invented"}`, "completed", false},
+			"without a record": {"", "in_progress", false},
+			"by Fleet":         {`{"actor":"fleet","reason":"Invented"}`, "in_progress", false},
+			"by a Fleet part":  {`{"actor":"system:invented","reason":"Invented"}`, "in_progress", false},
+			"as a consequence": {`{"actor":"somebody","reason":"Invented","automatic":true}`, "in_progress", false},
+		} {
+			id, task := newID(), newID()
+			lifecycleSQL(t, e, "INSERT INTO task(id,title,state,state_at,directed_by) VALUES($1,$1,$2::task_state,now()-interval '1 minute',$3)", task, c.task, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,text,asked_by,asked_at,state,addressed_to,data)
+				VALUES($1,'operator_decision',$2,$3,'invented',now()-interval '1 minute','withdrawn',$4,jsonb_strip_nulls(jsonb_build_object('withdrawal',nullif($5,'')::jsonb)))`, id, task, name, owner, c.withdrawal)
+			if c.counts {
+				want = append(want, id)
+			}
+		}
+		rows, err := db.New(e.ownerStore.pool).RulesOwnerQuestions(e.ctx, db.RulesOwnerQuestionsParams{OwnerEmail: owner, ObservedAt: tstz(time.Now().Add(time.Minute)), CausePrefix: ownerQuestionCause})
+		got := []string{}
+		for _, r := range rows {
+			if isTrue(r.Finding) {
+				got = append(got, r.ID)
+			}
+		}
+		if err != nil || len(rows) != 6 || !slices.Equal(got, want) {
+			t.Errorf("findings %v of %d questions, %v; want %v", got, len(rows), err, want)
 		}
 	})
 
