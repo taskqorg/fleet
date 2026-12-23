@@ -254,55 +254,6 @@ func (q *Queries) YoutrackBindingsForSelector(ctx context.Context, arg YoutrackB
 	return items, nil
 }
 
-const youtrackCardTasks = `-- name: YoutrackCardTasks :many
-SELECT t.id, t.code, t.state, coalesce(card.linked_at, t.created_at)::timestamptz AS linked_at FROM (
-  SELECT l.task_id, NULL::timestamptz AS linked_at FROM youtrack_task l
-  WHERE l.binding_id = $1 AND l.issue_id = $2
-  UNION ALL
-  SELECT f.task_id, f.linked_at FROM youtrack_follow_up f
-  WHERE f.binding_id = $1 AND f.issue_id = $2
-) card JOIN task t ON t.id = card.task_id AND t.tombstoned_at IS NULL
-ORDER BY t.created_at, t.id
-`
-
-type YoutrackCardTasksParams struct {
-	BindingID string
-	IssueID   string
-}
-
-type YoutrackCardTasksRow struct {
-	ID       string
-	Code     *string
-	State    TaskState
-	LinkedAt pgtype.Timestamptz
-}
-
-// Every task of one card. linked_at is when the card got the task.
-func (q *Queries) YoutrackCardTasks(ctx context.Context, arg YoutrackCardTasksParams) ([]YoutrackCardTasksRow, error) {
-	rows, err := q.db.Query(ctx, youtrackCardTasks, arg.BindingID, arg.IssueID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []YoutrackCardTasksRow
-	for rows.Next() {
-		var i YoutrackCardTasksRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Code,
-			&i.State,
-			&i.LinkedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const youtrackClearTriggerError = `-- name: YoutrackClearTriggerError :exec
 UPDATE trigger SET last_error = NULL WHERE id = $1 AND last_error IS NOT NULL
 `
@@ -505,6 +456,41 @@ UPDATE trigger SET fires = fires + 1, last_fire_at = now() WHERE id = $1
 func (q *Queries) YoutrackCountWake(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, youtrackCountWake, id)
 	return err
+}
+
+const youtrackEarlyProblems = `-- name: YoutrackEarlyProblems :many
+SELECT id, cause FROM problem
+WHERE source = $1 AND state = 'open' AND tombstoned_at IS NULL AND starts_with(cause, $2::text)
+`
+
+type YoutrackEarlyProblemsParams struct {
+	Source string
+	Prefix string
+}
+
+type YoutrackEarlyProblemsRow struct {
+	ID    string
+	Cause string
+}
+
+func (q *Queries) YoutrackEarlyProblems(ctx context.Context, arg YoutrackEarlyProblemsParams) ([]YoutrackEarlyProblemsRow, error) {
+	rows, err := q.db.Query(ctx, youtrackEarlyProblems, arg.Source, arg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []YoutrackEarlyProblemsRow
+	for rows.Next() {
+		var i YoutrackEarlyProblemsRow
+		if err := rows.Scan(&i.ID, &i.Cause); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const youtrackFollowUpInsert = `-- name: YoutrackFollowUpInsert :exec
@@ -1023,6 +1009,59 @@ func (q *Queries) YoutrackTasksWithoutNotice(ctx context.Context, bindingID stri
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const youtrackUnfinishedTasks = `-- name: YoutrackUnfinishedTasks :many
+SELECT card.issue_id, t.id, t.code, t.state, coalesce(card.linked_at, t.created_at)::timestamptz AS linked_at FROM (
+  SELECT l.issue_id, l.task_id, NULL::timestamptz AS linked_at FROM youtrack_task l
+  WHERE l.binding_id = $1 AND ($2::text IS NULL OR l.issue_id = $2::text)
+  UNION ALL
+  SELECT f.issue_id, f.task_id, f.linked_at FROM youtrack_follow_up f
+  WHERE f.binding_id = $1 AND ($2::text IS NULL OR f.issue_id = $2::text)
+) card JOIN task t ON t.id = card.task_id AND t.tombstoned_at IS NULL
+WHERE t.state NOT IN ('completed', 'cancelled')
+ORDER BY t.created_at, t.id
+`
+
+type YoutrackUnfinishedTasksParams struct {
+	BindingID string
+	IssueID   *string
+}
+
+type YoutrackUnfinishedTasksRow struct {
+	IssueID  string
+	ID       string
+	Code     *string
+	State    TaskState
+	LinkedAt pgtype.Timestamptz
+}
+
+// The linked tasks of a binding, or of one issue, that are neither completed nor cancelled: a failed task can still be
+// retried or delivered. linked_at is when the issue got the task.
+func (q *Queries) YoutrackUnfinishedTasks(ctx context.Context, arg YoutrackUnfinishedTasksParams) ([]YoutrackUnfinishedTasksRow, error) {
+	rows, err := q.db.Query(ctx, youtrackUnfinishedTasks, arg.BindingID, arg.IssueID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []YoutrackUnfinishedTasksRow
+	for rows.Next() {
+		var i YoutrackUnfinishedTasksRow
+		if err := rows.Scan(
+			&i.IssueID,
+			&i.ID,
+			&i.Code,
+			&i.State,
+			&i.LinkedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

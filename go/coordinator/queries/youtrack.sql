@@ -36,16 +36,22 @@ WHERE f.task_id = @task_id::text;
 -- name: YoutrackFollowUpInsert :exec
 INSERT INTO youtrack_follow_up(task_id,binding_id,issue_id,project_id) VALUES ($1,$2,$3,$4);
 
--- name: YoutrackCardTasks :many
--- Every task of one card. linked_at is when the card got the task.
-SELECT t.id, t.code, t.state, coalesce(card.linked_at, t.created_at)::timestamptz AS linked_at FROM (
-  SELECT l.task_id, NULL::timestamptz AS linked_at FROM youtrack_task l
-  WHERE l.binding_id = @binding_id AND l.issue_id = @issue_id
+-- name: YoutrackUnfinishedTasks :many
+-- The linked tasks of a binding, or of one issue, that are neither completed nor cancelled: a failed task can still be
+-- retried or delivered. linked_at is when the issue got the task.
+SELECT card.issue_id, t.id, t.code, t.state, coalesce(card.linked_at, t.created_at)::timestamptz AS linked_at FROM (
+  SELECT l.issue_id, l.task_id, NULL::timestamptz AS linked_at FROM youtrack_task l
+  WHERE l.binding_id = @binding_id AND (sqlc.narg(issue_id)::text IS NULL OR l.issue_id = sqlc.narg(issue_id)::text)
   UNION ALL
-  SELECT f.task_id, f.linked_at FROM youtrack_follow_up f
-  WHERE f.binding_id = @binding_id AND f.issue_id = @issue_id
+  SELECT f.issue_id, f.task_id, f.linked_at FROM youtrack_follow_up f
+  WHERE f.binding_id = @binding_id AND (sqlc.narg(issue_id)::text IS NULL OR f.issue_id = sqlc.narg(issue_id)::text)
 ) card JOIN task t ON t.id = card.task_id AND t.tombstoned_at IS NULL
+WHERE t.state NOT IN ('completed', 'cancelled')
 ORDER BY t.created_at, t.id;
+
+-- name: YoutrackEarlyProblems :many
+SELECT id, cause FROM problem
+WHERE source = @source AND state = 'open' AND tombstoned_at IS NULL AND starts_with(cause, @prefix::text);
 
 -- name: YoutrackTasksWithoutNotice :many
 -- A linked task that completed without its closing notice, for example by a direct database change.

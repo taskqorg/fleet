@@ -61,6 +61,15 @@ func youtrackOutcome(t db.Task) (kind, gap string) {
 		return "gap", stored.Gap
 	case t.AcceptedAt == nil:
 		return "gap", "The result was not accepted."
+	case stored.Actor == "":
+		// Fleet names the actor in every record it writes. A completion written by hand proves no declared check.
+		check, err := taskLiveCheck(t)
+		if err != nil || check != "" {
+			return "gap", strings.TrimSpace("The task was completed outside Fleet with its live check unproven. " + check)
+		}
+		if taskRequiresHuman(t) {
+			return "gap", "The task was completed outside Fleet, and it needs a person's acceptance."
+		}
 	case taskRequiresHuman(t) && stored.AutomaticBy != nil:
 		return "gap", "The task needs a person's acceptance, and none is recorded."
 	}
@@ -241,7 +250,7 @@ func (p youtrackPosted) valid() bool {
 type youtrackCommentResult struct {
 	Post              youtrackPosted
 	ResolutionVersion *int64
-	LeftOpen          bool // another task of the card is open: the notice is done and the card stays open
+	LeftOpen          bool // another task of the card is unfinished: the notice is done and the card stays open
 	Err               error
 }
 
@@ -377,7 +386,13 @@ func youtrackCommentStep(q *Request, now time.Time, c *kitClaim) error {
 		return err
 	}
 	work.SentAt = &now
-	text := youtrackCommentText(work, firstString(deref(t.Code), t.ID))
+	var holders []string
+	if accepted {
+		if holders, err = youtrackHolders(q, b, work.IssueID, taskID); err != nil {
+			return err
+		}
+	}
+	text := youtrackCommentText(work, firstString(deref(t.Code), t.ID), holders)
 	structuredLink := work.Kind == "link" && deref(t.CreatedBy) != "youtrack"
 	c.Call = func(ctx context.Context) any { return youtrackCommentPost(ctx, q.app, b, work, text, structuredLink) }
 	return nil
@@ -391,7 +406,7 @@ func youtrackCommentMarker(w db.YoutrackCommentWork) string {
 	return "<!-- Fleet handoff " + w.ID + " -->"
 }
 
-func youtrackCommentText(w db.YoutrackCommentWork, task string) string {
+func youtrackCommentText(w db.YoutrackCommentWork, task string, holders []string) string {
 	title := "Fleet is tracking this issue."
 	switch w.Kind {
 	case "question":
@@ -400,8 +415,11 @@ func youtrackCommentText(w db.YoutrackCommentWork, task string) string {
 		title = "A Fleet result is ready for the project reviewer."
 	case "accepted":
 		title = "The Fleet task was accepted."
+		if len(holders) > 0 {
+			title += " This issue stays open for now: " + strings.Join(holders, ", ") + " is not finished."
+		}
 	case "gap":
-		title = "The Fleet task ended with a gap. Fleet does not close this issue. Not confirmed: " + youtrackGapText(deref(w.Detail))
+		title = "The Fleet task ended with a gap. Fleet leaves this issue open for now and closes it when a later linked task is accepted without a gap. Not confirmed: " + youtrackGapText(deref(w.Detail))
 	}
 	return title + " [Open the Fleet task](https://fleet.ufobe.com/tasks/" + url.PathEscape(task) + ").\n\n" + youtrackCommentMarker(w)
 }
@@ -487,11 +505,14 @@ func youtrackCloseAccepted(ctx context.Context, a *App, b db.YoutrackBinding, id
 		if err := youtrackLiveCommentGrant(ctx, a, b); err != nil {
 			return unknown
 		}
-		open, err := youtrackOtherTaskOpen(ctx, a, b, id, taskID)
-		if err != nil {
+		var holders []string
+		if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+			holders, err = youtrackHolders(q, b, id, taskID)
+			return err
+		}); err != nil {
 			return unknown
 		}
-		if open {
+		if len(holders) > 0 {
 			return youtrackCommentResult{Post: post, LeftOpen: true}
 		}
 		call(ctx, "handoff_resolve", map[string]string{"issue": id})
@@ -504,15 +525,16 @@ func youtrackCloseAccepted(ctx context.Context, a *App, b db.YoutrackBinding, id
 	return youtrackCommentResult{Post: post, ResolutionVersion: &issue.Updated}
 }
 
-// youtrackOtherTaskOpen: the card has another open task, so its last clean acceptance closes the card, not this one.
-func youtrackOtherTaskOpen(ctx context.Context, a *App, b db.YoutrackBinding, issue, taskID string) (bool, error) {
-	var open bool
-	err := a.store.Read(ctx, nil, func(q *Request) error {
-		tasks, err := q.db().YoutrackCardTasks(q.ctx(), db.YoutrackCardTasksParams{BindingID: b.ID, IssueID: issue})
-		open = slices.ContainsFunc(tasks, func(t db.YoutrackCardTasksRow) bool { return t.ID != taskID && openTask[string(t.State)] })
-		return err
-	})
-	return open, err
+// youtrackHolders: the other tasks that keep the issue open, by code. Its last clean acceptance closes it.
+func youtrackHolders(q *Request, b db.YoutrackBinding, issue, taskID string) ([]string, error) {
+	tasks, err := q.db().YoutrackUnfinishedTasks(q.ctx(), db.YoutrackUnfinishedTasksParams{BindingID: b.ID, IssueID: &issue})
+	var out []string
+	for _, t := range tasks {
+		if t.ID != taskID {
+			out = append(out, firstString(deref(t.Code), t.ID))
+		}
+	}
+	return out, err
 }
 
 func youtrackDefiniteRefusal(line contract.CallLine) bool {

@@ -384,14 +384,15 @@ Intake creates at most one task per YouTrack instance and immutable issue ID. Th
 
 Fleet owns closure for linked issues. Task acceptance and the final YouTrack notice are recorded in one transaction when the binding is connected. The coordinator posts the accepted task link with a durable marker and records the comment receipt before attempting closure. It checks the current binding and issue state, applies `State Done` if the issue is still open and confirms closure by reading back its resolved timestamp. A retry reuses the stored comment receipt and checks current issue state before applying the command again. Closure uses the binding's project grant for YouTrack commands.
 
-**When the issue closes.** Each linked task that completes gets one closing notice. The issue closes only when a linked task is accepted without a gap and no other linked task is open (queued, in progress, waiting or paused). Fleet reads the other tasks again just before it applies `State Done`. When another task is open, the notice is posted and the issue stays open for the last one. If the last open task is cancelled after an earlier one was accepted, the issue stays open and a person decides.
+**When the issue closes.** Each linked task that completes gets one closing notice. The issue closes only when a linked task is accepted without a gap and every other linked task is completed or cancelled. A failed task holds the issue too, because it can still be retried or delivered; cancel it when its work is no longer needed. Fleet reads the other tasks again just before it applies `State Done`. When another task is unfinished, the notice names it and the issue stays open for the last one. If the last unfinished task is cancelled after an earlier one was accepted, the issue stays open and a person decides.
 
-**Gap.** A completion with a gap, on every path, posts one notice that names what is missing and does not close the issue. These completions count as a gap:
+**Gap.** A completion with a gap, on every path, posts one notice that names what is missing and leaves the issue open for now. A later clean acceptance of another linked task can still close it. These completions count as a gap:
 
 - The acceptance or the delivery recorded one.
 - An automatic acceptance left the task's declared live check unproven.
 - The task requires human acceptance and only an automatic one is recorded.
 - No acceptance is recorded.
+- The task was completed by a direct database change, without a Fleet acceptance record, and declares a live check or human acceptance.
 
 An installed delivery alone does not close the issue of a task that declares a later live check or human acceptance. Fleet sees only what the task declares: a condition written only in the task text does not hold the issue open. The notice quotes the recorded gap as plain text on one line, up to 300 characters, without e-mail addresses.
 

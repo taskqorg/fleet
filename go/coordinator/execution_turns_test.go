@@ -4556,7 +4556,7 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	t.Run("youtrack cards", func(t *testing.T) {
-		const project, issues = "cards", 12
+		const project, issues = "cards", 15
 		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
 			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}}}}, e.ownerHeaders()); code != 200 {
 			t.Fatal(code, reply)
@@ -4692,6 +4692,17 @@ func TestSQLRules(t *testing.T) {
 		call("task_create", doc{"title": "Invented", "projectId": project, "youtrackIssue": "CRD-1"}, 409)
 		call("task_create", doc{"title": "Invented", "projectId": project, "youtrackFollowUp": true}, 400)
 
+		// A failed task can still be retried or delivered, so it holds the issue; the notice names it.
+		broken := link(13, nil)
+		lifecycleSQL(t, e, "UPDATE task SET state='failed' WHERE id=$1", broken)
+		accept(link(13, doc{"youtrackFollowUp": true}), person, acceptanceBasis{})
+		settle()
+		var code string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM task WHERE id=$1", broken).Scan(&code); err != nil {
+			t.Fatal(err)
+		}
+		check("another task failed", 13, false, 1, code+" is not finished")
+
 		// Another task appears between the notice and State Done.
 		late, added := link(2, nil), false
 		beforeDone = func(id string) {
@@ -4735,7 +4746,9 @@ func TestSQLRules(t *testing.T) {
 		settle()
 		reconcile()
 		check("accepted with a gap", 3, false, 1, "The page was not seen by (address)")
-		if _, last := closing(3); strings.Contains(last, "example.com") || len([]rune(last)) > 600 {
+		_, last := closing(3)
+		quoted := strings.Split(last, "`")
+		if strings.Contains(last, "example.com") || len(quoted) != 3 || len([]rune(quoted[1])) > youtrackGapLimit {
 			t.Errorf("the gap notice is not limited: %q", last)
 		}
 		check("delivered with a gap", 4, false, 1, "The check never ran.")
@@ -4744,9 +4757,11 @@ func TestSQLRules(t *testing.T) {
 
 		// A direct database change queues nothing; reconciliation does, for a task completed from notices_from on.
 		for issue, set := range map[int]string{
-			7: "accepted_at=now(),accepted_by='x@invented',acceptance_evidence='{\"manual\":\"x\"}'",
-			8: "accepted_at=now(),accepted_by='x@invented',acceptance_evidence='{\"gap\":\"Not seen live.\"}'",
-			9: "accepted_at=now()-interval '2 hours',accepted_by='x@invented'",
+			7:  "accepted_at=now(),accepted_by='x@invented',acceptance_evidence='{\"manual\":\"x\"}'",
+			8:  "accepted_at=now(),accepted_by='x@invented',acceptance_evidence='{\"gap\":\"Not seen live.\"}'",
+			9:  "accepted_at=now()-interval '2 hours',accepted_by='x@invented'",
+			14: "accepted_at=now(),accepted_by='x@invented',acceptance_evidence='{\"manual\":\"x\"}',completion_requirements='{\"liveCheck\":\"Read the page\"}'",
+			15: "accepted_at=now(),accepted_by='x@invented',acceptance_evidence='{\"manual\":\"x\"}',completion_requirements='{\"acceptance\":\"human\"}'",
 		} {
 			lifecycleSQL(t, e, "UPDATE task SET state='completed',"+set+" WHERE id=$1", link(issue, nil))
 		}
@@ -4754,6 +4769,8 @@ func TestSQLRules(t *testing.T) {
 		reconcile()
 		check("closed in the database", 7, true, 1, clean)
 		check("closed in the database with a gap", 8, false, 1, "Not seen live.")
+		check("closed in the database before its live check", 14, false, 1, "Read the page")
+		check("closed in the database before a person's acceptance", 15, false, 1, "a person's acceptance")
 		check("completed before the release", 9, false, 0, "")
 
 		// A person closes the issue while its task is open.
