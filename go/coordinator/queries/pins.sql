@@ -8,3 +8,15 @@ FROM execution e
 WHERE e.kind IN ('agent_run','child_agent') AND e.started_at > now()-interval '8 days' AND e.ended_at IS NOT NULL
  AND e.host_id IS NOT NULL AND e.experiment_id IS NULL AND e.harness = ANY(@harnesses::text[])
 GROUP BY 1,2,3;
+
+-- name: PinsRunning :many
+-- The host qualifications (pins_qualify.go) that have not ended, with their group (pins:cli:<head sha>).
+SELECT id, coalesce(lab_group,'')::text AS lab_group FROM experiment
+WHERE pipeline_id=sqlc.arg(pipeline)::text AND state IN ('running','paused') AND tombstoned_at IS NULL ORDER BY seq;
+
+-- name: PinsTrialAgents :many
+-- The agent run of each trial of a host qualification: whether the CLI started, and why the run waits or ended.
+SELECT id, coalesce(data->>'pipelineRunId','')::text AS run_id, state::text AS state, coalesce(problem,'')::text AS problem,
+ (started_at IS NOT NULL)::boolean AS started, coalesce((data->>'createdAt')::numeric,0)::bigint AS created_at,
+ coalesce(data->>'waitDetail','')::text AS wait_detail, coalesce(data->'error'->>'message','')::text AS error
+FROM execution WHERE experiment_id=sqlc.arg(experiment_id)::text AND kind='agent_run' AND tombstoned_at IS NULL AND NOT data ? 'hostFaultOf' ORDER BY seq;

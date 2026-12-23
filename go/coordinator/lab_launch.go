@@ -42,6 +42,7 @@ func expLaunch(q *Request, id string) error {
 // (labRunFacts). run is the typed run record the pipelines.go functions take.
 type labRun struct {
 	run                *runRecord
+	Fault              string          `json:"-"` // a pins trial's end that says nothing about its CLI (pins_trials.go)
 	ID                 string          `json:"id"`
 	Kind               string          `json:"kind"`
 	ExperimentID       string          `json:"experimentId"`
@@ -654,6 +655,11 @@ launch:
 	allFinal := true
 	for _, k := range order {
 		allFinal = allFinal && last[k].terminal()
+	}
+	if exp.PipelineID == pinsQualifyPipeline {
+		if ended, err := pinsTrialsStep(q, exp, cur, time.Now()); err != nil || !ended {
+			return err
+		}
 	}
 	if len(launched) == 0 && len(order) == total && allFinal && evaluated {
 		if exp.Kind == "loop" {

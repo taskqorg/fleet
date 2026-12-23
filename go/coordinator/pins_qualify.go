@@ -22,8 +22,10 @@ import (
 // passed offline qualification, the coordinator runs the Lab experiment pins:cli:<sha>: for every host with a ready
 // account of a changed CLI, one trial per configured model on the candidate CLI (pipeline pins-qualify, example
 // pins-qualify-cli: one shell call, one Fleet MCP call, a structured result file the example's check reads). The
-// trials are the compatibility facts. When every trial ends, pinsPublish posts qualify-hosts and, on a pass,
-// code-review and auto-merge; a failure becomes the proposal's owner question.
+// trials are the compatibility facts. The first trial the CLI fails is the verdict, and the trials that have not
+// started end. A fault of Fleet, a host or a subscription says nothing about the CLI: its trial runs again
+// (pins_trials.go). pinsPublish posts qualify-hosts and, on a pass, code-review; until the proposal lands, one line on
+// the coordinator's list says why it waits (pins_proposals.go).
 const (
 	pinsSkippedMark     = "; skipped: " // in the experiment's goal; the published result repeats it
 	pinsQualifyPipeline = "pins-qualify"
@@ -47,9 +49,9 @@ func pinsTargetOf(platform string) string {
 
 // pinsVariant: one trial of the experiment, before it is a Lab variant.
 type pinsVariant struct {
-	Host, Account, Harness, Model string
-	Target                        string // the pin target the host runs (pinsTargetOf)
-	Asset                         harnessrelease.Asset
+	Host, Harness, Model string
+	Target               string // the pin target the host runs (pinsTargetOf)
+	Asset                harnessrelease.Asset
 }
 
 // coverage: what a trial proves for every host of its target.
@@ -60,7 +62,8 @@ func (v pinsVariant) label() string {
 }
 
 // pinsHostVariants: the trials for a proposal: every changed CLI, on every host where a ready account binds it, once per
-// configured model the login offers. current is this release's pins per target; models the configured models per harness.
+// configured model a login there offers; placement chooses the subscription when the trial starts. current is this
+// release's pins per target; models the configured models per harness.
 // dropped names each host and changed CLI left without a trial because no login there offers a configured model (or the
 // CLI has none configured), so the qualification says so instead of leaving the CLI out silently.
 func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, models map[string][]string) (out []pinsVariant, dropped []pinsDrop) {
@@ -84,7 +87,7 @@ func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, m
 					continue
 				}
 				kept++
-				v := pinsVariant{Host: *b.HostID, Account: a.ID, Harness: a.Harness, Model: m, Target: target, Asset: next}
+				v := pinsVariant{Host: *b.HostID, Harness: a.Harness, Model: m, Target: target, Asset: next}
 				if !seen[v.label()] {
 					seen[v.label()] = true
 					out = append(out, v)
@@ -227,14 +230,34 @@ type pinsQualifyState struct {
 	Done     bool
 	Passed   bool
 	Failures []string
-	Trials   int
-	Ok       int      // trials that succeeded and passed their check
-	Unscored []string // of Failures: trials that succeeded with no pass_fail score yet (pending while the experiment runs)
-	Skipped  string   // hosts the experiment left out and why (pinsLiveVariants), from its goal
+	// Unchecked: trials without a verdict about the CLI, and why: what stopped them is not the CLI.
+	Unchecked []string
+	Trials    int
+	Ok        int      // trials that succeeded and passed their check
+	Unscored  []string // of Failures: trials that succeeded with no pass_fail score yet (pending while the experiment runs)
+	Waiting   string   // the trial that has waited too long to start, and why
+	Skipped   string   // hosts the experiment left out and why (pinsLiveVariants), from its goal
 }
 
-// pinsTrialOutcome: the verdict of the experiment's trials: done when every variant has a terminal trial; passed when each
-// succeeded and its script check passed.
+// text: why a head without a pass did not pass.
+func (st *pinsQualifyState) text() string {
+	if len(st.Failures) > 0 {
+		return pinsList(st.Failures)
+	}
+	return "not checked, because " + pinsList(st.Unchecked)
+}
+
+// pinsList: the first three reasons in one text.
+func pinsList(reasons []string) string {
+	if n := len(reasons) - 3; n > 0 {
+		reasons = append(slices.Clone(reasons[:3]), fmt.Sprintf("and %d more in the Lab experiment", n))
+	}
+	return strings.Join(reasons, "; ")
+}
+
+// pinsTrialOutcome: the verdict of the experiment's trials: done when every variant has a terminal trial, or at the first
+// one the CLI failed; passed when each succeeded and its script check passed. A trial ended by a fault that is not the
+// CLI's (labRun.Fault) is no verdict: it runs again, and after its last attempt it stays unchecked.
 func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pinsQualifyState {
 	passed, scored := map[string]bool{}, map[string]bool{}
 	for _, s := range scores {
@@ -260,6 +283,13 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 		switch {
 		case r == nil || !executionEnds(r.State):
 			st.Done = false
+		case r.Fault != "":
+			st.Passed = false
+			if r.cell().Attempt+1 < pinsTrialAttempts {
+				st.Done = false
+			} else {
+				st.Unchecked = append(st.Unchecked, v+": "+r.Fault)
+			}
 		case r.State != "succeeded":
 			st.Passed = false
 			st.Failures = append(st.Failures, fmt.Sprintf("%s: run %s", v, r.State))
@@ -273,6 +303,10 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 			st.Ok++
 		}
 	}
+	if len(st.Failures) > len(st.Unscored) {
+		st.Done = true
+		st.Failures = slices.DeleteFunc(st.Failures, func(f string) bool { return slices.Contains(st.Unscored, f) })
+	}
 	if !st.Done {
 		st.Passed = false
 	}
@@ -280,37 +314,21 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 }
 
 // pinsQualifyHead runs step 4 for one proposal head: starts the experiment when there is none, reads it otherwise.
-// Answers nil until the experiment is done. Without a live host that can run a trial, it waits; when no login offers a
-// configured model of some changed CLI on any host, it answers that failure at once (pinsUnrunnable).
+// Answers nil while it starts, then its progress. Without a live host that can run a trial, it waits; when no login offers
+// a configured model of some changed CLI on any host, it answers that failure at once (pinsUnrunnable).
 func pinsQualifyHead(ctx context.Context, a *App, pr ghPull, candidate pinsCandidate) (*pinsQualifyState, error) {
 	group := "pins:cli:" + pr.Head.SHA
-	var state *pinsQualifyState
-	found := false
-	asOwner := func(q *Request) error {
-		owner := q.peopleSnapshot().person(ownerEmail(q))
-		if owner == nil {
-			return fmt.Errorf("pins qualification: no owner")
-		}
-		q.person = owner // the owner approved the procedure (2026-11-26); the experiment is requested in their name
-		return nil
-	}
 	// Read the experiment of this head; a GLOBAL write only when it must be created.
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		if err := asOwner(q); err != nil {
-			return err
-		}
-		st, ok, err := pinsExperimentState(q, group)
-		state, found = st, ok
-		return err
-	}); err != nil || found {
+	state, err := pinsHeadState(ctx, a, pr.Head.SHA)
+	if err != nil || state != nil {
 		return state, err
 	}
-	err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		if err := asOwner(q); err != nil {
+	err = a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if err := pinsAsOwner(q); err != nil {
 			return err
 		}
-		if st, ok, err := pinsExperimentState(q, group); err != nil || ok {
-			state = st
+		if st, ok, err := pinsExperimentProgress(q, group); err != nil || ok {
+			state = &st
 			return err
 		}
 		accounts, err := accountRecs(q)
@@ -334,8 +352,9 @@ func pinsQualifyHead(ctx context.Context, a *App, pr ghPull, candidate pinsCandi
 		if state = pinsUnrunnable(all, dropped); state != nil {
 			return nil
 		}
-		if !ready || len(variants) == 0 {
-			return nil // wait: a host still runs an executor without candidate runs, or no host can run a trial now
+		if !ready || len(variants) == 0 { // a host still runs an executor without candidate runs, or no host can run a trial now
+			state = &pinsQualifyState{Waiting: pinsHostWait(pr.Head.SHA, time.Now())}
+			return nil
 		}
 		skipped = append(pinsDropNames(dropped), skipped...)
 		example, err := pinsQualifyExampleID(q)
@@ -352,15 +371,6 @@ func pinsQualifyHead(ctx context.Context, a *App, pr ghPull, candidate pinsCandi
 	return state, err
 }
 
-// pinsExperimentState: the outcome of the experiment of group (nil while its trials run); ok when it exists.
-func pinsExperimentState(q *Request, group string) (*pinsQualifyState, bool, error) {
-	st, ok, err := pinsExperimentProgress(q, group)
-	if err != nil || !ok || !st.Done {
-		return nil, ok, err
-	}
-	return &st, true, nil
-}
-
 // pinsExperimentProgress: the trials of the experiment of group so far, done when they all ended or the experiment
 // stopped or failed; ok when it exists (Changes shows the counts while it runs).
 func pinsExperimentProgress(q *Request, group string) (pinsQualifyState, bool, error) {
@@ -372,7 +382,7 @@ func pinsExperimentProgress(q *Request, group string) (pinsQualifyState, bool, e
 		if deref(e.LabGroup) != group {
 			continue
 		}
-		runs, err := expRuns(q, e.Id)
+		runs, err := pinsTrials(q, e.Id)
 		if err != nil {
 			return pinsQualifyState{}, true, err
 		}
@@ -384,9 +394,24 @@ func pinsExperimentProgress(q *Request, group string) (pinsQualifyState, bool, e
 		for _, v := range e.Variants {
 			labels = append(labels, deref(v.Label))
 		}
-		st := pinsTrialOutcome(labels, expTrials(runs), scores)
+		st := pinsTrialOutcome(labels, runs, scores)
+		if len(st.Failures) == len(st.Unscored) && len(st.Unscored) > 0 { // no trial failed, but a check has no result
+			if e.State == "running" || e.State == "paused" {
+				st.Done = false
+			} else {
+				st.Failures, st.Unchecked = nil, append(st.Unchecked, st.Unscored...)
+			}
+		}
 		if e.State == "stopped" || e.State == "failed" {
 			st.Done = true
+			if !st.Passed && len(st.Failures)+len(st.Unchecked) == 0 {
+				st.Unchecked = []string{"the qualification was stopped: " + firstString(deref(e.StopReason), "no reason recorded")}
+			}
+		}
+		if !st.Done {
+			if st.Waiting, err = pinsTrialWaits(q, e.Id, runs); err != nil {
+				return pinsQualifyState{}, true, err
+			}
 		}
 		if _, skipped, ok := strings.Cut(deref(e.Goal), pinsSkippedMark); ok {
 			st.Skipped = skipped
@@ -400,7 +425,6 @@ func pinsExperimentProgress(q *Request, group string) (pinsQualifyState, bool, e
 func pinsExperimentRequest(group string, pr ghPull, example string, variants []pinsVariant, skipped []string) contract.LabExperimentCreateRequest {
 	type overrides struct {
 		Host      string `json:"host"`
-		Account   string `json:"account"`
 		Profile   string `json:"profile"`
 		Model     string `json:"model"`
 		Candidate struct {
@@ -414,7 +438,7 @@ func pinsExperimentRequest(group string, pr ghPull, example string, variants []p
 	}
 	vs := []variant{}
 	for _, v := range variants {
-		o := overrides{Host: v.Host, Account: v.Account, Profile: "pins-qualify-" + v.Harness, Model: v.Model}
+		o := overrides{Host: v.Host, Profile: "pins-qualify-" + v.Harness, Model: v.Model}
 		o.Candidate.Name, o.Candidate.Asset = v.Harness, v.Asset
 		vs = append(vs, variant{Label: v.label(), Overrides: o})
 	}
@@ -465,9 +489,9 @@ func pinsQualifyExampleID(q *Request) (string, error) {
 }
 
 // pinsHostPass: step 4 for the open CLI proposals whose head passed offline qualification and has no qualify-hosts yet.
-// Answers the host failures per proposal head, for the owner question.
-func pinsHostPass(ctx context.Context, a *App, open []ghPull) map[string][]string {
-	failed := map[string][]string{}
+// Answers per proposal head why it does not go on, for the coordinator's list.
+func pinsHostPass(ctx context.Context, a *App, open []ghPull) map[string]string {
+	waits := map[string]string{}
 	for _, pr := range open {
 		if pinsKind(pr.Head.Ref) != "cli" || pinsWritable(pr) != nil {
 			continue
@@ -478,8 +502,11 @@ func pinsHostPass(ctx context.Context, a *App, open []ghPull) map[string][]strin
 		}
 		if s := statuses["qualify-hosts"]; s == "success" {
 			continue
-		} else if s == "failure" {
-			failed[pr.Head.SHA] = []string{"host qualification failed (see qualify-hosts)"}
+		} else if s != "" { // the verdict is posted; its experiment still says why
+			waits[pr.Head.SHA] = "the host qualification did not pass (see qualify-hosts on the pull request)"
+			if st, err := pinsHeadState(ctx, a, pr.Head.SHA); err == nil && st != nil && !st.Passed {
+				waits[pr.Head.SHA] = pinsVerdictText(st)
+			}
 			continue
 		}
 		candidate, err := pinsCandidateAt(ctx, a, pr.Head.SHA)
@@ -495,9 +522,9 @@ func pinsHostPass(ctx context.Context, a *App, open []ghPull) map[string][]strin
 			continue
 		}
 		if findings := pinsReview(files, "cli"); len(findings) > 0 {
-			failed[pr.Head.SHA] = findings
-			if err := pinsPublish(ctx, a, pr, false, "review: "+strings.Join(findings, "; "), pr.URL+"/files"); err != nil {
-				failed[pr.Head.SHA] = append(failed[pr.Head.SHA], "could not record the result on the pull request: "+err.Error())
+			waits[pr.Head.SHA] = "the review of its diff failed: " + strings.Join(findings, "; ")
+			if err := pinsPublish(ctx, a, pr, "failure", "review: "+strings.Join(findings, "; "), pr.URL+"/files"); err != nil {
+				waits[pr.Head.SHA] += "; could not record the result on the pull request: " + err.Error()
 			}
 			continue
 		}
@@ -505,22 +532,68 @@ func pinsHostPass(ctx context.Context, a *App, open []ghPull) map[string][]strin
 		if err != nil {
 			log.Printf("pins qualification %s: %v", pr.URL, err)
 		}
-		if err != nil || st == nil || st.Trials == 0 && len(st.Failures) == 0 {
+		if err != nil || st == nil {
 			continue
 		}
-		desc := fmt.Sprintf("%d trials passed on the hosts", st.Trials)
+		if !st.Done {
+			if st.Waiting != "" {
+				waits[pr.Head.SHA] = st.Waiting
+			}
+			continue
+		}
+		if st.Trials == 0 && len(st.Failures) == 0 {
+			continue
+		}
+		state, desc := "success", fmt.Sprintf("%d trials passed on the hosts", st.Trials)
 		if !st.Passed {
-			desc = strings.Join(st.Failures, "; ")
-			failed[pr.Head.SHA] = st.Failures
+			// GitHub's "error" is a check that gave no verdict, "failure" one that did.
+			state, desc = "error", st.text()
+			if len(st.Failures) > 0 {
+				state = "failure"
+			}
+			waits[pr.Head.SHA] = pinsVerdictText(st)
 		}
 		if st.Skipped != "" {
 			desc += "; skipped " + st.Skipped
 		}
-		if err := pinsPublish(ctx, a, pr, st.Passed, desc, "https://fleet.ufobe.com/lab"); err != nil {
-			failed[pr.Head.SHA] = append(failed[pr.Head.SHA], "could not record the result on the pull request: "+err.Error())
+		if err := pinsPublish(ctx, a, pr, state, desc, "https://fleet.ufobe.com/lab"); err != nil {
+			waits[pr.Head.SHA] = strings.TrimPrefix(waits[pr.Head.SHA]+"; could not record the result on the pull request: "+err.Error(), "; ")
 		}
 	}
-	return failed
+	return waits
+}
+
+// pinsVerdictText: a verdict that is no pass, as the coordinator's line names it.
+func pinsVerdictText(st *pinsQualifyState) string {
+	if len(st.Failures) > 0 {
+		return "it failed on the hosts: " + st.text()
+	}
+	return "the hosts could not check it: " + pinsList(st.Unchecked)
+}
+
+// pinsHeadState: the experiment of a head as it stands; nil when there is none.
+func pinsHeadState(ctx context.Context, a *App, sha string) (state *pinsQualifyState, err error) {
+	err = a.store.Read(ctx, nil, func(q *Request) error {
+		if err := pinsAsOwner(q); err != nil {
+			return err
+		}
+		st, ok, err := pinsExperimentProgress(q, "pins:cli:"+sha)
+		if ok {
+			state = &st
+		}
+		return err
+	})
+	return state, err
+}
+
+// pinsAsOwner: the owner approved the procedure (2026-11-26); the experiment is requested and read in their name.
+func pinsAsOwner(q *Request) error {
+	owner := q.peopleSnapshot().person(ownerEmail(q))
+	if owner == nil {
+		return fmt.Errorf("pins qualification: no owner")
+	}
+	q.person = owner
+	return nil
 }
 
 // pinsFile: one changed file of a pull request.

@@ -5,6 +5,7 @@ import "strings"
 const (
 	AntigravityGeminiGroup          = "gemini-models"
 	AntigravityClaudeGPTGroup       = "claude-and-gpt-models"
+	AntigravityQuotaStop            = "provider quota reached"
 	AntigravityLegacySandboxFailure = "previous sandbox proof predates quota checking"
 )
 

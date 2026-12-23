@@ -11,6 +11,85 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const pinsRunning = `-- name: PinsRunning :many
+SELECT id, coalesce(lab_group,'')::text AS lab_group FROM experiment
+WHERE pipeline_id=$1::text AND state IN ('running','paused') AND tombstoned_at IS NULL ORDER BY seq
+`
+
+type PinsRunningRow struct {
+	ID       string
+	LabGroup string
+}
+
+// The host qualifications (pins_qualify.go) that have not ended, with their group (pins:cli:<head sha>).
+func (q *Queries) PinsRunning(ctx context.Context, pipeline string) ([]PinsRunningRow, error) {
+	rows, err := q.db.Query(ctx, pinsRunning, pipeline)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PinsRunningRow
+	for rows.Next() {
+		var i PinsRunningRow
+		if err := rows.Scan(&i.ID, &i.LabGroup); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const pinsTrialAgents = `-- name: PinsTrialAgents :many
+SELECT id, coalesce(data->>'pipelineRunId','')::text AS run_id, state::text AS state, coalesce(problem,'')::text AS problem,
+ (started_at IS NOT NULL)::boolean AS started, coalesce((data->>'createdAt')::numeric,0)::bigint AS created_at,
+ coalesce(data->>'waitDetail','')::text AS wait_detail, coalesce(data->'error'->>'message','')::text AS error
+FROM execution WHERE experiment_id=$1::text AND kind='agent_run' AND tombstoned_at IS NULL AND NOT data ? 'hostFaultOf' ORDER BY seq
+`
+
+type PinsTrialAgentsRow struct {
+	ID         string
+	RunID      string
+	State      string
+	Problem    string
+	Started    bool
+	CreatedAt  int64
+	WaitDetail string
+	Error      string
+}
+
+// The agent run of each trial of a host qualification: whether the CLI started, and why the run waits or ended.
+func (q *Queries) PinsTrialAgents(ctx context.Context, experimentID string) ([]PinsTrialAgentsRow, error) {
+	rows, err := q.db.Query(ctx, pinsTrialAgents, experimentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PinsTrialAgentsRow
+	for rows.Next() {
+		var i PinsTrialAgentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RunID,
+			&i.State,
+			&i.Problem,
+			&i.Started,
+			&i.CreatedAt,
+			&i.WaitDetail,
+			&i.Error,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pinsWatchRuns = `-- name: PinsWatchRuns :many
 
 SELECT e.host_id::text AS host_id, e.harness::text AS harness, coalesce(e.harness_version,'')::text AS harness_version,

@@ -33,6 +33,11 @@ func TestPinProposal(t *testing.T) {
 	score := func(id, value string) labScore {
 		return labScore{Form: "pass_fail", Value: json.RawMessage(value), TrialIDs: []string{id}}
 	}
+	faulted := func(id string, attempt int64) *labRun {
+		r := run(id, "failed")
+		r.Cell, r.Fault = &labCell{Variant: id, Attempt: attempt}, "did not start: no host"
+		return r
+	}
 	for _, c := range []struct {
 		name         string
 		variants     []string
@@ -45,6 +50,9 @@ func TestPinProposal(t *testing.T) {
 		{"a check failed", []string{"a"}, []*labRun{run("a", "succeeded")}, []labScore{score("a", "false")}, true, false},
 		{"no check", []string{"a"}, []*labRun{run("a", "succeeded")}, nil, true, false},
 		{"the run failed", []string{"a"}, []*labRun{run("a", "failed")}, []labScore{score("a", "true")}, true, false},
+		{"the first failure decides", []string{"a", "b"}, []*labRun{run("a", "failed"), run("b", "preparing")}, nil, true, false},
+		{"a fault runs again", []string{"a"}, []*labRun{faulted("a", 0)}, nil, false, false},
+		{"the last attempt faulted", []string{"a"}, []*labRun{faulted("a", pinsTrialAttempts-1)}, nil, true, false},
 		{"no trial at all", nil, nil, nil, false, false},
 	} {
 		if st := pinsTrialOutcome(c.variants, c.runs, c.scores); st.Done != c.done || st.Passed != c.passed {
@@ -66,16 +74,16 @@ func TestPinProposal(t *testing.T) {
 	}
 	for _, p := range []ghPull{pr(githubPublicRepo, "feature", "main"), pr(githubPublicRepo, "automation/cli-pins/x", "main"),
 		pr(githubPublicRepo, "automation/cli-pins", "release"), pr("someone/fleet", "automation/cli-pins", "main")} {
-		if err := pinsPublish(t.Context(), nil, p, true, "ok", ""); err == nil || len(calls) != 0 {
+		if err := pinsPublish(t.Context(), nil, p, "success", "ok", ""); err == nil || len(calls) != 0 {
 			t.Errorf("%s %s to %s: a passing status was written: %v", p.Head.Repo.FullName, p.Head.Ref, p.Base.Ref, calls)
 		}
 	}
 	proposal := pr(githubPublicRepo, "automation/cli-pins", "main")
-	if err := pinsPublish(t.Context(), nil, proposal, false, "failed", ""); err != nil || len(calls) != 1 || !strings.Contains(calls[0], `"state":"failure"`) {
+	if err := pinsPublish(t.Context(), nil, proposal, "failure", "failed", ""); err != nil || len(calls) != 1 || !strings.Contains(calls[0], `"state":"failure"`) {
 		t.Errorf("failed trial: %v %v", err, calls)
 	}
 	calls = nil
-	if err := pinsPublish(t.Context(), nil, proposal, true, "ok", ""); err != nil || len(calls) != 2 || !strings.Contains(calls[1], `"context":"code-review"`) {
+	if err := pinsPublish(t.Context(), nil, proposal, "success", "ok", ""); err != nil || len(calls) != 2 || !strings.Contains(calls[1], `"context":"code-review"`) {
 		t.Errorf("passed trial: %v %v", err, calls)
 	}
 }

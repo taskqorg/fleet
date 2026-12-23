@@ -52,12 +52,12 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
  ORDER BY c.host_id, reuse DESC, c.seq DESC;
 
 -- name: AccountAntigravityQuotaDeferral :one
--- A host may only see the active reset of the Antigravity binding registered on that host.
+-- A host may only see the active reset of the Antigravity binding registered on that host, for the asked quota periods.
 SELECT (count(a.id) > 0)::boolean AS registered,
  coalesce(max(CASE WHEN jsonb_typeof(l.payload->'resetsAt') = 'number'
         THEN least((l.payload->>'resetsAt')::numeric, 9223372036854775807) END), 0)::bigint AS resets_at
 FROM managed_account a LEFT JOIN limit_reading_latest l ON l.account_id = a.id
- AND l.period IN ('5h-gemini-models', '5h-claude-and-gpt-models') AND l.payload->>'status' = 'rejected'
+ AND l.period = ANY(@periods::text[]) AND l.payload->>'status' = 'rejected'
 WHERE a.harness = 'antigravity' AND a.tombstoned_at IS NULL
  AND a.payload->'bindings' @> jsonb_build_array(jsonb_build_object('hostId', @host_id::text, 'binding', @binding::text));
 
