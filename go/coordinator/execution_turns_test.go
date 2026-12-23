@@ -1166,8 +1166,8 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now()-interval '1 minute' WHERE task_id=$1", given.task)
 		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','publishing:' || $1::text,'status',$2,
 			jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'state','MERGED'))`, repo, project, branch, head)
-		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at) VALUES($1,'agent_run','running','confirmed',$2,$3,$4,$5,now()-interval '100 minutes')`,
-			turn, given.task, given.session, project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,data) VALUES($1,'agent_run','running','confirmed',$2,$3,$4,$5,now()-interval '100 minutes',$6::text::jsonb)`,
+			turn, given.task, given.session, project, testOwnerEmail, string(jsonBytes(doc{"startedAt": time.Now().Add(-100 * time.Minute).UnixMilli()})))
 		lifecycleSQL(t, e, "INSERT INTO task_recovery(task_id,project_id,deadline,clock_at,execution_id,turns) VALUES($1,$2,now()-interval '10 minutes',now()-interval '100 minutes',$3,1)", given.task, project, turn)
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			_, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: given.task})
