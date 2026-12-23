@@ -195,7 +195,7 @@ The verdict describes the required behavior. Use the named operations and predic
 
 A binding's OAuth readiness comes from an authenticated read-only vendor CLI probe, including after its sign-in command exits successfully. Registry flags and credential-file presence describe provisioning only. A confirmed provider authentication rejection during a run or limit probe invalidates only the exact account, host and binding and excludes it from routing until a fresh probe succeeds. Later transient probe results show unknown for an unverified binding and preserve any confirmed rejection until recovery. Fleet classifies and retains only sanitized failure categories and never reads credential-file contents.
 
-The watchdog requests a status inspection on online, eligible OAuth bindings after 50 minutes without recent proof from a successful check or run. It leaves active inspections and sign-ins alone. A transient or unconfirmed answer backs off exponentially without a Needs you alert. A confirmed expired login stays visible until a fresh authenticated check succeeds.
+The watchdog requests a status inspection on online, eligible OAuth bindings after 50 minutes without recent proof from a successful check or run. It leaves active inspections and sign-ins alone. A transient or unconfirmed answer is tried again after 5 minutes, then backs off exponentially, without a Needs you alert. A confirmed expired login stays visible until a fresh authenticated check succeeds.
 
 #### Logins per harness
 
