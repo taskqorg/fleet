@@ -510,7 +510,7 @@ func (q *Queries) TaskReviewReplanActiveWork(ctx context.Context, taskID *string
 }
 
 const taskReviewReplanByClose = `-- name: TaskReviewReplanByClose :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem WHERE source = 'review-convergence' AND tombstoned_at IS NULL
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by FROM problem WHERE source = 'review-convergence' AND tombstoned_at IS NULL
  AND data->'change'->>'closeRequestId' = $1::text
 ORDER BY seq DESC LIMIT 1
 `
@@ -557,6 +557,8 @@ func (q *Queries) TaskReviewReplanByClose(ctx context.Context, requestID string)
 		&i.HeldBy,
 		&i.HeldAt,
 		&i.HeldNeed,
+		&i.GivenTo,
+		&i.EmptyRunBy,
 	)
 	return i, err
 }
@@ -639,7 +641,7 @@ func (q *Queries) TaskReviewReplanFollowUps(ctx context.Context, executionID str
 }
 
 const taskReviewReplanProblem = `-- name: TaskReviewReplanProblem :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem WHERE cause = 'review-nonconvergent:' || $1::text AND tombstoned_at IS NULL
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by FROM problem WHERE cause = 'review-nonconvergent:' || $1::text AND tombstoned_at IS NULL
 ORDER BY seq DESC LIMIT 1
 `
 
@@ -685,6 +687,8 @@ func (q *Queries) TaskReviewReplanProblem(ctx context.Context, taskID string) (P
 		&i.HeldBy,
 		&i.HeldAt,
 		&i.HeldNeed,
+		&i.GivenTo,
+		&i.EmptyRunBy,
 	)
 	return i, err
 }

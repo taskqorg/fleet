@@ -564,7 +564,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		return err
 	}
 	id, err := problemRaiseID(q, source, p)
-	if err != nil {
+	if err != nil || id == "" {
 		return err
 	}
 	if len(deadEndActions) > 0 {
@@ -1279,8 +1279,10 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		_, err := askWorkStallDecision(q, p, "")
 		return err
 	}
-	passEnded := previous.PassObservation == "confirmed" &&
-		slices.Contains([]string{"succeeded", "failed", "cancelled"}, previous.PassState)
+	// Only a pass that ended well looked at the stall. After a failed one the same stage is asked once more; the
+	// window, not the failure, moves the stall on.
+	passEnded := previous.PassObservation == "confirmed" && previous.PassState == "succeeded"
+	passFailed := previous.PassState == "failed" || previous.PassState == "cancelled"
 	deadlineElapsed := p.StallDeadline != nil && !p.StallDeadline.After(now)
 	if *p.StallStage == "diagnosis" {
 		if p.StallDeadline == nil && p.Phase == "stuck" {
@@ -1305,7 +1307,7 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			}
 			return audit(q, "problem:"+p.ID, "phase", p.Phase, "stuck", auditExtra{ProjectID: p.ProjectID, Reason: note})
 		}
-		return admitWorkStallDiagnosis(q, p)
+		return admitWorkStallDiagnosis(q, p, passFailed)
 	}
 	watching := p.Source == "work-stall" && *p.StallStage == "system" && p.Phase == "watching"
 	if deadlineElapsed || (passEnded && !watching) {
@@ -1341,13 +1343,23 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			return err
 		}
 		p.StallPassID = nil
-		return admitWorkStallDiagnosis(q, p)
+		return admitWorkStallDiagnosis(q, p, false)
 	}
+	stage := *p.StallStage
 	if p.StallPassID != nil {
-		return nil
+		if !passFailed || previous.PassRepeated {
+			return nil
+		}
+		if err := q.db().WorkStallPassFailed(q.ctx(), p.ID); err != nil {
+			return err
+		}
+		stage += stallPassAgain
 	}
-	return admitWorkStallPass(q, p.OwnerBotID, p.ID, p.Reopened, *p.StallStage)
+	return admitWorkStallPass(q, p.OwnerBotID, p.ID, p.Reopened, stage)
 }
+
+// stallPassAgain marks the request of a stage's second pass: a stage has at most one.
+const stallPassAgain = ":again"
 
 func admitWorkStallPass(q *Request, owner *string, id string, reopened int32, stage string) error {
 	if owner == nil {
@@ -1364,8 +1376,8 @@ func admitWorkStallPass(q *Request, owner *string, id string, reopened int32, st
 	return err
 }
 
-func admitWorkStallDiagnosis(q *Request, p db.Problem) error {
-	if p.StallPassID != nil || p.OwnerBotID == nil {
+func admitWorkStallDiagnosis(q *Request, p db.Problem, again bool) error {
+	if p.StallPassID != nil && !again || p.OwnerBotID == nil {
 		return nil
 	}
 	bot, err := readStallDutyBot(q, *p.OwnerBotID)
@@ -1381,8 +1393,12 @@ func admitWorkStallDiagnosis(q *Request, p db.Problem) error {
 		}
 		return err
 	}
+	stage := "diagnosis"
+	if again {
+		stage += stallPassAgain
+	}
 	_, _, _, err = admitBotWake(q, bot, botWakeReq{
-		Cause: "work-stall", DedupKey: fmt.Sprintf("stall:%s:%d:diagnosis", p.ID, p.Reopened),
+		Cause: "work-stall", DedupKey: fmt.Sprintf("stall:%s:%d:%s", p.ID, p.Reopened, stage),
 		Text:   fmt.Sprintf("Diagnose and repair the unresolved work stall in %s. %s", problemCode(p.Seq), stallDiagnosisInstructions),
 		SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID), FocusedProblem: p.ID,
 	})
