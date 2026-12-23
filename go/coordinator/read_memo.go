@@ -13,8 +13,8 @@ import (
 
 // memoReads runs fn on a request whose repeated identical reads of the statements in memoStatements are answered once.
 // Only a read transaction qualifies: it holds one RepeatableRead snapshot, so a repeated statement with the same
-// arguments cannot return a different result. Any other request runs fn unchanged. Eligibility over a question list
-// loads the same task, delivery proof and settings once per question and per check; this reads each once.
+// arguments cannot return a different result, and it never outlives that transaction, so no caller sees another's rows.
+// Any other request runs fn unchanged. A list that asks the same facts for each row (memoStatements) reads each once.
 func memoReads[T any](q *Request, fn func(*Request) (T, error)) (T, error) {
 	if txWrites(q.tx) {
 		return fn(q)
@@ -52,7 +52,8 @@ func genericPlans[T any](q *Request, fn func() (T, error)) (T, error) {
 	return out, err
 }
 
-// memoStatements: the pure reads eligibility repeats per question (measured in T-FLT-1190).
+// memoStatements: the pure reads a list repeats per row: eligibility per question (measured in T-FLT-1190), a run's
+// subscription in balance_summary, a project's setup in projects_view.
 var memoStatements = []string{
 	"-- name: TaskDeliveryProof ", "-- name: SystemSettingGet ", "-- name: TaskGet ", "-- name: TaskDeliveryForgeRefs ",
 	"-- name: DefProjectAccess ", "-- name: DefRows ", "-- name: TaskQuestion ", "-- name: TaskAcceptanceExecution ",
@@ -62,6 +63,9 @@ var memoStatements = []string{
 	// The stall cards' pairs of identical checks (pending work, queued messages, the run and its problem).
 	"-- name: TaskPendingWork ", "-- name: QueuedActiveMessages ", "-- name: ProblemIsOpen ", "-- name: ProblemGet ",
 	"-- name: ExecutionByID ", "-- name: ExecutionActiveOfSession ",
+	// The subscriptions with their quota links, per waiting run and per project.
+	"-- name: AccountRows ", "-- name: AccountRowOf ", "-- name: AccountQuotaAliases ", "-- name: AccountBindingQuotaIdentity ",
+	"-- name: BalanceLatestChange ", "-- name: AccountHostHarnessAllowed ", "-- name: HostRecords ",
 }
 
 type memoResult struct {

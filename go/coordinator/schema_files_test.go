@@ -153,7 +153,15 @@ func schemaPolicies(e *testCoordEnv, tx pgx.Tx) (string, error) {
 }
 
 func TestMigrationSchemaFiles(t *testing.T) {
-	defs := schemaDefinitions(t, openTestDB(t))
+	e := openTestDB(t)
+	defs := schemaDefinitions(t, e)
+	// PostgreSQL keeps a query apart from its filter while a policy in it calls a volatile function: each sessions list
+	// then computed every session of the store before it chose its rows.
+	var volatile []string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(array_agg(DISTINCT p.proname::text), '{}') FROM pg_depend d JOIN pg_proc p ON p.oid=d.refobjid
+		WHERE d.classid='pg_policy'::regclass AND d.refclassid='pg_proc'::regclass AND p.provolatile='v'`).Scan(&volatile); err != nil || len(volatile) > 0 {
+		t.Errorf("row security policies call volatile functions %v, %v: mark a function that only reads STABLE", volatile, err)
+	}
 	for _, name := range schemaFileOrder {
 		got := defs[name]
 		path := filepath.Join("schema", name)

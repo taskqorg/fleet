@@ -290,11 +290,7 @@ func spendConfigurationComparison(q *Request, project string, split contract.Spe
 	for _, run := range runs {
 		taskID := deref(run.TaskID)
 		result := results[taskID]
-		seenAt := run.StartedAt
-		if seenAt == nil {
-			seenAt = run.EndedAt
-		}
-		if seenAt == nil || seenAt.After(result.at) {
+		if run.StartedAt == nil || run.StartedAt.After(result.at) {
 			continue
 		}
 		byTask[taskID] = append(byTask[taskID], run)

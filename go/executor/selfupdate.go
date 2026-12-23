@@ -218,11 +218,12 @@ func (e *executor) drainedExecTarget() string {
 // its execution: the next executor sends them.
 func (e *executor) updateIdle(ctx context.Context) (bool, error) {
 	var busy bool
-	err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands WHERE terminal=0)
+	err := e.db.QueryRowContext(ctx, `WITH work AS MATERIALIZED (SELECT rowid AS id, body, last_individual_retry AS retry FROM outbox WHERE route<>?)
+		SELECT EXISTS(SELECT 1 FROM commands WHERE terminal=0)
 		OR EXISTS(SELECT 1 FROM launches)
-		OR EXISTS(SELECT 1 FROM outbox o WHERE route<>? AND NOT EXISTS(SELECT 1 FROM outbox f WHERE f.last_individual_retry<>'' AND (f.rowid=o.rowid
-			OR f.rowid<o.rowid AND CASE WHEN json_valid(f.body) AND json_valid(o.body) THEN json_extract(f.body,'$.executionId')=json_extract(o.body,'$.executionId') END)))
-		OR EXISTS(SELECT 1 FROM transfers WHERE state IN ('queued','running') AND COALESCE(json_extract(body,'$.required'),1)=1)`, contract.RouteSpans.Path).Scan(&busy)
+		OR EXISTS(SELECT 1 FROM work o WHERE NOT EXISTS(SELECT 1 FROM work f WHERE f.retry<>'' AND (f.id=o.id
+			OR f.id<o.id AND CASE WHEN json_valid(f.body) AND json_valid(o.body) THEN json_extract(f.body,'$.executionId')=json_extract(o.body,'$.executionId') END)))
+		OR EXISTS(SELECT 1 FROM transfers WHERE state IN ('queued','running') AND COALESCE(json_extract(body,'$.required'),1)=1)`, spansRoute).Scan(&busy)
 	return !busy, err
 }
 
