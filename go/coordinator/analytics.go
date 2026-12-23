@@ -989,7 +989,7 @@ func summarizeResourceLeaves(leaves []resourceLeafRow) contract.ResourceSummary 
 	return out
 }
 
-// resourceLineageQuery suppresses JIT only while computing a resource lineage.
+// resourceLineageQuery suppresses JIT only while computing a resource lineage (and for walkingIndex, planner.go).
 // On error, the enclosing transaction rolls back its LOCAL setting; do not
 // send a restore query into a canceled or aborted transaction.
 func resourceLineageQuery[T any](q *Request, run func() (T, error)) (out T, err error) {

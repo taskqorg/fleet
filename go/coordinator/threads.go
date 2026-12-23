@@ -357,7 +357,7 @@ func (r trow) row() threadRow {
 
 // threadRows: the rows of executions ids from seq from in direction dir; pattern (a search, ILIKE pattern) keeps only
 // the messages and events whose text matches.
-// threadRows: session names the session whose agent runs ids all are; "" for a task's thread or a single run.
+// session names the session whose agent runs ids all are; "" for a task's thread or a single run.
 func threadRows(q *Request, session string, ids []string, dir string, from int64, limit int, pattern *string) ([]trow, error) {
 	out := []trow{}
 	add := func(seq int64, src string, v []byte) { out = append(out, trow{seq, src, v}) }

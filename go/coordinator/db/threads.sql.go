@@ -529,8 +529,8 @@ WITH pick AS (
    LIMIT $4::int) d
   UNION ALL
   SELECT d.seq, 'event-delta'::text, d.id FROM unnest($1::text[]) AS m(id), LATERAL (
-   SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND ev.seq >= $3::bigint AND ev.delta AND ev.payload->'data'->'fleetNormalized'->>'opens'='true'
-   ORDER BY ev.seq ASC LIMIT $4::int) d
+   SELECT o.seq, o.id FROM (SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND ev.seq >= $3::bigint AND ev.delta AND ev.payload->'data'->'fleetNormalized'->>'opens'='true' OFFSET 0) o
+   ORDER BY o.seq ASC LIMIT $4::int) d
   UNION ALL
   SELECT q.seq, 'question'::text, q.id FROM question q WHERE q.execution_id = ANY ($1::text[]) AND q.seq >= $3::bigint
   UNION ALL
@@ -564,6 +564,8 @@ type ThreadRowsAfterRow struct {
 // run's rows before the limit; event_thread_rows serves the event filter from the index).
 // session_id: set when @ids are every agent run of that session. Its messages and events are then walked by seq and
 // stop at the page: a page per run read 71k event rows of a session with 3.6k runs to keep 51 (10 s).
+// event-delta: OFFSET 0 keeps the open streams on event_delta_block; walkingIndex plans with sorting off, which
+// would else read every event of every run for its seq order.
 func (q *Queries) ThreadRowsAfter(ctx context.Context, arg ThreadRowsAfterParams) ([]ThreadRowsAfterRow, error) {
 	rows, err := q.db.Query(ctx, threadRowsAfter,
 		arg.Ids,
@@ -611,8 +613,8 @@ WITH pick AS (
    LIMIT $4::int) d
   UNION ALL
   SELECT d.seq, 'event-delta'::text, d.id FROM unnest($1::text[]) AS m(id), LATERAL (
-   SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND ev.seq <= $3::bigint AND ev.delta AND ev.payload->'data'->'fleetNormalized'->>'opens'='true'
-   ORDER BY ev.seq DESC LIMIT $4::int) d
+   SELECT o.seq, o.id FROM (SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND ev.seq <= $3::bigint AND ev.delta AND ev.payload->'data'->'fleetNormalized'->>'opens'='true' OFFSET 0) o
+   ORDER BY o.seq DESC LIMIT $4::int) d
   UNION ALL
   SELECT q.seq, 'question'::text, q.id FROM question q WHERE q.execution_id = ANY ($1::text[]) AND q.seq <= $3::bigint
   UNION ALL
@@ -646,6 +648,8 @@ type ThreadRowsBeforeRow struct {
 // run's rows before the limit; event_thread_rows serves the event filter from the index).
 // session_id: set when @ids are every agent run of that session. Its messages and events are then walked by seq and
 // stop at the page: a page per run read 71k event rows of a session with 3.6k runs to keep 51 (10 s).
+// event-delta: OFFSET 0 keeps the open streams on event_delta_block; walkingIndex plans with sorting off, which
+// would else read every event of every run for its seq order.
 func (q *Queries) ThreadRowsBefore(ctx context.Context, arg ThreadRowsBeforeParams) ([]ThreadRowsBeforeRow, error) {
 	rows, err := q.db.Query(ctx, threadRowsBefore,
 		arg.Ids,
