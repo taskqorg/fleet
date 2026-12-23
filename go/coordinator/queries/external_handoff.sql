@@ -67,3 +67,15 @@ RETURNING refresh_attempt;
 -- name: ExternalHandoffRefreshResult :execrows
 UPDATE external_handoff SET refresh_completed=sqlc.arg(attempt)::bigint, refresh_invalid=sqlc.arg(invalid)::boolean, observed_at=CASE WHEN sqlc.arg(invalid)::boolean THEN observed_at ELSE sqlc.arg(observed_at)::timestamptz END, updated_at=now()
 WHERE project_id=sqlc.arg(project_id)::text AND task_id=sqlc.arg(task_id)::text AND execution_id=sqlc.arg(execution_id)::text AND generation=sqlc.arg(generation)::bigint AND refresh_attempt>=sqlc.arg(attempt)::bigint AND refresh_completed<sqlc.arg(attempt)::bigint AND active=true;
+
+-- name: ExternalHandoffsForgotten :many
+-- Active takeovers of open tasks whose last record or refresh by an operator is older than the limit, unless their
+-- Problem is open or was closed within that limit.
+SELECT h.task_id FROM external_handoff h JOIN task t ON t.id=h.task_id
+WHERE h.active AND t.state IN ('queued','in_progress','waiting') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+ AND (sqlc.narg(task_id)::text IS NULL OR h.task_id=sqlc.narg(task_id)::text)
+ AND NOT EXISTS (SELECT 1 FROM external_handoff_request r WHERE r.project_id=h.project_id AND r.task_id=h.task_id
+  AND r.created_at>sqlc.arg(before)::timestamptz)
+ AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:task-recovery:'||h.task_id||':takeover_forgotten'
+  AND (p.state='open' OR p.closed_at>sqlc.arg(before)::timestamptz))
+ORDER BY h.updated_at,h.task_id LIMIT 10;

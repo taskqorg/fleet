@@ -164,7 +164,7 @@ func restartReviewReplanOp(q *Request, p db.Problem, reason string) (contract.Pr
 	if err := reviewReplanRestartReady(q, p, t, r); err != nil {
 		return out, err
 	}
-	r.RestartState = replanRestartPending
+	r.RestartState, r.PersonDecision = replanRestartPending, personRequests(q)
 	if err := reviewReplanSave(q, p, r); err != nil {
 		return out, err
 	}
@@ -273,7 +273,7 @@ func adoptReplanBranchOp(q *Request, p db.Problem, reason string) (contract.Prob
 	if err := replanAdoptReady(q, p, t, r); err != nil {
 		return out, err
 	}
-	r.AdoptState = replanAdoptPending
+	r.AdoptState, r.PersonDecision = replanAdoptPending, personRequests(q)
 	if err := reviewReplanSave(q, p, r); err != nil {
 		return out, err
 	}
@@ -418,7 +418,7 @@ func restartReopenedReplanOp(q *Request, p db.Problem, reason string) (contract.
 		return out, err
 	}
 	closedAt := r.Change.ClosedAt
-	r.Finished = false
+	r.Finished, r.PersonDecision = false, personRequests(q)
 	r.Change.ClosedAt, r.Change.CloseRequestID, r.Change.ClosePending, r.Change.CloseError = "", "", false, ""
 	r.Change.CloseAdmissionError, r.Change.CloseAdmissionAttempts, r.Change.CloseRetryAt, r.Change.CloseRefusals = "", 0, 0, 0
 	r.RestartState, r.AdoptState, r.AdoptBlocker = "", "", ""

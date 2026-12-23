@@ -587,6 +587,7 @@ type messagePayload struct {
 	TriggerID         string          `json:"triggerId,omitempty"`
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
+	Automatic         *bool           `json:"automatic,omitempty"`
 
 	BotWake *botWakeProvenance `json:"botWake,omitempty"`
 }
@@ -660,6 +661,7 @@ func messagePut(q *Request, m *agentMessage) error {
 	}
 	payload, err := restEncode(messagePayload{
 		TriggerID: m.TriggerID, BotWake: m.BotWake, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest,
+		Automatic: m.Automatic,
 	}, m.rest)
 	if err != nil {
 		return err
