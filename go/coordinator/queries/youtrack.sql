@@ -7,7 +7,7 @@ WHERE b.instance = $1 AND b.remote_project_id = $2
 AND (NOT b.disconnected OR EXISTS (SELECT 1 FROM youtrack_task l WHERE l.binding_id=b.id));
 
 -- name: YoutrackBindingsActive :many
-SELECT sqlc.embed(b) FROM youtrack_binding b
+SELECT sqlc.embed(b), (t.last_error IS NOT NULL)::boolean AS failed_before FROM youtrack_binding b
 JOIN trigger t ON t.id = b.id AND t.bot_id = b.bot_id
 JOIN bot ON bot.id = b.bot_id AND bot.tombstoned_at IS NULL
 JOIN definition p ON p.kind='project' AND p.id=b.project_id AND p.retired_at IS NULL AND p.deleted_at IS NULL
