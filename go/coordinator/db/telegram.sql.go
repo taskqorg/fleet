@@ -1262,6 +1262,7 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
         AND prev.id <> q.id
         AND prev.data->>'problemId' = q.data->>'problemId'
         AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
+        AND coalesce(prev.data #>> '{withdrawal,kind}', '') <> 'takeover'
         AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
         AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
         AND (
@@ -1639,6 +1640,7 @@ WITH alert_card AS MATERIALIZED (
   JOIN question prev ON prev.id = c.question_id
   WHERE prev.data ? 'problemId'
     AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
+    AND coalesce(prev.data #>> '{withdrawal,kind}', '') <> 'takeover'
     AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
 )
 SELECT q.id, q.kind::text AS kind, q.text, q.options, w.session_id::text AS session_id, w.id AS work_id, r.chat_id, r.thread_id
@@ -1985,6 +1987,7 @@ SELECT coalesce((
   JOIN question prev ON prev.id <> q.id
     AND prev.data->>'problemId' = q.data->>'problemId'
     AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
+    AND coalesce(prev.data #>> '{withdrawal,kind}', '') <> 'takeover'
     AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
     AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
     AND (
@@ -2007,7 +2010,8 @@ SELECT coalesce((
 `
 
 // Reports whether a same-cycle sibling Problem question already settled as sent/unknown ('settled')
-// or is currently fenced send-in-flight ('in_flight'), else ”. An expired coverage offer is distinct.
+// or is currently fenced send-in-flight ('in_flight'), else ”. An expired coverage offer and a card
+// that an external takeover withdrew are distinct.
 func (q *Queries) TelegramSiblingAlertState(ctx context.Context, questionID string) (string, error) {
 	row := q.db.QueryRow(ctx, telegramSiblingAlertState, questionID)
 	var column_1 string

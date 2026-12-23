@@ -1057,7 +1057,6 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		_, err := settleIdleTask(q, t.ID)
 		return deliveredResult, time.Time{}, err
 	}
-	const idlePR = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
 	const pendingReply = "A retained answer still needs reconciliation."
 	const reviewEvidence = "Review the retained work and delivery evidence."
 	unfinishedDraft := false
@@ -1164,7 +1163,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 					return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
 				}
 				if stage == contract.DeliveryStagePrOpen {
-					return settleExpiredRecovery(q, now, lease, t, latest, idlePR)
+					return settleExpiredRecovery(q, now, lease, t, latest, idlePullRequestReason)
 				}
 				return settleExpiredRecovery(q, now, lease, t, latest, reviewEvidence)
 			}
@@ -1238,7 +1237,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
 			return "technical recovery blocked", time.Time{}, err
 		}
-		return "idle pull request", time.Time{}, taskRecoveryProblem(q, t, latest.ID, deref(latest.SessionID), idlePR, "delivery")
+		return "idle pull request", time.Time{}, taskRecoveryProblem(q, t, latest.ID, deref(latest.SessionID), idlePullRequestReason, "delivery")
 	case deliveryInFlight(stage) || (lease.IsZero() && taskDeliveryPending(stage)):
 		return "delivery in progress", now.Add(time.Minute), nil
 	case !lease.IsZero():
@@ -1246,7 +1245,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if reply {
 			reason = pendingReply
 		} else if stage == contract.DeliveryStagePrOpen {
-			reason = idlePR
+			reason = idlePullRequestReason
 		} else if stage == "" {
 			awaitsDelivery, err := taskAwaitsDelivery(q, t)
 			if err != nil {
@@ -1263,7 +1262,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if woke, disposition, due, err := autoWakeFailedDelivery(q, now, t, e, recovery); err != nil || woke {
 			return disposition, due, err
 		}
-		return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e, "Delivery checks failed. Inspect the existing pull request before authorizing corrective work.")
+		return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e, failedDeliveryChecksReason)
 	case stage != "":
 		offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
 		if err != nil || len(offers) > 0 {
@@ -2406,6 +2405,13 @@ func taskRecoveryReplayBlocked(q *Request, id string, sessionID *string) (bool, 
 	}
 	return false, nil
 }
+
+// Reasons that Fleet states itself. takeoverProblemWork recognizes them.
+const (
+	idlePullRequestReason      = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
+	failedDeliveryChecksReason = "Delivery checks failed. Inspect the existing pull request before authorizing corrective work."
+	abandonedRunReason         = "The last run was abandoned. Its outcome is unknown"
+)
 
 func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) error {
 	cause := taskRecoveryCause(firstString(t.ID, sid, eid), kind)

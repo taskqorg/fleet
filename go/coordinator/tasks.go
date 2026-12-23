@@ -1408,7 +1408,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
 		}
-		reason, cause = "The last run was abandoned. Its outcome is unknown", "abandoned"
+		reason, cause = abandonedRunReason, "abandoned"
 	case latest.AutomaticStop == "deadline":
 		reason, cause = "Fleet stopped the automatic turn after its recovery deadline", "missing_result"
 	case latest.Outcome == "failed":

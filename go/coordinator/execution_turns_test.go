@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -178,7 +179,7 @@ func TestSQLRules(t *testing.T) {
 				jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'sourceExecutionId',$5::text))`, repo, project, branch, head, w.run)
 			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,$3,$4,'Invented',$5,'new',now()-interval '40 minutes')`,
 				w.problem, firstString(kind, taskRecoveryCause(w.task, code)), source, project,
-				jsonBytes(doc{"taskId": w.task, "executionId": w.run, "code": deliveryRoute}))
+				jsonBytes(doc{"taskId": w.task, "executionId": w.run, "code": deliveryDecision}))
 			return w
 		}
 		takeOver := func(w work) {
@@ -222,6 +223,47 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		pass()
+		// The owner reads the card in Telegram: a takeover ends that message, and only then a later card is announced again.
+		card := func(name string, announced bool) string {
+			t.Helper()
+			var id string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT question_id FROM problem WHERE id=$1", late.problem).Scan(&id); err != nil {
+				t.Fatal(name, err)
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				rows, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{})
+				if err != nil {
+					return err
+				}
+				sends := slices.ContainsFunc(rows, func(row db.TelegramPrivateDecisionsRow) bool {
+					var data telegramDecisionData
+					return row.ID == id && row.Pushed == "" && lenientDecode(row.Data, &data) == nil && !data.SuppressTelegram
+				})
+				gate, err := telegramProblemAlertGate(q, id)
+				if err == nil && (sends != announced || (gate == "allow") != announced) {
+					t.Errorf("%s: Telegram candidate %v, send gate %q, want announced %v", name, sends, gate, announced)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(name, err)
+			}
+			lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,text,state,telegram_message_id,sent_at)
+				VALUES ('qp:' || $1::text,77,'text','Invented','sent',(SELECT 900+count(*) FROM telegram_outbox),now())`, id)
+			return id
+		}
+		ended := func(name, id string) {
+			t.Helper()
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				rows, err := q.db().TelegramQuestionsEnded(q.ctx())
+				if err == nil && !slices.ContainsFunc(rows, func(row db.TelegramQuestionsEndedRow) bool { return row.ID == id && row.State == "withdrawn" }) {
+					t.Errorf("%s: the sent message is not closed", name)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(name, err)
+			}
+		}
+		first := card("first card", true)
 		expect("taken over", taken, 0, "new", "takeover")
 		expect("before the takeover", late, 1, "escalated", "owner")
 		for name, w := range others {
@@ -234,7 +276,7 @@ func TestSQLRules(t *testing.T) {
 				return err
 			}
 			return refreshTaskRecoveryProblem(q, p, Problem{Cause: p.Cause, ProjectID: project, Text: "Another reason",
-				Data: doc{"taskId": taken.task, "executionId": taken.run, "code": deliveryRoute}})
+				Data: doc{"taskId": taken.task, "executionId": taken.run, "code": deliveryDecision}})
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -250,6 +292,7 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		expect("card open at the takeover", late, 0, "working", "takeover")
+		ended("card open at the takeover", first)
 		var state string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", product).Scan(&state); err != nil || state != "open" {
 			t.Errorf("product question %q, %v, want open", state, err)
@@ -263,10 +306,74 @@ func TestSQLRules(t *testing.T) {
 		limitPassed(taken)
 		pass()
 		expect("takeover ended", late, 1, "escalated", "owner")
+		second := card("takeover ended", true)
+		// Another takeover ends the second card, and its return is one more message. A card withdrawn for any other
+		// reason still counts as announced.
+		for _, again := range []struct {
+			name, kind string
+			announced  bool
+		}{{"second takeover ended", takeoverWithdrawal, true}, {"another withdrawal", "", false}} {
+			if again.kind != "" {
+				lifecycleSQL(t, e, "UPDATE external_handoff SET active=true,generation=1,observed_at=now() WHERE task_id=$1", late.task)
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if again.kind == "" {
+					return withdrawLifecycleDecision(q, second, ptr(project), "Invented")
+				}
+				return withdrawTakenOverDeadlineCards(q, late.task)
+			}); err != nil {
+				t.Fatal(again.name, err)
+			}
+			ended(again.name, second)
+			pass()
+			if again.kind != "" {
+				expect(again.name+", before the limit", late, 0, "working", "takeover")
+			}
+			lifecycleSQL(t, e, "UPDATE external_handoff SET active=false,generation=2 WHERE task_id=$1", late.task)
+			lifecycleSQL(t, e, "UPDATE problem SET phase='working',question_id=NULL WHERE id=$1", late.problem)
+			limitPassed(late)
+			pass()
+			expect(again.name, late, 1, "escalated", "owner")
+			second = card(again.name, again.announced)
+		}
 		expect("a newer run", taken, 1, "escalated", "owner")
 
+		// Only a cause that Fleet states itself is covered. A refusal that can need the owner keeps the card.
+		for _, c := range []struct {
+			kind, reason string
+			code         deliveryRecoveryCode
+			covered      bool
+		}{
+			{"run_failed", "The last run of Invented failed", "", true},
+			{"abandoned", abandonedRunReason, "", true},
+			{"abandoned", "Host loss: run budget reached (15 runs)", "", false},
+			{"problem_unblocked", "P-1 cleared, but the task cannot safely continue automatically.", "", false},
+			{"delivery", idlePullRequestReason, "", true},
+			{"delivery", failedDeliveryChecksReason, "", true},
+			{"delivery", "The current task director lacks authority for delivery verification", "", false},
+			{deliveryRecoveryCause, "", deliveryDecision, true},
+			{deliveryRecoveryCause, "", deliveryExhausted, true},
+			{deliveryRecoveryCause, "", deliveryCheckCancelled, true},
+			{deliveryRecoveryCause, "delivery_required_checks: provider-timeout", deliveryUnread, true},
+			{deliveryRecoveryCause, "delivery_required_checks: http-403", deliveryUnread, false},
+			{deliveryRecoveryCause, "delivery_required_checks: provider-timeout\nnot granted: connection github lacks it (connections_set_tools)", deliveryUnread, false},
+			{deliveryRecoveryCause, "Fleet could not establish the current published head", deliveryUnread, false},
+			{deliveryRecoveryCause, "", deliveryRoute, false},
+			{deliveryRecoveryCause, "", deliveryCustody, false},
+			{deliveryRecoveryCause, "", deliveryAuthority, false},
+			{deliveryRecoveryCause, "", deliveryClosed, false},
+			{deliveryRecoveryCause, "", deliveryVeto, false},
+			{deliveryRecoveryCause, "", deliveryReplyPending, false},
+		} {
+			id, _ := takeoverProblemWork(db.Problem{Source: "task-recovery", Cause: taskRecoveryCause("t", c.kind),
+				Data: jsonBytes(doc{"taskId": "t", "executionId": "e", "code": c.code, "reason": c.reason})})
+			if (id != "") != c.covered {
+				t.Errorf("%s %s %q: covered %v, want %v", c.kind, c.code, c.reason, id != "", c.covered)
+			}
+		}
+
 		// An old observation that GitHub no longer confirms does not cover.
-		expired := add("task-recovery", "", "delivery")
+		expired := add("task-recovery", "", "missing_result")
 		takeOver(expired)
 		lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now()-interval '10 minutes' WHERE task_id=$1", expired.task)
 		pass()

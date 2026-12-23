@@ -127,23 +127,36 @@ func (e *ageingTakeover) Error() string {
 	return "the takeover of task " + e.taskID + " needs a fresh observation"
 }
 
+// takeoverWithdrawal marks an owner card that an external takeover made false. The withdrawal takes the notification
+// back, so the queries that announce a Problem once per cycle do not count this card (as with "coverage-reset").
+const takeoverWithdrawal = "takeover"
+
 // takeoverProblemWork: the task and run of a task recovery Problem that the person who took the pull request over can
-// solve; empty for every other Problem. A kind that may wait for the owner is left out: a blocked or refused
-// continuation (run budget, access), a result under the acceptance policy, an undelivered answer, lost publishing
-// authority and a closed change.
+// solve; empty for every other Problem. Only a cause that Fleet states itself counts. A Problem that repeats or hides a
+// refusal is left out, because that refusal can need the owner (access, run budget, a revoked director).
 func takeoverProblemWork(p db.Problem) (taskID, executionID string) {
 	taskID = jsonPathString(p.Data, "taskId")
 	if p.Source != "task-recovery" || taskID == "" || p.StallStage != nil || jsonPathString(p.Data, "ownerOnlyReason") != "" {
 		return "", ""
 	}
+	reason, covered := jsonPathString(p.Data, "reason"), false
 	switch strings.TrimPrefix(p.Cause, taskRecoveryCause(taskID, "")) {
-	case "missing_result", "run_failed", "abandoned", "problem_unblocked", "delivery":
+	case "missing_result", "run_failed":
+		covered = true
+	case "abandoned":
+		covered = reason == abandonedRunReason // a host loss carries the refusal of its continuation
+	case "delivery":
+		covered = reason == idlePullRequestReason || reason == failedDeliveryChecksReason
 	case deliveryRecoveryCause:
 		switch deliveryRecoveryCode(jsonPathString(p.Data, "code")) {
-		case "", deliveryAuthority, deliveryClosed:
-			return "", ""
+		case deliveryDecision, // the question, dependency or Problem it waits for is open on its own
+			deliveryExhausted, deliveryCheckCancelled: // the recovery turns ran, or the check was cancelled
+			covered = true
+		case deliveryUnread:
+			covered = isTransientDeliveryObservationReason(reason) // never a missing grant or HTTP 401, 403, 404
 		}
-	default:
+	}
+	if !covered {
 		return "", ""
 	}
 	return taskID, jsonPathString(p.Data, "executionId")
@@ -178,7 +191,8 @@ func takeoverCoversProblem(q *Request, p db.Problem, refreshed map[string]bool) 
 }
 
 // withdrawTakenOverDeadlineCards ends the open owner cards of this rule that a takeover, just recorded or refreshed in
-// this transaction, makes false. The Problem stays open in phase working and its clock starts again.
+// this transaction, makes false. The Problem stays open in phase working and its clock starts again,
+// so the owner hears about it at most once per limit, and only after another takeover ended a card.
 func withdrawTakenOverDeadlineCards(q *Request, taskID string) error {
 	rows, err := q.db().TaskRecoveryProblems(q.ctx(), taskID)
 	if err != nil {
@@ -206,7 +220,7 @@ func withdrawTakenOverDeadlineCards(q *Request, taskID string) error {
 		if !covered {
 			continue
 		}
-		if err := withdrawLifecycleDecision(q, card.ID, p.ProjectID, "The task was taken over outside Fleet"); err != nil {
+		if err := withdrawLifecycleDecisionWithKind(q, card.ID, p.ProjectID, "The task was taken over outside Fleet", takeoverWithdrawal); err != nil {
 			return err
 		}
 		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true}); err != nil {
