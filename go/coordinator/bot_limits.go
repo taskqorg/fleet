@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +19,7 @@ const (
 	botNoDefinitions  = "A bot's run cannot publish a profile, a skill or another shared definition. Propose the change as a pull request in the repository"
 	botNoClose        = "A bot's run cannot close a pull request. Hand it up to the coordinator with the reason"
 	botNoDelete       = "A bot's run cannot delete. Hand it up to the coordinator with what should be deleted and why"
+	botNoAccess       = "A bot's run cannot change access or the tools of a connection. Hand it up to the coordinator with the reason"
 	botNoProjectGrant = "A bot's run cannot change the project settings for merge, acceptance, approvals, access or routing. Hand it up to the coordinator with the reason: "
 )
 
@@ -29,6 +31,8 @@ var botRefusedOps = map[string]string{
 	"lab_promote": botNoDefinitions, "lab_personal_promote": botNoDefinitions,
 
 	"publishing_close_pr": botNoClose,
+
+	"connections_set_tools": botNoAccess, "connections_set_access": botNoAccess, "access_grant_revoke": botNoAccess,
 
 	"object_delete": botNoDelete, "system_purge": botNoDelete, "artifact_purge": botNoDelete, "project_archive": botNoDelete,
 	"definition_delete": botNoDelete, "account_delete": botNoDelete, "connections_delete": botNoDelete, "hosts_remove": botNoDelete,
@@ -118,12 +122,38 @@ func botMaySaveProject(q *Request, before, after json.RawMessage) error {
 	return nil
 }
 
+// botProjectStart: a project that a bot's run creates starts with auto-merge off, written into its settings, since the
+// default is on. A person turns it on: botMaySaveProject refuses that to a bot.
+func botProjectStart(q *Request, bundle rawObject) error {
+	caller, err := callingBot(q)
+	if err != nil || !caller.own() {
+		return err
+	}
+	settings := recOf(bundle["settings"])
+	integration := recOf(settings["integration"])
+	integration["autoMerge"] = jsonBytes(false)
+	settings["integration"] = jsonBytes(integration)
+	bundle["settings"] = jsonBytes(settings)
+	return nil
+}
+
 // botRunOwnOnly: a bot's run starts and stops only its own bot, and saves only that bot's memory.
 func botRunOwnOnly(q *Request, botID string) error {
 	if caller, err := callingBot(q); err != nil || caller.Bot == "" || caller.Bot == botID {
 		return err
 	}
 	return fail(403, "A bot's run cannot start or stop another bot or save its memory. Hand it up to the coordinator with the reason")
+}
+
+// botRunMayStart: botRunOwnOnly for a start, and a paused bot does not start itself.
+func botRunMayStart(q *Request, bot contract.BotRecord) error {
+	if err := botRunOwnOnly(q, bot.Id); err != nil || !bot.Paused {
+		return err
+	}
+	if caller, err := callingBot(q); err != nil || caller.Bot == "" {
+		return err
+	}
+	return fail(403, "A bot's run cannot start its bot while the bot is paused. Hand it up to the coordinator with the reason")
 }
 
 // botRunMayStop: botRunOwnOnly for a stop by execution. A conversation decides whose run it is: a task worker carries

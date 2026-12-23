@@ -76,7 +76,8 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, `UPDATE execution SET project_id='specq', bot_id=nullif($2,''), spend_bot_id=nullif($3,'') WHERE id=$1`, run, bot, spendBot)
 			return run
 		}
-		otherRun, card := seed(other, other, "", ""), newID()
+		otherRun, card, trigger := seed(other, other, "", ""), newID(), newID()
+		e.opInto(t, "trigger_save", doc{"id": trigger, "botId": own, "baseRevision": 0, "settings": doc{"name": "Invented", "text": "", "when": "manual", "ifChanged": []string{}, "enabled": true}}, e.ownerHeaders(), &doc{})
 		lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,data) VALUES ($1,'agent_question','Invented','specq','open','{"approval":{"action":"live-deploy"}}')`, card)
 		var stored string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT r.content FROM definition_revision r JOIN definition d ON d.kind=r.kind AND d.id=r.id AND d.head=r.revision WHERE d.kind='project' AND d.id='specq'`).Scan(&stored); err != nil {
@@ -102,7 +103,9 @@ func TestSQLRules(t *testing.T) {
 		}{
 			{"bot_settings_save", doc{"projectId": "specq", "botId": own, "baseRevision": 1, "settings": settings}, nobody},
 			{"bot_settings_save", doc{"projectId": "specq", "botId": other, "baseRevision": 1, "settings": settings}, nobody},
-			{"bot_pause", doc{"botId": own, "paused": false}, nobody},
+			{"bot_run", doc{"botId": own, "requestId": "invented"}, bots},
+			{"bot_pause", doc{"botId": own, "paused": true}, nobody}, // the other two do pause it
+			{"bot_run", doc{"botId": own, "requestId": "invented"}, nobody},
 			{"bot_memory_save", doc{"botId": own, "baseRevision": 0, "memory": ""}, bots},
 			{"bot_memory_save", doc{"botId": other, "baseRevision": 0, "memory": ""}, nobody},
 			{"bot_run", doc{"botId": other, "requestId": "invented"}, nobody},
@@ -110,6 +113,9 @@ func TestSQLRules(t *testing.T) {
 			{"execution_stop", doc{"executionId": otherRun}, nobody},
 			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, workers},
 			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, workers},
+			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, workers},
+			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, workers},
+			{"access_grant_revoke", doc{"grant": "unknown"}, workers},
 			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, workers},
 			{"definition_save", doc{"kind": "agent", "id": "pm", "baseRevision": 99, "content": "{}", "message": "Invented"}, workers},
 			{"project_update", project("description", "Invented"), bots},
@@ -128,7 +134,28 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 		}
-		for _, r := range runs { // the run's gateway token names the merge and deploy tools
+		for _, r := range runs { // a project that a bot creates starts without auto-merge; the run's gateway token names the merge and deploy tools
+			q, id := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), "bot-made-"+newID()
+			if r.run != "" {
+				q.agent = "execution:" + r.run
+			}
+			_, err := e.app.runOp(q, "project_create", jsonBytes(doc{"id": id, "requestId": id, "content": doc{"contextFiles": []doc{},
+				"settings": doc{"id": id, "name": "Invented", "contextFiles": []string{}, "integration": doc{"mode": "pr"}}}}), nil)
+			var integration struct {
+				Mode      string
+				AutoMerge bool
+			}
+			if err == nil {
+				err = e.app.store.Read(e.ctx, nil, func(q *Request) error { return json.Unmarshal(projectSettingsOf(q, id)["integration"], &integration) })
+			}
+			if err != nil || integration.Mode != "pr" || integration.AutoMerge != (r.who != itself) {
+				t.Errorf("project created by %s: %+v, %v", r.name, integration, err)
+			}
+			if r.who == itself {
+				if _, err := e.app.runOp(q, "trigger_run", jsonBytes(doc{"id": trigger}), nil); err == nil || !strings.Contains(err.Error(), "A bot's run cannot") {
+					t.Errorf("trigger of the paused bot run by %s: %v", r.name, err)
+				}
+			}
 			if r.run == "" {
 				continue
 			}

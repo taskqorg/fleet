@@ -1854,7 +1854,7 @@ func problemTalkOp(q *Request, r *contract.ProblemTalkRequest) (contract.Problem
 	if err := botDirects(q, b.BotRecord); err != nil {
 		return out, err
 	}
-	if err := botRunOwnOnly(q, b.Id); err != nil {
+	if err := botRunMayStart(q, b.BotRecord); err != nil {
 		return out, err
 	}
 	dedup := ""

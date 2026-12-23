@@ -119,7 +119,7 @@
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Run a bot now in its conversation without a subject (with automationId: the trigger's conversation), pinning settings, memory and project. A busy conversation queues the message as its next turn: the reply then has no run. A bot's run starts only its own bot."
+      "description": "Run a bot now in its conversation without a subject (with automationId: the trigger's conversation), pinning settings, memory and project. A busy conversation queues the message as its next turn: the reply then has no run. A bot's run starts only its own bot, and not while it is paused."
     },
     "bot_pause": {
       "read": false,

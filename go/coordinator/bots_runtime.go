@@ -868,7 +868,7 @@ func botRunOp(q *Request, r *contract.BotRunRequest) (contract.BotRunReply, erro
 	if err := botDirects(q, b.BotRecord); err != nil {
 		return out, err
 	}
-	if err := botRunOwnOnly(q, b.Id); err != nil {
+	if err := botRunMayStart(q, b.BotRecord); err != nil {
 		return out, err
 	}
 	dedupKey := ""

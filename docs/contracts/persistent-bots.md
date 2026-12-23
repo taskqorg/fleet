@@ -8,14 +8,16 @@ A bot's run controls no bot and needs the owner's grant to merge, deploy or dele
 
 - changing the settings, instructions, SOUL, duty or pause of any bot, its own included, and creating one;
 - starting or stopping another bot, by `bot_run`, `bot_stop`, `problem_talk` or a stop of a run in the other bot's conversation, and saving another bot's memory;
+- starting its own bot while that bot is paused, by `bot_run`, `trigger_run` or `problem_talk`;
 - publishing a profile, a skill or another shared definition: the bot proposes it as a pull request in the repository;
-- changing the project settings for merge, acceptance, approvals, access or routing. With `project_update` it changes only `name`, `description`, `domain`, colours, context, `environments`, `worktree`, `scripts`, `setupStart`, `cleanup` and artifact rules;
+- changing the project settings for merge, acceptance, approvals, access or routing. With `project_update` it changes only `name`, `description`, `domain`, colours, context, `environments`, `worktree`, `scripts`, `setupStart`, `cleanup` and artifact rules. A project it creates with `project_create` starts with `integration.autoMerge` off, until a person turns it on;
+- changing the tools or the access of a connection, and revoking an access grant (`connections_set_tools`, `connections_set_access`, `access_grant_revoke`);
 - answering an approval card, closing a pull request, and deleting a Fleet object, project, definition, account, connection or host;
 - the connection tools that merge, deploy or run a pipeline again (`mr_merge`, `auto_merge_enable`, `pipeline_run`, `pipeline_retry`, `job_retry`). The gateway refuses them on the run's token, on every connection.
 
 The project setting `integration.autoMerge`, set by a person, is the owner's grant for merges in that project: `publishing_request_merge` works under it for a bot's run too. The bot hands a refused act up to the coordinator with the reason.
 
-A bot's run is a run in the bot's conversation or one it started, unless that one works on a task. The worker of a task keeps its rights; only the first two points apply to it, by `bot_id` or `spend_bot_id` of its execution. A bot still saves its own memory and manages its own triggers. A person, the coordinator's login and an agent that works for no bot keep their rights.
+A bot's run is a run in the bot's conversation or one it started, unless that one works on a task. The worker of a task keeps its rights; only the first three points apply to it, by `bot_id` or `spend_bot_id` of its execution. A bot still saves its own memory and manages its own triggers. A person, the coordinator's login and an agent that works for no bot keep their rights.
 
 Queued promotion and direct message admission read the bot's director, project, profile, and current settings and memory revisions together. They use that turn context for the authority and compatibility checks and pin it when they admit a run. The same live automation check applies before an automatic turn is admitted.
 

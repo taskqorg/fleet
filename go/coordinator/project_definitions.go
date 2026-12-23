@@ -84,6 +84,11 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if create {
+		if err := botProjectStart(q, bundle); err != nil {
+			return nil, err
+		}
+	}
 	text, err := canonicalText(bundle)
 	if err != nil {
 		return nil, err
