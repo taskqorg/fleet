@@ -133,7 +133,7 @@ func telemetryProblem(ctx context.Context, a *App, open bool) {
 		if open {
 			return problemRaise(q, "direct", Problem{
 				Cause: "problem:telemetry:clickhouse", Severity: contract.ProblemSeverityCritical,
-				Text: "Telemetry: ClickHouse does not take spans. They are waiting on the coordinator's disk and go in when it answers (telemetry_summary: waiting).",
+				Text: "Telemetry: spans do not reach ClickHouse. They are waiting on the coordinator's disk and go in when ClickHouse and the store work again (telemetry_summary: waiting; the coordinator's log names the error).",
 			})
 		}
 		return problemClose(q, "problem:telemetry:clickhouse")

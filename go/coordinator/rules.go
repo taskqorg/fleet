@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,6 +185,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	rulesMu.Unlock()
 	holdRequest := func(cause string) bool {
 		return !spanEvaluated && strings.HasPrefix(cause, "problem:error-spike:coordinator:") ||
+			spanErr != nil && spanProblemHeld(cause, spanEvaluated, active) ||
 			!latencyEvaluated && strings.HasPrefix(cause, requestLatencyPrefix) ||
 			strings.HasPrefix(cause, inboxReadBudgetPrefix) && !inboxBudgetEvaluated[cause]
 	}
@@ -393,6 +395,16 @@ type ruleProblemData struct {
 func text(f *contract.Finding, s string) { f.Text = &s }
 
 var spanRule = map[string]bool{"absence-host": true, "absence-pass": true, "error-spike": true, hostSaturationRule: true, hostCPUHogRule: true, hostSwapThrashRule: true, "disk-growth": true, "orphan": true}
+
+// spanCause: the causes of the rules in spanRule, with the host and the two rules of cleanupSpanRules apart.
+var spanCause = regexp.MustCompile(`^problem:(?:host:([^:]+):(?:silent|saturated|cpu-hog|swap-thrash|(disk-growth))|execution:[^:]+:(orphans)|absence:.+|error-spike:.+)$`)
+
+// spanProblemHeld: the span rule of an open Problem did not run, so the Problem stays. The findings of the last pass do
+// not say so after a restart. The Problem of a removed or paused host closes as usual.
+func spanProblemHeld(cause string, evaluated bool, active map[string]bool) bool {
+	m := spanCause.FindStringSubmatch(cause)
+	return m != nil && (!evaluated || m[2]+m[3] != "") && (m[1] == "" || active[m[1]])
+}
 
 // spanRules: absence-host, absence-pass, error-spike and host pressure rules over the span table.
 // Silence is measured up to the moment the table is complete to (spanLag).
