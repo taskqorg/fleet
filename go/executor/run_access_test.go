@@ -143,6 +143,17 @@ func acpPermissions(t *testing.T) {
 		return `{"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","name":"` + name +
 			`","kind":"` + kind + `","status":"pending","rawInput":{"Path":` + strconv.Quote(path) + `}},"options":[{"kind":"allow_always","optionId":"all"},{"kind":"allow_once","optionId":"once"}]}}`
 	}
+	// The request of Antigravity 1.6.3 (run 449913fb), with other session, call and option ids.
+	mcpCall := func(title, kind, rawInput string) string {
+		return `{"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"_meta":{"antigravity":{"autoReview":{"mode":"auto","trigger":{"type":"default_fallback"},"decision":"escalated"}}},"sessionId":"s","toolCall":{"args":` + rawInput +
+			`,"kind":"` + kind + `","name":"call_mcp_tool","title":"` + title + `","status":"pending","rawInput":` + rawInput +
+			`,"toolCallId":"c","sessionUpdate":"tool_call"},"options":[{"kind":"allow_once","name":"Allow","optionId":"once"},{"kind":"reject_once","name":"Deny","optionId":"deny"}]}}`
+	}
+	mcpInput := func(server, tool string) string {
+		return `{"ToolName":"` + tool + `","Arguments":{},"ServerName":"` + server + `"}`
+	}
+	const status = "MCP Tool execution_status"
+	statusInput := mcpInput("fleet", "execution_status")
 	settings := func(mode string, sandbox bool) M { return M{"settings": M{"mode": mode, "sandbox": sandbox}} }
 	edits, code := settings("accept-edits", true), M{"codeMode": "only"}
 	command := request("run_command", "execute", "")
@@ -170,11 +181,27 @@ func acpPermissions(t *testing.T) {
 		{"granted server with a hyphen", request("mcp_design_rules_get", "other", ""), M{}, true},
 		{"server not granted", request("mcp_youtrack_issue_get", "other", ""), M{}, false},
 		{"longer server name", request("mcp_tavily2_web_search", "other", ""), M{}, false},
+		{"MCP call", mcpCall(status, "execute", statusInput), M{"agentConfig": edits}, true},
+		{"MCP call to a server with a hyphen", mcpCall("MCP Tool get", "execute", mcpInput("design-rules", "get")), M{}, true},
+		{"MCP call to a server not granted", mcpCall("MCP Tool issue_get", "execute", mcpInput("youtrack", "issue_get")), M{}, false},
+		{"MCP call to a server in other case", mcpCall(status, "execute", mcpInput("Fleet", "execution_status")), M{}, false},
+		{"MCP call without a server", mcpCall(status, "execute", `{"ToolName":"execution_status","Arguments":{}}`), M{}, false},
+		{"MCP call without a tool", mcpCall("MCP Tool ", "execute", mcpInput("fleet", "")), M{}, false},
+		{"MCP call of two names", mcpCall("MCP Tool a b", "execute", mcpInput("fleet", "a b")), M{}, false},
+		{"MCP call with another title", mcpCall("MCP Tool ask", "execute", statusInput), M{}, false},
+		{"MCP call of another kind", mcpCall(status, "other", statusInput), M{}, false},
+		{"MCP call without input", strings.Replace(mcpCall(status, "execute", statusInput), `"rawInput"`, `"input"`, 1), M{}, false},
+		{"MCP call with a list as input", mcpCall(status, "execute", `[`+statusInput+`]`), M{}, false},
+		{"MCP call with text arguments", mcpCall(status, "execute", `{"ToolName":"execution_status","Arguments":"{}","ServerName":"fleet"}`), M{}, false},
+		{"MCP call with an unknown field", mcpCall(status, "execute", `{"ToolName":"execution_status","Arguments":{},"ServerName":"fleet","Server":"x"}`), M{}, false},
+		{"MCP call to code", mcpCall("MCP Tool code", "execute", mcpInput("code", "code")), M{"agentConfig": code}, true},
+		{"MCP call to code when it is off", mcpCall("MCP Tool code", "execute", mcpInput("code", "code")), M{}, false},
+		{"MCP call to an unknown code tool", mcpCall("MCP Tool x", "execute", mcpInput("code", "x")), M{"agentConfig": code}, false},
 	} {
 		if tc.profile["harness"] == nil {
 			tc.profile["harness"] = "antigravity"
 		}
-		s := newACPSession("/work", "", tc.profile, M{"code": M{}, "tavily": M{}, "design-rules": M{}})
+		s := newACPSession("/work", "", tc.profile, M{"code": M{}, "fleet": M{}, "tavily": M{}, "design-rules": M{}})
 		s.session, s.stage, s.readRoots = "s", 5, []string{input}
 		r, ev, _, err := s.Receive(j(tc.request))
 		if err != nil || (jStr(r[0], "result", "outcome", "optionId") == "once") != tc.want || (ev["type"] == "permission.granted") != tc.want {

@@ -210,7 +210,7 @@ func (s *acpSession) selectModel(result acpResult, model string) (M, error) {
 
 // Antigravity requests ACP permission during its active turn. Fleet grants a single
 // allow_once only for explicitly injected Code Mode MCP tools (when codeMode is
-// enabled), other Fleet-injected s.servers MCP tools, or run_command (kind
+// enabled), other Fleet-injected s.servers MCP tools (either request form), or run_command (kind
 // "execute") when a sandboxed accept-edits profile runs in ACP mode auto, or read_file (kind "read") of a file inside one of
 // readRoots, the run's staged inputs and browser captures.
 func (s *acpSession) permission(params acpParams) string {
@@ -224,12 +224,14 @@ func (s *acpSession) permission(params acpParams) string {
 	allowed := false
 	switch {
 	case (call.Name == "mcp_code_code" || call.Name == "mcp_code_poll") && call.Kind == "other":
-		mode := launchOf(s.config()).CodeMode
-		allowed = (mode == "add" || mode == "only") && has(s.servers, "code")
+		allowed = s.codeModeOn()
 	case call.Kind == "other" && s.hasInjectedMCPTool(call.Name):
 		allowed = true
+	case call.Name == "call_mcp_tool" && call.Kind == "execute":
+		allowed = s.mayCallMCPTool(call.Title, call.RawInput.V)
 	case call.Name == "read_file" && call.Kind == "read":
-		allowed = s.mayRead(call.RawInput.Path)
+		path, _ := str(jAt(call.RawInput.V, "Path"))
+		allowed = s.mayRead(path)
 	case call.Name == "run_command" && call.Kind == "execute":
 		allowed = s.sandboxedWrite() && s.mode == antigravitySandboxACPMode
 	}
@@ -242,6 +244,35 @@ func (s *acpSession) permission(params acpParams) string {
 		}
 	}
 	return ""
+}
+
+func (s *acpSession) codeModeOn() bool {
+	mode := launchOf(s.config()).CodeMode
+	return (mode == "add" || mode == "only") && has(s.servers, "code")
+}
+
+var mcpToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// mayCallMCPTool: Antigravity 1.5.30 and later ask for every MCP tool as call_mcp_tool and name the server and the tool
+// in rawInput. The server must be one Fleet injected into this run, spelled exactly, and the title must name the same
+// tool. A key other than the known ones is another shape and is refused.
+func (s *acpSession) mayCallMCPTool(title string, rawInput any) bool {
+	in, _ := rawInput.(M)
+	for k := range in {
+		if !slices.Contains([]string{"ServerName", "ToolName", "Arguments", "toolSummary"}, k) {
+			return false
+		}
+	}
+	server, _ := str(in["ServerName"])
+	tool, _ := str(in["ToolName"])
+	_, arguments := in["Arguments"].(M)
+	if !arguments || !mcpToolName.MatchString(tool) || title != "MCP Tool "+tool {
+		return false
+	}
+	if server == "code" {
+		return (tool == "code" || tool == "poll") && s.codeModeOn()
+	}
+	return server != "" && has(s.servers, server)
 }
 
 // mayRead: path names a file inside one of readRoots, symbolic links resolved on both sides, so neither ".." nor a
