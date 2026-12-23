@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -374,43 +375,138 @@ func TestSQLRules(t *testing.T) {
 		}
 		expect("a newer run", taken, 1, "escalated", "owner")
 
-		// A Problem that closes takes Fleet's own card with it, but not a question that an agent asked about it; the next
-		// occurrence asks and announces again. A card that an older version left behind ends in the regular audit.
-		cause, asked := taskRecoveryCause(late.task, "missing_result"), newID()
-		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,asked_by,state,data) VALUES ($1,'operator_decision',$2,'Which way?','invented','open',
-			jsonb_build_object('problemId',$3::text,'escalation','only-you'))`, asked, project, late.problem)
-		states := func(name, wantCard string) {
+		// A question that an agent asks takes the place of Fleet's card, with or without the owner's actions on it, and stays
+		// the agent's through close, reopening and the hand-off. A card that an older version left behind ends in the audit.
+		cause := taskRecoveryCause(late.task, "missing_result")
+		write := func(name string, change func(q *Request, p db.Problem) error) {
 			t.Helper()
-			var cardState, askedState string
-			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT c.state,a.state FROM question c,question a WHERE c.id=$1 AND a.id=$2", second, asked).
-				Scan(&cardState, &askedState); err != nil || cardState != wantCard || askedState != "open" {
-				t.Errorf("%s: card %s, agent question %s, %v; want %s, open", name, cardState, askedState, err, wantCard)
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				p, err := q.db().ProblemGet(q.ctx(), late.problem)
+				if err != nil {
+					return err
+				}
+				return change(q, p)
+			}); err != nil {
+				t.Fatal(name, err)
 			}
 		}
-		for _, left := range []bool{false, true} {
-			if left { // closed by a version that kept the card
-				lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='cleared' WHERE id=$1", late.problem)
-				states("left behind", "open")
-				if err := auditStaleLifecycleDecisions(e.ctx, e.app); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return problemClose(q, cause) }); err != nil {
-				t.Fatal(err)
+		closeAndAudit := func(name string) {
+			t.Helper()
+			write(name, func(q *Request, _ db.Problem) error { return problemClose(q, cause) })
+			if err := auditStaleLifecycleDecisions(e.ctx, e.app); err != nil {
+				t.Fatal(name, err)
 			}
-			states("closed Problem", "withdrawn")
-			ended("closed Problem", second)
-			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		}
+		reopen := func(name string) {
+			t.Helper()
+			write(name, func(q *Request, _ db.Problem) error {
 				return problemRaise(q, "task-recovery", Problem{Cause: cause, ProjectID: project, Text: "Again", Data: doc{"taskId": late.task, "executionId": late.run}})
-			}); err != nil {
-				t.Fatal(err)
-			}
-			lifecycleSQL(t, e, "DELETE FROM question WHERE id=$1", asked) // it would be the open question of the new occurrence
+			})
 			limitPassed(late)
 			pass()
-			expect("reopened", late, 1, "escalated", "owner")
-			second = card("reopened", true)
-			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,asked_by,state,data) VALUES ($1,'operator_decision',$2,'Which way?','invented','open',
-				jsonb_build_object('problemId',$3::text,'escalation','only-you'))`, asked, project, late.problem)
+		}
+		cardState := func(name, id, want string) {
+			t.Helper()
+			var got string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", id).Scan(&got); err != nil || got != want {
+				t.Errorf("%s: card %s, %v, want %s", name, got, err, want)
+			}
+		}
+		for _, c := range []struct {
+			name    string
+			actions bool   // the owner can act: the card has options
+			end     string // how the agent's question ends
+		}{{"without an owner action", false, "withdrawn"}, {"with an owner action", true, "answered"}} {
+			if c.actions { // the open product question of the task is what kept the owner from acting
+				lifecycleSQL(t, e, "UPDATE question SET state='withdrawn' WHERE id=$1", product)
+			}
+			reopenedCard := func(name string) {
+				t.Helper()
+				expect(name, late, 1, "escalated", "owner")
+				second = card(name, true)
+				var raw []byte
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT options FROM question WHERE id=$1", second).Scan(&raw); err != nil || (len(tgChoices(raw)) > 0) != c.actions {
+					t.Errorf("%s: options %s, %v, want some %v", name, raw, err, c.actions)
+				}
+			}
+			closeAndAudit(c.name)
+			cardState(c.name, second, "withdrawn")
+			ended(c.name, second)
+			reopen(c.name)
+			reopenedCard(c.name + ", reopened")
+			// Closed by a version that kept the card.
+			lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='cleared' WHERE id=$1", late.problem)
+			if err := auditStaleLifecycleDecisions(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+			cardState(c.name+", left behind", second, "withdrawn")
+			reopen(c.name)
+			reopenedCard(c.name + ", reopened again")
+
+			var asked string
+			write(c.name, func(q *Request, p db.Problem) error {
+				reply, err := createProblemDecision(q, p, questionAsk{Kind: "operator_decision", Text: "Which way?", AskedBy: ptr("invented"), ProjectID: project,
+					Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you"}), DirectToOwner: true}, testOwnerEmail)
+				asked = reply.QuestionId
+				return err
+			})
+			cardState(c.name+", agent question", second, "withdrawn")
+			var asker string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT asked_by FROM question WHERE id=$1", asked).Scan(&asker); err != nil || asker != "invented" {
+				t.Errorf("%s: asker %q, %v, want the agent", c.name, asker, err)
+			}
+			if got := card(c.name+", agent question", true); got != asked || asked == second {
+				t.Errorf("%s: the Problem links %s, want the agent's own question %s", c.name, got, asked)
+			}
+			kept := func(name string) {
+				t.Helper()
+				var ok bool
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state='open' AND text='Which way?' AND holds_work AND options IS NULL FROM question WHERE id=$1", asked).Scan(&ok); err != nil || !ok {
+					t.Errorf("%s: the agent's question changed, %v", name, err)
+				}
+			}
+			for _, asker := range []string{"invented", "fleet"} { // Fleet: an agent's question that an older version took over in place
+				lifecycleSQL(t, e, "UPDATE question SET asked_by=$2 WHERE id=$1", asked, asker)
+				closeAndAudit(c.name)
+				kept(c.name + ", closed")
+				reopen(c.name)
+				kept(c.name + ", reopened")
+				expect(c.name+", reopened beside the question", late, 0, "escalated", "question")
+				var linked string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(question_id,'') FROM problem WHERE id=$1", late.problem).Scan(&linked); err != nil || linked != asked {
+					t.Errorf("%s: linked %q, %v, want %q", c.name, linked, err, asked)
+				}
+			}
+			lifecycleSQL(t, e, "UPDATE question SET asked_by='invented' WHERE id=$1", asked)
+			limitPassed(late)
+			pass()
+			expect(c.name+", still open", late, 0, "escalated", "question")
+			// The question ends while the Problem stays open: the rule asks again, one limit later.
+			write(c.name, func(q *Request, p db.Problem) error {
+				if c.end == "withdrawn" {
+					return questionsWithdrawReason(q, []string{asked}, "Invented")
+				}
+				row, err := q.db().TaskQuestionForAnswer(q.ctx(), asked)
+				if err != nil {
+					return err
+				}
+				if _, err := recordQuestionAnswer(q, row, "This way", testOwnerEmail); err != nil {
+					return err
+				}
+				return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working")})
+			})
+			pass()
+			var links int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM question WHERE state='open' AND data->>'problemId'=$1", late.problem).Scan(&links); err != nil || links != 0 {
+				t.Errorf("%s: %d questions before the limit, %v", c.name, links, err)
+			}
+			limitPassed(late)
+			lifecycleSQL(t, e, "ALTER TABLE question DISABLE TRIGGER USER")
+			lifecycleSQL(t, e, "UPDATE question SET updated_at=now()-interval '40 minutes',answered_at=answered_at-interval '40 minutes' WHERE id=$1", asked)
+			lifecycleSQL(t, e, "ALTER TABLE question ENABLE TRIGGER USER")
+			pass()
+			expect(c.name+", after the question ended", late, 1, "escalated", "owner")
+			second = card(c.name+", after the question ended", true)
 		}
 
 		// What the person who took the pull request over solves gives no card; a refusal, an unknown cause and another
@@ -547,6 +643,11 @@ func TestSQLRules(t *testing.T) {
 			t.Fatal(code, reply)
 		}
 		refused, head, merge := strings.Repeat("d", 40), strings.Repeat("e", 40), strings.Repeat("f", 40)
+		migration, err := os.ReadFile("migrations/20261223T0547Z_owner_deadline_card.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, markCards, _ := strings.Cut(string(migration), "SELECT migration_save_changes('question');")
 		retry, complete := say("en", "owner_card_retry", ""), say("en", "owner_card_complete_with_gap", "")
 		at := func(minutes int) time.Time {
 			return now.Add(time.Duration(minutes-180) * time.Minute).Truncate(time.Second)
@@ -564,7 +665,7 @@ func TestSQLRules(t *testing.T) {
 			{name: "not merged", options: nil, change: `UPDATE task_delivery_result SET proof=proof || '{"stage":"pr_ci","mergedAt":"","deliveredAt":"","delivered":false}' WHERE task_id=$1`},
 			{name: "another change is the result", options: []string{retry}, change: `UPDATE task SET result_destination='https://gitlab.ufobe.com/gradus/cyprusbz/-/merge_requests/8' WHERE id=$1`,
 				later: `UPDATE task SET result_destination='` + url + `' WHERE id=$1`, answer: complete, state: "completed"},
-			{name: "not taken outside Fleet", options: []string{retry}, change: `DELETE FROM audit_log WHERE target='task:' || $1::text AND field='review-replan-finish-outside'`},
+			{name: "replan question withdrawn, not answered", options: []string{retry}, change: `UPDATE question SET state='withdrawn',answer=NULL,answered_by=NULL,answered_at=NULL WHERE task_id=$1`},
 		} {
 			task, sid, writer, verifier, problem := newID(), newID(), newID(), newID(), newID()
 			pr := deliveryMergedPR{Number: 7, Repo: repo, URL: url, Branch: branch, HeadSHA: head, MergeSHA: merge, Stage: "installed", Delivered: true,
@@ -600,16 +701,19 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
 				string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true})), key)
 			lifecycleSQL(t, e, "INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline) VALUES($1,$2,$3,$4,$5)", key, task, project, verifier, at(95))
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,asked_at,state,answer,answered_by,answered_at,data)
+				VALUES($1,'operator_decision',$2,$3,'Invented','fleet',$5,'answered',$6,$4,$5,'{"reviewConvergence":{}}')`, newID(), project, task, testOwnerEmail, at(40), reviewReplanFinishOutside)
 			if c.change != "" {
 				lifecycleSQL(t, e, c.change, task)
 			}
-			// The card as the previous version asked it: the duty's controls in its text and no options.
+			// The card as the previous version asked it: the duty's controls in its text, no options, and marked by the migration.
 			card := newID()
 			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,'task-recovery',$3,'Invented. Eligible controls: none (Problems duty). Next.',$4,'escalated',now())`,
 				problem, taskRecoveryCause(task, "delivery"), project, jsonBytes(doc{"taskId": task, "executionId": verifier}))
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,cause,text,asked_by,state,data) SELECT $1,'operator_decision',$2,cause,
 				'P-' || seq || ' had nobody able to act for 30m0s. Eligible controls: none (Problems duty).','fleet','open',jsonb_build_object('problemId',id,'escalation','only-you') FROM problem WHERE id=$3`, card, project, problem)
 			lifecycleSQL(t, e, "UPDATE problem SET question_id=$2 WHERE id=$1", problem, card)
+			lifecycleSQL(t, e, markCards)
 			if err := refreshOwnerCards(e.ctx, e.app, time.Now()); err != nil {
 				t.Fatal(err)
 			}

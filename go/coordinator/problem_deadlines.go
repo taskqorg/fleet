@@ -99,10 +99,12 @@ func refreshOwnerCards(ctx context.Context, a *App, now time.Time) error {
 			if err != nil {
 				return err
 			}
+			rung := "owner"
 			if err := withSavepoint(q, func(q *Request) error { return refreshOwnerCard(q, p) }); err != nil {
 				log.Printf("problem owner card %s: %v", problemCode(p.Seq), err)
+				rung = "failed"
 			}
-			return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "owner"})
+			return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: rung})
 		})
 		if err != nil || !handled {
 			return err
@@ -115,6 +117,20 @@ func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) erro
 	if closed, err := reconcileAcceptedReviewEscalation(q, p); err != nil || closed {
 		return err
 	}
+	if linked, err := linkOpenProblemQuestion(q, p, true); err != nil {
+		return err
+	} else if linked {
+		return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "question"})
+	}
+	if p.Phase == "escalated" { // the question it waited for ended
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true}); err != nil {
+			return err
+		}
+		var err error
+		if p, err = q.db().ProblemGet(q.ctx(), p.ID); err != nil {
+			return err
+		}
+	}
 	bot, rung, err := nextProblemActor(q, p)
 	if err != nil {
 		return err
@@ -126,7 +142,11 @@ func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) erro
 		}
 		if rung = "takeover"; !covered {
 			rung = "owner"
-			if err := askProblemOwnerDeadline(q, p); err != nil {
+			if linked, err := linkOpenProblemQuestion(q, p, false); err != nil {
+				return err
+			} else if linked {
+				rung = "question"
+			} else if err := askProblemOwnerDeadline(q, p); err != nil {
 				return err
 			}
 		}
@@ -158,6 +178,10 @@ func (e *ageingTakeover) Error() string {
 // takeoverWithdrawal marks an owner card that an external takeover made false. The withdrawal takes the notification
 // back, so the queries that announce a Problem once per cycle do not count this card (as with "coverage-reset").
 const takeoverWithdrawal = "takeover"
+
+// replacedWithdrawal marks an owner card whose place a question of an agent or a person took. That question is new to the
+// owner, so it is announced although the card was.
+const replacedWithdrawal = "replaced"
 
 // takenOverWork is what the writer of a task recovery Problem records for an external takeover: the state of the pull
 // request or of the run that the person who took it over solves, and the change it belongs to when the writer knows it.
@@ -320,7 +344,7 @@ func withdrawTakenOverDeadlineCards(q *Request, taskID string) error {
 		if err != nil {
 			return err
 		}
-		if card.ID == "" || !ownerDeadlineCard(card, p) {
+		if card.ID == "" || !ownerDeadlineCard(card) {
 			continue
 		}
 		covered, err := takeoverCoversProblem(q, p, map[string]bool{taskID: true})
@@ -414,7 +438,7 @@ func problemOwnerDeadlineReason(p db.Problem) string {
 }
 
 // askProblemOwnerDeadline: the last rung, one owner card linked to the Problem
-// by its cause. It never reuses another open question of the task.
+// by its cause. The caller has linked any other open question about the Problem instead (linkOpenProblemQuestion).
 func askProblemOwnerDeadline(q *Request, p db.Problem) error {
 	owner := ownerEmail(q)
 	if owner == "" {
@@ -427,7 +451,7 @@ func askProblemOwnerDeadline(q *Request, p db.Problem) error {
 	// A card of this rule that is still open keeps its options here; refreshOwnerCard is what changes them.
 	if card, err := linkedRecoveryQuestion(q, p); err != nil {
 		return err
-	} else if card.ID != "" && ownerDeadlineCard(card, p) {
+	} else if card.ID != "" && ownerDeadlineCard(card) {
 		var old workStallDecision
 		if err := lenientDecode(card.Data, &old); err != nil {
 			return err
@@ -436,7 +460,7 @@ func askProblemOwnerDeadline(q *Request, p db.Problem) error {
 	}
 	ask := questionAsk{
 		Kind: "operator_decision", Text: ownerCardText(p), AskedBy: ptr("fleet"), ProjectID: deref(p.ProjectID), DirectToOwner: true,
-		Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you", RecoveryActions: actions}),
+		Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you", OwnerDeadline: true, RecoveryActions: actions}),
 	}
 	if len(options) > 0 {
 		ask.Options = jsonBytes(options)
@@ -449,9 +473,74 @@ func askProblemOwnerDeadline(q *Request, p db.Problem) error {
 // the time the Problem was written, so an owner card leaves it out: its options are the owner's controls.
 var recoveryControlsText = regexp.MustCompile(` Eligible controls: [^.]*\.`)
 
-// ownerDeadlineCard: the question is the 30-minute owner card of this Problem, not another "only you" decision about it.
-func ownerDeadlineCard(card db.Question, p db.Problem) bool {
-	return deref(card.AskedBy) == "fleet" && strings.HasPrefix(card.Text, problemOwnerDeadlineReason(p))
+// ownerDeadlineCard: the question is Fleet's own 30-minute owner card. Its data says so from the start (migration
+// 20261223T0547Z_owner_deadline_card marked the cards asked before). A question that an agent or a person asked has no
+// mark, nor has one that took such a card over in place in an older version (asked_by fleet, holds_work true).
+func ownerDeadlineCard(card db.Question) bool {
+	var d workStallDecision
+	return lenientDecode(card.Data, &d) == nil && d.OwnerDeadline
+}
+
+// askedByOthers: an agent or a person asked the question. Older versions kept Fleet as the asker of one that took Fleet's
+// informational card over in place; holding work under "only you" tells it apart.
+func askedByOthers(row db.Question) bool {
+	return deref(row.AskedBy) != "fleet" || row.HoldsWork && jsonPathString(row.Data, "escalation") == "only-you"
+}
+
+// openProblemQuestions: every open question about the Problem, by its cause, its link or its recorded Problem.
+func openProblemQuestions(q *Request, p db.Problem) ([]db.Question, error) {
+	rows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{ProblemID: p.ID, QuestionID: p.QuestionID})
+	if err != nil || p.Cause == "" {
+		return rows, err
+	}
+	row, err := q.db().QuestionOpenByCause(q.ctx(), p.Cause)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return rows, nil
+	}
+	if err == nil && !slices.ContainsFunc(rows, func(r db.Question) bool { return r.ID == row.ID }) {
+		rows = append(rows, row)
+	}
+	return rows, err
+}
+
+// linkOpenProblemQuestion makes an open question other than Fleet's own card the open decision of the Problem and leaves
+// it unchanged; a card beside it ends. With holding, only a question that holds work counts: it stops the ladder, while
+// an informational one only takes the place of the owner card.
+func linkOpenProblemQuestion(q *Request, p db.Problem, holding bool) (bool, error) {
+	rows, err := openProblemQuestions(q, p)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range rows {
+		if ownerDeadlineCard(row) {
+			continue
+		}
+		if holding {
+			if holds, err := q.db().ProblemQuestionBlocksRecovery(q.ctx(), row.ID); err != nil {
+				return false, err
+			} else if !holds {
+				continue
+			}
+		}
+		if err := withdrawReplacedCards(q, p, rows); err != nil {
+			return false, err
+		}
+		_, err := ensureProblemEscalationLink(q, p, row.ID)
+		return err == nil, err
+	}
+	return false, nil
+}
+
+// withdrawReplacedCards ends Fleet's own 30-minute cards among rows: another question takes their place.
+func withdrawReplacedCards(q *Request, p db.Problem, rows []db.Question) error {
+	for _, row := range rows {
+		if ownerDeadlineCard(row) {
+			if err := withdrawLifecycleDecisionWithKind(q, row.ID, p.ProjectID, supersededSameCauseReason, replacedWithdrawal); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func ownerCardText(p db.Problem) string {
@@ -506,11 +595,11 @@ func ownerCardRecovery(q *Request, p db.Problem, owner string) (actions, options
 }
 
 // refreshOwnerCard compares an open owner card with the Problem's text and the actions the owner may apply now. An action
-// that the card does not offer replaces it; one that is no longer possible stays listed and blocked (questionEligibility).
+// that the card does not offer replaces it; one that is no longer possible stays on it, and questionEligibility refuses it.
 // A card without options gets them in place.
 func refreshOwnerCard(q *Request, p db.Problem) error {
 	card, err := linkedRecoveryQuestion(q, p)
-	if err != nil || card.ID == "" || !ownerDeadlineCard(card, p) {
+	if err != nil || card.ID == "" || !ownerDeadlineCard(card) {
 		return err
 	}
 	var old workStallDecision
@@ -623,7 +712,8 @@ func limitClockStart(progress time.Time) time.Time {
 }
 
 // answeredDeadlineCardHolds: the Problem's owner card is answered and its link stands, so the deadline does not ask
-// again. Only evidence after the answer (the phase or note moved) or an actor that appeared, was unpaused or gained
+// again. The answer to a question of an agent or a person does not hold: whoever asked acts on it, and the rule applies
+// again if nobody does. Only evidence after the answer (the phase or note moved) or an actor that appeared, was unpaused or gained
 // its role after it ends the hold; losing a bot never does. Every comparison is a timestamp against answered_at.
 func answeredDeadlineCardHolds(q *Request, p db.Problem) (bool, error) {
 	duty, err := newProblemOwner(q, deref(p.ProjectID))

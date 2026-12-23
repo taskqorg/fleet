@@ -1215,7 +1215,7 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 				case qerr != nil:
 					return contract.ProblemEscalateReply{}, qerr
 				case prev.State == db.QuestionStateOpen:
-					if !sameQuestionOptions(prev.Options, options) {
+					if !ownerDeadlineCard(prev) && !sameQuestionOptions(prev.Options, options) {
 						return contract.ProblemEscalateReply{}, escalationConflict(prev.ID, "The stall already has an escalation with different answer options")
 					}
 					compatibleOpen = true
@@ -1413,12 +1413,21 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 	if len(data) == 0 {
 		data = []byte("{}")
 	}
-	// Fleet's 30-minute owner card is informational: a decision that an agent or a person asks replaces it.
-	if card, err := linkedRecoveryQuestion(q, p); err != nil {
-		return contract.ProblemEscalateReply{}, err
-	} else if card.ID != "" && ownerDeadlineCard(card, p) && deref(ask.AskedBy) != "fleet" && !sameQuestionOptions(card.Options, ask.Options) {
-		if err := questionsWithdrawReason(q, []string{card.ID}, supersededSameCauseReason); err != nil {
+	// Fleet's 30-minute owner card is informational: a question that an agent or a person asks takes its place as a
+	// question of its own. Fleet's informational ask never touches such a question; the Problem links it.
+	if byFleet := deref(ask.AskedBy) == "fleet"; !byFleet || jsonPathString(data, "escalation") == "only-you" {
+		rows, err := openProblemQuestions(q, p)
+		if err != nil {
 			return contract.ProblemEscalateReply{}, err
+		}
+		if !byFleet {
+			if err := withdrawReplacedCards(q, p, rows); err != nil {
+				return contract.ProblemEscalateReply{}, err
+			}
+		} else if i := slices.IndexFunc(rows, askedByOthers); i >= 0 {
+			reply, err := ensureProblemEscalationLink(q, p, rows[i].ID)
+			reply.Reused = ptr(true)
+			return reply, err
 		}
 	}
 	if p.Cause != "" {
@@ -1572,9 +1581,18 @@ func ensureProblemEscalationLink(q *Request, p db.Problem, qid string) (contract
 // syncOpenCauseQuestion reconciles any open question(s) for an open Problem on routine refreshes:
 // attaches p.Cause to a legacy open question, updates its text in place without a new code or
 // notification, and withdraws any open duplicates with reason superseded-same-cause.
+// A question that an agent or a person asked, or any that holds work, keeps its text: the Problem only links it.
 func syncOpenCauseQuestion(q *Request, p db.Problem, text string) error {
 	if p.Cause == "" {
 		return nil
+	}
+	rows, err := openProblemQuestions(q, p)
+	if err != nil {
+		return err
+	}
+	if i := slices.IndexFunc(rows, func(row db.Question) bool { return deref(row.AskedBy) != "fleet" || row.HoldsWork }); i >= 0 {
+		_, err = ensureProblemEscalationLink(q, p, rows[i].ID)
+		return err
 	}
 	existing, err := q.db().QuestionOpenByCause(q.ctx(), p.Cause)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

@@ -780,8 +780,8 @@ func deliveredGapResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAccepta
 	return installedPublisherArtifacts(q, t, run, pr)
 }
 
-// finishedOutsidePublisher: the last run that published the delivered change, when a person then took the task to finish
-// outside Fleet and the task names exactly this request as its result; "" otherwise. Fleet has no publication or review
+// finishedOutsidePublisher: the last run that published the delivered change, when a person then answered that the task
+// finishes outside Fleet (a withdrawn question is no such answer) and the task names exactly this request as its result; "" otherwise. Fleet has no publication or review
 // receipt for the final head of such a change (DeliveryReplacementPublications links its merge by the same two facts).
 func finishedOutsidePublisher(q *Request, t db.Task, pr deliveryMergedPR) (string, error) {
 	if pr.URL == "" || strings.TrimSpace(deref(t.ResultDestination)) != pr.URL {
@@ -794,7 +794,7 @@ func finishedOutsidePublisher(q *Request, t db.Task, pr deliveryMergedPR) (strin
 	if err != nil {
 		return "", err
 	}
-	outside, err := q.db().TaskFinishedOutside(q.ctx(), db.TaskFinishedOutsideParams{TaskID: t.ID, PublisherID: change.SourceExecutionID})
+	outside, err := q.db().TaskFinishedOutside(q.ctx(), db.TaskFinishedOutsideParams{TaskID: t.ID, PublisherID: change.SourceExecutionID, Answer: reviewReplanFinishOutside})
 	if err != nil || !outside {
 		return "", err
 	}
