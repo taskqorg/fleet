@@ -1494,7 +1494,7 @@ func TestSQLRules(t *testing.T) {
 				refused  bool
 			}{
 				{"1", "new head " + head("2"), true}, {"1", "git diff 1111111..2222222", true}, {"1", "Restate the verdict of " + head("1"), false},
-				{"9", "new head " + head("9") + ", last reviewed " + head("2"), false},
+				{"9", "new head " + head("9") + ", last reviewed " + head("3"), false},
 			} {
 				reviewer := newID()
 				insert("INSERT INTO session(id,project_id,payload,directed_by) VALUES($1,$2,jsonb_build_object('reviewHead',$3::text,'reviewTaskId',$4::text),$5)", reviewer, project, head(c.at), task, testOwnerEmail)
