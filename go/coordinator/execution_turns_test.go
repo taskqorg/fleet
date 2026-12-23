@@ -156,7 +156,7 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		for _, name := range strings.Fields(`hosts_update hosts_remove hosts_register people_set people_update people_access_sync person_group_change project_person_groups_change agent_connection_disconnect
-			agent_connections_revoke_person person_settings_set balance_set access_grant_people access_onboard access_server_add account_create account_delete budget_set
+			agent_connections_revoke_person person_settings_set balance_set access_grant_people access_onboard access_server_add account_create account_delete budget_set price_add price_refresh
 			budget_delete connections_create connections_delete connections_key_state connections_set_http connections_set_intake connections_set_key_policy
 			connections_token_set connections_token_revoke bot_settings_save bot_identity_set bot_avatar_set youtrack_project_connect youtrack_hooks_connect
 			project_app_set project_app_revoke project_app_key_take project_archive project_initial_access_revoke service_grant_revoke service_grant_maintain telegram_person_set`) {
@@ -535,6 +535,22 @@ func TestSQLRules(t *testing.T) {
 		warned("last page only", 1)
 		waits("read again", doc{})
 		warned("read again", 0)
+
+		// A live run works on its Problem, unless that the run lives is the fault.
+		live := map[string]work{}
+		for _, fault := range []string{"", "stuck", "missing-capability", nativeInactivity, handoffStall, silentStall} {
+			w := add("direct", "problem:invented:live:"+fault, "")
+			live[fault] = w
+			lifecycleSQL(t, e, "UPDATE execution SET state=CASE WHEN $2 IN ('missing-capability','handoff') THEN 'preparing' ELSE 'running' END::execution_state,ended_at=NULL WHERE id=$1", w.run, fault)
+			lifecycleSQL(t, e, "UPDATE problem SET rule=CASE WHEN $2 IN ('handoff','silent') THEN '' ELSE $2 END,data=data || jsonb_build_object('stallKind',$2::text) WHERE id=$1", w.problem, fault)
+		}
+		onList := waits("live runs", doc{})
+		for fault, w := range live {
+			if _, waiting := onList[w.problem]; waiting != (fault != "") {
+				t.Errorf("live run, fault %q: on the list %v", fault, waiting)
+			}
+			lifecycleSQL(t, e, "UPDATE problem SET state='closed' WHERE id=$1", w.problem)
+		}
 
 		// Asking the owner needs the name of what only he can give.
 		escalate := doc{"id": later.problem, "kind": "product", "text": "Which of the two pages do you want?"}
@@ -1538,6 +1554,63 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// A rule that fires without a fault sends an agent to look at nothing. A closed Bugsink problem comes back at the bar of
+	// a new one, counted after its close; a withdrawn owner question counts only when somebody took it back in mid-task.
+	t.Run("rules without a fault", func(t *testing.T) {
+		keyed, read, events := bugsinkKeyed, bugsinkIssueRead, bugsinkEventsRead
+		t.Cleanup(func() { bugsinkKeyed, bugsinkIssueRead, bugsinkEventsRead = keyed, read, events })
+		bugsinkKeyed = func(context.Context, *App) (bool, error) { return true, nil }
+		bugsinkIssueRead = func(context.Context, *App, string, string) (bugsinkIssue, error) {
+			return bugsinkIssue{LastSeen: &now, Title: "Invented"}, nil
+		}
+		issue, times := newID(), []time.Time{now, now, now, now, now.Add(-2 * time.Hour)}
+		bugsinkEventsRead = func(context.Context, *App, string, string) ([]time.Time, error) { return slices.Clone(times), nil }
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data,state,phase,phase_at,closed_at,close_reason,project_id)
+			VALUES($1,$2,'bugsink','Invented','{}','closed','new',now(),now()-interval '1 hour','fixed','specq')`, newID(), bugsinkCause+issue)
+		for _, want := range []string{"closed", "open"} { // four events after the close and one before it, then five after it
+			if err := bugsinkReopenPass(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", bugsinkCause+issue).Scan(&state); err != nil || state != want {
+				t.Errorf("the problem is %s after %d events, %v, want %s", state, len(times), err, want)
+			}
+			times = append(times, now)
+		}
+
+		const owner = "routing@example.test"
+		want := []string{}
+		for name, c := range map[string]struct {
+			withdrawal, task string
+			counts           bool
+		}{
+			"by its agent":     {`{"actor":"execution:invented","reason":"Invented"}`, "in_progress", true},
+			"after the task":   {`{"actor":"execution:invented","reason":"Invented"}`, "completed", false},
+			"without a record": {"", "in_progress", false},
+			"by Fleet":         {`{"actor":"fleet","reason":"Invented"}`, "in_progress", false},
+			"by a Fleet part":  {`{"actor":"system:invented","reason":"Invented"}`, "in_progress", false},
+			"as a consequence": {`{"actor":"somebody","reason":"Invented","automatic":true}`, "in_progress", false},
+		} {
+			id, task := newID(), newID()
+			lifecycleSQL(t, e, "INSERT INTO task(id,title,state,state_at,directed_by) VALUES($1,$1,$2::task_state,now()-interval '1 minute',$3)", task, c.task, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,text,asked_by,asked_at,state,addressed_to,data)
+				VALUES($1,'operator_decision',$2,$3,'invented',now()-interval '1 minute','withdrawn',$4,jsonb_strip_nulls(jsonb_build_object('withdrawal',nullif($5,'')::jsonb)))`, id, task, name, owner, c.withdrawal)
+			if c.counts {
+				want = append(want, id)
+			}
+		}
+		rows, err := db.New(e.ownerStore.pool).RulesOwnerQuestions(e.ctx, db.RulesOwnerQuestionsParams{OwnerEmail: owner, ObservedAt: tstz(time.Now().Add(time.Minute)), CausePrefix: ownerQuestionCause})
+		got := []string{}
+		for _, r := range rows {
+			if isTrue(r.Finding) {
+				got = append(got, r.ID)
+			}
+		}
+		if err != nil || len(rows) != 6 || !slices.Equal(got, want) {
+			t.Errorf("findings %v of %d questions, %v; want %v", got, len(rows), err, want)
+		}
+	})
+
 	// The lists on every open page ask the same facts for each of their rows, or sum rows they do not show. Risk: Live and
 	// the balance line answer only after seconds, and a shared answer or a dropped branch changes what they say.
 	t.Run("list reads", func(t *testing.T) {
@@ -1716,6 +1789,87 @@ func TestSQLRules(t *testing.T) {
 			}
 			if code != 200 || problemState != "closed" || c.state != "" && state != c.state || c.state == "" && state == "completed" {
 				t.Errorf("%s: answer %d %v, task %s, Problem %s", c.name, code, reply["message"], state, problemState)
+			}
+		}
+	})
+
+	t.Run("daily prices", func(t *testing.T) {
+		page := func(input string, models ...string) string {
+			head := "| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |"
+			rows := []string{"Prices per 1M tokens.", "### Standard pricing data", head, strings.Repeat("| --- ", 11) + "|"}
+			for _, m := range models {
+				rows = append(rows, "| "+m+" | "+input+" | $77 | $7.7 "+strings.Repeat("| - ", 7)+"|")
+			}
+			return strings.Join(rows, "\n")
+		}
+		table := func(tier, input, output, cache string) string {
+			rows := tier + "\n\n<table>\n"
+			for _, r := range [][2]string{{"Feature", "Paid Tier, per 1M tokens in USD"}, {"Input price", input}, {"Output price (including thinking tokens)", output}, {"Context caching price", cache}} {
+				rows += "<tr>\n<th>\n\n" + r[0] + "\n\n</th>\n<th>\n\nFree Tier\n\n</th>\n<td>\n\n" + r[1] + "\n\n</td>\n</tr>\n"
+			}
+			return rows + "</table>\n\n"
+		}
+		// Six rates: gemini-new's three, one of them with a second from a date, and two of gemini-mixed, whose input is not uniform. None of gemini-twice.
+		gemini := "# Prices\n\n## New {#new}\n\n*[`gemini-new`](/docs/models/gemini-new)*\n\n" +
+			table("Standard", "$70 through December 31, 2098.   \n$90 starting January 1, 2099.", "$77", "$7   \n$1.00 / 1,000,000 tokens per hour (storage price)") + table("Batch", "$1", "$1", "$1") +
+			strings.Repeat("## Twice\n\n*[`gemini-twice`](/docs/models/gemini-twice)*\n\n"+table("Standard", "$1", "$1", "$1"), 2) +
+			"## Mixed\n\n*[`gemini-mixed`](/docs/models/gemini-mixed)*\n\n" + table("Standard", "$1 (text)   \n$2 (audio)", "$77", "$7   \nImplicit caching only (explicit caching is not supported).")
+		all := []string{"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"}
+		// Fleet does not know that -low is only the effort: gemini-new-low has no price.
+		for _, model := range append([]string{"gemini-new-low"}, all...) {
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,model,started_at) VALUES($1,'agent_run','succeeded',$2,now())", newID(), model)
+		}
+		since := fmt.Sprint(now.Add(2 * time.Minute).UnixMilli()) // when the third run first saw the change
+		for i, c := range []struct {
+			name, page string
+			saved      int64    // entries this run adds
+			says       []string // in the OpenAI Problem; nil: there is none
+			not        string
+		}{
+			{"new prices", page("$70", all...), 9 + 6, nil, ""},
+			{"rounding noise", page("$70.0000000000001", all...), 0, nil, ""},
+			{"a change, and the row of a priced model is gone", page("$71", all[:2]...), 0, []string{"gpt-6.1-sol input_tokens: saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since, "price_add"}, "gpt-6-luna"},
+			{"the row is back", page("$71", all...), 0, []string{"gpt-6.1-sol input_tokens: saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since}, "exact"},
+			{"snoozed, the same list", page("$71", all...), 0, []string{"saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since}, ""},
+			{"zero", page("$0", all...), 0, []string{"saved 0.00007 USD, page 0 USD"}, "0.000071"},
+			{"the saved price", page("$70", all...), 0, nil, ""},
+			{"another format", strings.ReplaceAll(page("$70", all...), "$", "USD "), 0, []string{"No rate could be read"}, ""},
+		} {
+			count := func() (entries int64, quiet bool, problems map[string]string) {
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM price_entry WHERE created_by='fleet'),
+					EXISTS (SELECT 1 FROM problem WHERE cause='problem:prices:openai' AND phase='snoozed'),
+					(SELECT coalesce(jsonb_object_agg(cause, text),'{}') FROM problem WHERE cause LIKE 'problem:prices:%' AND closed_at IS NULL)`).Scan(&entries, &quiet, &problems); err != nil {
+					t.Fatal(err)
+				}
+				return entries, quiet, problems
+			}
+			before, _, _ := count()
+			if strings.HasPrefix(c.name, "snoozed") {
+				lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed',snoozed_until=now()+interval '1 day' WHERE cause='problem:prices:openai'")
+			}
+			if err := pricePass(e.ctx, e.app, func(_ context.Context, url string) (string, error) {
+				if strings.Contains(url, "openai") {
+					return c.page, nil
+				} else if strings.Contains(url, "aistudio") {
+					return gemini, nil
+				}
+				return "", fmt.Errorf("invented")
+			}, func() time.Time { return now.Add(time.Duration(i) * time.Minute) }); err != nil {
+				t.Fatal(c.name, err)
+			}
+			after, quiet, problems := count()
+			if quiet != strings.HasPrefix(c.name, "snoozed") { // a new difference, here the zero, ends it
+				t.Errorf("%s: snoozed %v", c.name, quiet)
+			}
+			if after-before != c.saved {
+				t.Errorf("%s: %d entries, want %d", c.name, after-before, c.saved)
+			}
+			if !strings.Contains(problems["problem:prices:google-gemini"], "without an input and output price: gemini-new-low.") || !strings.Contains(problems["problem:prices:anthropic"], "invented") {
+				t.Errorf("%s: an unreadable page and a model without a price: %v", c.name, problems)
+			}
+			text, open := problems["problem:prices:openai"]
+			if open != (c.says != nil) || c.not != "" && strings.Contains(text, c.not) || slices.ContainsFunc(c.says, func(s string) bool { return !strings.Contains(text, s) }) {
+				t.Errorf("%s: the OpenAI Problem says %q, want %q", c.name, text, c.says)
 			}
 		}
 	})
