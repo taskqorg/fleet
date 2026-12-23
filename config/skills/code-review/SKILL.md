@@ -38,7 +38,7 @@ A finding blocks only when it shows harm: lost work or data, access for the wron
 - the proof: the command, input and observed output, or the exact line;
 - the broken rule and the other entry points, states and inputs you know that break it.
 
-"Main goal not reached" means that the ordinary case the task was created for does not work on this head, and the report shows it. A further path, input or state that is not covered, a duplicate or missing record in a rare path, or an incomplete diagnostic is a named gap under a `Pass`, unless it shows one of the other harms.
+"Main goal not reached" means that the ordinary case the task was created for does not work on this head, and the report shows it. A further path, input or state that is not covered, a duplicate or missing record in a rare path, or an incomplete diagnostic is a named gap under a `Pass`, unless it shows one of the other harms or something the shared rule's "What blocks" names, such as a dropped accepted item or a narrowed owner request.
 
 Everything under "What blocks" in the [shared rule](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/review.md#what-blocks) blocks, also an unapproved change to a rule the owner decided or to its protection, such as a raised number in `tests/limits.txt` or a weaker design rule S12 ([the test rule](../../../fleet.md#tests)). For each new condition on stored or reported data, name in the report the file and line that writes the value, also when the writer has named one.
 
@@ -98,7 +98,7 @@ Only the independent reviewer's stored artifact sets the `code-review` check thr
 4. **Act on the result**
    - **Remarks (on `Pass` and `Fail`)**: one line each in the PR description via an authorized PR-update tool, else in the delivery summary. Never push a commit for them.
    - **`Fail`**: close the blocking findings as the result message states, push with `publish_draft` and request the closing check. For Fleet, a new test only under [the test rule](../../../fleet.md#tests). Failed reviews never stop the series; a start is refused only while the task waits for a [replan](../../../docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded): then end the turn.
-   - **An unsupported verdict**: when a `Fail` names no blocking finding with shown harm, rests only on a missed main goal without showing that the ordinary case fails, or Fleet calls the verdict unreadable, ask for a corrected verdict on the same head.
+   - **An unsupported verdict**: when a `Fail` names no blocking finding with shown harm, rests only on a missed main goal without showing that the ordinary case fails or that something named under "What blocks" is broken, or Fleet calls the verdict unreadable, ask for a corrected verdict on the same head.
 
 5. **Record and finish via `project-publishing`**
    - `record_code_review` with `requestId`, `expectedHeadSha` (40-char lowercase SHA), `artifactId` (the independent reviewer's stored artifact ID for that head), and single-line `description` (`<= 140` bytes, e.g. `"medium, 0 findings fixed"`).
