@@ -286,8 +286,8 @@ func TestSpanWriter(t *testing.T) {
 		add(t, w, "host:1", "a", "b")
 		until(t, "the insert hangs", func() bool { return len(f.stored()) == 2 })
 		for range 200 { // twice the channel: a hanging insert does not hold up the way to the disk
+			until(t, "the channel drains", func() bool { return len(w.ch) < cap(w.ch) })
 			w.Add(&Span{Name: "own"})
-			time.Sleep(50 * time.Microsecond)
 		}
 		until(t, "the spans are on disk", func() bool { got, _ := w.Waiting(); return got.Rows == 202 })
 		second, _, stopSecond := start(t, path, fake(), nil)
