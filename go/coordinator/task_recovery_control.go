@@ -46,6 +46,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err != nil {
 		return out, err
 	}
+	if bot, _ := problemCaller(q); bot != "" && p.HeldAt != nil {
+		return out, fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
+	}
 	if action == requestReviewAgain {
 		return requestReviewAgainOp(q, p, reason)
 	}
@@ -256,7 +259,7 @@ func otherProblemRecoverRefusal(q *Request, p db.Problem) error {
 		// The owner deadline skips this cause (ProblemsOwnerDue), so the refusal must not promise it.
 		return fail(409, code+" is a review replan Problem: task recovery actions do not apply. Fleet offers the Restart replan control or an owner decision when the replan ends.")
 	}
-	next := "Fleet hands it to the Problems duty, the project's bot or the owner after " + problemOwnerLimit.String() + " without an actor."
+	next := "Fleet hands it to the Problems duty or the project's bot after " + problemOwnerLimit.String() + " without an actor. Until then, and without such a bot, it waits on the coordinator's list (problems_list waiting)."
 	if p.OwnerBotID != nil {
 		next = "Its owner bot " + *p.OwnerBotID + " acts on it with problem_update or problem_escalate."
 	}

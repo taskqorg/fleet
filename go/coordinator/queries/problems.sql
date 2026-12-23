@@ -168,6 +168,7 @@ WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text
 
 -- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text,
+ held_by = NULL, held_at = NULL, held_need = NULL,
  watch_noisy_at = NULL,
  note = CASE WHEN @close_note::text = '' THEN note ELSE concat_ws(E'\n', nullif(note, ''), @close_note::text) END,
  data = CASE
@@ -218,6 +219,7 @@ WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
  AND (sqlc.narg(owner_bot_id)::text IS NULL OR owner_bot_id = sqlc.narg(owner_bot_id)::text)
  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text)
  AND (sqlc.narg(before)::bigint IS NULL OR seq < sqlc.narg(before)::bigint)
+ AND (NOT @waiting::bool OR state = 'open' AND problem_waiting_since(problem) IS NOT NULL)
 ORDER BY seq DESC LIMIT @lim;
 
 -- name: ProblemGet :one
@@ -279,7 +281,7 @@ WHERE t.id = sqlc.arg(task_id)::text AND t.project_id = sqlc.arg(project_id)::te
 -- name: ProblemsSetOwner :exec
 -- Problems without an owner get one (a duty saved after they opened).
 -- Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4).
-UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_id IS NULL
+UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_id IS NULL AND held_at IS NULL
  AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
 
  AND (CASE WHEN @system::bool THEN project_id IS NULL OR NOT (project_id = ANY(@claimed::text[])) ELSE false END
@@ -352,7 +354,7 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL
      -- A person-only stage: the owner bot is kept but nobody acts until the person answers.
      OR p.stall_stage = 'owner'
-     OR (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
+     OR (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
      OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= @before::timestamptz))
    OR (
      (p.source <> 'reader-watch' OR p.severity = 'critical')
@@ -426,7 +428,7 @@ SELECT p.*,
 FROM problem p
 LEFT JOIN bot b ON b.id = p.owner_bot_id
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
-WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL AND p.held_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
   AND NOT (
     p.source = 'task-recovery'
@@ -545,19 +547,19 @@ SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT min(GREATEST(
      CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END,
      coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at)
-   )) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
+   )) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new' AND p.held_at IS NULL
    AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    -- A Problem waiting on a person's answer is not waiting on the bot.
    AND p.stall_stage IS DISTINCT FROM 'owner'
    AND NOT EXISTS (SELECT 1 FROM question hq WHERE hq.id = p.question_id AND hq.state = 'open')
-   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
+   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
- (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open'
+ (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.held_at IS NULL
    AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    AND p.stall_stage IS DISTINCT FROM 'owner'
    AND NOT EXISTS (SELECT 1 FROM question hq WHERE hq.id = p.question_id AND hq.state = 'open')
-   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
+   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::int AS waiting
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id;
@@ -658,13 +660,13 @@ UPDATE problem SET text = @text,
  quiet_wakes = CASE WHEN @wake::boolean THEN 0 ELSE quiet_wakes END WHERE id = @id AND state='open';
 
 -- name: ProblemsWakePending :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND held_at IS NULL AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
  AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
- -- The replan reducer works alone until it offers a restart: the owner bot is not woken for it.
- AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND coalesce(data->>'restartState', '') <> 'available')
+ -- The replan reducer works alone until it offers a restart or a branch to adopt: the owner bot is not woken for it.
+ AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(data->>'restartState', ''), coalesce(data->>'adoptState', '')))
  AND NOT (coalesce(stall_stage, '') = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || @bot::text AND gate.state = 'open'
@@ -673,13 +675,13 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' 
 -- name: ProblemsLockWakeBatch :many
 -- Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
-WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
+WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND held_at IS NULL AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
  AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
- -- The replan reducer works alone until it offers a restart: the owner bot is not woken for it.
- AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND coalesce(data->>'restartState', '') <> 'available')
+ -- The replan reducer works alone until it offers a restart or a branch to adopt: the owner bot is not woken for it.
+ AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(data->>'restartState', ''), coalesce(data->>'adoptState', '')))
  AND NOT (coalesce(stall_stage, '') = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || @bot::text AND gate.state = 'open'
@@ -868,12 +870,15 @@ UPDATE problem SET owner_bot_id = coalesce(sqlc.narg(owner_bot_id)::text, owner_
 WHERE id = @id AND state = 'open' AND source = 'review-convergence';
 
 -- name: ProblemsOwnerDue :one
--- Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot, no open owner card,
--- no stall ladder of their own and no live run named in their evidence. Owner-only sources keep their own route.
+-- Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot (or, for a critical one, a
+-- paused or deleted owner bot, or the coordinator as its holder), no open owner card, no stall ladder of their own and no live run named in their evidence.
+-- Owner-only sources keep their own route.
 -- An escalated Problem counts again from the end of the question it waited for.
 SELECT p.* FROM problem p LEFT JOIN question ended ON ended.id = p.question_id AND p.phase = 'escalated'
   AND (ended.state <> 'open' OR ended.tombstoned_at IS NOT NULL)
-WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id IS NOT NULL) AND p.owner_bot_id IS NULL
+WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id IS NOT NULL)
+  AND (p.owner_bot_id IS NULL OR p.severity = 'critical' AND (p.held_at IS NOT NULL OR NOT EXISTS (
+    SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL)))
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
@@ -892,16 +897,40 @@ WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id I
 ORDER BY p.phase_at, p.seq
 LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED;
 
--- name: ProblemsOwnerCardDue :one
--- Task recovery Problems whose open 30-minute owner card was last checked before the limit: the card's text and answers
--- are compared with what the owner can apply now. A card of an older version has no recorded attempt. A snoozed or
--- otherwise moved Problem keeps its phase, so its card waits.
-SELECT p.* FROM problem p JOIN question q ON q.id = p.question_id
-WHERE p.state = 'open' AND p.source = 'task-recovery' AND p.tombstoned_at IS NULL AND p.stall_stage IS NULL
-  AND p.phase = 'escalated' AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= @before::timestamptz
-  AND q.state = 'open' AND q.tombstoned_at IS NULL AND q.data->>'ownerDeadline' = 'true'
-ORDER BY coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity'), p.id
-LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED;
+-- name: ProblemWaitingSince :one
+-- A Problem that got an actor since the list was read answers its phase time.
+SELECT coalesce(problem_waiting_since(p), p.phase_at)::timestamptz AS since FROM problem p WHERE p.id = $1;
+
+-- name: ProblemHold :execrows
+-- The coordinator holds the Problem from now on: its bot handed it up and said what is needed, or somebody took it from the
+-- waiting list (no need; only a Problem that waits there). A later need replaces nothing: one holder at a time.
+UPDATE problem SET held_by = @by::text, held_at = now(), held_need = @need::text, wake_reason = NULL
+WHERE id = @id AND state = 'open' AND held_at IS NULL AND (@need::text <> '' OR problem_waiting_since(problem) IS NOT NULL);
+
+-- name: ProblemGiveBack :execrows
+-- The bot gets a held Problem back and is woken for it; without a bot the 30-minute rule looks for one.
+UPDATE problem SET held_by = NULL, held_at = NULL, held_need = NULL, wake_reason = 'changed', woken_at = NULL
+WHERE id = @id AND state = 'open' AND held_at IS NOT NULL;
+
+-- name: QuestionsWaiting :many
+-- The open questions of the coordinator's list: addressed to a paused or deleted bot (question_waiting_since).
+SELECT q.id, q.code, q.project_id, q.text, w.since::timestamptz AS since
+FROM question q CROSS JOIN LATERAL (SELECT question_waiting_since(q) AS since) w
+WHERE q.state = 'open' AND q.addressed_to LIKE 'bot:%' AND w.since IS NOT NULL
+ AND (sqlc.narg(project_id)::text IS NULL OR q.project_id = sqlc.narg(project_id)::text)
+ORDER BY q.seq;
+
+-- name: ProblemsUnwatched :one
+-- Problems, and questions to a paused bot, that have waited for the coordinator past the limit (problem_waiting_since) and that nobody has read on the
+-- waiting list since then. A read is a person_visit of the page (recordWaitingListRead): the whole list, or one
+-- project's part of it. The answer to an earlier "nobody is watching" message counts as a read.
+SELECT count(*) FROM (
+  SELECT p.project_id, problem_waiting_since(p) AS since FROM problem p WHERE p.state = 'open' AND p.tombstoned_at IS NULL
+  UNION ALL
+  SELECT q.project_id, question_waiting_since(q) FROM question q WHERE q.state = 'open' AND q.addressed_to LIKE 'bot:%' OFFSET 0) w
+WHERE GREATEST(w.since, @started::timestamptz) <= @before::timestamptz AND w.since IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM person_visit v WHERE v.page IN (@page::text, @page::text || ':' || w.project_id) AND v.visited_at >= w.since)
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.cause = @cause::text AND q.state = 'answered' AND q.answered_at >= w.since);
 
 -- name: ProblemMarkOwnerDeadline :exec
 -- Records the hand-off attempt and its rung in the Problem's evidence.
@@ -911,7 +940,7 @@ WHERE id = @id;
 -- name: ProblemAssignDueOwner :execrows
 -- The deadline's next rung takes an unowned Problem and is woken for it.
 UPDATE problem SET owner_bot_id = @bot::text, wake_reason = 'owner-deadline', woken_at = NULL
-WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL;
+WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL AND held_at IS NULL;
 
 -- name: ProjectPMBots :many
 -- Live, unpaused PM candidates in stable order. Admission checks each candidate's current authority.
@@ -972,20 +1001,17 @@ ORDER BY coalesce(r.duty ? 'problems', false), b.id;
 
 -- name: ProblemAnsweredCardHolds :one
 -- True while the Problem's linked owner card is answered and nothing happened after the answer (T-FLT-1222): the
--- phase and note did not change, and none of the given live actors (the duty bot the ladder would pick, the project
--- PM bots) was unpaused (manual or breaker) or created after answered_at, or gained its role by a revision saved after
--- it: a PM bot whose revision at the answer was not a PM, a duty bot whose Problems duty differs from the one at the
--- answer. A save that leaves the role alone does not count; losing a bot never does. A question of an agent or a person
+-- phase and note did not change, and the live duty bot that the ladder would pick was
+-- not unpaused (manual or breaker) or created after answered_at, and its Problems duty is the one at the answer. Another
+-- save does not count; losing a bot never does. A question of an agent or a person
 -- never holds.
 SELECT (p.phase_at <= qu.answered_at AND coalesce(p.note_at, p.phase_at) <= qu.answered_at AND NOT EXISTS (
   SELECT 1 FROM bot b
   JOIN bot_revision cur ON cur.bot_id = b.id AND cur.revision = b.revision
-  LEFT JOIN LATERAL (SELECT r.profile_id, r.duty FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at
+  LEFT JOIN LATERAL (SELECT r.duty FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at
     ORDER BY r.revision DESC LIMIT 1) was ON true
-  WHERE (b.id = ANY(@pms::text[]) OR b.id = @duty::text) AND b.tombstoned_at IS NULL AND NOT b.paused
-   AND (b.unpaused_at > qu.answered_at OR was.profile_id IS NULL
-    OR (b.id = ANY(@pms::text[]) AND cur.profile_id = 'pm' AND was.profile_id <> 'pm')
-    OR (b.id = @duty::text AND (cur.duty -> 'problems') IS DISTINCT FROM (was.duty -> 'problems')))
+  WHERE b.id = @duty::text AND b.tombstoned_at IS NULL AND NOT b.paused
+   AND (b.unpaused_at > qu.answered_at OR (cur.duty -> 'problems') IS DISTINCT FROM (was.duty -> 'problems'))
 ))::bool
 FROM problem p JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' AND qu.answered_at IS NOT NULL
   AND qu.asked_by = 'fleet'

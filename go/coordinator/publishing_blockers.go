@@ -409,6 +409,9 @@ func closeDeliveryBlocker(q *Request, p db.Problem, closeReason, reason string) 
 }
 
 func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateRequest, session, bot string) (contract.ProblemEscalateReply, error) {
+	if bot == "" { // the choices are applied in the owner bot's conversation
+		return contract.ProblemEscalateReply{}, fail(409, "Only a run of the Problem's owner bot asks for a delivery decision, because the answer works in its conversation")
+	}
 	var d publishingBlockerData
 	if err := json.Unmarshal(p.Data, &d); err != nil {
 		return contract.ProblemEscalateReply{}, err
