@@ -728,7 +728,7 @@ END $function$;
 CREATE OR REPLACE FUNCTION public.fleet_own_projectless_execution(eid text)
  RETURNS boolean
  LANGUAGE plpgsql
- SECURITY DEFINER
+ STABLE SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
 DECLARE prev text := current_setting('fleet.project_ids',true); who text := current_setting('fleet.person',true); sid text; director text;
@@ -743,7 +743,7 @@ END $function$;
 CREATE OR REPLACE FUNCTION public.fleet_own_projectless_session(sid text)
  RETURNS boolean
  LANGUAGE plpgsql
- SECURITY DEFINER
+ STABLE SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
 DECLARE prev text := current_setting('fleet.project_ids',true); who text := current_setting('fleet.person',true); allowed boolean;
