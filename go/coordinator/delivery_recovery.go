@@ -967,25 +967,10 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if len(stops) > 0 {
 		return holdStoppedOnForge(q, t, change, stops)
 	}
-	// A failure no run has worked on yet is new. The next rung for the same failure is not: it needs something new on the task.
-	start := *q
-	start.startAsked = previous.Fingerprint != fingerprint
-	if rung < deliveryPerson {
-		err = checkTaskLook(&start, session, id, nil)
-	}
-	if err != nil {
-		if errors.As(err, new(*taskLookWait)) {
-			if err := raiseTaskLook(q, err); err != nil {
-				return err
-			}
-			return skip("waits-for-a-look")
-		}
-		return err
-	}
 	for ; rung < deliveryPerson; rung++ {
 		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))
 		rungSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.submit-rung")
-		run, refusal, err := submitDeliveryRecovery(&start, session, execution, rung, req, input, o.head, w.Branch)
+		run, refusal, err := submitDeliveryRecovery(q, session, execution, rung, req, input, o.head, w.Branch)
 		rungSpan.End(nil)
 		if err != nil {
 			return err

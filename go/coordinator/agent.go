@@ -506,7 +506,6 @@ type agentQueued struct {
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	Error             string          `json:"error,omitempty"`
-	Asked             *bool           `json:"asked,omitempty"`     // agentProvenance.Asked, fixed when it was sent
 	Automatic         *bool           `json:"automatic,omitempty"` // automaticMessage, fixed when it was sent
 	TakenBack         *takenBackTurn  `json:"takenBack,omitempty"`
 	rest              recordRest
@@ -666,7 +665,6 @@ type queuedMessagePayload struct {
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	Error             string          `json:"error,omitempty"`
-	Asked             *bool           `json:"asked,omitempty"`
 	Automatic         *bool           `json:"automatic,omitempty"`
 	TakenBack         *takenBackTurn  `json:"takenBack,omitempty"`
 
@@ -735,7 +733,6 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 		Attachments:       m.Attachments,
 		AttachmentRequest: m.AttachmentRequest,
 		Error:             m.Error,
-		Asked:             m.Asked,
 		Automatic:         m.Automatic,
 		TakenBack:         m.TakenBack,
 	}

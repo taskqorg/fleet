@@ -196,7 +196,6 @@ SELECT (
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL
   AND (qm.task_id= @task_id OR ss.task_id= @task_id OR ss.payload->>'deliveryId'= @task_id)
-  AND NOT (sqlc.arg(ignore_look_waits)::boolean AND starts_with(coalesce(qm.payload->>'error',''), 'The task waits for a look'))
   AND NOT (sqlc.arg(held_prefix)::text<>'' AND starts_with(coalesce(qm.payload->>'error',''),sqlc.arg(held_prefix)::text)))
  OR (sqlc.arg(include_replies)::boolean AND EXISTS (SELECT 1 FROM task_wake w WHERE w.kind='reply' AND w.disposition IS NULL AND w.task_id= @task_id))
 )::boolean;

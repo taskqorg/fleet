@@ -305,12 +305,6 @@ func admitPrimaryPipeline(q *Request, taskID, rerunOf string) error {
 			return fail(409, hold.Reason)
 		}
 	}
-	// The look decides once, before the pipeline starts, and not at each of its steps.
-	if !requestAsks(q) {
-		if err := checkTaskLook(q, &agentSession{}, taskID, nil); err != nil {
-			return err
-		}
-	}
 	if rerunOf != "" {
 		ids, err := q.db().TaskPipelineRerunIdleDecisions(q.ctx(), db.TaskPipelineRerunIdleDecisionsParams{TaskID: &taskID, ExecutionID: &rerunOf})
 		if err != nil {

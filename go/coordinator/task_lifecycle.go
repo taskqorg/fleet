@@ -528,13 +528,7 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 			if disposition != "" && disposition != "operator pause" {
 				err = clearSupersededTaskRecovery(q, w.SourceID)
 			}
-			var look bool
 			if err == nil {
-				look, err = taskLookOpen(q, w.SourceID)
-			}
-			if err == nil && look {
-				disposition, due = waitsForALook, now.Add(taskLifecycleAuditPeriod)
-			} else if err == nil {
 				err = ownAwaitingRecoveryDeadEnd(q, w.SourceID, disposition)
 			}
 		}
@@ -837,11 +831,8 @@ func taskSessionBusy(q *Request, sid string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		// What a look holds, and for a person's decision what a takeover holds, does not make the conversation busy.
-		if slices.ContainsFunc(rows, func(m agentQueued) bool {
-			return !waitsForLook(m) && (!q.personDecision || !takeoverHeld(m.Error))
-		}) {
-			return true, nil
+		if slices.ContainsFunc(rows, func(m agentQueued) bool { return !q.personDecision || !takeoverHeld(m.Error) }) {
+			return true, nil // what a takeover holds does not hold a person's decision
 		}
 	}
 	return false, nil
@@ -1521,9 +1512,6 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 	if wait, err := taskStallPrerequisite(q, t, now); err != nil || wait.Reason != "" {
 		return wait.Reason, time.Time{}, err
 	}
-	if look, err := taskLookOpen(q, t.ID); err != nil || look {
-		return waitsForALook, time.Time{}, err
-	}
 	s, err := taskContinuationSession(q, t, e)
 	if err != nil {
 		return blockedResultContinuation(q, t, e, err)
@@ -1757,9 +1745,7 @@ func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecut
 	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, strPtr(e.SessionID)); err != nil || blocked {
 		return true, "technical recovery blocked", time.Time{}, err
 	}
-	start := *q
-	start.startAsked = true // no run has worked on this failure yet
-	disposition, due, err := recoverMissingTaskResult(&start, now, t, e, r, "")
+	disposition, due, err := recoverMissingTaskResult(q, now, t, e, r, "")
 	if err == nil && disposition == recoveryTurnPreparing {
 		// Only an admitted turn spends the head's wake; a busy conversation retries on the next wake.
 		err = audit(q, "task:"+t.ID, failedDeliveryWakeField, nil, facts, auditExtra{ProjectID: t.ProjectID})
@@ -1912,9 +1898,7 @@ func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, reque
 		}
 		input, requestID = strings.TrimSpace(firstStartInstruction)+reason, "first-start:"+first
 	}
-	start := *q
-	start.startAsked = q.startAsked || explicitRetry
-	continued, err := submitTaskContinuation(&start, s, requestID, input)
+	continued, err := submitTaskContinuation(q, s, requestID, input)
 	if err != nil || continued == nil || fresh && !draftBound {
 		return continued, err
 	}
@@ -1925,9 +1909,6 @@ func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, reque
 }
 
 func blockedResultContinuation(q *Request, t db.Task, e *agentExecution, err error) (string, time.Time, error) {
-	if errors.As(err, new(*taskLookWait)) {
-		return waitsForALook, time.Time{}, nil // its own Problem is open
-	}
 	var he *HTTPError
 	if errors.As(err, &he) && he.Code < 500 {
 		// The old execution remains the evidence link. The old session is not a recovery target.
@@ -2294,13 +2275,6 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 		}
 	}
 	if pending, err := sessionEarlierReply(q, s.ID, firstString(s.DeliveryID, s.TaskID), nil, nil); err != nil || pending {
-		return nil, err
-	}
-	// Refused, not queued: the next pass decides from the facts of that time.
-	if err := checkTaskLook(q, s, firstString(s.DeliveryID, s.TaskID), nil); err != nil {
-		if raised := raiseTaskLook(q, err); raised != nil {
-			return nil, raised
-		}
 		return nil, err
 	}
 	if err := takeBackHeldStart(q, s.ID); err != nil {

@@ -1417,9 +1417,6 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 			return false, wakeTask(q, id)
 		}
 	}
-	if look, err := taskLookOpen(q, id); err != nil || look {
-		return look, err // its own Problem says that the task stands still
-	}
 	reason, cause := "The last run of "+t.Title+" "+t.Latest, "run_failed"
 	switch {
 	case deref(latest.Problem) == "unknown:abandoned":
@@ -3551,11 +3548,11 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	if openTask[string(t.State)] {
 		runs, err := q.db().TaskRunBudgetRuns(q.ctx(), id)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err != nil {
 			return none, err
 		}
-		if err == nil {
-			d.RunBudgetRuns, d.RunBudgetWaits = &runs.Runs, &runs.Waits
+		if len(runs) == 1 {
+			d.RunBudgetRuns = &runs[0]
 		}
 	}
 	missingReport, err := taskCompletionReportMissing(q, t)
@@ -3695,7 +3692,6 @@ type taskListDBRow struct {
 	ActiveLastSeenAt  *string         `db:"active_last_seen_at"`
 	ActiveStalled     bool            `db:"active_stalled"`
 	RunBudgetRuns     *int64          `db:"run_budget_runs"`
-	RunBudgetWaits    *bool           `db:"run_budget_waits"`
 	RunWork           json.RawMessage `db:"run_work"`
 	G                 string          `db:"g"`
 	Sk                float64         `db:"sk"`
@@ -3709,7 +3705,7 @@ func (x taskListDBRow) row() contract.TaskRow {
 		HeldBy: x.HeldBy, HeldByName: x.HeldByName, HoldReason: x.HoldReason, WaitReason: x.WaitReason, Priority: x.Priority, Agent: x.Agent, Host: x.Host, StartedAt: x.StartedAt, CreatedAt: x.CreatedAt,
 		UpdatedAt: x.UpdatedAt, OpenQuestions: x.OpenQuestions, StateAt: x.StateAt, Executions: x.Executions, LastAgent: x.LastAgent, LastStartedAt: x.LastStartedAt,
 		ActiveState: x.ActiveState, ActiveStartedAt: x.ActiveStartedAt, ActiveObservation: x.ActiveObservation,
-		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, RunBudgetRuns: x.RunBudgetRuns, RunBudgetWaits: x.RunBudgetWaits, RunWork: runWork, SortKey: sortKey(x.G, x.Sk, x.ID)}
+		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, RunBudgetRuns: x.RunBudgetRuns, RunWork: runWork, SortKey: sortKey(x.G, x.Sk, x.ID)}
 }
 
 // taskFilter: a task list's filter as sent (rowFilterOf).

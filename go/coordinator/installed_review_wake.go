@@ -10,12 +10,12 @@ import (
 const installedReviewWakeNote = "reviewed head installed"
 
 // installedReviewWake settles only the system notice for the passed review of
-// this task's installed head. It checks wakes that wait for a look or for a busy conversation.
+// this task's installed head. It checks wakes that wait for a busy conversation.
 // Unknown or incomplete evidence keeps the wake.
 func installedReviewWake(q *Request, m agentQueued) (bool, error) {
 	// Unrelated messages return before any database work.
 	if m.State != "queued" || m.Source != "wake" || m.SentBy != "Fleet" || m.TaskID == "" || m.ProjectID == "" ||
-		!(waitsForLook(m) || m.Error == "conversation busy") {
+		m.Error != "conversation busy" {
 		return false, nil
 	}
 	var covered bool
