@@ -52,7 +52,9 @@ func init() {
 			}, [8]func(context.Context) error{
 				func(ctx context.Context) error { return auditTaskBlockers(ctx, a) },
 				func(ctx context.Context) error { return auditAutomaticDeadlines(ctx, a) },
-				func(ctx context.Context) error { return auditTaskLiveness(ctx, a, time.Now()) },
+				func(ctx context.Context) error {
+					return errors.Join(auditTaskLiveness(ctx, a, time.Now()), auditForgottenTakeovers(ctx, a, time.Now()))
+				},
 				func(ctx context.Context) error { return auditWorkStalls(ctx, a, time.Now()) },
 				func(ctx context.Context) error { return auditTaskLifecycle(ctx, a) },
 				func(ctx context.Context) error { return auditClosedConversations(ctx, a) },
@@ -639,6 +641,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if question.State != db.QuestionStateAnswered {
 		return "question no longer answered", time.Time{}, nil
 	}
+	defer carriesPerson(q, deref(question.AnsweredBy))() // the answer of a person starts its run during a takeover
 	var data questionData
 	if question.Kind == db.QuestionKindOperatorDecision && json.Unmarshal(question.Data, &data) == nil && data.ReviewConvergence != nil {
 		return "decision recorded", time.Time{}, settleReviewDecisionReplies(q, []string{w.ID})
@@ -739,7 +742,11 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			}
 		}
 		if fallback {
-			active, err := q.db().TaskReplyOtherRunActive(q.ctx(), db.TaskReplyOtherRunActiveParams{TaskID: &taskID, SessionID: sid})
+			beside, err := passesTakeover(q, t)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			active, err := q.db().TaskReplyOtherRunActive(q.ctx(), db.TaskReplyOtherRunActiveParams{TaskID: &taskID, SessionID: sid, BesideTakeover: beside})
 			if err != nil || active {
 				return "another task conversation is busy", now.Add(5 * time.Second), err
 			}
@@ -841,13 +848,23 @@ func taskSessionAuthorized(q *Request, s *agentSession) (bool, error) {
 }
 
 func taskSessionBusy(q *Request, sid string) (bool, error) {
-	if active, err := agentActive(q, sid); err != nil || active != nil {
-		return active != nil, err
+	active, err := agentActive(q, sid)
+	if err != nil {
+		return false, err
+	}
+	if active != nil {
+		yields, err := startYieldsToPerson(q, active.ID)
+		if err != nil || !yields {
+			return true, err
+		}
 	}
 	for _, state := range []string{"steering", "queued"} {
 		rows, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sid, State: &state})
-		if err != nil || len(rows) > 0 {
-			return len(rows) > 0, err
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(rows, func(m agentQueued) bool { return !q.personDecision || !takeoverHeld(m.Error) }) {
+			return true, nil // what a takeover holds does not hold a person's decision
 		}
 	}
 	return false, nil
@@ -894,6 +911,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if adopted, err := adoptLegacyDeliveredResult(q, t); err != nil || adopted {
 		return deliveredResult, time.Time{}, err
 	}
+	if err := endObservedTakeover(q, t); err != nil {
+		return "", time.Time{}, err
+	}
 	recovery, err := taskRecovery(q, t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
@@ -939,13 +959,34 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if t.HeldBy != nil {
 		return "task held", deadlineWake, nil
 	}
-	if deref(t.WaitReason) == awaitingReviewReplan {
-		return reviewReplanStep(q, t, now)
-	}
 	if deref(t.WaitReason) == "question" && q.reviewReplanWake != nil {
 		if handled, err := reviewReplanPublishStep(q, t); handled || err != nil {
 			return "review replan publishing decision", time.Time{}, err
 		}
+	}
+	if hold, err := taskTakeoverHold(q, t); err != nil {
+		return "", time.Time{}, err
+	} else if hold != nil {
+		if deref(t.WaitReason) == awaitingReviewReplan {
+			// A person's decision about the replan goes on; Fleet's own next step waits.
+			if _, r, err := reviewReplanLoad(q, t.ID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return "", time.Time{}, err
+			} else if err == nil && r.PersonDecision && !r.Finished && !r.Escalated {
+				before := q.personDecision
+				q.personDecision = true
+				defer func() { q.personDecision = before }()
+				return reviewReplanStep(q, t, now)
+			}
+		}
+		active, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &t.ID})
+		if err == nil && !active {
+			_, err = settleTask(q, t.ID, "")
+		}
+		// The end of a run, the end of the takeover and an observed merge wake the task sooner.
+		return hold.Reason, now.Add(problemOwnerLimit), err
+	}
+	if deref(t.WaitReason) == awaitingReviewReplan {
+		return reviewReplanStep(q, t, now)
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -2130,6 +2171,12 @@ func stopAutomaticTurn(q *Request, now time.Time, id string, deadline time.Time,
 	if !expired && !superseded {
 		return nil
 	}
+	if !superseded {
+		// The time of a takeover does not count: resumeAfterTakeover gives the start a new window.
+		if held, err := startHeldByTakeover(q, id); err != nil || held {
+			return err
+		}
+	}
 	return stopAutomaticTurnWithPolicy(q, id, expired)
 }
 
@@ -2189,7 +2236,14 @@ func taskContinuationSessionFor(q *Request, t db.Task, e *agentExecution, lostWr
 }
 
 func checkTaskContinuationSession(q *Request, t db.Task, e *agentExecution, lock, abandonedRetry bool) (*agentSession, error) {
-	if e == nil || e.SessionID == "" || !e.terminal() || (e.unconfirmed() && !abandonedRetry) {
+	yields := false
+	if e != nil {
+		var err error
+		if yields, err = startYieldsToPerson(q, e.ID); err != nil {
+			return nil, err
+		}
+	}
+	if e == nil || e.SessionID == "" || !e.terminal() && !yields || (e.unconfirmed() && !abandonedRetry) {
 		return nil, fail(409, "Fleet cannot prove ownership has ended for the previous task session.")
 	}
 	if lock {
@@ -2253,6 +2307,9 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 		}
 	}
 	if pending, err := sessionEarlierReply(q, s.ID, firstString(s.DeliveryID, s.TaskID), nil, nil); err != nil || pending {
+		return nil, err
+	}
+	if err := takeBackHeldStart(q, s.ID); err != nil {
 		return nil, err
 	}
 	d, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &requestID, Text: &input}, "wake")
@@ -2457,6 +2514,8 @@ func takenOverTaskProblem(q *Request, t db.Task, eid, sid, reason, kind string, 
 		}
 	case "result":
 		next = " Check the retained report and required artifacts. Use problem_get to check whether duty can offer the result or retry within the remaining recovery budget."
+	case takeoverForgotten:
+		next = " If the work goes on, confirm it with task_external_handoff_refresh. Otherwise end the takeover or cancel the task. A person can also start a run while the takeover lasts."
 	case "reply":
 		next = " Inspect the retained answer and its message receipt. Confirm any external effects before authorizing corrective work."
 	case "abandoned", "wake_failed":

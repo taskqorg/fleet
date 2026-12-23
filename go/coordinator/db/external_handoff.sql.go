@@ -398,3 +398,41 @@ func (q *Queries) ExternalHandoffUpdate(ctx context.Context, arg ExternalHandoff
 	)
 	return i, err
 }
+
+const externalHandoffsForgotten = `-- name: ExternalHandoffsForgotten :many
+SELECT h.task_id FROM external_handoff h JOIN task t ON t.id=h.task_id
+WHERE h.active AND t.state IN ('queued','in_progress','waiting') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
+ AND ($1::text IS NULL OR h.task_id=$1::text)
+ AND NOT EXISTS (SELECT 1 FROM external_handoff_request r WHERE r.project_id=h.project_id AND r.task_id=h.task_id
+  AND r.created_at>$2::timestamptz)
+ AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:task-recovery:'||h.task_id||':takeover_forgotten'
+  AND (p.state='open' OR p.closed_at>$2::timestamptz))
+ORDER BY h.updated_at,h.task_id LIMIT 10
+`
+
+type ExternalHandoffsForgottenParams struct {
+	TaskID *string
+	Before pgtype.Timestamptz
+}
+
+// Active takeovers of open tasks whose last record or refresh by an operator is older than the limit, unless their
+// Problem is open or was closed within that limit.
+func (q *Queries) ExternalHandoffsForgotten(ctx context.Context, arg ExternalHandoffsForgottenParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, externalHandoffsForgotten, arg.TaskID, arg.Before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var task_id string
+		if err := rows.Scan(&task_id); err != nil {
+			return nil, err
+		}
+		items = append(items, task_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
