@@ -1413,6 +1413,14 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 	if len(data) == 0 {
 		data = []byte("{}")
 	}
+	// Fleet's 30-minute owner card is informational: a decision that an agent or a person asks replaces it.
+	if card, err := linkedRecoveryQuestion(q, p); err != nil {
+		return contract.ProblemEscalateReply{}, err
+	} else if card.ID != "" && ownerDeadlineCard(card, p) && deref(ask.AskedBy) != "fleet" && !sameQuestionOptions(card.Options, ask.Options) {
+		if err := questionsWithdrawReason(q, []string{card.ID}, supersededSameCauseReason); err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+	}
 	if p.Cause != "" {
 		existing, err := q.db().QuestionOpenByCause(q.ctx(), p.Cause)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {

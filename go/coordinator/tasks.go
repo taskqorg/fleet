@@ -2206,7 +2206,7 @@ func webRecoveryOptions(raw []byte, blocked []string, eligibility *string) []byt
 
 // resolveQuestionForAnswer loads question id for answering. If id was withdrawn and another
 // open question exists for the same cause (or the same Problem for legacy rows without cause),
-// it may redirect to the current open question. A review replan choice belongs to the exact card.
+// it may redirect to the current open question. A review replan choice and an owner card's action belong to the exact card.
 func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 	cur, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -2223,7 +2223,7 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 		return cur, nil
 	}
 	var stall workStallDecision
-	if lenientDecode(cur.Data, &stall) == nil && (stall.DeliveryPremise != nil || stall.ClosedChange != nil || isDeliveryCancelDecision(cur, stall)) {
+	if lenientDecode(cur.Data, &stall) == nil && (stall.DeliveryPremise != nil || stall.ClosedChange != nil || len(stall.RecoveryActions) > 0 || isDeliveryCancelDecision(cur, stall)) {
 		return cur, nil
 	}
 	var prob struct {
@@ -2341,7 +2341,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if jsonPathString(cur.Data, "withdrawal.kind") == stallPrerequisiteWithdrawal {
 			return nil, fail(409, jsonPathString(cur.Data, "withdrawal.reason"))
 		}
-		if closedChange || deliveryCancel {
+		if closedChange || deliveryCancel || len(stall.RecoveryActions) > 0 {
 			if reason := jsonPathString(cur.Data, "withdrawal.reason"); reason != "" {
 				return nil, fail(409, reason)
 			}

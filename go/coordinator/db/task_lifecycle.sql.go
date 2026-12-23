@@ -237,6 +237,8 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
     AND coalesce(q.data->>'escalation','') NOT IN ('product','authority','only-you')
     AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
   OR (t.id=q.task_id AND p.state='closed' AND q.data ? 'closedChange')
+  -- Fleet's own informational owner card (the 30-minute rule) has no purpose without its Problem.
+  OR (p.state='closed' AND NOT q.holds_work AND q.data->>'escalation'='only-you')
   OR (t.id=q.task_id AND t.state='cancelled'
     AND q.session_id IS NULL AND q.execution_id IS NULL
     AND q.data->>'escalation' IN ('authority','closed-change')
@@ -1376,19 +1378,24 @@ func (q *Queries) TaskFailureDecisions(ctx context.Context, taskID *string) ([]s
 	return column_1, err
 }
 
-const taskFinishedOutsideSince = `-- name: TaskFinishedOutsideSince :one
-SELECT EXISTS (SELECT 1 FROM audit_log WHERE target='task:'||$1::text
- AND field='review-replan-finish-outside' AND at>=$2::timestamptz)::boolean
+const taskFinishedOutside = `-- name: TaskFinishedOutside :one
+SELECT EXISTS (SELECT 1 FROM audit_log o WHERE o.target='task:'||$1::text AND o.field='review-replan-finish-outside'
+ AND o.at>=(SELECT max(coalesce(CASE WHEN pg_input_is_valid(p.value#>>'{result,observedAt}','timestamp with time zone')
+    THEN (p.value#>>'{result,observedAt}')::timestamptz END,p.at)) FROM audit_log p
+  WHERE p.publishing_receipt_source_key=md5($2::text) AND p.target LIKE 'publishing:%'
+   AND p.field IN ('publish_draft','republish_draft') AND p.value->>'sourceExecutionId'=$2::text
+   AND coalesce(p.value->>'outcome','completed')='completed' AND coalesce(p.value->>'error','')=''))::boolean
 `
 
-type TaskFinishedOutsideSinceParams struct {
+type TaskFinishedOutsideParams struct {
 	TaskID      string
-	PublishedAt pgtype.Timestamptz
+	PublisherID string
 }
 
-// A person took the task to finish outside Fleet at or after this publication.
-func (q *Queries) TaskFinishedOutsideSince(ctx context.Context, arg TaskFinishedOutsideSinceParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskFinishedOutsideSince, arg.TaskID, arg.PublishedAt)
+// A person took the task to finish outside Fleet after this run's last publication. The forge's time counts, because a
+// receipt can reach the coordinator late (as in DeliveryReplacementPublications).
+func (q *Queries) TaskFinishedOutside(ctx context.Context, arg TaskFinishedOutsideParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskFinishedOutside, arg.TaskID, arg.PublisherID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

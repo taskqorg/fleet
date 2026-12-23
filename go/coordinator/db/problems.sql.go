@@ -2238,14 +2238,16 @@ func (q *Queries) ProblemsOpenOfWork(ctx context.Context, work string) ([]Proble
 const problemsOwnerCardDue = `-- name: ProblemsOwnerCardDue :one
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p JOIN question q ON q.id = p.question_id
 WHERE p.state = 'open' AND p.source = 'task-recovery' AND p.tombstoned_at IS NULL AND p.stall_stage IS NULL
-  AND p.data->>'ownerDeadlineRung' = 'owner' AND (p.data->>'ownerDeadlineAt')::timestamptz <= $1::timestamptz
+  AND p.phase = 'escalated' AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= $1::timestamptz
   AND q.state = 'open' AND q.tombstoned_at IS NULL AND q.asked_by = 'fleet' AND q.data->>'escalation' = 'only-you'
-ORDER BY (p.data->>'ownerDeadlineAt')::timestamptz, p.id
+  AND starts_with(q.text, 'P-' || p.seq || ' had nobody able to act for ')
+ORDER BY coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity'), p.id
 LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED
 `
 
 // Task recovery Problems whose open 30-minute owner card was last checked before the limit: the card's text and answers
-// are compared with what the owner can apply now.
+// are compared with what the owner can apply now. A card of an older version has no recorded attempt. A snoozed or
+// otherwise moved Problem keeps its phase, so its card waits.
 func (q *Queries) ProblemsOwnerCardDue(ctx context.Context, before pgtype.Timestamptz) (Problem, error) {
 	row := q.db.QueryRow(ctx, problemsOwnerCardDue, before)
 	var i Problem

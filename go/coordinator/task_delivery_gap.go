@@ -794,7 +794,7 @@ func finishedOutsidePublisher(q *Request, t db.Task, pr deliveryMergedPR) (strin
 	if err != nil {
 		return "", err
 	}
-	outside, err := q.db().TaskFinishedOutsideSince(q.ctx(), db.TaskFinishedOutsideSinceParams{TaskID: t.ID, PublishedAt: tstz(change.PublishedAt)})
+	outside, err := q.db().TaskFinishedOutside(q.ctx(), db.TaskFinishedOutsideParams{TaskID: t.ID, PublisherID: change.SourceExecutionID})
 	if err != nil || !outside {
 		return "", err
 	}

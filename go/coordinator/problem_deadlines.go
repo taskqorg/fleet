@@ -496,7 +496,7 @@ func ownerCardRecovery(q *Request, p db.Problem, owner string) (actions, options
 		if action == "complete_with_gap" {
 			if plan, err := planRecoveryDeliveredGapFor(&reader, t, cache); err != nil {
 				return nil, nil, err
-			} else if plan.detail == "" {
+			} else if plan.gap == "" {
 				continue
 			}
 		}
