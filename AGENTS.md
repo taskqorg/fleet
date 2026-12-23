@@ -1,6 +1,6 @@
 # Agent notes
 
-Every agent attempt: read [fleet.md](fleet.md) first, then every shared-core file named in [specq rule delivery](https://github.com/taskqorg/specq/blob/9390ee07281dfcdf61a7ca74a5c9b1b44d3be3b6/engineering/rule-delivery.md#attempt-context). Shared rules are binding at specq commit `9390ee07281dfcdf61a7ca74a5c9b1b44d3be3b6`; use that revision for the core and load linked area rules when needed. The project contract takes precedence on conflicts.
+Every agent attempt: read [fleet.md](fleet.md) first, then every shared-core file named in [specq rule delivery](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/rule-delivery.md#attempt-context). Shared rules are binding at specq commit `4fbf1cf61d44900824dc6caa5ca7f23949281dcb`; use that revision for the core and load linked area rules when needed. The project contract takes precedence on conflicts.
 
 For feature and bugfix work, find the affected topic in the [specification guide](docs/README.md) and read and edit its owning specification. Change `fleet.md` for core invariants, architecture boundaries or the subsystem map. The domain contracts under `docs/contracts/` are binding subsystem specifications.
 

@@ -5,7 +5,7 @@ description: Code review for Fleet workers and read-only reviewers, using the ex
 
 # Code review
 
-[Review](https://github.com/taskqorg/specq/blob/9390ee07281dfcdf61a7ca74a5c9b1b44d3be3b6/engineering/review.md#review) in specq owns the rule: one full search, then only a closing check; only shown harm blocks; "good enough" ends it. This skill says how that runs in Fleet. A reviewer follows the read-only workflow, a writer the publishing worker workflow.
+[Review](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/review.md#review) in specq owns the rule: one full search, then only a closing check; only shown harm blocks; "good enough" ends it. This skill says how that runs in Fleet. A reviewer follows the read-only workflow, a writer the publishing worker workflow.
 
 ## Read-only workflow
 
@@ -37,7 +37,7 @@ A finding blocks only when it shows harm: lost work or data, access for the wron
 - the proof: the command, input and observed output, or the exact line;
 - the broken rule and the other entry points, states and inputs you know that break it.
 
-Everything under "What blocks" in the [shared rule](https://github.com/taskqorg/specq/blob/9390ee07281dfcdf61a7ca74a5c9b1b44d3be3b6/engineering/review.md#what-blocks) blocks, also an unapproved change to a rule the owner decided or to its protection, such as a raised number in `tests/limits.txt` or a weaker design rule S12 ([the test rule](../../../fleet.md#tests)). For each new condition on stored or reported data, name in the report the file and line that writes the value, also when the writer has named one.
+Everything under "What blocks" in the [shared rule](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/review.md#what-blocks) blocks, also an unapproved change to a rule the owner decided or to its protection, such as a raised number in `tests/limits.txt` or a weaker design rule S12 ([the test rule](../../../fleet.md#tests)). For each new condition on stored or reported data, name in the report the file and line that writes the value, also when the writer has named one.
 
 Everything else, a suspicion from reading included, is a remark: one line for the pull request, no push.
 

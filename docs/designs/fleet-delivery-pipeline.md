@@ -219,7 +219,7 @@ Owner decision of 2026-11-30. One analysis-and-fix session went from 6 root caus
 * **One task per cause.** Never one per symptom or per review remark.
 * **Divergence is declared.** The task count grows only in a named brainstorm or design phase. Outside it, a wave of work closes more tasks than it opens. Whoever presents follow-ups triages them first (drop, wait for measurement, merge) and reports the counts.
 * **Scope holds during review.** A pull request's scope does not widen in review. A narrowed scope is written into the task text the reviewer reads.
-* **Review ends.** The shared [review rule](https://github.com/taskqorg/specq/blob/9390ee07281dfcdf61a7ca74a5c9b1b44d3be3b6/engineering/review.md#review) says what is searched, what blocks and when it is good enough; the [code-review skill](../../config/skills/code-review/SKILL.md) says how that runs in Fleet. The message that delivers a `Fail`, and the delivery-recovery turn for a failed review, carry the closing rule for the author, whatever the profile (`reviewClosingRule`, `go/coordinator/review_results.go`).
+* **Review ends.** The shared [review rule](https://github.com/taskqorg/specq/blob/4fbf1cf61d44900824dc6caa5ca7f23949281dcb/engineering/review.md#review) says what is searched, what blocks and when it is good enough; the [code-review skill](../../config/skills/code-review/SKILL.md) says how that runs in Fleet. The message that delivers a `Fail`, and the delivery-recovery turn for a failed review, carry the closing rule for the author, whatever the profile (`reviewClosingRule`, `go/coordinator/review_results.go`).
 * **No backlog of findings.** A finding that does not show again in the report is gone.
 
 <a id="review-rounds-are-bounded"></a>
