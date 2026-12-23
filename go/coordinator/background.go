@@ -255,7 +255,9 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 			if name == "" {
 				_ = fn(ctx, woken)
 			} else {
+				passRunning.Store(name, true)
 				obs.Pass(ctx, name, func(ctx context.Context) (int, error) { return 0, fn(ctx, woken) })
+				passRunning.Delete(name)
 			}
 			if ctx.Err() != nil {
 				return
