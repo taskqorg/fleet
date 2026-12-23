@@ -219,6 +219,7 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 	if d > 0 {
 		if name != "" {
 			passIntervals.Store(name, d)
+			passSet(name, false)
 		}
 		// The first run is at most a minute after start: a deploy more often than d restarts the timer, so a pass that
 		// waited a full interval first would never run (absence-pass, 2026-11-12: reconcile and delivery starved by
@@ -255,9 +256,9 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 			if name == "" {
 				_ = fn(ctx, woken)
 			} else {
-				passRunning.Store(name, true)
+				passSet(name, true)
 				obs.Pass(ctx, name, func(ctx context.Context) (int, error) { return 0, fn(ctx, woken) })
-				passRunning.Delete(name)
+				passSet(name, false)
 			}
 			if ctx.Err() != nil {
 				return

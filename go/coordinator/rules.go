@@ -65,7 +65,6 @@ var (
 	rulesDigests    map[string]string
 	rulesDigestAt   time.Time
 	rulesSince      = map[string]string{} // cause to when it first fired, while it keeps firing
-	passRunning     sync.Map              // pass name to true while its run is in progress, set by everyWake
 	passIntervals   sync.Map              // pass name to its period, filled by every
 )
 
@@ -463,15 +462,16 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		if !ok || p.Name == "pass.rules" {
 			continue
 		}
-		// A restart stops every pass for a while: silence before this process started is the deploy, not a stuck pass
-		// (2026-11-24: each coordinator release opened pass.dispatch, pass.lost and pass.watch questions).
-		silence := min(p.Age-p.Duration-lag.Seconds(), float64(nowMs()-processStarted)/1000)
 		// A pass that is running is not overdue, however long its run: its schedule is the wait after a completion
-		// (2026-12: pass.connections ran 69 s on a 3 s wait, pass.read-tokens 44 s on 10 s). ponytail: a pass hung inside
-		// a run is not reported here; its run time shows in the pass telemetry.
-		if _, running := passRunning.Load(strings.TrimPrefix(p.Name, "pass.")); running {
+		// (2026-12: pass.connections ran 69 s on a 3 s wait, pass.read-tokens 44 s on 10 s). The scheduler owns that
+		// state, so one read decides it with no span lag. A restart starts the clock at registration, not before it
+		// (2026-11-24: each release opened pass.dispatch, pass.lost and pass.watch questions). ponytail: a pass hung
+		// inside a run is not reported here; a run-time bound needs an owner decision.
+		idle, ok := passIdleFor(strings.TrimPrefix(p.Name, "pass."))
+		if !ok {
 			continue
 		}
+		silence := idle.Seconds()
 		period := d.(time.Duration)
 		limit := period * time.Duration(rulePassMisses)
 		if silence >= limit.Seconds() && period > 0 {
@@ -864,4 +864,39 @@ func telemetryFindings(q *Request, r *contract.TelemetryFindingsRequest) (contra
 		out.Findings = append(out.Findings, f)
 	}
 	return out, nil
+}
+
+// passRuns is the scheduler's own record of each pass: whether a run is in progress and when the last one ended (or the
+// pass was registered). everyWake writes it; the absence-pass rule reads it.
+var passRuns = struct {
+	sync.Mutex
+	m map[string]passRun
+}{m: map[string]passRun{}}
+
+type passRun struct {
+	running bool
+	end     time.Time
+}
+
+// passSet records a run starting (running) or ending; the first call also registers the pass.
+func passSet(name string, running bool) {
+	passRuns.Lock()
+	r := passRuns.m[name]
+	if !running || r.end.IsZero() {
+		r.end = time.Now()
+	}
+	r.running = running
+	passRuns.m[name] = r
+	passRuns.Unlock()
+}
+
+// passIdleFor is how long a pass has been idle; false while it runs or before it is registered.
+func passIdleFor(name string) (time.Duration, bool) {
+	passRuns.Lock()
+	defer passRuns.Unlock()
+	r, ok := passRuns.m[name]
+	if !ok || r.running {
+		return 0, false
+	}
+	return time.Since(r.end), true
 }
