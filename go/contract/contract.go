@@ -46,6 +46,7 @@ const BoardReadMaxWaitSeconds = 45
 // it (Agent: no, tool, or bound:<binder> when the coordinator binds its arguments to the calling session, project or focus)
 // and the tool description agents read.
 type Operation struct {
+	Group      string // contracts/ops-<group>.schema.json
 	Read, Long bool
 	// View: one screen's read (contract view: true, docs/designs/fleet-data-layer.md); db_explain explains its queries.
 	View                     bool
@@ -96,10 +97,11 @@ func Touches(kind, id string) []string {
 // ops-<domain> file fills it.
 var Operations = map[string]Operation{}
 
-func addOperation(name string, o Operation) {
+func addOperation(group, name string, o Operation) {
 	if _, ok := Operations[name]; ok {
 		panic("contract: operation " + name + " is in two ops-<domain>.schema.json files")
 	}
+	o.Group = group
 	Operations[name] = o
 }
 

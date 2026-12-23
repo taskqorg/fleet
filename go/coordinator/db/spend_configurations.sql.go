@@ -191,7 +191,7 @@ FROM execution e
 LEFT JOIN execution_totals x ON x.execution_id=e.id AND x.project_id=e.project_id
 WHERE e.project_id=$1 AND e.task_id=ANY($2::text[])
  AND e.kind='agent_run' AND e.tombstoned_at IS NULL
- AND coalesce(e.started_at,e.ended_at)<$3::pg_catalog.timestamptz
+ AND e.started_at<$3::pg_catalog.timestamptz
 ORDER BY e.task_id,e.started_at,e.id
 `
 
@@ -216,6 +216,7 @@ type SpendConfigurationRunsRow struct {
 	Recovery  bool
 }
 
+// A turn that never started cost nothing and is no run.
 func (q *Queries) SpendConfigurationRuns(ctx context.Context, arg SpendConfigurationRunsParams) ([]SpendConfigurationRunsRow, error) {
 	rows, err := q.db.Query(ctx, spendConfigurationRuns, arg.ProjectID, arg.TaskIds, arg.WinTo)
 	if err != nil {
