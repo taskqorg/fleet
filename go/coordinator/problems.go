@@ -969,7 +969,14 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 			return out, err
 		}
 		for _, row := range questions {
-			out.Questions = append(out.Questions, contract.WaitingQuestion{Id: row.ID, Code: row.Code, ProjectId: row.ProjectID, Text: row.Text, Since: row.Since.Time.UTC().Format(time.RFC3339)})
+			text, actions := row.Text, []string{"question_answer"}
+			if row.PersonAccepts {
+				text += "\nA person's own login must accept this result."
+				if checkHumanAcceptance(q, db.Task{}, actor(q, "operator"), true) != nil {
+					actions = []string{}
+				}
+			}
+			out.Questions = append(out.Questions, contract.WaitingQuestion{Id: row.ID, Code: row.Code, ProjectId: row.ProjectID, Text: text, Since: row.Since.Time.UTC().Format(time.RFC3339), Actions: actions})
 		}
 	}
 	if waiting && (state == nil || *state == "open") && r.Phase == nil && r.OwnerBotId == nil && r.MinSeverity == nil && (r.IncludeSnoozed == nil || *r.IncludeSnoozed) {
@@ -1142,6 +1149,9 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}
 		phase, deadline = ptr("snoozed"), &until
 	}
+	if phase != nil && *phase == "snoozed" && p.StallStage != nil && strings.HasPrefix(q.agent, "execution:") {
+		return contract.ProblemUpdateReply{}, fail(409, "A bot's snooze does not stop the deadlines of a stalled task. Act on it, or hand it up with problem_escalate, kind coordinator.")
+	}
 	if bot, _ := problemCaller(q); bot != "" && phase != nil && *phase == "snoozed" && deadline == nil {
 		return contract.ProblemUpdateReply{}, fail(400, "A bot snoozes a problem until a time: set snoozedUntil")
 	}
@@ -1195,7 +1205,13 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		}
-		if bot, _ := problemCaller(q); bot != "" && phase != nil && *phase == "snoozed" {
+		bot, _ := problemCaller(q)
+		if bot != "" && r.Work != nil && r.Close == nil {
+			if err := checkWorkRuns(q, p.ID); err != nil {
+				return contract.ProblemUpdateReply{}, err
+			}
+		}
+		if bot != "" && phase != nil && *phase == "snoozed" {
 			// The snooze ends with what it waits for (ProblemsIdle), so it has to name it.
 			if waits, err := q.db().ProblemWaitsFor(q.ctx(), p.ID); err != nil {
 				return contract.ProblemUpdateReply{}, err
@@ -1431,7 +1447,7 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	}
 	ask := questionAsk{Kind: "operator_decision", Text: text, Options: options, AskedBy: &by,
 		TaskID: task.ID, ProjectID: firstString(deref(p.ProjectID), deref(task.ProjectID)),
-		SessionID: optStr(session), Data: jsonBytes(data), DirectToOwner: true}
+		SessionID: optStr(session), Data: jsonBytes(data)}
 	var holder string
 	if data.StallEscalation || task.ID != "" {
 		holder = ownerEmail(q)
@@ -1565,12 +1581,15 @@ func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string
 			if !sameDeliveryAuthorityTerms(existing.Data, ask.Data) {
 				return contract.ProblemEscalateReply{}, escalationConflict(existing.ID, "The open authority decision has different terms")
 			}
-			if existing.Class == "information" && jsonPathString(existing.Data, "blocker") != "technical" {
+			if (existing.Class == "information" || existing.Class == "coordinator") && jsonPathString(existing.Data, "blocker") != "technical" {
 				data, err := recordMap(existing.Data)
 				if err != nil {
 					return contract.ProblemEscalateReply{}, err
 				}
 				data["escalation"] = jsonBytes(jsonPathString(ask.Data, "escalation"))
+				if need := jsonPathString(ask.Data, "need"); need != "" {
+					data["need"] = jsonBytes(need)
+				}
 				if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
 					ID: existing.ID, Text: existing.Text, Data: jsonBytes(data),
 				}); err != nil {
@@ -1850,13 +1869,17 @@ func escalationWords(kind string) string {
 	return "only you can do this"
 }
 
-// problemWakeBatch renders only the pending rows locked for this delivery.
-// problemWakeBatch: the Problems of one conversation, the most serious first, up to batchText runes with their dossiers;
-// questions is what the questions of the batch take of it. What does not fit keeps its wake for the next one.
-func problemWakeBatch(q *Request, bot string, now time.Time, questions int) ([]string, []string, error) {
+// wakeBatch: what is due for a bot, up to batchText runes: its critical Problems and stalled tasks, then the questions addressed
+// to it, then its other Problems. The item that waits longest since the bot last had it always has a place, so nothing can be
+// pushed away for ever. What does not fit stays due for the next batch.
+func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, questions []string, err error) {
 	rows, err := q.db().ProblemsLockWakeBatch(q.ctx(), db.ProblemsLockWakeBatchParams{Bot: bot, BatchAt: tstz(now)})
-	if err != nil || len(rows) == 0 {
-		return nil, nil, err
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	asked, err := questionsDue(q, bot, now)
+	if err != nil || len(rows)+len(asked) == 0 {
+		return nil, nil, nil, err
 	}
 	all := make([]string, 0, len(rows))
 	for _, p := range rows {
@@ -1864,10 +1887,9 @@ func problemWakeBatch(q *Request, bot string, now time.Time, questions int) ([]s
 	}
 	dossiers, err := problemDossiers(q, all)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	ids, lines, used := make([]string, 0, len(rows)), make([]string, 0, len(rows)+2), questions
-	hasDigest, hasCoverage, hasNoisyWatch := false, false, false
+	var first, rest []batchItem
 	for _, p := range rows {
 		what := "problem " + p.Phase
 		switch p.Reason {
@@ -1890,10 +1912,37 @@ func problemWakeBatch(q *Request, bot string, now time.Time, questions int) ([]s
 		}
 		line := fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
 			what, problemCode(p.Seq), p.Count, oneLine(p.Cause), p.Phase, quoted(p.Text, 300)) + dossiers[p.ID]
-		if used += utf8.RuneCountInString(line); used > batchText && used > utf8.RuneCountInString(line) {
-			break
+		item := batchItem{id: p.ID, line: line, since: p.WaitsSince.Time, problem: &p}
+		if p.First {
+			first = append(first, item)
+		} else {
+			rest = append(rest, item)
 		}
-		ids, lines = append(ids, p.ID), append(lines, line)
+	}
+	items := slices.Concat(first, asked, rest)
+	oldest := 0
+	for i, x := range items {
+		if x.since.Before(items[oldest].since) {
+			oldest = i
+		}
+	}
+	used := utf8.RuneCountInString(items[oldest].line)
+	hasDigest, hasCoverage, hasNoisyWatch := false, false, false
+	full := false
+	for i, x := range items {
+		if i != oldest {
+			if full = full || used+utf8.RuneCountInString(x.line) > batchText; full {
+				continue
+			}
+			used += utf8.RuneCountInString(x.line)
+		}
+		lines = append(lines, x.line)
+		p := x.problem
+		if p == nil {
+			questions = append(questions, x.id)
+			continue
+		}
+		problems = append(problems, x.id)
 		hasNoisyWatch = hasNoisyWatch || p.Reason == "watch-expired"
 		if strings.HasPrefix(p.Cause, "problem:coverage:") {
 			hasCoverage = true
@@ -1902,7 +1951,10 @@ func problemWakeBatch(q *Request, bot string, now time.Time, questions int) ([]s
 			hasDigest = true
 		}
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. To wait for a run that you started, write its id into work: the Problem comes back when that run ends. The next batch starts without this conversation, so put what it must know into note and work. Leave each with an outcome: closed, snoozed until a time, watching, an open task in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
+	if len(problems) == 0 {
+		return lines, nil, questions, nil
+	}
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. To wait for a run that you started, write its executionId into work, also when the run has no host yet: that is an outcome, and the Problem comes back with the result when that run ends. The next batch starts without this conversation, so put what it must know into note and work. Leave each with an outcome: closed, snoozed until a time, watching, an open task or your own run in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
 	if hasNoisyWatch {
 		lines = append(lines, "A watch that expired with new events does not return to watching as it is: create or link an open fix task (problem_update work), or use problem_escalate.")
 	}
@@ -1912,7 +1964,7 @@ func problemWakeBatch(q *Request, bot string, now time.Time, questions int) ([]s
 	if hasCoverage {
 		lines = append(lines, "For login coverage, use problem_escalate to offer the owner the existing host sign-in and leave-empty choices.")
 	}
-	return lines, ids, nil
+	return lines, problems, questions, nil
 }
 
 func recordProblemWake(q *Request, ids []string, execution string, focused bool) error {
@@ -2273,7 +2325,7 @@ func warnUnwatchedProblems(q *Request) error {
 		return err
 	}
 	id, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", Text: say(lang, "unwatched", strconv.FormatInt(n, 10)),
-		Options: jsonBytes([]string{say(lang, "unwatched_intended", "")}), AskedBy: ptr("fleet"), AddressedTo: &owner, DirectToOwner: true,
+		Options: jsonBytes([]string{say(lang, "unwatched_intended", "")}), AskedBy: ptr("fleet"), AddressedTo: &owner,
 		Data: jsonBytes(struct {
 			Escalation string `json:"escalation"`
 			Unwatched  int64  `json:"unwatched"`
@@ -2346,7 +2398,7 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	if err != nil {
 		return err
 	}
-	if prev.Class == "information" || isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) ||
+	if prev.Class == "information" || prev.Class == "coordinator" || isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) ||
 		prev.State != db.QuestionStateOpen || !questionNeedsCriticalNotification(p, prev.Data) {
 		return nil
 	}
@@ -2381,7 +2433,7 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 		Kind: string(prev.Kind), Text: prev.Text, Options: prev.Options,
 		AskedBy: prev.AskedBy, TaskID: deref(prev.TaskID),
 		ProjectID: firstString(deref(prev.ProjectID), deref(p.ProjectID)),
-		SessionID: prev.SessionID, Data: jsonBytes(data), DirectToOwner: true,
+		SessionID: prev.SessionID, Data: jsonBytes(data),
 	}, holder)
 	return err
 }
@@ -2589,36 +2641,6 @@ func botFailures(q *Request) error {
 		current = append(current, *agg[k])
 	}
 	return problemsSet(q, "bot-failures", "^run-failed:", current)
-}
-
-const publishingTechnicalBlockersKey = "technicalBlockers"
-
-type publishingTechnicalAsk struct {
-	Execution string   `json:"executionId"`
-	Text      string   `json:"text"`
-	Options   []string `json:"options,omitempty"`
-	Reason    string   `json:"routingReason"`
-	AskedAt   int64    `json:"askedAt"`
-}
-
-// Preserve the original delivery evidence and duty assignment. The task worker may
-// add evidence from its own execution without inheriting the Problem owner's controls.
-func retainPublishingTechnicalAsk(q *Request, p db.Problem, v contract.QuestionAskReply, execution string, options []string) error {
-	data, err := recordMap(p.Data)
-	if err != nil {
-		return err
-	}
-	requests := map[string]publishingTechnicalAsk{}
-	if raw := data[publishingTechnicalBlockersKey]; len(raw) > 0 {
-		if err := json.Unmarshal(raw, &requests); err != nil {
-			return err
-		}
-	}
-	requests[v.RequestId] = publishingTechnicalAsk{
-		Execution: execution, Text: v.Text, Options: options, Reason: blockerPMRoutingReason, AskedAt: v.CreatedAt,
-	}
-	data[publishingTechnicalBlockersKey] = jsonBytes(requests)
-	return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: p.ID, Data: jsonBytes(data)})
 }
 
 const taskDuplicatesSource = "task-duplicates"

@@ -1483,7 +1483,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 			return nil, t.ChangeCursor, t.LimitsSignaled, err
 		}
 		if !pending && listsQuestions(target.bot, t) {
-			_, open, err := questionWakeBatch(q, target.bot.Id, now)
+			open, err := questionsDue(q, target.bot.Id, now)
 			if err != nil {
 				return nil, t.ChangeCursor, t.LimitsSignaled, err
 			}

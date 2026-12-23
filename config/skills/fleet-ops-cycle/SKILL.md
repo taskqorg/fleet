@@ -5,7 +5,7 @@ description: The Fleet operations duty pass (HAL0). Use it on every wake with Pr
 
 # Fleet operations pass
 
-The wake brings the questions to you and the Problems, the most serious first, each with a dossier and the report of the run it waited for. Items that did not fit come in the next conversation. Work the whole batch here. Open a Problem's own conversation (`problem_talk`) only for a long investigation.
+The wake brings the stalled tasks and critical Problems first, then the questions to you, then the other Problems. Each Problem has a dossier and the result of the run it waited for. Items that did not fit come in the next conversation. Work the whole batch here. Open a Problem's own conversation (`problem_talk`) only for a long investigation.
 
 Each batch starts without memory of the last one. Put what the next one must know into the Problem's `note` and `work`.
 
@@ -25,11 +25,11 @@ Every item leaves the pass with one of these outcomes. A note alone is none.
 | Outcome | How it is recorded |
 |---|---|
 | Done | `problem_update` with `close` and a `note` that says what was done: `fixed` after you saw the affected surface work, or `duplicate` with the other Problem; an applied `problem_recover`; an answered or withdrawn question |
-| Waiting | an open task or the id of a run that you started in `work`; `watching`; or `snoozed` with a time while an open question, task or run lasts |
+| Waiting | an open task in `work`, or the executionId of a run that you started and that is not over (also while no host has it); `watching`; or `snoozed` with a time while an open question, task or run lasts |
 | Handed up | `problem_escalate`, as below |
 | Nothing to do | `problem_update` with `close: nothing-to-do` and the reason in `note` |
 
-The Problem's own task, a paused task and a pull request without a task are nothing to wait for: recover the task, link an open one or hand the Problem up. If a call answers that your run is over (409), stop.
+A Problem with your run in `work` comes back with the result when that run ends. The Problem's own task, a paused task, a run that you did not start and a pull request without a task are nothing to wait for: recover the task, link an open one or hand the Problem up. If a call answers that your run is over (409), stop.
 
 ## Hand up
 

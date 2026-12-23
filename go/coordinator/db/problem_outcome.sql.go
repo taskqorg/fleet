@@ -12,17 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const botTakesProblems = `-- name: BotTakesProblems :one
-SELECT EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = $1::text AND t.enabled AND 'problem' = ANY(t.if_changed))
-`
-
-func (q *Queries) BotTakesProblems(ctx context.Context, bot string) (bool, error) {
-	row := q.db.QueryRow(ctx, botTakesProblems, bot)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const botWakeEnded = `-- name: BotWakeEnded :exec
 UPDATE bot SET failed_wakes = CASE WHEN $1::bool THEN failed_wakes + 1 ELSE 0 END WHERE id = $2::text
 `
@@ -109,6 +98,45 @@ func (q *Queries) ProblemWaitsFor(ctx context.Context, id string) (string, error
 	var waits_for string
 	err := row.Scan(&waits_for)
 	return waits_for, err
+}
+
+const problemWorkRuns = `-- name: ProblemWorkRuns :many
+SELECT DISTINCT lower(m[1])::text AS id, (e.id IS NOT NULL)::bool AS known,
+ CASE WHEN bot_started_run(p.owner_bot_id, e) AND NOT run_over(e) AND e.id <> $1::text THEN true ELSE false END::bool AS waits
+FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m LEFT JOIN execution e ON e.id = lower(m[1])
+WHERE p.id = $2::text
+`
+
+type ProblemWorkRunsParams struct {
+	Caller string
+	ID     string
+}
+
+type ProblemWorkRunsRow struct {
+	ID    string
+	Known bool
+	Waits bool
+}
+
+// The runs, by id, that a Problem's work names, and whether it can wait for them: its bot started the run, and the run is not over.
+func (q *Queries) ProblemWorkRuns(ctx context.Context, arg ProblemWorkRunsParams) ([]ProblemWorkRunsRow, error) {
+	rows, err := q.db.Query(ctx, problemWorkRuns, arg.Caller, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemWorkRunsRow
+	for rows.Next() {
+		var i ProblemWorkRunsRow
+		if err := rows.Scan(&i.ID, &i.Known, &i.Waits); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const problemsDossier = `-- name: ProblemsDossier :many
@@ -229,22 +257,37 @@ func (q *Queries) ProblemsIdle(ctx context.Context) ([]ProblemsIdleRow, error) {
 	return items, nil
 }
 
-const problemsRunEnded = `-- name: ProblemsRunEnded :execrows
-UPDATE problem SET wake_reason = coalesce(wake_reason, 'run-ended')
-WHERE strpos(lower(work), $1::text) > 0 AND state = 'open' AND held_at IS NULL AND phase NOT IN ('snoozed', 'watching') AND owner_bot_id IS NOT NULL
+const problemsRunEnded = `-- name: ProblemsRunEnded :many
+UPDATE problem p SET wake_reason = coalesce(nullif(p.wake_reason, 'idle'), 'run-ended')
+FROM execution e WHERE e.id = $1::text AND strpos(lower(p.work), e.id) > 0 AND bot_started_run(p.owner_bot_id, e)
+ AND p.state = 'open' AND p.held_at IS NULL AND p.phase NOT IN ('snoozed', 'watching')
+RETURNING coalesce(p.owner_bot_id, '')::text AS bot
 `
 
-// The run that the work of these Problems names has ended: the next batch brings its report.
-func (q *Queries) ProblemsRunEnded(ctx context.Context, executionID string) (int64, error) {
-	result, err := q.db.Exec(ctx, problemsRunEnded, executionID)
+// The run that the work of these Problems names has ended: the next batch brings its report. It changes only their wake.
+func (q *Queries) ProblemsRunEnded(ctx context.Context, executionID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, problemsRunEnded, executionID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var bot string
+		if err := rows.Scan(&bot); err != nil {
+			return nil, err
+		}
+		items = append(items, bot)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const questionsForBatch = `-- name: QuestionsForBatch :many
-SELECT q.id, coalesce(q.code, '')::text AS code, q.kind, coalesce(q.task_id, 'none')::text AS task_id, q.text, q.asked_at
+SELECT q.id, coalesce(q.code, '')::text AS code, q.kind, coalesce(q.task_id, 'none')::text AS task_id, q.text, q.asked_at,
+ coalesce((SELECT to_timestamp((e.data->>'createdAt')::float8 / 1000) FROM execution e WHERE e.id = q.data->>'batchRun'), q.asked_at)::timestamptz AS waits_since
 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to = 'bot:' || $1::text AND question_holder(q) = 'bot'
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = q.data->>'batchRun' AND e.bot_id = $1::text AND e.observation = 'confirmed'
   AND e.state IN ('failed', 'cancelled') AND e.ended_at + interval '30 minutes' > $2::timestamptz)
@@ -257,12 +300,13 @@ type QuestionsForBatchParams struct {
 }
 
 type QuestionsForBatchRow struct {
-	ID      string
-	Code    string
-	Kind    QuestionKind
-	TaskID  string
-	Text    string
-	AskedAt time.Time
+	ID         string
+	Code       string
+	Kind       QuestionKind
+	TaskID     string
+	Text       string
+	AskedAt    time.Time
+	WaitsSince pgtype.Timestamptz
 }
 
 // The open questions that are due for a bot: they are with it (question_holder), and no run failed or was stopped with them
@@ -283,6 +327,7 @@ func (q *Queries) QuestionsForBatch(ctx context.Context, arg QuestionsForBatchPa
 			&i.TaskID,
 			&i.Text,
 			&i.AskedAt,
+			&i.WaitsSince,
 		); err != nil {
 			return nil, err
 		}

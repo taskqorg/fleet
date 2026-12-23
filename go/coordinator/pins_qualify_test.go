@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Requirement: an automatic update of an agent CLI or tool merges only as one changed pin file, after a passed trial on
@@ -33,6 +34,11 @@ func TestPinProposal(t *testing.T) {
 	score := func(id, value string) labScore {
 		return labScore{Form: "pass_fail", Value: json.RawMessage(value), TrialIDs: []string{id}}
 	}
+	faulted := func(id string, attempt int64) *labRun {
+		r := run(id, "failed")
+		r.Cell, r.Fault = &labCell{Variant: id, Attempt: attempt}, "did not start: no host"
+		return r
+	}
 	for _, c := range []struct {
 		name         string
 		variants     []string
@@ -45,11 +51,56 @@ func TestPinProposal(t *testing.T) {
 		{"a check failed", []string{"a"}, []*labRun{run("a", "succeeded")}, []labScore{score("a", "false")}, true, false},
 		{"no check", []string{"a"}, []*labRun{run("a", "succeeded")}, nil, true, false},
 		{"the run failed", []string{"a"}, []*labRun{run("a", "failed")}, []labScore{score("a", "true")}, true, false},
+		{"the first failure decides", []string{"a", "b"}, []*labRun{run("a", "failed"), run("b", "preparing")}, nil, true, false},
+		{"a fault runs again", []string{"a"}, []*labRun{faulted("a", 0)}, nil, false, false},
+		{"a cancelled trial stays unchecked", []string{"a"}, []*labRun{{Variant: ptr("a"), State: "cancelled", Fault: "stopped"}}, nil, true, false},
+		{"the last attempt faulted", []string{"a"}, []*labRun{faulted("a", pinsTrialAttempts-1)}, nil, true, false},
 		{"no trial at all", nil, nil, nil, false, false},
 	} {
 		if st := pinsTrialOutcome(c.variants, c.runs, c.scores); st.Done != c.done || st.Passed != c.passed {
 			t.Errorf("%s: %+v, want done %v, passed %v", c.name, st, c.done, c.passed)
 		}
+	}
+
+	// Only what a trial proves refuses its CLI; an unknown text never does (#2627, first review).
+	const staging = "preparation failed: executor error before the harness started: harness candidate codex 1.2.3: "
+	for _, c := range []struct {
+		problem string
+		refused bool
+	}{
+		{staging + "harness-checksum: got a, expected b", true},
+		{staging + `harness-version: codex --version: <nil> "codex 1.2.2"`, true},
+		{staging + `harness-version: codex --version: exit status 1 "missing library"`, true},
+		{staging + `harness-version: codex --version: signal: killed ""`, false},
+		{staging + "harness-archive: executable bin/codex is missing", true},
+		{staging + "harness-archive: write /var/lib/fleet/codex: no space left on device", false},
+		{staging + "connection reset", false},
+		{"harness exited 2: For more information, try '--help'.", true},
+		{"harness exited 1: error: unknown option '--strict-mcp-config'", true},
+		{"harness protocol failed: native protocol request failed: -32602", true},
+		{"harness protocol failed: native protocol request failed: -32603", false},
+		{"harness exited 137", false},
+		{"harness exited 1", false},
+		{"unknown:abandoned", false},
+		{"turn.failed: other: workspace routing discovery timed out", false},
+		{"turn.failed: serverOverloaded: try again later", false},
+		{"turn.failed: internalServerError: unknown option", false},
+		{"turn.failed: responseStreamDisconnected: stream closed", false},
+		{"harness result error: API Error: 529 Overloaded", false},
+		{"harness result error: API Error: 500 Internal server error", false},
+		{"harness result error: Unable to connect to API (ENOTFOUND)", false},
+		{"harness result error: You've hit your limit · resets 3pm", false},
+		{"harness result error: Credit balance is too low", false},
+		{"harness exited 2: panic at quota.go:17", false},
+		{"a text that nobody has seen before", false},
+	} {
+		refusal, fault := pinsRunEnd(db.PinsTrialAgentsRow{State: "failed", Started: true, Problem: c.problem})
+		if (refusal != "") != c.refused || (fault == "") != c.refused {
+			t.Errorf("%q: refusal %q, fault %q, want refused %v", c.problem, refusal, fault, c.refused)
+		}
+	}
+	if refusal, fault := pinsRunEnd(db.PinsTrialAgentsRow{State: "succeeded", Started: true}); refusal != "" || fault == "" {
+		t.Errorf("a trial that Fleet did not finish refuses the CLI: %q", refusal)
 	}
 
 	var calls []string
@@ -66,16 +117,26 @@ func TestPinProposal(t *testing.T) {
 	}
 	for _, p := range []ghPull{pr(githubPublicRepo, "feature", "main"), pr(githubPublicRepo, "automation/cli-pins/x", "main"),
 		pr(githubPublicRepo, "automation/cli-pins", "release"), pr("someone/fleet", "automation/cli-pins", "main")} {
-		if err := pinsPublish(t.Context(), nil, p, true, "ok", ""); err == nil || len(calls) != 0 {
+		if err := pinsPublish(t.Context(), nil, p, "success", "ok", ""); err == nil || len(calls) != 0 {
 			t.Errorf("%s %s to %s: a passing status was written: %v", p.Head.Repo.FullName, p.Head.Ref, p.Base.Ref, calls)
 		}
 	}
 	proposal := pr(githubPublicRepo, "automation/cli-pins", "main")
-	if err := pinsPublish(t.Context(), nil, proposal, false, "failed", ""); err != nil || len(calls) != 1 || !strings.Contains(calls[0], `"state":"failure"`) {
+	for body, want := range map[string]string{
+		"<!-- fleet-pins-qualification:no-runner 2 macOS -->":                                     "",
+		"Offline qualification is running\n\n<!-- fleet-pins-qualification:no-runner 3 macOS -->": "no macOS runner in 3 daily runs",
+		pinsFailed + "\n" + pinsSummary + "\n- cli/codex broke":                                   "cli/codex broke",
+	} {
+		proposal.Body = body
+		if got := pinsProblems([]ghPull{proposal}, nil); (len(got) == 1) != (want != "") || want != "" && !strings.Contains(got[0].Text, want) {
+			t.Errorf("body %q: %+v, want a line with %q", body, got, want)
+		}
+	}
+	if err := pinsPublish(t.Context(), nil, proposal, "failure", "failed", ""); err != nil || len(calls) != 1 || !strings.Contains(calls[0], `"state":"failure"`) {
 		t.Errorf("failed trial: %v %v", err, calls)
 	}
 	calls = nil
-	if err := pinsPublish(t.Context(), nil, proposal, true, "ok", ""); err != nil || len(calls) != 2 || !strings.Contains(calls[1], `"context":"code-review"`) {
+	if err := pinsPublish(t.Context(), nil, proposal, "success", "ok", ""); err != nil || len(calls) != 2 || !strings.Contains(calls[1], `"context":"code-review"`) {
 		t.Errorf("passed trial: %v %v", err, calls)
 	}
 }

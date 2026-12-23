@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"fleet/coordinator/db"
 )
@@ -58,17 +57,21 @@ func problemDossiers(q *Request, ids []string) (map[string]string, error) {
 
 func dossierTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04") }
 
-// questionWakeBatch: the questions that are due for the bot, the oldest first, up to batchText runes.
-func questionWakeBatch(q *Request, bot string, at time.Time) (lines, ids []string, err error) {
+// batchItem: a Problem or a question that is due for a bot.
+type batchItem struct {
+	id, line string
+	since    time.Time                    // the bot last had it, or it was raised
+	problem  *db.ProblemsLockWakeBatchRow // nil for a question
+}
+
+// questionsDue: the questions that are due for the bot, the oldest first.
+func questionsDue(q *Request, bot string, at time.Time) ([]batchItem, error) {
 	rows, err := q.db().QuestionsForBatch(q.ctx(), db.QuestionsForBatchParams{Bot: bot, BatchAt: tstz(at)})
-	used := 0
+	items := make([]batchItem, 0, len(rows))
 	for _, r := range rows {
 		// TaskBotAcceptancesInPass finds the question by the first words.
-		line := fmt.Sprintf("question %s on task %s (%s, %s, asked %s): %s", r.ID, r.TaskID, r.Code, r.Kind, dossierTime(r.AskedAt), quoted(r.Text, dossierText))
-		if used += utf8.RuneCountInString(line); used > batchText {
-			break
-		}
-		lines, ids = append(lines, line), append(ids, r.ID)
+		items = append(items, batchItem{id: r.ID, since: r.WaitsSince.Time,
+			line: fmt.Sprintf("question %s on task %s (%s, %s, asked %s): %s", r.ID, r.TaskID, r.Code, r.Kind, dossierTime(r.AskedAt), quoted(r.Text, dossierText))})
 	}
-	return lines, ids, err
+	return items, err
 }

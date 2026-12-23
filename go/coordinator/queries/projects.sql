@@ -8,33 +8,6 @@ SELECT project_id, code FROM project_code WHERE current;
 -- A project's operator decision by the asker's request id (question_ask is idempotent on it).
 SELECT * FROM question WHERE kind='operator_decision' AND project_id=sqlc.arg(project_id)::text AND request_id=sqlc.arg(request_id)::text;
 
--- name: ProjectBlockerPMs :many
--- A recorded publishing Problem or task ownership can qualify a duty bot, whatever its profile.
-WITH candidates AS (
-  SELECT b.id, b.director, r.duty ? 'problems' AS problems_duty, CASE WHEN EXISTS (
-    SELECT 1 FROM problem p
-    WHERE p.project_id=b.project_id AND p.owner_bot_id=b.id
-     AND p.source='publishing-blocker' AND p.state='open' AND p.tombstoned_at IS NULL
-     AND p.data#>>'{delivery,taskId}'=sqlc.arg(task_id)::text
-     AND p.data#>>'{delivery,sessionId}'=sqlc.arg(session_id)::text
-     AND p.data#>>'{delivery,executionId}'=sqlc.arg(execution_id)::text
-     AND nullif(p.data#>>'{delivery,headSha}', '') IS NOT NULL
-  ) THEN 3 WHEN EXISTS (
-    SELECT 1 FROM bot_task bt WHERE bt.task_id=sqlc.arg(task_id)::text AND bt.bot_id=b.id AND bt.project_id=b.project_id
-     AND bt.link_kind IN ('created','managed') AND bt.tombstoned_at IS NULL
-  ) THEN 2 WHEN EXISTS (
-    SELECT 1 FROM youtrack_task yt JOIN youtrack_binding yb ON yb.id=yt.binding_id
-    WHERE yt.task_id=sqlc.arg(task_id)::text AND yt.project_id=b.project_id AND yt.tombstoned_at IS NULL
-     AND yb.bot_id=b.id AND yb.project_id=b.project_id AND yb.tombstoned_at IS NULL AND NOT yb.disconnected
-  ) THEN 1 ELSE 0 END::integer AS affinity
-  FROM bot b JOIN bot_revision r ON r.bot_id=b.id AND r.revision=b.revision
-  WHERE b.project_id=sqlc.arg(project_id)::text AND (r.profile_id=sqlc.arg(profile_id)::text OR r.duty ? 'problems')
-   AND b.tombstoned_at IS NULL AND NOT b.paused
-)
-SELECT id, director, affinity FROM candidates
-WHERE affinity > 0 OR NOT problems_duty
-ORDER BY affinity DESC;
-
 -- name: ProjectsQuestionByID :many
 SELECT * FROM question WHERE id=sqlc.arg(id) AND kind IN ('operator_decision','secret') AND request_id IS NOT NULL;
 

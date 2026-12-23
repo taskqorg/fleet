@@ -21,7 +21,8 @@ type acpSession struct {
 	mode, primaryModeID     string
 	modelSelect, modeSelect string
 	legacyModeAvailable     bool
-	useDefaultModel         bool // local sandbox probe uses the login's default model
+	useDefaultModel         bool   // local sandbox probe uses the login's default model
+	defaultModel            string // with useDefaultModel: the model the session reports, "" when it names none
 	legacyModelMode         *acpConfigOption
 	profile                 M
 	servers                 M
@@ -371,6 +372,10 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		s.session = id
 		s.selectMode(r)
 		if s.useDefaultModel {
+			s.defaultModel = r.Models.CurrentModelID
+			if option := acpSelect(r, "model", "", ""); option != nil {
+				s.defaultModel = option.CurrentValue
+			}
 			s.observeLegacyMode(r)
 			next, err := s.applyMode(r)
 			return []M{next}, M{"type": "session.started", "conversation_id": id, "native": v}, false, err
@@ -464,7 +469,7 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 // agy can finish with end_turn and put the provider's rejection in message chunks.
 var antigravityQuotaAnswer = regexp.MustCompile(`(?ims)^\s*Individual quota reached\b.*?\bResets in[ \t]+((?:[0-9]+[ \t]*[hms][ \t]*)+)[.!]?\s*\z`)
 
-const antigravityQuotaStop = "provider quota reached"
+const antigravityQuotaStop = contract.AntigravityQuotaStop
 
 type antigravityQuotaError struct{ reset *int64 }
 

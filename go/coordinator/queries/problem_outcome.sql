@@ -35,10 +35,12 @@ WHERE given_to = @execution_id::text;
 UPDATE problem SET wake_reason = coalesce(wake_reason, @reason::text), empty_run_by = coalesce(sqlc.narg(empty_run_by)::text, empty_run_by)
 WHERE id = @id::text AND state = 'open';
 
--- name: ProblemsRunEnded :execrows
--- The run that the work of these Problems names has ended: the next batch brings its report.
-UPDATE problem SET wake_reason = coalesce(wake_reason, 'run-ended')
-WHERE strpos(lower(work), @execution_id::text) > 0 AND state = 'open' AND held_at IS NULL AND phase NOT IN ('snoozed', 'watching') AND owner_bot_id IS NOT NULL;
+-- name: ProblemsRunEnded :many
+-- The run that the work of these Problems names has ended: the next batch brings its report. It changes only their wake.
+UPDATE problem p SET wake_reason = coalesce(nullif(p.wake_reason, 'idle'), 'run-ended')
+FROM execution e WHERE e.id = @execution_id::text AND strpos(lower(p.work), e.id) > 0 AND bot_started_run(p.owner_bot_id, e)
+ AND p.state = 'open' AND p.held_at IS NULL AND p.phase NOT IN ('snoozed', 'watching')
+RETURNING coalesce(p.owner_bot_id, '')::text AS bot;
 
 -- name: ProblemsDossier :many
 -- What a batch says about each of its Problems besides the row: from the history rows on problem:P-<seq> (problemHistory,
@@ -61,7 +63,8 @@ FROM problem p WHERE p.id = ANY(@ids::text[]) ORDER BY p.seq;
 -- name: QuestionsForBatch :many
 -- The open questions that are due for a bot: they are with it (question_holder), and no run failed or was stopped with them
 -- in the last 30 minutes.
-SELECT q.id, coalesce(q.code, '')::text AS code, q.kind, coalesce(q.task_id, 'none')::text AS task_id, q.text, q.asked_at
+SELECT q.id, coalesce(q.code, '')::text AS code, q.kind, coalesce(q.task_id, 'none')::text AS task_id, q.text, q.asked_at,
+ coalesce((SELECT to_timestamp((e.data->>'createdAt')::float8 / 1000) FROM execution e WHERE e.id = q.data->>'batchRun'), q.asked_at)::timestamptz AS waits_since
 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to = 'bot:' || sqlc.arg(bot)::text AND question_holder(q) = 'bot'
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = q.data->>'batchRun' AND e.bot_id = sqlc.arg(bot)::text AND e.observation = 'confirmed'
   AND e.state IN ('failed', 'cancelled') AND e.ended_at + interval '30 minutes' > sqlc.arg(batch_at)::timestamptz)
@@ -75,9 +78,6 @@ UPDATE question SET data = coalesce(data, '{}') || jsonb_build_object('batchRun'
 UPDATE question SET data = (data - 'unansweredAt') || jsonb_build_object('emptyRunBy', @bot::text)
  || CASE WHEN data->>'emptyRunBy' = @bot::text THEN jsonb_build_object('unansweredAt', now()) ELSE '{}' END
 WHERE state = 'open' AND addressed_to = 'bot:' || @bot::text AND data->>'batchRun' = @execution_id::text;
-
--- name: BotTakesProblems :one
-SELECT EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = @bot::text AND t.enabled AND 'problem' = ANY(t.if_changed));
 
 -- name: BotWakeEnded :exec
 -- Counts the bot's failed wakes in a row; a run that looked at its Problems ends the row.
@@ -116,3 +116,10 @@ RETURNING p.id, p.seq, p.project_id;
 
 -- name: ProblemLostRun :one
 SELECT coalesce(problem_lost_run(p), '')::text AS run FROM problem p WHERE p.id = @id::text;
+
+-- name: ProblemWorkRuns :many
+-- The runs, by id, that a Problem's work names, and whether it can wait for them: its bot started the run, and the run is not over.
+SELECT DISTINCT lower(m[1])::text AS id, (e.id IS NOT NULL)::bool AS known,
+ CASE WHEN bot_started_run(p.owner_bot_id, e) AND NOT run_over(e) AND e.id <> @caller::text THEN true ELSE false END::bool AS waits
+FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m LEFT JOIN execution e ON e.id = lower(m[1])
+WHERE p.id = @id::text;

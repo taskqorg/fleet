@@ -8,6 +8,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -63,7 +64,7 @@ func labGateDecide(q *Request, id string) error {
 	if err != nil {
 		return err
 	}
-	runs, err := expRuns(q, id)
+	trials, err := pinsTrials(q, id)
 	if err != nil {
 		return err
 	}
@@ -75,15 +76,18 @@ func labGateDecide(q *Request, id string) error {
 	for _, v := range e.Variants {
 		labels = append(labels, v.Label)
 	}
-	st := pinsTrialOutcome(labels, expTrials(runs), scores)
+	st := pinsTrialOutcome(labels, trials, scores)
 	decision, reason := "passed", fmt.Sprintf("%d of %d passed", st.Ok, st.Trials)
 	if !st.Passed {
 		decision = "failed"
 		if !st.Done {
 			reason += "; stopped before every variant ran"
 		}
-		if len(st.Failures) > 0 {
-			reason += ": " + strings.Join(st.Failures[:min(len(st.Failures), 3)], "; ")
+		if row.PipelineID == pinsQualifyPipeline && len(st.Failures) == len(st.Unscored) {
+			reason += "; not checked" // PinsRunning reads it
+		}
+		if why := append(slices.Clone(st.Failures), st.Unchecked...); len(why) > 0 {
+			reason += ": " + strings.Join(why[:min(len(why), 3)], "; ")
 		}
 	}
 	if err := q.db().LabExperimentDecide(q.ctx(), db.LabExperimentDecideParams{ID: id, Decision: &decision, DecisionReason: &reason, DecidedBy: ptr(labGateDecider)}); err != nil {

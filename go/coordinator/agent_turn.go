@@ -74,7 +74,7 @@ func promoteHoldErr(err error, m agentQueued) bool {
 		errors.Is(err, errSessionTransitionPermission) ||
 		errors.Is(err, errTaskMessagePermission) ||
 		errors.As(err, &wait) ||
-		(errors.Is(err, errBotPendingTransition) && !technicalBlockerWake(m.Source, m.RequestID, m.BotWake))
+		errors.Is(err, errBotPendingTransition)
 }
 
 func endPromoteSpan(span *obs.Span, err error, m agentQueued) {
@@ -783,9 +783,6 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		}
 		return none, err
 	}
-	// An addressed blocker is a coordinator wake. The bot's own authority is
-	// checked below, including when the wake queues behind an active turn.
-	botBlockerWake := s.BotID != "" && technicalBlockerWake(source, deref(r.RequestId), wake)
 	scopedTaskSender := source != "wake" && wake == nil && s.TaskID != "" && q.person != nil && !fullAccess(q.person)
 	checkSteerTarget := scopedTaskSender && deref(r.Delivery) == "steer"
 	if source != "wake" && wake == nil {
@@ -976,11 +973,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		}
 	}
 	if s.BotID != "" {
-		var blockerProject string
-		if botBlockerWake {
-			blockerProject = s.ProjectID
-		}
-		b, err := prepareBotSessionForTurn(q, &s, startNow, blockerProject)
+		b, err := prepareBotSessionForTurn(q, &s, startNow)
 		var wait *botPermissionWait
 		switch {
 		case err == nil:
@@ -1218,9 +1211,6 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if err == nil && !skip {
 			skip, err = queuedBotFailureWake(q, m)
 		}
-		if err == nil && !skip && technicalBlockerWake(m.Source, m.RequestID, m.BotWake) {
-			skip, err = queuedTechnicalBlockerObsolete(q, m)
-		}
 		if err != nil {
 			return err
 		} else if skip {
@@ -1258,24 +1248,6 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			earlier = false
 		}
 		if earlier {
-			// An earlier ordinary message can wait on a transition or grant.
-			// Settle an ineligible technical blocker without consuming that message.
-			if technicalBlockerWake(m.Source, m.RequestID, m.BotWake) {
-				s, err := sessionLocked(q, sid)
-				if err != nil {
-					return err
-				}
-				if s.BotID != "" && m.ProjectID != "" {
-					_, err := prepareBotSessionForTurn(q, &s, false, m.ProjectID)
-					var denied *HTTPError
-					if errors.Is(err, errBotPendingTransition) || (asHTTP(err, &denied) && denied.Code == 403) {
-						m.State, queued[i].State, m.Error = "failed", "failed", err.Error()
-						if err := queuedMessagePut(q, &m); err != nil {
-							return err
-						}
-					}
-				}
-			}
 			continue
 		}
 		if a, err := agentActive(q, sid); err != nil {
@@ -1349,18 +1321,10 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			if err != nil {
 				return agentExecution{}, err
 			}
-			var blockerProject string
-			if technicalBlockerWake(m.Source, m.RequestID, m.BotWake) {
-				isBotHome = true
-				if s.BotID == "" || m.ProjectID == "" {
-					return agentExecution{}, fail(409, blockerPMUnavailable)
-				}
-				blockerProject = m.ProjectID
-			}
 			if s.BotID != "" {
 				isBotHome = true
 				m.Source = recordedBotMessageSource(m.Source, m.TraceActor)
-				b, err := prepareBotSessionForTurn(q, &s, true, blockerProject)
+				b, err := prepareBotSessionForTurn(q, &s, true)
 				if err != nil {
 					return agentExecution{}, err
 				}
@@ -1422,7 +1386,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 			var wait *botPermissionWait
 			if held || errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errSessionTransitionPermission) || errors.Is(err, errTaskMessagePermission) || errors.As(err, &wait) ||
-				(errors.Is(err, errBotPendingTransition) && !technicalBlockerWake(m.Source, m.RequestID, m.BotWake)) {
+				errors.Is(err, errBotPendingTransition) {
 				// Keep work queued while an ordinary turn waits for access or a transition.
 				if m.Error != err.Error() {
 					m.Error = err.Error()
@@ -1625,7 +1589,8 @@ func wake(q *Request, e *agentExecution, status string) error {
 		return err
 	}
 	if s.CreatedBySessionID == "" {
-		return nil
+		_, err := problemsRunEnded(q, e.ID)
+		return err
 	}
 	if detachedReview(&s) {
 		// The terminal transition already queued the durable result and requester wake.
@@ -1650,6 +1615,10 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 		if err := acquireTxLock(q, "session:"+parentSid); err != nil {
 			return err
 		}
+	}
+	woken, err := problemsRunEnded(q, e.ID)
+	if err != nil {
+		return err
 	}
 	if terminal, err := boardSessionParentTerminal(q, parentSid); err != nil {
 		return err
@@ -1689,20 +1658,21 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 			requestID = reviewResultWake + e.ID
 		}
 	}
+	parent, err := sessionByID(q, parentSid)
+	if err != nil {
+		return err
+	}
 	// The result of a run that a person asked for answers that person's act.
-	restore, err := carriesAsker(q, e.ID)
+	restore, err := carriesAsker(q, e.ID, parent.BotID != "")
 	if err != nil {
 		return err
 	}
 	defer restore()
-	if !reviewDelivery && !q.personDecision {
-		// A Problem whose work names this run brings its result with the next batch. A person's result goes to his conversation.
-		if n, err := q.db().ProblemsRunEnded(q.ctx(), e.ID); err != nil {
+	if !reviewDelivery && !q.personDecision && parent.BotID != "" && slices.Contains(woken, parent.BotID) {
+		// The next batch brings this result, with the Problem, to the same conversation.
+		if list, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: &parent.BotID, Subject: ptr(problemsSubject)}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
-		} else if n > 0 {
-			if q.app != nil {
-				afterCommit(q, q.app.wakeBots)
-			}
+		} else if list == parentSid {
 			return nil
 		}
 	}
