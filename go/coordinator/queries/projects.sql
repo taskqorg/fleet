@@ -111,6 +111,24 @@ WHERE c.project_id = @project_id::text
   AND e.tombstoned_at IS NULL
 ORDER BY c.host_id, c.kind, c.seq DESC;
 
+-- name: ProjectsReadinessRetryCandidates :many
+-- Projects of @project_ids whose latest readiness check on some host is a finished placement check that failed: the
+-- only ones the unknown-forge retry reads in full. One query for all projects, none for a project with no such check.
+SELECT DISTINCT l.project_id::text AS project_id FROM (
+  SELECT DISTINCT ON (c.project_id, c.host_id) c.project_id, c.payload, e.state
+  FROM command c
+  JOIN execution e ON e.id = c.execution_id
+  WHERE c.project_id = ANY(@project_ids::text[])
+    AND c.kind = 'readiness'
+    AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
+    AND c.host_id IS NOT NULL
+    AND c.tombstoned_at IS NULL
+    AND e.tombstoned_at IS NULL
+  ORDER BY c.project_id, c.host_id, c.seq DESC
+) l
+WHERE l.state = 'failed'
+  AND coalesce(l.payload->'payload'->>'verifyBeforePlacement', l.payload->>'verifyBeforePlacement') = 'true';
+
 -- name: ProjectPreparationOpenQuestion :many
 -- Open owner_action preparation questions for a project (at most one by invariant).
 SELECT * FROM question
