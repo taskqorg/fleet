@@ -607,9 +607,13 @@ func claudeLaunchInstructions(cmd *exec.Cmd, inputDir, outputDir string) string 
 }
 
 // claudeExtraTools: built-in Claude tools a run adds to its grant: web only with `webRoute: builtin` (R3.4), Skill when
-// the profile grants skills.
+// the profile grants skills. ToolSearch loads a tool's definition when the run needs it; without it the first request
+// carries the definitions of every Fleet operation and connection. Code Mode `only` has just its own two tools to load.
 func claudeExtraTools(p any) []string {
 	var t []string
+	if launchOf(jAt(p, "agentConfig")).CodeMode != "only" {
+		t = append(t, "ToolSearch")
+	}
 	if jAt(p, "webRoute") == "builtin" {
 		t = append(t, "WebSearch", "WebFetch")
 	}
@@ -624,7 +628,7 @@ func claudeExtraTools(p any) []string {
 func readOnlyTools(tools []string) []string {
 	out := []string{}
 	for _, t := range tools {
-		if slices.Contains([]string{"Read", "Glob", "Grep", "WebSearch", "WebFetch", "Skill"}, t) {
+		if slices.Contains([]string{"Read", "Glob", "Grep", "WebSearch", "WebFetch", "Skill", "ToolSearch"}, t) {
 			out = append(out, t)
 		}
 	}
