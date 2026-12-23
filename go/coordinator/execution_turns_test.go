@@ -178,13 +178,13 @@ func TestSQLRules(t *testing.T) {
 				return err
 			})
 		}
-		listed := func(want string) {
+		listed := func(text string, want bool) {
 			t.Helper()
-			if code, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"waiting": true, "limit": 200}, e.ownerHeaders()); code != 200 || !strings.Contains(string(jsonBytes(reply)), want) {
-				t.Errorf("the coordinator's list does not say %q: %d %v", want, code, reply)
+			if code, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"waiting": true, "limit": 200}, e.ownerHeaders()); code != 200 || strings.Contains(string(jsonBytes(reply)), text) != want {
+				t.Errorf("the coordinator's list says %q: want %v: %d %v", text, want, code, reply)
 			}
 		}
-		listed("No trigger wakes its owner bot Invented for Problems")
+		listed("No trigger wakes its owner bot Invented for Problems", true)
 		lifecycleSQL(t, e, "INSERT INTO trigger(id,bot_id,project_id,revision,name,text,when_kind,every_ms,if_changed,enabled) VALUES ('duty-bot-wake','duty-bot',$1,1,'Invented','Invented','every',600000,'{problem}',true)", project)
 		finish(give(item), "failed", refused)
 		pending("first failure", 0, true)
@@ -198,11 +198,10 @@ func TestSQLRules(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id,concat_ws('/',held_by,owner_bot_id) FROM problem WHERE cause='duty:duty-bot:down' AND state='open'").Scan(&down, &holder); err != nil || holder != "fleet" {
 			t.Errorf("Problem about the bot: held by %q, %v", holder, err)
 		}
-		listed("Three runs of its owner bot Invented in a row failed")
+		listed("Three runs of its owner bot Invented in a row failed", true)
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": down, "close": "fixed", "note": "Signed in"}, e.ownerHeaders()); code != 200 {
 			t.Errorf("close the Problem about the bot: %d %v", code, reply)
 		}
-		lifecycleSQL(t, e, "DELETE FROM person_visit WHERE page LIKE 'problems-waiting%'") // the reading case starts unread
 		pending("after the repair", 0, true)
 
 		// What a bot may write: a snooze names its end, a close says why, and a run that is over writes nothing.
@@ -234,14 +233,54 @@ func TestSQLRules(t *testing.T) {
 		if out := update("snooze for a task", 200, contract.ProblemUpdateRequest{Phase: snoozed, SnoozedUntil: &tomorrow, Work: ptr("T-INV-1")}); !strings.HasPrefix(deref(out.Problem.WaitsFor), "T-INV-1 (") {
 			t.Errorf("the row does not say what the Problem waits for: %v", deref(out.Problem.WaitsFor))
 		}
+		if _, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"phase": "snoozed"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"waitsFor":"T-INV-1 (`) {
+			t.Errorf("problems_list does not say what the Problem waits for: %v", reply)
+		}
 		finish(run, "succeeded", "")
 		update("a run that is over", 409, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
 		returnIdle("snoozed for an open task", 0)
-		lifecycleSQL(t, e, "UPDATE task SET state='completed',state_at=now() WHERE id=$1", openTask)
-		returnIdle("snoozed for an ended task", 1)
+		later := time.Now().AddDate(10, 0, 0).UTC().Format(time.RFC3339)
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": item, "phase": "snoozed", "snoozedUntil": later}, e.ownerHeaders()); code != 200 {
+			t.Errorf("a person extends the snooze: %d %v", code, reply)
+		}
+		setTask := func(state string) {
+			lifecycleSQL(t, e, "UPDATE task SET state=$2::task_state,state_at=now() WHERE id=$1", openTask, state)
+		}
+		setTask("completed")
+		returnIdle("a person's snooze", 0)
+		setTask("in_progress")
+		run = give(item)
+		update("a bot's far date", 200, contract.ProblemUpdateRequest{Phase: snoozed, SnoozedUntil: &tomorrow})
+		finish(run, "succeeded", "")
+		setTask("completed")
+		returnIdle("a bot's snooze for an ended task", 1)
+
+		// The task that the Problem is about is no wait. When it is paused, the coordinator has the Problem, not the bot; but
+		// not while a run has it.
+		lifecycleSQL(t, e, "UPDATE problem SET data=jsonb_build_object('taskId',$2::text),work='T-INV-1' WHERE id=$1", item, openTask)
+		setTask("in_progress")
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded' WHERE id=$1", give(item))
+		returnIdle("its own task", 1)
+		lifecycleSQL(t, e, "UPDATE problem SET data='{}' WHERE id=$1", item)
+		setTask("paused")
+		run = give(item)
+		listed("T-INV-1", false)
+		finish(run, "succeeded", "")
+		returnIdle("a paused task", 0)
+		listed("It rests at the paused task ", true)
+		// A run of the release before this one names no Problems: its conversation's Problems are not idle.
+		setTask("completed")
+		lifecycleSQL(t, e, "UPDATE session SET subject='problems' WHERE id=$1", session)
+		lifecycleSQL(t, e, "UPDATE execution SET state='running',data='{}' WHERE id=$1", run)
+		returnIdle("a run of the old release", 0)
+		lifecycleSQL(t, e, "UPDATE session SET subject=NULL WHERE id=$1", session)
+		returnIdle("no run", 1)
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded' WHERE id=$1", run)
 		run = give(item)
 		update("nothing to do", 200, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
 		finish(run, "succeeded", "")
+
+		lifecycleSQL(t, e, "DELETE FROM person_visit WHERE page LIKE 'problems-waiting%'") // the reading case starts unread
 
 		// The stall ladder: a pass that failed is asked once more in its stage; one that ended well moves the stall on.
 		stall := newID()

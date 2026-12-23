@@ -2117,8 +2117,8 @@ CREATE OR REPLACE FUNCTION public.problem_waiting_since(p problem)
 AS $function$
 -- The one definition of a Problem that waits for the coordinator (problems_list waiting, the "nobody is watching" message;
 -- owner decision 2026-12-23): it is open, no bot can act on it (no owner bot, a paused or deleted one, one whose wakes
--- keep failing, that no trigger wakes for Problems or that the Problem is about, or held_at: the coordinator holds it), no
--- question about it is open and no run it names is live. The answer is the time from which it waits, NULL when it does not.
+-- keep failing, that no trigger wakes for Problems or that the Problem is about, a paused task at which it rests, or held_at: the
+-- coordinator holds it), no run has it, no question about it is open and no run it names is live. The answer is the time from which it waits, NULL when it does not.
 -- Left out while nobody holds it: a summary of other Problems, a review replan that its reducer still works on (not one that
 -- offers a restart or a branch, or whose question ended) and a task that a person took over outside Fleet (rung takeover,
 -- which the hand-off checks again every limit). Watching Problems and snoozed ones wait for their time; a held one that is
@@ -2133,9 +2133,11 @@ BEGIN
     AND p.data->>'escalated' IS DISTINCT FROM 'true'
    OR p.owner_bot_id IS NULL AND p.stall_stage IS NULL AND p.data->>'ownerDeadlineRung' = 'takeover') THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
- IF (p.held_at IS NOT NULL OR (p.data->>'affectedBotId') = p.owner_bot_id
+ IF (p.held_at IS NOT NULL OR (p.data->>'affectedBotId') = p.owner_bot_id OR problem_paused_task(p) IS NOT NULL
    OR NOT EXISTS (SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND NOT b.wakes_failing AND b.tombstoned_at IS NULL
     AND (p.stall_stage IS NOT NULL OR EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed)))))
+  -- A Problem that a run has is that run's.
+  AND (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND (e.state IN ('preparing', 'running', 'waiting') OR e.observation = 'unconfirmed')))
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id OR q.data->>'problemId' = p.id))
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.data->>'executionId' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')) THEN
   -- Turning stuck, or a step of the coordinator on a Problem that it holds, is nothing new for whoever read the list.
@@ -2156,7 +2158,8 @@ CREATE OR REPLACE FUNCTION public.problem_waits_for(p problem)
 AS $function$
 -- What an open Problem waits for, by code and state, NULL for nothing: its open question, the open tasks and questions
 -- that its work names, and for a task recovery the live run or open question of its task. The time of a snooze or a watch
--- is in the row itself. Another Problem in work is a reference, no wait: two could wait for each other.
+-- is in the row itself. Another Problem in work is a reference, no wait: two could wait for each other. So is the task that
+-- the Problem is about, which waits for the Problem, and a paused task that nobody continues (problem_paused_task).
 DECLARE prev text := current_setting('fleet.project_ids', true); found text;
 BEGIN
  PERFORM set_config('fleet.project_ids', '*', true);
@@ -2167,10 +2170,31 @@ BEGIN
   UNION ALL
   SELECT c.code || ' (' || coalesce(t.pause_reason, t.state::text) || ')' FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m
    JOIN entity_code c ON c.code = upper(m[1]) AND c.type = 'T' JOIN task t ON t.id = c.entity_id
-   WHERE t.state NOT IN ('completed', 'failed', 'cancelled') AND t.tombstoned_at IS NULL
+   WHERE t.state NOT IN ('completed', 'failed', 'cancelled') AND t.tombstoned_at IS NULL AND t.id IS DISTINCT FROM p.data->>'taskId'
+    AND (t.state <> 'paused' OR EXISTS (SELECT 1 FROM external_handoff h WHERE h.task_id = t.id AND h.active))
   UNION ALL
   SELECT 'run ' || e.id FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run'
    AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')) w;
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+ RETURN found;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.problem_paused_task(p problem)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+-- The paused task at which a Problem rests, by code, NULL for none: no bot continues it, so the coordinator does. It is
+-- named in work or is the task that the Problem is about; nothing wakes the bot, nothing else is under way, and nobody
+-- took the task over outside Fleet.
+DECLARE prev text := current_setting('fleet.project_ids', true); found text;
+BEGIN
+ IF p.state <> 'open' OR p.wake_reason IS NOT NULL OR p.stall_stage IS NOT NULL OR problem_waits_for(p) IS NOT NULL THEN RETURN NULL; END IF;
+ PERFORM set_config('fleet.project_ids', '*', true);
+ SELECT string_agg(coalesce(t.code, t.id), ', ' ORDER BY t.code) INTO found FROM task t
+  WHERE (t.id = p.data->>'taskId' OR t.id IN (SELECT w.entity_id FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m JOIN entity_code w ON w.code = upper(m[1]) AND w.type = 'T'))
+   AND t.state = 'paused' AND t.tombstoned_at IS NULL AND NOT EXISTS (SELECT 1 FROM external_handoff h WHERE h.task_id = t.id AND h.active);
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN found;
 END

@@ -17,10 +17,10 @@ RETURNING (data->'settledProblems')::jsonb AS problems;
 
 -- name: RunProblemsWithoutOutcome :many
 -- The Problems of an ended run that nothing closed, holds or delays and that wait for nothing. A stalled task has its own
--- ladder. A Problem that a newer run has is that run's.
+-- ladder. One that rests at a paused task is on the coordinator's list. A Problem that a newer run has is that run's.
 SELECT p.id, p.seq, p.project_id, p.empty_run_by FROM problem p
 WHERE p.given_to = @execution_id::text AND p.state = 'open' AND p.held_at IS NULL AND p.stall_stage IS NULL
- AND p.phase NOT IN ('snoozed', 'watching') AND problem_waits_for(p) IS NULL
+ AND p.phase NOT IN ('snoozed', 'watching') AND problem_waits_for(p) IS NULL AND problem_paused_task(p) IS NULL
 ORDER BY p.seq FOR UPDATE OF p;
 
 -- name: RunProblemsRelease :exec
@@ -49,10 +49,14 @@ WHERE owner_bot_id = again.id AND state = 'open' AND wake_reason = 'interrupted-
 -- name: ProblemWaitsFor :one
 SELECT coalesce(problem_waits_for(p), '')::text AS waits_for FROM problem p WHERE p.id = @id::text;
 
+-- name: ProblemPausedTask :one
+SELECT coalesce(problem_paused_task(p), '')::text AS code FROM problem p WHERE p.id = @id::text;
+
 -- name: ProblemsIdle :many
 -- The rule that no Problem rests without an end: one that nothing wakes, holds or delays, that no run has and that waits
 -- for nothing is pending again (a linked task or question ended, a recovery came to nothing). A bot's snooze ends with
--- what it waited for; a person's keeps its time. Left out: what the wake batch leaves out too.
+-- what it waited for; a person's keeps its time, and the snooze is of whoever wrote its phase or date last. One that rests at
+-- a paused task is on the coordinator's list instead. Left out: what the wake batch leaves out too.
 UPDATE problem p SET wake_reason = 'idle',
  phase = CASE WHEN p.phase = 'snoozed' THEN 'new' ELSE p.phase END, phase_at = CASE WHEN p.phase = 'snoozed' THEN now() ELSE p.phase_at END,
  snoozed_until = NULL
@@ -60,7 +64,10 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at IS NULL AND p.w
  AND p.source NOT IN ('reader-watch', 'stuck-cluster') AND (p.data->>'affectedBotId') IS DISTINCT FROM p.owner_bot_id
  AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
  AND (p.phase NOT IN ('snoozed', 'watching') OR p.phase = 'snoozed' AND coalesce((SELECT a.actor LIKE 'execution:%' FROM audit_log a
-   WHERE a.target = 'problem:P-' || p.seq AND a.field = 'phase' ORDER BY a.seq DESC LIMIT 1), false))
+   WHERE a.target = 'problem:P-' || p.seq AND a.field IN ('phase', 'snoozedUntil') ORDER BY a.seq DESC LIMIT 1), false))
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND (e.state IN ('preparing', 'running', 'waiting') OR e.observation = 'unconfirmed'))
- AND problem_waits_for(p) IS NULL
+ -- A run of the release before given_to names no Problems: while it works, its conversation's Problems are not idle.
+ AND NOT EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id = s.id WHERE s.bot_id = p.owner_bot_id AND s.subject IN ('problems', 'problem:' || p.id)
+  AND e.kind = 'agent_run' AND e.state IN ('preparing', 'running', 'waiting') AND NOT e.data ? 'wakeProblems')
+ AND problem_waits_for(p) IS NULL AND (p.phase = 'snoozed' OR problem_paused_task(p) IS NULL)
 RETURNING p.id, p.seq, p.project_id;

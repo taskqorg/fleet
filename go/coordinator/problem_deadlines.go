@@ -495,6 +495,14 @@ func problemWaiting(q *Request, p db.Problem, row contract.ProblemRow) (*contrac
 		case jsonPathString(p.Data, "affectedBotId") == *p.OwnerBotID:
 			out.Reason = "It is about its own owner bot " + name + "."
 		default:
+			paused, err := q.db().ProblemPausedTask(q.ctx(), p.ID)
+			if err != nil {
+				return nil, err
+			}
+			if paused != "" {
+				out.Reason = "It rests at the paused task " + paused + ": continue or cancel the task, or close the Problem."
+				break
+			}
 			out.Reason = "No trigger wakes its owner bot " + name + " for Problems."
 		}
 	}

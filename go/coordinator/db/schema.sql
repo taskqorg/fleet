@@ -2343,6 +2343,7 @@ CREATE FUNCTION migration_save_finish() RETURNS void LANGUAGE sql AS $$ SELECT N
 CREATE FUNCTION migration_save_key(source oid) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION migration_save_table(source regclass) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION migration_saved_row_prune() RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION problem_paused_task(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_waiting_since(p problem) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_waits_for(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
