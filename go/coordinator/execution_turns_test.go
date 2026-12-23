@@ -576,18 +576,16 @@ func TestSQLRules(t *testing.T) {
 			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=NULL,stall_stage=NULL,held_by=NULL,held_at=NULL,held_need=NULL,data=data-'stallKind' WHERE id=$1`, old.problem); err != nil {
 				return err
 			}
-			// A task whose own Problem is on the list waits for that Problem: it is not idle, and an idle stall that repeats it ends.
+			// A task with an open recovery Problem of its own waits for that Problem: it is not idle, and an idle stall that
+			// repeats it ends.
 			later := time.Now().Add(2 * taskIdleInterval())
-			for phase, idle := range map[string]int{"snoozed": 1, p.Phase: 0} {
-				if _, err := q.tx.Exec(q.ctx(), "UPDATE problem SET phase=$2 WHERE id=$1", old.problem, phase); err != nil {
+			for _, state := range []string{"closed", "snoozed", p.Phase} {
+				if _, err := q.tx.Exec(q.ctx(), "UPDATE problem SET state=CASE WHEN $2='closed' THEN 'closed' ELSE 'open' END,phase=CASE WHEN $2='closed' THEN phase ELSE $2 END WHERE id=$1", old.problem, state); err != nil {
 					return err
 				}
-				if ids, err := q.db().TaskLivenessDue(q.ctx(), db.TaskLivenessDueParams{IdleBefore: tsOf(&later), TaskID: &old.task}); err != nil || len(ids) != idle {
-					t.Errorf("own Problem %s: %d idle tasks, %v, want %d", phase, len(ids), err, idle)
+				if ids, err := q.db().TaskLivenessDue(q.ctx(), db.TaskLivenessDueParams{IdleBefore: tsOf(&later), TaskID: &old.task}); err != nil || len(ids) == 1 != (state == "closed") {
+					t.Errorf("own Problem %s: %d idle tasks, %v", state, len(ids), err)
 				}
-			}
-			if _, err := q.tx.Exec(q.ctx(), "UPDATE problem SET phase=$2 WHERE id=$1", old.problem, p.Phase); err != nil {
-				return err
 			}
 			task, err := taskLoad(q, old.task)
 			if err != nil {

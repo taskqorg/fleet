@@ -1944,14 +1944,11 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
    AND (coalesce(qq.addressed_to,'') NOT LIKE 'bot:%' OR qq.kind='secret'
     OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>$1::timestamptz))
- AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.source='task-recovery' AND p.state='open' AND p.data->>'taskId'=t.id
-   AND ((p.stall_since IS NOT NULL AND NOT $3::boolean)
-     OR (p.stall_since IS NULL AND (t.state<>'waiting' OR coalesce(t.wait_reason,'') NOT IN ('awaiting result','awaiting recovery')
-       OR EXISTS (SELECT 1 FROM question qq WHERE qq.id=p.question_id AND qq.state='open' AND qq.tombstoned_at IS NULL
-         AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%')))))
- -- A task with an own Problem on the coordinator's list waits for that Problem: it is not idle.
- AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.stall_since IS NULL AND p.data->>'taskId'=t.id
-   AND problem_waiting_since(p) IS NOT NULL)
+ -- A task with an open recovery Problem of its own, or any own Problem on the coordinator's list, waits for that Problem: it
+ -- is not idle. Its stall is such a Problem, too; include_open_stall looks past it, to see whether it still holds.
+ AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.state='open' AND p.data->>'taskId'=t.id
+   AND CASE WHEN p.stall_since IS NOT NULL THEN p.source='task-recovery' AND NOT $3::boolean
+     ELSE p.source='task-recovery' OR problem_waiting_since(p) IS NOT NULL END)
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:task-recovery:'||t.id||':stalled'
    AND p.closed_at>$1::timestamptz)
 ORDER BY t.updated_at,t.id

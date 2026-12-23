@@ -4,6 +4,7 @@
 -- applied after the migrations and the old trigger demands a bot for a technical question. A review question that asks the
 -- owner to drop a part of the expected outcome names the need and stays his.
 SELECT migration_save_changes('question');
+SELECT migration_save_changes('problem');
 ALTER TABLE question DROP CONSTRAINT question_class_check, ADD CONSTRAINT question_class_check
  CHECK (class IN ('owner_action', 'owner_decision', 'coordinator', 'information'));
 CREATE OR REPLACE FUNCTION public.classify_question(kind text, data jsonb)
@@ -49,6 +50,17 @@ BEGIN
   RETURN NEW;
 END
 $function$;
+-- A card about a stalled task that names nothing only the owner can give ends, as in 20261223T0640Z. Its Problem returns to
+-- the coordinator's list; the next stall pass closes it or puts the choice to the coordinator.
+UPDATE question q SET state = 'withdrawn', data = q.data || jsonb_build_object('withdrawal', jsonb_build_object('kind', 'replaced',
+  'reason', 'The owner is not asked about a stalled task; the Problem waits on the coordinator''s list', 'actor', 'fleet', 'automatic', true))
+WHERE q.state = 'open' AND q.asked_by = 'fleet' AND q.data->>'stallEscalation' = 'true' AND q.addressed_to NOT LIKE 'bot:%'
+  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.id = q.data->>'problemId' AND p.state = 'open' AND p.data->>'ownerOnlyReason' <> '');
+UPDATE problem p SET phase = CASE WHEN p.phase = 'escalated' THEN 'working' ELSE p.phase END, question_id = NULL
+WHERE p.state = 'open' AND EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'
+  AND starts_with(q.data #>> '{withdrawal,reason}', 'The owner is not asked about a stalled task'));
+UPDATE question q SET data = q.data || jsonb_build_object('need', p.data->>'ownerOnlyReason')
+FROM problem p WHERE q.state = 'open' AND q.asked_by = 'fleet' AND q.data->>'stallEscalation' = 'true' AND p.id = q.data->>'problemId' AND p.data->>'ownerOnlyReason' <> '';
 UPDATE question SET data = data || '{"need":"lost_result"}'::jsonb
 WHERE state = 'open' AND data ? 'reviewConvergence' AND strpos(text, 'Decision for the owner: ') > 0;
 UPDATE question q SET class = classify_question(q.kind::text, q.data),
