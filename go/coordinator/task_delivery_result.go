@@ -1972,6 +1972,23 @@ func checkRetiredRecoveryOffer(q *Request, offerID, askedBy string) error {
 	return err
 }
 
+// offeredDelivery reads the current retained proof of the delivery an offer names. A stored offer only refers to the
+// delivery: its JSON leaves out whether the change is delivered (deliveryMergedPR).
+func offeredDelivery(q *Request, t db.Task, ref *deliveryMergedPR) (*deliveryMergedPR, error) {
+	req, err := taskAcceptancePolicy(t)
+	if err != nil {
+		return nil, err
+	}
+	current, err := requestedAcceptanceDelivery(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
+	if err != nil {
+		return nil, err
+	}
+	if current == nil || !sameDeliveryRef(current, ref) {
+		return nil, errAcceptanceDeliveryProof
+	}
+	return current, nil
+}
+
 func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data questionData, pending bool, askedBy string) (taskAcceptanceResult, error) {
 	if data.FailedCheckExecutionID != "" && data.Delivery != nil {
 		t, err := taskLoad(q, taskID)
@@ -1994,21 +2011,27 @@ func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data question
 		}
 		return selected, nil
 	}
-	if data.EarlierResult && data.Delivery != nil && askedBy == deliveryActor {
+	if err := checkRetiredRecoveryOffer(q, offerID, askedBy); err != nil {
+		return taskAcceptanceResult{}, err
+	}
+	delivery := data.Delivery
+	if delivery != nil {
 		t, err := taskLoad(q, taskID)
 		if err != nil {
 			return taskAcceptanceResult{}, err
 		}
-		selected, earlier, err := selectDeliveredResult(q, t, *data.Delivery, pending)
-		if err == nil && !earlier {
-			err = fail(409, "The offer no longer matches the eligible result")
+		if delivery, err = offeredDelivery(q, t, delivery); err != nil {
+			return taskAcceptanceResult{}, err
 		}
-		return selected, err
+		if data.EarlierResult && askedBy == deliveryActor {
+			selected, earlier, err := selectDeliveredResult(q, t, *delivery, pending)
+			if err == nil && !earlier {
+				err = fail(409, "The offer no longer matches the eligible result")
+			}
+			return selected, err
+		}
 	}
-	if err := checkRetiredRecoveryOffer(q, offerID, askedBy); err != nil {
-		return taskAcceptanceResult{}, err
-	}
-	selected, err := eligibleTaskResult(q, taskID, data.EarlierResult, pending, askedBy == "fleet", data.Delivery)
+	selected, err := eligibleTaskResult(q, taskID, data.EarlierResult, pending, askedBy == "fleet", delivery)
 	if err == nil && selected.delivery != nil && data.Delivery == nil {
 		return taskAcceptanceResult{}, fail(409, "The offer predates the task's verified delivery")
 	}
