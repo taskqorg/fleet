@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -1200,7 +1201,13 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		}
-		if bot, _ := problemCaller(q); bot != "" && phase != nil && *phase == "snoozed" {
+		bot, _ := problemCaller(q)
+		if bot != "" && r.Work != nil && r.Close == nil {
+			if err := checkWorkRuns(q, p.ID); err != nil {
+				return contract.ProblemUpdateReply{}, err
+			}
+		}
+		if bot != "" && phase != nil && *phase == "snoozed" {
 			// The snooze ends with what it waits for (ProblemsIdle), so it has to name it.
 			if waits, err := q.db().ProblemWaitsFor(q.ctx(), p.ID); err != nil {
 				return contract.ProblemUpdateReply{}, err
@@ -1858,15 +1865,27 @@ func escalationWords(kind string) string {
 	return "only you can do this"
 }
 
-// problemWakeBatch renders only the pending rows locked for this delivery.
-func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string, error) {
+// wakeBatch: what is due for a bot, up to batchText runes: its critical Problems and stalled tasks, then the questions addressed
+// to it, then its other Problems. The item that waits longest since the bot last had it always has a place, so nothing can be
+// pushed away for ever. What does not fit stays due for the next batch.
+func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, questions []string, err error) {
 	rows, err := q.db().ProblemsLockWakeBatch(q.ctx(), db.ProblemsLockWakeBatchParams{Bot: bot, BatchAt: tstz(now)})
-	if err != nil || len(rows) == 0 {
-		return nil, nil, err
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	ids := make([]string, 0, len(rows))
-	lines := make([]string, 0, len(rows)+2)
-	hasDigest, hasCoverage, hasNoisyWatch := false, false, false
+	asked, err := questionsDue(q, bot, now)
+	if err != nil || len(rows)+len(asked) == 0 {
+		return nil, nil, nil, err
+	}
+	all := make([]string, 0, len(rows))
+	for _, p := range rows {
+		all = append(all, p.ID)
+	}
+	dossiers, err := problemDossiers(q, all)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var first, rest []batchItem
 	for _, p := range rows {
 		what := "problem " + p.Phase
 		switch p.Reason {
@@ -1876,7 +1895,6 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			what = "problem back"
 		case "watch-expired":
 			what = "problem watch expired with new events"
-			hasNoisyWatch = true
 		case "snooze-expired":
 			what = "problem snooze expired"
 		case "severity-regressed":
@@ -1885,10 +1903,43 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			what = "problem still open and nothing is under way for it"
 		case wakeReturned:
 			what = "problem returned, the last run left no outcome"
+		case wakeRunEnded:
+			what = "the run that its work names has ended: problem"
 		}
-		lines = append(lines, fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
-			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
-		ids = append(ids, p.ID)
+		line := fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
+			what, problemCode(p.Seq), p.Count, oneLine(p.Cause), p.Phase, quoted(p.Text, 300)) + dossiers[p.ID]
+		item := batchItem{id: p.ID, line: line, since: p.WaitsSince.Time, problem: &p}
+		if p.First {
+			first = append(first, item)
+		} else {
+			rest = append(rest, item)
+		}
+	}
+	items := slices.Concat(first, asked, rest)
+	oldest := 0
+	for i, x := range items {
+		if x.since.Before(items[oldest].since) {
+			oldest = i
+		}
+	}
+	used := utf8.RuneCountInString(items[oldest].line)
+	hasDigest, hasCoverage, hasNoisyWatch := false, false, false
+	full := false
+	for i, x := range items {
+		if i != oldest {
+			if full = full || used+utf8.RuneCountInString(x.line) > batchText; full {
+				continue
+			}
+			used += utf8.RuneCountInString(x.line)
+		}
+		lines = append(lines, x.line)
+		p := x.problem
+		if p == nil {
+			questions = append(questions, x.id)
+			continue
+		}
+		problems = append(problems, x.id)
+		hasNoisyWatch = hasNoisyWatch || p.Reason == "watch-expired"
 		if strings.HasPrefix(p.Cause, "problem:coverage:") {
 			hasCoverage = true
 		}
@@ -1896,7 +1947,10 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			hasDigest = true
 		}
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. Leave each with an outcome: closed, snoozed until a time, watching, an open task in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
+	if len(problems) == 0 {
+		return lines, nil, questions, nil
+	}
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. To wait for a run that you started, write its executionId into work, also when the run has no host yet: that is an outcome, and the Problem comes back with the result when that run ends. The next batch starts without this conversation, so put what it must know into note and work. Leave each with an outcome: closed, snoozed until a time, watching, an open task or your own run in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
 	if hasNoisyWatch {
 		lines = append(lines, "A watch that expired with new events does not return to watching as it is: create or link an open fix task (problem_update work), or use problem_escalate.")
 	}
@@ -1906,7 +1960,7 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 	if hasCoverage {
 		lines = append(lines, "For login coverage, use problem_escalate to offer the owner the existing host sign-in and leave-empty choices.")
 	}
-	return lines, ids, nil
+	return lines, problems, questions, nil
 }
 
 func recordProblemWake(q *Request, ids []string, execution string, focused bool) error {
@@ -2460,7 +2514,7 @@ type burstData struct {
 // for twice as long. A person who resumes it starts the probation too. The problem closes after a window under the
 // threshold. No concurrency cap: only the rate trips it.
 func botBreaker(q *Request, now time.Time) error {
-	rates, err := q.db().BotRunRates(q.ctx(), breakerWindowMin)
+	rates, err := q.db().BotRunRates(q.ctx(), db.BotRunRatesParams{WindowMinutes: breakerWindowMin, Floor: breakerFloor})
 	if err != nil {
 		return err
 	}
@@ -2475,7 +2529,7 @@ func botBreaker(q *Request, now time.Time) error {
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		usual := max(b.Median, 1)
+		usual := max(b.Median, 1) // a bot without a history counts as one run per hour
 		recent := int(b.Recent)
 		if held != nil && st.Probation != "" {
 			// On probation only the runs since the resume count, not the burst it paused for.

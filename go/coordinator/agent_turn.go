@@ -320,13 +320,22 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		payloadRaw = jsonBytes(payload)
 	}
 	id := newID()
-	freshReviewContext := q.reviewReplanTask == s.TaskID && q.reviewReplanTask != "" &&
+	freshContext := q.reviewReplanTask == s.TaskID && q.reviewReplanTask != "" &&
 		strings.HasPrefix(requestID, "review-replan:continue:")
+	if s.BotID != "" && prov != nil && !prov.Reply && (prov.Automatic == nil || *prov.Automatic) && strings.EqualFold(prov.SentBy, "fleet") {
+		// What Fleet sends by itself to a duty bot's list conversation starts without the earlier turns: the message is the
+		// dossier. The answer to a person, and the result of a run that a person asked for, keep the history.
+		list, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: &s.BotID, Subject: ptr(problemsSubject)})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+		freshContext = freshContext || list == s.ID
+	}
 	e := agentExecution{ID: id, ExecutionID: id, SessionID: s.ID, State: "preparing", CreatedAt: nowMs(), DirectedBy: s.DirectedBy, Model: contract.HarnessDefaultModel(s.harness()), Effort: jsonBytes("low"),
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), AvoidHost: agentOpt(q.avoidHost), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
 			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
-		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshReviewContext: freshReviewContext,
+		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshContext: freshContext,
 		YieldsToOwnerInput: yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID), AutomaticStart: automaticStart}
 	e.SiteTargetID, e.SiteTargetFromTask = runSiteTarget(q, *s)
 	if s.ReviewPending && s.ProjectID != "" && s.Access == "read" && s.Branch != nil && !*s.Branch {
@@ -1370,7 +1379,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				from = from.and(by)
 				reply = reply || queued[j].SentBy == "Fleet" && strings.HasPrefix(queued[j].RequestID, "reply:")
 			}
-			automatic := m.automatic()
+			automatic := !slices.ContainsFunc(turn, func(j int) bool { return (j == i || s.BotID != "") && !queued[j].automatic() })
 			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, host, &agentProvenance{Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic}, from)
 			endPromoteSpan(call, err, m)
 			return e, err
@@ -1594,7 +1603,8 @@ func wake(q *Request, e *agentExecution, status string) error {
 		return err
 	}
 	if s.CreatedBySessionID == "" {
-		return nil
+		_, err := problemsRunEnded(q, e.ID)
+		return err
 	}
 	if detachedReview(&s) {
 		// The terminal transition already queued the durable result and requester wake.
@@ -1619,6 +1629,10 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 		if err := acquireTxLock(q, "session:"+parentSid); err != nil {
 			return err
 		}
+	}
+	woken, err := problemsRunEnded(q, e.ID)
+	if err != nil {
+		return err
 	}
 	if terminal, err := boardSessionParentTerminal(q, parentSid); err != nil {
 		return err
@@ -1658,12 +1672,24 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 			requestID = reviewResultWake + e.ID
 		}
 	}
+	parent, err := sessionByID(q, parentSid)
+	if err != nil {
+		return err
+	}
 	// The result of a run that a person asked for answers that person's act.
-	restore, err := carriesAsker(q, e.ID)
+	restore, err := carriesAsker(q, e.ID, parent.BotID != "")
 	if err != nil {
 		return err
 	}
 	defer restore()
+	if !reviewDelivery && !q.personDecision && parent.BotID != "" && slices.Contains(woken, parent.BotID) {
+		// The next batch brings this result, with the Problem, to the same conversation.
+		if list, err := q.db().BotConversationBySubject(q.ctx(), db.BotConversationBySubjectParams{BotID: &parent.BotID, Subject: ptr(problemsSubject)}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		} else if list == parentSid {
+			return nil
+		}
+	}
 	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: &requestID, Text: &text}, "wake", childEnd(e.ID, s.CreatedByExecutionID))
 	if !reviewDelivery && pgCode(err) == "" {
 		return nil
@@ -1681,8 +1707,10 @@ func agentDecorateStart(q *Request, s *agentSession, e *agentExecution, payload 
 		}{f, forkArgv(s.harness(), f)})
 		e.ForkOfNativeSessionID = f
 	}
-	if err := noteStoppedRequest(q, e.ID, payload); err != nil {
-		return err
+	if !e.FreshContext {
+		if err := noteStoppedRequest(q, e.ID, payload); err != nil {
+			return err
+		}
 	}
 	if hid := s.PendingHandoffID; hid != "" {
 		h, err := handoffGet(q, hid)

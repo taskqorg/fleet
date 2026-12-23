@@ -182,21 +182,37 @@ func sentAutomatically(mark *bool, sentBy, traceActor string) bool {
 
 // carriesAsker is carriesPerson for the result of a run: who asked for it. The name alone proves nothing, because a timed
 // trigger is sent in the name of the person who saved it: a run that started automatically is no person's act. Fleet
-// never acts in the name of an outside agent, so that name does prove whose act it is.
-func carriesAsker(q *Request, executionID string) (func(), error) {
+// never acts in the name of an outside agent, so that name does prove whose act it is. For a result that goes to a bot, a
+// run that another bot run started was asked for by whoever asked for that run, back to the first one.
+func carriesAsker(q *Request, executionID string, toBot bool) (func(), error) {
 	none := func() {}
-	asked, err := q.db().BotTurnMessage(q.ctx(), &executionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return none, nil
+	for {
+		asked, err := q.db().BotTurnMessage(q.ctx(), &executionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return none, nil
+		}
+		if err != nil {
+			return none, err
+		}
+		if by, ok := strings.CutPrefix(asked.TraceActor, "execution:"); ok && toBot && by != executionID {
+			if bot, err := q.db().ExecutionBotID(q.ctx(), by); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return none, err
+			} else if bot != "" {
+				executionID = by
+				continue
+			}
+		}
+		m, err := messageOf(asked.Message)
+		if err != nil || sentAutomatically(m.Automatic, m.SentBy, asked.TraceActor) && !strings.HasPrefix(asked.TraceActor, "agent-connection:") {
+			return none, err
+		}
+		if m.Source == "wake" { // a result that already answered a person's request (automaticMessage)
+			before := q.personDecision
+			q.personDecision = true
+			return func() { q.personDecision = before }, nil
+		}
+		return carriesPerson(q, asked.TraceActor), nil
 	}
-	if err != nil {
-		return none, err
-	}
-	m, err := messageOf(asked.Message)
-	if err != nil || sentAutomatically(m.Automatic, m.SentBy, asked.TraceActor) && !strings.HasPrefix(asked.TraceActor, "agent-connection:") {
-		return none, err
-	}
-	return carriesPerson(q, asked.TraceActor), nil
 }
 
 // automaticTaskStart: nobody asked for this start of the task's own conversation. Not automatic: a person's message or
@@ -293,15 +309,15 @@ func dispatchTakenOver(q *Request, e *dispatchExecution) (bool, error) {
 
 // takenBackTurn: what a turn had beyond its message, kept with the message that starts it again.
 type takenBackTurn struct {
-	Host               string `json:"host,omitempty"` // the turn was bound to this host
-	FreshReviewContext bool   `json:"freshReviewContext,omitempty"`
-	Reply              bool   `json:"reply,omitempty"` // admitted as the reply to a decision
+	Host         string `json:"host,omitempty"` // the turn was bound to this host
+	FreshContext bool   `json:"freshReviewContext,omitempty"`
+	Reply        bool   `json:"reply,omitempty"` // admitted as the reply to a decision
 }
 
 func (b *takenBackTurn) fields() any {
 	return struct {
-		FreshReviewContext bool `json:"freshReviewContext,omitempty"`
-	}{b.FreshReviewContext}
+		FreshContext bool `json:"freshReviewContext,omitempty"`
+	}{b.FreshContext}
 }
 
 // resumeAfterTakeover lets the automatic work go on. The time of the takeover does not count against the recovery

@@ -211,9 +211,10 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1 AND state = 'open');
 
 -- name: ProblemsList :many
 -- What each row shows beside the Problem comes with it, once per listed row: what it waits for (problemOut) and, in the
--- waiting list, since when it waits and the paused task at which it rests (problemWaiting).
+-- waiting list, since when it waits, the paused task at which it rests and the lost run that it waits for (problemWaiting).
 SELECT sqlc.embed(problem), CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for,
- w.since::timestamptz AS waiting_since, CASE WHEN @waiting::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task
+ w.since::timestamptz AS waiting_since, CASE WHEN @waiting::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task,
+ CASE WHEN @waiting::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run
 FROM problem CROSS JOIN LATERAL (SELECT CASE WHEN @waiting::bool AND problem.state = 'open' THEN problem_waiting_since(problem) END AS since OFFSET 0) w
 WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
  AND (sqlc.narg(phase)::text IS NULL OR phase = sqlc.narg(phase)::text)
@@ -257,7 +258,7 @@ UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
  WHEN @answer_received::bool OR (@wake_owner::bool AND
   (coalesce(sqlc.narg(phase)::text, phase) <> phase OR coalesce(sqlc.narg(note)::text, note) <> note
    OR coalesce(sqlc.narg(work)::text, work) <> work OR (@clear_question::bool AND question_id IS NOT NULL)))
-  THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
+  THEN coalesce(nullif(wake_reason, 'idle'), 'changed') ELSE wake_reason END
 WHERE problem.id = @id;
 
 -- name: TaskHasOwnedOpenProblem :one
@@ -460,7 +461,7 @@ SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id,
    SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
    WHERE e.bot_id = substr(q.addressed_to, 5) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
      AND e.state IN ('preparing', 'running', 'waiting')
-     AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id))
+     AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id) OR e.id = q.data->>'batchRun')
  )::boolean AS bot_active
 FROM question q
 LEFT JOIN task t ON t.id = q.task_id
@@ -529,7 +530,7 @@ ORDER BY asked_at ASC, seq ASC FOR UPDATE;
 -- name: ProblemReassignOwner :exec
 UPDATE problem SET owner_bot_id = @owner_bot_id::text, woken_at = NULL,
  data = jsonb_set(coalesce(data, '{}'::jsonb), '{readerMovedAt}', to_jsonb(now()), true),
- wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
+ wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(nullif(wake_reason, 'idle'), 'changed') ELSE wake_reason END
 WHERE id = @id AND state = 'open';
 
 -- name: QuestionReassignBot :exec
@@ -663,7 +664,7 @@ UPDATE problem SET text = @text,
      ELSE @data::jsonb END
  ),
  owner_bot_id = sqlc.narg(owner_bot_id)::text, seen_at = now(),
- wake_reason = CASE WHEN @wake::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
+ wake_reason = CASE WHEN @wake::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(nullif(wake_reason,'idle'),'changed') ELSE wake_reason END,
  quiet_wakes = CASE WHEN @wake::boolean THEN 0 ELSE quiet_wakes END WHERE id = @id AND state='open';
 
 -- name: ProblemsWakePending :one
@@ -684,7 +685,8 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' 
 
 -- name: ProblemsLockWakeBatch :many
 -- Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
-SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
+SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason,
+ (stall_stage IS NOT NULL OR severity = 'critical')::bool AS first, coalesce(woken_at, opened_at)::timestamptz AS waits_since FROM problem
 WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND held_at IS NULL AND wake_reason IS NOT NULL
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= @batch_at::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
@@ -699,7 +701,8 @@ WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND own
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || @bot::text AND gate.state = 'open'
  ))
-ORDER BY seq FOR UPDATE SKIP LOCKED;
+-- The most serious first, because a batch takes what fits: a work stall has the shortest window.
+ORDER BY stall_stage IS NULL, array_position(ARRAY['critical', 'normal', 'info'], severity), seq FOR UPDATE SKIP LOCKED;
 
 -- name: ProblemQuestionIDs :many
 -- Explicit human decisions linked to recovery retain their own authority.
@@ -714,17 +717,22 @@ WHERE p.id=ANY(@ids::text[]) AND q.state='open'
 UPDATE problem SET woken_at = now() WHERE id = ANY(@ids::text[]);
 
 -- name: BotRunRates :many
--- Each live bot's runs in the last window against its usual: the median of its runs per hour over 7 days (hours with
--- runs, before the window), for the run-rate breaker (problems.go botBreaker).
+-- Each live bot's runs in the last window against its usual, for the run-rate breaker (problems.go botBreaker): the median
+-- of its runs per hour over its last 168 hours with runs, however long ago a pause puts them. Without this window and the
+-- windows that ended in an earlier trip, so a burst never becomes the usual rate. Read only when the window can trip.
 WITH runs AS (
  SELECT e.bot_id, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
- FROM execution e WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run'
-  AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > now() - interval '7 days'
-), hours AS (SELECT bot_id, date_trunc('hour', at) AS h, count(*) AS n FROM runs WHERE at <= now() - make_interval(mins => @window_minutes::int) GROUP BY 1, 2)
-SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at,
- (SELECT count(*) FROM runs r WHERE r.bot_id = b.id AND r.at > now() - make_interval(mins => @window_minutes::int))::int AS recent,
- coalesce((SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY n) FROM hours WHERE hours.bot_id = b.id), 0)::float8 AS median
-FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+ FROM bot JOIN execution e ON e.bot_id = bot.id WHERE bot.tombstoned_at IS NULL AND e.kind = 'agent_run'
+), rates AS MATERIALIZED (
+ SELECT bot_id, count(*) AS recent FROM runs WHERE at > now() - make_interval(mins => @window_minutes::int) GROUP BY 1
+)
+SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(r.recent, 0)::int AS recent,
+ coalesce(CASE WHEN r.recent >= @floor::int THEN (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY h.n) FROM (
+  SELECT count(*) AS n FROM runs u WHERE u.bot_id = b.id AND u.at <= now() - make_interval(mins => @window_minutes::int)
+   AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'bot:' || b.id AND a.field = 'paused' AND a.payload->>'reason' = 'burst'
+    AND a.at >= u.at AND a.at < u.at + make_interval(mins => @window_minutes::int))
+  GROUP BY date_trunc('hour', u.at) ORDER BY date_trunc('hour', u.at) DESC LIMIT 168) h) END, 0)::float8 AS median
+FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision LEFT JOIN rates r ON r.bot_id = b.id
 WHERE b.tombstoned_at IS NULL ORDER BY b.id;
 
 -- name: BotBreakerPause :exec

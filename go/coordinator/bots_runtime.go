@@ -447,6 +447,9 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	if err := verifyQueuedBotAuthority(q, botID, pid, deref(e.DirectedBy)); err != nil {
 		return err
 	}
+	if e.FreshContext {
+		return nil // no native session to carry over
+	}
 	native := deref(liveSession.NativeSessionID)
 	if native == "" && (deref(d.Last) == "" || deref(d.Last) == host) {
 		return nil
@@ -488,7 +491,16 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		}
 		workspaceSessionChanged = workspaceSession != "" && workspaceSession != liveSession.ID
 	}
-	if !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !accountChanged {
+	// The native session of a batch knows nothing of the turns before it: this turn gets them with the history.
+	afterBatch := false
+	if reporter := nativeReporter(liveSession); reporter != "" {
+		batch, err := executionMaybeAs[dispatchExecution](q, reporter)
+		if err != nil {
+			return err
+		}
+		afterBatch = batch != nil && batch.FreshContext
+	}
+	if !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !accountChanged && !afterBatch {
 		return nil
 	}
 	// Bounded, as the other handoffs dispatch makes on its own: this runs under DISPATCH, and reading every reply of
@@ -518,10 +530,12 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		source = "conversation workspace change"
 	case workspaceChanged:
 		source = "workspace change"
+	case afterBatch:
+		source = "conversation before the last batch"
 	}
 	// An account change alone keeps the account's own native thread of this conversation, as a session transition
 	// does (sessionTransition): resume it with the turns since its last run.
-	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !d.NativeStale {
+	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !afterBatch && !d.NativeStale {
 		native, since, err := botAccountThread(q, e, liveSession, effectiveAccount, host, effectiveBotWorkingDir(deref(d.WorkingDirectory), snap.Settings, host), d, turns)
 		if err != nil {
 			return err
@@ -746,7 +760,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	text := req.Text
-	var problems []string
+	var problems, questions []string
 	if req.Thread == problemsSubject && req.Source == "trigger" {
 		if activeExec != nil {
 			return nil, s.ID, false, nil
@@ -759,11 +773,13 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		if at.IsZero() {
 			at = time.Now()
 		}
-		lines, ids, err := problemWakeBatch(q, b.Id, at)
-		if err != nil || len(ids) == 0 {
+		var lines []string
+		lines, problems, questions, err = wakeBatch(q, b.Id, at)
+		n := len(problems) + len(questions)
+		if err != nil || n == 0 {
 			return nil, s.ID, false, err
 		}
-		text, problems = triggerChangeText(b.ProjectId, lines), ids
+		text = fmt.Sprintf("Fleet: %d items for you in project %s. "+quotedNote+"\n\n%s", n, b.ProjectId, strings.Join(lines, "\n\n"))
 	}
 	if t := req.Trigger; t != nil {
 		text += fmt.Sprintf("\n\nTrigger %s (revision %d)", t.Name, t.Revision)
@@ -779,6 +795,9 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	pending, err := pendingConversationOwnerInput(q, s, true)
 	if err != nil {
 		return nil, s.ID, false, err
+	}
+	if pending && len(problems)+len(questions) > 0 {
+		return nil, s.ID, false, nil // a person's message goes first; the items stay pending
 	}
 	if activeExec != nil || pending {
 		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil, asks(q, fleetWake))
@@ -814,7 +833,12 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	if focused {
 		problems = []string{req.FocusedProblem}
 	}
-	if len(problems) > 0 {
+	if len(questions) > 0 {
+		if err := q.db().RunQuestionsGiven(q.ctx(), db.RunQuestionsGivenParams{Ids: questions, ExecutionID: e.ID}); err != nil {
+			return nil, "", false, err
+		}
+	}
+	if len(problems)+len(questions) > 0 {
 		if err := recordProblemWake(q, problems, e.ID, focused); err != nil {
 			return nil, "", false, err
 		}

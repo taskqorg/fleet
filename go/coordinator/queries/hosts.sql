@@ -95,10 +95,9 @@ UPDATE question SET addressed_to= @holder::text WHERE id= @id::text;
 -- Problems duty. Without such a bot the coordinator answers (classify_question, question_waiting_since). So he does for a
 -- conversation without a task, and for one that the bot itself started: its trigger leaves its children out (triggerChanges).
 UPDATE question q SET addressed_to = 'bot:' || b.id
-FROM (SELECT c.id FROM bot_task bt JOIN bot c ON c.id = bt.bot_id AND NOT c.paused AND NOT c.wakes_failing AND c.tombstoned_at IS NULL
+FROM (SELECT c.id FROM bot_task bt JOIN bot c ON c.id = bt.bot_id AND bot_takes_questions(c)
  JOIN bot_revision r ON r.bot_id = c.id AND r.revision = c.revision AND (r.profile_id <> @pm_profile::text OR r.duty ? 'problems')
  WHERE bt.task_id = @task_id::text AND bt.link_kind IN ('created', 'managed') AND bt.tombstoned_at IS NULL
-  AND EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = c.id AND t.enabled AND NOT t.shadow AND 'question' = ANY(t.if_changed))
   AND NOT EXISTS (SELECT 1 FROM question own JOIN execution e ON own.asked_by = 'execution:' || e.id WHERE own.id = @id::text AND e.bot_id = c.id)
   AND NOT EXISTS (SELECT 1 FROM question own JOIN session s ON s.id = own.session_id JOIN session by ON by.id = s.created_by_session_id
    WHERE own.id = @id::text AND by.bot_id = c.id)

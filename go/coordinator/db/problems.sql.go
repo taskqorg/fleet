@@ -89,15 +89,24 @@ func (q *Queries) BotFailedSessions(ctx context.Context) ([]BotFailedSessionsRow
 const botRunRates = `-- name: BotRunRates :many
 WITH runs AS (
  SELECT e.bot_id, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
- FROM execution e WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run'
-  AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > now() - interval '7 days'
-), hours AS (SELECT bot_id, date_trunc('hour', at) AS h, count(*) AS n FROM runs WHERE at <= now() - make_interval(mins => $1::int) GROUP BY 1, 2)
-SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at,
- (SELECT count(*) FROM runs r WHERE r.bot_id = b.id AND r.at > now() - make_interval(mins => $1::int))::int AS recent,
- coalesce((SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY n) FROM hours WHERE hours.bot_id = b.id), 0)::float8 AS median
-FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+ FROM bot JOIN execution e ON e.bot_id = bot.id WHERE bot.tombstoned_at IS NULL AND e.kind = 'agent_run'
+), rates AS MATERIALIZED (
+ SELECT bot_id, count(*) AS recent FROM runs WHERE at > now() - make_interval(mins => $2::int) GROUP BY 1
+)
+SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(r.recent, 0)::int AS recent,
+ coalesce(CASE WHEN r.recent >= $1::int THEN (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY h.n) FROM (
+  SELECT count(*) AS n FROM runs u WHERE u.bot_id = b.id AND u.at <= now() - make_interval(mins => $2::int)
+   AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'bot:' || b.id AND a.field = 'paused' AND a.payload->>'reason' = 'burst'
+    AND a.at >= u.at AND a.at < u.at + make_interval(mins => $2::int))
+  GROUP BY date_trunc('hour', u.at) ORDER BY date_trunc('hour', u.at) DESC LIMIT 168) h) END, 0)::float8 AS median
+FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision LEFT JOIN rates r ON r.bot_id = b.id
 WHERE b.tombstoned_at IS NULL ORDER BY b.id
 `
+
+type BotRunRatesParams struct {
+	Floor         int32
+	WindowMinutes int32
+}
 
 type BotRunRatesRow struct {
 	ID       string
@@ -109,10 +118,11 @@ type BotRunRatesRow struct {
 	Median   float64
 }
 
-// Each live bot's runs in the last window against its usual: the median of its runs per hour over 7 days (hours with
-// runs, before the window), for the run-rate breaker (problems.go botBreaker).
-func (q *Queries) BotRunRates(ctx context.Context, windowMinutes int32) ([]BotRunRatesRow, error) {
-	rows, err := q.db.Query(ctx, botRunRates, windowMinutes)
+// Each live bot's runs in the last window against its usual, for the run-rate breaker (problems.go botBreaker): the median
+// of its runs per hour over its last 168 hours with runs, however long ago a pause puts them. Without this window and the
+// windows that ended in an earlier trip, so a burst never becomes the usual rate. Read only when the window can trip.
+func (q *Queries) BotRunRates(ctx context.Context, arg BotRunRatesParams) ([]BotRunRatesRow, error) {
+	rows, err := q.db.Query(ctx, botRunRates, arg.Floor, arg.WindowMinutes)
 	if err != nil {
 		return nil, err
 	}
@@ -1266,7 +1276,7 @@ func (q *Queries) ProblemQuietWake(ctx context.Context, ids []string) error {
 const problemReassignOwner = `-- name: ProblemReassignOwner :exec
 UPDATE problem SET owner_bot_id = $1::text, woken_at = NULL,
  data = jsonb_set(coalesce(data, '{}'::jsonb), '{readerMovedAt}', to_jsonb(now()), true),
- wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
+ wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(nullif(wake_reason, 'idle'), 'changed') ELSE wake_reason END
 WHERE id = $2 AND state = 'open'
 `
 
@@ -1347,7 +1357,7 @@ UPDATE problem SET text = $1,
      ELSE $3::jsonb END
  ),
  owner_bot_id = $2::text, seen_at = now(),
- wake_reason = CASE WHEN $4::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
+ wake_reason = CASE WHEN $4::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(nullif(wake_reason,'idle'),'changed') ELSE wake_reason END,
  quiet_wakes = CASE WHEN $4::boolean THEN 0 ELSE quiet_wakes END WHERE id = $5 AND state='open'
 `
 
@@ -1673,7 +1683,7 @@ UPDATE problem SET phase = coalesce($1::text, phase),
  WHEN $7::bool OR ($8::bool AND
   (coalesce($1::text, phase) <> phase OR coalesce($4::text, note) <> note
    OR coalesce($3::text, work) <> work OR ($5::bool AND question_id IS NOT NULL)))
-  THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
+  THEN coalesce(nullif(wake_reason, 'idle'), 'changed') ELSE wake_reason END
 WHERE problem.id = $9
 `
 
@@ -2097,7 +2107,8 @@ func (q *Queries) ProblemsExpireWatching(ctx context.Context, arg ProblemsExpire
 
 const problemsList = `-- name: ProblemsList :many
 SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for,
- w.since::timestamptz AS waiting_since, CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task
+ w.since::timestamptz AS waiting_since, CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task,
+ CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run
 FROM problem CROSS JOIN LATERAL (SELECT CASE WHEN $1::bool AND problem.state = 'open' THEN problem_waiting_since(problem) END AS since OFFSET 0) w
 WHERE ($2::text IS NULL OR state = $2::text)
  AND ($3::text IS NULL OR phase = $3::text)
@@ -2130,10 +2141,11 @@ type ProblemsListRow struct {
 	WaitsFor     string
 	WaitingSince pgtype.Timestamptz
 	PausedTask   string
+	LostRun      string
 }
 
 // What each row shows beside the Problem comes with it, once per listed row: what it waits for (problemOut) and, in the
-// waiting list, since when it waits and the paused task at which it rests (problemWaiting).
+// waiting list, since when it waits, the paused task at which it rests and the lost run that it waits for (problemWaiting).
 func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]ProblemsListRow, error) {
 	rows, err := q.db.Query(ctx, problemsList,
 		arg.Waiting,
@@ -2197,6 +2209,7 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 			&i.WaitsFor,
 			&i.WaitingSince,
 			&i.PausedTask,
+			&i.LostRun,
 		); err != nil {
 			return nil, err
 		}
@@ -2209,7 +2222,8 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 }
 
 const problemsLockWakeBatch = `-- name: ProblemsLockWakeBatch :many
-SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
+SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason,
+ (stall_stage IS NOT NULL OR severity = 'critical')::bool AS first, coalesce(woken_at, opened_at)::timestamptz AS waits_since FROM problem
 WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND held_at IS NULL AND wake_reason IS NOT NULL
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= $2::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
@@ -2224,7 +2238,7 @@ WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND own
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || $1::text AND gate.state = 'open'
  ))
-ORDER BY seq FOR UPDATE SKIP LOCKED
+ORDER BY stall_stage IS NULL, array_position(ARRAY['critical', 'normal', 'info'], severity), seq FOR UPDATE SKIP LOCKED
 `
 
 type ProblemsLockWakeBatchParams struct {
@@ -2233,16 +2247,19 @@ type ProblemsLockWakeBatchParams struct {
 }
 
 type ProblemsLockWakeBatchRow struct {
-	ID     string
-	Seq    int64
-	Phase  string
-	Count  int32
-	Cause  string
-	Text   string
-	Reason string
+	ID         string
+	Seq        int64
+	Phase      string
+	Count      int32
+	Cause      string
+	Text       string
+	Reason     string
+	First      bool
+	WaitsSince pgtype.Timestamptz
 }
 
 // Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
+// The most serious first, because a batch takes what fits: a work stall has the shortest window.
 func (q *Queries) ProblemsLockWakeBatch(ctx context.Context, arg ProblemsLockWakeBatchParams) ([]ProblemsLockWakeBatchRow, error) {
 	rows, err := q.db.Query(ctx, problemsLockWakeBatch, arg.Bot, arg.BatchAt)
 	if err != nil {
@@ -2260,6 +2277,8 @@ func (q *Queries) ProblemsLockWakeBatch(ctx context.Context, arg ProblemsLockWak
 			&i.Cause,
 			&i.Text,
 			&i.Reason,
+			&i.First,
+			&i.WaitsSince,
 		); err != nil {
 			return nil, err
 		}
@@ -2755,7 +2774,7 @@ SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id,
    SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
    WHERE e.bot_id = substr(q.addressed_to, 5) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
      AND e.state IN ('preparing', 'running', 'waiting')
-     AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id))
+     AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id) OR e.id = q.data->>'batchRun')
  )::boolean AS bot_active
 FROM question q
 LEFT JOIN task t ON t.id = q.task_id

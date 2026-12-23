@@ -489,6 +489,8 @@ func problemWaiting(q *Request, listed db.ProblemsListRow, row contract.ProblemR
 			out.Reason = "It is about its own owner bot " + name + "."
 		case listed.PausedTask != "":
 			out.Reason = "It rests at the paused task " + listed.PausedTask + ": continue or cancel the task, or close the Problem."
+		case listed.LostRun != "":
+			out.Reason = "It waits for the run " + listed.LostRun + ", which is lost or has not started: settle the run, or change work."
 		default:
 			out.Reason = "No trigger wakes its owner bot " + name + " for Problems."
 		}
