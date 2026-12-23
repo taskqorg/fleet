@@ -132,9 +132,6 @@ func TestSQLRules(t *testing.T) {
 		const itself, worker, agent = "the bot", "a worker", "another"
 		runs := []struct{ name, run, who string }{{"the bot", seed(own, own, "", ""), itself}, {"its child", seed("", own, "", ""), itself},
 			{"a worker it started", seed("", own, "", newID()), worker}, {"its task's worker", seed("", "", own, newID()), worker},
-			{"the worker of its task in another project", foreignWorker, worker}, {"the worker of a task that worker created", started(doc{"taskId": foreignTask(foreignWorker)}, ""), worker},
-			{"a conversation that worker opened", started(doc{}, foreignWorker), itself}, {"a pipeline's agent", started(doc{"parentExecutionId": pipelineRun}, ""), itself},
-			{"another's worker, started by its message", messaged(nil), worker}, {"another's worker, woken in its request", messaged(doc{"automationSource": "builtin:wake"}), agent},
 			{"another agent", seed("", "", "", ""), agent}, {"a person", "", agent}}
 		const nobody, bots = false, true // whether a run of a bot may; anybody else with the same director may do all of them
 		for _, c := range []struct {
@@ -193,7 +190,7 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s needs no line in botAllowedOps", name)
 			}
 		}
-		for i, r := range runs { // a project that a bot creates starts without auto-merge and risks; the run's gateway token names the merge and deploy tools
+		for _, r := range runs { // a project that a bot creates starts without auto-merge and risks; the run's gateway token names the merge and deploy tools
 			q, id := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), "bot-made-"+newID()
 			if r.run != "" {
 				q.agent = "execution:" + r.run
@@ -214,7 +211,7 @@ func TestSQLRules(t *testing.T) {
 			if err != nil || integration.Mode != "pr" || integration.AutoMerge != (r.who == agent) || len(risks) > 0 != (r.who == agent) {
 				t.Errorf("project created by %s: %+v, risks %v, %v", r.name, integration, risks, err)
 			}
-			if i < 2 { // only a run of the bot reaches its trigger
+			if r.who == itself {
 				if _, err := e.app.runOp(q, "trigger_run", jsonBytes(doc{"id": trigger}), nil); err == nil || !strings.Contains(err.Error(), "A bot's run cannot") {
 					t.Errorf("trigger of the paused bot run by %s: %v", r.name, err)
 				}
@@ -225,6 +222,21 @@ func TestSQLRules(t *testing.T) {
 			var tools []string
 			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err }); err != nil || len(tools) != map[string]int{itself: 5, worker: 3}[r.who] {
 				t.Errorf("tools refused to %s: %v, %v", r.name, tools, err)
+			}
+		}
+		for _, r := range []struct { // what the bot's work starts works for the bot too; tools: those the gateway refuses to it
+			name, run string
+			tools     int
+		}{{"the worker of its task in another project", foreignWorker, 3}, {"the worker of a task that worker created", started(doc{"taskId": foreignTask(foreignWorker)}, ""), 3},
+			{"a conversation that worker opened", started(doc{}, foreignWorker), 5}, {"a pipeline's agent", started(doc{"parentExecutionId": pipelineRun}, ""), 5},
+			{"another's worker, started by its message", messaged(nil), 3}, {"another's worker, woken in its request", messaged(doc{"automationSource": "builtin:wake"}), 0}} {
+			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+			q.agent = "execution:" + r.run
+			var tools []string
+			err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err })
+			_, called := e.app.runOp(q, "access_grant_revoke", jsonBytes(doc{"grant": "unknown"}), nil)
+			if refused := called != nil && strings.Contains(called.Error(), "A bot's run cannot"); err != nil || len(tools) != r.tools || refused != (r.tools > 0) {
+				t.Errorf("%s: tools %v, %v, access_grant_revoke: %v", r.name, tools, err, called)
 			}
 		}
 	})
