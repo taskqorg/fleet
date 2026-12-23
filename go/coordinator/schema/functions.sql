@@ -2183,13 +2183,15 @@ CREATE OR REPLACE FUNCTION public.problem_waits_for(p problem)
  RETURNS text
  LANGUAGE plpgsql
  STABLE
+ SET plan_cache_mode TO 'force_generic_plan'
 AS $function$
 -- What an open Problem waits for, by code and state, NULL for nothing: its open question, the open tasks and questions
 -- that its work names, and for a task recovery the live run or open question of its task. The time of a snooze or a watch
 -- is in the row itself. Another Problem in work is a reference, no wait: two could wait for each other. So is the task that
 -- the Problem is about, which waits for the Problem, and a paused task that nobody continues (problem_paused_task).
 -- The codes in work are one array, so that the lookup uses the keys: as a join, the row policies made each call read the
--- whole task table (P-4662).
+-- whole task table (P-4662). One plan serves every Problem: by default each call made a new one, which took 4 ms, and the
+-- look at the rows 0.5 ms.
 DECLARE prev text := current_setting('fleet.project_ids', true); found text;
 BEGIN
  IF p.work = '' AND p.question_id IS NULL AND p.source <> 'task-recovery' THEN RETURN NULL; END IF;
