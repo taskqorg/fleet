@@ -163,6 +163,9 @@ func reportStatementTimeout(ctx context.Context, pool, stmt string, err error) {
 			op = "unknown"
 		}
 	}
+	if op == "db_explain" {
+		return // its own 20 s limit (dbExplainTimeout) is intended, not a fault
+	}
 	log.Printf("statement timeout: pool=%s operation=%s statement=%s", pool, op, stmt)
 	errtrack.Capture(fmt.Errorf("statement timeout in %s", stmt), map[string]string{"pool": pool, "operation": op, "statement": stmt})
 }
