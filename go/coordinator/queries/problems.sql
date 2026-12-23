@@ -203,7 +203,7 @@ ORDER BY id FOR UPDATE;
 SELECT id, cause, misses FROM problem WHERE state = 'open' AND source = @source::text AND cause LIKE 'problem:%' ORDER BY id;
 
 -- name: OpenPlacementDefectCauses :many
-SELECT cause, project_id FROM problem
+SELECT cause, project_id, severity FROM problem
 WHERE state = 'open' AND source = 'placement-defect' AND starts_with(cause, 'placement-defect:');
 
 -- name: ProblemIsOpen :one
