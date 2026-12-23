@@ -1,5 +1,6 @@
-# govulncheck once a day on main: a known vulnerability in a library Fleet calls. A finding fails this run, and GitHub
-# emails the failure to whoever last changed the schedule; no pull request waits for it.
+# govulncheck once a day on main: a known vulnerability in a library Fleet calls. A finding fails this run; no
+# pull request waits for it. A failed run, or none for two days, opens a Problem of project fleet (dailyWorkflows in
+# go/coordinator/delivery_history.go).
 name: vuln
 on:
   schedule:

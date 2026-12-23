@@ -685,6 +685,9 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		}
 	}
 	skipped = append(skipped, collectReleaseWorkflows(now, read, rels, relBy)...)
+	if err := watchDailyWorkflows(ctx, a, now, read); err != nil {
+		skipped = append(skipped, err.Error())
+	}
 	var site deliverySiteEvidence
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		site, err = readDeliverySiteEvidence(q)
@@ -766,6 +769,72 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		st.CheckedRelease, st.CheckedAt = newest, now.Format(time.RFC3339)
 		return dhSave(q, st)
 	})
+}
+
+// dailyWorkflows: the workflows of main that a schedule starts once a day and that no change waits for, so a failed run
+// reaches nobody by itself.
+var dailyWorkflows = []struct{ file, what string }{
+	{"vuln.yml", "The daily vulnerability check of main"},
+	{"pins.yml", "The daily update of the managed components"},
+}
+
+// dailyWorkflowQuiet: GitHub switches a schedule off without a word, so a workflow without a finished run for this long
+// is a Problem too.
+const dailyWorkflowQuiet = 48 * time.Hour
+
+type dailyWorkflowData struct {
+	Workflow string   `json:"workflow"`
+	Links    []string `json:"links"`
+}
+
+// watchDailyWorkflows keeps one Problem per workflow of dailyWorkflows, on the coordinator's list: its latest finished run
+// on main failed, or there is none. A successful run closes it at once.
+func watchDailyWorkflows(ctx context.Context, a *App, now time.Time, read func(any, string, ...string) error) error {
+	problems := []Problem{}
+	for _, w := range dailyWorkflows {
+		last, err := lastDailyRun(now, w.file, read)
+		if err != nil {
+			return fmt.Errorf("daily workflow %s: %w", w.file, err)
+		}
+		text, link := "", last.URL
+		if last.ID == 0 {
+			link = "https://github.com/" + githubPublicRepo + "/actions/workflows/" + w.file
+			text = fmt.Sprintf("%s (%s) has not finished a run for two days. GitHub may have switched its schedule off: %s", w.what, w.file, link)
+		} else if conclusion := deref(last.Conclusion); conclusion != "success" {
+			text = fmt.Sprintf("%s (%s) failed (%s): %s", w.what, w.file, strings.ReplaceAll(conclusion, "_", " "), link)
+		} else {
+			continue
+		}
+		problems = append(problems, Problem{Cause: "problem:daily-workflow:" + w.file, Text: text, ProjectID: ciProject, RefreshText: true, Unowned: true,
+			Data: dailyWorkflowData{w.file, []string{link}}})
+	}
+	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return problemsSyncObserved(q, "daily-workflow", problems, func(db.ProblemsOpenOfSourceRow) (*Problem, bool, error) { return nil, false, nil },
+			func(string) bool { return true })
+	})
+}
+
+// lastDailyRun: the newest run on main of the last two days that succeeded or failed; none when ID is 0. A cancelled or
+// skipped run says nothing. It reads back from today and stops at the first day with such a run.
+func lastDailyRun(now time.Time, workflow string, read func(any, string, ...string) error) (last dhRun, err error) {
+	since := now.Add(-dailyWorkflowQuiet)
+	for day := now; last.ID == 0 && day.Format(time.DateOnly) >= since.Format(time.DateOnly); day = day.AddDate(0, 0, -1) {
+		for _, event := range []string{"schedule", "workflow_dispatch"} {
+			var page struct {
+				Runs []dhRun `json:"workflow_runs"`
+			}
+			if err := read(&page, "workflow_runs_day", "workflow", workflow, "event", event, "date", day.Format(time.DateOnly), "page", "1"); err != nil {
+				return last, err
+			}
+			for _, r := range page.Runs {
+				if c := deref(r.Conclusion); r.Branch == "main" && r.Status == "completed" && (c == "success" || failedRequiredCI(c)) &&
+					r.CreatedAt >= since.Format(time.RFC3339) && r.CreatedAt > last.CreatedAt {
+					last = r
+				}
+			}
+		}
+	}
+	return last, nil
 }
 
 func deliveryRunOf(r dhRun, jobs []ciJob) contract.DeliveryRun {
