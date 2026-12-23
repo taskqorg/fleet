@@ -1089,6 +1089,9 @@ func completeReviewConvergenceAfterPRCloseByRequest(q *Request, requestID, close
 		}
 	case reviewConvergenceNarrowScope:
 		if openTask[string(t.State)] && rc.RestartSessionID == "" {
+			if !rc.RecommendationApplied { // else Fleet narrowed by itself after the rounds that the person granted
+				defer carriesPerson(q, deref(qRow.AnsweredBy))()
+			}
 			if err := withSavepoint(q, func(sub *Request) error {
 				return startFreshReviewConvergenceTurn(sub, t, qRow.ID, rc)
 			}); err != nil {
@@ -1274,6 +1277,7 @@ func startFreshReviewConvergenceTurn(q *Request, t db.Task, questionID string, r
 		r.ProfileId, r.Access, r.Branch = &profile.ID, &access, &branch
 	}
 	person, body, agent := q.person, q.body, q.agent
+	defer borrowsPerson(q)()
 	q.person, q.body, q.agent = director, jsonBytes(r), ""
 	defer func() { q.person, q.body, q.agent = person, body, agent }()
 	out, err := sessionStart(q, &r)
@@ -1326,6 +1330,7 @@ func continueReviewConvergenceWriter(q *Request, t db.Task, questionID, sid, inp
 		return fail(409, "The task conversation can no longer continue")
 	}
 	reqID := "review-convergence:continue:" + questionID
+	defer sendsPersonDecision(q)()
 	run, err := submitTaskContinuation(q, &s, reqID, input)
 	if err != nil {
 		return err

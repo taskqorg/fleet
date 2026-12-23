@@ -83,6 +83,9 @@ func evaluateRecoveryActionsWith(q *Request, p db.Problem, t db.Task, latest db.
 
 func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, operator, operatorRetry, closedProblem bool, sourceID, prURL string, cache *recoveryReadinessCache, check func(action string) error) (contract.ProblemRecoveryAction, error) {
 	item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
+	if action == "retry" {
+		defer sendsPersonDecision(q)()
+	}
 	useSavepoint := q.tx != nil
 	if useSavepoint {
 		if err := exec(q, "SAVEPOINT recovery_action_eval"); err != nil {
