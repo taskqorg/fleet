@@ -61,7 +61,9 @@ async function request<K extends OpName>(name: K, body: unknown, signal: AbortSi
 async function send<R>(target: OpName | 'POST /api/tools', body: unknown, signal: AbortSignal | undefined, fence: () => void, path: string, keepalive: boolean): Promise<R> {
   fence();
   let r: Response, decoded: unknown, rejection: { error: unknown } | undefined;
-  // A read whose 200 reply is cut while its body is read (the browser's connection to the edge ended, a deploy) is sent
+  // A function, so the compiler does not narrow `rejection` to what the loop assigned before the test.
+  const bodyCut = () => rejection?.error instanceof TypeError;
+  // A read whose 200 reply is cut while its body is read (cause not established, T-FLT-1265) is sent
   // once more: a read changes nothing, and only the second failure is an error worth reporting.
   for (let attempt = 0; ; attempt++) {
     try { r = await fleetFetch(target, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', redirect: 'manual', signal, keepalive }); }
@@ -73,7 +75,7 @@ async function send<R>(target: OpName | 'POST /api/tools', body: unknown, signal
       rejection = { error };
       return undefined;
     });
-    if (!(attempt === 0 && r.ok && rejection?.error instanceof TypeError && !signal?.aborted && !keepalive && readOps.has(target))) break;
+    if (!(attempt === 0 && r.ok && bodyCut() && !signal?.aborted && !keepalive && readOps.has(target))) break;
     fence();
   }
   const data = objectReply(decoded) ? decoded : undefined;
