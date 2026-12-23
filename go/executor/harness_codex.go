@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fleet/contract"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"os/exec"
@@ -207,7 +208,9 @@ func claudeMCP(c *exec.Cmd, profile any, servers M, extra []string) {
 	}
 	c.Args = append(c.Args, "--mcp-config", enc(M{"mcpServers": config}), "--allowedTools", strings.Join(allowed, ","))
 	// On failure the prefix keeps no exception: Code Mode and the browser cannot start, and nothing runs outside the sandbox.
-	_ = claudePrivateLaunches(c, servers)
+	if err := claudePrivateLaunches(c, servers); err != nil {
+		log.Printf("Claude shell prefix: no launch leaves the guard: %v", err)
+	}
 }
 
 func (h harness) Protocol(cmd *exec.Cmd, root, native string, p map[string]any, servers map[string]any) (*exec.Cmd, Session) {

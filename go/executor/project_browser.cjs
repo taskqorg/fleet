@@ -392,21 +392,10 @@ function requestTraceId(sessionId, event, origin) {
   }
 }
 
+// The Go binary asks: it answers only to the run's own owner (dialMCPOwner), while the socket's folder is one a
+// run's shells can write.
 function ownerGeneration() {
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection(process.env.FLEET_MCP_OWNER);
-    let response = '';
-    socket.setTimeout(timeout, () => socket.destroy(Error('browser authority check timed out')));
-    socket.on('connect', () => socket.write(JSON.stringify({
-      action:'browser-generation', generation:process.env.FLEET_MCP_GENERATION
-    })+'\n'));
-    socket.on('data', chunk => { response += chunk; });
-    socket.on('error', reject);
-    socket.on('close', () => {
-      try { resolve(JSON.parse(response).registered === true); }
-      catch { resolve(false); }
-    });
-  });
+  return runFile(cfg.ownedExecutor, ['mcp', 'project-browser', 'generation'], {timeout}).then(() => true, () => false);
 }
 const reportedPaths=new Map();
 // reportCall: tell the owner the run's browser loaded url, a page of the managed target, with a successful
@@ -441,7 +430,7 @@ async function reportCall(url) {
 async function requireGeneration() {
   if(!cfg.checkGeneration)return;
   const socket=control;
-  generationCheck ??= ownerGeneration().catch(()=>false).finally(()=>{ generationCheck=undefined; });
+  generationCheck ??= ownerGeneration().finally(()=>{ generationCheck=undefined; });
   if(!await generationCheck) {
     if(productionContext && control===socket)failClosed('authority');
     throw new BrowserProblem('authority');

@@ -34,7 +34,13 @@ import (
 //go:embed project_browser.cjs
 var projectBrowserScript string
 
+// browserCaptureDir is where the adapter writes a run's pictures. On macOS it runs outside the shell guard
+// (browserLaunch), so the folder lies in the install paths: no run can swap it or a folder above it for a link into a
+// private folder.
 func browserCaptureDir(root, execution string) string {
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(root, "shell-guard", "captures", execution)
+	}
 	return filepath.Join(runTempDir(root, execution), "browser-captures")
 }
 

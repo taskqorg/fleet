@@ -234,6 +234,7 @@ func browserStopsAfterRevocation(t *testing.T) {
 	listener, err := net.Listen("unix", socket)
 	noErr(t, err)
 	defer listener.Close()
+	noErr(t, os.Chmod(socket, 0o600)) // as the owner makes it: the generation check connects only to such a socket
 	go func() {
 		for {
 			c, err := listener.Accept()

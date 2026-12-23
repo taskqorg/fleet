@@ -210,13 +210,13 @@ func claudeLine(words ...string) string {
 
 var claudeBareWord = regexp.MustCompile(`^[A-Za-z0-9_\-./:=@%+,]+$`)
 
-// installed is whether p lies in a trusted install path, which no shell of a run can write.
+// installed is whether p, as written and as resolved, lies in a trusted install path, which no shell of a run can
+// write. The launch uses p as written, so a link elsewhere that leads there today does not count.
 func installed(p string) bool {
-	if !filepath.IsAbs(p) {
-		return false
+	under := func(p string) bool {
+		return slices.ContainsFunc(installPaths(), func(root string) bool { return p == root || strings.HasPrefix(p, root+"/") })
 	}
-	c := canonPath(p)
-	return slices.ContainsFunc(installPaths(), func(root string) bool { return c == root || strings.HasPrefix(c, root+"/") })
+	return filepath.IsAbs(p) && p == filepath.Clean(p) && under(p) && under(canonPath(p))
 }
 
 // browserLaunch is the prefix line for project-browser's launch as Fleet wrote it for this run (servers, after

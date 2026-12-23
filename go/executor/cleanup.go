@@ -258,6 +258,12 @@ func cleanupRun(root, execution string) (int, error) {
 		c.bytes += treeSize(d)
 		_ = removeTree(d)
 	}
+	if captures := browserCaptureDir(root, execution); !strings.HasPrefix(captures, d+string(filepath.Separator)) {
+		if _, err := os.Lstat(captures); err == nil {
+			c.bytes += treeSize(captures)
+			_ = removeTree(captures)
+		}
+	}
 	if c.processes > 0 || c.bytes > 0 {
 		c.dirs = max(c.dirs, 1)
 	}
@@ -279,6 +285,8 @@ func cleanupAtStart(root string, unresolved map[string]bool) {
 		c.processes = killMarked(left)
 	}
 	dirs, _ := filepath.Glob(filepath.Join(root, "run-tmp", "*"))
+	captures, _ := filepath.Glob(filepath.Join(root, "shell-guard", "captures", "*"))
+	dirs = append(dirs, captures...)
 	for _, d := range dirs {
 		if !unresolved[filepath.Base(d)] {
 			c.removeDir(d)

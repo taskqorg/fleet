@@ -495,7 +495,7 @@ func privateFoldersAreDenied(t *testing.T) {
 }
 
 func onlyExactLaunchIsUnwrapped(t *testing.T) {
-	dir := t.TempDir()
+	dir := canonPath(t.TempDir())
 	program := func(path, says string) string {
 		p := write(t, filepath.Join(dir, path), "#!/bin/sh\necho "+says+"\n")
 		noErr(t, os.Chmod(p, 0o700))
@@ -546,8 +546,13 @@ func onlyExactLaunchIsUnwrapped(t *testing.T) {
 			t.Errorf("%q ran %q, want %q", command, out, want)
 		}
 	}
-	if got := browserLaunch(servers("/tmp/agent-chromium"), env, host, 7); got != "" {
-		t.Errorf("a browser outside the install paths leaves the guard: %s", got)
+	// Neither a browser elsewhere nor a link from elsewhere that leads into the install paths today.
+	alias := canonPath(t.TempDir()) + "/alias"
+	noErr(t, os.Symlink(exe, alias))
+	for _, browser := range []string{"/tmp/agent-chromium", alias} {
+		if got := browserLaunch(servers(browser), env, host, 7); got != "" {
+			t.Errorf("%s leaves the guard: %s", browser, got)
+		}
 	}
 	// A wrapped command replaces neither the executable nor the spec of the allowed launch, nor a folder above them.
 	deny := exceptionWriteDeny("/nonexistent/v1/fleet-executor", "/nonexistent/runs/e.code.json")

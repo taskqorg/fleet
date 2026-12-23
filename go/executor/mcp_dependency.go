@@ -59,7 +59,7 @@ func (o *mcpOwner) generationRequest(c *net.UnixConn, pid int, raw any) (M, bool
 	request := ownerRequestOf(raw)
 	action := request.Action
 	executable := exe()
-	if (action == "browser-generation" || action == "browser-call") && o.browser != nil {
+	if action == "browser-call" && o.browser != nil {
 		executable = o.browser.Node
 	}
 	peerID, err := o.allowedPeer(pid, executable)

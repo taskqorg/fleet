@@ -45,7 +45,8 @@ type delegationContext struct {
 	ExecutionId         jsonValue        `json:"executionId"` // a string names the execution; requests carry the value as written
 	ProjectId           *string          `json:"projectId"`
 	Workdir             *string          `json:"workdir"`
-	TempDir             *string          `json:"tempDir"` // the run's TMPDIR (runTempDir): artifact_save takes files from it too
+	TempDir             *string          `json:"tempDir"`    // the run's TMPDIR (runTempDir): artifact_save takes files from it too
+	CaptureDir          *string          `json:"captureDir"` // the browser's pictures (browserCaptureDir), saved the same way
 	InputDir            jsonValue        `json:"inputDir"`
 	Spool               *string          `json:"spool"`
 	Profiles            jsonValue        `json:"profiles"` // read through profiles()
@@ -823,6 +824,13 @@ func mcpRun(args []string) error {
 		}
 		if len(args) != 2 {
 			return errors.New("browser context required")
+		}
+		if args[1] == "generation" { // the adapter's check that the run's site grant is still current
+			_, connection, err := mcpOwnerCall(os.Getenv("FLEET_MCP_OWNER"), M{"action": "browser-generation", "generation": os.Getenv("FLEET_MCP_GENERATION")})
+			if err == nil {
+				connection.Close()
+			}
+			return err
 		}
 		return serveProjectBrowser(args[1])
 	}
