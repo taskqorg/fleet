@@ -2110,6 +2110,26 @@ $function$;
 REVOKE ALL ON FUNCTION migration_saved_row_prune() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION migration_saved_row_prune() TO fleet_app;
 
+CREATE OR REPLACE FUNCTION public.problem_paused_task(p problem)
+ RETURNS text
+ LANGUAGE plpgsql
+ STABLE
+AS $function$
+-- The paused task at which a Problem rests, by code, NULL for none: no bot continues it, so the coordinator does. It is
+-- named in work or is the task that the Problem is about; nothing wakes the bot, nothing else is under way, and nobody
+-- took the task over outside Fleet.
+DECLARE prev text := current_setting('fleet.project_ids', true); found text;
+BEGIN
+ IF p.state <> 'open' OR p.wake_reason IS NOT NULL OR p.stall_stage IS NOT NULL OR problem_waits_for(p) IS NOT NULL THEN RETURN NULL; END IF;
+ PERFORM set_config('fleet.project_ids', '*', true);
+ SELECT string_agg(coalesce(t.code, t.id), ', ' ORDER BY t.code) INTO found FROM task t
+  WHERE (t.id = p.data->>'taskId' OR t.id IN (SELECT w.entity_id FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m JOIN entity_code w ON w.code = upper(m[1]) AND w.type = 'T'))
+   AND t.state = 'paused' AND t.tombstoned_at IS NULL AND NOT EXISTS (SELECT 1 FROM external_handoff h WHERE h.task_id = t.id AND h.active);
+ PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
+ RETURN found;
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION public.problem_waiting_since(p problem)
  RETURNS timestamp with time zone
  LANGUAGE plpgsql
@@ -2175,26 +2195,6 @@ BEGIN
   UNION ALL
   SELECT 'run ' || e.id FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run'
    AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')) w;
- PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
- RETURN found;
-END
-$function$;
-
-CREATE OR REPLACE FUNCTION public.problem_paused_task(p problem)
- RETURNS text
- LANGUAGE plpgsql
- STABLE
-AS $function$
--- The paused task at which a Problem rests, by code, NULL for none: no bot continues it, so the coordinator does. It is
--- named in work or is the task that the Problem is about; nothing wakes the bot, nothing else is under way, and nobody
--- took the task over outside Fleet.
-DECLARE prev text := current_setting('fleet.project_ids', true); found text;
-BEGIN
- IF p.state <> 'open' OR p.wake_reason IS NOT NULL OR p.stall_stage IS NOT NULL OR problem_waits_for(p) IS NOT NULL THEN RETURN NULL; END IF;
- PERFORM set_config('fleet.project_ids', '*', true);
- SELECT string_agg(coalesce(t.code, t.id), ', ' ORDER BY t.code) INTO found FROM task t
-  WHERE (t.id = p.data->>'taskId' OR t.id IN (SELECT w.entity_id FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m JOIN entity_code w ON w.code = upper(m[1]) AND w.type = 'T'))
-   AND t.state = 'paused' AND t.tombstoned_at IS NULL AND NOT EXISTS (SELECT 1 FROM external_handoff h WHERE h.task_id = t.id AND h.active);
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN found;
 END
