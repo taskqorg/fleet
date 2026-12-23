@@ -4,7 +4,7 @@ import { onCleanup } from 'solid-js';
 import { cell } from './signal.ts';
 import { AccessChanged, access, accessGeneration, accessSignal, assertAccessGeneration, ensureAccessGeneration } from './access.ts';
 export { AccessChanged } from './access.ts';
-import type { Ops } from '../../contracts/generated/ops.ts';
+import { readOps, type Ops } from '../../contracts/generated/ops.ts';
 import { setDraftBackend } from '../../packages/ui/src/drafts.ts';
 import { fleetFetch, objectReply, reportFleetReply } from './errors.ts';
 
@@ -60,16 +60,24 @@ async function request<K extends OpName>(name: K, body: unknown, signal: AbortSi
 }
 async function send<R>(target: OpName | 'POST /api/tools', body: unknown, signal: AbortSignal | undefined, fence: () => void, path: string, keepalive: boolean): Promise<R> {
   fence();
-  let r: Response;
-  try { r = await fleetFetch(target, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', redirect: 'manual', signal, keepalive }); }
-  catch { fence(); if (signal?.aborted) throw new OpError('aborted', 0); online.value = false; throw new OpError('offline', 0); }
-  fence(); online.value = true;
-  if (r.type === 'opaqueredirect' || r.status === 401) { signedOut.value = true; throw new OpError('signed out', r.status); }
-  let rejection: { error: unknown } | undefined;
-  const decoded: unknown = await r.json().catch(error => {
-    rejection = { error };
-    return undefined;
-  });
+  let r: Response, decoded: unknown, rejection: { error: unknown } | undefined;
+  // A function, so the compiler does not narrow `rejection` to what the loop assigned before the test.
+  const bodyCut = () => rejection?.error instanceof TypeError;
+  // A read whose 200 reply is cut while its body is read (cause not established, T-FLT-1265) is sent
+  // once more: a read changes nothing, and only the second failure is an error worth reporting.
+  for (let attempt = 0; ; attempt++) {
+    try { r = await fleetFetch(target, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', redirect: 'manual', signal, keepalive }); }
+    catch { fence(); if (signal?.aborted) throw new OpError('aborted', 0); online.value = false; throw new OpError('offline', 0); }
+    fence(); online.value = true;
+    if (r.type === 'opaqueredirect' || r.status === 401) { signedOut.value = true; throw new OpError('signed out', r.status); }
+    rejection = undefined;
+    decoded = await r.json().catch(error => {
+      rejection = { error };
+      return undefined;
+    });
+    if (!(attempt === 0 && r.ok && bodyCut() && !signal?.aborted && !keepalive && readOps.has(target))) break;
+    fence();
+  }
   const data = objectReply(decoded) ? decoded : undefined;
   fence();
   reportFleetReply(target, r, data, signal, rejection);
