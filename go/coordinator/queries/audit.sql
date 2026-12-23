@@ -219,6 +219,17 @@ FROM reason LEFT JOIN audit_log a ON a.project_id = @project_id::text AND a.publ
  AND a.publishing_number = @number::text AND a.field = 'merge_stopped' AND a.seq > reason.seq
 GROUP BY reason.seq;
 
+-- name: ChangeStopHistory :many
+-- Fleet's effective receipts for a change's draft state and merge, and the releases of its task from a hold that a stop
+-- on the forge made (human_stop.go).
+SELECT field, at FROM audit_log
+WHERE project_id = @project_id::text AND publishing_target = lower(@target::text) AND publishing_number = @number::text
+  AND field IN ('mark_ready', 'request_merge', 'cancel_merge_request') AND coalesce(value->>'error', '') = ''
+  AND coalesce(value#>>'{result,alreadyReady}', '') <> 'true' AND coalesce(value#>>'{result,alreadyInactive}', '') <> 'true'
+UNION ALL
+SELECT field, at FROM audit_log WHERE target = @task_target::text AND field = 'forge_stop_released'
+ORDER BY at;
+
 -- name: AuditMergeAdmission :one
 SELECT field, at, value FROM audit_log
 WHERE target = @target::text AND project_id = @project_id::text

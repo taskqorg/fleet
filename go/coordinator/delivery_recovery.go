@@ -436,9 +436,20 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	if err == nil && o.missingCI == nil && o.work(true).code == deliveryCheckFailed {
 		readDeliveryCheckExcerpt(ctx, target, readProject, &o)
 	}
-	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-		return admitDeliveryCIWorker(q, target, o, err)
-	})
+	admit := func(readErr error) error {
+		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			return admitDeliveryCIWorker(q, target, o, readErr)
+		})
+	}
+	err = admit(err)
+	if unread := (*forgeStopsUnread)(nil); errors.As(err, &unread) {
+		// Without that record the turn could undo a person's stop, so it does not start.
+		if isDeferredDeliveryReadError(unread.err) || isTransientForgeReadError(unread.err) {
+			return recordDeliveryRecoverySkip(ctx, a, target, o.head, "forge-read-deferred")
+		}
+		return admit(unread)
+	}
+	return err
 }
 
 // observeDeliveryRecovery reads the change on its forge. A GitHub pull request the delivery pass saw in a merge
@@ -922,6 +933,14 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			input += "\nThe lost run's host is not polling. Commits it did not publish stayed on that host: continue from the published head and say so in the report."
 		}
 	}
+	change := forgeChange{deref(t.ProjectID), target.ref, workerNumber(w.Number)}
+	stops, stopsRead, err := knownHumanStops(q, id, change)
+	if err != nil {
+		return err
+	}
+	if len(stops) > 0 {
+		return holdStoppedOnForge(q, t, change, stops)
+	}
 	for ; rung < deliveryPerson; rung++ {
 		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))
 		rungSpan := startCIAdmissionSpan(q.ctx(), "delivery.recovery.submit-rung")
@@ -944,6 +963,10 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 				}
 			}
 			continue
+		}
+		if !stopsRead {
+			// A turn is about to start. Roll it back and read first whether somebody else stopped the change.
+			return &forgeStopsNeeded{change}
 		}
 		admission := deliveryRecoveryAdmission{
 			Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID, GitHubFailedHead: githubFailedHead,

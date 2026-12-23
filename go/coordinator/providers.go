@@ -1118,6 +1118,7 @@ const providersJSON = `
    "delivery_required_checks": {"method": "GET", "path": "/repos/{owner}/{repo}/rules/branches/{ref}", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "ref": "^[A-Za-z0-9_./-]+$"}, "pathSegmentFields": ["ref"]},
    "delivery_check_runs": {"method": "GET", "path": "/repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100", "coordinatorRequires": "run_jobs", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "sha": "^[a-f0-9]{40}$"}},
    "delivery_merge_queue_entry": {"method": "POST", "path": "/graphql", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "inject": {"query": "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number state headRefOid mergeQueueEntry{state enqueuedAt}}}}"}},
+   "delivery_stop_events": {"method": "POST", "path": "/graphql", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "inject": {"query": "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){timelineItems(last:50,itemTypes:[CONVERT_TO_DRAFT_EVENT,READY_FOR_REVIEW_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on ConvertToDraftEvent{id createdAt actor{login}} ... on ReadyForReviewEvent{id createdAt actor{login}} ... on AddedToMergeQueueEvent{id createdAt actor{login}} ... on RemovedFromMergeQueueEvent{id createdAt reason actor{login}} ... on AutoMergeEnabledEvent{id createdAt actor{login}} ... on AutoMergeDisabledEvent{id createdAt reasonCode actor{login}}}}}}}"}},
    "delivery_declared_ci": {"method": "POST", "path": "/graphql", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "inject": {"query": "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number baseRefName headRefOid commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{... on CheckRun{name status conclusion detailsUrl startedAt completedAt checkSuite{app{slug} workflowRun{workflow{id name}}}}}}}}}}}}}"}},
    "delivery_check_annotations": {"method": "GET", "path": "/repos/{owner}/{repo}/check-runs/{id}/annotations?per_page=100", "coordinatorRequires": "run_jobs", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "id": "^[0-9]+$"}},
    "delivery_job_excerpt": {"method": "GET", "path": "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs?branch={branch}&head={head}&host={host}", "coordinatorRequires": "run_jobs", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "forbiddenIsCall": true, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "job_id": "^[0-9]+$", "head": "^[a-f0-9]{40}$", "branch": "^[A-Za-z0-9_./-]+$", "host": "^github\\.com$"}, "pathSegmentFields": ["branch"]},
@@ -1762,6 +1763,17 @@ const providersJSON = `
     "unit": "requests",
     "idempotent": true,
     "description": "List the pushed versions of a merge request with their head and base commits.",
+    "inputSchema": {"type": "object", "required": ["project_id", "mr_iid"], "properties": {"project_id": {"type": "string"}, "mr_iid": {"type": "string"}}},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "mr_iid": "^[0-9]{1,12}$"}
+   },
+   "delivery_stop_events": {
+    "coordinatorRequires": "mrs_merged",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/merge_requests/{mr_iid}/notes?activity_filter=only_activity&sort=desc&order_by=created_at&per_page=100",
+    "unit": "requests",
+    "idempotent": true,
+    "description": "Read a merge request's newest activity notes: who set it to draft or ready and who changed its automatic merge.",
     "inputSchema": {"type": "object", "required": ["project_id", "mr_iid"], "properties": {"project_id": {"type": "string"}, "mr_iid": {"type": "string"}}},
     "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "mr_iid": "^[0-9]{1,12}$"}
    },

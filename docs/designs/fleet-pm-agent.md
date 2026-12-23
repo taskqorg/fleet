@@ -145,13 +145,14 @@ Repository questions require inspection of the selected repository. Task search 
 *   `taskTransition()` writes `pause_reason` on `pause` (new trigger `hold`, same rule as `pause` from `queued` only) and clears it on any other trigger, the same way `state_before_pause` is handled.
 *   **Holder.** A held create and `hold` also record who held it: `task.held_by` (the actor id: a person's email, or `execution:<id>` for an agent) and `task.held_by_name` (the person's name, or the agent's bot, profile or harness, at that moment). Both clear with `pause_reason`. Views return them as `heldBy` and `heldByName` (`TaskRow`, `TaskListItem`, `TaskDetail`); rows held before the columns existed have none.
 *   **Hold reason.** `task.hold_reason text NULL` names a gate: `fplan` marks a task held for the owner's agreement round (§9). `task_create {held: true, holdReason: "fplan"}` and `task_hold {reason: "fplan"}` set it; it clears with `pause_reason`. Views return it as `holdReason` (`TaskRow`, `TaskListItem`, `TaskDetail`). An `fplan` hold is released like any other hold: by any person who can control the task (the permission of `task_hold` and `task_release`), and the hold still shows that it waits for agreement. Other hold causes (for example an agency's consent) use an ordinary hold and never share the `fplan` reason; a task needing both is split with `Depends on`. Any other `reason` is 400.
+*   **Hold by Fleet.** Fleet holds a task itself when somebody else stops its change on the forge ([task lifecycle](../contracts/task-lifecycle.md), "A stop on the forge"). `held_by` is the forge account (`github:<login>`, `gitlab:<login>`), `held_by_name` names it, and `hold_reason` holds the sentence with who, what and when. It can start from `in_progress`, and only a person releases it.
 *   Rules:
 
 | Call | From | Result |
 | --- | --- | --- |
 | `task_hold` | `queued`, `waiting` | `paused`, reason `held` (a `waiting` task returns to `waiting` on release) |
 | `task_hold` | `in_progress`, `paused`, or `waiting` for its review replan | 409 "Task <state> cannot hold" (running work is paused, not held) |
-| `task_release` | `paused` + `held` | back to the state held from: `queued`, or `waiting` for a held waiting task |
+| `task_release` | `paused` + `held` | back to the state held from: `queued`, `waiting`, or `in_progress` after a stop on the forge |
 | `task_release` | `paused` + null | 409 "Paused by a person: resume it" |
 | UI resume (`task_update {action: resume}`) | `paused` + `held` | same as release |
 | `task_cancel` | any open state | `cancelled` (existing trigger) |

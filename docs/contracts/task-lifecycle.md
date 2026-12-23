@@ -411,6 +411,7 @@ An active asker can acknowledge the answer by reading it. Otherwise admit at mos
 
 - Fleet starts no run, on any path. A message to its conversation stays queued, and a start no host has received is taken back.
 - Fleet refuses `request_merge` for its change, from a worker or a person, both when the request is made and just before the forge call.
+- While the task is paused or held, Fleet's publishing operations and the Fleet App also refuse `mark_ready` for its change. A run that was already working on a host that calls the forge itself (GitLab, a repository without the Fleet App) can still mark a change ready; its `request_merge` is refused.
 - The next task wake switches off auto-merge and leaves the merge queue for its open changes, once per stop and once per merge request that still reached the forge. A failed attempt is repeated; a change that the forge already shows closed or merged ends it. This is not a merge veto. A merge a person enables on the forge after the stop stays theirs.
 - Fleet still observes the change and records its merge.
 
@@ -452,6 +453,15 @@ A task of a project with several repositories names the one its work is in with 
 - `task_get` returns `repository` (`id`, `slug`, `defaulted`, `resolved`; absent when the project has no repositories), and the task detail shows it as a read-only Repository row above the tabs ([tasks page](../design-system/pages/tasks.md)).
 
 ### Scheduled start
+
+**A stop on the forge.** Owner decision 2026-12-23. Fleet undoes only what Fleet did. When somebody else sets a task's change to draft, takes it out of the merge queue or switches off its auto-merge, Fleet does not undo it. It holds the task, and `holdReason` says who did what and when. The task shows as Held by that account.
+
+- **Who did it.** The forge's own record of the change decides: GitHub's timeline events with their actor, GitLab's activity notes with their author. In the repository of the Fleet App, the App's account is Fleet. Anywhere else Fleet can share an account with a person, so an event is Fleet's only when a Fleet publishing receipt (`mark_ready`, `request_merge`, `cancel_merge_request`) follows it. An event without a named account counts as somebody else's, and the hold says so.
+- **What does not count.** What the forge does by itself: a failed merge queue run, a merge, auto-merge that GitHub switches off with a conversion to draft or a push. A draft that an agent created through Fleet has no such event, so it holds nothing. When another account marks the change ready or requests its merge again, its stop ends.
+- **When Fleet looks.** Only when it is about to act: when delivery recovery is about to start a turn for the change, and before `mark_ready` and `request_merge` of a run. An ordinary delivery pass reads nothing more. A person's own `mark_ready` or `request_merge` through Fleet is that person's decision and is not checked. If the read fails, the action does not happen: recovery tries again at its next pass, or raises its Problem when the failure is not temporary. A project without a forge connection that grants the read is not checked.
+- **Gaps.** A run already working on a host that calls the forge itself marks a change ready without this check; its `request_merge` is checked. A GitLab merge queue that works with a label is not covered, because taking the label off is no activity note.
+- **Release.** `task_release` by a person (or resume) lets the work go on. It covers every stop made before it. A run cannot release this hold. The task returns to the state it was held in, also `in_progress`.
+- **Replan wait.** A task that waits for its review replan is not held, because a hold would lose that wait. Recovery starts nothing for its change meanwhile, and a run's `mark_ready` and `request_merge` are refused until the task leaves that wait and can be held.
 
 A task carries an optional `notBefore` (UTC, RFC 3339), set with `task_create` or `task_update`; an empty `notBefore` in `task_update` clears it. A task that measures something over time uses it to wait for its window.
 

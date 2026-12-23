@@ -1792,13 +1792,18 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			deliveryMu.Unlock()
 		}
 	}
-	if p.action == "request_merge" {
+	if p.action == "mark_ready" || p.action == "request_merge" {
 		var sourceTask string
 		if sourceExec != nil {
 			sourceTask = publishingTask(*sourceExec, sourceSession)
 		}
-		if err := checkTaskMerge(q, projectID, chosenRef.Slug, valueOr(p.number), branch, sourceTask); err != nil {
+		if err := checkTaskMerge(q, p.action, projectID, chosenRef.Slug, valueOr(p.number), branch, sourceTask); err != nil {
 			return "", "", "", err
+		}
+		if q.agent != "" || q.person == nil { // a person's own request is that person's decision
+			if err := checkHumanStop(q, projectID, chosenRef, valueOr(p.number), branch, sourceTask); err != nil {
+				return "", "", "", err
+			}
 		}
 	}
 	if p.requireLocalHost && !strings.HasPrefix(branch, prefix+"/") {
