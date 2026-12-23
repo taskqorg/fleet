@@ -30,6 +30,7 @@ type projectWriteResult struct {
 	Revision   int64  `json:"revision"`
 	ContentSha string `json:"contentSha"`
 	Configured bool   `json:"configured"`
+	Note       string `json:"note,omitempty"`
 }
 
 // projectSettingRefs: the settings of a project bundle that name hosts and profiles.
@@ -84,8 +85,9 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	var left []string
 	if create {
-		if err := botProjectStart(q, bundle); err != nil {
+		if left, err = botProjectStart(q, bundle); err != nil {
 			return nil, err
 		}
 	}
@@ -332,7 +334,11 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 			return nil, err
 		}
 	}
-	out := jsonBytes(projectWriteResult{ProjectID: id, Revision: rev.Revision, ContentSha: rev.ContentSha, Configured: true})
+	written := projectWriteResult{ProjectID: id, Revision: rev.Revision, ContentSha: rev.ContentSha, Configured: true}
+	if len(left) > 0 {
+		written.Note = "Not taken from a bot's run, a person sets them: " + strings.Join(left, ", ")
+	}
+	out := jsonBytes(written)
 	if err := q.db().DefWriteRequestInsert(q.ctx(), db.DefWriteRequestInsertParams{DirectingEmail: q.person.Email, Operation: op, RequestID: w.requestID,
 		PayloadSha: payload, ProjectID: id, Result: out}); err != nil {
 		return nil, err
