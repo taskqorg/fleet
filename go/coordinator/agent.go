@@ -1285,6 +1285,9 @@ func init() {
 		if len([]rune(deref(r.RequestId))) > 200 || len([]rune(deref(r.Text))) > 32000 {
 			return nil, fail(400, "Invalid text")
 		}
+		if err := reviewKeepsItsHead(q, deref(r.SessionId), deref(r.Text)); err != nil {
+			return nil, err
+		}
 		out, err := agentSubmit(q, r, "", asks(q, fleetWake))
 		if err != nil {
 			return nil, err

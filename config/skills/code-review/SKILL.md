@@ -92,7 +92,7 @@ Only the independent reviewer's stored artifact sets the `code-review` check thr
 3. **Request the independent review of the pushed head**
    - Start a reviewer with `session_start` (`role: "reviewer"`, a stable `requestId`, `reviewHeadSha`: the exact 40-character pushed head, `reviewBranch`: your branch). Name the task with any narrowed scope, PR, branch and base, and ask for a report under [Findings and verdict](#findings-and-verdict).
    - **First review**: list the changed files (`git diff --stat origin/<base>...HEAD`) and ask for one full search.
-   - **Later reviews**: ask for a closing check and say what you changed for each blocking finding. Name the last reviewed head. Fleet gives the reviewer the earlier reports and the differences it can confirm; after a push outside `publish_draft`, also pass the delta patch (`git diff <prev_head>..HEAD`).
+   - **Later reviews**: start a new reviewer for each new head; a review conversation keeps the checkout it started with. Ask for a closing check and say what you changed for each blocking finding. Name the last reviewed head. Fleet gives the reviewer the earlier reports and the differences it can confirm; after a push outside `publish_draft`, also pass the delta patch (`git diff <prev_head>..HEAD`).
    - Wait for the result (`Review result stored as <artifactId>`) and read it with `artifact_get`.
 
 4. **Act on the result**
