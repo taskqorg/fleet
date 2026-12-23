@@ -11,21 +11,22 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // priceSource: parse returns the rates and the gaps of one reading. outside: what the published page prices and
 // Fleet's usage cannot; the reply names it beside the gaps, and it opens no Problem.
 type priceSource struct {
-	name, url, document, outside string
-	parse                        func(string, time.Time) ([]contract.PriceRefreshChange, []string)
+	name, prefix, url, document, outside string // prefix of the provider's model IDs
+	parse                                func(page string, at time.Time, models []db.PriceModelsRow) ([]contract.PriceRefreshChange, []string)
 }
 
 var providerPriceSources = []priceSource{
-	{"OpenAI", "https://developers.openai.com/api/docs/pricing", "https://developers.openai.com/api/docs/pricing.md",
+	{"OpenAI", "gpt-", "https://developers.openai.com/api/docs/pricing", "https://developers.openai.com/api/docs/pricing.md",
 		"Long-context rates and 30m/12h cache-write rates require per-request context and retention data", openAIPrices},
-	{"Anthropic", "https://platform.claude.com/docs/en/about-claude/pricing", "https://platform.claude.com/docs/en/about-claude/pricing.md",
+	{"Anthropic", "claude-", "https://platform.claude.com/docs/en/about-claude/pricing", "https://platform.claude.com/docs/en/about-claude/pricing.md",
 		"5m/1h cache-write rates require retention data", anthropicPrices},
-	{"Google Gemini", "https://ai.google.dev/gemini-api/docs/pricing", "https://aistudio.google.com/docs/pricing.md",
+	{"Google Gemini", "gemini-", "https://ai.google.dev/gemini-api/docs/pricing", "https://aistudio.google.com/docs/pricing.md",
 		"gemini-3.8-flash: cache storage priced per token-hour has no Fleet usage unit", geminiPrices},
 }
 
@@ -156,7 +157,7 @@ func tokenRate(subject, unit, amount string) (contract.PriceRefreshChange, bool)
 	return contract.PriceRefreshChange{Subject: subject, Unit: unit, Price: price, Currency: "USD"}, true
 }
 
-func openAIPrices(page string, _ time.Time) ([]contract.PriceRefreshChange, []string) {
+func openAIPrices(page string, _ time.Time, models []db.PriceModelsRow) ([]contract.PriceRefreshChange, []string) {
 	section, found := priceSection(page, "### Standard pricing data")
 	rows, ok := pricingRows(section, []string{"Model", "Short context input", "Short context output", "Short context cached input",
 		"Short context 30m write", "Short context 12h write", "Long context input", "Long context output",
@@ -166,14 +167,31 @@ func openAIPrices(page string, _ time.Time) ([]contract.PriceRefreshChange, []st
 	}
 	gaps := []string{}
 	var rates []contract.PriceRefreshChange
-	for _, model := range []string{"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"} {
-		modelRates, modelGaps := readTokenRow(rows[model], model, 10, []int{0, 1, 2}, usdMillion)
-		rates, gaps = append(rates, modelRates...), append(gaps, modelGaps...)
+	for _, m := range models { // the page names a model by its ID
+		modelRates, modelGaps := readTokenRow(rows[m.Model], m.Model, 10, []int{0, 1, 2}, usdMillion)
+		if rates = append(rates, modelRates...); m.Ran {
+			gaps = append(gaps, modelGaps...)
+		}
 	}
 	return rates, gaps
 }
 
-func anthropicPrices(page string, _ time.Time) ([]contract.PriceRefreshChange, []string) {
+var anthropicID = regexp.MustCompile(`^claude-([a-z]+)-([0-9]{1,2})(?:-([0-9]{1,2}))?(?:-20[0-9]{6})?$`)
+
+// anthropicLabel: the page's name of a model ID, "Claude Haiku 4.5" for claude-haiku-4-5-20251001; "" for another form.
+func anthropicLabel(id string) string {
+	m := anthropicID.FindStringSubmatch(id)
+	if m == nil {
+		return ""
+	}
+	label := "Claude " + strings.ToUpper(m[1][:1]) + m[1][1:] + " " + m[2]
+	if m[3] != "" {
+		label += "." + m[3]
+	}
+	return label
+}
+
+func anthropicPrices(page string, _ time.Time, models []db.PriceModelsRow) ([]contract.PriceRefreshChange, []string) {
 	section, found := priceSection(page, "## Model pricing")
 	rows, ok := pricingRows(section, []string{"Model", "Base input tokens", "5m cache writes", "1h cache writes", "Cache hits and refreshes", "Output tokens"})
 	if !found || !ok || !strings.Contains(page, "All prices are in USD.") {
@@ -181,15 +199,11 @@ func anthropicPrices(page string, _ time.Time) ([]contract.PriceRefreshChange, [
 	}
 	gaps := []string{}
 	var rates []contract.PriceRefreshChange
-	for _, model := range []struct{ id, label string }{
-		{"claude-sonnet-5-6", "Claude Sonnet 5.6"},
-		{"claude-sonnet-5-5", "Claude Sonnet 5.5"},
-		{"claude-opus-5-6", "Claude Opus 5.6"},
-		{"claude-opus-5-5", "Claude Opus 5.5"},
-		{"claude-haiku-4-5-20251001", "Claude Haiku 4.5"},
-	} {
-		modelRates, modelGaps := readTokenRow(rows[model.label], model.id, 5, []int{0, 4, 3}, anthropicMillion)
-		rates, gaps = append(rates, modelRates...), append(gaps, modelGaps...)
+	for _, m := range models {
+		modelRates, modelGaps := readTokenRow(rows[anthropicLabel(m.Model)], m.Model, 5, []int{0, 4, 3}, anthropicMillion)
+		if rates = append(rates, modelRates...); m.Ran {
+			gaps = append(gaps, modelGaps...)
+		}
 	}
 	return rates, gaps
 }
@@ -220,7 +234,7 @@ func readTokenRow(rows [][]string, model string, width int, columns []int, patte
 var geminiTransition = regexp.MustCompile(`^(\$[0-9]+(?:\.[0-9]+)?) through ([A-Z][a-z]+ [0-9]{1,2}, [0-9]{4})\.\n(\$[0-9]+(?:\.[0-9]+)?) starting ([A-Z][a-z]+ [0-9]{1,2}, [0-9]{4})\.$`)
 var geminiStorage = regexp.MustCompile(`^\$[0-9]+(?:\.[0-9]+)? / 1,000,000 tokens per hour \(storage price\)(?: (?:through|starting) [A-Z][a-z]+ [0-9]{1,2}, [0-9]{4}\.)?$`)
 
-func geminiPrices(page string, now time.Time) ([]contract.PriceRefreshChange, []string) {
+func geminiPrices(page string, now time.Time, _ []db.PriceModelsRow) ([]contract.PriceRefreshChange, []string) {
 	const model = "gemini-3.8-flash"
 	section, found := priceSection(page, `## Gemini 3.8 Flash  {% id="gemini-3.8-flash" %}`)
 	_, standard, tab := strings.Cut(section, `{% tab title="Standard" %}`)

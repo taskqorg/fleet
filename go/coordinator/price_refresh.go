@@ -5,12 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -34,7 +38,7 @@ func priceRefreshWith(q *Request, b *contract.PriceRefreshRequest, fetch provide
 			return out, fail(400, "Expected the planId from a pricing preview")
 		}
 	}
-	observations, err := readProviderPrices(q.ctx(), fetch, clock)
+	observations, err := readProviderPrices(q.ctx(), q.app, fetch, clock)
 	if err != nil {
 		return out, err
 	}
@@ -43,7 +47,11 @@ func priceRefreshWith(q *Request, b *contract.PriceRefreshRequest, fetch provide
 		if err := authorizeOp(q, "price_refresh"); err != nil {
 			return err
 		}
-		out, err = comparePrices(q, observations)
+		saved, err := q.db().PriceEntries(q.ctx())
+		if err != nil {
+			return err
+		}
+		out, err = proposePrices(observations, saved)
 		if err != nil || b.PlanId == nil {
 			return err
 		}
@@ -61,35 +69,153 @@ func priceRefreshWith(q *Request, b *contract.PriceRefreshRequest, fetch provide
 	return out, err
 }
 
-// pricePass is price_refresh as Fleet's own daily job: it appends the changes that the official pages confirm and keeps
-// one Problem per provider while a page leaves a gap. A gap leaves the saved entries in place.
+// pricePass is price_refresh as Fleet's own daily job. It saves only what needs no judgement: the price of a model that has
+// none. A changed price or a zero waits for a person in the provider's one Problem, which also names what the page leaves
+// open and the models that ran without a price.
 func pricePass(ctx context.Context, a *App, fetch providerFetcher, clock func() time.Time) error {
-	observations, err := readProviderPrices(ctx, fetch, clock)
+	observations, err := readProviderPrices(ctx, a, fetch, clock)
 	if err != nil {
 		return err
 	}
 	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		out, err := comparePrices(q, observations)
+		saved, err := q.db().PriceEntries(q.ctx())
 		if err != nil {
 			return err
+		}
+		known := map[priceKey]bool{}
+		for _, entry := range saved {
+			known[priceKey{entry.Subject, entry.Unit}] = true
+		}
+		out, err := proposePrices(observations, saved)
+		if err != nil {
+			return err
+		}
+		held := make([][]contract.PriceRefreshChange, len(out.Providers))
+		for i := range out.Providers {
+			p := &out.Providers[i]
+			changes := p.Changes
+			p.Changes = nil
+			for _, c := range changes {
+				if c.Price > 0 && !known[priceKey{c.Subject, c.Unit}] {
+					p.Changes = append(p.Changes, c)
+				} else {
+					held[i] = append(held[i], c)
+				}
+			}
 		}
 		if err := appendPrices(q, &out); err != nil {
 			return err
 		}
+		models, err := priceModels(q, clock())
+		if err != nil {
+			return err
+		}
 		problems := []Problem{}
 		for i, p := range out.Providers {
-			gaps := slices.DeleteFunc(p.Gaps, func(g string) bool { return g == providerPriceSources[i].outside })
-			if len(gaps) > 0 {
-				problems = append(problems, Problem{Cause: priceCause + strings.ReplaceAll(strings.ToLower(p.Provider), " ", "-"),
-					Text: fmt.Sprintf("The daily price refresh cannot confirm every %s price on %s. The saved prices stay in use. %s", p.Provider, p.SourceUrl, strings.Join(gaps, ". "))})
+			problem, err := priceProblem(q, i, p, observations[i].rates, held[i], models)
+			if err != nil {
+				return err
+			}
+			if problem != nil {
+				problems = append(problems, *problem)
 			}
 		}
 		return problemsSet(q, "price-refresh", "^"+priceCause, problems)
 	})
 }
 
+// priceProblemData keeps when each waiting change was first seen: its price applies from then, whenever it is saved.
+type priceProblemData struct {
+	Seen map[string]int64 `json:"seen"`
+}
+
+func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held []contract.PriceRefreshChange, models []db.PriceModelsRow) (*Problem, error) {
+	source := providerPriceSources[i]
+	cause := priceCause + strings.ReplaceAll(strings.ToLower(p.Provider), " ", "-")
+	var before priceProblemData
+	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	} else if err == nil {
+		if err := json.Unmarshal(open.Data, &before); err != nil {
+			return nil, err
+		}
+	}
+	now := priceProblemData{Seen: map[string]int64{}}
+	answered := map[string]bool{}
+	for _, r := range read {
+		answered[r.Subject+" "+r.Unit] = true
+	}
+	for key, at := range before.Seen {
+		if f := strings.Fields(key); len(f) > 1 && !answered[f[0]+" "+f[1]] {
+			now.Seen[key] = at // the page did not answer for it today
+		}
+	}
+	parts := slices.DeleteFunc(p.Gaps, func(g string) bool { return g == source.outside })
+	if len(parts) > 0 {
+		parts = append([]string{"The page does not confirm every price; the saved prices stay in use"}, parts...)
+	}
+	waiting := []string{}
+	for _, c := range held {
+		old, prev := "none", ""
+		if c.Previous != nil {
+			old, prev = priceText(c.Previous.Price)+" "+c.Previous.Currency, c.Previous.Id
+		}
+		dated := int64(0)
+		if c.EffectiveFrom != nil {
+			dated = *c.EffectiveFrom
+		}
+		key := fmt.Sprintf("%s %s %s %d %s", c.Subject, c.Unit, priceText(c.Price), dated, prev)
+		at, ok := before.Seen[key]
+		if !ok {
+			at = p.ObservedAt
+		}
+		now.Seen[key] = at
+		if dated != 0 {
+			at = dated
+		}
+		waiting = append(waiting, fmt.Sprintf("%s %s: saved %s, page %s %s, effectiveFrom %d (%s)", c.Subject, c.Unit, old,
+			priceText(c.Price), c.Currency, at, time.UnixMilli(at).UTC().Format("2006-01-02 15:04 UTC")))
+	}
+	if len(waiting) > 0 {
+		parts = append(parts, "Not saved, because the page shows another price than the saved one, or zero (per token): "+strings.Join(waiting, "; ")+
+			fmt.Sprintf(`. If the page is right, save each with price_add {subject, unit, price, currency, source: "vendor", sourceRef: %q, effectiveFrom} and these values`, p.SourceUrl))
+	}
+	unpriced := []string{}
+	for _, m := range models {
+		if m.Ran && !m.Priced && strings.HasPrefix(m.Model, source.prefix) {
+			unpriced = append(unpriced, m.Model)
+		}
+	}
+	if len(unpriced) > 0 {
+		parts = append(parts, fmt.Sprintf("Models that ran in the last %d days without any price: %s. Their cost is unavailable until price_add gives them one", priceModelDays, strings.Join(unpriced, ", ")))
+	}
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	problem := &Problem{Cause: cause, RefreshText: true, Data: now,
+		Text: fmt.Sprintf("%s prices need a look (%s). %s.", p.Provider, p.SourceUrl, strings.Join(parts, ". "))}
+	if open.ID != "" && (open.Text != problem.Text || !maps.Equal(before.Seen, now.Seen)) {
+		return problem, problemRaise(q, "price-refresh", *problem) // problemsSet leaves an open Problem as it is
+	}
+	return problem, nil
+}
+
+const priceModelDays = 14
+
+func priceModels(q *Request, now time.Time) ([]db.PriceModelsRow, error) {
+	return q.db().PriceModels(q.ctx(), tsOf(new(now.AddDate(0, 0, -priceModelDays))))
+}
+
 // readProviderPrices reads every official page once, outside any transaction.
-func readProviderPrices(ctx context.Context, fetch providerFetcher, clock func() time.Time) ([]providerObservation, error) {
+func readProviderPrices(ctx context.Context, a *App, fetch providerFetcher, clock func() time.Time) ([]providerObservation, error) {
+	var models []db.PriceModelsRow
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		models, err = priceModels(q, clock())
+		return err
+	}); err != nil {
+		return nil, err
+	}
 	observations := make([]providerObservation, 0, len(providerPriceSources))
 	for _, source := range providerPriceSources {
 		if err := ctx.Err(); err != nil {
@@ -104,21 +230,14 @@ func readProviderPrices(ctx context.Context, fetch providerFetcher, clock func()
 		if err != nil {
 			o.result.Gaps = append(o.result.Gaps, "Official source unavailable: "+err.Error())
 		} else {
-			if o.rates, o.result.Gaps = source.parse(page, at); len(o.rates) > 0 {
+			own := slices.DeleteFunc(slices.Clone(models), func(m db.PriceModelsRow) bool { return !strings.HasPrefix(m.Model, source.prefix) })
+			if o.rates, o.result.Gaps = source.parse(page, at, own); len(o.rates) > 0 {
 				o.result.Gaps = append(o.result.Gaps, source.outside)
 			}
 		}
 		observations = append(observations, o)
 	}
 	return observations, nil
-}
-
-func comparePrices(q *Request, observations []providerObservation) (contract.PriceRefreshReply, error) {
-	saved, err := q.db().PriceEntries(q.ctx())
-	if err != nil {
-		return contract.PriceRefreshReply{}, err
-	}
-	return proposePrices(observations, saved)
 }
 
 // appendPrices saves the proposed changes, each with its audit entry.
@@ -225,8 +344,14 @@ func proposePrices(observations []providerObservation, saved []db.PriceEntry) (c
 	return out, nil
 }
 
+// sameRate compares amounts of money: digits beyond the twelfth are floating-point noise.
 func sameRate(rate contract.PriceRefreshChange, price float64, currency string) bool {
-	return rate.Price == price && rate.Currency == currency
+	return priceText(rate.Price) == priceText(price) && rate.Currency == currency
+}
+
+func priceText(price float64) string {
+	rounded, _ := strconv.ParseFloat(strconv.FormatFloat(price, 'g', 12, 64), 64)
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
 }
 
 func initialCacheReadDate(rate *contract.PriceRefreshChange, observed int64) {

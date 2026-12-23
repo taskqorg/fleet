@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const priceConnectionProvider = `-- name: PriceConnectionProvider :one
@@ -108,6 +110,41 @@ func (q *Queries) PriceInsert(ctx context.Context, arg PriceInsertParams) (Price
 		&i.Seq,
 	)
 	return i, err
+}
+
+const priceModels = `-- name: PriceModels :many
+SELECT m.model::text AS model, bool_or(m.ran)::bool AS ran, (NOT bool_and(m.ran))::bool AS priced FROM (
+ SELECT DISTINCT model, true AS ran FROM execution_spend WHERE started_at >= $1::timestamptz AND model <> ''
+ UNION ALL
+ SELECT DISTINCT subject, false FROM price_entry
+) m GROUP BY m.model ORDER BY m.model
+`
+
+type PriceModelsRow struct {
+	Model  string
+	Ran    bool
+	Priced bool
+}
+
+// Every model with a saved token price or a run since then: whether it ran, and whether it has any price.
+func (q *Queries) PriceModels(ctx context.Context, since pgtype.Timestamptz) ([]PriceModelsRow, error) {
+	rows, err := q.db.Query(ctx, priceModels, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PriceModelsRow
+	for rows.Next() {
+		var i PriceModelsRow
+		if err := rows.Scan(&i.Model, &i.Ran, &i.Priced); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const pricesList = `-- name: PricesList :many

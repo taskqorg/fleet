@@ -16,3 +16,11 @@ SELECT * FROM price_entry ORDER BY effective_from DESC,seq DESC;
 -- name: PriceConnectionProvider :one
 -- The provider of an API connection, absent when the connection is not visible.
 SELECT coalesce(provider, payload->>'provider', '')::text AS provider FROM api_connection WHERE id=$1;
+
+-- name: PriceModels :many
+-- Every model with a saved token price or a run since then: whether it ran, and whether it has any price.
+SELECT m.model::text AS model, bool_or(m.ran)::bool AS ran, (NOT bool_and(m.ran))::bool AS priced FROM (
+ SELECT DISTINCT model, true AS ran FROM execution_spend WHERE started_at >= @since::timestamptz AND model <> ''
+ UNION ALL
+ SELECT DISTINCT subject, false FROM price_entry
+) m GROUP BY m.model ORDER BY m.model;
