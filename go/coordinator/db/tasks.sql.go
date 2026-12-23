@@ -1834,17 +1834,15 @@ SELECT (
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL
   AND (qm.task_id= $1 OR ss.task_id= $1 OR ss.payload->>'deliveryId'= $1)
-  AND NOT ($3::boolean AND starts_with(coalesce(qm.payload->>'error',''), 'The task waits for a look'))
   AND NOT ($2::text<>'' AND starts_with(coalesce(qm.payload->>'error',''),$2::text)))
- OR ($4::boolean AND EXISTS (SELECT 1 FROM task_wake w WHERE w.kind='reply' AND w.disposition IS NULL AND w.task_id= $1))
+ OR ($3::boolean AND EXISTS (SELECT 1 FROM task_wake w WHERE w.kind='reply' AND w.disposition IS NULL AND w.task_id= $1))
 )::boolean
 `
 
 type TaskPendingWorkParams struct {
-	TaskID          *string
-	HeldPrefix      string
-	IgnoreLookWaits bool
-	IncludeReplies  bool
+	TaskID         *string
+	HeldPrefix     string
+	IncludeReplies bool
 }
 
 // One EXISTS per way a run belongs to the task, each reached from the task through an index. Under row security the
@@ -1852,12 +1850,7 @@ type TaskPendingWorkParams struct {
 // sequential scan (3.8 s on production, 2026-12-12, under the GLOBAL write lock; 5 ms this way).
 // held_prefix leaves out what a takeover outside Fleet holds: messages whose error starts with it, and held starts.
 func (q *Queries) TaskPendingWork(ctx context.Context, arg TaskPendingWorkParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskPendingWork,
-		arg.TaskID,
-		arg.HeldPrefix,
-		arg.IgnoreLookWaits,
-		arg.IncludeReplies,
-	)
+	row := q.db.QueryRow(ctx, taskPendingWork, arg.TaskID, arg.HeldPrefix, arg.IncludeReplies)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

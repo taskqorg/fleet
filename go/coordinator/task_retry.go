@@ -106,11 +106,11 @@ func taskRetry(q *Request, r *contract.TaskRetryRequest) (contract.TaskDetail, e
 	text := fmt.Sprintf("Task %s: %s\n\nFleet retries this failed task. Read its history and the earlier runs' errors first, then do the task under the project rules.\n\nRetry reason:\n%s",
 		firstString(deref(t.Code), id), t.Title, reason)
 	req := contract.SessionStartRequest{ProjectId: t.ProjectID, TaskId: &id, Role: ptr("worker"), RequestId: &key, Text: &text}
-	person, body, asked := q.person, q.body, q.startAsked
+	person, body := q.person, q.body
 	defer borrowsPerson(q)()
-	q.person, q.body, q.avoidHost, q.startAsked = director, jsonBytes(req), host, true
+	q.person, q.body, q.avoidHost = director, jsonBytes(req), host
 	out, err := sessionStart(q, &req)
-	q.person, q.body, q.avoidHost, q.startAsked = person, body, "", asked
+	q.person, q.body, q.avoidHost = person, body, ""
 	if err != nil {
 		return none, err
 	}

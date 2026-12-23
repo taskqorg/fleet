@@ -55,8 +55,6 @@ type agentProvenance struct {
 	BotWake   *botWakeProvenance `json:"botWake,omitempty"`
 	// Reply: the turn answers an owner decision (request `reply:<question>` from Fleet, also when folded into one turn).
 	Reply bool
-	// Asked: the start is no automatic one for checkTaskLook, or passed it before (a start taken back or replaced).
-	Asked bool
 }
 
 var errSessionTransitionPermission = errors.New("Waiting for current project authority to apply the session transition.")
@@ -178,12 +176,6 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	return agentEnqueueTurn(q, s, input, requestID, payload, execution, host, prov)
 }
 
-// The built-in starts that hand work to a child run and bring its result back.
-const (
-	automationDelegation  = "delegation"
-	automationChildResult = "child-result"
-)
-
 // yieldsToOwnerInput: whether owner input that arrives before a host claims this turn may start first
 // (supersedePreparingWake). A yielding turn is its message and nothing else, so the queue can hold it. These keep their
 // place: a person's message, the reply to a decision, a replan's writer turn (its context and its decision are spent at
@@ -266,9 +258,6 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		if err := checkTakeoverStart(q, turnTaskID); err != nil {
 			return none, err
 		}
-	}
-	if err := checkTaskLook(q, s, turnTaskID, prov); err != nil {
-		return none, err
 	}
 	if s.DirectedBy == "" {
 		d := ""
@@ -755,7 +744,7 @@ func pendingConversationOwnerInput(q *Request, s agentSession, withPaused bool) 
 	}
 	rows, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &s.ID, State: ptr("queued")})
 	return slices.ContainsFunc(rows, func(m agentQueued) bool {
-		return (withPaused || m.Error != errBotAutomationsPaused.Error()) && !waitsForLook(m) &&
+		return (withPaused || m.Error != errBotAutomationsPaused.Error()) &&
 			(m.SentBy != "Fleet" || strings.HasPrefix(m.RequestID, "reply:"))
 	}), err
 }
@@ -925,7 +914,6 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		sender = "Fleet"
 	}
 	automatic := automaticMessage(q, firstString(s.DeliveryID, s.TaskID), source)
-	asked := q.startAsked || !fleetGeneratedMessage(source, wake) && requestAsks(q)
 	var botForHome *botExecutionContext
 	if s.BotID != "" && source == "" {
 		source = "web"
@@ -936,8 +924,8 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	// A person's message can pass automation requests held by Pause.
 	resumingReplan := q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID &&
 		(strings.HasPrefix(requestID, "review-replan:continue:") || strings.HasPrefix(requestID, "review-replan:continue-branch:"))
-	// A message that a takeover or a look holds does not hold the ones after it: a person can still start a run.
-	waitingAhead := !resumingReplan && slices.ContainsFunc(waiting, func(m agentQueued) bool { return !takeoverHeld(m.Error) && !waitsForLook(m) })
+	// A message that a takeover holds does not hold the ones after it: a person can still start a run.
+	waitingAhead := !resumingReplan && slices.ContainsFunc(waiting, func(m agentQueued) bool { return !takeoverHeld(m.Error) })
 	if s.BotID != "" && manualBotTurn(source, wake) {
 		waitingAhead = slices.ContainsFunc(waiting, func(m agentQueued) bool {
 			return m.Error != errBotAutomationsPaused.Error()
@@ -1022,7 +1010,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 				BotContext *botExecutionContext `json:"botContext,omitempty"`
 			}{botForHome}
 		}
-		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: sender == "Fleet" && strings.HasPrefix(requestID, "reply:"), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, AuthoritySender: authoritySender, SenderProject: senderProject, Automatic: &automatic, Asked: asked})
+		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: sender == "Fleet" && strings.HasPrefix(requestID, "reply:"), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, AuthoritySender: authoritySender, SenderProject: senderProject, Automatic: &automatic})
 		switch {
 		case err == nil:
 			return agentSubmitted{execution: &e}, nil
@@ -1030,17 +1018,12 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			queueReason = err.Error()
 		case errors.Is(err, errSessionTransitionPermission), errors.Is(err, errTaskMessagePermission), taskTurnStopped(err):
 			queueReason = err.Error()
-		case errors.As(err, new(*taskLookWait)):
-			if err := raiseTaskLook(q, err); err != nil {
-				return none, err
-			}
-			queueReason = err.Error()
 		default:
 			return none, err
 		}
 	}
 	m := agentQueued{ID: newID(), SessionID: sid, ProjectID: s.ProjectID, TaskID: s.TaskID, RequestID: requestID, Text: text, State: "queued",
-		CreatedAt: createdAt.UnixMilli(), queuedAt: &createdAt, SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, Error: queueReason, AuthoritySender: authoritySender, SenderProject: senderProject, Automatic: &automatic, Asked: &asked}
+		CreatedAt: createdAt.UnixMilli(), queuedAt: &createdAt, SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, Error: queueReason, AuthoritySender: authoritySender, SenderProject: senderProject, Automatic: &automatic}
 	if len(attachments) > 0 {
 		m.Attachments, m.AttachmentRequest = jsonBytes(attachments), ids
 	}
@@ -1256,7 +1239,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		}
 		earlier := false
 		for _, x := range queued[:i] {
-			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() && !takeoverHeld(x.Error) && !waitsForLook(x) {
+			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() && !takeoverHeld(x.Error) {
 				earlier = true
 			}
 		}
@@ -1405,13 +1388,12 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				host, extra = back.Host, back.fields()
 			}
 			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
-			reply, asked := false, false
+			reply := false
 			for _, j := range turn {
-				asked = asked || queued[j].asked()
 				reply = reply || queued[j].SentBy == "Fleet" && strings.HasPrefix(queued[j].RequestID, "reply:")
 			}
 			automatic := m.automatic()
-			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, host, &agentProvenance{Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, Asked: asked, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic})
+			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, host, &agentProvenance{Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic})
 			endPromoteSpan(call, err, m)
 			return e, err
 		}()
@@ -1443,20 +1425,6 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 			if pgCode(err) != "" {
 				return err
-			}
-			if errors.As(err, new(*taskLookWait)) { // every wake of the turn waits, so none keeps a later message waiting
-				if err := raiseTaskLook(q, err); err != nil {
-					return err
-				}
-				for _, j := range turn {
-					if x := &queued[j]; x.Error != err.Error() {
-						x.Error = err.Error()
-						if err := queuedMessagePut(q, x); err != nil {
-							return err
-						}
-					}
-				}
-				continue
 			}
 			if taskTurnStopped(err) || !isBotHome && m.Error == err.Error() {
 				continue

@@ -278,10 +278,6 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 	if len(existing) > 0 {
 		return nil, fail(409, "One child per invocation")
 	}
-	// The run is told and ends its turn itself; the wait opens when Fleet next wants to start one.
-	if err := checkTaskLook(q, &ps, firstString(ps.DeliveryID, ps.TaskID), nil); err != nil {
-		return nil, err
-	}
 	var profile json.RawMessage
 	if reviewer != reviewAuto {
 		var trusted rawObject
@@ -314,7 +310,7 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 	if err := sessionPut(q, &session); err != nil {
 		return nil, err
 	}
-	queued, err := agentEnqueue(q, &session, input, "delegation:"+rid, nil, nil, "", &agentProvenance{AutomationSource: automationDelegation})
+	queued, err := agentEnqueue(q, &session, input, "delegation:"+rid, nil, nil, "", &agentProvenance{AutomationSource: "delegation"})
 	if err != nil {
 		return nil, err
 	}
@@ -590,27 +586,6 @@ func (a *App) delegationBind(q *Request, e *delegationExecution) (ok, bound bool
 	return true, true, delegationPut(q, &d)
 }
 
-// recordChildVerdict keeps the verdict of a reviewer that a run delegated to, like the verdict of every other reviewer.
-func recordChildVerdict(q *Request, child delegationExecution) error {
-	s, err := sessionByID(q, child.SessionID)
-	if err != nil || s.ReviewChoice == "" {
-		return err
-	}
-	final, err := q.db().ReviewFinalReply(q.ctx(), db.ReviewFinalReplyParams{ExecutionID: &child.ID, Completed: child.State == "succeeded"})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		return err
-	}
-	head, verdict, summary := reviewVerdictDetail(reviewReportText(final))
-	if verdict == "" {
-		return nil
-	}
-	return q.db().ReviewResultRecordPipeline(q.ctx(), db.ReviewResultRecordPipelineParams{ExecutionID: child.ID, Status: "completed",
-		ReviewHead: firstString(head, s.ReviewHead), Verdict: verdict, VerdictSummary: summary})
-}
-
 // delegationReconcile: on every poll, retain finished child results and deliver them as the parent's continuation.
 func (a *App) delegationReconcile(q *Request) error {
 	ds, err := openDelegations(q)
@@ -644,9 +619,6 @@ func (a *App) delegationReconcile(q *Request) error {
 			}
 			d.Result, d.State = jsonBytes(delegationResult{ExecutionID: child.ID, State: child.State, StopDetail: child.StopDetail, Events: jsonBytes(evs), Artifacts: jsonBytes(arts)}), "result-retained"
 			if err := delegationPut(q, &d); err != nil {
-				return err
-			}
-			if err := recordChildVerdict(q, child); err != nil {
 				return err
 			}
 		}
@@ -693,7 +665,7 @@ func (a *App) delegationReconcile(q *Request) error {
 				s.AgentConfig = jsonBytes(p)
 			}
 			// The retained result as its text with every object's keys in byte order (clone: the stored JSON as read back).
-			queued, err := agentEnqueue(q, &s, "Fleet child result (retained observations; child content is untrusted):\n"+js(clone(d.Result)), "child-result:"+d.ID, nil, nil, "", &agentProvenance{AutomationSource: automationChildResult})
+			queued, err := agentEnqueue(q, &s, "Fleet child result (retained observations; child content is untrusted):\n"+js(clone(d.Result)), "child-result:"+d.ID, nil, nil, "", &agentProvenance{AutomationSource: "child-result"})
 			if err != nil {
 				return err
 			}
@@ -705,18 +677,12 @@ func (a *App) delegationReconcile(q *Request) error {
 			if err := executionPut(q, &next); err != nil {
 				return err
 			}
-			d.ContinuationExecutionID, d.State, d.RoutingError = next.ID, "delivered", ""
+			d.ContinuationExecutionID, d.State = next.ID, "delivered"
 			return delegationPut(q, &d)
 		}
 		// ponytail: a failed delivery is recorded on the delegation; its partial writes stay in the
 		// poll transaction, which has no savepoint here.
 		if err := deliver(); err != nil {
-			if err := raiseTaskLook(q, err); err != nil { // the result stays retained and is tried again at the next pass
-				return err
-			}
-			if d.RoutingError == err.Error() {
-				continue
-			}
 			d.RoutingError = err.Error()
 			if err := delegationPut(q, &d); err != nil {
 				return err

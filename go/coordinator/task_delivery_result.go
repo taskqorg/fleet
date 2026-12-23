@@ -217,17 +217,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR, sourceObserv
 	if n == 0 {
 		return nil
 	}
-	if fact := deliveryFact(pr); previous.TaskID == "" || fact != deliveryFact(old) {
-		if err := audit(q, "task:"+t.ID, "delivery-fact", nil, map[string]string{"fact": fact}, auditExtra{ProjectID: t.ProjectID}); err != nil {
-			return err
-		}
-	}
 	return wakeTask(q, t.ID)
-}
-
-// deliveryFact names a delivery state for TaskRunNews, which spells the retained row the same way.
-func deliveryFact(pr deliveryMergedPR) string {
-	return strings.Join([]string{pr.Stage, pr.HeadSHA, pr.MergeSHA, pr.Release, strconv.FormatBool(pr.Delivered)}, " ")
 }
 
 func sameGitLabInstallationPolicy(old, next deliveryMergedPR) bool {
@@ -2300,12 +2290,10 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		requestID += ":after:" + superseded
 	}
 	var continued *agentExecution
-	check := *q
-	check.startAsked = true // at most two checks for one delivery
 	if fresh {
-		continued, err = admitFreshDeliveryCheck(&check, t, e, requestID, input)
+		continued, err = admitFreshDeliveryCheck(q, t, e, requestID, input)
 	} else {
-		continued, err = admitTaskContinuation(&check, t, e, requestID, input)
+		continued, err = admitTaskContinuation(q, t, e, requestID, input)
 	}
 	if err != nil {
 		var conflict *HTTPError

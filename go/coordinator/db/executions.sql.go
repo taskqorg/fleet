@@ -1035,40 +1035,6 @@ func (q *Queries) TaskEnvironmentBlockers(ctx context.Context, taskID *string) (
 	return items, nil
 }
 
-const taskLookAnswers = `-- name: TaskLookAnswers :many
-SELECT DISTINCT coalesce(q.answered_by, '')::text FROM question q
-JOIN queued_message m ON m.request_id = 'reply:' || q.id
-WHERE $1::text IN (q.task_id, m.task_id) AND q.state = 'answered' AND m.state = 'queued' AND m.tombstoned_at IS NULL
-  AND starts_with(coalesce(m.payload->>'error', ''), $2::text)
-ORDER BY 1
-`
-
-type TaskLookAnswersParams struct {
-	TaskID string
-	Prefix string
-}
-
-// Who gave the answers whose delivery the look holds: queued replies of the task with its refusal as their reason.
-func (q *Queries) TaskLookAnswers(ctx context.Context, arg TaskLookAnswersParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskLookAnswers, arg.TaskID, arg.Prefix)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var column_1 string
-		if err := rows.Scan(&column_1); err != nil {
-			return nil, err
-		}
-		items = append(items, column_1)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const taskRunBudgetCandidates = `-- name: TaskRunBudgetCandidates :many
 SELECT c.id::text FROM (
   SELECT substr(p.cause, length('task-run-budget:') + 1) AS id FROM problem p
@@ -1113,8 +1079,8 @@ func (q *Queries) TaskRunBudgetCandidates(ctx context.Context) ([]string, error)
 	return items, nil
 }
 
-const taskRunBudgetRuns = `-- name: TaskRunBudgetRuns :one
-SELECT (pb.data->>'count')::bigint AS runs, (pb.data ? 'waiting')::boolean AS waits FROM problem pb
+const taskRunBudgetRuns = `-- name: TaskRunBudgetRuns :many
+SELECT (pb.data->>'count')::bigint AS runs FROM problem pb
 JOIN task t ON t.id = $1::text AND t.state::text IN ('queued', 'in_progress', 'waiting', 'paused')
 WHERE pb.cause = 'task-run-budget:' || $1::text AND pb.state = 'open' AND pb.tombstoned_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = $1::text AND e.kind <> 'tool_run' AND e.state IN ('preparing', 'running') AND e.tombstoned_at IS NULL)
@@ -1122,25 +1088,30 @@ WHERE pb.cause = 'task-run-budget:' || $1::text AND pb.state = 'open' AND pb.tom
 LIMIT 1
 `
 
-type TaskRunBudgetRunsRow struct {
-	Runs  int64
-	Waits bool
+// The run count of the open run-budget Problem of an open task while no live non-tool run of the task (a pipeline
+// run or step included), nor a live reviewer run attributed to it by review_task_id, is preparing or running
+// (sqlRunBudgetRuns in sql_builder.go).
+func (q *Queries) TaskRunBudgetRuns(ctx context.Context, taskID string) ([]int64, error) {
+	rows, err := q.db.Query(ctx, taskRunBudgetRuns, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var runs int64
+		if err := rows.Scan(&runs); err != nil {
+			return nil, err
+		}
+		items = append(items, runs)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
-// What the page says of an open task whose run-budget Problem is open while none of its runs, reviewers included, is
-// preparing or running: the runs so far, and whether Fleet waits for a look (sqlRunBudgetRuns in sql_builder.go).
-func (q *Queries) TaskRunBudgetRuns(ctx context.Context, taskID string) (TaskRunBudgetRunsRow, error) {
-	row := q.db.QueryRow(ctx, taskRunBudgetRuns, taskID)
-	var i TaskRunBudgetRunsRow
-	err := row.Scan(&i.Runs, &i.Waits)
-	return i, err
-}
-
-const taskRunNews = `-- name: TaskRunNews :many
-WITH child AS (
-  SELECT c.id FROM execution p JOIN execution c ON c.parent_execution_id = p.id
-  WHERE p.task_id = $1::text AND c.task_id IS NULL AND c.delegation IS NOT NULL AND c.tombstoned_at IS NULL
-)
+const taskRunFacts = `-- name: TaskRunFacts :many
 SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   SELECT CASE a.field WHEN 'mark_ready' THEN 'ready' WHEN 'request_merge' THEN 'merge' ELSE 'head' END AS kind,
     lower(a.value->>'headSha') AS ref, a.at
@@ -1154,66 +1125,40 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   WHERE a.value->>'sourceExecutionId' = source.id AND coalesce(a.value->>'outcome', 'completed') = 'completed'
     AND coalesce(a.value->>'error', '') = '' AND coalesce(a.value->>'headSha', '') <> ''
   UNION ALL
-  SELECT 'reviewed', lower(value->>'headSha'), at FROM audit_log
-  WHERE split_part(target, ':', 1) = 'forge' AND field = 'code-review' AND value->>'taskId' = $1::text AND value->>'headSha' <> ''
-  UNION ALL
-  SELECT 'verdict', coalesce(lower(nullif(w.review_head, '')), e.id) || ' ' || w.verdict, coalesce(e.ended_at, w.delivered_at)
+  SELECT 'verdict', trim(w.verdict || ' ' || lower(coalesce(w.review_head, ''))), coalesce(e.ended_at, w.delivered_at)
   FROM (SELECT x.id FROM execution x WHERE x.review_task_id = $1::text
-    UNION SELECT x.id FROM execution x WHERE x.task_id = $1::text AND x.review_task_id IS NULL
-    UNION SELECT id FROM child) reviewer
+    UNION SELECT x.id FROM execution x WHERE x.task_id = $1::text) reviewer
   JOIN execution e ON e.id = reviewer.id JOIN review_result_work w ON w.execution_id = e.id
   WHERE e.tombstoned_at IS NULL AND w.verdict <> ''
   UNION ALL
-  -- A person signs with an e-mail address and the coordinator with its login; a run signs execution:<id>.
-  SELECT 'answer', id, answered_at FROM question
-  WHERE task_id = $1::text AND state = 'answered' AND kind IN ('agent_question', 'operator_decision')
-    AND (answered_by LIKE '%@%' OR answered_by = 'site-agents') AND tombstoned_at IS NULL
-  UNION ALL
-  -- The row holds the present state only; a state that comes back is in the audit (deliveryFact).
-  SELECT 'delivery', concat_ws(' ', proof->>'stage', coalesce(proof->>'headSha', ''), coalesce(proof->>'mergeSha', ''),
-    coalesce(proof->>'release', ''), proof->>'delivered'), stage_since FROM task_delivery_result WHERE task_id = $1::text
-  UNION ALL
-  SELECT 'delivery', value->>'fact', at FROM audit_log WHERE target = 'task:' || $1::text AND field = 'delivery-fact'
-  UNION ALL
-  -- A file is new by its name and content. Saving the same file again brings nothing.
-  SELECT 'result', a.name || ' ' || a.content_hash, a.created_at FROM artifact a
-  WHERE a.task_id = $1::text AND a.state = 'stored' AND a.role = 'original' AND a.required
+  SELECT 'file', a.name || ' ' || left(a.content_hash, 12), a.created_at FROM artifact a
+  WHERE (a.task_id = $1::text OR a.task_id IS NULL AND a.execution_id IN (SELECT id FROM execution WHERE task_id = $1::text))
+    AND a.state = 'stored' AND a.role = 'original' AND a.required
     AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
   UNION ALL
-  SELECT 'result', a.name || ' ' || a.content_hash, a.created_at
-  FROM (SELECT id, false AS child FROM execution WHERE task_id = $1::text UNION ALL SELECT id, true FROM child) e
-  JOIN artifact a ON a.execution_id = e.id
-  WHERE a.task_id IS NULL AND a.state = 'stored' AND a.role = 'original' AND (a.required OR e.child)
-    AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
-  UNION ALL
-  SELECT 'dependency', b.id, b.state_at FROM task_dependency d JOIN task b ON b.id = d.depends_on_task_id
-  WHERE d.task_id = $1::text AND d.kind = 'blocks' AND b.state = 'completed'
-  UNION ALL
-  -- A replan that changed the task, and the look that let the task continue.
-  SELECT CASE field WHEN 'review-replan' THEN 'replan' ELSE 'continue' END, id, at FROM audit_log
-  WHERE target = 'task:' || $1::text AND (field = 'run-budget-continue' OR field = 'review-replan' AND value->>'Applied' = 'true')
-) news WHERE at IS NOT NULL
+  SELECT 'replan', id, at FROM audit_log
+  WHERE target = 'task:' || $1::text AND field = 'review-replan' AND value->>'Applied' = 'true'
+) facts WHERE at IS NOT NULL
 GROUP BY kind, ref ORDER BY 3, 1, 2
 `
 
-type TaskRunNewsRow struct {
+type TaskRunFactsRow struct {
 	Kind string
 	Ref  string
 	At   pgtype.Timestamptz
 }
 
-// What is new on a task, each fact once at the time it was first recorded. The same head, verdict or delivery state again
-// is not new. Receipts are read by their generated source key (TaskLatestPublishedPR). A child that a run of the task
-// delegated work to names no task: its files and its verdict count, not its end.
-func (q *Queries) TaskRunNews(ctx context.Context, taskID string) ([]TaskRunNewsRow, error) {
-	rows, err := q.db.Query(ctx, taskRunNews, taskID)
+// What the runs of a task changed, each fact once at the time it was first recorded: the same head, verdict or file again is
+// no change. Receipts are read by their generated source key (TaskLatestPublishedPR).
+func (q *Queries) TaskRunFacts(ctx context.Context, taskID string) ([]TaskRunFactsRow, error) {
+	rows, err := q.db.Query(ctx, taskRunFacts, taskID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []TaskRunNewsRow
+	var items []TaskRunFactsRow
 	for rows.Next() {
-		var i TaskRunNewsRow
+		var i TaskRunFactsRow
 		if err := rows.Scan(&i.Kind, &i.Ref, &i.At); err != nil {
 			return nil, err
 		}
@@ -1227,27 +1172,24 @@ func (q *Queries) TaskRunNews(ctx context.Context, taskID string) ([]TaskRunNews
 
 const taskRunSignalled = `-- name: TaskRunSignalled :one
 SELECT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field = 'run-budget'
-    AND a.seq > cleared.seq)::boolean AS signalled,
-  coalesce((SELECT a.value->>'executionId' FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field = 'run-budget-wait'
-    AND a.seq > cleared.seq ORDER BY a.seq DESC LIMIT 1), '')::text AS waited_for,
+    AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = 'task:' || $1::text AND b.field = 'run-budget-cleared'), 0))::boolean AS signalled,
+  coalesce((SELECT max(p.closed_at) FROM problem p WHERE p.cause = 'task-run-budget:' || $1::text AND p.state = 'closed'), 'epoch')::timestamptz AS closed_at,
   coalesce((SELECT a.value->>'executionId' FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field = 'run-budget-reviews'
     ORDER BY a.seq DESC LIMIT 1), '')::text AS reviews_from
-FROM (SELECT coalesce(max(b.seq), 0) AS seq FROM audit_log b
-  WHERE b.target = 'task:' || $1::text AND b.field = 'run-budget-cleared') cleared
 `
 
 type TaskRunSignalledRow struct {
 	Signalled   bool
-	WaitedFor   string
+	ClosedAt    pgtype.Timestamptz
 	ReviewsFrom string
 }
 
-// Whether the signal was given since it was last cleared, the run that a wait was last raised for, and the first failed
-// review of the series it was last given for. Records of the former hard stop count as given.
+// Whether the signal was given since it was last cleared, when somebody last closed it, and the first failed review of the
+// series it was last given for. Records of the former hard stop count as given.
 func (q *Queries) TaskRunSignalled(ctx context.Context, taskID string) (TaskRunSignalledRow, error) {
 	row := q.db.QueryRow(ctx, taskRunSignalled, taskID)
 	var i TaskRunSignalledRow
-	err := row.Scan(&i.Signalled, &i.WaitedFor, &i.ReviewsFrom)
+	err := row.Scan(&i.Signalled, &i.ClosedAt, &i.ReviewsFrom)
 	return i, err
 }
 

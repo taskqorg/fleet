@@ -968,7 +968,7 @@ func problemRecovery(q *Request, p db.Problem, r *contract.ProblemGetRequest) (*
 	case missingReviewReportProblem(p):
 		return reviewRetryEligibility(q, p)
 	case p.Source == taskRunBudgetSource:
-		return taskLookEligibility(q, p)
+		return taskReplanEligibility(q, p)
 	}
 	return nil, nil
 }

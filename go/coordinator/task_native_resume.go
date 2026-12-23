@@ -84,7 +84,7 @@ func replaceRejectedTaskResume(q *Request, e *agentExecution, c *agentCommand, c
 		}
 	}
 	next, err := agentEnqueue(q, &s, e.Dispatch.Input, "native-reset:"+e.ID, payload,
-		rawObject{"nativeResumeOf": jsonBytes(e.ID)}, deref(e.Dispatch.Host), &agentProvenance{Source: "wake", AutomationSource: "native-resume", Asked: true})
+		rawObject{"nativeResumeOf": jsonBytes(e.ID)}, deref(e.Dispatch.Host), &agentProvenance{Source: "wake", AutomationSource: "native-resume"})
 	if err != nil {
 		var refusal *HTTPError
 		if !errors.As(err, &refusal) || refusal.Code >= 500 {
