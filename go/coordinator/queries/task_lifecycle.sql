@@ -1204,7 +1204,7 @@ WHERE e.id=$1 AND e.bot_id IS NOT NULL AND m.source='trigger'
  AND qq.kind='acceptance' AND qq.state='open' AND qq.tombstoned_at IS NULL
  AND qq.addressed_to LIKE 'bot:%' AND qq.asked_at<=m.updated_at
  AND (
-  (s.subject='task:'||qq.task_id AND qq.addressed_to='bot:'||e.bot_id
+  (s.subject IN ('task:'||qq.task_id,'problems') AND qq.addressed_to='bot:'||e.bot_id
    AND strpos(m.text,'question '||qq.id||' on task '||qq.task_id)>0)
   OR (s.subject='problems' AND EXISTS (
    SELECT 1 FROM problem p WHERE p.owner_bot_id=e.bot_id AND p.state='open'

@@ -58,18 +58,20 @@ func (q *Queries) TaskBlockerDeliveryRecord(ctx context.Context, arg TaskBlocker
 const taskBlockerLastPass = `-- name: TaskBlockerLastPass :one
 SELECT e.id,e.state,coalesce(e.data->'report'->>'summary','')::text AS summary
 FROM session s JOIN message m ON m.session_id=s.id JOIN execution e ON e.id=m.execution_id
-WHERE s.bot_id=$1::text AND s.subject='task:'||$2::text AND m.session_id=e.session_id AND m.project_id=e.project_id AND m.source='trigger'
- AND e.bot_id=$1::text AND e.project_id=$3::text
+WHERE s.bot_id=$1::text AND m.session_id=e.session_id AND m.project_id=e.project_id AND m.source='trigger'
+ AND e.bot_id=$1::text AND e.project_id=$2::text
  AND e.observation='confirmed' AND e.ended_at IS NOT NULL AND e.state IN ('succeeded','failed','cancelled')
- AND (m.request_id='blocker:'||$4::text
+ AND (s.subject='task:'||$3::text AND (m.request_id='blocker:'||$4::text
       OR m.request_id LIKE 'blocker-delivery:'||$4::text||':%')
+  -- The batch that had the question (RunQuestionsGiven).
+  OR s.subject='problems' AND e.id=(SELECT qb.data->>'batchRun' FROM question qb WHERE qb.id=$4::text))
 ORDER BY e.ended_at DESC,e.seq DESC LIMIT 1
 `
 
 type TaskBlockerLastPassParams struct {
 	BotID      string
-	TaskID     string
 	ProjectID  string
+	TaskID     string
 	QuestionID string
 }
 
@@ -82,8 +84,8 @@ type TaskBlockerLastPassRow struct {
 func (q *Queries) TaskBlockerLastPass(ctx context.Context, arg TaskBlockerLastPassParams) (TaskBlockerLastPassRow, error) {
 	row := q.db.QueryRow(ctx, taskBlockerLastPass,
 		arg.BotID,
-		arg.TaskID,
 		arg.ProjectID,
+		arg.TaskID,
 		arg.QuestionID,
 	)
 	var i TaskBlockerLastPassRow

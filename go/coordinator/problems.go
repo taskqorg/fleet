@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -1848,13 +1849,22 @@ func escalationWords(kind string) string {
 }
 
 // problemWakeBatch renders only the pending rows locked for this delivery.
-func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string, error) {
+// problemWakeBatch: the Problems of one conversation, the most serious first, up to batchText runes with their dossiers;
+// questions is what the questions of the batch take of it. A Problem that does not fit keeps its wake for the next one.
+func problemWakeBatch(q *Request, bot string, now time.Time, questions int) ([]string, []string, error) {
 	rows, err := q.db().ProblemsLockWakeBatch(q.ctx(), db.ProblemsLockWakeBatchParams{Bot: bot, BatchAt: tstz(now)})
 	if err != nil || len(rows) == 0 {
 		return nil, nil, err
 	}
-	ids := make([]string, 0, len(rows))
-	lines := make([]string, 0, len(rows)+2)
+	all := make([]string, 0, len(rows))
+	for _, p := range rows {
+		all = append(all, p.ID)
+	}
+	dossiers, err := problemDossiers(q, all)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids, lines, used := make([]string, 0, len(rows)), make([]string, 0, len(rows)+2), questions
 	hasDigest, hasCoverage, hasNoisyWatch := false, false, false
 	for _, p := range rows {
 		what := "problem " + p.Phase
@@ -1865,7 +1875,6 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			what = "problem back"
 		case "watch-expired":
 			what = "problem watch expired with new events"
-			hasNoisyWatch = true
 		case "snooze-expired":
 			what = "problem snooze expired"
 		case "severity-regressed":
@@ -1874,10 +1883,16 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			what = "problem still open and nothing is under way for it"
 		case wakeReturned:
 			what = "problem returned, the last run left no outcome"
+		case wakeRunEnded:
+			what = "the run that you started for it has ended: problem"
 		}
-		lines = append(lines, fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
-			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
-		ids = append(ids, p.ID)
+		line := fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
+			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)) + dossiers[p.ID]
+		if used += utf8.RuneCountInString(line); used > batchText && len(ids) > 0 {
+			break
+		}
+		ids, lines = append(ids, p.ID), append(lines, line)
+		hasNoisyWatch = hasNoisyWatch || p.Reason == "watch-expired"
 		if strings.HasPrefix(p.Cause, "problem:coverage:") {
 			hasCoverage = true
 		}
@@ -1885,7 +1900,7 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			hasDigest = true
 		}
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. Leave each with an outcome: closed, snoozed until a time, watching, an open task in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation: the Problem then waits for that run. The next batch starts without this conversation, so put what it must know into note and work. Leave each with an outcome: closed, snoozed until a time, watching, an open task in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
 	if hasNoisyWatch {
 		lines = append(lines, "A watch that expired with new events does not return to watching as it is: create or link an open fix task (problem_update work), or use problem_escalate.")
 	}

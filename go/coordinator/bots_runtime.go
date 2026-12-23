@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -465,6 +466,9 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	if err := verifyQueuedBotAuthority(q, botID, pid, deref(e.DirectedBy)); err != nil {
 		return err
 	}
+	if e.FreshContext {
+		return nil // no native session to carry over
+	}
 	native := deref(liveSession.NativeSessionID)
 	if native == "" && (deref(d.Last) == "" || deref(d.Last) == host) {
 		return nil
@@ -768,7 +772,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	text := req.Text
-	var problems []string
+	var problems, questions []string
 	if req.Thread == problemsSubject && req.Source == "trigger" {
 		if activeExec != nil {
 			return nil, s.ID, false, nil
@@ -781,11 +785,16 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		if at.IsZero() {
 			at = time.Now()
 		}
-		lines, ids, err := problemWakeBatch(q, b.Id, at)
-		if err != nil || len(ids) == 0 {
+		asked, open, due, err := questionWakeBatch(q, b.Id, at)
+		if err != nil {
 			return nil, s.ID, false, err
 		}
-		text, problems = triggerChangeText(b.ProjectId, lines), ids
+		lines, ids, err := problemWakeBatch(q, b.Id, at, utf8.RuneCountInString(strings.Join(asked, "")))
+		if err != nil || len(ids) == 0 && !due {
+			return nil, s.ID, false, err
+		}
+		text = fmt.Sprintf("Fleet: %d items for you in project %s.\n\n%s", len(ids)+len(open), b.ProjectId, strings.Join(append(asked, lines...), "\n\n"))
+		problems, questions = ids, open
 	}
 	if t := req.Trigger; t != nil {
 		text += fmt.Sprintf("\n\nTrigger %s (revision %d)", t.Name, t.Revision)
@@ -802,6 +811,9 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	pending, err := pendingConversationOwnerInput(q, s, true)
 	if err != nil {
 		return nil, s.ID, false, err
+	}
+	if pending && len(problems)+len(questions) > 0 {
+		return nil, s.ID, false, nil // a person's message goes first; the items stay pending
 	}
 	if activeExec != nil || blockerWake || pending {
 		submitted, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil)
@@ -847,7 +859,12 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	if focused {
 		problems = []string{req.FocusedProblem}
 	}
-	if len(problems) > 0 {
+	if len(questions) > 0 {
+		if err := q.db().RunQuestionsGiven(q.ctx(), db.RunQuestionsGivenParams{Ids: questions, ExecutionID: e.ID}); err != nil {
+			return nil, "", false, err
+		}
+	}
+	if len(problems)+len(questions) > 0 {
 		if err := recordProblemWake(q, problems, e.ID, focused); err != nil {
 			return nil, "", false, err
 		}

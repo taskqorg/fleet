@@ -55,6 +55,9 @@ func runUsesItsAccount(t *testing.T) {
 	}
 	c, _, err = Harnesses["codex"].Command(mk("w2"), "", M{"account": "cx", "text": "t"})
 	noErr(t, err)
+	if slices.Contains(c.Args, "resume") {
+		t.Errorf("a start without a native session resumes one: %v", c.Args)
+	}
 	if !slices.Contains(c.Env, "CODEX_HOME="+root+"/nh2") || strings.Contains(strings.Join(c.Env, " "), "OPENAI") {
 		t.Errorf("codex: %v", c.Env)
 	}

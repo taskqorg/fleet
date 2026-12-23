@@ -18,6 +18,7 @@ const (
 	wakeInterrupted  = "interrupted"      // the run failed for a reason outside the Problem
 	wakeInterrupted2 = "interrupted-wait" // again, or somebody stopped the run: the next try waits
 	wakeIdle         = "idle"             // nothing wakes, holds or delays it and it waits for nothing
+	wakeRunEnded     = "run-ended"        // a run that the bot started for it has ended
 )
 
 // settleRunProblems returns to the bot's pending list every Problem that an ended run left without an outcome. After
@@ -61,6 +62,12 @@ func settleRunProblems(q *Request, e *agentExecution) error {
 		why = "The run " + e.State + ": " + firstString(deref(run.Problem), "no reason recorded")
 	}
 	for _, p := range rows {
+		if p.StartedRun != "" { // the run started another one for it, which is still at work
+			if err := q.db().ProblemWaitsForRun(q.ctx(), db.ProblemWaitsForRunParams{ID: p.ID, ExecutionID: p.StartedRun}); err != nil {
+				return err
+			}
+			continue
+		}
 		back, before := db.ProblemReturnParams{ID: p.ID, Reason: wakeReturned}, given[p.ID]
 		switch {
 		case looked && deref(p.EmptyRunBy) == bot:

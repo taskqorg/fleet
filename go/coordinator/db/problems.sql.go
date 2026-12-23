@@ -87,11 +87,13 @@ func (q *Queries) BotFailedSessions(ctx context.Context) ([]BotFailedSessionsRow
 }
 
 const botRunRates = `-- name: BotRunRates :many
-WITH runs AS (
- SELECT e.bot_id, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
- FROM execution e WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run'
-  AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > now() - interval '7 days'
-), hours AS (SELECT bot_id, date_trunc('hour', at) AS h, count(*) AS n FROM runs WHERE at <= now() - make_interval(mins => $1::int) GROUP BY 1, 2)
+WITH since AS (
+ SELECT id, CASE WHEN paused OR unpaused_at > now() - interval '7 days' THEN coalesce(paused_at, now()) ELSE now() END AS usual_end FROM bot WHERE tombstoned_at IS NULL
+), runs AS (
+ SELECT e.bot_id, since.usual_end, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
+ FROM since JOIN execution e ON e.bot_id = since.id WHERE e.kind = 'agent_run'
+  AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > since.usual_end - interval '7 days'
+), hours AS (SELECT bot_id, date_trunc('hour', at) AS h, count(*) AS n FROM runs WHERE at <= least(usual_end, now() - make_interval(mins => $1::int)) GROUP BY 1, 2)
 SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at,
  (SELECT count(*) FROM runs r WHERE r.bot_id = b.id AND r.at > now() - make_interval(mins => $1::int))::int AS recent,
  coalesce((SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY n) FROM hours WHERE hours.bot_id = b.id), 0)::float8 AS median
@@ -110,7 +112,8 @@ type BotRunRatesRow struct {
 }
 
 // Each live bot's runs in the last window against its usual: the median of its runs per hour over 7 days (hours with
-// runs, before the window), for the run-rate breaker (problems.go botBreaker).
+// runs, before the window), for the run-rate breaker (problems.go botBreaker). A pause of the last 7 days does not lower
+// the usual rate: the 7 days then end with it.
 func (q *Queries) BotRunRates(ctx context.Context, windowMinutes int32) ([]BotRunRatesRow, error) {
 	rows, err := q.db.Query(ctx, botRunRates, windowMinutes)
 	if err != nil {
@@ -2202,7 +2205,7 @@ WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND own
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || $1::text AND gate.state = 'open'
  ))
-ORDER BY seq FOR UPDATE SKIP LOCKED
+ORDER BY stall_stage IS NULL, array_position(ARRAY['critical', 'normal', 'info'], severity), seq FOR UPDATE SKIP LOCKED
 `
 
 type ProblemsLockWakeBatchParams struct {
@@ -2221,6 +2224,7 @@ type ProblemsLockWakeBatchRow struct {
 }
 
 // Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
+// The most serious first, because a batch takes what fits: a work stall has the shortest window.
 func (q *Queries) ProblemsLockWakeBatch(ctx context.Context, arg ProblemsLockWakeBatchParams) ([]ProblemsLockWakeBatchRow, error) {
 	rows, err := q.db.Query(ctx, problemsLockWakeBatch, arg.Bot, arg.BatchAt)
 	if err != nil {
@@ -2933,7 +2937,7 @@ SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id,
    SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
    WHERE e.bot_id = substr(q.addressed_to, 5) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
      AND e.state IN ('preparing', 'running', 'waiting')
-     AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id))
+     AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id) OR e.id = q.data->>'batchRun')
  )::boolean AS bot_active
 FROM question q
 LEFT JOIN task t ON t.id = q.task_id

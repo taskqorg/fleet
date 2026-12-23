@@ -2177,8 +2177,8 @@ CREATE OR REPLACE FUNCTION public.problem_waits_for(p problem)
  STABLE
 AS $function$
 -- What an open Problem waits for, by code and state, NULL for nothing: its open question, the open tasks and questions
--- that its work names, and for a task recovery the live run or open question of its task. The time of a snooze or a watch
--- is in the row itself. Another Problem in work is a reference, no wait: two could wait for each other. So is the task that
+-- that its work names, a run that its bot started for it, and for a task recovery the live run or open question of its task.
+-- The time of a snooze or a watch is in the row itself. Another Problem in work is a reference, no wait: two could wait for each other. So is the task that
 -- the Problem is about, which waits for the Problem, and a paused task that nobody continues (problem_paused_task).
 DECLARE prev text := current_setting('fleet.project_ids', true); found text;
 BEGIN
@@ -2194,7 +2194,10 @@ BEGIN
     AND (t.state <> 'paused' OR EXISTS (SELECT 1 FROM external_handoff h WHERE h.task_id = t.id AND h.active))
   UNION ALL
   SELECT 'run ' || e.id FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run'
-   AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')) w;
+   AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')
+  UNION ALL
+  SELECT 'run ' || e.id FROM execution e WHERE e.id = p.given_to
+   AND (e.data->'wakeProblems'->>p.id) IS NULL AND e.state IN ('preparing', 'running', 'waiting')) w;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN found;
 END

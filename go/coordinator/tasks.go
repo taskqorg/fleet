@@ -1079,6 +1079,18 @@ func wakeTaskBlockerPM(q *Request, botID string, row db.Question) error {
 	if err := checkTechnicalBlockerBot(q, &bot, deref(row.ProjectID)); err != nil {
 		return err
 	}
+	if bot.Settings.Duty != nil && bot.Settings.Duty.Problems != nil {
+		listed, err := q.db().BotTakesProblems(q.ctx(), bot.Id)
+		if err != nil {
+			return err
+		}
+		if listed { // the question is an item of the bot's list; it wakes the bot with the next batch
+			if q.app != nil {
+				afterCommit(q, q.app.wakeBots)
+			}
+			return nil
+		}
+	}
 	_, _, sent, err := admitBotWake(q, &bot, botWakeReq{
 		Cause: "needs_you", DedupKey: "blocker:" + row.ID, Thread: "task:" + deref(row.TaskID),
 		Text:   fmt.Sprintf("Fleet assigned technical blocker %s to you. Read the task question and answer through questions_answer when you can resolve it within your authority.", deref(row.Code)),

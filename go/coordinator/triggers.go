@@ -1429,6 +1429,9 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 			if c.Kind != "task" && c.Kind != "delivery" && (s != "" || c.Kind != "execution" && c.Kind != "question") {
 				seen[string(c.Kind)+c.Id] = true
 			}
+			if s != "" && c.Kind == "question" && c.Op == "I" && listsQuestions(target.bot, t) {
+				continue // an open question addressed to the bot is an item of its list, below
+			}
 			if s != "" {
 				thread := changeThread(c.Change)
 				if c.Kind == "delivery" {
@@ -1460,6 +1463,11 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 		if err != nil {
 			return nil, t.ChangeCursor, t.LimitsSignaled, err
 		}
+		if !pending && listsQuestions(target.bot, t) {
+			if _, _, pending, err = questionWakeBatch(q, target.bot.Id, now); err != nil {
+				return nil, t.ChangeCursor, t.LimitsSignaled, err
+			}
+		}
 		if pending {
 			// Reserve the subject here. Admission reads the current batch while holding its locks.
 			parts = append(parts, threadPart{Thread: problemsSubject})
@@ -1478,6 +1486,11 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 		}
 	}
 	return parts, cursor, keys, nil
+}
+
+// listsQuestions: a Problems duty bot gets the questions addressed to it with its Problems, in one batch.
+func listsQuestions(b *botFull, t db.Trigger) bool {
+	return b != nil && b.Settings.Duty != nil && b.Settings.Duty.Problems != nil && t.Enabled && slices.Contains(t.IfChanged, "problem")
 }
 
 type triggerShadowMatch struct {
