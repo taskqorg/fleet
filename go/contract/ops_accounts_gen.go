@@ -3002,6 +3002,6 @@ func init() {
 		"transport_authorize":         {Read: false, Long: false, Errors: []int{400, 409}, Auth: "architect", Agent: "tool", Description: "Exactly these four keys (the request signature is their hash).", InputSchema: json.RawMessage("{\"$comment\":\"Exactly these four keys (the request signature is their hash).\",\"additionalProperties\":false,\"properties\":{\"conflictId\":{\"type\":\"string\"},\"executionId\":{\"type\":\"string\"},\"frameSha256\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"conflictId\",\"executionId\",\"frameSha256\",\"requestId\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"transport_inspect":           {Read: true, Long: false, Errors: []int{}, Auth: "architect", Agent: "tool", Description: "Transport state of an execution's PM conversation (executionId)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"executionId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 	} {
-		addOperation(n, o)
+		addOperation("accounts", n, o)
 	}
 }

@@ -11,7 +11,7 @@
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Create a project (requestId, id, content). A project that a bot's own run creates starts with integration.autoMerge off, until a person turns it on"
+      "description": "Create a project (requestId, id, content). A project that a bot's own run creates starts with integration.autoMerge off and without risks, until a person sets them"
     },
     "project_update": {
       "read": false,

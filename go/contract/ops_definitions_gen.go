@@ -2048,6 +2048,6 @@ func init() {
 		"setting_changes":            {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "target: one setting target (host:<id>, connection:<name>, people, ...); before: the nextBefore of the previous page.", Changes: []string{"setting-change"}, InputSchema: json.RawMessage("{\"$comment\":\"target: one setting target (host:\\u003cid\\u003e, connection:\\u003cname\\u003e, people, ...); before: the nextBefore of the previous page.\",\"additionalProperties\":true,\"properties\":{\"before\":{\"type\":[\"integer\",\"null\"]},\"limit\":{\"type\":[\"integer\",\"null\"]},\"target\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"skills_list":                {Read: true, Long: false, Errors: []int{}, Auth: "architect", Agent: "tool", Description: "Shipped skills in config/skills/ with metadata, instructions, and rollout across agent definitions", Changes: []string{"definition"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 	} {
-		addOperation(n, o)
+		addOperation("definitions", n, o)
 	}
 }

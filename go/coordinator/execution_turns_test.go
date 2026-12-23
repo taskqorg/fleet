@@ -119,9 +119,13 @@ func TestSQLRules(t *testing.T) {
 			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, workers},
 			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, workers},
 			{"access_grant_revoke", doc{"grant": "unknown"}, workers},
+			{"bot_avatar_clear", doc{"botId": other}, nobody},
+			{"bot_task_link", doc{"botId": other, "taskId": "unknown"}, nobody},
 			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, workers},
 			{"definition_save", doc{"kind": "agent", "id": "pm", "baseRevision": 99, "content": "{}", "message": "Invented"}, workers},
 			{"project_update", project("description", "Invented"), bots},
+			{"project_update", project("invented", true), workers},
+			{"project_update", project("recommendedMethod", "invented"), workers},
 			{"project_update", project("integration", doc{"mode": "pr", "autoMerge": true}), workers},
 			{"project_update", project("risks", doc{"live-deploy": "free"}), workers},
 		} {
@@ -137,22 +141,40 @@ func TestSQLRules(t *testing.T) {
 				}
 			}
 		}
-		for _, r := range runs { // a project that a bot creates starts without auto-merge; the run's gateway token names the merge and deploy tools
+		for _, name := range strings.Fields(`people_set people_update people_access_sync person_group_change project_person_groups_change agent_connection_disconnect
+			agent_connections_revoke_person person_settings_set balance_set access_grant_people access_onboard access_server_add account_create account_delete budget_set
+			budget_delete connections_create connections_delete connections_key_state connections_set_http connections_set_intake connections_set_key_policy
+			connections_token_set connections_token_revoke bot_settings_save bot_identity_set bot_avatar_set youtrack_project_connect youtrack_hooks_connect
+			project_app_set project_app_revoke project_app_key_take project_archive project_initial_access_revoke service_grant_revoke service_grant_maintain telegram_person_set`) {
+			if _, exists := contract.Operations[name]; !exists || botRefusal(name) == "" {
+				t.Errorf("%s is open to a bot's run", name)
+			}
+		}
+		for name := range botAllowedOps {
+			if o := contract.Operations[name]; o.Read || botGuarded[o.Group] == "" {
+				t.Errorf("%s needs no line in botAllowedOps", name)
+			}
+		}
+		for _, r := range runs { // a project that a bot creates starts without auto-merge and risks; the run's gateway token names the merge and deploy tools
 			q, id := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), "bot-made-"+newID()
 			if r.run != "" {
 				q.agent = "execution:" + r.run
 			}
 			_, err := e.app.runOp(q, "project_create", jsonBytes(doc{"id": id, "requestId": id, "content": doc{"contextFiles": []doc{},
-				"settings": doc{"id": id, "name": "Invented", "contextFiles": []string{}, "integration": doc{"mode": "pr"}}}}), nil)
+				"settings": doc{"id": id, "name": "Invented", "contextFiles": []string{}, "integration": doc{"mode": "pr"}, "risks": doc{"live-deploy": "free"}}}}), nil)
 			var integration struct {
 				Mode      string
 				AutoMerge bool
 			}
+			risks := doc{}
 			if err == nil {
-				err = e.app.store.Read(e.ctx, nil, func(q *Request) error { return json.Unmarshal(projectSettingsOf(q, id)["integration"], &integration) })
+				err = e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					set := projectSettingsOf(q, id)
+					return errors.Join(json.Unmarshal(set["integration"], &integration), json.Unmarshal(set["risks"], &risks))
+				})
 			}
-			if err != nil || integration.Mode != "pr" || integration.AutoMerge != (r.who != itself) {
-				t.Errorf("project created by %s: %+v, %v", r.name, integration, err)
+			if err != nil || integration.Mode != "pr" || integration.AutoMerge != (r.who != itself) || len(risks) > 0 != (r.who != itself) {
+				t.Errorf("project created by %s: %+v, risks %v, %v", r.name, integration, risks, err)
 			}
 			if r.who == itself {
 				if _, err := e.app.runOp(q, "trigger_run", jsonBytes(doc{"id": trigger}), nil); err == nil || !strings.Contains(err.Error(), "A bot's run cannot") {

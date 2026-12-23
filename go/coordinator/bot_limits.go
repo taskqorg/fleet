@@ -5,6 +5,8 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -15,36 +17,72 @@ import (
 )
 
 const (
-	botNoControl      = "A bot's run cannot change the settings, instructions, duty or pause of any bot, its own included. Hand it up to the coordinator with the reason"
+	botHandUp         = ". Hand it up: problem_escalate with kind coordinator and the reason, or, without a Problem in hand, end the run with the request in its report"
+	botNoControl      = "A bot's run cannot change a bot: its settings, instructions, duty, pause or picture, its own included" + botHandUp
+	botNoAccess       = "A bot's run cannot change people, access, accounts, connections, budgets or a project's apps, or archive a project" + botHandUp
 	botNoDefinitions  = "A bot's run cannot publish a profile, a skill or another shared definition. Propose the change as a pull request in the repository"
-	botNoClose        = "A bot's run cannot close a pull request. Hand it up to the coordinator with the reason"
-	botNoDelete       = "A bot's run cannot delete. Hand it up to the coordinator with what should be deleted and why"
-	botNoAccess       = "A bot's run cannot change access or the tools of a connection. Hand it up to the coordinator with the reason"
-	botNoProjectGrant = "A bot's run cannot change the project settings for merge, acceptance, approvals, access or routing. Hand it up to the coordinator with the reason: "
+	botNoClose        = "A bot's run cannot close a pull request" + botHandUp
+	botNoDelete       = "A bot's run cannot delete" + botHandUp
+	botNoProjectGrant = "A bot's run cannot change this project setting: %s. Merge, acceptance, approvals, access and routing are a person's" + botHandUp
 )
 
-var botRefusedOps = map[string]string{
-	"bot_settings_save": botNoControl, "bot_pause": botNoControl, "youtrack_project_connect": botNoControl,
+// botGuarded: the groups of operations (contracts/ops-<group>.schema.json) that hold access. A bot's run may write in
+// them only by an operation of botAllowedOps, so a new one is refused until it gets a line there.
+var botGuarded = map[string]string{"accounts": botNoAccess, "people": botNoAccess, "projects": botNoAccess, "telegram": botNoAccess, "bots": botNoControl}
 
+// botAllowedOps: the writes a bot's run may do in the guarded groups, each with its reason.
+var botAllowedOps = map[string]string{
+	"access_grant_ask":        "asks a person",
+	"budget_ask":              "asks a person",
+	"connections_key_request": "asks a person",
+	"project_app_ask":         "asks a person",
+	"service_grant_ask":       "asks a person",
+
+	"access_check":                "reads a provider's answer; without the check tool on the connection it is refused",
+	"account_discover":            "reads a host's model catalogue",
+	"subscription_limits_refresh": "reads the limits",
+	"price_refresh":               "saves only prices that the official pages confirm",
+
+	"focus_set":                "sets the focus of a conversation inside the director's projects",
+	"project_create":           "the project starts without auto-merge and without risks (botProjectStart)",
+	"project_update":           "changes only botProjectSettings",
+	"project_prepare_checkout": "prepares a checkout with the host's own login",
+
+	"bot_memory_save":       "its own memory (botRunOwnOnly)",
+	"bot_run":               "itself, while not paused (botRunMayStart)",
+	"bot_stop":              "itself (botRunOwnOnly)",
+	"bot_task_link":         "its own tasks (botRunOwnOnly)",
+	"youtrack_comment_sync": "queues Fleet's fixed comment on a task's issue",
+}
+
+// botRefusedOps: refused operations of the other groups.
+var botRefusedOps = map[string]string{
 	"definition_save": botNoDefinitions, "definition_create": botNoDefinitions, "definition_publish": botNoDefinitions,
 	"definition_take_repository": botNoDefinitions, "definition_add_skill": botNoDefinitions,
 	"lab_promote": botNoDefinitions, "lab_personal_promote": botNoDefinitions,
 
 	"publishing_close_pr": botNoClose,
 
-	"connections_set_tools": botNoAccess, "connections_set_access": botNoAccess, "access_grant_revoke": botNoAccess,
+	"object_delete": botNoDelete, "system_purge": botNoDelete, "artifact_purge": botNoDelete,
+	"definition_delete": botNoDelete, "hosts_remove": botNoDelete,
+}
 
-	"object_delete": botNoDelete, "system_purge": botNoDelete, "artifact_purge": botNoDelete, "project_archive": botNoDelete,
-	"definition_delete": botNoDelete, "account_delete": botNoDelete, "connections_delete": botNoDelete, "hosts_remove": botNoDelete,
+// botRefusal: why a bot's run may not call the operation, "" when it may.
+func botRefusal(name string) string {
+	o := contract.Operations[name]
+	if reason := botGuarded[o.Group]; reason != "" && !o.Read && botAllowedOps[name] == "" {
+		return reason
+	}
+	return botRefusedOps[name]
 }
 
 // botRefusedTools: the connection tools that merge, deploy or run a pipeline again. The gateway refuses them on the
 // run's token, on every connection.
 var botRefusedTools = []string{"mr_merge", "auto_merge_enable", "pipeline_run", "pipeline_retry", "job_retry"}
 
-// botProjectSettings: the settings of settingsOrder a bot's run may change. Any other one, a new one too, is a
-// person's: integration.autoMerge is the owner's grant for merges in the project.
-var botProjectSettings = []string{"contextSources", "environments", "worktree", "scripts", "setupStart", "cleanup"}
+// botProjectSettings: the settings a bot's run may change. Any other one, a new or unknown one too, is a person's:
+// integration.autoMerge is the owner's grant for merges in the project.
+var botProjectSettings = []string{"name", "description", "domain", "color", "pattern", "contextFiles", "artifact_rules", "contextSources", "environments", "worktree", "scripts", "setupStart", "cleanup"}
 
 // runBot: the bot a run works for ("" for none): bot_id for its own runs and the runs they started
 // (resolveExecutionBotID), spend_bot_id for the worker of a task linked to the bot (writeExecutionRecord). Worker: a
@@ -78,8 +116,8 @@ func callingBot(q *Request) (workingBot, error) {
 }
 
 func botMayCall(q *Request, name string) error {
-	reason, listed := botRefusedOps[name]
-	if !listed {
+	reason := botRefusal(name)
+	if reason == "" {
 		return nil
 	}
 	if caller, err := callingBot(q); err != nil || !caller.own() && (caller.Bot == "" || reason != botNoControl) {
@@ -106,24 +144,36 @@ func botMaySaveProject(q *Request, before, after json.RawMessage) error {
 	if err != nil || !caller.own() {
 		return err
 	}
-	was, _, err := projectSettings(before)
+	was, wasUnknown, err := projectSettings(before)
 	if err != nil {
 		return err
 	}
-	now, _, err := projectSettings(after)
+	now, unknown, err := projectSettings(after)
 	if err != nil {
 		return err
 	}
-	for _, k := range settingsOrder {
+	for _, k := range unknown { // inside a setting too, such as integration.<new>
+		if !slices.Contains(wasUnknown, k) {
+			return fail(403, fmt.Sprintf(botNoProjectGrant, k))
+		}
+	}
+	// A setting without a default stands as it was written.
+	rawWas, rawNow := recOf(before), recOf(after)
+	keys := slices.Concat(settingsOrder, slices.Sorted(maps.Keys(rawWas)), slices.Sorted(maps.Keys(rawNow)))
+	for _, k := range keys {
+		if !slices.Contains(settingsOrder, k) {
+			was[k], now[k] = rawWas[k], rawNow[k]
+		}
 		if !slices.Contains(botProjectSettings, k) && !sameJSON(was[k], now[k]) {
-			return fail(403, botNoProjectGrant+k)
+			return fail(403, fmt.Sprintf(botNoProjectGrant, k))
 		}
 	}
 	return nil
 }
 
 // botProjectStart: a project that a bot's run creates starts with auto-merge off, written into its settings, since the
-// default is on. A person turns it on: botMaySaveProject refuses that to a bot.
+// default is on, and without the risks that free an action from approval. A person sets both: botMaySaveProject refuses
+// that to a bot.
 func botProjectStart(q *Request, bundle rawObject) error {
 	caller, err := callingBot(q)
 	if err != nil || !caller.own() {
@@ -133,16 +183,17 @@ func botProjectStart(q *Request, bundle rawObject) error {
 	integration := recOf(settings["integration"])
 	integration["autoMerge"] = jsonBytes(false)
 	settings["integration"] = jsonBytes(integration)
+	delete(settings, "risks")
 	bundle["settings"] = jsonBytes(settings)
 	return nil
 }
 
-// botRunOwnOnly: a bot's run starts and stops only its own bot, and saves only that bot's memory.
+// botRunOwnOnly: a bot's run starts and stops only its own bot, saves only that bot's memory and links only its tasks.
 func botRunOwnOnly(q *Request, botID string) error {
 	if caller, err := callingBot(q); err != nil || caller.Bot == "" || caller.Bot == botID {
 		return err
 	}
-	return fail(403, "A bot's run cannot start or stop another bot or save its memory. Hand it up to the coordinator with the reason")
+	return fail(403, "A bot's run cannot start or stop another bot, save its memory or link its tasks"+botHandUp)
 }
 
 // botRunMayStart: botRunOwnOnly for a start, and a paused bot does not start itself.
@@ -153,7 +204,7 @@ func botRunMayStart(q *Request, bot contract.BotRecord) error {
 	if caller, err := callingBot(q); err != nil || caller.Bot == "" {
 		return err
 	}
-	return fail(403, "A bot's run cannot start its bot while the bot is paused. Hand it up to the coordinator with the reason")
+	return fail(403, "A bot's run cannot start its bot while the bot is paused"+botHandUp)
 }
 
 // botRunMayStop: botRunOwnOnly for a stop by execution. A conversation decides whose run it is: a task worker carries
