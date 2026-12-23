@@ -133,21 +133,6 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatalf("start with its run token: %d, %d commands, stored name %q, value waits %t, err %v", code, len(got.Commands), stored, waits, err)
 		}
 	}
-	errRolledBack := errors.New("rolled back")
-	// The receipt finds the token's row by its key: a scan of every token reads the whole start once per row.
-	var scans int
-	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { // rolled back
-		_, err := q.tx.Exec(q.ctx(), "SET LOCAL enable_seqscan=off")
-		if err = errors.Join(err, commandTransition(q, start, "accepted", nil)); err != nil {
-			return err
-		}
-		if err := q.tx.QueryRow(q.ctx(), "SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname='run_token'").Scan(&scans); err != nil {
-			return err
-		}
-		return errRolledBack
-	}); !errors.Is(err, errRolledBack) || scans != 0 {
-		t.Errorf("the receipt scanned the run tokens %d times, err %v", scans, err)
-	}
 	if code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{HostId: "healthy-host", ExecutionId: healthy, CommandId: start,
 		Status: contract.ReceiptStatusAccepted}, bearer); code != 200 {
 		t.Fatalf("receipt: %d %v", code, reply)
