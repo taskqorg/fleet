@@ -34,12 +34,16 @@ import (
 // A bot's run (execution.bot_id) controls no bot, approves, merges and deletes nothing past the owner's grant and does not
 // widen that grant, though its director may; nor does any run that works on its behalf (behalfBot), in any project. Risk: a
 // run rewrites a bot or its own rights, itself or through work it starts, or a run that works for no bot is refused.
+// A new or changed statement whose key row security takes away reads a whole table for each call (checkStatementPlans);
+// that is a warning in CI, not a failure.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
 func TestSQLRules(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	now := time.Now().UTC()
+
+	t.Run("statement plans", func(t *testing.T) { checkStatementPlans(t, e) })
 
 	t.Run("reclaim", func(t *testing.T) {
 		for host, age := range map[string]string{"dead-host": "11 minutes", "live-host": "1 minute"} {
