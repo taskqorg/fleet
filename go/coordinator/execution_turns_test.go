@@ -252,6 +252,12 @@ func TestSQLRules(t *testing.T) {
 		}
 		forked := newID()
 		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,project_id,payload) VALUES ($1,$2,$3,'{"forkOf":{"executionId":"invented"}}')`, forked, testOwnerEmail, project)
+		piped := newID()
+		lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,'specq','Invented','paused',$2)", piped, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,directed_by,task_id,parent_execution_id,started_at,data) VALUES
+			('step-run','pipeline_run','succeeded','confirmed','specq',$2,$1,NULL,now(),'{}'),
+			('step-step','pipeline_step','succeeded','confirmed','specq',$2,NULL,'step-run',now(),'{}'),
+			('step-agent','agent_run','succeeded','confirmed','specq',$2,NULL,'step-step',now(),'{"pipelineRunId":"step-run"}')`, piped, testOwnerEmail)
 		// Per listed Problem, this lookup reads the tasks and runs that work names, not the whole tables (P-4662). The planner may scan
 		// a table as small as this one, so it is told not to: a query that has no way to a key scans it all the same.
 		write(func(q *Request) error {
@@ -282,11 +288,16 @@ func TestSQLRules(t *testing.T) {
 			// Each new run and tool call asks for its bot. A scan there holds back the call records, and the pipelines with them. The
 			// ids are of no run, so a lookup by key reads no run at all, and a walk of any index shows too.
 			const read = "SELECT seq_tup_read+idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relname='execution'"
-			for name, start := range map[string]db.ExecutionBehalfBotParams{"starter": {Starters: goesOnWith("invented", fleetToolCall)},
-				"conversation": {SessionID: &forked, Starters: starter{"fleet:wake"}}} {
+			behalf := func(start db.ExecutionBehalfBotParams) func() error {
+				return func() error { _, err := q.db().ExecutionBehalfBot(q.ctx(), start); return err }
+			}
+			for name, lookup := range map[string]func() error{"the bot of a new run, by its starter": behalf(db.ExecutionBehalfBotParams{Starters: goesOnWith("invented", fleetToolCall)}),
+				"the bot of a new run, by its conversation": behalf(db.ExecutionBehalfBotParams{SessionID: &forked, Starters: starter{"fleet:wake"}}),
+				// The audit asks this of every open task.
+				"the runs of a task": func() error { _, err := q.db().TaskAgentRuns(q.ctx(), "invented"); return err }} {
 				err := q.tx.QueryRow(q.ctx(), read).Scan(&before)
 				if err == nil {
-					_, err = q.db().ExecutionBehalfBot(q.ctx(), start)
+					err = lookup()
 				}
 				if err == nil {
 					err = q.tx.QueryRow(q.ctx(), read).Scan(&after)
@@ -295,10 +306,21 @@ func TestSQLRules(t *testing.T) {
 					return err
 				}
 				if after != before {
-					t.Errorf("the bot of a new run, by its %s, reads %d other runs", name, after-before)
+					t.Errorf("%s: the lookup reads %d other runs", name, after-before)
 				}
 			}
-			return nil
+			steps, err := q.db().TaskAgentRuns(q.ctx(), piped)
+			if err != nil {
+				return err
+			}
+			if len(steps) != 1 || steps[0].ID != "step-agent" || steps[0].Kind != "step" {
+				t.Errorf("the agent runs of a task's pipeline: %+v", steps)
+			}
+			candidates, err := q.db().TaskRunBudgetCandidates(q.ctx())
+			if err == nil && !slices.Contains(candidates, piped) {
+				t.Error("the audit skips a task whose only agent runs are pipeline steps")
+			}
+			return err
 		})
 		finish(run, "succeeded", "")
 		update("a run that is over", 409, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
