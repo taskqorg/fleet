@@ -163,7 +163,7 @@ func spansSurviveAnOutage(t *testing.T) {
 	// Two evictions, the second takes the first gap along.
 	before, lost := count(db, "outbox"), spanOutboxDropped.Load()
 	noErr(t, queueSpanBatches(db, nil, limit/3))
-	_, err = db.Exec("UPDATE outbox SET enqueued_at=enqueued_at+86400000")
+	_, err = db.Exec("UPDATE outbox SET enqueued_at=?", nowMs()) // only the gap still knows of yesterday
 	noErr(t, err)
 	for i := range 20 {
 		noErr(t, queueSpanBatches(db, []contract.SpanBatchRequest{batch(fmt.Sprint("new", i))}, limit/3))
