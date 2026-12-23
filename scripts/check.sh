@@ -38,8 +38,8 @@ go_test_build() {
     for ((p = 0; p < 4; p++)); do [ -s "$out/$pkg-shard-$p.regex" ] || { echo "check: $pkg shard $p has no test list"; return 1; }; done
   done
 }
-# fleet/coordinator and fleet/executor run in 4 processes each, split by a stable hash of the top-level test name
-# (T-FLT-1241 item 6). Each package runs its tests one after another, so the processes are what use the runner's 4 vCPU:
+# fleet/coordinator and fleet/executor run in 4 processes each, split evenly by the time their tests take
+# (SECONDS in scripts/go-test-cost.ts; T-FLT-1241 item 6). Each package runs its tests one after another, so the processes are what use the runner's 4 vCPU:
 # with one process per package the tests took 8.7 to 21.0 s against 6.4 to 12.1 s (2026-12-22). The coordinator processes
 # share the test PostgreSQL: the cluster start tolerates a race, the template is built once under an advisory lock and every
 # test database name carries the process id (go/coordinator/pg_fixture_test.go). The summary fails unless every listed
@@ -86,15 +86,20 @@ smoke_checks() {
   step node tests/ui/app.check.ts --stability-only
 }
 go_test_checks() {
-  local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall compile
+  local out=${FLEET_GO_TEST_OUT:-} t=$SECONDS failed=0 wall compile prepare
   [ -n "$out" ] || out=$(mktemp -d)
   mkdir -p "$out" && out=$(cd "$out" && pwd) && rm -rf "$out"/*.json "$out"/*.regex "$out"/*.list "$out/bin"
   go_test_build "$out" || { echo "check: the Go test binaries did not build"; exit 1; }
   compile=$((SECONDS - t))
+  # One short database test alone first: it starts the test PostgreSQL and builds the template, which the shards would
+  # otherwise all wait for while the other tests take the CPUs. Its result counts in its shard.
+  t=$SECONDS
+  (cd go/coordinator && FLEET_REQUIRE_PG=1 "$out/bin/coordinator.test" -test.timeout "$gotimeout" -test.run '^TestMigrationSqlcSchema$' > /dev/null 2>&1) || true
+  prepare=$((SECONDS - t))
   t=$SECONDS
   go_test_run "$out" || failed=1
   wall=$((SECONDS - t))
-  echo "check: go test compile $compile s (no limit), run $wall s (expected up to $expected s)"
+  echo "check: go test compile $compile s (no limit), test PostgreSQL $prepare s, run $wall s (expected up to $expected s)"
   node scripts/go-test-cost.ts summary "$out" "$wall" "$expected" "$compile" || failed=1
   [ "$failed" = 0 ] || { echo "check: go test failed (output above; go test -json files in $out)"; exit 1; }
   if [ "$wall" -gt "$expected" ]; then
