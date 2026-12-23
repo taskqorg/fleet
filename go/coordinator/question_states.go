@@ -68,11 +68,11 @@ func questionTransition(q *Request, id string, ev questionEvent) (bool, error) {
 	return err == nil, err
 }
 
-// withdrawnQuestionRefusal is returned only after the withdrawal and its audit
-// have been written. The store commits them before returning the conflict.
-type withdrawnQuestionRefusal struct{ reason string }
+// committedRefusal is returned only after what the refusal records (a withdrawal and its audit, a hold) has been
+// written. The store commits it before returning the conflict.
+type committedRefusal struct{ reason string }
 
-func (e *withdrawnQuestionRefusal) Error() string { return e.reason }
+func (e *committedRefusal) Error() string { return e.reason }
 
 func staleQuestionAnswerReason(q *Request, row db.Question) (string, error) {
 	if row.TaskID == nil {

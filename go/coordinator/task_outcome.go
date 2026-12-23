@@ -53,6 +53,9 @@ func projectTaskOutcome(t db.Task, delivery string, waitsForViewer bool, proof t
 		if t.State == db.TaskStatePaused {
 			if t.HeldBy != nil || deref(t.PauseReason) == "held" {
 				reason = firstString(reason, "Held")
+				if heldFromForge(t) {
+					reason = "Held: " + deref(t.HoldReason)
+				}
 			} else {
 				reason = firstString(reason, deref(t.PauseReason), "Paused")
 			}
