@@ -291,8 +291,7 @@ func replanWriterEndedWithoutDelivery(q *Request, taskID string) (bool, error) {
 }
 
 // replanRetiredDelivery reports whether the task's retained delivery evidence is
-// a change closed without merge whose recovery an applied review-convergence
-// Narrow scope decision owns. The restarted writer publishes a new change from
+// a change closed without merge whose recovery an applied replan owns. The restarted writer publishes a new change from
 // the task branch, so that closure is no delivery to reconcile and does not
 // fence the writer's own retry.
 func replanRetiredDelivery(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (bool, error) {
