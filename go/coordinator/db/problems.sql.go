@@ -595,6 +595,16 @@ func (q *Queries) ProblemDutyHealth(ctx context.Context) ([]ProblemDutyHealthRow
 	return items, nil
 }
 
+const problemForgetWork = `-- name: ProblemForgetWork :exec
+UPDATE problem SET work = '', snoozed_until = NULL WHERE cause = $1 AND (work <> '' OR snoozed_until IS NOT NULL)
+`
+
+// The next raise of the cause is new to the one who looks, whatever work or snooze an earlier occurrence had (ProblemReopen).
+func (q *Queries) ProblemForgetWork(ctx context.Context, cause string) error {
+	_, err := q.db.Exec(ctx, problemForgetWork, cause)
+	return err
+}
+
 const problemGet = `-- name: ProblemGet :one
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by FROM problem WHERE id = $1
 `
@@ -2364,7 +2374,7 @@ WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id I
   AND (p.owner_bot_id IS NULL OR p.severity = 'critical' AND (p.held_at IS NOT NULL OR NOT EXISTS (
     SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL)))
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
-  AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
+  AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster', 'task-run-budget')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%')
   -- The clock starts no earlier than this coordinator's start, so a deploy brings no burst.
@@ -2478,7 +2488,7 @@ func (q *Queries) ProblemsQuietWatch(ctx context.Context, arg ProblemsQuietWatch
 
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL AND held_at IS NULL
- AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'task-run-budget')
 
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
   OR project_id = ANY($4::text[]))
@@ -2492,7 +2502,7 @@ type ProblemsSetOwnerParams struct {
 }
 
 // Problems without an owner get one (a duty saved after they opened).
-// Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4).
+// Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4). A task past its run mark is the coordinator's.
 func (q *Queries) ProblemsSetOwner(ctx context.Context, arg ProblemsSetOwnerParams) error {
 	_, err := q.db.Exec(ctx, problemsSetOwner,
 		arg.Bot,
