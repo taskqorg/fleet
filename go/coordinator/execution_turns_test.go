@@ -1529,8 +1529,20 @@ func TestSQLRules(t *testing.T) {
 			}
 			return strings.Join(rows, "\n")
 		}
+		table := func(tier, input, output, cache string) string {
+			rows := tier + "\n\n<table>\n"
+			for _, r := range [][2]string{{"Feature", "Paid Tier, per 1M tokens in USD"}, {"Input price", input}, {"Output price (including thinking tokens)", output}, {"Context caching price", cache}} {
+				rows += "<tr>\n<th>\n\n" + r[0] + "\n\n</th>\n<th>\n\nFree Tier\n\n</th>\n<td>\n\n" + r[1] + "\n\n</td>\n</tr>\n"
+			}
+			return rows + "</table>\n\n"
+		}
+		// Six rates: gemini-new's three, one of them with a second from a date, and two of gemini-mixed, whose input is not uniform.
+		gemini := "# Prices\n\n## New {#new}\n\n*[`gemini-new`](/docs/models/gemini-new)*\n\n" +
+			table("Standard", "$70 through December 31, 2098.   \n$90 starting January 1, 2099.", "$77", "$7   \n$1.00 / 1,000,000 tokens per hour (storage price)") + table("Batch", "$1", "$1", "$1") +
+			"## Mixed\n\n*[`gemini-mixed`](/docs/models/gemini-mixed)*\n\n" + table("Standard", "$1 (text)   \n$2 (audio)", "$77", "$7   \nImplicit caching only (explicit caching is not supported).")
 		all := []string{"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"}
-		for _, model := range append([]string{"gemini-odd"}, all...) {
+		// Fleet does not know that -low is only the effort: gemini-new-low has no price.
+		for _, model := range append([]string{"gemini-new-low"}, all...) {
 			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,model,started_at) VALUES($1,'agent_run','succeeded',$2,now())", newID(), model)
 		}
 		since := fmt.Sprint(now.Add(2 * time.Minute).UnixMilli()) // when the third run first saw the change
@@ -1540,11 +1552,14 @@ func TestSQLRules(t *testing.T) {
 			says       []string // in the OpenAI Problem; nil: there is none
 			not        string
 		}{
-			{"new prices", page("$70", all...), 9, nil, ""},
+			{"new prices", page("$70", all...), 9 + 6, nil, ""},
 			{"rounding noise", page("$70.0000000000001", all...), 0, nil, ""},
-			{"a change, and a row is gone", page("$71", all[:2]...), 0, []string{"gpt-6.1-sol input_tokens: saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since, "gpt-6-luna: exact", "price_add"}, ""},
+			{"a change, and the row of a priced model is gone", page("$71", all[:2]...), 0, []string{"gpt-6.1-sol input_tokens: saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since, "price_add"}, "gpt-6-luna"},
 			{"the row is back", page("$71", all...), 0, []string{"gpt-6.1-sol input_tokens: saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since}, "exact"},
 			{"zero", page("$0", all...), 0, []string{"saved 0.00007 USD, page 0 USD"}, "0.000071"},
+			{"answered", page("$0", all...), 0, nil, ""}, // somebody closed the Problem before this run
+			{"another price", page("$71", all...), 0, []string{"page 0.000071 USD, effectiveFrom " + fmt.Sprint(now.Add(6*time.Minute).UnixMilli())}, "page 0 USD"},
+			{"still answered", page("$0", all...), 0, nil, ""},
 			{"the saved price", page("$70", all...), 0, nil, ""},
 		} {
 			count := func() (entries int64, problems map[string]string) {
@@ -1555,9 +1570,14 @@ func TestSQLRules(t *testing.T) {
 				return entries, problems
 			}
 			before, _ := count()
+			if c.name == "answered" {
+				lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE cause='problem:prices:openai'")
+			}
 			if err := pricePass(e.ctx, e.app, func(_ context.Context, url string) (string, error) {
 				if strings.Contains(url, "openai") {
 					return c.page, nil
+				} else if strings.Contains(url, "aistudio") {
+					return gemini, nil
 				}
 				return "", fmt.Errorf("invented")
 			}, func() time.Time { return now.Add(time.Duration(i) * time.Minute) }); err != nil {
@@ -1567,8 +1587,8 @@ func TestSQLRules(t *testing.T) {
 			if after-before != c.saved {
 				t.Errorf("%s: %d entries, want %d", c.name, after-before, c.saved)
 			}
-			if gemini := problems["problem:prices:google-gemini"]; !strings.Contains(gemini, "invented") || !strings.Contains(gemini, "without an input and output price: gemini-odd.") || problems["problem:prices:anthropic"] == "" {
-				t.Errorf("%s: unreadable pages and a model without a price: %v", c.name, problems)
+			if !strings.Contains(problems["problem:prices:google-gemini"], "without an input and output price: gemini-new-low.") || !strings.Contains(problems["problem:prices:anthropic"], "invented") {
+				t.Errorf("%s: an unreadable page and a model without a price: %v", c.name, problems)
 			}
 			text, open := problems["problem:prices:openai"]
 			if open != (c.says != nil) || c.not != "" && strings.Contains(text, c.not) || slices.ContainsFunc(c.says, func(s string) bool { return !strings.Contains(text, s) }) {

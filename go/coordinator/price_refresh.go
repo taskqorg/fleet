@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -123,24 +124,38 @@ func pricePass(ctx context.Context, a *App, fetch providerFetcher, clock func() 
 	})
 }
 
-// priceProblemData keeps when each waiting change was first seen: its price applies from then, whenever it is saved.
+// priceProblemData, by model, unit, page price and saved price: Seen, from when a waiting change applies (the published date,
+// else when it was first seen), whenever it is saved; Listed, the pairs that the Problem's text shows; Answered, the pairs
+// that stood in a Problem somebody closed as fixed: they are not reported again.
 type priceProblemData struct {
-	Seen map[string]int64 `json:"seen"`
+	Seen     map[string]int64 `json:"seen"`
+	Listed   []string         `json:"listed"`
+	Answered map[string]bool  `json:"answered"`
 }
 
 func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held []contract.PriceRefreshChange, models []db.PriceModelsRow) (*Problem, error) {
 	source := providerPriceSources[i]
 	cause := priceCause + strings.ReplaceAll(strings.ToLower(p.Provider), " ", "-")
 	var before priceProblemData
-	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	last, err := q.db().ProblemLatest(q.ctx(), cause)
+	open := err == nil && last.State == "open"
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	} else if err == nil {
-		if err := json.Unmarshal(open.Data, &before); err != nil {
+		if err := json.Unmarshal(last.Data, &before); err != nil {
 			return nil, err
 		}
 	}
-	now := priceProblemData{Seen: map[string]int64{}}
+	now := priceProblemData{Seen: map[string]int64{}, Listed: []string{}, Answered: map[string]bool{}}
+	maps.Copy(now.Answered, before.Answered)
+	if err == nil && !open {
+		if deref(last.CloseReason) == "fixed" {
+			for _, key := range before.Listed {
+				now.Answered[key] = true
+			}
+		}
+		before.Seen = nil
+	}
 	answered := map[string]bool{}
 	for _, r := range read {
 		answered[r.Subject+" "+r.Unit] = true
@@ -156,29 +171,31 @@ func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held
 	}
 	waiting := []string{}
 	for _, c := range held {
-		old, prev := "none", ""
+		old := "none"
 		if c.Previous != nil {
-			old, prev = priceText(c.Previous.Price)+" "+c.Previous.Currency, c.Previous.Id
+			old = priceText(c.Previous.Price) + " " + c.Previous.Currency
 		}
-		dated := int64(0)
-		if c.EffectiveFrom != nil {
-			dated = *c.EffectiveFrom
+		key := fmt.Sprintf("%s %s %s %s", c.Subject, c.Unit, priceText(c.Price), old)
+		if now.Answered[key] {
+			continue
 		}
-		key := fmt.Sprintf("%s %s %s %d %s", c.Subject, c.Unit, priceText(c.Price), dated, prev)
 		at, ok := before.Seen[key]
-		if !ok {
+		if c.EffectiveFrom != nil {
+			at = *c.EffectiveFrom
+		} else if !ok {
 			at = p.ObservedAt
 		}
-		now.Seen[key] = at
-		if dated != 0 {
-			at = dated
+		if c.Previous != nil {
+			at = max(at, c.Previous.EffectiveFrom) // an earlier entry would never apply
 		}
+		now.Seen[key] = at
+		now.Listed = append(now.Listed, key)
 		waiting = append(waiting, fmt.Sprintf("%s %s: saved %s, page %s %s, effectiveFrom %d (%s)", c.Subject, c.Unit, old,
 			priceText(c.Price), c.Currency, at, time.UnixMilli(at).UTC().Format("2006-01-02 15:04 UTC")))
 	}
 	if len(waiting) > 0 {
 		parts = append(parts, "Not saved, because the page shows another price than the saved one, or zero (per token): "+strings.Join(waiting, "; ")+
-			fmt.Sprintf(`. If the page is right, save each with price_add {subject, unit, price, currency, source: "vendor", sourceRef: %q, effectiveFrom} and these values`, p.SourceUrl))
+			fmt.Sprintf(`. If the page is right, save each with price_add {subject, unit, price, currency, source: "vendor", sourceRef: %q, effectiveFrom} and these values. If the saved price is right, close this Problem as fixed: the same pair of prices is not reported again`, p.SourceUrl))
 	}
 	unpriced := []string{}
 	for _, m := range models {
@@ -194,7 +211,7 @@ func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held
 	}
 	problem := &Problem{Cause: cause, RefreshText: true, Data: now,
 		Text: fmt.Sprintf("%s prices need a look (%s). %s.", p.Provider, p.SourceUrl, strings.Join(parts, ". "))}
-	if open.ID != "" { // problemsSet leaves an open Problem as it is: its text, and that it was seen again
+	if open { // problemsSet leaves an open Problem as it is: its text, and that it was seen again
 		return problem, problemRaise(q, "price-refresh", *problem)
 	}
 	return problem, nil

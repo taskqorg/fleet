@@ -28,7 +28,7 @@ var providerPriceSources = []priceSource{
 	{"Anthropic", "claude-", "https://platform.claude.com/docs/en/about-claude/pricing", "https://platform.claude.com/docs/en/about-claude/pricing.md",
 		"5m/1h cache-write rates require retention data", anthropicPrices},
 	{"Google Gemini", "gemini-", "https://ai.google.dev/gemini-api/docs/pricing", "https://aistudio.google.com/docs/pricing.md",
-		"gemini-3.8-flash: cache storage priced per token-hour has no Fleet usage unit", geminiPrices},
+		"Cache storage priced per token-hour has no Fleet usage unit", geminiPrices},
 }
 
 var providerPriceClient = &http.Client{
@@ -170,7 +170,7 @@ func openAIPrices(page string, _ time.Time, models []db.PriceModelsRow) ([]contr
 	var rates []contract.PriceRefreshChange
 	for _, m := range pageModels(models, rows, func(name string) string { return openAIID.FindString(name) }) {
 		modelRates, modelGaps := readTokenRow(rows[m.Model], m.Model, 10, []int{0, 1, 2}, usdMillion)
-		if rates = append(rates, modelRates...); m.Ran {
+		if rates = append(rates, modelRates...); m.Ran && !m.Priced {
 			gaps = append(gaps, modelGaps...)
 		}
 	}
@@ -235,7 +235,7 @@ func anthropicPrices(page string, _ time.Time, models []db.PriceModelsRow) ([]co
 	var rates []contract.PriceRefreshChange
 	for _, m := range pageModels(models, rows, anthropicModel) {
 		modelRates, modelGaps := readTokenRow(rows[anthropicLabel(m.Model)], m.Model, 5, []int{0, 4, 3}, anthropicMillion)
-		if rates = append(rates, modelRates...); m.Ran {
+		if rates = append(rates, modelRates...); m.Ran && !m.Priced {
 			gaps = append(gaps, modelGaps...)
 		}
 	}
@@ -268,45 +268,75 @@ func readTokenRow(rows [][]string, model string, width int, columns []int, patte
 var geminiTransition = regexp.MustCompile(`^(\$[0-9]+(?:\.[0-9]+)?) through ([A-Z][a-z]+ [0-9]{1,2}, [0-9]{4})\.\n(\$[0-9]+(?:\.[0-9]+)?) starting ([A-Z][a-z]+ [0-9]{1,2}, [0-9]{4})\.$`)
 var geminiStorage = regexp.MustCompile(`^\$[0-9]+(?:\.[0-9]+)? / 1,000,000 tokens per hour \(storage price\)(?: (?:through|starting) [A-Z][a-z]+ [0-9]{1,2}, [0-9]{4}\.)?$`)
 
-func geminiPrices(page string, now time.Time, _ []db.PriceModelsRow) ([]contract.PriceRefreshChange, []string) {
-	const model = "gemini-3.8-flash"
-	section, found := priceSection(page, `## Gemini 3.8 Flash  {% id="gemini-3.8-flash" %}`)
-	_, standard, tab := strings.Cut(section, `{% tab title="Standard" %}`)
-	table, _, closed := strings.Cut(standard, "{% /tab %}")
-	_, table, opened := strings.Cut(table, "{% table %}")
-	table, _, ended := strings.Cut(table, "{% /table %}")
-	blocks := strings.Split(strings.ReplaceAll(table, "\r\n", "\n"), "  ---")
-	if !found || !strings.Contains(section, "[`"+model+"`](/docs/models/"+model+")") ||
-		!tab || !closed || !opened || !ended || strings.Count(section, `{% tab title="Standard" %}`) != 1 ||
-		strings.TrimSpace(blocks[0]) != "* Feature\n  * Free Tier\n  * Paid Tier, per 1M tokens in USD" {
-		return nil, []string{model + ": Standard paid USD token table missing, ambiguous or changed"}
-	}
-	cells := map[string][]string{}
-	for _, block := range blocks[1:] {
-		parts := strings.Split("\n  "+strings.TrimSpace(block), "\n  * ")
-		if len(parts) == 4 {
-			cells[parts[1]] = append(cells[parts[1]], parts[3])
+var geminiID = regexp.MustCompile("^\\*\\[`(gemini-[a-z0-9.-]+)`\\]\\(/docs/models/(gemini-[a-z0-9.-]+)\\)\\*$")
+var geminiCell = regexp.MustCompile(`(?s)<t[hd]>\s*(.*?)\s*</t[hd]>`)
+
+// geminiTables: the rows of each model's Standard table by label, by the exact ID in the line under its heading.
+func geminiTables(page string) map[string]markdownRows {
+	tables := map[string]markdownRows{}
+	for _, section := range strings.Split(strings.ReplaceAll(page, "\r\n", "\n"), "\n## ")[1:] {
+		id := ""
+		for _, line := range strings.Split(section, "\n") {
+			if m := geminiID.FindStringSubmatch(line); m != nil && m[1] == m[2] {
+				id = m[1]
+				break
+			}
 		}
+		before, standard, found := strings.Cut(section, "\nStandard\n\n<table>")
+		table, _, closed := strings.Cut(standard, "</table>")
+		if id == "" || !found || !closed || strings.Contains(before, "<table>") || strings.Contains(standard, "\nStandard\n") || tables[id] != nil {
+			continue
+		}
+		rows := markdownRows{}
+		for i, raw := range strings.Split(table, "<tr>")[1:] {
+			cells := []string{}
+			for _, m := range geminiCell.FindAllStringSubmatch(raw, -1) {
+				cells = append(cells, m[1])
+			}
+			if i == 0 {
+				if strings.Join(cells, "|") != "Feature|Free Tier|Paid Tier, per 1M tokens in USD" {
+					break
+				}
+			} else if len(cells) == 3 {
+				rows[cells[0]] = append(rows[cells[0]], cells[2:])
+			}
+		}
+		if len(rows) > 0 {
+			tables[id] = rows
+		}
+	}
+	return tables
+}
+
+func geminiPrices(page string, now time.Time, models []db.PriceModelsRow) ([]contract.PriceRefreshChange, []string) {
+	tables := geminiTables(page)
+	if len(tables) == 0 {
+		return nil, []string{"Standard paid USD token tables missing or changed"}
+	}
+	named := markdownRows{}
+	for id := range tables {
+		named[id] = nil
 	}
 	gaps := []string{}
 	var rates []contract.PriceRefreshChange
-	for i, label := range []string{"Input price", "Output price (including thinking tokens)", "Context caching price"} {
-		unit := priceUnits[i]
-		var parsed []contract.PriceRefreshChange
-		if cell := cells[label]; len(cell) == 1 {
-			lines := []string{}
-			for _, line := range strings.Split(strings.TrimSpace(cell[0]), "\n") {
-				line = strings.TrimSpace(line)
-				if unit != "cache_read_tokens" || !geminiStorage.MatchString(line) {
-					lines = append(lines, line)
+	for _, m := range pageModels(models, named, func(id string) string { return id }) {
+		for i, label := range []string{"Input price", "Output price (including thinking tokens)", "Context caching price"} {
+			var parsed []contract.PriceRefreshChange
+			if cell := tables[m.Model][label]; len(cell) == 1 {
+				lines := []string{}
+				for _, line := range strings.Split(cell[0][0], "\n") {
+					line = strings.TrimSpace(line)
+					if priceUnits[i] != "cache_read_tokens" || !geminiStorage.MatchString(line) && line != "Implicit caching only (explicit caching is not supported)." {
+						lines = append(lines, strings.TrimSuffix(line, " (text / image / video / audio)")) // one rate for every kind of input
+					}
 				}
+				parsed = geminiTokenRates(m.Model, priceUnits[i], strings.Join(lines, "\n"), now)
 			}
-			parsed = geminiTokenRates(model, unit, strings.Join(lines, "\n"), now)
+			if parsed == nil && m.Ran && !m.Priced {
+				gaps = append(gaps, m.Model+" "+priceUnits[i]+": no uniform Standard USD token rate or confirmed date transition")
+			}
+			rates = append(rates, parsed...)
 		}
-		if parsed == nil {
-			gaps = append(gaps, model+" "+unit+": no uniform Standard USD token rate or confirmed date transition")
-		}
-		rates = append(rates, parsed...)
 	}
 	return rates, gaps
 }
