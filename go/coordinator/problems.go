@@ -772,7 +772,8 @@ func init() {
 		interval := envMs("FLEET_PROBLEMS_WATCH_TICK_MS", 60_000)
 		every(ctx, "problems-watch", interval, func(ctx context.Context) error {
 			watchErr := a.store.Write(ctx, nil, []string{"problems:watch"}, problemsWatch)
-			return errors.Join(watchErr, assignDueProblemOwners(ctx, a, time.Now()), refreshOwnerCards(ctx, a, time.Now()), a.reconcileProjectSiteProblems(ctx),
+			return errors.Join(watchErr, assignDueProblemOwners(ctx, a, time.Now()),
+				a.store.Write(ctx, nil, []string{"problems:watch"}, warnUnwatchedProblems), a.reconcileProjectSiteProblems(ctx),
 				retireIdleProblemTasks(ctx, a))
 		})
 		every(ctx, "accepted-review-problems", interval, func(ctx context.Context) error {
@@ -908,13 +909,14 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 		}
 		before = &p.Seq
 	}
+	waiting := r.Waiting != nil && *r.Waiting
 	var minSeverity *string
 	if r.MinSeverity != nil {
 		minSeverity = ptr(string(*r.MinSeverity))
 	}
 	rows, err := q.db().ProblemsList(q.ctx(), db.ProblemsListParams{State: state, Phase: phase, OwnerBotID: r.OwnerBotId,
 		ProjectID: r.ProjectId, Before: before, Lim: int32(lim + 1), IncludeSnoozed: r.IncludeSnoozed,
-		MinSeverity: minSeverity})
+		MinSeverity: minSeverity, Waiting: waiting})
 	if err != nil {
 		return out, err
 	}
@@ -923,7 +925,25 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 	}
 	owners := map[string]problemOwnerCache{}
 	for _, p := range rows {
-		out.Problems = append(out.Problems, problemOutNamed(q, p, owners, false))
+		row := problemOutNamed(q, p, owners, false)
+		if waiting {
+			if row.Waiting, err = problemWaiting(q, p, row); err != nil {
+				return out, err
+			}
+		}
+		out.Problems = append(out.Problems, row)
+	}
+	if waiting && r.Before == nil {
+		questions, err := q.db().QuestionsWaiting(q.ctx(), r.ProjectId)
+		if err != nil {
+			return out, err
+		}
+		for _, row := range questions {
+			out.Questions = append(out.Questions, contract.WaitingQuestion{Id: row.ID, Code: row.Code, ProjectId: row.ProjectID, Text: row.Text, Since: row.Since.Time.UTC().Format(time.RFC3339)})
+		}
+	}
+	if waiting && (state == nil || *state == "open") && r.Phase == nil && r.OwnerBotId == nil && r.MinSeverity == nil && (r.IncludeSnoozed == nil || *r.IncludeSnoozed) {
+		recordWaitingListRead(q, deref(r.ProjectId), r.Before == nil, !out.HasMore)
 	}
 	return out, nil
 }
@@ -934,14 +954,21 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 		return contract.ProblemGetReply{}, err
 	}
 	out := contract.ProblemGetReply{Problem: problemOut(q, p)}
-	if p.Source == "task-recovery" {
-		out.Recovery, err = problemRecoveryEligibility(q, p, r)
-	} else if isReviewReplanProblem(p) {
-		out.Recovery, err = reviewReplanRestartEligibility(q, p)
-	} else if missingReviewReportProblem(p) {
-		out.Recovery, err = reviewRetryEligibility(q, p)
-	}
+	out.Recovery, err = problemRecovery(q, p, r)
 	return out, err
+}
+
+// problemRecovery: the recovery actions of a Problem and what blocks each, nil for a source without any.
+func problemRecovery(q *Request, p db.Problem, r *contract.ProblemGetRequest) (*contract.ProblemRecoveryEligibility, error) {
+	switch {
+	case p.Source == "task-recovery":
+		return problemRecoveryEligibility(q, p, r)
+	case isReviewReplanProblem(p):
+		return reviewReplanRestartEligibility(q, p)
+	case missingReviewReportProblem(p):
+		return reviewRetryEligibility(q, p)
+	}
+	return nil, nil
 }
 
 // problemCaller: the bot and conversation of the agent run calling, empty for a person.
@@ -962,6 +989,9 @@ func problemCaller(q *Request) (bot, session string) {
 func problemMayAct(q *Request, p db.Problem) error {
 	if bot, _ := problemCaller(q); bot != "" {
 		if p.OwnerBotID != nil && *p.OwnerBotID == bot && (p.ProjectID == nil || mayAccessProjectID(q.person, *p.ProjectID)) {
+			if p.HeldAt != nil {
+				return fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
+			}
 			return nil
 		}
 		return fail(403, "Only the problem's owner bot or the owner acts on it")
@@ -1081,13 +1111,40 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			return contract.ProblemUpdateReply{}, fail(400, "Closing a problem as tracked requires work to be set")
 		}
 	}
+	target := "problem:" + problemCode(p.Seq)
+	byRun := strings.HasPrefix(q.agent, "execution:") // a run inside Fleet neither takes nor gives back a Problem
+	if r.GiveBack != nil && *r.GiveBack {
+		if byRun {
+			return contract.ProblemUpdateReply{}, fail(403, "Only a person or an outside agent gives a Problem back to its bot")
+		}
+		if n, err := q.db().ProblemGiveBack(q.ctx(), p.ID); err != nil {
+			return contract.ProblemUpdateReply{}, err
+		} else if n == 0 {
+			return contract.ProblemUpdateReply{}, fail(409, "The coordinator does not hold this Problem")
+		}
+		if err := audit(q, target, "holder", "coordinator", nil, auditExtra{ProjectID: p.ProjectID}); err != nil {
+			return contract.ProblemUpdateReply{}, err
+		}
+		if q.app != nil {
+			afterCommit(q, q.app.wakeBots)
+		}
+	} else if (phase != nil || r.Note != nil || r.Work != nil) && r.Close == nil && !byRun {
+		// Whoever works on a waiting Problem holds it: its bot does not get it back by itself.
+		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: actor(q, "fleet")}); err != nil {
+			return contract.ProblemUpdateReply{}, err
+		} else if n > 0 {
+			if err := audit(q, target, "holder", nil, "coordinator", auditExtra{ProjectID: p.ProjectID}); err != nil {
+				return contract.ProblemUpdateReply{}, err
+			}
+		}
+	}
 	if phase != nil || r.Note != nil || r.Work != nil {
 		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
 			ID: p.ID, Phase: phase, SnoozedUntil: tsOf(deadline), Note: r.Note, Work: r.Work, WakeOwner: q.agent == "",
 		}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		}
-		target, extra := "problem:"+problemCode(p.Seq), auditExtra{ProjectID: p.ProjectID}
+		extra := auditExtra{ProjectID: p.ProjectID}
 		if phase != nil && p.Phase != *phase {
 			if err := audit(q, target, "phase", p.Phase, *phase, extra); err != nil {
 				return contract.ProblemUpdateReply{}, err
@@ -1144,8 +1201,11 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		return contract.ProblemEscalateReply{}, err
 	}
 	bot, session := problemCaller(q)
-	if bot == "" || p.OwnerBotID == nil || *p.OwnerBotID != bot {
-		return contract.ProblemEscalateReply{}, fail(403, "Only the problem's owner bot escalates it. Check ownerBotId with problem_get and leave escalation to the assigned bot or Problems duty.")
+	// A run asks only about a Problem of its own bot and project; a person or an outside agent who may update it may ask too.
+	if err := problemMayAct(q, p); err != nil && p.HeldAt != nil {
+		return contract.ProblemEscalateReply{}, err
+	} else if err != nil || bot == "" && strings.HasPrefix(q.agent, "execution:") {
+		return contract.ProblemEscalateReply{}, fail(403, "Only the problem's owner bot, or a person who may update it, escalates it. Check ownerBotId with problem_get and leave escalation to the assigned bot or Problems duty.")
 	}
 	closed, err := reconcileAcceptedReviewEscalation(q, p)
 	if err != nil {
@@ -1166,6 +1226,35 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	return reply, err
 }
 
+// handUpProblem: the Problem leaves its bot and waits on the coordinator's list with who handed it up, when and what is needed.
+func handUpProblem(q *Request, p db.Problem, r *contract.ProblemEscalateRequest, bot string) (contract.ProblemEscalateReply, error) {
+	need := strings.TrimSpace(r.Text)
+	if need == "" || r.Need != nil || len(r.Options) > 0 {
+		return contract.ProblemEscalateReply{}, fail(400, "To hand a Problem up to the coordinator, say in text what is needed and omit need and options, which belong to a question for the owner")
+	}
+	by := actor(q, "fleet")
+	if bot != "" {
+		by = "bot:" + bot
+	}
+	n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: by, Need: need})
+	if err != nil {
+		return contract.ProblemEscalateReply{}, err
+	}
+	if n == 0 {
+		return contract.ProblemEscalateReply{}, fail(409, "The coordinator already holds this Problem")
+	}
+	if p.Phase == "new" || p.Phase == "watching" {
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working")}); err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+	}
+	if err := audit(q, "problem:"+problemCode(p.Seq), "holder", nil, "coordinator", auditExtra{ProjectID: p.ProjectID, Reason: need}); err != nil {
+		return contract.ProblemEscalateReply{}, err
+	}
+	p, err = q.db().ProblemGet(q.ctx(), p.ID)
+	return contract.ProblemEscalateReply{Problem: problemOut(q, p)}, err
+}
+
 func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateRequest, session, bot string) (contract.ProblemEscalateReply, error) {
 	if p.State != "open" {
 		return contract.ProblemEscalateReply{}, fail(409, "The problem is closed")
@@ -1175,6 +1264,9 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	}
 	if p.Source == readerWatchSource {
 		return contract.ProblemEscalateReply{}, fail(409, "Reader-watch problems never escalate to an owner question")
+	}
+	if r.Kind == contract.ProblemEscalationKindCoordinator {
+		return handUpProblem(q, p, r, bot)
 	}
 	if r.SiteAccessTargets != nil {
 		return askProblemSiteAccess(q, p, r, session)
@@ -1206,7 +1298,10 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	}
 	if p.Source == loginCoverageSource {
 		text, opts := loginCoverageDecision(p)
-		r.Text, r.Options, r.Kind = text, opts, "only-you"
+		r.Text, r.Options, r.Kind, r.Need = text, opts, "only-you", ptr(contract.ProblemEscalationNeed("access"))
+	}
+	if r.Need == nil {
+		return contract.ProblemEscalateReply{}, fail(400, "Name in need what only the owner can give: money, access, deletion, design or lost_result. Without one the Problem is not a question for him: work on it, or hand it up to the coordinator with kind coordinator.")
 	}
 	if len(r.Options) > 4 {
 		return contract.ProblemEscalateReply{}, fail(400, "Expected at most 4 options")
@@ -1216,7 +1311,7 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		options = jsonBytes(r.Options)
 	}
 	by := actor(q, "fleet")
-	data := workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: string(r.Kind)}
+	data := workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: string(r.Kind), Need: string(*r.Need)}
 	if p.Source == loginCoverageSource {
 		evidence, _ := jsonAs[coverageProblemEvidence](p.Data)
 		data.CoverageSignInPath = evidence.SignInPath
@@ -1224,7 +1319,7 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 			data.CoverageResetAt = evidence.ResetAt
 		}
 	}
-	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind)))
+	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationNeedWords[*r.Need])
 	if p.StallStage != nil {
 		e, t, stall, decisionID, err := stallDecisionContext(q, p, "", false)
 		if err != nil {
@@ -1253,7 +1348,7 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 			}
 		}
 
-		stall.Escalation, stall.Problem = data.Escalation, data.Problem
+		stall.Escalation, stall.Need, stall.Problem = data.Escalation, data.Need, data.Problem
 		if r.Kind == "only-you" && len(r.Options) == 0 {
 			text = "Open this question in Questions and use its Answer field while signed in as the Fleet owner. " +
 				"Include the exact evidence or identify the specific Fleet post that contains it. " +
@@ -1671,6 +1766,15 @@ func linkProblemEscalation(q *Request, problemID, qid string) (contract.ProblemE
 	return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: qid}, err
 }
 
+// escalationNeedWords: what only the owner can give, in the question's words.
+var escalationNeedWords = map[contract.ProblemEscalationNeed]string{
+	"money":       "you decide about the money",
+	"access":      "only you can give this access",
+	"deletion":    "you decide about the deletion",
+	"design":      "you decide about the design",
+	"lost_result": "a result would be lost",
+}
+
 // escalationWords: an escalation's kind in the question's words.
 func escalationWords(kind string) string {
 	switch kind {
@@ -1716,7 +1820,7 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			hasDigest = true
 		}
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For a work stall, act in this pass. If only the Fleet owner can act, use problem_escalate with the evidence and recommendation. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
 	if hasNoisyWatch {
 		lines = append(lines, "A watch that expired with new events does not return to watching as it is: create or link an open fix task (problem_update work), or use problem_escalate.")
 	}
@@ -1770,9 +1874,10 @@ func syncGenericProblemQuestionText(q *Request, problemID string, refreshText bo
 	if err != nil || qu.State != db.QuestionStateOpen || !isCriticalSLAQuestion(fresh, qu.AskedBy, qu.Options, qu.Data) {
 		return err
 	}
-	code := problemCode(fresh.Seq)
-	text := fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
-	return syncOpenCauseQuestion(q, fresh, text)
+	if ownerAlert(fresh) == "" {
+		return nil
+	}
+	return syncOpenCauseQuestion(q, fresh, ownerCardText(fresh))
 }
 
 // problemAnswerAfter (runAnswerAfter): an answered escalation hands its problem back to the owner bot (phase working);
@@ -2031,6 +2136,48 @@ func problemsWatch(q *Request) error {
 		}
 	}
 	return nil
+}
+
+// warnUnwatchedProblems tells the owner once that nobody is watching Fleet: a Problem has waited on the list past
+// problemOwnerLimit and nobody has read the list since it came there. The question stays the only one while such Problems
+// wait, ends when they were read or ended, and its answer counts as a read, so only later Problems ask again.
+func warnUnwatchedProblems(q *Request) error {
+	now := time.Now()
+	count := func(before, started time.Time) (int64, error) {
+		return q.db().ProblemsUnwatched(q.ctx(), db.ProblemsUnwatchedParams{
+			Before: tstz(before), Started: tstz(started), Page: waitingListPage, Cause: unwatchedCause})
+	}
+	open, err := q.db().QuestionOpenByCause(q.ctx(), unwatchedCause)
+	if err == nil {
+		if n, err := count(now, time.Time{}); err != nil || n > 0 {
+			return err
+		}
+		return withdrawLifecycleDecision(q, open.ID, nil, "The waiting Problems were read or ended")
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	n, err := count(now.Add(-problemOwnerLimit), coordinatorStart)
+	owner := ownerEmail(q)
+	if err != nil || n == 0 || owner == "" {
+		return err
+	}
+	lang := "en"
+	if person, err := q.db().TelegramPersonGet(q.ctx(), owner); err == nil {
+		lang = person.Language
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	id, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", Text: say(lang, "unwatched", strconv.FormatInt(n, 10)),
+		Options: jsonBytes([]string{say(lang, "unwatched_intended", "")}), AskedBy: ptr("fleet"), AddressedTo: &owner, DirectToOwner: true,
+		Data: jsonBytes(struct {
+			Escalation string `json:"escalation"`
+			Unwatched  int64  `json:"unwatched"`
+		}{"only-you", n})})
+	if err != nil {
+		return err
+	}
+	return q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: id, Cause: unwatchedCause})
 }
 
 const stuckClusterSource = "stuck-cluster"
