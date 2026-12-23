@@ -1396,7 +1396,9 @@ SELECT EXISTS (
   SELECT 1 FROM execution
   WHERE session_id = $1 AND id <> $2 AND kind IN ('agent_run','host_job')
     AND (state IN ('running','waiting') OR (state = 'preparing' AND host_id IS NOT NULL AND wait_reason IS DISTINCT FROM 'bot-paused'))
-    AND tombstoned_at IS NULL AND NOT (data ? 'receiptHistoryOnly')
+    AND tombstoned_at IS NULL
+    -- CASE: data is loaded only for an open run (ExecutionActiveOfSession).
+    AND CASE WHEN state IN ('preparing','running','waiting') THEN NOT (data ? 'receiptHistoryOnly') ELSE false END
 )
 `
 
