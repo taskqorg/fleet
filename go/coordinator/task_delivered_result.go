@@ -132,16 +132,16 @@ func maySettleDeliveredResult(q *Request, t db.Task, requireHuman bool) bool {
 		checkHumanAcceptance(q, t, q.person.Email, requireHuman) == nil
 }
 
-// noChangeOffer: the delivered result is a judgement of a no-change report (noChangeJudgement). Whoever may access the
+// noChangeOffer: the delivered result is a judgement of a no-change report (noChangeResult). Whoever may access the
 // task's project settles it, the coordinator's login included, but not a run or conversation and not a bot (q.agent),
-// and not a viewer.
+// not a viewer, and no machine login when the task asks for a person (checkHumanAcceptance).
 func noChangeOffer(q *Request, t db.Task, offer deliveredTaskResult) bool {
-	_, judge, err := noChangeJudgement(q, t, offer.ExecutionID)
+	_, judge, err := noChangeResult(q, t, offer.ExecutionID)
 	return err == nil && judge
 }
 
 func mayJudgeNoChange(q *Request, t db.Task) bool {
-	return q.person != nil && q.agent == "" && !isViewer(q.person) && mayAccessProjectID(q.person, deref(t.ProjectID))
+	return q.person != nil && q.agent == "" && maySettleDeliveredResult(q, t, false)
 }
 
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {

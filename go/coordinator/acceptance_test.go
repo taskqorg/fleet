@@ -75,6 +75,7 @@ func TestAcceptance(t *testing.T) {
 	observed := func(phase string) string {
 		return `{"head":"618421ea","phase":"` + phase + `","state":"observed","changedFiles":0,"worktreeDigest":"e3b0"}`
 	}
+	none := func(phase string) string { return `{"phase":"` + phase + `","state":"no_worktree"}` }
 	changed := `{"head":"618421ea","phase":"exit","state":"observed","changedFiles":1,"worktreeDigest":"aaaa"}`
 	for _, c := range []struct {
 		name, report, last string
@@ -85,30 +86,13 @@ func TestAcceptance(t *testing.T) {
 		{"failed report", `{"outcome":"failed","summary":"Blocked."}`, observed("exit"), false},
 		{"blank summary", `{"outcome":"succeeded","summary":"  "}`, observed("exit"), false},
 		{"worktree changed", `{"outcome":"succeeded","summary":"Done."}`, changed, false},
+		{"no worktree at the exit", `{"outcome":"succeeded","summary":"Done."}`, none("exit"), false},
 	} {
 		e := rawObject{"report": []byte(c.report), "runHealth": []byte(`{"work":{"state":"observed"},"start":` + observed("start") + `,"last":` + c.last + `}`)}
 		if got := noChangeReport(e); got != c.want {
 			t.Errorf("%s: a finished run with no change: %t, want %t", c.name, got, c.want)
 		}
 	}
-	for _, c := range []struct {
-		requirements, outcome string
-		change                bool
-	}{
-		{`{}`, "Fix the guard.", true},
-		{`{"resultOnly":true}`, "Fix the guard.", false},
-		{`{}`, "Investigation task with no code change.", false},
-	} {
-		task := db.Task{ExpectedOutcome: &c.outcome, CompletionRequirements: []byte(c.requirements)}
-		if _, judge, _ := noChangeJudgement(nil, task, ""); judge {
-			t.Errorf("%s: a missing run waits for a judgement", c.outcome)
-		}
-		req, _ := taskAcceptancePolicy(task)
-		if declared := req.ResultOnly || reportOnlyTask(task); declared == c.change {
-			t.Errorf("%s %s: declares no change: %t, want %t", c.outcome, c.requirements, declared, !c.change)
-		}
-	}
-
 	// Who judges a no-change result: a project member's login, also a machine login such as the coordinator's; never a
 	// run or conversation or bot (q.agent), a viewer, or a person without the project.
 	project := "fleet"

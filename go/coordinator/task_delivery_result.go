@@ -290,10 +290,17 @@ func reportOnlyTask(t db.Task) bool {
 		(reportOnlyPattern.MatchString(deref(t.ExpectedOutcome)) || reportOnlyPattern.MatchString(deref(t.ResultDestination)))
 }
 
-// noChangeAwaitsNoProof: the task's latest finished run is a noChangeReport and the task has no open or merged
-// change of its own (no delivery proof, no change stage, no forge reference). Such a run goes to the judgement wait
-// without a delivery proof. One owner of this rule: settleIdleTask and requestedAcceptanceDelivery (which the
-// answer path reads through selectTaskResult) call it.
+// taskReportOnly: the text declares a report-only result, and the task has no change of its own. Words in a text do not
+// take away the delivery of a change.
+func taskReportOnly(q *Request, t db.Task) (bool, error) {
+	if !reportOnlyTask(t) {
+		return false, nil
+	}
+	own, err := taskHasOwnChange(q, t.ID)
+	return !own, err
+}
+
+// noChangeAwaitsNoProof: the task's latest finished run is a noChangeResult, so there is no delivery to prove.
 func noChangeAwaitsNoProof(q *Request, t db.Task) (bool, error) {
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -302,18 +309,8 @@ func noChangeAwaitsNoProof(q *Request, t db.Task) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if noChange, _, err := noChangeJudgement(q, t, latest.ID); err != nil || !noChange {
-		return false, err
-	}
-	if _, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
-	stages, err := taskDeliveryStages(q, []string{t.ID})
-	if err != nil || stages[t.ID] != "" {
-		return false, err
-	}
-	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
-	return err == nil && len(refs) == 0, err
+	noChange, _, err := noChangeResult(q, t, latest.ID)
+	return noChange, err
 }
 
 func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
@@ -321,8 +318,8 @@ func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	if taskRequiresPR(t, req) || landingWaitPattern.MatchString(deref(t.ExpectedOutcome)) {
 		return true, nil
 	}
-	if reportOnlyTask(t) {
-		return false, nil
+	if reportOnly, err := taskReportOnly(q, t); err != nil || reportOnly {
+		return false, err
 	}
 	if _, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); !errors.Is(err, pgx.ErrNoRows) {
 		return err == nil, err
@@ -433,19 +430,17 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 		}
 		return nil, errAcceptancePolicy
 	}
-	if reportOnlyTask(t) {
-		return nil, nil
+	if reportOnly, err := taskReportOnly(q, t); err != nil || reportOnly {
+		return nil, err
+	}
+	if noChange, err := noChangeAwaitsNoProof(q, t); err != nil || noChange {
+		return nil, err
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		awaitsDelivery, err := taskAwaitsDelivery(q, t)
 		if err != nil {
 			return nil, err
-		}
-		if awaitsDelivery && liveCheck == "" {
-			if bypass, err := noChangeAwaitsNoProof(q, t); err != nil || bypass {
-				return nil, err
-			}
 		}
 		if awaitsDelivery || liveCheck != "" {
 			return nil, errAcceptanceDeliveryProof
@@ -538,7 +533,7 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 		}
 		legacy = append(legacy, offer.ID)
 	}
-	if _, judge, err := noChangeJudgement(q, t, run.ID); err != nil || judge {
+	if _, judge, err := noChangeResult(q, t, run.ID); err != nil || judge {
 		return false, err
 	}
 	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: run.SessionID})

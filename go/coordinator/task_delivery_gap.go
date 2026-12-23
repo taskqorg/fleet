@@ -500,6 +500,24 @@ func planStoredOriginalGap(q *Request, t db.Task) (deliveredGap, error) {
 
 var errStoredGapOpenChange = fail(409, "The task has an open, unmerged PR or MR. Merge or close it before completing with a gap.")
 
+// taskHasOwnChange: the task has a change that is open, merged or delivered. One closed without merging is none.
+func taskHasOwnChange(q *Request, taskID string) (bool, error) {
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	if err == nil {
+		if pr, err := retainedDelivery(proof); err != nil || pr.Stage != "closed" || pr.Delivered || pr.MergedAt != "" {
+			return true, err
+		}
+	}
+	stages, err := taskDeliveryStages(q, []string{taskID})
+	if err != nil || deliveryLanded(stages[taskID]) {
+		return true, err
+	}
+	return taskHasUnmergedChange(q, taskID)
+}
+
 // taskHasUnmergedChange reports a PR or MR of the task that is open or not known to be merged:
 // an open delivery stage, or forge review refs with no merged delivery stage.
 func taskHasUnmergedChange(q *Request, taskID string) (bool, error) {

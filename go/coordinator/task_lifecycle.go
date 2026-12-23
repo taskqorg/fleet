@@ -903,11 +903,25 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
 	}
-	if reportOnlyTask(t) {
-		proof.TaskID = "" // a report-only task has no delivery to reconcile
+	noChange, err := noChangeAwaitsNoProof(q, t)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	reportOnly, err := taskReportOnly(q, t)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if noChange || reportOnly {
+		proof.TaskID = "" // no delivery to reconcile
 	}
 	if finishingOutside(t) && t.State == db.TaskStateWaiting {
-		// The owner finishes this outside Fleet: no recovery or restart touches it (T-FLT-1141).
+		// The owner finishes this outside Fleet: no recovery or restart touches it (T-FLT-1141). An automatic recovery
+		// turn that no host has yet is withdrawn: nobody would start it.
+		if recovery.ExecutionID != nil && !recovery.ExplicitRetry {
+			if err := stopAutomaticTurn(q, now, *recovery.ExecutionID, time.Time{}, true); err != nil {
+				return "", time.Time{}, err
+			}
+		}
 		due, err := stopTaskMerges(q, t, now)
 		return deref(t.WaitReason), due, err
 	}
@@ -1262,7 +1276,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			if err != nil {
 				return "", time.Time{}, err
 			}
-			if !awaitsDelivery {
+			if noChange || !awaitsDelivery {
 				if _, err := settleIdleTask(q, t.ID); err != nil {
 					return "", time.Time{}, err
 				}
@@ -1313,7 +1327,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		}
 		switch reason := deref(current.WaitReason); reason {
 		case awaitingDeliveryProof:
-			if !reportOnlyTask(current) {
+			if !reportOnly {
 				return reason, time.Time{}, nil
 			}
 		case awaitingLiveCheckProof, awaitingAcceptancePolicy:

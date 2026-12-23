@@ -1843,13 +1843,13 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		}
 		ids = append([]string{}, artifactIDs...)
 	}
+	row, err := taskLoad(q, t.ID)
+	if err != nil {
+		return "", err
+	}
 	var noChange, judge bool
 	if selected.id != "" {
-		row, err := taskLoad(q, t.ID)
-		if err != nil {
-			return "", err
-		}
-		if noChange, judge, err = noChangeJudgement(q, row, selected.id); err != nil {
+		if noChange, judge, err = noChangeResult(q, row, selected.id); err != nil {
 			return "", err
 		}
 	}
@@ -1863,7 +1863,11 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		}
 		body = firstString(summary, body)
 		if judge {
-			body = "Nothing was changed. The worker reported: " + body
+			note := "This run changed nothing."
+			if check, err := taskLiveCheck(row); err != nil || check != "" {
+				note += " The live check did not run."
+			}
+			body = note + " The worker reported: " + body
 		}
 	}
 	if text != nil {
@@ -1892,10 +1896,6 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	// A site check without browser-session proof waits for a person instead of an automatic acceptance.
 	proofMissing := false
 	if t.AutoAccept || askedBy == "fleet" {
-		row, err := taskLoad(q, t.ID)
-		if err != nil {
-			return "", err
-		}
 		if proofMissing, err = taskSiteProofMissing(q, row, selected.id); err != nil {
 			return "", err
 		}
@@ -1904,10 +1904,6 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		return autoAcceptRequestedResult(q, t, ask, ids, open, "project automatic acceptance")
 	}
 	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman && !proofMissing && !judge {
-		row, err := taskLoad(q, t.ID)
-		if err != nil {
-			return "", err
-		}
 		if isEvidenceOnlyResult(row, deliveryPolicyForProject(q, deref(row.ProjectID)), noChange) {
 			return autoAcceptRequestedResult(q, t, ask, ids, open, "evidence-only completion")
 		}
