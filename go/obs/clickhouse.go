@@ -540,7 +540,7 @@ func (w *Writer) save(batch []*Span) error {
 func (w *Writer) enforce() error {
 	s := w.store.Load()
 	for end := time.Now().Add(w.Every); ; {
-		used, err := s.size()
+		used, free, err := s.size()
 		if err != nil {
 			return err
 		}
@@ -548,7 +548,16 @@ func (w *Writer) enforce() error {
 		down := w.down
 		w.mu.Unlock()
 		if used <= w.maxBytes && !(down && w.DiskLow != nil && w.DiskLow()) {
+			if free > spoolVacuumStep {
+				return s.release()
+			}
 			return nil
+		}
+		if free > 0 { // the space of rows already gone comes first
+			if err := s.release(); err != nil || time.Now().After(end) {
+				return err
+			}
+			continue
 		}
 		lost, err := s.evict()
 		if lost > 0 {
@@ -618,7 +627,7 @@ func (w *Writer) sendOne(ctx context.Context) (more, ok bool) {
 	s := w.store.Load()
 	p, err := s.next(int64(10 * w.Rows))
 	if err != nil {
-		log.Printf("telemetry store: %v", err)
+		w.observe(ctx, 0, err) // a damaged file stops the sending like ClickHouse does
 		return false, false
 	}
 	if p == nil {
@@ -630,19 +639,20 @@ func (w *Writer) sendOne(ctx context.Context) (more, ok bool) {
 		return false, false // stopping: the group stays saved and goes again after the start
 	}
 	w.recordPayloadStorageWrites(p.until, dispatchUs, time.Now().UnixMicro(), err)
-	settle := func() error { return s.sent(p) }
-	if isRowError(err) {
-		cause := err
-		settle = func() error { return s.refused(p, cause) }
+	refused := isRowError(err)
+	if refused {
 		w.noteFailure(p.rows, err)
-	} else if w.observe(ctx, p.rows, err); err != nil {
+		err = s.refused(p, err)
+	} else if err == nil {
+		err = s.sent(p) // if this fails the stored group goes again; its id makes the repeat harmless
+	}
+	if err != nil {
+		w.observe(ctx, p.rows, err)
 		return false, false
 	}
-	if err := settle(); err != nil {
-		log.Printf("telemetry store: %v", err) // a stored group goes again; its id makes the repeat harmless
-		return false, false
-	}
-	if isRowError(err) && p.rows == 1 {
+	if !refused {
+		w.observe(ctx, p.rows, nil)
+	} else if p.rows == 1 {
 		w.mu.Lock()
 		w.loss.SetAside, w.loss.LastAt = w.loss.SetAside+1, time.Now()
 		w.mu.Unlock()
@@ -651,7 +661,7 @@ func (w *Writer) sendOne(ctx context.Context) (more, ok bool) {
 }
 
 func (w *Writer) noteFailure(rows int64, err error) {
-	log.Printf("telemetry: ClickHouse did not take %d spans: %v", rows, err)
+	log.Printf("telemetry: %d spans did not reach ClickHouse: %v", rows, err)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.loss.LastInsertFailureAt, w.loss.LastInsertBatchSize, w.loss.LastInsertErrorClass = time.Now().UTC(), rows, insertErrorClass(err)

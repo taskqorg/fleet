@@ -955,8 +955,6 @@ WITH runs AS (
     SELECT p.id FROM execution p WHERE p.task_id = $1::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
 )
 SELECT e.id, e.state::text AS state, coalesce(e.problem, '')::text AS problem, e.started_at::timestamptz AS started_at, e.ended_at,
-  -- A run without a result was stopped or died before it could report: its host was lost, its quota ended, Fleet restarted it.
-  (e.state = 'succeeded' OR e.data ? 'report' OR coalesce(e.problem, '') = 'nothing_delivered')::boolean AS result,
   -- A reviewer that an agent of the task starts for the task itself has task_id and no review_task_id.
   (CASE WHEN e.review_task_id = $1::text OR EXISTS (SELECT 1 FROM review_result_work w WHERE w.execution_id = e.id) THEN 'review'
         WHEN e.task_id IS DISTINCT FROM $1::text THEN 'step' ELSE 'work' END)::text AS kind
@@ -972,7 +970,6 @@ type TaskAgentRunsRow struct {
 	Problem   string
 	StartedAt pgtype.Timestamptz
 	EndedAt   *time.Time
-	Result    bool
 	Kind      string
 }
 
@@ -993,7 +990,6 @@ func (q *Queries) TaskAgentRuns(ctx context.Context, taskID string) ([]TaskAgent
 			&i.Problem,
 			&i.StartedAt,
 			&i.EndedAt,
-			&i.Result,
 			&i.Kind,
 		); err != nil {
 			return nil, err
@@ -1032,6 +1028,40 @@ func (q *Queries) TaskEnvironmentBlockers(ctx context.Context, taskID *string) (
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskLookAnswers = `-- name: TaskLookAnswers :many
+SELECT DISTINCT coalesce(q.answered_by, '')::text FROM question q
+JOIN queued_message m ON m.request_id = 'reply:' || q.id
+WHERE $1::text IN (q.task_id, m.task_id) AND q.state = 'answered' AND m.state = 'queued' AND m.tombstoned_at IS NULL
+  AND starts_with(coalesce(m.payload->>'error', ''), $2::text)
+ORDER BY 1
+`
+
+type TaskLookAnswersParams struct {
+	TaskID string
+	Prefix string
+}
+
+// Who gave the answers whose delivery the look holds: queued replies of the task with its refusal as their reason.
+func (q *Queries) TaskLookAnswers(ctx context.Context, arg TaskLookAnswersParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskLookAnswers, arg.TaskID, arg.Prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var column_1 string
+		if err := rows.Scan(&column_1); err != nil {
+			return nil, err
+		}
+		items = append(items, column_1)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

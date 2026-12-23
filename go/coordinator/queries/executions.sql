@@ -388,8 +388,6 @@ WITH runs AS (
     SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
 )
 SELECT e.id, e.state::text AS state, coalesce(e.problem, '')::text AS problem, e.started_at::timestamptz AS started_at, e.ended_at,
-  -- A run without a result was stopped or died before it could report: its host was lost, its quota ended, Fleet restarted it.
-  (e.state = 'succeeded' OR e.data ? 'report' OR coalesce(e.problem, '') = 'nothing_delivered')::boolean AS result,
   -- A reviewer that an agent of the task starts for the task itself has task_id and no review_task_id.
   (CASE WHEN e.review_task_id = @task_id::text OR EXISTS (SELECT 1 FROM review_result_work w WHERE w.execution_id = e.id) THEN 'review'
         WHEN e.task_id IS DISTINCT FROM @task_id::text THEN 'step' ELSE 'work' END)::text AS kind
@@ -459,6 +457,14 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   WHERE target = 'task:' || @task_id::text AND (field = 'run-budget-continue' OR field = 'review-replan' AND value->>'Applied' = 'true')
 ) news WHERE at IS NOT NULL
 GROUP BY kind, ref ORDER BY 3, 1, 2;
+
+-- name: TaskLookAnswers :many
+-- Who gave the answers whose delivery the look holds: queued replies of the task with its refusal as their reason.
+SELECT DISTINCT coalesce(q.answered_by, '')::text FROM question q
+JOIN queued_message m ON m.request_id = 'reply:' || q.id
+WHERE @task_id::text IN (q.task_id, m.task_id) AND q.state = 'answered' AND m.state = 'queued' AND m.tombstoned_at IS NULL
+  AND starts_with(coalesce(m.payload->>'error', ''), @prefix::text)
+ORDER BY 1;
 
 -- name: TaskRunSignalled :one
 -- Whether the signal was given since it was last cleared, the run that a wait was last raised for, and the first failed

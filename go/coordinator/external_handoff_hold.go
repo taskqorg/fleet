@@ -78,8 +78,9 @@ func borrowsPerson(q *Request) func() {
 // request, although Fleet writes them. Without a person nothing changes.
 func sendsPersonDecision(q *Request) func() {
 	before := q.personDecision
-	q.personDecision = before || personRequests(q)
-	return func() { q.personDecision = before }
+	asked := q.startAsked
+	q.personDecision, q.startAsked = before || personRequests(q), asked || requestAsks(q)
+	return func() { q.personDecision, q.startAsked = before, asked }
 }
 
 // carriesPerson is sendsPersonDecision for what Fleet does later, in its own request, with what by has decided or sent:
@@ -88,7 +89,9 @@ func carriesPerson(q *Request, by string) func() {
 	before := q.personDecision
 	p := q.peopleSnapshot().person(by)
 	q.personDecision = before || personEmail.MatchString(by) && (p == nil || !p.machine() && !isManagedMachinePrincipal(p))
-	return func() { q.personDecision = before }
+	asked := q.startAsked
+	q.startAsked = asked || asksForRuns(by)
+	return func() { q.personDecision, q.startAsked = before, asked }
 }
 
 // passesTakeover: a person decides here about a task that is taken over. What only waits for the end of the takeover (held
@@ -191,7 +194,10 @@ func carriesAsker(q *Request, executionID string) (func(), error) {
 	if err != nil || sentAutomatically(m.Automatic, m.SentBy, asked.TraceActor) {
 		return none, err
 	}
-	return carriesPerson(q, asked.TraceActor), nil
+	before := q.startAsked
+	restore := carriesPerson(q, asked.TraceActor)
+	q.startAsked = before // for the look, the result of a run is no act of a person
+	return restore, nil
 }
 
 // automaticTaskStart: nobody asked for this start of the task's own conversation. Not automatic: a person's message or

@@ -154,7 +154,7 @@ func admitRegisteredLiveCheck(q *Request, t db.Task, s *agentSession, key, input
 	}
 	defer sendsPersonDecision(q)()
 	start := *q
-	start.taskStartNew = true // an operator asks for this check
+	start.startAsked = true // an operator asks for this check
 	continued, err := submitTaskContinuation(&start, s, requestID, input)
 	if err != nil {
 		return out, err

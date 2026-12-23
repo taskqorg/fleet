@@ -597,7 +597,9 @@ type Request struct {
 	deliveryPublications map[db.DeliveryTaskNewerChangeParams]deliveryPublication
 	forgeStops           map[forgeChange][]forgeStopEvent // who stopped a change on the forge, read before this write (human_stop.go)
 
-	taskStartNew bool // a start with its own new reason: an explicit retry, or a delivery failure no run has worked on yet (checkTaskLook)
+	// startAsked: the starts made now are no automatic ones for checkTaskLook: a person or the coordinator's login decided
+	// (sendsPersonDecision, carriesPerson), or the start is an explicit retry or has a bound of its own.
+	startAsked bool
 }
 
 func (q *Request) baseCtx() context.Context {

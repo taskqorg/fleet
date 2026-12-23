@@ -973,9 +973,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	// A failure no run has worked on yet is new. The next rung for the same failure is not: it needs something new on the task.
 	start := *q
-	start.taskStartNew = previous.Fingerprint != fingerprint
+	start.startAsked = previous.Fingerprint != fingerprint
 	if rung < deliveryPerson {
-		err = checkTaskLook(&start, session, id, &agentProvenance{SentBy: "Fleet", Source: "wake"})
+		err = checkTaskLook(&start, session, id, nil)
 	}
 	if err != nil {
 		if errors.As(err, new(*taskLookWait)) {

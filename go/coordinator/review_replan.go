@@ -531,7 +531,7 @@ func reviewReplanStart(q *Request, t db.Task, p db.Problem, r *reviewReplan, ids
 	sub := *q
 	borrowsPerson(&sub)
 	sub.person, sub.body, sub.agent = operator, jsonBytes(req), ""
-	sub.reviewReplanParent = &r.Refusal.WriterExecutionID
+	sub.reviewReplanParent, sub.startAsked = &r.Refusal.WriterExecutionID, true // one planner for one replan
 	replan, err := sessionStart(&sub, &req)
 	if err != nil {
 		return err

@@ -2300,13 +2300,12 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		requestID += ":after:" + superseded
 	}
 	var continued *agentExecution
+	check := *q
+	check.startAsked = true // at most two checks for one delivery
 	if fresh {
-		continued, err = admitFreshDeliveryCheck(q, t, e, requestID, input)
+		continued, err = admitFreshDeliveryCheck(&check, t, e, requestID, input)
 	} else {
-		continued, err = admitTaskContinuation(q, t, e, requestID, input)
-	}
-	if errors.As(err, new(*taskLookWait)) {
-		return waitsForALook, now.Add(taskLifecycleAuditPeriod), nil // its own Problem is open
+		continued, err = admitTaskContinuation(&check, t, e, requestID, input)
 	}
 	if err != nil {
 		var conflict *HTTPError
@@ -2376,12 +2375,6 @@ func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID
 	if err != nil || continued == nil {
 		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT fresh_delivery_check"); rollbackErr != nil {
 			return nil, rollbackErr
-		}
-		if wait := new(taskLookWait); errors.As(err, &wait) {
-			wait.session = "" // rolled back with the savepoint
-		}
-		if err := raiseTaskLook(q, err); err != nil {
-			return nil, err
 		}
 	}
 	if releaseErr := exec(q, "RELEASE SAVEPOINT fresh_delivery_check"); releaseErr != nil {
