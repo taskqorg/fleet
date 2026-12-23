@@ -245,8 +245,15 @@ func moveCommand(q *Request, id, to string, detail *string, restoreAbandoned boo
 		return fail(409, fmt.Sprintf("command %s cannot move from %s to %s", id, from, to))
 	}
 	if from == "pending" { // the host has the start, or will never get it
-		if err := q.db().RunTokenValueDrop(q.ctx(), id); err != nil {
+		// Two statements: joined, row security keeps the lookup off the index, and each token row reads the whole start.
+		token, err := q.db().RunTokenOfStart(q.ctx(), id)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if token != "" {
+			if err := q.db().RunTokenValueDrop(q.ctx(), token); err != nil {
+				return err
+			}
 		}
 	}
 	return q.db().CommandMove(q.ctx(), db.CommandMoveParams{ID: id, Status: db.CommandStatus(to), StopDetail: detail})

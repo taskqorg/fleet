@@ -1000,6 +1000,18 @@ func (q *Queries) RunTokenByID(ctx context.Context, id string) (RunToken, error)
 	return i, err
 }
 
+const runTokenOfStart = `-- name: RunTokenOfStart :one
+SELECT coalesce(payload->'payload'->>'runToken', '')::text FROM command WHERE id = $1 AND kind = 'start'
+`
+
+// The token row that a start command names; ” when it names none.
+func (q *Queries) RunTokenOfStart(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, runTokenOfStart, id)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const runTokenPut = `-- name: RunTokenPut :exec
 INSERT INTO run_token(id, sha256, execution_id, pipeline_run_id, personal, step, directed_by, created_at, revoked_at, director_access_revoked_at, project_id, payload)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
@@ -1057,13 +1069,12 @@ func (q *Queries) RunTokenUpdatePayload(ctx context.Context, arg RunTokenUpdateP
 }
 
 const runTokenValueDrop = `-- name: RunTokenValueDrop :exec
-UPDATE run_token t SET payload = t.payload - 'value', updated_at = now()
-FROM command c WHERE c.id = $1::text AND c.kind = 'start' AND t.id = c.payload->'payload'->>'runToken'
+UPDATE run_token SET payload = payload - 'value', updated_at = now() WHERE id = $1
 `
 
-// The start command names its token's row; only a start that waits for its host needs the value.
-func (q *Queries) RunTokenValueDrop(ctx context.Context, commandID string) error {
-	_, err := q.db.Exec(ctx, runTokenValueDrop, commandID)
+// Only a start that waits for its host needs the value.
+func (q *Queries) RunTokenValueDrop(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, runTokenValueDrop, id)
 	return err
 }
 
