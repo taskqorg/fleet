@@ -21,12 +21,8 @@ const postgresBackupCause = "problem:backup:missing"
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
-		host, _ := os.Hostname()
-		if short, _, _ := strings.Cut(host, "."); short != "pds18" {
-			return
-		}
-		account, err := user.Current()
-		if err != nil || account.Username != "fleet" {
+		account, production := productionAccount()
+		if !production {
 			return
 		}
 		every(ctx, "postgres-backup", time.Minute, func(ctx context.Context) error {
@@ -42,6 +38,16 @@ func init() {
 				fmt.Sprintf("/run/user/%d/fleet-backup-receipts", os.Getuid())))
 		})
 	})
+}
+
+// productionAccount: the account of the coordinator that serves Fleet, user fleet on pds18; false for any other one.
+func productionAccount() (*user.User, bool) {
+	host, _ := os.Hostname()
+	if short, _, _ := strings.Cut(host, "."); short != "pds18" {
+		return nil, false
+	}
+	account, err := user.Current()
+	return account, err == nil && account.Username == "fleet"
 }
 
 func postgresBackupProblem(dir string, now time.Time) string {

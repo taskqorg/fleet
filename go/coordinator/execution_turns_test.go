@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"slices"
@@ -1115,6 +1116,52 @@ func TestSQLRules(t *testing.T) {
 			}
 			if code != 200 || problemState != "closed" || c.state != "" && state != c.state || c.state == "" && state == "completed" {
 				t.Errorf("%s: answer %d %v, task %s, Problem %s", c.name, code, reply["message"], state, problemState)
+			}
+		}
+	})
+
+	t.Run("daily prices", func(t *testing.T) {
+		page := func(input string, models ...string) string {
+			head := "| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |"
+			rows := []string{"Prices per 1M tokens.", "### Standard pricing data", head, strings.Repeat("| --- ", 11) + "|"}
+			for _, m := range models {
+				rows = append(rows, "| "+m+" | "+input+" | $77 | $7.7 "+strings.Repeat("| - ", 7)+"|")
+			}
+			return strings.Join(rows, "\n")
+		}
+		all := []string{"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"}
+		for i, c := range []struct {
+			name, page string
+			saved      int64 // entries this run adds
+			gap        bool  // the OpenAI page has a gap
+		}{
+			{"new prices", page("$70", all...), 9, false},
+			{"the same prices", page("$70", all...), 0, false},
+			{"a row is gone", page("$71", all[:2]...), 2, true},
+			{"the row is back", page("$71", all...), 1, false},
+		} {
+			count := func() (entries int64, problems []string) {
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM price_entry WHERE created_by='fleet'),
+					(SELECT coalesce(array_agg(cause ORDER BY cause),'{}') FROM problem WHERE cause LIKE 'problem:prices:%' AND closed_at IS NULL)`).Scan(&entries, &problems); err != nil {
+					t.Fatal(err)
+				}
+				return entries, problems
+			}
+			before, _ := count()
+			if err := pricePass(e.ctx, e.app, func(_ context.Context, url string) (string, error) {
+				if strings.Contains(url, "openai") {
+					return c.page, nil
+				}
+				return "", fmt.Errorf("invented")
+			}, func() time.Time { return now.Add(time.Duration(i) * time.Minute) }); err != nil {
+				t.Fatal(c.name, err)
+			}
+			want := []string{"problem:prices:anthropic", "problem:prices:google-gemini"} // unreachable in every run
+			if c.gap {
+				want = append(want, "problem:prices:openai")
+			}
+			if after, problems := count(); after-before != c.saved || !slices.Equal(problems, want) {
+				t.Errorf("%s: %d entries, want %d; Problems %v, want %v", c.name, after-before, c.saved, problems, want)
 			}
 		}
 	})

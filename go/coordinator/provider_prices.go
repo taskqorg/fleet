@@ -13,15 +13,20 @@ import (
 	"fleet/contract"
 )
 
+// priceSource: parse returns the rates and the gaps of one reading. outside: what the published page prices and
+// Fleet's usage cannot; the reply names it beside the gaps, and it opens no Problem.
 type priceSource struct {
-	name, url, document string
-	parse               func(string, time.Time) ([]contract.PriceRefreshChange, []string)
+	name, url, document, outside string
+	parse                        func(string, time.Time) ([]contract.PriceRefreshChange, []string)
 }
 
 var providerPriceSources = []priceSource{
-	{"OpenAI", "https://developers.openai.com/api/docs/pricing", "https://developers.openai.com/api/docs/pricing.md", openAIPrices},
-	{"Anthropic", "https://platform.claude.com/docs/en/about-claude/pricing", "https://platform.claude.com/docs/en/about-claude/pricing.md", anthropicPrices},
-	{"Google Gemini", "https://ai.google.dev/gemini-api/docs/pricing", "https://aistudio.google.com/docs/pricing.md", geminiPrices},
+	{"OpenAI", "https://developers.openai.com/api/docs/pricing", "https://developers.openai.com/api/docs/pricing.md",
+		"Long-context rates and 30m/12h cache-write rates require per-request context and retention data", openAIPrices},
+	{"Anthropic", "https://platform.claude.com/docs/en/about-claude/pricing", "https://platform.claude.com/docs/en/about-claude/pricing.md",
+		"5m/1h cache-write rates require retention data", anthropicPrices},
+	{"Google Gemini", "https://ai.google.dev/gemini-api/docs/pricing", "https://aistudio.google.com/docs/pricing.md",
+		"gemini-3.8-flash: cache storage priced per token-hour has no Fleet usage unit", geminiPrices},
 }
 
 var providerPriceClient = &http.Client{
@@ -159,7 +164,7 @@ func openAIPrices(page string, _ time.Time) ([]contract.PriceRefreshChange, []st
 	if !found || !ok || !strings.Contains(page, "Prices per 1M tokens.") {
 		return nil, []string{"Standard USD per-million-token context table missing, ambiguous or changed"}
 	}
-	gaps := []string{"Long-context rates and 30m/12h cache-write rates require per-request context and retention data"}
+	gaps := []string{}
 	var rates []contract.PriceRefreshChange
 	for _, model := range []string{"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"} {
 		modelRates, modelGaps := readTokenRow(rows[model], model, 10, []int{0, 1, 2}, usdMillion)
@@ -174,7 +179,7 @@ func anthropicPrices(page string, _ time.Time) ([]contract.PriceRefreshChange, [
 	if !found || !ok || !strings.Contains(page, "All prices are in USD.") {
 		return nil, []string{"Standard USD per-million-token model table missing, ambiguous or changed"}
 	}
-	gaps := []string{"5m/1h cache-write rates require retention data"}
+	gaps := []string{}
 	var rates []contract.PriceRefreshChange
 	for _, model := range []struct{ id, label string }{
 		{"claude-sonnet-5-6", "Claude Sonnet 5.6"},
@@ -235,7 +240,7 @@ func geminiPrices(page string, now time.Time) ([]contract.PriceRefreshChange, []
 			cells[parts[1]] = append(cells[parts[1]], parts[3])
 		}
 	}
-	gaps := []string{model + ": cache storage priced per token-hour has no Fleet usage unit"}
+	gaps := []string{}
 	var rates []contract.PriceRefreshChange
 	for i, label := range []string{"Input price", "Output price (including thinking tokens)", "Context caching price"} {
 		unit := priceUnits[i]
