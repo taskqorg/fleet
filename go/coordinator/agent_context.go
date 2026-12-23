@@ -1316,8 +1316,12 @@ func reuseWaitingReview(q *Request, s *agentSession, key string) (contract.Sessi
 		return none, false, err
 	}
 	next := "The same review for this task is still waiting to place, so Fleet reuses it instead of starting another."
-	if w.WaitDetail != "" {
-		next += " It waits because: " + w.WaitDetail
+	wait, err := viewerRunWait(q, w.ExecutionID, w.WaitDetail)
+	if err != nil {
+		return none, false, err
+	}
+	if wait != "" {
+		next += " It waits because: " + wait
 	}
 	return contract.SessionStartReply{SessionId: w.ID, ProjectId: agentNullText(s.ProjectID), TaskId: agentNullText(s.TaskID),
 		Role: agentNullText(s.Role), ProfileId: agentNullText(profileID), Account: agentNullText(s.Account), Access: jsonBytes(s.Access),

@@ -124,7 +124,8 @@ func diagnoseHost(q *Request, host string, wait time.Duration, ask bool) (contra
 		if q.person != nil && !fullAccess(q.person) && !q.person.mayAccess(deref(w.ProjectID)) {
 			continue
 		}
-		x := contract.HostDiagnoseWaiting{ExecutionId: w.ID, SessionId: w.SessionID, ProjectId: w.ProjectID, WaitReason: w.WaitReason, WaitDetail: nonEmpty(&w.WaitDetail),
+		detail := viewerWait(q, w.WaitDetail, db.WorkStallsViewRow{Reason: deref(w.WaitReason)}, db.ExecutionUnhandedStartsRow{})
+		x := contract.HostDiagnoseWaiting{ExecutionId: w.ID, SessionId: w.SessionID, ProjectId: w.ProjectID, WaitReason: w.WaitReason, WaitDetail: nonEmpty(&detail),
 			Since: firstNonZero(w.FirstMs, w.UpdatedAt.UnixMilli())}
 		if w.LastMs > 0 {
 			x.DecidedAt = &w.LastMs

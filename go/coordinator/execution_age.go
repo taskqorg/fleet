@@ -47,10 +47,11 @@ func executionStartHandout(q *Request, e *agentExecution, now time.Time) (*contr
 	if coordinatorStart.After(clockStart) {
 		clockStart = coordinatorStart
 	}
+	recorded := firstString(deref(cmd.StopDetail), e.WaitDetail)
 	return &contract.ExecutionStartHandout{
 		HostId: *e.HostID, Since: placedAt.UTC().Format(time.RFC3339Nano),
 		Stalled: cmd.Status == "stopped" || !now.Before(clockStart.Add(executionHandoffLimit)),
-		Reason:  firstString(deref(cmd.StopDetail), e.WaitDetail, "Fleet has no recorded hand-out blocker."),
+		Reason:  firstString(viewerWait(q, recorded, db.WorkStallsViewRow{HostID: *e.HostID, WaitDetail: e.WaitDetail}, cmd), "Fleet has no recorded hand-out blocker."),
 	}, nil
 }
 

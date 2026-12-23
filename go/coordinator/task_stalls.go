@@ -377,6 +377,38 @@ func preparingStallReason(row db.WorkStallsViewRow, start db.ExecutionUnhandedSt
 	}
 }
 
+// viewerWait: a recorded wait detail as this reader may see it. The detail can name hosts, host paths and accounts of
+// others, so a reader with a project scope gets the text of the task page (preparingStallReason) without them.
+func viewerWait(q *Request, detail string, row db.WorkStallsViewRow, start db.ExecutionUnhandedStartsRow) string {
+	if detail == "" || scopeOf(q.person) == nil {
+		return detail
+	}
+	short := preparingStallReason(row, start, nowMs(), false)
+	if _, wait, prefixed := strings.Cut(short, " · "); prefixed { // "No host assigned", or the host of a placed run
+		return wait
+	}
+	return short
+}
+
+// viewerRunWait: viewerWait for the detail that run id records.
+func viewerRunWait(q *Request, id, detail string) (string, error) {
+	if detail == "" || scopeOf(q.person) == nil {
+		return detail, nil
+	}
+	e, err := executionGetAs[dispatchExecution](q, id)
+	if err != nil {
+		return "", err
+	}
+	row := db.WorkStallsViewRow{HostID: deref(e.HostID), Reason: deref(e.WaitReason), WaitDetail: detail}
+	if e.QuotaWait != nil {
+		row.QuotaWait = jsonBytes(e.QuotaWait)
+	}
+	if e.PlacementWait != nil && e.PlacementWait.Detail == detail {
+		row.PlacementCode = string(e.PlacementWait.Code)
+	}
+	return viewerWait(q, detail, row, db.ExecutionUnhandedStartsRow{Status: "pending"}), nil
+}
+
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {
 	cause, source := systemWorkStallCause, "work-stall"
 	if evidence.TaskID != "" {

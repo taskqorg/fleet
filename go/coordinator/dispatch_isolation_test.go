@@ -192,6 +192,30 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	report(contract.ReadinessProbeStateFailed, "browser")
 	step("the host lacks node too", 0, "node on "+host, "coding tool unavailable: node")
 	refuses(true)
+	// A reader with a grant for this project only gets the text of the task page, not the hosts' own reasons.
+	for _, person := range []*Person{nil, {Email: "operator@example.test", Roles: []string{"operator"}, Grants: []personGrant{{Kind: "project", ID: project}}}} {
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			q.person = person
+			record, err := sessionGet(q, session.SessionId)
+			if err != nil {
+				return err
+			}
+			s, err := sessionByID(q, session.SessionId)
+			if err != nil {
+				return err
+			}
+			composer, err := composerTarget(q, &s)
+			for name, reply := range map[string]string{"session_get": string(jsonBytes(record)), "thread": string(jsonBytes(composer))} {
+				short := strings.Contains(reply, "Waiting for an eligible host")
+				if full := strings.Contains(reply, "node on "+host); full == (person != nil) || short != (person != nil) {
+					t.Errorf("%s for a scoped reader (%t): %s", name, person != nil, reply)
+				}
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	report("", "node", "browser")
 	step("the host does not report", 1, "", "")
 	var command string

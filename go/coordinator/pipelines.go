@@ -889,7 +889,7 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		return pipelinePublicRead(q.ctx(), q.app, out.ID)
+		return pipelinePublicRead(q.ctx(), q.app, q.person, out.ID)
 	})
 	// pipeline_rerun: a finished run again on the current definition (or the caller's draft); mode failed reuses the steps
 	// that succeeded and would run the same way.
