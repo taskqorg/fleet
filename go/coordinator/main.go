@@ -597,6 +597,7 @@ type Request struct {
 	// Delivery supersession observations are local to the write being admitted.
 	deliveryPublications map[db.DeliveryTaskNewerChangeParams]deliveryPublication
 	forgeStops           map[forgeChange][]forgeStopEvent // who stopped a change on the forge, read before this write (human_stop.go)
+	forgeReads           map[forgeChange]forgeChangeRead  // changes read on the forge before this write (confirmNoOpenChange)
 }
 
 func (q *Request) baseCtx() context.Context {
