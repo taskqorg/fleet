@@ -936,6 +936,13 @@ CREATE POLICY live ON youtrack_comment_work AS RESTRICTIVE FOR SELECT TO public 
 DROP POLICY IF EXISTS project_scope ON youtrack_comment_work;
 CREATE POLICY project_scope ON youtrack_comment_work FOR ALL TO public USING (fleet_visible(project_id)) WITH CHECK (fleet_visible(project_id));
 
+-- youtrack_follow_up
+ALTER TABLE youtrack_follow_up ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS live ON youtrack_follow_up;
+CREATE POLICY live ON youtrack_follow_up AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR ((tombstoned_at IS NULL) AND (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[]))))));
+DROP POLICY IF EXISTS project_scope ON youtrack_follow_up;
+CREATE POLICY project_scope ON youtrack_follow_up FOR ALL TO public USING (fleet_visible(project_id)) WITH CHECK (fleet_visible(project_id));
+
 -- youtrack_inbox
 ALTER TABLE youtrack_inbox ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON youtrack_inbox;

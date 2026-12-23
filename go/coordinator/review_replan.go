@@ -748,7 +748,7 @@ func reviewReplanOperation(name string) bool {
 
 func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p db.Problem, planning reviewReplan) error {
 	if planning.TaskID != t.ID || r.ReviewReplan == nil || r.Action != nil || r.ExpectedPausedRuns != nil || r.Title != nil ||
-		r.Priority != nil || r.ResultDestination != nil || r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil || r.VisualImpact != nil {
+		r.Priority != nil || r.ResultDestination != nil || r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil || r.VisualImpact != nil || r.YoutrackIssue != nil {
 		return fail(403, "The replan may only propose outcome text and live-check changes for its task")
 	}
 	if planning.Proposal != nil {

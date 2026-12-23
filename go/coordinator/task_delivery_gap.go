@@ -233,6 +233,9 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 		if _, err := taskTransition(q, t.ID, "delivered_with_gap", plan.detail); err != nil {
 			return err
 		}
+		if err := queueYoutrackOutcome(q, t.ID, plan.detail); err != nil {
+			return err
+		}
 	}
 	return recordDeliveredGap(q, t, plan)
 }

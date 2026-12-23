@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 	"github.com/jackc/pgx/v5"
 )
@@ -504,10 +505,51 @@ func (a *App) youtrackReconcileBinding(ctx context.Context, b db.YoutrackBinding
 			}); err != nil {
 				return err
 			}
+			if err := youtrackClosedEarly(q, b, issue); err != nil {
+				return err
+			}
+		}
+		// A task can complete without its notice, by a direct database change or while the binding was disconnected.
+		missing, err := q.db().YoutrackTasksWithoutNotice(q.ctx(), b.ID)
+		if err != nil {
+			return err
+		}
+		for _, id := range missing {
+			if err := queueYoutrackOutcome(q, id, ""); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
 	return errors.Join(err, failed, resolutionErr)
+}
+
+// youtrackClosedEarly: one Problem for each open task whose issue was closed after the task was linked. The duty bot checks
+// whether the result is delivered; Fleet neither completes nor cancels the task by itself. The Problem closes when the task
+// ends or the issue is open again.
+func youtrackClosedEarly(q *Request, b db.YoutrackBinding, issue youtrackIssue) error {
+	const source = "youtrack-closed-early"
+	cause := source + ":" + b.ID + ":" + issue.ID + ":"
+	var current []Problem
+	if issue.Resolved != nil {
+		tasks, err := q.db().YoutrackCardTasks(q.ctx(), db.YoutrackCardTasksParams{BindingID: b.ID, IssueID: issue.ID})
+		if err != nil {
+			return err
+		}
+		for _, t := range tasks {
+			if !openTask[string(t.State)] || *issue.Resolved <= t.LinkedAt.Time.UnixMilli() {
+				continue
+			}
+			current = append(current, Problem{Cause: cause + t.ID, Rule: source, ProjectID: b.ProjectID,
+				Severity: contract.ProblemSeverityInfo, KeepClosed: true,
+				Text: fmt.Sprintf("YouTrack issue %s was closed while Fleet task %s is open. Check whether the task's result is delivered. Then complete or cancel the task.",
+					issue.Key, firstString(deref(t.Code), t.ID)),
+				Data: struct {
+					TaskID string `json:"taskId"`
+				}{t.ID}})
+		}
+	}
+	return problemsSet(q, source, "^"+regexp.QuoteMeta(cause), current)
 }
 
 func (a *App) youtrackProcessIssue(ctx context.Context, call youtrackCall, b db.YoutrackBinding, id string, events []youtrackActivity, from, through int64, hint *youtrackSignal) error {
@@ -534,7 +576,10 @@ func (a *App) youtrackProcessIssue(ctx context.Context, call youtrackCall, b db.
 		if err != nil {
 			return err
 		}
-		return youtrackApply(q, b, issue, events, hint)
+		if err := youtrackApply(q, b, issue, events, hint); err != nil {
+			return err
+		}
+		return youtrackClosedEarly(q, b, issue)
 	})
 }
 
@@ -748,7 +793,8 @@ func youtrackAdmit(q *Request, b db.YoutrackBinding, bot *botFull, trigger db.Tr
 		if err := q.db().YoutrackTaskAttach(q.ctx(), db.YoutrackTaskAttachParams{Instance: b.Instance, IssueID: issue.ID, TaskID: &taskID}); err != nil {
 			return "", err
 		}
-		if err := youtrackQueueComment(q, b, issue.ID, "link", "link"); err != nil {
+		link := db.YoutrackTask{IssueID: issue.ID, TaskID: &taskID}
+		if err := youtrackQueueComment(q, b, link, taskID, "link", "link", ""); err != nil {
 			return "", err
 		}
 	} else {

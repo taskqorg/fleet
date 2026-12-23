@@ -393,13 +393,12 @@ func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBa
 	}
 	rec := basis.record(q, by)
 	c := requirementClosure{Trigger: "accepted", Observed: basis.observed}
-	check, _ := taskLiveCheck(t)
-	met := check == "" && registeredLiveCheck(t) == nil || basis.liveCheck != ""
+	check, met := basis.liveCheckMet(t)
 	switch {
 	case basis.gap:
 		c.Gap = firstString(basis.gapDetail, basis.policy)
 	case !met:
-		c.Gap = "accepted with the live check unproven: " + check
+		c.Gap = liveCheckUnproven + check
 	case rec.AutomaticBy != nil || len(basis.named) == 0:
 		c.Gap = "acceptance proved the result, not a named requirement"
 	default:
@@ -417,6 +416,32 @@ func reconcileAcceptedRequirements(q *Request, id, by string, basis acceptanceBa
 	}
 	_, err = reconcileTaskRequirements(q, t, c)
 	return err
+}
+
+const liveCheckUnproven = "accepted with the live check unproven: "
+
+func (b acceptanceBasis) liveCheckMet(t db.Task) (string, bool) {
+	check, _ := taskLiveCheck(t)
+	return check, check == "" && registeredLiveCheck(t) == nil || b.liveCheck != ""
+}
+
+// recordedGap: what this acceptance leaves unproven, "" when nothing is. A person who accepts a result has looked at it;
+// an automatic acceptance of an installed delivery has not, so an unproven live check stays a gap there.
+func (b acceptanceBasis) recordedGap(q *Request, id string, evidence contract.TaskAcceptanceEvidence) (string, error) {
+	if b.gap {
+		return firstString(b.gapDetail, b.policy, "a check was not completed"), nil
+	}
+	if evidence.AutomaticBy == nil {
+		return "", nil
+	}
+	t, err := taskLoad(q, id)
+	if err != nil {
+		return "", err
+	}
+	if check, met := b.liveCheckMet(t); !met {
+		return liveCheckUnproven + check, nil
+	}
+	return "", nil
 }
 
 // failedCheck: an offer after a failed check closes with that check's gap on the rows (every acceptance route).

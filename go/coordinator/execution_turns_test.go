@@ -37,6 +37,8 @@ import (
 // A new or changed statement whose key row security takes away reads a whole table for each call (checkStatementPlans);
 // that is a warning in CI, not a failure.
 // The checks share one database, each with rows of its own.
+// A YouTrack issue closes while another of its tasks is open or its result is unproven, stays open after a clean
+// acceptance however the task was closed, or gets a second notice; or nobody hears that a person closed it early.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
 func TestSQLRules(t *testing.T) {
@@ -4550,6 +4552,247 @@ func TestSQLRules(t *testing.T) {
 			return err
 		}); err != nil {
 			t.Error(err)
+		}
+	})
+
+	t.Run("youtrack cards", func(t *testing.T) {
+		const project, issues = "cards", 12
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": project, "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}}}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ('cards-pm',$1,$2,1)", project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+			VALUES ('cards-pm',1,'Invented','','pm','','','','',false,'{}')`)
+		lifecycleSQL(t, e, `INSERT INTO trigger(id,bot_id,project_id,revision,name,preset_id,text,when_kind,enabled) VALUES ('cards-pm','cards-pm',$1,1,'Invented',$2,'','manual',true)`, project, youtrackPreset)
+		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,holder,payload) VALUES ('connection:youtrack','youtrack','youtrack',$1,$2)`, testOwnerEmail,
+			jsonBytes(doc{"access": doc{"projects": []string{project}}, "intake": "all", "tools": []string{"projects", "issue_get", "issue_comments", "comment_add", "issues_search", "command"}}))
+		lifecycleSQL(t, e, `INSERT INTO youtrack_binding(id,project_id,bot_id,instance,remote_project_id,remote_project_key,issue_ids,bot_user_id,reviewer_user_id,reviewer_person,token_sha256,started_ms,cursor_ms,notices_from)
+			VALUES ('cards-pm',$1,'cards-pm','youtrack.invented','0-1','CRD','{}','1-1','1-2',$2,'',1,1,now()-interval '1 hour')`, project, testOwnerEmail)
+
+		// The provider: issues 2-1.. of one project, their comments, and State Done.
+		type card struct {
+			resolved, updated int64
+			comments          []string
+		}
+		cards := map[string]*card{}
+		for i := 1; i <= issues; i++ {
+			cards[fmt.Sprint("2-", i)] = &card{updated: 1}
+		}
+		beforeDone := func(string) {}
+		open := youtrackOpen
+		defer func() { youtrackOpen = open }()
+		youtrackOpen = func(context.Context, *App, string) (youtrackCall, func(), error) {
+			return func(_ context.Context, tool string, args any) contract.CallLine {
+				in, _ := args.(map[string]string)
+				id := "2-" + strings.TrimPrefix(strings.TrimPrefix(in["issue"], "CRD-"), "2-")
+				var out any
+				switch tool {
+				case "handoff_identity":
+					out = doc{"id": "1-1"}
+				case "handoff_issue":
+					c := cards[id]
+					out = doc{"id": id, "idReadable": "CRD-" + strings.TrimPrefix(id, "2-"), "project": doc{"id": "0-1"}, "updated": c.updated, "resolved": nil}
+					if c.resolved > 0 {
+						out.(doc)["resolved"] = c.resolved
+					}
+				case "handoff_project_events":
+					out = doc{"activities": []doc{}, "hasAfter": false}
+				case "handoff_post_comment":
+					cards[id].comments = append(cards[id].comments, in["text"])
+					out = doc{"id": "4-1", "created": nowMs()}
+				case "handoff_resolve":
+					cards[id].resolved, cards[id].updated = nowMs(), nowMs()
+					out = doc{}
+				default:
+					t.Errorf("unexpected YouTrack call %s", tool)
+				}
+				if tool == "handoff_issue" {
+					beforeDone(id)
+				}
+				return contract.CallLine{Outcome: contract.CallOutcomeOk, Output: jsonBytes(out)}
+			}, func() {}, nil
+		}
+		k := newWorkKit(e.app, func() time.Time { return time.Now().Add(time.Second) }, 1)
+		settle := func() {
+			t.Helper()
+			for range 4 {
+				if err := k.passQueue(e.ctx, kitQueueNamed(youtrackComments)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		reconcile := func() {
+			t.Helper()
+			if err := youtrackReconcile(e.ctx, e.app, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			settle()
+		}
+		call := func(op string, body doc, want int) map[string]any {
+			t.Helper()
+			code, reply := e.callJSON(t, "POST", "/api/ops/"+op, body, e.ownerHeaders())
+			if code != want {
+				t.Fatalf("%s %v: %d %v, want %d", op, body, code, reply, want)
+			}
+			return reply
+		}
+		link := func(issue int, more doc) string {
+			t.Helper()
+			body := doc{"title": "Invented", "projectId": project, "youtrackIssue": fmt.Sprint("CRD-", issue)}
+			maps.Copy(body, more)
+			return call("task_create", body, 200)["id"].(string)
+		}
+		write := func(fn func(q *Request) error) {
+			t.Helper()
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, fn); err != nil {
+				t.Fatal(err)
+			}
+		}
+		accept := func(task, by string, basis acceptanceBasis) {
+			t.Helper()
+			write(func(q *Request) error { return acceptTaskResult(q, task, by, nil, basis) })
+		}
+		closing := func(issue int) (n int, last string) {
+			for _, c := range cards[fmt.Sprint("2-", issue)].comments {
+				if !strings.HasPrefix(c, "Fleet is tracking") {
+					n, last = n+1, c
+				}
+			}
+			return n, last
+		}
+		check := func(name string, issue int, closed bool, notices int, text string) {
+			t.Helper()
+			n, last := closing(issue)
+			if got := cards[fmt.Sprint("2-", issue)].resolved > 0; got != closed || n != notices || !strings.Contains(last, text) {
+				t.Errorf("%s: closed %v with %d closing notices, last %q; want closed %v, %d, %q", name, got, n, last, closed, notices, text)
+			}
+		}
+		person := testOwnerEmail
+		const clean, gap = "was accepted.", "ended with a gap"
+
+		first := link(1, nil)
+		if again := link(1, nil); again != first {
+			t.Error("an open link did not return its task without the flag")
+		}
+		second := link(1, doc{"youtrackFollowUp": true})
+		other := call("task_create", doc{"title": "Invented", "projectId": project}, 200)["id"].(string)
+		call("task_update", doc{"taskId": other, "youtrackIssue": "CRD-1"}, 200)
+		call("task_update", doc{"taskId": other, "youtrackIssue": "CRD-1"}, 200) // the same link again changes nothing
+		call("task_update", doc{"taskId": other, "youtrackIssue": "CRD-2"}, 409)
+		accept(first, person, acceptanceBasis{})
+		settle()
+		check("two tasks still open", 1, false, 1, clean)
+		accept(second, person, acceptanceBasis{})
+		settle()
+		check("one task still open", 1, false, 2, clean)
+		accept(other, person, acceptanceBasis{})
+		settle()
+		check("the last task accepted", 1, true, 3, clean)
+		call("task_create", doc{"title": "Invented", "projectId": project, "youtrackIssue": "CRD-1"}, 409)
+		call("task_create", doc{"title": "Invented", "projectId": project, "youtrackFollowUp": true}, 400)
+
+		// Another task appears between the notice and State Done.
+		late, added := link(2, nil), false
+		beforeDone = func(id string) {
+			if n, _ := closing(2); id == "2-2" && n == 1 && !added {
+				added = true
+				lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES('late-task',$1,'Invented','queued',$2)", project, testOwnerEmail)
+				lifecycleSQL(t, e, "INSERT INTO youtrack_follow_up(task_id,binding_id,issue_id,project_id) VALUES('late-task','cards-pm','2-2',$1)", project)
+			}
+		}
+		accept(late, person, acceptanceBasis{})
+		settle()
+		beforeDone = func(string) {}
+		check("a task linked just before State Done", 2, false, 1, clean)
+		write(func(q *Request) error { return cancelTask(q, "late-task") })
+		reconcile()
+		check("the last open task cancelled", 2, false, 1, clean)
+
+		// A gap on every path: one notice that names it, and the issue stays open.
+		long := "The page was not seen by owner@example.com. " + strings.Repeat("More words. ", 60)
+		accept(link(3, nil), deliveryActor, acceptanceBasis{gap: true, gapDetail: long, policy: "Invented"})
+		failed := link(4, nil)
+		lifecycleSQL(t, e, "UPDATE task SET state='failed' WHERE id=$1", failed)
+		unmerged := deliveryMergedPR{Number: 1, Repo: "gradus/invented", Branch: "fleet/invented", HeadSHA: strings.Repeat("a", 40), Stage: "closed"}
+		lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,'')", failed, project,
+			string(jsonBytes(deliverySnapPR{deliveryMergedPR: unmerged})))
+		write(func(q *Request) error {
+			task, err := taskLoad(q, failed)
+			if err != nil {
+				return err
+			}
+			return completeDeliveredWithGap(q, task, deliveredGap{kind: gapChangeClosed, detail: "The check never ran.", delivery: unmerged})
+		})
+		requires := func(issue int, requirements string) {
+			t.Helper()
+			task := link(issue, nil)
+			lifecycleSQL(t, e, "UPDATE task SET completion_requirements=$2 WHERE id=$1", task, []byte(requirements))
+			accept(task, deliveryActor, acceptanceBasis{policy: "Invented"})
+		}
+		requires(5, `{"liveCheck":"Read tomorrow's run"}`)
+		requires(6, `{"acceptance":"human"}`)
+		settle()
+		reconcile()
+		check("accepted with a gap", 3, false, 1, "The page was not seen by (address)")
+		if _, last := closing(3); strings.Contains(last, "example.com") || len([]rune(last)) > 600 {
+			t.Errorf("the gap notice is not limited: %q", last)
+		}
+		check("delivered with a gap", 4, false, 1, "The check never ran.")
+		check("installed before its live check", 5, false, 1, "Read tomorrow's run")
+		check("installed before a person's acceptance", 6, false, 1, gap)
+
+		// A direct database change queues nothing; reconciliation does, for a task completed from notices_from on.
+		for issue, set := range map[int]string{
+			7: "accepted_at=now(),accepted_by='x@invented',acceptance_evidence='{\"manual\":\"x\"}'",
+			8: "accepted_at=now(),accepted_by='x@invented',acceptance_evidence='{\"gap\":\"Not seen live.\"}'",
+			9: "accepted_at=now()-interval '2 hours',accepted_by='x@invented'",
+		} {
+			lifecycleSQL(t, e, "UPDATE task SET state='completed',"+set+" WHERE id=$1", link(issue, nil))
+		}
+		reconcile()
+		reconcile()
+		check("closed in the database", 7, true, 1, clean)
+		check("closed in the database with a gap", 8, false, 1, "Not seen live.")
+		check("completed before the release", 9, false, 0, "")
+
+		// A person closes the issue while its task is open.
+		problems := func() (open, all, count int) {
+			t.Helper()
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FILTER (WHERE state='open' AND severity='info'),count(*),coalesce(max(count),0) FROM problem WHERE source='youtrack-closed-early'").Scan(&open, &all, &count); err != nil {
+				t.Fatal(err)
+			}
+			return open, all, count
+		}
+		early := link(10, nil)
+		done := func(at int64) { cards["2-10"].resolved, cards["2-10"].updated = at, nowMs() }
+		done(nowMs() + 1)
+		reconcile()
+		reconcile()
+		if open, all, count := problems(); open != 1 || all != 1 || count != 1 {
+			t.Errorf("closed early: %d open of %d Problems, count %d, want one", open, all, count)
+		}
+		var state string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM task WHERE id=$1", early).Scan(&state); err != nil || !openTask[state] {
+			t.Errorf("closed early: task %q, %v", state, err)
+		}
+		done(0)
+		reconcile()
+		if open, _, _ := problems(); open != 0 {
+			t.Error("the Problem stays open after the issue was reopened")
+		}
+		cards["2-11"].resolved = 1 // closed before its task was linked
+		link(11, nil)
+		ended := link(12, nil)
+		cards["2-12"].resolved, cards["2-12"].updated = nowMs()+1, nowMs()
+		reconcile()
+		if open, _, _ := problems(); open != 1 {
+			t.Errorf("%d open Problems, want one for the issue closed after its link", open)
+		}
+		write(func(q *Request) error { return cancelTask(q, ended) })
+		reconcile()
+		if open, _, _ := problems(); open != 0 {
+			t.Error("the Problem stays open after its task ended")
 		}
 	})
 

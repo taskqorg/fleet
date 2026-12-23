@@ -2805,6 +2805,7 @@ type YoutrackBinding struct {
 	Disconnected     bool
 	TombstonedAt     *time.Time
 	AgentHandoff     bool
+	NoticesFrom      time.Time
 }
 
 type YoutrackCommentWork struct {
@@ -2823,6 +2824,17 @@ type YoutrackCommentWork struct {
 	NextAttemptAt     time.Time
 	LastError         *string
 	TombstonedAt      *time.Time
+	TaskID            *string
+	Detail            *string
+}
+
+type YoutrackFollowUp struct {
+	TaskID       string
+	BindingID    string
+	IssueID      string
+	ProjectID    string
+	LinkedAt     time.Time
+	TombstonedAt *time.Time
 }
 
 type YoutrackInbox struct {

@@ -376,13 +376,28 @@ The owner's agents act in YouTrack as the connection identity. With agent handof
 
 Quiet checks, superseded assignments, resolved issues, and the connection's own echoes do not start a model turn. An overlapping, durable reconciliation cursor uses the same admission path for missed activity.
 
-Reconciliation also refreshes resolution for existing links, including completed and cancelled tasks. A whole-project scan checks its linked issue IDs, and an explicit issue-ID scan checks its allowlist. These reads cover quiet issues and provider changes older than the activity cursor. Only a verified issue snapshot within the current binding and no newer than the scan boundary can update stored resolution. An absent or failed read supplies no new evidence. In a whole-project scan, failed resolution-only reads are reported and retried while verified snapshots and completed activity scans can still commit. A failed activity scan retains its cursor for retry and can still commit verified resolution-only observations. Resolution-only observations leave Fleet task state, wake admission and acceptance notices untouched.
+Reconciliation also refreshes resolution for existing links, including completed and cancelled tasks. A whole-project scan checks its linked issue IDs, and an explicit issue-ID scan checks its allowlist. These reads cover quiet issues and provider changes older than the activity cursor. Only a verified issue snapshot within the current binding and no newer than the scan boundary can update stored resolution. An absent or failed read supplies no new evidence. In a whole-project scan, failed resolution-only reads are reported and retried while verified snapshots and completed activity scans can still commit. A failed activity scan retains its cursor for retry and can still commit verified resolution-only observations. Resolution-only observations leave Fleet task state and wake admission untouched.
 
-Fleet retains at most one task per YouTrack instance and immutable issue ID. Event receipts and task wake admission commit together. Integration messages and YouTrack comments use fixed wording and stable references. Issue prose, user details and attachments stay in YouTrack during intake. Tasks created in projects with automatic acceptance enabled follow project acceptance policy and any explicit task requirements. Other projects default to human acceptance.
+Intake creates at most one task per YouTrack instance and immutable issue ID. That first task receives the issue's assignments and comments. An issue can get further tasks only by an explicit `youtrackFollowUp` or `task_update`, and a task belongs to at most one issue. Event receipts and task wake admission commit together. Integration messages and YouTrack comments use fixed wording and stable references. The one exception is the recorded gap that a gap notice quotes. Issue prose, user details and attachments stay in YouTrack during intake. Tasks created in projects with automatic acceptance enabled follow project acceptance policy and any explicit task requirements. Other projects default to human acceptance.
 
-`task_create` accepts optional `youtrackIssue` as a readable key or immutable issue ID. Fleet verifies the issue within an active binding for the task's project before opening the write transaction. Task creation, correlation and the link notice commit together. Existing correlations follow the [task creation rules](#task-creation). Task titles are free text.
+`task_create` accepts optional `youtrackIssue` as a readable key or immutable issue ID. Fleet verifies the issue within an active binding for the task's project before opening the write transaction. Task creation, correlation and the link notice commit together. Existing correlations follow the [task creation rules](#task-creation). `task_update` accepts `youtrackIssue` to link an open task that already exists, also to an issue that has other tasks. Task titles are free text.
 
 Fleet owns closure for linked issues. Task acceptance and the final YouTrack notice are recorded in one transaction when the binding is connected. The coordinator posts the accepted task link with a durable marker and records the comment receipt before attempting closure. It checks the current binding and issue state, applies `State Done` if the issue is still open and confirms closure by reading back its resolved timestamp. A retry reuses the stored comment receipt and checks current issue state before applying the command again. Closure uses the binding's project grant for YouTrack commands.
+
+**When the issue closes.** Each linked task that completes gets one closing notice. The issue closes only when a linked task is accepted without a gap and no other linked task is open (queued, in progress, waiting or paused). Fleet reads the other tasks again just before it applies `State Done`. When another task is open, the notice is posted and the issue stays open for the last one. If the last open task is cancelled after an earlier one was accepted, the issue stays open and a person decides.
+
+**Gap.** A completion with a gap, on every path, posts one notice that names what is missing and does not close the issue. These completions count as a gap:
+
+- The acceptance or the delivery recorded one.
+- An automatic acceptance left the task's declared live check unproven.
+- The task requires human acceptance and only an automatic one is recorded.
+- No acceptance is recorded.
+
+An installed delivery alone does not close the issue of a task that declares a later live check or human acceptance. Fleet sees only what the task declares: a condition written only in the task text does not hold the issue open. The notice quotes the recorded gap as plain text on one line, up to 300 characters, without e-mail addresses.
+
+**Completed another way.** Reconciliation queues the missing closing notice of a linked task that completed without one, for example by a direct database change or while the binding was disconnected. It covers tasks completed after this rule was released, or after the binding was created if that is later. Older tasks get no notice.
+
+**A person closes the issue first.** Fleet neither completes nor cancels an open task because its issue was closed. Reconciliation opens one `info` Problem (`youtrack-closed-early`) for each open task whose issue was closed after the task was linked. The duty bot checks whether the result is delivered, then completes or cancels the task. The Problem closes on the next pass after the task ends or the issue is reopened. A Problem closed less than 24 hours ago is not opened again for the same task.
 
 ## Task creation
 
@@ -390,7 +405,7 @@ Pass a `requestId` of up to 200 characters once per intended task. The same dire
 
 An explicit `repositoryId` is checked before a task is created or YouTrack is contacted ([task repository](#task-repository)). An exact retry with a committed receipt still returns the original task.
 
-A `youtrackIssue` already linked to an open task the caller can see returns that task with `created: false`. If its task is closed or outside the caller's scope, the 409 names the task code.
+A `youtrackIssue` already linked to an open task the caller can see returns that task with `created: false`. If its task is closed or outside the caller's scope, the 409 names the task code. With `youtrackFollowUp: true` the call creates a further task for the issue in both cases. The flag has no effect on an issue without a task.
 
 If a prerequisite ID in `dependsOn` or `replaceDependencyId` is missing, Fleet returns 404 with “Prerequisite task not found” and rolls back the entire create or update.
 

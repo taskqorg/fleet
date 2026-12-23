@@ -28,12 +28,47 @@ WHERE id = @id AND cursor_ms = @previous_ms AND revision = @revision AND NOT dis
 SELECT * FROM youtrack_task WHERE instance = $1 AND issue_id = $2;
 
 -- name: YoutrackTaskByID :one
-SELECT * FROM youtrack_task WHERE task_id = $1;
+SELECT * FROM youtrack_task l WHERE l.task_id = @task_id::text
+UNION ALL
+SELECT l.* FROM youtrack_follow_up f JOIN youtrack_task l ON l.binding_id = f.binding_id AND l.issue_id = f.issue_id
+WHERE f.task_id = @task_id::text;
+
+-- name: YoutrackFollowUpInsert :exec
+INSERT INTO youtrack_follow_up(task_id,binding_id,issue_id,project_id) VALUES ($1,$2,$3,$4);
+
+-- name: YoutrackCardTasks :many
+-- Every task of one card. linked_at is when the card got the task.
+SELECT t.id, t.code, t.state, coalesce(card.linked_at, t.created_at)::timestamptz AS linked_at FROM (
+  SELECT l.task_id, NULL::timestamptz AS linked_at FROM youtrack_task l
+  WHERE l.binding_id = @binding_id AND l.issue_id = @issue_id
+  UNION ALL
+  SELECT f.task_id, f.linked_at FROM youtrack_follow_up f
+  WHERE f.binding_id = @binding_id AND f.issue_id = @issue_id
+) card JOIN task t ON t.id = card.task_id AND t.tombstoned_at IS NULL
+ORDER BY t.created_at, t.id;
+
+-- name: YoutrackTasksWithoutNotice :many
+-- A linked task that completed without its closing notice, for example by a direct database change.
+SELECT t.id FROM youtrack_binding b
+JOIN (
+  SELECT l.binding_id, l.issue_id, l.task_id, true AS first FROM youtrack_task l
+  UNION ALL
+  SELECT f.binding_id, f.issue_id, f.task_id, false FROM youtrack_follow_up f
+) card ON card.binding_id = b.id
+JOIN task t ON t.id = card.task_id AND t.tombstoned_at IS NULL
+WHERE b.id = @binding_id AND NOT b.disconnected AND t.state = 'completed' AND coalesce(t.accepted_at, t.state_at) >= b.notices_from
+  AND NOT EXISTS (
+    SELECT 1 FROM youtrack_comment_work w
+    WHERE w.binding_id = b.id AND w.issue_id = card.issue_id AND w.kind IN ('accepted', 'gap')
+      AND (w.task_id = t.id OR w.task_id IS NULL AND card.first))
+ORDER BY t.state_at, t.id;
 
 -- name: YoutrackLinkedIssueIDs :many
 SELECT l.issue_id FROM youtrack_task l
-JOIN task t ON t.id = l.task_id AND t.project_id = l.project_id AND t.tombstoned_at IS NULL
-WHERE l.binding_id = $1 AND l.tombstoned_at IS NULL
+WHERE l.binding_id = $1 AND l.tombstoned_at IS NULL AND EXISTS (
+  SELECT 1 FROM task t WHERE t.project_id = l.project_id AND t.tombstoned_at IS NULL
+    AND (t.id = l.task_id OR t.id IN (
+      SELECT f.task_id FROM youtrack_follow_up f WHERE f.binding_id = l.binding_id AND f.issue_id = l.issue_id)))
 ORDER BY l.issue_id;
 
 -- name: YoutrackTaskReserve :execrows
@@ -62,8 +97,8 @@ INSERT INTO youtrack_receipt(binding_id,issue_id,remote_event,project_id,observe
 VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING;
 
 -- name: YoutrackCommentInsert :execrows
-INSERT INTO youtrack_comment_work(id,binding_id,issue_id,project_id,milestone,kind)
-VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING;
+INSERT INTO youtrack_comment_work(id,binding_id,issue_id,project_id,milestone,kind,task_id,detail)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING;
 
 -- name: YoutrackCommentGet :one
 SELECT * FROM youtrack_comment_work WHERE id = $1;
@@ -72,7 +107,7 @@ SELECT * FROM youtrack_comment_work WHERE id = $1;
 SELECT w.id, w.attempts FROM youtrack_comment_work w
 JOIN youtrack_task l ON l.binding_id = w.binding_id AND l.issue_id = w.issue_id
 JOIN youtrack_binding b ON b.id = w.binding_id
-LEFT JOIN task t ON t.id = l.task_id
+LEFT JOIN task t ON t.id = coalesce(w.task_id, l.task_id)
 WHERE w.confirmed_at IS NULL AND w.skip_reason IS NULL AND w.next_attempt_at <= @at
   AND (w.kind <> 'accepted' AND w.sent_at IS NOT NULL OR NOT b.disconnected AND t.state <> 'cancelled')
 ORDER BY w.next_attempt_at, w.id LIMIT @lim;

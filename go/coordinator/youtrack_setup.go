@@ -446,7 +446,7 @@ func youtrackPlanAdoptions(q *Request, b db.YoutrackBinding, adopt []contract.Yo
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
-		target, err := q.db().YoutrackTaskByID(q.ctx(), &task)
+		target, err := q.db().YoutrackTaskByID(q.ctx(), task)
 		if seen[task] || err == nil && (target.BindingID != b.ID || target.IssueID != entry.Issue) {
 			return nil, fail(409, "Fleet task is already correlated")
 		}

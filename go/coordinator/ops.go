@@ -51,8 +51,8 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 		sub.tx = nil
 		sub.accessTx = nil
 	}
-	if name == "task_create" && jsonGiven(recOf(b)["youtrackIssue"]) {
-		if err := prepareTaskYoutrackOp(&sub, rc); err != nil {
+	if (name == "task_create" || name == "task_update") && jsonGiven(recOf(b)["youtrackIssue"]) {
+		if err := prepareTaskYoutrackOp(&sub, rc, name); err != nil {
 			return nil, err
 		}
 	}
