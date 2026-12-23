@@ -24,6 +24,11 @@ func init() {
 }
 
 func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.BalanceSummaryReply, error) {
+	// Each waiting run asks for the pause of its subscription; most wait on the same few.
+	return memoReads(q, balanceSummaryRead)
+}
+
+func balanceSummaryRead(q *Request) (contract.BalanceSummaryReply, error) {
 	var out contract.BalanceSummaryReply
 	hosts, err := hostsLive(q)
 	if err != nil {
