@@ -713,6 +713,8 @@ type Bot struct {
 	IdentityColor         string
 	IdentityPattern       string
 	UnpausedAt            *time.Time
+	FailedWakes           int32
+	WakesFailing          bool
 }
 
 type BotAutomation struct {
@@ -1740,6 +1742,8 @@ type Problem struct {
 	HeldBy        *string
 	HeldAt        *time.Time
 	HeldNeed      *string
+	GivenTo       *string
+	EmptyRunBy    *string
 }
 
 type ProblemDismissal struct {
@@ -2091,16 +2095,17 @@ type ResourceWorkScope struct {
 }
 
 type ReviewResultWork struct {
-	ExecutionID    string
-	Status         string
-	ArtifactID     *string
-	DeliveredAt    *time.Time
-	Attempts       int32
-	NextAttemptAt  time.Time
-	LastError      *string
-	ReviewHead     *string
-	Verdict        *string
-	VerdictSummary *string
+	ExecutionID     string
+	Status          string
+	ArtifactID      *string
+	DeliveredAt     *time.Time
+	Attempts        int32
+	NextAttemptAt   time.Time
+	LastError       *string
+	ReviewHead      *string
+	Verdict         *string
+	VerdictSummary  *string
+	EarlierFindings []string
 }
 
 type RouteDecision struct {

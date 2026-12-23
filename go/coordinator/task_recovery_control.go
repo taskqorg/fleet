@@ -46,8 +46,13 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err != nil {
 		return out, err
 	}
-	if bot, _ := problemCaller(q); bot != "" && p.HeldAt != nil {
-		return out, fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
+	if bot, _ := problemCaller(q); bot != "" {
+		if err := callerRunLives(q); err != nil {
+			return out, err
+		}
+		if p.HeldAt != nil {
+			return out, fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
+		}
 	}
 	if action == requestReviewAgain {
 		return requestReviewAgainOp(q, p, reason)
@@ -57,6 +62,12 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	}
 	if action == restartReviewReplan {
 		return restartReviewReplanOp(q, p, reason)
+	}
+	if action == replanTask {
+		if p.Source != taskRunBudgetSource {
+			return out, fail(409, "A replan starts from the Problem of a task with failed reviews in a row")
+		}
+		return replanTaskOp(q, p, reason)
 	}
 	if action == adoptReplanBranch {
 		return adoptReplanBranchOp(q, p, reason)
@@ -189,11 +200,11 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		var plan deliveredGap
 		var reads []forgeChangeRead
 		plan, err = planRecoveryDeliveredGapFor(q, t, nil)
+		if err == nil && (plan.kind == gapStoredOriginal || plan.kind == gapChangeClosed) {
+			reads, err = confirmNoOpenChange(q, t)
+		}
 		if err == nil && closed != nil {
 			err = retainTaskDelivery(q, t, closed.pr, closed.at) // not earlier: its wake would refuse the control above
-		}
-		if err == nil && plan.kind == gapStoredOriginal {
-			reads, err = confirmNoOpenChange(q, t)
 		}
 		if err == nil {
 			if plan.detail == "" {
@@ -207,7 +218,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			}
 			err = completeDeliveredWithGap(q, t, plan)
 			for _, read := range reads {
-				if err == nil && read.pr.Stage == "closed" { // as a delivery pass records a closure that it reads
+				if err == nil && plan.kind == gapStoredOriginal { // as a delivery pass records a closure that it reads
 					err = retainTaskDelivery(q, t, read.pr, read.at)
 				}
 			}

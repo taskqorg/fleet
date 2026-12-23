@@ -343,8 +343,8 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 		if err != nil {
 			return "", err
 		}
-		// A change closed without a merge has no installation to wait for (T-FLT-1116), nor has a merge that ends the delivery.
-		if !installed && !taskDeliveryEndsAtMerge(retained) && !(retained.Stage == "closed" && !retained.Delivered && retained.MergedAt == "") {
+		// A change closed without a merge has no installation to wait for (T-FLT-1116).
+		if !installed && !(retained.Stage == "closed" && !retained.Delivered && retained.MergedAt == "") {
 			return "", errAcceptanceDeliveryProof
 		}
 	}

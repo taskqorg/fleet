@@ -13,20 +13,6 @@ import (
 )
 
 const reviewConvergenceOwnedChanges = `-- name: ReviewConvergenceOwnedChanges :many
-SELECT c.change_key::text AS change_key FROM question q
-CROSS JOIN LATERAL (SELECT q.data->'reviewConvergence' AS decision) d
-CROSS JOIN LATERAL (
-  SELECT (d.decision->>'prProvider') || ':' || (d.decision->>'prHost') || '/' ||
-         (d.decision->>'prRepo') || '#' || (d.decision->>'prNumber') AS change_key
-) c
-WHERE q.task_id = $1::text
-  AND q.kind = 'operator_decision' AND q.state = 'answered' AND q.tombstoned_at IS NULL
-  AND d.decision->>'appliedAction' = 'Narrow scope'
-  AND c.change_key IS NOT NULL
-  AND (d.decision->>'restartSessionId' <> '' OR (
-    d.decision->>'closePending' = 'true' AND d.decision->>'closeRequestId' <> ''
-  ))
-UNION
 SELECT c.change_key::text AS change_key FROM problem p
 CROSS JOIN LATERAL (SELECT p.data->'change' AS change) d
 CROSS JOIN LATERAL (
@@ -39,7 +25,7 @@ WHERE p.cause = 'review-nonconvergent:' || $1::text
   AND (d.change->>'closePending' = 'true' OR d.change->>'closedAt' <> '')
 `
 
-// Review convergence owns retirement before and after the forge close receipt.
+// A replan owns the retirement it queued before and after the forge close receipt.
 func (q *Queries) ReviewConvergenceOwnedChanges(ctx context.Context, taskID string) ([]string, error) {
 	rows, err := q.db.Query(ctx, reviewConvergenceOwnedChanges, taskID)
 	if err != nil {
@@ -58,65 +44,6 @@ func (q *Queries) ReviewConvergenceOwnedChanges(ctx context.Context, taskID stri
 		return nil, err
 	}
 	return items, nil
-}
-
-const reviewConvergenceQuestionByCloseRequest = `-- name: ReviewConvergenceQuestionByCloseRequest :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
-WHERE kind = 'operator_decision'
-  AND tombstoned_at IS NULL
-  AND data->'reviewConvergence'->>'closeRequestId' = $1::text
-LIMIT 1
-`
-
-func (q *Queries) ReviewConvergenceQuestionByCloseRequest(ctx context.Context, closeRequestID string) (Question, error) {
-	row := q.db.QueryRow(ctx, reviewConvergenceQuestionByCloseRequest, closeRequestID)
-	var i Question
-	err := row.Scan(
-		&i.ID,
-		&i.Kind,
-		&i.ProjectID,
-		&i.TaskID,
-		&i.ExecutionID,
-		&i.SessionID,
-		&i.Text,
-		&i.Options,
-		&i.AskedBy,
-		&i.AskedAt,
-		&i.Answer,
-		&i.AnsweredBy,
-		&i.AnsweredAt,
-		&i.State,
-		&i.UpdatedAt,
-		&i.Data,
-		&i.Seq,
-		&i.Cause,
-		&i.AddressedTo,
-		&i.RequestID,
-		&i.Code,
-		&i.TombstonedAt,
-		&i.Class,
-		&i.HoldsWork,
-	)
-	return i, err
-}
-
-const reviewConvergenceQuestionRefresh = `-- name: ReviewConvergenceQuestionRefresh :exec
-UPDATE question
-SET text = $1::text,
-    data = $2::jsonb,
-    updated_at = now()
-WHERE id = $3::text AND state = 'open'
-`
-
-type ReviewConvergenceQuestionRefreshParams struct {
-	Text string
-	Data []byte
-	ID   string
-}
-
-func (q *Queries) ReviewConvergenceQuestionRefresh(ctx context.Context, arg ReviewConvergenceQuestionRefreshParams) error {
-	_, err := q.db.Exec(ctx, reviewConvergenceQuestionRefresh, arg.Text, arg.Data, arg.ID)
-	return err
 }
 
 const reviewReplanCloseCommand = `-- name: ReviewReplanCloseCommand :one
@@ -427,50 +354,6 @@ func (q *Queries) TaskReviewConvergenceQuestion(ctx context.Context, taskID stri
 	return i, err
 }
 
-const taskReviewConvergenceQuestionLocked = `-- name: TaskReviewConvergenceQuestionLocked :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
-WHERE task_id = $1::text
-  AND kind = 'operator_decision'
-  AND state IN ('open', 'answered', 'withdrawn')
-  AND tombstoned_at IS NULL
-  AND data ? 'reviewConvergence'
-ORDER BY asked_at DESC, id DESC
-LIMIT 1
-FOR UPDATE
-`
-
-func (q *Queries) TaskReviewConvergenceQuestionLocked(ctx context.Context, taskID string) (Question, error) {
-	row := q.db.QueryRow(ctx, taskReviewConvergenceQuestionLocked, taskID)
-	var i Question
-	err := row.Scan(
-		&i.ID,
-		&i.Kind,
-		&i.ProjectID,
-		&i.TaskID,
-		&i.ExecutionID,
-		&i.SessionID,
-		&i.Text,
-		&i.Options,
-		&i.AskedBy,
-		&i.AskedAt,
-		&i.Answer,
-		&i.AnsweredBy,
-		&i.AnsweredAt,
-		&i.State,
-		&i.UpdatedAt,
-		&i.Data,
-		&i.Seq,
-		&i.Cause,
-		&i.AddressedTo,
-		&i.RequestID,
-		&i.Code,
-		&i.TombstonedAt,
-		&i.Class,
-		&i.HoldsWork,
-	)
-	return i, err
-}
-
 const taskReviewLatestRefusal = `-- name: TaskReviewLatestRefusal :one
 SELECT value FROM audit_log
 WHERE target = 'task:' || $1::text AND field = 'review-not-converging'
@@ -627,7 +510,7 @@ func (q *Queries) TaskReviewReplanActiveWork(ctx context.Context, taskID *string
 }
 
 const taskReviewReplanByClose = `-- name: TaskReviewReplanByClose :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem WHERE source = 'review-convergence' AND tombstoned_at IS NULL
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by FROM problem WHERE source = 'review-convergence' AND tombstoned_at IS NULL
  AND data->'change'->>'closeRequestId' = $1::text
 ORDER BY seq DESC LIMIT 1
 `
@@ -674,6 +557,8 @@ func (q *Queries) TaskReviewReplanByClose(ctx context.Context, requestID string)
 		&i.HeldBy,
 		&i.HeldAt,
 		&i.HeldNeed,
+		&i.GivenTo,
+		&i.EmptyRunBy,
 	)
 	return i, err
 }
@@ -756,7 +641,7 @@ func (q *Queries) TaskReviewReplanFollowUps(ctx context.Context, executionID str
 }
 
 const taskReviewReplanProblem = `-- name: TaskReviewReplanProblem :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem WHERE cause = 'review-nonconvergent:' || $1::text AND tombstoned_at IS NULL
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by FROM problem WHERE cause = 'review-nonconvergent:' || $1::text AND tombstoned_at IS NULL
 ORDER BY seq DESC LIMIT 1
 `
 
@@ -802,6 +687,8 @@ func (q *Queries) TaskReviewReplanProblem(ctx context.Context, taskID string) (P
 		&i.HeldBy,
 		&i.HeldAt,
 		&i.HeldNeed,
+		&i.GivenTo,
+		&i.EmptyRunBy,
 	)
 	return i, err
 }

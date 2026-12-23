@@ -141,7 +141,7 @@ func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) erro
 	if err != nil || n == 0 {
 		return err
 	}
-	if err := q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: []string{p.ID}, StuckWakes: problemStuckWakes}); err != nil {
+	if err := q.db().ProblemQuietWake(q.ctx(), []string{p.ID}); err != nil {
 		return err
 	}
 	return audit(q, "problem:"+p.ID, "owner-deadline", nil, rung+":"+bot,
@@ -239,7 +239,7 @@ func takeoverProblemWork(p db.Problem) (taskID, executionID, change string, byRo
 }
 
 // takenOverChangeOpen: the Problem is about the pull request taken over (its newest published one), and every refusal
-// recorded for that change is technical. One that can need the owner (run budget, access), or an unknown one, gives false.
+// recorded for that change is technical. One that can need the owner (access), or an unknown one, gives false.
 func takenOverChangeOpen(q *Request, taskID, change string, byRoute bool) (bool, error) {
 	pub, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID)
 	if err != nil {
@@ -307,6 +307,9 @@ func wakeDeadlineBot(q *Request, p db.Problem, botID string) (bool, error) {
 	if err != nil || bot == nil || bot.Paused {
 		return false, err
 	}
+	if failing, err := q.db().BotWakesFailing(q.ctx(), botID); err != nil || failing {
+		return false, err
+	}
 	var admitted bool
 	err = withSavepoint(q, func(q *Request) error {
 		if p.ProjectID != nil && *p.ProjectID != bot.ProjectId {
@@ -320,7 +323,7 @@ func wakeDeadlineBot(q *Request, p db.Problem, botID string) (bool, error) {
 		_, _, admitted, err = admitBotWake(q, bot, botWakeReq{
 			Cause: "owner-deadline", DedupKey: fmt.Sprintf("owner-deadline:%s:%d", p.ID, p.Reopened),
 			Text:   problemOwnerDeadlineReason(p) + ". Use problem_get to read the evidence, then problem_update or problem_escalate.",
-			SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID),
+			SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID), FocusedProblem: p.ID,
 		})
 		return err
 	})
@@ -479,7 +482,29 @@ func problemWaiting(q *Request, p db.Problem, row contract.ProblemRow) (*contrac
 			out.Reason = "Handed up by " + by + " at " + at + ": " + *p.HeldNeed
 		}
 	} else if p.OwnerBotID != nil {
-		out.Reason = "Its owner bot " + firstString(deref(row.OwnerName), *p.OwnerBotID) + " is paused or deleted."
+		name := firstString(deref(row.OwnerName), *p.OwnerBotID)
+		failing, err := q.db().BotWakesFailing(q.ctx(), *p.OwnerBotID)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case row.OwnerPaused != nil:
+			out.Reason = "Its owner bot " + name + " is paused or deleted."
+		case failing:
+			out.Reason = "Three runs of its owner bot " + name + " in a row failed. Close the Problem " + fmt.Sprintf(dutyCause, *p.OwnerBotID) + " after the repair: that wakes the bot."
+		case jsonPathString(p.Data, "affectedBotId") == *p.OwnerBotID:
+			out.Reason = "It is about its own owner bot " + name + "."
+		default:
+			paused, err := q.db().ProblemPausedTask(q.ctx(), p.ID)
+			if err != nil {
+				return nil, err
+			}
+			if paused != "" {
+				out.Reason = "It rests at the paused task " + paused + ": continue or cancel the task, or close the Problem."
+				break
+			}
+			out.Reason = "No trigger wakes its owner bot " + name + " for Problems."
+		}
 	}
 	recovery, err := problemRecovery(q, p, &contract.ProblemGetRequest{})
 	var refusal *HTTPError

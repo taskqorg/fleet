@@ -170,6 +170,9 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 		errors.Is(err, errRequiredRecoverySiblingRollout),
 		errors.Is(err, errRetainedResultReconciliation):
 		item.Status = "needs_evidence"
+		if _, pr, found, err := cache.loadProof(q, t); err == nil && found && action == "complete_with_gap" && openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) {
+			item.Reason = ptr(refusal.Msg + ". Asking for the action reads the change once more from the forge")
+		}
 	}
 	return item, nil
 }
@@ -320,12 +323,6 @@ func previewTaskRecoveryRetryFor(q *Request, t db.Task, latest db.TaskAcceptance
 		return err
 	} else if busy {
 		return fail(409, "The task session is busy")
-	}
-	// The apply path admits a new task-bound run under the run budget; report that hard stop before mutation.
-	if s.BotID == "" {
-		if _, err := taskRunBudgetAdmission(q, s, t, true); err != nil { // a recovery turn is an automatic one (admitTaskRecoveryTurn)
-			return err
-		}
 	}
 	return nil
 }
