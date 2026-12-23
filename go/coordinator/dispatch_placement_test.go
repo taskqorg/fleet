@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"fleet/contract"
 )
 
 // Requirement: docs/designs/fleet-conversations.md#rules: a continuation keeps its host and its subscription, waits for
@@ -90,6 +92,15 @@ func TestContinuationPlace(t *testing.T) {
 			if timed := probeWaits(routes); timed == failed {
 				t.Errorf("probe failed %v: the wait is timed %v", failed, timed)
 			}
+		}
+		// The wait names its day and the host's reason (pds18-native, 15 to 23 December 2026).
+		probe := &contract.AntigravitySandboxProbe{State: ptr(contract.ReadinessProbeStateNotMeasured), Since: ptr(int64(1797342025414)), Detail: ptr("a trusted path\nis a link")}
+		if got := sandboxProbeWait(host, probe); got != "sandbox write: measuring since 15 December 13:40 UTC: a trusted path is a link" || !capacityRefusal(antigravitySandboxMeasuringCause(host), got) {
+			t.Errorf("the wait reads %q", got)
+		}
+		probe.State = ptr(contract.ReadinessProbeStateUnknown) // what a host reports after 30 minutes without a result
+		if got := sandboxProbeWait(host, probe); got != "sandbox write: unknown since 15 December 13:40 UTC: a trusted path is a link" {
+			t.Errorf("the wait of an unknown probe reads %q", got)
 		}
 	})
 

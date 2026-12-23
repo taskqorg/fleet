@@ -734,6 +734,21 @@ func sessionGet(q *Request, sid string) (rawObject, error) {
 	if err != nil {
 		return nil, err
 	}
+	if scopeOf(q.person) != nil {
+		for _, e := range executions {
+			if detail := rawText(e["waitDetail"]); detail != "" {
+				short, err := viewerRunWait(q, rawText(e["id"]), detail)
+				if err != nil {
+					return nil, err
+				}
+				e["waitDetail"] = jsonBytes(short)
+			}
+			// Dispatch's own notes repeat the detail and each host's refusal.
+			for _, k := range []string{"dispatchHostRefusals", "dispatchPlacementWait", "dispatchQuotaWait"} {
+				delete(e, k)
+			}
+		}
+	}
 	s["executions"] = jsonBytes(executions)
 	res, err := sessionResourceRollup(q, sid)
 	if err != nil {

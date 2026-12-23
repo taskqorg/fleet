@@ -376,7 +376,7 @@ func pipelineWait(ctx context.Context, a *App, runID string) (recordRest, error)
 			return nil, fail(404, "Not found")
 		}
 		if r.State != "running" && r.State != "preparing" { // preparing: its inputs by reference are read first
-			return pipelinePublicRead(ctx, a, runID)
+			return pipelinePublicRead(ctx, a, nil, runID) // an ended run has no wait
 		}
 		select {
 		case <-ctx.Done():
@@ -1096,7 +1096,7 @@ func runPipeline(q *Request, inv, projectID, rid, query string, methodID, capabi
 		return pipelineRun(q, run.ID)
 	}
 	if old || !wait {
-		return pipelinePublicRead(q.ctx(), q.app, run.ID)
+		return pipelinePublicRead(q.ctx(), q.app, q.person, run.ID)
 	}
 	return pipelineWait(q.ctx(), q.app, run.ID)
 }

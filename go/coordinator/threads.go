@@ -169,6 +169,12 @@ func members(q *Request, key threadKey) (map[string]member, []string, error) {
 	}
 	m, ids := map[string]member{}, []string{}
 	for _, r := range rs {
+		if !terminalState[r.State] {
+			var err error
+			if r.WaitDetail, err = viewerRunWait(q, r.ID, r.WaitDetail); err != nil {
+				return nil, nil, err
+			}
+		}
 		m[r.ID] = memberOf(r)
 		ids = append(ids, r.ID)
 	}
