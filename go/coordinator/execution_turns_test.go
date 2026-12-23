@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -1509,6 +1510,28 @@ func TestSQLRules(t *testing.T) {
 			runs(by+": the helper's result", total, waiting)
 			finish()
 		}
+
+		// The wake ends the takeover of a merged pull request before it reads the recovery: a turn whose window ran out
+		// meanwhile goes on.
+		given, turn := add("task-recovery", "", "missing_result"), newID()
+		takeOver(given)
+		lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now()-interval '1 minute' WHERE task_id=$1", given.task)
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','publishing:' || $1::text,'status',$2,
+			jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'state','MERGED'))`, repo, project, branch, head)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,data) VALUES($1,'agent_run','running','confirmed',$2,$3,$4,$5,now()-interval '100 minutes',$6::text::jsonb)`,
+			turn, given.task, given.session, project, testOwnerEmail, string(jsonBytes(doc{"startedAt": time.Now().Add(-100 * time.Minute).UnixMilli()})))
+		lifecycleSQL(t, e, "INSERT INTO task_recovery(task_id,project_id,deadline,clock_at,execution_id,turns) VALUES($1,$2,now()-interval '10 minutes',now()-interval '100 minutes',$3,1)", given.task, project, turn)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			_, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: given.task})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var active, stopped bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT h.active,x.state<>'running' OR coalesce(x.data->>'stopRequested','')='true' FROM external_handoff h,execution x WHERE h.task_id=$1 AND x.id=$2`, given.task, turn).
+			Scan(&active, &stopped); err != nil || active || stopped {
+			t.Errorf("after the merge: takeover active %v, turn stopped %v, %v", active, stopped, err)
+		}
 	})
 
 	// Delivery recovery is about to wake the writer of a draft. A draft that Fleet left gets its turn; one that a person set
@@ -1845,6 +1868,294 @@ func TestSQLRules(t *testing.T) {
 			if code != 200 || problemState != "closed" || c.state != "" && state != c.state || c.state == "" && state == "completed" {
 				t.Errorf("%s: answer %d %v, task %s, Problem %s", c.name, code, reply["message"], state, problemState)
 			}
+		}
+	})
+
+	// The clock of a recovery stands still while the task waits; it has no fixed number of turns.
+	t.Run("recovery clock", func(t *testing.T) {
+		for _, c := range []struct {
+			name              string
+			deadline, clock   int  // minutes ago
+			proofWait         int  // the task has waited for its delivery proof for these minutes; 0: it waits for a result
+			delivered, queued bool // the proof is in; the recovery turn has no host yet
+			started           int  // the recovery turn started these minutes ago
+			withdrawn         int  // the recovery turn was withdrawn before its start these minutes ago
+			left              int  // minutes left now
+		}{
+			{name: "no wait", deadline: 30, clock: 120, left: -30},
+			{name: "turn waits for a host or quota", deadline: 30, clock: 60, queued: true, left: 30},
+			{name: "turn started after its wait", deadline: 30, clock: 60, started: 20, left: 10},
+			{name: "turn started and used its time", deadline: 30, clock: 60, started: 50, left: -20},
+			{name: "turn withdrawn before its start", deadline: 30, clock: 60, withdrawn: 50, left: -20},
+			{name: "turn withdrawn during the wait for proof", deadline: 30, clock: 60, withdrawn: 20, proofWait: 50, left: 30},
+			{name: "waits for delivery proof", deadline: 30, clock: 120, proofWait: 50, left: 20},
+			{name: "expired before the wait", deadline: 30, clock: 120, proofWait: 20, left: -30},
+			{name: "delivery proof is in", deadline: 30, clock: 120, proofWait: 50, delivered: true, left: 20},
+		} {
+			now := time.Now()
+			ago := func(minutes int) time.Time { return now.Add(-time.Duration(minutes) * time.Minute) }
+			task, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, "succeeded")
+			reason := awaitingResult
+			if c.proofWait > 0 {
+				reason = awaitingDeliveryProof
+			}
+			lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1", task, reason)
+			lifecycleSQL(t, e, "UPDATE task SET state_at=$2 WHERE id=$1", task, ago(c.proofWait))
+			var turn *string
+			if c.queued || c.started > 0 || c.withdrawn > 0 {
+				turn = ptr(newID())
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,wait_reason) VALUES($1,'agent_run','preparing','confirmed',$2,$3,$4,'placement')`, *turn, task, sid, testOwnerEmail)
+				lifecycleSQL(t, e, `UPDATE execution SET data=data||jsonb_build_object('createdAt',$2::bigint,'waitReason','placement','waitDetail','no host has room') WHERE id=$1`, *turn, ago(c.clock).UnixMilli())
+			}
+			if c.started > 0 {
+				lifecycleSQL(t, e, "UPDATE execution SET state='running',wait_reason=NULL,started_at=$2 WHERE id=$1", *turn, ago(c.started))
+			}
+			if c.withdrawn > 0 { // an older row: no start and no end
+				lifecycleSQL(t, e, "ALTER TABLE execution DISABLE TRIGGER USER")
+				lifecycleSQL(t, e, "UPDATE execution SET state='cancelled',wait_reason=NULL,updated_at=$2 WHERE id=$1", *turn, ago(c.withdrawn))
+				lifecycleSQL(t, e, "ALTER TABLE execution ENABLE TRIGGER USER")
+			}
+			err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if err := q.db().TaskRecoveryStart(q.ctx(), db.TaskRecoveryStartParams{TaskID: task, Deadline: ago(c.deadline)}); err != nil {
+					return err
+				}
+				// The third turn of one episode.
+				return q.db().TaskRecoveryAdmit(q.ctx(), db.TaskRecoveryAdmitParams{TaskID: task, ExecutionID: turn, Turns: 2})
+			})
+			if err != nil {
+				t.Fatal(c.name, err)
+			}
+			lifecycleSQL(t, e, "UPDATE task_recovery SET deadline=$2,clock_at=$3 WHERE task_id=$1", task, ago(c.deadline), ago(c.clock))
+			if c.delivered {
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					_, err := q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{TaskID: task, Proof: []byte(`{"stage":"installed","delivered":true}`), VerificationKey: task})
+					return err
+				}); err != nil {
+					t.Fatal(c.name, err)
+				}
+			}
+			// The minutes left now; the time the case itself has run may be missing from them.
+			left := func() (left int, turns int32) {
+				err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					r, err := taskRecovery(q, task)
+					rest := time.Until(r.Deadline)
+					if want := time.Duration(c.left) * time.Minute; rest < want && rest > want-time.Since(now)-time.Second {
+						rest = want
+					}
+					left, turns = int(rest.Round(time.Minute)/time.Minute), r.Turns
+					return err
+				})
+				if err != nil {
+					t.Fatal(c.name, err)
+				}
+				return left, turns
+			}
+			if got, turns := left(); got != c.left || turns != 3 {
+				t.Errorf("%s: %d minutes left after turn %d, want %d after turn 3", c.name, got, turns, c.left)
+			}
+			if turn != nil && c.withdrawn == 0 {
+				overdue, err := db.New(e.ownerStore.pool).TaskAutomaticOverdue(e.ctx, 100)
+				if err != nil || slices.Contains(overdue, *turn) != (c.left < 0) {
+					t.Errorf("%s: overdue turns %v, %v", c.name, overdue, err)
+				}
+			}
+			// A turn that no host takes stands in the coordinator's list of stalls with its reason, and asks nobody.
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				view, err := workStallsView(q, &contract.WorkStallsViewRequest{})
+				reason := ""
+				for _, stall := range view.Stalls {
+					if stall.TaskId == task {
+						reason = stall.Kind + ": " + stall.Reason
+					}
+				}
+				want := ""
+				if c.queued {
+					want = "preparing: No host assigned · no host has room"
+				}
+				if reason != want {
+					t.Errorf("%s: stall %q, want %q", c.name, reason, want)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+			// The end of the wait keeps the time that was left, and so does a person's pause of ten minutes.
+			for _, trigger := range []string{"pause", "resume"} {
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					_, err := taskTransition(q, task, trigger, "")
+					return err
+				}); err != nil {
+					t.Fatal(c.name, err)
+				}
+				if got, _ := left(); got != c.left {
+					t.Errorf("%s: %d minutes left after %s, want %d", c.name, got, trigger, c.left)
+				}
+				if trigger == "pause" && turn == nil && c.left > 0 {
+					lifecycleSQL(t, e, "UPDATE task SET state_at=state_at-interval '10 minutes' WHERE id=$1", task)
+					lifecycleSQL(t, e, "UPDATE task_recovery SET deadline=deadline-interval '10 minutes',clock_at=clock_at-interval '10 minutes' WHERE task_id=$1", task)
+				}
+			}
+			if c.queued {
+				// The end of a takeover gives the waiting turn one new window, without the time it has waited so far.
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return q.db().TaskRecoveryExtend(q.ctx(), db.TaskRecoveryExtendParams{TaskID: task, Deadline: tstz(time.Now().Add(recoveryWindow))})
+				}); err != nil {
+					t.Fatal(c.name, err)
+				}
+				if got, _ := left(); got > int(recoveryWindow/time.Minute) {
+					t.Errorf("%s: %d minutes left after a takeover, want one window", c.name, got)
+				}
+				// The withdrawn turn records its end, and a second stop does not move the deadline.
+				var ends, deadlines [2]time.Time
+				for i := range ends {
+					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+						_, err := requestExecutionStopWithPolicy(q, *turn, false, "superseded")
+						return err
+					}); err != nil {
+						t.Fatal(c.name, err)
+					}
+					if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT x.ended_at,task_recovery_deadline(r) FROM task_recovery r JOIN execution x ON x.id=r.execution_id WHERE r.task_id=$1", task).Scan(&ends[i], &deadlines[i]); err != nil {
+						t.Fatal(c.name, err)
+					}
+				}
+				if !ends[0].Equal(ends[1]) || !deadlines[0].Equal(deadlines[1]) {
+					t.Errorf("%s: a second stop moves the end %v and the deadline %v", c.name, ends, deadlines)
+				}
+			}
+		}
+		// A recovery turn admitted beside a recorded change starts on it, and a newer state of the change withdraws it.
+		for _, c := range []struct{ name, outcome, stage string }{
+			{"draft of a task whose text names the report-only rule", "The report-only pattern is not widened.", "pr_open"},
+			{"failed checks", "Change the rule.", "pr_failed"},
+		} {
+			task, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE session SET project_id='specq' WHERE id=$1", sid)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id='specq' WHERE id=$1", run)
+			lifecycleSQL(t, e, "UPDATE task SET project_id='specq',expected_outcome=$2 WHERE id=$1", task, c.outcome)
+			put := func(q *Request, head string) error {
+				_, err := q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{TaskID: task, ProjectID: ptr("specq"), VerificationKey: head, Proof: jsonBytes(deliverySnapPR{
+					deliveryMergedPR: deliveryMergedPR{Repo: "taskqorg/specq", Number: 60, URL: "https://github.com/taskqorg/specq/pull/60", Branch: "fleet/" + sid, HeadSHA: head, Stage: c.stage}})})
+				return err
+			}
+			step := func(head string) (disposition, turn, state string, allowed bool) {
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					if err := put(q, head); err != nil {
+						return err
+					}
+					var err error
+					if disposition, _, err = decideTaskAction(q, time.Now(), db.TaskWake{SourceID: task}); err != nil {
+						return err
+					}
+					r, err := taskRecovery(q, task)
+					if err != nil || r.ExecutionID == nil {
+						return err
+					}
+					turn = *r.ExecutionID
+					if allowed, _, err = taskAutomaticStartAllowed(q, turn); err != nil {
+						return err
+					}
+					x, err := executionMaybe(q, turn)
+					state = x.State
+					return err
+				}); err != nil {
+					t.Fatal(c.name, err)
+				}
+				return disposition, turn, state, allowed
+			}
+			head := strings.Repeat("a", 40)
+			disposition, turn, state, allowed := step(head)
+			if state != "preparing" || !allowed {
+				t.Errorf("%s: %s, turn %s, may start %v", c.name, disposition, state, allowed)
+			}
+			if _, again, state, allowed := step(head); again != turn || state != "preparing" || !allowed {
+				t.Errorf("%s: after the next pass turn %s, may start %v", c.name, state, allowed)
+			}
+			if _, _, state, allowed := step(strings.Repeat("b", 40)); state == "preparing" && !allowed {
+				t.Errorf("%s: a turn that can never start stays after a newer head", c.name)
+			}
+		}
+		spent := db.TaskRecovery{Turns: 5, Progress: []string{"review:a"}}
+		if got := recoveryBudgetStopReason(spent, []string{"review:a", "review:b"}); got != "" {
+			t.Errorf("a turn with new progress ended the recovery: %s", got)
+		}
+		if recoveryBudgetStopReason(spent, []string{"review:a"}) == "" {
+			t.Error("a turn without new progress goes on")
+		}
+	})
+
+	// The nightly backup's own receipt sets the free disk space that the database host keeps.
+	t.Run("nightly disk", func(t *testing.T) {
+		dir := t.TempDir()
+		for name, line := range map[string]string{
+			"1797229133680179-55185ae7.receipt": "fleet-backup\tok\tday=2026-12-14 free_before_bytes=196436930560 free_lowest_sample_bytes=138995798016 free_after_bytes=152431411200 garage_additional_bytes=35721924608",
+			"1798006428042418-677c7296.receipt": "fleet-backup\tok\tday=2026-12-23 free_before_bytes=107998275584 free_lowest_sample_bytes=100000000000 free_after_bytes=101000000000",
+			"1797910428042418-0a7c7296.receipt": "fleet-backup\tok\tday=2026-12-22 free_before_bytes=195200000000 free_lowest_sample_bytes=160000000000 free_after_bytes=161000000000",
+			"1797495689178212-1fb610ba.receipt": "fleet-backup\tfailed\tstage=garage_restore",
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(line+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// The odd night of 14 December has no kept backup any more.
+		root := t.TempDir()
+		for _, day := range []string{"2026-12-22", "2026-12-23"} {
+			if err := os.MkdirAll(filepath.Join(root, day, "garage", "fleet"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { databaseHostDisk.Store(nil) })
+		if err := errors.Join(e.app.importBackupReceipts(e.ctx, dir), e.app.readNightlyDisk(e.ctx, "db", root)); err != nil {
+			t.Fatal(err)
+		}
+		if floor, ok := placementDiskFloor("db", ptr(937e9)); !ok || floor != 35.2e9 {
+			t.Errorf("floor %v, %v, want the largest dip of the nights that are kept", floor, ok)
+		}
+		if got := placementDiskRefusal("db", ptr(34e9), ptr(937e9)); got != "free disk 34.0 GB, below the 35.2 GB floor for new work, which the backup of 2026-12-22 took" {
+			t.Error(got)
+		}
+		// The span store gives way at the floor of its host (here pds18Host is "").
+		if databaseHostDisk.Store(&nightlyDisk{taken: 1e18}); !spanDiskLow(root) {
+			t.Error("the span store does not follow the floor of its host")
+		}
+	})
+
+	// A replan's text has no length limit: it can state the cut work and keep the owner's lines.
+	t.Run("replan text", func(t *testing.T) {
+		task, problem := newID(), newID()
+		lifecycleTask(t, e, task, newID(), newID(), "succeeded")
+		lifecycleSQL(t, e, "INSERT INTO problem(id,cause,source,text,data) VALUES($1,$1,$2,'Invented','{}')", problem, reviewReplanSource)
+		next := "Keep the receipt.\n\nAcceptance:\n- " + strings.Repeat("x", 5000)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			current, err := taskLoad(q, task)
+			if err != nil {
+				return err
+			}
+			return reviewReplanUpdate(q, current, &contract.TaskUpdateRequest{TaskId: task, ExpectedOutcome: &next, ReviewReplan: &contract.TaskReviewReplanProposal{Summary: "Narrower"}},
+				db.Problem{ID: problem, Cause: problem}, reviewReplan{TaskID: task, OldText: "Keep the receipt."})
+		}); err != nil {
+			t.Error(err)
+		}
+		// The same text saved by hand while the replan waits for its decision.
+		lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason=$2,expected_outcome='Keep the receipt.' WHERE id=$1", task, awaitingReviewReplan)
+		if code, reply := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task, "expectedOutcome": next}, e.ownerHeaders()); code != 200 {
+			t.Errorf("a text narrowed by hand: %d %v", code, reply["message"])
+		}
+		// A replan that ended without a proposal offers the brief with design-first, which is longer than the old text.
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			current, err := taskLoad(q, task)
+			if err != nil {
+				return err
+			}
+			r := reviewReplan{TaskID: task, OldText: next}
+			err = reviewReplanEscalate(q, current, db.Problem{ID: problem, Cause: problem}, &r, "no proposal")
+			if deref(r.ProposedText) != designFirstReplanText(next) {
+				t.Errorf("draft %q", deref(r.ProposedText))
+			}
+			return err
+		}); err != nil {
+			t.Error(err)
 		}
 	})
 

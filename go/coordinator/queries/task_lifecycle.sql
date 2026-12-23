@@ -326,8 +326,10 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
     t.state='waiting' AND t.held_by IS NULL
     AND t.wait_reason IN ('awaiting result','awaiting recovery',
       'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
-    AND coalesce(recovery.deadline,
-      greatest(t.state_at,latest.ended_at) + sqlc.arg(recovery_window_seconds)::int * interval '1 second') <= now()
+    AND coalesce(CASE WHEN recovery.deadline<=now() THEN task_recovery_deadline(recovery) ELSE recovery.deadline END,
+      CASE WHEN t.wait_reason<>'awaiting delivery proof (project delivery observer)' THEN greatest(t.state_at,latest.ended_at)
+        ELSE (SELECT greatest(t.state_at,latest.ended_at,dr.stage_since) FROM task_delivery_result dr
+          WHERE dr.task_id=t.id AND dr.proof->>'delivered'='true') END + sqlc.arg(recovery_window_seconds)::int * interval '1 second') <= now()
     AND NOT (coalesce(latest.state='cancelled',false) AND EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition='technical recovery blocked'))
     AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
       AND qq.tombstoned_at IS NULL AND (qq.kind<>'acceptance' OR coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'))
@@ -410,6 +412,12 @@ WITH RECURSIVE walk(id, path) AS (
 SELECT coalesce((SELECT w.path FROM walk w WHERE w.id=sqlc.arg(dependent)::text ORDER BY cardinality(w.path) LIMIT 1), '{}')::text[] AS path;
 
 -- name: TaskDeliveryProofPut :execrows
+-- A proof that ends the wait for delivery, or starts it again, stores the wait in the recovery deadline first.
+WITH waited AS (
+ UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now() WHERE r.task_id=$1
+  AND coalesce(($3::jsonb)->>'delivered','') IS DISTINCT FROM
+   coalesce((SELECT p.proof->>'delivered' FROM task_delivery_result p WHERE p.task_id=$1),'')
+)
 INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
 VALUES ($1,$2,$3,$4)
 ON CONFLICT (task_id) DO UPDATE SET proof=excluded.proof,verification_key=excluded.verification_key,
@@ -837,13 +845,14 @@ ORDER BY a.seq;
 INSERT INTO task_recovery(task_id,project_id,deadline) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING;
 
 -- name: TaskRecoveryGet :one
-SELECT * FROM task_recovery WHERE task_id=$1;
+-- The deadline includes the current wait. It has the columns of task_recovery in their order (taskRecovery).
+SELECT task_id,project_id,task_recovery_deadline(r)::pg_catalog.timestamptz AS deadline,generation,turns,execution_id,progress,explicit_retry,clock_at
+FROM task_recovery r WHERE task_id=$1;
 
 -- name: TaskRecoveryAdmit :exec
--- An explicit turn never restores spent automatic admissions. Rebinding an unhanded draft keeps the already spent turns.
-UPDATE task_recovery SET
+-- Rebinding an unhanded draft keeps the turns. The clock stands still from here until the new turn starts.
+UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now(),
  turns=CASE WHEN sqlc.arg(preserve_turns)::boolean THEN turns
-            WHEN sqlc.arg(explicit_retry)::boolean THEN least(sqlc.arg(turns)::integer+1,2)
             ELSE sqlc.arg(turns)::integer+1 END,
  execution_id=$2,progress=coalesce(sqlc.arg(progress)::text[],'{}'::text[]),
  explicit_retry=sqlc.arg(explicit_retry) WHERE task_id=$1;
@@ -882,13 +891,17 @@ FOR SHARE OF t;
 -- name: TaskAutomaticStartAllowed :one
 -- Absence means an ordinary (non-automatic) turn. Preview can read this
 -- predicate in its snapshot, while dispatch first locks the task row.
--- The automatic draft marker matches draftRecoveryProofMarker in lifecycle.
+-- A recovery turn starts on the delivery recorded at its admission (its progress holds that verification key); without
+-- it, a turn admitted beside any recorded change could never start. reconcileAutomaticTurns withdraws a waiting turn by
+-- the same rule. An automatic draft turn is bound to its open draft instead: the marker matches draftRecoveryProofMarker.
 SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state IN ('queued','in_progress','waiting')
  AND CASE WHEN a.verification_key IS NOT NULL
           THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
           WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
           THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
-          ELSE dr.task_id IS NULL OR (
+          ELSE dr.task_id IS NULL OR NOT a.explicit_retry AND coalesce(dr.proof->>'delivered','false')='false'
+            AND ('delivery:'||dr.verification_key)=ANY(a.progress)
+            AND NOT EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%') OR (
             NOT a.explicit_retry AND dr.project_id=t.project_id AND dr.verification_key<>''
             AND dr.proof->>'stage'='pr_open'
             AND coalesce(dr.proof->>'delivered','false')='false'
@@ -913,7 +926,7 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
    (SELECT milestone FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%' LIMIT 1)
  END,'')::text AS draft_recovery_marker
 FROM (
- SELECT r.task_id,r.deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
+ SELECT r.task_id,task_recovery_deadline(r) AS deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
  UNION ALL
  SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
 ) a JOIN task t ON t.id=a.task_id
@@ -962,15 +975,16 @@ SELECT (count(*) FILTER (WHERE disposition IS NULL))::bigint AS pending,
 FROM task_wake;
 
 -- name: TaskRecoveryReauthorize :exec
-UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,explicit_retry=false WHERE task_id=$1;
+UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,clock_at=sqlc.arg(clock_at),explicit_retry=false WHERE task_id=$1;
 
 -- name: TaskRecoveryExtend :exec
--- The recovery turn and the delivery checks of a task get a new window; a check only while no host has it.
+-- The recovery turn and the delivery checks of a task get a new window; a check only while no host has it. The wait so far
+-- is stored and the clock starts anew (task_recovery_deadline), so the time of a takeover does not count twice.
 WITH checks AS (
  UPDATE task_delivery_verification v SET deadline=greatest(v.deadline,sqlc.arg(deadline)::timestamptz)
  FROM execution e WHERE v.task_id=sqlc.arg(task_id)::text AND e.id=v.execution_id AND e.state='preparing' AND e.host_id IS NULL
 )
-UPDATE task_recovery SET deadline=greatest(deadline,sqlc.arg(deadline)::timestamptz) WHERE task_id=sqlc.arg(task_id)::text;
+UPDATE task_recovery r SET deadline=greatest(task_recovery_deadline(r),sqlc.arg(deadline)::timestamptz),clock_at=greatest(clock_at,now()) WHERE task_id=sqlc.arg(task_id)::text;
 
 -- name: TaskGeneratedRecoveryDecisions :many
 SELECT id,coalesce(data->>'taskRecovery','')::text AS cause FROM question
@@ -1099,7 +1113,8 @@ SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-re
 
 -- name: TaskAutomaticOverdue :many
 SELECT e.id FROM (
- SELECT execution_id,deadline FROM task_recovery WHERE execution_id IS NOT NULL AND NOT explicit_retry AND deadline<=now()
+ SELECT execution_id,deadline FROM task_recovery r WHERE execution_id IS NOT NULL AND NOT explicit_retry AND deadline<=now()
+  AND task_recovery_deadline(r)<=now()
  UNION ALL
  SELECT execution_id,deadline FROM task_delivery_verification WHERE deadline<=now()
 ) automatic JOIN execution e ON e.id=automatic.execution_id
@@ -1319,7 +1334,7 @@ SELECT EXISTS (
 ) AS rejected;
 
 -- name: TaskResumeReplaceRecovery :exec
-UPDATE task_recovery SET execution_id= sqlc.arg(replacement)::text WHERE task_id= sqlc.arg(task_id)::text AND execution_id= sqlc.arg(rejected)::text;
+UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now(),execution_id= sqlc.arg(replacement)::text WHERE task_id= sqlc.arg(task_id)::text AND execution_id= sqlc.arg(rejected)::text;
 
 -- name: TaskResumeReplaceVerification :exec
 UPDATE task_delivery_verification SET execution_id= sqlc.arg(replacement)::text WHERE task_id= sqlc.arg(task_id)::text AND execution_id= sqlc.arg(rejected)::text;

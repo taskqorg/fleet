@@ -79,6 +79,42 @@ func (q *Queries) AuditAppPackResult(ctx context.Context, commandID string) ([]b
 	return value, err
 }
 
+const auditBackupDiskTaken = `-- name: AuditBackupDiskTaken :many
+SELECT day::text AS day, taken::bigint AS taken FROM (
+  SELECT substring(value->>'detail' FROM 'day=([0-9]{4}-[0-9]{2}-[0-9]{2})') AS day,
+    substring(value->>'detail' FROM 'free_before_bytes=([0-9]{1,18})')::bigint
+      - substring(value->>'detail' FROM 'free_lowest_sample_bytes=([0-9]{1,18})')::bigint AS taken
+  FROM audit_log WHERE target LIKE 'backup:%' AND field = 'fleet-backup'
+) night WHERE day IS NOT NULL AND taken > 0 ORDER BY taken DESC
+`
+
+type AuditBackupDiskTakenRow struct {
+	Day   string
+	Taken int64
+}
+
+// The free space each nightly backup took on the database host, most first: free before it minus the lowest sample during
+// it, as fleet-backup.sh reports both in its receipt (importBackupReceipt). A failed backup has no such numbers.
+func (q *Queries) AuditBackupDiskTaken(ctx context.Context) ([]AuditBackupDiskTakenRow, error) {
+	rows, err := q.db.Query(ctx, auditBackupDiskTaken)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AuditBackupDiskTakenRow
+	for rows.Next() {
+		var i AuditBackupDiskTakenRow
+		if err := rows.Scan(&i.Day, &i.Taken); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const auditClosePublications = `-- name: AuditClosePublications :many
 SELECT a.value, a.at FROM audit_log a
 WHERE a.project_id = $1::text AND a.publishing_target = lower($2::text)

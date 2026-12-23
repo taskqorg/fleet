@@ -386,7 +386,8 @@ func (q *Queries) TaskAskerQuestion(ctx context.Context, id string) (Question, e
 
 const taskAutomaticOverdue = `-- name: TaskAutomaticOverdue :many
 SELECT e.id FROM (
- SELECT execution_id,deadline FROM task_recovery WHERE execution_id IS NOT NULL AND NOT explicit_retry AND deadline<=now()
+ SELECT execution_id,deadline FROM task_recovery r WHERE execution_id IS NOT NULL AND NOT explicit_retry AND deadline<=now()
+  AND task_recovery_deadline(r)<=now()
  UNION ALL
  SELECT execution_id,deadline FROM task_delivery_verification WHERE deadline<=now()
 ) automatic JOIN execution e ON e.id=automatic.execution_id
@@ -423,7 +424,9 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
           THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
           WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
           THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
-          ELSE dr.task_id IS NULL OR (
+          ELSE dr.task_id IS NULL OR NOT a.explicit_retry AND coalesce(dr.proof->>'delivered','false')='false'
+            AND ('delivery:'||dr.verification_key)=ANY(a.progress)
+            AND NOT EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%') OR (
             NOT a.explicit_retry AND dr.project_id=t.project_id AND dr.verification_key<>''
             AND dr.proof->>'stage'='pr_open'
             AND coalesce(dr.proof->>'delivered','false')='false'
@@ -448,7 +451,7 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
    (SELECT milestone FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'draft-recovery:%' LIMIT 1)
  END,'')::text AS draft_recovery_marker
 FROM (
- SELECT r.task_id,r.deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
+ SELECT r.task_id,task_recovery_deadline(r) AS deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
  UNION ALL
  SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key FROM task_delivery_verification v WHERE v.execution_id=$1::text
 ) a JOIN task t ON t.id=a.task_id
@@ -465,7 +468,9 @@ type TaskAutomaticStartAllowedRow struct {
 
 // Absence means an ordinary (non-automatic) turn. Preview can read this
 // predicate in its snapshot, while dispatch first locks the task row.
-// The automatic draft marker matches draftRecoveryProofMarker in lifecycle.
+// A recovery turn starts on the delivery recorded at its admission (its progress holds that verification key); without
+// it, a turn admitted beside any recorded change could never start. reconcileAutomaticTurns withdraws a waiting turn by
+// the same rule. An automatic draft turn is bound to its open draft instead: the marker matches draftRecoveryProofMarker.
 func (q *Queries) TaskAutomaticStartAllowed(ctx context.Context, executionID string) (TaskAutomaticStartAllowedRow, error) {
 	row := q.db.QueryRow(ctx, taskAutomaticStartAllowed, executionID)
 	var i TaskAutomaticStartAllowedRow
@@ -851,6 +856,11 @@ func (q *Queries) TaskDeliveryProof(ctx context.Context, taskID string) (TaskDel
 }
 
 const taskDeliveryProofPut = `-- name: TaskDeliveryProofPut :execrows
+WITH waited AS (
+ UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now() WHERE r.task_id=$1
+  AND coalesce(($3::jsonb)->>'delivered','') IS DISTINCT FROM
+   coalesce((SELECT p.proof->>'delivered' FROM task_delivery_result p WHERE p.task_id=$1),'')
+)
 INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
 VALUES ($1,$2,$3,$4)
 ON CONFLICT (task_id) DO UPDATE SET proof=excluded.proof,verification_key=excluded.verification_key,
@@ -874,6 +884,7 @@ type TaskDeliveryProofPutParams struct {
 	VerificationKey string
 }
 
+// A proof that ends the wait for delivery, or starts it again, stores the wait in the recovery deadline first.
 func (q *Queries) TaskDeliveryProofPut(ctx context.Context, arg TaskDeliveryProofPutParams) (int64, error) {
 	result, err := q.db.Exec(ctx, taskDeliveryProofPut,
 		arg.TaskID,
@@ -2401,32 +2412,31 @@ func (q *Queries) TaskProblemWake(ctx context.Context, problemIds []string) ([]s
 }
 
 const taskRecoveryAdmit = `-- name: TaskRecoveryAdmit :exec
-UPDATE task_recovery SET
+UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now(),
  turns=CASE WHEN $3::boolean THEN turns
-            WHEN $4::boolean THEN least($5::integer+1,2)
-            ELSE $5::integer+1 END,
- execution_id=$2,progress=coalesce($6::text[],'{}'::text[]),
- explicit_retry=$4 WHERE task_id=$1
+            ELSE $4::integer+1 END,
+ execution_id=$2,progress=coalesce($5::text[],'{}'::text[]),
+ explicit_retry=$6 WHERE task_id=$1
 `
 
 type TaskRecoveryAdmitParams struct {
 	TaskID        string
 	ExecutionID   *string
 	PreserveTurns bool
-	ExplicitRetry bool
 	Turns         int32
 	Progress      []string
+	ExplicitRetry bool
 }
 
-// An explicit turn never restores spent automatic admissions. Rebinding an unhanded draft keeps the already spent turns.
+// Rebinding an unhanded draft keeps the turns. The clock stands still from here until the new turn starts.
 func (q *Queries) TaskRecoveryAdmit(ctx context.Context, arg TaskRecoveryAdmitParams) error {
 	_, err := q.db.Exec(ctx, taskRecoveryAdmit,
 		arg.TaskID,
 		arg.ExecutionID,
 		arg.PreserveTurns,
-		arg.ExplicitRetry,
 		arg.Turns,
 		arg.Progress,
+		arg.ExplicitRetry,
 	)
 	return err
 }
@@ -2453,7 +2463,7 @@ WITH checks AS (
  UPDATE task_delivery_verification v SET deadline=greatest(v.deadline,$1::timestamptz)
  FROM execution e WHERE v.task_id=$2::text AND e.id=v.execution_id AND e.state='preparing' AND e.host_id IS NULL
 )
-UPDATE task_recovery SET deadline=greatest(deadline,$1::timestamptz) WHERE task_id=$2::text
+UPDATE task_recovery r SET deadline=greatest(task_recovery_deadline(r),$1::timestamptz),clock_at=greatest(clock_at,now()) WHERE task_id=$2::text
 `
 
 type TaskRecoveryExtendParams struct {
@@ -2461,19 +2471,34 @@ type TaskRecoveryExtendParams struct {
 	TaskID   string
 }
 
-// The recovery turn and the delivery checks of a task get a new window; a check only while no host has it.
+// The recovery turn and the delivery checks of a task get a new window; a check only while no host has it. The wait so far
+// is stored and the clock starts anew (task_recovery_deadline), so the time of a takeover does not count twice.
 func (q *Queries) TaskRecoveryExtend(ctx context.Context, arg TaskRecoveryExtendParams) error {
 	_, err := q.db.Exec(ctx, taskRecoveryExtend, arg.Deadline, arg.TaskID)
 	return err
 }
 
 const taskRecoveryGet = `-- name: TaskRecoveryGet :one
-SELECT task_id, project_id, deadline, generation, turns, execution_id, progress, explicit_retry FROM task_recovery WHERE task_id=$1
+SELECT task_id,project_id,task_recovery_deadline(r)::pg_catalog.timestamptz AS deadline,generation,turns,execution_id,progress,explicit_retry,clock_at
+FROM task_recovery r WHERE task_id=$1
 `
 
-func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecovery, error) {
+type TaskRecoveryGetRow struct {
+	TaskID        string
+	ProjectID     *string
+	Deadline      time.Time
+	Generation    int32
+	Turns         int32
+	ExecutionID   *string
+	Progress      []string
+	ExplicitRetry bool
+	ClockAt       time.Time
+}
+
+// The deadline includes the current wait. It has the columns of task_recovery in their order (taskRecovery).
+func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecoveryGetRow, error) {
 	row := q.db.QueryRow(ctx, taskRecoveryGet, taskID)
-	var i TaskRecovery
+	var i TaskRecoveryGetRow
 	err := row.Scan(
 		&i.TaskID,
 		&i.ProjectID,
@@ -2483,6 +2508,7 @@ func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecov
 		&i.ExecutionID,
 		&i.Progress,
 		&i.ExplicitRetry,
+		&i.ClockAt,
 	)
 	return i, err
 }
@@ -2550,16 +2576,17 @@ func (q *Queries) TaskRecoveryProgress(ctx context.Context, taskID *string) ([]s
 }
 
 const taskRecoveryReauthorize = `-- name: TaskRecoveryReauthorize :exec
-UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,explicit_retry=false WHERE task_id=$1
+UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,clock_at=$3,explicit_retry=false WHERE task_id=$1
 `
 
 type TaskRecoveryReauthorizeParams struct {
 	TaskID   string
 	Deadline time.Time
+	ClockAt  time.Time
 }
 
 func (q *Queries) TaskRecoveryReauthorize(ctx context.Context, arg TaskRecoveryReauthorizeParams) error {
-	_, err := q.db.Exec(ctx, taskRecoveryReauthorize, arg.TaskID, arg.Deadline)
+	_, err := q.db.Exec(ctx, taskRecoveryReauthorize, arg.TaskID, arg.Deadline, arg.ClockAt)
 	return err
 }
 
@@ -2801,7 +2828,7 @@ func (q *Queries) TaskResumeRejectedBeforeTurn(ctx context.Context, arg TaskResu
 }
 
 const taskResumeReplaceRecovery = `-- name: TaskResumeReplaceRecovery :exec
-UPDATE task_recovery SET execution_id= $1::text WHERE task_id= $2::text AND execution_id= $3::text
+UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now(),execution_id= $1::text WHERE task_id= $2::text AND execution_id= $3::text
 `
 
 type TaskResumeReplaceRecoveryParams struct {
@@ -3433,8 +3460,10 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
     t.state='waiting' AND t.held_by IS NULL
     AND t.wait_reason IN ('awaiting result','awaiting recovery',
       'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
-    AND coalesce(recovery.deadline,
-      greatest(t.state_at,latest.ended_at) + $1::int * interval '1 second') <= now()
+    AND coalesce(CASE WHEN recovery.deadline<=now() THEN task_recovery_deadline(recovery) ELSE recovery.deadline END,
+      CASE WHEN t.wait_reason<>'awaiting delivery proof (project delivery observer)' THEN greatest(t.state_at,latest.ended_at)
+        ELSE (SELECT greatest(t.state_at,latest.ended_at,dr.stage_since) FROM task_delivery_result dr
+          WHERE dr.task_id=t.id AND dr.proof->>'delivered'='true') END + $1::int * interval '1 second') <= now()
     AND NOT (coalesce(latest.state='cancelled',false) AND EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||t.id AND w.disposition='technical recovery blocked'))
     AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
       AND qq.tombstoned_at IS NULL AND (qq.kind<>'acceptance' OR coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'))

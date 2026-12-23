@@ -79,10 +79,10 @@ func spanStorePath() (string, error) {
 	return filepath.Join(dir, "spans.sqlite"), nil
 }
 
-// spanDiskLow: the disk of the span store has less free space than its host keeps for the nightly jobs.
+// spanDiskLow: placement refuses new work on the host of the span store for its disk (placementDiskFloor).
 func spanDiskLow(dir string) bool {
 	free, total, err := diskFree(dir)
-	return err == nil && contract.HostDiskLow(&free, &total)
+	return err == nil && placementDiskRefusal(pds18Host(), &free, &total) != ""
 }
 
 // stopTelemetry ends the span writer after its last write to the store (main, on SIGTERM).
@@ -247,6 +247,7 @@ func spanName(r *http.Request) string {
 }
 
 func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
+	// The host drops a batch only for a refusal that says batchId (executor/spans.go: spanBatchRefused).
 	if b.BatchId == "" || len(b.Spans) > 5000 {
 		return nil, fail(400, "Expected batchId and at most 5000 spans")
 	}
@@ -281,7 +282,7 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 			continue
 		}
 		if q.host.TelemetryOnly && (s.Service != "executor" || s.Kind != obs.KindCheck ||
-			(s.Name != "host.heartbeat" && s.Name != "host.memory.sample" && s.Name != "process.reading") || s.ExecutionID != nil) {
+			(s.Name != "host.heartbeat" && s.Name != "host.memory.sample" && s.Name != "process.reading" && s.Name != "telemetry.gap") || s.ExecutionID != nil) {
 			skipped++
 			continue
 		}
