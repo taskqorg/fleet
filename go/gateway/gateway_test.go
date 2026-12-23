@@ -313,10 +313,16 @@ func tokenKeyAndSnapshot(t *testing.T) {
 	gw.adoptWritten()
 	served("tavily/web_search", testToken, "{}", "intake-paused", "a paused connection")
 	served("tavily/submit", testToken, "{}", "unknown-tool", "a tool that the connection does not grant")
+	limited := testSnapshot(gw.url, keys, tokens, "all")
+	limited["tokens"].([]map[string]any)[0]["refusedTools"] = []string{"submit"}
+	gw.write(limited)
+	gw.adoptWritten()
+	served("tavily/submit", testToken, "{}", "not-granted", "a tool refused to a bot's run")
+	served("tavily/web_search", testToken, "{}", "", "another tool of that run")
 	gw.write(testSnapshot(gw.url, keys, tokens, "blocked"))
 	gw.adoptWritten()
 	served("tavily/web_search", testToken, "{}", "budget-reached", "a reached budget")
-	expect(t, len(upstream.calls()), 4, "provider requests")
+	expect(t, len(upstream.calls()), 5, "provider requests")
 }
 
 // Caddy forwards /v1/call/* alone; a listener on another address exposes /v1/usage.

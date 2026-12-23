@@ -504,6 +504,6 @@ func init() {
 		"store_set_free_space_warning": {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "architect", Agent: "tool", Description: "Operator only. bytes: a whole number; null clears the warning.", InputSchema: json.RawMessage("{\"$comment\":\"Operator only. bytes: a whole number; null clears the warning.\",\"additionalProperties\":true,\"properties\":{\"bytes\":{\"type\":[\"number\",\"null\"]},\"storeId\":{\"type\":\"string\"}},\"required\":[\"storeId\"],\"type\":\"object\"}")},
 		"stores_list":                  {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Artifact stores with their free space and warning thresholds", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 	} {
-		addOperation(n, o)
+		addOperation("artifacts", n, o)
 	}
 }

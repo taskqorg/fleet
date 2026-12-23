@@ -230,10 +230,6 @@ SELECT * FROM problem WHERE seq = $1;
 -- name: ProblemOpenGet :one
 SELECT * FROM problem WHERE cause = $1 AND state = 'open';
 
--- name: ProblemLatest :one
--- The open Problem of a cause, else the one closed last.
-SELECT * FROM problem WHERE cause = $1 ORDER BY closed_at DESC NULLS FIRST LIMIT 1 FOR UPDATE;
-
 -- name: ProblemUpdate :exec
 -- An update counts as activity. Only changes from outside the owner bot request a wake.
 UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),

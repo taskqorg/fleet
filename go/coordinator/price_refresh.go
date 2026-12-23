@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -124,38 +123,25 @@ func pricePass(ctx context.Context, a *App, fetch providerFetcher, clock func() 
 	})
 }
 
-// priceProblemData, by model, unit, page price and saved entry: Seen, from when a waiting change applies (the published date,
-// else when it was first seen), whenever it is saved; Listed, the pairs that the Problem's text shows; Answered, the pairs
-// that stood in a Problem somebody closed as fixed: they are not reported again.
+// priceProblemData, by model, unit, page price and saved entry: from when a waiting change applies (the published date, else
+// when it was first seen), whenever it is saved.
 type priceProblemData struct {
-	Seen     map[string]int64 `json:"seen"`
-	Listed   []string         `json:"listed"`
-	Answered map[string]bool  `json:"answered"`
+	Seen map[string]int64 `json:"seen"`
 }
 
 func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held []contract.PriceRefreshChange, models []db.PriceModelsRow) (*Problem, error) {
 	source := providerPriceSources[i]
 	cause := priceCause + strings.ReplaceAll(strings.ToLower(p.Provider), " ", "-")
 	var before priceProblemData
-	last, err := q.db().ProblemLatest(q.ctx(), cause)
-	open := err == nil && last.State == "open"
+	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	} else if err == nil {
-		if err := json.Unmarshal(last.Data, &before); err != nil {
+		if err := json.Unmarshal(open.Data, &before); err != nil {
 			return nil, err
 		}
 	}
-	now := priceProblemData{Seen: map[string]int64{}, Listed: []string{}, Answered: map[string]bool{}}
-	maps.Copy(now.Answered, before.Answered)
-	if err == nil && !open {
-		if deref(last.CloseReason) == "fixed" {
-			for _, key := range before.Listed {
-				now.Answered[key] = true
-			}
-		}
-		before.Seen = nil
-	}
+	now := priceProblemData{Seen: map[string]int64{}}
 	answered := map[string]bool{}
 	for _, r := range read {
 		answered[r.Subject+" "+r.Unit] = true
@@ -165,25 +151,17 @@ func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held
 			now.Seen[key] = at // the page did not answer for it today
 		}
 	}
-	parts := slices.DeleteFunc(p.Gaps, func(g string) bool { return g == source.outside || now.Answered[g] })
-	for _, g := range parts {
-		if strings.Contains(g, savedFuture) { // an entry cannot be taken back, so only an answer ends this
-			now.Listed = append(now.Listed, g)
-		}
-	}
+	parts := slices.DeleteFunc(p.Gaps, func(g string) bool { return g == source.outside })
 	if len(parts) > 0 {
 		parts = append([]string{"The page does not confirm every price; the saved prices stay in use"}, parts...)
 	}
-	waiting := []string{}
+	waiting, added := []string{}, false
 	for _, c := range held {
 		old, entry := "none", ""
 		if c.Previous != nil {
 			old, entry = priceText(c.Previous.Price)+" "+c.Previous.Currency, c.Previous.Id
 		}
 		key := fmt.Sprintf("%s %s %s %s", c.Subject, c.Unit, priceText(c.Price), entry)
-		if now.Answered[key] {
-			continue
-		}
 		at, ok := before.Seen[key]
 		if c.EffectiveFrom != nil {
 			at = *c.EffectiveFrom
@@ -194,13 +172,13 @@ func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held
 			at = max(at, c.Previous.EffectiveFrom) // an earlier entry would never apply
 		}
 		now.Seen[key] = at
-		now.Listed = append(now.Listed, key)
+		added = added || !ok
 		waiting = append(waiting, fmt.Sprintf("%s %s: saved %s, page %s %s, effectiveFrom %d (%s)", c.Subject, c.Unit, old,
 			priceText(c.Price), c.Currency, at, time.UnixMilli(at).UTC().Format("2006-01-02 15:04 UTC")))
 	}
 	if len(waiting) > 0 {
 		parts = append(parts, "Not saved, because the page shows another price than the saved one, or zero (per token): "+strings.Join(waiting, "; ")+
-			fmt.Sprintf(`. If the page is right, save each with price_add {subject, unit, price, currency, source: "vendor", sourceRef: %q, effectiveFrom} and these values. If the saved price is right, close this Problem as fixed: the same pair of prices is not reported again while that entry applies`, p.SourceUrl))
+			fmt.Sprintf(`. If the page is right, save each with price_add {subject, unit, price, currency, source: "vendor", sourceRef: %q, effectiveFrom} and these values`, p.SourceUrl))
 	}
 	unpriced := []string{}
 	for _, m := range models {
@@ -214,18 +192,21 @@ func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held
 	if len(parts) == 0 {
 		return nil, nil
 	}
+	parts = append(parts, `This Problem stays while a reason remains; closed by hand, it comes back with the next daily run. There are two ways to end it: save the right price with price_add, or, when the page is wrong or the difference is wanted, snooze it with a date: problem_update {id, phase: "snoozed", snoozedUntil}. Another price difference ends the snooze at once`)
 	problem := &Problem{Cause: cause, RefreshText: true, Data: now,
 		Text: fmt.Sprintf("%s prices need a look (%s). %s.", p.Provider, p.SourceUrl, strings.Join(parts, ". "))}
-	if open { // problemsSet leaves an open Problem as it is: its text, and that it was seen again
+	if open.Phase == "snoozed" && added {
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: open.ID, Phase: ptr("new"), WakeOwner: true}); err != nil {
+			return nil, err
+		}
+	}
+	if open.ID != "" { // problemsSet leaves an open Problem as it is: its text, and that it was seen again
 		return problem, problemRaise(q, "price-refresh", *problem)
 	}
 	return problem, nil
 }
 
-const (
-	priceModelDays = 14
-	savedFuture    = ": saved future entry "
-)
+const priceModelDays = 14
 
 func priceModels(q *Request, now time.Time) ([]db.PriceModelsRow, error) {
 	return q.db().PriceModels(q.ctx(), tsOf(new(now.AddDate(0, 0, -priceModelDays))))
@@ -349,7 +330,7 @@ func proposePrices(observations []providerObservation, saved []db.PriceEntry) (c
 		for key := range confirmedDates {
 			for _, entry := range timeline[key] {
 				if entry.EffectiveFrom > p.ObservedAt && !confirmedDates[key][entry.EffectiveFrom] {
-					p.Gaps = append(p.Gaps, key.model+" "+key.unit+savedFuture+entry.Id+" has no matching published date")
+					p.Gaps = append(p.Gaps, key.model+" "+key.unit+": saved future entry "+entry.Id+" has no matching published date")
 				}
 			}
 		}

@@ -151,6 +151,21 @@ func (t triggerTarget) writable(q *Request) error {
 	return nil
 }
 
+// runMayStart: botRunMayStart for the bot the trigger wakes, in any of its conversations.
+func (t triggerTarget) runMayStart(q *Request) error {
+	if t.bot != nil {
+		return botRunMayStart(q, t.bot.BotRecord)
+	}
+	if deref(t.session.BotID) == "" {
+		return nil
+	}
+	bot, err := readBot(q, *t.session.BotID)
+	if err != nil {
+		return err
+	}
+	return botRunMayStart(q, bot)
+}
+
 // shownWritable is writable for a read-only request: it takes no row lock.
 func (t triggerTarget) shownWritable(q *Request) error {
 	if t.session != nil {
@@ -661,6 +676,9 @@ func triggerRunOp(q *Request, r *contract.TriggerRunRequest) (contract.TriggerRu
 		return out, fail(409, "YouTrack triggers run only for verified YouTrack activity")
 	}
 	if err := target.writable(q); err != nil {
+		return out, err
+	}
+	if err := target.runMayStart(q); err != nil {
 		return out, err
 	}
 	sent, err := triggerCheck(q, t, target, time.Now(), true)

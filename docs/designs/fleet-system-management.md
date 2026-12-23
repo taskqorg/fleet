@@ -269,7 +269,7 @@ Reconciliation preserves the current stall occurrence and its admitted passes wh
 | `problem:ownerless` | rule `problem-ownerless` | open Problems with no owner bot and no phase change for one hour | built |
 | `problem:work:stalled` | rule `work-stalled` | a work kit queue whose selection or failure writes keep failing, at the maximum pause | built |
 | `problem:backup:missing` | direct: backup check | no completed nightly PostgreSQL dump, newest older than 26 h, or freshness unknown | implemented for pds18 |
-| `problem:prices:<provider>` | direct: daily price refresh ([provider pricing](fleet-analytics.md#provider-pricing-refresh)) | an official pricing page cannot be read, lacks a rate for a model that ran and has no price, or shows a changed price or a zero that nobody has answered; or a model ran in the last 14 days without a price; closes at the first run without a reason | implemented for pds18 |
+| `problem:prices:<provider>` | direct: daily price refresh ([provider pricing](fleet-analytics.md#provider-pricing-refresh)) | an official pricing page cannot be read, lacks a rate for a model that ran and has no price, or shows a changed price or a zero; or a model ran in the last 14 days without a price; closes at the first run without a reason | implemented for pds18 |
 | `problem:design-verifier:pin-drift` | direct: pin check every 10 min | the host capture pin is neither the deployed release nor the one before it | implemented |
 | `problem:backup:drill-failed` | direct: drill | last drill failed | stage 1 (M6) |
 | `problem:telemetry:clickhouse` | direct: span writer | 3 failed flushes | built |

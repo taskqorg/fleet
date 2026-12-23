@@ -713,57 +713,6 @@ func (q *Queries) ProblemIsOpen(ctx context.Context, cause string) (bool, error)
 	return exists, err
 }
 
-const problemLatest = `-- name: ProblemLatest :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem WHERE cause = $1 ORDER BY closed_at DESC NULLS FIRST LIMIT 1 FOR UPDATE
-`
-
-// The open Problem of a cause, else the one closed last.
-func (q *Queries) ProblemLatest(ctx context.Context, cause string) (Problem, error) {
-	row := q.db.QueryRow(ctx, problemLatest, cause)
-	var i Problem
-	err := row.Scan(
-		&i.ID,
-		&i.Seq,
-		&i.Cause,
-		&i.Source,
-		&i.Rule,
-		&i.ProjectID,
-		&i.Text,
-		&i.Data,
-		&i.State,
-		&i.Phase,
-		&i.OwnerBotID,
-		&i.Note,
-		&i.Work,
-		&i.QuestionID,
-		&i.Count,
-		&i.Misses,
-		&i.QuietWakes,
-		&i.Reopened,
-		&i.OpenedAt,
-		&i.SeenAt,
-		&i.PhaseAt,
-		&i.ClosedAt,
-		&i.CloseReason,
-		&i.TombstonedAt,
-		&i.WokenAt,
-		&i.WakeReason,
-		&i.StallSince,
-		&i.StallStage,
-		&i.StallDeadline,
-		&i.StallPassID,
-		&i.Severity,
-		&i.SnoozedUntil,
-		&i.WatchNoisyAt,
-		&i.SeenReadAt,
-		&i.NoteAt,
-		&i.HeldBy,
-		&i.HeldAt,
-		&i.HeldNeed,
-	)
-	return i, err
-}
-
 const problemLatestSeqForCause = `-- name: ProblemLatestSeqForCause :one
 SELECT seq FROM problem WHERE cause=$1 ORDER BY seq DESC LIMIT 1
 `
