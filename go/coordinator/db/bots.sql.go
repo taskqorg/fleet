@@ -708,7 +708,28 @@ func (q *Queries) BotRunSetQuiet(ctx context.Context, arg BotRunSetQuietParams) 
 }
 
 const botRunsList = `-- name: BotRunsList :many
-WITH runs AS (
+WITH page AS (
+SELECT e.id,
+       (extract(epoch FROM (coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AT TIME ZONE 'UTC')) * 1000000)::bigint AS seq
+FROM execution e
+WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+  AND e.bot_id = (SELECT s.bot_id FROM session s WHERE s.id = e.session_id)
+  AND ($13::text IS NULL OR e.id = $13)
+  AND ($1::text IS NULL OR e.bot_id = $1)
+  AND ($3::text IS NULL OR coalesce(e.project_id, '') = $3)
+  AND (coalesce(cardinality($4::text[]), 0) = 0 OR coalesce(e.project_id, '') = ANY ($4))
+  AND NOT (coalesce(e.project_id, '') = ANY (coalesce($5::text[], ARRAY[]::text[])))
+  AND ($6::text IS NULL OR (CASE WHEN e.state = 'preparing' THEN 'queued' ELSE e.state::text END) = $6)
+  AND ($7::text IS NULL OR coalesce(e.data->'botContext'->>'cause', 'message') = $7)
+  AND ($8::text IS NULL OR e.observation::text = $8)
+  AND ($9::boolean IS NULL OR coalesce((e.data->>'automationQuiet')::boolean, (e.data->'botContext'->>'quiet')::boolean) = $9)
+  AND ($2::text IS NULL OR (SELECT m.payload->>'triggerId' FROM message m WHERE m.execution_id = e.id ORDER BY m.seq LIMIT 1) = $2)
+  AND ($10::bigint IS NULL
+    OR ((extract(epoch FROM (coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AT TIME ZONE 'UTC')) * 1000000)::bigint, e.id)
+     < ($10::bigint, $11::text))
+ORDER BY (extract(epoch FROM (coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AT TIME ZONE 'UTC')) * 1000000)::bigint DESC, e.id DESC
+LIMIT $12::int
+), wakes AS (
 SELECT e.id, e.id AS execution_id, e.bot_id::text AS bot_id, coalesce(e.project_id, '')::text AS project_id, e.session_id,
        coalesce((e.data->'botContext'->>'botRevision')::bigint, 0)::bigint AS bot_revision,
        coalesce((e.data->'botContext'->>'memoryRevision')::bigint, 0)::bigint AS memory_revision,
@@ -717,36 +738,15 @@ SELECT e.id, e.id AS execution_id, e.bot_id::text AS bot_id, coalesce(e.project_
        e.observation::text AS observation,
        coalesce((e.data->>'automationQuiet')::boolean, (e.data->'botContext'->>'quiet')::boolean) AS verdict,
        coalesce(nullif(e.data->>'error', ''), nullif(e.problem, ''), e.data->>'stopDetail', '')::text AS reason,
-       e.host_id, e.problem,
-       coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at)::timestamptz AS created_at,
-       e.started_at, e.ended_at,
-       (extract(epoch FROM (coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AT TIME ZONE 'UTC')) * 1000000)::bigint AS seq
-FROM execution e
-JOIN session s ON s.id = e.session_id AND s.bot_id = e.bot_id
-WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-  AND ($13::text IS NULL OR e.id = $13)
-), runs_ordered AS (
-SELECT runs.id, runs.execution_id, runs.bot_id, runs.project_id, runs.session_id, runs.bot_revision, runs.memory_revision, runs.cause, runs.state, runs.observation, runs.verdict, runs.reason, runs.host_id, runs.problem, runs.created_at, runs.started_at, runs.ended_at, runs.seq FROM runs
-WHERE ($1::text IS NULL OR bot_id = $1)
-  AND ($3::text IS NULL OR project_id = $3)
-  AND (coalesce(cardinality($4::text[]), 0) = 0 OR project_id = ANY ($4))
-  AND NOT (coalesce(project_id, '') = ANY (coalesce($5::text[], ARRAY[]::text[])))
-  AND ($6::text IS NULL OR state = $6)
-  AND ($7::text IS NULL OR cause = $7)
-  AND ($8::text IS NULL OR observation = $8)
-  AND ($9::boolean IS NULL OR verdict = $9)
-  AND ($10::bigint IS NULL OR (seq, id) < ($10::bigint, $11::text))
-ORDER BY seq DESC, id DESC
-LIMIT (CASE WHEN $2::text IS NULL THEN $12::int END)
-), wakes AS (
-SELECT r.id, r.execution_id, r.bot_id, r.project_id, r.session_id, r.bot_revision, r.memory_revision, r.cause, r.state, r.observation,
-       r.verdict, r.reason, coalesce(m.sent_by, '')::text AS sent_by, coalesce(m.source, '')::text AS source, r.host_id, r.problem,
+       coalesce(m.sent_by, '')::text AS sent_by, coalesce(m.source, '')::text AS source, e.host_id, e.problem,
        coalesce(m.payload->>'triggerId', '')::text AS trigger_id,
        coalesce(m.payload->'botWake'->>'name', '')::text AS trigger_name,
        coalesce((m.payload->'botWake'->>'revision')::int, 0)::int AS trigger_revision,
-       r.created_at, r.started_at, r.ended_at, r.seq
-FROM runs_ordered r
-LEFT JOIN LATERAL (SELECT m.sent_by, m.source, m.payload FROM message m WHERE m.execution_id = r.id ORDER BY m.seq LIMIT 1) m ON true
+       coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at)::timestamptz AS created_at,
+       e.started_at, e.ended_at, p.seq
+FROM page p
+JOIN execution e ON e.id = p.id
+LEFT JOIN LATERAL (SELECT m.sent_by, m.source, m.payload FROM message m WHERE m.execution_id = e.id ORDER BY m.seq LIMIT 1) m ON true
 UNION ALL
 SELECT 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request_id, ''::text,
        b.id, l.project_id, NULL::text, 0::bigint, 0::bigint, coalesce(l.cause, 'trigger'),
@@ -826,10 +826,13 @@ type BotRunsListRow struct {
 
 // Include logged skips without inventing an execution. Both sources use the same
 // creation-time key and project filters before paging.
-// The id is asked inside wakes: under row security PostgreSQL builds that list in full before a filter outside it, and
+// The id is asked inside page: under row security PostgreSQL builds that list in full before a filter outside it, and
 // the read of one new run then loaded the record of every bot run (12 s under GLOBAL and DISPATCH, FLT-114 A11).
-// Every filter that needs no message is applied here, and the page is cut here when no trigger filter needs the first
-// message: the message of a run is read for the page's rows, not for every run (2.4 s over 12.5k runs before).
+// The page of runs is cut before any run is read: execution.data is large and stored out of line, and each read of one
+// of its fields loads the whole value again (16 s over 12.5k runs when every run was projected before the cut). The
+// sort key is execution_bot_run_created's, so the index gives the newest runs first and only the rows walked are read.
+// botRunsList (bots_runtime.go) plans it walkingIndex: under row security the planner estimates one matching
+// run, and then reads and sorts every run instead of walking the index (1.1 s against 8 ms over 13.6k runs).
 func (q *Queries) BotRunsList(ctx context.Context, arg BotRunsListParams) ([]BotRunsListRow, error) {
 	rows, err := q.db.Query(ctx, botRunsList,
 		arg.BotID,

@@ -120,7 +120,7 @@ function Session(props: SessionProps & { routeItem: string }) {
   // session's execution changes many times a second; the view rereads at most once a second.
   // The conversation's pin (nav-rail.md, Pinned): the Conversations pin, also the navigation's Pinned zone.
   const pins = usePins(PIN_LISTS.conversations);
-  const sDoc = useView('session_view', () => ({ sessionId: props.id, includeQuestionArtifactIds: true }), { quiet: 1000 });
+  const sDoc = useView('session_view', () => ({ sessionId: props.id, includeQuestionArtifactIds: true, omitCost: true }), { quiet: 1000 });
   const [verifiedTarget, setVerifiedTarget] = createSignal<string | null>(null, { ownedWrite: true });
   createEffect(() => [sDoc.data, sDoc.restored, props.id] as const, ([s, restored, id]) => { if (s && !restored) setVerifiedTarget(id); });
   const s = () => sDoc.status === 403 || sDoc.status === 404 ? undefined : sDoc.data?.head;

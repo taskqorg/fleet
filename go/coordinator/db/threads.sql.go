@@ -165,8 +165,8 @@ func (q *Queries) ThreadMemberOf(ctx context.Context, id string) ([]ThreadMember
 
 const threadMembersOfSession = `-- name: ThreadMembersOfSession :many
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
- e.wait_reason, coalesce(e.data->>'waitDetail','')::text AS wait_detail, coalesce(e.data->>'reviewNote','')::text AS review_note, coalesce(e.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
-FROM execution e WHERE e.kind='agent_run' AND e.session_id=$1 ORDER BY e.seq
+ e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
+FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND e.session_id=$1 ORDER BY e.seq
 `
 
 type ThreadMembersOfSessionRow struct {
@@ -229,8 +229,8 @@ WITH attached AS (SELECT s.id AS session_id FROM session s WHERE s.task_id= $1::
  first_task AS (SELECT DISTINCT ON (x.session_id) x.session_id, x.task_id FROM execution x WHERE x.task_id IS NOT NULL
   AND x.session_id IN (SELECT y.session_id FROM execution y WHERE y.task_id= $1::text) ORDER BY x.session_id, x.seq)
 SELECT e.id, e.session_id, e.harness, e.model, to_jsonb(e.config_ref->>'effort')::jsonb AS effort, e.state::text AS state, e.observation, e.project_id, e.started_at, e.ended_at, e.seq,
- e.wait_reason, coalesce(e.data->>'waitDetail','')::text AS wait_detail, coalesce(e.data->>'reviewNote','')::text AS review_note, coalesce(e.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
-FROM execution e WHERE e.kind='agent_run' AND (e.task_id= $1::text OR (e.task_id IS NULL AND (e.session_id IN (SELECT f.session_id FROM first_task f WHERE f.task_id= $1::text)
+ e.wait_reason, coalesce(r.data->>'waitDetail','')::text AS wait_detail, coalesce(r.data->>'reviewNote','')::text AS review_note, coalesce(r.data->'dispatch' ? 'reviewer', false)::boolean AS review_pending
+FROM execution e CROSS JOIN LATERAL (SELECT e.data || '{}'::jsonb AS data OFFSET 0) r WHERE e.kind='agent_run' AND (e.task_id= $1::text OR (e.task_id IS NULL AND (e.session_id IN (SELECT f.session_id FROM first_task f WHERE f.task_id= $1::text)
  OR e.session_id IN (SELECT a.session_id FROM attached a)))) ORDER BY e.seq
 `
 
@@ -257,6 +257,7 @@ type ThreadMembersOfTaskRow struct {
 // A message or event row is one JSON object (threadRow: id, executionId, type, text, blocks, deltaOf, closes, at, sentBy,
 // attachments); a question row is the question without its data.
 // A task's agent runs, plus the taskless runs of sessions whose first (or attached) task it is.
+// r loads the large out-of-line data once per run: each of its fields read from the table loads the whole value again.
 func (q *Queries) ThreadMembersOfTask(ctx context.Context, taskID string) ([]ThreadMembersOfTaskRow, error) {
 	rows, err := q.db.Query(ctx, threadMembersOfTask, taskID)
 	if err != nil {
@@ -510,21 +511,31 @@ const threadRowsAfter = `-- name: ThreadRowsAfter :many
 WITH pick AS (
  SELECT x.seq, x.src, x.rid FROM (
   SELECT d.seq, 'message'::text AS src, d.id AS rid FROM unnest($1::text[]) AS m(id), LATERAL (
-   SELECT mm.seq, mm.id FROM message mm WHERE mm.execution_id=m.id AND mm.seq >= $2::bigint ORDER BY mm.seq ASC LIMIT $3::int) d
+   SELECT mm.seq, mm.id FROM message mm WHERE mm.execution_id=m.id AND $2::text IS NULL AND mm.seq >= $3::bigint ORDER BY mm.seq ASC LIMIT $4::int) d
   UNION ALL
   SELECT d.seq, 'event'::text, d.id FROM unnest($1::text[]) AS m(id), LATERAL (
-   SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND ev.seq >= $2::bigint AND NOT ev.delta
+   SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND $2::text IS NULL AND ev.seq >= $3::bigint AND NOT ev.delta
    AND (ev.type='execution.ended' OR jsonb_array_length(coalesce(ev.payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))>0)
-   ORDER BY ev.seq ASC LIMIT $3::int) d
+   ORDER BY ev.seq ASC LIMIT $4::int) d
+  UNION ALL
+  SELECT d.seq, 'message'::text, d.id FROM (
+   SELECT mm.seq, mm.id FROM (SELECT seq, id, execution_id FROM message WHERE session_id = $2::text AND seq >= $3::bigint ORDER BY seq ASC OFFSET 0) mm
+   WHERE mm.execution_id = ANY ($1::text[]) LIMIT $4::int) d
+  UNION ALL
+  SELECT d.seq, 'event'::text, d.id FROM (
+   SELECT ev.seq, ev.id FROM (SELECT seq, id, execution_id, delta, type, payload FROM event WHERE session_id = $2::text AND seq >= $3::bigint ORDER BY seq ASC OFFSET 0) ev
+   WHERE ev.execution_id = ANY ($1::text[]) AND NOT ev.delta
+   AND (ev.type='execution.ended' OR jsonb_array_length(coalesce(ev.payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))>0)
+   LIMIT $4::int) d
   UNION ALL
   SELECT d.seq, 'event-delta'::text, d.id FROM unnest($1::text[]) AS m(id), LATERAL (
-   SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND ev.seq >= $2::bigint AND ev.delta AND ev.payload->'data'->'fleetNormalized'->>'opens'='true'
-   ORDER BY ev.seq ASC LIMIT $3::int) d
+   SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND ev.seq >= $3::bigint AND ev.delta AND ev.payload->'data'->'fleetNormalized'->>'opens'='true'
+   ORDER BY ev.seq ASC LIMIT $4::int) d
   UNION ALL
-  SELECT q.seq, 'question'::text, q.id FROM question q WHERE q.execution_id = ANY ($1::text[]) AND q.seq >= $2::bigint
+  SELECT q.seq, 'question'::text, q.id FROM question q WHERE q.execution_id = ANY ($1::text[]) AND q.seq >= $3::bigint
   UNION ALL
-  SELECT e.seq, 'execution'::text, e.id FROM execution e WHERE e.id = ANY ($1::text[]) AND e.seq >= $2::bigint
- ) x ORDER BY x.seq ASC LIMIT $3::int
+  SELECT e.seq, 'execution'::text, e.id FROM execution e WHERE e.id = ANY ($1::text[]) AND e.seq >= $3::bigint
+ ) x ORDER BY x.seq ASC LIMIT $4::int
 )
 SELECT p.seq, p.src, (CASE p.src
   WHEN 'message' THEN (SELECT jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'attachments',mm.payload->'attachments') FROM message mm WHERE mm.id=p.rid)
@@ -536,9 +547,10 @@ FROM pick p ORDER BY p.seq ASC
 `
 
 type ThreadRowsAfterParams struct {
-	Ids     []string
-	FromSeq int64
-	Lim     int32
+	Ids       []string
+	SessionID *string
+	FromSeq   int64
+	Lim       int32
 }
 
 type ThreadRowsAfterRow struct {
@@ -550,8 +562,15 @@ type ThreadRowsAfterRow struct {
 // The rows of executions @ids from seq @from_seq up, nearest first, at most @lim per kind and execution and @lim in all.
 // Two steps: the page's rows are chosen by seq alone, then only those are built (a session of 250 runs built every
 // run's rows before the limit; event_thread_rows serves the event filter from the index).
+// session_id: set when @ids are every agent run of that session. Its messages and events are then walked by seq and
+// stop at the page: a page per run read 71k event rows of a session with 3.6k runs to keep 51 (10 s).
 func (q *Queries) ThreadRowsAfter(ctx context.Context, arg ThreadRowsAfterParams) ([]ThreadRowsAfterRow, error) {
-	rows, err := q.db.Query(ctx, threadRowsAfter, arg.Ids, arg.FromSeq, arg.Lim)
+	rows, err := q.db.Query(ctx, threadRowsAfter,
+		arg.Ids,
+		arg.SessionID,
+		arg.FromSeq,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -574,21 +593,31 @@ const threadRowsBefore = `-- name: ThreadRowsBefore :many
 WITH pick AS (
  SELECT x.seq, x.src, x.rid FROM (
   SELECT d.seq, 'message'::text AS src, d.id AS rid FROM unnest($1::text[]) AS m(id), LATERAL (
-   SELECT mm.seq, mm.id FROM message mm WHERE mm.execution_id=m.id AND mm.seq <= $2::bigint ORDER BY mm.seq DESC LIMIT $3::int) d
+   SELECT mm.seq, mm.id FROM message mm WHERE mm.execution_id=m.id AND $2::text IS NULL AND mm.seq <= $3::bigint ORDER BY mm.seq DESC LIMIT $4::int) d
   UNION ALL
   SELECT d.seq, 'event'::text, d.id FROM unnest($1::text[]) AS m(id), LATERAL (
-   SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND ev.seq <= $2::bigint AND NOT ev.delta
+   SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND $2::text IS NULL AND ev.seq <= $3::bigint AND NOT ev.delta
    AND (ev.type='execution.ended' OR jsonb_array_length(coalesce(ev.payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))>0)
-   ORDER BY ev.seq DESC LIMIT $3::int) d
+   ORDER BY ev.seq DESC LIMIT $4::int) d
+  UNION ALL
+  SELECT d.seq, 'message'::text, d.id FROM (
+   SELECT mm.seq, mm.id FROM (SELECT seq, id, execution_id FROM message WHERE session_id = $2::text AND seq <= $3::bigint ORDER BY seq DESC OFFSET 0) mm
+   WHERE mm.execution_id = ANY ($1::text[]) LIMIT $4::int) d
+  UNION ALL
+  SELECT d.seq, 'event'::text, d.id FROM (
+   SELECT ev.seq, ev.id FROM (SELECT seq, id, execution_id, delta, type, payload FROM event WHERE session_id = $2::text AND seq <= $3::bigint ORDER BY seq DESC OFFSET 0) ev
+   WHERE ev.execution_id = ANY ($1::text[]) AND NOT ev.delta
+   AND (ev.type='execution.ended' OR jsonb_array_length(coalesce(ev.payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))>0)
+   LIMIT $4::int) d
   UNION ALL
   SELECT d.seq, 'event-delta'::text, d.id FROM unnest($1::text[]) AS m(id), LATERAL (
-   SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND ev.seq <= $2::bigint AND ev.delta AND ev.payload->'data'->'fleetNormalized'->>'opens'='true'
-   ORDER BY ev.seq DESC LIMIT $3::int) d
+   SELECT ev.seq, ev.id FROM event ev WHERE ev.execution_id=m.id AND ev.seq <= $3::bigint AND ev.delta AND ev.payload->'data'->'fleetNormalized'->>'opens'='true'
+   ORDER BY ev.seq DESC LIMIT $4::int) d
   UNION ALL
-  SELECT q.seq, 'question'::text, q.id FROM question q WHERE q.execution_id = ANY ($1::text[]) AND q.seq <= $2::bigint
+  SELECT q.seq, 'question'::text, q.id FROM question q WHERE q.execution_id = ANY ($1::text[]) AND q.seq <= $3::bigint
   UNION ALL
-  SELECT e.seq, 'execution'::text, e.id FROM execution e WHERE e.id = ANY ($1::text[]) AND e.seq <= $2::bigint
- ) x ORDER BY x.seq DESC LIMIT $3::int
+  SELECT e.seq, 'execution'::text, e.id FROM execution e WHERE e.id = ANY ($1::text[]) AND e.seq <= $3::bigint
+ ) x ORDER BY x.seq DESC LIMIT $4::int
 )
 SELECT p.seq, p.src, (CASE p.src
   WHEN 'message' THEN (SELECT jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'attachments',mm.payload->'attachments') FROM message mm WHERE mm.id=p.rid)
@@ -600,9 +629,10 @@ FROM pick p ORDER BY p.seq DESC
 `
 
 type ThreadRowsBeforeParams struct {
-	Ids     []string
-	FromSeq int64
-	Lim     int32
+	Ids       []string
+	SessionID *string
+	FromSeq   int64
+	Lim       int32
 }
 
 type ThreadRowsBeforeRow struct {
@@ -614,8 +644,15 @@ type ThreadRowsBeforeRow struct {
 // The rows of executions @ids from seq @from_seq down, nearest first, at most @lim per kind and execution and @lim in all.
 // Two steps: the page's rows are chosen by seq alone, then only those are built (a session of 250 runs built every
 // run's rows before the limit; event_thread_rows serves the event filter from the index).
+// session_id: set when @ids are every agent run of that session. Its messages and events are then walked by seq and
+// stop at the page: a page per run read 71k event rows of a session with 3.6k runs to keep 51 (10 s).
 func (q *Queries) ThreadRowsBefore(ctx context.Context, arg ThreadRowsBeforeParams) ([]ThreadRowsBeforeRow, error) {
-	rows, err := q.db.Query(ctx, threadRowsBefore, arg.Ids, arg.FromSeq, arg.Lim)
+	rows, err := q.db.Query(ctx, threadRowsBefore,
+		arg.Ids,
+		arg.SessionID,
+		arg.FromSeq,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}

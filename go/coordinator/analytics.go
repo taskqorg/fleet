@@ -1064,6 +1064,22 @@ func sessionResourceRollup(q *Request, sessionID string) (contract.ScopedResourc
 	return resourceLineageQuery(q, func() (contract.ScopedResourceRollup, error) { return sessionResourceRollupQuery(q, sessionID) })
 }
 
+// sessionSpawnedTasks: the visible tasks a session spawned, in order, without their resources (the context panel):
+// pricing every run of the lineage for a list of names was most of session_view's time.
+func sessionSpawnedTasks(q *Request, sessionID string) ([]contract.SpawnedTaskRef, error) {
+	return resourceLineageQuery(q, func() ([]contract.SpawnedTaskRef, error) {
+		var tasks []contract.SpawnedTaskRef
+		raw, err := q.db().AnalyticsSessionSpawnedTasks(q.ctx(), sessionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return tasks, json.Unmarshal(raw, &tasks)
+	})
+}
+
 func sessionResourceRollupQuery(q *Request, sessionID string) (contract.ScopedResourceRollup, error) {
 	out := contract.ScopedResourceRollup{
 		Own:          emptyResourceSummary(),

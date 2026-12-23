@@ -597,6 +597,36 @@ func (q *Queries) AnalyticsSessionLineage(ctx context.Context, arg AnalyticsSess
 	return items, nil
 }
 
+const analyticsSessionSpawnedTasks = `-- name: AnalyticsSessionSpawnedTasks :one
+SELECT l.spawned_tasks::jsonb AS spawned_tasks
+FROM session root
+CROSS JOIN LATERAL fleet_session_resource_lineage(root.id, false) l
+WHERE root.id = $1::text
+`
+
+// The tasks a session spawned, without the rollup's leaves: the function is inlined, so the leaf lists are not built.
+func (q *Queries) AnalyticsSessionSpawnedTasks(ctx context.Context, sessionID string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, analyticsSessionSpawnedTasks, sessionID)
+	var spawned_tasks []byte
+	err := row.Scan(&spawned_tasks)
+	return spawned_tasks, err
+}
+
+const analyticsSessionTotalLeaves = `-- name: AnalyticsSessionTotalLeaves :one
+SELECT l.leaf_ids::text[] AS leaf_ids
+FROM session root
+CROSS JOIN LATERAL fleet_session_resource_lineage(root.id, true) l
+WHERE root.id = $1::text
+`
+
+// Every leaf of one session's lineage, each once, whoever its actor is (the head of session_view).
+func (q *Queries) AnalyticsSessionTotalLeaves(ctx context.Context, sessionID string) ([]string, error) {
+	row := q.db.QueryRow(ctx, analyticsSessionTotalLeaves, sessionID)
+	var leaf_ids []string
+	err := row.Scan(&leaf_ids)
+	return leaf_ids, err
+}
+
 const analyticsSetJIT = `-- name: AnalyticsSetJIT :exec
 SELECT set_config('jit', $1::text, true)
 `

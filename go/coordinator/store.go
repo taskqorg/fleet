@@ -26,22 +26,24 @@ import (
 // Store: read and write pools of the coordinator role with the operator scope '*' as a startup option.
 // A transaction of a person other than the owner sets fleet.project_ids and fleet.person for itself (SET LOCAL).
 type Store struct {
-	pool           *pgxpool.Pool
-	readPool       *pgxpool.Pool
-	backgroundPool *pgxpool.Pool
-	meter          *statementMeter
-	app            *App
-	globalQueue    transactionQueue
-	dispatchQueue  transactionQueue
-	workStallQueue transactionQueue
-	balanceQueue   transactionQueue // balance_view: one read slot at a time, see heavyReadQueue
-	runnersQueue   transactionQueue // executions_runners: likewise
-	authMu         sync.Mutex
-	authWrites     int
-	authGeneration uint64
-	authPeople     map[string]*Person
-	authHosts      map[string]authHost
-	lockObserver   executionLockObserver
+	pool             *pgxpool.Pool
+	readPool         *pgxpool.Pool
+	backgroundPool   *pgxpool.Pool
+	meter            *statementMeter
+	app              *App
+	globalQueue      transactionQueue
+	dispatchQueue    transactionQueue
+	workStallQueue   transactionQueue
+	balanceQueue     transactionQueue // balance_view: one read slot at a time, see heavyReadQueue
+	runnerSpendMu    sync.Mutex
+	runnerSpendReads map[string]runnerSpendRead
+	runnersQueue     transactionQueue // executions_runners: likewise
+	authMu           sync.Mutex
+	authWrites       int
+	authGeneration   uint64
+	authPeople       map[string]*Person
+	authHosts        map[string]authHost
+	lockObserver     executionLockObserver
 
 	workStallResults map[workStallsKey]*workStallsObservation // accessed only while holding workStallQueue
 }

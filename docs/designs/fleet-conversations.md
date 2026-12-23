@@ -260,11 +260,11 @@ Live entries arrive through the existing change feed (`app/src/feed.ts`) from `f
 The conversation screen reads one operation, composed on the server from summaries ([data layer](https://github.com/taskqorg/fleet/pull/959): one read per screen, no stored blobs in a view):
 
 ```text
-session_view({ sessionId, executionsLimit?, executionsBefore? })
+session_view({ sessionId, executionsLimit?, executionsBefore?, omitCost? })
   -> { head, composer, questions, triggers, botTriggers?, context, lastMessage?, executions }
 ```
 
-*   `head`: code, title (set or generated, else the first message's start), state and active run (the newest turns), project and its code, bot, archived, the agent profile as the composer chips show it, the latest run's error line and the session's cost.
+*   `head`: code, title (set or generated, else the first message's start), state and active run (the newest turns), project and its code, bot, archived, the agent profile as the composer chips show it, the latest run's error line and the session's cost: `list_spend`'s total for the session, from the cached valuations, without price references. `omitCost` leaves it empty and unread; the screen, which shows no cost, sends it, because the total of a very long conversation alone costs more than the rest of the read.
 *   `composer`: the session that receives the next message (`thread_composer`'s rule), its running execution and agent, or why none can receive one.
 *   `questions`: open questions of the session and of the composer target.
 *   `triggers` and `botTriggers`: `trigger_list` of the session and of its bot. `context`: `session_context`.

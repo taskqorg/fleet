@@ -79,7 +79,7 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 			return out, err
 		}
 	}
-	head, err := sessionViewHead(q, &s, newest)
+	head, err := sessionViewHead(q, &s, newest, r.OmitCost != nil && *r.OmitCost)
 	if err != nil {
 		return out, err
 	}
@@ -182,7 +182,7 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 }
 
 // sessionViewHead: the session's own fields, its conversation state and the latest run's id and error.
-func sessionViewHead(q *Request, s *agentSession, rows []db.SessionViewExecutionsRow) (contract.SessionHead, error) {
+func sessionViewHead(q *Request, s *agentSession, rows []db.SessionViewExecutionsRow, omitCost bool) (contract.SessionHead, error) {
 	h := contract.SessionHead{Id: s.ID, ArchivedAt: s.ArchivedAt, BotId: optStr(s.BotID), ProjectId: optStr(s.ProjectID), Role: optStr(s.Role), Cost: []contract.CostFigure{}}
 	if s.CreatedAt != 0 {
 		h.CreatedAt = &s.CreatedAt
@@ -234,12 +234,10 @@ func sessionViewHead(q *Request, s *agentSession, rows []db.SessionViewExecution
 		}
 	}
 	h.ProjectIds = sessionProjects(s)
-	res, err := sessionResourceRollup(q, s.ID)
-	if err != nil {
-		return h, err
-	}
-	if res.Total.Cost != nil {
-		h.Cost = res.Total.Cost
+	if !omitCost {
+		if h.Cost, err = sessionCost(q, s.ID); err != nil {
+			return h, err
+		}
 	}
 	return h, nil
 }
