@@ -10,6 +10,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 // Requirement: the rules that reclaim a lost run, stop a silent one and release a dependent task are SQL functions and
@@ -658,6 +659,29 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now()-interval '10 minutes' WHERE task_id=$1", expired.task)
 		pass()
 		expect("expired", expired, 1, "escalated", "owner")
+	})
+
+	// After a restart no finding is in memory. While the span table is behind, nobody judged a silent host, so its Problem
+	// stays; one whose rule did run closes.
+	t.Run("span table behind", func(t *testing.T) {
+		store, writer, findings := spanStore, spanWriter, rulesFindings
+		t.Cleanup(func() { spanStore, spanWriter, rulesFindings = store, writer, findings })
+		spanStore, spanWriter, rulesFindings = &obs.ClickHouse{URL: "http://127.0.0.1:1"}, &obs.Writer{}, nil // its store is not open
+		lifecycleSQL(t, e, "INSERT INTO host(id,host_id,state) VALUES('behind','behind','active')")
+		kept := []string{"problem:absence:pass.watch", "problem:execution:x:orphans", "problem:host:behind:silent"}
+		for _, cause := range append([]string{"problem:host:gone:silent", "problem:store:x:fill"}, kept...) {
+			lifecycleSQL(t, e, "INSERT INTO problem(id,cause,source,text,data,phase,phase_at) VALUES ($1,$2,'rules','Invented','{}','new',now())", newID(), cause)
+		}
+		for range problemCleanRuns + 1 {
+			if err := rulesPass(e.ctx, e.app); err == nil {
+				t.Fatal("the span rules ran")
+			}
+		}
+		var open []string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT array_agg(cause ORDER BY cause) FROM problem WHERE state='open' AND source='rules'
+			AND (cause LIKE 'problem:host:%:silent' OR cause LIKE 'problem:absence:%' OR cause LIKE '%:orphans' OR cause='problem:store:x:fill')`).Scan(&open); err != nil || !slices.Equal(open, kept) {
+			t.Fatalf("open %v, %v; want %v", open, err, kept)
+		}
 	})
 
 	// A person finished the change of a refused review outside Fleet; it is merged and installed at a head that Fleet neither
