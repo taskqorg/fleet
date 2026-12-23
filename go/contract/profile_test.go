@@ -23,11 +23,11 @@ func TestParseProfile(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
-		// HAL0 must not reach the login files of its host: no native tool, on the one harness that can withhold them.
+		// HAL0 has Fleet operations only: no native tool, on the one harness that takes a tool list.
 		if p.Id == "fleet-ops" {
 			effort := "medium"
 			if _, err := p.ProfileForCandidate(ModelClassCandidate{Harness: ProfileHarnessCodex, Model: "m", Effort: &effort}); err == nil {
-				t.Errorf("%s runs on codex, which has its own shell", f)
+				t.Errorf("%s runs on codex, which takes no tool list", f)
 			}
 			if fixed, err := p.ProfileForCandidate(ModelClassCandidate{Harness: ProfileHarnessClaude, Model: "m"}); err != nil || fixed.Tools == nil || len(fixed.Tools) > 0 {
 				t.Errorf("%s: native tools %v, %v", f, fixed.Tools, err)

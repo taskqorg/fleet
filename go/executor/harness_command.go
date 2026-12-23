@@ -465,7 +465,6 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 			return nil, nil, err
 		}
 		folders := privateFolders()
-		c.Args = append(c.Args, "--settings", claudePrivateSettings(folders, ""))
 		if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
 			// The prefix and its profile live in the install paths (shell-guard), where no guarded shell can rewrite them.
 			guard := filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "shell-guard", filepath.Base(dir))
@@ -483,7 +482,8 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, probe *
 		if jIsTrue(p, "readOnly") {
 			tools = readOnlyTools(tools)
 		}
-		c.Args = append(c.Args, "--tools", strings.Join(tools, ","))
+		granted := strings.Join(tools, ",")
+		c.Args = append(c.Args, "--tools", granted, "--settings", claudePrivateSettings(granted, folders, ""))
 		// The session's input folder (FLEET_INPUT_DIR: message attachments of this and earlier turns, attachments.go).
 		c.Args = append(c.Args, "--add-dir", filepath.Join(dir, "input"))
 		if native != "" {

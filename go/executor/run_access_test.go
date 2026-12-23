@@ -424,10 +424,22 @@ func privateFoldersAreDenied(t *testing.T) {
 			t.Errorf("the host path scan reads %s", p)
 		}
 	}
-	claude := claudePrivateSettings(folders, "/x/runs/e.code.json")
+	claude := claudePrivateSettings("Read,Skill", folders, "/x/runs/e.code.json")
 	for _, want := range []string{`"Read(//Users/o/Documents/**)"`, `"Edit(//Users/o/Documents/**)"`, `"Read(//System/Volumes/Data/Users/o/Documents/**)"`, `"Edit(//x/runs/e.code.json)"`} {
 		if !strings.Contains(claude, want) {
 			t.Errorf("claude: missing %s", want)
+		}
+	}
+	// Without Read no file enters the run at all, with Code Mode's spec bound too.
+	for tools, all := range map[string]bool{"Skill": true, "": true, "Read,Skill": false} {
+		c := exec.Command("claude", "--tools", tools, "--settings", claudePrivateSettings(tools, folders, ""))
+		launch := c.Args[4]
+		c.Env = []string{"CLAUDE_CODE_SHELL_PREFIX=" + filepath.Join(t.TempDir(), "guard", "sh")}
+		noErr(t, claudeBindCodeSpec(c, M{"code": M{"command": exe(), "args": []any{"mcp", "code", filepath.Join(t.TempDir(), "e.code.json")}}}, folders))
+		for _, settings := range []string{launch, c.Args[4]} {
+			if strings.Contains(settings, `"Read(//**)"`) != all {
+				t.Errorf("tools %q: %s", tools, settings)
+			}
 		}
 	}
 	deny := privateDenyProfile(folders)
