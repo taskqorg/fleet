@@ -514,6 +514,55 @@ func TestSQLRules(t *testing.T) {
 		if list := waits("old card", doc{}); list[old.problem].Reason == "" || list[pausedCard.problem].Reason == "" {
 			t.Errorf("the Problem of an ended card left the list: %v", list)
 		}
+		// Who answers: a worker's question on a task without a managing bot, Fleet's choice about a stall and a review that
+		// does not converge go to the coordinator, although the project has a live PM bot. The owner is asked when a result
+		// would be lost, or for access.
+		lifecycleSQL(t, e, "DELETE FROM question WHERE id='to-bot'")
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if err := recordWriterDecision(q, old.run, old.task, project, ptr("Decision needed: whose scope?")); err != nil {
+				return err
+			}
+			// The last stage of a stall without a recovery action: no bot of another duty, no card, one holder.
+			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=now()-interval '2 hours',stall_stage='owner',data=data||'{"stallKind":"idle"}' WHERE id=$1`, old.problem); err != nil {
+				return err
+			}
+			p, err := q.db().ProblemGet(q.ctx(), old.problem)
+			if err != nil {
+				return err
+			}
+			if bots, err := stallDiagnosticCandidates(q, p); err != nil || slices.Contains(bots, "paused-bot") {
+				t.Errorf("a PM bot diagnoses a stall: %v, %v", bots, err)
+			}
+			asked, err := askWorkStallDecision(q, p, "")
+			if err != nil {
+				return err
+			}
+			if p, err = q.db().ProblemGet(q.ctx(), old.problem); err != nil || asked != "" || p.QuestionID != nil || p.HeldAt == nil {
+				t.Errorf("a stall without a recovery action: question %q, held %v, %v", asked, p.HeldAt, err)
+			}
+			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=NULL,stall_stage=NULL,held_by=NULL,held_at=NULL,held_need=NULL,data=data-'stallKind' WHERE id=$1`, old.problem); err != nil {
+				return err
+			}
+			for id, data := range map[string]any{
+				"ask-review": questionData{ReviewConvergence: &reviewConvergenceData{}}, "ask-stall": workStallDecision{StallEscalation: true, Escalation: "work-stall"},
+				"ask-lost": questionData{ReviewConvergence: &reviewConvergenceData{}, Need: "lost_result"}, "ask-access": workStallDecision{StallEscalation: true, Escalation: "work-stall", Need: "access"},
+			} {
+				if _, err := askQuestionAs(q, questionAsk{ID: id, Kind: "operator_decision", ProjectID: project, Text: "Invented", AskedBy: ptr("fleet"), Data: jsonBytes(data), DirectToOwner: true}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var answered string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(CASE WHEN id LIKE 'ask-%' THEN id ELSE 'writer' END || '=' ||
+			CASE WHEN class LIKE 'owner_%' THEN 'owner' WHEN question_waiting_since(question) IS NOT NULL THEN 'coordinator' ELSE class END, ' ' ORDER BY id LIKE 'ask-%', id)
+			FROM question WHERE state='open' AND (id LIKE 'ask-%' OR request_id=$1)`, "writer-decision:"+old.run).Scan(&answered); err != nil ||
+			answered != "writer=coordinator ask-access=owner ask-lost=owner ask-review=coordinator ask-stall=coordinator" {
+			t.Errorf("who answers: %q, %v", answered, err)
+		}
+		lifecycleSQL(t, e, "DELETE FROM question WHERE id LIKE 'ask-%' OR request_id=$1", "writer-decision:"+old.run)
 		// A question that a conversation with a Telegram room asks about the same Problem is announced there as well.
 		lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,thread_id,kind,title,chat_title) VALUES ('taken-room',78,0,'group','Invented','Invented')`)
 		lifecycleSQL(t, e, `INSERT INTO telegram_work(id,room_id,session_id,title,created_by) VALUES ('taken-work','taken-room',$1,'Invented',$2)`, old.session, testOwnerEmail)

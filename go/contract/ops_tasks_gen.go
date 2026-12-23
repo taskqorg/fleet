@@ -4415,7 +4415,7 @@ func (v *TelegramDecisionPresentation) Validate() error {
 	return nil
 }
 
-// WaitingQuestion: A question that waits for the coordinator because its bot is paused or deleted; answer it with question_answer.
+// WaitingQuestion: A question that waits for the coordinator: his by class, about a stalled task or a closed change, or addressed to a paused or deleted bot; answer it with question_answer.
 type WaitingQuestion struct {
 	Code      *string `json:"code"`
 	Id        string  `json:"id"`

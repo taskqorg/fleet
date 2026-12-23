@@ -532,7 +532,7 @@ WITH signals AS (
       -- Owner classes, and any other question that makes the task wait (an agent's plain question is class information,
       -- which no inbox shows): the ladder must reach someone who can answer it.
       AND (qq.class IN ('owner_action', 'owner_decision')
-        OR qq.kind <> 'acceptance' AND question_blocks_work(qq.holds_work, qq.id, qq.task_id, qq.data))
+        OR qq.kind <> 'acceptance' AND qq.class <> 'coordinator' AND question_blocks_work(qq.holds_work, qq.id, qq.task_id, qq.data))
       AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'
       AND NOT (qq.data ? 'stallEscalation')
       AND (qq.data->'deliveryTarget'->>'reason') IS DISTINCT FROM 'project-forge-permission-denied'

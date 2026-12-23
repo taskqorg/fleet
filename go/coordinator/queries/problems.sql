@@ -907,21 +907,21 @@ UPDATE problem SET held_by = NULL, held_at = NULL, held_need = NULL, wake_reason
 WHERE id = @id AND state = 'open' AND held_at IS NOT NULL;
 
 -- name: QuestionsWaiting :many
--- The open questions of the coordinator's list: addressed to a paused or deleted bot (question_waiting_since).
+-- The open questions of the coordinator's list (question_waiting_since).
 SELECT q.id, q.code, q.project_id, q.text, w.since::timestamptz AS since
 FROM question q CROSS JOIN LATERAL (SELECT question_waiting_since(q) AS since) w
-WHERE q.state = 'open' AND q.addressed_to LIKE 'bot:%' AND w.since IS NOT NULL
+WHERE q.state = 'open' AND w.since IS NOT NULL
  AND (sqlc.narg(project_id)::text IS NULL OR q.project_id = sqlc.narg(project_id)::text)
 ORDER BY q.seq;
 
 -- name: ProblemsUnwatched :one
--- Problems, and questions to a paused bot, that have waited for the coordinator past the limit (problem_waiting_since) and that nobody has read on the
+-- Problems and questions that have waited for the coordinator past the limit (problem_waiting_since) and that nobody has read on the
 -- waiting list since then. A read is a person_visit of the page (recordWaitingListRead): the whole list, or one
 -- project's part of it. The answer to an earlier "nobody is watching" message counts as a read.
 SELECT count(*) FROM (
   SELECT p.project_id, problem_waiting_since(p) AS since FROM problem p WHERE p.state = 'open' AND p.tombstoned_at IS NULL
   UNION ALL
-  SELECT q.project_id, question_waiting_since(q) FROM question q WHERE q.state = 'open' AND q.addressed_to LIKE 'bot:%' OFFSET 0) w
+  SELECT q.project_id, question_waiting_since(q) FROM question q WHERE q.state = 'open' OFFSET 0) w
 WHERE GREATEST(w.since, @started::timestamptz) <= @before::timestamptz AND w.since IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM person_visit v WHERE v.page IN (@page::text, @page::text || ':' || w.project_id) AND v.visited_at >= w.since)
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.cause = @cause::text AND q.state = 'answered' AND q.answered_at >= w.since);
@@ -935,12 +935,6 @@ WHERE id = @id;
 -- The deadline's next rung takes an unowned Problem and is woken for it.
 UPDATE problem SET owner_bot_id = @bot::text, wake_reason = 'owner-deadline', woken_at = NULL
 WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL AND held_at IS NULL;
-
--- name: ProjectPMBots :many
--- Live, unpaused PM candidates in stable order. Admission checks each candidate's current authority.
-SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
-WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
-ORDER BY b.id;
 
 -- name: ProblemsOpenOfWork :many
 -- The open problems linked to a task named by id or code (problem.work names either), oldest first: the brief, the
@@ -983,15 +977,6 @@ FROM task t WHERE t.id = @id::text;
 -- links a problem again only when its work names a tombstoned task or a closed reader-watch task.
 SELECT id, state, coalesce(created_by, '')::text AS created_by, title, (tombstoned_at IS NOT NULL)::bool AS tombstoned
 FROM task WHERE id = @ref::text OR code = @ref::text ORDER BY (id = @ref::text) DESC LIMIT 1;
-
--- name: ProjectMasterBots :many
--- The project's live PM bots, paused ones included: the master of a task without a managing-bot link. The project's
--- own PM bots (no Problems duty) come first, then the duty bots, each in stable order: a duty bot is the master only
--- when the project has no other PM. An addressed item waits for a paused master until it resumes; admission checks
--- each candidate's current authority.
-SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
-WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND r.profile_id = 'pm'
-ORDER BY coalesce(r.duty ? 'problems', false), b.id;
 
 -- name: ProblemAnsweredCardHolds :one
 -- True while the Problem's linked owner card is answered and nothing happened after the answer (T-FLT-1222): the

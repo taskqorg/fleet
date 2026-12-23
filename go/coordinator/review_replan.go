@@ -1056,10 +1056,14 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 	if href := telegramFleetLink("/results/", r.OldTextArtifact); r.OldTextArtifact != "" && href != "" {
 		text += "\nOriginal task text: " + href
 	}
+	need := "" // the coordinator answers, unless a result that the owner asked for would be lost
+	if r.Proposal != nil && (r.Proposal.OwnerDecision != nil || r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText)) {
+		need = string(contract.ProblemEscalationNeedLostResult)
+	}
 	if _, err := createProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", ProjectID: deref(t.ProjectID), TaskID: t.ID, SessionID: optStr(rc.WriterSessionID),
 		Text: text, Options: jsonBytes(reviewConvergenceOptions(*rc)), AskedBy: ptr("fleet"),
-		Data: jsonBytes(questionData{ReviewConvergence: rc}),
+		Data: jsonBytes(questionData{ReviewConvergence: rc, Need: need}),
 	}, ""); err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -30,7 +31,7 @@ func writerDecisionRequest(summary string) (string, bool) {
 }
 
 // recordWriterDecision turns a decision request in a writer's report into a question for the task's managing
-// bot (the project master), so it does not stay only in report text. One question per execution.
+// bot, or for the coordinator when it has none, so it does not stay only in report text. One question per execution.
 func recordWriterDecision(q *Request, executionID, taskID, projectID string, summary *string) error {
 	text, ok := writerDecisionRequest(deref(summary))
 	if !ok {
@@ -44,17 +45,11 @@ func recordWriterDecision(q *Request, executionID, taskID, projectID string, sum
 		ExecutionID: ptr(executionID), AskedBy: ptr("execution:" + executionID),
 		RequestID: ptr("writer-decision:" + executionID), Options: jsonBytes(writerDecisionOptions),
 	}
-	// A task without a managing bot goes to the project's PM bot (askQuestionAs addresses a managing bot itself).
+	// A task without a managing bot has no other holder: the coordinator answers (askQuestionAs addresses a managing bot itself).
 	if bot, err := q.db().TaskManagingBot(q.ctx(), taskID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
-	} else if bot == "" && projectID != "" {
-		bots, err := q.db().ProjectPMBots(q.ctx(), projectID)
-		if err != nil {
-			return err
-		}
-		if len(bots) > 0 {
-			ask.AddressedTo = ptr("bot:" + bots[0])
-		}
+	} else if bot == "" {
+		ask.Data = jsonBytes(doc{"escalation": contract.ProblemEscalationKindCoordinator})
 	}
 	_, err := askQuestionAs(q, ask)
 	return err

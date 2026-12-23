@@ -29,18 +29,22 @@ CREATE OR REPLACE FUNCTION public.classify_question(kind text, data jsonb)
  LANGUAGE sql
  IMMUTABLE
 AS $function$
+  -- Who answers. owner_action and owner_decision reach the owner; coordinator holds the task like them but goes to the
+  -- coordinator's list (question_waiting_since, owner decision 2026-12-23). A question that names in need what only the
+  -- owner can give (money, access, deletion, design, a result that would be lost) is the owner's.
   SELECT CASE
     WHEN kind = 'acceptance' OR data->>'blocker' = 'technical'
       OR data ?| ARRAY['taskRecovery', 'notice', 'rule', 'cause']
       OR data @> '{"idle":true}'::jsonb THEN 'information'
     WHEN kind = 'secret'
-      OR data ?| ARRAY['access', 'approval', 'budgetAsk', 'siteAccessKeys', 'ownerActionReason']
+      OR data ?| ARRAY['access', 'approval', 'budgetAsk', 'siteAccessKeys', 'ownerActionReason', 'need']
       OR data->>'blocker' IN ('access', 'authority')
       OR data->>'escalation' IN ('only-you', 'authority') THEN 'owner_action'
     WHEN data ?| ARRAY['productChoice', 'designOffer', 'designUnsealedSelection',
-                        'deliveryAuthority', 'reviewConvergence']
+                        'deliveryAuthority']
       OR data->>'blocker' = 'product'
       OR data->>'escalation' = 'product' THEN 'owner_decision'
+    WHEN data ? 'reviewConvergence' OR data->>'escalation' = 'coordinator' THEN 'coordinator'
     ELSE 'information'
   END
 $function$;
@@ -2203,10 +2207,15 @@ CREATE OR REPLACE FUNCTION public.question_waiting_since(q question)
  LANGUAGE plpgsql
  STABLE
 AS $function$
--- The same for an open question addressed to a bot: from when it waits because that bot is paused or deleted, else NULL.
+-- The same for an open question: from when it waits for the coordinator, else NULL. His are the class coordinator, Fleet's
+-- choice about a stalled task or a closed change (class information: it does not stop automatic recovery), and a question
+-- to a paused or deleted bot.
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
 BEGIN
- IF q.state <> 'open' OR q.tombstoned_at IS NOT NULL OR q.addressed_to NOT LIKE 'bot:%' THEN RETURN NULL; END IF;
+ IF q.state <> 'open' OR q.tombstoned_at IS NOT NULL OR NOT (coalesce(q.addressed_to, '') LIKE 'bot:%'
+   OR q.class = 'coordinator' OR q.class = 'information' AND q.data ?| ARRAY['stallEscalation', 'closedChange'])
+  OR NOT question_subject_live(q.id, q.task_id, q.data) THEN RETURN NULL; END IF;
+ IF coalesce(q.addressed_to, '') NOT LIKE 'bot:%' THEN RETURN q.asked_at; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
  SELECT GREATEST(q.asked_at, coalesce(b.tombstoned_at, b.paused_at)) INTO since FROM bot b
   WHERE b.id = substr(q.addressed_to, 5) AND (b.paused OR b.tombstoned_at IS NOT NULL);

@@ -605,8 +605,8 @@ func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStall
 }
 
 func workStallStage(q *Request, id, project string, bot *string, stage string, since, now time.Time) error {
-	// A diagnosis nobody can be admitted to is skipped: without a bot the owner
-	// gets the card at once instead of waiting out a window no one works in.
+	// A diagnosis nobody can be admitted to is skipped: without a bot the last
+	// stage comes at once instead of waiting out a window no one works in.
 	if bot == nil && stage == "diagnosis" {
 		stage = "owner"
 	}
@@ -753,7 +753,7 @@ func stallCardLostChoice(stored, eligible []string) bool {
 }
 
 // workStallCardCandidates: the stored card's choices plus the bot choices, which follow who would take the turn now:
-// Diagnose when a duty or PM bot resumes, Master investigates when it pauses (T-FLT-1224). Order is the card's.
+// Diagnose when a duty bot resumes, Master investigates when it pauses (T-FLT-1224). Order is the card's.
 func workStallCardCandidates(stored []string) []string {
 	out := []string{}
 	for _, action := range []string{"retry", "diagnose", "master", "cancel"} {
@@ -1284,7 +1284,7 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	deadlineElapsed := p.StallDeadline != nil && !p.StallDeadline.After(now)
 	if *p.StallStage == "diagnosis" {
 		if p.StallDeadline == nil && p.Phase == "stuck" {
-			// Stuck is not an end: after one more window the owner gets the card.
+			// Stuck is not an end: after one more window the last stage comes.
 			// The window starts no earlier than this coordinator, and a pass moves
 			// at most limitPassCap stalls, so a deploy brings no burst of cards.
 			if limitClockStart(p.PhaseAt).Add(workStallPassWindow).After(now) || !takeLimitBudget(q) {

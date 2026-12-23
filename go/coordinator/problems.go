@@ -1501,12 +1501,15 @@ func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string
 			if !sameDeliveryAuthorityTerms(existing.Data, ask.Data) {
 				return contract.ProblemEscalateReply{}, escalationConflict(existing.ID, "The open authority decision has different terms")
 			}
-			if existing.Class == "information" && jsonPathString(existing.Data, "blocker") != "technical" {
+			if (existing.Class == "information" || existing.Class == "coordinator") && jsonPathString(existing.Data, "blocker") != "technical" {
 				data, err := recordMap(existing.Data)
 				if err != nil {
 					return contract.ProblemEscalateReply{}, err
 				}
 				data["escalation"] = jsonBytes(jsonPathString(ask.Data, "escalation"))
+				if need := jsonPathString(ask.Data, "need"); need != "" {
+					data["need"] = jsonBytes(need)
+				}
 				if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
 					ID: existing.ID, Text: existing.Text, Data: jsonBytes(data),
 				}); err != nil {
@@ -2242,7 +2245,7 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	if err != nil {
 		return err
 	}
-	if prev.Class == "information" || isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) ||
+	if prev.Class == "information" || prev.Class == "coordinator" || isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) ||
 		prev.State != db.QuestionStateOpen || !questionNeedsCriticalNotification(p, prev.Data) {
 		return nil
 	}

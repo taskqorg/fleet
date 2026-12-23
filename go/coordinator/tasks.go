@@ -1955,6 +1955,7 @@ type questionData struct {
 	BlockerDelivery        map[string]string      `json:"blockerDelivery,omitempty"`
 	UnansweredExecution    string                 `json:"unansweredExecution,omitempty"`
 	Blocker                string                 `json:"blocker,omitempty"`
+	Need                   string                 `json:"need,omitempty"` // what only the owner can give (classify_question)
 	SiteAccessKeys         []string               `json:"siteAccessKeys,omitempty"`
 	EarlierResult          bool                   `json:"earlierResult"`
 	Idle                   bool                   `json:"idle"`
