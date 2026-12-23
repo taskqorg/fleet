@@ -2958,7 +2958,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			refused = hostRefusalMap(eligibleRoutes(details))
 		}
 		var observedPlacement *placementWait
-		if placementStallLabel(code) != "" {
+		if placementStallLabel(code) != "" || code == RefusalHostBrowserGrant {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
 		}
 		cur := &e

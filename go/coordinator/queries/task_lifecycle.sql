@@ -1388,9 +1388,28 @@ SELECT sqlc.embed(t), p.proof, coalesce(p.verification_key, '')::text AS verific
   WHERE q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
    AND q.state='open' AND q.tombstoned_at IS NULL AND sqlc.arg(viewer)::text<>''
    AND q.addressed_to=sqlc.arg(viewer)::text AND (q.data->>'blockerBot') IS NULL
- ) AS waits_for_viewer
+ ) AS waits_for_viewer,
+ (x.id IS NOT NULL)::boolean AS start_waits, coalesce(nullif(x.wait_reason,''),x.data->>'waitReason','')::text AS start_wait_kind,
+ coalesce(x.data->>'waitDetail','')::text AS start_wait_detail, (x.data->'dispatchQuotaWait')::jsonb AS start_quota_wait,
+ coalesce(CASE WHEN x.data #>> '{dispatchPlacementWait,detail}' = x.data->>'waitDetail'
+   THEN x.data #>> '{dispatchPlacementWait,code}' END,'')::text AS start_placement_code
 FROM task t LEFT JOIN task_delivery_result p
  ON p.task_id=t.id AND p.project_id IS NOT DISTINCT FROM t.project_id
+-- The run that no host has taken for the dispatch wait limit, when no other run of the task or its review is open: a run
+-- with a host sorts first and does not match. The age is the one of WorkStallsView.
+LEFT JOIN LATERAL (
+ SELECT r.id, r.state, r.host_id, r.wait_reason, r.data, coalesce(
+   CASE WHEN r.data->>'createdAt' ~ '^[1-9][0-9]{0,14}$' THEN to_timestamp((r.data->>'createdAt')::float8 / 1000) END,
+   r.started_at, r.updated_at) AS since
+ FROM (
+  SELECT own.* FROM execution own WHERE own.task_id=t.id
+  UNION ALL
+  SELECT review.* FROM execution review WHERE review.review_task_id=t.id AND review.task_id IS DISTINCT FROM t.id
+ ) r
+ WHERE t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND NOT task_scheduled(t.state, t.not_before, now())
+  AND r.kind<>'tool_run' AND r.tombstoned_at IS NULL AND r.state IN ('preparing','running','waiting')
+ ORDER BY (r.state='preparing' AND r.host_id IS NULL), r.seq DESC LIMIT 1
+) x ON x.state='preparing' AND x.host_id IS NULL AND x.since < now() - make_interval(secs => sqlc.arg(dispatch_wait_secs)::float8)
 WHERE t.id=ANY(sqlc.arg(task_ids)::text[]) AND t.tombstoned_at IS NULL AND t.created_at>sqlc.arg(since)::timestamptz;
 
 -- name: TaskOutcomeChecks :many

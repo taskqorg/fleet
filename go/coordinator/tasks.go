@@ -3435,6 +3435,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	if outcome, ok := outcomes[id]; ok {
 		d.Outcome = &outcome
+		if outcome.State == "waiting" {
+			d.WaitReason = outcome.Reason
+		}
 	}
 	if d.LiveCheckAttestations, err = taskLiveCheckAttestationFacts(q, t); err != nil {
 		return none, err
@@ -3696,6 +3699,9 @@ func taskListRows(q *Request, sql string, p []any, err error) ([]contract.TaskRo
 	for i := range out {
 		if outcome, ok := outcomes[out[i].Id]; ok {
 			out[i].Outcome = &outcome
+			if outcome.State == "waiting" {
+				out[i].WaitReason = outcome.Reason
+			}
 		}
 		if s, ok := stages[out[i].Id]; ok {
 			out[i].Stage = &s

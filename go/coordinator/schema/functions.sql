@@ -2125,7 +2125,8 @@ BEGIN
  IF p.state <> 'open' OR p.wake_reason IS NOT NULL OR p.stall_stage IS NOT NULL OR problem_waits_for(p) IS NOT NULL THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
  SELECT string_agg(coalesce(t.code, t.id), ', ' ORDER BY t.code) INTO found FROM task t
-  WHERE (t.id = p.data->>'taskId' OR t.id IN (SELECT w.entity_id FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m JOIN entity_code w ON w.code = upper(m[1]) AND w.type = 'T'))
+  WHERE t.id = ANY (ARRAY(SELECT p.data->>'taskId' UNION ALL SELECT w.entity_id FROM entity_code w WHERE w.type = 'T'
+    AND w.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m))))
    AND t.state = 'paused' AND t.tombstoned_at IS NULL AND NOT EXISTS (SELECT 1 FROM external_handoff h WHERE h.task_id = t.id AND h.active);
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN found;
@@ -2182,22 +2183,26 @@ CREATE OR REPLACE FUNCTION public.problem_waits_for(p problem)
  RETURNS text
  LANGUAGE plpgsql
  STABLE
+ SET plan_cache_mode TO 'force_generic_plan'
 AS $function$
 -- What an open Problem waits for, by code and state, NULL for nothing: its open question, the open tasks and questions
 -- that its work names, and for a task recovery the live run or open question of its task. The time of a snooze or a watch
 -- is in the row itself. Another Problem in work is a reference, no wait: two could wait for each other. So is the task that
 -- the Problem is about, which waits for the Problem, and a paused task that nobody continues (problem_paused_task).
+-- The codes in work are one array, so that the lookup uses the keys: as a join, the row policies made each call read the
+-- whole task table (P-4662). One plan serves every Problem: by default each call made a new one, which took 4 ms, and the
+-- look at the rows 0.5 ms.
 DECLARE prev text := current_setting('fleet.project_ids', true); found text;
 BEGIN
+ IF p.work = '' AND p.question_id IS NULL AND p.source <> 'task-recovery' THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
  SELECT string_agg(DISTINCT w.what, ', ') INTO found FROM (
   SELECT coalesce(q.code, q.id) || ' (open)' AS what FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id
     OR q.code IN (SELECT upper(m[1]) FROM regexp_matches(p.work, '\mQ-[A-Z0-9]+-[0-9]+\M', 'gi') m)
     OR p.source = 'task-recovery' AND q.task_id = p.data->>'taskId')
   UNION ALL
-  SELECT c.code || ' (' || coalesce(t.pause_reason, t.state::text) || ')' FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m
-   JOIN entity_code c ON c.code = upper(m[1]) AND c.type = 'T' JOIN task t ON t.id = c.entity_id
-   WHERE t.state NOT IN ('completed', 'failed', 'cancelled') AND t.tombstoned_at IS NULL AND t.id IS DISTINCT FROM p.data->>'taskId'
+  SELECT c.code || ' (' || coalesce(t.pause_reason, t.state::text) || ')' FROM entity_code c JOIN task t ON t.id = c.entity_id
+   WHERE c.code = ANY (ARRAY(SELECT upper(m[1]) FROM regexp_matches(p.work, '\mT-[A-Z0-9]+-[0-9]+\M', 'gi') m)) AND c.type = 'T' AND t.state NOT IN ('completed', 'failed', 'cancelled') AND t.tombstoned_at IS NULL AND t.id IS DISTINCT FROM p.data->>'taskId'
     AND (t.state <> 'paused' OR EXISTS (SELECT 1 FROM external_handoff h WHERE h.task_id = t.id AND h.active))
   UNION ALL
   SELECT 'run ' || e.id FROM execution e WHERE p.source = 'task-recovery' AND e.task_id = p.data->>'taskId' AND e.kind = 'agent_run'

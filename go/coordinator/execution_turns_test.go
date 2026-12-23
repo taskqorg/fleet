@@ -245,6 +245,26 @@ func TestSQLRules(t *testing.T) {
 		if _, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"phase": "snoozed"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"waitsFor":"T-INV-1 (`) {
 			t.Errorf("problems_list does not say what the Problem waits for: %v", reply)
 		}
+		// Per listed Problem, this lookup reads the tasks that work names, not the task table (P-4662). The planner may scan
+		// a table as small as this one, so it is told not to: a query that has no way to a key scans it all the same.
+		write(func(q *Request) error {
+			const scans = "SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname='task'"
+			var before, after int
+			if err := exec(q, "SET LOCAL enable_seqscan=off"); err != nil {
+				return err
+			}
+			if err := q.tx.QueryRow(q.ctx(), scans).Scan(&before); err != nil {
+				return err
+			}
+			if err := exec(q, "SELECT problem_waits_for(p) FROM problem p WHERE id=$1", item); err != nil {
+				return err
+			}
+			err := q.tx.QueryRow(q.ctx(), scans).Scan(&after)
+			if err == nil && after != before {
+				t.Error("problem_waits_for reads the whole task table")
+			}
+			return err
+		})
 		finish(run, "succeeded", "")
 		update("a run that is over", 409, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
 		returnIdle("snoozed for an open task", 0)
@@ -3190,6 +3210,70 @@ func TestSQLRules(t *testing.T) {
 				return err
 			}); err != nil {
 				t.Fatal(c.name, err)
+			}
+			// The task itself says the same, not Moving, on task_get and in the lists; a wait shorter than the stall
+			// limit, a run on a host and another open run of the task are work. Risk: a task that no host takes looks busy.
+			reads := func(step, state, reason string) {
+				t.Helper()
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					d, err := taskDetail(q, task)
+					if err != nil {
+						return err
+					}
+					sql, args, err := sqlTaskRows(rowFilter{}, taskGroups["none"], taskSorts["changed"], []string{task})
+					rows, err := taskListRows(q, sql, args, err)
+					if err != nil {
+						return err
+					}
+					if len(rows) != 1 || d.Outcome == nil || rows[0].Outcome == nil {
+						return fmt.Errorf("outcome %v, rows %+v", d.Outcome, rows)
+					}
+					for place, got := range map[string][3]string{"task_get": {d.Outcome.State, deref(d.Outcome.Reason), deref(d.WaitReason)},
+						"list": {rows[0].Outcome.State, deref(rows[0].Outcome.Reason), deref(rows[0].WaitReason)}} {
+						if got != [3]string{state, reason, reason} {
+							t.Errorf("%s, %s: %s reads %q, want %s with %q twice", c.name, step, place, got, state, reason)
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(c.name, step, err)
+				}
+			}
+			if c.queued {
+				const none = "No host assigned · no host has room"
+				reads("waits", "waiting", none)
+				// Live heads a wait for a grant with permission, not capacity, and a defect on every route with a refusal.
+				for _, w := range []struct{ code, defect, cause string }{
+					{string(RefusalHostConcurrency), "false", "start_capacity"},
+					{string(RefusalHostBrowserGrant), "false", "start_permission"},
+					{string(RefusalHostBrowserGrant), "true", "start_refused"},
+				} {
+					lifecycleSQL(t, e, `UPDATE execution SET data=data||jsonb_build_object('placementDefect',$3::boolean,
+						'dispatchPlacementWait',jsonb_build_object('code',$2::text,'detail','no host has room')) WHERE id=$1`, *turn, w.code, w.defect)
+					if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+						view, err := readWorkStallsView(q, &contract.WorkStallsViewRequest{})
+						i := slices.IndexFunc(view.Stalls, func(s contract.WorkStallRow) bool { return s.TaskId == task })
+						if i < 0 || view.Stalls[i].Cause != w.cause {
+							t.Errorf("%s: %+v is headed %+v, want %s", c.name, w, view.Stalls, w.cause)
+						}
+						return err
+					}); err != nil {
+						t.Fatal(c.name, err)
+					}
+				}
+				lifecycleSQL(t, e, "UPDATE execution SET data=data-'placementDefect'-'dispatchPlacementWait' WHERE id=$1", *turn)
+				other := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id,directed_by,started_at) VALUES($1,'agent_run','running','confirmed',$2,$3,now())`, other, task, testOwnerEmail)
+				reads("a reviewer works", "moving", awaitingResult)
+				lifecycleSQL(t, e, "DELETE FROM execution WHERE id=$1", other)
+				lifecycleSQL(t, e, "UPDATE execution SET data=data||jsonb_build_object('createdAt',$2::bigint) WHERE id=$1", *turn, ago(9).UnixMilli())
+				reads("waits for nine minutes", "moving", awaitingResult)
+				lifecycleSQL(t, e, "UPDATE execution SET data=data||jsonb_build_object('createdAt',$2::bigint) WHERE id=$1", *turn, ago(c.clock).UnixMilli())
+				lifecycleSQL(t, e, "UPDATE execution SET host_id='live-host' WHERE id=$1", *turn)
+				reads("has a host", "moving", awaitingResult)
+				lifecycleSQL(t, e, "UPDATE execution SET host_id=NULL WHERE id=$1", *turn)
+			} else {
+				reads("no run waits for a host", "moving", reason)
 			}
 			// The end of the wait keeps the time that was left, and so does a person's pause of ten minutes.
 			for _, trigger := range []string{"pause", "resume"} {

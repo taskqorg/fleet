@@ -49,9 +49,6 @@ WHERE owner_bot_id = again.id AND state = 'open' AND wake_reason = 'interrupted-
 -- name: ProblemWaitsFor :one
 SELECT coalesce(problem_waits_for(p), '')::text AS waits_for FROM problem p WHERE p.id = @id::text;
 
--- name: ProblemPausedTask :one
-SELECT coalesce(problem_paused_task(p), '')::text AS code FROM problem p WHERE p.id = @id::text;
-
 -- name: ProblemsIdle :many
 -- The rule that no Problem rests without an end: one that nothing wakes, holds or delays, that no run has and that waits
 -- for nothing is pending again (a linked task or question ended, a recovery came to nothing). A bot's snooze ends with

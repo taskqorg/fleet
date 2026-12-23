@@ -4,7 +4,8 @@
   "route": "/tasks",
   "states": {
     "default": "/tasks/delivery-proof",
-    "proven": "/tasks/delivery-proven"
+    "proven": "/tasks/delivery-proven",
+    "waiting": "/tasks/delivery-waiting"
   },
   "landmark": "[aria-label='Task delivery and proof']"
 }
