@@ -242,6 +242,11 @@ func TestSQLRules(t *testing.T) {
 			finish()
 			publish(strings.Repeat(head, 40), time.Now())
 		}
+		// So does a verdict of a reviewer that runs inside the task.
+		review := newID()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at)
+			VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,clock_timestamp(),clock_timestamp())`, review, task, session, project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO review_result_work(execution_id,status,review_head,verdict,delivered_at) VALUES($1,'completed',$2,'fail',now())", review, strings.Repeat("c", 40))
 		// A circle: the run publishes the same head again. The next start waits, and the wait opens the closed signal.
 		send("circle", "wake")
 		send("wake:invented-one", "wake") // folded into one turn

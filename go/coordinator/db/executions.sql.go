@@ -1119,8 +1119,11 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   WHERE split_part(target, ':', 1) = 'forge' AND field = 'code-review' AND value->>'taskId' = $1::text AND value->>'headSha' <> ''
   UNION ALL
   SELECT 'verdict', lower(coalesce(w.review_head, '')) || ' ' || w.verdict, coalesce(e.ended_at, w.delivered_at)
-  FROM execution e JOIN review_result_work w ON w.execution_id = e.id
-  WHERE e.review_task_id = $1::text AND e.tombstoned_at IS NULL AND w.verdict <> ''
+  -- A reviewer that an agent of the task starts for the task itself has task_id and no review_task_id.
+  FROM (SELECT x.id FROM execution x WHERE x.review_task_id = $1::text
+    UNION SELECT x.id FROM execution x WHERE x.task_id = $1::text) reviewer
+  JOIN execution e ON e.id = reviewer.id JOIN review_result_work w ON w.execution_id = e.id
+  WHERE e.tombstoned_at IS NULL AND w.verdict <> ''
   UNION ALL
   SELECT 'answer', id, answered_at FROM question
   WHERE task_id = $1::text AND state = 'answered' AND kind IN ('agent_question', 'operator_decision')
