@@ -526,34 +526,37 @@ func readForgeChange(ctx context.Context, a *App, c forgeChange) forgeChangeRead
 }
 
 func forgeChangeState(ctx context.Context, c forgeChange, read gitLabDeliveryRead) (deliveryMergedPR, error) {
-	number, state, merged := strconv.FormatInt(c.number, 10), "", ""
-	pr, page := deliveryMergedPR{Repo: c.ref.Slug, Number: c.number}, "https://"+c.ref.Host+"/"+c.ref.Slug
+	tool, arg, path := "delivery_mr", "mr_iid", "/-/merge_requests/"
 	if c.ref.Provider == "github" {
-		var p ghPull
-		if err := readGitLabDelivery(ctx, read, "pull_get", map[string]string{"number": number}, &p); err != nil {
-			return pr, err
-		}
-		page += "/pull/" + number
-		pr.URL, pr.Branch, pr.HeadSHA, pr.ClosedAt, state, merged = p.URL, p.Head.Ref, p.Head.SHA, deliveryTimestamp(p.ClosedAt), p.State, deref(p.MergedAt)
-	} else {
-		var m glMR
-		if err := readGitLabDelivery(ctx, read, "delivery_mr", map[string]string{"mr_iid": number}, &m); err != nil {
-			return pr, err
-		}
-		page += "/-/merge_requests/" + number
-		pr.URL, pr.Branch, pr.HeadSHA, pr.ClosedAt, state, merged = m.WebURL, m.SourceBranch, m.SHA, deliveryTimestamp(m.ClosedAt), m.State, deref(m.MergedAt)
+		tool, arg, path = "pull_get", "number", "/pull/"
 	}
+	number := strconv.FormatInt(c.number, 10)
+	var m struct { // GitLab's fields and GitHub's
+		State    string     `json:"state"`
+		MergedAt *string    `json:"merged_at"`
+		ClosedAt string     `json:"closed_at"`
+		WebURL   string     `json:"web_url"`
+		HTMLURL  string     `json:"html_url"`
+		Source   string     `json:"source_branch"`
+		SHA      string     `json:"sha"`
+		Head     ghPullHead `json:"head"`
+	}
+	if err := readGitLabDelivery(ctx, read, tool, map[string]string{arg: number}, &m); err != nil {
+		return deliveryMergedPR{}, err
+	}
+	pr := deliveryMergedPR{Repo: c.ref.Slug, Number: c.number, URL: firstString(m.HTMLURL, m.WebURL), Branch: firstString(m.Head.Ref, m.Source),
+		HeadSHA: firstString(m.Head.SHA, m.SHA), ClosedAt: deliveryTimestamp(m.ClosedAt)}
 	switch {
-	case !strings.EqualFold(pr.URL, page):
+	case !strings.EqualFold(pr.URL, "https://"+c.ref.Host+"/"+c.ref.Slug+path+number):
 		return pr, errors.New("the forge answered for another change")
-	case merged != "" || state == "merged":
+	case m.MergedAt != nil || m.State == "merged":
 		pr.Stage = "merged"
-	case state == "closed":
+	case m.State == "closed":
 		pr.Stage = "closed"
-	case state == "open" || state == "opened" || state == "locked":
+	case m.State == "open" || m.State == "opened" || m.State == "locked":
 		pr.Stage = "open"
 	default:
-		return pr, fmt.Errorf("the forge answered with the unknown state %q", state)
+		return pr, fmt.Errorf("the forge answered with the unknown state %q", m.State)
 	}
 	return pr, nil
 }
@@ -603,11 +606,15 @@ func confirmNoOpenProof(q *Request, t db.Task) (*forgeChangeRead, error) {
 }
 
 func proofForgeChange(proof db.TaskDeliveryResult, pr deliveryMergedPR) forgeChange {
-	c := changeSeen{provider: string(contract.PublishingProviderGithub), host: urlHost(pr.URL), repo: pr.Repo, number: pr.Number}
+	return proofChange(pr).forge(deref(proof.ProjectID))
+}
+
+func proofChange(pr deliveryMergedPR) changeSeen {
+	provider := contract.PublishingProviderGithub
 	if isGitLabDelivery(pr) {
-		c.provider = string(contract.PublishingProviderGitlab)
+		provider = contract.PublishingProviderGitlab
 	}
-	return c.forge(deref(proof.ProjectID))
+	return changeSeen{provider: string(provider), host: urlHost(pr.URL), repo: pr.Repo, branch: pr.Branch, number: pr.Number}
 }
 
 // confirmNoOpenChange refuses to complete t beside its open change. What Fleet last saw can be old: a person closes a
@@ -685,11 +692,9 @@ func taskOwnChange(q *Request, t db.Task) (string, changeSeen, error) {
 		if err != nil || pr.Delivered || pr.MergedAt != "" {
 			return "merged", changeSeen{}, err
 		}
-		provider := contract.PublishingProviderGithub
-		if isGitLabDelivery(pr) {
-			provider = contract.PublishingProviderGitlab
-		}
-		see(changeSeen{string(provider), urlHost(pr.URL), pr.Repo, pr.Branch, stateOf(pr.Stage, pr.Stage), pr.Number, proof.StageSince})
+		c := proofChange(pr)
+		c.state, c.at = stateOf(pr.Stage, pr.Stage), proof.StageSince
+		see(c)
 	}
 	receipts, err := q.db().TaskPublishingStatusReceipts(q.ctx(), db.TaskPublishingStatusReceiptsParams{TaskID: t.ID, ProjectIds: []string{project}})
 	if err != nil {

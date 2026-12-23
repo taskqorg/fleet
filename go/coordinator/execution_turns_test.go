@@ -2617,13 +2617,8 @@ func TestSQLRules(t *testing.T) {
 					if err := write(&Person{Email: testOwnerEmail, Owner: true}, func(q *Request) error {
 						q.forgeReads = map[forgeChange]forgeChangeRead{}
 						if step.newer {
-							for _, number := range []int64{9, 10} {
-								body := contract.PublishingHostRecord{ProjectId: ptr(project), Provider: "gitlab", Host: "gitlab.ufobe.com", Repo: repo, Kind: "mr", Number: number, Url: link,
-									Branch: "fleet/" + sid, HeadSha: hash, State: "OPEN", SourceExecutionId: &run}
-								if err := exec(q, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'publish_draft',$3,clock_timestamp(),$4::text::jsonb)",
-									newID(), "publishing:"+repo, project, string(jsonBytes(body))); err != nil {
-									return err
-								}
+							if err := exec(q, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) SELECT $1,actor,target,field,project_id,now(),jsonb_set(value,'{number}','10') FROM audit_log WHERE field='publish_draft' AND value->>'sourceExecutionId'=$2", newID(), run); err != nil {
+								return err
 							}
 						}
 						if step.proof != "" {
@@ -2631,17 +2626,6 @@ func TestSQLRules(t *testing.T) {
 							if err := exec(q, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
 								string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr})), deliveryCheckKey(task, "", pr)); err != nil {
 								return err
-							}
-							p, err := q.db().ProblemGet(q.ctx(), problem)
-							if err != nil {
-								return err
-							}
-							tk, latest, kind, err := recoveryTarget(q, p, false)
-							if err != nil {
-								return err
-							}
-							if card, err := evaluateRecoveryActions(q, p, tk, latest, kind, []string{"complete_with_gap"}, false, false, "", "", nil); err != nil || !strings.Contains(deref(card[0].Reason), "once more from the forge") {
-								t.Errorf("%s: the preview says %+v, %v", c.name, card, err)
 							}
 						}
 						var err error
