@@ -138,6 +138,14 @@ function summaryCmd(out: string, wall: number, budget: number, compile?: number)
   }
   for (const [name, p] of Object.entries(packages).sort((a, b) => b[1].seconds - a[1].seconds))
     if (pkgs.has(name)) console.log(`${p.failed ? 'FAIL' : 'ok  '} ${name} ${p.seconds} s${p.cached ? ' (cached)' : ''} · ${p.tests} tests, ${p.pg} PG`);
+  // Where the time went: each process (shard) and the slowest tests and subtests in it.
+  for (const f of readdirSync(out).filter(f => f.endsWith('.json') && f !== 'cost.json').sort()) {
+    const es = readFileSync(join(out, f), 'utf8').split('\n').filter(l => l.startsWith('{')).map(l => JSON.parse(l) as Event).filter(e => ['pass', 'fail', 'skip'].includes(e.Action));
+    const total = es.find(e => !e.Test)?.Elapsed ?? 0;
+    if (total < 3) continue;
+    const slow = es.filter(e => e.Test && (e.Elapsed ?? 0) >= 0.3).sort((a, b) => b.Elapsed! - a.Elapsed!).slice(0, 25);
+    console.log(`time ${f.slice(0, -5)} ${total.toFixed(1)} s: ${slow.map(e => `${e.Test} ${e.Elapsed!.toFixed(1)}`).join(', ')}`);
+  }
   const ranBy = new Map<string, number>();
   for (const k of ran) { const p = k.split(' ')[0]; ranBy.set(p, (ranBy.get(p) ?? 0) + 1); }
   console.log(`check: ${ran.size} top-level tests ran: ${[...ranBy].sort().map(([p, n]) => `${p} ${n}`).join(', ')}`);
