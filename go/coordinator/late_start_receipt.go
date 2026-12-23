@@ -156,7 +156,7 @@ func notifyLateStartReceipt(q *Request, e *agentExecution, status string) error 
 		return err
 	}
 	if !detachedReview(&s) {
-		return wakeRequester(q, &s, e, status, "")
+		return wakeRequester(q, &s, e, status, "", false)
 	}
 	reopened, err := q.db().ReviewResultReopen(q.ctx(), db.ReviewResultReopenParams{ExecutionID: e.ID, Status: status})
 	if err != nil || reopened == 0 {
