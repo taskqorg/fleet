@@ -39,6 +39,9 @@ func TestPinProposal(t *testing.T) {
 		r.Cell, r.Fault = &labCell{Variant: id, Attempt: attempt}, "did not start: no host"
 		return r
 	}
+	const here, there = "h1 antigravity m", "h2 antigravity m"
+	notAllowed := run(here, "failed")
+	notAllowed.NotAllowed = "antigravity is not allowed on h1, owner's host setting"
 	for _, c := range []struct {
 		name         string
 		variants     []string
@@ -56,9 +59,14 @@ func TestPinProposal(t *testing.T) {
 		{"a cancelled trial stays unchecked", []string{"a"}, []*labRun{{Variant: ptr("a"), State: "cancelled", Fault: "stopped"}}, nil, true, false},
 		{"the last attempt faulted", []string{"a"}, []*labRun{faulted("a", pinsTrialAttempts-1)}, nil, true, false},
 		{"no trial at all", nil, nil, nil, false, false},
+		{"a host that does not allow the CLI", []string{here, there}, []*labRun{notAllowed, run(there, "succeeded")}, []labScore{score(there, "true")}, true, true},
+		{"another host still tries the CLI", []string{here, there}, []*labRun{notAllowed, run(there, "preparing")}, nil, false, false},
+		{"no other host tries the CLI", []string{here, "h1 codex m"}, []*labRun{notAllowed, run("h1 codex m", "succeeded")}, []labScore{score("h1 codex m", "true")}, true, false},
 	} {
 		if st := pinsTrialOutcome(c.variants, c.runs, c.scores); st.Done != c.done || st.Passed != c.passed {
 			t.Errorf("%s: %+v, want done %v, passed %v", c.name, st, c.done, c.passed)
+		} else if len(c.runs) > 0 && c.runs[0] == notAllowed && (st.Trials != 1 || !strings.Contains(st.Skipped, notAllowed.NotAllowed)) {
+			t.Errorf("%s: %+v does not name the host left out", c.name, st)
 		}
 	}
 

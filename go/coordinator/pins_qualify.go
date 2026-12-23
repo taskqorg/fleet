@@ -61,12 +61,20 @@ func (v pinsVariant) label() string {
 	return strings.Join([]string{v.Host, v.Harness, v.Model}, " ")
 }
 
+// pinsLabelled: the host, CLI and model that a variant's label names.
+func pinsLabelled(label string) (v pinsVariant) {
+	v.Host, label, _ = strings.Cut(label, " ")
+	v.Harness, v.Model, _ = strings.Cut(label, " ")
+	return v
+}
+
 // pinsHostVariants: the trials for a proposal: every changed CLI, on every host where a ready account binds it, once per
 // configured model a login there offers; placement chooses the subscription when the trial starts. current is this
 // release's pins per target; models the configured models per harness.
 // dropped names each host and changed CLI left without a trial because no login there offers a configured model (or the
-// CLI has none configured), so the qualification says so instead of leaving the CLI out silently.
-func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, models map[string][]string) (out []pinsVariant, dropped []pinsDrop) {
+// CLI has none configured), or because the host does not allow the CLI (refused, by host and CLI: the reason), so the
+// qualification says so instead of leaving the CLI out silently.
+func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, models map[string][]string, refused map[string]string) (out []pinsVariant, dropped []pinsDrop) {
 	out = []pinsVariant{}
 	seen := map[string]bool{}
 	empty := map[string]pinsDrop{} // host and CLI without a trial
@@ -78,6 +86,11 @@ func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, m
 			target := pinsTargetOf(deref(b.Platform))
 			next, ok := candidate[target][a.Harness]
 			if target == "" || !ok || current[target][a.Harness].Digest() == next.Digest() {
+				continue
+			}
+			key := *b.HostID + " " + a.Harness
+			if why := refused[key]; why != "" {
+				empty[key] = pinsDrop{Host: *b.HostID, Harness: a.Harness, Why: why}
 				continue
 			}
 			kept := 0
@@ -98,7 +111,6 @@ func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, m
 				if len(models[a.Harness]) > 0 {
 					why = "login " + a.ID + " offers none of the configured models " + strings.Join(models[a.Harness], ", ")
 				}
-				key := *b.HostID + " " + a.Harness
 				if _, ok := empty[key]; !ok {
 					empty[key] = pinsDrop{Host: *b.HostID, Harness: a.Harness, Why: why}
 				}
@@ -119,6 +131,15 @@ func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, m
 type pinsDrop struct{ Host, Harness, Why string }
 
 func (d pinsDrop) String() string { return d.Host + " " + d.Harness + " (" + d.Why + ")" }
+
+// pinsNotAllowed: why host runs no trial of harness: the owner's host setting does not allow it; "" when it does.
+func pinsNotAllowed(q *Request, host, harness string) (string, error) {
+	allowed, err := unscoped(q, func() (bool, error) { return harnessAllowed(q, host, harness) })
+	if err != nil || allowed {
+		return "", err
+	}
+	return harness + " is not allowed on " + host + ", owner's host setting", nil
+}
 
 // pinsDropNames: the drops as the experiment's goal and the qualify-hosts text name them.
 func pinsDropNames(dropped []pinsDrop) []string {
@@ -236,7 +257,7 @@ type pinsQualifyState struct {
 	Ok        int      // trials that succeeded and passed their check
 	Unscored  []string // of Failures: trials that succeeded with no pass_fail score yet (pending while the experiment runs)
 	Waiting   string   // the trial that has waited too long to start, and why
-	Skipped   string   // hosts the experiment left out and why (pinsLiveVariants), from its goal
+	Skipped   string   // hosts left out and why: from the experiment's goal (pinsLiveVariants), and those that stopped allowing a CLI
 }
 
 // text: why a head without a pass did not pass.
@@ -257,7 +278,8 @@ func pinsList(reasons []string) string {
 
 // pinsTrialOutcome: the verdict of the experiment's trials: done when every variant has a terminal trial, or at the first
 // one the CLI failed; passed when each succeeded and its script check passed. A trial ended by a fault that is not the
-// CLI's (labRun.Fault) is no verdict: it runs again, and after its last attempt it stays unchecked.
+// CLI's (labRun.Fault) is no verdict: it runs again, and after its last attempt it stays unchecked. An ended trial whose
+// host does not allow its CLI (labRun.NotAllowed) does not count; a CLI that no other host tries fails (pinsUnrunnable).
 func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pinsQualifyState {
 	passed, scored := map[string]bool{}, map[string]bool{}
 	for _, s := range scores {
@@ -278,8 +300,18 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 		}
 	}
 	st := pinsQualifyState{Done: len(variants) > 0, Passed: len(variants) > 0, Trials: len(variants)} // no trial is never a pass
+	kept, dropped := []pinsVariant{}, []pinsDrop{}
 	for _, v := range variants {
 		r := last[v]
+		of := pinsLabelled(v)
+		if r != nil && r.NotAllowed != "" {
+			st.Trials--
+			if d := (pinsDrop{Host: of.Host, Harness: of.Harness, Why: r.NotAllowed}); !slices.Contains(dropped, d) {
+				dropped = append(dropped, d)
+			}
+			continue
+		}
+		kept = append(kept, of)
 		switch {
 		case r == nil || !executionEnds(r.State):
 			st.Done = false
@@ -302,6 +334,11 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 		default:
 			st.Ok++
 		}
+	}
+	st.Skipped = strings.Join(pinsDropNames(dropped), ", ")
+	if untried := pinsUnrunnable(kept, dropped); untried != nil {
+		st.Passed = false
+		st.Failures = append(st.Failures, untried.Failures...)
 	}
 	if len(st.Failures) > len(st.Unscored) {
 		st.Done = true
@@ -335,6 +372,16 @@ func pinsQualifyHead(ctx context.Context, a *App, pr ghPull, candidate pinsCandi
 		if err != nil {
 			return err
 		}
+		refused := map[string]string{}
+		for _, a := range accounts {
+			for _, b := range a.bindings() {
+				if b.HostID != nil {
+					if refused[*b.HostID+" "+a.Harness], err = pinsNotAllowed(q, *b.HostID, a.Harness); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		models, err := pinsConfiguredModels()
 		if err != nil {
 			return err
@@ -347,7 +394,7 @@ func pinsQualifyHead(ctx context.Context, a *App, pr ghPull, candidate pinsCandi
 		if err != nil {
 			return err
 		}
-		all, dropped := pinsHostVariants(accounts, current, candidate, models)
+		all, dropped := pinsHostVariants(accounts, current, candidate, models, refused)
 		variants, skipped, ready := pinsLiveVariants(all, pinsHostsOf(seen, time.Now()), executorRelease())
 		if state = pinsUnrunnable(all, dropped); state != nil {
 			return nil
@@ -414,7 +461,7 @@ func pinsExperimentProgress(q *Request, group string) (pinsQualifyState, bool, e
 			}
 		}
 		if _, skipped, ok := strings.Cut(deref(e.Goal), pinsSkippedMark); ok {
-			st.Skipped = skipped
+			st.Skipped = strings.TrimSuffix(skipped+", "+st.Skipped, ", ")
 		}
 		return st, true, nil
 	}
