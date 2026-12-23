@@ -122,6 +122,16 @@ func TestPinProposal(t *testing.T) {
 		}
 	}
 	proposal := pr(githubPublicRepo, "automation/cli-pins", "main")
+	for body, want := range map[string]string{
+		"<!-- fleet-pins-qualification:no-runner 2 macOS -->":                                     "",
+		"Offline qualification is running\n\n<!-- fleet-pins-qualification:no-runner 3 macOS -->": "no macOS runner in 3 daily runs",
+		pinsFailed + "\n" + pinsSummary + "\n- cli/codex broke":                                   "cli/codex broke",
+	} {
+		proposal.Body = body
+		if got := pinsProblems([]ghPull{proposal}, nil); (len(got) == 1) != (want != "") || want != "" && !strings.Contains(got[0].Text, want) {
+			t.Errorf("body %q: %+v, want a line with %q", body, got, want)
+		}
+	}
 	if err := pinsPublish(t.Context(), nil, proposal, "failure", "failed", ""); err != nil || len(calls) != 1 || !strings.Contains(calls[0], `"state":"failure"`) {
 		t.Errorf("failed trial: %v %v", err, calls)
 	}

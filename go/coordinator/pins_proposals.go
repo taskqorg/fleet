@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +21,11 @@ const (
 	pinsFailed       = "<!-- fleet-pins-qualification:failed -->"
 	pinsSummary      = "<!-- fleet-pins-qualification-summary -->"
 	pinsSummaryEnd   = "<!-- /fleet-pins-qualification-summary -->"
+	pinsNoRunnerDays = 3 // daily runs in a row without a runner before the wait is a line: one or two are usual
 )
+
+// pinsNoRunner: how many daily runs in a row GitHub gave the offline qualification no runner (pins-kind.yml, job decide).
+var pinsNoRunner = regexp.MustCompile(`<!-- fleet-pins-qualification:no-runner (\d+) ([A-Za-z ]+) -->`)
 
 var (
 	pinsMu   sync.Mutex
@@ -35,8 +41,9 @@ func pinsKind(ref string) string {
 	return ""
 }
 
-// pinsProblems: one line per open proposal that does not go on: its offline qualification failed, or waits says why the
-// hosts hold its head. A normal Problem without a bot is on the coordinator's list and never asks the owner.
+// pinsProblems: one line per open proposal that does not go on: its offline qualification failed or got no runner for
+// pinsNoRunnerDays, or waits says why the hosts hold its head. A normal Problem without a bot is on the coordinator's
+// list and never asks the owner.
 func pinsProblems(open []ghPull, waits map[string]string) []Problem {
 	out := []Problem{}
 	for _, pr := range open {
@@ -45,6 +52,11 @@ func pinsProblems(open []ghPull, waits map[string]string) []Problem {
 			continue
 		}
 		why := waits[pr.Head.SHA]
+		if m := pinsNoRunner.FindStringSubmatch(pr.Body); m != nil {
+			if days, err := strconv.Atoi(m[1]); err == nil && days >= pinsNoRunnerDays {
+				why = fmt.Sprintf("its offline qualification is not checked: GitHub gave no %s runner in %d daily runs in a row", m[2], days)
+			}
+		}
 		if strings.Contains(pr.Body, pinsFailed) {
 			why = "its offline qualification failed: " + pinsList(pinsBodyFailures(pr.Body))
 		}
