@@ -1599,7 +1599,8 @@ CREATE TABLE review_result_work (
   "last_error" text,
   "review_head" text,
   "verdict" text,
-  "verdict_summary" text
+  "verdict_summary" text,
+  "earlier_findings" text[]
 );
 CREATE TABLE route_decision (
   "id" bigint NOT NULL,
@@ -2345,12 +2346,11 @@ CREATE FUNCTION migration_save_table(source regclass) RETURNS void LANGUAGE sql 
 CREATE FUNCTION migration_saved_row_prune() RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_holder(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_lost_run(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
-CREATE FUNCTION question_holder(q question) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
-CREATE FUNCTION run_alive(x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_paused_task(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_waiting_since(p problem) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_waits_for(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION question_holder(q question) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_holds_work_at_creation(kind text, data jsonb, asked_by text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_subject_live(qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_waiting_since(q question) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
@@ -2358,6 +2358,7 @@ CREATE FUNCTION resource_enqueue_source(eid text, old_project text, new_project 
 CREATE FUNCTION resource_execution_facts(r execution) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION resource_metadata_class(p_kind text, p_id text, p_provider jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION resource_reasons_merge(old jsonb, delta jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION run_alive(x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_derived_drift() RETURNS TABLE(task_id text, present boolean, stored jsonb, expected jsonb) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_derived_recompute(p_task text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_derived_values(p_task text) RETURNS TABLE(project_id text, agent text, host text, started_at timestamp with time zone, open_questions integer, executions integer, last_agent text) LANGUAGE sql AS $$ SELECT NULL $$;

@@ -290,29 +290,6 @@ SELECT (payload->'fallback'->'reply')::text AS reply FROM audit_log
 WHERE target = @target::text AND field = 'retry' AND payload->'fallback'->>'requestId' = @request_id::text
 ORDER BY seq LIMIT 1;
 
--- name: TaskProgressAuthorizedHead :one
--- Only the fixed Fleet GitHub App direct intent and a fully scoped handed-out
--- relay can authorize progress for a head whose publication receipt is absent.
-SELECT (EXISTS (
- SELECT 1 FROM execution e JOIN audit_log a ON a.target='execution:'||e.id AND a.project_id=e.project_id
- WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id='fleet' AND e.kind='agent_run' AND e.session_id=sqlc.arg(writer_session_id)::text
-   AND lower(sqlc.arg(provider)::text)='github' AND lower(sqlc.arg(host)::text)='github.com'
-   AND lower(sqlc.arg(repo)::text)='taskqorg/fleet'
-   AND a.field='publishing_intent' AND a.value->>'branch'=sqlc.arg(branch)::text
-   AND lower(a.value->>'head')=lower(sqlc.arg(head_sha)::text)
-   AND a.value->>'action' IN ('publish_draft','republish_draft') AND a.value->>'number'=sqlc.arg(number)::text
-) OR EXISTS (
- SELECT 1 FROM execution e JOIN command c ON c.payload->'payload'->>'sourceExecutionId'=e.id
- WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id='fleet' AND e.kind='agent_run' AND e.session_id=sqlc.arg(writer_session_id)::text
-   AND c.project_id=e.project_id AND c.kind='publishing' AND c.tombstoned_at IS NULL AND c.handed_out IS TRUE
-   AND c.payload->'payload'->>'action'='publish_draft' AND c.payload->'payload'->>'branch'=sqlc.arg(branch)::text
-   AND lower(c.payload->'payload'->>'expectedHeadSha')=lower(sqlc.arg(head_sha)::text)
-   AND lower(c.payload->'payload'->>'provider')=lower(sqlc.arg(provider)::text)
-   AND lower(c.payload->'payload'->>'host')=lower(sqlc.arg(host)::text)
-   AND lower(c.payload->'payload'->>'repo')=lower(sqlc.arg(repo)::text)
-   AND c.payload->'payload'->>'number'=sqlc.arg(number)::text
-))::boolean;
-
 -- name: AuditPublishingReceiptAt :one
 -- Find the first commit of an identical host receipt. Choose the index path separately so prepared generic plans
 -- can use the command key. Non-string command IDs use the original lookup because equal JSON numbers can render differently.
