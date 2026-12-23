@@ -379,11 +379,12 @@ SELECT c.id::text FROM (
     AND (EXISTS (SELECT 1 FROM execution e WHERE e.task_id = t.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL)
       OR EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id = t.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL))
   UNION
-  -- LATERAL with LIMIT keeps the step lookup per pipeline run on execution_pipeline_run_id (no hash of all steps).
+  -- LATERAL with LIMIT keeps the step lookup per pipeline run on execution_parent (no hash of all steps); under row
+  -- security data->>'pipelineRunId' cannot be an index key.
   SELECT t.id FROM task t
   CROSS JOIN LATERAL (SELECT 1 AS one FROM execution p
-    CROSS JOIN LATERAL (SELECT 1 AS one FROM execution e WHERE e.data ? 'pipelineRunId' AND e.data->>'pipelineRunId' = p.id
-      AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL LIMIT 1) step
+    CROSS JOIN LATERAL (SELECT 1 AS one FROM execution s JOIN execution e ON e.parent_execution_id = s.id
+      WHERE s.parent_execution_id = p.id AND s.kind = 'pipeline_step' AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL LIMIT 1) step
     WHERE p.task_id = t.id AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL LIMIT 1) bound
   WHERE t.tombstoned_at IS NULL AND t.state IN ('queued','in_progress','waiting','paused')
 ) c
@@ -431,13 +432,15 @@ LIMIT 1;
 -- name: TaskAgentRuns :many
 -- The agent runs of a task that really started, oldest first: its writers, its reviewers and the agent steps of its
 -- pipeline runs. A copy or a replaced launch of the same run counts once. Each branch of runs uses its own index.
+-- A step's runs are found by their parent: under row security data->>'pipelineRunId' cannot be an index key.
 WITH runs AS (
   SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
   UNION
   SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
   UNION
-  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
+  SELECT x.id FROM execution x WHERE x.parent_execution_id = ANY(ARRAY(
+    SELECT s.id FROM execution s WHERE s.kind = 'pipeline_step' AND s.parent_execution_id = ANY(ARRAY(
+      SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))))
 )
 SELECT e.id, e.state::text AS state, coalesce(e.problem, '')::text AS problem, e.started_at::timestamptz AS started_at, e.ended_at,
   -- A reviewer that an agent of the task starts for the task itself has task_id and no review_task_id.
