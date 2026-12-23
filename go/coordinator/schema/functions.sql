@@ -2414,14 +2414,17 @@ CREATE OR REPLACE FUNCTION public.task_recovery_deadline(r task_recovery)
 AS $function$
  -- The deadline of a recovery with the time the task waited since clock_at: first for a host or quota to start the
  -- recovery turn, and after that turn for the delivery proof or for a person who paused the task. A deadline that passed
- -- before a wait began stays passed. A turn withdrawn before its start has no ended_at: it waited until its last change. What ends a wait stores the result (TaskSetState, TaskDeliveryProofPut,
+ -- before a wait began stays passed. Waits that overlap count once. A turn
+ -- that ended before its start without an ended_at (older rows) waited until its last change. What ends a wait stores the result (TaskSetState, TaskDeliveryProofPut,
  -- TaskRecoveryAdmit); the start of the turn keeps its own time.
  SELECT q.deadline + CASE WHEN w.since < least(q.deadline, now()) THEN now() - w.since ELSE interval '0' END
  FROM (
   SELECT r.deadline + CASE WHEN e.id IS NOT NULL AND r.clock_at < r.deadline
-    THEN greatest(coalesce(e.started_at, e.ended_at, CASE WHEN e.state IN ('succeeded', 'failed', 'cancelled') THEN e.updated_at ELSE now() END) - r.clock_at, interval '0') ELSE interval '0' END AS deadline,
-   coalesce(e.state IN ('preparing', 'running', 'waiting'), false) AS active, e.ended_at
+    THEN greatest(coalesce(e.started_at, x.ended_at, now()) - r.clock_at, interval '0') ELSE interval '0' END AS deadline,
+   coalesce(e.state IN ('preparing', 'running', 'waiting'), false) AS active, x.ended_at
   FROM (SELECT 1) one LEFT JOIN execution e ON e.id = r.execution_id
+  LEFT JOIN LATERAL (SELECT coalesce(e.ended_at, CASE WHEN e.started_at IS NULL AND e.state IN ('succeeded', 'failed', 'cancelled')
+   THEN e.updated_at END) AS ended_at) x ON true
  ) q LEFT JOIN LATERAL (
   SELECT greatest(t.state_at, r.clock_at, q.ended_at) AS since FROM task t
   WHERE t.id = r.task_id AND NOT q.active AND (t.state = 'paused'

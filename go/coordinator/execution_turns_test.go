@@ -1158,6 +1158,28 @@ func TestSQLRules(t *testing.T) {
 			runs(by+": the helper's result", total, waiting)
 			finish()
 		}
+
+		// The wake ends the takeover of a merged pull request before it reads the recovery: a turn whose window ran out
+		// meanwhile goes on.
+		given, turn := add("task-recovery", "", "missing_result"), newID()
+		takeOver(given)
+		lifecycleSQL(t, e, "UPDATE external_handoff SET observed_at=now()-interval '1 minute' WHERE task_id=$1", given.task)
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','publishing:' || $1::text,'status',$2,
+			jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'state','MERGED'))`, repo, project, branch, head)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at) VALUES($1,'agent_run','running','confirmed',$2,$3,$4,$5,now()-interval '100 minutes')`,
+			turn, given.task, given.session, project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO task_recovery(task_id,project_id,deadline,clock_at,execution_id,turns) VALUES($1,$2,now()-interval '10 minutes',now()-interval '100 minutes',$3,1)", given.task, project, turn)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			_, _, err := decideTaskAction(q, time.Now(), db.TaskWake{SourceID: given.task})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var active, stopped bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT h.active,x.state<>'running' OR coalesce(x.data->>'stopRequested','')='true' FROM external_handoff h,execution x WHERE h.task_id=$1 AND x.id=$2`, given.task, turn).
+			Scan(&active, &stopped); err != nil || active || stopped {
+			t.Errorf("after the merge: takeover active %v, turn stopped %v, %v", active, stopped, err)
+		}
 	})
 
 	// Delivery recovery is about to wake the writer of a draft. A draft that Fleet left gets its turn; one that a person set
@@ -1513,6 +1535,7 @@ func TestSQLRules(t *testing.T) {
 			{name: "turn started after its wait", deadline: 30, clock: 60, started: 20, left: 10},
 			{name: "turn started and used its time", deadline: 30, clock: 60, started: 50, left: -20},
 			{name: "turn withdrawn before its start", deadline: 30, clock: 60, withdrawn: 50, left: -20},
+			{name: "turn withdrawn during the wait for proof", deadline: 30, clock: 60, withdrawn: 20, proofWait: 50, left: 30},
 			{name: "waits for delivery proof", deadline: 30, clock: 120, proofWait: 50, left: 20},
 			{name: "expired before the wait", deadline: 30, clock: 120, proofWait: 20, left: -30},
 			{name: "delivery proof is in", deadline: 30, clock: 120, proofWait: 50, delivered: true, left: 20},
@@ -1536,7 +1559,7 @@ func TestSQLRules(t *testing.T) {
 			if c.started > 0 {
 				lifecycleSQL(t, e, "UPDATE execution SET state='running',wait_reason=NULL,started_at=$2 WHERE id=$1", *turn, ago(c.started))
 			}
-			if c.withdrawn > 0 { // as requestExecutionStopWithPolicy leaves it: no start and no end
+			if c.withdrawn > 0 { // an older row: no start and no end
 				lifecycleSQL(t, e, "ALTER TABLE execution DISABLE TRIGGER USER")
 				lifecycleSQL(t, e, "UPDATE execution SET state='cancelled',wait_reason=NULL,updated_at=$2 WHERE id=$1", *turn, ago(c.withdrawn))
 				lifecycleSQL(t, e, "ALTER TABLE execution ENABLE TRIGGER USER")
@@ -1630,6 +1653,22 @@ func TestSQLRules(t *testing.T) {
 				}
 				if got, _ := left(); got > int(recoveryWindow/time.Minute) {
 					t.Errorf("%s: %d minutes left after a takeover, want one window", c.name, got)
+				}
+				// The withdrawn turn records its end, and a second stop does not move the deadline.
+				var ends, deadlines [2]time.Time
+				for i := range ends {
+					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+						_, err := requestExecutionStopWithPolicy(q, *turn, false, "superseded")
+						return err
+					}); err != nil {
+						t.Fatal(c.name, err)
+					}
+					if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT x.ended_at,task_recovery_deadline(r) FROM task_recovery r JOIN execution x ON x.id=r.execution_id WHERE r.task_id=$1", task).Scan(&ends[i], &deadlines[i]); err != nil {
+						t.Fatal(c.name, err)
+					}
+				}
+				if !ends[0].Equal(ends[1]) || !deadlines[0].Equal(deadlines[1]) {
+					t.Errorf("%s: a second stop moves the end %v and the deadline %v", c.name, ends, deadlines)
 				}
 			}
 		}
