@@ -92,20 +92,36 @@ var (
 // integration.autoMerge is the owner's grant for merges in the project.
 var botProjectSettings = []string{"name", "description", "domain", "color", "pattern", "contextFiles", "artifact_rules", "contextSources", "environments", "worktree", "scripts", "setupStart", "cleanup"}
 
-// behalfBot: on whose behalf a new run works, "" for nobody: the one answer for every run without a bot_id
-// (executionInsert writes it into spend_bot_id). A run hands its bot on to all that it starts.
+// behalfBot: on whose behalf a new run works, "" for nobody: the one answer, which executionInsert writes into
+// works_for_bot_id. A run hands its bot on to all that it starts.
 func behalfBot(q *Request, row db.ExecutionInsertParams) (string, error) {
 	task := row.TaskID
 	if task == nil {
 		task = row.ReviewTaskID
 	}
 	return unscoped(q, func() (string, error) {
-		return q.db().ExecutionBehalfBot(q.ctx(), db.ExecutionBehalfBotParams{TaskID: task, ParentExecutionID: row.ParentExecutionID, SessionID: row.SessionID, Data: row.Data})
+		return q.db().ExecutionBehalfBot(q.ctx(), db.ExecutionBehalfBotParams{TaskID: task, ParentExecutionID: row.ParentExecutionID, SessionID: row.SessionID,
+			Sender: messageSender(row)})
 	})
 }
 
-// runBot: the bot a run works for ("" for none): bot_id for its own runs and the runs they started
-// (resolveExecutionBotID), spend_bot_id for the others (behalfBot). Worker: a run on a task outside the bot's
+// messageSender: who sent the message that starts a turn; nil for another kind of run, a run with a parent of its own,
+// and a start by Fleet, a wake or a trigger.
+func messageSender(row db.ExecutionInsertParams) *string {
+	data := rawObject(recOf(row.Data))
+	for _, k := range []string{"parentExecutionId", "continuationOf", "pipelineStepId", "pipelineRunId", "automationSource", "launchTriggerId"} {
+		if data.text(k) != "" {
+			return nil
+		}
+	}
+	sender := data.text("traceActor")
+	if row.Kind != db.ExecutionKindAgentRun || sender == "fleet" || strings.HasPrefix(sender, "host:") {
+		return nil
+	}
+	return strPtr(sender)
+}
+
+// runBot: the bot a run works for ("" for none), as behalfBot answered. Worker: a run on a task outside the bot's
 // conversations; it may do no more than the bot, except botWorkerTools.
 func runBot(q *Request, id string) (workingBot, error) {
 	if q.tx == nil { // the gate of a long operation
@@ -130,6 +146,22 @@ func callingBot(q *Request) (workingBot, error) {
 		return workingBot{}, fail(403, "Execution rejected")
 	}
 	return bot, err
+}
+
+// botWithheldAnswers: the fields of a question's data whose answer gives access, money or a higher limit. A new question
+// of this kind gets its field here. A request for site access or a key is answered by a person outside a run only
+// (personalDecision, mayAnswerKeyRequest).
+var botWithheldAnswers = []string{"approval", "budgetAsk", "budget"}
+
+// botMayAnswer: such an answer never comes from a run that works for a bot, the worker of its task included.
+func botMayAnswer(q *Request, data rawObject) error {
+	if !slices.ContainsFunc(botWithheldAnswers, func(k string) bool { return jsonGiven(data[k]) }) {
+		return nil
+	}
+	if caller, err := callingBot(q); err != nil || caller.Bot == "" {
+		return err
+	}
+	return fail(403, "A bot's run cannot give an approval, access or a higher limit, whatever its director may. The question waits for a person")
 }
 
 func botMayCall(q *Request, name string) error {

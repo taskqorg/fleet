@@ -55,7 +55,7 @@ func (q *Queries) ConsumedWriterReply(ctx context.Context, arg ConsumedWriterRep
 }
 
 const executionActiveOfSession = `-- name: ExecutionActiveOfSession :one
-SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution
+SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id FROM execution
 WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
  AND CASE WHEN state IN ('preparing','running','waiting') THEN NOT (data ? 'receiptHistoryOnly') ELSE false END
  AND (state <> 'preparing' OR wait_reason IS DISTINCT FROM 'bot-paused')
@@ -110,41 +110,40 @@ func (q *Queries) ExecutionActiveOfSession(ctx context.Context, sessionID *strin
 		&i.AppID,
 		&i.ReviewTaskID,
 		&i.SpendBotID,
+		&i.WorksForBotID,
 	)
 	return i, err
 }
 
 const executionBehalfBot = `-- name: ExecutionBehalfBot :one
 SELECT coalesce(
- (SELECT l.bot_id FROM bot_task l JOIN bot b ON b.id=l.bot_id AND b.tombstoned_at IS NULL
-  WHERE l.task_id=$1 AND l.tombstoned_at IS NULL ORDER BY l.seq DESC LIMIT 1),
- (SELECT coalesce(c.bot_id,c.spend_bot_id) FROM task t JOIN execution c ON c.id=t.created_by_execution_id WHERE t.id=$1),
- (SELECT coalesce(p.bot_id,p.spend_bot_id) FROM execution p WHERE p.id=$2),
- (SELECT coalesce(o.bot_id,o.spend_bot_id) FROM session s JOIN execution o
+ (SELECT s.bot_id FROM session s WHERE s.id=$1),
+ (SELECT nullif(coalesce(c.works_for_bot_id,c.bot_id),'') FROM task t JOIN execution c ON c.id=t.created_by_execution_id WHERE t.id=$2),
+ CASE WHEN $3::text IS NOT NULL THEN coalesce(
+  (SELECT coalesce(m.works_for_bot_id,m.bot_id) FROM execution m WHERE m.id = substring($3::text FROM '^execution:(.*)$')),'') END,
+ (SELECT nullif(coalesce(p.works_for_bot_id,p.bot_id),'') FROM execution p WHERE p.id=$4),
+ (SELECT coalesce(o.works_for_bot_id,o.bot_id) FROM session s JOIN execution o
    ON o.id IN (s.created_by_execution_id,s.parent_execution_id,s.payload->'forkOf'->>'executionId')
-  WHERE s.id=$3 AND coalesce(o.bot_id,o.spend_bot_id) IS NOT NULL LIMIT 1),
- (SELECT coalesce(m.bot_id,m.spend_bot_id) FROM execution m
-  WHERE NOT coalesce($4::jsonb,'{}') ?| ARRAY['automationSource','launchTriggerId']
-   AND m.id = substring($4::jsonb->>'traceActor' FROM '^execution:(.*)$')),
+  WHERE s.id=$1 AND coalesce(o.works_for_bot_id,o.bot_id,'')<>'' LIMIT 1),
  '')::text
 `
 
 type ExecutionBehalfBotParams struct {
-	TaskID            *string
-	ParentExecutionID *string
 	SessionID         *string
-	Data              []byte
+	TaskID            *string
+	Sender            *string
+	ParentExecutionID *string
 }
 
-// The bot on whose behalf a new run works (” for none): the bot linked to its task, else the bot of the run that
-// created the task, in any project, else the bot of the run that starts it: its parent, the one that opened, delegated
-// or forked its conversation, or the one whose message it answers (traceActor; a wake or a trigger is no message).
+// The bot on whose behalf a new run works (” for none): the bot whose conversation it is, else the bot of the run that
+// created its task, in any project, else that of the sender of its message (final: a person has none), else that of its
+// parent, else that of the run that opened, delegated or forked its conversation.
 func (q *Queries) ExecutionBehalfBot(ctx context.Context, arg ExecutionBehalfBotParams) (string, error) {
 	row := q.db.QueryRow(ctx, executionBehalfBot,
-		arg.TaskID,
-		arg.ParentExecutionID,
 		arg.SessionID,
-		arg.Data,
+		arg.TaskID,
+		arg.Sender,
+		arg.ParentExecutionID,
 	)
 	var column_1 string
 	err := row.Scan(&column_1)
@@ -176,7 +175,7 @@ func (q *Queries) ExecutionBindReviewAlias(ctx context.Context, arg ExecutionBin
 }
 
 const executionBot = `-- name: ExecutionBot :one
-SELECT coalesce(e.bot_id, e.spend_bot_id, '')::text AS bot, (s.bot_id IS NULL AND s.task_id IS NOT NULL)::bool AS worker
+SELECT coalesce(e.works_for_bot_id, e.bot_id, '')::text AS bot, (s.bot_id IS NULL AND s.task_id IS NOT NULL)::bool AS worker
 FROM execution e LEFT JOIN session s ON s.id = e.session_id WHERE e.id=$1
 `
 
@@ -185,7 +184,8 @@ type ExecutionBotRow struct {
 	Worker bool
 }
 
-// The bot a run works for (” for none), and whether the run works on a task outside the bot's conversations.
+// The bot a run works for (” for none), and whether the run works on a task outside the bot's conversations. A run
+// from before works_for_bot_id has its bot in bot_id only.
 func (q *Queries) ExecutionBot(ctx context.Context, id string) (ExecutionBotRow, error) {
 	row := q.db.QueryRow(ctx, executionBot, id)
 	var i ExecutionBotRow
@@ -206,7 +206,7 @@ func (q *Queries) ExecutionBotID(ctx context.Context, id string) (string, error)
 
 const executionByID = `-- name: ExecutionByID :one
 
-SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution WHERE id=$1 AND kind IN ('agent_run','host_job')
+SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id FROM execution WHERE id=$1 AND kind IN ('agent_run','host_job')
 `
 
 // Execution record reads, updates and leaf totals (executions.go).
@@ -254,6 +254,7 @@ func (q *Queries) ExecutionByID(ctx context.Context, id string) (Execution, erro
 		&i.AppID,
 		&i.ReviewTaskID,
 		&i.SpendBotID,
+		&i.WorksForBotID,
 	)
 	return i, err
 }
@@ -298,13 +299,13 @@ func (q *Queries) ExecutionEnded(ctx context.Context, id string) error {
 
 const executionInsert = `-- name: ExecutionInsert :one
 
-INSERT INTO execution(id,kind,state,observation,project_id,task_id,review_task_id,spend_bot_id,bot_id,experiment_id,variant,parent_execution_id,session_id,account_id,host_id,
+INSERT INTO execution(id,kind,state,observation,project_id,task_id,review_task_id,spend_bot_id,works_for_bot_id,bot_id,experiment_id,variant,parent_execution_id,session_id,account_id,host_id,
  harness,model,config_ref,started_at,ended_at,data,directed_by,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,request_id,system_actor,definitions)
-VALUES($1,$2,$3,coalesce($4::observation,'confirmed'),$5,$6,$7,$8,$9,
- $10,$11,$12,$13,$14,$15,
- $16,$17,$18,$19,$20,coalesce($21::jsonb,'{}'),
- $22,$23,$24,$25,$26,$27,
- $28,$29,coalesce($30::jsonb,'[]'))
+VALUES($1,$2,$3,coalesce($4::observation,'confirmed'),$5,$6,$7,$8,$9,$10,
+ $11,$12,$13,$14,$15,$16,
+ $17,$18,$19,$20,$21,coalesce($22::jsonb,'{}'),
+ $23,$24,$25,$26,$27,$28,
+ $29,$30,coalesce($31::jsonb,'[]'))
 ON CONFLICT DO NOTHING RETURNING id
 `
 
@@ -317,6 +318,7 @@ type ExecutionInsertParams struct {
 	TaskID            *string
 	ReviewTaskID      *string
 	SpendBotID        *string
+	WorksForBotID     *string
 	BotID             *string
 	ExperimentID      *string
 	Variant           *string
@@ -354,6 +356,7 @@ func (q *Queries) ExecutionInsert(ctx context.Context, arg ExecutionInsertParams
 		arg.TaskID,
 		arg.ReviewTaskID,
 		arg.SpendBotID,
+		arg.WorksForBotID,
 		arg.BotID,
 		arg.ExperimentID,
 		arg.Variant,
@@ -860,7 +863,7 @@ func (q *Queries) ExecutionWorkspacesOfSession(ctx context.Context, arg Executio
 }
 
 const executions = `-- name: Executions :many
-SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution
+SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id FROM execution
 WHERE kind IN ('agent_run','host_job')
  AND ($1::text IS NULL OR session_id=$1::text)
 ORDER BY seq
@@ -916,6 +919,7 @@ func (q *Queries) Executions(ctx context.Context, sessionID *string) ([]Executio
 			&i.AppID,
 			&i.ReviewTaskID,
 			&i.SpendBotID,
+			&i.WorksForBotID,
 		); err != nil {
 			return nil, err
 		}
@@ -1058,7 +1062,7 @@ visible_replacement_keys AS MATERIALIZED (
   WHERE jsonb_typeof(r.data->'hostFaultOf') = 'string' OR jsonb_typeof(r.data->'nativeResumeOf') = 'string'
 )
 SELECT count(*)::bigint
-FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
+FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
 WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
   AND NOT (e.data ? 'hostFaultOf')
@@ -1122,7 +1126,7 @@ SELECT CASE WHEN e.review_task_id = $1::text THEN 'reviewer'
        coalesce(s.cost_currency, '')::text AS currency,
        coalesce(sum(s.cost_value), 0)::float8 AS spend,
        count(DISTINCT e.id) FILTER (WHERE s.cost_value IS NULL)::bigint AS unpriced
-FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
+FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
 LEFT JOIN execution_spend s ON s.execution_id = e.id AND s.tombstoned_at IS NULL AND s.cost_value IS NOT NULL
 WHERE e.kind = 'agent_run'
   AND e.tombstoned_at IS NULL
@@ -1252,7 +1256,7 @@ items AS MATERIALIZED (
     AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
     AND NOT (e.data ? 'hostOfflineLost') AND NOT (e.data ? 'nativeResumeOf')
   ) AS possibly_released
-  FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
+  FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id, works_for_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
   WHERE e.kind = 'agent_run'
     AND e.tombstoned_at IS NULL
     AND NOT (e.data ? 'hostFaultOf')

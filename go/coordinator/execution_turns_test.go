@@ -26,7 +26,7 @@ import (
 // or nobody reads that list and nobody says so. Fleet starts an agent for a taken-over task by itself, loses or doubles the
 // start it held back, or a forgotten takeover stops the task in silence.
 // A bot's run (execution.bot_id) controls no bot, approves, merges and deletes nothing past the owner's grant and does not
-// widen that grant, though its director may; nor does any run that works on its behalf (spend_bot_id, behalfBot), in any project. Risk: a
+// widen that grant, though its director may; nor does any run that works on its behalf (behalfBot), in any project. Risk: a
 // run rewrites a bot or its own rights, itself or through work it starts, or a run that works for no bot is refused.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
@@ -69,7 +69,7 @@ func TestSQLRules(t *testing.T) {
 		for _, bot := range []string{own, other} {
 			e.opInto(t, "bot_settings_save", doc{"projectId": "specq", "botId": bot, "baseRevision": 0, "settings": settings}, e.ownerHeaders(), &doc{})
 		}
-		seed := func(sessionBot, bot, spendBot, task string) string {
+		seed := func(sessionBot, bot, worksFor, task string) string {
 			session, run := newID(), newID()
 			if task != "" {
 				lifecycleTask(t, e, task, session, run, "running")
@@ -78,12 +78,18 @@ func TestSQLRules(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,started_at) VALUES ($1,'agent_run','running','confirmed',$2,now())`, run, session)
 			}
 			lifecycleSQL(t, e, `UPDATE session SET project_id='specq', bot_id=nullif($2,'') WHERE id=$1`, session, sessionBot)
-			lifecycleSQL(t, e, `UPDATE execution SET project_id='specq', bot_id=nullif($2,''), spend_bot_id=nullif($3,'') WHERE id=$1`, run, bot, spendBot)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id='specq', bot_id=nullif($2,''), works_for_bot_id=nullif($3,'') WHERE id=$1`, run, bot, worksFor)
 			return run
 		}
 		otherRun, card, trigger := seed(other, other, "", ""), newID(), newID()
 		e.opInto(t, "trigger_save", doc{"id": trigger, "botId": own, "baseRevision": 0, "settings": doc{"name": "Invented", "text": "", "when": "manual", "ifChanged": []string{}, "enabled": true}}, e.ownerHeaders(), &doc{})
-		lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,data) VALUES ($1,'agent_question','Invented','specq','open','{"approval":{"action":"live-deploy"}}')`, card)
+		ask := func(id, data string) {
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,data) VALUES ($1,'operator_decision','Invented','specq','open',$2::text::jsonb)`, id, data)
+		}
+		budget, lab := newID(), newID()
+		ask(card, `{"approval":{"action":"live-deploy"}}`)
+		ask(budget, `{"budgetAsk":{"budgetId":"unknown","limit":500}}`)
+		ask(lab, `{"experimentId":"unknown","budget":{}}`)
 		var stored string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT r.content FROM definition_revision r JOIN definition d ON d.kind=r.kind AND d.id=r.id AND d.head=r.revision WHERE d.kind='project' AND d.id='specq'`).Scan(&stored); err != nil {
 			t.Fatal(err)
@@ -117,9 +123,9 @@ func TestSQLRules(t *testing.T) {
 			return id
 		}
 		botRun := seed(own, own, "", "")
-		foreignTask := func(creator string) string { // in another project than the bot's, so no bot_task names it
+		foreignTask := func(creator string) string { // in another project than the bot's too
 			id := newID()
-			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by,created_by_execution_id) VALUES ($1,'desiign',$1,'in_progress',$2,$3)`, id, testOwnerEmail, creator)
+			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by,created_by_execution_id) VALUES ($1,'desiign',$1,'in_progress',$2,nullif($3,''))`, id, testOwnerEmail, creator)
 			return id
 		}
 		foreignWorker := started(doc{"taskId": foreignTask(botRun)}, "")
@@ -129,6 +135,17 @@ func TestSQLRules(t *testing.T) {
 			maps.Copy(x, more)
 			return started(x, "")
 		}
+		person := func(x doc) string {
+			x["traceparent"], x["traceActor"] = "00-11111111111111111111111111111111-2222222222222222-01", testOwnerEmail
+			return started(x, "")
+		}
+		lent := foreignTask("")
+		taken := started(doc{"taskId": lent}, botRun)
+		var opened string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT session_id FROM execution WHERE id=$1`, taken).Scan(&opened); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, `INSERT INTO bot_task(bot_id,task_id,project_id,link_kind,created_by) VALUES ($1,$2,'desiign','managed','invented')`, own, lent)
 		const itself, worker, agent = "the bot", "a worker", "another"
 		runs := []struct{ name, run, who string }{{"the bot", seed(own, own, "", ""), itself}, {"its child", seed("", own, "", ""), itself},
 			{"a worker it started", seed("", own, "", newID()), worker}, {"its task's worker", seed("", "", own, newID()), worker},
@@ -150,6 +167,8 @@ func TestSQLRules(t *testing.T) {
 			{"bot_stop", doc{"botId": other}, nobody},
 			{"execution_stop", doc{"executionId": otherRun}, nobody},
 			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, nobody},
+			{"question_answer", doc{"questionId": budget, "answer": "approve"}, nobody},
+			{"questions_answer", doc{"questionId": lab, "answer": "resume"}, nobody},
 			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, nobody},
 			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, nobody},
 			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, nobody},
@@ -236,7 +255,9 @@ func TestSQLRules(t *testing.T) {
 			tools     int
 		}{{"the worker of its task in another project", foreignWorker, 3}, {"the worker of a task that worker created", started(doc{"taskId": foreignTask(foreignWorker)}, ""), 3},
 			{"a conversation that worker opened", started(doc{}, foreignWorker), 5}, {"a pipeline's agent", started(doc{"parentExecutionId": pipelineRun}, ""), 5},
-			{"another's worker, started by its message", messaged(nil), 3}, {"another's worker, woken in its request", messaged(doc{"automationSource": "builtin:wake"}), 0}} {
+			{"another's worker, started by its message", messaged(nil), 3}, {"another's worker, woken in its request", messaged(doc{"automationSource": "builtin:wake"}), 0},
+			{"the bot's run on a person's task", taken, 3}, {"a person's run on that task, now linked to the bot", person(doc{"taskId": lent}), 0}, {"a person's message in the conversation the bot opened", person(doc{"sessionId": opened}), 0},
+			{"Fleet's wake there", started(doc{"sessionId": opened}, ""), 3}, {"a person's retry of a task the bot created", person(doc{"taskId": foreignTask(botRun)}), 3}} {
 			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
 			q.agent = "execution:" + r.run
 			var tools []string

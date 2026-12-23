@@ -50,14 +50,12 @@ func executionInsert(q *Request, row db.ExecutionInsertParams) (bool, error) {
 	if _, ok := executionTransitions[string(row.State)]; !ok {
 		return false, fmt.Errorf("execution %s: unknown state %q", row.ID, row.State)
 	}
-	if row.BotID == nil && row.SpendBotID == nil {
-		bot, err := behalfBot(q, row)
-		if err != nil {
-			return false, err
-		}
-		row.SpendBotID = strPtr(bot)
+	bot, err := behalfBot(q, row)
+	if err != nil {
+		return false, err
 	}
-	_, err := q.db().ExecutionInsert(q.ctx(), row)
+	row.WorksForBotID = &bot
+	_, err = q.db().ExecutionInsert(q.ctx(), row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

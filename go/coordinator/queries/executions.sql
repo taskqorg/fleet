@@ -3,9 +3,9 @@
 
 -- name: ExecutionInsert :one
 -- A new execution in its first state; nothing when its id or request_id exists.
-INSERT INTO execution(id,kind,state,observation,project_id,task_id,review_task_id,spend_bot_id,bot_id,experiment_id,variant,parent_execution_id,session_id,account_id,host_id,
+INSERT INTO execution(id,kind,state,observation,project_id,task_id,review_task_id,spend_bot_id,works_for_bot_id,bot_id,experiment_id,variant,parent_execution_id,session_id,account_id,host_id,
  harness,model,config_ref,started_at,ended_at,data,directed_by,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,request_id,system_actor,definitions)
-VALUES(sqlc.arg(id),sqlc.arg(kind),sqlc.arg(state),coalesce(sqlc.narg(observation)::observation,'confirmed'),sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(review_task_id),sqlc.narg(spend_bot_id),sqlc.narg(bot_id),
+VALUES(sqlc.arg(id),sqlc.arg(kind),sqlc.arg(state),coalesce(sqlc.narg(observation)::observation,'confirmed'),sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(review_task_id),sqlc.narg(spend_bot_id),sqlc.narg(works_for_bot_id),sqlc.narg(bot_id),
  sqlc.narg(experiment_id),sqlc.narg(variant),sqlc.narg(parent_execution_id),sqlc.narg(session_id),sqlc.narg(account_id),sqlc.narg(host_id),
  sqlc.narg(harness),sqlc.narg(model),sqlc.narg(config_ref),sqlc.narg(started_at),sqlc.narg(ended_at),coalesce(sqlc.narg(data)::jsonb,'{}'),
  sqlc.narg(directed_by),sqlc.narg(profile_id),sqlc.narg(profile_revision),sqlc.narg(pipeline_id),sqlc.narg(pipeline_revision),sqlc.narg(step_id),
@@ -139,25 +139,24 @@ SELECT pipeline_id, pipeline_revision, step_id FROM execution WHERE id=$1;
 SELECT coalesce(bot_id, '')::text FROM execution WHERE id=$1;
 
 -- name: ExecutionBot :one
--- The bot a run works for ('' for none), and whether the run works on a task outside the bot's conversations.
-SELECT coalesce(e.bot_id, e.spend_bot_id, '')::text AS bot, (s.bot_id IS NULL AND s.task_id IS NOT NULL)::bool AS worker
+-- The bot a run works for ('' for none), and whether the run works on a task outside the bot's conversations. A run
+-- from before works_for_bot_id has its bot in bot_id only.
+SELECT coalesce(e.works_for_bot_id, e.bot_id, '')::text AS bot, (s.bot_id IS NULL AND s.task_id IS NOT NULL)::bool AS worker
 FROM execution e LEFT JOIN session s ON s.id = e.session_id WHERE e.id=$1;
 
 -- name: ExecutionBehalfBot :one
--- The bot on whose behalf a new run works ('' for none): the bot linked to its task, else the bot of the run that
--- created the task, in any project, else the bot of the run that starts it: its parent, the one that opened, delegated
--- or forked its conversation, or the one whose message it answers (traceActor; a wake or a trigger is no message).
+-- The bot on whose behalf a new run works ('' for none): the bot whose conversation it is, else the bot of the run that
+-- created its task, in any project, else that of the sender of its message (final: a person has none), else that of its
+-- parent, else that of the run that opened, delegated or forked its conversation.
 SELECT coalesce(
- (SELECT l.bot_id FROM bot_task l JOIN bot b ON b.id=l.bot_id AND b.tombstoned_at IS NULL
-  WHERE l.task_id=sqlc.narg(task_id) AND l.tombstoned_at IS NULL ORDER BY l.seq DESC LIMIT 1),
- (SELECT coalesce(c.bot_id,c.spend_bot_id) FROM task t JOIN execution c ON c.id=t.created_by_execution_id WHERE t.id=sqlc.narg(task_id)),
- (SELECT coalesce(p.bot_id,p.spend_bot_id) FROM execution p WHERE p.id=sqlc.narg(parent_execution_id)),
- (SELECT coalesce(o.bot_id,o.spend_bot_id) FROM session s JOIN execution o
+ (SELECT s.bot_id FROM session s WHERE s.id=sqlc.narg(session_id)),
+ (SELECT nullif(coalesce(c.works_for_bot_id,c.bot_id),'') FROM task t JOIN execution c ON c.id=t.created_by_execution_id WHERE t.id=sqlc.narg(task_id)),
+ CASE WHEN sqlc.narg(sender)::text IS NOT NULL THEN coalesce(
+  (SELECT coalesce(m.works_for_bot_id,m.bot_id) FROM execution m WHERE m.id = substring(sqlc.narg(sender)::text FROM '^execution:(.*)$')),'') END,
+ (SELECT nullif(coalesce(p.works_for_bot_id,p.bot_id),'') FROM execution p WHERE p.id=sqlc.narg(parent_execution_id)),
+ (SELECT coalesce(o.works_for_bot_id,o.bot_id) FROM session s JOIN execution o
    ON o.id IN (s.created_by_execution_id,s.parent_execution_id,s.payload->'forkOf'->>'executionId')
-  WHERE s.id=sqlc.narg(session_id) AND coalesce(o.bot_id,o.spend_bot_id) IS NOT NULL LIMIT 1),
- (SELECT coalesce(m.bot_id,m.spend_bot_id) FROM execution m
-  WHERE NOT coalesce(sqlc.narg(data)::jsonb,'{}') ?| ARRAY['automationSource','launchTriggerId']
-   AND m.id = substring(sqlc.narg(data)::jsonb->>'traceActor' FROM '^execution:(.*)$')),
+  WHERE s.id=sqlc.narg(session_id) AND coalesce(o.works_for_bot_id,o.bot_id,'')<>'' LIMIT 1),
  '')::text;
 
 -- name: SessionBotID :one
