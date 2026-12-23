@@ -229,23 +229,24 @@ func (q *Queries) ReviewResultDelivered(ctx context.Context, executionID string)
 }
 
 const reviewResultGet = `-- name: ReviewResultGet :one
-SELECT w.execution_id, w.status, w.artifact_id, w.delivered_at, w.attempts, w.next_attempt_at, w.last_error, w.review_head, w.verdict, w.verdict_summary, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored'
+SELECT w.execution_id, w.status, w.artifact_id, w.delivered_at, w.attempts, w.next_attempt_at, w.last_error, w.review_head, w.verdict, w.verdict_summary, w.earlier_findings, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored'
   AND a.tombstoned_at IS NULL) AS artifact_stored
 FROM review_result_work w WHERE w.execution_id=$1
 `
 
 type ReviewResultGetRow struct {
-	ExecutionID    string
-	Status         string
-	ArtifactID     *string
-	DeliveredAt    *time.Time
-	Attempts       int32
-	NextAttemptAt  time.Time
-	LastError      *string
-	ReviewHead     *string
-	Verdict        *string
-	VerdictSummary *string
-	ArtifactStored bool
+	ExecutionID     string
+	Status          string
+	ArtifactID      *string
+	DeliveredAt     *time.Time
+	Attempts        int32
+	NextAttemptAt   time.Time
+	LastError       *string
+	ReviewHead      *string
+	Verdict         *string
+	VerdictSummary  *string
+	EarlierFindings []string
+	ArtifactStored  bool
 }
 
 func (q *Queries) ReviewResultGet(ctx context.Context, executionID string) (ReviewResultGetRow, error) {
@@ -262,6 +263,7 @@ func (q *Queries) ReviewResultGet(ctx context.Context, executionID string) (Revi
 		&i.ReviewHead,
 		&i.Verdict,
 		&i.VerdictSummary,
+		&i.EarlierFindings,
 		&i.ArtifactStored,
 	)
 	return i, err
@@ -311,7 +313,7 @@ func (q *Queries) ReviewResultProblemsForExecution(ctx context.Context, arg Revi
 }
 
 const reviewResultRecordPipeline = `-- name: ReviewResultRecordPipeline :exec
-INSERT INTO review_result_work(execution_id, status, artifact_id, delivered_at, review_head, verdict, verdict_summary)
+INSERT INTO review_result_work(execution_id, status, artifact_id, delivered_at, review_head, verdict, verdict_summary, earlier_findings)
 VALUES (
   $1,
   $2,
@@ -319,7 +321,8 @@ VALUES (
   now(),
   NULLIF($4::text, ''),
   NULLIF($5::text, ''),
-  NULLIF($6::text, '')
+  NULLIF($6::text, ''),
+  $7::text[]
 )
 ON CONFLICT (execution_id) DO UPDATE SET
   status = EXCLUDED.status,
@@ -327,16 +330,18 @@ ON CONFLICT (execution_id) DO UPDATE SET
   delivered_at = COALESCE(review_result_work.delivered_at, EXCLUDED.delivered_at),
   review_head = COALESCE(EXCLUDED.review_head, review_result_work.review_head),
   verdict = COALESCE(EXCLUDED.verdict, review_result_work.verdict),
-  verdict_summary = COALESCE(EXCLUDED.verdict_summary, review_result_work.verdict_summary)
+  verdict_summary = COALESCE(EXCLUDED.verdict_summary, review_result_work.verdict_summary),
+  earlier_findings = COALESCE(EXCLUDED.earlier_findings, review_result_work.earlier_findings)
 `
 
 type ReviewResultRecordPipelineParams struct {
-	ExecutionID    string
-	Status         string
-	ArtifactID     string
-	ReviewHead     string
-	Verdict        string
-	VerdictSummary string
+	ExecutionID     string
+	Status          string
+	ArtifactID      string
+	ReviewHead      string
+	Verdict         string
+	VerdictSummary  string
+	EarlierFindings []string
 }
 
 func (q *Queries) ReviewResultRecordPipeline(ctx context.Context, arg ReviewResultRecordPipelineParams) error {
@@ -347,6 +352,7 @@ func (q *Queries) ReviewResultRecordPipeline(ctx context.Context, arg ReviewResu
 		arg.ReviewHead,
 		arg.Verdict,
 		arg.VerdictSummary,
+		arg.EarlierFindings,
 	)
 	return err
 }
@@ -407,15 +413,17 @@ const reviewResultSetVerdict = `-- name: ReviewResultSetVerdict :exec
 UPDATE review_result_work
 SET review_head = NULLIF($1::text, ''),
     verdict = NULLIF($2::text, ''),
-    verdict_summary = NULLIF($3::text, '')
-WHERE execution_id = $4
+    verdict_summary = NULLIF($3::text, ''),
+    earlier_findings = $4::text[]
+WHERE execution_id = $5
 `
 
 type ReviewResultSetVerdictParams struct {
-	ReviewHead     string
-	Verdict        string
-	VerdictSummary string
-	ExecutionID    string
+	ReviewHead      string
+	Verdict         string
+	VerdictSummary  string
+	EarlierFindings []string
+	ExecutionID     string
 }
 
 func (q *Queries) ReviewResultSetVerdict(ctx context.Context, arg ReviewResultSetVerdictParams) error {
@@ -423,6 +431,7 @@ func (q *Queries) ReviewResultSetVerdict(ctx context.Context, arg ReviewResultSe
 		arg.ReviewHead,
 		arg.Verdict,
 		arg.VerdictSummary,
+		arg.EarlierFindings,
 		arg.ExecutionID,
 	)
 	return err
@@ -527,4 +536,57 @@ func (q *Queries) ReviewUnstoredReport(ctx context.Context, executionID string) 
 	var i ReviewUnstoredReportRow
 	err := row.Scan(&i.ID, &i.EndedAt)
 	return i, err
+}
+
+const taskReviewFails = `-- name: TaskReviewFails :many
+WITH verdicts AS (
+  SELECT e.id, e.started_at, coalesce(e.ended_at, w.delivered_at) AS at, w.review_head, w.verdict, w.artifact_id, w.verdict_summary, w.earlier_findings
+  FROM (SELECT x.id FROM execution x WHERE x.review_task_id = $1::text
+    UNION SELECT x.id FROM execution x WHERE x.task_id = $1::text AND x.review_task_id IS NULL) reviewer
+  JOIN execution e ON e.id = reviewer.id JOIN review_result_work w ON w.execution_id = e.id
+  WHERE e.tombstoned_at IS NULL AND w.verdict <> ''
+)
+SELECT v.id AS execution_id, coalesce(v.review_head, '')::text AS head, coalesce(v.artifact_id, '')::text AS artifact_id,
+  coalesce(v.verdict_summary, '')::text AS summary, coalesce(v.earlier_findings, '{}')::text[] AS earlier_findings
+FROM verdicts v
+WHERE v.verdict = 'fail'
+  AND v.at > coalesce((SELECT max(p.at) FROM verdicts p WHERE p.verdict = 'pass'), '-infinity')
+  AND v.started_at > coalesce((SELECT max(a.at) FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field = 'review-replan'), '-infinity')
+ORDER BY v.at, v.id
+`
+
+type TaskReviewFailsRow struct {
+	ExecutionID     string
+	Head            string
+	ArtifactID      string
+	Summary         string
+	EarlierFindings []string
+}
+
+// The failed reviews of a task in a row, oldest first: since its last Pass and since its last applied replan (a review
+// that started before the replan judged the old text). The report of each, and what its reviewer said of earlier findings.
+func (q *Queries) TaskReviewFails(ctx context.Context, taskID string) ([]TaskReviewFailsRow, error) {
+	rows, err := q.db.Query(ctx, taskReviewFails, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskReviewFailsRow
+	for rows.Next() {
+		var i TaskReviewFailsRow
+		if err := rows.Scan(
+			&i.ExecutionID,
+			&i.Head,
+			&i.ArtifactID,
+			&i.Summary,
+			&i.EarlierFindings,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

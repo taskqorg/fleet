@@ -29,6 +29,8 @@ import (
 // he need not decide, hides a Problem from the coordinator's list, or lists a task that somebody has taken over outside Fleet;
 // or nobody reads that list and nobody says so. Fleet starts an agent for a taken-over task by itself, loses or doubles the
 // start it held back, or a forgotten takeover stops the task in silence.
+// Past the run mark (docs/contracts/task-lifecycle.md#run-budget) a task is stopped, or nobody is told that it needs a look, or
+// that it still changes nothing after somebody looked.
 // A bot's run (execution.bot_id) controls no bot, approves, merges and deletes nothing past the owner's grant and does not
 // widen that grant, though its director may; nor does any run that works on its behalf (behalfBot), in any project. Risk: a
 // run rewrites a bot or its own rights, itself or through work it starts, or a run that works for no bot is refused.
@@ -520,6 +522,215 @@ func TestSQLRules(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT task_result_ready('dep-a')`).Scan(&ready); err != nil || ready != step.ready {
 				t.Errorf("predecessor %s: ready %v, %v, want %v", step.name, ready, err, step.ready)
 			}
+		}
+	})
+
+	t.Run("run mark", func(t *testing.T) {
+		const project = "desiign"
+		task, session := newID(), newID()
+		lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,$2,'Invented','in_progress',$3)", task, project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", session, task, project, testOwnerEmail)
+		// A bot that has the Problems of the project does not get this one.
+		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ('duty-bot',$1,$2,1)", project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+			VALUES ('duty-bot',1,'Invented','','pm','','','','',false,jsonb_build_object('problems',jsonb_build_object('projects',jsonb_build_array($1::text))))`, project)
+		defer lifecycleSQL(t, e, "UPDATE bot_revision SET duty='{}' WHERE bot_id='duty-bot'")
+		// ended adds a finished run; head: what it published.
+		ended := func(head string) string {
+			t.Helper()
+			id := newID()
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,problem,started_at)
+				VALUES($1,'agent_run','failed','confirmed',$2,$3,$4,$5,'Invented error',clock_timestamp())`, id, task, session, project, testOwnerEmail)
+			if head != "" {
+				lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES (gen_random_uuid()::text,'invented','publishing:invented/project','publish_draft',$1,clock_timestamp(),
+					jsonb_build_object('headSha',$2::text,'sourceExecutionId',$3::text))`, project, strings.Repeat(head, 40), id)
+			}
+			lifecycleSQL(t, e, "UPDATE execution SET ended_at=clock_timestamp() WHERE id=$1", id)
+			return id
+		}
+		// The audit, then the open signal: its text and what each run changed. Nobody but the coordinator owns it.
+		signal := func(name string, open bool) (text string, runs []taskRunFact) {
+			t.Helper()
+			for range 2 {
+				if err := auditTaskRunBudgets(e.ctx, e.app); err != nil {
+					t.Fatal(name, err)
+				}
+			}
+			var data []byte
+			var listed bool
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.text,p.data->'runs',p.owner_bot_id IS NULL AND problem_waiting_since(p) IS NOT NULL FROM problem p
+				WHERE cause=$1 AND state='open'`, taskRunBudgetCause(task)).Scan(&text, &data, &listed)
+			if errors.Is(err, pgx.ErrNoRows) != !open || open && (err != nil || !listed) {
+				t.Fatalf("%s: open %t, on the coordinator's list %t, %v; want open %t", name, err == nil, listed, err, open)
+			}
+			if open {
+				if err := json.Unmarshal(data, &runs); err != nil {
+					t.Fatal(name, err)
+				}
+			}
+			return text, runs
+		}
+		// Somebody looked. A note of work or a snooze does not hide the next signal.
+		looked := func() {
+			t.Helper()
+			lifecycleSQL(t, e, "UPDATE problem SET work='Invented',phase='snoozed',snoozed_until=now()+interval '1 day' WHERE cause=$1", taskRunBudgetCause(task))
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return problemClose(q, taskRunBudgetCause(task)) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range defaultTaskRunBudget - 2 {
+			ended("")
+		}
+		ended("a")
+		signal("under the mark", false)
+		ended("a") // the same head again is no change
+		text, runs := signal("at the mark", true)
+		if n := len(runs); n != defaultTaskRunBudget || runs[n-3].Changed != changedNothing || runs[n-2].Changed != "head "+strings.Repeat("a", 40) || runs[n-1].Changed != changedNothing ||
+			!strings.Contains(text, "more than once: Invented error.") || strings.Contains(text, "changed nothing:") || !strings.Contains(text, "task_hold") {
+			t.Errorf("the signal at the mark: %q, %+v", text, runs)
+		}
+		// Past the mark every start goes on.
+		var last string
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + session}, func(q *Request) error {
+			sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr("invented"), Text: ptr("Invented")}, "wake", fleetFor(q, fleetWake))
+			if err == nil && sent.execution == nil {
+				t.Error("a wake past the mark waits")
+			} else if err == nil {
+				last = sent.execution.ID
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET state='running',observation='confirmed',started_at=clock_timestamp() WHERE id=$1", last)
+		if _, runs = signal("a run at work", true); len(runs) != defaultTaskRunBudget+1 || runs[defaultTaskRunBudget].Changed != "" {
+			t.Errorf("a run at work: %+v", runs)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=clock_timestamp() WHERE id=$1", last)
+		looked()
+		signal("closed after two runs without a change", false)
+		ended("")
+		signal("one run without a change", false)
+		ended("b")
+		ended("")
+		signal("a change between them", false)
+		second := ended("")
+		if text, runs = signal("two runs in a row without a change", true); !strings.Contains(text, "The last 2 finished runs changed nothing: "+runs[len(runs)-2].ExecutionID+", "+second+".") {
+			t.Errorf("the signal that came back: %q", text)
+		}
+		looked()
+		ended("")
+		lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", task)
+		ended("")
+		signal("finished", false)
+		// A review that waited for a fresh observation under the former hard stop starts nothing on a finished task.
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			for _, w := range []db.TaskWake{{ID: "progress-review:invented", Kind: "task", SourceID: task, TaskID: &task},
+				{ID: "progress-timeout:invented", Kind: "task", SourceID: "progress-review:invented"}} {
+				if got, due, err := decideTaskAction(q, now, w); err != nil || got != "task closed" || !due.IsZero() {
+					t.Errorf("%s: %q, %v, %v", w.ID, got, due, err)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Far under the mark, the second failed review in a row gives the same signal and stops nothing.
+		task, session = newID(), newID()
+		lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,$2,'Invented','in_progress',$3)", task, project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", session, task, project, testOwnerEmail)
+		reviewed := func(head, verdict string, marks []string) {
+			t.Helper()
+			id := newID()
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id,project_id,directed_by,started_at,ended_at)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,clock_timestamp(),clock_timestamp())`, id, task, project, testOwnerEmail)
+			lifecycleSQL(t, e, "INSERT INTO review_result_work(execution_id,status,review_head,verdict,earlier_findings,delivered_at) VALUES($1,'completed',$2,$3,$4,now())",
+				id, strings.Repeat(head, 40), verdict, marks)
+		}
+		reviewed("a", "fail", nil)
+		signal("one failed review", false)
+		reviewed("b", "pass", nil)
+		reviewed("c", "fail", nil)
+		signal("a Pass between two failed reviews", false)
+		reviewed("d", "fail", []string{"F1 not fixed"})
+		if text, _ = signal("two failed reviews in a row", true); !strings.Contains(text, "2 reviews in a row failed") || !strings.Contains(text, "A fix did not work: F1 not fixed") {
+			t.Errorf("the signal of failed reviews: %q", text)
+		}
+		looked()
+		reviewed("e", "fail", nil)
+		signal("a third failed review of a new head", false)
+		reviewed("e", "fail", nil)
+		reviewed("e", "fail", nil)
+		signal("the same head failed again and again", true)
+		// A new series reaches the one who looks, also when the signal of the last one is snoozed.
+		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed',snoozed_until=now()+interval '1 day' WHERE cause=$1", taskRunBudgetCause(task))
+		reviewed("e", "pass", nil)
+		reviewed("f", "fail", nil)
+		reviewed("a", "fail", nil)
+		signal("a second series while the first is snoozed", true)
+		var problem string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id FROM problem WHERE cause=$1 AND state='open'", taskRunBudgetCause(task)).Scan(&problem); err != nil {
+			t.Fatal(err)
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": replanTask, "reason": "Invented"}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("replan: %d %v", code, reply)
+		}
+		signal("the replan's Problem takes over", false)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + session}, func(q *Request) error {
+			if person, err := reviewReplanByPerson(q, task); err != nil || !person {
+				t.Errorf("a takeover outside Fleet holds the replan that a person asked for: %v", err)
+			}
+			// The test keeps no artifacts, so the replan ends in a question. No review starts before or after that.
+			for _, want := range []string{awaitingReviewReplan, "question"} {
+				got, err := taskLoad(q, task)
+				if err != nil || deref(got.WaitReason) != want {
+					t.Errorf("after replan the task waits for %q, %v, want %q", deref(got.WaitReason), err, want)
+				}
+				if err := reviewAllowed(q, task); !errors.Is(err, errTaskWaitingReviewReplan) {
+					t.Errorf("a review while the task waits for %q: %v", want, err)
+				}
+				if _, _, err := reviewReplanStep(q, got, now); err != nil {
+					t.Error(err)
+				} else if _, err := taskTransition(q, task, "blocked", "question"); err != nil {
+					t.Error(err)
+				}
+			}
+			// The next replan reopens the same Problem, also after one that ended without an execution: its requests are its own.
+			keys := map[string]bool{}
+			for range 2 {
+				p, r, err := reviewReplanLoad(q, task)
+				if err != nil || r.ExecutionID != "" || r.RestartKey == "" || keys[r.RestartKey] {
+					t.Errorf("replan %q with key %q, earlier keys %v, %v", r.ExecutionID, r.RestartKey, keys, err)
+				}
+				keys[r.RestartKey], r.Finished, r.Escalated = true, true, false
+				got, err := taskLoad(q, task)
+				if err = errors.Join(err, reviewReplanSave(q, p, r)); err != nil {
+					return err
+				}
+				if _, _, err := reviewReplanBegin(q, got, now, nil); err != nil {
+					return err
+				}
+			}
+			// The same request without a person stays held by a takeover.
+			p, r, err := reviewReplanLoad(q, task)
+			if err != nil {
+				return err
+			}
+			r.Finished = true
+			got, err := taskLoad(q, task)
+			if err = errors.Join(err, reviewReplanSave(q, p, r)); err != nil {
+				return err
+			}
+			if err := requestReviewReplan(q, got, "Invented"); err != nil {
+				return err
+			}
+			if person, err := reviewReplanByPerson(q, task); err != nil || person {
+				t.Errorf("a replan that no person asked for passes a takeover: %v", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -1107,7 +1318,7 @@ func TestSQLRules(t *testing.T) {
 			{"ambiguous delivery", retained(deliveryMergedPR{Number: 6, URL: url, Stage: "ambiguous"}), nil, true},
 			{"stale observation", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_ci"}), nil, true},
 			{"failed checks, technical refusals", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), []string{noHost, noClass}, true},
-			{"failed checks, run budget refused", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), []string{noHost, taskRunBudgetMessage(15)}, false},
+			{"failed checks, run budget refused", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "pr_failed"}), []string{noHost, "run budget reached (15 runs)"}, false},
 			{"failed checks of another change", retained(deliveryMergedPR{Number: 6, URL: url, Stage: "pr_failed"}), nil, false},
 			{"closed change", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "closed"}), nil, false},
 			{"unverified delivery", retained(deliveryMergedPR{Number: 7, URL: url, Stage: "invented"}), nil, false},
@@ -1129,7 +1340,7 @@ func TestSQLRules(t *testing.T) {
 			{"cancelled check", recovery(deliveryCheckCancelled, "Invented", "7"), nil, true},
 			{"draft without a route", recovery(deliveryRoute, draft, "7"), []string{noHost, noClass, deliveryUnavailableRoute(deliveryOtherAgent)}, true},
 			{"draft, review replan", recovery(deliveryRoute, draft, "7"), []string{errTaskWaitingReviewReplan.Msg}, true},
-			{"no route, run budget", recovery(deliveryRoute, draft, "7"), []string{noHost, taskRunBudgetMessage(15)}, false},
+			{"no route, run budget", recovery(deliveryRoute, draft, "7"), []string{noHost, "run budget reached (15 runs)"}, false},
 			{"no route, access", recovery(deliveryRoute, draft, "7"), []string{noHost, "not granted: connection github lacks it"}, false},
 			{"no route, empty refusal", recovery(deliveryRoute, draft, "7"), []string{""}, false},
 			{"no route, nothing recorded", recovery(deliveryRoute, draft, "7"), nil, false},

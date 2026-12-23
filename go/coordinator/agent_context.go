@@ -3,7 +3,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1306,7 +1305,7 @@ func reuseWaitingReview(q *Request, s *agentSession, key string) (contract.Sessi
 			return none, false, fail(409, "The waiting review has a different or unconfirmed repository")
 		}
 	}
-	lastSlot, err := bindReviewAlias(q, w.ExecutionID, key, true)
+	err = bindReviewAlias(q, w.ExecutionID, key, true)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, false, nil
 	}
@@ -1320,9 +1319,6 @@ func reuseWaitingReview(q *Request, s *agentSession, key string) (contract.Sessi
 	if w.WaitDetail != "" {
 		next += " It waits because: " + w.WaitDetail
 	}
-	if lastSlot {
-		next += " " + reviewerLastSlotNotice
-	}
 	return contract.SessionStartReply{SessionId: w.ID, ProjectId: agentNullText(s.ProjectID), TaskId: agentNullText(s.TaskID),
 		Role: agentNullText(s.Role), ProfileId: agentNullText(profileID), Account: agentNullText(s.Account), Access: jsonBytes(s.Access),
 		Branch: jsonBytes(isTrue(s.Branch)), ExecutionId: jsonBytes(w.ExecutionID), HostId: json.RawMessage("null"), Existing: ptr(true),
@@ -1330,14 +1326,14 @@ func reuseWaitingReview(q *Request, s *agentSession, key string) (contract.Sessi
 }
 
 // bindReviewAlias binds a start request to the run it was answered with: a replay reads that run, not a later run of the session.
-func bindReviewAlias(q *Request, id, key string, waitingOnly bool) (bool, error) {
-	return q.db().ExecutionBindReviewAlias(q.ctx(), db.ExecutionBindReviewAliasParams{
+func bindReviewAlias(q *Request, id, key string, waitingOnly bool) error {
+	_, err := q.db().ExecutionBindReviewAlias(q.ctx(), db.ExecutionBindReviewAliasParams{
 		ExecutionID: id, StartRequest: key, WaitingOnly: waitingOnly,
 	})
+	return err
 }
 
 const sessionStartNoTurn = "This start queued no first turn. Check the task for existing work before sending a brief with message_send."
-const reviewerLastSlotNotice = "The admitted reviewer leaves no ordinary task-run slots available at admission. Check execution_status and read its stored result; do not start another reviewer. A later writer turn may be refused at the run budget. Wait only within your available execution time. This notice does not grant another run."
 
 func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.SessionStartReply, error) {
 	var none contract.SessionStartReply
@@ -1441,9 +1437,6 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			for i := range runs {
 				if slices.Contains(runs[i].ReviewAliases, key) {
 					out.ExecutionId, out.HostId = jsonBytes(runs[i].ID), jsonBytes(runs[i].HostID)
-					if runs[i].ReviewLastSlot {
-						out.NextAction = ptr(reviewerLastSlotNotice)
-					}
 				}
 			}
 		}
@@ -1457,9 +1450,6 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			}
 		}
 		return out, nil
-	}
-	if err := bindProgressReviewRetry(q, r); err != nil {
-		return none, err
 	}
 	// A preset (presets.go) gives the role or profile, access, branch and starter; explicit fields win over it.
 	var pre *preset
@@ -1635,7 +1625,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		return none, fail(400, "Expected setup run|skip")
 	}
 	directedBy := ""
-	if q.person != nil || q.budgetReview != nil {
+	if q.person != nil {
 		directedBy = director(q)
 	} else if c := deref(r.CallerExecutionId); c != "" {
 		if e, _ := executionMaybe(q, c); e != nil {
@@ -1672,26 +1662,17 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	}
 	var reviewTaskID string
 	if reviewSession || machineReview || role == "reviewer" || reviewer != "" || mappedReviewer || (pre != nil && pre.ID == "review") {
-		convTaskID, writerExecID, writerSessionID := resolveSessionStartReviewTask(q, taskID, deref(r.Subject), pid, deref(r.CallerExecutionId), deref(r.CallerSessionId))
+		convTaskID, fromWriter := resolveSessionStartReviewTask(q, taskID, deref(r.Subject), pid, deref(r.CallerExecutionId), deref(r.CallerSessionId))
 		// The caller's task or an explicit task subject can establish accounting.
 		if reviewSession && pid != "" {
-			if writerExecID != "" {
+			if fromWriter {
 				reviewTaskID = convTaskID
 			} else if target, ok := strings.CutPrefix(deref(r.Subject), "task:"); ok && target != "" {
 				reviewTaskID, _ = taskFor(q, target, pid, false)
 			}
 		}
-		if ref, err := reviewConvergenceCheck(q, convTaskID, pid, writerExecID, writerSessionID, reviewHead, "session_start"); err != nil {
+		if err := reviewAllowed(q, convTaskID); err != nil {
 			return none, err
-		} else if ref != nil {
-			app, baseCtx := q.app, context.WithoutCancel(q.ctx())
-			record := func() { recordReviewConvergenceRefusal(baseCtx, app, ref) }
-			if q.deferConvergenceRecord != nil {
-				q.deferConvergenceRecord(record)
-			} else {
-				afterRollback(q, record)
-			}
-			return none, fail(409, reviewConvergenceRefusalMessage)
 		}
 	}
 	// A subject: one open conversation per agent (profile and role) and subject (fleet-conversations.md#entities).
@@ -1852,26 +1833,20 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	out := contract.SessionStartReply{SessionId: s.ID, ProjectId: agentNullText(pid), TaskId: agentNullText(taskID), Role: agentNullText(role), ProfileId: agentNullText(agentView[agentProfile](profile).ID),
 		Account: agentNullText(account), Preset: agentNullText(presetID), Access: jsonBytes(access), Branch: jsonBytes(branch), ExecutionId: json.RawMessage("null"), HostId: json.RawMessage("null")}
 	if hasFirstTurn {
-		source, from := "", asks(q, fleetTask)
+		from := asks(q, fleetTask)
 		if s.CreatedByExecutionID != "" { // also when Fleet repeats that run's request later
 			from = goesOnWith(s.CreatedByExecutionID, fleetTask)
 		}
-		if q.budgetReview != nil {
-			source = "wake"
-		}
-		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &text, Attachments: r.Attachments}, source, from)
+		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &text, Attachments: r.Attachments}, "", from)
 		if err != nil {
 			return none, err
 		}
 		if first.execution != nil {
 			out.ExecutionId, out.HostId = jsonBytes(first.execution.ID), jsonBytes(first.execution.HostID)
 			if reviewSession {
-				if _, err := bindReviewAlias(q, first.execution.ID, key, false); err != nil {
+				if err := bindReviewAlias(q, first.execution.ID, key, false); err != nil {
 					return none, err
 				}
-			}
-			if reviewSession && first.execution.ReviewLastSlot {
-				out.NextAction = ptr(reviewerLastSlotNotice)
 			}
 		}
 		if isTrue(r.StartFresh) {

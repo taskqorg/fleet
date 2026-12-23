@@ -642,8 +642,7 @@ func writeExecutionRecord(q *Request, e rawObject, from starter, settleIdle, res
 			reviewTask = sess.ReviewTaskID
 			if reviewTask == "" && sess.ReviewHead != "" {
 				// A new turn in a review conversation created before attribution started.
-				id, writer, _ := resolveSessionStartReviewTask(q, "", "", project, sess.CreatedByExecutionID, sess.CreatedBySessionID)
-				if writer != "" {
+				if id, fromWriter := resolveSessionStartReviewTask(q, "", "", project, sess.CreatedByExecutionID, sess.CreatedBySessionID); fromWriter {
 					reviewTask = id
 				}
 			}

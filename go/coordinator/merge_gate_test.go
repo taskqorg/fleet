@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,18 +35,31 @@ func TestMergeGate(t *testing.T) {
 			t.Errorf("review for a republish, %s: %t, want a pass %t", c.name, got, c.want)
 		}
 		_, verdict := reviewVerdict(reviewReportText(c.report))
-		if got, want := strings.Contains(reviewResultText(ptr("report"), verdict), reviewClosingRule), strings.HasPrefix(c.name, "fail"); got != want {
+		if got, want := strings.Contains(reviewResultText(ptr("report"), verdict, nil), reviewClosingRule), strings.HasPrefix(c.name, "fail"); got != want {
 			t.Errorf("result message, %s: closing rule %t, want %t", c.name, got, want)
 		}
 	}
-	for stored, result := range map[bool]string{true: reviewResultText(ptr("report"), reviewFail), false: reviewResultText(nil, "")} {
+	for stored, result := range map[bool]string{true: reviewResultText(ptr("report"), reviewFail, nil), false: reviewResultText(nil, "", nil)} {
 		text := wakeText("Fleet: your session", "s", " (reviewer)", "e", "completed", "", result, stored)
 		if n := strings.Count(text, "Read it with"); n != 1 || wakeResult(text, "e") != "e: completed."+result {
 			t.Errorf("wake with a stored result %t names %d places to read, result %q", stored, n, wakeResult(text, "e"))
 		}
 	}
-	if got := reviewResultText(nil, reviewFail); strings.Contains(got, reviewClosingRule) {
+	if got := reviewResultText(nil, reviewFail, nil); strings.Contains(got, reviewClosingRule) {
 		t.Errorf("a missing report carries the closing rule: %q", got)
+	}
+	// The second failed review in a row names both reports and what the reviewer said of the first one's findings.
+	marks := reviewEarlierFindings(report(head, "Fail: F1") + "\nF1: not fixed: the second entry point\n- **F2** closed\nF3 new case\nF4 [code] -: a new one\n```\nF5 closed\n```\n" +
+		"F6 — not fixed\nF7 [code]: not fixed: still there\nF8: closed tabs stay open\nF9 [code] -: new case handling is missing\nF10: closed by abc123\n1. F11 closed\nF12 closed tabs stay open\n")
+	if want := []string{"F1 not fixed", "F2 closed", "F3 new case", "F6 not fixed", "F7 not fixed", "F10 closed", "F11 closed"}; !slices.Equal(marks, want) {
+		t.Errorf("earlier findings %v, want %v", marks, want)
+	}
+	fails := []db.TaskReviewFailsRow{{ArtifactID: "first"}, {ArtifactID: "second", EarlierFindings: marks}}
+	for n, want := range map[int]bool{1: false, 2: true} {
+		got := reviewResultText(ptr("second"), reviewFail, fails[:n])
+		if strings.Contains(got, "first, second") != want || strings.Contains(got, "places of one mistake") != want {
+			t.Errorf("%d failed reviews in a row: %q", n, got)
+		}
 	}
 	for session, want := range map[string]bool{"writer": false, "reviewer": true, "": false} {
 		if got := independentReviewIdentity(agentExecution{ID: "x", SessionID: session}, "", "writer"); got != want {

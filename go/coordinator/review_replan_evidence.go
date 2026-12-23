@@ -177,7 +177,7 @@ func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConverge
 		diffstat = b.String()
 	}
 	var designs strings.Builder
-	for _, design := range replanDesignPaths(brief + "\n" + ref.Theme) {
+	for _, design := range replanDesignPaths(brief) {
 		repo, bound := replanDesignRepo(design, primary, repos)
 		read := replanRepositoryRead(ctx, app, ref.ProjectID, repo)
 		if !bound || read == nil {
