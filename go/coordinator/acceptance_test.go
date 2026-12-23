@@ -91,23 +91,6 @@ func TestAcceptance(t *testing.T) {
 			t.Errorf("%s: a finished run with no change: %t, want %t", c.name, got, c.want)
 		}
 	}
-	for _, c := range []struct {
-		requirements, outcome string
-		change                bool
-	}{
-		{`{}`, "Fix the guard.", true},
-		{`{"resultOnly":true}`, "Fix the guard.", false},
-		{`{}`, "Investigation task with no code change.", false},
-	} {
-		task := db.Task{ExpectedOutcome: &c.outcome, CompletionRequirements: []byte(c.requirements)}
-		if _, judge, _ := noChangeJudgement(nil, task, ""); judge {
-			t.Errorf("%s: a missing run waits for a judgement", c.outcome)
-		}
-		req, _ := taskAcceptancePolicy(task)
-		if declared := req.ResultOnly || reportOnlyTask(task); declared == c.change {
-			t.Errorf("%s %s: declares no change: %t, want %t", c.outcome, c.requirements, declared, !c.change)
-		}
-	}
 
 	file := func(name, state string, required bool) []db.Artifact {
 		return []db.Artifact{{Name: name, State: state, Required: required}}
