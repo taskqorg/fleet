@@ -250,6 +250,8 @@ func TestSQLRules(t *testing.T) {
 		if _, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"phase": "snoozed"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"waitsFor":"T-INV-1 (`) {
 			t.Errorf("problems_list does not say what the Problem waits for: %v", reply)
 		}
+		forked := newID()
+		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,project_id,payload) VALUES ($1,$2,$3,'{"forkOf":{"executionId":"invented"}}')`, forked, testOwnerEmail, project)
 		// Per listed Problem, this lookup reads the tasks and runs that work names, not the whole tables (P-4662). The planner may scan
 		// a table as small as this one, so it is told not to: a query that has no way to a key scans it all the same.
 		write(func(q *Request) error {
@@ -274,7 +276,29 @@ func TestSQLRules(t *testing.T) {
 			if err == nil && after != before {
 				t.Error("a lookup by work reads a whole table")
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			// Each new run and tool call asks for its bot. A scan there holds back the call records, and the pipelines with them. The
+			// ids are of no run, so a lookup by key reads no run at all, and a walk of any index shows too.
+			const read = "SELECT seq_tup_read+idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relname='execution'"
+			for name, start := range map[string]db.ExecutionBehalfBotParams{"starter": {Starters: goesOnWith("invented", fleetToolCall)},
+				"conversation": {SessionID: &forked, Starters: starter{"fleet:wake"}}} {
+				err := q.tx.QueryRow(q.ctx(), read).Scan(&before)
+				if err == nil {
+					_, err = q.db().ExecutionBehalfBot(q.ctx(), start)
+				}
+				if err == nil {
+					err = q.tx.QueryRow(q.ctx(), read).Scan(&after)
+				}
+				if err != nil {
+					return err
+				}
+				if after != before {
+					t.Errorf("the bot of a new run, by its %s, reads %d other runs", name, after-before)
+				}
+			}
+			return nil
 		})
 		finish(run, "succeeded", "")
 		update("a run that is over", 409, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
