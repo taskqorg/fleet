@@ -239,7 +239,7 @@ func takeoverProblemWork(p db.Problem) (taskID, executionID, change string, byRo
 }
 
 // takenOverChangeOpen: the Problem is about the pull request taken over (its newest published one), and every refusal
-// recorded for that change is technical. One that can need the owner (run budget, access), or an unknown one, gives false.
+// recorded for that change is technical. One that can need the owner (access), or an unknown one, gives false.
 func takenOverChangeOpen(q *Request, taskID, change string, byRoute bool) (bool, error) {
 	pub, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID)
 	if err != nil {

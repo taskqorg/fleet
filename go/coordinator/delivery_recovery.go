@@ -925,7 +925,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		if artifactID, summary, err := failedReviewForHead(q, id, o.head); err != nil {
 			return err
 		} else if artifactID != "" {
-			input += "\n" + failedReviewFixText(artifactID, summary)
+			fails, err := q.db().TaskReviewFails(q.ctx(), id)
+			if err != nil {
+				return err
+			}
+			input += "\n" + failedReviewFixText(artifactID, summary, fails)
 		} else {
 			input += "\nIf an earlier independent review of this change failed, start a new independent review of this exact head after your fix."
 		}

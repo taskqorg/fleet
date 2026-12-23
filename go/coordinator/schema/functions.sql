@@ -83,20 +83,6 @@ BEGIN
 END
 $function$;
 
-CREATE OR REPLACE FUNCTION public.run_alive(x execution)
- RETURNS boolean
- LANGUAGE sql
- STABLE
-AS $function$
- -- The one definition of a run that is alive: it runs, it waits for its artifacts (their retry window ends that), or it is
- -- preparing with a start command that is not over, or with a quota wait whose reset is still ahead. A run that is preparing
- -- because no host takes it has no end and keeps nothing quiet, and so does one that is unconfirmed (its host was lost).
- -- The caller reads all projects.
- SELECT x.tombstoned_at IS NULL AND x.observation = 'confirmed' AND (x.state IN ('running', 'waiting') OR x.state = 'preparing' AND (
-  EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind = 'start' AND c.status IN ('pending', 'accepted', 'started', 'unknown'))
-  OR coalesce((x.data->'dispatchQuotaWait'->>'resetAt')::float8, 0) > extract(epoch FROM now()) * 1000))
-$function$;
-
 CREATE OR REPLACE FUNCTION public.execution_spend_on_conn()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -2447,6 +2433,20 @@ BEGIN
  IF NEW.first_pending_at IS NULL THEN SELECT first_pending_at INTO NEW.first_pending_at FROM resource_work WHERE work_id=NEW.work_id; END IF;
  RETURN NEW;
 END $function$;
+
+CREATE OR REPLACE FUNCTION public.run_alive(x execution)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+ -- The one definition of a run that is alive: it runs, it waits for its artifacts (their retry window ends that), or it is
+ -- preparing with a start command that is not over, or with a quota wait whose reset is still ahead. A run that is preparing
+ -- because no host takes it has no end and keeps nothing quiet, and so does one that is unconfirmed (its host was lost).
+ -- The caller reads all projects.
+ SELECT x.tombstoned_at IS NULL AND x.observation = 'confirmed' AND (x.state IN ('running', 'waiting') OR x.state = 'preparing' AND (
+  EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind = 'start' AND c.status IN ('pending', 'accepted', 'started', 'unknown'))
+  OR coalesce((x.data->'dispatchQuotaWait'->>'resetAt')::float8, 0) > extract(epoch FROM now()) * 1000))
+$function$;
 
 CREATE OR REPLACE FUNCTION public.task_derived_drift()
  RETURNS TABLE(task_id text, present boolean, stored jsonb, expected jsonb)

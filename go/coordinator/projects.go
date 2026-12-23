@@ -133,7 +133,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	// presets: what a new conversation does (presets.go); empty: the system presets.
 	// data: the project's data class, public, internal or personal (docs/designs/fleet-project-access.md#personal-data).
 	// risks, approvals: the approval card's risk per action and approvers per action (approvals.go).
-	// taskRunBudget: per-task agent_run budget (default 15, 0 off; task_run_budget.go).
+	// taskRunBudget: the agent runs at which a task asks for a look (default 15, 0 off; task_run_budget.go).
 	return d
 }()
 
