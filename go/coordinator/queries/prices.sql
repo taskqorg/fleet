@@ -23,6 +23,7 @@ SELECT coalesce(provider, payload->>'provider', '')::text AS provider FROM api_c
 SELECT m.model::text AS model, bool_or(m.unit IS NULL)::bool AS ran,
  (count(*) FILTER (WHERE m.unit IN ('input_tokens','output_tokens')) = 2)::bool AS priced FROM (
  SELECT DISTINCT model, NULL::text AS unit FROM execution_spend WHERE started_at >= @since::timestamptz AND model <> ''
+  AND NOT has_direct_cost AND (kind = 'tool_run' OR NOT has_conn_cost) -- as execution_spend_on_price: others need no token price
  UNION ALL
  SELECT DISTINCT subject, unit FROM price_entry
 ) m WHERE m.model NOT LIKE '%-latest' GROUP BY m.model ORDER BY m.model;

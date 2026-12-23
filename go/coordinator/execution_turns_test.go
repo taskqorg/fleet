@@ -1587,9 +1587,10 @@ func TestSQLRules(t *testing.T) {
 			}
 			return rows + "</table>\n\n"
 		}
-		// Six rates: gemini-new's three, one of them with a second from a date, and two of gemini-mixed, whose input is not uniform.
+		// Six rates: gemini-new's three, one of them with a second from a date, and two of gemini-mixed, whose input is not uniform. None of gemini-twice.
 		gemini := "# Prices\n\n## New {#new}\n\n*[`gemini-new`](/docs/models/gemini-new)*\n\n" +
 			table("Standard", "$70 through December 31, 2098.   \n$90 starting January 1, 2099.", "$77", "$7   \n$1.00 / 1,000,000 tokens per hour (storage price)") + table("Batch", "$1", "$1", "$1") +
+			strings.Repeat("## Twice\n\n*[`gemini-twice`](/docs/models/gemini-twice)*\n\n"+table("Standard", "$1", "$1", "$1"), 2) +
 			"## Mixed\n\n*[`gemini-mixed`](/docs/models/gemini-mixed)*\n\n" + table("Standard", "$1 (text)   \n$2 (audio)", "$77", "$7   \nImplicit caching only (explicit caching is not supported).")
 		all := []string{"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"}
 		// Fleet does not know that -low is only the effort: gemini-new-low has no price.
@@ -1612,6 +1613,9 @@ func TestSQLRules(t *testing.T) {
 			{"another price", page("$71", all...), 0, []string{"page 0.000071 USD, effectiveFrom " + fmt.Sprint(now.Add(6*time.Minute).UnixMilli())}, "page 0 USD"},
 			{"still answered", page("$0", all...), 0, nil, ""},
 			{"the saved price", page("$70", all...), 0, nil, ""},
+			{"another format", strings.ReplaceAll(page("$70", all...), "$", "USD "), 0, []string{"No rate could be read"}, ""},
+			{"a future entry", page("$70", all...), 0, []string{"saved future entry"}, "No rate"},
+			{"answered future entry", page("$70", all...), 0, nil, ""},
 		} {
 			count := func() (entries int64, problems map[string]string) {
 				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM price_entry WHERE created_by='fleet'),
@@ -1621,7 +1625,9 @@ func TestSQLRules(t *testing.T) {
 				return entries, problems
 			}
 			before, _ := count()
-			if c.name == "answered" {
+			if c.name == "a future entry" {
+				lifecycleSQL(t, e, "INSERT INTO price_entry(id,subject,unit,price,currency,source,created_by,observed_at,effective_from) VALUES($1,'gpt-6-luna','input_tokens',1,'USD','owner','owner',now(),now()+interval '1 year')", newID())
+			} else if strings.HasPrefix(c.name, "answered") {
 				lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE cause='problem:prices:openai'")
 			}
 			if err := pricePass(e.ctx, e.app, func(_ context.Context, url string) (string, error) {

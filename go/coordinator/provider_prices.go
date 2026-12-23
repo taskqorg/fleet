@@ -284,7 +284,11 @@ func geminiTables(page string) map[string]markdownRows {
 		}
 		before, standard, found := strings.Cut(section, "\nStandard\n\n<table>")
 		table, _, closed := strings.Cut(standard, "</table>")
-		if id == "" || !found || !closed || strings.Contains(before, "<table>") || strings.Contains(standard, "\nStandard\n") || tables[id] != nil {
+		if id == "" || !found || !closed || strings.Contains(before, "<table>") || strings.Contains(standard, "\nStandard\n") {
+			continue
+		}
+		if tables[id] != nil {
+			tables[id] = markdownRows{} // two sections for one model: neither is its price
 			continue
 		}
 		rows := markdownRows{}

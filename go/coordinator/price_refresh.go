@@ -124,7 +124,7 @@ func pricePass(ctx context.Context, a *App, fetch providerFetcher, clock func() 
 	})
 }
 
-// priceProblemData, by model, unit, page price and saved price: Seen, from when a waiting change applies (the published date,
+// priceProblemData, by model, unit, page price and saved entry: Seen, from when a waiting change applies (the published date,
 // else when it was first seen), whenever it is saved; Listed, the pairs that the Problem's text shows; Answered, the pairs
 // that stood in a Problem somebody closed as fixed: they are not reported again.
 type priceProblemData struct {
@@ -165,17 +165,22 @@ func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held
 			now.Seen[key] = at // the page did not answer for it today
 		}
 	}
-	parts := slices.DeleteFunc(p.Gaps, func(g string) bool { return g == source.outside })
+	parts := slices.DeleteFunc(p.Gaps, func(g string) bool { return g == source.outside || now.Answered[g] })
+	for _, g := range parts {
+		if strings.Contains(g, savedFuture) { // an entry cannot be taken back, so only an answer ends this
+			now.Listed = append(now.Listed, g)
+		}
+	}
 	if len(parts) > 0 {
 		parts = append([]string{"The page does not confirm every price; the saved prices stay in use"}, parts...)
 	}
 	waiting := []string{}
 	for _, c := range held {
-		old := "none"
+		old, entry := "none", ""
 		if c.Previous != nil {
-			old = priceText(c.Previous.Price) + " " + c.Previous.Currency
+			old, entry = priceText(c.Previous.Price)+" "+c.Previous.Currency, c.Previous.Id
 		}
-		key := fmt.Sprintf("%s %s %s %s", c.Subject, c.Unit, priceText(c.Price), old)
+		key := fmt.Sprintf("%s %s %s %s", c.Subject, c.Unit, priceText(c.Price), entry)
 		if now.Answered[key] {
 			continue
 		}
@@ -195,7 +200,7 @@ func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held
 	}
 	if len(waiting) > 0 {
 		parts = append(parts, "Not saved, because the page shows another price than the saved one, or zero (per token): "+strings.Join(waiting, "; ")+
-			fmt.Sprintf(`. If the page is right, save each with price_add {subject, unit, price, currency, source: "vendor", sourceRef: %q, effectiveFrom} and these values. If the saved price is right, close this Problem as fixed: the same pair of prices is not reported again`, p.SourceUrl))
+			fmt.Sprintf(`. If the page is right, save each with price_add {subject, unit, price, currency, source: "vendor", sourceRef: %q, effectiveFrom} and these values. If the saved price is right, close this Problem as fixed: the same pair of prices is not reported again while that entry applies`, p.SourceUrl))
 	}
 	unpriced := []string{}
 	for _, m := range models {
@@ -217,7 +222,10 @@ func priceProblem(q *Request, i int, p contract.PriceRefreshProvider, read, held
 	return problem, nil
 }
 
-const priceModelDays = 14
+const (
+	priceModelDays = 14
+	savedFuture    = ": saved future entry "
+)
 
 func priceModels(q *Request, now time.Time) ([]db.PriceModelsRow, error) {
 	return q.db().PriceModels(q.ctx(), tsOf(new(now.AddDate(0, 0, -priceModelDays))))
@@ -249,6 +257,8 @@ func readProviderPrices(ctx context.Context, a *App, fetch providerFetcher, cloc
 			own := slices.DeleteFunc(slices.Clone(models), func(m db.PriceModelsRow) bool { return !strings.HasPrefix(m.Model, source.prefix) })
 			if o.rates, o.result.Gaps = source.parse(page, at, own); len(o.rates) > 0 {
 				o.result.Gaps = append(o.result.Gaps, source.outside)
+			} else if len(o.result.Gaps) == 0 {
+				o.result.Gaps = append(o.result.Gaps, "No rate could be read: the price format changed")
 			}
 		}
 		observations = append(observations, o)
@@ -339,7 +349,7 @@ func proposePrices(observations []providerObservation, saved []db.PriceEntry) (c
 		for key := range confirmedDates {
 			for _, entry := range timeline[key] {
 				if entry.EffectiveFrom > p.ObservedAt && !confirmedDates[key][entry.EffectiveFrom] {
-					p.Gaps = append(p.Gaps, key.model+" "+key.unit+": saved future entry "+entry.Id+" has no matching published date")
+					p.Gaps = append(p.Gaps, key.model+" "+key.unit+savedFuture+entry.Id+" has no matching published date")
 				}
 			}
 		}
