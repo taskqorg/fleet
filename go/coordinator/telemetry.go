@@ -247,6 +247,7 @@ func spanName(r *http.Request) string {
 }
 
 func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
+	// The host drops a batch only for a refusal that says batchId (executor/spans.go: spanBatchRefused).
 	if b.BatchId == "" || len(b.Spans) > 5000 {
 		return nil, fail(400, "Expected batchId and at most 5000 spans")
 	}

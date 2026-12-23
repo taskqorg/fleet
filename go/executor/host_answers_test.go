@@ -91,7 +91,7 @@ func readinessDoesNotWaitForGit(t *testing.T) {
 // an update nor the outbox report.
 func spansSurviveAnOutage(t *testing.T) {
 	db := journal(t)
-	status, stuck := http.StatusGatewayTimeout, ""
+	status, answered, stuck := http.StatusGatewayTimeout, "{}", ""
 	var got []contract.SpanBatchRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b contract.SpanBatchRequest
@@ -102,7 +102,7 @@ func spansSurviveAnOutage(t *testing.T) {
 		} else {
 			w.WriteHeader(status)
 		}
-		io.WriteString(w, "{}")
+		io.WriteString(w, answered)
 	}))
 	defer srv.Close()
 	t.Cleanup(func() { clearRetry(spanRetryKey) })
@@ -126,9 +126,12 @@ func spansSurviveAnOutage(t *testing.T) {
 	}
 	_, err := db.Exec("UPDATE outbox SET enqueued_at=enqueued_at-86400000")
 	noErr(t, err)
-	for _, status = range []int{504, 504, 504, 504, 503, 403} {
+	for _, status = range []int{504, 504, 504, 503, 403} {
 		send()
 	}
+	// A stalled upload: a 400 that does not speak of the batch.
+	status, answered = 400, `{"statusCode":400,"error":"Bad Request","message":"Invalid JSON body"}`
+	send()
 	if sent := ids(); !slices.Equal(sent, []string{"0", "0", "0", "0", "0", "0"}) || count(db, "outbox") != 40 || count(db, "outbox_failed") != 0 {
 		t.Fatalf("sent %v, %d batches left; want the oldest again each time and all 40 kept", sent, count(db, "outbox"))
 	}
@@ -145,7 +148,7 @@ func spansSurviveAnOutage(t *testing.T) {
 	if idle, err := (&executor{db: db}).updateIdle(t.Context()); err != nil || !idle {
 		t.Fatalf("spans hold an update: %v", err)
 	}
-	status = http.StatusOK
+	status, answered = http.StatusOK, "{}"
 	noErr(t, queueSpanBatches(db, []contract.SpanBatchRequest{batch("now")}, limit))
 	send()
 	send()
@@ -166,6 +169,20 @@ func spansSurviveAnOutage(t *testing.T) {
 	}
 	if sent := ids(); !slices.Equal(sent, []string{"a", "1", "b", "2"}) || count(db, "outbox") != 38 {
 		t.Fatalf("sent %v, %d left; want the stuck batch passed and kept", sent, count(db, "outbox"))
+	}
+	// The stuck batch waits by its own growing pause, the others do not, and after a day the report names it.
+	row := holds[spanBatchKey(db, 2)]
+	if row == nil {
+		t.Fatal("the stuck batch has no pause of its own")
+	}
+	row.nextAt = 0
+	send()
+	if sent := ids(); !slices.Equal(sent, []string{"1"}) || holds[spanBatchKey(db, 2)].attempts != 1 || retryWaiting(spanRetryKey) {
+		t.Fatalf("sent %v; want the stuck batch again, and only it to wait longer", sent)
+	}
+	if s, err := outboxSnapshot(t.Context(), db); err != nil || s.Oldest == nil || s.Oldest.AgeMs < stuckSpanReport.Milliseconds() ||
+		!strings.HasPrefix(deref(s.Oldest.LastError), "batch 1: ") || !strings.Contains(*s.Oldest.LastError, "500") {
+		t.Fatalf("a stuck batch of a day is reported as %+v, %v", s, err)
 	}
 	stuck = ""
 	noErr(t, queueSpanBatches(db, []contract.SpanBatchRequest{batch("c"), batch("d")}, limit))
@@ -194,5 +211,16 @@ func spansSurviveAnOutage(t *testing.T) {
 	var gap obs.Span
 	if len(got) != 1 || json.Unmarshal(got[0].Spans[0], &gap) != nil || gap.Name != spanGap || !obs.Valid(&gap) {
 		t.Fatalf("after the bound: sent %+v, want the gap", got)
+	}
+	// A batch whose content the coordinator refuses goes and leaves a gap; a refused gap leaves none.
+	rows := count(db, "outbox")
+	noErr(t, queueSpanBatches(db, []contract.SpanBatchRequest{batch("bad")}, limit))
+	status, answered, got = 400, `{"statusCode":400,"error":"Bad Request","message":"Expected batchId and at most 5000 spans"}`, nil
+	send()
+	send()
+	gap = obs.Span{}
+	if len(got) != 2 || got[0].BatchId != "bad" || json.Unmarshal(got[1].Spans[0], &gap) != nil || gap.Name != spanGap || *gap.Items != 1 ||
+		gap.Attrs[spanDropReason] != "refused" || count(db, "outbox") != rows {
+		t.Fatalf("after a refusal: sent %+v, %d rows; want the batch, then its gap, and %d rows", got, count(db, "outbox"), rows)
 	}
 }

@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"sync/atomic"
+	"time"
 
 	"fleet/contract"
 )
@@ -14,6 +16,9 @@ import (
 // process. A restart starts a new epoch, so it cannot certify an older close.
 var journalObservationEpoch = newID()
 var journalObservationPosition atomic.Int64
+
+// stuckSpanReport: from this age the report names a span batch that alone does not get through.
+const stuckSpanReport = 24 * time.Hour
 
 func outboxSnapshot(ctx context.Context, db *sql.DB) (*contract.OutboxSnapshot, error) {
 	position := journalObservationPosition.Add(1)
@@ -75,6 +80,21 @@ func outboxSnapshot(ctx context.Context, db *sql.DB) (*contract.OutboxSnapshot, 
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if stuck := stuckSpans(db, false); len(stuck) > 0 {
+		// One span batch that fails while others are taken: after a day the report names it.
+		item := contract.OutboxOldest{Route: spansRoute}
+		var enqueued int64
+		var id, lastError sql.NullString
+		err := db.QueryRowContext(ctx, `SELECT enqueued_at, attempts, last_error, json_extract(body,'$.batchId') FROM outbox WHERE rowid=?`,
+			stuck[0]).Scan(&enqueued, &item.Attempts, &lastError, &id)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		item.AgeMs, item.LastError = at-enqueued, new("batch "+id.String+": "+lastError.String)
+		if err == nil && item.AgeMs >= stuckSpanReport.Milliseconds() && (out.Oldest == nil || item.AgeMs > out.Oldest.AgeMs) {
+			out.Oldest = &item
+		}
 	}
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM outbox").Scan(&out.Depth); err != nil {
 		return nil, err

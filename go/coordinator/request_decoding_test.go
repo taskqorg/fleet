@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"fleet/contract"
@@ -84,6 +88,13 @@ func TestRequestDecoding(t *testing.T) {
 		for range 2 {
 			if reply, err := hostSpans(q, batch); err != nil || reply.(contract.SpanBatchReply).Accepted != 1 {
 				t.Fatalf("with ClickHouse down: %+v, %v", reply, err)
+			}
+		}
+		// A stalled upload is no refusal of the body.
+		for body, want := range map[io.Reader]int{io.MultiReader(strings.NewReader(`{"a`), iotest.ErrReader(os.ErrDeadlineExceeded)): 503, strings.NewReader(`{a`): 400} {
+			var he *HTTPError
+			if err := (&App{}).readBody(&Request{r: httptest.NewRequest("POST", contract.RouteSpans.Path, body)}); !errors.As(err, &he) || he.Code != want {
+				t.Errorf("a broken body: %v, want %d", err, want)
 			}
 		}
 		// A host that only reports telemetry tells of its lost spans too.

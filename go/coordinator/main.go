@@ -12,6 +12,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"net"
@@ -674,6 +675,10 @@ func (a *App) readBody(q *Request) error {
 		if errors.As(err, &tooBig) {
 			// Not "Invalid JSON": a valid body over the cap is a size the sender can fix (executor outbox_size.go).
 			return fail(413, "Body over 1 MiB")
+		}
+		var syntax *json.SyntaxError
+		if !errors.As(err, &syntax) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return fail(503, "Body not received") // the upload stalled: the sender's JSON may be good and goes again
 		}
 		return fail(400, "Invalid JSON body")
 	}
