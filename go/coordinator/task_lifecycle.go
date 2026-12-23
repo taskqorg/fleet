@@ -849,8 +849,11 @@ func taskSessionBusy(q *Request, sid string) (bool, error) {
 	}
 	for _, state := range []string{"steering", "queued"} {
 		rows, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sid, State: &state})
-		if err != nil || len(rows) > 0 {
-			return len(rows) > 0, err
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(rows, func(m agentQueued) bool { return !q.personDecision || !takeoverHeld(m.Error) }) {
+			return true, nil // what a takeover holds does not hold a person's decision
 		}
 	}
 	return false, nil
@@ -896,6 +899,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if adopted, err := adoptLegacyDeliveredResult(q, t); err != nil || adopted {
 		return deliveredResult, time.Time{}, err
+	}
+	if err := endObservedTakeover(q, t); err != nil {
+		return "", time.Time{}, err
 	}
 	recovery, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -2123,6 +2129,12 @@ func stopAutomaticTurn(q *Request, now time.Time, id string, deadline time.Time,
 	expired := !deadline.IsZero() && !now.Before(deadline)
 	if !expired && !superseded {
 		return nil
+	}
+	if !superseded {
+		// The time of a takeover does not count: resumeAfterTakeover gives the start a new window.
+		if held, err := startHeldByTakeover(q, id); err != nil || held {
+			return err
+		}
 	}
 	return stopAutomaticTurnWithPolicy(q, id, expired)
 }

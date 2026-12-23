@@ -528,6 +528,7 @@ func reviewReplanStart(q *Request, t db.Task, p db.Problem, r *reviewReplan, ids
 		req.ProfileId = &role
 	}
 	sub := *q
+	borrowsPerson(&sub)
 	sub.person, sub.body, sub.agent = operator, jsonBytes(req), ""
 	sub.reviewReplanParent = &r.Refusal.WriterExecutionID
 	replan, err := sessionStart(&sub, &req)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,8 +31,9 @@ type takeoverHold struct{ Ref, Reason string }
 func takeoverHeld(message string) bool { return strings.HasPrefix(message, takeoverHoldPrefix) }
 
 // taskTakeoverHold: the takeover that holds automatic starts of this task, nil without one. It ends with
-// task_external_handoff_end, with the task, and with the merge or closing of the pull request. An old observation, a
-// new head or another run does not give the task back, so none of them is read here.
+// task_external_handoff_end, with the task, and with the merge or closing of the pull request (endObservedTakeover).
+// An old observation, a new head or another run does not give the task back, so none of them is read here. Dispatch
+// asks this for each held start and message on every pass: only reads by primary key belong here.
 func taskTakeoverHold(q *Request, t db.Task) (*takeoverHold, error) {
 	if t.ProjectID == nil || !openTask[string(t.State)] {
 		return nil, nil
@@ -42,27 +44,6 @@ func taskTakeoverHold(q *Request, t db.Task) (*takeoverHold, error) {
 	}
 	if err != nil {
 		return nil, err
-	}
-	known, err := q.db().TaskReviewChangeState(q.ctx(), db.TaskReviewChangeStateParams{
-		ProjectID: h.ProjectID, Repo: h.Repository, Provider: h.Provider, ForgeHost: h.Host, Branch: h.Branch, Number: h.PullNumber,
-	})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	if err == nil && known.ObservedAt.Valid && known.ObservedAt.Time.After(h.ObservedAt) &&
-		!strings.EqualFold(known.State, "open") && !strings.EqualFold(known.State, "opened") {
-		return nil, nil
-	}
-	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	if err == nil {
-		// An unreadable record proves no merge.
-		if pr, err := scopedRetainedDelivery(q, proof); err == nil && pr.Number == h.PullNumber &&
-			strings.EqualFold(pr.Repo, h.Repository) && deliveryLanded(contract.DeliveryStage(pr.Stage)) {
-			return nil, nil
-		}
 	}
 	by := "an operator"
 	receipt, err := q.db().ExternalHandoffGenerationReceipt(q.ctx(), db.ExternalHandoffGenerationReceiptParams{
@@ -78,36 +59,69 @@ func taskTakeoverHold(q *Request, t db.Task) (*takeoverHold, error) {
 		takeoverHoldPrefix, by, url)}, nil
 }
 
-// personRequests: a person makes this request, not an agent run or a machine on a person's behalf.
+// personRequests: a person makes this request, not an agent run, a machine on a person's behalf, or Fleet in a
+// person's name.
 func personRequests(q *Request) bool {
-	return q.person != nil && q.agent == "" && q.host == nil && q.caller == nil && !q.person.machine() && !isManagedMachinePrincipal(q.person)
+	return q.person != nil && q.agent == "" && q.host == nil && q.caller == nil && !q.borrowedPerson &&
+		!q.person.machine() && !isManagedMachinePrincipal(q.person)
 }
 
-// automaticTaskStart: nobody asked for this start of the task's own conversation. Not automatic: a person's request or
-// message; a start by a run of the same task; a replaced start and the steps of a pipeline that already go on.
+// borrowsPerson: call it before q.person is replaced by the director a start runs for. A start that Fleet or an agent
+// makes stays automatic whatever name it carries. The result restores q.
+func borrowsPerson(q *Request) func() {
+	before := q.borrowedPerson
+	q.borrowedPerson = before || q.person == nil || q.agent != ""
+	return func() { q.borrowedPerson = before }
+}
+
+// sendsPersonDecision: the messages sent until the result is called carry the decision of the person who makes this
+// request, although Fleet writes them. Without a person nothing changes.
+func sendsPersonDecision(q *Request) func() {
+	before := q.personDecision
+	q.personDecision = personRequests(q)
+	return func() { q.personDecision = before }
+}
+
+// automaticMessage: nobody asked for the run that this message starts. It is decided once, when the message is sent, and
+// kept with it: the request that later promotes the queue can be anybody's.
+func automaticMessage(q *Request, taskID, source string) bool {
+	switch {
+	case q.personDecision:
+		return false
+	case q.borrowedPerson || source == "wake" || source == "trigger":
+		return true
+	case source == "transition":
+		return !personRequests(q)
+	}
+	return q.agent != "" && q.agentRunTask != taskID
+}
+
+// automatic: automaticMessage of a queued message. One queued before Fleet recorded it is judged by its sender.
+func (m *agentQueued) automatic() bool {
+	if m.Automatic != nil {
+		return *m.Automatic
+	}
+	return m.SentBy == "Fleet" || strings.HasPrefix(m.TraceActor, "execution:")
+}
+
+// automaticTaskStart: nobody asked for this start of the task's own conversation. Not automatic: a person's message or
+// decision; a start by a run of the same task; a replaced start and the steps of a pipeline that already go on.
 // Independent reviews and a bot's own conversation are no run of the taken-over work.
-func automaticTaskStart(q *Request, s *agentSession, taskID string, prov *agentProvenance) bool {
+func automaticTaskStart(s *agentSession, taskID string, prov *agentProvenance) bool {
 	if taskID == "" || s.BotID != "" || s.ReviewTaskID != "" || s.Role == "reviewer" {
 		return false
 	}
 	if prov == nil {
-		prov = &agentProvenance{SentBy: "Fleet"}
+		return true
 	}
 	if prov.AutomationSource != "" {
 		return prov.AutomationSource == "child-result"
 	}
-	if prov.Source == "trigger" {
-		return true
-	}
-	if personRequests(q) || q.agentRunTask == taskID {
-		return false
-	}
-	return prov.SentBy == "Fleet" || q.agent != "" || strings.HasPrefix(prov.TraceActor, "execution:")
+	return prov.Automatic == nil || *prov.Automatic
 }
 
 // checkTakeoverStart refuses an automatic start of a task that is taken over. taskTurnStopped keeps its message queued.
-// An answer goes first when a person's message waits behind it in the conversation: that person starts the run.
-func checkTakeoverStart(q *Request, s *agentSession, taskID string, prov *agentProvenance) error {
+func checkTakeoverStart(q *Request, taskID string) error {
 	t, err := taskLoad(q, taskID)
 	if errors.Is(err, errNotFound) {
 		return nil
@@ -119,42 +133,60 @@ func checkTakeoverStart(q *Request, s *agentSession, taskID string, prov *agentP
 	if err != nil || hold == nil {
 		return err
 	}
-	if prov != nil && prov.Reply {
-		waiting, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &s.ID, State: ptr("queued")})
-		if err != nil {
-			return err
-		}
-		for _, m := range waiting {
-			if m.SentBy != "Fleet" && !strings.HasPrefix(m.TraceActor, "execution:") {
-				return nil
-			}
-		}
-	}
 	return fail(409, hold.Reason)
 }
 
-// dispatchTakenOver keeps an automatic start that no host has yet, and records why it waits.
+// executionTakeoverHold: the takeover that holds this automatic start.
+func executionTakeoverHold(q *Request, id string) (*takeoverHold, error) {
+	taskID, err := q.db().ExecutionTaskOf(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && taskID == nil {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	t, err := taskLoad(q, *taskID)
+	if errors.Is(err, errNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return taskTakeoverHold(q, t)
+}
+
+// startHeldByTakeover: a takeover keeps this automatic start from its host.
+func startHeldByTakeover(q *Request, id string) (bool, error) {
+	e, err := executionMaybe(q, id)
+	if err != nil || e == nil || !e.AutomaticStart || e.State != "preparing" || e.HostID != nil {
+		return false, err
+	}
+	hold, err := executionTakeoverHold(q, id)
+	return hold != nil, err
+}
+
+// dispatchTakenOver keeps an automatic start that no host has yet, and records why it waits. When a person's message
+// waits behind it in the conversation, the start goes back to where it came from, so the person's run is first.
 func dispatchTakenOver(q *Request, e *dispatchExecution) (bool, error) {
 	if !e.AutomaticStart {
 		return false, nil
 	}
-	id, err := q.db().ExecutionTaskOf(q.ctx(), e.ID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && id == nil {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	t, err := taskLoad(q, *id)
-	if errors.Is(err, errNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	hold, err := taskTakeoverHold(q, t)
+	hold, err := executionTakeoverHold(q, e.ID)
 	if err != nil || hold == nil {
 		return false, err
+	}
+	waiting, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &e.SessionID, State: ptr("queued")})
+	if err != nil {
+		return true, err
+	}
+	if slices.ContainsFunc(waiting, func(m agentQueued) bool { return !m.automatic() }) {
+		row, err := q.db().BotTurnMessage(q.ctx(), &e.ID)
+		if err == nil {
+			return true, takeBackStart(q, e, row, hold.Reason)
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return true, err
+		}
 	}
 	if deref(e.WaitDetail) == hold.Reason {
 		return true, nil
@@ -162,6 +194,19 @@ func dispatchTakenOver(q *Request, e *dispatchExecution) (bool, error) {
 	return true, q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{
 		ID: e.ID, WaitReason: ptr(takeoverHoldWaitReason), WaitDetail: &hold.Reason,
 	})
+}
+
+// takenBackTurn: what a turn had beyond its message, kept with the message that starts it again.
+type takenBackTurn struct {
+	Host               string `json:"host,omitempty"` // the turn was bound to this host
+	FreshReviewContext bool   `json:"freshReviewContext,omitempty"`
+	Reply              bool   `json:"reply,omitempty"` // admitted as the reply to a decision
+}
+
+func (b *takenBackTurn) fields() any {
+	return struct {
+		FreshReviewContext bool `json:"freshReviewContext,omitempty"`
+	}{b.FreshReviewContext}
 }
 
 // resumeAfterTakeover lets the automatic work go on. The time of the takeover does not count against the recovery
@@ -178,6 +223,45 @@ func resumeAfterTakeover(q *Request, t db.Task) error {
 	}
 	wakeDispatchAfter(q)
 	return wakeTask(q, t.ID)
+}
+
+// endObservedTakeover ends the takeover of a pull request that Fleet has seen merged or closed since it was taken over.
+// Its read has no index, so the task wake and the audit call it, never dispatch.
+func endObservedTakeover(q *Request, t db.Task) error {
+	if t.ProjectID == nil {
+		return nil
+	}
+	h, err := q.db().ExternalHandoffGet(q.ctx(), db.ExternalHandoffGetParams{ProjectID: *t.ProjectID, TaskID: t.ID})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !h.Active {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	known, err := q.db().TaskReviewChangeState(q.ctx(), db.TaskReviewChangeStateParams{
+		ProjectID: h.ProjectID, Repo: h.Repository, Provider: h.Provider, ForgeHost: h.Host, Branch: h.Branch, Number: h.PullNumber,
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	settled := err == nil && known.ObservedAt.Valid && known.ObservedAt.Time.After(h.ObservedAt) &&
+		!strings.EqualFold(known.State, "open") && !strings.EqualFold(known.State, "opened")
+	if !settled {
+		proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			// An unreadable record proves no merge.
+			pr, err := scopedRetainedDelivery(q, proof)
+			settled = err == nil && pr.Number == h.PullNumber && strings.EqualFold(pr.Repo, h.Repository) &&
+				deliveryLanded(contract.DeliveryStage(pr.Stage))
+		}
+	}
+	if !settled {
+		return nil
+	}
+	return endSettledTakeover(q, t, h.Repository, fmt.Sprint(h.PullNumber), "Fleet has seen the pull request merged or closed")
 }
 
 // endSettledTakeover ends the takeover of a pull request that the forge shows merged or closed.
@@ -229,6 +313,10 @@ func auditForgottenTakeovers(ctx context.Context, a *App, now time.Time) error {
 			}
 			t, err := taskLoad(q, id)
 			if err != nil {
+				return err
+			}
+			// A settled takeover leaves the list here, so it never keeps a forgotten one out of it.
+			if err := endObservedTakeover(q, t); err != nil {
 				return err
 			}
 			hold, err := taskTakeoverHold(q, t)

@@ -129,6 +129,7 @@ func admitAutostartTask(q *Request, t db.DispStartableTasksRow) error {
 	}
 	r := contract.SessionStartRequest{ProjectId: &t.ProjectID, TaskId: &t.ID, Role: &role, RequestId: &key, Text: &text}
 	person, body := q.person, q.body
+	defer borrowsPerson(q)()
 	q.person, q.body = director, jsonBytes(r)
 	defer func() { q.person, q.body = person, body }()
 	out, err := sessionStart(q, &r)

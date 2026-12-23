@@ -51,6 +51,7 @@ type agentProvenance struct {
 	// TriggerID: the trigger that sent the message (triggers.go), kept on the queued and sent message.
 	TriggerID string `json:"triggerId,omitempty"`
 	QueuedAt  int64
+	Automatic *bool              // automaticMessage of a sent or queued message; nil for a start that is no message
 	BotWake   *botWakeProvenance `json:"botWake,omitempty"`
 	// Reply: the turn answers an owner decision (request `reply:<question>` from Fleet, also when folded into one turn).
 	Reply bool
@@ -252,9 +253,9 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		*s = fresh
 		turnTaskID = firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)
 	}
-	automaticStart := automaticTaskStart(q, s, turnTaskID, prov)
+	automaticStart := q.reviewReplanParent == nil && automaticTaskStart(s, turnTaskID, prov)
 	if automaticStart {
-		if err := checkTakeoverStart(q, s, turnTaskID, prov); err != nil {
+		if err := checkTakeoverStart(q, turnTaskID); err != nil {
 			return none, err
 		}
 	}
@@ -455,6 +456,7 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 		}
 		m.TriggerID = prov.TriggerID
 		m.BotWake = prov.BotWake
+		m.Automatic = prov.Automatic
 	}
 	if err := messagePut(q, &m); err != nil {
 		return none, err
@@ -927,6 +929,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	if source == "trigger" || source == "wake" || source == "transition" {
 		sender = "Fleet"
 	}
+	automatic := automaticMessage(q, firstString(s.DeliveryID, s.TaskID), source)
 	var botForHome *botExecutionContext
 	if s.BotID != "" && source == "" {
 		source = "web"
@@ -1023,7 +1026,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 				BotContext *botExecutionContext `json:"botContext,omitempty"`
 			}{botForHome}
 		}
-		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: sender == "Fleet" && strings.HasPrefix(requestID, "reply:"), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, AuthoritySender: authoritySender, SenderProject: senderProject})
+		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: sender == "Fleet" && strings.HasPrefix(requestID, "reply:"), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, AuthoritySender: authoritySender, SenderProject: senderProject, Automatic: &automatic})
 		switch {
 		case err == nil:
 			return agentSubmitted{execution: &e}, nil
@@ -1036,7 +1039,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		}
 	}
 	m := agentQueued{ID: newID(), SessionID: sid, ProjectID: s.ProjectID, TaskID: s.TaskID, RequestID: requestID, Text: text, State: "queued",
-		CreatedAt: createdAt.UnixMilli(), queuedAt: &createdAt, SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, Error: queueReason, AuthoritySender: authoritySender, SenderProject: senderProject}
+		CreatedAt: createdAt.UnixMilli(), queuedAt: &createdAt, SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, Error: queueReason, AuthoritySender: authoritySender, SenderProject: senderProject, Automatic: &automatic}
 	if len(attachments) > 0 {
 		m.Attachments, m.AttachmentRequest = jsonBytes(attachments), ids
 	}
@@ -1413,12 +1416,17 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 					BotContext *botExecutionContext `json:"botContext,omitempty"`
 				}{promotedBot}
 			}
+			host := ""
+			if back := m.TakenBack; back != nil {
+				host, extra = back.Host, back.fields()
+			}
 			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
 			reply := false
 			for _, j := range turn {
 				reply = reply || queued[j].SentBy == "Fleet" && strings.HasPrefix(queued[j].RequestID, "reply:")
 			}
-			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{Reply: reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject})
+			automatic := m.automatic()
+			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, host, &agentProvenance{Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic})
 			endPromoteSpan(call, err, m)
 			return e, err
 		}()

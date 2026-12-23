@@ -532,6 +532,12 @@ func TestSQLRules(t *testing.T) {
 		})
 		write("held promotion", promote)
 		runs("held", 1, 1)
+		// Who makes the request that promotes the queue does not matter: the sender of the message decides.
+		write("promotion in a person's request", func(q *Request) error {
+			q.person = q.peopleSnapshot().person(testOwnerEmail)
+			return promote(q)
+		})
+		runs("promotion in a person's request", 1, 1)
 		write("task wake", func(q *Request) error {
 			why, due, err := decideTaskAction(q, time.Now(), db.TaskWake{ID: "task:" + held.task, Kind: "task", SourceID: held.task, TaskID: &held.task})
 			if err == nil && (!takeoverHeld(why) || due.IsZero()) {
@@ -586,8 +592,11 @@ func TestSQLRules(t *testing.T) {
 		write("after the end", promote)
 		runs("after the end", 3, 0)
 		write("once", promote)
-		// A start that no host has yet waits as well when the next takeover begins; a merge gives the task back.
-		lifecycleSQL(t, e, "UPDATE external_handoff SET active=true,observed_at=now()-interval '1 minute' WHERE task_id=$1", held.task)
+		finish()
+
+		// A start that no host has yet waits as well when the next takeover begins, without a deadline. A person's message
+		// goes before it, and the start comes back once when a merge gives the task back.
+		owner := func(q *Request) { q.person = q.peopleSnapshot().person(testOwnerEmail) }
 		placement := func(name string, want bool) {
 			t.Helper()
 			write(name, func(q *Request) error {
@@ -606,11 +615,97 @@ func TestSQLRules(t *testing.T) {
 				return err
 			})
 		}
-		placement("unplaced start", true)
-		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','publishing:' || $1::text,'status',$2,
-			jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'state','MERGED'))`, repo, project, branch, head)
-		placement("merged", false)
-		runs("at the end", 3, 0)
+		child := newID()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,project_id,data,delegation) VALUES ($1,'child_agent','succeeded',$2,'{}',
+			jsonb_build_object('id',$1::text,'childExecutionId',$1::text,'parentExecutionId',$3::text,'state','delivered','continuationExecutionId','invented'))`, child, project, held.run)
+		lifecycleSQL(t, e, "INSERT INTO task_recovery(task_id,deadline) VALUES ($1,now()) ON CONFLICT (task_id) DO NOTHING", held.task)
+		total := 3
+		for _, request := range []string{"reply:invented", "review-replan:continue:invented", "child-result:" + child} {
+			fromQueue := 1
+			if request == "child-result:"+child {
+				fromQueue = 0 // its delegation keeps it
+			}
+			write(request, func(q *Request) error {
+				if fromQueue == 1 {
+					_, err := send(q, request, "wake")
+					return err
+				}
+				s, err := sessionByID(q, held.session)
+				if err == nil {
+					_, err = agentEnqueue(q, &s, "Invented", request, nil, nil, "", &agentProvenance{AutomationSource: "child-result"})
+				}
+				return err
+			})
+			total++
+			lifecycleSQL(t, e, "UPDATE external_handoff SET active=true,observed_at=now()-interval '1 minute' WHERE task_id=$1", held.task)
+			placement(request+" without a host", true)
+			lifecycleSQL(t, e, "UPDATE task_recovery SET deadline=now()-interval '1 minute',explicit_retry=false,execution_id=(SELECT id FROM execution WHERE session_id=$2 AND state='preparing') WHERE task_id=$1", held.task, held.session)
+			if err := auditAutomaticDeadlines(e.ctx, e.app); err != nil {
+				t.Fatal(err)
+			}
+			placement(request+" after the recovery deadline", true)
+			lifecycleSQL(t, e, "UPDATE task_recovery SET execution_id=NULL WHERE task_id=$1", held.task)
+			write(request+": a person's message", func(q *Request) error {
+				owner(q)
+				_, err := send(q, "invented-before-"+request, "")
+				return err
+			})
+			placement(request+" behind a person's message", true)
+			write(request+": the person's run", promote)
+			total++
+			runs(request+": the person's run", total, fromQueue)
+			var first string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT m.request_id FROM message m JOIN execution x ON x.id=m.execution_id
+				WHERE x.session_id=$1 AND x.state='preparing'`, held.session).Scan(&first); err != nil || first != "invented-before-"+request {
+				t.Errorf("%s: %q starts, %v, want the person's message", request, first, err)
+			}
+			finish()
+			write(request+": still held", promote)
+			runs(request+": still held", total, fromQueue)
+			// The merge is seen: the pass for forgotten takeovers and the task wake both end the takeover.
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES (gen_random_uuid()::text,'invented','publishing:' || $1::text,'status',$2,
+				jsonb_build_object('provider','github','host','github.com','repo',$1::text,'number',7,'branch',$3::text,'headSha',$4::text,'state','MERGED'))`, repo, project, branch, head)
+			lifecycleSQL(t, e, "UPDATE problem SET closed_at=now()-interval '50 hours' WHERE cause=$1", taskRecoveryCause(held.task, takeoverForgotten))
+			if request == "reply:invented" {
+				lifecycleSQL(t, e, "UPDATE external_handoff_request SET created_at=now()-interval '49 hours' WHERE task_id=$1", held.task)
+				if err := auditForgottenTakeovers(e.ctx, e.app, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				write(request+": the merge", func(q *Request) error {
+					tk, err := taskLoad(q, held.task)
+					if err == nil {
+						err = endObservedTakeover(q, tk)
+					}
+					return err
+				})
+			}
+			write(request+": given back", promote)
+			write(request+": once", promote)
+			if total += fromQueue; fromQueue == 0 {
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT delegation->>'state' || (delegation->>'continuationExecutionId' IS NULL)::text FROM execution WHERE id=$1", child).
+					Scan(&state); err != nil || state != "result-retainedtrue" {
+					t.Errorf("the child's result is %q, %v, want it kept for one delivery", state, err)
+				}
+			}
+			runs(request+": given back", total, 0)
+			finish()
+		}
+
+		// A person's own decision that Fleet writes and queues starts as the person's message does.
+		lifecycleSQL(t, e, "UPDATE external_handoff SET active=true,observed_at=now()+interval '1 minute' WHERE task_id=$1", held.task)
+		write("a person's decision", func(q *Request) error {
+			owner(q)
+			defer sendsPersonDecision(q)()
+			s, err := sessionByID(q, held.session)
+			if err != nil {
+				return err
+			}
+			return queuedMessagePut(q, &agentQueued{ID: newID(), SessionID: s.ID, ProjectID: s.ProjectID, TaskID: s.TaskID, RequestID: "invented-decision",
+				Text: "Invented", State: "queued", CreatedAt: nowMs(), SentBy: "Fleet", Source: "wake", Automatic: ptr(automaticMessage(q, s.TaskID, "wake"))})
+		})
+		write("a person's decision is promoted", promote)
+		runs("a person's decision", total+1, 0)
 	})
 
 	t.Run("offered file", func(t *testing.T) {

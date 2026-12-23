@@ -469,6 +469,7 @@ type agentMessage struct {
 	TriggerID         string          `json:"triggerId,omitempty"`
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
+	Automatic         *bool           `json:"automatic,omitempty"` // automaticMessage
 	rest              recordRest
 
 	BotWake *botWakeProvenance `json:"botWake,omitempty"`
@@ -506,6 +507,8 @@ type agentQueued struct {
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	Error             string          `json:"error,omitempty"`
+	Automatic         *bool           `json:"automatic,omitempty"` // automaticMessage, fixed when it was sent
+	TakenBack         *takenBackTurn  `json:"takenBack,omitempty"`
 	rest              recordRest
 	queuedAt          *time.Time
 
@@ -663,6 +666,8 @@ type queuedMessagePayload struct {
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	Error             string          `json:"error,omitempty"`
+	Automatic         *bool           `json:"automatic,omitempty"`
+	TakenBack         *takenBackTurn  `json:"takenBack,omitempty"`
 
 	BotWake *botWakeProvenance `json:"botWake,omitempty"`
 }
@@ -729,6 +734,8 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 		Attachments:       m.Attachments,
 		AttachmentRequest: m.AttachmentRequest,
 		Error:             m.Error,
+		Automatic:         m.Automatic,
+		TakenBack:         m.TakenBack,
 	}
 	payload, err := restEncode(p, m.rest)
 	if err != nil {

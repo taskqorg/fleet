@@ -1432,6 +1432,7 @@ func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceE
 	if operatorRequestID == "" && stop != "" {
 		return nil, fail(409, stop)
 	}
+	defer sendsPersonDecision(q)()
 	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress, dutyReason, operatorRequestID)
 	if err != nil {
 		return nil, err

@@ -438,7 +438,11 @@ func stallActionPrerequisite(q *Request, p db.Problem, t db.Task) (taskStallWait
 	if jsonPathString(p.Data, "ownerOnlyReason") != "" || !prerequisiteWorkStall(jsonPathString(p.Data, "stallKind")) {
 		return taskStallWait{}, nil
 	}
-	return taskStallPrerequisite(q, t, time.Now())
+	wait, err := taskStallPrerequisite(q, t, time.Now())
+	if wait.Takeover && personRequests(q) {
+		return taskStallWait{}, err // a person decides what a takeover holds
+	}
+	return wait, err
 }
 
 func stallQuestionPrerequisite(q *Request, row db.Question, problemID string) (taskStallWait, error) {

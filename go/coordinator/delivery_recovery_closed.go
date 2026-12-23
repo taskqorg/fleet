@@ -1125,6 +1125,7 @@ func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *cl
 		q = &sub
 	}
 	person, body, agent := q.person, q.body, q.agent
+	defer borrowsPerson(q)()
 	q.person, q.body, q.agent = director, jsonBytes(r), ""
 	defer func() { q.person, q.body, q.agent = person, body, agent }()
 	out, err := sessionStart(q, &r)
@@ -1197,6 +1198,7 @@ func reopenClosedChangeTurn(q *Request, t db.Task, questionID, sid string, cc *c
 	changeLabel := firstString(cc.URL, cc.Change)
 	input := fmt.Sprintf("Operator reopened the closed change %s on branch %s targeting %s. Read current forge status, preserve existing work, and complete review and merge under the project publishing policy.",
 		changeLabel, cc.Branch, base)
+	defer sendsPersonDecision(q)()
 	run, err := submitTaskContinuation(q, &s, "delivery-closed:reopen:"+questionID, input)
 	if err != nil {
 		return err

@@ -51,8 +51,8 @@ func handoffReceiptPrincipalMatches(q *Request, receipt db.ExternalHandoffReques
 }
 
 // beginExternalHandoff records a handoff. From then on Fleet starts no agent for the task by itself (taskTakeoverHold);
-// a run that is already going continues. It grants no publication. The only question it ends is an owner card of the
-// 30-minute rule that it makes false (withdrawTakenOverDeadlineCards).
+// a run that is already going continues. It grants no publication. The only question it ends here is an owner card of
+// the 30-minute rule that it makes false (withdrawTakenOverDeadlineCards); the stall pass withdraws a generic card.
 func beginExternalHandoff(q *Request, r *contract.TaskExternalHandoffRequest) (contract.TaskExternalHandoffReply, error) {
 	var out contract.TaskExternalHandoffReply
 	if !idOK(r.ProjectId) || !idOK(r.TaskId) || !idOK(r.ExecutionId) || strings.TrimSpace(r.RequestId) == "" {
