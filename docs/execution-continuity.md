@@ -46,6 +46,8 @@ A handoff carries the goal, accepted decisions, completed work, remaining steps,
 
 For pending Fleet tool calls from earlier turns, use any retained resource reference for an [authorized status read](designs/fleet-pm-agent.md#non-functional-requirements). A receipt lookup refusal leaves the original outcome unknown.
 
+A handoff after a change of harness or profile keeps the newest turns within the automatic handoff budget (32,000 characters) and says how to read the older ones, which stay in Fleet. A native session whose first turn, with its handoff, was refused as too long is not resumed: the next message starts a fresh one with a bounded handoff.
+
 The system builds the handoff from retained data without requiring a response from the previous agent. That agent may supplement it when available. Identify missing or unconfirmed information rather than presenting an incomplete handoff as complete.
 
 Coordinate access so handoff does not create conflicting writers to the same files. When the previous executor is unreachable, expose the uncertainty and establish safe access before continuing. Follow the [external-effect recovery rule](../fleet.md#system-requirements).

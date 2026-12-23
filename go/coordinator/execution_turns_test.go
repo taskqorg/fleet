@@ -566,6 +566,46 @@ func TestSQLRules(t *testing.T) {
 				return errors.New("rolled back")
 			})
 		}
+		// A bot moves to another harness with a history longer than a model reads: the packet keeps the newest turns and says
+		// where the others are. When a first turn was refused as too long all the same, the next one starts afresh.
+		_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			var sid string
+			must(q.tx.QueryRow(q.ctx(), "SELECT session_id FROM execution WHERE id=$1", with).Scan(&sid))
+			must(exec(q, "UPDATE message SET text=repeat('old ',20000) || 'end of ' || execution_id WHERE session_id=$1", sid))
+			must(exec(q, "UPDATE execution SET state='failed',ended_at=now(),problem='harness result error: Prompt is too long' WHERE id=$1", with))
+			must(exec(q, "UPDATE session SET payload=payload || '{\"agentConfig\":{\"id\":\"pm\",\"harness\":\"codex\"}}' WHERE id=$1", sid))
+			_, err := applySessionTransition(q, agentTransitionArgs{SessionID: sid, ProfileID: "fleet-ops"}, true)
+			must(err)
+			s, err := sessionByID(q, sid)
+			must(err)
+			h, err := handoffGet(q, s.PendingHandoffID)
+			must(err)
+			if n := len([]rune(h.Text)); h.Strategy != "full_thread_summary" || len(h.Turns) < 2 || n > hostMoveRunes || !strings.Contains(h.Text, "end of "+with) || !strings.Contains(h.Text, `thread_entries, read it with key {"session": "`+sid) {
+				t.Errorf("%s of %d turns: %d characters", h.Strategy, len(h.Turns), n)
+			}
+			// That handoff went out with the failed run, which reported the native session.
+			must(exec(q, "UPDATE execution SET data=data - 'freshReviewContext' || jsonb_build_object('handoffId',$2::text) WHERE id=$1", with, h.ID))
+			s.PendingHandoffID, s.NativeSessionID = "", "overfull"
+			s.NativeSessions = map[string]agentNative{s.continuationKey(): {NativeSessionID: "overfull", ExecutionID: with}}
+			must(sessionPut(q, &s))
+			next, err := executionGetAs[dispatchExecution](q, with)
+			must(err)
+			next.ID, next.FreshContext, next.HandoffID, next.Dispatch.Last = newID(), false, "", ptr("outcome-host")
+			must(exec(q, "INSERT INTO execution(id,kind,state,observation,project_id,session_id,directed_by,started_at,data) SELECT $2,kind,'preparing',observation,project_id,session_id,directed_by,now(),data-'handoffId' FROM execution WHERE id=$1", with, next.ID))
+			start, err := e.app.startCommand(q, &next, "outcome-host", nil)
+			var p contract.StartPayload
+			must(errors.Join(err, lenientDecode(start.Payload, &p)))
+			if p.NativeSessionId != nil || !strings.Contains(deref(p.Text), "Fleet context handoff (native_reset)") || !strings.Contains(deref(p.Text), "end of "+with) {
+				t.Errorf("start after a refused first turn: native session %q, text %.60q", deref(p.NativeSessionId), deref(p.Text))
+			}
+			return errors.New("rolled back")
+		})
 		// A long list is several conversations, the most serious first; what does not fit keeps its wake.
 		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id='outcome-bot'")
 		finish(with, "succeeded", "")
