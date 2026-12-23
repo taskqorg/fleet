@@ -836,9 +836,12 @@ func groupFindings(fs []contract.Finding, active map[string]bool) []contract.Fin
 }
 
 func telemetryFindings(q *Request, r *contract.TelemetryFindingsRequest) (contract.TelemetryFindingsReply, error) {
+	out := contract.TelemetryFindingsReply{Findings: []contract.Finding{}}
+	if r.ProjectId == nil && fullAccess(q.person) {
+		out.DatabaseTime = ptr(q.app.store.meter.databaseTime())
+	}
 	rulesMu.Lock()
 	defer rulesMu.Unlock()
-	out := contract.TelemetryFindingsReply{Findings: []contract.Finding{}}
 	out.Stale = ptr(rulesIncomplete || rulesLast.IsZero() || time.Since(rulesLast) > telemetryStale)
 	if !rulesLast.IsZero() {
 		out.RulesLastRun = ptr(rulesLast.UTC().Format(time.RFC3339))

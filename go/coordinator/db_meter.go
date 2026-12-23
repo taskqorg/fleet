@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,6 +52,12 @@ type statementMeter struct {
 	since   time.Time
 	uses    map[statementKey]*statementUse
 	running map[*pgx.Conn]*runningStatement
+
+	// What readRises found last; days is only its own.
+	rises           []statementRise
+	risesErr        error
+	risesAt, daysAt time.Time
+	days            []map[string]float64
 }
 
 func newStatementMeter() *statementMeter {
@@ -189,11 +196,16 @@ type statementRise struct {
 	LockWait             bool   // time spent waiting for a lock, not work
 	Calls, Errors        uint64
 	Total, Longest       time.Duration
+	Metered              time.Duration  // the part of the window that the meter covers
 	OverHour, OverDays   *time.Duration // time above the hour before; above the median of the same window on earlier days
 	Since                *time.Time     // when the rise began, and the release that ran then
 	Release              string
+	Installed            *time.Time // when that release started, if the day before the window began without it
 	TextSince            *time.Time // when this SQL text first ran, if the day before the window began without it
 }
+
+// statementReadLimits bound each read of the meter's rows on the server that also takes every span.
+const statementReadLimits = " SETTINGS max_execution_time = 20, max_threads = 2"
 
 const statementMeterRows = "service = 'coordinator' AND kind = 'check' AND (name = '" + statementMeterSpan + "' OR startsWith(name, '" + statementSpan + "'))" +
 	" AND start >= fromUnixTimestamp64Micro({from:Int64}) AND start < fromUnixTimestamp64Micro({until:Int64})"
@@ -208,7 +220,7 @@ func statementRates(ctx context.Context, from, until time.Time) (map[string]floa
 		Name string
 		Ns   uint64
 	}
-	if err := spanStore.Query(ctx, "SELECT name AS Name, sum(duration_ns) AS Ns FROM span WHERE "+statementMeterRows+" GROUP BY name", statementWindow(from, until), &rows); err != nil {
+	if err := spanStore.Query(ctx, "SELECT name AS Name, sum(duration_ns) AS Ns FROM span WHERE "+statementMeterRows+" GROUP BY name"+statementReadLimits, statementWindow(from, until), &rows); err != nil {
 		return nil, err
 	}
 	times := map[string]float64{}
@@ -225,9 +237,28 @@ func statementRates(ctx context.Context, from, until time.Time) (map[string]floa
 	return times, nil
 }
 
+// statementDays reads the same window of the seven days before, without the days on which the meter did not run.
+func statementDays(ctx context.Context, from, until time.Time) ([]map[string]float64, error) {
+	if spanStore == nil {
+		return nil, errors.New("no span store")
+	}
+	var days []map[string]float64
+	for d := 1; d <= 7; d++ {
+		day, err := statementRates(ctx, from.AddDate(0, 0, -d), until.AddDate(0, 0, -d))
+		if err != nil {
+			return nil, err
+		}
+		if day != nil {
+			days = append(days, day)
+		}
+	}
+	return days, nil
+}
+
 // risingStatements names up to limit statements that added the most time in [from, until): above the same window of the
-// seven days before, or above the hour before while there are no such days. With neither the longest total comes first.
-func risingStatements(ctx context.Context, from, until time.Time, limit int) ([]statementRise, error) {
+// seven days before, or above the hour before while there are no such days. As that hour can hold the same fault, the
+// statements with the longest total then fill the list.
+func risingStatements(ctx context.Context, from, until time.Time, days []map[string]float64, limit int) ([]statementRise, error) {
 	if spanStore == nil {
 		return nil, errors.New("no span store")
 	}
@@ -240,24 +271,17 @@ func risingStatements(ctx context.Context, from, until time.Time, limit int) ([]
 	}
 	if err := spanStore.Query(ctx, `SELECT name AS Name, attrs['fleet.operation'] AS Operation, sum(duration_ns) AS Ns, sum(ifNull(items, 0)) AS Calls,
 		sum(toUInt64OrZero(attrs['db.statement.errors'])) AS Errors, max(toUInt64OrZero(attrs['db.statement.longest_us'])) AS Us
-		FROM span WHERE `+statementMeterRows+` GROUP BY Name, Operation ORDER BY sum(toUInt64OrZero(attrs['db.statement.operation_us'])) DESC, Name, Operation`, statementWindow(from, until), &rows); err != nil {
+		FROM span WHERE `+statementMeterRows+` GROUP BY Name, Operation ORDER BY sum(toUInt64OrZero(attrs['db.statement.operation_us'])) DESC, Name, Operation`+statementReadLimits, statementWindow(from, until), &rows); err != nil {
 		return nil, err
 	}
 	hour, err := statementRates(ctx, from.Add(-time.Hour), from)
 	if err != nil {
 		return nil, err
 	}
-	var days []map[string]float64
-	for d := 1; d <= 7; d++ {
-		day, err := statementRates(ctx, from.AddDate(0, 0, -d), until.AddDate(0, 0, -d))
-		if err != nil {
-			return nil, err
-		}
-		if day != nil {
-			days = append(days, day)
-		}
-	}
 	metered, found := time.Duration(0), map[string]*statementRise{}
+	if len(rows) == 0 {
+		return nil, errors.New("it has no rows of the statement meter for this time")
+	}
 	for _, r := range rows {
 		if r.Name == statementMeterSpan {
 			metered = time.Duration(r.Ns)
@@ -290,32 +314,35 @@ func risingStatements(ctx context.Context, from, until time.Time, limit int) ([]
 			slices.Sort(rates)
 			s.OverDays = over((rates[(len(rates)-1)/2] + rates[len(rates)/2]) / 2)
 		}
-		if s.added() > 0 {
+		if s.Metered = metered; s.added() > 0 || s.OverDays == nil {
 			out = append(out, *s)
 		}
 	}
 	slices.SortFunc(out, func(a, b statementRise) int {
-		return cmp.Or(cmp.Compare(b.added(), a.added()), cmp.Compare(a.Statement, b.Statement))
+		return cmp.Or(cmp.Compare(b.added(), a.added()), cmp.Compare(b.Total, a.Total), cmp.Compare(a.Statement, b.Statement))
 	})
 	out = out[:min(limit, len(out))]
 	for i := range out {
-		if rate, known := usual[out[i].Statement]; known && metered > 0 {
-			if err := out[i].findStart(ctx, from.AddDate(0, 0, -1), until, rate, float64(out[i].Total)/float64(metered)); err != nil {
-				return nil, err
-			}
+		rate := usual[out[i].Statement]
+		if out[i].added() == 0 {
+			rate = 0 // no more than in the hour before, and no earlier day to tell whether that is usual: look for its beginning
+		}
+		if err := out[i].findStart(ctx, from.AddDate(0, 0, -1), until, rate, float64(out[i].Total)/float64(metered)); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil
 }
 
+// added is the time above the usual, 0 when there is none or no usual is known.
 func (s *statementRise) added() time.Duration {
 	if s.OverDays != nil {
-		return *s.OverDays
+		return max(0, *s.OverDays)
 	}
 	if s.OverHour != nil {
-		return *s.OverHour
+		return max(0, *s.OverHour)
 	}
-	return s.Total
+	return 0
 }
 
 // findStart finds when the time per metered second left its usual rate: the point with the lowest running sum of
@@ -331,7 +358,7 @@ func (s *statementRise) findStart(ctx context.Context, from, until time.Time, us
 	}
 	if err := spanStore.Query(ctx, `SELECT toUnixTimestamp64Micro(start) AS At, any(version) AS Version, anyIf(attrs['db.statement.hash'], name = {name:String}) AS Hash,
 		sumIf(duration_ns, name = {name:String}) AS Ns, sumIf(duration_ns, name = '`+statementMeterSpan+`') AS Metered, countIf(name = {name:String}) AS Runs
-		FROM span WHERE `+statementMeterRows+` AND name IN ({name:String}, '`+statementMeterSpan+`') GROUP BY start ORDER BY start`, params, &rows); err != nil {
+		FROM span WHERE `+statementMeterRows+` AND name IN ({name:String}, '`+statementMeterSpan+`') GROUP BY start ORDER BY start`+statementReadLimits, params, &rows); err != nil {
 		return err
 	}
 	cut := usual + (present-usual)/10
@@ -347,10 +374,131 @@ func (s *statementRise) findStart(ctx context.Context, from, until time.Time, us
 	if began > 0 && began < len(rows) {
 		at := time.UnixMicro(rows[began].At)
 		s.Since, s.Release = &at, rows[began].Version
+		first := began
+		for first > 0 && rows[first-1].Version == s.Release {
+			first--
+		}
+		if first > 0 {
+			installed := time.UnixMicro(rows[first].At)
+			s.Installed = &installed
+		}
 	}
 	if text > 0 && hash != "" {
 		at := time.UnixMicro(rows[text].At)
 		s.TextSince = &at
 	}
 	return nil
+}
+
+const (
+	databaseTimeWindow = 10 * time.Minute
+	databaseTimeRows   = 3
+)
+
+func init() {
+	onStart(func(ctx context.Context, a *App) { every(ctx, "database-time", time.Minute, a.store.meter.readRises) })
+}
+
+// readRises keeps the statements that added time just now for databaseTime. The usual of earlier days is read once an hour.
+func (m *statementMeter) readRises(ctx context.Context) error {
+	if spanStore == nil {
+		return nil
+	}
+	now := time.Now()
+	from, rises, err := now.Add(-databaseTimeWindow), []statementRise(nil), error(nil)
+	if now.Sub(m.daysAt) >= time.Hour {
+		if m.days, err = statementDays(ctx, from, now); err == nil {
+			m.daysAt = now
+		}
+	}
+	if err == nil {
+		rises, err = risingStatements(ctx, from, now, m.days, databaseTimeRows)
+	}
+	m.mu.Lock()
+	m.rises, m.risesErr, m.risesAt = rises, err, now
+	m.mu.Unlock()
+	return err
+}
+
+// databaseTime says in plain lines what the database spends its time on: the statements that added the most, since when and
+// in which release, and what runs at this moment. What could not be read is unknown.
+func (m *statementMeter) databaseTime() string {
+	m.mu.Lock()
+	rises, err, at := m.rises, m.risesErr, m.risesAt
+	m.mu.Unlock()
+	if at.IsZero() {
+		return "Which statements took more time than usual is unknown: nothing was read yet since the coordinator started."
+	}
+	lines := []string{"Database time of the last " + minutesText(databaseTimeWindow) + ", read " + dossierTime(at) + " UTC."}
+	switch {
+	case err != nil:
+		lines = append(lines, "Which statements took more time than usual is unknown. Reading the telemetry store failed: "+cutRunes(oneLine(err.Error()), 200))
+	case len(rises) == 0:
+		lines = append(lines, "No statement took more time than usual.")
+	}
+	for i := range rises {
+		lines = append(lines, rises[i].text())
+	}
+	running := m.now()
+	for _, r := range running[:min(databaseTimeRows, len(running))] {
+		if age := time.Since(r.since); age >= time.Second {
+			lines = append(lines, fmt.Sprintf("Running now for %s: %s (%s).", secondsText(age), r.statement, r.operation))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s *statementRise) text() string {
+	each := func(d time.Duration) time.Duration {
+		return time.Duration(float64(d) * float64(time.Minute) / float64(s.Metered))
+	}
+	what := "took"
+	if s.LockWait {
+		what = "waited for a lock"
+	}
+	out := fmt.Sprintf("%s %s %s of each minute, mostly for %s: %.0f calls a minute, longest %s", s.Statement, what, secondsText(each(s.Total)),
+		s.Operation, float64(s.Calls)*float64(time.Minute)/float64(s.Metered), secondsText(s.Longest))
+	if s.Errors > 0 {
+		out += fmt.Sprintf(", %d failed", s.Errors)
+	}
+	over := func(d *time.Duration, than string) string {
+		if d == nil {
+			return "; " + than + ": unknown"
+		}
+		return "; " + than + ": " + secondsText(each(max(0, s.Total-*d)))
+	}
+	out += over(s.OverDays, "same time on earlier days") + over(s.OverHour, "hour before") + "."
+	if s.Since == nil {
+		if s.added() > 0 {
+			out += " When this began is unknown."
+		}
+	} else {
+		out += " Began " + dossierTime(*s.Since) + " UTC in " + s.Release
+		if s.Installed != nil {
+			out += ", which was installed " + minutesText(s.Since.Sub(*s.Installed)) + " before"
+		}
+		out += "."
+	}
+	if s.TextSince != nil {
+		out += " Its SQL text first ran " + dossierTime(*s.TextSince) + " UTC."
+	}
+	return out
+}
+
+func secondsText(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%.3g ms", float64(d)/float64(time.Millisecond))
+	}
+	return fmt.Sprintf("%.3g s", d.Seconds())
+}
+
+func minutesText(d time.Duration) string {
+	switch n := int(d.Minutes()); n {
+	case 0:
+		return "less than a minute"
+	case 1:
+		return "1 minute"
+	default:
+		return fmt.Sprintf("%d minutes", n)
+	}
 }
