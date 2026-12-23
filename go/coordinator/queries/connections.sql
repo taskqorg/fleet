@@ -175,10 +175,13 @@ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
 -- name: RunTokenUpdatePayload :exec
 UPDATE run_token SET payload = @payload, updated_at = now() WHERE id = @id;
 
+-- name: RunTokenOfStart :one
+-- The token row that a start command names; '' when it names none.
+SELECT coalesce(payload->'payload'->>'runToken', '')::text FROM command WHERE id = $1 AND kind = 'start';
+
 -- name: RunTokenValueDrop :exec
--- The start command names its token's row; only a start that waits for its host needs the value.
-UPDATE run_token t SET payload = t.payload - 'value', updated_at = now()
-FROM command c WHERE c.id = @command_id::text AND c.kind = 'start' AND t.id = c.payload->'payload'->>'runToken';
+-- Only a start that waits for its host needs the value.
+UPDATE run_token SET payload = payload - 'value', updated_at = now() WHERE id = $1;
 
 -- name: AccessLastCalls :many
 -- Walk each connection/start index before looking up the RLS-visible execution.

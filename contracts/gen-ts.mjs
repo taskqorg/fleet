@@ -1,5 +1,5 @@
 // TypeScript types from contracts/*.schema.json (fleet-stack L3). Run by `pnpm run typecheck` and `pnpm run build`; the
-// output in contracts/generated/ is not committed. go/gen reads the same files for Go. Both accept only
+// output in contracts/generated/ is not committed; read-ops.ts is. go/gen reads the same files for Go. Both accept only
 // the keyword subset in contracts/README.md and fail on anything else, so a schema never yields a silently weaker type.
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 
@@ -97,5 +97,8 @@ if (domains.length) {
   const ops = new URL('generated/ops.ts', dir);
   const files = domains.map(([f]) => './' + f.replace('.schema.json', '.ts'));
   const built = domains.filter(([f]) => JSON.parse(readFileSync(new URL(f, dir), 'utf8')).operations);
-  writeFileSync(ops, readFileSync(ops, 'utf8') + `\n${files.map((m) => `export type * from '${m}';`).join('\n')}\n${built.map(([f, n]) => `import type { ${n} } from './${f.replace('.schema.json', '.ts')}';`).join('\n')}\n\nexport type Ops = ${built.map(([, n]) => n).join(' & ')};\n\n// View operations (contract view: true): one read per screen, composed on the server from summaries (docs/designs/fleet-data-layer.md).\nexport type ViewName = ${views.length ? views.sort().map((n) => JSON.stringify(n)).join(' | ') : 'never'};\n\n// Operations that only read (contract read: true): safe to send again when a reply is cut.\nexport const readOps: ReadonlySet<string> = new Set(${JSON.stringify(reads.sort())});\n`);
+  writeFileSync(ops, readFileSync(ops, 'utf8') + `\n${files.map((m) => `export type * from '${m}';`).join('\n')}\n${built.map(([f, n]) => `import type { ${n} } from './${f.replace('.schema.json', '.ts')}';`).join('\n')}\n\nexport type Ops = ${built.map(([, n]) => n).join(' & ')};\n\n// View operations (contract view: true): one read per screen, composed on the server from summaries (docs/designs/fleet-data-layer.md).\nexport type ViewName = ${views.length ? views.sort().map((n) => JSON.stringify(n)).join(' | ') : 'never'};\n`);
+  // The app needs these names at run time, and the release and the design worker build it from an archive without
+  // generated/, so this file is committed. generated/ holds types only, which a bundler drops.
+  writeFileSync(new URL('read-ops.ts', dir), `// Generated from contracts/ops-*.schema.json by contracts/gen-ts.mjs. Do not edit; commit it.\n\n// Operations that only read (contract read: true): safe to send again when a reply is cut.\nexport const readOps: ReadonlySet<string> = new Set([\n${reads.sort().map((n) => `  ${JSON.stringify(n)},\n`).join('')}]);\n`);
 }

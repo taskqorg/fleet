@@ -250,6 +250,8 @@ func TestSQLRules(t *testing.T) {
 		if _, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"phase": "snoozed"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"waitsFor":"T-INV-1 (`) {
 			t.Errorf("problems_list does not say what the Problem waits for: %v", reply)
 		}
+		forked := newID()
+		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,project_id,payload) VALUES ($1,$2,$3,'{"forkOf":{"executionId":"invented"}}')`, forked, testOwnerEmail, project)
 		// Per listed Problem, this lookup reads the tasks and runs that work names, not the whole tables (P-4662). The planner may scan
 		// a table as small as this one, so it is told not to: a query that has no way to a key scans it all the same.
 		write(func(q *Request) error {
@@ -274,7 +276,29 @@ func TestSQLRules(t *testing.T) {
 			if err == nil && after != before {
 				t.Error("a lookup by work reads a whole table")
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			// Each new run and tool call asks for its bot. A scan there holds back the call records, and the pipelines with them. The
+			// ids are of no run, so a lookup by key reads no run at all, and a walk of any index shows too.
+			const read = "SELECT seq_tup_read+idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relname='execution'"
+			for name, start := range map[string]db.ExecutionBehalfBotParams{"starter": {Starters: goesOnWith("invented", fleetToolCall)},
+				"conversation": {SessionID: &forked, Starters: starter{"fleet:wake"}}} {
+				err := q.tx.QueryRow(q.ctx(), read).Scan(&before)
+				if err == nil {
+					_, err = q.db().ExecutionBehalfBot(q.ctx(), start)
+				}
+				if err == nil {
+					err = q.tx.QueryRow(q.ctx(), read).Scan(&after)
+				}
+				if err != nil {
+					return err
+				}
+				if after != before {
+					t.Errorf("the bot of a new run, by its %s, reads %d other runs", name, after-before)
+				}
+			}
+			return nil
 		})
 		finish(run, "succeeded", "")
 		update("a run that is over", 409, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
@@ -566,6 +590,56 @@ func TestSQLRules(t *testing.T) {
 				return errors.New("rolled back")
 			})
 		}
+		// A bot moves to another harness with a history longer than a model reads: the packet keeps the newest turns and says
+		// where the others are. When a first turn was refused as too long all the same, the next one starts afresh.
+		_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			var sid string
+			must(q.tx.QueryRow(q.ctx(), "SELECT session_id FROM execution WHERE id=$1", with).Scan(&sid))
+			must(exec(q, "UPDATE message SET text=repeat('old ',20000) || 'end of ' || execution_id WHERE session_id=$1", sid))
+			must(exec(q, "UPDATE execution SET state='failed',ended_at=now(),problem='harness result error: Prompt is too long' WHERE id=$1", with))
+			must(exec(q, "UPDATE session SET payload=payload || '{\"agentConfig\":{\"id\":\"pm\",\"harness\":\"codex\"}}' WHERE id=$1", sid))
+			_, err := applySessionTransition(q, agentTransitionArgs{SessionID: sid, ProfileID: "fleet-ops"}, true)
+			must(err)
+			s, err := sessionByID(q, sid)
+			must(err)
+			h, err := handoffGet(q, s.PendingHandoffID)
+			must(err)
+			if h.Strategy != "full_thread_summary" || len([]rune(h.Text)) <= hostMoveRunes {
+				t.Errorf("the stored packet: %s, %d characters", h.Strategy, len([]rune(h.Text)))
+			}
+			startNext := func(name string, want ...string) {
+				t.Helper()
+				next, err := executionGetAs[dispatchExecution](q, with)
+				must(err)
+				next.ID, next.FreshContext, next.HandoffID, next.Dispatch.Last = newID(), false, "", ptr("outcome-host")
+				must(exec(q, "INSERT INTO execution(id,kind,state,observation,project_id,session_id,directed_by,started_at,data) SELECT $2,kind,'preparing',observation,project_id,session_id,directed_by,now(),data-'handoffId' FROM execution WHERE id=$1", with, next.ID))
+				start, err := e.app.startCommand(q, &next, "outcome-host", nil)
+				var p contract.StartPayload
+				must(errors.Join(err, lenientDecode(start.Payload, &p)))
+				packet, _, _ := strings.Cut(deref(p.Text), "\n\nCurrent request:\n")
+				for _, w := range append(want, "end of "+with, `key {"session": "`+sid+`"}`) {
+					if p.NativeSessionId != nil || len([]rune(packet)) > hostMoveRunes || !strings.Contains(packet, w) {
+						t.Errorf("%s: no %q, native session %q, packet of %d characters: %.60q", name, w, deref(p.NativeSessionId), len([]rune(packet)), packet)
+					}
+				}
+			}
+			startNext("start on another harness", "Fleet context handoff (full_thread_summary)")
+			// That handoff went out with the failed run, which reported the native session.
+			must(exec(q, "UPDATE execution SET data=data - 'freshReviewContext' || jsonb_build_object('handoffId',$2::text) WHERE id=$1", with, h.ID))
+			s, err = sessionByID(q, sid)
+			must(err)
+			s.PendingHandoffID, s.NativeSessionID = "", "overfull"
+			s.NativeSessions = map[string]agentNative{s.continuationKey(): {NativeSessionID: "overfull", ExecutionID: with}}
+			must(sessionPut(q, &s))
+			startNext("start after a refused first turn", "Fleet context handoff (native_reset)")
+			return errors.New("rolled back")
+		})
 		// A long list is several conversations, the most serious first; what does not fit keeps its wake.
 		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id='outcome-bot'")
 		finish(with, "succeeded", "")

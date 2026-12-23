@@ -78,12 +78,12 @@ SELECT coalesce(
  (SELECT s.bot_id FROM session s WHERE s.id=$1),
  nullif($2::text,''),
  CASE WHEN EXISTS(SELECT 1 FROM unnest($3::text[]) a WHERE a NOT LIKE 'fleet:%') THEN coalesce(
-  (SELECT nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') FROM execution m WHERE m.id IN (SELECT substring(a FROM '^execution:(.*)$') FROM unnest($3::text[]) a)
+  (SELECT nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') FROM execution m WHERE m.id = ANY(ARRAY(SELECT substring(a FROM '^execution:(.*)$') FROM unnest($3::text[]) a))
    AND nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') IS NOT NULL LIMIT 1),'') END,
  (SELECT nullif(coalesce(p.works_for_bot_id,p.bot_id,p.spend_bot_id),'') FROM execution p WHERE p.id=$4),
- (SELECT nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') FROM session s JOIN execution o
-   ON o.id IN (s.created_by_execution_id,s.parent_execution_id,s.payload->'forkOf'->>'executionId')
-  WHERE s.id=$1 AND nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') IS NOT NULL LIMIT 1),
+ (SELECT nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') FROM execution o
+  WHERE o.id = ANY(ARRAY(SELECT unnest(ARRAY[s.created_by_execution_id,s.parent_execution_id,s.payload->'forkOf'->>'executionId']) FROM session s WHERE s.id=$1))
+   AND nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') IS NOT NULL LIMIT 1),
  (SELECT nullif(coalesce(r.works_for_bot_id,r.bot_id,r.spend_bot_id),'') FROM experiment x JOIN execution r ON r.id=x.requested_by_execution WHERE x.id=$5),
  '')::text
 `
@@ -100,6 +100,8 @@ type ExecutionBehalfBotParams struct {
 // task (TaskTextBot), else that of the runs that started it (final: a person has none). A start by Fleet alone (starter
 // 'fleet:<reason>') takes the bot of its parent, else that of the run that opened, delegated or forked its conversation,
 // else that of the run that asked for its experiment.
+// The ids are read into an array first: under row security substring() and ->> are not leakproof, so a join on them
+// cannot use the key of execution and read the whole table for each new run and tool call.
 func (q *Queries) ExecutionBehalfBot(ctx context.Context, arg ExecutionBehalfBotParams) (string, error) {
 	row := q.db.QueryRow(ctx, executionBehalfBot,
 		arg.SessionID,

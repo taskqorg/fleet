@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -67,9 +70,13 @@ type dbCheckout struct {
 
 type dbRowLockSpanKey struct{}
 
+// dbQuerySQLKey carries the running statement from TraceQueryStart to TraceQueryEnd.
+type dbQuerySQLKey struct{}
+
 // Trace the row-lock queries at the pool boundary so all callers, including
 // terminal receipts and savepoints, retain their existing lock scopes.
 func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = context.WithValue(ctx, dbQuerySQLKey{}, data.SQL)
 	if t.name != "write" {
 		return ctx
 	}
@@ -99,9 +106,77 @@ func (t *dbPoolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 	return context.WithValue(ctx, dbRowLockSpanKey{}, span)
 }
 
-func (*dbPoolTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (t *dbPoolTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	sql, _ := ctx.Value(dbQuerySQLKey{}).(string)
+	reportStatementTimeout(ctx, t.name, statementTimeoutName(sql), data.Err)
 	span, _ := ctx.Value(dbRowLockSpanKey{}).(*obs.Span)
 	span.End(data.Err)
+}
+
+// A batch reports only its end to the tracer on every path (a cached-statement Exec error skips TraceBatchQuery), and
+// pgx cannot say which statement of the batch timed out, so the event names the batch's statements.
+// pgx can call TraceBatchEnd twice for one batch (an early error, then the caller's Close), so a batch reports once.
+type dbBatchKey struct{}
+
+type dbBatch struct {
+	names    string
+	reported atomic.Bool
+}
+
+func (*dbPoolTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	var names []string
+	for _, q := range data.Batch.QueuedQueries {
+		if name := statementTimeoutName(q.SQL); !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return context.WithValue(ctx, dbBatchKey{}, &dbBatch{names: strings.Join(names, ",")})
+}
+
+func (*dbPoolTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (t *dbPoolTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	b, _ := ctx.Value(dbBatchKey{}).(*dbBatch)
+	if b == nil || !isStatementTimeout(data.Err) || !b.reported.CompareAndSwap(false, true) {
+		return
+	}
+	reportStatementTimeout(ctx, t.name, b.names, data.Err)
+}
+
+// statementTimeoutName: the sqlc name of a statement ("-- name: X :many"), or "unnamed".
+func statementTimeoutName(sql string) string {
+	if rest, ok := strings.CutPrefix(sql, "-- name: "); ok {
+		if name, _, _ := strings.Cut(rest, " "); name != "" {
+			return name
+		}
+	}
+	return "unnamed"
+}
+
+// isStatementTimeout: SQLSTATE 57014 also covers a user cancel; only the statement-timeout diagnostic is a timeout.
+func isStatementTimeout(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "57014" && pgErr.Message == "canceling statement due to statement timeout"
+}
+
+// reportStatementTimeout names the operation, pool and statement of a statement timeout. The request's own 500 carries
+// neither (FLEET-COORDINATOR-29 had no way to tell which query timed out), so this one event per timeout does.
+func reportStatementTimeout(ctx context.Context, pool, stmt string, err error) {
+	if !isStatementTimeout(err) {
+		return
+	}
+	op := writeOperation(ctx) // the work queue's or dispatch step's own label, else the pass span's name
+	if op == "unknown" {
+		op, _ = ctx.Value(dbPoolOperationKey{}).(string) // the route pattern or operation name
+		if op == "" {
+			op = "unknown"
+		}
+	}
+	if op == "db_explain" {
+		return // its own 20 s limit (dbExplainTimeout) is intended, not a fault
+	}
+	log.Printf("statement timeout: pool=%s operation=%s statement=%s", pool, op, stmt)
+	errtrack.Capture(fmt.Errorf("statement timeout in %s", stmt), map[string]string{"pool": pool, "operation": op, "statement": stmt})
 }
 
 func (t *dbPoolTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {

@@ -24,6 +24,7 @@ git archive "$commit" | tar -x -C "$work"
 cd "$work"
 status working 15 "building the web app"
 corepack pnpm install --frozen-lockfile
+node contracts/gen-ts.mjs # git-ignored, so not in the archive; the app imports a value from it
 node app/build.mjs
 if [ -f deploy/design-verifier/designer.mjs ]; then
   corepack pnpm exec esbuild deploy/design-verifier/renderer-probe.mjs deploy/design-verifier/designer.mjs deploy/design-verifier/host-capture-identity.mjs \
