@@ -245,6 +245,27 @@ func TestSQLRules(t *testing.T) {
 		if _, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"phase": "snoozed"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"waitsFor":"T-INV-1 (`) {
 			t.Errorf("problems_list does not say what the Problem waits for: %v", reply)
 		}
+		// Per listed Problem, these lookups read the tasks that work names, not the task table (P-4662). The planner may
+		// scan a table as small as this one, so it is told not to: a query that has no way to a key scans it all the same.
+		write(func(q *Request) error {
+			if err := exec(q, "SET LOCAL enable_seqscan=off"); err != nil {
+				return err
+			}
+			for _, lookup := range []string{"problem_waits_for(p)", `problem_paused_task(jsonb_populate_record(p,'{"work":"","wake_reason":null}'))`} {
+				const scans = "SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname='task'"
+				var before, after int
+				if err := q.tx.QueryRow(q.ctx(), scans).Scan(&before); err != nil {
+					return err
+				}
+				if err := exec(q, "SELECT "+lookup+" FROM problem p WHERE id=$1", item); err != nil {
+					return err
+				}
+				if err := q.tx.QueryRow(q.ctx(), scans).Scan(&after); err != nil || after != before {
+					t.Errorf("%s reads the whole task table: %d scans, %v", lookup, after-before, err)
+				}
+			}
+			return nil
+		})
 		finish(run, "succeeded", "")
 		update("a run that is over", 409, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
 		returnIdle("snoozed for an open task", 0)
