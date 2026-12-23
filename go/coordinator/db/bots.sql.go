@@ -727,6 +727,7 @@ FROM execution e
 JOIN session s ON s.id = e.session_id AND s.bot_id = e.bot_id
 LEFT JOIN LATERAL (SELECT m.sent_by, m.source, m.payload FROM message m WHERE m.execution_id = e.id ORDER BY m.seq LIMIT 1) m ON true
 WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+  AND ($13::text IS NULL OR e.id = $13)
 UNION ALL
 SELECT 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request_id, ''::text,
        b.id, l.project_id, NULL::text, 0::bigint, 0::bigint, coalesce(l.cause, 'trigger'),
@@ -739,6 +740,7 @@ FROM trigger_log l
 LEFT JOIN trigger t ON t.id = l.trigger_id AND l.at >= t.created_at
 JOIN bot b ON b.id = coalesce(l.bot_id, t.bot_id) AND b.tombstoned_at IS NULL
 WHERE l.project_id IS NOT NULL
+  AND ($13::text IS NULL OR 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request_id = $13)
 ), ordered AS (
   SELECT wakes.id, wakes.execution_id, wakes.bot_id, wakes.project_id, wakes.session_id, wakes.bot_revision, wakes.memory_revision, wakes.cause, wakes.state, wakes.observation, wakes.verdict, wakes.reason, wakes.sent_by, wakes.source, wakes.host_id, wakes.problem, wakes.trigger_id, wakes.trigger_name, wakes.trigger_revision, wakes.created_at, wakes.started_at, wakes.ended_at, (extract(epoch FROM created_at) * 1000000)::bigint AS seq FROM wakes
 )
@@ -746,23 +748,21 @@ SELECT id, execution_id, bot_id, project_id, session_id, bot_revision, memory_re
        coalesce(verdict, false)::boolean AS quiet, reason, sent_by, source, host_id, problem,
        trigger_id, trigger_name, trigger_revision, created_at, started_at, ended_at, seq
 FROM ordered
-WHERE ($1::text IS NULL OR id = $1)
-  AND ($2::text IS NULL OR bot_id = $2)
-  AND ($3::text IS NULL OR nullif(trigger_id, '') = $3)
-  AND ($4::text IS NULL OR project_id = $4)
-  AND (coalesce(cardinality($5::text[]), 0) = 0 OR project_id = ANY ($5))
-  AND NOT (coalesce(project_id, '') = ANY (coalesce($6::text[], ARRAY[]::text[])))
-  AND ($7::text IS NULL OR state = $7)
-  AND ($8::text IS NULL OR cause = $8)
-  AND ($9::text IS NULL OR observation = $9)
-  AND ($10::boolean IS NULL OR verdict = $10)
-  AND ($11::bigint IS NULL OR (seq, id) < ($11::bigint, $12::text))
+WHERE ($1::text IS NULL OR bot_id = $1)
+  AND ($2::text IS NULL OR nullif(trigger_id, '') = $2)
+  AND ($3::text IS NULL OR project_id = $3)
+  AND (coalesce(cardinality($4::text[]), 0) = 0 OR project_id = ANY ($4))
+  AND NOT (coalesce(project_id, '') = ANY (coalesce($5::text[], ARRAY[]::text[])))
+  AND ($6::text IS NULL OR state = $6)
+  AND ($7::text IS NULL OR cause = $7)
+  AND ($8::text IS NULL OR observation = $8)
+  AND ($9::boolean IS NULL OR verdict = $9)
+  AND ($10::bigint IS NULL OR (seq, id) < ($10::bigint, $11::text))
 ORDER BY seq DESC, id DESC
-LIMIT $13::int
+LIMIT $12::int
 `
 
 type BotRunsListParams struct {
-	ID                *string
 	BotID             *string
 	TriggerID         *string
 	ProjectID         *string
@@ -775,6 +775,7 @@ type BotRunsListParams struct {
 	AfterSeq          *int64
 	AfterID           *string
 	Lim               int32
+	ID                *string
 }
 
 type BotRunsListRow struct {
@@ -805,9 +806,10 @@ type BotRunsListRow struct {
 
 // Include logged skips without inventing an execution. Both sources use the same
 // creation-time key and project filters before paging.
+// The id is asked inside wakes: under row security PostgreSQL builds that list in full before a filter outside it, and
+// the read of one new run then loaded the record of every bot run (12 s under GLOBAL and DISPATCH, FLT-114 A11).
 func (q *Queries) BotRunsList(ctx context.Context, arg BotRunsListParams) ([]BotRunsListRow, error) {
 	rows, err := q.db.Query(ctx, botRunsList,
-		arg.ID,
 		arg.BotID,
 		arg.TriggerID,
 		arg.ProjectID,
@@ -820,6 +822,7 @@ func (q *Queries) BotRunsList(ctx context.Context, arg BotRunsListParams) ([]Bot
 		arg.AfterSeq,
 		arg.AfterID,
 		arg.Lim,
+		arg.ID,
 	)
 	if err != nil {
 		return nil, err

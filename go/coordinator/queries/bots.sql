@@ -114,6 +114,8 @@ WHERE id = $1;
 -- name: BotRunsList :many
 -- Include logged skips without inventing an execution. Both sources use the same
 -- creation-time key and project filters before paging.
+-- The id is asked inside wakes: under row security PostgreSQL builds that list in full before a filter outside it, and
+-- the read of one new run then loaded the record of every bot run (12 s under GLOBAL and DISPATCH, FLT-114 A11).
 WITH wakes AS (
 SELECT e.id, e.id AS execution_id, e.bot_id::text AS bot_id, coalesce(e.project_id, '')::text AS project_id, e.session_id,
        coalesce((e.data->'botContext'->>'botRevision')::bigint, 0)::bigint AS bot_revision,
@@ -133,6 +135,7 @@ FROM execution e
 JOIN session s ON s.id = e.session_id AND s.bot_id = e.bot_id
 LEFT JOIN LATERAL (SELECT m.sent_by, m.source, m.payload FROM message m WHERE m.execution_id = e.id ORDER BY m.seq LIMIT 1) m ON true
 WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+  AND (sqlc.narg(id)::text IS NULL OR e.id = sqlc.narg(id))
 UNION ALL
 SELECT 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request_id, ''::text,
        b.id, l.project_id, NULL::text, 0::bigint, 0::bigint, coalesce(l.cause, 'trigger'),
@@ -145,6 +148,7 @@ FROM trigger_log l
 LEFT JOIN trigger t ON t.id = l.trigger_id AND l.at >= t.created_at
 JOIN bot b ON b.id = coalesce(l.bot_id, t.bot_id) AND b.tombstoned_at IS NULL
 WHERE l.project_id IS NOT NULL
+  AND (sqlc.narg(id)::text IS NULL OR 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request_id = sqlc.narg(id))
 ), ordered AS (
   SELECT wakes.*, (extract(epoch FROM created_at) * 1000000)::bigint AS seq FROM wakes
 )
@@ -152,8 +156,7 @@ SELECT id, execution_id, bot_id, project_id, session_id, bot_revision, memory_re
        coalesce(verdict, false)::boolean AS quiet, reason, sent_by, source, host_id, problem,
        trigger_id, trigger_name, trigger_revision, created_at, started_at, ended_at, seq
 FROM ordered
-WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
-  AND (sqlc.narg(bot_id)::text IS NULL OR bot_id = sqlc.narg(bot_id))
+WHERE (sqlc.narg(bot_id)::text IS NULL OR bot_id = sqlc.narg(bot_id))
   AND (sqlc.narg(trigger_id)::text IS NULL OR nullif(trigger_id, '') = sqlc.narg(trigger_id))
   AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id))
   AND (coalesce(cardinality(sqlc.arg(project_ids)::text[]), 0) = 0 OR project_id = ANY (sqlc.arg(project_ids)))
