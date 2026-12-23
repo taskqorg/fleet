@@ -1107,10 +1107,12 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 			continue
 		}
 		if code, res := ClassifyCauseString(c.Cause); code != "" {
-			if autoSpare && code == RefusalHostReviewHarness || c.loginRecheck {
-				continue // a run held by a login recheck is still reported by subscription-stall
+			if autoSpare && code == RefusalHostReviewHarness {
+				continue
 			}
-			if p := a.defectProducer.Observe(now, res, code, c.Skipped, projectID); p != nil {
+			// Refusals during a login recheck count towards the window, so a second failure is reported without a new wait.
+			// A run with no other route is reported by subscription-stall meanwhile.
+			if p := a.defectProducer.Observe(now, res, code, c.Skipped, projectID); p != nil && !c.loginRecheck {
 				if err := problemRaise(q, "placement-defect", *p); err != nil {
 					log.Printf("placement defect raise %s: %v", p.Cause, err)
 				} else {

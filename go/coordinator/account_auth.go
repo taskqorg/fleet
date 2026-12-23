@@ -224,9 +224,13 @@ func accountAuthPass(app *App, q *Request) error {
 		return err
 	}
 	now := nowMs()
+	live, err := executionHostIDs(q)
+	if err != nil {
+		return err
+	}
 	hosts := map[string][]accountHost{}
 	for _, a := range accounts {
-		app.clearReadyLogin(q, a.ID, a.bindings(), now)
+		app.clearReadyLogin(q, a.ID, a.bindings(), live, now)
 		if !contract.HasAccountAuthProbe(a.Harness) {
 			continue
 		}
@@ -250,13 +254,15 @@ func accountAuthPass(app *App, q *Request) error {
 	return nil
 }
 
-// clearReadyLogin closes the not-ready Problem of a subscription whose login passed its check on every host. Without it
+// clearReadyLogin closes the not-ready Problem of a subscription whose login passed its check on every host that is not removed. Without it
 // the Problem stays until a run starts on that subscription: never, while the subscription is paused. A refusal within
 // the last window keeps it, so a cause other than the login does not close and reopen it.
-func (a *App) clearReadyLogin(q *Request, id string, bindings []accountBinding, now int64) {
+func (a *App) clearReadyLogin(q *Request, id string, bindings []accountBinding, live []string, now int64) {
 	cause := defectProblemCause("subscription:"+id, RefusalSubscriptionNotReady)
 	if a.defectProducer == nil || len(bindings) == 0 || !a.defectProducer.openedAndQuiet(cause, time.UnixMilli(now)) ||
-		slices.ContainsFunc(bindings, func(b accountBinding) bool { return b.AuthFailedAt > 0 || deref(b.Readiness) != "ready" }) {
+		slices.ContainsFunc(bindings, func(b accountBinding) bool {
+			return inList(live, deref(b.HostID)) && (b.AuthFailedAt > 0 || deref(b.Readiness) != "ready")
+		}) {
 		return
 	}
 	if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, "login ready on every host"); err != nil {

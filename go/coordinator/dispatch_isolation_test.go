@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -184,81 +185,88 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	report(contract.ReadinessProbeStatePassed, "node", "browser")
 	step("the host reports the grant", 1, "", "")
 
-	// P-4663: one failed login check without a verdict is no defect while its retry is due, however many runs pass it
-	// on their way to another subscription. A rejected login, a second failure and a retry that never came are. The
-	// Problem closes when the login passes its check again, also when no run starts on that subscription.
-	login := func(reason, readiness string, errors int, state doc) {
+	// P-4663: one failed login check without a verdict is no defect while its retry is due, however many runs pass the
+	// login on their way to another subscription. The watchdog asks again after 5 minutes. A second failure, a retry
+	// that never came and a rejected login open the Problem; it closes when the login passes again, although the
+	// subscription is paused and a removed host still has a login entry. Checks go through the pass and the host's report.
+	lifecycleSQL(t, e, `DROP TRIGGER reject_test_dispatch ON command`) // the pass may also check the login of that host
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES ('checked','checked','codex',$1,'paused',$2)`,
+		testOwnerEmail, jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": "checked-login", "readiness": "ready"},
+			{"hostId": "removed-host", "binding": "old-login", "readiness": "unknown"}}}))
+	age := func(d time.Duration) { // the clock moves by making everything recorded older
 		t.Helper()
-		binding := doc{"hostId": host, "binding": "checked-login", "readiness": readiness, "authProbeErrors": errors,
-			"lastCheck": doc{"reason": reason, "readiness": readiness}}
-		for k, v := range state {
-			binding[k] = v
+		lifecycleSQL(t, e, `UPDATE managed_account SET payload=jsonb_set(payload, '{bindings,0}', (SELECT jsonb_object_agg(k,
+			CASE WHEN k IN ('authVerifiedAt','authCheckedAt','authFailedAt','authRetryAt','observedAt') AND v::text<>'0' THEN to_jsonb(v::text::bigint-$1::bigint) ELSE v END)
+			FROM jsonb_each(payload->'bindings'->0) b(k,v))) WHERE id='checked'`, d.Milliseconds())
+		lifecycleSQL(t, e, `UPDATE account_inspection SET payload=jsonb_set(payload, '{createdAt}', to_jsonb((payload->>'createdAt')::bigint-$1::bigint))`, d.Milliseconds())
+		for _, o := range e.app.defectProducer.obs {
+			o.firstSeen, o.lastSeen = o.firstSeen.Add(-d), o.lastSeen.Add(-d)
 		}
-		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES ('checked','checked','codex',$1,'all',$2)
-			ON CONFLICT (id) DO UPDATE SET payload=EXCLUDED.payload`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{binding}}))
 	}
-	lifecycleSQL(t, e, `DROP TRIGGER reject_test_dispatch ON command`) // the login pass may queue a check on that host
-	const notReady = "placement-defect:subscription:checked:subscription_not_ready"
-	now := nowMs()
-	verified, retry := now-accountAuthInterval.Milliseconds(), now+accountAuthPassInterval.Milliseconds()
 	for i, c := range []struct {
-		name, reason, readiness string
-		errors                  int
-		state                   doc
-		open                    bool
+		name    string
+		minutes int
+		checks  int    // inspections queued so far
+		reason  string // the host's answer to the newest one
+		open    bool
 	}{
-		{"one failed check", "auth-failed", "unknown", 1, doc{"authVerifiedAt": verified, "authRetryAt": retry}, false},
-		{"a second failed check", "auth-failed", "unknown", 2, doc{"authVerifiedAt": verified, "authRetryAt": retry}, true},
-		{"a retry that never came", "auth-failed", "unknown", 1, doc{"authVerifiedAt": verified, "authRetryAt": verified}, true},
-		{"a rejected login", "auth-expired", "unavailable", 0, doc{"authVerifiedAt": verified, "authFailedAt": now}, true},
+		{"rejected login", 0, 1, "auth-expired", false},
+		{"rejected, 3 minutes", 3, 1, "", false},
+		{"rejected, 5 minutes", 2, 1, "", true},
+		{"signed in again", 50, 2, "auth-verified", true},
+		{"the next pass", 5, 2, "", false},
+		{"one failure", 50, 3, "auth-failed", false},
+		{"before the retry", 3, 3, "", false},
+		{"the retry passes", 2, 4, "auth-verified", false},
+		{"a failure again", 50, 5, "auth-failed", false},
+		{"3 minutes after it", 3, 5, "", false},
+		{"the second failure", 2, 6, "auth-failed", true},
+		{"its back-off", 199, 6, "", true},
+		{"the login passes", 1, 7, "auth-verified", true},
+		{"closed", 5, 7, "", false},
+		{"failure without an answer to the retry", 50, 8, "auth-failed", false},
+		{"the retry is asked", 5, 9, "", false},
+		{"no answer, not asked twice", 4, 9, "", false},
+		{"no answer, 13 minutes", 4, 9, "", false},
+		{"no answer, over 15 minutes", 3, 9, "", true},
 	} {
-		login(c.reason, c.readiness, c.errors, c.state)
-		for n := range 2 {
-			var session contract.SessionStartReply
-			e.opInto(t, "session_start", doc{"hostId": host, "profileId": "codex-researcher",
-				"requestId": fmt.Sprintf("login-%d-%d", i, n), "text": "Run the invented login fixture."}, e.ownerHeaders(), &session)
-			id, _ := jsonText(session.ExecutionId)
-			report(contract.ReadinessProbeStatePassed, "node", "browser") // still online on a slow machine
-			if err := e.app.dispatchPass(e.ctx, true); err != nil {
-				t.Fatalf("%s: %v", c.name, err)
+		age(time.Duration(c.minutes) * time.Minute)
+		report(contract.ReadinessProbeStatePassed, "node", "browser") // online, also on a slow machine
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return accountAuthPass(e.app, q) }); err != nil {
+			t.Fatal(err)
+		}
+		var checks int
+		var execution, command string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) OVER (), i.execution_id, c.id FROM account_inspection i JOIN command c ON c.execution_id=i.execution_id
+			WHERE i.account_id='checked' ORDER BY (i.payload->>'createdAt')::bigint DESC LIMIT 1`).Scan(&checks, &execution, &command); err != nil || checks != c.checks {
+			t.Fatalf("%s: %d login checks queued, want %d (err %v)", c.name, checks, c.checks, err)
+		}
+		if c.reason != "" {
+			readiness := map[string]string{"auth-verified": "ready", "auth-expired": "unavailable", "auth-failed": "unknown"}[c.reason]
+			if code, reply := e.callJSON(t, "POST", contract.RouteAccountsReport.Path, contract.AccountReceipt{HostId: host, ExecutionId: execution, CommandId: command,
+				AccountObservation: &contract.AccountObservation{AccountId: "checked", Binding: "checked-login", Platform: contract.PlatformLinux, Quota: "unknown",
+					Readiness: readiness, Reason: c.reason}}, headers); code != 200 {
+				t.Fatalf("%s: report %d %v", c.name, code, reply)
 			}
-			var refused bool
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM route_decision
-				WHERE execution_id=$1 AND winner IS NOT NULL AND candidates::text LIKE '%subscription:checked:not-ready%')`, id).Scan(&refused); err != nil || !refused {
-				t.Fatalf("%s: the run did not pass the refused login to another one (err %v)", c.name, err)
-			}
-			lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, id) // frees the slot
-			for _, o := range e.app.defectProducer.obs {
-				o.firstSeen = o.firstSeen.Add(-PlacementDefectWindow)
+			if code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{HostId: host, ExecutionId: execution, CommandId: command,
+				Status: contract.ReceiptStatusCompleted}, headers); code != 200 {
+				t.Fatalf("%s: receipt %d %v", c.name, code, reply)
 			}
 		}
-		opened := func(when string, want bool) {
-			t.Helper()
-			var got bool
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM problem WHERE cause=$1 AND state='open')`, notReady).Scan(&got); err != nil || got != want {
-				t.Fatalf("%s, %s: Problem open=%t, want %t (err %v)", c.name, when, got, want, err)
-			}
+		var session contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"hostId": host, "profileId": "codex-researcher",
+			"requestId": fmt.Sprintf("login-%d", i), "text": "Run the invented login fixture."}, e.ownerHeaders(), &session)
+		id, _ := jsonText(session.ExecutionId)
+		if err := e.app.dispatchPass(e.ctx, true); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
 		}
-		pass := func() {
-			t.Helper()
-			for _, o := range e.app.defectProducer.obs {
-				o.lastSeen = o.lastSeen.Add(-2 * PlacementDefectWindow)
-			}
-			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return accountAuthPass(e.app, q) }); err != nil {
-				t.Fatal(err)
-			}
+		var elsewhere, open bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM route_decision WHERE execution_id=$1 AND winner->'subscription'->>'id'<>'checked'),
+			EXISTS (SELECT 1 FROM problem WHERE cause='placement-defect:subscription:checked:subscription_not_ready' AND state='open')`, id).
+			Scan(&elsewhere, &open); err != nil || !elsewhere || open != c.open {
+			t.Fatalf("%s: started elsewhere=%t, Problem open=%t, want %t (err %v)", c.name, elsewhere, open, c.open, err)
 		}
-		opened("after two runs", c.open)
-		pass()
-		opened("while the login is not ready", c.open)
-		login("auth-verified", "ready", 0, doc{"authVerifiedAt": now})
-		pass()
-		opened("after the login passed", false)
-		clear(e.app.defectProducer.obs)
-	}
-	var s accountAuthState
-	if s.backOff(now); s.AuthRetryAt != retry {
-		t.Errorf("the retry after a first failed check is in %d ms", s.AuthRetryAt-now)
+		lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, id) // frees the slot
 	}
 
 	checked := func(at int64) string {
