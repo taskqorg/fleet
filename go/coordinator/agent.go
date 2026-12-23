@@ -718,9 +718,19 @@ func queuedMessages(q *Request, p db.QueuedMessagesParams) ([]agentQueued, error
 	return out, nil
 }
 
+// endedRun: the run whose end a message reports (wakeRequester), "" for any other message.
+func endedRun(requestID string) string {
+	for _, prefix := range []string{reviewResultWake, lateStartReceiptWake, "wake:"} {
+		if run, ok := strings.CutPrefix(requestID, prefix); ok {
+			return run
+		}
+	}
+	return ""
+}
+
 // startedFrom: who starts the turn of a queued message. For one that an older release queued without it, the answer comes
-// once from what the row knows: its sender, for a trigger who saved it, else the conversation's last run. It is marked
-// fleet:derived.
+// once from what the row knows: its sender, for a trigger who saved it, for the end of a run that run and the one that
+// opened its conversation, else the conversation's last run. It is marked fleet:derived.
 func (m *agentQueued) startedFrom(q *Request) (starter, error) {
 	if len(m.StartedBy) > 0 {
 		return m.StartedBy, nil
@@ -732,6 +742,19 @@ func (m *agentQueued) startedFrom(q *Request) (starter, error) {
 	if m.TriggerID != "" {
 		saver, err := triggerSaver(q, m.TriggerID)
 		return from.and(saver), err
+	}
+	if run := endedRun(m.RequestID); run != "" {
+		e, err := executionMaybe(q, run)
+		if err != nil {
+			return nil, err
+		}
+		if e != nil {
+			s, err := sessionMaybe(q, e.SessionID)
+			if err != nil {
+				return nil, err
+			}
+			return from.and(childEnd(run, valueOr(s).CreatedByExecutionID)), nil
+		}
 	}
 	if len(from) > 1 {
 		return from, nil

@@ -4091,11 +4091,8 @@ func init() {
 					return none, err
 				}
 			}
-			if q.person != nil && q.person.MachineProjects != nil {
-				// Field values remain in the task. The audit ties the edit to its machine actor.
-				if err := audit(q, "task:"+id, "edited", nil, true, auditExtra{ProjectID: t.ProjectID}); err != nil {
-					return none, err
-				}
+			if err := taskEdited(q, t, "", set); err != nil {
+				return none, err
 			}
 			if err := wakeTask(q, id); err != nil {
 				return none, err

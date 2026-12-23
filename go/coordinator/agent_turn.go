@@ -1692,7 +1692,7 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 		return err
 	}
 	defer restore()
-	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: &requestID, Text: &text}, "wake", goesOnWith(s.CreatedByExecutionID, fleetWake))
+	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: &requestID, Text: &text}, "wake", childEnd(e.ID, s.CreatedByExecutionID))
 	if !reviewDelivery && pgCode(err) == "" {
 		return nil
 	}

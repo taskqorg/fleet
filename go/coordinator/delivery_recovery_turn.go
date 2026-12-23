@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func submitDeliveryRecovery(q *Request, s *agentSession, previous *agentExecution, rung deliveryRecoveryRung, request, input, head, branch string) (*agentExecution, string, error) {
+func submitDeliveryRecovery(q *Request, s *agentSession, previous *agentExecution, rung deliveryRecoveryRung, request, input, reviewer, head, branch string) (*agentExecution, string, error) {
 	next := *s
 	if rung != deliverySameSession {
 		route, err := deliveryAlternateRoute(q, &next, previous, rung)
@@ -38,6 +38,13 @@ func submitDeliveryRecovery(q *Request, s *agentSession, previous *agentExecutio
 		}
 	}
 
+	from := fleetFor(q, fleetDelivery)
+	if reviewer != "" {
+		if !q.personDecision { // Fleet's own turn still follows whoever opened the conversation
+			from = from.and(goesOnWith(s.CreatedByExecutionID, fleetDelivery))
+		}
+		from = from.and(goesOnWith(reviewer, fleetDelivery))
+	}
 	var run *agentExecution
 	refusal := ""
 	err := withSavepoint(q, func(sub *Request) error {
@@ -58,7 +65,7 @@ func submitDeliveryRecovery(q *Request, s *agentSession, previous *agentExecutio
 			}
 		}
 		var err error
-		run, err = submitTaskContinuation(sub, &next, request, input, fleetFor(sub, fleetDelivery))
+		run, err = submitTaskContinuation(sub, &next, request, input, from)
 		if err != nil {
 			return err
 		}

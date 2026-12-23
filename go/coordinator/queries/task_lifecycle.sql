@@ -1509,10 +1509,10 @@ SELECT EXISTS (SELECT 1 FROM audit_log WHERE target=sqlc.arg(target)::text AND f
 
 -- name: TaskFailedDraftReview :one
 -- The task's newest delivered independent review at this head, when its verdict is Fail and its report is stored:
--- the report artifact and summary. A later Pass on the head clears it. A review belongs to the task by its own
+-- the report artifact, its summary and the run that wrote them. A later Pass on the head clears it. A review belongs to the task by its own
 -- execution, its review binding or its session.
-SELECT r.artifact_id::text AS artifact_id, coalesce(r.verdict_summary, '')::text AS summary FROM (
- SELECT w.artifact_id, w.verdict, w.verdict_summary
+SELECT r.artifact_id::text AS artifact_id, coalesce(r.verdict_summary, '')::text AS summary, r.execution_id FROM (
+ SELECT w.execution_id, w.artifact_id, w.verdict, w.verdict_summary
  FROM review_result_work w
  JOIN execution e ON e.id = w.execution_id
  LEFT JOIN session s ON s.id = e.session_id

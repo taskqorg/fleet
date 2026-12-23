@@ -74,44 +74,39 @@ func (q *Queries) ExecutionActiveOfSession(ctx context.Context, sessionID *strin
 }
 
 const executionBehalfBot = `-- name: ExecutionBehalfBot :one
-WITH RECURSIVE tasks(id) AS (
- SELECT $5::text
- UNION SELECT a.value#>>'{}' FROM tasks k JOIN audit_log a ON a.target='task:'||k.id AND a.field='retry_of'
-)
 SELECT coalesce(
  (SELECT s.bot_id FROM session s WHERE s.id=$1),
- (SELECT nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') FROM tasks k JOIN task t ON t.id=k.id JOIN execution c ON c.id=t.created_by_execution_id
-  WHERE nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') IS NOT NULL LIMIT 1),
- CASE WHEN EXISTS(SELECT 1 FROM unnest($2::text[]) a WHERE a NOT LIKE 'fleet:%') THEN coalesce(
-  (SELECT nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') FROM execution m WHERE m.id IN (SELECT substring(a FROM '^execution:(.*)$') FROM unnest($2::text[]) a)
+ nullif($2::text,''),
+ CASE WHEN EXISTS(SELECT 1 FROM unnest($3::text[]) a WHERE a NOT LIKE 'fleet:%') THEN coalesce(
+  (SELECT nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') FROM execution m WHERE m.id IN (SELECT substring(a FROM '^execution:(.*)$') FROM unnest($3::text[]) a)
    AND nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') IS NOT NULL LIMIT 1),'') END,
- (SELECT nullif(coalesce(p.works_for_bot_id,p.bot_id,p.spend_bot_id),'') FROM execution p WHERE p.id=$3),
+ (SELECT nullif(coalesce(p.works_for_bot_id,p.bot_id,p.spend_bot_id),'') FROM execution p WHERE p.id=$4),
  (SELECT nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') FROM session s JOIN execution o
    ON o.id IN (s.created_by_execution_id,s.parent_execution_id,s.payload->'forkOf'->>'executionId')
   WHERE s.id=$1 AND nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') IS NOT NULL LIMIT 1),
- (SELECT nullif(coalesce(r.works_for_bot_id,r.bot_id,r.spend_bot_id),'') FROM experiment x JOIN execution r ON r.id=x.requested_by_execution WHERE x.id=$4),
+ (SELECT nullif(coalesce(r.works_for_bot_id,r.bot_id,r.spend_bot_id),'') FROM experiment x JOIN execution r ON r.id=x.requested_by_execution WHERE x.id=$5),
  '')::text
 `
 
 type ExecutionBehalfBotParams struct {
 	SessionID         *string
+	TaskBot           string
 	Starters          []string
 	ParentExecutionID *string
 	ExperimentID      *string
-	TaskID            *string
 }
 
-// The bot on whose behalf a new run works (” for none): the bot whose conversation it is, else the bot of the run that
-// created its task, in any project, or the task it retries, else that of the runs that started it (final: a person has
-// none). A start by Fleet alone (starter 'fleet:<reason>') takes the bot of its parent, else that of the run that opened,
-// delegated or forked its conversation, else that of the run that asked for its experiment.
+// The bot on whose behalf a new run works (” for none): the bot whose conversation it is, else the bot that wrote its
+// task (TaskTextBot), else that of the runs that started it (final: a person has none). A start by Fleet alone (starter
+// 'fleet:<reason>') takes the bot of its parent, else that of the run that opened, delegated or forked its conversation,
+// else that of the run that asked for its experiment.
 func (q *Queries) ExecutionBehalfBot(ctx context.Context, arg ExecutionBehalfBotParams) (string, error) {
 	row := q.db.QueryRow(ctx, executionBehalfBot,
 		arg.SessionID,
+		arg.TaskBot,
 		arg.Starters,
 		arg.ParentExecutionID,
 		arg.ExperimentID,
-		arg.TaskID,
 	)
 	var column_1 string
 	err := row.Scan(&column_1)
@@ -590,6 +585,21 @@ func (q *Queries) ExecutionStateOf(ctx context.Context, id string) (ExecutionSta
 	var i ExecutionStateOfRow
 	err := row.Scan(&i.State, &i.Observation)
 	return i, err
+}
+
+const executionTakesTaskBot = `-- name: ExecutionTakesTaskBot :exec
+UPDATE execution SET works_for_bot_id=$1::text WHERE id=$2 AND coalesce(works_for_bot_id,bot_id,spend_bot_id,'')=''
+`
+
+type ExecutionTakesTaskBotParams struct {
+	Bot string
+	ID  string
+}
+
+// The task's text is read when the run is placed, so a bot's edit since the insert makes a free run the bot's.
+func (q *Queries) ExecutionTakesTaskBot(ctx context.Context, arg ExecutionTakesTaskBotParams) error {
+	_, err := q.db.Exec(ctx, executionTakesTaskBot, arg.Bot, arg.ID)
+	return err
 }
 
 const executionTaskOf = `-- name: ExecutionTaskOf :one
@@ -1275,6 +1285,32 @@ func (q *Queries) TaskRunSignalled(ctx context.Context, taskID string) (TaskRunS
 	var i TaskRunSignalledRow
 	err := row.Scan(&i.Signalled, &i.ClosedAt, &i.ReviewsFrom)
 	return i, err
+}
+
+const taskTextBot = `-- name: TaskTextBot :one
+WITH RECURSIVE tasks(id, before) AS (
+ SELECT $1::text, NULL::bigint
+ UNION SELECT a.value#>>'{}', a.seq FROM tasks k JOIN audit_log a ON a.target='task:'||k.id AND a.field='retry_of'
+), edits AS (
+ SELECT DISTINCT ON (f.name) a.actor FROM tasks k
+  JOIN audit_log a ON a.target='task:'||k.id AND a.field='edited' AND (k.before IS NULL OR a.seq < k.before)
+  CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(a.value)='array' THEN a.value ELSE '[]'::jsonb END) f(name)
+ WHERE f.name IN ('title','expectedOutcome','liveCheck') ORDER BY f.name, a.seq DESC
+)
+SELECT coalesce((SELECT nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') FROM execution c
+ WHERE c.id IN (SELECT t.created_by_execution_id FROM tasks k JOIN task t ON t.id=k.id UNION SELECT substring(actor FROM '^execution:(.*)$') FROM edits)
+  AND nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') IS NOT NULL LIMIT 1),'')::text
+`
+
+// The bot whose run wrote the task (” for none), and so the text that Fleet puts at the head of every run on it: a run
+// that created the task, in any project, or the task it retries, or the last one that changed its title, expected
+// outcome or live check (audit field 'edited'). A person's later edit of the same field takes that run's place. An
+// edit of a retried task counts until the retry copied its text.
+func (q *Queries) TaskTextBot(ctx context.Context, taskID string) (string, error) {
+	row := q.db.QueryRow(ctx, taskTextBot, taskID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const totalsConfirmedUsage = `-- name: TotalsConfirmedUsage :exec

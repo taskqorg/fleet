@@ -3510,6 +3510,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			return none, err
 		}
 		if head != "" {
+			if err := takesTaskText(q, e.ID, briefTask); err != nil {
+				return none, err
+			}
 			input = head + "\n" + input
 		}
 	}

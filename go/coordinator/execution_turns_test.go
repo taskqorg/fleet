@@ -558,9 +558,65 @@ func TestSQLRules(t *testing.T) {
 			}
 			return next
 		}
-		ended := func(child string) string { // the end of a conversation that the bot's run opened from a person's
+		edited := func(task, run string, fields doc) string { // the task's text or its order, changed by a run, or by a person
+			fields["taskId"] = task
+			if _, err := e.app.runOp(as(run), "task_update", jsonBytes(fields), nil); err != nil {
+				t.Fatal(err)
+			}
+			return task
+		}
+		reviewed := func(session, reviewer string) string { // Fleet's delivery recovery that quotes a failed review
+			return turn(session, "", as(""), in(session, func(q *Request) error {
+				s, err := sessionByID(q, session)
+				if err == nil {
+					_, _, err = submitDeliveryRecovery(q, &s, nil, deliverySameSession, newID(), "Invented", reviewer, "", "")
+				}
+				return err
+			}))
+		}
+		proposed := func(task, run string) string { // a person accepts the text that a replan run proposed
+			if err := e.app.store.Write(e.ctx, as(testOwnerEmail), []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				next := newID()
+				return reviewReplanApply(q, row, db.Problem{ID: newID()}, &reviewReplan{TaskID: task, ExecutionID: run, OldText: deref(row.ExpectedOutcome), ProposedText: &next}, testOwnerEmail)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return task
+		}
+		placed := func(run, task string) string { // a run that waits for its host while the bot's run changes the task
+			edited(task, botRun, doc{"expectedOutcome": newID()})
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				waiting, err := executionGetAs[dispatchExecution](q, run)
+				if err == nil {
+					waiting.Dispatch = &dispatchSpec{ProjectID: ptr("desiign")}
+					_, err = e.app.startCommand(q, &waiting, "invented", nil)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return run
+		}
+		answered := func(session, by string) string { // the answer to a review convergence question, or Fleet's own next step
+			return turn(session, "", as(by), in(session, func(q *Request) error {
+				s, err := sessionByID(q, session)
+				if err != nil {
+					return err
+				}
+				row, err := taskLoad(q, s.TaskID)
+				if err != nil {
+					return err
+				}
+				return continueReviewConvergenceWriter(q, row, newID(), session, "Invented")
+			}))
+		}
+		ended := func(child, queued string) string { // the end of a conversation that a run opened from a person's
 			lifecycleSQL(t, e, `UPDATE session SET created_by_session_id=$2 WHERE id=$1`, sessionOf(child), there)
-			return turn(there, "", as(""), in(there, func(q *Request) error {
+			return turn(there, queued, as(""), in(there, func(q *Request) error {
 				s, err := sessionByID(q, sessionOf(child))
 				if err != nil {
 					return err
@@ -680,6 +736,10 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("tools refused to %s: %v, %v", r.name, tools, err)
 			}
 		}
+		plain := sessionOf(person(doc{"taskId": foreignTask("")}))
+		lifecycleSQL(t, e, `UPDATE session SET project_id='desiign' WHERE id=ANY($1)`, []string{opened, plain})
+		mine, rewritten, waitingTask := seed("", "", "", ""), foreignTask(""), foreignTask("")
+		waiting := person(doc{"taskId": waitingTask})
 		for _, r := range []struct { // what the bot's work starts works for the bot too; tools: those the gateway refuses to it
 			name, run string
 			tools     int
@@ -693,7 +753,17 @@ func TestSQLRules(t *testing.T) {
 			{"woken by its board post out of the queue", posted(kept, botRun), 3}, {"a person's post out of the queue", posted(kept, testOwnerEmail), 0}, {"its post queued by an older release", posted(older, botRun), 3},
 			{"another's worker, recovered with its reason", recovered(botRun, "Invented"), 3}, {"a recovery by Fleet", recovered("", ""), 0},
 			{"a person's retry of a task the bot created", person(doc{"taskId": retried(retried(foreignTask(botRun)))}), 3}, {"a person's retry of a person's task", person(doc{"taskId": retried(foreignTask(""))}), 0},
-			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly))), 3}, {"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), 0},
+			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), 3}, {"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), 0},
+			{"the end of its turn in a conversation that a person's run opened", ended(started(doc{}, mine, bot(botRun)), ""), 3}, {"the end of a person's turn there", ended(started(doc{}, mine, bot(mine)), ""), 0},
+			{"the end of its turn, queued by an older release", ended(started(doc{}, mine, bot(botRun)), older), 3}, {"the end of a person's turn, queued by one", ended(started(doc{}, mine, bot(mine)), older), 0},
+			{"a person's task, its outcome written by the bot's run", started(doc{"taskId": edited(rewritten, botRun, doc{"expectedOutcome": "Invented"})}, "", fleet), 3},
+			{"a person's run on it", person(doc{"taskId": rewritten}), 3}, {"after a person's change of its order", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"priority": "urgent"})}, "", fleet), 3},
+			{"after a person saved the same text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Invented"})}, "", fleet), 3},
+			{"a person's retry of it", person(doc{"taskId": retried(rewritten)}), 3}, {"after a person's own text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Mine"})}, "", fleet), 0},
+			{"a text that the bot's run proposed and a person accepted", started(doc{"taskId": proposed(rewritten, botRun)}, "", fleet), 3}, {"one that another run proposed", started(doc{"taskId": proposed(rewritten, mine)}, "", fleet), 0},
+			{"a person's run whose task the bot's run changed before it was placed", placed(waiting, waitingTask), 3},
+			{"a person's answer where the bot opened", answered(opened, testOwnerEmail), 0}, {"Fleet's next step there", answered(opened, ""), 3},
+			{"Fleet's recovery there with a person's review", reviewed(opened, mine), 3}, {"another's worker, recovered with its review", reviewed(plain, botRun), 3}, {"with a person's review", reviewed(plain, mine), 0},
 			{"an experiment it asked for", started(doc{"kind": "pipeline_run", "experimentId": experiment, "sessionId": nil}, "", fleet), 5}, {"a worker from before the column", before, 3},
 			{"Fleet's wake where the bot opened", started(doc{"sessionId": opened}, "", fleet), 3}} {
 			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))

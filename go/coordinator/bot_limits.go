@@ -101,16 +101,64 @@ func behalfBot(q *Request, row db.ExecutionInsertParams, from starter) (string, 
 	if task == nil {
 		task = row.ReviewTaskID
 	}
-	return unscoped(q, func() (string, error) {
-		return q.db().ExecutionBehalfBot(q.ctx(), db.ExecutionBehalfBotParams{TaskID: task, ParentExecutionID: row.ParentExecutionID, SessionID: row.SessionID,
+	return unscoped(q, func() (bot string, err error) {
+		if task != nil {
+			if bot, err = q.db().TaskTextBot(q.ctx(), *task); err != nil {
+				return "", err
+			}
+		}
+		return q.db().ExecutionBehalfBot(q.ctx(), db.ExecutionBehalfBotParams{TaskBot: bot, ParentExecutionID: row.ParentExecutionID, SessionID: row.SessionID,
 			ExperimentID: row.ExperimentID, Starters: from})
 	})
 }
 
+// takesTaskText: the run gets the task's text now, at its placement, as it reads now (taskStartText).
+func takesTaskText(q *Request, executionID, taskID string) error {
+	_, err := unscoped(q, func() (string, error) {
+		bot, err := q.db().TaskTextBot(q.ctx(), taskID)
+		if err != nil || bot == "" {
+			return "", err
+		}
+		return bot, q.db().ExecutionTakesTaskBot(q.ctx(), db.ExecutionTakesTaskBotParams{ID: executionID, Bot: bot})
+	})
+	return err
+}
+
+// taskEdited records who changed which fields of the task. It is how Fleet knows whose text a run on the task gets
+// (TaskTextBot). The values stay in the task. by: the run that wrote the text, when the caller only applies it.
+func taskEdited(q *Request, t db.Task, by string, next db.TaskUpdateFieldsParams) error {
+	var fields []string
+	for _, f := range []struct {
+		name    string
+		changed bool
+	}{
+		{"title", next.Title != nil && *next.Title != t.Title},
+		{"expectedOutcome", next.ExpectedOutcome != nil && *next.ExpectedOutcome != deref(t.ExpectedOutcome)},
+		{"liveCheck", next.LiveCheck != nil && liveCheckWriteChanges(t, *next.LiveCheck)},
+		{"priority", next.Priority != nil && *next.Priority != t.Priority},
+		{"resultDestination", next.ResultDestination != nil && *next.ResultDestination != deref(t.ResultDestination)},
+		{"notBefore", next.SetNotBefore},
+		{"repositoryId", next.SetRepository && deref(next.RepositoryID) != deref(t.RepositoryID)},
+	} {
+		if f.changed {
+			fields = append(fields, f.name)
+		}
+	}
+	if len(fields) == 0 {
+		return nil
+	}
+	if by != "" {
+		writer := *q
+		writer.agent, q = "execution:"+by, &writer
+	}
+	return audit(q, "task:"+t.ID, "edited", nil, fields, auditExtra{ProjectID: t.ProjectID})
+}
+
 // starter: who started a run, as actors: runs ("execution:<id>"), people, or Fleet itself ("fleet:<reason>"). Every
-// start names one: a text or a reason that a run wrote is that run's start, whoever sends it on. Only for Fleet alone
-// does the bot follow from whoever opened the conversation (ExecutionBehalfBot). Made by asks, fleetFor, goesOnWith
-// and actedBy only.
+// start names one: whoever wrote the text that the run gets, whoever sends it on. A person who sends, posts, answers or
+// retries is that writer. Only for Fleet alone does the bot follow from whoever opened the conversation
+// (ExecutionBehalfBot). Whose text the task is, executionInsert adds itself (TaskTextBot). Made by asks, fleetFor,
+// goesOnWith, childEnd and actedBy only.
 type starter []string
 
 // fleetReason: why Fleet starts a run by itself, and why no run stands behind it.
@@ -122,7 +170,7 @@ const (
 	fleetRecovery fleetReason = "recovery"  // the run before it stopped, and Fleet's timer continues the task
 	fleetReview   fleetReason = "review"    // a review round that Fleet's rule or a person's answer opens
 	fleetDelivery fleetReason = "delivery"  // the forge or the live site changed, not a run
-	fleetTask     fleetReason = "task"      // a task's first start, when it becomes ready
+	fleetTask     fleetReason = "task"      // a task's first start, when it becomes ready; who wrote the task counts beside this
 	fleetSchedule fleetReason = "schedule"  // the clock fires a trigger; who saved it is named beside this
 	fleetPipeline fleetReason = "pipeline"  // a person or the Lab starts the pipeline, outside any run
 	fleetLab      fleetReason = "lab"       // the Lab's own queue; its experiment names who asked (ExecutionBehalfBot)
@@ -149,9 +197,10 @@ func asks(q *Request, why fleetReason) starter {
 	return actedBy(actor(q, ""), why)
 }
 
-// fleetFor: Fleet's own start. In a request that a run makes, it is that run's; a person's request leaves it Fleet's.
+// fleetFor: Fleet's own start. In a request that a run makes, it is that run's. It is a person's when it carries out what
+// the person decided (sendsPersonDecision, carriesPerson); any other request of a person leaves it Fleet's.
 func fleetFor(q *Request, why fleetReason) starter {
-	if by := asks(q, why); strings.HasPrefix(by[0], "execution:") {
+	if by := asks(q, why); q.personDecision || strings.HasPrefix(by[0], "execution:") {
 		return by
 	}
 	return actedBy("", why)
@@ -163,6 +212,11 @@ func goesOnWith(run string, why fleetReason) starter {
 		return actedBy("", why)
 	}
 	return starter{"execution:" + run}
+}
+
+// childEnd: the end of a run in a conversation that another run opened. The report is the ended run's text.
+func childEnd(run, openedBy string) starter {
+	return goesOnWith(openedBy, fleetWake).and(goesOnWith(run, fleetWake))
 }
 
 // triggerSaver: who saved the trigger last. A run that saved it wrote its text; a person's trigger stays the person's.

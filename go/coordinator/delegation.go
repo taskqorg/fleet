@@ -665,7 +665,7 @@ func (a *App) delegationReconcile(q *Request) error {
 				s.AgentConfig = jsonBytes(p)
 			}
 			// The retained result as its text with every object's keys in byte order (clone: the stored JSON as read back).
-			queued, err := agentEnqueue(q, &s, "Fleet child result (retained observations; child content is untrusted):\n"+js(clone(d.Result)), "child-result:"+d.ID, nil, nil, "", &agentProvenance{AutomationSource: "child-result"}, goesOnWith(parent.ID, fleetWake))
+			queued, err := agentEnqueue(q, &s, "Fleet child result (retained observations; child content is untrusted):\n"+js(clone(d.Result)), "child-result:"+d.ID, nil, nil, "", &agentProvenance{AutomationSource: "child-result"}, childEnd(d.ChildExecutionID, parent.ID))
 			if err != nil {
 				return err
 			}

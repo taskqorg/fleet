@@ -39,6 +39,8 @@ type reviewReplan struct {
 	RestartState string                   `json:"restartState,omitempty"`
 	// PersonDecision: a person asked for, answered or restarted this replan, so a takeover outside Fleet does not hold its next step.
 	PersonDecision bool `json:"personDecision,omitempty"`
+	// DecidedBy is that person: the next turn of the writer is the person's start (decidedBy).
+	DecidedBy string `json:"decidedBy,omitempty"`
 	// Restarted: project duty already restarted this replan once. The one restart is spent for every
 	// replacement execution; a replan that escalates again goes to the owner, never to another restart.
 	Restarted           bool                               `json:"restarted,omitempty"`
@@ -391,6 +393,22 @@ func reviewReplanByPerson(q *Request, taskID string) (bool, error) {
 	return r.PersonDecision && !r.Escalated, err
 }
 
+// decidesReplan: whether a person makes this decision about the replan, and who.
+func decidesReplan(q *Request) (bool, string) {
+	if !personRequests(q) {
+		return false, ""
+	}
+	return true, q.person.Email
+}
+
+// decidedBy: who starts the writer's next turn: the person who decided about the replan, else Fleet.
+func (r *reviewReplan) decidedBy(q *Request) starter {
+	if r.DecidedBy != "" {
+		return actedBy(r.DecidedBy, fleetReview)
+	}
+	return fleetFor(q, fleetReview)
+}
+
 // reviewReplanBegin starts the replan somebody asked for. restart: the replan that ended without a proposal and starts again.
 func reviewReplanBegin(q *Request, t db.Task, now time.Time, restart *reviewReplan) (string, time.Time, error) {
 	var ref reviewConvergenceRefusal
@@ -423,12 +441,12 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, restart *reviewRepl
 		return "review replan awaits active work", time.Time{}, err
 	}
 	check, _ := taskLiveCheck(t)
-	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check, PersonDecision: ref.PersonDecision}
+	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check, PersonDecision: ref.PersonDecision, DecidedBy: ref.DecidedBy}
 	r.RestartKey = newID() // a replan has requests of its own: the task's next one can reopen the same Problem
 	if restart != nil {
 		// One stable key for the one restart: the replan execution that ended, not a new id per replacement.
 		r.Restarted, r.RestartKey = true, firstString(restart.ExecutionID, restart.RestartKey)
-		r.PersonDecision = restart.PersonDecision
+		r.PersonDecision, r.DecidedBy = restart.PersonDecision, restart.DecidedBy
 	}
 	materials, err := reviewReplanReadInputs(q, t, &r)
 	if err != nil {
@@ -1185,6 +1203,9 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		if err := q.db().TaskUpdateFields(q.ctx(), next); err != nil {
 			return err
 		}
+		if err := taskEdited(q, t, r.ExecutionID, next); err != nil { // the replan run wrote the proposal, whoever accepts it
+			return err
+		}
 		if next.ExpectedOutcome != nil {
 			t.ExpectedOutcome = next.ExpectedOutcome
 		}
@@ -1342,7 +1363,7 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 			return nil
 		}
 		if observed.Matches {
-			continued, err := reviewReplanContinue(q, t, firstString(r.RestartKey, p.ID), *rc, replanContinueKeptHead)
+			continued, err := reviewReplanContinue(q, t, firstString(r.RestartKey, p.ID), *rc, replanContinueKeptHead, r.decidedBy(q))
 			if err != nil {
 				return err
 			}
@@ -1422,7 +1443,7 @@ func reviewReplanContinueBranch(q *Request, t db.Task, p db.Problem, r *reviewRe
 		}
 		text += "\n\n" + deref(t.ExpectedOutcome)
 		request := "review-replan:continue-branch:" + firstString(r.RestartKey, p.ID)
-		submitted, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &request, Text: &text}, "wake", fleetFor(q, fleetReview))
+		submitted, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &request, Text: &text}, "wake", r.decidedBy(q))
 		if err != nil {
 			return err
 		}
@@ -1574,7 +1595,7 @@ const (
 		"Remove the work outside the revised task text, keep the rest, and push to the same branch. Review starts at round 1 using the revised task text."
 )
 
-func reviewReplanContinue(q *Request, t db.Task, key string, rc reviewConvergenceData, lead string) (*agentExecution, error) {
+func reviewReplanContinue(q *Request, t db.Task, key string, rc reviewConvergenceData, lead string, from starter) (*agentExecution, error) {
 	owner, sess, err := publishingCloseOwner(q, deref(t.ProjectID), branchPrefix(rc.PRBranch), rc.PRBranch,
 		contract.RepoRef{Provider: rc.PRProvider, Host: rc.PRHost, Slug: rc.PRRepo})
 	if err != nil {
@@ -1628,7 +1649,7 @@ func reviewReplanContinue(q *Request, t db.Task, key string, rc reviewConvergenc
 		request := "review-replan:continue:" + key
 		submitted, err := agentSubmit(q, &contract.MessageSendRequest{
 			SessionId: &s.ID, RequestId: &request, Text: &text,
-		}, "wake", fleetFor(q, fleetReview))
+		}, "wake", from)
 		if err != nil {
 			return err
 		}
@@ -1933,7 +1954,8 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 			return nil, fail(409, "The retained Pass needs the same verified publishing lease.")
 		}
 	}
-	r.PublishAnswer, r.PersonDecision = nil, personRequests(q)
+	r.PublishAnswer = nil
+	r.PersonDecision, r.DecidedBy = decidesReplan(q)
 	if answer == reviewReplanFinishOutside {
 		if moved, err := recordQuestionAnswer(q, row, answer, by); err != nil || !moved {
 			if err == nil {

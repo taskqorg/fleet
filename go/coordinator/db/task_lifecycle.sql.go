@@ -1234,8 +1234,8 @@ func (q *Queries) TaskFailedDeliveryWoken(ctx context.Context, arg TaskFailedDel
 }
 
 const taskFailedDraftReview = `-- name: TaskFailedDraftReview :one
-SELECT r.artifact_id::text AS artifact_id, coalesce(r.verdict_summary, '')::text AS summary FROM (
- SELECT w.artifact_id, w.verdict, w.verdict_summary
+SELECT r.artifact_id::text AS artifact_id, coalesce(r.verdict_summary, '')::text AS summary, r.execution_id FROM (
+ SELECT w.execution_id, w.artifact_id, w.verdict, w.verdict_summary
  FROM review_result_work w
  JOIN execution e ON e.id = w.execution_id
  LEFT JOIN session s ON s.id = e.session_id
@@ -1252,17 +1252,18 @@ type TaskFailedDraftReviewParams struct {
 }
 
 type TaskFailedDraftReviewRow struct {
-	ArtifactID string
-	Summary    string
+	ArtifactID  string
+	Summary     string
+	ExecutionID string
 }
 
 // The task's newest delivered independent review at this head, when its verdict is Fail and its report is stored:
-// the report artifact and summary. A later Pass on the head clears it. A review belongs to the task by its own
+// the report artifact, its summary and the run that wrote them. A later Pass on the head clears it. A review belongs to the task by its own
 // execution, its review binding or its session.
 func (q *Queries) TaskFailedDraftReview(ctx context.Context, arg TaskFailedDraftReviewParams) (TaskFailedDraftReviewRow, error) {
 	row := q.db.QueryRow(ctx, taskFailedDraftReview, arg.TaskID, arg.Head)
 	var i TaskFailedDraftReviewRow
-	err := row.Scan(&i.ArtifactID, &i.Summary)
+	err := row.Scan(&i.ArtifactID, &i.Summary, &i.ExecutionID)
 	return i, err
 }
 

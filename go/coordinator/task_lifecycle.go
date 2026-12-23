@@ -3224,10 +3224,10 @@ func failedReviewFixText(artifactID, summary string, fails []db.TaskReviewFailsR
 }
 
 // failedReviewForHead: the newest failed review report of the task's change at this exact head, if any.
-func failedReviewForHead(q *Request, taskID, head string) (artifactID, summary string, err error) {
+func failedReviewForHead(q *Request, taskID, head string) (db.TaskFailedDraftReviewRow, error) {
 	row, err := q.db().TaskFailedDraftReview(q.ctx(), db.TaskFailedDraftReviewParams{TaskID: taskID, Head: head})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", nil
+		return row, nil
 	}
-	return row.ArtifactID, row.Summary, err
+	return row, err
 }
