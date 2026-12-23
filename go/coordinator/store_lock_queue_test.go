@@ -102,7 +102,19 @@ func waitingRunsShareOneCard(t *testing.T, e *testCoordEnv) {
 		return texts
 	}
 	const own = "Execution run-7 has shown no activity for 69 minutes."
-	if got, want := cards(), own+"\nQueue import: held by pass.connections for 0 minutes. The oldest gateway call not imported is 42 minutes old. "+
+	// All of them came a moment ago, which explains no wait of 15 or 42 minutes: no holder is named and no run joins.
+	if got := cards(); strings.Count(got, "has shown no activity") != 7 ||
+		!strings.Contains(got, "Queue import: no holder has held long enough to explain it. The oldest gateway call not imported is 42 minutes old.\n") ||
+		!strings.Contains(got, "Queue pipeline: 2 due runs wait for a worker, the oldest (run-5) for 15 minutes. In work: run-1, run-2, run-3, run-4. What holds them is unknown.") {
+		t.Errorf("cards of a momentary hold:\n%s", got)
+	}
+	e.app.ingestQueue.mu.Lock()
+	for entry := e.app.ingestQueue.entries.Front(); entry != nil; entry = entry.Next() {
+		entry.Value.(*transactionWaiter).since = time.Now().Add(-25 * time.Minute)
+	}
+	e.app.ingestQueue.mu.Unlock()
+	cards() // a finding that ended closes its Problem in the second pass
+	if got, want := cards(), own+"\nQueue import: held by pass.connections for 25 minutes. The oldest gateway call not imported is 42 minutes old. "+
 		"Queue pipeline: all 4 runs in work are here, 2 due runs wait for them, the oldest for 15 minutes. "+
 		"Pipeline runs that wait: run-1, run-2, run-3, run-4, run-5, run-6."; got != want {
 		t.Errorf("cards:\n%s\nwant:\n%s", got, want)

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -178,25 +179,34 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Errorf("a statement that still runs: %+v", s)
 		}
 
-		// Two quiet hours, then 40 s of each minute from the minute that release v2 started; the days before have no meter.
+		// Two quiet hours, then 40 s of each minute from the minute that release v2 started; two days
+		// before are quiet, and on the first of them the statement took 2 s, so a rise has to exceed 1 s a minute.
 		until := time.Now().UTC().Truncate(time.Minute)
-		rise, from := until.Add(-90*time.Minute), until.Add(-time.Hour)
+		rise, from, risen := until.Add(-90*time.Minute), until.Add(-time.Hour), atomic.Int64{}
+		var nightly atomic.Bool // a job of 90 s in the last three minutes of each day
+		risen.Store(int64(40 * time.Second))
 		store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
 			micro := func(name string) time.Time {
 				n, _ := strconv.ParseInt(r.URL.Query().Get("param_"+name), 10, 64)
 				return time.UnixMicro(n)
 			}
-			ns, metered := time.Duration(0), time.Duration(0)
-			for at := until.Add(-3 * time.Hour); at.Before(until); at = at.Add(time.Minute) {
+			ns, metered, job := time.Duration(0), time.Duration(0), time.Duration(0)
+			for at := until.Add(-51 * time.Hour); at.Before(until); at = at.Add(time.Minute) {
 				use, version := time.Second, "v1"
+				if at.Before(until.Add(-47 * time.Hour)) {
+					use = 2 * time.Second
+				}
 				if !at.Before(rise) {
-					use, version = 40*time.Second, "v2"
+					use, version = time.Duration(risen.Load()), "v2"
 				}
 				if at.Before(micro("from")) || !at.Before(micro("until")) {
 					continue
 				}
 				ns, metered = ns+use, metered+time.Minute
+				if nightly.Load() && until.Add(-time.Minute).Sub(at)%(24*time.Hour) < 3*time.Minute {
+					job += 30 * time.Second
+				}
 				if strings.Contains(string(body), "GROUP BY start") {
 					fmt.Fprintln(w, string(jsonBytes(doc{"At": at.UnixMicro(), "Version": version, "Hash": version, "Ns": use, "Metered": time.Minute, "Runs": 1})))
 				}
@@ -204,6 +214,9 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			if metered > 0 && !strings.Contains(string(body), "GROUP BY start") {
 				fmt.Fprintln(w, string(jsonBytes(doc{"Name": "db.meter", "Ns": metered})))
 				fmt.Fprintln(w, string(jsonBytes(doc{"Name": "db.statement.Invented", "Operation": "pass.invented", "Ns": ns, "Calls": 60, "Us": 5})))
+				if job > 0 {
+					fmt.Fprintln(w, string(jsonBytes(doc{"Name": "db.statement.Nightly", "Operation": "pass.nightly", "Ns": job, "Calls": 3, "Us": 5})))
+				}
 			}
 		}))
 		defer store.Close()
@@ -221,7 +234,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := risingStatements(ctx, from, until, days, 3)
-		if err != nil || len(got) != 1 || got[0].Operation != "pass.invented" || got[0].Total != 40*time.Minute || got[0].OverDays != nil ||
+		if err != nil || len(got) != 1 || got[0].Operation != "pass.invented" || got[0].Total != 40*time.Minute || !got[0].Rose || *got[0].OverDays != 38*time.Minute ||
 			got[0].OverHour == nil || got[0].OverHour.Round(time.Second) != 19*time.Minute+30*time.Second ||
 			got[0].Since == nil || !got[0].Since.Equal(rise) || got[0].Release != "v2" || got[0].TextSince == nil || !got[0].TextSince.Equal(rise) {
 			t.Errorf("rising statements: %s, %v", jsonBytes(got), err)
@@ -240,10 +253,21 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 			}
 		}
 		began := rise.Format("2006-01-02 15:04") + " UTC"
-		findings("Invented took 40 s of each minute, mostly for pass.invented: ", "same time on earlier days: unknown; hour before: ",
-			"Began "+began+" in v2, which was installed less than a minute before. Its SQL text first ran "+began+".")
+		findings("compared with the same time on 2 earlier days. These statements rose:\nInvented took 40 s of each minute, mostly for pass.invented: ",
+			"highest earlier day: 2 s; hour before: ", "Began "+began+" in v2, which was installed less than a minute before. Its SQL text first ran "+began+".")
+		risen.Store(int64(2500 * time.Millisecond)) // above both days, by less than they differ
+		findings("No statement rose by more than those days differ. The most time:\nInvented took 2.5 s of each minute", "highest earlier day: 2 s; hour before: 2.5 s.")
+		nightly.Store(true) // it runs now, and the earlier days were read before its time
+		if meter.days, err = statementDays(ctx, until.Add(-14*time.Minute), until.Add(-4*time.Minute)); err != nil || meter.days[0]["db.statement.Nightly"] != 0 {
+			t.Fatalf("days before the job: %v, %v", meter.days, err)
+		}
+		findings("No statement rose by more than those days differ. The most time:\nNightly took ")
+		nightly.Store(false)
+		meter.days = meter.days[:1]
+		findings("Whether a statement rose is unknown: the meter has 1 earlier day ", "The most time:\nInvented took 2.5 s")
 		store.Close()
-		findings("Which statements took more time than usual is unknown. Reading the telemetry store failed: ")
+		meter.risesAt = meter.risesAt.Add(-9 * time.Minute)
+		findings("Reading the telemetry store failed: ", "\nOLD, the last good read was 9 minutes ago. ", "\nInvented took 2.5 s")
 	}()
 	if code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{HostId: "healthy-host", ExecutionId: healthy, CommandId: start,
 		Status: contract.ReceiptStatusAccepted}, bearer); code != 200 {

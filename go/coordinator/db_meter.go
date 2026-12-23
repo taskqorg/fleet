@@ -53,11 +53,13 @@ type statementMeter struct {
 	uses    map[statementKey]*statementUse
 	running map[*pgx.Conn]*runningStatement
 
-	// What readRises found last; days is only its own.
-	rises           []statementRise
-	risesErr        error
-	risesAt, daysAt time.Time
-	days            []map[string]float64
+	// What readRises found last; days and daysAt are only its own.
+	rises     []statementRise // of the last good read, at risesAt
+	risesDays int             // the earlier days it rests on
+	risesAt   time.Time
+	risesErr  error // of the last read
+	days      []map[string]float64
+	daysAt    time.Time
 }
 
 func newStatementMeter() *statementMeter {
@@ -190,14 +192,15 @@ func (m *statementMeter) writeOut() {
 	row(statementMeterSpan, uint64(len(uses)), now.Sub(since)).EndReading()
 }
 
-// statementRise is a statement that took more time in a window than it usually does. A nil or empty field is unknown.
+// statementRise is a statement and its time in a window. A nil or empty field is unknown.
 type statementRise struct {
 	Statement, Operation string // the operation that spent most of its time
 	LockWait             bool   // time spent waiting for a lock, not work
 	Calls, Errors        uint64
 	Total, Longest       time.Duration
 	Metered              time.Duration  // the part of the window that the meter covers
-	OverHour, OverDays   *time.Duration // time above the hour before; above the median of the same window on earlier days
+	OverHour, OverDays   *time.Duration // time above the hour before; above the same window of the highest earlier day
+	Rose                 bool           // OverDays is more than earlier days differ among themselves
 	Since                *time.Time     // when the rise began, and the release that ran then
 	Release              string
 	Installed            *time.Time // when that release started, if the day before the window began without it
@@ -255,9 +258,10 @@ func statementDays(ctx context.Context, from, until time.Time) ([]map[string]flo
 	return days, nil
 }
 
-// risingStatements names up to limit statements that added the most time in [from, until): above the same window of the
-// seven days before, or above the hour before while there are no such days. As that hour can hold the same fault, the
-// statements with the longest total then fill the list.
+// risingStatements names up to limit statements that rose in [from, until), the most added time first. A statement rose when
+// it took longer than in the same window of every earlier day, by more than any statement on one of those days exceeded all
+// the others: of hundreds of statements a few always pass their own highest day by chance. When none rose, or fewer than two
+// earlier days are known, it gives the statements with the most time instead.
 func risingStatements(ctx context.Context, from, until time.Time, days []map[string]float64, limit int) ([]statementRise, error) {
 	if spanStore == nil {
 		return nil, errors.New("no span store")
@@ -296,53 +300,65 @@ func risingStatements(ctx context.Context, from, until time.Time, days []map[str
 		s.Calls, s.Errors, s.Total = s.Calls+r.Calls, s.Errors+r.Errors, s.Total+time.Duration(r.Ns)
 		s.Longest = max(s.Longest, time.Duration(r.Us)*time.Microsecond)
 	}
-	usual, out := map[string]float64{}, []statementRise{}
+	jump, rose, out := dayJump(days), []statementRise{}, []statementRise{}
 	for name, s := range found {
 		over := func(rate float64) *time.Duration {
-			usual[s.Statement] = rate
 			d := s.Total - time.Duration(rate*float64(metered))
 			return &d
 		}
 		if hour != nil {
 			s.OverHour = over(hour[name])
 		}
-		if len(days) > 0 {
-			rates := make([]float64, len(days))
-			for i, day := range days {
-				rates[i] = day[name]
-			}
-			slices.Sort(rates)
-			s.OverDays = over((rates[(len(rates)-1)/2] + rates[len(rates)/2]) / 2)
+		if s.Metered = metered; len(days) > 0 {
+			s.OverDays = over(highestDay(days, name, -1))
+			s.Rose = len(days) > 1 && float64(*s.OverDays) > jump*float64(metered)
 		}
-		if s.Metered = metered; s.added() > 0 || s.OverDays == nil {
-			out = append(out, *s)
+		if out = append(out, *s); s.Rose {
+			rose = append(rose, *s)
 		}
 	}
+	if len(rose) > 0 {
+		out = rose
+	}
 	slices.SortFunc(out, func(a, b statementRise) int {
-		return cmp.Or(cmp.Compare(b.added(), a.added()), cmp.Compare(b.Total, a.Total), cmp.Compare(a.Statement, b.Statement))
+		if a.Rose && b.Rose && *a.OverDays != *b.OverDays {
+			return cmp.Compare(*b.OverDays, *a.OverDays)
+		}
+		return cmp.Or(cmp.Compare(b.Total, a.Total), cmp.Compare(a.Statement, b.Statement))
 	})
 	out = out[:min(limit, len(out))]
 	for i := range out {
-		rate := usual[out[i].Statement]
-		if out[i].added() == 0 {
-			rate = 0 // no more than in the hour before, and no earlier day to tell whether that is usual: look for its beginning
+		s := &out[i]
+		if !s.Rose { // a beginning beside it would point at an innocent release
+			continue
 		}
-		if err := out[i].findStart(ctx, from.AddDate(0, 0, -1), until, rate, float64(out[i].Total)/float64(metered)); err != nil {
+		if err := s.findStart(ctx, from.AddDate(0, 0, -1), until, float64(s.Total-*s.OverDays)/float64(metered), float64(s.Total)/float64(metered)); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
 }
 
-// added is the time above the usual, 0 when there is none or no usual is known.
-func (s *statementRise) added() time.Duration {
-	if s.OverDays != nil {
-		return max(0, *s.OverDays)
+// highestDay is a statement's highest rate on the days, without the day at index but.
+func highestDay(days []map[string]float64, name string, but int) (rate float64) {
+	for i, day := range days {
+		if i != but {
+			rate = max(rate, day[name])
+		}
 	}
-	if s.OverHour != nil {
-		return max(0, *s.OverHour)
+	return rate
+}
+
+// dayJump is the most by which a statement on one of the days exceeded all the other days.
+func dayJump(days []map[string]float64) (jump float64) {
+	for i, day := range days {
+		for name, rate := range day {
+			if name != statementMeterSpan {
+				jump = max(jump, rate-highestDay(days, name, i))
+			}
+		}
 	}
-	return 0
+	return jump
 }
 
 // findStart finds when the time per metered second left its usual rate: the point with the lowest running sum of
@@ -393,51 +409,73 @@ func (s *statementRise) findStart(ctx context.Context, from, until time.Time, us
 const (
 	databaseTimeWindow = 10 * time.Minute
 	databaseTimeRows   = 3
+	databaseTimeOld    = 3 * time.Minute // a read this long ago missed its next ones
 )
 
 func init() {
 	onStart(func(ctx context.Context, a *App) { every(ctx, "database-time", time.Minute, a.store.meter.readRises) })
 }
 
-// readRises keeps the statements that added time just now for databaseTime. The usual of earlier days is read once an hour.
+// readRises keeps what risingStatements finds for databaseTime. Earlier days are read once per window, and again for exactly
+// this window before a rise is named: a daily job that began since the last read is no rise. A failed read keeps the last
+// good one.
 func (m *statementMeter) readRises(ctx context.Context) error {
 	if spanStore == nil {
 		return nil
 	}
 	now := time.Now()
 	from, rises, err := now.Add(-databaseTimeWindow), []statementRise(nil), error(nil)
-	if now.Sub(m.daysAt) >= time.Hour {
-		if m.days, err = statementDays(ctx, from, now); err == nil {
-			m.daysAt = now
+	judge := func() {
+		if now.Sub(m.daysAt) >= databaseTimeWindow {
+			var days []map[string]float64
+			if days, err = statementDays(ctx, from, now); err != nil {
+				return
+			}
+			m.days, m.daysAt = days, now
 		}
-	}
-	if err == nil {
 		rises, err = risingStatements(ctx, from, now, m.days, databaseTimeRows)
 	}
+	if judge(); err == nil && len(rises) > 0 && rises[0].Rose && m.daysAt != now {
+		m.daysAt = time.Time{}
+		judge()
+	}
 	m.mu.Lock()
-	m.rises, m.risesErr, m.risesAt = rises, err, now
+	if m.risesErr = err; err == nil {
+		m.rises, m.risesDays, m.risesAt = rises, len(m.days), now
+	}
 	m.mu.Unlock()
 	return err
 }
 
-// databaseTime says in plain lines what the database spends its time on: the statements that added the most, since when and
-// in which release, and what runs at this moment. What could not be read is unknown.
+// databaseTime says in plain lines what the database spends its time on: the statements that rose, since when and in which
+// release, or else that none did and which take the most, and what runs at this moment. What could not be read is unknown.
 func (m *statementMeter) databaseTime() string {
 	m.mu.Lock()
-	rises, err, at := m.rises, m.risesErr, m.risesAt
+	rises, days, at, err := m.rises, m.risesDays, m.risesAt, m.risesErr
 	m.mu.Unlock()
+	var lines []string
+	if err != nil {
+		lines = append(lines, "Reading the telemetry store failed: "+cutRunes(oneLine(err.Error()), 200))
+	}
 	if at.IsZero() {
-		return "Which statements took more time than usual is unknown: nothing was read yet since the coordinator started."
-	}
-	lines := []string{"Database time of the last " + minutesText(databaseTimeWindow) + ", read " + dossierTime(at) + " UTC."}
-	switch {
-	case err != nil:
-		lines = append(lines, "Which statements took more time than usual is unknown. Reading the telemetry store failed: "+cutRunes(oneLine(err.Error()), 200))
-	case len(rises) == 0:
-		lines = append(lines, "No statement took more time than usual.")
-	}
-	for i := range rises {
-		lines = append(lines, rises[i].text())
+		lines = append(lines, "Which statements took more time than usual is unknown: no read succeeded since the coordinator started.")
+	} else {
+		head := "Database time of the " + minutesText(databaseTimeWindow) + " before " + dossierTime(at) + " UTC"
+		if age := time.Since(at); age > databaseTimeOld {
+			head = "OLD, the last good read was " + minutesText(age) + " ago. " + head
+		}
+		switch {
+		case days < 2:
+			head += fmt.Sprintf(". Whether a statement rose is unknown: the meter has %s to compare with, and it takes two. The most time:", daysText(days))
+		case len(rises) > 0 && rises[0].Rose:
+			head += fmt.Sprintf(", compared with the same time on %s. These statements rose:", daysText(days))
+		default:
+			head += fmt.Sprintf(", compared with the same time on %s. No statement rose by more than those days differ. The most time:", daysText(days))
+		}
+		lines = append(lines, head)
+		for i := range rises {
+			lines = append(lines, rises[i].text())
+		}
 	}
 	running := m.now()
 	for _, r := range running[:min(databaseTimeRows, len(running))] {
@@ -467,9 +505,9 @@ func (s *statementRise) text() string {
 		}
 		return "; " + than + ": " + secondsText(each(max(0, s.Total-*d)))
 	}
-	out += over(s.OverDays, "same time on earlier days") + over(s.OverHour, "hour before") + "."
+	out += over(s.OverDays, "highest earlier day") + over(s.OverHour, "hour before") + "."
 	if s.Since == nil {
-		if s.added() > 0 {
+		if s.Rose {
 			out += " When this began is unknown."
 		}
 	} else {
@@ -490,6 +528,13 @@ func secondsText(d time.Duration) string {
 		return fmt.Sprintf("%.3g ms", float64(d)/float64(time.Millisecond))
 	}
 	return fmt.Sprintf("%.3g s", d.Seconds())
+}
+
+func daysText(n int) string {
+	if n == 1 {
+		return "1 earlier day"
+	}
+	return fmt.Sprintf("%d earlier days", n)
 }
 
 func minutesText(d time.Duration) string {
