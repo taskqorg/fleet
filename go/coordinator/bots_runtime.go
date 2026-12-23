@@ -389,12 +389,14 @@ func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool, blocke
 	return botContextOf(&b, ""), nil
 }
 
+// checkTechnicalBlockerBot: the project's PM bot, or its Problems duty bot whatever its profile (ProjectBlockerPMs).
 func checkTechnicalBlockerBot(q *Request, b *botFull, project string) error {
 	profileID := firstString(presetSettingsOf(projectSettingsOf(q, project)).Roles["pm"], "pm")
-	if b.ProjectId != project || b.Settings.ProfileId != profileID {
+	duty := b.Settings.Duty != nil && b.Settings.Duty.Problems != nil
+	if b.ProjectId != project || b.Settings.ProfileId != profileID && !duty {
 		return fail(409, blockerPMUnavailable)
 	}
-	profile, err := readTrustedProfile(q, profileID)
+	profile, err := readTrustedProfile(q, b.Settings.ProfileId)
 	if err != nil {
 		var denied *HTTPError
 		if asHTTP(err, &denied) && denied.Code == 400 {

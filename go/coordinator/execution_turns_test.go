@@ -19,6 +19,8 @@ import (
 // has a result, or a rebase is refused to its owner or allowed over a head that is not the task's.
 // The 30-minute rule for a Problem with nobody able to act (ProblemsOwnerDue) asks the owner about a task that somebody
 // has taken over outside Fleet, or never asks again when the takeover ends.
+// A technical question goes to the bot that made the task, also to a duty bot with a profile of its own (fleet-ops).
+// Risk: the duty bot leaves the profile pm and the questions of its workers go to a PM bot, or are refused.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
@@ -51,6 +53,40 @@ func TestSQLRules(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_offline_reclaimable(e,600) FROM execution e WHERE id=$1", run).Scan(&got); err != nil || got != c.want {
 				t.Errorf("%s: reclaimable %v, %v, want %v", c.name, got, err, c.want)
 			}
+		}
+	})
+
+	t.Run("question of a duty bot's task", func(t *testing.T) {
+		const project = "specq"
+		duty, pm, made, foreign := newID(), newID(), newID(), newID()
+		for bot, c := range map[string][2]string{duty: {"fleet-ops", `{"problems":{"projects":["specq"]}}`}, pm: {"pm", "{}"}} {
+			lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ($1,$2,$3,1)", bot, project, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+				VALUES ($1,1,'Invented','',$2,'','','','',false,$3::jsonb)`, bot, c[0], c[1])
+		}
+		for _, task := range []string{made, foreign} {
+			lifecycleTask(t, e, task, newID(), newID(), "running")
+		}
+		lifecycleSQL(t, e, "INSERT INTO bot_task(bot_id,task_id,project_id,link_kind,created_by) VALUES ($1,$2,$3,'created',$4)", duty, made, project, testOwnerEmail)
+		q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+		if err := e.app.store.Read(e.ctx, q, func(q *Request) error {
+			for task, want := range map[string]string{made: duty, foreign: pm} {
+				if got, err := technicalBlockerPM(q, &questionAsk{TaskID: task, ProjectID: project}); err != nil || got != want {
+					t.Errorf("the question goes to %q, %v, want %q", got, err, want)
+				}
+			}
+			for _, bot := range []string{duty, pm} {
+				b, err := readBotFull(q, bot)
+				if err != nil {
+					return err
+				}
+				if err := checkTechnicalBlockerBot(q, &b, project); err != nil {
+					t.Errorf("a turn for the question: %v", err)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 	})
 

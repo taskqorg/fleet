@@ -28,7 +28,8 @@ WITH candidates AS (
      AND yb.bot_id=b.id AND yb.project_id=b.project_id AND yb.tombstoned_at IS NULL AND NOT yb.disconnected
   ) THEN 1 ELSE 0 END::integer AS affinity
   FROM bot b JOIN bot_revision r ON r.bot_id=b.id AND r.revision=b.revision
-  WHERE b.project_id=$4::text AND r.profile_id=$5::text AND b.tombstoned_at IS NULL AND NOT b.paused
+  WHERE b.project_id=$4::text AND (r.profile_id=$5::text OR r.duty ? 'problems')
+   AND b.tombstoned_at IS NULL AND NOT b.paused
 )
 SELECT id, director, affinity FROM candidates
 WHERE affinity > 0 OR NOT problems_duty
@@ -49,7 +50,7 @@ type ProjectBlockerPMsRow struct {
 	Affinity int32
 }
 
-// A recorded publishing Problem or task ownership can qualify a duty bot.
+// A recorded publishing Problem or task ownership can qualify a duty bot, whatever its profile.
 func (q *Queries) ProjectBlockerPMs(ctx context.Context, arg ProjectBlockerPMsParams) ([]ProjectBlockerPMsRow, error) {
 	rows, err := q.db.Query(ctx, projectBlockerPMs,
 		arg.TaskID,

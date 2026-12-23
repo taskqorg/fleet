@@ -9,7 +9,7 @@ SELECT project_id, code FROM project_code WHERE current;
 SELECT * FROM question WHERE kind='operator_decision' AND project_id=sqlc.arg(project_id)::text AND request_id=sqlc.arg(request_id)::text;
 
 -- name: ProjectBlockerPMs :many
--- A recorded publishing Problem or task ownership can qualify a duty bot.
+-- A recorded publishing Problem or task ownership can qualify a duty bot, whatever its profile.
 WITH candidates AS (
   SELECT b.id, b.director, r.duty ? 'problems' AS problems_duty, CASE WHEN EXISTS (
     SELECT 1 FROM problem p
@@ -28,7 +28,8 @@ WITH candidates AS (
      AND yb.bot_id=b.id AND yb.project_id=b.project_id AND yb.tombstoned_at IS NULL AND NOT yb.disconnected
   ) THEN 1 ELSE 0 END::integer AS affinity
   FROM bot b JOIN bot_revision r ON r.bot_id=b.id AND r.revision=b.revision
-  WHERE b.project_id=sqlc.arg(project_id)::text AND r.profile_id=sqlc.arg(profile_id)::text AND b.tombstoned_at IS NULL AND NOT b.paused
+  WHERE b.project_id=sqlc.arg(project_id)::text AND (r.profile_id=sqlc.arg(profile_id)::text OR r.duty ? 'problems')
+   AND b.tombstoned_at IS NULL AND NOT b.paused
 )
 SELECT id, director, affinity FROM candidates
 WHERE affinity > 0 OR NOT problems_duty

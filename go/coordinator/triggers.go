@@ -1232,10 +1232,11 @@ type pmChangeWake struct {
 	Digest  string `json:"digest"`
 }
 
+// isPM: a target whose repeated task changes are one wake; a Problems duty bot is one whatever its profile.
 func (t triggerTarget) isPM(q *Request) bool {
 	if t.bot != nil {
-		profile := t.bot.Settings.ProfileId
-		return profile == "pm" || profile != "" && profile == presetSettingsOf(projectSettingsOf(q, t.bot.ProjectId)).Roles["pm"]
+		profile, duty := t.bot.Settings.ProfileId, t.bot.Settings.Duty
+		return duty != nil && duty.Problems != nil || profile == "pm" || profile != "" && profile == presetSettingsOf(projectSettingsOf(q, t.bot.ProjectId)).Roles["pm"]
 	}
 	if t.session == nil {
 		return false
