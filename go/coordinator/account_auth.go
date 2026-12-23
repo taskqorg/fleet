@@ -54,8 +54,8 @@ func (b accountBinding) loginNoVerdict() string {
 		if roots, _ := jsonAs[contract.AccountRoots](b.Roots); deref(roots.Executable) != "" {
 			program += " " + *roots.Executable
 		}
-		return "Repair " + host + ": it could not read its login registry (the FLEET_NATIVE_ACCOUNTS file), or could not run " +
-			program + " with its login directories; no check has rejected the login"
+		return "Repair " + host + ": it could not read its login registry (the FLEET_NATIVE_ACCOUNTS file), or could not use its login directories or run " +
+			program + "; no check has rejected the login"
 	case "status-unknown":
 		return "Find out whether the login on " + host + " works; this harness has no login check, and nothing has rejected the login"
 	}
