@@ -574,7 +574,7 @@ func (q *Queries) RulesStoresDown(ctx context.Context) ([]RulesStoresDownRow, er
 }
 
 const rulesStuckExecutions = `-- name: RulesStuckExecutions :many
-SELECT e.id,e.project_id,e.host_id,extract(epoch FROM now()-greatest(
+SELECT e.id,e.parent_execution_id,e.project_id,e.host_id,extract(epoch FROM now()-greatest(
  coalesce(greatest(
   (SELECT max(d.updated_at) FROM event d
    WHERE d.execution_id=e.id AND CASE
@@ -606,10 +606,11 @@ FROM execution e WHERE e.state='running' AND e.observation='confirmed' AND NOT c
 `
 
 type RulesStuckExecutionsRow struct {
-	ID        string
-	ProjectID *string
-	HostID    *string
-	Idle      float64
+	ID                string
+	ParentExecutionID *string
+	ProjectID         *string
+	HostID            *string
+	Idle              float64
 }
 
 // Confirmed running executions started over stuck_secs ago, with idle time since their last event or fresh dispatch handoff.
@@ -625,6 +626,7 @@ func (q *Queries) RulesStuckExecutions(ctx context.Context, stuckSecs float64) (
 		var i RulesStuckExecutionsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.ParentExecutionID,
 			&i.ProjectID,
 			&i.HostID,
 			&i.Idle,

@@ -37,17 +37,18 @@ const (
 type Problem struct {
 	Cause, Text, Rule string
 	Severity          contract.ProblemSeverity
-	ProjectID         string     // "" for a system cause
-	RefreshText       bool       // Refresh the text while this problem is open.
-	RefreshData       bool       // Refresh evidence on a sync without counting another occurrence.
-	KeepClosed        bool       // Respect a closure since the observation, even when the cause is still present.
-	AutoHeldTask      bool       // Create and link a held task in the Fleet project on open without a model call (D1).
-	PreserveDataKey   *string    // Keep the first captured value of this evidence field through syncs.
-	Unowned           bool       // No duty owns it (the watchdog's: the duty bot itself is down).
-	Count             int64      // >0: the source's own tally of occurrences (agent gaps), not one per raise
-	SeenAt            *time.Time // with Count: the last occurrence
-	Owner             string     // the owner bot whatever the duty (a bot's own failed sessions)
-	Data              any        // a struct whose JSON fields join the problem's data: hostId, storeId, executionId, exemplars, value
+	ProjectID         string          // "" for a system cause
+	RefreshText       bool            // Refresh the text while this problem is open.
+	RefreshData       bool            // Refresh evidence on a sync without counting another occurrence.
+	Opening           *problemOpening // what the rule measures now; a sync keeps the value the Problem opened with
+	KeepClosed        bool            // Respect a closure since the observation, even when the cause is still present.
+	AutoHeldTask      bool            // Create and link a held task in the Fleet project on open without a model call (D1).
+	PreserveDataKey   *string         // Keep the first captured value of this evidence field through syncs.
+	Unowned           bool            // No duty owns it (the watchdog's: the duty bot itself is down).
+	Count             int64           // >0: the source's own tally of occurrences (agent gaps), not one per raise
+	SeenAt            *time.Time      // with Count: the last occurrence
+	Owner             string          // the owner bot whatever the duty (a bot's own failed sessions)
+	Data              any             // a struct whose JSON fields join the problem's data: hostId, storeId, executionId, exemplars, value
 }
 
 // problemData: the problem's data: cause, source and rule, then the problem's own fields over them.
@@ -58,6 +59,9 @@ func problemData(source string, p Problem) ([]byte, error) {
 	}
 	if p.Rule != "" {
 		data["rule"] = jsonBytes(p.Rule)
+	}
+	if p.Opening != nil {
+		data["opening"] = jsonBytes(p.Opening)
 	}
 	own, err := openObject(jsonBytes(p.Data))
 	if err != nil {
@@ -594,6 +598,7 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 	for _, h := range held {
 		have[h.Cause] = true
 		if p, present := now[h.Cause]; present {
+			p = p.sinceOpening(h.Opening)
 			var text *string
 			if p.RefreshText {
 				text = &p.Text
@@ -604,7 +609,7 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 			}
 			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
 				ID: h.ID, Text: text, Data: data, PreserveDataKey: p.PreserveDataKey, Severity: ptr(p.severity()),
-				DataOnlyWhenSnoozed: !p.RefreshData && p.Rule != diskCapacityRule,
+				DataOnlyWhenSnoozed: !p.RefreshData,
 			}); err != nil {
 				return err
 			}
@@ -620,11 +625,12 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 		if held {
 			miss := db.ProblemMissedParams{ID: h.ID}
 			if p != nil {
-				data, err := problemData(source, *p)
+				kept := p.sinceOpening(h.Opening)
+				data, err := problemData(source, kept)
 				if err != nil {
 					return err
 				}
-				miss.Text, miss.Data = &p.Text, data
+				miss.Text, miss.Data = &kept.Text, data
 			}
 			if err := q.db().ProblemMissed(q.ctx(), miss); err != nil {
 				return err
@@ -1267,7 +1273,11 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 				return true, closeDeliveryBlocker(q, p, reason, "The delivery problem was closed")
 			})
 		} else {
-			err = problemsCloseIDs(q, []string{p.ID}, reason)
+			signal := "" // what the rule still measures while somebody says that there is nothing to do
+			if (p.Source == "rules" || p.Source == "digest-rules") && *r.Close == contract.ProblemCloseNothingToDo {
+				signal = "Signal at close, read " + p.SeenAt.UTC().Format("2006-01-02 15:04 UTC") + ": " + p.Text
+			}
+			err = problemsCloseBecause(q, []string{p.ID}, reason, signal, "")
 		}
 		if err != nil {
 			return contract.ProblemUpdateReply{}, err

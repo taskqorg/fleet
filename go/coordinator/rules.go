@@ -91,7 +91,8 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	digestFindings, digestErr := digestStateRules(ctx, a, time.Now())
 	// The Postgres rules run even when the span store fails; its own question (problem:telemetry:clickhouse) covers that.
 	outboxKnown := map[string]bool{}
-	more, active, err := stateRules(ctx, a, outboxKnown)
+	usual := map[string]float64{}
+	more, active, err := stateRules(ctx, a, outboxKnown, usual)
 	if err != nil {
 		return err
 	}
@@ -99,7 +100,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	var spanErr, latencyErr, inboxBudgetErr, healthErr error
 	var spanEvaluated, latencyEvaluated bool
 	if spanStore != nil {
-		fs, spanErr = spanRules(ctx)
+		fs, spanErr = spanRules(ctx, usual)
 		spanEvaluated = spanErr == nil
 		if spanEvaluated {
 			var c []contract.Finding
@@ -197,8 +198,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 			txt = *f.Text
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
-		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency" || f.Rule == inboxReadBudgetRule
-		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "absence-store" || f.Rule == "resource-failing" || f.Rule == "work-stalled" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == hostHealthRule || f.Rule == "host-outbox", RefreshData: requestRule || f.Rule == "absence-store", Data: data}
+		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: true, RefreshData: true, Opening: openingOf(f), Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
 		}
@@ -292,7 +292,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 		p := Problem{
 			Cause: f.Cause, Rule: f.Rule, Text: message, ProjectID: deref(f.ProjectId),
 			Severity:    ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}),
-			RefreshText: true, RefreshData: true,
+			RefreshText: true, RefreshData: true, Opening: openingOf(*f),
 			AutoHeldTask: strings.HasPrefix(f.Cause, digestCausePrefix),
 		}
 		if f.Rule == ownerQuestionRule {
@@ -340,7 +340,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 			observed = append(observed, Problem{
 				Cause: f.Cause, Rule: f.Rule, Text: *f.Text, ProjectID: deref(f.ProjectId),
 				Severity:    ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}),
-				RefreshText: true, RefreshData: true, AutoHeldTask: true,
+				RefreshText: true, RefreshData: true, Opening: openingOf(f), AutoHeldTask: true,
 				PreserveDataKey: ptr("coveredQuestionIds"), Data: data,
 			})
 		}
@@ -350,7 +350,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 			f.Since = firstString(since[f.Cause], at.UTC().Format(time.RFC3339))
 			legacy = append(legacy, strings.TrimPrefix(f.Cause, "problem:"))
 			observed = append(observed, Problem{Cause: f.Cause, Rule: f.Rule, Text: *f.Text, Severity: contract.ProblemSeverityCritical,
-				RefreshText: true, RefreshData: true, Data: subscriptionStallEvidence{Name: f.Subject, Value: &f.Value, ValueIsLowerBound: f.ValueIsLowerBound}})
+				RefreshText: true, RefreshData: true, Opening: openingOf(*f), Data: subscriptionStallEvidence{Name: f.Subject, Value: &f.Value, ValueIsLowerBound: f.ValueIsLowerBound}})
 		}
 		if err := problemsClose(q, legacy); err != nil {
 			return err
@@ -392,6 +392,62 @@ type ruleProblemData struct {
 
 func text(f *contract.Finding, s string) { f.Text = &s }
 
+// problemOpening is what a rule measured when its Problem opened (data.opening): the value and what it was compared with.
+type problemOpening struct {
+	Value    float64  `json:"value"`
+	Baseline *float64 `json:"baseline,omitempty"`
+}
+
+func openingOf(f contract.Finding) *problemOpening { return &problemOpening{f.Value, f.Baseline} }
+
+// readOpening is nil for a Problem that has no opening value.
+func readOpening(raw []byte) *problemOpening {
+	var o *problemOpening
+	_ = json.Unmarshal(raw, &o)
+	return o
+}
+
+// sinceOpening keeps the opening value of the stored Problem and says in the text what it was and what it is now.
+func (p Problem) sinceOpening(stored []byte) Problem {
+	now := p.Opening
+	if p.Opening = readOpening(stored); p.Opening == nil {
+		return p
+	}
+	if was := ruleValueText(p.Rule, p.Opening.Value); was == "" {
+		return p
+	} else if now == nil {
+		p.Text += " At opening: " + was + "."
+	} else if is := ruleValueText(p.Rule, now.Value); is != was {
+		p.Text += " At opening: " + was + ". Now: " + is + "."
+	}
+	return p
+}
+
+// ruleValueText is a finding's value in the unit of its rule, or "" when the rule alone does not tell the unit.
+func ruleValueText(rule string, v float64) string {
+	switch rule {
+	case "absence-host", "absence-pass", "stuck", "host-outbox":
+		return ruleDuration(v)
+	case "latency", inboxReadBudgetRule:
+		return fmt.Sprintf("%.0f ms", v)
+	case "error-spike":
+		return fmt.Sprintf("%.0f%%", v*100)
+	case "store-fill", "disk-growth", diskCapacityRule:
+		return fmt.Sprintf("%.3g GB", v/1e9)
+	case "absence-store", "resource-failing", "orphan", "leftovers", "personal-output", "cleanup-failing", "unknown":
+		return fmt.Sprintf("%.0f", v)
+	}
+	return ""
+}
+
+// ruleDuration is in minutes from two minutes on, so a refreshed text changes at most once a minute.
+func ruleDuration(seconds float64) string {
+	if seconds < 120 {
+		return fmt.Sprintf("%d seconds", int(seconds))
+	}
+	return fmt.Sprintf("%d minutes", int(seconds/60))
+}
+
 var spanRule = map[string]bool{"absence-host": true, "absence-pass": true, "error-spike": true, hostSaturationRule: true, hostCPUHogRule: true, hostSwapThrashRule: true, "disk-growth": true, "orphan": true}
 
 // spanCause: the causes of the rules in spanRule, with the host and the two rules of cleanupSpanRules apart.
@@ -405,8 +461,9 @@ func spanProblemHeld(cause string, evaluated bool, active map[string]bool) bool 
 }
 
 // spanRules: absence-host, absence-pass, error-spike and host pressure rules over the span table.
-// Silence is measured up to the moment the table is complete to (spanLag).
-func spanRules(ctx context.Context) ([]contract.Finding, error) {
+// Silence of a host is measured up to the moment the table is complete to (spanLag). usual has the longest run that an
+// open absence-pass Problem was opened against, by cause.
+func spanRules(ctx context.Context, usual map[string]float64) ([]contract.Finding, error) {
 	lag, err := spanLag()
 	if err != nil {
 		return nil, err
@@ -429,16 +486,16 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 			out = append(out, f)
 		}
 	}
-	// A single-flight pass publishes its span at completion and waits its interval before running again.
-	// Measure silence from that completion, since the span's start includes time the pass was working.
+	// A pass publishes its span at completion: the table knows how long its runs take, and the scheduler (passRuns) knows
+	// what it does now. A run that a release cut short does not count: it may be the very run that hung.
 	var passes []struct {
 		Name, TraceID     string
-		Age, Duration     float64
+		Longest           float64
 		ClickHouseClockUs int64
 	}
 	read := &contract.PayloadStorageAbsenceRead{DispatchUs: time.Now().UnixMicro()}
-	err = spanStore.Query(ctx, `SELECT name AS Name, dateDiff('millisecond', max(start), now64()) / 1000 AS Age,
-	argMax(duration_ns, start) / 1e9 AS Duration, argMax(trace_id, start) AS TraceID,
+	err = spanStore.Query(ctx, `SELECT name AS Name, argMax(trace_id, start) AS TraceID,
+	maxIf(duration_ns, start >= now64() - INTERVAL 7 DAY AND outcome != 'cancelled') / 1e9 AS Longest,
 	if(name = {payloadPass:String}, toUnixTimestamp64Micro(now64()), 0) AS ClickHouseClockUs FROM span
 	WHERE service = 'coordinator' AND name LIKE 'pass.%' AND kind = 'pass' AND host_id = {h:String} GROUP BY name`,
 		map[string]string{"h": obs.HostID, "payloadPass": obs.PayloadStoragePass}, &passes)
@@ -462,14 +519,35 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		if !ok || p.Name == "pass.rules" {
 			continue
 		}
-		// A restart stops every pass for a while: silence before this process started is the deploy, not a stuck pass
-		// (2026-11-24: each coordinator release opened pass.dispatch, pass.lost and pass.watch questions).
-		silence := min(p.Age-p.Duration-lag.Seconds(), float64(nowMs()-processStarted)/1000)
-		if limit := d.(time.Duration) * time.Duration(rulePassMisses); silence >= limit.Seconds() && limit > 0 {
-			f := contract.Finding{Rule: "absence-pass", Subject: p.Name, Value: silence, Cause: "problem:absence:" + p.Name, Exemplars: []string{p.TraceID}}
-			text(&f, fmt.Sprintf("Coordinator pass %s last completed %d seconds ago.", p.Name, int(silence)))
-			out = append(out, f)
+		// A waiting pass is overdue against its interval, a running one against its own longest run of the last 7 days.
+		// An open Problem keeps the longest run it was opened against, so slow runs do not become usual while it lasts.
+		// A restart starts the clock anew (2026-11-24: each release opened pass.dispatch, pass.lost and pass.watch
+		// questions).
+		since, running, ok := passSince(strings.TrimPrefix(p.Name, "pass."))
+		if !ok {
+			continue
 		}
+		f := contract.Finding{Rule: "absence-pass", Subject: p.Name, Value: since.Seconds(), Cause: "problem:absence:" + p.Name, Exemplars: []string{p.TraceID}}
+		period, longest := d.(time.Duration), p.Longest
+		if kept := usual[f.Cause]; kept > 0 {
+			longest = kept
+		}
+		limit := period.Seconds() * float64(rulePassMisses)
+		if longest > 0 {
+			f.Baseline = &longest
+			if running {
+				limit = longest
+			}
+		}
+		if period <= 0 || f.Value < limit {
+			continue
+		}
+		if running {
+			text(&f, fmt.Sprintf("Coordinator pass %s has been running for %s.", p.Name, ruleDuration(f.Value)))
+		} else {
+			text(&f, fmt.Sprintf("Coordinator pass %s last completed %s ago.", p.Name, ruleDuration(f.Value)))
+		}
+		out = append(out, f)
 	}
 	// error-spike: error ratio above ruleSpikeRatio over ruleSpikeWindow with at least ruleSpikeCalls calls; client spans
 	// are per server.address. Spans hosts post are grouped per host, so a spike is the reporting host's and folds into its
@@ -624,10 +702,20 @@ func inboxReadBudgetFindings(ctx context.Context) ([]contract.Finding, map[strin
 }
 
 // stateRules: rules over Postgres state (store-fill, absence-store, stuck, unknown) and the host filter of the span rules.
-func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]contract.Finding, map[string]bool, error) {
+// It also fills usual, the longest run that each open absence-pass Problem was opened against.
+func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool, usual map[string]float64) ([]contract.Finding, map[string]bool, error) {
 	var out []contract.Finding
 	active := map[string]bool{}
 	err := a.store.Read(ctx, nil, func(q *Request) error {
+		open, err := q.db().ProblemsOpenOfSource(q.ctx(), "rules")
+		if err != nil {
+			return err
+		}
+		for _, p := range open {
+			if o := readOpening(p.Opening); o != nil && o.Baseline != nil && strings.HasPrefix(p.Cause, "problem:absence:") {
+				usual[p.Cause] = *o.Baseline
+			}
+		}
 		stores, err := q.db().RulesStoresDown(q.ctx())
 		if err != nil {
 			return err
@@ -661,8 +749,12 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]con
 		if err != nil {
 			return err
 		}
+		idle := map[string]bool{}
 		for _, s := range stuck {
-			if s.Idle < ruleStuck.Seconds() {
+			idle[s.ID] = s.Idle >= ruleStuck.Seconds()
+		}
+		for _, s := range stuck {
+			if !idle[s.ID] || idle[deref(s.ParentExecutionID)] { // a step is the same work as its run
 				continue
 			}
 			id := s.ID
@@ -855,4 +947,31 @@ func telemetryFindings(q *Request, r *contract.TelemetryFindingsRequest) (contra
 		out.Findings = append(out.Findings, f)
 	}
 	return out, nil
+}
+
+// passRuns is the scheduler's own record of each pass: whether a run is in progress, and when that run started or the last
+// one ended (the pass was registered). everyWake writes it; the absence-pass rule reads it.
+var passRuns = struct {
+	sync.Mutex
+	m map[string]passRun
+}{m: map[string]passRun{}}
+
+type passRun struct {
+	running bool
+	at      time.Time
+}
+
+// passSet records a run starting (running) or ending; the first call also registers the pass.
+func passSet(name string, running bool) {
+	passRuns.Lock()
+	passRuns.m[name] = passRun{running, time.Now()}
+	passRuns.Unlock()
+}
+
+// passSince is how long the pass has been in its state (running or idle); false before it is registered.
+func passSince(name string) (since time.Duration, running, ok bool) {
+	passRuns.Lock()
+	defer passRuns.Unlock()
+	r, ok := passRuns.m[name]
+	return time.Since(r.at), r.running, ok
 }

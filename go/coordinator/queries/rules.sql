@@ -20,7 +20,7 @@ WHERE s.observed_at IS NOT NULL AND s.state IN ('full','unreachable');
 -- name: RulesStuckExecutions :many
 -- Confirmed running executions started over stuck_secs ago, with idle time since their last event or fresh dispatch handoff.
 -- A selected step and its run already have an actionable dispatch finding while the reserved child is waiting for placement.
-SELECT e.id,e.project_id,e.host_id,extract(epoch FROM now()-greatest(
+SELECT e.id,e.parent_execution_id,e.project_id,e.host_id,extract(epoch FROM now()-greatest(
  coalesce(greatest(
   (SELECT max(d.updated_at) FROM event d
    WHERE d.execution_id=e.id AND CASE

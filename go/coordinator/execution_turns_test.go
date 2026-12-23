@@ -3340,6 +3340,41 @@ func TestSQLRules(t *testing.T) {
 			AND (cause LIKE 'problem:host:%:silent' OR cause LIKE 'problem:absence:%' OR cause LIKE '%:orphans' OR cause='problem:store:x:fill')`).Scan(&open); err != nil || !slices.Equal(open, kept) {
 			t.Fatalf("open %v, %v; want %v", open, err, kept)
 		}
+
+		// A stuck pipeline run and its step are one signal. Its Problem tells the present and its opening value, a new number
+		// asks for nobody, and "nothing to do" records what the rule still measured.
+		const cause = "problem:execution:idle:stuck"
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,started_at,parent_execution_id) VALUES
+			('idle','pipeline_run','running','confirmed',now()-interval '69 minutes',NULL),('idle:step:0','pipeline_step','running','confirmed',now()-interval '69 minutes','idle')`)
+		pass := func(want string) (id string, change int64) {
+			t.Helper()
+			if err := rulesPass(e.ctx, e.app); err == nil {
+				t.Fatal("the span rules ran")
+			}
+			var texts string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(string_agg(text,' | '),''),coalesce(max(id),''),(SELECT coalesce(max(seq),0) FROM change WHERE kind='problem')
+				FROM problem WHERE state='open' AND cause LIKE 'problem:execution:idle%'`).Scan(&texts, &id, &change); err != nil || texts != want {
+				t.Fatalf("stuck Problems %q, %v; want %q", texts, err, want)
+			}
+			return id, change
+		}
+		_, before := pass("Execution idle has shown no activity for 69 minutes.")
+		lifecycleSQL(t, e, "UPDATE execution SET started_at=started_at-interval '1 hour' WHERE id LIKE 'idle%'")
+		now := "Execution idle has shown no activity for 129 minutes. At opening: 69 minutes. Now: 129 minutes."
+		id, after := pass(now)
+		if after != before {
+			t.Errorf("a new number was announced: change %d after %d", after, before)
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": id, "close": "nothing-to-do", "note": "False"}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		var note, reason string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.note,a.payload->>'reason' FROM problem p JOIN audit_log a ON a.target='problem:P-' || p.seq AND a.field='close'
+			WHERE p.cause=$1`, cause).Scan(&note, &reason); err != nil || note != reason || !strings.HasPrefix(note, "False\nSignal at close, read ") || !strings.HasSuffix(note, " UTC: "+now) {
+			t.Errorf("closed with %q and %q, %v", note, reason, err)
+		}
+		pass("Execution idle has shown no activity for 129 minutes.") // it returns with an opening value of its own
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'idle%'")
 	})
 
 	// A person finished the change of a refused review outside Fleet; it is merged and installed at a head that Fleet neither
