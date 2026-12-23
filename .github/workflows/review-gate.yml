@@ -3,6 +3,8 @@
 # The group commit in the queue carries no status, so this job reports the check there. It runs on no pull request:
 # a skipped code-review check on a pull request would satisfy the ruleset without a review. workflow_dispatch is for
 # pins-merge.yml, whose token's enqueue starts no merge_group run; a dispatch passes only on a merge queue branch.
+# A dispatched run's check run belongs to no pull request, so the ruleset never counts it (#1352 held the queue for an
+# hour with code-review green). A dispatch therefore reports a commit status too, like the dispatched job of ci.yml.
 name: review-gate
 on:
   merge_group:
@@ -11,6 +13,8 @@ permissions: {}
 jobs:
   code-review:
     runs-on: ubuntu-24.04
+    permissions:
+      statuses: write
     steps:
       - env:
           REF: ${{ github.ref }}
@@ -19,3 +23,8 @@ jobs:
             refs/heads/gh-readonly-queue/*) echo "Each pull request in this group entered the queue with the code-review status on its head." ;;
             *) echo "review-gate reports code-review only on a merge queue branch, not on $REF"; exit 1 ;;
           esac
+      - if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=success -f context=code-review -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" -f description="review gate success (dispatched run)"
