@@ -115,7 +115,13 @@ func (t *dbPoolTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.
 
 // A batch reports only its end to the tracer on every path (a cached-statement Exec error skips TraceBatchQuery), and
 // pgx cannot say which statement of the batch timed out, so the event names the batch's statements.
-type dbBatchNamesKey struct{}
+// pgx can call TraceBatchEnd twice for one batch (an early error, then the caller's Close), so a batch reports once.
+type dbBatchKey struct{}
+
+type dbBatch struct {
+	names    string
+	reported atomic.Bool
+}
 
 func (*dbPoolTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	var names []string
@@ -124,14 +130,17 @@ func (*dbPoolTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.
 			names = append(names, name)
 		}
 	}
-	return context.WithValue(ctx, dbBatchNamesKey{}, strings.Join(names, ","))
+	return context.WithValue(ctx, dbBatchKey{}, &dbBatch{names: strings.Join(names, ",")})
 }
 
 func (*dbPoolTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
 func (t *dbPoolTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
-	names, _ := ctx.Value(dbBatchNamesKey{}).(string)
-	reportStatementTimeout(ctx, t.name, names, data.Err)
+	b, _ := ctx.Value(dbBatchKey{}).(*dbBatch)
+	if b == nil || !isStatementTimeout(data.Err) || !b.reported.CompareAndSwap(false, true) {
+		return
+	}
+	reportStatementTimeout(ctx, t.name, b.names, data.Err)
 }
 
 // statementTimeoutName: the sqlc name of a statement ("-- name: X :many"), or "unnamed".
