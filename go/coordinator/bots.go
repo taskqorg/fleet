@@ -175,7 +175,7 @@ func readBot(q *Request, id string) (contract.BotRecord, error) {
 
 func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error) {
 	bot, err := readBot(q, r.BotId)
-	canEdit := botDirects(q, bot) == nil
+	canEdit := botDirects(q, bot) == nil && botRunRefused(q) == nil
 	out := contract.BotGetReply{Bot: bot, CanEdit: &canEdit}
 	if err != nil || !bot.Paused {
 		return out, err
@@ -208,6 +208,73 @@ func botDirects(q *Request, bot contract.BotRecord) error {
 		return nil
 	}
 	return fail(403, "Bot controls require the bot’s configuration grant or Fleet administration access")
+}
+
+// callingBot: the bot a calling run works for, "" for none: its own bot, the bot whose run started it (bot_id, written by
+// resolveExecutionBotID), or the bot its task belongs to (spend_bot_id, writeExecutionRecord).
+func callingBot(q *Request) (string, error) {
+	id, run := strings.CutPrefix(q.agent, "execution:")
+	if !run {
+		return "", nil
+	}
+	if q.tx == nil { // the gate of a long operation
+		var bot string
+		err := q.app.store.Read(q.ctx(), q, func(q *Request) (err error) { bot, err = callingBot(q); return err })
+		return bot, err
+	}
+	e, err := unscoped(q, func() (db.Execution, error) { return q.db().ExecutionByID(q.ctx(), id) })
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fail(403, "Execution rejected")
+	}
+	return firstString(deref(e.BotID), deref(e.SpendBotID)), err
+}
+
+// botRunRefused: a bot's run changes no bot's settings, instructions, SOUL, duty or pause (owner decision 2026-12-23).
+func botRunRefused(q *Request) error {
+	if caller, err := callingBot(q); err != nil || caller == "" {
+		return err
+	}
+	return fail(403, "A bot's run cannot change the settings, instructions, duty or pause of any bot, its own included. Report what should change; a person or the coordinator changes it")
+}
+
+// botRunOwnOnly: a bot's run starts and stops only its own bot, and saves only that bot's memory.
+func botRunOwnOnly(q *Request, botID string) error {
+	if caller, err := callingBot(q); err != nil || caller == "" || caller == botID {
+		return err
+	}
+	return fail(403, "A bot's run cannot start or stop another bot or save its memory. Report what is needed; a person or the coordinator does it")
+}
+
+// botRunMayStop: botRunOwnOnly for a stop by execution. A conversation decides whose run it is: a task worker carries
+// its bot's id too, and stopping one is ordinary work.
+func botRunMayStop(q *Request, executionID string) error {
+	if q.agent == "" {
+		return nil
+	}
+	e, err := q.db().ExecutionByID(q.ctx(), executionID)
+	if err == nil && e.SessionID != nil {
+		var bot string
+		if bot, err = q.db().SessionBotID(q.ctx(), *e.SessionID); err == nil && bot != "" {
+			return botRunOwnOnly(q, bot)
+		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil // the stop itself answers for an unknown run
+	}
+	return err
+}
+
+// Deletion needs the owner's grant, and a bot's run has none: its director's rights are not enough.
+func init() {
+	for _, name := range []string{"object_delete", "system_purge", "artifact_purge", "project_archive", "definition_delete",
+		"account_delete", "connections_delete", "hosts_remove"} {
+		opGates[name] = func(q *Request) error {
+			if caller, err := callingBot(q); err != nil || caller == "" {
+				return err
+			}
+			return fail(403, "A bot's run cannot delete. Report what should be deleted and why; the owner decides")
+		}
+	}
 }
 
 func validateBotSettings(q *Request, settings contract.BotSettings) error {
@@ -250,6 +317,9 @@ func botSettingsSave(q *Request, r *contract.BotSettingsSaveRequest) (contract.B
 	}
 	if !botIDPattern.MatchString(r.BotId) || r.BaseRevision < 0 {
 		return out, fail(400, "Expected a bot UUID and a nonnegative revision")
+	}
+	if err := botRunRefused(q); err != nil {
+		return out, err
 	}
 	if projectSettingsOf(q, r.ProjectId) == nil {
 		return out, errNotFound
@@ -345,6 +415,9 @@ func botMemorySave(q *Request, r *contract.BotMemorySaveRequest) (contract.BotMe
 		return out, err
 	}
 	if err := botDirects(q, bot); err != nil {
+		return out, err
+	}
+	if err := botRunOwnOnly(q, bot.Id); err != nil {
 		return out, err
 	}
 	if (bot.MemoryRevision == r.BaseRevision || bot.MemoryRevision-1 == r.BaseRevision) && bot.Memory == r.Memory {

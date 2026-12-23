@@ -19,6 +19,8 @@ import (
 // has a result, or a rebase is refused to its owner or allowed over a head that is not the task's.
 // The 30-minute rule for a Problem with nobody able to act (ProblemsOwnerDue) asks the owner about a task that somebody
 // has taken over outside Fleet, or never asks again when the takeover ends.
+// A bot's run (execution.bot_id or spend_bot_id) controls no bot, gives no approval and deletes nothing, though its
+// director may. Risk: a run rewrites or resumes a bot, or its worker does it for it.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
@@ -50,6 +52,57 @@ func TestSQLRules(t *testing.T) {
 			var got bool
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_offline_reclaimable(e,600) FROM execution e WHERE id=$1", run).Scan(&got); err != nil || got != c.want {
 				t.Errorf("%s: reclaimable %v, %v, want %v", c.name, got, err, c.want)
+			}
+		}
+	})
+
+	t.Run("bot controls", func(t *testing.T) {
+		own, other := newID(), newID()
+		settings := doc{"name": "Invented", "purpose": "", "profileId": "pm", "instructions": "", "soul": ""}
+		for _, bot := range []string{own, other} {
+			e.opInto(t, "bot_settings_save", doc{"projectId": "specq", "botId": bot, "baseRevision": 0, "settings": settings}, e.ownerHeaders(), &doc{})
+		}
+		seed := func(sessionBot, bot, spendBot string) string {
+			session, run := newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,bot_id,subject) VALUES ($1,'specq',$2,nullif($3,''),$1)`, session, testOwnerEmail, sessionBot)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,bot_id,spend_bot_id,started_at)
+				VALUES ($1,'agent_run','running','confirmed',$2,'specq',nullif($3,''),nullif($4,''),now())`, run, session, bot, spendBot)
+			return run
+		}
+		otherRun, card := seed(other, other, ""), newID()
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,data) VALUES ($1,'agent_question','Invented','specq','open','{"approval":{"action":"live-deploy"}}')`, card)
+		runs := []struct {
+			name, run string
+			bot       bool
+		}{{"the bot", seed(own, own, ""), true}, {"its child", seed("", own, ""), true}, {"its task's worker", seed("", "", own), true},
+			{"another agent", seed("", "", ""), false}, {"a person", "", false}}
+		for _, c := range []struct {
+			op   string
+			body doc
+			bots bool // a bot's run may; anybody else with the same director may do all of them
+		}{
+			{"bot_settings_save", doc{"projectId": "specq", "botId": own, "baseRevision": 1, "settings": settings}, false},
+			{"bot_settings_save", doc{"projectId": "specq", "botId": other, "baseRevision": 1, "settings": settings}, false},
+			{"bot_pause", doc{"botId": own, "paused": false}, false},
+			{"bot_pause", doc{"botId": other, "paused": false}, false},
+			{"bot_memory_save", doc{"botId": own, "baseRevision": 0, "memory": ""}, true},
+			{"bot_memory_save", doc{"botId": other, "baseRevision": 0, "memory": ""}, false},
+			{"bot_run", doc{"botId": other, "requestId": "invented"}, false},
+			{"bot_stop", doc{"botId": other}, false},
+			{"execution_stop", doc{"executionId": otherRun}, false},
+			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, false},
+			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, false},
+		} {
+			for _, r := range runs {
+				q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+				if r.run != "" {
+					q.agent = "execution:" + r.run
+				}
+				_, err := e.app.runOp(q, c.op, jsonBytes(c.body), nil)
+				want := !r.bot || c.bots
+				if refused := err != nil && strings.Contains(err.Error(), "A bot's run cannot"); refused == want {
+					t.Errorf("%s %v by %s: %v, allowed should be %v", c.op, c.body, r.name, err, want)
+				}
 			}
 		}
 	})

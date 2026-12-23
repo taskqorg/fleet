@@ -4,6 +4,14 @@ Bot memory and session boundaries, wake admission, automation scheduling, and ex
 
 A saved bot has a director, allowed projects, Fleet profile, versioned instructions and SOUL, and durable project-scoped memory. Settings and memory grant no new authority. Apply the profile and current grants to placement, runtime, native tools and Code Mode. Pin settings and memory revisions and execution project per turn.
 
+A bot's run controls no bot (owner decision 2026-12-23). Fleet refuses these to it with 403, whatever its director may do:
+
+- changing the settings, instructions, SOUL, duty or pause of any bot, its own included, and creating one;
+- starting or stopping another bot, by `bot_run`, `bot_stop`, `problem_talk` or a stop of a run in the other bot's conversation, and saving another bot's memory;
+- answering an approval card, and deleting: `object_delete`, `system_purge`, `artifact_purge`, `project_archive`, `definition_delete`, `account_delete`, `connections_delete` and `hosts_remove`.
+
+It still saves its own memory and manages its own triggers. The same rule covers the runs a bot started and the workers of its tasks: the execution carries the bot in `bot_id` or `spend_bot_id`. A person, the coordinator's login and an agent that works for no bot keep their rights.
+
 Queued promotion and direct message admission read the bot's director, project, profile, and current settings and memory revisions together. They use that turn context for the authority and compatibility checks and pin it when they admit a run. The same live automation check applies before an automatic turn is admitted.
 
 Give a fresh native thread the memory body once in its instructions. A resumed Codex run with `bot_get` gets stable instructions pointing to that operation and the current memory revision after its request. Other resumed runs keep the body in their instructions.

@@ -65,7 +65,7 @@
       ],
       "auth": "project:projectId",
       "agent": "tool",
-      "description": "Save a new settings revision. A caller-generated botId and baseRevision 0 create a bot and its conversation without a subject."
+      "description": "Save a new settings revision. A caller-generated botId and baseRevision 0 create a bot and its conversation without a subject. Refused to a bot's run."
     },
     "bot_memory_save": {
       "read": false,
@@ -76,7 +76,7 @@
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Save the full project-scoped bot memory text. Set baseRevision to bot.memoryRevision from the bot_get response whose memory you edited. On 409 Bot memory changed. Reload before saving, call bot_get again, reconcile your edits with the latest bot.memory, then save the reconciled text using the latest bot.memoryRevision."
+      "description": "Save the full project-scoped bot memory text. Set baseRevision to bot.memoryRevision from the bot_get response whose memory you edited. On 409 Bot memory changed. Reload before saving, call bot_get again, reconcile your edits with the latest bot.memory, then save the reconciled text using the latest bot.memoryRevision. A bot's run saves only its own bot's memory."
     },
     "bot_avatar_set": {
       "read": false,
@@ -119,7 +119,7 @@
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Run a bot now in its conversation without a subject (with automationId: the trigger's conversation), pinning settings, memory and project. A busy conversation queues the message as its next turn: the reply then has no run."
+      "description": "Run a bot now in its conversation without a subject (with automationId: the trigger's conversation), pinning settings, memory and project. A busy conversation queues the message as its next turn: the reply then has no run. A bot's run starts only its own bot."
     },
     "bot_pause": {
       "read": false,
@@ -129,7 +129,7 @@
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Pause or resume a bot's future scheduled and Needs-you wakes."
+      "description": "Pause or resume a bot's future scheduled and Needs-you wakes. Refused to a bot's run."
     },
     "bot_stop": {
       "read": false,
@@ -139,7 +139,7 @@
       ],
       "auth": "person",
       "agent": "tool",
-      "description": "Request cancellation of a bot's active execution through the execution lifecycle and report the observed stop outcome."
+      "description": "Request cancellation of a bot's active execution through the execution lifecycle and report the observed stop outcome. A bot's run stops only its own bot."
     },
     "bot_runs": {
       "read": true,

@@ -868,6 +868,9 @@ func botRunOp(q *Request, r *contract.BotRunRequest) (contract.BotRunReply, erro
 	if err := botDirects(q, b.BotRecord); err != nil {
 		return out, err
 	}
+	if err := botRunOwnOnly(q, b.Id); err != nil {
+		return out, err
+	}
 	dedupKey := ""
 	if rid := strings.TrimSpace(deref(r.RequestId)); rid != "" {
 		dedupKey = "manual:" + rid
@@ -923,6 +926,9 @@ func botPauseOp(q *Request, r *contract.BotPauseRequest) (contract.BotPauseReply
 		return out, err
 	}
 	if err := botDirects(q, b.BotRecord); err != nil {
+		return out, err
+	}
+	if err := botRunRefused(q); err != nil {
 		return out, err
 	}
 	prev := b.Paused
@@ -1004,6 +1010,9 @@ func botStopOp(q *Request, r *contract.BotStopRequest) (contract.BotStopReply, e
 		return out, err
 	}
 	if err := botDirects(q, b.BotRecord); err != nil {
+		return out, err
+	}
+	if err := botRunOwnOnly(q, b.Id); err != nil {
 		return out, err
 	}
 	execID, err := q.db().BotRunActive(q.ctx(), &b.Id)
