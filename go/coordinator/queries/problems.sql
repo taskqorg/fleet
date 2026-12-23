@@ -200,7 +200,7 @@ SELECT id, cause FROM problem WHERE state = 'open'
 ORDER BY id FOR UPDATE;
 
 -- name: ProblemsOpenOfSource :many
-SELECT id, cause, misses FROM problem WHERE state = 'open' AND source = @source::text AND cause LIKE 'problem:%' ORDER BY id;
+SELECT id, cause, misses, coalesce(data->'opening', 'null')::jsonb AS opening FROM problem WHERE state = 'open' AND source = @source::text AND cause LIKE 'problem:%' ORDER BY id;
 
 -- name: OpenPlacementDefectCauses :many
 SELECT cause, project_id, severity FROM problem

@@ -3384,6 +3384,62 @@ func TestSQLRules(t *testing.T) {
 			AND (cause LIKE 'problem:host:%:silent' OR cause LIKE 'problem:absence:%' OR cause LIKE '%:orphans' OR cause='problem:store:x:fill')`).Scan(&open); err != nil || !slices.Equal(open, kept) {
 			t.Fatalf("open %v, %v; want %v", open, err, kept)
 		}
+
+		// A stuck pipeline run and its step are one signal. Its Problem tells the present and its opening value, a new number
+		// asks for nobody, and "nothing to do" records what the rule still measured.
+		const cause = "problem:execution:idle:stuck"
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,started_at,parent_execution_id) VALUES
+			('idle','pipeline_run','running','confirmed',now()-interval '69 minutes',NULL),('idle:step:0','pipeline_step','running','confirmed',now()-interval '69 minutes','idle'),
+			('reviewer','agent_run','running','confirmed',now()-interval '69 minutes','idle')`)
+		pass := func(want string) (id string, change int64) {
+			t.Helper()
+			if err := rulesPass(e.ctx, e.app); err == nil {
+				t.Fatal("the span rules ran")
+			}
+			var texts string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(string_agg(text,' | '),''),coalesce(max(id),''),(SELECT coalesce(max(seq),0) FROM change WHERE kind='problem')
+				FROM problem WHERE state='open' AND cause LIKE 'problem:execution:idle%'`).Scan(&texts, &id, &change); err != nil || texts != want {
+				t.Fatalf("stuck Problems %q, %v; want %q", texts, err, want)
+			}
+			return id, change
+		}
+		_, before := pass("Execution idle has shown no activity for 69 minutes.")
+		var own bool // a run under a stuck run is work of its own
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT EXISTS(SELECT 1 FROM problem WHERE state='open' AND cause='problem:execution:reviewer:stuck')").Scan(&own); err != nil || !own {
+			t.Errorf("the stuck reviewer has no Problem: %v", err)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET started_at=started_at-interval '1 hour' WHERE id LIKE 'idle%'")
+		now := "Execution idle has shown no activity for 129 minutes. At opening: 69 minutes. Now: 129 minutes."
+		id, after := pass(now)
+		if after != before {
+			t.Errorf("a new number was announced: change %d after %d", after, before)
+		}
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": id, "close": "nothing-to-do", "note": "False"}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		var note, reason string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.note,a.payload->>'reason' FROM problem p JOIN audit_log a ON a.target='problem:P-' || p.seq AND a.field='close'
+			WHERE p.cause=$1`, cause).Scan(&note, &reason); err != nil || note != reason || !strings.HasPrefix(note, "False\nSignal at close, read ") || !strings.HasSuffix(note, " UTC: "+now) {
+			t.Errorf("closed with %q and %q, %v", note, reason, err)
+		}
+		pass("Execution idle has shown no activity for 129 minutes.") // it returns with an opening value of its own
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE id LIKE 'idle%' OR id='reviewer'")
+
+		// A run with a Problem of its own never becomes usual: the rule names to the span table when each was open, also after
+		// it has closed (23 December 2026: a pass hung for 7 minutes, and the next hang would have shown after 7).
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,text,data,phase,phase_at) VALUES ('hung','problem:absence:pass.hung','rules','absence-pass','Invented','{}','new',now())`)
+		for field, minutes := range map[string]int{"open": 60, "close": 50} {
+			lifecycleSQL(t, e, `INSERT INTO audit_log(id,seq,actor,target,field,at) SELECT $1,(SELECT max(seq) FROM audit_log)+100-$3::int,'fleet','problem:P-' || seq,$2,now()-make_interval(mins=>$3::int) FROM problem WHERE id='hung'`, newID(), field, minutes)
+		}
+		history := &passHistory{usual: map[string]float64{}}
+		if _, _, err := stateRules(e.ctx, e.app, map[string]bool{}, history); err != nil {
+			t.Fatal(err)
+		}
+		if i := slices.Index(history.passes, "pass.hung"); i < 0 || slices.Contains(history.passes[i+1:], "pass.hung") {
+			t.Errorf("openings of the hung pass: %v", history.passes)
+		} else if from, to := history.opened[i], history.closed[i]; len(from) != 16 || len(to) != 16 || to <= from {
+			t.Errorf("the hung pass had a Problem from %s to %s", from, to)
+		}
 	})
 
 	// A person finished the change of a refused review outside Fleet; it is merged and installed at a head that Fleet neither

@@ -1378,7 +1378,7 @@ func (q *Queries) PipelineWorkDelete(ctx context.Context, runID string) error {
 
 const pipelineWorkDue = `-- name: PipelineWorkDue :many
 
-SELECT run_id,attempts FROM pipeline_work WHERE next_attempt_at<=$1::pg_catalog.timestamptz ORDER BY next_attempt_at,run_id LIMIT $2
+SELECT run_id,attempts,next_attempt_at FROM pipeline_work WHERE next_attempt_at<=$1::pg_catalog.timestamptz ORDER BY next_attempt_at,run_id LIMIT $2
 `
 
 type PipelineWorkDueParams struct {
@@ -1387,8 +1387,9 @@ type PipelineWorkDueParams struct {
 }
 
 type PipelineWorkDueRow struct {
-	RunID    string
-	Attempts int32
+	RunID         string
+	Attempts      int32
+	NextAttemptAt time.Time
 }
 
 // Pipeline runs on the work kit (pipeline_work.go, docs/designs/fleet-standard.md S6): one pipeline_work row per run
@@ -1402,7 +1403,7 @@ func (q *Queries) PipelineWorkDue(ctx context.Context, arg PipelineWorkDueParams
 	var items []PipelineWorkDueRow
 	for rows.Next() {
 		var i PipelineWorkDueRow
-		if err := rows.Scan(&i.RunID, &i.Attempts); err != nil {
+		if err := rows.Scan(&i.RunID, &i.Attempts, &i.NextAttemptAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

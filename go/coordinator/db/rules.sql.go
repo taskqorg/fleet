@@ -458,6 +458,44 @@ func (q *Queries) RulesOwnerQuestions(ctx context.Context, arg RulesOwnerQuestio
 	return items, nil
 }
 
+const rulesPassCards = `-- name: RulesPassCards :many
+SELECT substr(p.cause, length('problem:absence:') + 1)::text AS pass,
+ (extract(epoch FROM h.opened) * 1000000)::bigint AS opened_us, (extract(epoch FROM h.closed) * 1000000)::bigint AS closed_us
+FROM problem p CROSS JOIN LATERAL (
+ SELECT a.field, a.at AS opened, coalesce(lead(a.at) OVER (ORDER BY a.seq), now()) AS closed
+ FROM audit_log a WHERE a.target = 'problem:P-' || p.seq AND a.field IN ('open', 'close')
+) h
+WHERE p.rule = 'absence-pass' AND h.field = 'open' AND h.closed > now() - interval '7 days' ORDER BY h.opened
+`
+
+type RulesPassCardsRow struct {
+	Pass     string
+	OpenedUs int64
+	ClosedUs int64
+}
+
+// When each absence-pass Problem was open in the last 7 days, from its history: the row keeps only the last occurrence.
+// The window keeps the history a lookup by index per Problem; as a plain join it read the whole audit log for each one.
+func (q *Queries) RulesPassCards(ctx context.Context) ([]RulesPassCardsRow, error) {
+	rows, err := q.db.Query(ctx, rulesPassCards)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RulesPassCardsRow
+	for rows.Next() {
+		var i RulesPassCardsRow
+		if err := rows.Scan(&i.Pass, &i.OpenedUs, &i.ClosedUs); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const rulesResourceFailing = `-- name: RulesResourceFailing :many
 SELECT ('execution '||execution_id)::text AS item FROM (SELECT DISTINCT execution_id FROM resource_work WHERE last_error IS NOT NULL AND attempts>=$1::int) w
 UNION ALL SELECT ('build of project '||project_id)::text FROM resource_build WHERE NOT ready AND attempts>=$1::int
@@ -574,7 +612,7 @@ func (q *Queries) RulesStoresDown(ctx context.Context) ([]RulesStoresDownRow, er
 }
 
 const rulesStuckExecutions = `-- name: RulesStuckExecutions :many
-SELECT e.id,e.project_id,e.host_id,extract(epoch FROM now()-greatest(
+SELECT e.id,e.kind,e.parent_execution_id,e.project_id,e.host_id,extract(epoch FROM now()-greatest(
  coalesce(greatest(
   (SELECT max(d.updated_at) FROM event d
    WHERE d.execution_id=e.id AND CASE
@@ -606,10 +644,12 @@ FROM execution e WHERE e.state='running' AND e.observation='confirmed' AND NOT c
 `
 
 type RulesStuckExecutionsRow struct {
-	ID        string
-	ProjectID *string
-	HostID    *string
-	Idle      float64
+	ID                string
+	Kind              ExecutionKind
+	ParentExecutionID *string
+	ProjectID         *string
+	HostID            *string
+	Idle              float64
 }
 
 // Confirmed running executions started over stuck_secs ago, with idle time since their last event or fresh dispatch handoff.
@@ -625,6 +665,8 @@ func (q *Queries) RulesStuckExecutions(ctx context.Context, stuckSecs float64) (
 		var i RulesStuckExecutionsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Kind,
+			&i.ParentExecutionID,
 			&i.ProjectID,
 			&i.HostID,
 			&i.Idle,

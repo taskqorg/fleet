@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"fleet/contract"
@@ -23,8 +22,6 @@ import (
 	"fleet/obs"
 	"github.com/jackc/pgx/v5"
 )
-
-var ingestMu sync.Mutex
 
 // Only the periodic ingest span publishes these totals. Write timing is passed to Store
 // for individual call writes, excluding the dedup read and the deferred spend wake.
@@ -137,11 +134,13 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 	if gatewayDir() == "" {
 		return 0, nil
 	}
+	release, waited, _, err := a.ingestQueue.enter(ctx, "connections.ingest.queue-wait")
+	timing.mutexWait = waited
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	start := time.Now()
-	ingestMu.Lock()
-	timing.mutexWait = time.Since(start)
-	defer ingestMu.Unlock()
-	start = time.Now()
 	dir := filepath.Join(gatewayDir(), "state", "spool")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -248,6 +247,13 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				return added, err
 			}
 		}
+		// Lines come in the order they were written, so the one in work is the oldest not imported. A line kept for a retry
+		// is no measure: it can wait for good.
+		working := func(line parsedLine) {
+			if line.span.offset >= previous[path].end {
+				a.importOldest.Store(line.call.StartedAt + line.call.Ms)
+			}
+		}
 		for _, line := range parsed {
 			l := line.call
 			phase, recorded := existing["call:"+l.CallId]
@@ -257,6 +263,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 					timing.duplicates++
 					continue
 				}
+				working(line)
 				var recorded bool
 				if err := a.store.Write(writeCtx, nil, nil, func(q *Request) error {
 					var err error
@@ -280,6 +287,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				timing.duplicates++
 				continue
 			}
+			working(line)
 			var locks []string
 			if l.UsageKey != nil && *l.UsageKey != "" {
 				locks = []string{"usageKey:" + *l.UsageKey}
@@ -310,6 +318,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				changed = append(changed, "call:"+l.CallId)
 			}
 		}
+		a.importOldest.Store(0)
 		start = time.Now()
 		if past && unimported > 0 {
 			log.Printf("spool %s: past day kept, %d line(s) not imported", f, unimported)

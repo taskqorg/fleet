@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"slices"
@@ -232,6 +233,7 @@ type kitHealthState struct {
 	busySince   time.Time
 	busyLock    string
 	busyFromDue bool
+	working     map[string]bool // the items a worker of the current pass runs, by key
 }
 
 // kitQueueHealth: a queue whose own bookkeeping (selection, a failure write) keeps failing backs off as a whole,
@@ -248,7 +250,7 @@ func newWorkKit(a *App, now func() time.Time, seed uint64) *workKit {
 	k := &workKit{a: a, now: now, cohort: resourceCohortSize, rng: rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)), health: map[string]*kitHealthState{}}
 	k.queues = kitQueues
 	for _, q := range k.queues {
-		k.health[q.Name] = &kitHealthState{}
+		k.health[q.Name] = &kitHealthState{working: map[string]bool{}}
 	}
 	return k
 }
@@ -288,6 +290,23 @@ func (k *workKit) kitHealth() []kitQueueHealth {
 		}
 	}
 	return out
+}
+
+func (k *workKit) setWorking(q *kitQueue, key string, on bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if on {
+		k.health[q.Name].working[key] = true
+	} else {
+		delete(k.health[q.Name].working, key)
+	}
+}
+
+// workingOn: the items that workers of the named queue run now.
+func (k *workKit) workingOn(name string) []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Sorted(maps.Keys(k.health[name].working))
 }
 
 type kitSkippedClaim struct {
@@ -547,7 +566,9 @@ func (k *workKit) run(ctx context.Context, q *kitQueue, now time.Time, claims []
 			cp.WaitLock = 0
 			c = &cp
 		}
-		s, b := k.one(ctx, q, now, c)
+		k.setWorking(q, c.Key, true)
+		s, b := k.one(context.WithValue(ctx, workItemKey{}, c.Key), q, now, c)
+		k.setWorking(q, c.Key, false)
 		mu.Lock()
 		stepErr, bookErr = errors.Join(stepErr, s), errors.Join(bookErr, b)
 		mu.Unlock()
@@ -988,7 +1009,8 @@ const kitBusyStallAfter = 5 * time.Minute
 
 // workStalled: the work-stalled finding of a's kit, when the bookkeeping of one of its queues keeps failing
 // or a queue's oldest busy-skipped due item has been overdue (or skipped when DueAt is unset) for more than 5 minutes.
-func workStalled(a *App) (contract.Finding, bool) {
+// waiting says the same of pipeline runs that no worker has taken (recordedWaits), "" when there is none.
+func workStalled(a *App, waiting string) (contract.Finding, bool) {
 	v, ok := kitDefault.Load(a)
 	if !ok {
 		return contract.Finding{}, false
@@ -1019,7 +1041,13 @@ func workStalled(a *App) (contract.Finding, bool) {
 		}
 		if qStalled {
 			stalled++
+			if h.Queue == "pipeline" {
+				waiting = "" // the reason is known
+			}
 		}
+	}
+	if waiting != "" {
+		stalled++
 	}
 	if stalled == 0 {
 		return contract.Finding{}, false
@@ -1030,6 +1058,9 @@ func workStalled(a *App) (contract.Finding, bool) {
 	}
 	if len(busy) > 0 {
 		parts = append(parts, fmt.Sprintf("Work kit queues skipped on busy locks: %s.", strings.Join(busy, ", ")))
+	}
+	if waiting != "" {
+		parts = append(parts, waiting)
 	}
 	f := contract.Finding{Rule: "work-stalled", Subject: "work kit", Value: float64(stalled), Cause: "problem:work:stalled", Exemplars: []string{}}
 	text(&f, strings.Join(parts, " "))
