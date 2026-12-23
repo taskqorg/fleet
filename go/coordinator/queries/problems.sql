@@ -11,9 +11,10 @@ SELECT id FROM problem WHERE cause = @cause AND state = 'closed'
  AND (NOT @match_project::bool OR project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text)
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE;
 
--- name: ProblemInsert :exec
+-- name: ProblemInsert :one
 INSERT INTO problem(id, cause, source, rule, project_id, text, data, owner_bot_id, severity)
-VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb, sqlc.narg(owner_bot_id), @severity);
+VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb, sqlc.narg(owner_bot_id), @severity)
+RETURNING seq;
 
 -- name: ProblemRunEditDiagnostic :exec
 UPDATE problem SET text = @text, data=(data - 'url') || @classification::jsonb
@@ -182,8 +183,7 @@ UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::
    ELSE data
  END
 WHERE id = ANY(@ids::text[]) AND state = 'open'
-RETURNING id;
-
+RETURNING id, seq, project_id;
 
 -- name: ProblemClearReaderWatchOwner :exec
 UPDATE problem SET owner_bot_id = NULL, wake_reason = NULL

@@ -32,6 +32,11 @@ WHERE delegation IS NOT NULL
  AND (sqlc.narg(child_execution_id)::text IS NULL OR delegation->>'childExecutionId'=sqlc.narg(child_execution_id)::text)
 ORDER BY seq;
 
+-- name: DelegationResultWaits :one
+-- A finished child's result that its parent conversation has not received.
+SELECT EXISTS (SELECT 1 FROM execution WHERE delegation IS NOT NULL AND delegation->>'parentSessionId' = @session_id::text
+  AND delegation->>'state' = 'result-retained' AND coalesce(delegation->>'continuationExecutionId', '') = '')::boolean;
+
 -- name: DelegationPut :execrows
 -- A delegation record on its child execution; the child's parent once known.
 UPDATE execution SET delegation= @delegation, parent_execution_id=coalesce(parent_execution_id, sqlc.narg(parent_execution_id)) WHERE id= @id;

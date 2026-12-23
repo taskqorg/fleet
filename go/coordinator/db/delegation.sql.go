@@ -78,6 +78,19 @@ func (q *Queries) DelegationPut(ctx context.Context, arg DelegationPutParams) (i
 	return result.RowsAffected(), nil
 }
 
+const delegationResultWaits = `-- name: DelegationResultWaits :one
+SELECT EXISTS (SELECT 1 FROM execution WHERE delegation IS NOT NULL AND delegation->>'parentSessionId' = $1::text
+  AND delegation->>'state' = 'result-retained' AND coalesce(delegation->>'continuationExecutionId', '') = '')::boolean
+`
+
+// A finished child's result that its parent conversation has not received.
+func (q *Queries) DelegationResultWaits(ctx context.Context, sessionID string) (bool, error) {
+	row := q.db.QueryRow(ctx, delegationResultWaits, sessionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const delegationSourceWorkDelete = `-- name: DelegationSourceWorkDelete :exec
 DELETE FROM delegation_source_work WHERE delegation_id=$1
 `

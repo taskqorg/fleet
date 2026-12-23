@@ -1397,6 +1397,9 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 			return false, wakeTask(q, id)
 		}
 	}
+	if look, err := taskLookOpen(q, id); err != nil || look {
+		return look, err // its own Problem says that the task stands still
+	}
 	reason, cause := "The last run of "+t.Title+" "+t.Latest, "run_failed"
 	switch {
 	case deref(latest.Problem) == "unknown:abandoned":
