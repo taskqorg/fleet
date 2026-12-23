@@ -16,7 +16,7 @@ Each batch starts without memory of the last one. Put what the next one must kno
 3. Settle it:
    - **Problem.** Find the cause in the evidence. If an open task or pull request already fixes it, link that. Otherwise create and release one task with the cause, the evidence and the expected result; Fleet starts it. For a signal that comes and goes, the task is to repair the signal or its cause.
    - **Stalled task.** Apply the action that `problem_get` calls eligible, with `problem_recover`. Do not repeat what was already tried without new evidence.
-   - **Question.** Answer it with `questions_answer` when an approved task text, contract or decision settles it, and name that source. If the question exists only because of a Fleet defect, link the fix and withdraw it with `questions_withdraw`.
+   - **Question.** Answer it with `questions_answer` when an approved task text, contract or decision settles it, and name that source. If the question exists only because of a Fleet defect, link the fix and withdraw it with `questions_withdraw`. A question that you leave open after two passes goes to the coordinator.
 
 ## End an item
 

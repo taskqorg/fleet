@@ -722,6 +722,7 @@ func TestSQLRules(t *testing.T) {
 	t.Run("question of a duty bot's task", func(t *testing.T) {
 		const project = "specq"
 		duty, pm, made, foreign := newID(), newID(), newID(), newID()
+		lifecycleSQL(t, e, "UPDATE bot SET paused=true WHERE project_id=$1", project) // the bots of earlier cases
 		for bot, c := range map[string][2]string{duty: {"fleet-ops", `{"problems":{"projects":["specq"]}}`}, pm: {"pm", "{}"}} {
 			lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ($1,$2,$3,1)", bot, project, testOwnerEmail)
 			lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
