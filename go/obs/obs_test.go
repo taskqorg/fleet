@@ -306,26 +306,46 @@ func TestSpanWriter(t *testing.T) {
 	})
 
 	t.Run("a purge leaves no row to send", func(t *testing.T) {
-		f := fake()
-		w, _, _ := start(t, file(t), f, nil)
-		opened(t, w)
-		add(t, w, "host:0", "first")
-		until(t, "the first batch is sent", empty(w))
-		f.set(func() { f.down = true })
-		add(t, w, "host:1", "a")
-		until(t, "a group is saved", func() bool { saved, _ := w.store.Load().hasPart(); return saved })
-		add(t, w, "host:2", "b", "c")
-		if err := w.Remove([]string{"run-a", "run-b"}); !errors.Is(err, ErrSending) {
-			t.Fatalf("with a group in flight: %v", err)
-		}
-		f.set(func() { f.down = false })
-		until(t, "the rest is sent", empty(w))
-		if got := f.stored(); !slices.Equal(got, []string{"first", "a", "c"}) {
-			t.Fatalf("stored %v", got)
-		}
-		if err := w.Remove([]string{"run-a", "run-b"}); err != nil {
+		s, err := openSpool(file(t))
+		if err != nil {
 			t.Fatal(err)
 		}
+		defer s.db.Close()
+		w := &Writer{wake: make(chan struct{}, 1)}
+		w.store.Store(s)
+		add(t, w, "host:1", "a")
+		add(t, w, "host:2", "b", "c")
+		if err := w.Remove(t.Context(), []string{"run-a", "run-b"}); err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.next(10)
+		if err != nil || p == nil || !bytes.Equal(p.body, spanLines("c")) {
+			t.Fatalf("left %+v, %v; want c", p, err)
+		}
+		if err := w.Remove(t.Context(), []string{"run-c"}); !errors.Is(err, ErrSending) {
+			t.Fatalf("with an unconfirmed group: %v", err)
+		}
+	})
+
+	t.Run("a store that takes no writes counts as behind", func(t *testing.T) {
+		w, _, _ := start(t, file(t), fake(), nil)
+		opened(t, w)
+		db := w.store.Load().db
+		if _, err := db.Exec(`PRAGMA max_page_count = 1`); err != nil { // the present size: a full disk
+			t.Fatal(err)
+		}
+		before, big := time.Now(), bytes.Repeat([]byte("x"), 1_000_000)
+		if err := w.AddBatch("host:1", 1, big); err == nil {
+			t.Fatal("a full store took a batch")
+		}
+		if got, err := w.Waiting(); err != nil || got.Blocked == nil || got.Oldest.Before(before) {
+			t.Fatalf("waiting %+v, %v", got, err)
+		}
+		if _, err := db.Exec(`PRAGMA max_page_count = 1000000`); err != nil {
+			t.Fatal(err)
+		}
+		add(t, w, "host:1", "a")
+		until(t, "the store is even again", func() bool { got, err := w.Waiting(); return err == nil && got.Oldest.IsZero() })
 	})
 
 	// Against a real server of the installed version: FLEET_TEST_CLICKHOUSE_URL names one with an empty database.

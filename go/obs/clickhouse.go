@@ -247,6 +247,8 @@ type Writer struct {
 	down, up   bool // up: a group was stored since the process started
 	closeStale bool
 	recoveries []int64
+	blockedAt  time.Time // the store takes no writes since then
+	blocked    error
 
 	payloadWritesMu sync.Mutex
 	payloadWrites   [64]PayloadStorageWrite
@@ -274,10 +276,29 @@ func (w *Writer) Loss() WriterLoss {
 // Waiting is what the store holds for ClickHouse; an error when this process does not hold the store.
 func (w *Writer) Waiting() (Waiting, error) {
 	s := w.store.Load()
+	w.mu.Lock()
+	at, blocked := w.blockedAt, w.blocked
+	w.mu.Unlock()
 	if s == nil {
-		return Waiting{}, errStoreClosed
+		return Waiting{}, errors.Join(errStoreClosed, blocked)
 	}
-	return s.waiting()
+	out, err := s.waiting()
+	if out.Blocked = blocked; blocked != nil && (out.Oldest.IsZero() || at.Before(out.Oldest)) {
+		out.Oldest = at
+	}
+	return out, err
+}
+
+// wrote notes the outcome of a write to the store. Spans that could not be written wait in memory or on their host.
+func (w *Writer) wrote(err error) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.blocked = err; err == nil {
+		w.blockedAt = time.Time{}
+	} else if w.blockedAt.IsZero() {
+		w.blockedAt = time.Now()
+	}
+	return err
 }
 
 // AddBatch stores a host's rows under its key before it returns; a key stored before is accepted and changes nothing.
@@ -288,12 +309,12 @@ func (w *Writer) AddBatch(key string, rows int, body []byte) error {
 	}
 	_, err := s.add(key, int64(rows), body, 0, 0)
 	w.wakeSender()
-	return err
+	return w.wrote(err)
 }
 
 // Remove deletes the rows of executions from the store. ErrSending: a group sent before may still hold some, so a
 // delete in ClickHouse would miss them; the caller comes again later.
-func (w *Writer) Remove(executions []string) error {
+func (w *Writer) Remove(ctx context.Context, executions []string) error {
 	s := w.store.Load()
 	if s == nil {
 		return errStoreClosed
@@ -302,15 +323,14 @@ func (w *Writer) Remove(executions []string) error {
 	for _, id := range executions {
 		ids[id] = true
 	}
-	if err := s.remove(ids); err != nil {
-		return err
-	}
-	w.sendMu.Lock() // the attempt under way settles first
+	w.sendMu.Lock() // the attempt under way settles first, and no group forms meanwhile
 	defer w.sendMu.Unlock()
-	if saved, err := s.hasPart(); err != nil || saved {
-		return errors.Join(err, ErrSending)
+	if saved, err := s.hasPart(); err != nil {
+		return err
+	} else if saved {
+		return ErrSending
 	}
-	return nil
+	return s.remove(ctx, ids)
 }
 
 // PayloadStorageWrites copies the bounded insert history, oldest first, without the roots no insert carried yet.
@@ -424,10 +444,10 @@ func (w *Writer) write(ctx context.Context) {
 		return err == nil
 	}
 	flush := func() {
-		if w.store.Load() == nil && !try(w.open) {
+		if w.store.Load() == nil && !try(func() error { return w.wrote(w.open()) }) {
 			return
 		}
-		if len(batch) > 0 && try(func() error { return w.save(batch) }) {
+		if len(batch) > 0 && try(func() error { return w.wrote(w.save(batch)) }) {
 			batch = nil
 		}
 	}
@@ -525,9 +545,9 @@ func (w *Writer) enforce() error {
 			return err
 		}
 		w.mu.Lock()
-		failing := w.failed > 0
+		down := w.down
 		w.mu.Unlock()
-		if used <= w.maxBytes && !(failing && w.DiskLow != nil && w.DiskLow()) {
+		if used <= w.maxBytes && !(down && w.DiskLow != nil && w.DiskLow()) {
 			return nil
 		}
 		lost, err := s.evict()

@@ -2,6 +2,7 @@ package obs
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -277,8 +278,8 @@ func (s *spool) size() (int64, error) {
 	return (pages - free) * size, nil
 }
 
-// remove deletes the rows of executions from the batches no part covers and from the set-aside rows.
-func (s *spool) remove(executions map[string]bool) error {
+// remove deletes the rows of executions from the batches and the set-aside rows. The caller sees to it that no part exists.
+func (s *spool) remove(ctx context.Context, executions map[string]bool) error {
 	keep := func(body []byte) (out []byte, rows int64) {
 		for line := range bytes.Lines(body) {
 			var x struct {
@@ -292,12 +293,15 @@ func (s *spool) remove(executions map[string]bool) error {
 		return out, rows
 	}
 	for _, t := range []struct{ read, write, drop string }{
-		{`SELECT seq, body FROM batch WHERE seq > ? AND ` + unsaved + ` ORDER BY seq LIMIT 1`,
-			`UPDATE batch SET body = ?, bytes = ?, rows = ? WHERE seq = ? AND ` + unsaved, `DELETE FROM batch WHERE seq = ? AND ` + unsaved},
+		{`SELECT seq, body FROM batch WHERE seq > ? ORDER BY seq LIMIT 1`,
+			`UPDATE batch SET body = ?, bytes = ?, rows = ? WHERE seq = ?`, `DELETE FROM batch WHERE seq = ?`},
 		{`SELECT seq, body FROM aside WHERE seq > ? ORDER BY seq LIMIT 1`, "", `DELETE FROM aside WHERE seq = ?`},
 	} {
-		// One batch at a time: the writer and the sender use the file in between.
+		// One batch at a time: the writer and the hosts use the file in between.
 		for seq := int64(0); ; {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			var body []byte
 			if err := s.db.QueryRow(t.read, seq).Scan(&seq, &body); errors.Is(err, sql.ErrNoRows) {
 				break
@@ -327,10 +331,12 @@ func (s *spool) hasPart() (saved bool, err error) {
 	return saved, err
 }
 
-// Waiting is what the store holds for ClickHouse; Oldest is when its oldest batch reached the store.
+// Waiting is what the store holds for ClickHouse. Oldest is when its oldest batch reached the store or, if that is
+// earlier, since when the store takes no writes; Blocked says why it takes none.
 type Waiting struct {
 	Rows, Bytes int64
 	Oldest      time.Time
+	Blocked     error
 }
 
 func (s *spool) waiting() (w Waiting, err error) {

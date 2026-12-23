@@ -372,16 +372,16 @@ func clickhouseStrings(ids []string) string {
 	return "[" + strings.Join(q, ",") + "]"
 }
 
-// spanLag is how far the span table is behind: the age of the oldest row that waits for it. From the shortest time a host
+// spanLag is how far the span table is behind: the age of the oldest row that waits for it, also when the store takes no writes. From the shortest time a host
 // may be silent on, a missing row says nothing any more: the rules get an error and keep what they found before.
 func spanLag() (time.Duration, error) {
 	w, err := spanWriter.Waiting()
-	if err != nil || w.Rows == 0 {
+	if err != nil || w.Oldest.IsZero() {
 		return 0, err
 	}
 	lag := max(time.Since(w.Oldest), 0)
 	if lag >= ruleHostSilent {
-		return lag, fmt.Errorf("span table is %s behind", lag.Round(time.Second))
+		return lag, errors.Join(fmt.Errorf("span table is %s behind", lag.Round(time.Second)), w.Blocked)
 	}
 	return lag, nil
 }
@@ -392,7 +392,7 @@ func spanDeleteExecutions(ctx context.Context, ids []string) error {
 	if spanStore == nil {
 		return nil
 	}
-	if err := spanWriter.Remove(ids); err != nil {
+	if err := spanWriter.Remove(ctx, ids); err != nil {
 		return err
 	}
 	return spanStore.Exec(ctx, "DELETE FROM span WHERE execution_id IN {ids:Array(String)}", map[string]string{"ids": clickhouseStrings(ids)})
