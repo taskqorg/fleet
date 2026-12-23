@@ -197,10 +197,13 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	}
 	d.Escalation = "work-stall"
 	text := workStallCardText(e, t, lang)
+	d.Need = string(e.OwnerOnlyReason) // only then is it the owner's question (classify_question)
 	if len(d.Actions) == 0 {
-		// The owner stage keeps its bot owner while a person decides, so the stage, not a missing owner, marks this card.
 		if p.OwnerBotID != nil && (p.StallStage == nil || *p.StallStage != "owner") {
-			return "", recoveryCardFault(q, p, "")
+			return "", recoveryCardFault(q, p, "") // an earlier stage: its bot still works on the stall
+		}
+		if e.OwnerOnlyReason == ownerOnlyNone {
+			return "", handUpStall(q, p)
 		}
 		d.Escalation = "only-you"
 		text += " " + say(lang, "stall_no_recovery", "")
@@ -222,7 +225,7 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	}
 	reply, err := createProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", ProjectID: deref(p.ProjectID), Text: text,
-		Options: jsonBytes(options), Data: jsonBytes(d), AskedBy: ptr("fleet"), DirectToOwner: true,
+		Options: jsonBytes(options), Data: jsonBytes(d), AskedBy: ptr("fleet"),
 	}, owner)
 	if err != nil {
 		return "", err
@@ -307,6 +310,16 @@ func recoveryCardFault(q *Request, p db.Problem, cardID string) error {
 		afterCommit(q, q.app.wakeBots)
 	}
 	return audit(q, "problem:"+p.ID, "recovery-card-fault", nil, fault, auditExtra{ProjectID: p.ProjectID, Reason: reason})
+}
+
+// handUpStall: nobody named what only the owner can give and no recovery action is left, so the coordinator holds the stall.
+func handUpStall(q *Request, p db.Problem) error {
+	const need = "No automatic recovery action is left for this work stall."
+	n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: "fleet", Need: need})
+	if err != nil || n == 0 {
+		return err
+	}
+	return audit(q, "problem:"+problemCode(p.Seq), "holder", nil, "coordinator", auditExtra{ProjectID: p.ProjectID, Reason: need})
 }
 
 func recoveryQuestionActions(q *Request, row db.Question, d workStallDecision) ([]string, error) {
@@ -580,7 +593,7 @@ func stallConversationReady(q *Request, botID, project, profile, subject string)
 
 // stallDiagnosticCandidates: the bots that may take a Diagnose turn for p, in the order Fleet tries them: every
 // Problems duty bot naming the project, else every system duty bot (a paused project duty never falls through to the
-// system duty, as newProblemOwner), then the project's unpaused PM bots (nextProblemActor's PM rung). A work stall
+// system duty, as newProblemOwner). No PM bot (owner decision 2026-12-23). A work stall
 // Problem admits any of them through checkRecoveryDuty (its stall stage is set).
 func stallDiagnosticCandidates(q *Request, p db.Problem) ([]string, error) {
 	duties, err := problemDuties(q)
@@ -607,36 +620,20 @@ func stallDiagnosticCandidates(q *Request, p db.Problem) ([]string, error) {
 			}
 		}
 	}
-	if projectID != "" {
-		pms, err := q.db().ProjectPMBots(q.ctx(), projectID)
-		if err != nil {
-			return nil, err
-		}
-		for _, id := range pms {
-			add(id)
-		}
-	}
 	return out, nil
 }
 
-// stallMasterCandidates: the task's master, in order: its managing bot (bot_task created or managed), then, for a task
-// with no managing-bot link, the project's PM bots, paused ones included (an addressed item waits for them).
-func stallMasterCandidates(q *Request, p db.Problem, t db.Task) ([]string, error) {
-	var out []string
-	if t.ID != "" {
-		id, err := q.db().TaskManagingBot(q.ctx(), t.ID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		if id != "" {
-			return []string{id}, nil
-		}
+// stallMasterCandidates: the task's master is its managing bot (bot_task created or managed), a paused one included: an
+// addressed item waits for it. A task without one has no master; the coordinator decides.
+func stallMasterCandidates(q *Request, t db.Task) ([]string, error) {
+	if t.ID == "" {
+		return nil, nil
 	}
-	projectID := firstString(deref(t.ProjectID), deref(p.ProjectID))
-	if projectID == "" {
-		return out, nil
+	id, err := q.db().TaskManagingBot(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && id == "" {
+		return nil, nil
 	}
-	return q.db().ProjectMasterBots(q.ctx(), projectID)
+	return []string{id}, err
 }
 
 // stallDiagnosticBot: the first Diagnose candidate that would admit the wake now: authorized, not paused, and with a
@@ -651,7 +648,7 @@ func stallDiagnosticBot(q *Request, p db.Problem) (*botFull, error) {
 
 // stallMasterBot: the task's master that may take the addressed item now (a pause only delays it).
 func stallMasterBot(q *Request, p db.Problem, t db.Task) (*botFull, error) {
-	ids, err := stallMasterCandidates(q, p, t)
+	ids, err := stallMasterCandidates(q, t)
 	if err != nil {
 		return nil, err
 	}
@@ -688,7 +685,7 @@ func checkStallDiagnosticPreview(q *Request, p db.Problem) error {
 }
 
 func checkStallMasterPreview(q *Request, p db.Problem, t db.Task) error {
-	ids, err := stallMasterCandidates(q, p, t)
+	ids, err := stallMasterCandidates(q, t)
 	if err != nil {
 		return err
 	}
