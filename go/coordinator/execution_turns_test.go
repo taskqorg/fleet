@@ -2716,6 +2716,46 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: the OpenAI Problem says %q, want %q", c.name, text, c.says)
 			}
 		}
+		// The daily vulnerability check of main has one Problem, on the coordinator's list.
+		at := now.UTC()
+		run := func(id int64, ago time.Duration, branch, status, conclusion string) dhRun {
+			return dhRun{ID: id, Branch: branch, Event: "schedule", Status: status, Conclusion: optStr(conclusion), CreatedAt: at.Add(-ago).Format(time.RFC3339), URL: fmt.Sprintf("https://invented/runs/%d", id)}
+		}
+		failed, passed := run(1, 30*time.Hour, "main", "completed", "failure"), run(2, 20*time.Hour, "main", "completed", "success")
+		for _, c := range []struct {
+			name string
+			runs []dhRun
+			says string // "": no Problem
+		}{
+			{"a failed run", []dhRun{failed}, "vulnerability check of main (vuln.yml) failed (failure): https://invented/runs/1"},
+			{"a success on another branch, a cancelled and a running one", []dhRun{failed, run(3, 3*time.Hour, "fleet/invented", "completed", "success"), run(4, 2*time.Hour, "main", "completed", "cancelled"), run(5, time.Hour, "main", "in_progress", "")}, "runs/1"},
+			{"another failed run", []dhRun{failed, run(6, time.Hour, "main", "completed", "timed_out")}, "failed (timed out): https://invented/runs/6"},
+			{"the forge does not answer", nil, "runs/6"},
+			{"the next successful run", []dhRun{failed, passed}, ""},
+			{"no run for two days", []dhRun{run(7, 49*time.Hour, "main", "completed", "success")}, "has not finished a run for two days"},
+			{"it runs again", []dhRun{passed}, ""},
+		} {
+			err := watchVulnCheck(e.ctx, e.app, at, func(into any, tool string, kv ...string) error {
+				args := map[string]string{}
+				for i := 0; i < len(kv); i += 2 {
+					args[kv[i]] = kv[i+1]
+				}
+				if c.runs == nil || args["workflow"] != "vuln.yml" {
+					return fmt.Errorf("invented")
+				}
+				runs := slices.DeleteFunc(slices.Clone(c.runs), func(r dhRun) bool { return r.Event != args["event"] || !strings.HasPrefix(r.CreatedAt, args["date"]) })
+				return json.Unmarshal(jsonBytes(doc{"workflow_runs": runs}), into)
+			})
+			var open, listed int
+			var text string
+			if serr := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*),count(*) FILTER (WHERE project_id='fleet' AND problem_waiting_since(p) IS NOT NULL),coalesce(max(text),'')
+				FROM problem p WHERE cause='problem:vulnerability-check' AND closed_at IS NULL`).Scan(&open, &listed, &text); serr != nil {
+				t.Fatal(serr)
+			}
+			if want := min(len(c.says), 1); (err != nil) != (c.runs == nil) || open != want || listed != want || !strings.Contains(text, c.says) {
+				t.Errorf("%s: %d Problems, %d on the coordinator's list, %q, %v; want %q", c.name, open, listed, text, err, c.says)
+			}
+		}
 	})
 
 	// A run that reported success and changed nothing, from its end to the decision. Only a task without a change of its own

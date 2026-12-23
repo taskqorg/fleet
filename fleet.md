@@ -257,7 +257,7 @@ Go rules:
 - Allowed for error reporting: `github.com/getsentry/sentry-go`, the Sentry protocol of Bugsink, Fleet's error tracker ([error tracking](docs/designs/fleet-error-tracking.md)).
 - Not built: a Linux run of the executor probe's signal and crash checks in CI; it precedes the executor port.
 - `CGO_ENABLED=0` for every binary, checked in CI. Any need for C is a stop-and-ask.
-- One Go module (`go/`), one `go.sum`; builds use `-mod=readonly`; the default checksum database stays on; `govulncheck` runs once a day on main (`vuln.yml`).
+- One Go module (`go/`), one `go.sum`; builds use `-mod=readonly`; the default checksum database stays on; `govulncheck` runs once a day on main (`vuln.yml`). A failed run, or none for two days, is one Problem on the coordinator's list until a run succeeds (`watchVulnCheck` in `go/coordinator/delivery_history.go`).
 - Contract types are generated from `contracts/*.schema.json` by `go/gen`; the Go files (`go/contract/*_gen.go`) are committed and CI fails when `go generate` changes them. A conflict in a generated file is resolved by running `go generate`, never by hand.
 - Release binaries are built with `-trimpath` in one Linux CI job, each with a SHA-256 file: the coordinator, the executor and the gateway for linux/amd64 and darwin/arm64. No macOS runner.
 - Checks per change: build, static checks, fast Go and app unit tests and one smoke of the real coordinator, executor and gateway (`tests/trial/run.ts`) ([checks per change](docs/designs/fleet-delivery-pipeline.md#checks-per-change)).

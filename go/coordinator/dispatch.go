@@ -393,6 +393,7 @@ type dispatchContext struct {
 	caps                   map[string][]string
 	forgeLogins            map[string]*[]contract.ForgeLogin
 	sandboxRefused         map[string]bool  // hosts whose last poll carried a failed Antigravity sandbox write probe
+	sandboxQuota           map[string]bool  // hosts whose last poll says that quota keeps that probe from running
 	sandboxMeasuring       map[string]int64 // hosts whose last poll reported Antigravity sandbox write not-measured (since ms)
 	readiness              map[string][]contract.HostReadinessEntry
 	reviewHarnesses        map[string][]string
@@ -580,6 +581,12 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 				k.sandboxRefused = map[string]bool{}
 			}
 			k.sandboxRefused[r.ID] = true
+		}
+		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe.Unknown() && deref(o.AntigravitySandboxProbe.Detail) == contract.AntigravityQuotaStop {
+			if k.sandboxQuota == nil {
+				k.sandboxQuota = map[string]bool{}
+			}
+			k.sandboxQuota[r.ID] = true
 		}
 		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe.Measuring() && o.AntigravitySandboxProbe.SinceMs() > 0 {
 			if k.sandboxMeasuring == nil {
@@ -1471,7 +1478,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				ranks[s] = subscriptionRank{tier: 1, loan: loanKinds[s]}
 			}
 		}
-		if !useDef {
+		if !useDef && !pinsTrial(e) { // a host's own login names no subscription, so it can be one that is paused
 			subs = append(subs, nil)
 			ranks[nil] = subscriptionRank{tier: 2}
 		}
@@ -1902,6 +1909,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: measuring since "+hhmm, antigravitySandboxMeasuringCause(id))
 				} else if k.sandboxRefused[id] {
 					skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", antigravitySandboxWriteCause(id))
+				} else if k.sandboxQuota[id] {
+					skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: not measured, Antigravity quota on "+id+" is used up", antigravitySandboxMeasuringCause(id))
 				} else {
 					skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: unknown", antigravitySandboxMeasuringCause(id))
 				}
@@ -3015,6 +3024,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
+		}
+		if proposal, err := pinsProposalTrial(q, cur); err != nil || proposal {
+			return err // the proposal's line on the coordinator's list names the wait (pins_proposals.go), never the subscription's Problem
 		}
 		if !eligibility {
 			afterCommit(q, func() {
