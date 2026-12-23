@@ -1192,7 +1192,8 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
      ELSE problem_waiting_since(p) IS NOT NULL OR p.source='task-recovery' AND CASE WHEN p.phase='snoozed'
       THEN p.snoozed_until>now() AND (SELECT a.actor NOT LIKE 'execution:%' FROM audit_log a WHERE a.target='problem:P-'||p.seq
        AND a.field IN ('phase','snoozedUntil') ORDER BY a.seq DESC LIMIT 1)
-      ELSE coalesce(problem_holder(p) IN ('run','bot'),false) END END)
+      ELSE EXISTS (SELECT 1 FROM bot b WHERE b.id=p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL
+       AND (p.wake_reason IS NOT NULL OR EXISTS (SELECT 1 FROM execution e WHERE e.id=p.given_to AND run_alive(e)))) END END)
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:task-recovery:'||t.id||':stalled'
    AND p.closed_at>sqlc.arg(idle_before)::timestamptz)
 ORDER BY t.updated_at,t.id;
@@ -1209,7 +1210,7 @@ WHERE e.id=$1 AND e.bot_id IS NOT NULL AND m.source='trigger'
  AND qq.kind='acceptance' AND qq.state='open' AND qq.tombstoned_at IS NULL
  AND qq.addressed_to LIKE 'bot:%' AND qq.asked_at<=m.updated_at
  AND (
-  (s.subject IN ('task:'||qq.task_id,'problems') AND qq.addressed_to='bot:'||e.bot_id
+  (s.subject='task:'||qq.task_id AND qq.addressed_to='bot:'||e.bot_id
    AND strpos(m.text,'question '||qq.id||' on task '||qq.task_id)>0)
   OR (s.subject='problems' AND EXISTS (
    SELECT 1 FROM problem p WHERE p.owner_bot_id=e.bot_id AND p.state='open'

@@ -2304,6 +2304,8 @@ CREATE TABLE youtrack_task (
   "tombstoned_at" timestamp with time zone,
   "issue_resolved" boolean
 );
+CREATE FUNCTION bot_started_run(bot text, x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION bot_takes_questions(b bot) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION classify_question(kind text, data jsonb) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION execution_offline_reclaimable(x execution, offline_secs double precision) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_conn_meta_all() RETURNS TABLE(id text, provider text) LANGUAGE sql AS $$ SELECT NULL $$;
@@ -2358,10 +2360,8 @@ CREATE FUNCTION resource_enqueue_source(eid text, old_project text, new_project 
 CREATE FUNCTION resource_execution_facts(r execution) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION resource_metadata_class(p_kind text, p_id text, p_provider jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION resource_reasons_merge(old jsonb, delta jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT NULL $$;
-CREATE FUNCTION bot_started_run(bot text, x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
-CREATE FUNCTION bot_takes_questions(b bot) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
-CREATE FUNCTION run_over(x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION run_alive(x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION run_over(x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_derived_drift() RETURNS TABLE(task_id text, present boolean, stored jsonb, expected jsonb) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_derived_recompute(p_task text) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_derived_values(p_task text) RETURNS TABLE(project_id text, agent text, host text, started_at timestamp with time zone, open_questions integer, executions integer, last_agent text) LANGUAGE sql AS $$ SELECT NULL $$;

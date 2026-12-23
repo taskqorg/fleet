@@ -32,6 +32,7 @@ AS $function$
  SELECT x.kind = 'agent_run' AND EXISTS (SELECT 1 FROM session s LEFT JOIN execution c ON c.id = s.created_by_execution_id
   WHERE s.id = x.session_id AND (c.bot_id = bot OR x.bot_id = bot AND s.subject LIKE 'problem:%'))
 $function$;
+
 CREATE OR REPLACE FUNCTION public.bot_takes_questions(b bot)
  RETURNS boolean
  LANGUAGE sql
@@ -41,6 +42,7 @@ AS $function$
  SELECT NOT b.paused AND NOT b.wakes_failing AND b.tombstoned_at IS NULL
   AND EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND NOT t.shadow AND 'question' = ANY(t.if_changed))
 $function$;
+
 CREATE OR REPLACE FUNCTION public.classify_question(kind text, data jsonb)
  RETURNS text
  LANGUAGE sql
@@ -2536,6 +2538,7 @@ AS $function$
  -- A run that brings nothing more: it ended, or its host was lost and Fleet gave it up (unknown:abandoned). A lost run can still report.
  SELECT x.tombstoned_at IS NOT NULL OR x.state NOT IN ('preparing', 'running', 'waiting') AND (x.observation = 'confirmed' OR coalesce(x.problem, '') = 'unknown:abandoned')
 $function$;
+
 CREATE OR REPLACE FUNCTION public.task_derived_drift()
  RETURNS TABLE(task_id text, present boolean, stored jsonb, expected jsonb)
  LANGUAGE plpgsql
