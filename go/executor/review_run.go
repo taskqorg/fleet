@@ -341,17 +341,23 @@ func (r *reviewCopy) closed(command string) (string, int, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeWait)
 	defer cancel()
-	for {
-		pending, oom, _ := workerScopeExit(ctx, unit)
-		if oom {
+	// The scope is empty now and ends by itself. It is not stopped here, as workerScopeExit does: a stop that comes
+	// before systemd has read the memory event ends the scope as a success.
+	for ctx.Err() == nil {
+		state, _ := workerSystemctl(ctx, unit, "show", "--property=ActiveState", "--property=Result")
+		if strings.Contains(state, "ActiveState=failed") {
 			resetWorkerScope(ctx, unit)
-			return out, code, fmt.Errorf("memory: the command used more than %d GB", reviewRunMemory>>30)
+			if strings.Contains(state, "Result=oom-kill") {
+				err = fmt.Errorf("memory: the command used more than %d GB", reviewRunMemory>>30)
+			}
+			break
 		}
-		if !pending || ctx.Err() != nil {
-			return out, code, err
+		if strings.Contains(state, "ActiveState=inactive") {
+			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	return out, code, err
 }
 
 // commandExit reads the exit code that bwrap wrote when the command itself ended.

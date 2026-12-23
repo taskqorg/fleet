@@ -127,8 +127,10 @@ func reviewerRunsOnlyTheHead(t *testing.T) {
 			t.Errorf("%s: %+v, want exit code %d", command, r, want)
 		}
 	}
-	if r := run(head, "dd if=/dev/zero of=/dev/shm/x bs=1M count=6000"); r.Status != "not run" || !strings.HasPrefix(r.Reason, "memory") {
-		t.Errorf("a command over the memory limit: %+v", r)
+	for range 12 { // TEMPORARY repeat
+		if r := run(head, "dd if=/dev/zero of=/dev/shm/x bs=1M count=6000"); r.Status != "not run" || !strings.HasPrefix(r.Reason, "memory") {
+			t.Errorf("a command over the memory limit: %+v", r)
+		}
 	}
 	if r := run(head, "cat note"); r.Output != "kept\n" || exists(filepath.Join(top, "note")) {
 		t.Errorf("a file of the reviewer after a command that ran out of memory: %+v", r)
