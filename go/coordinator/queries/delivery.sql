@@ -38,7 +38,8 @@ SELECT payload FROM delivery_release ORDER BY id;
 -- under the GLOBAL write lock; 0.14 s this way).
 -- A latest publication that Fleet retired afterwards (a review replan closes it) is no longer current:
 -- the task's next writer opens a new request, which the observer must be free to link.
--- The same holds once a person took the task to finish outside Fleet: Fleet does not publish the final head then.
+-- The same holds once a person took the task to finish outside Fleet and its result destination is one exact GitHub
+-- pull request: Fleet does not publish the final head then, and the named request keeps an older merge from counting.
 WITH drafts AS MATERIALIZED (
  SELECT a.project_id, a.target, a.value, a.at, a.seq,
   coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId') AS execution_id
@@ -51,7 +52,7 @@ WITH drafts AS MATERIALIZED (
  SELECT coalesce(e.task_id,s.task_id)::text AS task_id,
   split_part(a.target,':',2)::text AS repo, (a.value->>'host')::text AS host,
   (a.value->>'number')::bigint AS number, (a.value->>'headSha')::text AS head_sha,
-  coalesce(a.value->>'branch','')::text AS branch, t.project_id,
+  coalesce(a.value->>'branch','')::text AS branch, t.project_id, t.result_destination,
   coalesce(CASE WHEN pg_input_is_valid(a.value#>>'{result,observedAt}','timestamp with time zone')
     THEN (a.value#>>'{result,observedAt}')::timestamptz END,a.at) AS published_at,
   row_number() OVER (PARTITION BY t.id ORDER BY coalesce(
@@ -71,8 +72,8 @@ SELECT p.task_id,p.repo,p.host,p.number,p.head_sha,p.branch FROM publications p 
   WHERE r.project_id=p.project_id AND lower(r.forge_host)=lower(p.host) AND lower(r.repo)=lower(p.repo)
    AND r.request_number=p.number AND r.deleted_at IS NULL AND r.state IN ('closed','done')
    AND pg_input_is_valid(r.closed_at,'timestamp with time zone') AND r.closed_at::timestamptz>=p.published_at)
- AND NOT EXISTS (SELECT 1 FROM audit_log o
-  WHERE o.target='task:'||p.task_id AND o.field='review-replan-finish-outside' AND o.at>=p.published_at);
+ AND NOT (coalesce(p.result_destination,'') ~* '^\s*https://github\.com/[^/\s]+/[^/\s]+/pull/[0-9]+\s*$' AND EXISTS (SELECT 1 FROM audit_log o
+  WHERE o.target='task:'||p.task_id AND o.field='review-replan-finish-outside' AND o.at>=p.published_at));
 
 -- name: DeliveryTaskMergeHistory :many
 -- Fleet's history outlives the recent closed-PR read. Select historical merges named
