@@ -154,7 +154,7 @@ func filterMCP(input io.Reader, output io.Writer, upstream io.Writer, replies io
 					payload = reply["result"]
 				}
 				if len(payload) != 0 {
-					browserTools.record(request, len(payload), failed, started)
+					browserTools.record(request, payload, failed, started)
 				}
 			}
 			break

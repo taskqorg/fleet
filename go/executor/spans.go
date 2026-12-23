@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -676,20 +677,33 @@ type browserToolTelemetry struct {
 	Run         *contract.CommandRun `json:"run"`
 }
 
-func (b *browserToolTelemetry) record(request mcpRequest, size int, failed bool, started time.Time) {
+// browserRefusal is the adapter's error text for a call it refused before dispatch (project_browser.cjs); the group is
+// its reason code.
+var browserRefusal = regexp.MustCompile(`^Browser operation (?:denied|failed) \[([a-z-]{1,40})\]\. Action refused before dispatch\. `)
+
+// record writes the span of one tool reply: payload is the reply's JSON-RPC error (failed) or result.
+func (b *browserToolTelemetry) record(request mcpRequest, payload json.RawMessage, failed bool, started time.Time) {
 	ctx := obs.WithRun(obs.WithRemote(context.Background(), b.Traceparent), commandSpanRun(b.Run, b.ExecutionID))
 	_, s := obs.StartAt(ctx, "project-browser.call", obs.KindInternal, started)
 	s.Service, s.HostID, s.Version = "executor", b.Host, version
 	if _, _, ok := obs.ParseTraceparent(b.Traceparent); !ok {
 		s.Set("missing.parent", "command trace context unavailable")
 	}
-	bytes := uint64(size)
+	bytes := uint64(len(payload))
 	s.Bytes = &bytes
 	s.Set("fleet.reply_bytes", strconv.FormatUint(bytes, 10)) // The trace operation exposes attributes.
 	s.Set("fleet.operation", str0(request.Params.Name))
 	s.Set("fleet.include_text", strconv.FormatBool(request.Params.Arguments.IncludeText))
 	if failed {
-		s.Fail("internal")
+		refusal := browserRefusal.FindStringSubmatch(typedRaw[struct {
+			Message string `json:"message"`
+		}](payload).Message)
+		if refusal != nil {
+			s.Outcome = obs.Refused // no action was dispatched: not an error for the error-spike rule
+			s.Set("fleet.reason", refusal[1])
+		} else {
+			s.Fail("internal")
+		}
 	}
 	s.End(nil)
 	if b.Root == "" {
