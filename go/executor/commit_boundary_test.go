@@ -99,6 +99,12 @@ func reviewerRunsOnlyTheHead(t *testing.T) {
 		noErr(t, json.Unmarshal([]byte(jAt(out, "content").([]any)[0].(M)["text"].(string)), &r))
 		return r
 	}
+	// A Go that has to fetch its toolchain first says so on stderr, before its answer.
+	program, err := exec.LookPath("go")
+	noErr(t, err)
+	noisy := t.TempDir()
+	noErr(t, os.WriteFile(filepath.Join(noisy, "go"), []byte("#!/bin/sh\necho 'go: downloading go1.24 (linux/amd64)' >&2\nexec '"+program+"' \"$@\"\n"), 0o755))
+	t.Setenv("PATH", noisy+":"+os.Getenv("PATH"))
 	outside[missing], outside[forged], outside[linked] = "fixture.invalid/missing", "no official Go release", "link"
 	for sha, reason := range outside {
 		if r := run(sha, "true"); r.Status != "not run" || !strings.Contains(r.Reason, reason) {
