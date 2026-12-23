@@ -52,13 +52,12 @@ type acpOptionValue struct {
 type acpParams struct {
 	SessionID string `json:"sessionId"`
 	ToolCall  struct {
-		Name       string `json:"name"`
-		Kind       string `json:"kind"`
-		Status     string `json:"status"`
-		ToolCallID string `json:"toolCallId"`
-		RawInput   struct {
-			Path string `json:"Path"`
-		} `json:"rawInput"`
+		Name       string    `json:"name"`
+		Title      string    `json:"title"`
+		Kind       string    `json:"kind"`
+		Status     string    `json:"status"`
+		ToolCallID string    `json:"toolCallId"`
+		RawInput   jsonValue `json:"rawInput"`
 	} `json:"toolCall"`
 	Options []struct {
 		OptionID string `json:"optionId"`
