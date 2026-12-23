@@ -39,8 +39,8 @@ go_test_build() {
     for ((p = 0; p < 4; p++)); do [ -s "$out/$pkg-shard-$p.regex" ] || { echo "check: $pkg shard $p has no test list"; return 1; }; done
   done
 }
-# fleet/coordinator and fleet/executor run in 4 processes each, split by a stable hash of the top-level test name
-# (T-FLT-1241 item 6). Each package runs its tests one after another, so the processes are what use the runner's 4 vCPU:
+# fleet/coordinator and fleet/executor run in 4 processes each, split evenly by the time their tests take
+# (scripts/go-test-cost.ts; T-FLT-1241 item 6). Each package runs its tests one after another, so the processes are what use the runner's 4 vCPU:
 # with one process per package the tests took 8.7 to 21.0 s against 6.4 to 12.1 s (2026-12-22). The coordinator processes
 # share the test PostgreSQL: the cluster start tolerates a race, the template is built once under an advisory lock and every
 # test database name carries the process id (go/coordinator/pg_fixture_test.go). The summary fails unless every listed

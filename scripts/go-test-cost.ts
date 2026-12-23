@@ -1,15 +1,14 @@
 // Go test cost (docs/designs/fleet-delivery-pipeline.md#checks-per-change, T-FLT-1241): the package shards and the
 // summary of a go test run. Node standard library only.
 // Usage:
-//   node scripts/go-test-cost.ts shards <list file> <n> <out dir> <pkg>   writes <pkg>-shard-<i>.regex (stable hash of
-//                                                                    the name); fails unless the shards partition the list
+//   node scripts/go-test-cost.ts shards <list file> <n> <out dir> <pkg>   writes <pkg>-shard-<i>.regex (even work by
+//                                                                    SECONDS); fails unless the shards partition the list
 //   node scripts/go-test-cost.ts summary <out dir> <wall s> <budget s> [<compile s>]   reads <out dir>/*.json (go test -json), prints
 //                                                                    the failures and per-package seconds, writes cost.json;
 //                                                                    fails on a failed test or package, or when a test
 //                                                                    listed in <out dir>/<pkg>.list ran in no shard
 //   node scripts/go-test-cost.ts --self-check
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
@@ -20,11 +19,26 @@ export type Cost = { sha: string; wall: number; budget: number; compile?: number
 // The helpers that give a test the full app or the test PostgreSQL (docs/designs/fleet-delivery-pipeline.md "Checks per change").
 const PG_SEEDS = ['openTestCoordinator', 'cloneTestDB', 'ensureTestPostgres'];
 
-export const shardOf = (name: string, n: number) => createHash('sha256').update(name).digest().readUInt32BE(0) % n;
+// Seconds of the tests that take longest in CI, without the wait for the test PostgreSQL (the `time` lines of a go-test
+// job, 2026-12-23). They only spread the work: a wrong or missing number makes a shard longer, never skips a test.
+const SECONDS: Record<string, number> = {
+  TestSQLRules: 8, TestTaskWakeOverdueWaitsOnLocks: 4, TestOneBadItemStopsNothingElse: 3, TestMigrationKeepsRows: 3, TestFleetProvisionPGWriteRecipe: 2,
+  TestDesignStateWrites: 1.7, TestMigrationLint: 1.4, TestTaskWakeLockTimeoutKeepsAttemptsUnchanged: 1.1, TestHostReceiptsUnderLocks: 1.1,
+  TestDesignTransactions: 1, TestProductionAccessGrants: 0.9,
+  TestCleanupKeepsWork: 5.1, TestHostKeepsAnswering: 4.3, TestRunAccess: 2.3, TestCommitBoundary: 1.1, TestFinishedTurnWithLingeringProcesses: 1,
+  TestProjectBrowser: 1, TestWorkerStopOverSocket: 0.8,
+};
+const secondsOf = (name: string) => SECONDS[name] ?? 0.2;
 
 export function shards(names: string[], n: number): string[][] {
   const out: string[][] = Array.from({ length: n }, () => []);
-  for (const name of names) out[shardOf(name, n)].push(name);
+  const load = out.map(() => 0);
+  // The longest first, each to the shard with the least work so far; the name settles a tie, so the split is stable.
+  for (const name of [...names].sort((a, b) => secondsOf(b) - secondsOf(a) || (a < b ? -1 : 1))) {
+    const i = load.indexOf(Math.min(...load));
+    out[i].push(name);
+    load[i] += secondsOf(name);
+  }
   // The union of the shards is the full list, and no name is in two shards.
   const seen = out.flat();
   assert.equal(seen.length, names.length, 'shards: a name is in two shards or none');
@@ -141,10 +155,11 @@ function summaryCmd(out: string, wall: number, budget: number, compile?: number)
   // Where the time went: each process (shard) and the slowest tests and subtests in it.
   for (const f of readdirSync(out).filter(f => f.endsWith('.json') && f !== 'cost.json').sort()) {
     const es = readFileSync(join(out, f), 'utf8').split('\n').filter(l => l.startsWith('{')).map(l => JSON.parse(l) as Event).filter(e => ['pass', 'fail', 'skip'].includes(e.Action));
+    const pg = readFileSync(join(out, f), 'utf8').match(/test PostgreSQL ready after ([\d.]+) s/)?.[1];
     const total = es.find(e => !e.Test)?.Elapsed ?? 0;
     if (total < 3) continue;
     const slow = es.filter(e => e.Test && (e.Elapsed ?? 0) >= 0.3).sort((a, b) => b.Elapsed! - a.Elapsed!).slice(0, 25);
-    console.log(`time ${f.slice(0, -5)} ${total.toFixed(1)} s: ${slow.map(e => `${e.Test} ${e.Elapsed!.toFixed(1)}`).join(', ')}`);
+    console.log(`time ${f.slice(0, -5)} ${total.toFixed(1)} s${pg ? ` (test PostgreSQL ready after ${pg} s)` : ''}: ${slow.map(e => `${e.Test} ${e.Elapsed!.toFixed(1)}`).join(', ')}`);
   }
   const ranBy = new Map<string, number>();
   for (const k of ran) { const p = k.split(' ')[0]; ranBy.set(p, (ranBy.get(p) ?? 0) + 1); }
@@ -159,7 +174,8 @@ function selfCheck() {
   const s = shards(names, 4);
   assert.equal(s.length, 4);
   assert.ok(s.every(x => x.length > 20), 'shards are roughly balanced');
-  assert.equal(shardOf('TestA', 4), shardOf('TestA', 4));
+  const uneven = shards(['TestSQLRules', ...names.slice(0, 40)], 4);
+  assert.deepEqual(uneven.map(x => x.length).sort((a, b) => a - b), [1, 13, 13, 14], 'a long test gets a shard with little else');
   const c = classify({
     'a_test.go': 'func helper(t *testing.T) { openTestCoordinator(t) }\nfunc TestA(t *testing.T) { helper(t) }\nfunc TestB(t *testing.T) {}\n',
     'b_test.go': '// openTestCoordinator is not used here\nfunc TestC(t *testing.T) { x := 1; _ = x }\n',

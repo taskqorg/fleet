@@ -185,9 +185,11 @@ var testTemplate struct {
 // test databases older than a day (testPGSweep).
 func testTemplateDB(t *testing.T) string {
 	t.Helper()
+	start := time.Now()
 	sock, port, bin := ensureTestPostgres(t)
 	testTemplate.once.Do(func() {
 		testTemplate.name, testTemplate.err = buildTestTemplate(sock, port, bin)
+		t.Logf("test PostgreSQL ready after %.1f s", time.Since(start).Seconds()) // scripts/go-test-cost.ts prints it
 	})
 	if testTemplate.err != nil {
 		t.Fatalf("test template database: %v", testTemplate.err)
