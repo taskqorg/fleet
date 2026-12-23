@@ -379,6 +379,7 @@ type candidate struct {
 	HoldsHome        bool `json:"holdsHome,omitempty"`
 	isHome           bool
 	probeWait        bool // a home whose capability is absent with no failed probe: the execution times this wait
+	loginRecheck     bool // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
 	unprobedModel    bool // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
 	mergeProbe       *forgeMergeProbe
 }
@@ -1099,8 +1100,8 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 			continue
 		}
 		if code, res := ClassifyCauseString(c.Cause); code != "" {
-			if autoSpare && code == RefusalHostReviewHarness {
-				continue
+			if autoSpare && code == RefusalHostReviewHarness || c.loginRecheck {
+				continue // a run held by a login recheck is still reported by subscription-stall
 			}
 			if p := a.defectProducer.Observe(now, res, code, c.Skipped, projectID); p != nil {
 				if err := problemRaise(q, "placement-defect", *p); err != nil {
@@ -1804,6 +1805,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 						return nil, err
 					}
 					code, causeKey := causeOf(*s, id, he.Msg)
+					c.loginRecheck = code == RefusalSubscriptionNotReady && bindingOn(s, id).loginRecheckPending(nowMs())
 					skip(code, he.Msg, causeKey)
 					continue
 				}

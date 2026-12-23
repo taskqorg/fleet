@@ -336,6 +336,14 @@ func (p *PlacementDefectProducer) observedForProject(cause, projectID string) bo
 	return o != nil && o.projectID == projectID
 }
 
+// openedAndQuiet: the cause has an open Problem and no refusal within the window.
+func (p *PlacementDefectProducer) openedAndQuiet(cause string, now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	o := p.obs[cause]
+	return o != nil && o.opened && now.Sub(o.lastSeen) > p.window
+}
+
 func (p *PlacementDefectProducer) forgetCause(cause string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

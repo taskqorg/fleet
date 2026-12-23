@@ -184,6 +184,83 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	report(contract.ReadinessProbeStatePassed, "node", "browser")
 	step("the host reports the grant", 1, "", "")
 
+	// P-4663: one failed login check without a verdict is no defect while its retry is due, however many runs pass it
+	// on their way to another subscription. A rejected login, a second failure and a retry that never came are. The
+	// Problem closes when the login passes its check again, also when no run starts on that subscription.
+	login := func(reason, readiness string, errors int, state doc) {
+		t.Helper()
+		binding := doc{"hostId": host, "binding": "checked-login", "readiness": readiness, "authProbeErrors": errors,
+			"lastCheck": doc{"reason": reason, "readiness": readiness}}
+		for k, v := range state {
+			binding[k] = v
+		}
+		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES ('checked','checked','codex',$1,'all',$2)
+			ON CONFLICT (id) DO UPDATE SET payload=EXCLUDED.payload`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{binding}}))
+	}
+	lifecycleSQL(t, e, `DROP TRIGGER reject_test_dispatch ON command`) // the login pass may queue a check on that host
+	const notReady = "placement-defect:subscription:checked:subscription_not_ready"
+	now := nowMs()
+	verified, retry := now-accountAuthInterval.Milliseconds(), now+accountAuthPassInterval.Milliseconds()
+	for i, c := range []struct {
+		name, reason, readiness string
+		errors                  int
+		state                   doc
+		open                    bool
+	}{
+		{"one failed check", "auth-failed", "unknown", 1, doc{"authVerifiedAt": verified, "authRetryAt": retry}, false},
+		{"a second failed check", "auth-failed", "unknown", 2, doc{"authVerifiedAt": verified, "authRetryAt": retry}, true},
+		{"a retry that never came", "auth-failed", "unknown", 1, doc{"authVerifiedAt": verified, "authRetryAt": verified}, true},
+		{"a rejected login", "auth-expired", "unavailable", 0, doc{"authVerifiedAt": verified, "authFailedAt": now}, true},
+	} {
+		login(c.reason, c.readiness, c.errors, c.state)
+		for n := range 2 {
+			var session contract.SessionStartReply
+			e.opInto(t, "session_start", doc{"hostId": host, "profileId": "codex-researcher",
+				"requestId": fmt.Sprintf("login-%d-%d", i, n), "text": "Run the invented login fixture."}, e.ownerHeaders(), &session)
+			id, _ := jsonText(session.ExecutionId)
+			report(contract.ReadinessProbeStatePassed, "node", "browser") // still online on a slow machine
+			if err := e.app.dispatchPass(e.ctx, true); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			var refused bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM route_decision
+				WHERE execution_id=$1 AND winner IS NOT NULL AND candidates::text LIKE '%subscription:checked:not-ready%')`, id).Scan(&refused); err != nil || !refused {
+				t.Fatalf("%s: the run did not pass the refused login to another one (err %v)", c.name, err)
+			}
+			lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, id) // frees the slot
+			for _, o := range e.app.defectProducer.obs {
+				o.firstSeen = o.firstSeen.Add(-PlacementDefectWindow)
+			}
+		}
+		opened := func(when string, want bool) {
+			t.Helper()
+			var got bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM problem WHERE cause=$1 AND state='open')`, notReady).Scan(&got); err != nil || got != want {
+				t.Fatalf("%s, %s: Problem open=%t, want %t (err %v)", c.name, when, got, want, err)
+			}
+		}
+		pass := func() {
+			t.Helper()
+			for _, o := range e.app.defectProducer.obs {
+				o.lastSeen = o.lastSeen.Add(-2 * PlacementDefectWindow)
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return accountAuthPass(e.app, q) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		opened("after two runs", c.open)
+		pass()
+		opened("while the login is not ready", c.open)
+		login("auth-verified", "ready", 0, doc{"authVerifiedAt": now})
+		pass()
+		opened("after the login passed", false)
+		clear(e.app.defectProducer.obs)
+	}
+	var s accountAuthState
+	if s.backOff(now); s.AuthRetryAt != retry {
+		t.Errorf("the retry after a first failed check is in %d ms", s.AuthRetryAt-now)
+	}
+
 	checked := func(at int64) string {
 		return hostStateSignature(hostPollObservation{hostPollObservationPayload: hostPollObservationPayload{
 			Readiness: &[]contract.HostReadinessEntry{{Check: contract.ReadinessCheckBrowserGrant, CheckedAt: &at}}}})

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +15,10 @@ import (
 )
 
 const accountAuthInterval = 50 * time.Minute
+
+// accountAuthPassInterval is also the retry time after a first failed check, so one failure that says nothing about the
+// login (a slow or busy host) does not keep a good login out of placement for hours.
+const accountAuthPassInterval = 5 * time.Minute
 
 const accountAuthWatchdog = "account-auth-watchdog"
 
@@ -26,7 +32,19 @@ type accountAuthState struct {
 
 func (s *accountAuthState) backOff(now int64) {
 	s.AuthProbeErrors = min(s.AuthProbeErrors+1, 6)
-	s.AuthRetryAt = now + (accountAuthInterval << s.AuthProbeErrors).Milliseconds()
+	wait := accountAuthInterval << s.AuthProbeErrors
+	if s.AuthProbeErrors == 1 {
+		wait = accountAuthPassInterval
+	}
+	s.AuthRetryAt = now + wait.Milliseconds()
+}
+
+// loginRecheckPending: a login that worked failed one check without a verdict (auth-failed) and the retry is due. A
+// rejected login, a second failure or a retry that does not come is not pending.
+func (b accountBinding) loginRecheckPending(now int64) bool {
+	check, _ := jsonAs[accountLastCheck](b.LastCheck)
+	return check.Reason == "auth-failed" && b.AuthVerifiedAt > 0 && b.AuthFailedAt == 0 && b.AuthProbeErrors == 1 &&
+		now < b.AuthRetryAt+2*accountAuthPassInterval.Milliseconds()
 }
 
 func applyAccountAuthObservation(out *accountBindingOut, previous *accountBinding, harness string, sentAt int64) bool {
@@ -186,7 +204,7 @@ func accountAuthDue(b accountBinding, h *accountHost, now int64) bool {
 		h.Inspector != nil && *h.Inspector != h.ID || !contract.AccountBindingName.MatchString(deref(b.Binding)) {
 		return false
 	}
-	if now < b.AuthRetryAt || now-max(b.AuthVerifiedAt, b.AuthFailedAt) < accountAuthInterval.Milliseconds() {
+	if now < b.AuthRetryAt || b.AuthProbeErrors == 0 && now-max(b.AuthVerifiedAt, b.AuthFailedAt) < accountAuthInterval.Milliseconds() {
 		return false
 	}
 	return b.Login == nil || b.Login.State != "waiting" || now-b.Login.StartedAt >= contract.AccountLoginWindow.Milliseconds()
@@ -194,13 +212,13 @@ func accountAuthDue(b accountBinding, h *accountHost, now int64) bool {
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
-		everyWake(ctx, "account-auth", 5*time.Minute, nil, true, func(ctx context.Context, _ bool) error {
-			return a.store.Write(ctx, nil, []string{GLOBAL}, accountAuthPass)
+		everyWake(ctx, "account-auth", accountAuthPassInterval, nil, true, func(ctx context.Context, _ bool) error {
+			return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error { return accountAuthPass(a, q) })
 		})
 	})
 }
 
-func accountAuthPass(q *Request) error {
+func accountAuthPass(app *App, q *Request) error {
 	accounts, err := accountRecs(q)
 	if err != nil {
 		return err
@@ -208,6 +226,7 @@ func accountAuthPass(q *Request) error {
 	now := nowMs()
 	hosts := map[string][]accountHost{}
 	for _, a := range accounts {
+		app.clearReadyLogin(q, a.ID, a.bindings(), now)
 		if !contract.HasAccountAuthProbe(a.Harness) {
 			continue
 		}
@@ -229,4 +248,20 @@ func accountAuthPass(q *Request) error {
 		}
 	}
 	return nil
+}
+
+// clearReadyLogin closes the not-ready Problem of a subscription whose login passed its check on every host. Without it
+// the Problem stays until a run starts on that subscription: never, while the subscription is paused. A refusal within
+// the last window keeps it, so a cause other than the login does not close and reopen it.
+func (a *App) clearReadyLogin(q *Request, id string, bindings []accountBinding, now int64) {
+	cause := defectProblemCause("subscription:"+id, RefusalSubscriptionNotReady)
+	if a.defectProducer == nil || len(bindings) == 0 || !a.defectProducer.openedAndQuiet(cause, time.UnixMilli(now)) ||
+		slices.ContainsFunc(bindings, func(b accountBinding) bool { return b.AuthFailedAt > 0 || deref(b.Readiness) != "ready" }) {
+		return
+	}
+	if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, "login ready on every host"); err != nil {
+		log.Printf("placement defect close %s: %v", cause, err)
+		return
+	}
+	afterCommit(q, func() { a.defectProducer.forgetCause(cause) })
 }
