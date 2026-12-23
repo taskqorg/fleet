@@ -501,6 +501,7 @@ type agentQueued struct {
 	Source            string          `json:"source,omitempty"`
 	Traceparent       string          `json:"traceparent,omitempty"`
 	TraceActor        string          `json:"traceActor,omitempty"`
+	StartedBy         starter         `json:"startedBy,omitempty"` // kept for the turn it starts (startedFrom)
 	TriggerID         string          `json:"triggerId,omitempty"`
 	AuthoritySender   string          `json:"authoritySender,omitempty"`
 	SenderProject     string          `json:"senderProject,omitempty"`
@@ -660,6 +661,7 @@ type sessionQueues struct {
 type queuedMessagePayload struct {
 	Traceparent       string          `json:"traceparent,omitempty"`
 	TraceActor        string          `json:"traceActor,omitempty"`
+	StartedBy         starter         `json:"startedBy,omitempty"`
 	TriggerID         string          `json:"triggerId,omitempty"`
 	AuthoritySender   string          `json:"authoritySender,omitempty"`
 	SenderProject     string          `json:"senderProject,omitempty"`
@@ -717,6 +719,31 @@ func queuedMessages(q *Request, p db.QueuedMessagesParams) ([]agentQueued, error
 	return out, nil
 }
 
+// startedFrom: who starts the turn of a queued message. For one that an older release queued without it, the answer comes
+// once from what the row knows: its sender, for a trigger who saved it, else the conversation's last run. It is marked
+// fleet:derived.
+func (m *agentQueued) startedFrom(q *Request) (starter, error) {
+	if len(m.StartedBy) > 0 {
+		return m.StartedBy, nil
+	}
+	from := starter{"fleet:" + string(fleetDerived)}
+	if strings.HasPrefix(m.TraceActor, "execution:") || !fleetGeneratedMessage(m.Source, m.BotWake) {
+		from = from.and(actedBy(m.TraceActor, fleetDerived))
+	}
+	if m.TriggerID != "" {
+		saver, err := triggerSaver(q, m.TriggerID)
+		return from.and(saver), err
+	}
+	if len(from) > 1 {
+		return from, nil
+	}
+	last, err := q.db().SessionLatestRun(q.ctx(), &m.SessionID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	return from.and(goesOnWith(last, fleetDerived)), nil
+}
+
 func queuedMessagePut(q *Request, m *agentQueued) error {
 	if m.ID == "" {
 		return fmt.Errorf("queued-message record without an id")
@@ -727,6 +754,7 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 	p := queuedMessagePayload{
 		Traceparent:       m.Traceparent,
 		TraceActor:        m.TraceActor,
+		StartedBy:         m.StartedBy,
 		TriggerID:         m.TriggerID,
 		AuthoritySender:   m.AuthoritySender,
 		SenderProject:     m.SenderProject,
@@ -1235,7 +1263,7 @@ func init() {
 		if len([]rune(deref(r.RequestId))) > 200 || len([]rune(deref(r.Text))) > 32000 {
 			return nil, fail(400, "Invalid text")
 		}
-		out, err := agentSubmit(q, r, "")
+		out, err := agentSubmit(q, r, "", asks(q, fleetWake))
 		if err != nil {
 			return nil, err
 		}

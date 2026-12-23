@@ -146,13 +146,18 @@ FROM execution e LEFT JOIN session s ON s.id = e.session_id WHERE e.id=$1;
 
 -- name: ExecutionBehalfBot :one
 -- The bot on whose behalf a new run works ('' for none): the bot whose conversation it is, else the bot of the run that
--- created its task, in any project, else that of the runs that started the turn (final: a person has none), else that
--- of its parent, else that of the run that opened, delegated or forked its conversation, else that of the run that
--- asked for its experiment.
+-- created its task, in any project, or the task it retries, else that of the runs that started it (final: a person has
+-- none). A start by Fleet alone (starter 'fleet:<reason>') takes the bot of its parent, else that of the run that opened,
+-- delegated or forked its conversation, else that of the run that asked for its experiment.
+WITH RECURSIVE tasks(id) AS (
+ SELECT sqlc.narg(task_id)::text
+ UNION SELECT a.value#>>'{}' FROM tasks k JOIN audit_log a ON a.target='task:'||k.id AND a.field='retry_of'
+)
 SELECT coalesce(
  (SELECT s.bot_id FROM session s WHERE s.id=sqlc.narg(session_id)),
- (SELECT nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') FROM task t JOIN execution c ON c.id=t.created_by_execution_id WHERE t.id=sqlc.narg(task_id)),
- CASE WHEN cardinality(sqlc.arg(starters)::text[]) > 0 THEN coalesce(
+ (SELECT nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') FROM tasks k JOIN task t ON t.id=k.id JOIN execution c ON c.id=t.created_by_execution_id
+  WHERE nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') IS NOT NULL LIMIT 1),
+ CASE WHEN EXISTS(SELECT 1 FROM unnest(sqlc.arg(starters)::text[]) a WHERE a NOT LIKE 'fleet:%') THEN coalesce(
   (SELECT nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') FROM execution m WHERE m.id IN (SELECT substring(a FROM '^execution:(.*)$') FROM unnest(sqlc.arg(starters)::text[]) a)
    AND nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') IS NOT NULL LIMIT 1),'') END,
  (SELECT nullif(coalesce(p.works_for_bot_id,p.bot_id,p.spend_bot_id),'') FROM execution p WHERE p.id=sqlc.narg(parent_execution_id)),
@@ -162,20 +167,8 @@ SELECT coalesce(
  (SELECT nullif(coalesce(r.works_for_bot_id,r.bot_id,r.spend_bot_id),'') FROM experiment x JOIN execution r ON r.id=x.requested_by_execution WHERE x.id=sqlc.narg(experiment_id)),
  '')::text;
 
--- name: TurnContinues :many
--- The runs whose work a turn of Fleet's own goes on with, by the requests that it answers: the run that it replaces, the
--- one that asked the question, delegated the child or opened the conversation that ended. Any other request has none.
-WITH request AS (
- SELECT coalesce(m.request_id, k.id) AS id FROM unnest(@request_ids::text[]) k(id)
- LEFT JOIN queued_message m ON m.id = substring(k.id FROM '^fold:(.*)$')
-)
-SELECT run.id::text AS id FROM (SELECT coalesce(
-  substring(r.id FROM '^native-reset:(.*)$'), substring(r.id FROM '^project-transition:(.*)$'),
-  (SELECT q.execution_id FROM question q WHERE q.id=substring(r.id FROM '^reply:(.*)$')),
-  (SELECT d.delegation->>'parentExecutionId' FROM execution d WHERE d.delegation IS NOT NULL AND d.delegation->>'id'=substring(r.id FROM '^child-result:(.*)$') LIMIT 1),
-  (SELECT s.created_by_execution_id FROM execution c JOIN session s ON s.id=c.session_id
-   WHERE c.id=regexp_replace(substring(r.id FROM '^wake:(.*)$'),'^(review-result|receipt-restored):',''))) AS id FROM request r) run
-WHERE run.id IS NOT NULL;
+-- name: SessionLatestRun :one
+SELECT id FROM execution WHERE session_id=$1 AND kind='agent_run' ORDER BY seq DESC LIMIT 1;
 
 -- name: SessionBotID :one
 SELECT coalesce(bot_id, '')::text FROM session WHERE id=$1;

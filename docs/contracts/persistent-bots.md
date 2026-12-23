@@ -24,11 +24,18 @@ The project setting `integration.autoMerge`, set by a person, is the owner's gra
 
 A bot's run is a run in the bot's conversation or one that works on the bot's behalf: work that a bot started may do no more than the bot. Fleet answers it once, when it inserts the execution, and keeps the answer in `works_for_bot_id`, empty for nobody (`bot_id` and `spend_bot_id` stay the attribution of runs and cost). The bot goes with everything a run starts:
 
-- a task that a bot's run created, in whatever project, whoever starts or retries its worker. A link to the bot, or one run that the bot starts, does not make a person's task the bot's: only that run and what it starts count;
+- a task that a bot's run created, in whatever project, whoever starts its worker, and the follow-up task when a person retries it. A link to the bot, or one run that the bot starts, does not make a person's task the bot's: only that run and what it starts count;
 - a conversation it opened, forked or delegated, with or without a task, a pipeline run with its steps, and a Lab experiment;
-- the run that its message starts in another agent's conversation. A run follows the one whose message starts it, also in a conversation that a bot opened: a person's message there starts the person's run. Only the bot's own conversation stays the bot's. A message that joins a running turn changes nothing for that turn;
+- the run that its message or board post starts in another agent's conversation, and the recovery turn that it asks for with a reason: that one run, not the person's later ones. A run follows the one whose message starts it, also in a conversation that a bot opened: a person's message there starts the person's run. Only the bot's own conversation stays the bot's. A message that joins a running turn changes nothing for that turn;
 - the run that a trigger starts, when a run that works for the bot saved the trigger last or fired it. A trigger that a person saved and that fires by its clock stays the person's;
-- the turn with which Fleet goes on with such a run: its replacement after a lost native session, the answer to its question, the result of a child or a conversation that it opened, a move to another project (`TurnContinues`). Fleet's other wakes are nobody's message: such a run follows the one that opened the conversation.
+- the turn with which Fleet goes on with such a run: its replacement after a lost native session, the answer to its question, the result of a child or a conversation that it opened, a move to another project, a start that Fleet took back.
+
+Every start names its starter (`starter` in `go/coordinator/bot_limits.go`): a run, a person, or Fleet itself with a reason from a short list. `executionInsert` refuses a run without one, and the functions that send a message or start a turn take it as an argument. What waits before a start keeps the starter of the act that made it: a queued message stores it in `startedBy`, and the new execution keeps it in its data. The rules:
+
+- a text or a reason that a run wrote is that run's start, whoever sends it on. In a request that a run makes, a start by Fleet is that run's too;
+- one run of a bot among the starters limits the turn. Fleet joins only its own notices about ended conversations into one turn, never a person's message. The person's next turn is free;
+- a start by Fleet alone follows the run that opened the conversation;
+- a message that an older release queued without a starter still starts. Fleet derives the starter from its sender, for a trigger also from who saved it, else from the conversation's last run, and marks it `fleet:derived`.
 
 A run from before `works_for_bot_id` has its bot in `bot_id` or `spend_bot_id`.
 

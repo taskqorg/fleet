@@ -1212,7 +1212,7 @@ func reopenClosedChangeTurn(q *Request, t db.Task, questionID, sid string, cc *c
 	input := fmt.Sprintf("Operator reopened the closed change %s on branch %s targeting %s. Read current forge status, preserve existing work, and complete review and merge under the project publishing policy.",
 		changeLabel, cc.Branch, base)
 	defer sendsPersonDecision(q)()
-	run, err := submitTaskContinuation(q, &s, "delivery-closed:reopen:"+questionID, input)
+	run, err := submitTaskContinuation(q, &s, "delivery-closed:reopen:"+questionID, input, fleetFor(q, fleetDelivery))
 	if err != nil {
 		return err
 	}

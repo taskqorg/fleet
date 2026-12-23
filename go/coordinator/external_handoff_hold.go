@@ -69,9 +69,10 @@ func personRequests(q *Request) bool {
 // borrowsPerson: call it before q.person is replaced by the director a start runs for. A start that Fleet or an agent
 // makes stays automatic whatever name it carries. The result restores q.
 func borrowsPerson(q *Request) func() {
-	before := q.borrowedPerson
+	before, asker := q.borrowedPerson, q.asker
 	q.borrowedPerson = before || q.person == nil || q.agent != ""
-	return func() { q.borrowedPerson = before }
+	q.asker = firstString(asker, actor(q, "fleet"))
+	return func() { q.borrowedPerson, q.asker = before, asker }
 }
 
 // sendsPersonDecision: the messages sent until the result is called carry the decision of the person who makes this
@@ -85,10 +86,11 @@ func sendsPersonDecision(q *Request) func() {
 // carriesPerson is sendsPersonDecision for what Fleet does later, in its own request, with what by has decided or sent:
 // a recorded answer, the actor of a run. A name that Fleet can also carry in its own act needs more proof (carriesAsker).
 func carriesPerson(q *Request, by string) func() {
-	before := q.personDecision
+	before, asker := q.personDecision, q.asker
+	q.asker = firstString(by, asker)
 	p := q.peopleSnapshot().person(by)
 	q.personDecision = before || personEmail.MatchString(by) && (p == nil || !p.machine() && !isManagedMachinePrincipal(p))
-	return func() { q.personDecision = before }
+	return func() { q.personDecision, q.asker = before, asker }
 }
 
 // passesTakeover: a person decides here about a task that is taken over. What only waits for the end of the takeover (held

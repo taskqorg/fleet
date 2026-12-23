@@ -168,7 +168,7 @@ func queueProjectCheckout(q *Request, project, host, callerSession string, setti
 	e := agentExecution{ID: id, ExecutionID: id, HostID: &host, State: "preparing", Actor: "program-worker",
 		CreatedAt: nowMs(), ProjectID: project, DirectedBy: q.person.Email,
 		ReadinessOfSessionID: callerSession, CheckoutPreparation: true}
-	if err := executionPut(q, &e); err != nil {
+	if err := executionStart(q, fleetFor(q, fleetHostJob), &e); err != nil {
 		return "", err
 	}
 	payload := contract.PrepareCheckoutPayload{ProjectId: project, Repo: settings.Repos[0]}

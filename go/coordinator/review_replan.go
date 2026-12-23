@@ -1427,7 +1427,7 @@ func reviewReplanContinueBranch(q *Request, t db.Task, p db.Problem, r *reviewRe
 		}
 		text += "\n\n" + deref(t.ExpectedOutcome)
 		request := "review-replan:continue-branch:" + firstString(r.RestartKey, p.ID)
-		submitted, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &request, Text: &text}, "wake")
+		submitted, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &request, Text: &text}, "wake", fleetFor(q, fleetReview))
 		if err != nil {
 			return err
 		}
@@ -1633,7 +1633,7 @@ func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConverge
 		request := "review-replan:continue:" + p.ID
 		submitted, err := agentSubmit(q, &contract.MessageSendRequest{
 			SessionId: &s.ID, RequestId: &request, Text: &text,
-		}, "wake")
+		}, "wake", fleetFor(q, fleetReview))
 		if err != nil {
 			return err
 		}

@@ -800,7 +800,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		answeredAt = &w.CreatedAt
 	}
 	delivery, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: &w.ID, Text: &text},
-		"wake", "", nil, answeredAt)
+		"wake", "", nil, answeredAt, goesOnWith(asking.ID, fleetWake).and(fleetFor(q, fleetWake)))
 	if err != nil {
 		var he *HTTPError
 		if errors.As(err, &he) && he.Code < 500 {
@@ -1947,7 +1947,7 @@ func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, reque
 		}
 		input, requestID = strings.TrimSpace(firstStartInstruction)+reason, "first-start:"+first
 	}
-	continued, err := submitTaskContinuation(q, s, requestID, input)
+	continued, err := submitTaskContinuation(q, s, requestID, input, fleetFor(q, fleetRecovery))
 	if err != nil || continued == nil || fresh && !draftBound {
 		return continued, err
 	}
@@ -2227,12 +2227,12 @@ func stopAutomaticTurnWithPolicy(q *Request, id string, expired bool) error {
 	return err
 }
 
-func admitTaskContinuation(q *Request, t db.Task, e *agentExecution, requestID, input string) (*agentExecution, error) {
+func admitTaskContinuation(q *Request, t db.Task, e *agentExecution, requestID, input string, from starter) (*agentExecution, error) {
 	s, err := taskContinuationSession(q, t, e)
 	if err != nil {
 		return nil, err
 	}
-	return submitTaskContinuation(q, s, requestID, input)
+	return submitTaskContinuation(q, s, requestID, input, from)
 }
 
 func taskContinuationSession(q *Request, t db.Task, e *agentExecution) (*agentSession, error) {
@@ -2309,7 +2309,7 @@ func wakeBlockedContinuation(q *Request, id string) error {
 	return wakeTask(q, id)
 }
 
-func submitTaskContinuation(q *Request, s *agentSession, requestID, input string) (*agentExecution, error) {
+func submitTaskContinuation(q *Request, s *agentSession, requestID, input string, from starter) (*agentExecution, error) {
 	if busy, err := taskSessionBusy(q, s.ID); err != nil || busy {
 		return nil, err
 	}
@@ -2329,7 +2329,7 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 	if err := takeBackHeldStart(q, s.ID); err != nil {
 		return nil, err
 	}
-	d, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &requestID, Text: &input}, "wake")
+	d, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &requestID, Text: &input}, "wake", from)
 	return d.execution, err
 }
 

@@ -93,68 +93,88 @@ var botProjectSettings = []string{"name", "description", "domain", "color", "pat
 
 // behalfBot: on whose behalf a new run works, "" for nobody: the one answer, which executionInsert writes into
 // works_for_bot_id. A run hands its bot on to all that it starts.
-func behalfBot(q *Request, row db.ExecutionInsertParams) (string, error) {
+func behalfBot(q *Request, row db.ExecutionInsertParams, from starter) (string, error) {
+	if len(from) == 0 {
+		return "", fmt.Errorf("execution %s: nobody is named as its starter", row.ID)
+	}
 	task := row.TaskID
 	if task == nil {
 		task = row.ReviewTaskID
 	}
 	return unscoped(q, func() (string, error) {
-		starters, err := turnStarters(q, row)
-		if err != nil {
-			return "", err
-		}
 		return q.db().ExecutionBehalfBot(q.ctx(), db.ExecutionBehalfBotParams{TaskID: task, ParentExecutionID: row.ParentExecutionID, SessionID: row.SessionID,
-			ExperimentID: row.ExperimentID, Starters: starters})
+			ExperimentID: row.ExperimentID, Starters: from})
 	})
 }
 
-// turnStarters: who started a turn, as actors: the runs it goes on with (turnContinues), or the sender of its message,
-// for a trigger who fired it and who saved it. None for another kind of run, a run with a parent of its own, and any
-// other start by Fleet.
-func turnStarters(q *Request, row db.ExecutionInsertParams) ([]string, error) {
-	if row.Kind != db.ExecutionKindAgentRun || len(q.continues) > 0 {
-		return append([]string{}, q.continues...), nil
+// starter: who started a run, as actors: runs ("execution:<id>"), people, or Fleet itself ("fleet:<reason>"). Every
+// start names one: a text or a reason that a run wrote is that run's start, whoever sends it on. Only for Fleet alone
+// does the bot follow from whoever opened the conversation (ExecutionBehalfBot). Made by asks, fleetFor, goesOnWith
+// and actedBy only.
+type starter []string
+
+// fleetReason: why Fleet starts a run by itself, and why no run stands behind it.
+type fleetReason string
+
+const (
+	fleetHostJob  fleetReason = "host-job"  // a check or a copy on a host that Fleet itself needs; no agent works in it
+	fleetWake     fleetReason = "wake"      // Fleet tells a conversation what happened, in its own words
+	fleetRecovery fleetReason = "recovery"  // the run before it stopped, and Fleet's timer continues the task
+	fleetReview   fleetReason = "review"    // a review round that Fleet's rule or a person's answer opens
+	fleetDelivery fleetReason = "delivery"  // the forge or the live site changed, not a run
+	fleetTask     fleetReason = "task"      // a task's first start, when it becomes ready
+	fleetSchedule fleetReason = "schedule"  // the clock fires a trigger; who saved it is named beside this
+	fleetPipeline fleetReason = "pipeline"  // a person or the Lab starts the pipeline, outside any run
+	fleetLab      fleetReason = "lab"       // the Lab's own queue; its experiment names who asked (ExecutionBehalfBot)
+	fleetToolCall fleetReason = "tool-call" // a call on a person's token or by Fleet, outside any run
+	fleetDerived  fleetReason = "derived"   // queued by a release that named no starter; Fleet derived it (startedFrom)
+)
+
+// actedBy: the start of a recorded actor; Fleet's for any actor that is no run and no person.
+func actedBy(actor string, why fleetReason) starter {
+	if strings.HasPrefix(actor, "execution:") || strings.HasPrefix(actor, "agent-connection:") || personEmail.MatchString(actor) {
+		return starter{actor}
 	}
-	data, starters := rawObject(recOf(row.Data)), []string{}
-	for _, k := range []string{"parentExecutionId", "continuationOf", "pipelineStepId", "pipelineRunId", "automationSource"} {
-		if data.text(k) != "" {
-			return starters, nil
-		}
-	}
-	add := func(actor string) {
-		if actor != "" && actor != "fleet" && !strings.HasPrefix(actor, "host:") {
-			starters = append(starters, actor)
-		}
-	}
-	add(data.text("traceActor"))
-	if trigger := data.text("launchTriggerId"); trigger != "" {
-		saver, err := q.db().AuditTriggerSaver(q.ctx(), trigger)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		add(saver)
-	}
-	return starters, nil
+	return starter{"fleet:" + string(why)}
 }
 
-// turnContinues keeps for turnStarters, until the result is called, the runs whose work this turn goes on with. Only
-// Fleet's own requests name one: the request id of an agent's message is the agent's choice.
-func turnContinues(q *Request, requestID string, prov *agentProvenance) (func(), error) {
-	none := func() {}
-	if prov == nil || prov.SentBy != "Fleet" && prov.AutomationSource == "" {
-		return none, nil
+// asks: the run or the person who makes this request, or whose recorded decision it carries out; Fleet for neither.
+func asks(q *Request, why fleetReason) starter {
+	switch {
+	case q.asker != "":
+		return actedBy(q.asker, why)
+	case q.agent == "" && q.host != nil:
+		return actedBy("", why)
 	}
-	ids, err := unscoped(q, func() ([]string, error) {
-		return q.db().TurnContinues(q.ctx(), append([]string{requestID}, prov.Folded...))
-	})
-	if err != nil {
-		return none, err
-	}
-	for _, id := range ids {
-		q.continues = append(q.continues, "execution:"+id)
-	}
-	return func() { q.continues = nil }, nil
+	return actedBy(actor(q, ""), why)
 }
+
+// fleetFor: Fleet's own start. In a request that a run makes, it is that run's; a person's request leaves it Fleet's.
+func fleetFor(q *Request, why fleetReason) starter {
+	if by := asks(q, why); strings.HasPrefix(by[0], "execution:") {
+		return by
+	}
+	return actedBy("", why)
+}
+
+// goesOnWith: a start that goes on with the work of a run; Fleet's when there is none.
+func goesOnWith(run string, why fleetReason) starter {
+	if run == "" {
+		return actedBy("", why)
+	}
+	return starter{"execution:" + run}
+}
+
+// triggerSaver: who saved the trigger last. A run that saved it wrote its text; a person's trigger stays the person's.
+func triggerSaver(q *Request, id string) (starter, error) {
+	by, err := q.db().AuditTriggerSaver(q.ctx(), id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	return actedBy(by, fleetSchedule), nil
+}
+
+func (s starter) and(other starter) starter { return slices.Concat(s, other) }
 
 // runBot: the bot a run works for ("" for none), as behalfBot answered. Worker: a run on a task outside the bot's
 // conversations; it may do no more than the bot, except botWorkerTools.

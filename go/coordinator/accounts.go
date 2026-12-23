@@ -250,7 +250,7 @@ func accountInspectionOnProject(q *Request, host string, p contract.AccountInspe
 	if isAccountLoginMode(deref(p.Mode)) && q.person != nil {
 		job.DirectedBy = q.person.Email
 	}
-	if err := executionWrite(q, job); err != nil {
+	if err := executionStart(q, fleetFor(q, fleetHostJob), &job); err != nil {
 		return "", err
 	}
 	return eid, commandPut(q, &agentCommand{ID: newID(), ExecutionID: eid, HostID: host, Kind: string(contract.CommandKindAccountInspect),

@@ -224,7 +224,7 @@ func (run *runRecord) startScript(q *Request, stepExecutionID, command string, t
 	id := newID()
 	e := pipelineHostJob{ID: id, ExecutionID: id, HostID: hostID, State: "preparing", CreatedAt: nowMs(), Actor: "program-worker", PipelineStepID: stepExecutionID,
 		PipelineRunID: run.ID, ProjectID: run.project(), ProjectSnapshot: orNull(run.ProjectSnapshot), DirectedBy: dir, ExperimentID: run.ExperimentID}
-	if err := executionWrite(q, e); err != nil { // a host job, the step's child in the run's project and experiment
+	if err := executionStart(q, goesOnWith(stepExecutionID, fleetPipeline), &e); err != nil { // a host job, the step's child in the run's project and experiment
 		return "", err
 	}
 	if inputs == nil {
@@ -1223,7 +1223,7 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	payload := map[string]json.RawMessage{"inputs": jsonBytes(inputs), "skills": jsonBytes(skills), "webRoute": jsonBytes(web)}
 	extra := pipelineAgentExtra{PipelineStepID: stepExecutionID, PipelineRunID: run.ID, DirectedBy: run.director(), ExperimentID: run.ExperimentID,
 		StepPublishes: stepPublishes(step, profile)}
-	e, err := agentEnqueue(q, &s, prompt, "pipeline:"+stepExecutionID, payload, extra, overrides.host(), &agentProvenance{AutomationSource: "pipeline"})
+	e, err := agentEnqueue(q, &s, prompt, "pipeline:"+stepExecutionID, payload, extra, overrides.host(), &agentProvenance{AutomationSource: "pipeline"}, goesOnWith(stepExecutionID, fleetPipeline))
 	if err != nil {
 		return "", err
 	}

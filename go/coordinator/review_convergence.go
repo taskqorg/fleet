@@ -1331,7 +1331,7 @@ func continueReviewConvergenceWriter(q *Request, t db.Task, questionID, sid, inp
 	}
 	reqID := "review-convergence:continue:" + questionID
 	defer sendsPersonDecision(q)()
-	run, err := submitTaskContinuation(q, &s, reqID, input)
+	run, err := submitTaskContinuation(q, &s, reqID, input, fleetFor(q, fleetReview))
 	if err != nil {
 		return err
 	}
@@ -1340,7 +1340,7 @@ func continueReviewConvergenceWriter(q *Request, t db.Task, questionID, sid, inp
 		// durably on the session so it starts as soon as the stopping turn finishes.
 		if _, err := agentSubmit(q, &contract.MessageSendRequest{
 			SessionId: &s.ID, RequestId: &reqID, Text: &input,
-		}, "wake"); err != nil {
+		}, "wake", fleetFor(q, fleetReview)); err != nil {
 			return err
 		}
 	}

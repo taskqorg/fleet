@@ -2333,7 +2333,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if fresh {
 		continued, err = admitFreshDeliveryCheck(q, t, e, requestID, input)
 	} else {
-		continued, err = admitTaskContinuation(q, t, e, requestID, input)
+		continued, err = admitTaskContinuation(q, t, e, requestID, input, fleetFor(q, fleetDelivery))
 	}
 	if err != nil {
 		var conflict *HTTPError
@@ -2399,7 +2399,7 @@ func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID
 	if err := sessionPut(q, &check); err != nil {
 		return nil, err
 	}
-	continued, err := submitTaskContinuation(q, &check, requestID, input)
+	continued, err := submitTaskContinuation(q, &check, requestID, input, fleetFor(q, fleetDelivery))
 	if err != nil || continued == nil {
 		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT fresh_delivery_check"); rollbackErr != nil {
 			return nil, rollbackErr

@@ -58,7 +58,7 @@ func submitDeliveryRecovery(q *Request, s *agentSession, previous *agentExecutio
 			}
 		}
 		var err error
-		run, err = submitTaskContinuation(sub, &next, request, input)
+		run, err = submitTaskContinuation(sub, &next, request, input, fleetFor(sub, fleetDelivery))
 		if err != nil {
 			return err
 		}

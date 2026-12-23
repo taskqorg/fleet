@@ -116,39 +116,44 @@ func (q *Queries) ExecutionActiveOfSession(ctx context.Context, sessionID *strin
 }
 
 const executionBehalfBot = `-- name: ExecutionBehalfBot :one
+WITH RECURSIVE tasks(id) AS (
+ SELECT $5::text
+ UNION SELECT a.value#>>'{}' FROM tasks k JOIN audit_log a ON a.target='task:'||k.id AND a.field='retry_of'
+)
 SELECT coalesce(
  (SELECT s.bot_id FROM session s WHERE s.id=$1),
- (SELECT nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') FROM task t JOIN execution c ON c.id=t.created_by_execution_id WHERE t.id=$2),
- CASE WHEN cardinality($3::text[]) > 0 THEN coalesce(
-  (SELECT nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') FROM execution m WHERE m.id IN (SELECT substring(a FROM '^execution:(.*)$') FROM unnest($3::text[]) a)
+ (SELECT nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') FROM tasks k JOIN task t ON t.id=k.id JOIN execution c ON c.id=t.created_by_execution_id
+  WHERE nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') IS NOT NULL LIMIT 1),
+ CASE WHEN EXISTS(SELECT 1 FROM unnest($2::text[]) a WHERE a NOT LIKE 'fleet:%') THEN coalesce(
+  (SELECT nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') FROM execution m WHERE m.id IN (SELECT substring(a FROM '^execution:(.*)$') FROM unnest($2::text[]) a)
    AND nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') IS NOT NULL LIMIT 1),'') END,
- (SELECT nullif(coalesce(p.works_for_bot_id,p.bot_id,p.spend_bot_id),'') FROM execution p WHERE p.id=$4),
+ (SELECT nullif(coalesce(p.works_for_bot_id,p.bot_id,p.spend_bot_id),'') FROM execution p WHERE p.id=$3),
  (SELECT nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') FROM session s JOIN execution o
    ON o.id IN (s.created_by_execution_id,s.parent_execution_id,s.payload->'forkOf'->>'executionId')
   WHERE s.id=$1 AND nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') IS NOT NULL LIMIT 1),
- (SELECT nullif(coalesce(r.works_for_bot_id,r.bot_id,r.spend_bot_id),'') FROM experiment x JOIN execution r ON r.id=x.requested_by_execution WHERE x.id=$5),
+ (SELECT nullif(coalesce(r.works_for_bot_id,r.bot_id,r.spend_bot_id),'') FROM experiment x JOIN execution r ON r.id=x.requested_by_execution WHERE x.id=$4),
  '')::text
 `
 
 type ExecutionBehalfBotParams struct {
 	SessionID         *string
-	TaskID            *string
 	Starters          []string
 	ParentExecutionID *string
 	ExperimentID      *string
+	TaskID            *string
 }
 
 // The bot on whose behalf a new run works (” for none): the bot whose conversation it is, else the bot of the run that
-// created its task, in any project, else that of the runs that started the turn (final: a person has none), else that
-// of its parent, else that of the run that opened, delegated or forked its conversation, else that of the run that
-// asked for its experiment.
+// created its task, in any project, or the task it retries, else that of the runs that started it (final: a person has
+// none). A start by Fleet alone (starter 'fleet:<reason>') takes the bot of its parent, else that of the run that opened,
+// delegated or forked its conversation, else that of the run that asked for its experiment.
 func (q *Queries) ExecutionBehalfBot(ctx context.Context, arg ExecutionBehalfBotParams) (string, error) {
 	row := q.db.QueryRow(ctx, executionBehalfBot,
 		arg.SessionID,
-		arg.TaskID,
 		arg.Starters,
 		arg.ParentExecutionID,
 		arg.ExperimentID,
+		arg.TaskID,
 	)
 	var column_1 string
 	err := row.Scan(&column_1)
@@ -1032,6 +1037,17 @@ func (q *Queries) SessionLatestExecutionBotID(ctx context.Context, sessionID *st
 	return column_1, err
 }
 
+const sessionLatestRun = `-- name: SessionLatestRun :one
+SELECT id FROM execution WHERE session_id=$1 AND kind='agent_run' ORDER BY seq DESC LIMIT 1
+`
+
+func (q *Queries) SessionLatestRun(ctx context.Context, sessionID *string) (string, error) {
+	row := q.db.QueryRow(ctx, sessionLatestRun, sessionID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const stoppedRequestBefore = `-- name: StoppedRequestBefore :one
 SELECT coalesce(m.text,'')::text AS text
 FROM (SELECT p.id, p.state, p.data FROM execution p JOIN execution c ON c.id = $1::text
@@ -1777,40 +1793,4 @@ INSERT INTO execution_totals(execution_id,project_id,directed_by,billing_basis,w
 func (q *Queries) TotalsWrite(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, totalsWrite, id)
 	return err
-}
-
-const turnContinues = `-- name: TurnContinues :many
-WITH request AS (
- SELECT coalesce(m.request_id, k.id) AS id FROM unnest($1::text[]) k(id)
- LEFT JOIN queued_message m ON m.id = substring(k.id FROM '^fold:(.*)$')
-)
-SELECT run.id::text AS id FROM (SELECT coalesce(
-  substring(r.id FROM '^native-reset:(.*)$'), substring(r.id FROM '^project-transition:(.*)$'),
-  (SELECT q.execution_id FROM question q WHERE q.id=substring(r.id FROM '^reply:(.*)$')),
-  (SELECT d.delegation->>'parentExecutionId' FROM execution d WHERE d.delegation IS NOT NULL AND d.delegation->>'id'=substring(r.id FROM '^child-result:(.*)$') LIMIT 1),
-  (SELECT s.created_by_execution_id FROM execution c JOIN session s ON s.id=c.session_id
-   WHERE c.id=regexp_replace(substring(r.id FROM '^wake:(.*)$'),'^(review-result|receipt-restored):',''))) AS id FROM request r) run
-WHERE run.id IS NOT NULL
-`
-
-// The runs whose work a turn of Fleet's own goes on with, by the requests that it answers: the run that it replaces, the
-// one that asked the question, delegated the child or opened the conversation that ended. Any other request has none.
-func (q *Queries) TurnContinues(ctx context.Context, requestIds []string) ([]string, error) {
-	rows, err := q.db.Query(ctx, turnContinues, requestIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }

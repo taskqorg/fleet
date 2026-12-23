@@ -765,7 +765,7 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 		}
 		if project != s.ProjectID {
 			if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: ptr("project-transition:" + a.ID),
-				Text: ptr("Continue the current user request in the explicitly selected project after applying the queued session transition.")}, "transition"); err != nil {
+				Text: ptr("Continue the current user request in the explicitly selected project after applying the queued session transition.")}, "transition", goesOnWith(a.ID, fleetWake).and(fleetFor(q, fleetWake))); err != nil {
 				return none, err
 			}
 		}
@@ -1000,7 +1000,7 @@ func sessionFork(q *Request, r *contract.SessionForkRequest) (agentForkRecord, e
 	}
 	span := obs.From(q.ctx())
 	if t := deref(r.Text); t != "" {
-		submitted, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("fork:" + rid), Text: &t}, "")
+		submitted, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("fork:" + rid), Text: &t}, "", asks(q, fleetWake))
 		if err != nil {
 			return none, err
 		}
@@ -1116,7 +1116,7 @@ func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, proj
 	e := agentExecution{ID: id, ExecutionID: id, HostID: &hostID, State: "preparing", CreatedAt: nowMs(),
 		Actor: "program-worker", ProjectID: projectID, ReadinessOfSessionID: sessionID, DirectedBy: checkoutDirector,
 		CheckoutPreparation: checkoutDirector != ""}
-	if err := executionPut(q, &e); err != nil {
+	if err := executionStart(q, fleetFor(q, fleetHostJob), &e); err != nil {
 		return "", err
 	}
 	roles := map[string]string{}
@@ -1852,11 +1852,14 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	out := contract.SessionStartReply{SessionId: s.ID, ProjectId: agentNullText(pid), TaskId: agentNullText(taskID), Role: agentNullText(role), ProfileId: agentNullText(agentView[agentProfile](profile).ID),
 		Account: agentNullText(account), Preset: agentNullText(presetID), Access: jsonBytes(access), Branch: jsonBytes(branch), ExecutionId: json.RawMessage("null"), HostId: json.RawMessage("null")}
 	if hasFirstTurn {
-		source := ""
+		source, from := "", asks(q, fleetTask)
+		if s.CreatedByExecutionID != "" { // also when Fleet repeats that run's request later
+			from = goesOnWith(s.CreatedByExecutionID, fleetTask)
+		}
 		if q.budgetReview != nil {
 			source = "wake"
 		}
-		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &text, Attachments: r.Attachments}, source)
+		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &text, Attachments: r.Attachments}, source, from)
 		if err != nil {
 			return none, err
 		}
