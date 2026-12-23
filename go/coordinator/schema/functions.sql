@@ -2136,6 +2136,7 @@ CREATE OR REPLACE FUNCTION public.problem_holder(p problem)
  RETURNS text
  LANGUAGE plpgsql
  STABLE
+ SET plan_cache_mode TO 'force_generic_plan'
 AS $function$
 -- Who has an open Problem now, the one answer for every reader (question_holder for a question): run, a live run that was given it;
 -- coordinator, it is on his list; bot, a wake for its owner bot is pending; wait, something ends its wait (problem_waits_for); NULL,
@@ -2146,8 +2147,8 @@ BEGIN
  PERFORM set_config('fleet.project_ids', '*', true);
  SELECT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND run_alive(e))
   -- A run of the release before given_to names no Problems: while it lives, it has those of its conversation.
-  OR EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id = s.id WHERE s.bot_id = p.owner_bot_id AND s.subject IN ('problems', 'problem:' || p.id)
-   AND e.kind = 'agent_run' AND NOT e.data ?| ARRAY['wakeProblems', 'settledProblems'] AND run_alive(e)) INTO live;
+  OR EXISTS (SELECT 1 FROM execution e WHERE e.session_id = ANY (ARRAY(SELECT s.id FROM session s WHERE s.bot_id = p.owner_bot_id AND s.subject IN ('problems', 'problem:' || p.id)))
+   AND e.kind = 'agent_run' AND e.state IN ('preparing', 'running', 'waiting') AND NOT e.data ?| ARRAY['wakeProblems', 'settledProblems'] AND run_alive(e)) INTO live;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN CASE WHEN live THEN 'run' WHEN problem_waiting_since(p) IS NOT NULL THEN 'coordinator'
   WHEN p.wake_reason IS NOT NULL AND p.owner_bot_id IS NOT NULL THEN 'bot' WHEN problem_waits_for(p) IS NOT NULL THEN 'wait' END;
