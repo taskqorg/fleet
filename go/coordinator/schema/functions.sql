@@ -2146,9 +2146,11 @@ BEGIN
  IF p.state <> 'open' OR p.tombstoned_at IS NOT NULL THEN RETURN NULL; END IF;
  PERFORM set_config('fleet.project_ids', '*', true);
  SELECT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND run_alive(e))
-  -- A run of the release before given_to names no Problems: while it lives, it has those of its conversation.
-  OR EXISTS (SELECT 1 FROM execution e WHERE e.session_id = ANY (ARRAY(SELECT s.id FROM session s WHERE s.bot_id = p.owner_bot_id AND s.subject IN ('problems', 'problem:' || p.id)))
-   AND e.kind = 'agent_run' AND e.state IN ('preparing', 'running', 'waiting') AND NOT e.data ?| ARRAY['wakeProblems', 'settledProblems'] AND run_alive(e)) INTO live;
+  -- An answer to a person in the Problem's own conversation (problem_talk) is not in given_to. OFFSET 0 reads the runs of that
+  -- one conversation by its key and looks at them after: with the other conditions beside it, each call read every run there is.
+  OR EXISTS (SELECT 1 FROM session s CROSS JOIN LATERAL (SELECT x.* FROM execution x WHERE x.session_id = s.id OFFSET 0) e
+   WHERE s.bot_id = p.owner_bot_id AND s.subject = 'problem:' || p.id
+    AND e.kind = 'agent_run' AND NOT e.data ?| ARRAY['wakeProblems', 'settledProblems'] AND run_alive(e.*::execution)) INTO live;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN CASE WHEN live THEN 'run' WHEN problem_waiting_since(p) IS NOT NULL THEN 'coordinator'
   WHEN p.wake_reason IS NOT NULL AND p.owner_bot_id IS NOT NULL THEN 'bot' WHEN problem_waits_for(p) IS NOT NULL THEN 'wait' END;
