@@ -1792,12 +1792,30 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			deliveryMu.Unlock()
 		}
 	}
-	if p.action == "request_merge" {
+	if p.action == "mark_ready" || p.action == "request_merge" {
 		var sourceTask string
 		if sourceExec != nil {
 			sourceTask = publishingTask(*sourceExec, sourceSession)
 		}
-		if err := checkTaskMerge(q, projectID, chosenRef.Slug, valueOr(p.number), branch, sourceTask); err != nil {
+		if err := checkTaskMerge(q, p.action, projectID, chosenRef.Slug, valueOr(p.number), branch, sourceTask); err != nil {
+			return "", "", "", err
+		}
+		var number string
+		if p.number != nil {
+			number = strconv.FormatInt(*p.number, 10)
+		}
+		owner, err := q.db().PublishedChangeTask(q.ctx(), db.PublishedChangeTaskParams{
+			ProjectID: projectID, Target: "publishing:" + chosenRef.Slug, Number: number, Branch: branch})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", "", "", err
+		}
+		owner = firstString(owner, sourceTask)
+		if answersInPerson(q) { // a person's own request is that person's decision
+			err = personLetsTaskGo(q, owner, &projectID, p.action)
+		} else {
+			err = checkHumanStop(q, projectID, chosenRef, valueOr(p.number), branch, owner)
+		}
+		if err != nil {
 			return "", "", "", err
 		}
 	}
