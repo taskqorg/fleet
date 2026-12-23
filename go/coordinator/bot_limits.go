@@ -25,7 +25,7 @@ const (
 	botNoDefinitions  = "A bot's run cannot publish a profile, a skill or another shared definition. Propose the change as a pull request in the repository" + botPersonMay
 	botNoClose        = "A bot's run cannot close a pull request" + botHandUp
 	botNoDelete       = "A bot's run cannot delete" + botHandUp
-	botNoProjectGrant = "A bot's run cannot change this project setting: %s. Merge, acceptance, approvals, access and routing are a person's" + botHandUp
+	botNoProjectGrant = "A bot's run cannot change this project setting: %s. Merge, acceptance, approvals, access, routing and the setup and teardown of a workspace are a person's: propose the value to him" + botHandUp
 )
 
 // botGuarded: the groups of operations (contracts/ops-<group>.schema.json) that hold access. A bot's run may write in
@@ -94,8 +94,9 @@ var (
 const botLimitLine = "This run works for a bot: a bot started it or wrote its task's text. So it has no tool to merge, deploy or run a pipeline, and Fleet refuses it changes of access, settings and approvals. If a person asks for one of these, say so: the person can do it himself, or start a new conversation or task of his own."
 
 // botProjectSettings: the settings a bot's run may change. Any other one, a new or unknown one too, is a person's:
-// integration.autoMerge is the owner's grant for merges in the project.
-var botProjectSettings = []string{"name", "description", "domain", "color", "pattern", "contextFiles", "artifact_rules", "contextSources", "environments", "worktree", "scripts", "setupStart", "cleanup"}
+// integration.autoMerge is the owner's grant for merges in the project, and scripts, setupStart and cleanup decide what
+// runs on a host around each later run.
+var botProjectSettings = []string{"name", "description", "domain", "color", "pattern", "contextFiles", "artifact_rules", "contextSources", "environments", "worktree"}
 
 // behalfBot: on whose behalf a new run works, "" for nobody: the one answer, which executionInsert writes into
 // works_for_bot_id. A run hands its bot on to all that it starts.

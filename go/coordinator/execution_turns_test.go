@@ -1095,6 +1095,9 @@ func TestSQLRules(t *testing.T) {
 			{"project_update", project("recommendedMethod", "invented"), nobody},
 			{"project_update", project("integration", doc{"mode": "pr", "autoMerge": true}), nobody},
 			{"project_update", project("risks", doc{"live-deploy": "free"}), nobody},
+			{"project_update", project("scripts", doc{"setup": "true", "teardown": nil}), nobody},
+			{"project_update", project("setupStart", "background"), nobody},
+			{"project_update", project("cleanup", doc{"keepWhen": []string{}}), nobody},
 		} {
 			for _, r := range runs {
 				q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
@@ -1129,7 +1132,7 @@ func TestSQLRules(t *testing.T) {
 			}
 			reply, err := e.app.runOp(q, "project_create", jsonBytes(doc{"id": id, "requestId": id, "content": doc{"contextFiles": []doc{},
 				"settings": doc{"id": id, "name": "Invented", "description": "Invented", "data": []string{"personal", "public"}[i%2], "contextFiles": []string{}, "integration": doc{"mode": "direct"}, "risks": doc{"live-deploy": "free"},
-					"approvals": doc{"live-deploy": []string{testOwnerEmail}}, "outsideAgents": true, "agentSiteAccess": doc{"mode": "not_a_web_app"}, "invented": true}}}), nil)
+					"approvals": doc{"live-deploy": []string{testOwnerEmail}}, "outsideAgents": true, "agentSiteAccess": doc{"mode": "not_a_web_app"}, "scripts": doc{"setup": "true"}, "invented": true}}}), nil)
 			var stored rawObject
 			if err == nil {
 				err = e.app.store.Read(e.ctx, nil, func(q *Request) error {
@@ -1140,9 +1143,9 @@ func TestSQLRules(t *testing.T) {
 					return err
 				})
 			}
-			keys, integration, note := "agentSiteAccess approvals contextFiles data description id integration invented name outsideAgents risks", `{"mode":"direct"}`, ""
+			keys, integration, note := "agentSiteAccess approvals contextFiles data description id integration invented name outsideAgents risks scripts", `{"mode":"direct"}`, ""
 			if r.who != agent {
-				keys, integration, note = "contextFiles data description id integration name", `{"autoMerge":false}`, "Not taken from a bot's run, a person sets them: agentSiteAccess, approvals, integration, invented, outsideAgents, risks"
+				keys, integration, note = "contextFiles data description id integration name", `{"autoMerge":false}`, "Not taken from a bot's run, a person sets them: agentSiteAccess, approvals, integration, invented, outsideAgents, risks, scripts"
 				if i%2 == 1 { // public is wider than the default
 					keys, note = strings.Replace(keys, "data ", "", 1), strings.Replace(note, "approvals, ", "approvals, data, ", 1)
 				}
