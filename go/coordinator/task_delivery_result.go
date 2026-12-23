@@ -290,6 +290,32 @@ func reportOnlyTask(t db.Task) bool {
 		(reportOnlyPattern.MatchString(deref(t.ExpectedOutcome)) || reportOnlyPattern.MatchString(deref(t.ResultDestination)))
 }
 
+// noChangeAwaitsNoProof: the task's latest finished run is a noChangeReport and the task has no open or merged
+// change of its own (no delivery proof, no change stage, no forge reference). Such a run goes to the judgement wait
+// without a delivery proof. One owner of this rule: settleIdleTask and requestedAcceptanceDelivery (which the
+// answer path reads through selectTaskResult) call it.
+func noChangeAwaitsNoProof(q *Request, t db.Task) (bool, error) {
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if noChange, _, err := noChangeJudgement(q, t, latest.ID); err != nil || !noChange {
+		return false, err
+	}
+	if _, err := q.db().TaskDeliveryProof(q.ctx(), t.ID); !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	stages, err := taskDeliveryStages(q, []string{t.ID})
+	if err != nil || stages[t.ID] != "" {
+		return false, err
+	}
+	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
+	return err == nil && len(refs) == 0, err
+}
+
 func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	req, _ := taskAcceptancePolicy(t)
 	if taskRequiresPR(t, req) || landingWaitPattern.MatchString(deref(t.ExpectedOutcome)) {
@@ -415,6 +441,11 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 		awaitsDelivery, err := taskAwaitsDelivery(q, t)
 		if err != nil {
 			return nil, err
+		}
+		if awaitsDelivery && liveCheck == "" {
+			if bypass, err := noChangeAwaitsNoProof(q, t); err != nil || bypass {
+				return nil, err
+			}
 		}
 		if awaitsDelivery || liveCheck != "" {
 			return nil, errAcceptanceDeliveryProof

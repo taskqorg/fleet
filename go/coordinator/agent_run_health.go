@@ -421,9 +421,6 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 		return err
 	}
 	req, _ := taskAcceptancePolicy(t)
-	if noChangeReport(e) {
-		return nil
-	}
 	if !req.ResultOnly && h.Work.State == "observed" && !h.emptyExit() {
 		return nil
 	}
@@ -473,6 +470,11 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 		}
 		e["state"], e["error"] = jsonBytes("failed"), jsonBytes("Worktree observation unavailable")
 		return recordExecutionProblem(q, id, "Worktree observation unavailable")
+	}
+	// A successful report with no change is a finished run. A missing capability or a lost site grant, checked
+	// below, is decided first and ends the run as before.
+	if missing := runMissingCapability(q, id); missing == "" && runSiteAccessBlocked(q, id) == "" && noChangeReport(e) {
+		return nil
 	}
 	// A run that never had a tool its session needs delivered nothing because it could not, not because it
 	// chose not to: end it as blocked on that capability, which automatic recovery does not retry.

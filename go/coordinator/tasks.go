@@ -1343,8 +1343,13 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	}
 	if !needsDecision && deliveryPolicyForProject(q, deref(task.ProjectID)).autoAccept {
 		awaitsDelivery, err := taskAwaitsDelivery(q, task)
-		if err != nil || awaitsDelivery {
+		if err != nil {
 			return false, err
+		}
+		if awaitsDelivery {
+			if bypass, err := noChangeAwaitsNoProof(q, task); err != nil || !bypass {
+				return false, err
+			}
 		}
 	}
 	if !needsDecision && (state == "in_progress" || state == "waiting") {

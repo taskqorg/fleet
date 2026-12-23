@@ -132,12 +132,27 @@ func maySettleDeliveredResult(q *Request, t db.Task, requireHuman bool) bool {
 		checkHumanAcceptance(q, t, q.person.Email, requireHuman) == nil
 }
 
+// noChangeOffer: the delivered result is a judgement of a no-change report (noChangeJudgement). Whoever may access the
+// task's project settles it, the coordinator's login included, but not a run or conversation and not a bot (q.agent),
+// and not a viewer.
+func noChangeOffer(q *Request, t db.Task, offer deliveredTaskResult) bool {
+	_, judge, err := noChangeJudgement(q, t, offer.ExecutionID)
+	return err == nil && judge
+}
+
+func mayJudgeNoChange(q *Request, t db.Task) bool {
+	return q.person != nil && q.agent == "" && !isViewer(q.person) && mayAccessProjectID(q.person, deref(t.ProjectID))
+}
+
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
 	offer, ok := deliveredTaskResultOf(t)
 	if !ok || !(deref(t.WaitReason) == deliveredResult && offer.PausedProof == "" || ordinaryPausedTask(t) && offer.PausedProof != "") {
 		return nil
 	}
 	canSettle := maySettleDeliveredResult(q, t, true)
+	if offer.PausedProof == "" && noChangeOffer(q, t, offer) {
+		canSettle = mayJudgeNoChange(q, t)
+	}
 	if offer.PausedProof != "" {
 		canSettle = mayOperatePausedResult(q, t) && maySettleDeliveredResult(q, t, false)
 	}
@@ -206,7 +221,11 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if t.State == db.TaskStatePaused {
 		return settlePausedTaskResult(q, t, r, reopen)
 	}
-	if !maySettleDeliveredResult(q, t, reopen) {
+	judged := false
+	if current, ok := deliveredTaskResultOf(t); ok && current.PausedProof == "" && deref(t.WaitReason) == deliveredResult {
+		judged = noChangeOffer(q, t, current)
+	}
+	if judged && !mayJudgeNoChange(q, t) || !judged && !maySettleDeliveredResult(q, t, reopen) {
 		return empty, fail(403, "This actor cannot settle the delivered result")
 	}
 	if !reopen && t.AcceptedAt != nil {

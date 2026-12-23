@@ -109,6 +109,27 @@ func TestAcceptance(t *testing.T) {
 		}
 	}
 
+	// Who judges a no-change result: a project member's login, also a machine login such as the coordinator's; never a
+	// run or conversation or bot (q.agent), a viewer, or a person without the project.
+	project := "fleet"
+	member := &Person{Email: "coordinator@example.test", Grants: []personGrant{{Kind: "project", ID: project}}}
+	for _, c := range []struct {
+		name string
+		q    *Request
+		want bool
+	}{
+		{"project member", &Request{person: member}, true},
+		{"coordinator machine login", &Request{person: &Person{Email: "site-agents", AccessCommonName: "site-agents", Grants: member.Grants}}, true},
+		{"the run that reported", &Request{person: member, agent: "execution:6fe1c747"}, false},
+		{"a bot", &Request{person: member, agent: "bot:pm"}, false},
+		{"viewer", &Request{person: &Person{Email: "v@example.test", Roles: []string{"viewer"}, Grants: member.Grants}}, false},
+		{"other project", &Request{person: &Person{Email: "o@example.test", Grants: []personGrant{{Kind: "project", ID: "elsewhere"}}}}, false},
+	} {
+		if got := mayJudgeNoChange(c.q, db.Task{ProjectID: &project}); got != c.want {
+			t.Errorf("%s judges a no-change result: %t, want %t", c.name, got, c.want)
+		}
+	}
+
 	file := func(name, state string, required bool) []db.Artifact {
 		return []db.Artifact{{Name: name, State: state, Required: required}}
 	}
