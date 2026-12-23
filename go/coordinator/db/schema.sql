@@ -311,7 +311,9 @@ CREATE TABLE bot (
   "avatar_glow" text NOT NULL,
   "identity_color" text NOT NULL,
   "identity_pattern" text NOT NULL,
-  "unpaused_at" timestamp with time zone
+  "unpaused_at" timestamp with time zone,
+  "failed_wakes" integer NOT NULL,
+  "wakes_failing" boolean NOT NULL
 );
 CREATE TABLE bot_automation (
   "id" text NOT NULL,
@@ -1266,7 +1268,9 @@ CREATE TABLE problem (
   "note_at" timestamp with time zone,
   "held_by" text,
   "held_at" timestamp with time zone,
-  "held_need" text
+  "held_need" text,
+  "given_to" text,
+  "empty_run_by" text
 );
 CREATE TABLE problem_dismissal (
   "execution_id" text NOT NULL,
@@ -2339,7 +2343,9 @@ CREATE FUNCTION migration_save_finish() RETURNS void LANGUAGE sql AS $$ SELECT N
 CREATE FUNCTION migration_save_key(source oid) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION migration_save_table(source regclass) RETURNS void LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION migration_saved_row_prune() RETURNS bigint LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION problem_paused_task(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_waiting_since(p problem) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION problem_waits_for(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_holds_work_at_creation(kind text, data jsonb, asked_by text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_subject_live(qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;

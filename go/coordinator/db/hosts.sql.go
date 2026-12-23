@@ -28,7 +28,7 @@ func (q *Queries) AddressQuestion(ctx context.Context, arg AddressQuestionParams
 
 const addressQuestionToBot = `-- name: AddressQuestionToBot :exec
 UPDATE question q SET addressed_to = 'bot:' || b.id
-FROM (SELECT c.id FROM bot_task bt JOIN bot c ON c.id = bt.bot_id AND NOT c.paused AND c.tombstoned_at IS NULL
+FROM (SELECT c.id FROM bot_task bt JOIN bot c ON c.id = bt.bot_id AND NOT c.paused AND NOT c.wakes_failing AND c.tombstoned_at IS NULL
  JOIN bot_revision r ON r.bot_id = c.id AND r.revision = c.revision AND (r.profile_id <> $2::text OR r.duty ? 'problems')
  WHERE bt.task_id = $3::text AND bt.link_kind IN ('created', 'managed') AND bt.tombstoned_at IS NULL
   AND EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = c.id AND t.enabled AND NOT t.shadow AND 'question' = ANY(t.if_changed))
@@ -44,7 +44,7 @@ type AddressQuestionToBotParams struct {
 }
 
 // A question that holds work and is not the owner's goes to the bot that created or manages its task, when that bot is
-// running, is woken for questions, is not a PM bot and does not ask itself. A PM bot has the project's PM profile and no
+// running without failing wakes, is woken for questions, is not a PM bot and does not ask itself. A PM bot has the project's PM profile and no
 // Problems duty. Without such a bot the coordinator answers (classify_question, question_waiting_since). So he does for a
 // conversation without a task: the bot that started it gets no signal from it (triggerChanges leaves its children out).
 func (q *Queries) AddressQuestionToBot(ctx context.Context, arg AddressQuestionToBotParams) error {

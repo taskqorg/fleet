@@ -29,7 +29,6 @@ const (
 	problemReopenHours = 24 // problems.reopenHours
 	// problemQuietReopen: a cause returning this soon after a quiet-watch close reopens its row.
 	problemQuietReopen = 7 * 24 * time.Hour
-	problemStuckWakes  = 3 // problems.stuckWakes
 	problemCriticalSLA = 15 * time.Minute
 )
 
@@ -76,7 +75,8 @@ func (p Problem) severity() string {
 	return string(p.Severity)
 }
 
-// problemRaise opens p, or counts one more occurrence of its open row; it answers the row's id.
+// problemRaise opens p, or counts one more occurrence of its open row; it answers the row's id, or
+// "" for a deleted project, which gets no Problem.
 func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	data, err := problemData(source, p)
 	if err != nil {
@@ -153,6 +153,9 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	id = newID()
 	seq, err := q.db().ProblemInsert(q.ctx(), db.ProblemInsertParams{ID: id, Cause: p.Cause, Source: source, Rule: p.Rule,
 		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil // the project is deleted
+	}
 	if err != nil {
 		return id, err
 	}
@@ -378,7 +381,7 @@ func closeUnescalatedTaskRecovery(q *Request, taskID string) error {
 			ids = append(ids, row.ID)
 		}
 	}
-	return problemsCloseIDs(q, ids, "cleared")
+	return problemsClear(q, ids, "The task no longer needs this recovery.")
 }
 
 func closeCancelledDeliveryRecoveryProblems(q *Request, taskID *string) error {
@@ -390,7 +393,7 @@ func closeCancelledDeliveryRecoveryProblems(q *Request, taskID *string) error {
 	for _, row := range rows {
 		ids = append(ids, row.ID)
 	}
-	return problemsCloseIDs(q, ids, "cleared")
+	return problemsClear(q, ids, "The task was cancelled.")
 }
 
 func closeTaskRecoveryKind(q *Request, taskID, kind string) error {
@@ -401,7 +404,7 @@ func closeTaskRecoveryKind(q *Request, taskID, kind string) error {
 	if err != nil || p.QuestionID != nil {
 		return err
 	}
-	return problemsCloseIDs(q, []string{p.ID}, "cleared")
+	return problemsClear(q, []string{p.ID}, "The task no longer needs this recovery.")
 }
 
 // problemTally: the source's own count and last occurrence on the problem.
@@ -457,7 +460,16 @@ func problemsCloseIDs(q *Request, ids []string, reason string) error {
 	return problemsCloseIDsWithNote(q, ids, reason, "")
 }
 
+// problemsClear closes problems whose cause is gone and says in their history why Fleet thinks so.
+func problemsClear(q *Request, ids []string, why string) error {
+	return problemsCloseBecause(q, ids, "cleared", "", why)
+}
+
 func problemsCloseIDsWithNote(q *Request, ids []string, reason, note string) error {
+	return problemsCloseBecause(q, ids, reason, note, note)
+}
+
+func problemsCloseBecause(q *Request, ids []string, reason, note, because string) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -467,8 +479,20 @@ func problemsCloseIDsWithNote(q *Request, ids []string, reason, note string) err
 	}
 	closed := make([]string, 0, len(rows))
 	for _, p := range rows {
-		if err := problemHistory(q, p.Seq, p.ProjectID, "close", nil, reason, note); err != nil {
+		why := because
+		if why == "" && slices.Contains([]string{"fixed", "duplicate", "tracked", "nothing-to-do"}, reason) {
+			why = p.Note // the evidence, or the Problem it repeats; a later note replaces it in the row
+		}
+		if err := problemHistory(q, p.Seq, p.ProjectID, "close", nil, reason, why); err != nil {
 			return err
+		}
+		if bot, ok := strings.CutPrefix(strings.TrimSuffix(p.Cause, ":down"), "duty:"); ok {
+			if err := q.db().BotWakesAgain(q.ctx(), bot); err != nil {
+				return err
+			}
+			if q.app != nil {
+				afterCommit(q, q.app.wakeBots)
+			}
 		}
 		closed = append(closed, p.ID)
 	}
@@ -513,7 +537,7 @@ func problemsSet(q *Request, source, pattern string, current []Problem) error {
 			gone = append(gone, h.ID)
 		}
 	}
-	if err := problemsCloseIDs(q, gone, "cleared"); err != nil {
+	if err := problemsClear(q, gone, source+" no longer reports it."); err != nil {
 		return err
 	}
 	for _, p := range current {
@@ -596,7 +620,7 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 			continue
 		}
 		if (cleared != nil && cleared(h.Cause)) || int(h.Misses)+1 >= problemCleanRuns {
-			if err := problemsCloseIDs(q, []string{h.ID}, "cleared"); err != nil {
+			if err := problemsClear(q, []string{h.ID}, source+" no longer reports it."); err != nil {
 				return err
 			}
 			continue
@@ -849,6 +873,11 @@ func problemOutNamed(q *Request, p db.Problem, owners map[string]problemOwnerCac
 	if p.Rule != "" {
 		out.Rule = &p.Rule
 	}
+	if p.State == "open" && (p.Work != "" || p.QuestionID != nil || p.Source == "task-recovery") {
+		if waits, err := q.db().ProblemWaitsFor(q.ctx(), p.ID); err == nil && waits != "" {
+			out.WaitsFor = &waits
+		}
+	}
 	if p.Source == connectionHealthSource && p.OwnerBotID == nil {
 		out.OwnerName = optStr(jsonPathString(p.Data, "reader"))
 	}
@@ -985,9 +1014,22 @@ func problemCaller(q *Request) (bot, session string) {
 	return bot, e.SessionID
 }
 
+// callerRunLives refuses a run that has ended in Fleet: a lost host can come back with a run whose Problems are given on.
+func callerRunLives(q *Request) error {
+	if e, err := getExecution(q, strings.TrimPrefix(q.agent, "execution:")); err != nil {
+		return err
+	} else if e.terminal() {
+		return fail(409, "This run is over in Fleet, and its Problems went back to the list. Stop here: another run has them, or will get them.")
+	}
+	return nil
+}
+
 // problemMayAct checks the assigned bot's problem grant or Fleet administration access.
 func problemMayAct(q *Request, p db.Problem) error {
 	if bot, _ := problemCaller(q); bot != "" {
+		if err := callerRunLives(q); err != nil {
+			return err
+		}
 		if p.OwnerBotID != nil && *p.OwnerBotID == bot && (p.ProjectID == nil || mayAccessProjectID(q.person, *p.ProjectID)) {
 			if p.HeldAt != nil {
 				return fail(409, "The coordinator holds this Problem now. Leave it until it is given back.")
@@ -1100,10 +1142,16 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	if phase != nil && *phase == "snoozed" && p.StallStage != nil && strings.HasPrefix(q.agent, "execution:") {
 		return contract.ProblemUpdateReply{}, fail(409, "A bot's snooze does not stop the deadlines of a stalled task. Act on it, or hand it up with problem_escalate, kind coordinator.")
 	}
+	if bot, _ := problemCaller(q); bot != "" && phase != nil && *phase == "snoozed" && deadline == nil {
+		return contract.ProblemUpdateReply{}, fail(400, "A bot snoozes a problem until a time: set snoozedUntil")
+	}
 	if phase != nil && *phase == "snoozed" && p.Source == "digest-rules" {
 		if bot, _ := problemCaller(q); bot != "" && (r.Note == nil || strings.TrimSpace(*r.Note) == "") {
 			return contract.ProblemUpdateReply{}, fail(400, "Snoozing a digest problem requires a note explaining the reason")
 		}
+	}
+	if bot, _ := problemCaller(q); bot != "" && r.Close != nil && strings.TrimSpace(deref(r.Note)) == "" {
+		return contract.ProblemUpdateReply{}, fail(400, "A bot closes a Problem with a note: what was done, or why there is nothing to do")
 	}
 	if r.Close != nil && *r.Close == contract.ProblemCloseTracked {
 		effectiveWork := strings.TrimSpace(p.Work)
@@ -1147,6 +1195,14 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		}
+		if bot, _ := problemCaller(q); bot != "" && phase != nil && *phase == "snoozed" {
+			// The snooze ends with what it waits for (ProblemsIdle), so it has to name it.
+			if waits, err := q.db().ProblemWaitsFor(q.ctx(), p.ID); err != nil {
+				return contract.ProblemUpdateReply{}, err
+			} else if waits == "" {
+				return contract.ProblemUpdateReply{}, fail(400, "A bot's snooze waits for something: name the open task or question in work. If there is none, close the Problem with nothing-to-do, or hand it up with problem_escalate")
+			}
+		}
 		extra := auditExtra{ProjectID: p.ProjectID}
 		if phase != nil && p.Phase != *phase {
 			if err := audit(q, target, "phase", p.Phase, *phase, extra); err != nil {
@@ -1177,7 +1233,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			if other.ID == p.ID {
 				return contract.ProblemUpdateReply{}, fail(400, "A problem is not a duplicate of itself")
 			}
-			note := "Duplicate of " + problemCode(other.Seq)
+			note := strings.TrimSpace("Duplicate of " + problemCode(other.Seq) + "\n" + deref(r.Note))
 			if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &note}); err != nil {
 				return contract.ProblemUpdateReply{}, err
 			}
@@ -1204,6 +1260,11 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		return contract.ProblemEscalateReply{}, err
 	}
 	bot, session := problemCaller(q)
+	if bot != "" {
+		if err := callerRunLives(q); err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+	}
 	// A run asks only about a Problem of its own bot and project; a person or an outside agent who may update it may ask too.
 	if err := problemMayAct(q, p); err != nil && p.HeldAt != nil {
 		return contract.ProblemEscalateReply{}, err
@@ -1815,6 +1876,10 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			what = "problem snooze expired"
 		case "severity-regressed":
 			what = "problem became critical"
+		case wakeIdle:
+			what = "problem still open and nothing is under way for it"
+		case wakeReturned:
+			what = "problem returned, the last run left no outcome"
 		}
 		lines = append(lines, fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
 			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
@@ -1826,7 +1891,7 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			hasDigest = true
 		}
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. Leave each with an outcome: closed, snoozed until a time, watching, an open task in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
 	if hasNoisyWatch {
 		lines = append(lines, "A watch that expired with new events does not return to watching as it is: create or link an open fix task (problem_update work), or use problem_escalate.")
 	}
@@ -1840,6 +1905,9 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 }
 
 func recordProblemWake(q *Request, ids []string, execution string, focused bool) error {
+	if err := q.db().RunProblemsGiven(q.ctx(), db.RunProblemsGivenParams{Ids: ids, ExecutionID: execution}); err != nil {
+		return err
+	}
 	stalls, err := q.db().WorkStallPass(q.ctx(), db.WorkStallPassParams{Ids: ids, ExecutionID: execution, Focused: focused})
 	if err != nil {
 		return err
@@ -1849,7 +1917,7 @@ func recordProblemWake(q *Request, ids []string, execution string, focused bool)
 			return err
 		}
 	}
-	return q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: ids, StuckWakes: problemStuckWakes})
+	return q.db().ProblemQuietWake(q.ctx(), ids)
 }
 
 func isCriticalSLAQuestion(p db.Problem, askedBy *string, options, rawData []byte) bool {
@@ -2064,7 +2132,11 @@ func problemsWatch(q *Request) error {
 	if err != nil {
 		return err
 	}
-	if expired+snoozed > 0 && q.app != nil {
+	idle, err := returnIdleProblems(q)
+	if err != nil {
+		return err
+	}
+	if expired+snoozed+idle > 0 && q.app != nil {
 		afterCommit(q, q.app.wakeBots)
 	}
 	if err := syncStuckProblemClusters(q, now); err != nil {
@@ -2089,6 +2161,8 @@ func problemsWatch(q *Request) error {
 		switch {
 		case b.Paused:
 			// A paused bot is not down: its pause is the owner's, or the breaker's with its own problem.
+		case b.WakesFailing:
+			reason = "three runs in a row failed before they could work on its Problems, the last with " + firstString(b.LastFailure, "no reason recorded")
 		case b.Failing > 0:
 			reason = "its triggers fail"
 		case b.OldestNew.Valid && now.Sub(b.OldestNew.Time) > dutyNewMinutes*time.Minute && (!b.LastRun.Valid || b.LastRun.Time.Before(b.OldestNew.Time)):
@@ -2126,6 +2200,16 @@ func problemsWatch(q *Request) error {
 		}
 		if err != nil {
 			return err
+		}
+		if b.WakesFailing {
+			// Its items stand on the coordinator's list with it, and closing it wakes the bot once (BotWakesAgain).
+			down, err := q.db().ProblemOpenGet(q.ctx(), cause)
+			if err != nil {
+				return err
+			}
+			if err := holdProblem(q, down.ID, down.Seq, down.ProjectID, "fleet", "Repair what stops "+b.Name+" and close this Problem: that wakes it once. "+reason+"."); err != nil {
+				return err
+			}
 		}
 	}
 	groupedIDs, err := reconcileUnavailableReaders(q, now)
@@ -2332,7 +2416,7 @@ func syncStuckProblemClusters(q *Request, now time.Time) error {
 		}
 		delete(unmatched, cause)
 	}
-	return problemsCloseIDs(q, slices.Collect(maps.Values(unmatched)), "cleared")
+	return problemsClear(q, slices.Collect(maps.Values(unmatched)), "None of its Problems is stuck any more.")
 }
 
 // dutyRecovered: the bot works again: its down problem closes and the question, if still open, is withdrawn.
@@ -2344,7 +2428,7 @@ func dutyRecovered(q *Request, cause string) error {
 	if err != nil {
 		return err
 	}
-	return problemsCloseIDs(q, []string{p.ID}, "cleared")
+	return problemsClear(q, []string{p.ID}, "Its last run worked, or the bot is paused.")
 }
 
 const (
@@ -2456,7 +2540,7 @@ func botBreaker(q *Request, now time.Time) error {
 		case held != nil && !b.Paused && st.Probation != "":
 			until, _ := time.Parse(time.RFC3339, st.Probation)
 			if now.After(until) && !tripped {
-				if err := problemsCloseIDs(q, []string{held.ID}, "cleared"); err != nil {
+				if err := problemsClear(q, []string{held.ID}, "The bot ran at its usual rate for a full window."); err != nil {
 					return err
 				}
 			}
@@ -2563,7 +2647,7 @@ func refreshTaskDuplicateProblem(q *Request, anchor string) error {
 		}
 	}
 	if open <= 1 {
-		return problemsCloseIDs(q, []string{p.ID}, "cleared")
+		return problemsClear(q, []string{p.ID}, "At most one of the similar tasks is open.")
 	}
 	return q.db().TaskDuplicateProblemRefresh(q.ctx(), db.TaskDuplicateProblemRefreshParams{ID: p.ID, Text: taskDuplicateText(members)})
 }

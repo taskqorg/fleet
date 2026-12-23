@@ -157,7 +157,8 @@ SELECT * FROM signals WHERE stall_kind <> '' ORDER BY task_id;
 -- name: OpenWorkStalls :many
 SELECT p.*, coalesce(p.data->>'taskId','')::text AS task_id,
   coalesce(p.data->>'stallKind','')::text AS stall_kind,
-  coalesce(e.state::text,'')::text AS pass_state, coalesce(e.observation::text,'')::text AS pass_observation
+  coalesce(e.state::text,'')::text AS pass_state, coalesce(e.observation::text,'')::text AS pass_observation,
+  (coalesce(e.data->'wakeProblems', e.data->'settledProblems')->>p.id IS NOT DISTINCT FROM 'interrupted')::bool AS pass_repeated
 FROM problem p LEFT JOIN execution e ON e.id=p.stall_pass_id
 WHERE p.state='open' AND (p.stall_since IS NOT NULL
   OR p.cause='problem:task-recovery:'||(p.data->>'taskId')||':recovery_deadline')
@@ -246,7 +247,8 @@ WHERE id= @id AND state='open';
 
 -- name: WorkStallPass :many
 UPDATE problem SET stall_pass_id= @execution_id::text
-WHERE id=ANY(@ids::text[]) AND stall_pass_id IS NULL AND state='open'
+WHERE id=ANY(@ids::text[]) AND state='open' AND (stall_pass_id IS NULL
+  OR EXISTS (SELECT 1 FROM execution e WHERE e.id=stall_pass_id AND e.state IN ('failed','cancelled')))
   AND CASE WHEN @focused::bool THEN stall_stage='diagnosis' ELSE stall_stage IN ('manager','system') END
 RETURNING id,project_id,stall_stage;
 
@@ -428,3 +430,7 @@ WHERE p.data->>'escalated'='true' AND p.tombstoned_at IS NULL AND p.source='revi
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id=p.question_id AND q.state='open' AND q.tombstoned_at IS NULL)
   AND t.tombstoned_at IS NULL
 ORDER BY t.id;
+
+-- name: WorkStallPassFailed :exec
+-- The stage's pass failed before anybody looked at the stall: it is pending again, inside the same window.
+UPDATE problem SET wake_reason='interrupted' WHERE id= @id AND state='open';

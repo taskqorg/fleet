@@ -1193,8 +1193,7 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
       THEN p.snoozed_until>now() AND (SELECT a.actor NOT LIKE 'execution:%' FROM audit_log a WHERE a.target='problem:P-'||p.seq
        AND a.field IN ('phase','snoozedUntil') ORDER BY a.seq DESC LIMIT 1)
       ELSE EXISTS (SELECT 1 FROM bot b WHERE b.id=p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL
-       AND (p.wake_reason IS NOT NULL OR EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id=s.id
-        WHERE s.bot_id=b.id AND s.subject IN ('problems','problem:'||p.id) AND e.state IN ('preparing','running','waiting')))) END END)
+       AND (p.wake_reason IS NOT NULL OR EXISTS (SELECT 1 FROM execution e WHERE e.id=p.given_to AND e.state IN ('preparing','running','waiting')))) END END)
  AND NOT EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:task-recovery:'||t.id||':stalled'
    AND p.closed_at>sqlc.arg(idle_before)::timestamptz)
 ORDER BY t.updated_at,t.id;
