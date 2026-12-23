@@ -436,18 +436,14 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	if err == nil && o.missingCI == nil && o.work(true).code == deliveryCheckFailed {
 		readDeliveryCheckExcerpt(ctx, target, readProject, &o)
 	}
-	admit := func(readErr error) error {
-		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			return admitDeliveryCIWorker(q, target, o, readErr)
-		})
-	}
-	err = admit(err)
+	readErr := err
+	err = a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		return admitDeliveryCIWorker(q, target, o, readErr)
+	})
 	if unread := (*forgeStopsUnread)(nil); errors.As(err, &unread) {
-		// Without that record the turn could undo a person's stop, so it does not start.
-		if isDeferredDeliveryReadError(unread.err) || isTransientForgeReadError(unread.err) {
-			return recordDeliveryRecoverySkip(ctx, a, target, o.head, "forge-read-deferred")
-		}
-		return admit(unread)
+		// Without that record the turn could undo a person's stop, so it waits for the next pass.
+		log.Printf("delivery recovery %s: %v", target.key(), unread)
+		return recordDeliveryRecoverySkip(ctx, a, target, o.head, "forge-read-deferred")
 	}
 	return err
 }

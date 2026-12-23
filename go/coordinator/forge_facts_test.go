@@ -233,6 +233,7 @@ func TestForgeRepliesToFacts(t *testing.T) {
 			{"GitLab", gitlab, "[" + draft + "]", nil, "anna set it to draft at 2026-12-23 06:00:00 UTC"},
 			{"GitLab, ready again", gitlab, "[" + ready + "," + draft + "]", nil, ""},
 			{"GitLab, by Fleet", gitlab, "[" + cancel + "]", []db.ChangeStopHistoryRow{receipt("cancel_merge_request", "06:20:01")}, ""},
+			{"GitLab, a run pushed a fixup commit", gitlab, "[" + note(6, "marked this merge request as **draft** from 1a2b3c4d", "fleet", "06:00:00") + "]", nil, ""},
 			{"GitLab, no receipt", gitlab, "[" + cancel + "]", nil, "fleet switched off its auto-merge"},
 		} {
 			events, err := forgeStopEvents(t.Context(), c.change, func(_ context.Context, tool string, _ map[string]string) ([]byte, error) {
@@ -250,6 +251,33 @@ func TestForgeRepliesToFacts(t *testing.T) {
 			}
 			if c.want == "" && got != "" || !strings.Contains(got, c.want) {
 				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			}
+		}
+	})
+
+	// A passing fault waits for the next pass; a lasting refusal must not stop every delivery of the connection.
+	t.Run("stops unread", func(t *testing.T) {
+		change := forgeChange{"fleet", contract.RepoRef{Provider: "github", Host: "github.com", Slug: "taskqorg/fleet"}, 2594}
+		graph := func(kind, text string) string {
+			return string(jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": nil}}, "errors": []doc{{"type": kind, "message": text}}}))
+		}
+		for _, c := range []struct {
+			name, reply string
+			err         error
+			passes      bool
+			text        string // of the forge, for the Problem
+		}{
+			{"HTTP 503", "", &forgeTransientError{"github", forgeStopTool, "http-503", 503}, true, "503"},
+			{"rate limit", graph("RATE_LIMITED", "API rate limit exceeded"), nil, true, "rate limit"},
+			{"rate limit as 403", "", errors.New(`github delivery_stop_events: http-403 403 {"message":"You have exceeded a secondary rate limit"}`), true, "rate limit"},
+			{"GitHub's own timeout", graph("", "Something went wrong while executing your query"), nil, true, "went wrong"},
+			{"missing right", graph("FORBIDDEN", "Resource not accessible by integration"), nil, false, "Resource not accessible by integration"},
+			{"unknown field", `{"errors":[{"message":"Field 'reasonCode' doesn't exist on type 'AutoMergeDisabledEvent'"}]}`, nil, false, "doesn't exist"},
+			{"not granted", "", errNotGranted, false, "not granted"},
+		} {
+			_, err := forgeStopEvents(t.Context(), change, func(context.Context, string, map[string]string) ([]byte, error) { return []byte(c.reply), c.err })
+			if err == nil || forgeStopFaultPasses(err) != c.passes || !strings.Contains(err.Error(), c.text) {
+				t.Errorf("%s: %v, want it to pass %v", c.name, err, c.passes)
 			}
 		}
 	})

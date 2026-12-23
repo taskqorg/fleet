@@ -885,8 +885,8 @@ type ChangeStopHistoryRow struct {
 	At    time.Time
 }
 
-// Fleet's effective receipts for a change's draft state and merge, and the releases of its task from a hold that a stop
-// on the forge made (human_stop.go).
+// Fleet's effective receipts for a change's draft state and merge, and the times a person let its task go on
+// (human_stop.go).
 func (q *Queries) ChangeStopHistory(ctx context.Context, arg ChangeStopHistoryParams) ([]ChangeStopHistoryRow, error) {
 	rows, err := q.db.Query(ctx, changeStopHistory,
 		arg.ProjectID,

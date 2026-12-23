@@ -720,7 +720,49 @@ func TestSQLRules(t *testing.T) {
 			if err := ready(); err != nil {
 				t.Errorf("mark ready after the release: %v", err)
 			}
-			events = append(events, forgeStopEvent{"2", forgeDequeued, "anna", time.Now().Add(time.Second)})
+			// An ordinary hold and a pause cover the stops too, and so does the person's own request to go on.
+			for i, letGo := range []func() (int, map[string]any){
+				func() (int, map[string]any) {
+					lifecycleSQL(t, e, "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL,pause_reason='held',held_by=$2 WHERE id=$1", task, testOwnerEmail)
+					return e.callJSON(t, "POST", "/api/ops/task_release", doc{"taskId": task}, e.ownerHeaders())
+				},
+				func() (int, map[string]any) {
+					lifecycleSQL(t, e, "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL WHERE id=$1", task)
+					return e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task, "action": "resume"}, e.ownerHeaders())
+				},
+				func() (int, map[string]any) {
+					return 200, map[string]any{"error": e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+						q.person = &Person{Email: testOwnerEmail, Owner: true}
+						_, _, _, err := resolvePublishingTarget(q, publishingMutationParams{action: "mark_ready", requestID: newID(), projectID: ptr(project), sourceExecutionID: &run, number: ptr(int64(7)), hostID: ptr("stop-host")})
+						if err != nil && strings.Contains(err.Error(), "is not online") { // the last step: this test has no host
+							return nil
+						}
+						return err
+					})}
+				},
+			} {
+				events = []forgeStopEvent{{"2", forgeDraft, "anna", time.Now()}}
+				if code, reply := letGo(); code != 200 || reply["error"] != nil && reply["error"] != error(nil) {
+					t.Errorf("let go %d: %d %v", i, code, reply)
+				} else if err := ready(); err != nil {
+					t.Errorf("mark ready after a person let the task go on (%d): %v", i, err)
+				}
+			}
+			// A key that may not read who stopped a change: the run goes on, and one Problem of the connection says so.
+			cause := "problem:forge-stops:github"
+			for _, c := range []struct {
+				err  error
+				open int
+			}{{errors.New("FORBIDDEN: Resource not accessible by integration"), 1}, {errors.New("FORBIDDEN: Resource not accessible by integration"), 1}, {nil, 0}} {
+				if err := forgeStopsBlind(e.ctx, e.app, "github", change, c.err); err != nil {
+					t.Fatal(err)
+				}
+				var open int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM problem WHERE cause=$1 AND state='open' AND text LIKE '%Resource not accessible by integration%'", cause).Scan(&open); err != nil || open != c.open {
+					t.Errorf("read error %v: %d open Problems, %v, want %d", c.err, open, err, c.open)
+				}
+			}
+			events = append(events, forgeStopEvent{"3", forgeDequeued, "anna", time.Now().Add(time.Second)})
 			if err := ready(); err == nil || !strings.Contains(err.Error(), "anna took it out of the merge queue") {
 				t.Errorf("mark ready after a new stop: %v", err)
 			}

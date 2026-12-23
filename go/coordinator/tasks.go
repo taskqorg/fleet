@@ -390,8 +390,7 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 	if trigger == "hold" && state == "waiting" && deref(t.WaitReason) == awaitingReviewReplan {
 		return "", fail(409, "Task waiting for its review replan cannot hold")
 	}
-	releasesForge := (trigger == "release" || trigger == "resume") && heldFromForge(t)
-	if releasesForge && (q.agent != "" || q.person == nil) {
+	if (trigger == "release" || trigger == "resume") && heldFromForge(t) && (q.agent != "" || q.person == nil) {
 		return "", fail(403, "Only a person can release a task that is held because of a stop on the forge")
 	}
 	if trigger == "hold" && !fromForge && reason != "" && reason != holdReasonFplan {
@@ -449,8 +448,8 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 	if changed != 1 {
 		return "", fail(409, "Task state changed concurrently")
 	}
-	if releasesForge {
-		if err := audit(q, "task:"+id, forgeStopReleased, t.HoldReason, q.person.Email, auditExtra{ProjectID: t.ProjectID}); err != nil {
+	if trigger == "release" || trigger == "resume" || trigger == "given_back" || trigger == "retry" {
+		if err := personLetsTaskGo(q, id, t.ProjectID, trigger); err != nil {
 			return "", err
 		}
 	}
@@ -2502,6 +2501,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if retryTask.ID != "" {
 		if err := applyLegacyTaskResultRetry(q, retryTask, cur, retrySession); err != nil {
+			return nil, err
+		}
+		if err := personLetsTaskGo(q, retryTask.ID, retryTask.ProjectID, "answer retry"); err != nil {
 			return nil, err
 		}
 	}

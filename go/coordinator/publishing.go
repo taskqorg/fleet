@@ -1800,10 +1800,22 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		if err := checkTaskMerge(q, p.action, projectID, chosenRef.Slug, valueOr(p.number), branch, sourceTask); err != nil {
 			return "", "", "", err
 		}
-		if q.agent != "" || q.person == nil { // a person's own request is that person's decision
-			if err := checkHumanStop(q, projectID, chosenRef, valueOr(p.number), branch, sourceTask); err != nil {
-				return "", "", "", err
+		if q.agent != "" || q.person == nil {
+			err = checkHumanStop(q, projectID, chosenRef, valueOr(p.number), branch, sourceTask)
+		} else { // a person's own request is that person's decision
+			var number string
+			if p.number != nil {
+				number = strconv.FormatInt(*p.number, 10)
 			}
+			owner, ownerErr := q.db().PublishedChangeTask(q.ctx(), db.PublishedChangeTaskParams{
+				ProjectID: projectID, Target: "publishing:" + chosenRef.Slug, Number: number, Branch: branch})
+			if ownerErr != nil && !errors.Is(ownerErr, pgx.ErrNoRows) {
+				return "", "", "", ownerErr
+			}
+			err = personLetsTaskGo(q, firstString(owner, sourceTask), &projectID, p.action)
+		}
+		if err != nil {
+			return "", "", "", err
 		}
 	}
 	if p.requireLocalHost && !strings.HasPrefix(branch, prefix+"/") {

@@ -24,7 +24,8 @@ import (
 // forgeStopTool reads who changed a change's draft state, merge queue entry and auto-merge.
 const forgeStopTool = "delivery_stop_events"
 
-// forgeStopReleased (on the task) is a person's release of such a hold. It covers every stop made before it.
+// forgeStopReleased (on the task) records that a person let the task go on (personLetsTaskGo). It covers every stop made
+// before it.
 const forgeStopReleased = "forge_stop_released"
 
 type forgeStopKind string
@@ -67,7 +68,7 @@ func (e *forgeStopsNeeded) Error() string {
 	return "the forge's record of who stopped the change is needed"
 }
 
-// forgeStopsUnread: the read failed, so Fleet does not know whether a person stopped the change.
+// forgeStopsUnread: the read failed for now, so Fleet does not know whether a person stopped the change.
 type forgeStopsUnread struct{ err error }
 
 func (e *forgeStopsUnread) Unwrap() []error {
@@ -75,14 +76,16 @@ func (e *forgeStopsUnread) Unwrap() []error {
 }
 func (e *forgeStopsUnread) Error() string { return "read who stopped the change: " + e.err.Error() }
 
-// readForgeStops reads the events. A project without a forge connection that grants the read has none to answer from.
+// readForgeStops reads the events. A passing fault is an error: the action waits. A lasting refusal is not, because it
+// would stop every delivery of the connection: Fleet acts as if nobody stopped the change, and one Problem per connection
+// says that it cannot see it. The next complete answer closes that Problem.
 func readForgeStops(ctx context.Context, a *App, c forgeChange) ([]forgeStopEvent, error) {
 	owner, repo, _ := strings.Cut(c.ref.Slug, "/")
 	var connection string
 	var keyed bool
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		if c.ref.Provider == "github" {
-			_, _, keyed, err = githubConnectionOf(q, owner)
+			connection, _, keyed, err = githubConnectionOf(q, owner)
 			return err
 		}
 		for _, spec := range projectRepoSpecs(q, c.project) {
@@ -92,22 +95,60 @@ func readForgeStops(ctx context.Context, a *App, c forgeChange) ([]forgeStopEven
 		}
 		connection, _, keyed, err = gitlabConnectionOf(q, c.ref.Host, owner, connection)
 		return err
-	}); err != nil || !keyed {
+	}); err != nil {
 		return nil, err
 	}
-	events, err := forgeStopEvents(ctx, c, func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
-		// Not from the reply cache: a stop made seconds ago counts.
-		if c.ref.Provider == "github" {
-			args["owner"], args["repo"] = owner, repo
-			return readGitHubKeyed(ctx, a, c.project, tool, args, 0)
-		}
-		args["project_id"] = url.PathEscape(c.ref.Slug)
-		return readGitlab(ctx, a, c.project, c.ref.Host, owner, connection, tool, args, 0)
-	})
-	if errors.Is(err, errNotGranted) {
-		return nil, nil
+	var events []forgeStopEvent
+	err := errors.New("the connection has no active key")
+	if keyed {
+		// No poll backoff: after a lasting refusal it would read as a passing fault, and the action would wait for it.
+		ctx := context.WithValue(ctx, forgePollRepoKey{}, nil)
+		events, err = forgeStopEvents(ctx, c, func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
+			// Not from the reply cache: a stop made seconds ago counts.
+			if c.ref.Provider == "github" {
+				args["owner"], args["repo"] = owner, repo
+				return readGitHubKeyed(ctx, a, c.project, tool, args, 0)
+			}
+			args["project_id"] = url.PathEscape(c.ref.Slug)
+			return readGitlab(ctx, a, c.project, c.ref.Host, owner, connection, tool, args, 0)
+		})
 	}
-	return events, err
+	if ctx.Err() != nil || err != nil && forgeStopFaultPasses(err) {
+		return nil, cmp.Or(err, ctx.Err())
+	}
+	return events, forgeStopsBlind(ctx, a, connection, c, err)
+}
+
+// forgeStopFaultPasses: the forge can answer the next pass. GitHub reports its rate limit and its own timeouts also in a
+// GraphQL reply or a 403.
+func forgeStopFaultPasses(err error) bool {
+	text := strings.ToLower(err.Error())
+	return isDeferredDeliveryReadError(err) || isTransientForgeReadError(err) || strings.Contains(text, "rate limit") ||
+		strings.Contains(text, "rate_limit") || strings.Contains(text, "something went wrong") || strings.Contains(text, "timeout")
+}
+
+// forgeStopsBlind keeps the connection's Problem in step with its last read: open with the forge's own text, or closed.
+func forgeStopsBlind(ctx context.Context, a *App, connection string, c forgeChange, cause error) error {
+	id := "problem:forge-stops:" + connection
+	if cause == nil {
+		open := false
+		if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+			open, err = q.db().ProblemIsOpen(q.ctx(), id)
+			return err
+		}); err != nil || !open {
+			return err
+		}
+	}
+	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if cause == nil {
+			return problemClose(q, id)
+		}
+		return problemRaise(q, "direct", Problem{Cause: id, RefreshText: true, Data: struct {
+			Connection string `json:"connection"`
+			Repository string `json:"repository"`
+		}{connection, c.ref.Slug}, Text: fmt.Sprintf("Fleet cannot see who stopped a change (set it to draft, took it out of the merge queue or switched off its auto-merge) through connection %s, last on %s. Until it can, Fleet may undo a person's stop. Give the connection's key the right to read pull request events. The forge answered: %s",
+			connection, c.ref.Slug, truncateRunes(cause.Error(), 500))})
+	})
 }
 
 func forgeStopEvents(ctx context.Context, c forgeChange, read gitLabDeliveryRead) ([]forgeStopEvent, error) {
@@ -134,6 +175,7 @@ func forgeStopEvents(ctx context.Context, c forgeChange, read gitLabDeliveryRead
 			var kind forgeStopKind
 			switch {
 			case !n.System:
+			case strings.HasPrefix(n.Body, "marked this merge request as **draft** from "): // a push of a "draft:" or "fixup!" commit
 			case strings.HasPrefix(n.Body, "marked this merge request as **draft**"):
 				kind = forgeDraft
 			case strings.HasPrefix(n.Body, "marked this merge request as **ready**"):
@@ -176,7 +218,10 @@ func forgeStopEvents(ctx context.Context, c forgeChange, read gitLabDeliveryRead
 		if err := json.Unmarshal(raw, &reply); err != nil {
 			return nil, err
 		}
-		if len(reply.Errors) > 0 || reply.Data.Repository.PullRequest == nil {
+		if len(reply.Errors) > 0 {
+			return nil, errors.New("GraphQL errors " + string(reply.Errors))
+		}
+		if reply.Data.Repository.PullRequest == nil {
 			return nil, fmt.Errorf("github %s: no timeline of pull request %s", forgeStopTool, number)
 		}
 		for _, n := range reply.Data.Repository.PullRequest.TimelineItems.Nodes {
@@ -290,6 +335,16 @@ func holdStoppedOnForge(q *Request, t db.Task, c forgeChange, stops []forgeStopE
 	name := firstString(last.Actor, "An unnamed account") + " on " + map[string]string{"github": "GitHub", "gitlab": "GitLab"}[c.ref.Provider]
 	_, err := taskTransitionBy(q, t.ID, "hold_from_forge", humanStopReason(c, stops), c.ref.Provider+":"+last.Actor, name)
 	return err
+}
+
+// personLetsTaskGo: a person released, resumed or retried the task, took it back from outside Fleet, or told Fleet to reopen
+// its change, continue on its branch, mark it ready or merge it. That ends every earlier stop, whatever held the task, and also when the forge names Fleet's
+// own account for what Fleet then does.
+func personLetsTaskGo(q *Request, task string, project *string, act string) error {
+	if task == "" || q.agent != "" || q.person == nil {
+		return nil
+	}
+	return audit(q, "task:"+task, forgeStopReleased, nil, act, auditExtra{ProjectID: project})
 }
 
 func heldFromForge(t db.Task) bool {
