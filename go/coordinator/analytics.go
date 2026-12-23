@@ -989,7 +989,7 @@ func summarizeResourceLeaves(leaves []resourceLeafRow) contract.ResourceSummary 
 	return out
 }
 
-// resourceLineageQuery suppresses JIT only while computing a resource lineage.
+// resourceLineageQuery suppresses JIT only while computing a resource lineage (and for walkingIndex, planner.go).
 // On error, the enclosing transaction rolls back its LOCAL setting; do not
 // send a restore query into a canceled or aborted transaction.
 func resourceLineageQuery[T any](q *Request, run func() (T, error)) (out T, err error) {
@@ -1062,6 +1062,22 @@ func taskResourceRollupQuery(q *Request, taskID string) (contract.ScopedResource
 
 func sessionResourceRollup(q *Request, sessionID string) (contract.ScopedResourceRollup, error) {
 	return resourceLineageQuery(q, func() (contract.ScopedResourceRollup, error) { return sessionResourceRollupQuery(q, sessionID) })
+}
+
+// sessionSpawnedTasks: the visible tasks a session spawned, in order, without their resources (the context panel):
+// pricing every run of the lineage for a list of names was most of session_view's time.
+func sessionSpawnedTasks(q *Request, sessionID string) ([]contract.SpawnedTaskRef, error) {
+	return resourceLineageQuery(q, func() ([]contract.SpawnedTaskRef, error) {
+		var tasks []contract.SpawnedTaskRef
+		raw, err := q.db().AnalyticsSessionSpawnedTasks(q.ctx(), sessionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return tasks, json.Unmarshal(raw, &tasks)
+	})
 }
 
 func sessionResourceRollupQuery(q *Request, sessionID string) (contract.ScopedResourceRollup, error) {

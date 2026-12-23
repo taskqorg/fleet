@@ -666,7 +666,7 @@ func botRunRowToContract(r db.BotRunsListRow, linkedTaskIDs []string) contract.B
 
 // readBotRun: one retained bot wake, including a skip with no execution.
 func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
-	rows, err := q.db().BotRunsList(q.ctx(), db.BotRunsListParams{ID: &id, Lim: 1})
+	rows, err := botRunsList(q, db.BotRunsListParams{ID: &id, Lim: 1})
 	if err != nil {
 		return contract.BotRunRecord{}, err
 	}
@@ -1027,6 +1027,12 @@ func botStopOp(q *Request, r *contract.BotStopRequest) (contract.BotStopReply, e
 	return out, nil
 }
 
+// botRunsList reads BotRunsList walking execution_bot_run_created: sorting every bot run instead loads each run's
+// large data to compute the sort key.
+func botRunsList(q *Request, p db.BotRunsListParams) ([]db.BotRunsListRow, error) {
+	return walkingIndex(q, func() ([]db.BotRunsListRow, error) { return q.db().BotRunsList(q.ctx(), p) })
+}
+
 func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, error) {
 	out := contract.BotRunsReply{Runs: []contract.BotRunRecord{}}
 	if r.BotId != nil && *r.BotId != "" {
@@ -1087,7 +1093,7 @@ func botRunsOp(q *Request, r *contract.BotRunsRequest) (contract.BotRunsReply, e
 		o := string(*r.Observation)
 		obs = &o
 	}
-	rows, err := q.db().BotRunsList(q.ctx(), db.BotRunsListParams{
+	rows, err := botRunsList(q, db.BotRunsListParams{
 		ID:                r.RunId,
 		BotID:             r.BotId,
 		TriggerID:         r.AutomationId,

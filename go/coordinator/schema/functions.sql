@@ -1317,13 +1317,13 @@ WITH RECURSIVE
  classified AS (
   SELECT 'spawned_task'::text AS scope, task_id AS scope_key, exec_id AS leaf_id FROM spawned_execs
   UNION
+  -- Set differences, not NOT EXISTS: the lists carry no row estimates, and under row security an anti join over them
+  -- was planned as a nested loop (9k own runs x 15k spawned: 45 s, the whole read timed out).
   SELECT 'delegated'::text AS scope, ''::text AS scope_key, id AS leaf_id
-  FROM del_tree
-  WHERE NOT EXISTS (SELECT 1 FROM spawned_execs s WHERE s.exec_id = del_tree.id)
+  FROM (SELECT id FROM del_tree EXCEPT SELECT exec_id FROM spawned_execs) delegated
   UNION
   SELECT 'own'::text AS scope, ''::text AS scope_key, id AS leaf_id
-  FROM own_execs
-  WHERE NOT EXISTS (SELECT 1 FROM spawned_execs s WHERE s.exec_id = own_execs.id) AND NOT EXISTS (SELECT 1 FROM del_tree t WHERE t.id = own_execs.id)
+  FROM (SELECT id FROM own_execs EXCEPT SELECT exec_id FROM spawned_execs EXCEPT SELECT id FROM del_tree) own
  ),
  scoped_leaves AS (
   SELECT scope, scope_key, leaf_id FROM classified WHERE NOT $2

@@ -245,9 +245,9 @@ thread_entries({ key, before?: BlockKey, after?: BlockKey, around?: BlockKey, li
 *   `after`: the `limit` lowest-key entries with key higher than `after`.
 *   `around`: `floor(limit/2)` entries before `around`, and the rest from `around` onward, including it. A short side is not refilled from the other side; `hasBefore` and `hasAfter` say where more exists.
 *   `limit` counts entries (blocks) and is the page size the client asks for. There is no configurable product page-size cap. For JSON operations, `positiveLimit` accepts a positive integer JSON number counting blocks, at most `2^53` (`9007199254740992`); it rejects non-numbers and fractions. The HTTP query adapter parses an unsigned 53-bit integer, so its representable positive range ends at `2^53 - 1` (`9007199254740991`). These are the existing representation/validation bounds, not a new page cap.
-*   `total` is the entry count, for the "84 of 1,240" count (OR-11). It is returned only for the open read and for `around`; the client adds live entries to it. It is a count over the thread's index range.
+*   `total` is the entry count, for the "84 of 1,240" count (OR-11). It is returned only for the open read and for `around`; the client adds live entries to it. It is a count over the thread's index range. Each event's block count is stored in the partial indexes `event_blocks_one` and `event_blocks_many`, so the count does not open the payload of an event with one block. The coordinator builds them after start with `CREATE INDEX CONCURRENTLY` (`go/coordinator/thread_block_indexes.go`), because a plain build in a migration outlasts its statement timeout and blocks event writes; until they exist the count is right and slow.
 
-The count includes one result block for each visible end event with stored artifacts or a successful publishing observation from the execution's project. The count query filters publishing observations for all member executions in one pass.
+The count includes one result block for each visible end event with stored artifacts or a successful publishing observation from the execution's project. For each end event without a stored artifact, the count query probes the publishing observations of that execution by their indexed source key.
 
 The query finds the thread's member executions (the membership rule), then reads events and messages through `document_execution (kind, executionId, seq)`, questions through `question_execution` and artifacts through `artifacts.list({ executionId })`, which merges the `artifact` table and legacy `artifact` documents, merged by key. It joins `execution` (harness, model, effort) only for the page rows. It reads only the page, never the whole session. `session_get` stops returning `events` and `results`; it keeps the session header fields.
 
@@ -260,11 +260,11 @@ Live entries arrive through the existing change feed (`app/src/feed.ts`) from `f
 The conversation screen reads one operation, composed on the server from summaries ([data layer](https://github.com/taskqorg/fleet/pull/959): one read per screen, no stored blobs in a view):
 
 ```text
-session_view({ sessionId, executionsLimit?, executionsBefore? })
+session_view({ sessionId, executionsLimit?, executionsBefore?, omitCost? })
   -> { head, composer, questions, triggers, botTriggers?, context, lastMessage?, executions }
 ```
 
-*   `head`: code, title (set or generated, else the first message's start), state and active run (the newest turns), project and its code, bot, archived, the agent profile as the composer chips show it, the latest run's error line and the session's cost.
+*   `head`: code, title (set or generated, else the first message's start), state and active run (the newest turns), project and its code, bot, archived, the agent profile as the composer chips show it, the latest run's error line and the session's cost: `list_spend`'s total for the session, from the cached valuations, without price references. `omitCost` leaves it empty and unread; the screen, which shows no cost, sends it, because the total of a very long conversation alone costs more than the rest of the read.
 *   `composer`: the session that receives the next message (`thread_composer`'s rule), its running execution and agent, or why none can receive one.
 *   `questions`: open questions of the session and of the composer target.
 *   `triggers` and `botTriggers`: `trigger_list` of the session and of its bot. `context`: `session_context`.
@@ -483,7 +483,7 @@ The browser check and its captured fixtures were deleted on 2026-11-25 ([checks 
 | A slow transaction commits a row with a lower key after the client loaded newer rows. | Snapshot-plus-feed-cursor read; the row is placed by key and anchor keeping holds the reading position. |
 | A reply cut off before its final block is not found by search (search reads only final blocks). | Accepted trade-off; it is shown in the thread. |
 | Search with `ILIKE` is slow on long threads. | A text index is added when a measurement shows the need. |
-| `total` count is slow on long threads. | Returned only on open and jump; its time is reported. |
+| `total` count is slow on long threads. | Returned only on open and jump; block counts are stored per event (read path, `total`). |
 | An event has no raw record or an unknown shape. | It gets one `tool` block with its raw JSON, so nothing is hidden. |
 | Untrusted artifact content runs script in the operator's browser. | Separate raw-byte and preview routes; opaque sandbox origin, no same-origin app access, and explicit CSP restrictions. SVG is an image; Markdown has no raw HTML. |
 | Clipboard write fails after the server round trip. | `ClipboardItem` with a promise created in the key handler; failure shown in the status line with retry. |
