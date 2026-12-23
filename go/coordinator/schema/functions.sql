@@ -14,11 +14,10 @@ BEGIN
   IF TG_OP = 'INSERT' OR NEW.data IS DISTINCT FROM OLD.data THEN
     NEW.class := classify_question(NEW.kind::text, NEW.data);
   END IF;
-  IF NEW.data->>'blocker' = 'technical'
-    AND (TG_OP = 'INSERT' OR NEW.addressed_to IS DISTINCT FROM OLD.addressed_to
-         OR OLD.data->>'blocker' IS DISTINCT FROM 'technical')
-    AND coalesce(NEW.addressed_to, '') NOT LIKE 'bot:%' THEN
-    RAISE EXCEPTION 'Technical blocker requires a bot addressee' USING ERRCODE = '23514';
+  -- A question that holds work has one addressee: the owner by its class, else the bot in addressed_to (AddressQuestionToBot),
+  -- else the coordinator, whose list shows it (question_waiting_since). A person's address never stands beside the coordinator.
+  IF NEW.holds_work AND NEW.addressed_to IS NOT NULL AND (NEW.class IN ('owner_action', 'owner_decision')) = (NEW.addressed_to LIKE 'bot:%') THEN
+    NEW.addressed_to := CASE WHEN TG_OP = 'UPDATE' AND NEW.class NOT IN ('owner_action', 'owner_decision') AND OLD.addressed_to LIKE 'bot:%' THEN OLD.addressed_to END;
   END IF;
   RETURN NEW;
 END
@@ -29,19 +28,22 @@ CREATE OR REPLACE FUNCTION public.classify_question(kind text, data jsonb)
  LANGUAGE sql
  IMMUTABLE
 AS $function$
+  -- Who answers (owner decision 2026-12-23). owner_action and owner_decision reach the owner: the question names money, access,
+  -- deletion, design or a result that would be lost. Every other question goes to a bot or the coordinator. information
+  -- is what Fleet asks beside its own recovery: it does not stop that recovery, while coordinator does.
   SELECT CASE
-    WHEN kind = 'acceptance' OR data->>'blocker' = 'technical'
+    WHEN kind IN ('acceptance', 'rating')
       OR data ?| ARRAY['taskRecovery', 'notice', 'rule', 'cause']
       OR data @> '{"idle":true}'::jsonb THEN 'information'
     WHEN kind = 'secret'
-      OR data ?| ARRAY['access', 'approval', 'budgetAsk', 'siteAccessKeys', 'ownerActionReason']
+      OR data ?| ARRAY['access', 'approval', 'budget', 'budgetAsk', 'siteAccessKeys', 'ownerActionReason', 'need']
       OR data->>'blocker' IN ('access', 'authority')
       OR data->>'escalation' IN ('only-you', 'authority') THEN 'owner_action'
-    WHEN data ?| ARRAY['productChoice', 'designOffer', 'designUnsealedSelection',
-                        'deliveryAuthority', 'reviewConvergence']
-      OR data->>'blocker' = 'product'
+    WHEN data ?| ARRAY['designOffer', 'designUnsealedSelection', 'deliveryAuthority']
+      OR data->'productChoice' ?| ARRAY['unsealedArtifacts', 'need']
       OR data->>'escalation' = 'product' THEN 'owner_decision'
-    ELSE 'information'
+    WHEN data ?| ARRAY['stallEscalation', 'closedChange', 'taskFailureTriage'] THEN 'information'
+    ELSE 'coordinator'
   END
 $function$;
 
@@ -2142,8 +2144,9 @@ AS $function$
 -- coordinator holds it), no run has it, no question about it is open and no run it names is live. The answer is the time from which it waits, NULL when it does not.
 -- Left out while nobody holds it: a summary of other Problems, a review replan that its reducer still works on (not one that
 -- offers a restart or a branch, or whose question ended) and a task that a person took over outside Fleet (rung takeover,
--- which the hand-off checks again every limit). Watching Problems and snoozed ones wait for their time; a held one that is
--- snoozed without an end is on the list.
+-- which the hand-off checks again every limit). A work stall of a taken-over task is left out also while it is held, unless
+-- somebody handed it up for a named need; it is back when the takeover ends. Watching Problems and snoozed ones wait for
+-- their time; a held one that is snoozed without an end is on the list.
 -- The answer does not depend on the reader: the scope is widened for the lookups and restored, as in question_subject_live.
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
 BEGIN
@@ -2159,6 +2162,8 @@ BEGIN
     AND (p.stall_stage IS NOT NULL OR EXISTS (SELECT 1 FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed)))))
   -- A Problem that a run has is that run's, unless it is about that run (decided below).
   AND (p.held_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND e.id IS DISTINCT FROM p.data->>'executionId' AND (e.state IN ('preparing', 'running', 'waiting') OR e.observation = 'unconfirmed')))
+  AND NOT (p.stall_stage IS NOT NULL AND (coalesce(p.held_need, '') = '' OR p.held_by = 'fleet')
+   AND EXISTS (SELECT 1 FROM external_handoff h WHERE h.project_id = p.project_id AND h.task_id = p.data->>'taskId' AND h.active))
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND (q.id = p.question_id OR q.data->>'problemId' = p.id))
   -- A live run works on its Problem, unless that the run lives is the fault: it hangs, or nothing can place it.
   AND (p.rule IN ('stuck', 'missing-capability', 'native_inactivity') OR p.data->>'stallKind' IN ('handoff', 'silent')
@@ -2263,10 +2268,13 @@ CREATE OR REPLACE FUNCTION public.question_waiting_since(q question)
  LANGUAGE plpgsql
  STABLE
 AS $function$
--- The same for an open question addressed to a bot: from when it waits because that bot is paused, deleted or its wakes keep failing, else NULL.
+-- The same for an open question: from when it waits for the coordinator, else NULL. His is every question that holds work,
+-- is not the owner's by class and is not with a bot that runs and whose wakes do not keep failing.
 DECLARE prev text := current_setting('fleet.project_ids', true); prev_del text := current_setting('fleet.deleted', true); since timestamptz;
 BEGIN
- IF q.state <> 'open' OR q.tombstoned_at IS NOT NULL OR q.addressed_to NOT LIKE 'bot:%' THEN RETURN NULL; END IF;
+ IF q.state <> 'open' OR q.tombstoned_at IS NOT NULL OR q.class IN ('owner_action', 'owner_decision')
+  OR NOT question_blocks_work(q.holds_work OR coalesce(q.addressed_to, '') LIKE 'bot:%', q.id, q.task_id, q.data) THEN RETURN NULL; END IF;
+ IF coalesce(q.addressed_to, '') NOT LIKE 'bot:%' THEN RETURN q.asked_at; END IF;
  PERFORM set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
  SELECT GREATEST(q.asked_at, coalesce(b.tombstoned_at, b.paused_at), (SELECT d.phase_at FROM problem d WHERE d.cause = 'duty:' || b.id || ':down' AND d.state = 'open'))
   INTO since FROM bot b WHERE b.id = substr(q.addressed_to, 5) AND (b.paused OR b.wakes_failing OR b.tombstoned_at IS NOT NULL);
@@ -2428,6 +2436,20 @@ BEGIN
  IF NEW.first_pending_at IS NULL THEN SELECT first_pending_at INTO NEW.first_pending_at FROM resource_work WHERE work_id=NEW.work_id; END IF;
  RETURN NEW;
 END $function$;
+
+CREATE OR REPLACE FUNCTION public.run_alive(x execution)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+ -- The one definition of a run that is alive: it runs, it waits for its artifacts (their retry window ends that), or it is
+ -- preparing with a start command that is not over, or with a quota wait whose reset is still ahead. A run that is preparing
+ -- because no host takes it has no end and keeps nothing quiet, and so does one that is unconfirmed (its host was lost).
+ -- The caller reads all projects.
+ SELECT x.tombstoned_at IS NULL AND x.observation = 'confirmed' AND (x.state IN ('running', 'waiting') OR x.state = 'preparing' AND (
+  EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind = 'start' AND c.status IN ('pending', 'accepted', 'started', 'unknown'))
+  OR coalesce((x.data->'dispatchQuotaWait'->>'resetAt')::float8, 0) > extract(epoch FROM now()) * 1000))
+$function$;
 
 CREATE OR REPLACE FUNCTION public.task_derived_drift()
  RETURNS TABLE(task_id text, present boolean, stored jsonb, expected jsonb)

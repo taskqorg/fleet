@@ -77,7 +77,7 @@ func nameSet(names string) map[string]bool {
 //   - fleet_entity_code: a changed project_id or code rewrites entity_code.
 //   - resource_align_totals_owner: a changed execution.project_id rewrites execution_totals.
 var reviewedTriggers = map[string]string{
-	"assign_question_class":            "af733a978f377a65", // own row: class, derived from kind and data
+	"assign_question_class":            "c991cf215022db78", // own row: class, derived from kind and data, and addressed_to, derived from class
 	"execution_spend_on_conn":          "3e20c5147d3e82b2", // marks execution_spend rows stale; derived from executions, totals and prices
 	"execution_spend_on_exec_del":      "ee52c0ec5e7391dd", // removes the execution_spend rows of deleted runs; derived
 	"execution_spend_on_exec_ins":      "d782aeaf5fd4cac1", // recomputes execution_spend; derived

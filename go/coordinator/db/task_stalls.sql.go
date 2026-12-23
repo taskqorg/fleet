@@ -482,7 +482,6 @@ const taskStallSignals = `-- name: TaskStallSignals :many
 WITH signals AS (
   SELECT t.id AS task_id, t.project_id, t.code, t.title,
     coalesce(lease.execution_id,e.id,CASE WHEN age.kind <> '' THEN age.id END,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
-    coalesce(q.kind::text,'')::text AS question_kind,
     coalesce(lease.kind,e.recovery_kind,CASE WHEN age.kind <> '' THEN 'stalled' END,'')::text AS recovery_kind,
     coalesce(e.blocker,'')::text AS blocker,
     CASE WHEN q.id IS NOT NULL THEN 'question'
@@ -534,12 +533,12 @@ WITH signals AS (
     ORDER BY ex.seq DESC LIMIT 1
   ) e ON e.blocked
   LEFT JOIN LATERAL (
-    SELECT qq.id, qq.asked_at, qq.kind FROM question qq
+    SELECT qq.id, qq.asked_at FROM question qq
     WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
       -- Owner classes, and any other question that makes the task wait (an agent's plain question is class information,
       -- which no inbox shows): the ladder must reach someone who can answer it.
       AND (qq.class IN ('owner_action', 'owner_decision')
-        OR qq.kind <> 'acceptance' AND question_blocks_work(qq.holds_work, qq.id, qq.task_id, qq.data))
+        OR qq.kind <> 'acceptance' AND qq.class <> 'coordinator' AND question_blocks_work(qq.holds_work, qq.id, qq.task_id, qq.data))
       AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'
       AND NOT (qq.data ? 'stallEscalation')
       AND (qq.data->'deliveryTarget'->>'reason') IS DISTINCT FROM 'project-forge-permission-denied'
@@ -633,7 +632,7 @@ WITH signals AS (
     AND NOT task_scheduled(t.state, t.not_before, $2::timestamptz)
     AND ($7::text IS NULL OR t.id=$7::text)
 )
-SELECT task_id, project_id, code, title, execution_id, question_id, question_kind, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
+SELECT task_id, project_id, code, title, execution_id, question_id, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
 `
 
 type TaskStallSignalsParams struct {
@@ -653,7 +652,6 @@ type TaskStallSignalsRow struct {
 	Title        string
 	ExecutionID  string
 	QuestionID   string
-	QuestionKind string
 	RecoveryKind string
 	Blocker      string
 	StallKind    string
@@ -685,7 +683,6 @@ func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsPara
 			&i.Title,
 			&i.ExecutionID,
 			&i.QuestionID,
-			&i.QuestionKind,
 			&i.RecoveryKind,
 			&i.Blocker,
 			&i.StallKind,

@@ -964,7 +964,14 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 			return out, err
 		}
 		for _, row := range questions {
-			out.Questions = append(out.Questions, contract.WaitingQuestion{Id: row.ID, Code: row.Code, ProjectId: row.ProjectID, Text: row.Text, Since: row.Since.Time.UTC().Format(time.RFC3339)})
+			text, actions := row.Text, []string{"question_answer"}
+			if row.PersonAccepts {
+				text += "\nA person's own login must accept this result."
+				if checkHumanAcceptance(q, db.Task{}, actor(q, "operator"), true) != nil {
+					actions = []string{}
+				}
+			}
+			out.Questions = append(out.Questions, contract.WaitingQuestion{Id: row.ID, Code: row.Code, ProjectId: row.ProjectID, Text: text, Since: row.Since.Time.UTC().Format(time.RFC3339), Actions: actions})
 		}
 	}
 	if waiting && (state == nil || *state == "open") && r.Phase == nil && r.OwnerBotId == nil && r.MinSeverity == nil && (r.IncludeSnoozed == nil || *r.IncludeSnoozed) {
@@ -1136,6 +1143,9 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			return contract.ProblemUpdateReply{}, fail(400, "Expected snoozedUntil in RFC 3339 format")
 		}
 		phase, deadline = ptr("snoozed"), &until
+	}
+	if phase != nil && *phase == "snoozed" && p.StallStage != nil && strings.HasPrefix(q.agent, "execution:") {
+		return contract.ProblemUpdateReply{}, fail(409, "A bot's snooze does not stop the deadlines of a stalled task. Act on it, or hand it up with problem_escalate, kind coordinator.")
 	}
 	if bot, _ := problemCaller(q); bot != "" && phase != nil && *phase == "snoozed" && deadline == nil {
 		return contract.ProblemUpdateReply{}, fail(400, "A bot snoozes a problem until a time: set snoozedUntil")
@@ -1426,7 +1436,7 @@ func escalateOwnedProblem(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	}
 	ask := questionAsk{Kind: "operator_decision", Text: text, Options: options, AskedBy: &by,
 		TaskID: task.ID, ProjectID: firstString(deref(p.ProjectID), deref(task.ProjectID)),
-		SessionID: optStr(session), Data: jsonBytes(data), DirectToOwner: true}
+		SessionID: optStr(session), Data: jsonBytes(data)}
 	var holder string
 	if data.StallEscalation || task.ID != "" {
 		holder = ownerEmail(q)
@@ -1560,12 +1570,15 @@ func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string
 			if !sameDeliveryAuthorityTerms(existing.Data, ask.Data) {
 				return contract.ProblemEscalateReply{}, escalationConflict(existing.ID, "The open authority decision has different terms")
 			}
-			if existing.Class == "information" && jsonPathString(existing.Data, "blocker") != "technical" {
+			if (existing.Class == "information" || existing.Class == "coordinator") && jsonPathString(existing.Data, "blocker") != "technical" {
 				data, err := recordMap(existing.Data)
 				if err != nil {
 					return contract.ProblemEscalateReply{}, err
 				}
 				data["escalation"] = jsonBytes(jsonPathString(ask.Data, "escalation"))
+				if need := jsonPathString(ask.Data, "need"); need != "" {
+					data["need"] = jsonBytes(need)
+				}
 				if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
 					ID: existing.ID, Text: existing.Text, Data: jsonBytes(data),
 				}); err != nil {
@@ -2254,7 +2267,7 @@ func warnUnwatchedProblems(q *Request) error {
 		return err
 	}
 	id, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", Text: say(lang, "unwatched", strconv.FormatInt(n, 10)),
-		Options: jsonBytes([]string{say(lang, "unwatched_intended", "")}), AskedBy: ptr("fleet"), AddressedTo: &owner, DirectToOwner: true,
+		Options: jsonBytes([]string{say(lang, "unwatched_intended", "")}), AskedBy: ptr("fleet"), AddressedTo: &owner,
 		Data: jsonBytes(struct {
 			Escalation string `json:"escalation"`
 			Unwatched  int64  `json:"unwatched"`
@@ -2327,7 +2340,7 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	if err != nil {
 		return err
 	}
-	if prev.Class == "information" || isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) ||
+	if prev.Class == "information" || prev.Class == "coordinator" || isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) ||
 		prev.State != db.QuestionStateOpen || !questionNeedsCriticalNotification(p, prev.Data) {
 		return nil
 	}
@@ -2362,7 +2375,7 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 		Kind: string(prev.Kind), Text: prev.Text, Options: prev.Options,
 		AskedBy: prev.AskedBy, TaskID: deref(prev.TaskID),
 		ProjectID: firstString(deref(prev.ProjectID), deref(p.ProjectID)),
-		SessionID: prev.SessionID, Data: jsonBytes(data), DirectToOwner: true,
+		SessionID: prev.SessionID, Data: jsonBytes(data),
 	}, holder)
 	return err
 }
@@ -2570,36 +2583,6 @@ func botFailures(q *Request) error {
 		current = append(current, *agg[k])
 	}
 	return problemsSet(q, "bot-failures", "^run-failed:", current)
-}
-
-const publishingTechnicalBlockersKey = "technicalBlockers"
-
-type publishingTechnicalAsk struct {
-	Execution string   `json:"executionId"`
-	Text      string   `json:"text"`
-	Options   []string `json:"options,omitempty"`
-	Reason    string   `json:"routingReason"`
-	AskedAt   int64    `json:"askedAt"`
-}
-
-// Preserve the original delivery evidence and duty assignment. The task worker may
-// add evidence from its own execution without inheriting the Problem owner's controls.
-func retainPublishingTechnicalAsk(q *Request, p db.Problem, v contract.QuestionAskReply, execution string, options []string) error {
-	data, err := recordMap(p.Data)
-	if err != nil {
-		return err
-	}
-	requests := map[string]publishingTechnicalAsk{}
-	if raw := data[publishingTechnicalBlockersKey]; len(raw) > 0 {
-		if err := json.Unmarshal(raw, &requests); err != nil {
-			return err
-		}
-	}
-	requests[v.RequestId] = publishingTechnicalAsk{
-		Execution: execution, Text: v.Text, Options: options, Reason: blockerPMRoutingReason, AskedAt: v.CreatedAt,
-	}
-	data[publishingTechnicalBlockersKey] = jsonBytes(requests)
-	return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: p.ID, Data: jsonBytes(data)})
 }
 
 const taskDuplicatesSource = "task-duplicates"
