@@ -1,5 +1,6 @@
 // Telemetry (docs/designs/fleet-telemetry.md): the coordinator's own spans, the span route hosts post to, and the
-// telemetry operations. Spans live in ClickHouse; with no ClickHouse configured they are dropped and counted.
+// telemetry operations. Spans wait in a file on this disk until ClickHouse has them; with no ClickHouse configured they
+// are dropped and counted.
 package main
 
 import (
@@ -7,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -21,6 +23,8 @@ import (
 	"fleet/coordinator/db"
 	"fleet/errtrack"
 	"fleet/obs"
+
+	_ "modernc.org/sqlite" // the span store (obs)
 )
 
 var (
@@ -62,7 +66,26 @@ func clickhouseFromEnv() *obs.ClickHouse {
 	return &obs.ClickHouse{URL: u, Database: db, User: vals["CLICKHOUSE_USER"], Password: vals["CLICKHOUSE_PASSWORD"]}
 }
 
-// stopTelemetry ends the span writer after one last flush (main, on SIGTERM).
+// spanStorePath is the file of the spans that wait for ClickHouse. A build without a release uses its own temporary one:
+// a trial coordinator on pds18 must never take the released coordinator's file.
+func spanStorePath() (string, error) {
+	dir := "/home/fleet/data/telemetry"
+	if version == "dev" {
+		var err error
+		if dir, err = os.MkdirTemp("", "fleet-telemetry-"); err != nil {
+			return "", err
+		}
+	}
+	return filepath.Join(dir, "spans.sqlite"), nil
+}
+
+// spanDiskLow: the disk of the span store has less free space than its host keeps for the nightly jobs.
+func spanDiskLow(dir string) bool {
+	free, total, err := diskFree(dir)
+	return err == nil && contract.HostDiskLow(&free, &total)
+}
+
+// stopTelemetry ends the span writer after its last write to the store (main, on SIGTERM).
 var stopTelemetry = func() {}
 
 // startTelemetry: called by main before the other starters, so every loop's first span already has the identity and sink.
@@ -77,7 +100,11 @@ func startTelemetry(ctx context.Context, a *App) {
 			log.Printf("error tracking off: %v", err)
 		}
 		spanStore = clickhouseFromEnv()
-		spanWriter = &obs.Writer{CH: spanStore, Fails: 3,
+		path, err := spanStorePath()
+		if err != nil {
+			log.Printf("telemetry store: %v", err)
+		}
+		spanWriter = &obs.Writer{CH: spanStore, Path: path, DiskLow: func() bool { return spanDiskLow(filepath.Dir(path)) }, Fails: 3,
 			OnDown: func() { telemetryProblem(ctx, a, true) },
 			OnUp:   func(int64) { telemetryProblem(ctx, a, false) }}
 		if spanStore == nil {
@@ -88,7 +115,6 @@ func startTelemetry(ctx context.Context, a *App) {
 		stopTelemetry = func() { cancel(); spanWriter.Wait(2 * time.Second) }
 		spanWriter.Run(wctx)
 		obs.SetSink(spanWriter.Add)
-		untilDone(ctx, "telemetry: span schema", time.Minute, spanStore.Migrate)
 	}
 }
 
@@ -100,13 +126,14 @@ func init() {
 	op("telemetry_trace", telemetryTrace)
 }
 
-// telemetryProblem opens or closes problem:telemetry:clickhouse (3 failed flushes in a row; closed on the next good flush).
+// telemetryProblem opens or closes problem:telemetry:clickhouse (3 failed attempts in a row; closed on the next stored
+// group). A loss is its own finding (rule unknown).
 func telemetryProblem(ctx context.Context, a *App, open bool) {
 	err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		if open {
 			return problemRaise(q, "direct", Problem{
 				Cause: "problem:telemetry:clickhouse", Severity: contract.ProblemSeverityCritical,
-				Text: "Telemetry: ClickHouse refuses span inserts; spans are dropped and counted until it answers.",
+				Text: "Telemetry: ClickHouse does not take spans. They are waiting on the coordinator's disk and go in when it answers (telemetry_summary: waiting).",
 			})
 		}
 		return problemClose(q, "problem:telemetry:clickhouse")
@@ -284,12 +311,9 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 			spanWriter.Discard(accepted) // telemetry off: dropped and counted, the host does not retry
 		}
 	} else if accepted > 0 {
-		err := spanStore.Insert(q.ctx(), "span", buf.Bytes(), host+":"+b.BatchId)
-		if spanWriter != nil {
-			spanWriter.ObserveInsert(q.ctx(), accepted, err)
-		}
-		if err != nil {
+		if err := spanWriter.AddBatch(host+":"+b.BatchId, accepted, buf.Bytes()); err != nil {
 			log.Printf("telemetry: host spans: %v", err)
+			return nil, fail(503, "Span store unavailable") // the host keeps the batch
 		}
 	}
 	return contract.SpanBatchReply{Accepted: int64(accepted), Skipped: int64(skipped)}, nil
@@ -348,11 +372,28 @@ func clickhouseStrings(ids []string) string {
 	return "[" + strings.Join(q, ",") + "]"
 }
 
-// spanDeleteExecutions: the spans of purged executions go (system_purge, cleanup.go runPurgeTasks); without a span
-// store there are none.
+// spanLag is how far the span table is behind: the age of the oldest row that waits for it, also when the store takes no writes. From the shortest time a host
+// may be silent on, a missing row says nothing any more: the rules get an error and keep what they found before.
+func spanLag() (time.Duration, error) {
+	w, err := spanWriter.Waiting()
+	if err != nil || w.Oldest.IsZero() {
+		return 0, err
+	}
+	lag := max(time.Since(w.Oldest), 0)
+	if lag >= ruleHostSilent {
+		return lag, errors.Join(fmt.Errorf("span table is %s behind", lag.Round(time.Second)), w.Blocked)
+	}
+	return lag, nil
+}
+
+// spanDeleteExecutions: the spans of purged executions go (system_purge, cleanup.go runPurgeTasks), first those that
+// still wait, then the stored ones; without a span store there are none.
 func spanDeleteExecutions(ctx context.Context, ids []string) error {
 	if spanStore == nil {
 		return nil
+	}
+	if err := spanWriter.Remove(ctx, ids); err != nil {
+		return err
 	}
 	return spanStore.Exec(ctx, "DELETE FROM span WHERE execution_id IN {ids:Array(String)}", map[string]string{"ids": clickhouseStrings(ids)})
 }
@@ -416,9 +457,15 @@ func telemetrySummary(q *Request, r *contract.TelemetrySummaryRequest) (contract
 		loss := spanWriter.Loss()
 		out.DroppedSpans = loss.Dropped()
 		if fullAccess(q.person) {
-			diagnostics := &contract.TelemetryWriterLoss{QueueDropped: loss.QueueDropped, InsertDropped: loss.InsertDropped}
+			if waiting, err := spanWriter.Waiting(); err == nil {
+				out.Waiting = &contract.TelemetryWaiting{Rows: waiting.Rows, Bytes: waiting.Bytes}
+				if waiting.Rows > 0 {
+					out.Waiting.OldestAt = ptr(waiting.Oldest.UTC().Format(time.RFC3339Nano))
+				}
+			}
+			diagnostics := &contract.TelemetryWriterLoss{QueueDropped: loss.QueueDropped, BoundDropped: loss.BoundDropped, SetAside: loss.SetAside}
 			if !loss.LastQueueDropAt.IsZero() {
-				diagnostics.LastQueueDropAt = ptr(loss.LastQueueDropAt.Format(time.RFC3339Nano))
+				diagnostics.LastQueueDropAt = ptr(loss.LastQueueDropAt.UTC().Format(time.RFC3339Nano))
 			}
 			if !loss.LastInsertFailureAt.IsZero() {
 				diagnostics.LastInsertFailureAt = ptr(loss.LastInsertFailureAt.Format(time.RFC3339Nano))
