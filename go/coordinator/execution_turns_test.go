@@ -57,6 +57,160 @@ func TestSQLRules(t *testing.T) {
 		}
 	})
 
+	// A bot run ends and a Problem it was given has no outcome. Risk: the item is lost with a failed run, comes back for
+	// ever, counts a broken host against the Problem, or a stalled task moves on as if somebody had looked at it.
+	t.Run("outcome", func(t *testing.T) {
+		const project = "desiign"
+		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ('duty-bot',$1,$2,1)", project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+			VALUES ('duty-bot',1,'Invented','','pm','','','','',false,'{}')`)
+		type step struct{ state, problem, stop, change, want string } // how the run ends, what it did to the Problem, the wake after it
+		const phase, note = "UPDATE problem SET phase='%s' WHERE id=$1", "UPDATE problem SET note='Looked at it' WHERE id=$1"
+		lost, refused, broken := "unknown:abandoned", "preparation failed: harness did not start", "turn.failed: cyberPolicy: invented"
+		openTask, doneTask := newID(), newID()
+		for id, code := range map[string]string{openTask: "T-INV-1", doneTask: "T-INV-2"} {
+			lifecycleTask(t, e, id, newID(), newID(), "succeeded")
+			lifecycleSQL(t, e, "INSERT INTO entity_code(code,type,entity_id,project_id) VALUES ($1,'T',$2,$3)", code, id, project)
+		}
+		lifecycleSQL(t, e, "UPDATE task SET state='completed',state_at=now()+interval '1 minute' WHERE id=$1", doneTask)
+		for _, c := range []struct {
+			name  string
+			steps []step
+			held  bool
+		}{
+			{"a note alone, twice", []step{{state: "succeeded", change: note, want: "returned"}, {state: "succeeded", change: note}}, true},
+			{"a broken turn, then nothing", []step{{state: "failed", problem: broken, want: "returned"}, {state: "succeeded"}}, true},
+			{"lost host and failed starts", []step{{state: "failed", problem: lost, want: "interrupted"}, {state: "failed", problem: refused, want: "interrupted-wait"},
+				{state: "failed", problem: refused, want: "interrupted-wait"}, {state: "succeeded", want: "returned"}}, false},
+			{"used-up limit, twice", []step{{state: "failed", problem: "turn.failed: usageLimitExceeded", want: "interrupted"}, {state: "failed", problem: "harness result error: You've hit your weekly limit", want: "interrupted-wait"}}, false},
+			{"stopped by a person", []step{{state: "cancelled", want: "interrupted-wait"}}, false},
+			{"closed", []step{{state: "succeeded", change: "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE id=$1"}}, false},
+			{"watching", []step{{state: "succeeded", change: fmt.Sprintf(phase, "watching")}}, false},
+			{"handed up by the bot", []step{{state: "succeeded", change: "UPDATE problem SET held_by='bot:duty-bot',held_at=now(),held_need='Invented' WHERE id=$1"}}, false},
+			{"working without work", []step{{state: "succeeded", change: fmt.Sprintf(phase, "working"), want: "returned"}}, false},
+			{"an open task", []step{{state: "succeeded", change: "UPDATE problem SET work='T-INV-1' WHERE id=$1"}}, false},
+			{"a finished task", []step{{state: "succeeded", change: "UPDATE problem SET work='T-INV-2' WHERE id=$1", want: "returned"}}, false},
+			{"changed during the run", []step{{state: "succeeded", change: "UPDATE problem SET wake_reason='changed' WHERE id=$1", want: "changed"}}, false},
+		} {
+			problem, session := newID(), newID()
+			lifecycleSQL(t, e, "INSERT INTO session(id,bot_id,directed_by,project_id) VALUES ($1,'duty-bot',$2,$3)", session, testOwnerEmail, project)
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,owner_bot_id) VALUES ($1,$2,'direct',$3,'Invented','{}','duty-bot')`, problem, "problem:invented:"+problem, project)
+			for i, s := range c.steps {
+				run := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,problem,project_id,session_id,bot_id,directed_by,started_at,data)
+					VALUES ($1,'agent_run','running','confirmed',NULL,$2,$3,'duty-bot',$4,now(),jsonb_build_object('botContext',jsonb_build_object('botId','duty-bot','cause','needs_you')))`, run, project, session, testOwnerEmail)
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { return recordProblemWake(q, []string{problem}, run, false) }); err != nil {
+					t.Fatal(c.name, err)
+				}
+				if s.change != "" {
+					lifecycleSQL(t, e, s.change, problem)
+				}
+				lifecycleSQL(t, e, "UPDATE execution SET state=$2::execution_state,problem=nullif($3,''),observation=CASE WHEN $3='unknown:abandoned' THEN 'unconfirmed' ELSE 'confirmed' END::observation,ended_at=now() WHERE id=$1", run, s.state, s.problem)
+				for range 2 { // a repeated settlement changes nothing
+					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { return settleBotRun(q, run) }); err != nil {
+						t.Fatal(c.name, err)
+					}
+				}
+				var got, state string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(wake_reason,''),phase || coalesce('/' || held_by,'') FROM problem WHERE id=$1", problem).Scan(&got, &state); err != nil || got != s.want {
+					t.Errorf("%s, run %d: wake %q, %v, want %q", c.name, i+1, got, err, s.want)
+				}
+				if held := state == "stuck/bot:duty-bot"; held != (c.held && i == len(c.steps)-1) {
+					t.Errorf("%s, run %d: phase %s, held %v", c.name, i+1, state, c.held)
+				}
+			}
+			if c.name == "an open task" { // the Problem outlives the task it waited for: the bot hears it once
+				for i, want := range []int64{0, 1, 0} {
+					if i == 1 {
+						lifecycleSQL(t, e, "UPDATE task SET state='completed',state_at=now() WHERE id=$1", openTask)
+					}
+					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+						n, err := q.db().ProblemsWorkEnded(q.ctx())
+						if err == nil && n != want {
+							t.Errorf("linked task, pass %d: %d woken, want %d", i+1, n, want)
+						}
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+
+		// The stall ladder: a pass that failed is asked once more in its stage; one that ended well moves the stall on.
+		stall := newID()
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,owner_bot_id,stall_since,stall_stage,stall_deadline,wake_reason)
+			VALUES ($1,$2,'work-stall',$3,'Invented','{"stallKind":"system"}','duty-bot',now(),'system',now()+interval '20 minutes','new')`, stall, systemWorkStallCause, project)
+		advance := func(name, wantStage string, wantPass bool) (run string) {
+			t.Helper()
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				open, err := q.db().OpenWorkStalls(q.ctx())
+				if err != nil {
+					return err
+				}
+				i := slices.IndexFunc(open, func(s db.OpenWorkStallsRow) bool { return s.ID == stall })
+				return advanceWorkStall(q, time.Now(), open[i], true, true)
+			}); err != nil {
+				t.Fatal(name, err)
+			}
+			var stage, state string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.stall_stage,coalesce(p.stall_pass_id,''),coalesce(x.state::text,'') FROM problem p LEFT JOIN execution x ON x.id=p.stall_pass_id WHERE p.id=$1`, stall).Scan(&stage, &run, &state); err != nil || stage != wantStage || (state == "preparing") != wantPass {
+				t.Errorf("stall, %s: stage %s, pass %s, %v, want %s with a new pass %v", name, stage, state, err, wantStage, wantPass)
+			}
+			return run
+		}
+		end := func(run, state string) {
+			lifecycleSQL(t, e, "UPDATE execution SET state=$2::execution_state,observation='confirmed',ended_at=now() WHERE id=$1", run, state)
+		}
+		first := advance("first pass", "system", true)
+		end(first, "failed")
+		second := advance("failed pass", "system", true)
+		if second == first {
+			t.Error("a failed pass was not asked again")
+		}
+		end(second, "failed")
+		advance("failed twice", "system", false)
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded' WHERE id=$1", second)
+		advance("ended pass", "diagnosis", true)
+		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id='duty-bot'")
+		lifecycleSQL(t, e, "UPDATE bot SET paused=true,paused_at=now() WHERE id='duty-bot'")
+
+		// The history of a Problem keeps its first opening and why a person or a bot closed it. A deleted project gets no
+		// Problem, and the pass that raised it goes on.
+		lifecycleSQL(t, e, "INSERT INTO definition(kind,id,path,head,ever_shipped,access_version,deleted_at) VALUES ('project','invented-gone','invented-gone',1,false,1,now())")
+		ids := map[string]string{}
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			for _, p := range []Problem{{Cause: "problem:invented:gone", ProjectID: "invented-gone", Text: "Gone"},
+				{Cause: "problem:invented:fixed", ProjectID: project, Text: "First"}, {Cause: "problem:invented:repeat", ProjectID: project, Text: "Second"}} {
+				id, err := problemRaiseID(q, "direct", p)
+				if err != nil {
+					return err
+				}
+				ids[p.Text] = id
+			}
+			return nil
+		}); err != nil || ids["Gone"] != "" || ids["First"] == "" || ids["Second"] == "" {
+			t.Fatalf("raised %v, %v", ids, err)
+		}
+		for _, c := range []struct {
+			text, want string
+			body       doc
+		}{
+			{"Second", "open/new/Second close/duplicate/Duplicate of P-", doc{"close": "duplicate", "duplicateOf": ids["First"]}},
+			{"First", "open/new/First close/fixed/Released in 7-1", doc{"close": "fixed", "note": "Released in 7-1"}},
+		} {
+			c.body["id"] = ids[c.text]
+			if code, reply := e.callJSON(t, "POST", "/api/ops/problem_update", c.body, e.ownerHeaders()); code != 200 {
+				t.Errorf("close %s: %d %v", c.text, code, reply)
+			}
+			var got string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(string_agg(concat_ws('/', a.field, a.value->>0, a.payload->>'reason'), ' ' ORDER BY a.seq), '')
+				FROM audit_log a JOIN problem p ON a.target='problem:P-' || p.seq WHERE p.id=$1 AND a.field IN ('open','close')`, ids[c.text]).Scan(&got); err != nil || !strings.HasPrefix(got, c.want) {
+				t.Errorf("history %q, %v, want %q", got, err, c.want)
+			}
+		}
+	})
+
 	t.Run("published head", func(t *testing.T) {
 		const branch, head, foreign = "fleet/invented", "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
 		for _, c := range []struct {

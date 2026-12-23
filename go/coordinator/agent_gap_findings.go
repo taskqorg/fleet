@@ -145,7 +145,7 @@ func gapProblem(q *Request, c contract.AgentGapClass, text string) (*string, err
 		p.PreserveDataKey = ptr("executionIds")
 	}
 	id, err := problemRaiseID(q, gapSource, p)
-	if err != nil {
+	if err != nil || id == "" {
 		return nil, err
 	}
 	return &id, nil

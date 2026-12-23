@@ -15,7 +15,8 @@ import (
 const openWorkStalls = `-- name: OpenWorkStalls :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need, coalesce(p.data->>'taskId','')::text AS task_id,
   coalesce(p.data->>'stallKind','')::text AS stall_kind,
-  coalesce(e.state::text,'')::text AS pass_state, coalesce(e.observation::text,'')::text AS pass_observation
+  coalesce(e.state::text,'')::text AS pass_state, coalesce(e.observation::text,'')::text AS pass_observation,
+  (coalesce(e.data->'wakeProblems', e.data->'settledProblems')->>p.id IS NOT DISTINCT FROM 'interrupted')::bool AS pass_repeated
 FROM problem p LEFT JOIN execution e ON e.id=p.stall_pass_id
 WHERE p.state='open' AND (p.stall_since IS NOT NULL
   OR p.cause='problem:task-recovery:'||(p.data->>'taskId')||':recovery_deadline')
@@ -65,6 +66,7 @@ type OpenWorkStallsRow struct {
 	StallKind       string
 	PassState       string
 	PassObservation string
+	PassRepeated    bool
 }
 
 func (q *Queries) OpenWorkStalls(ctx context.Context) ([]OpenWorkStallsRow, error) {
@@ -119,6 +121,7 @@ func (q *Queries) OpenWorkStalls(ctx context.Context) ([]OpenWorkStallsRow, erro
 			&i.StallKind,
 			&i.PassState,
 			&i.PassObservation,
+			&i.PassRepeated,
 		); err != nil {
 			return nil, err
 		}
@@ -812,7 +815,8 @@ func (q *Queries) WorkStallMatchingDecision(ctx context.Context, arg WorkStallMa
 
 const workStallPass = `-- name: WorkStallPass :many
 UPDATE problem SET stall_pass_id= $1::text
-WHERE id=ANY($2::text[]) AND stall_pass_id IS NULL AND state='open'
+WHERE id=ANY($2::text[]) AND state='open' AND (stall_pass_id IS NULL
+  OR EXISTS (SELECT 1 FROM execution e WHERE e.id=stall_pass_id AND e.state IN ('failed','cancelled')))
   AND CASE WHEN $3::bool THEN stall_stage='diagnosis' ELSE stall_stage IN ('manager','system') END
 RETURNING id,project_id,stall_stage
 `
@@ -847,6 +851,16 @@ func (q *Queries) WorkStallPass(ctx context.Context, arg WorkStallPassParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const workStallPassFailed = `-- name: WorkStallPassFailed :exec
+UPDATE problem SET wake_reason='interrupted' WHERE id= $1 AND state='open'
+`
+
+// The stage's pass failed before anybody looked at the stall: it is pending again, inside the same window.
+func (q *Queries) WorkStallPassFailed(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, workStallPassFailed, id)
+	return err
 }
 
 const workStallRecoveryRows = `-- name: WorkStallRecoveryRows :many

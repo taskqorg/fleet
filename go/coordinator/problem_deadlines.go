@@ -141,7 +141,7 @@ func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) erro
 	if err != nil || n == 0 {
 		return err
 	}
-	if err := q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: []string{p.ID}, StuckWakes: problemStuckWakes}); err != nil {
+	if err := q.db().ProblemQuietWake(q.ctx(), []string{p.ID}); err != nil {
 		return err
 	}
 	return audit(q, "problem:"+p.ID, "owner-deadline", nil, rung+":"+bot,
@@ -320,7 +320,7 @@ func wakeDeadlineBot(q *Request, p db.Problem, botID string) (bool, error) {
 		_, _, admitted, err = admitBotWake(q, bot, botWakeReq{
 			Cause: "owner-deadline", DedupKey: fmt.Sprintf("owner-deadline:%s:%d", p.ID, p.Reopened),
 			Text:   problemOwnerDeadlineReason(p) + ". Use problem_get to read the evidence, then problem_update or problem_escalate.",
-			SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID),
+			SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID), FocusedProblem: p.ID,
 		})
 		return err
 	})

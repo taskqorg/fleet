@@ -29,7 +29,6 @@ const (
 	problemReopenHours = 24 // problems.reopenHours
 	// problemQuietReopen: a cause returning this soon after a quiet-watch close reopens its row.
 	problemQuietReopen = 7 * 24 * time.Hour
-	problemStuckWakes  = 3 // problems.stuckWakes
 	problemCriticalSLA = 15 * time.Minute
 )
 
@@ -76,7 +75,8 @@ func (p Problem) severity() string {
 	return string(p.Severity)
 }
 
-// problemRaise opens p, or counts one more occurrence of its open row; it answers the row's id.
+// problemRaise opens p, or counts one more occurrence of its open row; it answers the row's id, or
+// "" for a deleted project, which gets no Problem.
 func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	data, err := problemData(source, p)
 	if err != nil {
@@ -153,6 +153,9 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	id = newID()
 	seq, err := q.db().ProblemInsert(q.ctx(), db.ProblemInsertParams{ID: id, Cause: p.Cause, Source: source, Rule: p.Rule,
 		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil // the project is deleted
+	}
 	if err != nil {
 		return id, err
 	}
@@ -467,7 +470,11 @@ func problemsCloseIDsWithNote(q *Request, ids []string, reason, note string) err
 	}
 	closed := make([]string, 0, len(rows))
 	for _, p := range rows {
-		if err := problemHistory(q, p.Seq, p.ProjectID, "close", nil, reason, note); err != nil {
+		why := note
+		if why == "" && slices.Contains([]string{"fixed", "duplicate", "tracked"}, reason) {
+			why = p.Note // the evidence, or the Problem it repeats; a later note replaces it in the row
+		}
+		if err := problemHistory(q, p.Seq, p.ProjectID, "close", nil, reason, why); err != nil {
 			return err
 		}
 		closed = append(closed, p.ID)
@@ -1096,6 +1103,9 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			return contract.ProblemUpdateReply{}, fail(400, "Expected snoozedUntil in RFC 3339 format")
 		}
 		phase, deadline = ptr("snoozed"), &until
+	}
+	if bot, _ := problemCaller(q); bot != "" && phase != nil && *phase == "snoozed" && deadline == nil {
+		return contract.ProblemUpdateReply{}, fail(400, "A bot snoozes a problem until a time: set snoozedUntil")
 	}
 	if phase != nil && *phase == "snoozed" && p.Source == "digest-rules" {
 		if bot, _ := problemCaller(q); bot != "" && (r.Note == nil || strings.TrimSpace(*r.Note) == "") {
@@ -1805,6 +1815,10 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			what = "problem snooze expired"
 		case "severity-regressed":
 			what = "problem became critical"
+		case "work-ended":
+			what = "problem still open after its linked task ended"
+		case wakeReturned:
+			what = "problem returned, the last run left no outcome"
 		}
 		lines = append(lines, fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
 			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
@@ -1816,7 +1830,7 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			hasDigest = true
 		}
 	}
-	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
+	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. Leave each with an outcome: closed, snoozed until a time, watching, an open task in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
 	if hasNoisyWatch {
 		lines = append(lines, "A watch that expired with new events does not return to watching as it is: create or link an open fix task (problem_update work), or use problem_escalate.")
 	}
@@ -1830,6 +1844,9 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 }
 
 func recordProblemWake(q *Request, ids []string, execution string, focused bool) error {
+	if err := q.db().RunProblemsGiven(q.ctx(), db.RunProblemsGivenParams{Ids: ids, ExecutionID: execution}); err != nil {
+		return err
+	}
 	stalls, err := q.db().WorkStallPass(q.ctx(), db.WorkStallPassParams{Ids: ids, ExecutionID: execution, Focused: focused})
 	if err != nil {
 		return err
@@ -1839,7 +1856,7 @@ func recordProblemWake(q *Request, ids []string, execution string, focused bool)
 			return err
 		}
 	}
-	return q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: ids, StuckWakes: problemStuckWakes})
+	return q.db().ProblemQuietWake(q.ctx(), ids)
 }
 
 func isCriticalSLAQuestion(p db.Problem, askedBy *string, options, rawData []byte) bool {
@@ -2051,7 +2068,11 @@ func problemsWatch(q *Request) error {
 	if err != nil {
 		return err
 	}
-	if expired+snoozed > 0 && q.app != nil {
+	worked, err := q.db().ProblemsWorkEnded(q.ctx())
+	if err != nil {
+		return err
+	}
+	if expired+snoozed+worked > 0 && q.app != nil {
 		afterCommit(q, q.app.wakeBots)
 	}
 	if err := syncStuckProblemClusters(q, now); err != nil {
