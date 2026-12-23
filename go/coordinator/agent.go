@@ -393,6 +393,7 @@ type agentExecution struct {
 	ReviewReplan         bool            `json:"reviewReplan,omitempty"`
 	FreshReviewContext   bool            `json:"freshReviewContext,omitempty"`
 	YieldsToOwnerInput   bool            `json:"yieldsToOwnerInput,omitempty"` // yieldsToOwnerInput, fixed at admission
+	AutomaticStart       bool            `json:"automaticStart,omitempty"`     // automaticTaskStart, fixed at admission
 	ResumeReplacedBy     string          `json:"resumeReplacedBy,omitempty"`
 	// ReadinessOfSessionID: a readiness host job's caller session, which may read its result (execution_status).
 	ReadinessExecutionID  string                 `json:"readinessExecutionId,omitempty"`
@@ -467,6 +468,7 @@ type agentMessage struct {
 	TriggerID         string          `json:"triggerId,omitempty"`
 	Attachments       json.RawMessage `json:"attachments,omitempty"`
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
+	Automatic         *bool           `json:"automatic,omitempty"` // automaticMessage
 	rest              recordRest
 
 	BotWake *botWakeProvenance `json:"botWake,omitempty"`
@@ -505,6 +507,8 @@ type agentQueued struct {
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	Error             string          `json:"error,omitempty"`
 	Admitted          bool            `json:"admitted,omitempty"`
+	Automatic         *bool           `json:"automatic,omitempty"` // automaticMessage, fixed when it was sent
+	TakenBack         *takenBackTurn  `json:"takenBack,omitempty"`
 	rest              recordRest
 	queuedAt          *time.Time
 
@@ -663,6 +667,8 @@ type queuedMessagePayload struct {
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	Error             string          `json:"error,omitempty"`
 	Admitted          bool            `json:"admitted,omitempty"`
+	Automatic         *bool           `json:"automatic,omitempty"`
+	TakenBack         *takenBackTurn  `json:"takenBack,omitempty"`
 
 	BotWake *botWakeProvenance `json:"botWake,omitempty"`
 }
@@ -730,6 +736,8 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 		AttachmentRequest: m.AttachmentRequest,
 		Error:             m.Error,
 		Admitted:          m.Admitted,
+		Automatic:         m.Automatic,
+		TakenBack:         m.TakenBack,
 	}
 	payload, err := restEncode(p, m.rest)
 	if err != nil {

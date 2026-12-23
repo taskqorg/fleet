@@ -1059,6 +1059,7 @@ type dispatchExecution struct {
 	ReviewReplan          bool                 `json:"reviewReplan,omitempty"`
 	FreshReviewContext    bool                 `json:"freshReviewContext,omitempty"`
 	YieldsToOwnerInput    bool                 `json:"yieldsToOwnerInput,omitempty"`
+	AutomaticStart        bool                 `json:"automaticStart,omitempty"`
 	NativeResumeOf        string               `json:"nativeResumeOf,omitempty"`
 	BotContext            *botExecutionContext `json:"botContext,omitempty"`
 	rest                  recordRest
@@ -2318,29 +2319,60 @@ func supersedePreparingWake(q *Request, e *dispatchExecution) (bool, error) {
 	if err != nil || !pending {
 		return false, err
 	}
+	return true, takeBackStart(q, e, row, "earlier owner input")
+}
+
+// takeBackStart ends a start that no host has and returns its work to its source: a child's result to its delegation,
+// another message to the queue at its own place with the reason. Each starts once more from there.
+func takeBackStart(q *Request, e *dispatchExecution, row db.BotTurnMessageRow, reason string) error {
 	m, err := messageOf(row.Message)
 	if err != nil {
-		return false, err
+		return err
+	}
+	session, err := sessionByID(q, e.SessionID)
+	if err != nil {
+		return err
 	}
 	// No row: an ordinary turn. An operator's explicit retry carries a reason that no later admission repeats.
 	record, err := q.db().TaskAutomaticStartAllowed(q.ctx(), e.ID)
 	recorded := err == nil && !record.ExplicitRetry
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
+		return err
 	}
 	if _, err := requestExecutionStopWithPolicy(q, e.ID, false, "superseded"); err != nil {
-		return true, err
+		return err
 	}
-	if !recorded {
+	if id, child := strings.CutPrefix(m.RequestID, "child-result:"); child && e.AutomationSource == "builtin:child-result" {
+		raw, err := q.db().DelegationByID(q.ctx(), id)
+		if err != nil {
+			return err
+		}
+		var d delegationRec
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return err
+		}
+		d.State, d.ContinuationExecutionID = "result-retained", ""
+		if err := delegationPut(q, &d); err != nil {
+			return err
+		}
+	} else if !recorded {
+		// A replan's writer turn spent its decision at admission: its context and host go with the message.
+		var back *takenBackTurn
+		if strings.HasPrefix(m.RequestID, "review-replan:continue") {
+			back = &takenBackTurn{FreshReviewContext: e.FreshReviewContext, Reply: true}
+			if e.Dispatch != nil {
+				back.Host = deref(e.Dispatch.Host)
+			}
+		}
 		if err := queuedMessagePut(q, &agentQueued{ID: newID(), SessionID: m.SessionID, ProjectID: m.ProjectID, TaskID: session.TaskID,
 			RequestID: m.RequestID, Text: m.Text, State: "queued", CreatedAt: e.CreatedAt, SentBy: m.SentBy, Source: m.Source,
 			TriggerID: m.TriggerID, BotWake: m.BotWake, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest,
-			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Error: "earlier owner input", Admitted: true}); err != nil {
-			return true, err
+			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Automatic: m.Automatic, TakenBack: back, Error: reason, Admitted: true}); err != nil {
+			return err
 		}
 	}
 	wakeDispatchAfter(q)
-	return true, nil
+	return nil
 }
 
 // dispatchBotTurn fences work already admitted before Pause and preserves it without occupying the conversation.
@@ -2445,6 +2477,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return err
 		}
 		if blocked, err := q.db().TaskStartPauseBlocked(q.ctx(), id); err != nil || blocked {
+			return err
+		}
+		if held, err := dispatchTakenOver(q, &e); err != nil || held {
 			return err
 		}
 		if allowed, _, err := taskAutomaticStartAllowed(q, id); err != nil || !allowed {

@@ -21,6 +21,7 @@ type taskStallWait struct {
 	Head        string    `json:"head,omitempty"`
 	Duty        bool      `json:"duty,omitempty"`
 	ScheduledAt time.Time `json:"scheduledAt,omitzero"`
+	Takeover    bool      `json:"takeover,omitempty"` // a person may still start a run (taskTakeoverHold)
 }
 
 const stallPrerequisiteWithdrawal = "recovery_prerequisite"
@@ -105,6 +106,11 @@ func taskStallPrerequisite(q *Request, t db.Task, now time.Time) (taskStallWait,
 	case awaitingResult, awaitingRecovery, awaitingDeliveryProof, awaitingLiveCheckProof, awaitingReviewReplan:
 	default:
 		return none, nil
+	}
+	if hold, err := taskTakeoverHold(q, t); err != nil {
+		return none, err
+	} else if hold != nil {
+		return taskStallWait{Reason: hold.Reason, Ref: hold.Ref, Takeover: true}, nil
 	}
 	if wait, err := scheduledStallObservation(q, t, now); err != nil || wait != none {
 		return wait, err
@@ -459,7 +465,11 @@ func stallActionPrerequisite(q *Request, p db.Problem, t db.Task) (taskStallWait
 	if jsonPathString(p.Data, "ownerOnlyReason") != "" || !prerequisiteWorkStall(jsonPathString(p.Data, "stallKind")) {
 		return taskStallWait{}, nil
 	}
-	return taskStallPrerequisite(q, t, time.Now())
+	wait, err := taskStallPrerequisite(q, t, time.Now())
+	if wait.Takeover && personRequests(q) {
+		return taskStallWait{}, err // a person decides what a takeover holds
+	}
+	return wait, err
 }
 
 func stallQuestionPrerequisite(q *Request, row db.Question, problemID string) (taskStallWait, error) {

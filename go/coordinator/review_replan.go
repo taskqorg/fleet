@@ -37,6 +37,8 @@ type reviewReplan struct {
 	StartedAt    time.Time                `json:"startedAt"`
 	RestartKey   string                   `json:"restartKey,omitempty"`
 	RestartState string                   `json:"restartState,omitempty"`
+	// PersonDecision: a person answered or restarted this replan, so a takeover outside Fleet does not hold its next step.
+	PersonDecision bool `json:"personDecision,omitempty"`
 	// Restarted: project duty already restarted this replan once. The one restart is spent for every
 	// replacement execution; a replan that escalates again goes to the owner, never to another restart.
 	Restarted           bool                               `json:"restarted,omitempty"`
@@ -404,7 +406,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 		}
 		r.Refusal = ref
 		r.Change = replanChange(t, ref)
-		r.Finished, r.Escalated = false, false
+		r.Finished, r.Escalated, r.PersonDecision = false, false, false
 		r.EscalationReason = ""
 		// The first proposal has already been tried. Offer a fresh owner
 		// amendment against the current scope without scheduling a replanner.
@@ -428,6 +430,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool, restart 
 	if restart != nil {
 		// One stable key for the one restart: the replan execution that ended, not a new id per replacement.
 		r.Restarted, r.RestartKey = true, firstString(restart.RestartKey, restart.ExecutionID)
+		r.PersonDecision = restart.PersonDecision
 	}
 	materials, err := reviewReplanReadInputs(q, t, &r)
 	if err != nil {
@@ -528,6 +531,7 @@ func reviewReplanStart(q *Request, t db.Task, p db.Problem, r *reviewReplan, ids
 		req.ProfileId = &role
 	}
 	sub := *q
+	borrowsPerson(&sub)
 	sub.person, sub.body, sub.agent = operator, jsonBytes(req), ""
 	sub.reviewReplanParent = &r.Refusal.WriterExecutionID
 	replan, err := sessionStart(&sub, &req)
@@ -1902,6 +1906,8 @@ func reviewReplanPublishStep(q *Request, t db.Task) (handled bool, err error) {
 	if !mayWriteProject(person) || !mayAccessProjectID(person, deref(t.ProjectID)) {
 		return true, clear("The selected answer is waiting for a currently authorized operator.")
 	}
+	defer carriesPerson(q, pending.By)()
+	defer borrowsPerson(q)()
 	sub := *q
 	sub.person = person
 	if err := questionAnswerAuthority(&sub, row); err != nil {
@@ -1938,7 +1944,7 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 			return nil, fail(409, "The retained Pass needs the same verified publishing lease.")
 		}
 	}
-	r.PublishAnswer = nil
+	r.PublishAnswer, r.PersonDecision = nil, personRequests(q)
 	if answer == reviewReplanFinishOutside {
 		if moved, err := recordQuestionAnswer(q, row, answer, by); err != nil || !moved {
 			if err == nil {
