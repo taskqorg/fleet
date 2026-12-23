@@ -454,9 +454,13 @@ func (run *runRecord) put(q *Request) error {
 	}
 	botPtr := strPtr(botID)
 	o := db.Observation(obs)
+	from := fleetFor(q, fleetPipeline)
+	if run.ParentExecutionID != "" {
+		from = goesOnWith(run.ParentExecutionID, fleetPipeline)
+	}
 	inserted, err := executionInsert(q, db.ExecutionInsertParams{ID: run.ID, Kind: "pipeline_run", State: db.ExecutionState(state), Observation: &o, ProjectID: project,
 		StartedAt: msColumn(run.StartedAt), EndedAt: msColumn(run.FinishedAt), Data: jsonBytes(rest), ConfigRef: jsonBytes(cfg), ExperimentID: agentOpt(run.ExperimentID),
-		Variant: agentOpt(run.Variant), TaskID: taskID, BotID: botPtr, SessionID: sessID, DirectedBy: dir, PipelineID: pid, PipelineRevision: prev, ParentExecutionID: agentOpt(run.ParentExecutionID)})
+		Variant: agentOpt(run.Variant), TaskID: taskID, BotID: botPtr, SessionID: sessID, DirectedBy: dir, PipelineID: pid, PipelineRevision: prev, ParentExecutionID: agentOpt(run.ParentExecutionID)}, from)
 	if err != nil {
 		return err
 	}
@@ -517,7 +521,7 @@ func (run *runRecord) put(q *Request) error {
 		so := db.Observation(sobs)
 		inserted, err := executionInsert(q, db.ExecutionInsertParams{ID: row, Kind: "pipeline_step", State: db.ExecutionState(st), Observation: &so, ProjectID: project,
 			ParentExecutionID: &run.ID, StartedAt: msColumn(s.StartedAt), EndedAt: endedAt, Data: data, TaskID: taskID, BotID: botPtr, SessionID: sessID, DirectedBy: dir, PipelineID: pid,
-			PipelineRevision: prev, StepID: agentOpt(s.ID), ExperimentID: agentOpt(run.ExperimentID), Variant: agentOpt(run.Variant)})
+			PipelineRevision: prev, StepID: agentOpt(s.ID), ExperimentID: agentOpt(run.ExperimentID), Variant: agentOpt(run.Variant)}, goesOnWith(run.ID, fleetPipeline))
 		if err != nil {
 			return err
 		}
@@ -889,7 +893,7 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		return pipelinePublicRead(q.ctx(), q.app, out.ID)
+		return pipelinePublicRead(q.ctx(), q.app, q.person, out.ID)
 	})
 	// pipeline_rerun: a finished run again on the current definition (or the caller's draft); mode failed reuses the steps
 	// that succeeded and would run the same way.

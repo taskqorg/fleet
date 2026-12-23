@@ -203,14 +203,19 @@ ORDER BY id FOR UPDATE;
 SELECT id, cause, misses FROM problem WHERE state = 'open' AND source = @source::text AND cause LIKE 'problem:%' ORDER BY id;
 
 -- name: OpenPlacementDefectCauses :many
-SELECT cause, project_id FROM problem
+SELECT cause, project_id, severity FROM problem
 WHERE state = 'open' AND source = 'placement-defect' AND starts_with(cause, 'placement-defect:');
 
 -- name: ProblemIsOpen :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1 AND state = 'open');
 
 -- name: ProblemsList :many
-SELECT * FROM problem
+-- What each row shows beside the Problem comes with it, once per listed row: what it waits for (problemOut) and, in the
+-- waiting list, since when it waits, the paused task at which it rests and the lost run that it waits for (problemWaiting).
+SELECT sqlc.embed(problem), CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for,
+ w.since::timestamptz AS waiting_since, CASE WHEN @waiting::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task,
+ CASE WHEN @waiting::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run
+FROM problem CROSS JOIN LATERAL (SELECT CASE WHEN @waiting::bool AND problem.state = 'open' THEN problem_waiting_since(problem) END AS since OFFSET 0) w
 WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
  AND (sqlc.narg(phase)::text IS NULL OR phase = sqlc.narg(phase)::text)
  AND (coalesce(sqlc.narg(include_snoozed)::bool, true) OR phase <> 'snoozed')
@@ -221,7 +226,7 @@ WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
  AND (sqlc.narg(owner_bot_id)::text IS NULL OR owner_bot_id = sqlc.narg(owner_bot_id)::text)
  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text)
  AND (sqlc.narg(before)::bigint IS NULL OR seq < sqlc.narg(before)::bigint)
- AND (NOT @waiting::bool OR state = 'open' AND problem_waiting_since(problem) IS NOT NULL)
+ AND (NOT @waiting::bool OR w.since IS NOT NULL)
 ORDER BY seq DESC LIMIT @lim;
 
 -- name: ProblemGet :one
@@ -253,7 +258,7 @@ UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
  WHEN @answer_received::bool OR (@wake_owner::bool AND
   (coalesce(sqlc.narg(phase)::text, phase) <> phase OR coalesce(sqlc.narg(note)::text, note) <> note
    OR coalesce(sqlc.narg(work)::text, work) <> work OR (@clear_question::bool AND question_id IS NOT NULL)))
-  THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
+  THEN coalesce(nullif(wake_reason, 'idle'), 'changed') ELSE wake_reason END
 WHERE problem.id = @id;
 
 -- name: TaskHasOwnedOpenProblem :one
@@ -456,7 +461,7 @@ SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id,
    SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
    WHERE e.bot_id = substr(q.addressed_to, 5) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
      AND e.state IN ('preparing', 'running', 'waiting')
-     AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id))
+     AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id) OR e.id = q.data->>'batchRun')
  )::boolean AS bot_active
 FROM question q
 LEFT JOIN task t ON t.id = q.task_id
@@ -525,7 +530,7 @@ ORDER BY asked_at ASC, seq ASC FOR UPDATE;
 -- name: ProblemReassignOwner :exec
 UPDATE problem SET owner_bot_id = @owner_bot_id::text, woken_at = NULL,
  data = jsonb_set(coalesce(data, '{}'::jsonb), '{readerMovedAt}', to_jsonb(now()), true),
- wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
+ wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(nullif(wake_reason, 'idle'), 'changed') ELSE wake_reason END
 WHERE id = @id AND state = 'open';
 
 -- name: QuestionReassignBot :exec
@@ -601,8 +606,8 @@ FOR SHARE OF p, q NOWAIT;
 SELECT s.name FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision WHERE b.id = $1;
 
 -- name: ProblemOwnerInfo :one
--- A problem owner's display name and availability (problemOut): one light read, not the bot page's.
-SELECT s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable
+-- A problem owner's display name, availability (problemOut) and what the waiting list says of it (problemWaiting): one light read, not the bot page's.
+SELECT s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable, b.paused, b.wakes_failing, b.director
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.id = $1;
 
@@ -659,7 +664,7 @@ UPDATE problem SET text = @text,
      ELSE @data::jsonb END
  ),
  owner_bot_id = sqlc.narg(owner_bot_id)::text, seen_at = now(),
- wake_reason = CASE WHEN @wake::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
+ wake_reason = CASE WHEN @wake::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(nullif(wake_reason,'idle'),'changed') ELSE wake_reason END,
  quiet_wakes = CASE WHEN @wake::boolean THEN 0 ELSE quiet_wakes END WHERE id = @id AND state='open';
 
 -- name: ProblemsWakePending :one
@@ -680,7 +685,8 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' 
 
 -- name: ProblemsLockWakeBatch :many
 -- Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
-SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
+SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason,
+ (stall_stage IS NOT NULL OR severity = 'critical')::bool AS first, coalesce(woken_at, opened_at)::timestamptz AS waits_since FROM problem
 WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND held_at IS NULL AND wake_reason IS NOT NULL
  AND (wake_reason <> 'interrupted-wait' OR woken_at IS NULL OR woken_at + interval '30 minutes' <= @batch_at::timestamptz)
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
@@ -695,7 +701,8 @@ WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND own
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || @bot::text AND gate.state = 'open'
  ))
-ORDER BY seq FOR UPDATE SKIP LOCKED;
+-- The most serious first, because a batch takes what fits: a work stall has the shortest window.
+ORDER BY stall_stage IS NULL, array_position(ARRAY['critical', 'normal', 'info'], severity), seq FOR UPDATE SKIP LOCKED;
 
 -- name: ProblemQuestionIDs :many
 -- Explicit human decisions linked to recovery retain their own authority.
@@ -710,17 +717,22 @@ WHERE p.id=ANY(@ids::text[]) AND q.state='open'
 UPDATE problem SET woken_at = now() WHERE id = ANY(@ids::text[]);
 
 -- name: BotRunRates :many
--- Each live bot's runs in the last window against its usual: the median of its runs per hour over 7 days (hours with
--- runs, before the window), for the run-rate breaker (problems.go botBreaker).
+-- Each live bot's runs in the last window against its usual, for the run-rate breaker (problems.go botBreaker): the median
+-- of its runs per hour over its last 168 hours with runs, however long ago a pause puts them. Without this window and the
+-- windows that ended in an earlier trip, so a burst never becomes the usual rate. Read only when the window can trip.
 WITH runs AS (
  SELECT e.bot_id, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
- FROM execution e WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run'
-  AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > now() - interval '7 days'
-), hours AS (SELECT bot_id, date_trunc('hour', at) AS h, count(*) AS n FROM runs WHERE at <= now() - make_interval(mins => @window_minutes::int) GROUP BY 1, 2)
-SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at,
- (SELECT count(*) FROM runs r WHERE r.bot_id = b.id AND r.at > now() - make_interval(mins => @window_minutes::int))::int AS recent,
- coalesce((SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY n) FROM hours WHERE hours.bot_id = b.id), 0)::float8 AS median
-FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+ FROM bot JOIN execution e ON e.bot_id = bot.id WHERE bot.tombstoned_at IS NULL AND e.kind = 'agent_run'
+), rates AS MATERIALIZED (
+ SELECT bot_id, count(*) AS recent FROM runs WHERE at > now() - make_interval(mins => @window_minutes::int) GROUP BY 1
+)
+SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at, coalesce(r.recent, 0)::int AS recent,
+ coalesce(CASE WHEN r.recent >= @floor::int THEN (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY h.n) FROM (
+  SELECT count(*) AS n FROM runs u WHERE u.bot_id = b.id AND u.at <= now() - make_interval(mins => @window_minutes::int)
+   AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'bot:' || b.id AND a.field = 'paused' AND a.payload->>'reason' = 'burst'
+    AND a.at >= u.at AND a.at < u.at + make_interval(mins => @window_minutes::int))
+  GROUP BY date_trunc('hour', u.at) ORDER BY date_trunc('hour', u.at) DESC LIMIT 168) h) END, 0)::float8 AS median
+FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision LEFT JOIN rates r ON r.bot_id = b.id
 WHERE b.tombstoned_at IS NULL ORDER BY b.id;
 
 -- name: BotBreakerPause :exec
@@ -819,21 +831,6 @@ FROM sampled
 GROUP BY project, source, reason
 ORDER BY victims DESC, project COLLATE "C", source COLLATE "C", reason COLLATE "C";
 
--- name: PublishingProblemsForTechnicalAsk :many
-SELECT * FROM problem
-WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
- AND state = 'open' AND tombstoned_at IS NULL
- AND data#>>'{delivery,taskId}' = sqlc.arg(task_id)::text
- AND data#>>'{delivery,sessionId}' = sqlc.arg(session_id)::text
- AND data#>>'{delivery,executionId}' = sqlc.arg(execution_id)::text
- AND data#>>'{delivery,headSha}' ~ '^[a-f0-9]{40}$'
-ORDER BY id LIMIT 2 FOR UPDATE;
-
--- name: PublishingProblemByTechnicalRequest :one
-SELECT * FROM problem
-WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
- AND tombstoned_at IS NULL AND data->'technicalBlockers' ? sqlc.arg(request_id)::text;
-
 -- name: ProblemNotifiedInCycle :one
 -- True when this open/reopen cycle of the Problem already delivered (or had answered) a non-suppressed
 -- notification at the current severity (or higher); a rise to critical is allowed one fresh notification
@@ -904,10 +901,6 @@ WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id I
 ORDER BY p.phase_at, p.seq
 LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED;
 
--- name: ProblemWaitingSince :one
--- A Problem that got an actor since the list was read answers its phase time.
-SELECT coalesce(problem_waiting_since(p), p.phase_at)::timestamptz AS since FROM problem p WHERE p.id = $1;
-
 -- name: ProblemHold :execrows
 -- The coordinator holds the Problem from now on: its bot handed it up and said what is needed, or somebody took it from the
 -- waiting list (no need; only a Problem that waits there). A later need replaces nothing: one holder at a time.
@@ -920,21 +913,24 @@ UPDATE problem SET held_by = NULL, held_at = NULL, held_need = NULL, wake_reason
 WHERE id = @id AND state = 'open' AND held_at IS NOT NULL;
 
 -- name: QuestionsWaiting :many
--- The open questions of the coordinator's list: addressed to a paused or deleted bot (question_waiting_since).
-SELECT q.id, q.code, q.project_id, q.text, w.since::timestamptz AS since
+-- The open questions of the coordinator's list (question_waiting_since).
+SELECT q.id, q.code, q.project_id, q.text, w.since::timestamptz AS since,
+ -- As exactQuestionEligibility: only a person's own login may accept this result.
+ (q.kind = 'acceptance' AND (coalesce(q.data->>'failedCheckExecutionId', '') <> ''
+  OR EXISTS (SELECT 1 FROM task t WHERE t.id = q.task_id AND t.completion_requirements->>'acceptance' = 'human')))::boolean AS person_accepts
 FROM question q CROSS JOIN LATERAL (SELECT question_waiting_since(q) AS since) w
-WHERE q.state = 'open' AND q.addressed_to LIKE 'bot:%' AND w.since IS NOT NULL
+WHERE q.state = 'open' AND w.since IS NOT NULL
  AND (sqlc.narg(project_id)::text IS NULL OR q.project_id = sqlc.narg(project_id)::text)
 ORDER BY q.seq;
 
 -- name: ProblemsUnwatched :one
--- Problems, and questions to a paused bot, that have waited for the coordinator past the limit (problem_waiting_since) and that nobody has read on the
+-- Problems and questions that have waited for the coordinator past the limit (problem_waiting_since) and that nobody has read on the
 -- waiting list since then. A read is a person_visit of the page (recordWaitingListRead): the whole list, or one
 -- project's part of it. The answer to an earlier "nobody is watching" message counts as a read.
 SELECT count(*) FROM (
   SELECT p.project_id, problem_waiting_since(p) AS since FROM problem p WHERE p.state = 'open' AND p.tombstoned_at IS NULL
   UNION ALL
-  SELECT q.project_id, question_waiting_since(q) FROM question q WHERE q.state = 'open' AND q.addressed_to LIKE 'bot:%' OFFSET 0) w
+  SELECT q.project_id, question_waiting_since(q) FROM question q WHERE q.state = 'open' OFFSET 0) w
 WHERE GREATEST(w.since, @started::timestamptz) <= @before::timestamptz AND w.since IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM person_visit v WHERE v.page IN (@page::text, @page::text || ':' || w.project_id) AND v.visited_at >= w.since)
   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.cause = @cause::text AND q.state = 'answered' AND q.answered_at >= w.since);
@@ -948,12 +944,6 @@ WHERE id = @id;
 -- The deadline's next rung takes an unowned Problem and is woken for it.
 UPDATE problem SET owner_bot_id = @bot::text, wake_reason = 'owner-deadline', woken_at = NULL
 WHERE id = @id AND state = 'open' AND owner_bot_id IS NULL AND held_at IS NULL;
-
--- name: ProjectPMBots :many
--- Live, unpaused PM candidates in stable order. Admission checks each candidate's current authority.
-SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
-WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND NOT b.paused AND r.profile_id = 'pm'
-ORDER BY b.id;
 
 -- name: ProblemsOpenOfWork :many
 -- The open problems linked to a task named by id or code (problem.work names either), oldest first: the brief, the
@@ -996,15 +986,6 @@ FROM task t WHERE t.id = @id::text;
 -- links a problem again only when its work names a tombstoned task or a closed reader-watch task.
 SELECT id, state, coalesce(created_by, '')::text AS created_by, title, (tombstoned_at IS NOT NULL)::bool AS tombstoned
 FROM task WHERE id = @ref::text OR code = @ref::text ORDER BY (id = @ref::text) DESC LIMIT 1;
-
--- name: ProjectMasterBots :many
--- The project's live PM bots, paused ones included: the master of a task without a managing-bot link. The project's
--- own PM bots (no Problems duty) come first, then the duty bots, each in stable order: a duty bot is the master only
--- when the project has no other PM. An addressed item waits for a paused master until it resumes; admission checks
--- each candidate's current authority.
-SELECT b.id FROM bot b JOIN bot_revision r ON r.bot_id = b.id AND r.revision = b.revision
-WHERE b.project_id = @project_id::text AND b.tombstoned_at IS NULL AND r.profile_id = 'pm'
-ORDER BY coalesce(r.duty ? 'problems', false), b.id;
 
 -- name: ProblemAnsweredCardHolds :one
 -- True while the Problem's linked owner card is answered and nothing happened after the answer (T-FLT-1222): the

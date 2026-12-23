@@ -219,7 +219,8 @@ func (a *App) restorePlacementDefects(ctx context.Context) error {
 	for _, row := range open {
 		key := strings.TrimPrefix(row.Cause, placementDefectNamespace)
 		if i := strings.LastIndexByte(key, ':'); i > 0 && i < len(key)-1 {
-			producer.obs[row.Cause] = &defectObservation{resource: key[:i], opened: true, projectID: deref(row.ProjectID)}
+			critical := row.Severity == string(contract.ProblemSeverityCritical)
+			producer.obs[row.Cause] = &defectObservation{resource: key[:i], opened: true, projectID: deref(row.ProjectID), verdict: critical, critical: critical}
 		}
 	}
 	a.defectProducer = producer
@@ -234,6 +235,8 @@ type defectObservation struct {
 	opened    bool
 	text      string
 	projectID string
+	verdict   bool // a refusal said what is wrong, so a person can fix it; false after failed checks without a verdict
+	critical  bool // its Problem was raised as critical
 }
 
 // PlacementDefectProducer tracks persistent defect-class placement refusals per (resource, cause)
@@ -262,8 +265,10 @@ func defectProblemCause(resource string, code RefusalCode) string {
 
 // Observe records a refusal at `at`. If the code is defect-class and has persisted contiguously
 // for at least the producer's window, it returns the Problem to raise. Call MarkOpened after
-// problemRaise succeeds so a failed raise does not suppress future attempts.
-func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code RefusalCode, humanText, projectID string) *Problem {
+// problemRaise succeeds so a failed raise does not suppress future attempts. A defect that only a person can fix is
+// critical and climbs to the owner, except while no refusal gave a verdict; the first one that does raises it
+// again. noVerdict: what to do after a refusal without a verdict, else empty.
+func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code RefusalCode, humanText, projectID, noVerdict string) *Problem {
 	if code == RefusalHostBrowserGrant {
 		return nil // a grant of one project, not a fault of the host: the waiting work says so
 	}
@@ -287,6 +292,7 @@ func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code Re
 			lastSeen:  at,
 			text:      humanText,
 			projectID: projectID,
+			verdict:   noVerdict == "",
 		}
 		return nil
 	}
@@ -294,38 +300,46 @@ func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code Re
 		// Gap longer than the persistence window resets the contiguous observation window.
 		o.firstSeen = at
 		o.lastSeen = at
+		o.verdict = noVerdict == ""
 		return nil
 	}
+	o.verdict = o.verdict || noVerdict == ""
 	if at.Before(o.firstSeen) {
 		o.firstSeen = at
 	}
 	if at.After(o.lastSeen) {
 		o.lastSeen = at
 	}
-	if o.opened || at.Sub(o.firstSeen) < p.window {
+	critical := def.Fixer == FixerPerson && o.verdict
+	if o.opened && (!critical || o.critical) || !o.opened && at.Sub(o.firstSeen) < p.window {
 		return nil
 	}
-	sev := contract.ProblemSeverityNormal
-	if def.Fixer == FixerPerson {
+	sev, action := contract.ProblemSeverityNormal, def.Action
+	if critical {
 		sev = contract.ProblemSeverityCritical
 	}
-	text := fmt.Sprintf("%s. Action: %s.", strings.TrimSuffix(humanText, "."), def.Action)
+	if !o.verdict {
+		action = noVerdict
+	}
+	text := fmt.Sprintf("%s. Action: %s.", strings.TrimSuffix(humanText, "."), action)
 	return &Problem{
-		Cause:     key,
-		Rule:      "placement-defect",
-		ProjectID: projectID,
-		Text:      text,
-		Severity:  sev,
+		Cause:       key,
+		Rule:        "placement-defect",
+		ProjectID:   projectID,
+		Text:        text,
+		Severity:    sev,
+		RefreshText: true,
 	}
 }
 
 // MarkOpened marks a Problem cause as opened after problemRaise succeeds.
-func (p *PlacementDefectProducer) MarkOpened(cause, projectID string) {
+func (p *PlacementDefectProducer) MarkOpened(raised Problem) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if o, ok := p.obs[cause]; ok {
+	if o, ok := p.obs[raised.Cause]; ok {
 		o.opened = true
-		o.projectID = projectID
+		o.critical = o.critical || raised.Severity == contract.ProblemSeverityCritical
+		o.projectID = raised.ProjectID
 	}
 }
 
@@ -334,6 +348,14 @@ func (p *PlacementDefectProducer) observedForProject(cause, projectID string) bo
 	defer p.mu.Unlock()
 	o := p.obs[cause]
 	return o != nil && o.projectID == projectID
+}
+
+// openedAndQuiet: whether the cause has an open Problem, and whether no refusal came within the window.
+func (p *PlacementDefectProducer) openedAndQuiet(cause string, now time.Time) (opened, quiet bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	o := p.obs[cause]
+	return o != nil && o.opened, o != nil && now.Sub(o.lastSeen) > p.window
 }
 
 func (p *PlacementDefectProducer) forgetCause(cause string) {

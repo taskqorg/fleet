@@ -17,12 +17,13 @@ SELECT (count(a.id) > 0)::boolean AS registered,
  coalesce(max(CASE WHEN jsonb_typeof(l.payload->'resetsAt') = 'number'
         THEN least((l.payload->>'resetsAt')::numeric, 9223372036854775807) END), 0)::bigint AS resets_at
 FROM managed_account a LEFT JOIN limit_reading_latest l ON l.account_id = a.id
- AND l.period IN ('5h-gemini-models', '5h-claude-and-gpt-models') AND l.payload->>'status' = 'rejected'
+ AND l.period = ANY($1::text[]) AND l.payload->>'status' = 'rejected'
 WHERE a.harness = 'antigravity' AND a.tombstoned_at IS NULL
- AND a.payload->'bindings' @> jsonb_build_array(jsonb_build_object('hostId', $1::text, 'binding', $2::text))
+ AND a.payload->'bindings' @> jsonb_build_array(jsonb_build_object('hostId', $2::text, 'binding', $3::text))
 `
 
 type AccountAntigravityQuotaDeferralParams struct {
+	Periods []string
 	HostID  string
 	Binding string
 }
@@ -32,9 +33,9 @@ type AccountAntigravityQuotaDeferralRow struct {
 	ResetsAt   int64
 }
 
-// A host may only see the active reset of the Antigravity binding registered on that host.
+// A host may only see the active reset of the Antigravity binding registered on that host, for the asked quota periods.
 func (q *Queries) AccountAntigravityQuotaDeferral(ctx context.Context, arg AccountAntigravityQuotaDeferralParams) (AccountAntigravityQuotaDeferralRow, error) {
-	row := q.db.QueryRow(ctx, accountAntigravityQuotaDeferral, arg.HostID, arg.Binding)
+	row := q.db.QueryRow(ctx, accountAntigravityQuotaDeferral, arg.Periods, arg.HostID, arg.Binding)
 	var i AccountAntigravityQuotaDeferralRow
 	err := row.Scan(&i.Registered, &i.ResetsAt)
 	return i, err

@@ -764,7 +764,7 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 		}
 		if project != s.ProjectID {
 			if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: ptr("project-transition:" + a.ID),
-				Text: ptr("Continue the current user request in the explicitly selected project after applying the queued session transition.")}, "transition"); err != nil {
+				Text: ptr("Continue the current user request in the explicitly selected project after applying the queued session transition.")}, "transition", goesOnWith(a.ID, fleetWake).and(fleetFor(q, fleetWake))); err != nil {
 				return none, err
 			}
 		}
@@ -999,7 +999,7 @@ func sessionFork(q *Request, r *contract.SessionForkRequest) (agentForkRecord, e
 	}
 	span := obs.From(q.ctx())
 	if t := deref(r.Text); t != "" {
-		submitted, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("fork:" + rid), Text: &t}, "")
+		submitted, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("fork:" + rid), Text: &t}, "", asks(q, fleetWake))
 		if err != nil {
 			return none, err
 		}
@@ -1115,7 +1115,7 @@ func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, proj
 	e := agentExecution{ID: id, ExecutionID: id, HostID: &hostID, State: "preparing", CreatedAt: nowMs(),
 		Actor: "program-worker", ProjectID: projectID, ReadinessOfSessionID: sessionID, DirectedBy: checkoutDirector,
 		CheckoutPreparation: checkoutDirector != ""}
-	if err := executionPut(q, &e); err != nil {
+	if err := executionStart(q, fleetFor(q, fleetHostJob), &e); err != nil {
 		return "", err
 	}
 	roles := map[string]string{}
@@ -1316,8 +1316,12 @@ func reuseWaitingReview(q *Request, s *agentSession, key string) (contract.Sessi
 		return none, false, err
 	}
 	next := "The same review for this task is still waiting to place, so Fleet reuses it instead of starting another."
-	if w.WaitDetail != "" {
-		next += " It waits because: " + w.WaitDetail
+	wait, err := viewerRunWait(q, w.ExecutionID, w.WaitDetail)
+	if err != nil {
+		return none, false, err
+	}
+	if wait != "" {
+		next += " It waits because: " + wait
 	}
 	return contract.SessionStartReply{SessionId: w.ID, ProjectId: agentNullText(s.ProjectID), TaskId: agentNullText(s.TaskID),
 		Role: agentNullText(s.Role), ProfileId: agentNullText(profileID), Account: agentNullText(s.Account), Access: jsonBytes(s.Access),
@@ -1833,7 +1837,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	out := contract.SessionStartReply{SessionId: s.ID, ProjectId: agentNullText(pid), TaskId: agentNullText(taskID), Role: agentNullText(role), ProfileId: agentNullText(agentView[agentProfile](profile).ID),
 		Account: agentNullText(account), Preset: agentNullText(presetID), Access: jsonBytes(access), Branch: jsonBytes(branch), ExecutionId: json.RawMessage("null"), HostId: json.RawMessage("null")}
 	if hasFirstTurn {
-		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &text, Attachments: r.Attachments}, "")
+		from := asks(q, fleetTask)
+		if s.CreatedByExecutionID != "" { // also when Fleet repeats that run's request later
+			from = goesOnWith(s.CreatedByExecutionID, fleetTask)
+		}
+		first, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: ptr("start:" + rid), Text: &text, Attachments: r.Attachments}, "", from)
 		if err != nil {
 			return none, err
 		}

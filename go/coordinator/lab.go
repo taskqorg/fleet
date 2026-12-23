@@ -722,7 +722,7 @@ func expGet(q *Request, id string) (labExperimentView, error) {
 			Spend: contract.LabTrialSpend{Calls: &calls, Credits: &credit, Tokens: res.Tokens.Total, Basis: &basis}, Cost: trialCosts,
 			Confounders: contract.LabConfounders{Hosts: uniq(hosts), Harnesses: uniq(harnesses), Models: uniq(models), WebRoute: web}, Scores: mine, PlanSummary: planSummary(t.run.entries())}
 		if wait := t.run.placementWait(); wait != nil {
-			v.State, v.WaitDetail = contract.ExecutionStateWaiting, wait
+			v.State, v.WaitDetail = contract.ExecutionStateWaiting, viewerPlacementWait(q, *wait)
 		}
 		if rawValue(t.CanonicalResult) != nil {
 			r, err := asT[contract.PipelineCanonicalResult](t.CanonicalResult)

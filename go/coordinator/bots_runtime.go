@@ -342,7 +342,7 @@ type botPermissionWait struct{ *HTTPError }
 
 // prepareBotSessionForTurn rechecks bot authority and snapshots the context when the turn can start.
 // An existing transition is applied by agentEnqueue.
-func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool, blockerProject string) (*botExecutionContext, error) {
+func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool) (*botExecutionContext, error) {
 	row, err := unscoped(q, func() (db.BotTurnInputsRow, error) {
 		return q.db().BotTurnInputs(q.ctx(), s.BotID)
 	})
@@ -368,14 +368,9 @@ func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool, blocke
 			Duty:         botDutyOf(row.Duty),
 		},
 	}}
-	if blockerProject != "" {
-		if err := checkTechnicalBlockerSession(q, s, &b, blockerProject); err != nil {
-			return nil, err
-		}
-	}
 	if err := botAuthorityCheck(q, &b); err != nil {
 		var denied *HTTPError
-		if blockerProject == "" && asHTTP(err, &denied) && denied.Code == 403 {
+		if asHTTP(err, &denied) && denied.Code == 403 {
 			return nil, &botPermissionWait{denied}
 		}
 		return nil, err
@@ -404,19 +399,6 @@ func checkTechnicalBlockerBot(q *Request, b *botFull, project string) error {
 	}
 	if !agentView[dispatchAgentProfile](profile).FleetOperations {
 		return fail(409, blockerPMUnavailable)
-	}
-	return nil
-}
-
-func checkTechnicalBlockerSession(q *Request, s *agentSession, b *botFull, project string) error {
-	if s.ProjectID != project {
-		return fail(409, blockerPMUnavailable)
-	}
-	if err := checkTechnicalBlockerBot(q, b, project); err != nil {
-		return err
-	}
-	if !botTransitionMatches(s, b) {
-		return errBotPendingTransition
 	}
 	return nil
 }
@@ -465,6 +447,9 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 	if err := verifyQueuedBotAuthority(q, botID, pid, deref(e.DirectedBy)); err != nil {
 		return err
 	}
+	if e.FreshContext {
+		return nil // no native session to carry over
+	}
 	native := deref(liveSession.NativeSessionID)
 	if native == "" && (deref(d.Last) == "" || deref(d.Last) == host) {
 		return nil
@@ -506,7 +491,16 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		}
 		workspaceSessionChanged = workspaceSession != "" && workspaceSession != liveSession.ID
 	}
-	if !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !accountChanged {
+	// The native session of a batch knows nothing of the turns before it: this turn gets them with the history.
+	afterBatch := false
+	if reporter := nativeReporter(liveSession); reporter != "" {
+		batch, err := executionMaybeAs[dispatchExecution](q, reporter)
+		if err != nil {
+			return err
+		}
+		afterBatch = batch != nil && batch.FreshContext
+	}
+	if !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !accountChanged && !afterBatch {
 		return nil
 	}
 	// Bounded, as the other handoffs dispatch makes on its own: this runs under DISPATCH, and reading every reply of
@@ -536,10 +530,12 @@ func checkBotDispatchCompatibility(q *Request, e *dispatchExecution, liveSession
 		source = "conversation workspace change"
 	case workspaceChanged:
 		source = "workspace change"
+	case afterBatch:
+		source = "conversation before the last batch"
 	}
 	// An account change alone keeps the account's own native thread of this conversation, as a session transition
 	// does (sessionTransition): resume it with the turns since its last run.
-	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !d.NativeStale {
+	if accountChanged && effectiveAccount != "" && !projectChanged && !hostChanged && !workspaceChanged && !workspaceSessionChanged && !profileChanged && !afterBatch && !d.NativeStale {
 		native, since, err := botAccountThread(q, e, liveSession, effectiveAccount, host, effectiveBotWorkingDir(deref(d.WorkingDirectory), snap.Settings, host), d, turns)
 		if err != nil {
 			return err
@@ -702,10 +698,6 @@ type botWakeProvenance struct {
 	Addressed      bool          `json:"addressed,omitempty"`
 }
 
-func technicalBlockerWake(source, requestID string, wake *botWakeProvenance) bool {
-	return source == "trigger" && wake != nil && wake.Cause == "needs_you" && strings.HasPrefix(requestID, "blocker:")
-}
-
 type botWakeReq struct {
 	Cause          string
 	DedupKey       string
@@ -768,7 +760,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	text := req.Text
-	var problems []string
+	var problems, questions []string
 	if req.Thread == problemsSubject && req.Source == "trigger" {
 		if activeExec != nil {
 			return nil, s.ID, false, nil
@@ -781,11 +773,13 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		if at.IsZero() {
 			at = time.Now()
 		}
-		lines, ids, err := problemWakeBatch(q, b.Id, at)
-		if err != nil || len(ids) == 0 {
+		var lines []string
+		lines, problems, questions, err = wakeBatch(q, b.Id, at)
+		n := len(problems) + len(questions)
+		if err != nil || n == 0 {
 			return nil, s.ID, false, err
 		}
-		text, problems = triggerChangeText(b.ProjectId, lines), ids
+		text = fmt.Sprintf("Fleet: %d items for you in project %s. "+quotedNote+"\n\n%s", n, b.ProjectId, strings.Join(lines, "\n\n"))
 	}
 	if t := req.Trigger; t != nil {
 		text += fmt.Sprintf("\n\nTrigger %s (revision %d)", t.Name, t.Revision)
@@ -798,27 +792,19 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 			text += "\n\n" + digest
 		}
 	}
-	blockerWake := technicalBlockerWake(req.Source, rid, wake)
 	pending, err := pendingConversationOwnerInput(q, s, true)
 	if err != nil {
 		return nil, s.ID, false, err
 	}
-	if activeExec != nil || blockerWake || pending {
-		submitted, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil)
+	if pending && len(problems)+len(questions) > 0 {
+		return nil, s.ID, false, nil // a person's message goes first; the items stay pending
+	}
+	if activeExec != nil || pending {
+		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil, asks(q, fleetWake))
 		if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
 			return nil, s.ID, false, logBlockedTrigger(q, s, req.Trigger, firstString(req.LegacyKey, rid), req.Cause, err)
 		}
-		if err != nil || !blockerWake {
-			return nil, s.ID, err == nil, err
-		}
-		if q.app != nil {
-			afterCommit(q, func() { q.app.wakeDispatch() })
-		}
-		if submitted.execution == nil {
-			return nil, s.ID, true, nil
-		}
-		rec, err := readBotRun(q, submitted.execution.ID)
-		return &rec, s.ID, true, err
+		return nil, s.ID, err == nil, err
 	}
 	if err := botAuthorityCheck(q, b); err != nil {
 		return nil, "", false, err
@@ -829,12 +815,12 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	provenance := &agentProvenance{SentBy: req.SentBy, Source: req.Source, TriggerID: triggerID, BotWake: wake}
 	e, err := agentEnqueue(q, &s, text, rid, nil, struct {
 		BotContext *botExecutionContext `json:"botContext,omitempty"`
-	}{botContextOf(b, req.Cause)}, "", provenance)
+	}{botContextOf(b, req.Cause)}, "", provenance, asks(q, fleetWake))
 	if errors.Is(err, errBotAutomationsPaused) && addressedBotRequest(triggerID, rid, wake) {
 		if logErr := logBlockedTrigger(q, s, req.Trigger, firstString(req.LegacyKey, rid), req.Cause, err); logErr != nil {
 			return nil, s.ID, false, logErr
 		}
-		_, err = agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil)
+		_, err = agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil, asks(q, fleetWake))
 		return nil, s.ID, err == nil, err
 	}
 	if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
@@ -847,7 +833,12 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	if focused {
 		problems = []string{req.FocusedProblem}
 	}
-	if len(problems) > 0 {
+	if len(questions) > 0 {
+		if err := q.db().RunQuestionsGiven(q.ctx(), db.RunQuestionsGivenParams{Ids: questions, ExecutionID: e.ID}); err != nil {
+			return nil, "", false, err
+		}
+	}
+	if len(problems)+len(questions) > 0 {
 		if err := recordProblemWake(q, problems, e.ID, focused); err != nil {
 			return nil, "", false, err
 		}
@@ -963,7 +954,7 @@ func botPauseOp(q *Request, r *contract.BotPauseRequest) (contract.BotPauseReply
 				return out, err
 			}
 			_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &resumeSession.ID,
-				RequestId: ptr("bot-resume:" + newID()), Text: &text}, "wake")
+				RequestId: ptr("bot-resume:" + newID()), Text: &text}, "wake", fleetFor(q, fleetWake))
 			if err != nil {
 				return out, err
 			}

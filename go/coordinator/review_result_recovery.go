@@ -159,7 +159,7 @@ func requestReviewAgainOp(q *Request, p db.Problem, reason string) (contract.Pro
 	wake, err := agentSubmit(q, &contract.MessageSendRequest{
 		SessionId: &requester, RequestId: ptr("review-retry:" + p.ID),
 		Text: ptr("Fleet: " + problemCode(p.Seq) + " has no retained review report. Check current delivery and use ordinary review admission to request the review again if it is still needed."),
-	}, "wake")
+	}, "wake", fleetFor(q, fleetReview))
 	if err != nil {
 		return out, err
 	}

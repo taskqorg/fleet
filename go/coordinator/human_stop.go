@@ -80,9 +80,24 @@ func (e *forgeStopsUnread) Error() string { return "read who stopped the change:
 // would stop every delivery of the repository: Fleet acts as if nobody stopped the change, and one Problem per connection
 // and repository says that it cannot see it. The next complete answer for that repository closes the Problem.
 func readForgeStops(ctx context.Context, a *App, c forgeChange) ([]forgeStopEvent, error) {
+	read, connection, keyed, err := forgeChangeReader(ctx, a, c)
+	if err != nil {
+		return nil, err
+	}
+	var events []forgeStopEvent
+	err = fmt.Errorf("%w: the connection has no active key", errForgeStopRefused)
+	if keyed {
+		events, err = forgeStopEvents(ctx, c, read)
+	}
+	if ctx.Err() != nil || err != nil && !forgeStopRefused(err) {
+		return nil, cmp.Or(err, ctx.Err())
+	}
+	return events, forgeStopsBlind(ctx, a, connection, c, err)
+}
+
+// forgeChangeReader reads one change on the forge now, through its project's connection. keyed: that has an active key.
+func forgeChangeReader(ctx context.Context, a *App, c forgeChange) (_ gitLabDeliveryRead, connection string, keyed bool, _ error) {
 	owner, repo, _ := strings.Cut(c.ref.Slug, "/")
-	var connection string
-	var keyed bool
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		if c.ref.Provider == "github" {
 			connection, _, keyed, err = githubConnectionOf(q, owner)
@@ -96,27 +111,19 @@ func readForgeStops(ctx context.Context, a *App, c forgeChange) ([]forgeStopEven
 		connection, _, keyed, err = gitlabConnectionOf(q, c.ref.Host, owner, connection)
 		return err
 	}); err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
-	var events []forgeStopEvent
-	err := fmt.Errorf("%w: the connection has no active key", errForgeStopRefused)
-	if keyed {
+	return func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
 		// No poll backoff: after a lasting refusal it would read as a passing fault, and the action would wait for it.
-		ctx := context.WithValue(ctx, forgePollRepoKey{}, nil)
-		events, err = forgeStopEvents(ctx, c, func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
-			// Not from the reply cache: a stop made seconds ago counts.
-			if c.ref.Provider == "github" {
-				args["owner"], args["repo"] = owner, repo
-				return readGitHubKeyed(ctx, a, c.project, tool, args, 0)
-			}
-			args["project_id"] = url.PathEscape(c.ref.Slug)
-			return readGitlab(ctx, a, c.project, c.ref.Host, owner, connection, tool, args, 0)
-		})
-	}
-	if ctx.Err() != nil || err != nil && !forgeStopRefused(err) {
-		return nil, cmp.Or(err, ctx.Err())
-	}
-	return events, forgeStopsBlind(ctx, a, connection, c, err)
+		ctx = context.WithValue(ctx, forgePollRepoKey{}, nil)
+		// Not from the reply cache: a stop made seconds ago counts.
+		if c.ref.Provider == "github" {
+			args["owner"], args["repo"] = owner, repo
+			return readGitHubKeyed(ctx, a, c.project, tool, args, 0)
+		}
+		args["project_id"] = url.PathEscape(c.ref.Slug)
+		return readGitlab(ctx, a, c.project, c.ref.Host, owner, connection, tool, args, 0)
+	}, connection, keyed, nil
 }
 
 // errForgeStopRefused: no key to ask with, or GitHub answered the query with a refusal.

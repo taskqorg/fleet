@@ -13,11 +13,13 @@ ORDER BY q.asked_at,q.id;
 -- name: TaskBlockerLastPass :one
 SELECT e.id,e.state,coalesce(e.data->'report'->>'summary','')::text AS summary
 FROM session s JOIN message m ON m.session_id=s.id JOIN execution e ON e.id=m.execution_id
-WHERE s.bot_id=sqlc.arg(bot_id)::text AND s.subject='task:'||sqlc.arg(task_id)::text AND m.session_id=e.session_id AND m.project_id=e.project_id AND m.source='trigger'
+WHERE s.bot_id=sqlc.arg(bot_id)::text AND m.session_id=e.session_id AND m.project_id=e.project_id AND m.source='trigger'
  AND e.bot_id=sqlc.arg(bot_id)::text AND e.project_id=sqlc.arg(project_id)::text
  AND e.observation='confirmed' AND e.ended_at IS NOT NULL AND e.state IN ('succeeded','failed','cancelled')
- AND (m.request_id='blocker:'||sqlc.arg(question_id)::text
+ AND (s.subject='task:'||sqlc.arg(task_id)::text AND (m.request_id='blocker:'||sqlc.arg(question_id)::text
       OR m.request_id LIKE 'blocker-delivery:'||sqlc.arg(question_id)::text||':%')
+  -- The batch that had the question (RunQuestionsGiven).
+  OR s.subject='problems' AND e.id=(SELECT qb.data->>'batchRun' FROM question qb WHERE qb.id=sqlc.arg(question_id)::text))
 ORDER BY e.ended_at DESC,e.seq DESC LIMIT 1;
 
 -- name: TaskBlockerPassRecord :exec

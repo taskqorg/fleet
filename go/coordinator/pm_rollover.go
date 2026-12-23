@@ -12,7 +12,7 @@ const pmRolloverStrategy = "pm_rollover"
 
 // Dispatch holds the conversation lock and stores the handoff, reset and next command together.
 func stagePMRollover(q *Request, e *dispatchExecution, s *dispatchSession, d dispatchSpec, profileID string, settings rawObject) error {
-	if deref(s.NativeSessionID) == "" {
+	if deref(s.NativeSessionID) == "" || e.FreshContext {
 		return nil
 	}
 	project := deref(d.ProjectID)

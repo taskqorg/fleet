@@ -378,8 +378,11 @@ type candidate struct {
 	move             *placementMove
 	HoldsHome        bool `json:"holdsHome,omitempty"`
 	isHome           bool
-	probeWait        bool // a home whose capability is absent with no failed probe: the execution times this wait
-	unprobedModel    bool // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
+	probeWait        bool   // a home whose capability is absent with no failed probe: the execution times this wait
+	loginRecheck     bool   // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
+	loginNoVerdict   string // what to do after login checks that say nothing about the login: no work for the owner
+	loginPaused      bool   // its subscription is paused: nobody needs this login now
+	unprobedModel    bool   // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
 	mergeProbe       *forgeMergeProbe
 }
 
@@ -392,8 +395,8 @@ type dispatchContext struct {
 	persistedSeen          map[string]float64      // database fallback for live liveness checks
 	caps                   map[string][]string
 	forgeLogins            map[string]*[]contract.ForgeLogin
-	sandboxRefused         map[string]bool  // hosts whose last poll carried a failed Antigravity sandbox write probe
-	sandboxMeasuring       map[string]int64 // hosts whose last poll reported Antigravity sandbox write not-measured (since ms)
+	sandboxRefused         map[string]bool   // hosts whose last poll carried a failed Antigravity sandbox write probe
+	sandboxWait            map[string]string // hosts whose last poll has no result of that probe, and what it says (sandboxProbeWait)
 	readiness              map[string][]contract.HostReadinessEntry
 	reviewHarnesses        map[string][]string
 	roots                  map[string][]string
@@ -581,11 +584,11 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 			}
 			k.sandboxRefused[r.ID] = true
 		}
-		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe.Measuring() && o.AntigravitySandboxProbe.SinceMs() > 0 {
-			if k.sandboxMeasuring == nil {
-				k.sandboxMeasuring = map[string]int64{}
+		if o.AntigravitySandboxProbeCurrent {
+			if k.sandboxWait == nil {
+				k.sandboxWait = map[string]string{}
 			}
-			k.sandboxMeasuring[r.ID] = o.AntigravitySandboxProbe.SinceMs()
+			k.sandboxWait[r.ID] = sandboxProbeWait(r.ID, o.AntigravitySandboxProbe)
 		}
 		if len(o.Readiness) > 0 {
 			if k.readiness == nil {
@@ -922,6 +925,14 @@ func causeOf(a dispatchAccountRec, host, message string) (RefusalCode, string) {
 	return RefusalSubscriptionRefused, "subscription:" + a.ID + ":refused"
 }
 
+// subscriptionPaused: the subscription, or the one whose quota it shares, is paused (as resolveAccount reads it).
+func (k *dispatchContext) subscriptionPaused(s *dispatchAccountRec) bool {
+	root := quotaAccountID(s.ID, k.quotaAliases)
+	return deref(s.Intake) == "paused" || slices.ContainsFunc(k.accounts, func(a dispatchAccountRec) bool {
+		return a.ID == root && deref(a.Intake) == "paused"
+	})
+}
+
 // bindingOn: the subscription's binding on host (the zero binding, which refuses nothing, when it has none).
 func bindingOn(s *dispatchAccountRec, host string) accountBinding {
 	for _, b := range s.parsedBindings {
@@ -1057,7 +1068,7 @@ type dispatchExecution struct {
 	ForkOfNativeSessionID string               `json:"forkOfNativeSessionId,omitempty"`
 	HandoffID             string               `json:"handoffId,omitempty"`
 	ReviewReplan          bool                 `json:"reviewReplan,omitempty"`
-	FreshReviewContext    bool                 `json:"freshReviewContext,omitempty"`
+	FreshContext          bool                 `json:"freshReviewContext,omitempty"`
 	YieldsToOwnerInput    bool                 `json:"yieldsToOwnerInput,omitempty"`
 	AutomaticStart        bool                 `json:"automaticStart,omitempty"`
 	NativeResumeOf        string               `json:"nativeResumeOf,omitempty"`
@@ -1099,14 +1110,16 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 			continue
 		}
 		if code, res := ClassifyCauseString(c.Cause); code != "" {
-			if autoSpare && code == RefusalHostReviewHarness {
+			if autoSpare && code == RefusalHostReviewHarness || code == RefusalSubscriptionNotReady && c.loginPaused {
 				continue
 			}
-			if p := a.defectProducer.Observe(now, res, code, c.Skipped, projectID); p != nil {
+			// Refusals during a login recheck count towards the window, so a second failure is reported without a new wait.
+			// A run with no other route is reported by subscription-stall meanwhile.
+			if p := a.defectProducer.Observe(now, res, code, c.Skipped, projectID, c.loginNoVerdict); p != nil && !c.loginRecheck {
 				if err := problemRaise(q, "placement-defect", *p); err != nil {
 					log.Printf("placement defect raise %s: %v", p.Cause, err)
 				} else {
-					afterCommit(q, func() { a.defectProducer.MarkOpened(p.Cause, p.ProjectID) })
+					afterCommit(q, func() { a.defectProducer.MarkOpened(*p) })
 				}
 			}
 		}
@@ -1378,7 +1391,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			subscriptionRank: subscriptionRank{tier: -1}}
 		skipCandidate(c, RefusalSubscriptionNotReady, "subscription:"+*x.Account+":not-ready", "Subscription "+*x.Account+" is unavailable")
 		if requested != nil {
-			c.Subscription = subOf(requested)
+			c.Subscription, c.loginPaused = subOf(requested), k.subscriptionPaused(requested)
 			skipCandidate(c, RefusalSubscriptionNotReady, "subscription:"+requested.ID+":not-ready", "Selected account has no observed ready binding on this host")
 			if accountHarness(*requested) != harness {
 				skipCandidate(c, RefusalSubscriptionHarness, "subscription:"+requested.ID+":harness", fmt.Sprintf("%s is a %s subscription, not %s", deref(requested.Name), accountHarness(*requested), harness))
@@ -1471,7 +1484,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				ranks[s] = subscriptionRank{tier: 1, loan: loanKinds[s]}
 			}
 		}
-		if !useDef {
+		if !useDef && !pinsTrial(e) { // a host's own login names no subscription, so it can be one that is paused
 			subs = append(subs, nil)
 			ranks[nil] = subscriptionRank{tier: 2}
 		}
@@ -1804,6 +1817,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 						return nil, err
 					}
 					code, causeKey := causeOf(*s, id, he.Msg)
+					if code == RefusalSubscriptionNotReady {
+						onHost := bindingOn(s, id)
+						c.loginRecheck, c.loginNoVerdict, c.loginPaused = onHost.loginRecheckPending(nowMs()), onHost.loginNoVerdict(), k.subscriptionPaused(s)
+					}
 					skip(code, he.Msg, causeKey)
 					continue
 				}
@@ -1897,13 +1914,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			if harness == "antigravity" && deref(x.Access) != "read" && antigravityNeedsSandboxWrite(e.AgentConfig) &&
 				!contract.HasCapability(k.caps[id], string(contract.CapabilityAntigravitySandboxWriteV1)) {
-				if since := k.sandboxMeasuring[id]; since > 0 {
-					hhmm := time.UnixMilli(since).UTC().Format("15:04")
-					skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: measuring since "+hhmm, antigravitySandboxMeasuringCause(id))
-				} else if k.sandboxRefused[id] {
+				if k.sandboxRefused[id] {
 					skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", antigravitySandboxWriteCause(id))
 				} else {
-					skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: unknown", antigravitySandboxMeasuringCause(id))
+					skip(RefusalHostAntigravitySandboxMeasuring, firstString(k.sandboxWait[id], "sandbox write: unknown"), antigravitySandboxMeasuringCause(id))
 				}
 				continue
 			}
@@ -2359,13 +2373,14 @@ func takeBackStart(q *Request, e *dispatchExecution, row db.BotTurnMessageRow, r
 		// A replan's writer turn spent its decision at admission: its context and host go with the message.
 		var back *takenBackTurn
 		if strings.HasPrefix(m.RequestID, "review-replan:continue") {
-			back = &takenBackTurn{FreshReviewContext: e.FreshReviewContext, Reply: true}
+			back = &takenBackTurn{FreshContext: e.FreshContext, Reply: true}
 			if e.Dispatch != nil {
 				back.Host = deref(e.Dispatch.Host)
 			}
 		}
 		if err := queuedMessagePut(q, &agentQueued{ID: newID(), SessionID: m.SessionID, ProjectID: m.ProjectID, TaskID: session.TaskID,
 			RequestID: m.RequestID, Text: m.Text, State: "queued", CreatedAt: e.CreatedAt, SentBy: m.SentBy, Source: m.Source,
+			StartedBy: goesOnWith(e.ID, fleetWake),
 			TriggerID: m.TriggerID, BotWake: m.BotWake, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest,
 			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Automatic: m.Automatic, TakenBack: back, Error: reason}); err != nil {
 			return err
@@ -2944,7 +2959,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			refused = hostRefusalMap(eligibleRoutes(details))
 		}
 		var observedPlacement *placementWait
-		if placementStallLabel(code) != "" {
+		if placementStallLabel(code) != "" || code == RefusalHostBrowserGrant {
 			observedPlacement = &placementWait{Code: code, Detail: reason}
 		}
 		cur := &e
@@ -3015,6 +3030,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
+		}
+		if proposal, err := pinsProposalTrial(q, cur); err != nil || proposal {
+			return err // the proposal's line on the coordinator's list names the wait (pins_proposals.go), never the subscription's Problem
 		}
 		if !eligibility {
 			afterCommit(q, func() {
@@ -3509,6 +3527,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			return none, err
 		}
 		if head != "" {
+			if err := takesTaskText(q, e.ID, briefTask); err != nil {
+				return none, err
+			}
 			input = head + "\n" + input
 		}
 	}
@@ -3726,6 +3747,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if st := liveSession.Starter; st != "" {
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\nThis conversation's preset. " + st))
 	}
+	if bot, err := runBot(q, e.ID); err != nil {
+		return none, err
+	} else if bot.Bot != "" && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
+		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + botLimitLine))
+	}
 	if line, err := zoneInstruction(q, deref(e.DirectedBy)); err != nil {
 		return none, err
 	} else if line != "" {
@@ -3761,7 +3787,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		}
 	}
 	nativeReset := e.NativeResumeOf != ""
-	if d.NativeStale || accountChange || worktreeGone || nativeReset || e.FreshReviewContext {
+	if d.NativeStale || accountChange || worktreeGone || nativeReset || e.FreshContext {
 		p.NativeSessionId = nil
 	}
 	hostMoved := deref(d.Last) != "" && deref(d.Last) != host
@@ -3774,7 +3800,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		ProjectID: deref(d.ProjectID), WorkingDirectory: deref(d.WorkingDirectory), WorkspaceKey: deref(d.WorkspaceKey),
 		NativeSessionID: deref(p.NativeSessionId), ForkNativeSessionID: liveSession.ForkNativeSessionID, PendingHandoffID: liveSession.PendingHandoffID,
 		BotID: deref(liveSession.BotID)}
-	if e.FreshReviewContext {
+	if e.FreshContext {
 		sess.ForkNativeSessionID, sess.PendingHandoffID = "", ""
 	} else if nativeReset {
 		sess.ForkNativeSessionID = ""
@@ -3836,7 +3862,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// queued request, keeping the earlier request as history.
 	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == ""
 	rolloverRecovery := liveSession.PMRolloverSeq > 0 && deref(liveSession.NativeSessionID) == ""
-	if !e.FreshReviewContext && (hostMoved || moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
+	if !e.FreshContext && (hostMoved || moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
 		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, e.ID, e.NativeResumeOf)
 		if err != nil {
 			return none, err

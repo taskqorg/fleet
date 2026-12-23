@@ -17,21 +17,70 @@ RETURNING (data->'settledProblems')::jsonb AS problems;
 
 -- name: RunProblemsWithoutOutcome :many
 -- The Problems of an ended run that nothing closed, holds or delays and that wait for nothing. A stalled task has its own
--- ladder. One that rests at a paused task is on the coordinator's list. A Problem that a newer run has is that run's.
-SELECT p.id, p.seq, p.project_id, p.empty_run_by FROM problem p
+-- ladder. One that rests at a paused task is on the coordinator's list. A run that work names and that ended after this one was
+-- given its Problems was waited for: the next batch brings the result. A Problem that a newer run has is that run's.
+SELECT p.id, p.seq, p.project_id, p.empty_run_by
+FROM problem p
 WHERE p.given_to = @execution_id::text AND p.state = 'open' AND p.held_at IS NULL AND p.stall_stage IS NULL
  AND p.phase NOT IN ('snoozed', 'watching') AND problem_waits_for(p) IS NULL AND problem_paused_task(p) IS NULL
+ AND NOT EXISTS (SELECT 1 FROM problem_runs(p) e JOIN execution r ON r.id = @execution_id::text
+  WHERE e.ended_at > coalesce(to_timestamp((r.data->>'createdAt')::float8 / 1000), r.started_at))
 ORDER BY p.seq FOR UPDATE OF p;
 
 -- name: RunProblemsRelease :exec
--- The run has its Problems no longer. An outcome ends the count of empty runs.
-UPDATE problem SET given_to = NULL, empty_run_by = CASE WHEN id = ANY(@without_outcome::text[]) THEN empty_run_by END
+-- The run has its Problems no longer. An outcome ends the count of empty runs. An idle wake from before the host had the
+-- run's start is over.
+UPDATE problem SET given_to = NULL, wake_reason = nullif(wake_reason, 'idle'), empty_run_by = CASE WHEN id = ANY(@without_outcome::text[]) THEN empty_run_by END
 WHERE given_to = @execution_id::text;
 
 -- name: ProblemReturn :exec
 -- The Problem is pending again. A reason that came during the run stays.
 UPDATE problem SET wake_reason = coalesce(wake_reason, @reason::text), empty_run_by = coalesce(sqlc.narg(empty_run_by)::text, empty_run_by)
 WHERE id = @id::text AND state = 'open';
+
+-- name: ProblemsRunEnded :many
+-- The run that the work of these Problems names has ended: the next batch brings its report. It changes only their wake.
+UPDATE problem p SET wake_reason = coalesce(nullif(p.wake_reason, 'idle'), 'run-ended')
+FROM execution e WHERE e.id = @execution_id::text AND strpos(lower(p.work), e.id) > 0 AND bot_started_run(p.owner_bot_id, e)
+ AND p.state = 'open' AND p.held_at IS NULL AND p.phase NOT IN ('snoozed', 'watching')
+RETURNING coalesce(p.owner_bot_id, '')::text AS bot;
+
+-- name: ProblemsDossier :many
+-- What a batch says about each of its Problems besides the row: from the history rows on problem:P-<seq> (problemHistory,
+-- problemUpdateOp, settleRunProblems) and problem:<id> (stall passes, hand-offs).
+SELECT p.id, p.opened_at, p.seen_at, p.reopened, p.note, p.work, coalesce(problem_waits_for(p), '')::text AS waits_for,
+ coalesce(p.data->>'url', p.data->>'change', '')::text AS url, coalesce(p.data->>'executionId', '')::text AS run,
+ coalesce(p.data->>'traceId', '')::text AS trace, coalesce(p.data->>'taskId', '')::text AS task,
+ coalesce((SELECT string_agg(c.reason || ' ' || c.n, ', ' ORDER BY c.reason) FROM (SELECT h.value->>0 AS reason, count(*) AS n FROM audit_log h
+   WHERE h.target = 'problem:P-' || p.seq AND h.field = 'close' GROUP BY 1) c), '')::text AS closes,
+ coalesce((SELECT h.payload->>'reason' FROM audit_log h WHERE h.target = 'problem:P-' || p.seq AND h.field = 'close' ORDER BY h.seq DESC LIMIT 1), '')::text AS last_close,
+ coalesce((SELECT string_agg(a.actor || ' ' || a.did || ' ' || to_char(a.at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI'), '; ' ORDER BY a.at DESC) FROM (
+   SELECT h.actor, string_agg(DISTINCT h.field || coalesce(' ' || (h.value->>0), ''), ', ') AS did, max(h.at) AS at FROM audit_log h
+   WHERE h.target IN ('problem:P-' || p.seq, 'problem:' || p.id) AND h.field NOT IN ('open', 'close') AND h.actor <> 'fleet'
+   GROUP BY h.actor ORDER BY max(h.at) DESC LIMIT 3) a), '')::text AS tried,
+ coalesce((SELECT h.payload->>'reason' FROM audit_log h WHERE h.target = 'problem:P-' || p.seq AND h.field = 'returned' ORDER BY h.seq DESC LIMIT 1), '')::text AS last_return,
+ coalesce((SELECT 'run ' || e.id || ' in conversation ' || e.session_id || ' ' || e.state || CASE WHEN e.observation = 'unconfirmed' THEN ' (lost)' ELSE '' END
+   || coalesce(': ' || (e.data->'report'->>'summary'), '') FROM problem_runs(p) e ORDER BY e.seq DESC LIMIT 1), '')::text AS started_run
+FROM problem p WHERE p.id = ANY(@ids::text[]) ORDER BY p.seq;
+
+-- name: QuestionsForBatch :many
+-- The open questions that are due for a bot: they are with it (question_holder), and no run failed or was stopped with them
+-- in the last 30 minutes.
+SELECT q.id, coalesce(q.code, '')::text AS code, q.kind, coalesce(q.task_id, 'none')::text AS task_id, q.text, q.asked_at,
+ coalesce((SELECT to_timestamp((e.data->>'createdAt')::float8 / 1000) FROM execution e WHERE e.id = q.data->>'batchRun'), q.asked_at)::timestamptz AS waits_since
+FROM question q WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to = 'bot:' || sqlc.arg(bot)::text AND question_holder(q) = 'bot'
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = q.data->>'batchRun' AND e.bot_id = sqlc.arg(bot)::text AND e.observation = 'confirmed'
+  AND e.state IN ('failed', 'cancelled') AND e.ended_at + interval '30 minutes' > sqlc.arg(batch_at)::timestamptz)
+ORDER BY q.asked_at, q.seq;
+
+-- name: RunQuestionsGiven :exec
+UPDATE question SET data = coalesce(data, '{}') || jsonb_build_object('batchRun', @execution_id::text) WHERE id = ANY(@ids::text[]);
+
+-- name: RunQuestionsSettle :exec
+-- A run of the bot that worked left these questions open. The second one puts them on the coordinator's list (question_waiting_since).
+UPDATE question SET data = (data - 'unansweredAt') || jsonb_build_object('emptyRunBy', @bot::text)
+ || CASE WHEN data->>'emptyRunBy' = @bot::text THEN jsonb_build_object('unansweredAt', now()) ELSE '{}' END
+WHERE state = 'open' AND addressed_to = 'bot:' || @bot::text AND data->>'batchRun' = @execution_id::text;
 
 -- name: BotWakeEnded :exec
 -- Counts the bot's failed wakes in a row; a run that looked at its Problems ends the row.
@@ -49,11 +98,8 @@ WHERE owner_bot_id = again.id AND state = 'open' AND wake_reason = 'interrupted-
 -- name: ProblemWaitsFor :one
 SELECT coalesce(problem_waits_for(p), '')::text AS waits_for FROM problem p WHERE p.id = @id::text;
 
--- name: ProblemPausedTask :one
-SELECT coalesce(problem_paused_task(p), '')::text AS code FROM problem p WHERE p.id = @id::text;
-
 -- name: ProblemsIdle :many
--- The rule that no Problem rests without an end: one that nothing wakes, holds or delays, that no run has and that waits
+-- The rule that no Problem rests without an end: one that nothing wakes, holds or delays, that no live run has and that waits
 -- for nothing is pending again (a linked task or question ended, a recovery came to nothing). A bot's snooze ends with
 -- what it waited for; a person's keeps its time, and the snooze is of whoever wrote its phase or date last. One that rests at
 -- a paused task is on the coordinator's list instead. Left out: what the wake batch leaves out too.
@@ -65,9 +111,10 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at IS NULL AND p.w
  AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
  AND (p.phase NOT IN ('snoozed', 'watching') OR p.phase = 'snoozed' AND coalesce((SELECT a.actor LIKE 'execution:%' FROM audit_log a
    WHERE a.target = 'problem:P-' || p.seq AND a.field IN ('phase', 'snoozedUntil') ORDER BY a.seq DESC LIMIT 1), false))
- AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id = p.given_to AND (e.state IN ('preparing', 'running', 'waiting') OR e.observation = 'unconfirmed'))
- -- A run of the release before given_to names no Problems: while it works, its conversation's Problems are not idle.
- AND NOT EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id = s.id WHERE s.bot_id = p.owner_bot_id AND s.subject IN ('problems', 'problem:' || p.id)
-  AND e.kind = 'agent_run' AND e.state IN ('preparing', 'running', 'waiting') AND NOT e.data ? 'wakeProblems')
- AND problem_waits_for(p) IS NULL AND (p.phase = 'snoozed' OR problem_paused_task(p) IS NULL)
+ AND problem_holder(p) IS DISTINCT FROM 'run' AND problem_waits_for(p) IS NULL AND (p.phase = 'snoozed' OR problem_paused_task(p) IS NULL)
 RETURNING p.id, p.seq, p.project_id;
+
+-- name: ProblemWorkRuns :many
+-- The runs, by id, that a Problem's work names, and whether it can wait for them: its bot started the run, and the run is not over.
+SELECT DISTINCT lower(m[1])::text AS id, EXISTS (SELECT 1 FROM problem_runs(p) e WHERE e.id = lower(m[1]) AND NOT run_over(e) AND e.id <> @caller::text)::bool AS waits
+FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m WHERE p.id = @id::text;

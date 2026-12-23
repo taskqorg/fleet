@@ -614,7 +614,7 @@ func boardWakeTarget(q *Request, scopeKind contract.BoardScopeKind, scopeID stri
 			SessionId: &sessionID,
 			RequestId: &reqID,
 			Text:      &wakeText,
-		}, "wake")
+		}, "wake", asks(q, fleetWake))
 		return err
 	})
 }

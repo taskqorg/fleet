@@ -482,7 +482,6 @@ const taskStallSignals = `-- name: TaskStallSignals :many
 WITH signals AS (
   SELECT t.id AS task_id, t.project_id, t.code, t.title,
     coalesce(lease.execution_id,e.id,CASE WHEN age.kind <> '' THEN age.id END,'')::text AS execution_id, coalesce(q.id,'')::text AS question_id,
-    coalesce(q.kind::text,'')::text AS question_kind,
     coalesce(lease.kind,e.recovery_kind,CASE WHEN age.kind <> '' THEN 'stalled' END,'')::text AS recovery_kind,
     coalesce(e.blocker,'')::text AS blocker,
     CASE WHEN q.id IS NOT NULL THEN 'question'
@@ -534,12 +533,12 @@ WITH signals AS (
     ORDER BY ex.seq DESC LIMIT 1
   ) e ON e.blocked
   LEFT JOIN LATERAL (
-    SELECT qq.id, qq.asked_at, qq.kind FROM question qq
+    SELECT qq.id, qq.asked_at FROM question qq
     WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
       -- Owner classes, and any other question that makes the task wait (an agent's plain question is class information,
       -- which no inbox shows): the ladder must reach someone who can answer it.
       AND (qq.class IN ('owner_action', 'owner_decision')
-        OR qq.kind <> 'acceptance' AND question_blocks_work(qq.holds_work, qq.id, qq.task_id, qq.data))
+        OR qq.kind <> 'acceptance' AND qq.class <> 'coordinator' AND question_blocks_work(qq.holds_work, qq.id, qq.task_id, qq.data))
       AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'
       AND NOT (qq.data ? 'stallEscalation')
       AND (qq.data->'deliveryTarget'->>'reason') IS DISTINCT FROM 'project-forge-permission-denied'
@@ -633,7 +632,7 @@ WITH signals AS (
     AND NOT task_scheduled(t.state, t.not_before, $2::timestamptz)
     AND ($7::text IS NULL OR t.id=$7::text)
 )
-SELECT task_id, project_id, code, title, execution_id, question_id, question_kind, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
+SELECT task_id, project_id, code, title, execution_id, question_id, recovery_kind, blocker, stall_kind, reason, since FROM signals WHERE stall_kind <> '' ORDER BY task_id
 `
 
 type TaskStallSignalsParams struct {
@@ -653,7 +652,6 @@ type TaskStallSignalsRow struct {
 	Title        string
 	ExecutionID  string
 	QuestionID   string
-	QuestionKind string
 	RecoveryKind string
 	Blocker      string
 	StallKind    string
@@ -685,7 +683,6 @@ func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsPara
 			&i.Title,
 			&i.ExecutionID,
 			&i.QuestionID,
-			&i.QuestionKind,
 			&i.RecoveryKind,
 			&i.Blocker,
 			&i.StallKind,
@@ -1074,9 +1071,9 @@ FROM task t JOIN LATERAL (
   -- Keep direct and legacy session-linked candidates on their per-task
   -- indexes. With an OR, the latest-row lookup scans global run history.
   FROM (
-    SELECT direct.id, direct.kind, direct.state, direct.observation, direct.last_seen_at, direct.project_id, direct.task_id, direct.experiment_id, direct.variant, direct.parent_execution_id, direct.session_id, direct.account_id, direct.host_id, direct.environment_id, direct.harness, direct.harness_version, direct.model, direct.config_ref, direct.problem, direct.started_at, direct.ended_at, direct.updated_at, direct.delegation, direct.data, direct.seq, direct.request_id, direct.directed_by, direct.wait_reason, direct.definitions, direct.profile_id, direct.profile_revision, direct.pipeline_id, direct.pipeline_revision, direct.step_id, direct.tombstoned_at, direct.system_actor, direct.bot_id, direct.app_id, direct.review_task_id, direct.spend_bot_id FROM execution direct WHERE direct.task_id=t.id
+    SELECT direct.id, direct.kind, direct.state, direct.observation, direct.last_seen_at, direct.project_id, direct.task_id, direct.experiment_id, direct.variant, direct.parent_execution_id, direct.session_id, direct.account_id, direct.host_id, direct.environment_id, direct.harness, direct.harness_version, direct.model, direct.config_ref, direct.problem, direct.started_at, direct.ended_at, direct.updated_at, direct.delegation, direct.data, direct.seq, direct.request_id, direct.directed_by, direct.wait_reason, direct.definitions, direct.profile_id, direct.profile_revision, direct.pipeline_id, direct.pipeline_revision, direct.step_id, direct.tombstoned_at, direct.system_actor, direct.bot_id, direct.app_id, direct.review_task_id, direct.spend_bot_id, direct.works_for_bot_id FROM execution direct WHERE direct.task_id=t.id
     UNION ALL
-    SELECT linked.id, linked.kind, linked.state, linked.observation, linked.last_seen_at, linked.project_id, linked.task_id, linked.experiment_id, linked.variant, linked.parent_execution_id, linked.session_id, linked.account_id, linked.host_id, linked.environment_id, linked.harness, linked.harness_version, linked.model, linked.config_ref, linked.problem, linked.started_at, linked.ended_at, linked.updated_at, linked.delegation, linked.data, linked.seq, linked.request_id, linked.directed_by, linked.wait_reason, linked.definitions, linked.profile_id, linked.profile_revision, linked.pipeline_id, linked.pipeline_revision, linked.step_id, linked.tombstoned_at, linked.system_actor, linked.bot_id, linked.app_id, linked.review_task_id, linked.spend_bot_id FROM session s JOIN execution linked ON linked.session_id=s.id
+    SELECT linked.id, linked.kind, linked.state, linked.observation, linked.last_seen_at, linked.project_id, linked.task_id, linked.experiment_id, linked.variant, linked.parent_execution_id, linked.session_id, linked.account_id, linked.host_id, linked.environment_id, linked.harness, linked.harness_version, linked.model, linked.config_ref, linked.problem, linked.started_at, linked.ended_at, linked.updated_at, linked.delegation, linked.data, linked.seq, linked.request_id, linked.directed_by, linked.wait_reason, linked.definitions, linked.profile_id, linked.profile_revision, linked.pipeline_id, linked.pipeline_revision, linked.step_id, linked.tombstoned_at, linked.system_actor, linked.bot_id, linked.app_id, linked.review_task_id, linked.spend_bot_id, linked.works_for_bot_id FROM session s JOIN execution linked ON linked.session_id=s.id
     WHERE s.task_id=t.id AND s.tombstoned_at IS NULL AND linked.task_id IS NULL
   ) ax
   WHERE ax.kind='agent_run' AND ax.tombstoned_at IS NULL AND task_primary_attempt(ax)

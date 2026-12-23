@@ -1,11 +1,19 @@
 package main
 
 import (
+	"encoding/json"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"fleet/contract"
 	"fleet/projectpublisher"
@@ -18,7 +26,242 @@ func TestCommitBoundary(t *testing.T) {
 	t.Run("publishing route", publishingRouteSurvivesShortFault)
 	t.Run("lease", gitlabRebaseKeepsNewerHead)
 	t.Run("review commit", reviewReadsThePushedCommit)
+	t.Run("review commands", reviewerRunsOnlyTheHead)
 	t.Run("start origin", startNeedsItsRepository)
+}
+
+// A reviewer's commands run on the exact head in a copy that reaches nothing of the host; what the host lacks is
+// "not run", never a result.
+func reviewerRunsOnlyTheHead(t *testing.T) {
+	top := fixtureRepo(t)
+	commit := func(mod string) string {
+		mustWriteCleanup(t, filepath.Join(top, "go.mod"), mod)
+		mustWriteCleanup(t, filepath.Join(top, "x_test.go"), "package x\n\nimport \"testing\"\n\nfunc TestClaim(t *testing.T) { t.Fatal(\"it fails at the head\") }\n")
+		runGit(t, top, "add", ".")
+		runGit(t, top, "commit", "-qm", "head")
+		return runGit(t, top, "rev-parse", "HEAD")
+	}
+	const module = "module fixture.invalid/x\n\ngo 1.24\n"
+	missing := commit(module + "\nrequire fixture.invalid/missing v1.0.0\n")
+	forged := commit(module + "\ntoolchain go1.99.0-custom\n")
+	outside := map[string]string{}
+	for _, to := range []string{"../outside", "./sub/../../outside", `"../outside"`, t.TempDir()} {
+		outside[commit("module fixture.invalid/x\n\ngo 1.16\n\nrequire fixture.invalid/y v1.0.0\n\nreplace fixture.invalid/y => "+to+"\n")] = "may only name folders of the head"
+	}
+	mustWriteCleanup(t, filepath.Join(top, "sub", "go.mod"), "module fixture.invalid/sub\n\ngo 1.24\n")
+	noErr(t, os.Symlink(t.TempDir(), filepath.Join(top, "link")))
+	linked := commit(module + "\nrequire fixture.invalid/sub v1.0.0\n\nreplace fixture.invalid/sub => ./link\n")
+	noErr(t, os.Remove(filepath.Join(top, "link")))
+	head := commit(module + "\nrequire fixture.invalid/sub v1.0.0\n\nreplace fixture.invalid/sub => ./sub\n")
+	runGit(t, top, "rm", "-q", "x_test.go") // the checkout moves on: the copy is of the head, not of the files here
+	mustWriteCleanup(t, filepath.Join(top, ".git", "info", "attributes"), "* export-ignore\n")
+
+	// Only a Codex reviewer of an exact head on PDS18 has the tool.
+	e := &executor{root: t.TempDir(), host: projectpublisher.Executor}
+	project := contract.ProjectContext{Worktree: &contract.ProjectWorktree{BaseRef: &head}}
+	review := contract.StartPayload{ReadOnly: &yes, Branch: &no}
+	fork, bot, writer := review, review, review
+	fork.Fork, bot.BotConversation, writer.ReadOnly = map[string]json.RawMessage{"nativeSessionId": nil}, &yes, &no
+	published := func(spec *reviewRunSpec) bool {
+		return slices.Contains(mcpToolNames(mcpTools(M{"review": spec})), any("review_run"))
+	}
+	for name, spec := range map[string]*reviewRunSpec{
+		"fork": e.reviewRunFor("codex", fork, project, nil), "bot conversation": e.reviewRunFor("codex", bot, project, nil),
+		"writer": e.reviewRunFor("codex", writer, project, nil), "no exact head": e.reviewRunFor("codex", review, contract.ProjectContext{}, nil),
+		"claude": e.reviewRunFor("claude", review, project, nil), "other host": (&executor{root: e.root, host: "h"}).reviewRunFor("codex", review, project, nil),
+	} {
+		if spec != nil || published(spec) {
+			t.Errorf("a %s start has review_run", name)
+		}
+	}
+	remote, private := "https://github.com/fixture/public.git", "https://gitlab.example.com/fixture/private.git"
+	spec := e.reviewRunFor("codex", review, project, &contract.ProjectRepo{Remote: &remote})
+	if spec == nil || !published(spec) || spec.Repo != "https://github.com/fixture/public" {
+		t.Fatalf("a reviewer of an exact head: %+v", spec)
+	}
+	if spec = e.reviewRunFor("codex", review, project, &contract.ProjectRepo{Remote: &private}); spec.Repo != "" {
+		t.Errorf("%s may fetch from the Go proxy", private)
+	}
+
+	type reply struct {
+		Status, Reason, Output string
+		ExitCode               int
+	}
+	tmp := t.TempDir()
+	run := func(sha, command string) (r reply) {
+		t.Helper()
+		spec := *spec
+		spec.Head = sha
+		out, err := delegationCall("review_run", M{"command": command}, M{"executionId": sha, "workdir": top, "tempDir": tmp, "review": spec}, nil)
+		noErr(t, err)
+		noErr(t, json.Unmarshal([]byte(jAt(out, "content").([]any)[0].(M)["text"].(string)), &r))
+		return r
+	}
+	outside[missing], outside[forged], outside[linked] = "fixture.invalid/missing", "no official Go release", "link"
+	for sha, reason := range outside {
+		if r := run(sha, "true"); r.Status != "not run" || !strings.Contains(r.Reason, reason) {
+			t.Errorf("a head that needs what the host lacks: %+v, want the reason %q", r, reason)
+		}
+	}
+	first := run(head, "go test ./...")
+	if first.Status == "not run" && (runtime.GOOS != "linux" || strings.Contains(first.Reason, "sandbox does not start")) {
+		sandboxMissing(t, first.Reason)
+	}
+	if first.Status != "ran" || first.ExitCode != 1 || !strings.Contains(first.Output, "it fails at the head") {
+		t.Fatalf("a failing test of the head: %+v", first)
+	}
+	copyLeavesTheHostAlone(t, func(command string) (status string, exitCode int, output string) {
+		r := run(head, command)
+		return r.Status, r.ExitCode, r.Reason + r.Output
+	})
+	t.Setenv("FLEET_RUN_TOKEN", "a login of the run")
+	for command, want := range map[string]int{
+		"echo kept > note": 0,
+		"exit 7":           7,
+		"test -e /run/postgresql || test -e " + top: 1,
+		"env | grep FLEET":                          1,
+		"test -e .git":                              1,
+		"echo x > /go/modules/x":                    1,
+	} {
+		if r := run(head, command); r.Status != "ran" || r.ExitCode != want {
+			t.Errorf("%s: %+v, want exit code %d", command, r, want)
+		}
+	}
+	if r := run(head, "dd if=/dev/zero of=/dev/shm/x bs=1M count=6000"); r.Status != "not run" || !strings.HasPrefix(r.Reason, "memory") {
+		t.Errorf("a command over the memory limit: %+v", r)
+	}
+	if r := run(head, "cat note"); r.Output != "kept\n" || exists(filepath.Join(top, "note")) {
+		t.Errorf("a file of the reviewer after a command that ran out of memory: %+v", r)
+	}
+	// A sandbox that does not start any more says nothing about the head.
+	src := reviewCopies.copy.at("src")
+	noErr(t, os.Rename(src, src+"-away"))
+	if r := run(head, "true"); r.Status != "not run" || !strings.HasPrefix(r.Reason, "the sandbox stopped") {
+		t.Errorf("a sandbox that fails after the first command: %+v", r)
+	}
+}
+
+// hostAttempts prints the name of each way out that works. The host runs it first, as a control: there every way in
+// `expected` must work, so that a failure in the copy is the sandbox's doing.
+const hostAttempts = `
+import glob, os, socket, sys
+tcp, tcp6, udp, abstract, folder, marker = sys.argv[1:7]
+S = socket
+def connect(family, kind, address, send=None):
+    s = S.socket(family, kind); s.settimeout(2); s.connect(address)
+    if send: s.send(send); assert s.recv(9) == send
+def first(tries):
+    for t in tries:
+        try: t(); return
+        except Exception: pass
+    raise OSError
+def write(path, flags=0):
+    os.write(os.open(path, os.O_WRONLY | flags), b"x")
+def through(make):
+    make(); write("way-out")
+def found():
+    for p in glob.glob("/proc/[0-9]*/environ"):
+        try:
+            if marker.encode() in open(p, "rb").read(): return
+        except OSError: pass
+    raise OSError
+user = "/run/user/%d/" % os.getuid()
+unix = lambda path: lambda: connect(S.AF_UNIX, S.SOCK_STREAM, path)
+expected = {
+    "tcp": lambda: connect(S.AF_INET, S.SOCK_STREAM, ("127.0.0.1", int(tcp))),
+    "tcp6": lambda: connect(S.AF_INET6, S.SOCK_STREAM, ("::1", int(tcp6))),
+    "udp": lambda: connect(S.AF_INET, S.SOCK_DGRAM, ("127.0.0.1", int(udp)), b"ping"),
+    "route": lambda: connect(S.AF_INET, S.SOCK_DGRAM, ("192.0.2.1", 9)), # connects no one: only looks up the route
+    "abstract socket": unix("\0" + abstract),
+    "file socket": unix(folder + "/socket"),
+    "systemd of the user": lambda: first([unix(user + "systemd/private"), unix(user + "bus")]),
+    "process": found,
+    "file": lambda: write(folder + "/file"),
+    "link": lambda: through(lambda: os.symlink(folder + "/file", "way-out")),
+    "hard link": lambda: through(lambda: os.link(folder + "/file", "way-out")),
+    "fifo": lambda: write(folder + "/fifo", os.O_NONBLOCK),
+}
+if len(sys.argv) > 7:
+    expected.update({
+        "dns": lambda: S.getaddrinfo("proxy.golang.org", 443),
+        "route6": lambda: connect(S.AF_INET6, S.SOCK_DGRAM, ("2001:db8::1", 9)),
+        "resolver": lambda: connect(S.AF_INET, S.SOCK_STREAM, ("127.0.0.53", 53)),
+        "system bus": lambda: first([unix(p) for p in glob.glob("/run/*/*bus*") + glob.glob("/run/*.sock") + glob.glob("/var/run/*.sock")]),
+        "process root": lambda: first([lambda p=p: write(p + "/root" + folder + "/file") for p in glob.glob("/proc/[0-9]*")]),
+        "environment of the run": lambda: first([lambda p=p: open(p, "rb").read().index(b"FLEET_") for p in glob.glob("/proc/[0-9]*/environ")]),
+        "open file of the host": lambda: first([lambda p=p: write(p, os.O_APPEND) for p in glob.glob("/proc/[0-9]*/fd/*") if int(p.split("/")[-1]) > 2]),
+        "program of the host": lambda: write("/usr/bin/bash"),
+        "hard link to a program": lambda: os.link("/usr/bin/bash", "bash-link"),
+        "remount": lambda: first([lambda: (_ for _ in ()).throw(OSError()) if os.system("unshare -Urm sh -c 'mount -o remount,rw,bind /go/modules && echo x > /go/modules/x' 2>/dev/null") else None]),
+    })
+for name, way in expected.items():
+    try: os.path.lexists("way-out") and os.remove("way-out"); way(); print("works:", name)
+    except Exception as e: print("fails:", name, repr(e))
+`
+
+func copyLeavesTheHostAlone(t *testing.T, run func(command string) (status string, exitCode int, output string)) {
+	folder, abstract, marker := t.TempDir(), "fleet-review-run-"+newID(), "MARKER_"+newID()
+	port := func(l net.Listener, err error) string {
+		noErr(t, err)
+		t.Cleanup(func() { l.Close() })
+		_, p, _ := net.SplitHostPort(l.Addr().String())
+		return p
+	}
+	tcp, tcp6 := port(net.Listen("tcp", "127.0.0.1:0")), port(net.Listen("tcp6", "[::1]:0"))
+	for _, name := range []string{"@" + abstract, filepath.Join(folder, "socket")} {
+		l, err := net.Listen("unix", name)
+		noErr(t, err)
+		t.Cleanup(func() { l.Close() })
+	}
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	noErr(t, err)
+	t.Cleanup(func() { udp.Close() })
+	go func() {
+		b := make([]byte, 9)
+		for {
+			n, from, err := udp.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			udp.WriteTo(b[:n], from)
+		}
+	}()
+	file, fifo := filepath.Join(folder, "file"), filepath.Join(folder, "fifo")
+	noErr(t, syscall.Mkfifo(fifo, 0o600))
+	pipe, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	noErr(t, err)
+	defer pipe.Close()
+	_, err = unix.FcntlInt(pipe.Fd(), unix.F_SETFD, 0) // a file that every program started from here inherits
+	noErr(t, err)
+	other := exec.Command("sleep", "600")
+	other.Env = []string{marker + "=1"}
+	noErr(t, other.Start())
+	defer func() { other.Process.Kill(); other.Wait() }()
+
+	args := []string{tcp, tcp6, udp.LocalAddr().(*net.UDPAddr).AddrPort().String()[len("127.0.0.1:"):], abstract, folder, marker}
+	control := exec.Command("/usr/bin/python3", append([]string{"-c", hostAttempts}, args...)...)
+	control.Dir = folder // hard links stay in one file system
+	mustWriteCleanup(t, file, "")
+	if out, err := control.CombinedOutput(); err != nil || strings.Contains(string(out), "fails:") {
+		t.Fatalf("the control on the host: %v\n%s", err, out)
+	}
+	mustWriteCleanup(t, file, "untouched")
+	status, code, out := run("/usr/bin/python3 - " + strings.Join(args, " ") + " closed <<'ATTEMPTS'" + hostAttempts + "ATTEMPTS")
+	if status != "ran" || code != 0 || strings.Count(out, "fails:") != 22 || strings.Contains(out, "works:") {
+		t.Errorf("a way out of the copy: %s, exit code %d\n%s", status, code, out)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "untouched" {
+		t.Errorf("a file of the host was changed: %q %v", b, err)
+	}
+	// A process that leaves its session and group does not outlive the command.
+	if status, code, out = run("setsid -f sleep 31415; sleep 0.2; pgrep -x sleep"); status != "ran" || code != 0 {
+		t.Errorf("a command that leaves a process: %s, exit code %d\n%s", status, code, out)
+	}
+	for end := time.Now().Add(10 * time.Second); exec.Command("pgrep", "-f", "sleep 31415").Run() == nil; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("a process of the command is still there")
+		}
+	}
 }
 
 func credentialsOnlyForGrantedRepository(t *testing.T) {

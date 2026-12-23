@@ -1,5 +1,29 @@
 [
   {
+    "name": "review_run",
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "description": "Run a shell command on the head under review, in a closed copy of its files. Go only: `cd go && go test ./pkg -run Name` works offline, with PostgreSQL when the host has its programs. There is no network, no Git history and nothing of the host. The copy is yours for this run: a file you write there, such as a test, stays for the next command and never reaches the checkout. HOME, /tmp and background processes end with the command. The answer is `ran` with exitCode and the last 64 KiB of the output, or `not run` with the reason of the host (Go, a module, the sandbox, memory, disk). `not run` proves nothing about the change and is never a finding, and neither is a test that fails only because a program such as Node is missing in the copy. The first call prepares the copy and takes longer.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Runs with bash in the top folder of the copy."
+        }
+      }
+    }
+  },
+  {
     "name": "request_child",
     "annotations": {
       "readOnlyHint": false,

@@ -37,16 +37,12 @@ func pinsWritable(pr ghPull) error {
 	return nil
 }
 
-// pinsPublish records the host qualification on the proposal's head: qualify-hosts, and when it passed code-review and
+// pinsPublish records the host qualification on the proposal's head: qualify-hosts as state, and when that is success code-review and
 // auto-merge, so the merge queue takes it like any pull request. code-review stands for the mechanical review of the
 // diff (pinsReview, pinsCandidateAt) that every caller runs before the trials, not for a person's review.
-func pinsPublish(ctx context.Context, a *App, pr ghPull, passed bool, description, targetURL string) error {
+func pinsPublish(ctx context.Context, a *App, pr ghPull, state, description, targetURL string) error {
 	if err := pinsWritable(pr); err != nil {
 		return err
-	}
-	state := "failure"
-	if passed {
-		state = "success"
 	}
 	if len([]rune(description)) > 140 {
 		description = string([]rune(description)[:137]) + "..."
@@ -71,7 +67,7 @@ func pinsPublish(ctx context.Context, a *App, pr ghPull, passed bool, descriptio
 		return call("status_create", map[string]string{"owner": ciOwner, "repo": ciRepo, "sha": pr.Head.SHA, "state": state,
 			"context": context, "description": description, "target_url": targetURL})
 	}
-	if err := status("qualify-hosts", state, description); err != nil || !passed {
+	if err := status("qualify-hosts", state, description); err != nil || state != "success" {
 		return err
 	}
 	// Reached only after pinsReview found nothing in the diff and every host trial passed (pins_qualify.go).

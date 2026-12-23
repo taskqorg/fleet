@@ -55,6 +55,9 @@ func runUsesItsAccount(t *testing.T) {
 	}
 	c, _, err = Harnesses["codex"].Command(mk("w2"), "", M{"account": "cx", "text": "t"})
 	noErr(t, err)
+	if slices.Contains(c.Args, "resume") {
+		t.Errorf("a start without a native session resumes one: %v", c.Args)
+	}
 	if !slices.Contains(c.Env, "CODEX_HOME="+root+"/nh2") || strings.Contains(strings.Join(c.Env, " "), "OPENAI") {
 		t.Errorf("codex: %v", c.Env)
 	}
@@ -375,8 +378,11 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 		return exec.Command("/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"+installWriteDeny(), "/bin/sh", "-c", script)
 	}
 	if runtime.GOOS == "linux" {
+		scripts := os.Environ()
+		t.Setenv("PATH", t.TempDir()) // the guard starts in a worker: only the pinned host tools, no system folder
 		command = func(script string) *exec.Cmd {
 			cmd := exec.Command("/bin/sh", "-c", script)
+			cmd.Env = scripts
 			noErr(t, guardHarnessCommand(cmd))
 			return cmd
 		}
@@ -395,6 +401,12 @@ func sandboxRefusesInstallWrites(t *testing.T) {
 	}
 	if out, err := command("echo ok > '" + filepath.Join(work, "ok") + "'").CombinedOutput(); err != nil {
 		t.Errorf("ordinary work did not run: %v %s", err, out)
+	}
+	if runtime.GOOS == "linux" { // a bwrap that does not start refuses the launch and says why
+		noErr(t, os.WriteFile(filepath.Join(os.Getenv("PATH"), "bwrap"), []byte("#!/bin/sh\necho 'bwrap: no user namespace' >&2\nexit 1\n"), 0o700))
+		if err := guardHarnessCommand(exec.Command("/bin/true")); err == nil || !strings.Contains(err.Error(), "guarded: bwrap: no user namespace") {
+			t.Errorf("the refusal does not say why bwrap failed: %v", err)
+		}
 	}
 }
 

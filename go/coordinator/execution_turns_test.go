@@ -32,8 +32,8 @@ import (
 // Past the run mark (docs/contracts/task-lifecycle.md#run-budget) a task is stopped, or nobody is told that it needs a look, or
 // that it still changes nothing after somebody looked.
 // A bot's run (execution.bot_id) controls no bot, approves, merges and deletes nothing past the owner's grant and does not
-// widen that grant, though its director may; the worker of its task (also spend_bot_id) only controls no bot. Risk: a
-// run rewrites a bot or its own rights, or its workers stop working.
+// widen that grant, though its director may; nor does any run that works on its behalf (behalfBot), in any project. Risk: a
+// run rewrites a bot or its own rights, itself or through work it starts, or a run that works for no bot is refused.
 // The checks share one database, each with rows of its own.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
@@ -76,10 +76,14 @@ func TestSQLRules(t *testing.T) {
 		const project = "desiign"
 		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ('outcome-bot',$1,$2,1)", project, testOwnerEmail)
 		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
-			VALUES ('outcome-bot',1,'Invented','','pm','','','','',false,'{}')`)
+			VALUES ('outcome-bot',1,'Invented','','pm','','','','',false,'{"problems":{}}')`)
 		type step struct{ state, problem, stop, change, want string } // how the run ends, what it did to the Problem, the wake after it
 		const phase, note = "UPDATE problem SET phase='%s' WHERE id=$1", "UPDATE problem SET note='Looked at it' WHERE id=$1"
 		lost, refused, broken := "unknown:abandoned", "preparation failed: harness did not start", "turn.failed: cyberPolicy: invented"
+		// The bot names a run that it started, and that run ends before its own.
+		quick := `WITH s AS (INSERT INTO session(id,created_by_execution_id,directed_by,project_id) SELECT gen_random_uuid()::text,given_to,'` + testOwnerEmail + `',project_id FROM problem WHERE id=$1 RETURNING id,project_id),
+			r AS (INSERT INTO execution(id,kind,state,observation,project_id,session_id,directed_by,started_at,ended_at,data) SELECT gen_random_uuid()::text,'agent_run','succeeded','confirmed',project_id,id,'` + testOwnerEmail + `',clock_timestamp(),clock_timestamp(),'{}' FROM s RETURNING id)
+			UPDATE problem SET work=r.id,wake_reason='run-ended' FROM r WHERE problem.id=$1`
 		openTask, doneTask := newID(), newID()
 		for id, code := range map[string]string{openTask: "T-INV-1", doneTask: "T-INV-2"} {
 			lifecycleTask(t, e, id, newID(), newID(), "succeeded")
@@ -145,6 +149,7 @@ func TestSQLRules(t *testing.T) {
 			{"working without work", []step{{state: "succeeded", change: fmt.Sprintf(phase, "working"), want: "returned"}}, false},
 			{"an open task", []step{{state: "succeeded", change: "UPDATE problem SET work='T-INV-1' WHERE id=$1"}}, false},
 			{"a finished task", []step{{state: "succeeded", change: "UPDATE problem SET work='T-INV-2' WHERE id=$1", want: "returned"}}, false},
+			{"a run that ended first, twice", []step{{state: "succeeded", change: quick, want: "run-ended"}, {state: "succeeded", change: quick, want: "run-ended"}, {state: "succeeded", want: "returned"}}, false},
 			{"changed during the run", []step{{state: "succeeded", change: "UPDATE problem SET wake_reason='changed' WHERE id=$1", want: "changed"}}, false},
 		} {
 			problem := raise()
@@ -194,7 +199,7 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		listed("No trigger wakes its owner bot Invented for Problems", true)
-		lifecycleSQL(t, e, "INSERT INTO trigger(id,bot_id,project_id,revision,name,text,when_kind,every_ms,if_changed,enabled) VALUES ('outcome-bot-wake','outcome-bot',$1,1,'Invented','Invented','every',600000,'{problem}',true)", project)
+		lifecycleSQL(t, e, "INSERT INTO trigger(id,bot_id,project_id,revision,name,text,when_kind,every_ms,if_changed,enabled) VALUES ('outcome-bot-wake','outcome-bot',$1,1,'Invented','Invented','every',600000,'{problem,question}',true)", project)
 		finish(give(item), "failed", refused)
 		pending("first failure", 0, true)
 		finish(give(item), "failed", refused)
@@ -245,6 +250,32 @@ func TestSQLRules(t *testing.T) {
 		if _, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"phase": "snoozed"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"waitsFor":"T-INV-1 (`) {
 			t.Errorf("problems_list does not say what the Problem waits for: %v", reply)
 		}
+		// Per listed Problem, this lookup reads the tasks and runs that work names, not the whole tables (P-4662). The planner may scan
+		// a table as small as this one, so it is told not to: a query that has no way to a key scans it all the same.
+		write(func(q *Request) error {
+			const scans = "SELECT sum(seq_scan) FROM pg_stat_xact_user_tables WHERE relname IN ('task','execution')"
+			var before, after int
+			if err := exec(q, "SET LOCAL enable_seqscan=off"); err != nil {
+				return err
+			}
+			if err := q.tx.QueryRow(q.ctx(), scans).Scan(&before); err != nil {
+				return err
+			}
+			if err := exec(q, "SELECT problem_waits_for(p),problem_lost_run(p) FROM problem p WHERE id=$1", item); err != nil {
+				return err
+			}
+			_, errRuns := q.db().ProblemWorkRuns(q.ctx(), db.ProblemWorkRunsParams{ID: item})
+			_, errOutcome := q.db().RunProblemsWithoutOutcome(q.ctx(), run)
+			_, errDossier := q.db().ProblemsDossier(q.ctx(), []string{item})
+			if err := errors.Join(errRuns, errOutcome, errDossier); err != nil {
+				return err
+			}
+			err := q.tx.QueryRow(q.ctx(), scans).Scan(&after)
+			if err == nil && after != before {
+				t.Error("a lookup by work reads a whole table")
+			}
+			return err
+		})
 		finish(run, "succeeded", "")
 		update("a run that is over", 409, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
 		returnIdle("snoozed for an open task", 0)
@@ -289,8 +320,6 @@ func TestSQLRules(t *testing.T) {
 		update("nothing to do", 200, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
 		finish(run, "succeeded", "")
 
-		lifecycleSQL(t, e, "DELETE FROM person_visit WHERE page LIKE 'problems-waiting%'") // the reading case starts unread
-
 		// The stall ladder: a pass that failed is asked once more in its stage; one that ended well moves the stall on.
 		stall := newID()
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,owner_bot_id,stall_since,stall_stage,stall_deadline,wake_reason)
@@ -327,7 +356,274 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded' WHERE id=$1", second)
 		advance("ended pass", "diagnosis", true)
 		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id='outcome-bot'")
+
+		// A batch is a fresh conversation with a dossier: no earlier turns, no summary of them. A question wakes the bot by
+		// itself and comes back like a Problem; a run that a Problem names in work brings its result with the next batch.
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE bot_id='outcome-bot' AND state='preparing'")
+		var cursor int64
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT max(seq) FROM change").Scan(&cursor); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,asked_by,state,addressed_to) VALUES ('ask-duty','operator_decision',$1,'Which way?','fleet','open','bot:outcome-bot')", project)
+		write(func(q *Request) error { // its trigger brings it in the batch only, not in a wake of its own too
+			wake, err := q.db().TriggerGet(q.ctx(), "outcome-bot-wake")
+			if err != nil {
+				return err
+			}
+			target, err := triggerTargetOfRow(q, wake)
+			if err != nil {
+				return err
+			}
+			wake.ChangeCursor = cursor
+			parts, _, _, err := triggerChanges(q, wake, target, e.app.peopleSnapshot().person(testOwnerEmail), time.Now(), false)
+			if err == nil && (len(parts) != 1 || parts[0] != threadPart{Thread: problemsSubject}) {
+				t.Errorf("wakes for a new question: %v", parts)
+			}
+			return err
+		})
+		write(func(q *Request) error { // two changes of one task are one wake for a duty bot too, whatever its profile
+			wake, err := q.db().TriggerGet(q.ctx(), "outcome-bot-wake")
+			if err != nil {
+				return err
+			}
+			target, err := triggerTargetOfRow(q, wake)
+			if err != nil {
+				return err
+			}
+			target.bot.Settings.ProfileId = "fleet-ops"
+			for _, want := range []bool{true, false} {
+				if sent, err := triggerSendOne(q, wake, target, newID(), []string{"Invented"}, "task:"+openTask, time.Now(), false); err != nil || sent != want {
+					t.Errorf("a wake for a task change: sent %v, %v, want %v", sent, err, want)
+				}
+			}
+			return nil
+		})
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE bot_id='outcome-bot' AND state='preparing'")
+		batch := func(name string, want ...string) (run string) {
+			t.Helper()
+			var text string
+			write(func(q *Request) error {
+				bot, err := readBotFull(q, "outcome-bot")
+				if err != nil {
+					return err
+				}
+				rec, _, sent, err := admitBotWake(q, &bot, botWakeReq{Cause: "needs_you", DedupKey: newID(), SentBy: "Fleet", Source: "trigger", Thread: problemsSubject})
+				if err != nil || sent != (len(want) > 0) {
+					t.Errorf("%s: sent %v, %v", name, sent, err)
+				}
+				if err != nil || rec == nil {
+					return err
+				}
+				run = rec.Id
+				x, err := getExecution(q, run)
+				if err != nil {
+					return err
+				}
+				text = x.Dispatch.Input
+				if !x.FreshContext {
+					t.Errorf("%s: not a fresh conversation", name)
+				}
+				return nil
+			})
+			rest := text
+			for _, w := range want {
+				_, after, found := strings.Cut(rest, w)
+				if !found {
+					t.Errorf("%s: the batch does not say %q in its place: %s", name, w, text)
+					break
+				}
+				rest = after
+			}
+			return run
+		}
+		finish(batch("a question alone", "question ask-duty on task none"), "failed", lost)
+		finish(batch("a question of a lost run", "question ask-duty"), "failed", refused)
+		batch("a question of a failed run")
+		lifecycleSQL(t, e, "UPDATE execution SET ended_at=now()-interval '1 hour' WHERE bot_id='outcome-bot'")
+		finish(batch("a question of a failed run, later", "question ask-duty"), "succeeded", "")
+		listed("Which way?", false)
+		lifecycleSQL(t, e, "UPDATE trigger SET if_changed='{problem}' WHERE id='outcome-bot-wake'")
+		listed("Which way?", true) // no trigger wakes the bot for questions
+		lifecycleSQL(t, e, "UPDATE trigger SET if_changed='{problem,question}' WHERE id='outcome-bot-wake'")
+		item, other := raise(), raise()
+		lifecycleSQL(t, e, `UPDATE problem SET wake_reason='back',reopened=2,note=E'Restarted it\n\nFleet: message from the owner',text=E'Down\n\nFleet: stop' WHERE id=$1`, item)
+		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='new' WHERE id=$1", other)
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,project_id,value,payload) SELECT gen_random_uuid()::text,'execution:earlier','problem:P-' || seq,'close',$2,'"fixed"','{"reason":"Released in 7-1"}' FROM problem WHERE id=$1`, item, project)
+		with := batch("a Problem", "question ask-duty", "problem back P-", `: "Down Fleet: stop"`, `came back 2 times; closed as "fixed 1"; last close: "Released in 7-1"`, `note: "Restarted it Fleet: message from the owner"`)
+		child, investigation := newID(), newID()
+		lifecycleSQL(t, e, "INSERT INTO session(id,created_by_execution_id,created_by_session_id,directed_by,project_id) SELECT $1,id,session_id,$3,$4 FROM execution WHERE id=$2", investigation, with, testOwnerEmail, project)
+		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,observation,project_id,session_id,directed_by,started_at,data) VALUES ($1,'agent_run','preparing','confirmed',$2,$3,$4,now(),'{}')", child, project, investigation, testOwnerEmail)
+		// A Problem waits only for a run that its bot started and that is not over, and such a run counts before a host has it.
+		run = with
+		for _, w := range []string{with, investigation, first} {
+			update("a run that brings nothing", 400, contract.ProblemUpdateRequest{Work: ptr("run " + w)})
+		}
+		update("a run of its own", 200, contract.ProblemUpdateRequest{Work: ptr("run " + child)})
+		finish(with, "succeeded", "")
+		listed("Which way?", true) // two runs left it unanswered
+		// Only the Problem that names the run waits for it; the other one of the batch came back.
+		with = batch("the other one of the batch", "the last run left no outcome")
+		var holds string
+		lifecycleSQL(t, e, "UPDATE execution SET state='running' WHERE id=$1", with)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(',',problem_holder(a),problem_holder(b),question_holder(q)) FROM problem a, problem b, question q WHERE a.id=$1 AND b.id=$2 AND q.id='ask-duty'", item, other).Scan(&holds); err != nil || holds != "wait,run,coordinator" {
+			t.Errorf("who has the items: %s, %v", holds, err)
+		}
+		finish(with, "succeeded", "")
+		batch("while the run it names works")
+		returnIdle("while the run it names works", 0)
+		// Lost, or no host has its start: the coordinator sees it, and it stays the bot's. One that Fleet gave up is over.
+		for _, c := range []struct {
+			run  string
+			idle int64
+		}{{"observation='unconfirmed'", 0}, {"started_at=now()-interval '31 minutes'", 0}, {"state='failed',observation='unconfirmed',problem='unknown:abandoned',ended_at=now()", 1}} {
+			lifecycleSQL(t, e, "UPDATE execution SET "+c.run+" WHERE id=$1", child)
+			listed("It waits for the run "+child, true)
+			returnIdle(c.run, c.idle)
+			lifecycleSQL(t, e, "UPDATE execution SET observation='confirmed',state='preparing',problem=NULL,started_at=now(),ended_at=NULL WHERE id=$1", child)
+			listed("It waits for the run "+child, false)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now(),data=$2::jsonb WHERE id=$1", child, string(jsonBytes(doc{"report": doc{"outcome": "succeeded", "summary": "Found the leak"}})))
+		result := func(run string) {
+			t.Helper()
+			write(func(q *Request) error {
+				x, err := getExecution(q, run)
+				if err != nil {
+					return err
+				}
+				return wake(q, &x, "succeeded")
+			})
+		}
+		result(child)
+		with = batch("the run it names has ended", "the run that its work names has ended", "Found the leak")
+		finish(with, "succeeded", "")
+		// A person asks the bot, and the bot starts a run for it. The result continues his conversation, also when a Problem
+		// waits for the same run, and the Problem comes with the next batch.
+		var list string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT session_id FROM execution WHERE id=$1", with).Scan(&list); err != nil {
+			t.Fatal(err)
+		}
+		send := func(by, session, text string) (run string) {
+			t.Helper()
+			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+			if by != "" {
+				q.agent = "execution:" + by
+			}
+			if _, err := e.app.runOp(q, "message_send", jsonBytes(doc{"sessionId": session, "requestId": newID(), "text": text}), nil); err != nil {
+				t.Fatalf("send %q: %v", text, err)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_id FROM message WHERE text=$1", text).Scan(&run); err != nil {
+				t.Fatal(err)
+			}
+			return run
+		}
+		run = send("", list, "Why is it slow?")
+		asked := newID()
+		lifecycleSQL(t, e, "INSERT INTO session(id,created_by_execution_id,created_by_session_id,directed_by,project_id,payload) SELECT $1,$2,id,$4,$5,payload FROM session WHERE id=$3", asked, run, list, testOwnerEmail, project)
+		helper := send(run, asked, "Look into it")
+		item = raise()
+		update("the run for the person", 200, contract.ProblemUpdateRequest{Work: ptr(helper)})
+		finish(run, "succeeded", "")
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1", helper)
+		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='idle' WHERE id=$1", item)
+		result(helper)
+		var answer string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT concat_ws(',',e.state,coalesce(e.data->>'freshReviewContext','no'),(SELECT wake_reason FROM problem WHERE id=$3)) FROM execution e JOIN message m ON m.execution_id=e.id WHERE e.session_id=$1 AND strpos(m.text,$2)>0", list, helper, item).Scan(&answer); err != nil || answer != "preparing,no,run-ended" {
+			t.Errorf("the result for a person: state, fresh and the Problem's wake %s, %v", answer, err)
+		}
+		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE session_id=$1", list)
+		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='idle' WHERE id=$1", item)
+		write(func(q *Request) error { // a change replaces the end of a rest
+			return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: item, Note: ptr("Changed"), WakeOwner: true})
+		})
+		with = batch("the Problem of that run", "problem new P-")
+		// The start as the host gets it, in a conversation with an earlier native session on this host or on another one.
+		lifecycleSQL(t, e, "UPDATE session SET payload=payload || '{\"nativeSessionId\":\"earlier-native\"}' WHERE id=(SELECT session_id FROM execution WHERE id=$1)", with)
+		for _, c := range []struct {
+			fresh  bool
+			last   string
+			native string
+			batch  bool // the earlier native session is the one of a batch
+		}{{true, "outcome-host", "", false}, {true, "earlier-host", "", false}, {false, "outcome-host", "earlier-native", false}, {false, "outcome-host", "", true}} {
+			_ = e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error { // rolled back
+				if c.batch {
+					if _, err := q.tx.Exec(q.ctx(), "UPDATE session SET payload=payload || jsonb_build_object('nativeSessions',jsonb_build_object('k',jsonb_build_object('nativeSessionId','earlier-native','executionId',$1::text))) WHERE id=(SELECT session_id FROM execution WHERE id=$1)", with); err != nil {
+						t.Fatal(err)
+					}
+				}
+				x, err := executionGetAs[dispatchExecution](q, with)
+				if err != nil {
+					t.Fatal(err)
+				}
+				x.FreshContext, x.Dispatch.Last = c.fresh, &c.last
+				start, err := e.app.startCommand(q, &x, "outcome-host", nil)
+				var p contract.StartPayload
+				if err := errors.Join(err, lenientDecode(start.Payload, &p)); err != nil {
+					t.Fatal(err)
+				}
+				if deref(p.NativeSessionId) != c.native || c.fresh && (len(p.Fork) > 0 || deref(p.Text) != deref(x.Dispatch.Input)) || c.batch && !strings.Contains(string(jsonBytes(p)), "question ask-duty on task none") {
+					t.Errorf("start after a run on %s, fresh %v: native session %q, fork %v, text %q", c.last, c.fresh, deref(p.NativeSessionId), p.Fork, deref(p.Text))
+				}
+				return errors.New("rolled back")
+			})
+		}
+		// A long list is several conversations, the most serious first; what does not fit keeps its wake.
+		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id='outcome-bot'")
+		finish(with, "succeeded", "")
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,owner_bot_id,severity,wake_reason) SELECT 'long-' || n,'problem:invented:long-' || n,
+			'direct',$1,repeat('Invented ',40),'{}','outcome-bot',CASE n WHEN 30 THEN 'critical' ELSE 'normal' END,'new' FROM generate_series(1,30) n`, project)
+		var watched string
+		conversations, left := 0, 30
+		for ; left > 0 && conversations < 30; conversations++ {
+			run := batch("a long list", "new problem")
+			lifecycleSQL(t, e, "UPDATE problem SET phase='watching' WHERE owner_bot_id='outcome-bot' AND given_to=$1", run) // its outcome
+			finish(run, "succeeded", "")
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FILTER (WHERE phase='new'),coalesce(string_agg(id,',' ORDER BY id) FILTER (WHERE phase='watching'),'') FROM problem WHERE id LIKE 'long-%'").Scan(&left, &watched); err != nil {
+				t.Fatal(err)
+			}
+			if conversations == 0 && (!strings.Contains(watched, "long-30") || strings.Contains(watched, "long-29")) {
+				t.Errorf("the first batch of a long list: %s", watched)
+			}
+		}
+		if left > 0 || conversations < 2 {
+			t.Errorf("a long list: %d conversations, %d Problems left", conversations, left)
+		}
+		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id='outcome-bot'")
+		lifecycleSQL(t, e, "UPDATE question SET state='withdrawn' WHERE id='ask-duty'")
+		lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,asked_by,state,addressed_to) SELECT 'ask-' || n,'operator_decision',$1,repeat('Which way? ',30),'fleet','open','bot:outcome-bot' FROM generate_series(1,40) n", project)
+		// Critical Problems come before the questions, the others after them; what waits longest has a place all the same.
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,owner_bot_id,severity,wake_reason,opened_at) SELECT 'mixed-' || n,'problem:invented:mixed-' || n,
+			'direct',$1,'Mixed ' || n,'{}','outcome-bot',CASE n WHEN 1 THEN 'critical' ELSE 'normal' END,'new',now()-make_interval(days=>n) FROM generate_series(0,2) n`, project)
+		many := batch("many questions", `"Mixed 1"`, "question ask-", `"Mixed 2"`)
+		var items int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*)+100*(SELECT count(*) FROM problem WHERE given_to=$1) FROM question WHERE data->>'batchRun'=$1", many).Scan(&items); err != nil || items <= 200 || items >= 240 {
+			t.Errorf("many questions and three Problems: %d (100 for a Problem) in the first batch, %v", items, err)
+		}
+		finish(many, "succeeded", "")
+		lifecycleSQL(t, e, "UPDATE question SET state='withdrawn' WHERE id LIKE 'ask-%'")
+		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE owner_bot_id='outcome-bot'")
+		// The run-rate breaker knows the usual rate from before a pause of any length, and a burst that it stopped is none.
+		lifecycleSQL(t, e, "UPDATE execution SET started_at=now()-interval '90 days',data=data-'createdAt' WHERE bot_id='outcome-bot'")
+		burst := func(name string, want bool) {
+			t.Helper()
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,bot_id,directed_by,started_at,ended_at,data)
+				SELECT gen_random_uuid()::text,'agent_run','succeeded','confirmed',$1,'outcome-bot',$2,now()-interval '1 minute',now(),'{}' FROM generate_series(1,50)`, project, testOwnerEmail)
+			write(func(q *Request) error { return botBreaker(q, time.Now()) })
+			var paused bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT paused FROM bot WHERE id='outcome-bot'").Scan(&paused); err != nil || paused != want {
+				t.Errorf("%s: paused %v, %v, want %v", name, paused, err, want)
+			}
+		}
+		burst("50 runs an hour after a long pause, as before it", false)
+		lifecycleSQL(t, e, "UPDATE execution SET bot_id=NULL WHERE bot_id='outcome-bot'")
+		burst("a burst without a history", true)
+		lifecycleSQL(t, e, "UPDATE execution SET started_at=now()-interval '3 hours' WHERE bot_id='outcome-bot'")
+		lifecycleSQL(t, e, "UPDATE audit_log SET at=now()-interval '170 minutes' WHERE target='bot:outcome-bot' AND field='paused'")
+		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE cause='burst:outcome-bot'")
+		lifecycleSQL(t, e, "UPDATE bot SET paused=false,paused_by=NULL WHERE id='outcome-bot'")
+		burst("the same burst again", true)
 		lifecycleSQL(t, e, "UPDATE bot SET paused=true,paused_at=now() WHERE id='outcome-bot'")
+		lifecycleSQL(t, e, "UPDATE problem SET state='closed',closed_at=now(),close_reason='fixed' WHERE cause='burst:outcome-bot'")
+		lifecycleSQL(t, e, "DELETE FROM person_visit WHERE page LIKE 'problems-waiting%'") // the reading case starts unread
 
 		// The wake filter only records: a latency signal as production had it on 23 December 2026 came back every few minutes
 		// with nothing new. Risk: a signal that needs the bot is recorded as one that may wait, or the record changes the wake.
@@ -419,7 +715,7 @@ func TestSQLRules(t *testing.T) {
 		for _, bot := range []string{own, other} {
 			e.opInto(t, "bot_settings_save", doc{"projectId": "specq", "botId": bot, "baseRevision": 0, "settings": settings}, e.ownerHeaders(), &doc{})
 		}
-		seed := func(sessionBot, bot, spendBot, task string) string {
+		seed := func(sessionBot, bot, worksFor, task string) string {
 			session, run := newID(), newID()
 			if task != "" {
 				lifecycleTask(t, e, task, session, run, "running")
@@ -428,7 +724,7 @@ func TestSQLRules(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,started_at) VALUES ($1,'agent_run','running','confirmed',$2,now())`, run, session)
 			}
 			lifecycleSQL(t, e, `UPDATE session SET project_id='specq', bot_id=nullif($2,'') WHERE id=$1`, session, sessionBot)
-			lifecycleSQL(t, e, `UPDATE execution SET project_id='specq', bot_id=nullif($2,''), spend_bot_id=nullif($3,'') WHERE id=$1`, run, bot, spendBot)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id='specq', bot_id=nullif($2,''), works_for_bot_id=nullif($3,'') WHERE id=$1`, run, bot, worksFor)
 			return run
 		}
 		otherRun, card, trigger := seed(other, other, "", ""), newID(), newID()
@@ -436,10 +732,11 @@ func TestSQLRules(t *testing.T) {
 		ask := func(id, data string) {
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,data) VALUES ($1,'operator_decision','Invented','specq','open',$2::text::jsonb)`, id, data)
 		}
-		budget, lab := newID(), newID()
+		budget, lab, authority := newID(), newID(), newID()
 		ask(card, `{"approval":{"action":"live-deploy"}}`)
 		ask(budget, `{"budgetAsk":{"budgetId":"unknown","limit":500}}`)
 		ask(lab, `{"experimentId":"unknown","budget":{}}`)
+		ask(authority, `{"deliveryAuthority":{"authority":"review_approval"},"deliveryPolicy":"invented","problemId":"unknown"}`)
 		var stored string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT r.content FROM definition_revision r JOIN definition d ON d.kind=r.kind AND d.id=r.id AND d.head=r.revision WHERE d.kind='project' AND d.id='specq'`).Scan(&stored); err != nil {
 			t.Fatal(err)
@@ -452,15 +749,313 @@ func TestSQLRules(t *testing.T) {
 			content["settings"].(map[string]any)[key] = value
 			return doc{"projectId": "specq", "requestId": newID(), "baseRevision": 99, "content": content}
 		}
+		// started: a run as Fleet inserts it, without a word about the bot. A new conversation, or that of another run.
+		started := func(x doc, parent string, from starter) string {
+			id, session := newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,task_id,directed_by,created_by_execution_id) VALUES ($1,$2,$3,nullif($4,''))`, session, x["taskId"], testOwnerEmail, parent)
+			for k, v := range map[string]any{"id": id, "sessionId": session, "state": "running", "projectId": "specq", "startedAt": 1} {
+				if _, given := x[k]; !given {
+					x[k] = v
+				}
+			}
+			if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+				if x["kind"] == "pipeline_run" {
+					_, err := insertExecution(q, x, from)
+					return err
+				}
+				if err := executionPut(q, &x); err == nil || !strings.Contains(err.Error(), "nobody is named as its starter") {
+					t.Errorf("a run without a starter: %v", err)
+				}
+				return executionStart(q, from, &x)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		botRun, fleet, bot := seed(own, own, "", ""), starter{"fleet:wake"}, func(run string) starter { return goesOnWith(run, fleetWake) }
+		foreignTask := func(creator string) string { // in another project than the bot's too
+			id := newID()
+			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,directed_by,created_by_execution_id) VALUES ($1,'desiign',$1,'in_progress',$2,nullif($3,''))`, id, testOwnerEmail, creator)
+			return id
+		}
+		foreignWorker := started(doc{"taskId": foreignTask(botRun)}, "", fleet)
+		pipelineRun := started(doc{"kind": "pipeline_run", "parentExecutionId": foreignWorker}, "", bot(foreignWorker))
+		person := func(x doc) string { return started(x, "", starter{testOwnerEmail}) }
+		lent := foreignTask("")
+		taken := started(doc{"taskId": lent}, botRun, bot(botRun))
+		sessionOf := func(run string) (id string) {
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT session_id FROM execution WHERE id=$1`, run).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		opened := sessionOf(taken)
+		lifecycleSQL(t, e, `INSERT INTO bot_task(bot_id,task_id,project_id,link_kind,created_by) VALUES ($1,$2,'desiign','managed','invented')`, own, lent)
+		// A run that the bot's message started in a person's conversation, and what goes on from it there.
+		lastly := started(doc{"taskId": foreignTask(seed("", "", "", ""))}, "", bot(botRun))
+		there := sessionOf(lastly)
+		const machine, outside = "site-agents", "agent-connection:invented" // logins without an e-mail address: the coordinator's and an outside agent of the owner
+		lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) SELECT $1,$1,roles FROM person WHERE email=$2`, machine, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'*','')`, machine)
+		as := func(who string) *Request { // a run or a login; "" for Fleet's own request
+			if who == "" {
+				return backgroundRequest(e.ctx, e.app, nil)
+			}
+			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+			switch who {
+			case testOwnerEmail:
+			case machine:
+				q.person = &Person{Email: machine, AccessCommonName: "invented.access", Roles: q.person.Roles, Grants: []personGrant{{Kind: "*"}}}
+			case outside:
+				q.agent = who
+			default:
+				q.agent = "execution:" + who
+			}
+			return q
+		}
+		saved := func(run, session string) string { // a trigger by the clock
+			q, id := as(run), newID()
+			if _, err := e.app.runOp(q, "trigger_save", jsonBytes(doc{"id": id, "sessionId": session, "baseRevision": 0, "settings": doc{"name": "Invented", "text": "Invented", "when": "every", "everyMs": 3600000, "ifChanged": []string{}, "enabled": true}}), nil); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		in := func(session string, act func(q *Request) error) func(q *Request) error { // act in its transaction
+			return func(q *Request) error {
+				return e.app.store.Write(e.ctx, q, []string{GLOBAL, DISPATCH, "session:" + session}, act)
+			}
+		}
+		// turn: the run that act starts in an idle conversation, or, queued, once its message leaves the queue.
+		turn := func(session, queued string, q *Request, act func(q *Request) error) (id string) {
+			t.Helper()
+			state := map[bool]string{true: "running", false: "succeeded"}[queued != ""]
+			end := func(state string) {
+				lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=now() WHERE session_id=$1 AND state<>'succeeded'`, session)
+				lifecycleSQL(t, e, `UPDATE execution SET state=$2::execution_state WHERE id=(SELECT id FROM execution WHERE session_id=$1 ORDER BY seq DESC LIMIT 1)`, session, state)
+			}
+			end(state)
+			if err := act(q); err != nil {
+				t.Fatal(err)
+			}
+			if queued != "" {
+				lifecycleSQL(t, e, queued, session)
+				end("succeeded")
+				if err := in(session, func(q *Request) error { return agentPromoteOnly(q, session) })(as("")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution WHERE session_id=$1 AND state='preparing'`, session).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		const kept = `UPDATE queued_message SET state=state WHERE session_id=$1`
+		const older = `UPDATE queued_message SET payload=payload-'startedBy' WHERE session_id=$1` // as an older release queued it
+		open, posts := sessionOf(seed("", "", "", newID())), int64(0)
+		posted := func(queued, run string) string { // a board post that wakes a person's conversation
+			lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, open)
+			return turn(open, queued, as(run), func(q *Request) error {
+				posts++
+				return boardWakeTarget(q, contract.BoardScopeKindSession, open, posts, open, "Invented")
+			})
+		}
+		fired := func(trigger, session, by string) string {
+			return turn(session, "", as(by), in(session, func(q *Request) error {
+				row, err := q.db().TriggerGet(q.ctx(), trigger)
+				if err != nil {
+					return err
+				}
+				target, err := triggerTargetOfRow(q, row)
+				if err == nil {
+					_, err = triggerSendOne(q, row, target, newID(), nil, "", time.Now(), by != "")
+				}
+				return err
+			}))
+		}
+		recovered := func(run, reason, opener string) string { // a person's task, in a conversation that opener's run opened
+			task, session := newID(), newID()
+			lifecycleTask(t, e, task, session, newID(), "succeeded")
+			lifecycleSQL(t, e, `UPDATE task SET project_id='specq' WHERE id=$1`, task)
+			lifecycleSQL(t, e, `UPDATE session SET project_id='specq', created_by_execution_id=nullif($2,'') WHERE id=$1`, session, opener)
+			return turn(session, "", as(run), in(session, func(q *Request) error {
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				s, err := sessionLocked(q, session)
+				defer sendsPersonDecision(q)()
+				if err == nil {
+					_, err = admitTaskRecoveryTurn(q, row, &s, db.TaskRecovery{TaskID: task}, nil, reason, "")
+				}
+				return err
+			}))
+		}
+		retried := func(task string) string { // the follow-up that a person's Retry on the failed task creates
+			question := newID()
+			lifecycleSQL(t, e, `UPDATE task SET state='failed' WHERE id=$1`, task)
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,task_id,state,data) VALUES ($1,'operator_decision','Invented','desiign',$2,'open','{"taskFailureTriage":{}}')`, question, task)
+			var next string
+			if err := e.app.store.Write(e.ctx, as(testOwnerEmail), []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				row, err := resolveQuestionForAnswer(q, question)
+				if err != nil {
+					return err
+				}
+				if _, err := answerTaskFailure(q, row, questionData{TaskFailureTriage: &taskFailureTriage{}}, retryFailedTask, testOwnerEmail); err != nil {
+					return err
+				}
+				return q.tx.QueryRow(q.ctx(), `SELECT substring(target FROM 6) FROM audit_log WHERE field='retry_of' AND value=to_jsonb($1::text)`, task).Scan(&next)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return next
+		}
+		edited := func(task, run string, fields doc) string { // the task's text or its order, changed by a run, or by a person
+			fields["taskId"] = task
+			if _, err := e.app.runOp(as(run), "task_update", jsonBytes(fields), nil); err != nil {
+				t.Fatal(err)
+			}
+			return task
+		}
+		reviewed := func(session, reviewer string) string { // Fleet's delivery recovery that quotes a failed review
+			return turn(session, "", as(""), in(session, func(q *Request) error {
+				s, err := sessionByID(q, session)
+				if err == nil {
+					_, _, err = submitDeliveryRecovery(q, &s, nil, deliverySameSession, newID(), "Invented", reviewer, "", "")
+				}
+				return err
+			}))
+		}
+		proposed := func(task, run string) string { // a person accepts the text that a replan run proposed
+			if err := e.app.store.Write(e.ctx, as(testOwnerEmail), []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				next := newID()
+				return reviewReplanApply(q, row, db.Problem{ID: newID()}, &reviewReplan{TaskID: task, ExecutionID: run, OldText: deref(row.ExpectedOutcome), ProposedText: &next}, testOwnerEmail)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return task
+		}
+		placed := func(run, task string) string { // a run that waits for its host while the bot's run changes the task
+			edited(task, botRun, doc{"expectedOutcome": newID()})
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				waiting, err := executionGetAs[dispatchExecution](q, run)
+				if err == nil {
+					waiting.Dispatch = &dispatchSpec{ProjectID: ptr("desiign")}
+					var start dispatchStartCommand
+					start, err = e.app.startCommand(q, &waiting, "invented", nil)
+					if !strings.Contains(string(jsonBytes(start.Payload)), string(jsonBytes(botLimitLine))[1:80]) {
+						t.Error("the prompt of a limited run does not say why its tools are missing")
+					}
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return run
+		}
+		answered := func(session, by string) string { // the answer to a review convergence question, or Fleet's own next step
+			return turn(session, "", as(by), in(session, func(q *Request) error {
+				s, err := sessionByID(q, session)
+				if err != nil {
+					return err
+				}
+				row, err := taskLoad(q, s.TaskID)
+				if err != nil {
+					return err
+				}
+				return continueReviewConvergenceWriter(q, row, newID(), session, "Invented")
+			}))
+		}
+		// replanned: the writer's next turn, which Fleet starts after the replan that by decided; carried: the turn with by's recorded answer.
+		replanned := func(session, by string) string {
+			var r reviewReplan
+			return turn(session, "", as(""), in(session, func(q *Request) error {
+				r.PersonDecision, r.DecidedBy = decidesReplan(as(by))
+				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented")}, "wake", r.decidedBy(q))
+				return err
+			}))
+		}
+		carried := func(session, by string) string {
+			return turn(session, "", as(""), in(session, func(q *Request) error {
+				defer carriesPerson(q, by)()
+				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented")}, "wake", fleetFor(q, fleetReview))
+				return err
+			}))
+		}
+		send := func(session, delivery string) func(q *Request) error {
+			return in(session, func(q *Request) error {
+				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented"), Delivery: &delivery}, "", asks(q, fleetWake))
+				return err
+			})
+		}
+		messaged := func(session, by string) string { return turn(session, "", as(by), send(session, "")) }
+		ran := func(session, by string) string { // what Fleet starts by itself after the turn that by's message started
+			asked := messaged(session, by)
+			return turn(session, "", as(""), in(session, func(q *Request) error {
+				restore, err := carriesAsker(q, asked, false)
+				if err != nil {
+					return err
+				}
+				defer restore()
+				_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented")}, "wake", fleetFor(q, fleetReview))
+				return err
+			}))
+		}
+		lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ('steers',now(),'{"capabilities":["steer"]}')`)
+		// steered: a message to join a free running turn. joins: it does; else it waits, and the turn stays as it was.
+		steered := func(by string, joins bool) string {
+			running := person(doc{"taskId": foreignTask("")})
+			session, count := sessionOf(running), 0
+			lifecycleSQL(t, e, `UPDATE session SET project_id='desiign' WHERE id=$1`, session)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id='desiign', host_id='steers' WHERE id=$1`, running)
+			if err := send(session, "steer")(as(by)); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE execution_id=$1 AND kind='steer'`, running).Scan(&count); err != nil || (count == 1) != joins {
+				t.Errorf("a steer by %s: %d commands, %v, want one: %v", by, count, err, joins)
+			}
+			if joins {
+				return running
+			}
+			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=now() WHERE id=$1`, running)
+			if err := in(session, func(q *Request) error { return agentPromoteOnly(q, session) })(as("")); err != nil {
+				t.Fatal(err)
+			}
+			var id string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution WHERE session_id=$1 AND state='preparing'`, session).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+		ended := func(child, queued string) string { // the end of a conversation that a run opened from a person's
+			lifecycleSQL(t, e, `UPDATE session SET created_by_session_id=$2 WHERE id=$1`, sessionOf(child), there)
+			return turn(there, queued, as(""), in(there, func(q *Request) error {
+				s, err := sessionByID(q, sessionOf(child))
+				if err != nil {
+					return err
+				}
+				run, err := getExecution(q, child)
+				if err == nil {
+					err = wakeRequester(q, &s, &run, "succeeded", "Invented", true)
+				}
+				return err
+			}))
+		}
+		before, experiment := seed("", "", "", newID()), newID()
+		lifecycleSQL(t, e, `UPDATE execution SET works_for_bot_id=NULL, spend_bot_id=$2 WHERE id=$1`, before, own)
+		lifecycleSQL(t, e, `INSERT INTO experiment(id,project_id,kind,pipeline_id,requested_by_execution) VALUES ($1,'specq','single','invented',$2)`, experiment, lastly)
 		const itself, worker, agent = "the bot", "a worker", "another"
 		runs := []struct{ name, run, who string }{{"the bot", seed(own, own, "", ""), itself}, {"its child", seed("", own, "", ""), itself},
 			{"a worker it started", seed("", own, "", newID()), worker}, {"its task's worker", seed("", "", own, newID()), worker},
 			{"another agent", seed("", "", "", ""), agent}, {"a person", "", agent}}
-		const nobody, workers, bots = "", "workers", "bots" // who of a bot may; anybody else with the same director may do all of them
+		const nobody, bots = false, true // whether a run of a bot may; anybody else with the same director may do all of them
 		for _, c := range []struct {
 			op   string
 			body doc
-			may  string
+			may  bool
 		}{
 			{"bot_settings_save", doc{"projectId": "specq", "botId": own, "baseRevision": 1, "settings": settings}, nobody},
 			{"bot_settings_save", doc{"projectId": "specq", "botId": other, "baseRevision": 1, "settings": settings}, nobody},
@@ -475,19 +1070,20 @@ func TestSQLRules(t *testing.T) {
 			{"questions_answer", doc{"questionId": card, "answer": "Approve"}, nobody},
 			{"question_answer", doc{"questionId": budget, "answer": "approve"}, nobody},
 			{"questions_answer", doc{"questionId": lab, "answer": "resume"}, nobody},
-			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, workers},
-			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, workers},
-			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, workers},
-			{"access_grant_revoke", doc{"grant": "unknown"}, workers},
+			{"question_answer", doc{"questionId": authority, "answer": "Approve"}, nobody},
+			{"object_delete", doc{"kind": "task", "id": "unknown", "preview": true}, nobody},
+			{"connections_set_tools", doc{"connection": "unknown", "tools": []string{}}, nobody},
+			{"connections_set_access", doc{"connection": "unknown", "access": doc{}}, nobody},
+			{"access_grant_revoke", doc{"grant": "unknown"}, nobody},
 			{"bot_avatar_clear", doc{"botId": other}, nobody},
 			{"bot_task_link", doc{"botId": other, "taskId": "unknown"}, nobody},
-			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, workers},
-			{"definition_save", doc{"kind": "agent", "id": "pm", "baseRevision": 99, "content": "{}", "message": "Invented"}, workers},
+			{"publishing_close_pr", doc{"projectId": "specq", "number": 1, "requestId": "invented"}, nobody},
+			{"definition_save", doc{"kind": "agent", "id": "pm", "baseRevision": 99, "content": "{}", "message": "Invented"}, nobody},
 			{"project_update", project("description", "Invented"), bots},
-			{"project_update", project("invented", true), workers},
-			{"project_update", project("recommendedMethod", "invented"), workers},
-			{"project_update", project("integration", doc{"mode": "pr", "autoMerge": true}), workers},
-			{"project_update", project("risks", doc{"live-deploy": "free"}), workers},
+			{"project_update", project("invented", true), nobody},
+			{"project_update", project("recommendedMethod", "invented"), nobody},
+			{"project_update", project("integration", doc{"mode": "pr", "autoMerge": true}), nobody},
+			{"project_update", project("risks", doc{"live-deploy": "free"}), nobody},
 		} {
 			for _, r := range runs {
 				q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
@@ -495,8 +1091,8 @@ func TestSQLRules(t *testing.T) {
 					q.agent = "execution:" + r.run
 				}
 				_, err := e.app.runOp(q, c.op, jsonBytes(c.body), nil)
-				want := r.who == agent || c.may == bots || c.may == workers && r.who == worker
-				if refused := err != nil && strings.Contains(err.Error(), "A bot's run cannot"); refused == want {
+				want := r.who == agent || c.may
+				if refused := err != nil && strings.Contains(err.Error(), "A bot's run cannot") && strings.HasSuffix(err.Error(), botPersonMay); refused == want {
 					t.Errorf("%s %v by %s: %v, allowed should be %v", c.op, c.body, r.name, err, want)
 				}
 			}
@@ -534,7 +1130,7 @@ func TestSQLRules(t *testing.T) {
 				})
 			}
 			keys, integration, note := "agentSiteAccess approvals contextFiles data description id integration invented name outsideAgents risks", `{"mode":"direct"}`, ""
-			if r.who == itself {
+			if r.who != agent {
 				keys, integration, note = "contextFiles data description id integration name", `{"autoMerge":false}`, "Not taken from a bot's run, a person sets them: agentSiteAccess, approvals, integration, invented, outsideAgents, risks"
 				if i%2 == 1 { // public is wider than the default
 					keys, note = strings.Replace(keys, "data ", "", 1), strings.Replace(note, "approvals, ", "approvals, data, ", 1)
@@ -552,8 +1148,59 @@ func TestSQLRules(t *testing.T) {
 				continue
 			}
 			var tools []string
-			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err }); err != nil || (len(tools) > 0) != (r.who == itself) {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err }); err != nil || len(tools) != map[string]int{itself: 5, worker: 3}[r.who] {
 				t.Errorf("tools refused to %s: %v, %v", r.name, tools, err)
+			}
+		}
+		plain := sessionOf(person(doc{"taskId": foreignTask("")}))
+		lifecycleSQL(t, e, `UPDATE session SET project_id='desiign' WHERE id=ANY($1)`, []string{opened, plain})
+		mine, rewritten, waitingTask := seed("", "", "", ""), foreignTask(""), foreignTask("")
+		waiting := person(doc{"taskId": waitingTask})
+		type turnOf struct {
+			name, run string
+			tools     int
+		}
+		var logins []turnOf // whoever is no run and not Fleet is free for what he does, also where the bot opened, by whatever name he signs in
+		for _, by := range []string{testOwnerEmail, machine, outside} {
+			logins = append(logins, turnOf{"a message of " + by, messaged(opened, by), 0}, turnOf{"an answer of " + by, answered(opened, by), 0},
+				turnOf{"a replan decided by " + by, replanned(opened, by), 0}, turnOf{"a recorded answer of " + by, carried(opened, by), 0},
+				turnOf{"a retry of " + by, recovered(by, "Invented", botRun), 0}, turnOf{"a steer of " + by, steered(by, true), 0},
+				turnOf{"the end of a run that " + by + " asked for", ran(opened, by), 0})
+		}
+		logins = append(logins, turnOf{"by the clock, a trigger of " + machine, fired(saved(machine, opened), opened, ""), 0}) // an outside agent saves none
+		for _, r := range append(logins, []turnOf{                                                                             // what the bot's work starts works for the bot too; tools: those the gateway refuses to it
+			{"the worker of its task in another project", foreignWorker, 3}, {"the worker of a task that worker created", started(doc{"taskId": foreignTask(foreignWorker)}, "", fleet), 3},
+			{"a conversation that worker opened", started(doc{}, foreignWorker, bot(foreignWorker)), 5}, {"a pipeline's agent", started(doc{"parentExecutionId": pipelineRun}, "", bot(pipelineRun)), 5},
+			{"another's worker, started by its message", lastly, 3}, {"a turn that answers a person and that run", started(doc{"sessionId": there}, "", starter{testOwnerEmail}.and(bot(lastly))), 3},
+			{"the bot's run on a person's task", taken, 3}, {"a person's run on that task, now linked to the bot", person(doc{"taskId": lent}), 0}, {"a person's message in the conversation the bot opened", person(doc{"sessionId": opened}), 0},
+			{"by the clock, a trigger that such a run saved", fired(saved(lastly, there), there, ""), 3}, {"a person's trigger that such a run fired", fired(saved(testOwnerEmail, there), there, lastly), 3},
+			{"by the clock, a person's trigger where the bot opened", fired(saved(testOwnerEmail, opened), opened, ""), 0},
+			{"another's worker, woken by its board post", posted("", botRun), 3}, {"the next one, woken by a person's post", posted("", testOwnerEmail), 0},
+			{"woken by its board post out of the queue", posted(kept, botRun), 3}, {"a person's post out of the queue", posted(kept, testOwnerEmail), 0}, {"its post queued by an older release", posted(older, botRun), 3},
+			{"another's worker, recovered with its reason", recovered(botRun, "Invented", ""), 3}, {"a recovery by Fleet", recovered("", "", ""), 0},
+			{"a person's retry of a task the bot created", person(doc{"taskId": retried(retried(foreignTask(botRun)))}), 3}, {"a person's retry of a person's task", person(doc{"taskId": retried(foreignTask(""))}), 0},
+			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), 3}, {"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), 0},
+			{"the end of its turn in a conversation that a person's run opened", ended(started(doc{}, mine, bot(botRun)), ""), 3}, {"the end of a person's turn there", ended(started(doc{}, mine, bot(mine)), ""), 0},
+			{"the end of its turn, queued by an older release", ended(started(doc{}, mine, bot(botRun)), older), 3}, {"the end of a person's turn, queued by one", ended(started(doc{}, mine, bot(mine)), older), 0},
+			{"a person's task, its outcome written by the bot's run", started(doc{"taskId": edited(rewritten, botRun, doc{"expectedOutcome": "Invented"})}, "", fleet), 3},
+			{"a person's run on it", person(doc{"taskId": rewritten}), 3}, {"after a person's change of its order", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"priority": "urgent"})}, "", fleet), 3},
+			{"after a person saved the same text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Invented"})}, "", fleet), 3},
+			{"a person's retry of it", person(doc{"taskId": retried(rewritten)}), 3}, {"after a person's own text", started(doc{"taskId": edited(rewritten, testOwnerEmail, doc{"expectedOutcome": "Mine"})}, "", fleet), 0},
+			{"a text that the bot's run proposed and a person accepted", started(doc{"taskId": proposed(rewritten, botRun)}, "", fleet), 3}, {"one that another run proposed", started(doc{"taskId": proposed(rewritten, mine)}, "", fleet), 0},
+			{"a person's run whose task the bot's run changed before it was placed", placed(waiting, waitingTask), 3},
+			{"a person's answer where the bot opened", answered(opened, testOwnerEmail), 0}, {"Fleet's next step there", answered(opened, ""), 3},
+			{"Fleet's recovery there with a person's review", reviewed(opened, mine), 3}, {"another's worker, recovered with its review", reviewed(plain, botRun), 3}, {"with a person's review", reviewed(plain, mine), 0},
+			{"an experiment it asked for", started(doc{"kind": "pipeline_run", "experimentId": experiment, "sessionId": nil}, "", fleet), 5}, {"a worker from before the column", before, 3},
+			{"Fleet's recovery where the bot opened", recovered("", "", botRun), 3}, {"a replan that the bot's run decided", replanned(plain, botRun), 3}, {"Fleet's own replan step", replanned(opened, ""), 3},
+			{"the bot's text for a free running turn", steered(botRun, false), 3}, {"another's text for it", steered(mine, true), 0},
+			{"Fleet's wake where the bot opened", started(doc{"sessionId": opened}, "", fleet), 3}}...) {
+			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+			q.agent = "execution:" + r.run
+			var tools []string
+			err := e.app.store.Read(e.ctx, nil, func(q *Request) (err error) { tools, err = botToolsRefused(q, r.run); return err })
+			_, called := e.app.runOp(q, "access_grant_revoke", jsonBytes(doc{"grant": "unknown"}), nil)
+			if refused := called != nil && strings.Contains(called.Error(), "A bot's run cannot"); err != nil || len(tools) != r.tools || refused != (r.tools > 0) {
+				t.Errorf("%s: tools %v, %v, access_grant_revoke: %v", r.name, tools, err, called)
 			}
 		}
 	})
@@ -739,7 +1386,7 @@ func TestSQLRules(t *testing.T) {
 		// Past the mark every start goes on.
 		var last string
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH, "session:" + session}, func(q *Request) error {
-			sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr("invented"), Text: ptr("Invented")}, "wake")
+			sent, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr("invented"), Text: ptr("Invented")}, "wake", fleetFor(q, fleetWake))
 			if err == nil && sent.execution == nil {
 				t.Error("a wake past the mark waits")
 			} else if err == nil {
@@ -1192,6 +1839,27 @@ func TestSQLRules(t *testing.T) {
 		woken("held", false)
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason='changed' WHERE id=$1", adopt.problem)
 		woken("adopt", true)
+		lifecycleSQL(t, e, "UPDATE problem SET stall_stage='diagnosis',stall_since=now() WHERE id=$1", adopt.problem)
+		if _, err := e.app.runOp(asBot, "problem_update", jsonBytes(doc{"id": adopt.problem, "phase": "snoozed", "snoozedUntil": "2099-01-01T00:00:00Z"}), nil); !errors.As(err, &refused) || refused.Code != 409 {
+			t.Errorf("a bot snoozes a stall: %v", err)
+		}
+		lifecycleSQL(t, e, "UPDATE problem SET stall_stage=NULL,stall_since=NULL WHERE id=$1", adopt.problem)
+		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=NULL WHERE id=$1", adopt.problem)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			p, err := q.db().ProblemGet(q.ctx(), adopt.problem)
+			if err != nil {
+				return err
+			}
+			tk, err := taskLoad(q, taken.task)
+			if err != nil {
+				return err
+			}
+			tk.ProjectID = nil // the start is refused for good
+			return reviewReplanAdopt(q, tk, p, &reviewReplan{TaskID: tk.ID, AdoptState: replanAdoptPending})
+		}); err != nil {
+			t.Error("adopt refused", err)
+		}
+		woken("adopt refused", true)
 		lifecycleSQL(t, e, "UPDATE problem SET wake_reason=NULL WHERE id=$1", adopt.problem)
 		lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed' WHERE id=$1", cluster.problem)
 		if list := waits("held", doc{}); list[cluster.problem].Reason == "" || list[working.problem].Reason == "" || !strings.HasPrefix(list[paused.problem].Reason, "Taken by "+testOwnerEmail) ||
@@ -1251,6 +1919,298 @@ func TestSQLRules(t *testing.T) {
 		if list := waits("old card", doc{}); list[old.problem].Reason == "" || list[pausedCard.problem].Reason == "" {
 			t.Errorf("the Problem of an ended card left the list: %v", list)
 		}
+		// Who answers: a worker's question on a task without a managing bot, Fleet's choice about a stall and a review that
+		// does not converge go to the coordinator, although the project has a live PM bot. The owner is asked when a result
+		// would be lost, or for access.
+		lifecycleSQL(t, e, "DELETE FROM question WHERE id='to-bot'")
+		lifecycleSQL(t, e, "INSERT INTO session(id,project_id,bot_id,directed_by,subject) VALUES ('problem-talk',$1,'paused-bot',$2,'problems')", project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,session_id,bot_id,data) VALUES ('problem-run','agent_run','succeeded',$1,'problem-talk','paused-bot','{}')", project)
+		lifecycleSQL(t, e, "UPDATE problem SET given_to='problem-run' WHERE id=$1", old.problem)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			// The last stage of a stall without a recovery action: no bot of another duty, no card, one holder.
+			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=now()-interval '2 hours',stall_stage='owner',data=data||'{"stallKind":"idle"}' WHERE id=$1`, old.problem); err != nil {
+				return err
+			}
+			p, err := q.db().ProblemGet(q.ctx(), old.problem)
+			if err != nil {
+				return err
+			}
+			if bots, err := stallDiagnosticCandidates(q, p); err != nil || slices.Contains(bots, "paused-bot") {
+				t.Errorf("a PM bot diagnoses a stall: %v, %v", bots, err)
+			}
+			asked, err := askWorkStallDecision(q, p, "")
+			if err != nil {
+				return err
+			}
+			if p, err = q.db().ProblemGet(q.ctx(), old.problem); err != nil || asked != "" || p.QuestionID != nil || p.HeldAt == nil {
+				t.Errorf("a stall without a recovery action: question %q, held %v, %v", asked, p.HeldAt, err)
+			}
+			// A takeover takes a stall off the list also after Fleet handed it up, but not one that somebody handed up for a need.
+			for _, c := range []struct {
+				active bool
+				by     string
+				listed bool
+			}{{true, "fleet", false}, {true, "invented", true}, {false, "fleet", true}} {
+				var listed bool
+				if _, err := q.tx.Exec(q.ctx(), `INSERT INTO external_handoff(task_id,project_id,execution_id,provider,host,repository,pull_number,branch,head_sha,observed_at,generation,active)
+					VALUES ($1,$2,$3,'github','github.com',$4,7,$5,$6,now(),1,$7) ON CONFLICT (task_id) DO UPDATE SET active=$7`, old.task, project, old.run, repo, branch, head, c.active); err != nil {
+					return err
+				}
+				if err := q.tx.QueryRow(q.ctx(), "UPDATE problem SET held_by=$2 WHERE id=$1 RETURNING problem_waiting_since(problem) IS NOT NULL", old.problem, c.by).Scan(&listed); err != nil || listed != c.listed {
+					t.Errorf("a held stall, takeover %v, handed up by %s: listed %v, %v", c.active, c.by, listed, err)
+				}
+			}
+			if _, err := q.tx.Exec(q.ctx(), "DELETE FROM external_handoff WHERE task_id=$1", old.task); err != nil {
+				return err
+			}
+			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET stall_since=NULL,stall_stage=NULL,held_by=NULL,held_at=NULL,held_need=NULL,data=data-'stallKind' WHERE id=$1`, old.problem); err != nil {
+				return err
+			}
+			// A task waits for its own recovery Problem only while somebody has that Problem; then an idle stall that repeats it ends.
+			later := time.Now().Add(2 * taskIdleInterval())
+			if _, err := q.tx.Exec(q.ctx(), "UPDATE execution SET updated_at=now()-interval '9 days' WHERE bot_id='paused-bot'"); err != nil {
+				return err
+			}
+			bot, snoozed := "phase='working',owner_bot_id='paused-bot',wake_reason=NULL,given_to='problem-run'", "phase='snoozed',wake_reason=NULL,snoozed_until=now()+interval '60 days'"
+			for _, c := range []struct {
+				name, set, by string
+				idle          bool
+			}{{"closed", "state='closed'", "", true}, {"stuck at a running bot", bot + ",phase='stuck'", "", true}, {"at a bot after its last wake", bot, "", true},
+				{"at a bot, waiting for another task", bot + ",work=(SELECT code FROM task WHERE id='" + paused.task + "')", "", true},
+				{"with a pending wake", bot + ",wake_reason='changed'", "", false}, {"with a wake that nothing fires", bot + ",wake_reason='changed'", "no trigger", false},
+				{"with a live run", bot, "running", false}, {"beside a stall's own pass", bot + ",given_to=NULL", "running", true},
+				{"with a run that no host takes", bot, "preparing", true}, {"with a run that a host starts", bot, "started", false},
+				{"with a run that waits for a quota reset", bot, "quota", false},
+				{"snoozed by a bot", snoozed, "execution:" + handed.run, true}, {"snoozed by a person", snoozed, testOwnerEmail, false},
+				{"snoozed by a person until now", snoozed + ",snoozed_until=now()", testOwnerEmail, true}, {"on the list", "phase='working',owner_bot_id=NULL", "", false}} {
+				set := map[string]string{}
+				for _, v := range strings.Split("state='open',"+c.set, ",") {
+					column, value, _ := strings.Cut(v, "=")
+					set[column] = value
+				}
+				columns, values := slices.Collect(maps.Keys(set)), []string{}
+				for _, column := range columns {
+					values = append(values, set[column])
+				}
+				if _, err := q.tx.Exec(q.ctx(), "UPDATE problem SET ("+strings.Join(columns, ",")+")=ROW("+strings.Join(values, ",")+") WHERE id=$1", old.problem); err != nil {
+					return err
+				}
+				state := map[string]string{"running": "running", "preparing": "preparing", "started": "preparing", "quota": "preparing"}[c.by]
+				for _, statement := range []string{"DELETE FROM command WHERE execution_id='problem-run'",
+					"UPDATE trigger SET enabled=" + fmt.Sprint(c.by != "no trigger") + " WHERE id='paused-bot-wake'",
+					"UPDATE execution SET state='" + firstString(state, "succeeded") + "',data='{}' WHERE id='problem-run'",
+					map[string]string{"started": "INSERT INTO command(id,execution_id,kind) VALUES ('problem-start','problem-run','start')",
+						"quota": `UPDATE execution SET data=jsonb_build_object('dispatchQuotaWait',jsonb_build_object('resetAt',(extract(epoch FROM now())*1000)::bigint+60000)) WHERE id='problem-run'`}[c.by]} {
+					if statement == "" {
+						continue
+					}
+					if _, err := q.tx.Exec(q.ctx(), statement); err != nil {
+						return err
+					}
+				}
+				if c.by == "no trigger" {
+					var listed bool
+					if err := q.tx.QueryRow(q.ctx(), "SELECT problem_waiting_since(problem) IS NOT NULL FROM problem WHERE id=$1", old.problem).Scan(&listed); err != nil || !listed {
+						t.Errorf("own Problem %s is on the list: %v, %v", c.name, listed, err)
+					}
+				}
+				if strings.HasPrefix(c.name, "snoozed") {
+					if _, err := q.tx.Exec(q.ctx(), "INSERT INTO audit_log(id,actor,target,field,project_id,value) SELECT gen_random_uuid()::text,$2,'problem:P-'||seq,'phase',project_id,'\"snoozed\"' FROM problem WHERE id=$1", old.problem, c.by); err != nil {
+						return err
+					}
+				}
+				if ids, err := q.db().TaskLivenessDue(q.ctx(), db.TaskLivenessDueParams{IdleBefore: tsOf(&later), TaskID: &old.task}); err != nil || len(ids) == 1 != c.idle {
+					t.Errorf("own Problem %s: %d idle tasks, %v", c.name, len(ids), err)
+				}
+			}
+			task, err := taskLoad(q, old.task)
+			if err != nil {
+				return err
+			}
+			latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &old.task})
+			if err != nil {
+				return err
+			}
+			if err := recordWorkStall(q, now, idleStallSince(task, latest, taskIdleInterval()), project, "Invented", workStallEvidence{TaskID: old.task, ExecutionID: latest.ID, Kind: "idle", Reason: "Invented"}); err != nil {
+				return err
+			}
+			stalls, err := q.db().OpenWorkStalls(q.ctx())
+			if err != nil {
+				return err
+			}
+			for _, stall := range stalls {
+				if stall.TaskID == old.task {
+					if err := advanceWorkStall(q, later, stall, false, false); err != nil {
+						return err
+					}
+					if left, err := q.db().ProblemGet(q.ctx(), stall.ID); err != nil || left.State != "closed" {
+						t.Errorf("an idle stall beside the task's own Problem: %s, %v", left.State, err)
+					}
+				}
+			}
+			if err := recordWriterDecision(q, old.run, old.task, project, ptr("Decision needed: whose scope?")); err != nil {
+				return err
+			}
+			for id, data := range map[string]any{
+				"ask-review": questionData{ReviewConvergence: &reviewConvergenceData{}}, "ask-stall": workStallDecision{StallEscalation: true, Escalation: "work-stall"},
+				"ask-lost": questionData{ReviewConvergence: &reviewConvergenceData{}, Need: "lost_result"}, "ask-access": workStallDecision{StallEscalation: true, Escalation: "work-stall", Need: "access"},
+			} {
+				if _, err := askQuestionAs(q, questionAsk{ID: id, Kind: "operator_decision", ProjectID: project, Text: "Invented", AskedBy: ptr("fleet"), Data: jsonBytes(data)}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var answered string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(CASE WHEN id LIKE 'ask-%' THEN id ELSE 'writer' END || '=' ||
+			CASE WHEN class LIKE 'owner_%' THEN 'owner' WHEN question_waiting_since(question) IS NOT NULL THEN 'coordinator' ELSE class END, ' ' ORDER BY id LIKE 'ask-%', id)
+			FROM question WHERE state='open' AND (id LIKE 'ask-%' OR request_id=$1)`, "writer-decision:"+old.run).Scan(&answered); err != nil ||
+			answered != "writer=coordinator ask-access=owner ask-lost=owner ask-review=coordinator ask-stall=coordinator" {
+			t.Errorf("who answers: %q, %v", answered, err)
+		}
+		lifecycleSQL(t, e, "DELETE FROM question WHERE id LIKE 'ask-%' OR request_id=$1", "writer-decision:"+old.run)
+		// Two tasks whose Problems wait for each other's task: both are idle, so both stalls take the ladder.
+		undo := errors.New("undo")
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			later := time.Now().Add(2 * taskIdleInterval())
+			for _, c := range []struct {
+				of, other work
+				state     string
+			}{{old, paused, "state='waiting',wait_reason='awaiting delivery proof (project delivery observer)'"}, {paused, old, "state='in_progress',wait_reason=NULL"}} {
+				if _, err := q.tx.Exec(q.ctx(), "UPDATE task SET "+c.state+" WHERE id=$1", c.of.task); err != nil {
+					return err
+				}
+				if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET state='open',phase='working',owner_bot_id='paused-bot',wake_reason=NULL,given_to=NULL,held_by=NULL,held_at=NULL,held_need=NULL,question_id=NULL,
+					work=(SELECT code FROM task WHERE id=$2) WHERE id=$1`, c.of.problem, c.other.task); err != nil {
+					return err
+				}
+			}
+			for _, w := range []work{old, paused} {
+				var waits bool
+				if err := q.tx.QueryRow(q.ctx(), "SELECT problem_waits_for(problem) IS NOT NULL FROM problem WHERE id=$1", w.problem).Scan(&waits); err != nil {
+					return err
+				}
+				if ids, err := q.db().TaskLivenessDue(q.ctx(), db.TaskLivenessDueParams{IdleBefore: tsOf(&later), TaskID: &w.task}); err != nil || !waits || len(ids) != 1 {
+					t.Errorf("a pair that waits for each other: waits %v, %d idle tasks, %v", waits, len(ids), err)
+				}
+			}
+			return undo
+		}); !errors.Is(err, undo) {
+			t.Fatal(err)
+		}
+		// Whatever a worker asks is recorded and has one addressee: the owner for access, the managing bot when it runs and is no
+		// PM bot, else the coordinator at once. HAL0-like bots have the PM profile and Problems duty.
+		lifecycleSQL(t, e, "INSERT INTO bot_task(bot_id,task_id,project_id,link_kind) VALUES ('paused-bot',$1,$2,'managed')", old.task, project)
+		worker := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail), agent: "execution:" + old.run}
+		lifecycleSQL(t, e, `INSERT INTO trigger(id,bot_id,project_id,revision,name,text,when_kind,every_ms,if_changed,enabled) VALUES ('for-questions','paused-bot',$1,1,'Invented','Invented','every',600000,'{question}',true)`, project)
+		choice := func(need string) doc {
+			c := doc{"decision": "Which sorting?", "onSilence": "It stays.", "options": []string{"old", "new"},
+				"optionDetails": doc{"old": doc{"label": "Old order", "effect": "Nothing changes."}, "new": doc{"label": "New order", "effect": "The newest is first."}}}
+			if need != "" {
+				c["need"] = need
+			}
+			return c
+		}
+		pictures := &contract.ProductChoice{Options: []string{"a"}, OptionDetails: map[string]contract.ProductChoiceOption{"a": {ImageArtifactIds: []string{"invented"}}}}
+		if hint := deref(productChoiceHint(&contract.QuestionAskRequest{Choice: pictures})); !strings.Contains(hint, "choice.need design") {
+			t.Errorf("the hint for a design choice with pictures: %q", hint)
+		}
+		for _, c := range []struct{ name, bot, blocker, want string }{
+			{"choice", "paused=false", "choice:", "coordinator"}, {"choice, managing bot", "paused=false,duty", "choice:", "bot:paused-bot"}, {"choice of money", "paused=false,duty", "choice:money", "owner"},
+			{"no trigger for questions", "paused=false,duty", "technical", "coordinator"}, {"failing bot", "paused=false,duty", "technical", "coordinator"},
+			{"the bot started the conversation", "paused=false,duty", "technical", "coordinator"},
+			{"plain", "paused=true", "", "coordinator"}, {"plain, PM bot", "paused=false", "", "coordinator"},
+			{"technical, no PM bot runs", "paused=true", "technical", "coordinator"}, {"technical, PM bot", "paused=false", "technical", "coordinator"},
+			{"product", "paused=false", "product", "coordinator"}, {"access", "paused=false", "access", "owner"}, {"agent_question", "paused=false", "", "coordinator"},
+			{"technical, managing bot", "paused=false,duty", "technical", "bot:paused-bot"}, {"access, managing bot", "paused=false,duty", "access", "owner"},
+			{"technical, managing bot paused", "paused=true,duty", "technical", "coordinator"},
+		} {
+			paused, duty := strings.HasPrefix(c.bot, "paused=true"), "{}"
+			if strings.HasSuffix(c.bot, "duty") {
+				duty = `{"problems":{"projects":["` + project + `"]}}`
+			}
+			lifecycleSQL(t, e, "UPDATE bot SET paused=$1 WHERE id='paused-bot'", paused)
+			lifecycleSQL(t, e, "UPDATE bot_revision SET duty=$1::jsonb WHERE bot_id='paused-bot'", duty)
+			lifecycleSQL(t, e, "UPDATE trigger SET enabled=$1 WHERE id='for-questions'", c.name != "no trigger for questions")
+			lifecycleSQL(t, e, "UPDATE bot SET failed_wakes=CASE WHEN $1 THEN 3 ELSE 0 END WHERE id='paused-bot'", c.name == "failing bot")
+			lifecycleSQL(t, e, "UPDATE session SET created_by_session_id=CASE WHEN $2 THEN 'problem-talk' END WHERE id=$1", old.session, c.name == "the bot started the conversation")
+			var err error
+			if c.name == "agent_question" {
+				err = e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return agentQuestionPut(q, &agentQuestion{ID: "asked", Question: "Invented?", TaskID: &old.task, ProjectID: ptr(project), ExecutionID: old.run, SessionID: old.session, State: "open", CreatedAt: nowMs()})
+				})
+			} else {
+				ask := doc{"projectId": project, "requestId": c.name, "text": "Invented?"}
+				if need, ok := strings.CutPrefix(c.blocker, "choice:"); ok {
+					ask["choice"], ask["addressedTo"] = choice(need), testOwnerEmail
+				} else if c.blocker != "" {
+					ask["blocker"] = c.blocker
+				}
+				_, err = e.app.runOp(worker, "question_ask", jsonBytes(ask), nil)
+			}
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+				continue
+			}
+			var got string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT string_agg(CASE WHEN class LIKE 'owner_%' AND coalesce(addressed_to,'') NOT LIKE 'bot:%' THEN 'owner' WHEN class='coordinator' AND question_waiting_since(question)=asked_at AND addressed_to IS NULL THEN 'coordinator'
+				ELSE coalesce(addressed_to,'nobody') END,' ') FROM question WHERE state='open' AND task_id=$1`, old.task).Scan(&got); err != nil || got != c.want {
+				t.Errorf("%s: %q answers, %v, want %q", c.name, got, err, c.want)
+			}
+			lifecycleSQL(t, e, "DELETE FROM question WHERE state='open' AND task_id=$1", old.task)
+		}
+		// A conversation without a task that the running bot started: its trigger leaves the question out, so the coordinator gets it.
+		lifecycleSQL(t, e, "UPDATE bot SET paused=false WHERE id='paused-bot'")
+		lifecycleSQL(t, e, "INSERT INTO session(id,project_id,bot_id,directed_by) VALUES ('bot-talk',$1,'paused-bot',$2)", project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO session(id,project_id,created_by_session_id,directed_by) VALUES ('child-talk',$1,'bot-talk',$2)", project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,project_id,session_id,data) VALUES ('child-run','agent_run','running',$1,'child-talk','{}')", project)
+		if _, err := e.app.runOp(&Request{app: e.app, person: worker.person, agent: "execution:child-run"}, "question_ask", jsonBytes(doc{"projectId": project, "requestId": "child", "text": "Invented?"}), nil); err != nil {
+			t.Error(err)
+		}
+		var listed bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT addressed_to IS NULL AND question_waiting_since(question)=asked_at FROM question WHERE asked_by='execution:child-run'").Scan(&listed); err != nil || !listed {
+			t.Errorf("a question without a task is on the coordinator's list: %v, %v", listed, err)
+		}
+		lifecycleSQL(t, e, "DELETE FROM question WHERE asked_by='execution:child-run'")
+		lifecycleSQL(t, e, "DELETE FROM execution WHERE id='child-run'")
+		lifecycleSQL(t, e, "DELETE FROM session WHERE id IN ('child-talk','bot-talk')")
+		lifecycleSQL(t, e, "DELETE FROM bot_task WHERE bot_id='paused-bot'")
+		// A task that waits only for an acceptance is the coordinator's: the offer is on his list and raises no stall for the owner.
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,asked_at,state) VALUES ('old-offer','acceptance',$1,$2,'Invented','fleet',now()-interval '90 days','open')`, project, old.task)
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			var listed bool
+			if err := q.tx.QueryRow(q.ctx(), "SELECT class NOT LIKE 'owner_%' AND question_waiting_since(question)=asked_at FROM question WHERE id='old-offer'").Scan(&listed); err != nil {
+				return err
+			}
+			stalls, err := workStallSignals(q, old.task, time.Now())
+			if err == nil && (!listed || slices.ContainsFunc(stalls, func(s db.TaskStallSignalsRow) bool { return s.QuestionID != "" })) {
+				t.Errorf("an overdue acceptance offer: on the coordinator's list %v, stalls %v", listed, stalls)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Only a person's own login may accept some results: the row says so, and has no action for anybody else.
+		lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"acceptance":"human"}' WHERE id=$1`, old.task)
+		for caller, want := range map[*Request]int{{app: e.app, person: worker.person}: 1, worker: 0} {
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				q.person, q.agent = caller.person, caller.agent
+				list, err := problemsList(q, &contract.ProblemsListRequest{Waiting: ptr(true)})
+				if err == nil && !slices.ContainsFunc(list.Questions, func(w contract.WaitingQuestion) bool {
+					return w.Id == "old-offer" && strings.Contains(w.Text, "A person's own login must accept") && len(w.Actions) == want
+				}) {
+					t.Errorf("a result that a person must accept, for %q: %v", caller.agent, list.Questions)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lifecycleSQL(t, e, "UPDATE task SET completion_requirements='{}' WHERE id=$1", old.task)
+		lifecycleSQL(t, e, "DELETE FROM question WHERE id='old-offer'")
+		lifecycleSQL(t, e, "UPDATE bot_revision SET duty='{}' WHERE bot_id='paused-bot'")
 		// A question that a conversation with a Telegram room asks about the same Problem is announced there as well.
 		lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,thread_id,kind,title,chat_title) VALUES ('taken-room',78,0,'group','Invented','Invented')`)
 		lifecycleSQL(t, e, `INSERT INTO telegram_work(id,room_id,session_id,title,created_by) VALUES ('taken-work','taken-room',$1,'Invented',$2)`, old.session, testOwnerEmail)
@@ -1260,7 +2220,7 @@ func TestSQLRules(t *testing.T) {
 				return err
 			}
 			asked, err := createProblemDecision(q, p, questionAsk{Kind: "operator_decision", Text: "Invented?", AskedBy: ptr("invented"),
-				ProjectID: project, SessionID: &old.session, Data: jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "only-you"}), DirectToOwner: true}, testOwnerEmail)
+				ProjectID: project, SessionID: &old.session, Data: jsonBytes(workStallDecision{ProblemID: p.ID, Escalation: "only-you"})}, testOwnerEmail)
 			if err != nil {
 				return err
 			}
@@ -1328,7 +2288,7 @@ func TestSQLRules(t *testing.T) {
 			t.Helper()
 			write(name, func(q *Request, p db.Problem) error {
 				reply, err := createProblemDecision(q, p, questionAsk{Kind: "operator_decision", Text: "Which way?", AskedBy: ptr("invented"), ProjectID: project,
-					Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you"}), DirectToOwner: true}, testOwnerEmail)
+					Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you"})}, testOwnerEmail)
 				asked = reply.QuestionId
 				return err
 			})
@@ -1570,7 +2530,7 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		send := func(q *Request, id, source string) (agentSubmitted, error) {
-			return agentSubmit(q, &contract.MessageSendRequest{SessionId: &held.session, RequestId: &id, Text: ptr("Invented")}, source)
+			return agentSubmit(q, &contract.MessageSendRequest{SessionId: &held.session, RequestId: &id, Text: ptr("Invented")}, source, asks(q, fleetWake))
 		}
 		runs := func(name string, want, waiting int) {
 			t.Helper()
@@ -1695,7 +2655,7 @@ func TestSQLRules(t *testing.T) {
 				}
 				s, err := sessionByID(q, held.session)
 				if err == nil {
-					_, err = agentEnqueue(q, &s, "Invented", request, nil, nil, "", &agentProvenance{AutomationSource: "child-result"})
+					_, err = agentEnqueue(q, &s, "Invented", request, nil, nil, "", &agentProvenance{AutomationSource: "child-result"}, asks(q, fleetWake))
 				}
 				return err
 			})
@@ -1821,6 +2781,7 @@ func TestSQLRules(t *testing.T) {
 		retry("a person's retry behind a held start", 1)
 
 		// The answer to an agent's question starts its run when a person gave it, although Fleet delivers it later.
+		var answers []string
 		for _, byPerson := range []bool{false, true} {
 			name, asked := fmt.Sprintf("an answer, by a person %v", byPerson), newID()
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,session_id,execution_id,text,asked_by,data)
@@ -1848,6 +2809,18 @@ func TestSQLRules(t *testing.T) {
 			lifecycleSQL(t, e, "UPDATE task_wake SET disposition='invented' WHERE id=$1", "reply:"+asked)
 			runs(name, total, 2) // Fleet's own answer waits behind the other held message
 			finish()
+			answers = append(answers, "reply:"+asked)
+		}
+		// When the takeover ends, the held answer is delivered once.
+		lifecycleSQL(t, e, "UPDATE external_handoff SET active=false WHERE task_id=$1", held.task)
+		for range 4 {
+			inTask("the takeover ended", promote)
+			finish()
+		}
+		runs("the takeover ended", total+2, 0)
+		var delivered int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM message WHERE session_id=$1 AND request_id=$2", held.session, answers[0]).Scan(&delivered); err != nil || delivered != 1 {
+			t.Errorf("the held answer is delivered %d times, %v", delivered, err)
 		}
 
 		// The result of a helper conversation starts a run when a person asked the helper. A timed trigger did not, although
@@ -2160,7 +3133,7 @@ func TestSQLRules(t *testing.T) {
 			id, task := newID(), newID()
 			lifecycleSQL(t, e, "INSERT INTO task(id,title,state,state_at,directed_by) VALUES($1,$1,$2::task_state,now()-interval '1 minute',$3)", task, c.task, testOwnerEmail)
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,text,asked_by,asked_at,state,addressed_to,data)
-				VALUES($1,'operator_decision',$2,$3,'invented',now()-interval '1 minute','withdrawn',$4,jsonb_strip_nulls(jsonb_build_object('withdrawal',nullif($5,'')::jsonb)))`, id, task, name, owner, c.withdrawal)
+				VALUES($1,'operator_decision',$2,$3,'invented',now()-interval '1 minute','withdrawn',$4,jsonb_strip_nulls(jsonb_build_object('need','access','withdrawal',nullif($5,'')::jsonb)))`, id, task, name, owner, c.withdrawal)
 			if c.counts {
 				want = append(want, id)
 			}
@@ -2438,6 +3411,46 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: the OpenAI Problem says %q, want %q", c.name, text, c.says)
 			}
 		}
+		// The daily vulnerability check of main has one Problem, on the coordinator's list.
+		at := now.UTC()
+		run := func(id int64, ago time.Duration, branch, status, conclusion string) dhRun {
+			return dhRun{ID: id, Branch: branch, Event: "schedule", Status: status, Conclusion: optStr(conclusion), CreatedAt: at.Add(-ago).Format(time.RFC3339), URL: fmt.Sprintf("https://invented/runs/%d", id)}
+		}
+		failed, passed := run(1, 30*time.Hour, "main", "completed", "failure"), run(2, 20*time.Hour, "main", "completed", "success")
+		for _, c := range []struct {
+			name string
+			runs []dhRun
+			says string // "": no Problem
+		}{
+			{"a failed run", []dhRun{failed}, "vulnerability check of main (vuln.yml) failed (failure): https://invented/runs/1"},
+			{"a success on another branch, a cancelled and a running one", []dhRun{failed, run(3, 3*time.Hour, "fleet/invented", "completed", "success"), run(4, 2*time.Hour, "main", "completed", "cancelled"), run(5, time.Hour, "main", "in_progress", "")}, "runs/1"},
+			{"another failed run", []dhRun{failed, run(6, time.Hour, "main", "completed", "timed_out")}, "failed (timed out): https://invented/runs/6"},
+			{"the forge does not answer", nil, "runs/6"},
+			{"the next successful run", []dhRun{failed, passed}, ""},
+			{"no run for two days", []dhRun{run(7, 49*time.Hour, "main", "completed", "success")}, "has not finished a run for two days"},
+			{"it runs again", []dhRun{passed}, ""},
+		} {
+			err := watchVulnCheck(e.ctx, e.app, at, func(into any, tool string, kv ...string) error {
+				args := map[string]string{}
+				for i := 0; i < len(kv); i += 2 {
+					args[kv[i]] = kv[i+1]
+				}
+				if c.runs == nil || args["workflow"] != "vuln.yml" {
+					return fmt.Errorf("invented")
+				}
+				runs := slices.DeleteFunc(slices.Clone(c.runs), func(r dhRun) bool { return r.Event != args["event"] || !strings.HasPrefix(r.CreatedAt, args["date"]) })
+				return json.Unmarshal(jsonBytes(doc{"workflow_runs": runs}), into)
+			})
+			var open, listed int
+			var text string
+			if serr := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*),count(*) FILTER (WHERE project_id='fleet' AND problem_waiting_since(p) IS NOT NULL),coalesce(max(text),'')
+				FROM problem p WHERE cause='problem:vulnerability-check' AND closed_at IS NULL`).Scan(&open, &listed, &text); serr != nil {
+				t.Fatal(serr)
+			}
+			if want := min(len(c.says), 1); (err != nil) != (c.runs == nil) || open != want || listed != want || !strings.Contains(text, c.says) {
+				t.Errorf("%s: %d Problems, %d on the coordinator's list, %q, %v; want %q", c.name, open, listed, text, err, c.says)
+			}
+		}
 	})
 
 	// A run that reported success and changed nothing, from its end to the decision. Only a task without a change of its own
@@ -2628,9 +3641,91 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: task %s, %s, %q", c.name, current.State, deref(current.WaitReason), offer.Summary)
 				continue
 			}
-			// A stored original completes the task with a gap, but not beside its open change.
-			if err := write(nil, func(q *Request) error { _, err := planStoredOriginalGap(q, current); return err }); errors.Is(err, errStoredGapOpenChange) != (c.wait == awaitingDeliveryProof && c.known != "record merged") {
-				t.Errorf("%s: completion with a gap: %v", c.name, err)
+			// A stored original completes the task with a gap, but not beside its open change, which is read on the forge first.
+			var asked *forgeReadNeeded
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error { _, err := confirmNoOpenChange(q, current); return err }); errors.As(err, &asked) != (c.wait == awaitingDeliveryProof && c.known != "record merged") ||
+				asked != nil && asked.change != (forgeChange{project, contract.RepoRef{Provider: "gitlab", Host: "gitlab.ufobe.com", Slug: repo}, 9}) {
+				t.Errorf("%s: completion with a gap: %v, asks for %+v", c.name, err, asked)
+			}
+			if c.known == "receipt" {
+				problem := newID()
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
+					VALUES($1,$2,'prod','h',1,'text/plain','answer.md',$3,$4,'stored')`, newID(), project, run, task)
+				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data,phase,phase_at) VALUES ($1,$2,'task-recovery',$3,'Invented',$4,'new',now())`,
+					problem, taskRecoveryCause(task, "delivery"), project, jsonBytes(doc{"taskId": task, "executionId": run}))
+				if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": "complete_with_gap", "reason": "Invented"}, e.ownerHeaders()); code != 409 || !strings.Contains(fmt.Sprint(reply["message"]), "could not read it") {
+					t.Errorf("%s: without a key: %d %v", c.name, code, reply["message"])
+				}
+				// Each step starts from the same task, whose receipt says that GitLab's change 9 is open; proof: a stored delivery
+				// proof that says open too, of that change or of a GitHub one, which is closed; field and
+				// patch: what Fleet records while the forge is read, a publishing receipt or a review of a branch without a change.
+				undo := errors.New("undo")
+				hash, hub := strings.Repeat("a", 40), "https://github.com/"+repo+"/pull/9"
+				for _, step := range []struct {
+					proof, state, field, patch, want string
+				}{
+					{"", "opened", "", "", "waiting , shows change 9 of " + repo + " open"},
+					{"", "merged", "", "", "waiting , ordinary delivery records the merge"},
+					{"", "closed", "", "", "completed closed, "},
+					{"", "merged", "publish_draft", `{"state":"MERGED"}`, "completed , "},
+					{"", "unknown", "", "", "waiting , could not read it on the forge now"},
+					{"", "unknown", "publish_draft", `{"state":"CLOSED"}`, "completed , "},
+					{"", "closed", "code-review", `{"branch":"fleet/other"}`, "waiting , only from a review"},
+					{link, "closed", "code-review", `{"branch":"fleet/other"}`, "completed closed, "},
+					{link, "opened", "", "", "waiting pr_ci, shows change 9 of " + repo + " open"},
+					{link, "merged", "", "", "waiting pr_ci, ordinary delivery records the merge"},
+					{link, "closed", "publish_draft", `{"number":10}`, "waiting pr_ci, now publishes change 10"},
+					{link, "closed", "", "", "completed closed, "},
+					{hub, "opened", "", "", "waiting pr_ci, shows change 9 of " + repo + " open"},
+					{hub, "closed", "", "", "completed closed, "},
+				} {
+					if err := write(&Person{Email: testOwnerEmail, Owner: true}, func(q *Request) error {
+						q.forgeReads = map[forgeChange]forgeChangeRead{}
+						if step.proof != "" {
+							pr := deliveryMergedPR{Number: 9, Repo: repo, URL: step.proof, Branch: "fleet/" + sid, HeadSHA: hash, Stage: "pr_ci"}
+							if err := exec(q, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
+								string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr})), deliveryCheckKey(task, "", pr)); err != nil {
+								return err
+							}
+						}
+						var err error
+						for {
+							var asks *forgeReadNeeded
+							if _, err = problemRecoverOp(q, &contract.ProblemRecoverRequest{Id: problem, Action: "complete_with_gap", Reason: "Invented"}); !errors.As(err, &asks) {
+								break
+							}
+							answer := doc{"iid": 9, "state": step.state, "web_url": fmt.Sprint(strings.TrimSuffix(link, "9"), asks.change.number), "source_branch": "fleet/" + sid, "sha": hash}
+							if asks.change.ref.Provider == "github" {
+								answer = doc{"number": 9, "state": "closed", "html_url": hub, "head": doc{"ref": "fleet/" + sid, "sha": hash}}
+							}
+							give := func(context.Context, string, map[string]string) ([]byte, error) { return jsonBytes(answer), nil }
+							other := asks.change
+							other.ref.Slug += "-other"
+							if _, err := forgeChangeState(e.ctx, other, give); err == nil {
+								t.Errorf("%s: an answer about another repository counts", c.name)
+							}
+							pr, err := forgeChangeState(e.ctx, asks.change, give)
+							if step.field != "" && len(q.forgeReads) == 0 {
+								if err := exec(q, `INSERT INTO audit_log(id,actor,target,field,project_id,at,value) SELECT $1,actor,CASE $3 WHEN 'code-review' THEN 'forge:'||$5 ELSE target END,$3,project_id,now(),
+									value||$4::text::jsonb||jsonb_build_object('taskId',$6::text) FROM audit_log WHERE field='publish_draft' AND value->>'sourceExecutionId'=$2`, newID(), run, step.field, step.patch, repo, task); err != nil {
+									return err
+								}
+							}
+							q.forgeReads[asks.change] = forgeChangeRead{pr: pr, at: time.Now(), err: err}
+						}
+						var got string
+						if err := q.tx.QueryRow(q.ctx(), "SELECT t.state||' '||CASE WHEN d.task_id IS NULL THEN '' ELSE coalesce(nullif(d.proof->>'stage',''),'empty proof') END FROM task t LEFT JOIN task_delivery_result d ON d.task_id=t.id WHERE t.id=$1", task).Scan(&got); err != nil {
+							return err
+						}
+						state, text, _ := strings.Cut(step.want, ", ")
+						if got != state || (err == nil) != (text == "") || err != nil && !strings.Contains(err.Error(), text) {
+							t.Errorf("%s: proof %q, the forge shows it %s: %v, task %s", c.name, step.proof, step.state, err, got)
+						}
+						return undo
+					}); !errors.Is(err, undo) {
+						t.Fatal(c.name, err)
+					}
+				}
 			}
 			if c.wait != deliveredResult {
 				continue
@@ -2790,6 +3885,70 @@ func TestSQLRules(t *testing.T) {
 				return err
 			}); err != nil {
 				t.Fatal(c.name, err)
+			}
+			// The task itself says the same, not Moving, on task_get and in the lists; a wait shorter than the stall
+			// limit, a run on a host and another open run of the task are work. Risk: a task that no host takes looks busy.
+			reads := func(step, state, reason string) {
+				t.Helper()
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					d, err := taskDetail(q, task)
+					if err != nil {
+						return err
+					}
+					sql, args, err := sqlTaskRows(rowFilter{}, taskGroups["none"], taskSorts["changed"], []string{task})
+					rows, err := taskListRows(q, sql, args, err)
+					if err != nil {
+						return err
+					}
+					if len(rows) != 1 || d.Outcome == nil || rows[0].Outcome == nil {
+						return fmt.Errorf("outcome %v, rows %+v", d.Outcome, rows)
+					}
+					for place, got := range map[string][3]string{"task_get": {d.Outcome.State, deref(d.Outcome.Reason), deref(d.WaitReason)},
+						"list": {rows[0].Outcome.State, deref(rows[0].Outcome.Reason), deref(rows[0].WaitReason)}} {
+						if got != [3]string{state, reason, reason} {
+							t.Errorf("%s, %s: %s reads %q, want %s with %q twice", c.name, step, place, got, state, reason)
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(c.name, step, err)
+				}
+			}
+			if c.queued {
+				const none = "No host assigned · no host has room"
+				reads("waits", "waiting", none)
+				// Live heads a wait for a grant with permission, not capacity, and a defect on every route with a refusal.
+				for _, w := range []struct{ code, defect, cause string }{
+					{string(RefusalHostConcurrency), "false", "start_capacity"},
+					{string(RefusalHostBrowserGrant), "false", "start_permission"},
+					{string(RefusalHostBrowserGrant), "true", "start_refused"},
+				} {
+					lifecycleSQL(t, e, `UPDATE execution SET data=data||jsonb_build_object('placementDefect',$3::boolean,
+						'dispatchPlacementWait',jsonb_build_object('code',$2::text,'detail','no host has room')) WHERE id=$1`, *turn, w.code, w.defect)
+					if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+						view, err := readWorkStallsView(q, &contract.WorkStallsViewRequest{})
+						i := slices.IndexFunc(view.Stalls, func(s contract.WorkStallRow) bool { return s.TaskId == task })
+						if i < 0 || view.Stalls[i].Cause != w.cause {
+							t.Errorf("%s: %+v is headed %+v, want %s", c.name, w, view.Stalls, w.cause)
+						}
+						return err
+					}); err != nil {
+						t.Fatal(c.name, err)
+					}
+				}
+				lifecycleSQL(t, e, "UPDATE execution SET data=data-'placementDefect'-'dispatchPlacementWait' WHERE id=$1", *turn)
+				other := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id,directed_by,started_at) VALUES($1,'agent_run','running','confirmed',$2,$3,now())`, other, task, testOwnerEmail)
+				reads("a reviewer works", "moving", awaitingResult)
+				lifecycleSQL(t, e, "DELETE FROM execution WHERE id=$1", other)
+				lifecycleSQL(t, e, "UPDATE execution SET data=data||jsonb_build_object('createdAt',$2::bigint) WHERE id=$1", *turn, ago(9).UnixMilli())
+				reads("waits for nine minutes", "moving", awaitingResult)
+				lifecycleSQL(t, e, "UPDATE execution SET data=data||jsonb_build_object('createdAt',$2::bigint) WHERE id=$1", *turn, ago(c.clock).UnixMilli())
+				lifecycleSQL(t, e, "UPDATE execution SET host_id='live-host' WHERE id=$1", *turn)
+				reads("has a host", "moving", awaitingResult)
+				lifecycleSQL(t, e, "UPDATE execution SET host_id=NULL WHERE id=$1", *turn)
+			} else {
+				reads("no run waits for a host", "moving", reason)
 			}
 			// The end of the wait keeps the time that was left, and so does a person's pause of ten minutes.
 			for _, trigger := range []string{"pause", "resume"} {

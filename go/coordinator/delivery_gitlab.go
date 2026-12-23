@@ -266,8 +266,14 @@ func applyGitLabInstallation(d *gitLabDeployment, pr deliveryMergedPR, installed
 
 func scopedRetainedDelivery(q *Request, row db.TaskDeliveryResult) (deliveryMergedPR, error) {
 	pr, err := retainedDelivery(row)
-	if err != nil || !gitLabMerge(pr) {
+	if err != nil {
 		return pr, err
+	}
+	if read, ok := q.forgeReads[proofForgeChange(row, pr)]; ok && read.err == nil && read.pr.Stage == "closed" && openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) {
+		return read.pr, nil // read just now for this write, which stores it (retainClosedProof)
+	}
+	if !gitLabMerge(pr) {
+		return pr, nil
 	}
 	d, err := parseGitLabDeployment(projectSettingsOf(q, deref(row.ProjectID))["delivery"])
 	if err != nil {

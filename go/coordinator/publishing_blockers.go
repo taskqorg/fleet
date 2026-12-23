@@ -169,7 +169,7 @@ func raiseDeliveryBlocker(q *Request, project, taskCode string, d deliveryBlocke
 	}
 	id, err := problemRaiseID(q, publishingBlockerSource, Problem{
 		Cause: d.cause(project), Text: label, ProjectID: project, RefreshText: true,
-		Data: data, PreserveDataKey: ptr(publishingTechnicalBlockersKey),
+		Data: data,
 	})
 	if err != nil {
 		return db.Problem{}, err
@@ -541,7 +541,6 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	ask := questionAsk{
 		Kind: "operator_decision", Text: text, Options: jsonBytes(deliveryAuthorityOptions{Choices: choices, DeliveryAuthority: true}),
 		AskedBy: &by, ProjectID: project, TaskID: taskID, SessionID: optStr(session), Data: jsonBytes(data),
-		DirectToOwner: true,
 	}
 	if target.mergePermission() {
 		return createProblemDecision(q, p, ask, "")
@@ -753,7 +752,7 @@ func continueDeliveryAuthority(q *Request, asked db.Question, data deliveryAutho
 	body := fmt.Sprintf("Fleet delivery decision for %s:\n%s\n\nAnswer by %s: %s\n\nTarget evidence: %s\nRecheck the exact delivery and current grants before acting. This reply changes no grant and authorizes no action on a different head or run.",
 		data.Problem, asked.Text, actor(q, "fleet"), answer, jsonBytes(data.Target))
 	defer sendsPersonDecision(q)()
-	if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: ptr("reply:" + asked.ID), Text: &body}, "wake"); err != nil {
+	if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: ptr("reply:" + asked.ID), Text: &body}, "wake", goesOnWith(deref(asked.ExecutionID), fleetDelivery).and(fleetFor(q, fleetDelivery))); err != nil {
 		return err
 	}
 	wakeDispatchAfter(q)

@@ -1230,7 +1230,11 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 		if manual {
 			defer sendsPersonDecision(q)()
 		}
-		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, wake, nil)
+		saver, err := triggerSaver(q, t.ID)
+		if err != nil {
+			return false, err
+		}
+		_, err = agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, wake, nil, fleetFor(q, fleetSchedule).and(saver))
 		if errors.Is(err, errArchivedRecipient) {
 			return false, nil // P-2845: an archived conversation is no eligible recipient; history stays archived
 		}
@@ -1263,10 +1267,11 @@ type pmChangeWake struct {
 	Digest  string `json:"digest"`
 }
 
+// isPM: a target whose repeated task changes are one wake; a Problems duty bot is one whatever its profile.
 func (t triggerTarget) isPM(q *Request) bool {
 	if t.bot != nil {
-		profile := t.bot.Settings.ProfileId
-		return profile == "pm" || profile != "" && profile == presetSettingsOf(projectSettingsOf(q, t.bot.ProjectId)).Roles["pm"]
+		profile, duty := t.bot.Settings.ProfileId, t.bot.Settings.Duty
+		return duty != nil && duty.Problems != nil || profile == "pm" || profile != "" && profile == presetSettingsOf(projectSettingsOf(q, t.bot.ProjectId)).Roles["pm"]
 	}
 	if t.session == nil {
 		return false
@@ -1447,6 +1452,9 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 			if c.Kind != "task" && c.Kind != "delivery" && (s != "" || c.Kind != "execution" && c.Kind != "question") {
 				seen[string(c.Kind)+c.Id] = true
 			}
+			if s != "" && c.Kind == "question" && c.Op == "I" && listsQuestions(target.bot, t) {
+				continue // an open question addressed to the bot is an item of its list, below
+			}
 			if s != "" {
 				thread := changeThread(c.Change)
 				if c.Kind == "delivery" {
@@ -1478,6 +1486,13 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 		if err != nil {
 			return nil, t.ChangeCursor, t.LimitsSignaled, err
 		}
+		if !pending && listsQuestions(target.bot, t) {
+			open, err := questionsDue(q, target.bot.Id, now)
+			if err != nil {
+				return nil, t.ChangeCursor, t.LimitsSignaled, err
+			}
+			pending = len(open) > 0
+		}
 		if pending {
 			// Reserve the subject here. Admission reads the current batch while holding its locks.
 			parts = append(parts, threadPart{Thread: problemsSubject})
@@ -1496,6 +1511,11 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 		}
 	}
 	return parts, cursor, keys, nil
+}
+
+// listsQuestions: a Problems duty bot gets the questions addressed to it with its Problems, in one batch.
+func listsQuestions(b *botFull, t db.Trigger) bool {
+	return b != nil && b.Settings.Duty != nil && b.Settings.Duty.Problems != nil && t.Enabled && slices.Contains(t.IfChanged, "problem")
 }
 
 type triggerShadowMatch struct {

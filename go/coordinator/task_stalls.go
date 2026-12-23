@@ -33,8 +33,6 @@ const (
 
 	ownerOnlyAccess          OwnerOnlyReason = "access"
 	ownerOnlyConnectionGrant OwnerOnlyReason = "connection_grant"
-
-	ownerOnlyHumanAcceptance OwnerOnlyReason = "human_acceptance"
 )
 
 type workStallEvidence struct {
@@ -233,7 +231,8 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 			TaskId: row.ID, Code: row.Code, Title: row.Title, Reason: reason, Since: row.StallSince.UnixMilli(), Kind: row.Kind,
 			Cause: workStallCause(row.Kind, row.Observation, row.HostID, row.Reason,
 				row.HostRefused || row.PlacementCode != "" || len(row.QuotaWait) > 0 || strings.Contains(row.WaitDetail, hostRefusalSeparator),
-				row.HostRefused, capacityWait(row.PlacementCode, row.QuotaWait), row.PlacementDefect),
+				row.HostRefused, capacityWait(row.PlacementCode, row.QuotaWait), row.PlacementDefect,
+				RefusalCode(row.PlacementCode) == RefusalHostBrowserGrant),
 		})
 	}
 	_, recovery := obs.Start(q.ctx(), "work_stalls_view.recovery", obs.KindInternal)
@@ -250,8 +249,10 @@ func readWorkStallsView(q *Request, r *contract.WorkStallsViewRequest) (contract
 // an update drain) waits on a healthy fleet at its limit: start_capacity, never start_refused (OR-56).
 // A placement defect (placementDefect: every route refused for a defect, or no route at all) is a fault that needs a
 // fix, also when no host is named: start_refused, never a prerequisite or capacity wait (T-FLT-1233 review 3).
+// A start that waits for a project's browser grant (needsGrant) while another host is only full or excluded waits for a
+// person: start_permission, never start_capacity, because time adds no grant.
 // Other stalls keep their recorded kind. Kinds Live does not know are "other".
-func workStallCause(kind, observation, hostID, waitKind string, placementRan, hostRefused, capacity, defect bool) string {
+func workStallCause(kind, observation, hostID, waitKind string, placementRan, hostRefused, capacity, defect, needsGrant bool) string {
 	if observation == "preparing" {
 		switch {
 		case hostID != "":
@@ -262,6 +263,8 @@ func workStallCause(kind, observation, hostID, waitKind string, placementRan, ho
 			return "start_access"
 		case defect:
 			return "start_refused"
+		case needsGrant:
+			return "start_permission"
 		case !placementRan:
 			return "start_pending" // gated before host candidates exist, not refused by hosts
 		case capacity || !hostRefused:
@@ -372,6 +375,38 @@ func preparingStallReason(row db.WorkStallsViewRow, start db.ExecutionUnhandedSt
 	default:
 		return "No host assigned · Waiting for placement"
 	}
+}
+
+// viewerWait: a recorded wait detail as this reader may see it. The detail can name hosts, host paths and accounts of
+// others, so a reader with a project scope gets the text of the task page (preparingStallReason) without them.
+func viewerWait(q *Request, detail string, row db.WorkStallsViewRow, start db.ExecutionUnhandedStartsRow) string {
+	if detail == "" || scopeOf(q.person) == nil {
+		return detail
+	}
+	short := preparingStallReason(row, start, nowMs(), false)
+	if _, wait, prefixed := strings.Cut(short, " · "); prefixed { // "No host assigned", or the host of a placed run
+		return wait
+	}
+	return short
+}
+
+// viewerRunWait: viewerWait for the detail that run id records.
+func viewerRunWait(q *Request, id, detail string) (string, error) {
+	if detail == "" || scopeOf(q.person) == nil {
+		return detail, nil
+	}
+	e, err := executionGetAs[dispatchExecution](q, id)
+	if err != nil {
+		return "", err
+	}
+	row := db.WorkStallsViewRow{HostID: deref(e.HostID), Reason: deref(e.WaitReason), WaitDetail: detail}
+	if e.QuotaWait != nil {
+		row.QuotaWait = jsonBytes(e.QuotaWait)
+	}
+	if e.PlacementWait != nil && e.PlacementWait.Detail == detail {
+		row.PlacementCode = string(e.PlacementWait.Code)
+	}
+	return viewerWait(q, detail, row, db.ExecutionUnhandedStartsRow{Status: "pending"}), nil
 }
 
 func recordWorkStall(q *Request, now, since time.Time, project, title string, evidence workStallEvidence) error {
@@ -605,8 +640,8 @@ func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStall
 }
 
 func workStallStage(q *Request, id, project string, bot *string, stage string, since, now time.Time) error {
-	// A diagnosis nobody can be admitted to is skipped: without a bot the owner
-	// gets the card at once instead of waiting out a window no one works in.
+	// A diagnosis nobody can be admitted to is skipped: without a bot the last
+	// stage comes at once instead of waiting out a window no one works in.
 	if bot == nil && stage == "diagnosis" {
 		stage = "owner"
 	}
@@ -753,7 +788,7 @@ func stallCardLostChoice(stored, eligible []string) bool {
 }
 
 // workStallCardCandidates: the stored card's choices plus the bot choices, which follow who would take the turn now:
-// Diagnose when a duty or PM bot resumes, Master investigates when it pauses (T-FLT-1224). Order is the card's.
+// Diagnose when a duty bot resumes, Master investigates when it pauses (T-FLT-1224). Order is the card's.
 func workStallCardCandidates(stored []string) []string {
 	out := []string{}
 	for _, action := range []string{"retry", "diagnose", "master", "cancel"} {
@@ -897,9 +932,6 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 	if s.StallKind == deliveryProofStall {
 		// Its own Problem cause: recovery cleanup of stalled/pre-install Problems must not close it while proof is missing.
 		evidence.RecoveryKind = deliveryProofStall
-	}
-	if s.QuestionKind == "acceptance" {
-		evidence.OwnerOnlyReason = ownerOnlyHumanAcceptance
 	}
 	if q.limitBudget != nil && (s.StallKind == handoffStall || s.StallKind == silentStall) {
 		current, err := existingExecutionAgeStall(q, evidence, s.Since.Time)
@@ -1286,7 +1318,7 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	deadlineElapsed := p.StallDeadline != nil && !p.StallDeadline.After(now)
 	if *p.StallStage == "diagnosis" {
 		if p.StallDeadline == nil && p.Phase == "stuck" {
-			// Stuck is not an end: after one more window the owner gets the card.
+			// Stuck is not an end: after one more window the last stage comes.
 			// The window starts no earlier than this coordinator, and a pass moves
 			// at most limitPassCap stalls, so a deploy brings no burst of cards.
 			if limitClockStart(p.PhaseAt).Add(workStallPassWindow).After(now) || !takeLimitBudget(q) {

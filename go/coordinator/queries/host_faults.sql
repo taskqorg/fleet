@@ -7,12 +7,12 @@
 INSERT INTO execution(id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,
  parent_execution_id,session_id,account_id,host_id,environment_id,harness,harness_version,model,config_ref,problem,started_at,
  ended_at,updated_at,data,directed_by,definitions,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,
- system_actor,bot_id,app_id,review_task_id,spend_bot_id,seq)
+ system_actor,bot_id,app_id,review_task_id,spend_bot_id,works_for_bot_id,seq)
 SELECT @attempt_id::text,kind,'failed','confirmed',last_seen_at,project_id,task_id,experiment_id,variant,
  parent_execution_id,session_id,account_id,host_id,environment_id,harness,harness_version,model,config_ref,@problem::text,NULL,
  now(),now(),data||jsonb_build_object('hostFaultOf',id,'hostFaultCause',@cause::text,'resumeReplacedBy',id,'finishedAt',@finished_at::bigint),
  directed_by,definitions,profile_id,profile_revision,pipeline_id,pipeline_revision,step_id,
- system_actor,bot_id,app_id,review_task_id,spend_bot_id,seq FROM execution WHERE id= @execution_id::text;
+ system_actor,bot_id,app_id,review_task_id,spend_bot_id,works_for_bot_id,seq FROM execution WHERE id= @execution_id::text;
 
 -- name: HostFaultMoveCommand :exec
 UPDATE command SET execution_id= @attempt_id::text WHERE id= @command_id::text;
