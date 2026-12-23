@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -754,6 +756,134 @@ func TestSQLRules(t *testing.T) {
 			if code != 200 || problemState != "closed" || c.state != "" && state != c.state || c.state == "" && state == "completed" {
 				t.Errorf("%s: answer %d %v, task %s, Problem %s", c.name, code, reply["message"], state, problemState)
 			}
+		}
+	})
+
+	// The clock of a recovery stands still while the task waits; it has no fixed number of turns.
+	t.Run("recovery clock", func(t *testing.T) {
+		ago := func(minutes int) time.Time { return now.Add(-time.Duration(minutes) * time.Minute) }
+		for _, c := range []struct {
+			name              string
+			deadline, clock   int  // minutes ago
+			proofWait         int  // the task has waited for its delivery proof for these minutes; 0: it waits for a result
+			delivered, queued bool // the proof is in; the recovery turn has no host yet
+			started           int  // the recovery turn started these minutes ago
+			left              int  // minutes left now
+		}{
+			{name: "no wait", deadline: 30, clock: 120, left: -30},
+			{name: "turn waits for a host or quota", deadline: 30, clock: 60, queued: true, left: 30},
+			{name: "turn started after its wait", deadline: 30, clock: 60, started: 20, left: 10},
+			{name: "turn started and used its time", deadline: 30, clock: 60, started: 50, left: -20},
+			{name: "waits for delivery proof", deadline: 30, clock: 120, proofWait: 50, left: 20},
+			{name: "expired before the wait", deadline: 30, clock: 120, proofWait: 20, left: -30},
+			{name: "delivery proof is in", deadline: 30, clock: 120, proofWait: 50, delivered: true, left: -30},
+		} {
+			task, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, sid, run, "succeeded")
+			reason := awaitingResult
+			if c.proofWait > 0 {
+				reason = awaitingDeliveryProof
+			}
+			lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason=$2 WHERE id=$1", task, reason)
+			lifecycleSQL(t, e, "UPDATE task SET state_at=$2 WHERE id=$1", task, ago(c.proofWait))
+			if c.delivered {
+				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,proof,verification_key) VALUES($1,'{"stage":"installed","delivered":true}',$1)`, task)
+			}
+			var turn *string
+			if c.queued || c.started > 0 {
+				turn = ptr(newID())
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,wait_reason) VALUES($1,'agent_run','preparing','confirmed',$2,$3,$4,'placement')`, *turn, task, sid, testOwnerEmail)
+			}
+			if c.started > 0 {
+				lifecycleSQL(t, e, "UPDATE execution SET state='running',wait_reason=NULL,started_at=$2 WHERE id=$1", *turn, ago(c.started))
+			}
+			err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				if err := q.db().TaskRecoveryStart(q.ctx(), db.TaskRecoveryStartParams{TaskID: task, Deadline: ago(c.deadline)}); err != nil {
+					return err
+				}
+				// The third turn of one episode.
+				return q.db().TaskRecoveryAdmit(q.ctx(), db.TaskRecoveryAdmitParams{TaskID: task, ExecutionID: turn, Turns: 2})
+			})
+			if err != nil {
+				t.Fatal(c.name, err)
+			}
+			lifecycleSQL(t, e, "UPDATE task_recovery SET deadline=$2,clock_at=$3 WHERE task_id=$1", task, ago(c.deadline), ago(c.clock))
+			left := func() (left int, turns int32) {
+				err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					r, err := taskRecovery(q, task)
+					left, turns = int(r.Deadline.Sub(now).Round(time.Minute)/time.Minute), r.Turns
+					return err
+				})
+				if err != nil {
+					t.Fatal(c.name, err)
+				}
+				return left, turns
+			}
+			if got, turns := left(); got != c.left || turns != 3 {
+				t.Errorf("%s: %d minutes left after turn %d, want %d after turn 3", c.name, got, turns, c.left)
+			}
+			if turn != nil {
+				overdue, err := db.New(e.ownerStore.pool).TaskAutomaticOverdue(e.ctx, 100)
+				if err != nil || slices.Contains(overdue, *turn) != (c.left < 0) {
+					t.Errorf("%s: overdue turns %v, %v", c.name, overdue, err)
+				}
+			}
+			// The end of the wait keeps the time that was left.
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				_, err := taskTransition(q, task, "pause", "")
+				return err
+			}); err != nil {
+				t.Fatal(c.name, err)
+			}
+			if got, _ := left(); got != c.left {
+				t.Errorf("%s: %d minutes left after the wait, want %d", c.name, got, c.left)
+			}
+		}
+		spent := db.TaskRecovery{Turns: 5, Progress: []string{"review:a"}}
+		if got := recoveryBudgetStopReason(spent, []string{"review:a", "review:b"}); got != "" {
+			t.Errorf("a turn with new progress ended the recovery: %s", got)
+		}
+		if recoveryBudgetStopReason(spent, []string{"review:a"}) == "" {
+			t.Error("a turn without new progress goes on")
+		}
+	})
+
+	// The nightly backup's own receipt sets the free disk space that the database host keeps.
+	t.Run("nightly disk", func(t *testing.T) {
+		dir := t.TempDir()
+		for name, line := range map[string]string{
+			"1797229133680179-55185ae7.receipt": "fleet-backup\tok\tday=2026-12-14 free_before_bytes=196436930560 free_lowest_sample_bytes=138995798016 free_after_bytes=152431411200 garage_additional_bytes=35721924608",
+			"1798006428042418-677c7296.receipt": "fleet-backup\tok\tday=2026-12-23 free_before_bytes=107998275584 free_lowest_sample_bytes=100000000000 free_after_bytes=101000000000",
+			"1797495689178212-1fb610ba.receipt": "fleet-backup\tfailed\tstage=garage_restore",
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(line+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Cleanup(func() { databaseHostDisk.Store(nil) })
+		if err := errors.Join(e.app.importBackupReceipts(e.ctx, dir), e.app.readNightlyDisk(e.ctx, "db")); err != nil {
+			t.Fatal(err)
+		}
+		if floor, ok := placementDiskFloor("db", ptr(937e9)); !ok || floor != 57441132544 {
+			t.Errorf("floor %v, %v, want the largest nightly dip", floor, ok)
+		}
+	})
+
+	// A replan's text has no length limit: it can state the cut work and keep the owner's lines.
+	t.Run("replan text", func(t *testing.T) {
+		task, problem := newID(), newID()
+		lifecycleTask(t, e, task, newID(), newID(), "succeeded")
+		lifecycleSQL(t, e, "INSERT INTO problem(id,cause,source,text,data) VALUES($1,$1,$2,'Invented','{}')", problem, reviewReplanSource)
+		next := "Keep the receipt.\n\nAcceptance:\n- " + strings.Repeat("x", 5000)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			current, err := taskLoad(q, task)
+			if err != nil {
+				return err
+			}
+			return reviewReplanUpdate(q, current, &contract.TaskUpdateRequest{TaskId: task, ExpectedOutcome: &next, ReviewReplan: &contract.TaskReviewReplanProposal{Summary: "Narrower"}},
+				db.Problem{ID: problem, Cause: problem}, reviewReplan{TaskID: task, OldText: "Keep the receipt."})
+		}); err != nil {
+			t.Error(err)
 		}
 	})
 

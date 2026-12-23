@@ -838,7 +838,7 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 			return awaitingRecovery, nil
 		}
 		if t.State == db.TaskStateWaiting {
-			if _, err := q.db().TaskRecoveryGet(q.ctx(), id); !errors.Is(err, pgx.ErrNoRows) {
+			if _, err := taskRecovery(q, id); !errors.Is(err, pgx.ErrNoRows) {
 				return awaitingRecovery, err
 			}
 		}
@@ -1388,7 +1388,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		return false, err
 	}
 	if latest.AutomaticStop == "deadline" {
-		recovery, err := q.db().TaskRecoveryGet(q.ctx(), id)
+		recovery, err := taskRecovery(q, id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
 		}

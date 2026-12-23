@@ -79,6 +79,21 @@ func (q *Queries) AuditAppPackResult(ctx context.Context, commandID string) ([]b
 	return value, err
 }
 
+const auditBackupDiskTaken = `-- name: AuditBackupDiskTaken :one
+SELECT coalesce(max(substring(value->>'detail' FROM 'free_before_bytes=([0-9]{1,18})')::bigint
+  - substring(value->>'detail' FROM 'free_lowest_sample_bytes=([0-9]{1,18})')::bigint), 0)::bigint AS taken
+FROM audit_log WHERE target LIKE 'backup:%' AND field = 'fleet-backup'
+`
+
+// The most free space one nightly backup took on the database host: free before it minus the lowest sample during it, as
+// fleet-backup.sh reports both in its receipt (importBackupReceipt). 0: no receipt has them.
+func (q *Queries) AuditBackupDiskTaken(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, auditBackupDiskTaken)
+	var taken int64
+	err := row.Scan(&taken)
+	return taken, err
+}
+
 const auditClosePublications = `-- name: AuditClosePublications :many
 SELECT a.value, a.at FROM audit_log a
 WHERE a.project_id = $1::text AND a.publishing_target = lower($2::text)

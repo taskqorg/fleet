@@ -38,9 +38,24 @@ func init() {
 			freshnessErr := a.store.Write(ctx, nil, []string{"problems:postgres-backup"}, func(q *Request) error {
 				return problemsSync(q, "postgres-backup", problems)
 			})
-			return errors.Join(freshnessErr, a.importBackupReceipts(ctx, filepath.Join(account.HomeDir, "data", "backup-receipts"),
-				fmt.Sprintf("/run/user/%d/fleet-backup-receipts", os.Getuid())))
+			receiptsErr := a.importBackupReceipts(ctx, filepath.Join(account.HomeDir, "data", "backup-receipts"),
+				fmt.Sprintf("/run/user/%d/fleet-backup-receipts", os.Getuid()))
+			return errors.Join(freshnessErr, receiptsErr, a.readNightlyDisk(ctx, pds18Host()))
 		})
+	})
+}
+
+// readNightlyDisk sets the placement floor of this machine's host (placementDiskFloor) from the backup receipts.
+func (a *App) readNightlyDisk(ctx context.Context, host string) error {
+	if host == "" {
+		return nil
+	}
+	return a.store.Read(ctx, nil, func(q *Request) error {
+		taken, err := q.db().AuditBackupDiskTaken(q.ctx())
+		if err == nil {
+			databaseHostDisk.Store(&nightlyDisk{host: host, taken: float64(taken)})
+		}
+		return err
 	})
 }
 

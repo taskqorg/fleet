@@ -300,7 +300,7 @@ func previewTaskRecoveryRetryFor(q *Request, t db.Task, latest db.TaskAcceptance
 		return err
 	}
 	if !operatorRetry {
-		r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+		r, err := taskRecovery(q, t.ID)
 		if err == nil {
 			r, progress, err := effectiveTaskRecovery(q, r)
 			if err != nil {

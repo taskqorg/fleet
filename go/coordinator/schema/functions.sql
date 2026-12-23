@@ -2355,6 +2355,23 @@ AS $function$
  ))
 $function$;
 
+CREATE OR REPLACE FUNCTION public.task_recovery_deadline(r task_recovery)
+ RETURNS timestamp with time zone
+ LANGUAGE sql
+ STABLE
+AS $function$
+ -- The deadline of a recovery with the time the task waited since clock_at: for its delivery proof, or for a host or quota
+ -- to start the recovery turn. A deadline that passed before the wait began stays passed.
+ SELECT r.deadline + coalesce(max(w.until - w.since) FILTER (WHERE w.since < r.deadline AND w.until > w.since), interval '0')
+ FROM (
+  SELECT greatest(t.state_at, r.clock_at) AS since, now() AS until FROM task t
+  WHERE t.id = r.task_id AND t.state = 'waiting' AND t.wait_reason = 'awaiting delivery proof (project delivery observer)'
+   AND NOT EXISTS (SELECT 1 FROM task_delivery_result p WHERE p.task_id = t.id AND p.proof->>'delivered' = 'true')
+  UNION ALL
+  SELECT r.clock_at, coalesce(e.started_at, e.ended_at, now()) FROM execution e WHERE e.id = r.execution_id
+ ) w
+$function$;
+
 CREATE OR REPLACE FUNCTION public.task_recovery_offer_retired(offer_id text)
  RETURNS boolean
  LANGUAGE sql
