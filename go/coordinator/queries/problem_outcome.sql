@@ -17,11 +17,15 @@ RETURNING (data->'settledProblems')::jsonb AS problems;
 
 -- name: RunProblemsWithoutOutcome :many
 -- The Problems of an ended run that nothing closed, holds or delays and that wait for nothing. A stalled task has its own
--- ladder. One that rests at a paused task is on the coordinator's list. A Problem that a newer run has is that run's.
+-- ladder. One that rests at a paused task is on the coordinator's list. A run that work names and that ended after this one was
+-- given its Problems was waited for: the next batch brings the result. A Problem that a newer run has is that run's.
 SELECT p.id, p.seq, p.project_id, p.empty_run_by
 FROM problem p
 WHERE p.given_to = @execution_id::text AND p.state = 'open' AND p.held_at IS NULL AND p.stall_stage IS NULL
  AND p.phase NOT IN ('snoozed', 'watching') AND problem_waits_for(p) IS NULL AND problem_paused_task(p) IS NULL
+ AND NOT EXISTS (SELECT 1 FROM execution e JOIN execution r ON r.id = @execution_id::text
+  WHERE e.id = ANY (ARRAY(SELECT lower(m[1]) FROM regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m))
+   AND bot_started_run(p.owner_bot_id, e) AND e.ended_at > coalesce(to_timestamp((r.data->>'createdAt')::float8 / 1000), r.started_at))
 ORDER BY p.seq FOR UPDATE OF p;
 
 -- name: RunProblemsRelease :exec
@@ -57,7 +61,7 @@ SELECT p.id, p.opened_at, p.seen_at, p.reopened, p.note, p.work, coalesce(proble
    GROUP BY h.actor ORDER BY max(h.at) DESC LIMIT 3) a), '')::text AS tried,
  coalesce((SELECT h.payload->>'reason' FROM audit_log h WHERE h.target = 'problem:P-' || p.seq AND h.field = 'returned' ORDER BY h.seq DESC LIMIT 1), '')::text AS last_return,
  coalesce((SELECT 'run ' || e.id || ' in conversation ' || e.session_id || ' ' || e.state || CASE WHEN e.observation = 'unconfirmed' THEN ' (lost)' ELSE '' END
-   || coalesce(': ' || (e.data->'report'->>'summary'), '') FROM regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m JOIN execution e ON e.id = lower(m[1]) ORDER BY e.seq DESC LIMIT 1), '')::text AS started_run
+   || coalesce(': ' || (e.data->'report'->>'summary'), '') FROM execution e WHERE e.id = ANY (ARRAY(SELECT lower(m[1]) FROM regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m)) ORDER BY e.seq DESC LIMIT 1), '')::text AS started_run
 FROM problem p WHERE p.id = ANY(@ids::text[]) ORDER BY p.seq;
 
 -- name: QuestionsForBatch :many
@@ -95,9 +99,6 @@ WHERE owner_bot_id = again.id AND state = 'open' AND wake_reason = 'interrupted-
 -- name: ProblemWaitsFor :one
 SELECT coalesce(problem_waits_for(p), '')::text AS waits_for FROM problem p WHERE p.id = @id::text;
 
--- name: ProblemPausedTask :one
-SELECT coalesce(problem_paused_task(p), '')::text AS code FROM problem p WHERE p.id = @id::text;
-
 -- name: ProblemsIdle :many
 -- The rule that no Problem rests without an end: one that nothing wakes, holds or delays, that no live run has and that waits
 -- for nothing is pending again (a linked task or question ended, a recovery came to nothing). A bot's snooze ends with
@@ -114,12 +115,10 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.held_at IS NULL AND p.w
  AND problem_holder(p) IS DISTINCT FROM 'run' AND problem_waits_for(p) IS NULL AND (p.phase = 'snoozed' OR problem_paused_task(p) IS NULL)
 RETURNING p.id, p.seq, p.project_id;
 
--- name: ProblemLostRun :one
-SELECT coalesce(problem_lost_run(p), '')::text AS run FROM problem p WHERE p.id = @id::text;
-
 -- name: ProblemWorkRuns :many
 -- The runs, by id, that a Problem's work names, and whether it can wait for them: its bot started the run, and the run is not over.
 SELECT DISTINCT lower(m[1])::text AS id, (e.id IS NOT NULL)::bool AS known,
  CASE WHEN bot_started_run(p.owner_bot_id, e) AND NOT run_over(e) AND e.id <> @caller::text THEN true ELSE false END::bool AS waits
-FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m LEFT JOIN execution e ON e.id = lower(m[1])
+FROM problem p CROSS JOIN LATERAL regexp_matches(p.work, '\m([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\M', 'gi') m
+ LEFT JOIN LATERAL (SELECT x.* FROM execution x WHERE x.id = ANY (ARRAY(SELECT lower(m[1])))) e ON true
 WHERE p.id = @id::text;

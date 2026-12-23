@@ -76,7 +76,7 @@ func TestSQLRules(t *testing.T) {
 		const project = "desiign"
 		lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES ('outcome-bot',$1,$2,1)", project, testOwnerEmail)
 		lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
-			VALUES ('outcome-bot',1,'Invented','','pm','','','','',false,'{}')`)
+			VALUES ('outcome-bot',1,'Invented','','pm','','','','',false,'{"problems":{}}')`)
 		type step struct{ state, problem, stop, change, want string } // how the run ends, what it did to the Problem, the wake after it
 		const phase, note = "UPDATE problem SET phase='%s' WHERE id=$1", "UPDATE problem SET note='Looked at it' WHERE id=$1"
 		lost, refused, broken := "unknown:abandoned", "preparation failed: harness did not start", "turn.failed: cyberPolicy: invented"
@@ -245,6 +245,26 @@ func TestSQLRules(t *testing.T) {
 		if _, reply := e.callJSON(t, "POST", "/api/ops/problems_list", doc{"phase": "snoozed"}, e.ownerHeaders()); !strings.Contains(string(jsonBytes(reply)), `"waitsFor":"T-INV-1 (`) {
 			t.Errorf("problems_list does not say what the Problem waits for: %v", reply)
 		}
+		// Per listed Problem, this lookup reads the tasks that work names, not the task table (P-4662). The planner may scan
+		// a table as small as this one, so it is told not to: a query that has no way to a key scans it all the same.
+		write(func(q *Request) error {
+			const scans = "SELECT seq_scan FROM pg_stat_xact_user_tables WHERE relname='task'"
+			var before, after int
+			if err := exec(q, "SET LOCAL enable_seqscan=off"); err != nil {
+				return err
+			}
+			if err := q.tx.QueryRow(q.ctx(), scans).Scan(&before); err != nil {
+				return err
+			}
+			if err := exec(q, "SELECT problem_waits_for(p) FROM problem p WHERE id=$1", item); err != nil {
+				return err
+			}
+			err := q.tx.QueryRow(q.ctx(), scans).Scan(&after)
+			if err == nil && after != before {
+				t.Error("problem_waits_for reads the whole task table")
+			}
+			return err
+		})
 		finish(run, "succeeded", "")
 		update("a run that is over", 409, contract.ProblemUpdateRequest{Close: &none, Note: ptr("Invented")})
 		returnIdle("snoozed for an open task", 0)
@@ -329,7 +349,27 @@ func TestSQLRules(t *testing.T) {
 		// A batch is a fresh conversation with a dossier: no earlier turns, no summary of them. A question wakes the bot by
 		// itself and comes back like a Problem; a run that a Problem names in work brings its result with the next batch.
 		lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE bot_id='outcome-bot' AND state='preparing'")
+		var cursor int64
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT max(seq) FROM change").Scan(&cursor); err != nil {
+			t.Fatal(err)
+		}
 		lifecycleSQL(t, e, "INSERT INTO question(id,kind,project_id,text,asked_by,state,addressed_to) VALUES ('ask-duty','operator_decision',$1,'Which way?','fleet','open','bot:outcome-bot')", project)
+		write(func(q *Request) error { // its trigger brings it in the batch only, not in a wake of its own too
+			wake, err := q.db().TriggerGet(q.ctx(), "outcome-bot-wake")
+			if err != nil {
+				return err
+			}
+			target, err := triggerTargetOfRow(q, wake)
+			if err != nil {
+				return err
+			}
+			wake.ChangeCursor = cursor
+			parts, _, _, err := triggerChanges(q, wake, target, e.app.peopleSnapshot().person(testOwnerEmail), time.Now(), false)
+			if err == nil && (len(parts) != 1 || parts[0] != threadPart{Thread: problemsSubject}) {
+				t.Errorf("wakes for a new question: %v", parts)
+			}
+			return err
+		})
 		batch := func(name string, want ...string) (run string) {
 			t.Helper()
 			var text string

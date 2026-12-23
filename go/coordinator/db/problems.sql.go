@@ -1171,21 +1171,30 @@ func (q *Queries) ProblemOpenQuestions(ctx context.Context, arg ProblemOpenQuest
 }
 
 const problemOwnerInfo = `-- name: ProblemOwnerInfo :one
-SELECT s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable
+SELECT s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable, b.paused, b.wakes_failing, b.director
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.id = $1
 `
 
 type ProblemOwnerInfoRow struct {
-	Name        string
-	Unavailable bool
+	Name         string
+	Unavailable  bool
+	Paused       bool
+	WakesFailing bool
+	Director     string
 }
 
-// A problem owner's display name and availability (problemOut): one light read, not the bot page's.
+// A problem owner's display name, availability (problemOut) and what the waiting list says of it (problemWaiting): one light read, not the bot page's.
 func (q *Queries) ProblemOwnerInfo(ctx context.Context, id string) (ProblemOwnerInfoRow, error) {
 	row := q.db.QueryRow(ctx, problemOwnerInfo, id)
 	var i ProblemOwnerInfoRow
-	err := row.Scan(&i.Name, &i.Unavailable)
+	err := row.Scan(
+		&i.Name,
+		&i.Unavailable,
+		&i.Paused,
+		&i.WakesFailing,
+		&i.Director,
+	)
 	return i, err
 }
 
@@ -1706,18 +1715,6 @@ func (q *Queries) ProblemUpdate(ctx context.Context, arg ProblemUpdateParams) er
 	return err
 }
 
-const problemWaitingSince = `-- name: ProblemWaitingSince :one
-SELECT coalesce(problem_waiting_since(p), p.phase_at)::timestamptz AS since FROM problem p WHERE p.id = $1
-`
-
-// A Problem that got an actor since the list was read answers its phase time.
-func (q *Queries) ProblemWaitingSince(ctx context.Context, id string) (pgtype.Timestamptz, error) {
-	row := q.db.QueryRow(ctx, problemWaitingSince, id)
-	var since pgtype.Timestamptz
-	err := row.Scan(&since)
-	return since, err
-}
-
 const problemWorkOpenTask = `-- name: ProblemWorkOpenTask :one
 SELECT EXISTS (
  SELECT 1 FROM task t LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
@@ -2109,22 +2106,26 @@ func (q *Queries) ProblemsExpireWatching(ctx context.Context, arg ProblemsExpire
 }
 
 const problemsList = `-- name: ProblemsList :many
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need, given_to, empty_run_by FROM problem
-WHERE ($1::text IS NULL OR state = $1::text)
- AND ($2::text IS NULL OR phase = $2::text)
- AND (coalesce($3::bool, true) OR phase <> 'snoozed')
- AND CASE $4::text
+SELECT problem.id, problem.seq, problem.cause, problem.source, problem.rule, problem.project_id, problem.text, problem.data, problem.state, problem.phase, problem.owner_bot_id, problem.note, problem.work, problem.question_id, problem.count, problem.misses, problem.quiet_wakes, problem.reopened, problem.opened_at, problem.seen_at, problem.phase_at, problem.closed_at, problem.close_reason, problem.tombstoned_at, problem.woken_at, problem.wake_reason, problem.stall_since, problem.stall_stage, problem.stall_deadline, problem.stall_pass_id, problem.severity, problem.snoozed_until, problem.watch_noisy_at, problem.seen_read_at, problem.note_at, problem.held_by, problem.held_at, problem.held_need, problem.given_to, problem.empty_run_by, CASE WHEN problem.state = 'open' THEN coalesce(problem_waits_for(problem), '') ELSE '' END::text AS waits_for,
+ w.since::timestamptz AS waiting_since, CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_paused_task(problem), '') ELSE '' END::text AS paused_task,
+ CASE WHEN $1::bool AND problem.held_at IS NULL THEN coalesce(problem_lost_run(problem), '') ELSE '' END::text AS lost_run
+FROM problem CROSS JOIN LATERAL (SELECT CASE WHEN $1::bool AND problem.state = 'open' THEN problem_waiting_since(problem) END AS since OFFSET 0) w
+WHERE ($2::text IS NULL OR state = $2::text)
+ AND ($3::text IS NULL OR phase = $3::text)
+ AND (coalesce($4::bool, true) OR phase <> 'snoozed')
+ AND CASE $5::text
   WHEN 'critical' THEN severity = 'critical'
   WHEN 'normal' THEN severity IN ('normal', 'critical')
   ELSE true END
- AND ($5::text IS NULL OR owner_bot_id = $5::text)
- AND ($6::text IS NULL OR project_id = $6::text)
- AND ($7::bigint IS NULL OR seq < $7::bigint)
- AND (NOT $8::bool OR state = 'open' AND problem_waiting_since(problem) IS NOT NULL)
+ AND ($6::text IS NULL OR owner_bot_id = $6::text)
+ AND ($7::text IS NULL OR project_id = $7::text)
+ AND ($8::bigint IS NULL OR seq < $8::bigint)
+ AND (NOT $1::bool OR w.since IS NOT NULL)
 ORDER BY seq DESC LIMIT $9
 `
 
 type ProblemsListParams struct {
+	Waiting        bool
 	State          *string
 	Phase          *string
 	IncludeSnoozed *bool
@@ -2132,12 +2133,22 @@ type ProblemsListParams struct {
 	OwnerBotID     *string
 	ProjectID      *string
 	Before         *int64
-	Waiting        bool
 	Lim            int32
 }
 
-func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]Problem, error) {
+type ProblemsListRow struct {
+	Problem      Problem
+	WaitsFor     string
+	WaitingSince pgtype.Timestamptz
+	PausedTask   string
+	LostRun      string
+}
+
+// What each row shows beside the Problem comes with it, once per listed row: what it waits for (problemOut) and, in the
+// waiting list, since when it waits, the paused task at which it rests and the lost run that it waits for (problemWaiting).
+func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]ProblemsListRow, error) {
 	rows, err := q.db.Query(ctx, problemsList,
+		arg.Waiting,
 		arg.State,
 		arg.Phase,
 		arg.IncludeSnoozed,
@@ -2145,57 +2156,60 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 		arg.OwnerBotID,
 		arg.ProjectID,
 		arg.Before,
-		arg.Waiting,
 		arg.Lim,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Problem
+	var items []ProblemsListRow
 	for rows.Next() {
-		var i Problem
+		var i ProblemsListRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.Seq,
-			&i.Cause,
-			&i.Source,
-			&i.Rule,
-			&i.ProjectID,
-			&i.Text,
-			&i.Data,
-			&i.State,
-			&i.Phase,
-			&i.OwnerBotID,
-			&i.Note,
-			&i.Work,
-			&i.QuestionID,
-			&i.Count,
-			&i.Misses,
-			&i.QuietWakes,
-			&i.Reopened,
-			&i.OpenedAt,
-			&i.SeenAt,
-			&i.PhaseAt,
-			&i.ClosedAt,
-			&i.CloseReason,
-			&i.TombstonedAt,
-			&i.WokenAt,
-			&i.WakeReason,
-			&i.StallSince,
-			&i.StallStage,
-			&i.StallDeadline,
-			&i.StallPassID,
-			&i.Severity,
-			&i.SnoozedUntil,
-			&i.WatchNoisyAt,
-			&i.SeenReadAt,
-			&i.NoteAt,
-			&i.HeldBy,
-			&i.HeldAt,
-			&i.HeldNeed,
-			&i.GivenTo,
-			&i.EmptyRunBy,
+			&i.Problem.ID,
+			&i.Problem.Seq,
+			&i.Problem.Cause,
+			&i.Problem.Source,
+			&i.Problem.Rule,
+			&i.Problem.ProjectID,
+			&i.Problem.Text,
+			&i.Problem.Data,
+			&i.Problem.State,
+			&i.Problem.Phase,
+			&i.Problem.OwnerBotID,
+			&i.Problem.Note,
+			&i.Problem.Work,
+			&i.Problem.QuestionID,
+			&i.Problem.Count,
+			&i.Problem.Misses,
+			&i.Problem.QuietWakes,
+			&i.Problem.Reopened,
+			&i.Problem.OpenedAt,
+			&i.Problem.SeenAt,
+			&i.Problem.PhaseAt,
+			&i.Problem.ClosedAt,
+			&i.Problem.CloseReason,
+			&i.Problem.TombstonedAt,
+			&i.Problem.WokenAt,
+			&i.Problem.WakeReason,
+			&i.Problem.StallSince,
+			&i.Problem.StallStage,
+			&i.Problem.StallDeadline,
+			&i.Problem.StallPassID,
+			&i.Problem.Severity,
+			&i.Problem.SnoozedUntil,
+			&i.Problem.WatchNoisyAt,
+			&i.Problem.SeenReadAt,
+			&i.Problem.NoteAt,
+			&i.Problem.HeldBy,
+			&i.Problem.HeldAt,
+			&i.Problem.HeldNeed,
+			&i.Problem.GivenTo,
+			&i.Problem.EmptyRunBy,
+			&i.WaitsFor,
+			&i.WaitingSince,
+			&i.PausedTask,
+			&i.LostRun,
 		); err != nil {
 			return nil, err
 		}

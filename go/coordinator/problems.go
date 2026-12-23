@@ -844,19 +844,18 @@ func problemFind(q *Request, id, cause string) (db.Problem, error) {
 	return p, err
 }
 
-type problemOwnerCache struct {
-	name        *string
-	unavailable bool
-}
-
 func problemOut(q *Request, p db.Problem) contract.ProblemRow {
-	return problemOutNamed(q, p, map[string]problemOwnerCache{}, true)
+	waits := ""
+	if p.State == "open" {
+		waits, _ = q.db().ProblemWaitsFor(q.ctx(), p.ID)
+	}
+	return problemOutNamed(q, p, waits, map[string]db.ProblemOwnerInfoRow{}, true)
 }
 
-// problemOutNamed: problemOut with the owners' names and availability read once per call;
+// problemOutNamed: problemOut with what the Problem waits for, and with the owners read once per call;
 // conversation: also look up the owner's problem conversation (one problem; a list leaves it out: the session read
 // under its row policies costs most of a second a row on prod).
-func problemOutNamed(q *Request, p db.Problem, owners map[string]problemOwnerCache, conversation bool) contract.ProblemRow {
+func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]db.ProblemOwnerInfoRow, conversation bool) contract.ProblemRow {
 	out := contract.ProblemRow{Id: p.ID, Code: problemCode(p.Seq), Cause: p.Cause, Source: p.Source, ProjectId: p.ProjectID,
 		Text: p.Text, Data: p.Data, State: contract.ProblemState(p.State), Phase: contract.ProblemPhase(p.Phase),
 		Severity: contract.ProblemSeverity(p.Severity), SnoozedUntil: formatTimePtr(p.SnoozedUntil),
@@ -874,11 +873,7 @@ func problemOutNamed(q *Request, p db.Problem, owners map[string]problemOwnerCac
 	if p.Rule != "" {
 		out.Rule = &p.Rule
 	}
-	if p.State == "open" && (p.Work != "" || p.QuestionID != nil || p.Source == "task-recovery") {
-		if waits, err := q.db().ProblemWaitsFor(q.ctx(), p.ID); err == nil && waits != "" {
-			out.WaitsFor = &waits
-		}
-	}
+	out.WaitsFor = optStr(waits)
 	if p.Source == connectionHealthSource && p.OwnerBotID == nil {
 		out.OwnerName = optStr(jsonPathString(p.Data, "reader"))
 	}
@@ -886,13 +881,14 @@ func problemOutNamed(q *Request, p db.Problem, owners map[string]problemOwnerCac
 		owner, ok := owners[*p.OwnerBotID]
 		if !ok {
 			if info, err := q.db().ProblemOwnerInfo(q.ctx(), *p.OwnerBotID); err == nil {
-				n := info.Name
-				owner = problemOwnerCache{name: &n, unavailable: info.Unavailable}
+				owner, ok = info, true
+				owners[*p.OwnerBotID] = info
 			}
-			owners[*p.OwnerBotID] = owner
 		}
-		out.OwnerName = owner.name
-		if owner.unavailable {
+		if ok {
+			out.OwnerName = &owner.Name
+		}
+		if owner.Unavailable {
 			out.OwnerPaused = ptr(true)
 		}
 		if !conversation {
@@ -953,11 +949,11 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 	if len(rows) > lim {
 		rows, out.HasMore = rows[:lim], true
 	}
-	owners := map[string]problemOwnerCache{}
-	for _, p := range rows {
-		row := problemOutNamed(q, p, owners, false)
+	owners := map[string]db.ProblemOwnerInfoRow{}
+	for _, listed := range rows {
+		row := problemOutNamed(q, listed.Problem, listed.WaitsFor, owners, false)
 		if waiting {
-			if row.Waiting, err = problemWaiting(q, p, row); err != nil {
+			if row.Waiting, err = problemWaiting(q, listed, row, owners[deref(listed.Problem.OwnerBotID)]); err != nil {
 				return out, err
 			}
 		}
