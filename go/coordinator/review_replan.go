@@ -37,7 +37,7 @@ type reviewReplan struct {
 	StartedAt    time.Time                `json:"startedAt"`
 	RestartKey   string                   `json:"restartKey,omitempty"`
 	RestartState string                   `json:"restartState,omitempty"`
-	// PersonDecision: a person answered or restarted this replan, so a takeover outside Fleet does not hold its next step.
+	// PersonDecision: a person asked for, answered or restarted this replan, so a takeover outside Fleet does not hold its next step.
 	PersonDecision bool `json:"personDecision,omitempty"`
 	// Restarted: project duty already restarted this replan once. The one restart is spent for every
 	// replacement execution; a replan that escalates again goes to the owner, never to another restart.
@@ -364,21 +364,43 @@ func reviewReplanStartWait(q *Request, id string) (string, error) {
 	return "Start command was never handed out on " + *run.HostID + ". Fleet has no recorded hand-out blocker.", nil
 }
 
+// reviewReplanRequested: the latest request for a replan of the task, as requestReviewReplan recorded it.
+func reviewReplanRequested(q *Request, taskID string) (reviewConvergenceRefusal, error) {
+	raw, err := q.db().TaskReviewLatestRefusal(q.ctx(), taskID)
+	if err != nil {
+		return reviewConvergenceRefusal{}, err
+	}
+	var event reviewConvergenceAudit
+	if err := json.Unmarshal(raw, &event); err != nil || event.Replan == nil {
+		return reviewConvergenceRefusal{}, fail(409, "Review replan refusal is unavailable")
+	}
+	return *event.Replan, nil
+}
+
+// reviewReplanByPerson: the next step of the replan that the task waits for is a person's decision: the request for it, or
+// a later answer or restart.
+func reviewReplanByPerson(q *Request, taskID string) (bool, error) {
+	_, r, err := reviewReplanLoad(q, taskID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && r.Finished {
+		ref, err := reviewReplanRequested(q, taskID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		}
+		return ref.PersonDecision, err
+	}
+	return r.PersonDecision && !r.Escalated, err
+}
+
 // reviewReplanBegin starts the replan somebody asked for. restart: the replan that ended without a proposal and starts again.
 func reviewReplanBegin(q *Request, t db.Task, now time.Time, restart *reviewReplan) (string, time.Time, error) {
 	var ref reviewConvergenceRefusal
 	if restart != nil {
 		ref = restart.Refusal
 	} else {
-		raw, err := q.db().TaskReviewLatestRefusal(q.ctx(), t.ID)
-		if err != nil {
+		var err error
+		if ref, err = reviewReplanRequested(q, t.ID); err != nil {
 			return "", time.Time{}, err
 		}
-		var event reviewConvergenceAudit
-		if err := json.Unmarshal(raw, &event); err != nil || event.Replan == nil {
-			return "", time.Time{}, fail(409, "Review replan refusal is unavailable")
-		}
-		ref = *event.Replan
 	}
 	if ref.WriterExecutionID != "" {
 		writer, err := executionMaybe(q, ref.WriterExecutionID)
@@ -401,7 +423,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, restart *reviewRepl
 		return "review replan awaits active work", time.Time{}, err
 	}
 	check, _ := taskLiveCheck(t)
-	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check}
+	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check, PersonDecision: ref.PersonDecision}
 	r.RestartKey = newID() // a replan has requests of its own: the task's next one can reopen the same Problem
 	if restart != nil {
 		// One stable key for the one restart: the replan execution that ended, not a new id per replacement.

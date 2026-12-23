@@ -466,6 +466,9 @@ func TestSQLRules(t *testing.T) {
 		}
 		expect("the replan's Problem takes over", 0, 1, "closed")
 		write(func(q *Request) error {
+			if person, err := reviewReplanByPerson(q, task); err != nil || !person {
+				t.Errorf("a takeover outside Fleet holds the replan that a person asked for: %v", err)
+			}
 			// The test keeps no artifacts, so the replan ends in a question. No review starts before or after that.
 			for _, want := range []string{awaitingReviewReplan, "question"} {
 				got, err := taskLoad(q, task)

@@ -82,6 +82,7 @@ type reviewConvergenceRefusal struct {
 	PRBaseBranch         string
 	PRHead               string
 	PRURL                string
+	PersonDecision       bool // a person asked for the replan: a takeover outside Fleet does not hold it
 }
 
 type reviewConvergenceAudit struct {
@@ -232,7 +233,7 @@ func requestReviewReplan(q *Request, t db.Task, reason string) error {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	ref.WriterExecutionID, ref.WriterSessionID = active.ID, deref(active.SessionID)
+	ref.WriterExecutionID, ref.WriterSessionID, ref.PersonDecision = active.ID, deref(active.SessionID), personRequests(q)
 	if err := stopReviewConvergenceWriter(q, active.ID); err != nil {
 		return err
 	}
