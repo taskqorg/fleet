@@ -216,7 +216,7 @@ func auditAutomaticDeadlines(ctx context.Context, a *App) error {
 
 // auditTaskLifecycle starts from source facts and repairs missing custody. The work kit still owns admission.
 func auditTaskLifecycle(ctx context.Context, a *App) error {
-	var answers, reviewReplies, budgetReviewReplies, tasks, inactive []string
+	var answers, reviewReplies, tasks, inactive []string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		answers, err = q.db().TaskWakeAuditAnswers(q.ctx(), taskWakeCohort)
@@ -224,10 +224,6 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 			return err
 		}
 		reviewReplies, err = q.db().TaskWakeAuditReviewReplies(q.ctx(), taskWakeCohort)
-		if err != nil {
-			return err
-		}
-		budgetReviewReplies, err = q.db().TaskWakeAuditBudgetReviewReplies(q.ctx(), taskWakeCohort)
 		if err != nil {
 			return err
 		}
@@ -243,20 +239,6 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		return errors.Join(err, auditStaleLifecycleDecisions(ctx, a))
 	}
 	failed := errors.Join(auditStaleLifecycleDecisions(ctx, a), auditReservationStalls(ctx, a))
-	if len(budgetReviewReplies) > 0 {
-		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			ids, err := q.db().TaskWakeRestoreBudgetReviewReplies(q.ctx(), budgetReviewReplies)
-			if err != nil || len(ids) == 0 {
-				return err
-			}
-			for _, id := range ids {
-				if err := kitSchedule(q, taskWakeQueue, id, time.Now()); err != nil {
-					return err
-				}
-			}
-			return kitNotify(q, taskWakeQueue)
-		}))
-	}
 	if len(reviewReplies) > 0 {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			return settleReviewDecisionReplies(q, reviewReplies)
@@ -537,17 +519,6 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 	case "reply":
 		disposition, due, err = deliverTaskReply(q, now, w)
 	case "task":
-		if strings.HasPrefix(w.ID, "progress-timeout:") {
-			disposition, due, err = progressObservationTimeout(q, now, w)
-			break
-		}
-		if strings.HasPrefix(w.ID, "progress-review:") {
-			disposition, err = evaluateProgressReconsideration(q, w)
-			if err == nil && disposition != progressObservationWait && w.TaskID != nil {
-				err = problemClose(q, progressObservationCause(*w.TaskID, w.ID))
-			}
-			break
-		}
 		q.reviewReplanWake = c
 		disposition, due, err = decideTaskAction(q, now, w)
 		if c.Call != nil {
@@ -645,9 +616,6 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	var data questionData
 	if question.Kind == db.QuestionKindOperatorDecision && json.Unmarshal(question.Data, &data) == nil && data.ReviewConvergence != nil {
 		return "decision recorded", time.Time{}, settleReviewDecisionReplies(q, []string{w.ID})
-	}
-	if budgetReviewAnswer(question) {
-		return deliverBudgetReviewReply(q, now, w, question)
 	}
 	if question.ExecutionID != nil && designAnswerStartsImplementation(question) {
 		asking, err := executionMaybe(q, *question.ExecutionID)
@@ -1741,7 +1709,7 @@ func failedGitLabDeliveryPipeline(c failedChange, project string) (string, int64
 const failedDeliveryWakeField = "failed_delivery_wake"
 
 // autoWakeFailedDelivery starts a recovery turn for a failed delivery stage without waiting for the observer or an
-// operator retry. It uses the ordinary recovery ladder and task run budget after checking prior admissions.
+// operator retry. It uses the ordinary recovery ladder after checking prior admissions.
 func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecution, r db.TaskRecovery) (bool, string, time.Time, error) {
 	if e == nil {
 		return false, "", time.Time{}, nil
@@ -3245,7 +3213,7 @@ func deliveryObservationFresh(now, observed time.Time) bool {
 }
 
 // failedReviewFixText: the writer's fix turn for a failed review, naming its artifact and findings. The delivery
-// recovery wake (delivery_recovery.go) owns the turn; its ladder and recovery turn limit bound the run budget.
+// recovery wake (delivery_recovery.go) owns the turn; its ladder and recovery turn limit bound its turns.
 func failedReviewFixText(artifactID, summary string) string {
 	text := "The independent review of your pushed head failed. Read the review report (artifact " + artifactID +
 		") and fix every blocking finding in it, push the fix, then start an independent re-review of the new head." + reviewClosingRule

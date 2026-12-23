@@ -137,13 +137,10 @@ func ownerEmail(q *Request) string {
 	return ""
 }
 
-// director: the request person, the retained review's director, or the owner for other background work.
+// director: the request person, or the owner for background work.
 func director(q *Request) string {
 	if q.person != nil {
 		return q.person.Email
-	}
-	if q.budgetReview != nil {
-		return q.budgetReview.Director
 	}
 	return ownerEmail(q)
 }

@@ -125,6 +125,22 @@ WHERE s.migration = '`+saved+`' AND s.table_name = 'probe' ON CONFLICT (id) DO N
 		t.Fatalf("pruned %d rows, want 5: %v", pruned, err)
 	}
 	expect("rows still inside their 7 days", `SELECT count(*)::text FROM fleet_saved.migration_row`, "1")
+
+	// What the former hard stop kept for a finished task is cancelled with its reason, on an open task it stays queued.
+	leftovers, err := migrationFS.ReadFile("migrations/20261223T1048Z_run_budget_leftovers.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply("20991231T2353Z_kept", `INSERT INTO task(id,title,state) VALUES ('open','Invented','waiting'),('done','Invented','completed');
+INSERT INTO session(id,task_id) VALUES ('open','open'),('done','done');
+INSERT INTO queued_message(id,session_id,task_id,text,state,source,created_at,payload)
+SELECT s.id || ' ' || k.id, s.id, k.task, 'Invented', k.state, 'wake', now(), jsonb_build_object('error', k.error)
+FROM session s, (VALUES ('kept',NULL,'queued','run budget reached (15 runs)'),('busy',NULL,'queued','conversation busy'),('sent',NULL,'started','run budget reached (15 runs)')) k(id,task,state,error)
+WHERE s.id IN ('open','done');`)
+	apply("20991231T2354Z_run_budget_leftovers", string(leftovers))
+	expect("messages the hard stop kept", `SELECT string_agg(concat_ws(' ', id, state, payload->>'error'), '; ' ORDER BY id) FROM queued_message`,
+		"done busy queued conversation busy; done kept cancelled run budget reached (15 runs); cancelled: the task is finished; done sent started run budget reached (15 runs); "+
+			"open busy queued conversation busy; open kept queued run budget reached (15 runs); open sent started run budget reached (15 runs)")
 }
 
 // applyMigrations applies the migrations schema_migration does not list yet, in the order given.

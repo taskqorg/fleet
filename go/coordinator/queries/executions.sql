@@ -36,7 +36,7 @@ UPDATE execution SET data = jsonb_set(data, '{reviewAliases}',
 WHERE id = sqlc.arg(execution_id) AND tombstoned_at IS NULL
  AND (NOT sqlc.arg(waiting_only)::boolean OR (
    kind = 'agent_run' AND state = 'preparing' AND host_id IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true'))
-RETURNING coalesce(data->>'reviewLastSlot' = 'true', false)::boolean AS last_slot;
+RETURNING id;
 
 -- name: TaskEnvironmentBlockers :many
 SELECT DISTINCT coalesce(host_id,'')::text AS host_id,
@@ -320,264 +320,6 @@ SELECT EXISTS (
  SELECT 1 FROM event WHERE execution_id = @execution_id AND type = 'process.closed' AND NOT delta AND tombstoned_at IS NULL
 )::boolean;
 
--- name: TaskAgentRunCount :one
--- Non-tombstoned agent_run executions counted once per task over its lifetime (writer, reviewer, replan, recovery
--- and agent steps of pipeline runs bound to the task); no narrowing, answer or replan resets it. Not counted:
--- host-fault attempt copies, rejected native launches, runs cancelled because review is not converging, and runs
--- that failed in preparation before the agent started. With with_pending_rejected a rejected native launch whose
--- replacement (nativeResumeOf) is not admitted yet still counts. Not counted either: a released slot, a run cancelled
--- as superseded before any handout (never started, confirmed, every start command unhanded, or unplaced - no host, only unhanded stop commands; missing
--- command history is not provable); with with_released it still counts, as for an automatic admission (task-lifecycle.md#run-budget).
--- Each branch of runs uses its own index (task_id, review_task_id, pipelineRunId; execution_data).
--- Share visible string replacement keys across release checks in this count. The producer is read only when
--- the command history could release a slot. Pending rejection has its own live-only replacement rule.
-WITH runs AS (
-  SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
-),
-visible_replacement_keys AS MATERIALIZED (
-  SELECT CASE WHEN jsonb_typeof(r.data->'hostFaultOf') = 'string' THEN r.data->>'hostFaultOf' END AS host_fault_of,
-         CASE WHEN jsonb_typeof(r.data->'nativeResumeOf') = 'string' THEN r.data->>'nativeResumeOf' END AS native_resume_of
-  FROM execution r
-  WHERE jsonb_typeof(r.data->'hostFaultOf') = 'string' OR jsonb_typeof(r.data->'nativeResumeOf') = 'string'
-)
-SELECT count(*)::bigint
-FROM runs JOIN LATERAL (SELECT * FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
-WHERE e.kind = 'agent_run'
-  AND e.tombstoned_at IS NULL
-  AND NOT (e.data ? 'hostFaultOf')
-  AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
-  AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-  AND (@with_released::boolean OR NOT (CASE WHEN e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
-    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
-    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
-    AND NOT (e.data ? 'hostOfflineLost')
-    AND NOT (e.data ? 'hostFaultOf') AND NOT (e.data ? 'nativeResumeOf') AND NOT (e.data ? 'resumeReplacedBy')
-    AND (
-      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-      OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-    THEN NOT EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
-    ELSE false END))
-  AND (CASE WHEN NOT (e.data ? 'nativeLaunchRejected') THEN true
-    WHEN @with_pending_rejected::boolean
-    THEN NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('nativeResumeOf', e.id) AND r.tombstoned_at IS NULL)
-    ELSE false END);
-
--- name: TaskAgentRunKinds :many
--- The counted agent_run executions of a task (same rules as TaskAgentRunCount) by kind (reviewer when attributed by
--- review_task_id, step for a pipeline agent step, else writer) with observed priced spend per currency and the runs
--- without a priced spend row.
-WITH runs AS (
-  SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL)))
-SELECT CASE WHEN e.review_task_id = @task_id::text THEN 'reviewer'
-            WHEN e.task_id IS DISTINCT FROM @task_id::text THEN 'step' ELSE 'writer' END::text AS kind,
-       count(DISTINCT e.id)::bigint AS runs,
-       coalesce(s.cost_currency, '')::text AS currency,
-       coalesce(sum(s.cost_value), 0)::float8 AS spend,
-       count(DISTINCT e.id) FILTER (WHERE s.cost_value IS NULL)::bigint AS unpriced
-FROM runs JOIN LATERAL (SELECT * FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
-LEFT JOIN execution_spend s ON s.execution_id = e.id AND s.tombstoned_at IS NULL AND s.cost_value IS NOT NULL
-WHERE e.kind = 'agent_run'
-  AND e.tombstoned_at IS NULL
-  AND NOT (e.data ? 'hostFaultOf')
-  AND NOT (e.data ? 'resumeReplacedBy')
-  AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
-  AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-  AND NOT (CASE WHEN e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL AND e.tombstoned_at IS NULL
-    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
-    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
-    AND NOT (e.data ? 'hostOfflineLost')
-    AND NOT (e.data ? 'hostFaultOf') AND NOT (e.data ? 'nativeResumeOf') AND NOT (e.data ? 'resumeReplacedBy')
-    AND (
-      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-      OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-    THEN NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', e.id) OR r.data @> jsonb_build_object('nativeResumeOf', e.id))
-    ELSE false END)
-  AND NOT (e.data ? 'nativeLaunchRejected')
-GROUP BY 1, 3
-ORDER BY 1, 3;
-
--- name: TaskRunBudgetRuns :many
--- The run count of the open run-budget Problem of an open task while no live non-tool run of the task (a pipeline
--- run or step included), nor a live reviewer run attributed to it by review_task_id, is preparing or running
--- (sqlRunBudgetRuns in sql_builder.go).
-SELECT (pb.data->>'count')::bigint AS runs FROM problem pb
-JOIN task t ON t.id = @task_id::text AND t.state::text IN ('queued', 'in_progress', 'waiting', 'paused')
-WHERE pb.cause = 'task-run-budget:' || @task_id::text AND pb.state = 'open' AND pb.tombstoned_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = @task_id::text AND e.kind <> 'tool_run' AND e.state IN ('preparing', 'running') AND e.tombstoned_at IS NULL)
-  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id = @task_id::text AND e.state IN ('preparing', 'running') AND e.tombstoned_at IS NULL)
-LIMIT 1;
-
--- name: TaskSingleRunApprovals :many
--- Answered, unspent single-run decisions of a task that the Fleet owner answered personally, oldest first
--- (docs/contracts/task-lifecycle.md#run-budget). The owner's own answer is the "run-budget-owner-answer" question
--- audit entry written with the answer; an agent, outside agent, bot or operator answer has none. A decision is spent
--- by its "run-budget-single-run" task audit entry, written in the admitting transaction: a rolled-back admission
--- leaves it unspent, and nothing after the commit (failure, tombstone, restart, replan) makes it unspent again. The one
--- exception is a spend whose admitted run was cancelled as superseded before any handout (provably unstarted, as
--- TaskAgentRunCount): it frees the decision once per such run, never when any attempt may have run, or its execution is
--- missing or tombstoned. With with_released (an automatic admission) that spend stays spent.
-SELECT q.* FROM question q
-WHERE q.task_id = @task_id::text
-  AND q.kind = 'operator_decision'
-  AND q.state = 'answered'
-  AND q.tombstoned_at IS NULL
-  AND q.data->>'escalation' = 'authority'
-  AND q.answer IN ('Allow one writer turn', 'Allow one exact-head review')
-  AND EXISTS (
-    SELECT 1 FROM audit_log o
-    WHERE o.target = 'question:' || q.id
-      AND o.field = 'run-budget-owner-answer'
-      AND o.actor = q.answered_by
-      AND o.on_behalf_of IS NULL
-      AND o.value->>'answer' = q.answer
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM audit_log a
-    WHERE a.target = 'task:' || @task_id::text
-      AND a.field = 'run-budget-single-run'
-      AND a.value->>'questionId' = q.id
-      AND (@with_released::boolean OR NOT EXISTS (
-        SELECT 1 FROM execution x WHERE x.id = a.value->>'executionId'
-          AND (x.state IS NOT DISTINCT FROM 'cancelled' AND x.observation IS NOT DISTINCT FROM 'confirmed' AND x.started_at IS NULL AND x.tombstoned_at IS NULL
-    AND x.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
-    AND x.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
-    AND NOT (x.data ? 'hostOfflineLost')
-    AND NOT (x.data ? 'hostFaultOf') AND NOT (x.data ? 'nativeResumeOf') AND NOT (x.data ? 'resumeReplacedBy')
-    AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.data @> jsonb_build_object('hostFaultOf', x.id) OR r.data @> jsonb_build_object('nativeResumeOf', x.id))
-    AND (
-      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script'))
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind IN ('start', 'script')
-         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-      OR (x.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id AND c.kind = 'stop')
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = x.id
-         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped'))))))))
-  )
-ORDER BY q.answered_at, q.seq;
-
--- name: TaskRunBudgetUpperBoundBelowLimit :one
--- No visible live pipeline parent means no pipeline steps to attribute. Count distinct direct and reviewer
--- runs before applying any exclusions. Each arm has unique IDs, so any arm reaching the cap proves the
--- bound is at least the budget. If neither reaches it, the union sees both complete sets.
-SELECT (CASE WHEN EXISTS (
-  SELECT 1 FROM execution p
-  WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL
-) THEN false ELSE (
-  SELECT count(*) FROM (
-    (SELECT x.id FROM execution x WHERE x.task_id = @task_id::text AND x.kind = 'agent_run'
-      AND x.tombstoned_at IS NULL LIMIT @budget::bigint)
-    UNION
-    (SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text AND x.kind = 'agent_run'
-      AND x.tombstoned_at IS NULL LIMIT @budget::bigint)
-    LIMIT @budget::bigint
-  ) capped
-) < @budget::bigint END)::boolean;
-
--- name: TaskRunBudgetAuditedCount :one
--- The count of the latest run-budget or run-budget-single-run audit when the stop was not cleared after it, else -1.
--- A run admitted by a single-run decision is recorded, so it never reopens the Problem. run-budget-applied audits of
--- earlier builds are ignored: the budget is a lifetime hard stop.
-SELECT coalesce((SELECT (a.value->>'count')::bigint FROM audit_log a
-  WHERE a.target = 'task:' || @task_id::text AND a.field IN ('run-budget', 'run-budget-single-run', 'run-budget-progress')
-   AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = a.target AND b.field = 'run-budget-cleared'), 0)
-  ORDER BY a.seq DESC LIMIT 1), -1)::bigint;
-
--- name: TaskRunBudgetAuditedLiveNoop :one
--- Read-only audit for an enabled budget and an audited count at or above it.
--- Use TaskAgentRunCount's live attribution and exclusions. A run that could
--- release a slot widens the interval until the command and replacement checks
--- establish its exact contribution. An interval inside the unchanged-stop
--- range needs neither of those checks. When the lower bound reaches the budget
--- and the upper bound exceeds the audited count, stop at the number of
--- releases needed to prove the count is within the audited range.
-WITH runs AS (
-  SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
-),
-items AS MATERIALIZED (
-  SELECT e.id, e.host_id, (
-    e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL
-    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
-    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
-    AND NOT (e.data ? 'hostOfflineLost') AND NOT (e.data ? 'nativeResumeOf')
-  ) AS possibly_released
-  FROM runs JOIN LATERAL (SELECT * FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
-  WHERE e.kind = 'agent_run'
-    AND e.tombstoned_at IS NULL
-    AND NOT (e.data ? 'hostFaultOf')
-    AND NOT (e.data ? 'resumeReplacedBy')
-    AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
-    AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-    AND NOT (e.data ? 'nativeLaunchRejected')
-),
-visible_replacement_keys AS MATERIALIZED (
-  SELECT CASE WHEN jsonb_typeof(r.data->'hostFaultOf') = 'string' THEN r.data->>'hostFaultOf' END AS host_fault_of,
-         CASE WHEN jsonb_typeof(r.data->'nativeResumeOf') = 'string' THEN r.data->>'nativeResumeOf' END AS native_resume_of
-  FROM execution r
-  WHERE jsonb_typeof(r.data->'hostFaultOf') = 'string' OR jsonb_typeof(r.data->'nativeResumeOf') = 'string'
-),
-bounds AS (
-  SELECT count(*) FILTER (WHERE NOT possibly_released) AS lower_count, count(*) AS upper_count
-  FROM items
-),
-classified AS (
-  SELECT *, (lower_count >= @budget::bigint AND upper_count <= @audited::bigint)::boolean AS interval_noop,
-    (lower_count >= @budget::bigint AND lower_count <= @audited::bigint AND upper_count > @audited::bigint)::boolean AS release_threshold_eligible
-  FROM bounds
-)
-SELECT interval_noop, release_threshold_eligible, (CASE WHEN interval_noop THEN true
- WHEN release_threshold_eligible THEN (
-  SELECT count(*) = upper_count - @audited::bigint
-  FROM (
-    SELECT 1 FROM items e
-    WHERE NOT (CASE WHEN e.possibly_released AND (
-          (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-           AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-             AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-          OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
-           AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-             AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-        THEN EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
-        ELSE true END)
-    LIMIT greatest(0, upper_count - @audited::bigint)
-  ) AS proven_releases
- ) ELSE (
-  SELECT count(*) BETWEEN @budget::bigint AND @audited::bigint
-  FROM items e
-  WHERE CASE WHEN e.possibly_released AND (
-    (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-     AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-       AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-    OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
-     AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-       AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-  THEN EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
-  ELSE true END
-) END)::boolean AS noop
-FROM classified;
-
 -- name: TaskRunBudgetCandidates :many
 -- Tasks the reconciler checks: those holding an open run-budget Problem (any state, so a finished task's stop
 -- closes) and unfinished tasks with a task-bound agent_run. Every branch is index-driven; the set is bounded by
@@ -601,103 +343,11 @@ SELECT c.id::text FROM (
 ) c
 ORDER BY c.id;
 
--- name: TaskRunBudgetUnauditedLiveNoop :one
--- Background read-only audit with an enabled budget and no recorded stop.
--- Use the same live attribution and exclusions as TaskRunBudgetAuditedLiveNoop.
--- Between the bounds, count only as many proven releases as are needed to put
--- the live count below budget. Check the open stop only for a below-budget result.
-WITH runs AS (
-  SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
-  UNION
-  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
-    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
-),
-items AS MATERIALIZED (
-  SELECT e.id, e.host_id, (
-    e.state IS NOT DISTINCT FROM 'cancelled' AND e.observation IS NOT DISTINCT FROM 'confirmed' AND e.started_at IS NULL
-    AND e.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded'
-    AND e.data->>'stopDetail' IS NOT DISTINCT FROM 'stopped before dispatch'
-    AND NOT (e.data ? 'hostOfflineLost') AND NOT (e.data ? 'nativeResumeOf')
-  ) AS possibly_released
-  FROM runs JOIN LATERAL (SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
-  WHERE e.kind = 'agent_run'
-    AND e.tombstoned_at IS NULL
-    AND NOT (e.data ? 'hostFaultOf')
-    AND NOT (e.data ? 'resumeReplacedBy')
-    AND NOT (e.state = 'cancelled' AND coalesce(e.data->>'automaticStop', '') = 'review-not-converging')
-    AND NOT (e.state = 'failed' AND e.started_at IS NULL AND coalesce(e.problem, '') LIKE 'preparation failed%')
-    AND NOT (e.data ? 'nativeLaunchRejected')
-),
-visible_replacement_keys AS MATERIALIZED (
-  SELECT CASE WHEN jsonb_typeof(r.data->'hostFaultOf') = 'string' THEN r.data->>'hostFaultOf' END AS host_fault_of,
-         CASE WHEN jsonb_typeof(r.data->'nativeResumeOf') = 'string' THEN r.data->>'nativeResumeOf' END AS native_resume_of
-  FROM execution r
-  WHERE jsonb_typeof(r.data->'hostFaultOf') = 'string' OR jsonb_typeof(r.data->'nativeResumeOf') = 'string'
-),
-bounds AS (
-  SELECT count(*) FILTER (WHERE NOT possibly_released) AS lower_count, count(*) AS upper_count
-  FROM items
-),
-classified AS (
-  SELECT *,
-    upper_count < @budget::bigint AS upper_below_budget,
-    lower_count >= @budget::bigint AS lower_at_budget
-  FROM bounds
-)
-SELECT (CASE
-  WHEN lower_at_budget THEN 'at_or_over'
-  WHEN upper_below_budget THEN (CASE WHEN EXISTS (
-    SELECT 1 FROM problem WHERE cause = 'task-run-budget:' || @task_id::text AND state = 'open'
-  ) THEN 'below_open' ELSE 'below_clear' END)
-  WHEN EXISTS (
-    SELECT 1 FROM items e
-    WHERE CASE WHEN e.possibly_released AND (
-      (EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script'))
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind IN ('start', 'script')
-         AND NOT (c.handed_out IS FALSE AND c.status IN ('pending', 'stopped'))))
-      OR (e.host_id IS NULL AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id AND c.kind = 'stop')
-       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id = e.id
-         AND (c.kind <> 'stop' OR c.handed_out IS TRUE OR c.status NOT IN ('pending', 'stopped')))))
-    THEN NOT EXISTS (SELECT 1 FROM visible_replacement_keys r WHERE r.host_fault_of = e.id COLLATE "C" OR r.native_resume_of = e.id COLLATE "C")
-    ELSE false END
-    -- The zero-based offset selects the (upper count - budget + 1)th proven release.
-    LIMIT 1 OFFSET greatest(0, upper_count - @budget::bigint)
-  ) THEN (CASE WHEN EXISTS (
-    SELECT 1 FROM problem WHERE cause = 'task-run-budget:' || @task_id::text AND state = 'open'
-  ) THEN 'below_open' ELSE 'below_clear' END)
-  ELSE 'at_or_over'
-END)::text AS outcome
-FROM classified;
-
 -- name: ExecutionMarkNativeLaunchRejected :exec
 -- Mark a rejected native launch excluded as soon as rejection is observed and before replacement admission.
 UPDATE execution
 SET data = data || '{"nativeLaunchRejected":true}'::jsonb
 WHERE id = @id::text;
-
--- name: ConsumedWriterReply :one
--- A spent personal writer decision only covers the exact task, project and writer conversation.
-SELECT EXISTS (
- SELECT 1 FROM question q
- JOIN audit_log o ON o.target='question:' || q.id AND o.project_id=q.project_id
-   AND o.field='run-budget-owner-answer' AND o.actor=q.answered_by AND o.on_behalf_of IS NULL
-   AND o.value->>'answer'=q.answer AND o.value->>'taskId'=q.task_id
- JOIN audit_log a ON a.target='task:' || q.task_id AND a.project_id=q.project_id
-   AND a.field='run-budget-single-run' AND a.value->>'questionId'=q.id
-   AND a.value->>'answer'=q.answer AND a.value->>'sessionId'=sqlc.arg(session_id)::text
- JOIN execution e ON e.id=a.value->>'executionId' AND e.task_id=q.task_id AND e.project_id=q.project_id
-   AND e.session_id=sqlc.arg(session_id)::text AND e.kind='agent_run' AND e.state='succeeded'
-   AND e.observation='confirmed' AND e.started_at IS NOT NULL AND e.ended_at IS NOT NULL AND e.tombstoned_at IS NULL
- WHERE q.id=sqlc.arg(question_id)::text AND q.task_id=sqlc.arg(task_id)::text AND q.project_id=sqlc.arg(project_id)::text
-   AND q.kind='operator_decision' AND q.state='answered' AND q.tombstoned_at IS NULL
-   AND q.data->>'escalation'='authority' AND q.answer='Allow one writer turn'
-   AND jsonb_typeof(q.options)='array' AND q.options ? q.answer
-   AND (SELECT count(*) FROM audit_log other WHERE other.target='task:' || q.task_id
-        AND other.project_id=q.project_id AND other.field='run-budget-single-run'
-        AND other.value->>'questionId'=q.id)=1
-)::boolean;
 
 -- name: ExecutionSiteProofRetain :exec
 -- Keeps a run's verified browser-session observation on the run (data.siteProof by target). Same grant generation:
@@ -720,3 +370,77 @@ WHERE id = sqlc.arg(execution_id) AND project_id = sqlc.arg(project_id) AND host
 -- name: ExecutionSiteProof :one
 -- The browser-session observations ExecutionSiteProofRetain kept on the run, by target.
 SELECT coalesce(data->'siteProof', '{}')::jsonb AS site_proof FROM execution WHERE id = sqlc.arg(execution_id);
+
+-- name: TaskRunBudgetRuns :many
+-- The run count of the open run-budget Problem of an open task while no live non-tool run of the task (a pipeline
+-- run or step included), nor a live reviewer run attributed to it by review_task_id, is preparing or running
+-- (sqlRunBudgetRuns in sql_builder.go).
+SELECT (pb.data->>'count')::bigint AS runs FROM problem pb
+JOIN task t ON t.id = @task_id::text AND t.state::text IN ('queued', 'in_progress', 'waiting', 'paused')
+WHERE pb.cause = 'task-run-budget:' || @task_id::text AND pb.state = 'open' AND pb.tombstoned_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id = @task_id::text AND e.kind <> 'tool_run' AND e.state IN ('preparing', 'running') AND e.tombstoned_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.review_task_id = @task_id::text AND e.state IN ('preparing', 'running') AND e.tombstoned_at IS NULL)
+LIMIT 1;
+
+-- name: TaskAgentRuns :many
+-- The agent runs of a task that really started, oldest first: its writers, its reviewers and the agent steps of its
+-- pipeline runs. A copy or a replaced launch of the same run counts once. Each branch of runs uses its own index.
+WITH runs AS (
+  SELECT x.id FROM execution x WHERE x.task_id = @task_id::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
+  UNION
+  SELECT x.id FROM execution x WHERE x.data ? 'pipelineRunId' AND x.data->>'pipelineRunId' = ANY(ARRAY(
+    SELECT p.id FROM execution p WHERE p.task_id = @task_id::text AND p.kind = 'pipeline_run' AND p.tombstoned_at IS NULL))
+)
+SELECT e.id, e.state::text AS state, coalesce(e.problem, '')::text AS problem, e.started_at::timestamptz AS started_at, e.ended_at,
+  -- A reviewer that an agent of the task starts for the task itself has task_id and no review_task_id.
+  (CASE WHEN e.review_task_id = @task_id::text OR EXISTS (SELECT 1 FROM review_result_work w WHERE w.execution_id = e.id) THEN 'review'
+        WHEN e.task_id IS DISTINCT FROM @task_id::text THEN 'step' ELSE 'work' END)::text AS kind
+FROM runs JOIN LATERAL (SELECT * FROM execution e WHERE e.id = runs.id OFFSET 0) e ON true
+WHERE e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
+  AND NOT e.data ?| ARRAY['hostFaultOf', 'resumeReplacedBy', 'nativeLaunchRejected']
+ORDER BY e.started_at, e.id;
+
+-- name: TaskRunFacts :many
+-- What the runs of a task changed, each fact once at the time it was first recorded: the same head, verdict or file again is
+-- no change. Receipts are read by their generated source key (TaskLatestPublishedPR).
+SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
+  SELECT CASE a.field WHEN 'mark_ready' THEN 'ready' WHEN 'request_merge' THEN 'merge' ELSE 'head' END AS kind,
+    lower(a.value->>'headSha') AS ref, a.at
+  FROM (SELECT id FROM execution WHERE task_id = @task_id::text AND tombstoned_at IS NULL) source
+  CROSS JOIN LATERAL (
+    SELECT p.field, p.at, p.value FROM audit_log p
+    WHERE p.publishing_receipt_source_key = md5(source.id) AND p.target LIKE 'publishing:%'
+      AND p.field IN ('publish_draft', 'republish_draft', 'mark_ready', 'request_merge')
+    OFFSET 0
+  ) a
+  WHERE a.value->>'sourceExecutionId' = source.id AND coalesce(a.value->>'outcome', 'completed') = 'completed'
+    AND coalesce(a.value->>'error', '') = '' AND coalesce(a.value->>'headSha', '') <> ''
+  UNION ALL
+  SELECT 'verdict', trim(w.verdict || ' ' || lower(coalesce(w.review_head, ''))), coalesce(e.ended_at, w.delivered_at)
+  FROM (SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
+    UNION SELECT x.id FROM execution x WHERE x.task_id = @task_id::text) reviewer
+  JOIN execution e ON e.id = reviewer.id JOIN review_result_work w ON w.execution_id = e.id
+  WHERE e.tombstoned_at IS NULL AND w.verdict <> ''
+  UNION ALL
+  SELECT 'file', a.name || ' ' || left(a.content_hash, 12), a.created_at FROM (
+    -- Each branch uses its own index; one condition with OR reads the whole table.
+    SELECT x.* FROM artifact x WHERE x.task_id = @task_id::text
+    UNION ALL
+    SELECT x.* FROM execution e JOIN artifact x ON x.execution_id = e.id WHERE e.task_id = @task_id::text AND x.task_id IS NULL
+  ) a
+  WHERE a.state = 'stored' AND a.role = 'original' AND a.required
+    AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
+  UNION ALL
+  SELECT 'replan', id, at FROM audit_log
+  WHERE target = 'task:' || @task_id::text AND field = 'review-replan' AND value->>'Applied' = 'true'
+) facts WHERE at IS NOT NULL
+GROUP BY kind, ref ORDER BY 3, 1, 2;
+
+-- name: TaskRunSignalled :one
+-- Whether the signal was given since it was last cleared, and when somebody last closed it. Records of the former hard stop
+-- count as given.
+SELECT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || @task_id::text AND a.field = 'run-budget'
+    AND a.seq > coalesce((SELECT max(b.seq) FROM audit_log b WHERE b.target = 'task:' || @task_id::text AND b.field = 'run-budget-cleared'), 0))::boolean AS signalled,
+  coalesce((SELECT max(p.closed_at) FROM problem p WHERE p.cause = 'task-run-budget:' || @task_id::text AND p.state = 'closed'), 'epoch')::timestamptz AS closed_at;
