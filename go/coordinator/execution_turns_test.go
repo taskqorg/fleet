@@ -156,7 +156,7 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 		for _, name := range strings.Fields(`hosts_update hosts_remove hosts_register people_set people_update people_access_sync person_group_change project_person_groups_change agent_connection_disconnect
-			agent_connections_revoke_person person_settings_set balance_set access_grant_people access_onboard access_server_add account_create account_delete budget_set
+			agent_connections_revoke_person person_settings_set balance_set access_grant_people access_onboard access_server_add account_create account_delete budget_set price_add price_refresh
 			budget_delete connections_create connections_delete connections_key_state connections_set_http connections_set_intake connections_set_key_policy
 			connections_token_set connections_token_revoke bot_settings_save bot_identity_set bot_avatar_set youtrack_project_connect youtrack_hooks_connect
 			project_app_set project_app_revoke project_app_key_take project_archive project_initial_access_revoke service_grant_revoke service_grant_maintain telegram_person_set`) {
@@ -1789,6 +1789,87 @@ func TestSQLRules(t *testing.T) {
 			}
 			if code != 200 || problemState != "closed" || c.state != "" && state != c.state || c.state == "" && state == "completed" {
 				t.Errorf("%s: answer %d %v, task %s, Problem %s", c.name, code, reply["message"], state, problemState)
+			}
+		}
+	})
+
+	t.Run("daily prices", func(t *testing.T) {
+		page := func(input string, models ...string) string {
+			head := "| Model | Short context input | Short context output | Short context cached input | Short context 30m write | Short context 12h write | Long context input | Long context output | Long context cached input | Long context 30m write | Long context 12h write |"
+			rows := []string{"Prices per 1M tokens.", "### Standard pricing data", head, strings.Repeat("| --- ", 11) + "|"}
+			for _, m := range models {
+				rows = append(rows, "| "+m+" | "+input+" | $77 | $7.7 "+strings.Repeat("| - ", 7)+"|")
+			}
+			return strings.Join(rows, "\n")
+		}
+		table := func(tier, input, output, cache string) string {
+			rows := tier + "\n\n<table>\n"
+			for _, r := range [][2]string{{"Feature", "Paid Tier, per 1M tokens in USD"}, {"Input price", input}, {"Output price (including thinking tokens)", output}, {"Context caching price", cache}} {
+				rows += "<tr>\n<th>\n\n" + r[0] + "\n\n</th>\n<th>\n\nFree Tier\n\n</th>\n<td>\n\n" + r[1] + "\n\n</td>\n</tr>\n"
+			}
+			return rows + "</table>\n\n"
+		}
+		// Six rates: gemini-new's three, one of them with a second from a date, and two of gemini-mixed, whose input is not uniform. None of gemini-twice.
+		gemini := "# Prices\n\n## New {#new}\n\n*[`gemini-new`](/docs/models/gemini-new)*\n\n" +
+			table("Standard", "$70 through December 31, 2098.   \n$90 starting January 1, 2099.", "$77", "$7   \n$1.00 / 1,000,000 tokens per hour (storage price)") + table("Batch", "$1", "$1", "$1") +
+			strings.Repeat("## Twice\n\n*[`gemini-twice`](/docs/models/gemini-twice)*\n\n"+table("Standard", "$1", "$1", "$1"), 2) +
+			"## Mixed\n\n*[`gemini-mixed`](/docs/models/gemini-mixed)*\n\n" + table("Standard", "$1 (text)   \n$2 (audio)", "$77", "$7   \nImplicit caching only (explicit caching is not supported).")
+		all := []string{"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-luna"}
+		// Fleet does not know that -low is only the effort: gemini-new-low has no price.
+		for _, model := range append([]string{"gemini-new-low"}, all...) {
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,model,started_at) VALUES($1,'agent_run','succeeded',$2,now())", newID(), model)
+		}
+		since := fmt.Sprint(now.Add(2 * time.Minute).UnixMilli()) // when the third run first saw the change
+		for i, c := range []struct {
+			name, page string
+			saved      int64    // entries this run adds
+			says       []string // in the OpenAI Problem; nil: there is none
+			not        string
+		}{
+			{"new prices", page("$70", all...), 9 + 6, nil, ""},
+			{"rounding noise", page("$70.0000000000001", all...), 0, nil, ""},
+			{"a change, and the row of a priced model is gone", page("$71", all[:2]...), 0, []string{"gpt-6.1-sol input_tokens: saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since, "price_add"}, "gpt-6-luna"},
+			{"the row is back", page("$71", all...), 0, []string{"gpt-6.1-sol input_tokens: saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since}, "exact"},
+			{"snoozed, the same list", page("$71", all...), 0, []string{"saved 0.00007 USD, page 0.000071 USD, effectiveFrom " + since}, ""},
+			{"zero", page("$0", all...), 0, []string{"saved 0.00007 USD, page 0 USD"}, "0.000071"},
+			{"the saved price", page("$70", all...), 0, nil, ""},
+			{"another format", strings.ReplaceAll(page("$70", all...), "$", "USD "), 0, []string{"No rate could be read"}, ""},
+		} {
+			count := func() (entries int64, quiet bool, problems map[string]string) {
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM price_entry WHERE created_by='fleet'),
+					EXISTS (SELECT 1 FROM problem WHERE cause='problem:prices:openai' AND phase='snoozed'),
+					(SELECT coalesce(jsonb_object_agg(cause, text),'{}') FROM problem WHERE cause LIKE 'problem:prices:%' AND closed_at IS NULL)`).Scan(&entries, &quiet, &problems); err != nil {
+					t.Fatal(err)
+				}
+				return entries, quiet, problems
+			}
+			before, _, _ := count()
+			if strings.HasPrefix(c.name, "snoozed") {
+				lifecycleSQL(t, e, "UPDATE problem SET phase='snoozed',snoozed_until=now()+interval '1 day' WHERE cause='problem:prices:openai'")
+			}
+			if err := pricePass(e.ctx, e.app, func(_ context.Context, url string) (string, error) {
+				if strings.Contains(url, "openai") {
+					return c.page, nil
+				} else if strings.Contains(url, "aistudio") {
+					return gemini, nil
+				}
+				return "", fmt.Errorf("invented")
+			}, func() time.Time { return now.Add(time.Duration(i) * time.Minute) }); err != nil {
+				t.Fatal(c.name, err)
+			}
+			after, quiet, problems := count()
+			if quiet != strings.HasPrefix(c.name, "snoozed") { // a new difference, here the zero, ends it
+				t.Errorf("%s: snoozed %v", c.name, quiet)
+			}
+			if after-before != c.saved {
+				t.Errorf("%s: %d entries, want %d", c.name, after-before, c.saved)
+			}
+			if !strings.Contains(problems["problem:prices:google-gemini"], "without an input and output price: gemini-new-low.") || !strings.Contains(problems["problem:prices:anthropic"], "invented") {
+				t.Errorf("%s: an unreadable page and a model without a price: %v", c.name, problems)
+			}
+			text, open := problems["problem:prices:openai"]
+			if open != (c.says != nil) || c.not != "" && strings.Contains(text, c.not) || slices.ContainsFunc(c.says, func(s string) bool { return !strings.Contains(text, s) }) {
+				t.Errorf("%s: the OpenAI Problem says %q, want %q", c.name, text, c.says)
 			}
 		}
 	})
