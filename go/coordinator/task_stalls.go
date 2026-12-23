@@ -71,13 +71,13 @@ type workStallDecision struct {
 	CoverageResetAt    int64                    `json:"coverageResetAt,omitempty"`
 	Problem            string                   `json:"problem,omitempty"`
 	Escalation         string                   `json:"escalation"`
+	Need               string                   `json:"need,omitempty"` // what only the owner can give (problem_escalate)
 	StallEscalation    bool                     `json:"stallEscalation,omitempty"`
 	TaskCode           string                   `json:"stallTaskCode,omitempty"`
 	Key                *workStallKey            `json:"stallKey,omitempty"`
 	Actions            []string                 `json:"stallActions,omitempty"`
 	CardEvidence       []string                 `json:"stallCardEvidence,omitempty"`
-	OwnerDeadline      bool                     `json:"ownerDeadline,omitempty"`   // Fleet's own 30-minute owner card (askProblemOwnerDeadline)
-	RecoveryActions    []string                 `json:"recoveryActions,omitempty"` // of that card, one per option
+	OwnerDeadline      bool                     `json:"ownerDeadline,omitempty"` // Fleet's own card about a critical Problem (askProblemOwnerDeadline)
 	ClosedChange       *closedChangeDecision    `json:"closedChange,omitempty"`
 	DeliveryPremise    *deliveryQuestionPremise `json:"deliveryPremise,omitempty"`
 }
@@ -504,7 +504,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 			if len(deadEndActions) > 0 {
 				recordRecoveryDeadEnd(q, "problem_raise", project, taskRow.ID, evidence.ExecutionID, open.ID, cause, "", deadEndActions)
 			}
-			if open.Phase == "snoozed" {
+			if open.Phase == "snoozed" || open.HeldAt != nil { // the coordinator holds it: no stage moves it
 				return nil
 			}
 			if reroute {
@@ -551,7 +551,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if len(deadEndActions) > 0 {
 			recordRecoveryDeadEnd(q, "problem_raise", project, taskRow.ID, evidence.ExecutionID, legacy.ID, cause, "", deadEndActions)
 		}
-		if legacy.Phase == "snoozed" {
+		if legacy.Phase == "snoozed" || legacy.HeldAt != nil {
 			return nil
 		}
 		if bot == nil && stage != "owner" && legacy.OwnerBotID != nil {
@@ -1274,7 +1274,7 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
 		}
 	}
-	if p.Phase == "snoozed" {
+	if p.Phase == "snoozed" || p.HeldAt != nil {
 		return nil
 	}
 	if p.QuestionID != nil {

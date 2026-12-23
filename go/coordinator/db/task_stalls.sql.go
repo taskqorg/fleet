@@ -13,7 +13,7 @@ import (
 )
 
 const openWorkStalls = `-- name: OpenWorkStalls :many
-SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, coalesce(p.data->>'taskId','')::text AS task_id,
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need, coalesce(p.data->>'taskId','')::text AS task_id,
   coalesce(p.data->>'stallKind','')::text AS stall_kind,
   coalesce(e.state::text,'')::text AS pass_state, coalesce(e.observation::text,'')::text AS pass_observation
 FROM problem p LEFT JOIN execution e ON e.id=p.stall_pass_id
@@ -58,6 +58,9 @@ type OpenWorkStallsRow struct {
 	WatchNoisyAt    *time.Time
 	SeenReadAt      *time.Time
 	NoteAt          *time.Time
+	HeldBy          *string
+	HeldAt          *time.Time
+	HeldNeed        *string
 	TaskID          string
 	StallKind       string
 	PassState       string
@@ -109,6 +112,9 @@ func (q *Queries) OpenWorkStalls(ctx context.Context) ([]OpenWorkStallsRow, erro
 			&i.WatchNoisyAt,
 			&i.SeenReadAt,
 			&i.NoteAt,
+			&i.HeldBy,
+			&i.HeldAt,
+			&i.HeldNeed,
 			&i.TaskID,
 			&i.StallKind,
 			&i.PassState,
@@ -690,7 +696,7 @@ func (q *Queries) TaskStallSignals(ctx context.Context, arg TaskStallSignalsPara
 }
 
 const taskWorkStallProblem = `-- name: TaskWorkStallProblem :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at FROM problem WHERE data->>'taskId'=$1::text AND state='open' AND stall_since IS NOT NULL
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem WHERE data->>'taskId'=$1::text AND state='open' AND stall_since IS NOT NULL
 ORDER BY seq LIMIT 1 FOR UPDATE
 `
 
@@ -733,6 +739,9 @@ func (q *Queries) TaskWorkStallProblem(ctx context.Context, dollar_1 string) (Pr
 		&i.WatchNoisyAt,
 		&i.SeenReadAt,
 		&i.NoteAt,
+		&i.HeldBy,
+		&i.HeldAt,
+		&i.HeldNeed,
 	)
 	return i, err
 }

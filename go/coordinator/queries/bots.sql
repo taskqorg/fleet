@@ -427,7 +427,7 @@ WITH paused AS (
   UNION ALL
   SELECT p.owner_bot_id, ('P-' || p.seq || ' · ' || p.text)::text, p.seq
   FROM problem p JOIN paused b ON b.id = p.owner_bot_id
-  WHERE p.state = 'open' AND p.phase <> 'snoozed'
+  WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.held_at IS NULL
     AND (p.wake_reason IS NOT NULL OR p.phase = 'new' OR (p.stall_stage = 'diagnosis' AND p.stall_pass_id IS NULL))
   UNION ALL
   SELECT substr(q.addressed_to, 5), (coalesce(q.code, 'Question') || ' · ' || q.text)::text, q.seq
