@@ -38,9 +38,10 @@ export function currentLiveDisk(now: number, ...samples: (DiskSample | undefined
   return paired ? {free: paired.free, total: paired.total!} : {free: fresh[0]?.free};
 }
 
-/** Mirrors contract.HostDiskLow (go/contract/contract.go): the floor below which placement refuses the host. */
-export function hostDiskLow(free?: number, total?: number): boolean {
-  return free != null && total != null && free >= 0 && total > 0 && free <= total && (free < 30_000_000_000 || free < 0.05 * total);
+/** Placement refuses the host for low disk. The floor is the coordinator's own (placementDiskFloor in
+ * go/coordinator/rules_disk_capacity.go); without its reading, contract.HostDiskFloorBytes. */
+export function hostDiskLow(free?: number, total?: number, floor = 30_000_000_000): boolean {
+  return free != null && total != null && free >= 0 && total > 0 && free <= total && free < floor;
 }
 
 /** The Live intake state of a host. A host placement refuses for low disk (host_poll.go hostOverloadReason, the poll
@@ -54,7 +55,7 @@ export function liveIntake(host: HostRow | undefined, online: boolean, now: numb
   // The poll sample placement refuses on (host_poll.go hostOverloadReason), read at server-adjusted time.
   const load = host.load;
   const disk = currentLiveDisk(now, load && {at: load.diskSampleAt ?? load.at, free: load.diskFree, total: load.diskTotal});
-  if (host.intake !== 'out' && hostDiskLow(disk.free, disk.total)) return { text: 'Refused: low disk', tone: 'danger' };
+  if (host.intake !== 'out' && hostDiskLow(disk.free, disk.total, host.diskCapacity?.refusalFloorBytes)) return { text: 'Refused: low disk', tone: 'danger' };
   // A host that refuses every waiting start for a fault (hosts.go refusingHosts) says so where intake is read; a host
   // that is only full or at its limit never carries refuses_starts and stays Full or Limit below.
   if (host.problems.some(p => p.kind === 'refuses_starts')) return { text: 'Refuses starts', tone: 'danger' };

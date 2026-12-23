@@ -39,6 +39,10 @@ SELECT (NOT EXISTS (SELECT 1 FROM session WHERE task_id=sqlc.arg(task_id)::text)
  AND NOT EXISTS (SELECT 1 FROM task_delivery_verification WHERE task_id=sqlc.arg(task_id)::text))::boolean AS never_ran;
 
 -- name: TaskSetState :execrows
+-- A wait that ends here stays in the recovery deadline (task_recovery_deadline).
+WITH waited AS (
+ UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now() WHERE r.task_id=sqlc.arg(id) AND task_recovery_deadline(r)<>r.deadline
+)
 UPDATE task SET state= @state,wait_reason=sqlc.narg(wait_reason),state_before_pause=sqlc.narg(state_before_pause),
  pause_reason=sqlc.narg(pause_reason),held_by=sqlc.narg(held_by),held_by_name=sqlc.narg(held_by_name),hold_reason=sqlc.narg(hold_reason),updated_at=now() WHERE id= @id AND state = sqlc.arg(from_state)::task_state;
 

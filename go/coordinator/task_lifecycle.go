@@ -24,7 +24,6 @@ const (
 	taskWakeQueue            = "task-lifecycle"
 	taskWakeCohort           = 48
 	taskLifecycleAuditPeriod = time.Minute
-	recoveryLimit            = 2
 
 	recoveryContinuationBlocked = "continuation_blocked"
 	recoveryRetryRefused        = "retry_refused"
@@ -915,16 +914,13 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err := endObservedTakeover(q, t); err != nil {
 		return "", time.Time{}, err
 	}
-	recovery, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+	recovery, err := taskRecovery(q, t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
-	}
-	if reportOnlyTask(t) {
-		proof.TaskID = "" // a report-only task has no delivery to reconcile
 	}
 	if finishingOutside(t) && t.State == db.TaskStateWaiting {
 		// The owner finishes this outside Fleet: no recovery or restart touches it (T-FLT-1141).
@@ -934,6 +930,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	deadlineWake, err := reconcileAutomaticTurns(q, now, t, recovery, proof)
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	if reportOnlyTask(t) {
+		proof.TaskID = "" // a report-only task has no delivery to reconcile
 	}
 	if t.State == db.TaskStatePaused {
 		if deref(t.WaitReason) == awaitingReviewReplan {
@@ -1079,14 +1078,14 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 					(disposition != "delivery requires recovery" && disposition != "native binding recovery") {
 					return disposition, due, nil
 				}
-				return settleInstalledRecoveryLease(q, now, t, recovery, latest, pr, disposition)
+				return settleInstalledRecoveryLease(q, now, t, recovery, latest, pr, proof.StageSince, disposition)
 			case gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) && !reply && registeredLiveCheck(t) == nil:
 				retained, err := retainedDelivery(proof)
 				if err != nil {
 					return "", time.Time{}, err
 				}
 				if taskDeliveryInstalled(retained) {
-					return settleInstalledRecoveryLease(q, now, t, recovery, latest, retained, "the retained installation predates the current GitLab deployment policy")
+					return settleInstalledRecoveryLease(q, now, t, recovery, latest, retained, proof.StageSince, "the retained installation predates the current GitLab deployment policy")
 				}
 			}
 		}
@@ -1422,10 +1421,16 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 
 // Older waits can predate the recovery row. Use the point when the task
 // stopped making progress so a missing row cannot hold them indefinitely.
-func recoveryLeaseDeadline(t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow) time.Time {
+// The clock stands still while a task waits for its delivery proof (task_recovery_deadline); proved: since when the proof
+// is in, zero without one.
+func recoveryLeaseDeadline(t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow, proved time.Time) time.Time {
 	deadline := r.Deadline
-	if deadline.IsZero() && taskCanReviewResult(t) && deref(t.WaitReason) != awaitingImplementation {
+	if deadline.IsZero() && taskCanReviewResult(t) && deref(t.WaitReason) != awaitingImplementation &&
+		(!proved.IsZero() || deref(t.WaitReason) != awaitingDeliveryProof) {
 		last := t.StateAt
+		if deref(t.WaitReason) == awaitingDeliveryProof && proved.After(last) {
+			last = proved
+		}
 		if latest.EndedAt != nil && latest.EndedAt.After(last) {
 			last = *latest.EndedAt
 		}
@@ -1435,14 +1440,14 @@ func recoveryLeaseDeadline(t db.Task, r db.TaskRecovery, latest db.TaskAcceptanc
 }
 
 func expiredRecoveryLease(now time.Time, t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow) time.Time {
-	deadline := recoveryLeaseDeadline(t, r, latest)
+	deadline := recoveryLeaseDeadline(t, r, latest, time.Time{})
 	if !deadline.IsZero() && !now.Before(deadline) {
 		return deadline
 	}
 	return time.Time{}
 }
 
-func settleInstalledRecoveryLease(q *Request, now time.Time, t db.Task, recovery db.TaskRecovery, latest db.TaskAcceptanceExecutionRow, pr deliveryMergedPR, reason string) (string, time.Time, error) {
+func settleInstalledRecoveryLease(q *Request, now time.Time, t db.Task, recovery db.TaskRecovery, latest db.TaskAcceptanceExecutionRow, pr deliveryMergedPR, proved time.Time, reason string) (string, time.Time, error) {
 	current, err := taskLoad(q, t.ID)
 	if err != nil || !taskCanReviewResult(current) || deref(current.WaitReason) == deliveredResult {
 		return reason, time.Time{}, err
@@ -1450,7 +1455,7 @@ func settleInstalledRecoveryLease(q *Request, now time.Time, t db.Task, recovery
 	if wait, err := scheduledStallObservation(q, current, now); err != nil || wait.Reason != "" {
 		return wait.Reason, wait.ScheduledAt, err
 	}
-	deadline := recoveryLeaseDeadline(current, recovery, latest)
+	deadline := recoveryLeaseDeadline(current, recovery, latest, proved)
 	if deadline.IsZero() || deadline.After(now) {
 		return reason, deadline, nil
 	}
@@ -1574,6 +1579,12 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 
 const recoveryTurnPreparing = "recovery turn preparing"
 
+// taskRecovery: the recovery of a task; its deadline includes the time the task has waited so far (task_recovery_deadline).
+func taskRecovery(q *Request, taskID string) (db.TaskRecovery, error) {
+	r, err := q.db().TaskRecoveryGet(q.ctx(), taskID)
+	return db.TaskRecovery(r), err
+}
+
 func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery) (db.TaskRecovery, []string, error) {
 	if r.TaskID == "" {
 		// The episode starts only after the task and continuation are eligible.
@@ -1587,7 +1598,7 @@ func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery)
 			return r, nil, err
 		}
 		var err error
-		r, err = q.db().TaskRecoveryGet(q.ctx(), t.ID)
+		r, err = taskRecovery(q, t.ID)
 		if err != nil {
 			return r, nil, err
 		}
@@ -1608,8 +1619,9 @@ func effectiveTaskRecovery(q *Request, r db.TaskRecovery) (db.TaskRecovery, []st
 			return r, progress, err
 		}
 		if marker := draftRecoveryProofMarker(db.Task{ID: r.TaskID, ProjectID: r.ProjectID}, proof); marker != "" && slices.Contains(r.Progress, marker) {
-			// A late copy or live-check rekey of the same open draft is not new recovery progress.
-			progress = slices.DeleteFunc(progress, func(s string) bool { return s == "delivery:"+proof.VerificationKey })
+			// A late copy or live-check rekey of the same open draft is not new recovery progress. It stays in the
+			// progress of the next turn, which starts on it.
+			r.Progress = append(r.Progress, "delivery:"+proof.VerificationKey)
 		}
 	}
 	run, err := executionMaybe(q, *r.ExecutionID)
@@ -1644,7 +1656,7 @@ func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskReco
 			input += "\n\n" + exactCheck
 		}
 	} else {
-		input += fmt.Sprintf(" Recovery turn %d of %d.", r.Turns+1, recoveryLimit)
+		input += fmt.Sprintf(" Recovery turn %d. Another one follows only if this turn adds a result, a reviewed or delivered change, or an answer.", r.Turns+1)
 	}
 	if reason != "" {
 		input += "\n\nRequested recovery reason:\n" + reason
@@ -1945,10 +1957,7 @@ func recoveryStopReason(now time.Time, r db.TaskRecovery, progress []string) str
 }
 
 func recoveryBudgetStopReason(r db.TaskRecovery, progress []string) string {
-	switch {
-	case r.Turns >= recoveryLimit:
-		return "Fleet used both recovery turns without a complete result."
-	case r.Turns > 0 && !slices.ContainsFunc(progress, func(s string) bool { return !slices.Contains(r.Progress, s) }):
+	if r.Turns > 0 && !slices.ContainsFunc(progress, func(s string) bool { return !slices.Contains(r.Progress, s) }) {
 		return "The recovery turn ended without new verified progress."
 	}
 	return ""
@@ -2114,13 +2123,22 @@ func reconcileAutomaticTurns(q *Request, now time.Time, t db.Task, r db.TaskReco
 		}
 		if e != nil && !e.terminal() {
 			deadline := r.Deadline
-			if r.ExplicitRetry {
+			if r.ExplicitRetry || !jsonGiven(e.StartedAt) { // the clock starts with the turn
 				deadline = time.Time{}
 			}
-			// Keep the exact retained delivery accepted at admission for explicit
-			// retries, or the same open draft for an automatic restart.
+			// Keep the exact retained delivery accepted at admission, or the same open draft for a draft restart
+			// (TaskAutomaticStartAllowed).
 			key := ""
-			if r.ExplicitRetry && proof.TaskID != "" && slices.Contains(r.Progress, "delivery:"+proof.VerificationKey) {
+			draft := slices.ContainsFunc(r.Progress, func(s string) bool { return strings.HasPrefix(s, "draft-recovery:") })
+			delivered := false
+			if proof.TaskID != "" {
+				pr, err := retainedDelivery(proof)
+				if err != nil {
+					return time.Time{}, err
+				}
+				delivered = pr.Delivered
+			}
+			if (r.ExplicitRetry || !draft && !delivered) && proof.TaskID != "" && slices.Contains(r.Progress, "delivery:"+proof.VerificationKey) {
 				key = proof.VerificationKey
 			}
 			if marker := draftRecoveryProofMarker(t, proof); !r.ExplicitRetry && marker != "" && slices.Contains(r.Progress, marker) {
@@ -2747,7 +2765,7 @@ func checkTaskResultRetryAuthority(q *Request, id string) error {
 
 func reauthorizeTaskRecovery(q *Request, t db.Task) error {
 	if err := q.db().TaskRecoveryReauthorize(q.ctx(), db.TaskRecoveryReauthorizeParams{
-		TaskID: t.ID, Deadline: time.Now().Add(recoveryWindow),
+		TaskID: t.ID, Deadline: time.Now().Add(recoveryWindow), ClockAt: time.Now(),
 	}); err != nil {
 		return err
 	}
@@ -3077,7 +3095,7 @@ func restartAwaitingRecovery(q *Request, now time.Time, t db.Task, e *agentExecu
 	var draftMarker string
 	if unfinishedDraft {
 		// Legacy waits can have an inferred lease before the first admission.
-		recovery.Deadline = recoveryLeaseDeadline(current, recovery, latest)
+		recovery.Deadline = recoveryLeaseDeadline(current, recovery, latest, time.Time{})
 		draftMarker, _, err = observedDraftRecoveryProof(q, current, proof)
 		if err != nil {
 			return false, "", time.Time{}, err
@@ -3129,12 +3147,12 @@ func startScheduledRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecu
 }
 
 // scheduledRecoveryMinDelay: the least notBefore ahead of now that renews a task's recovery. A nearer time only
-// delays the task, so task_update cannot reset spent recovery turns by scheduling "now".
+// delays the task, so task_update cannot renew a spent recovery by scheduling "now".
 const scheduledRecoveryMinDelay = time.Hour
 
 // scheduledRecoveryRenewed: rescheduleTaskRecovery renewed the task's current recovery generation.
 func scheduledRecoveryRenewed(q *Request, taskID string) (bool, error) {
-	r, err := q.db().TaskRecoveryGet(q.ctx(), taskID)
+	r, err := taskRecovery(q, taskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -3183,10 +3201,10 @@ func rescheduleTaskRecovery(q *Request, t db.Task, notBefore *time.Time) error {
 	if renewed, err := scheduledRecoveryRenewed(q, t.ID); err != nil || renewed {
 		return err
 	}
-	if err := q.db().TaskRecoveryReauthorize(q.ctx(), db.TaskRecoveryReauthorizeParams{TaskID: t.ID, Deadline: deadline}); err != nil {
+	if err := q.db().TaskRecoveryReauthorize(q.ctx(), db.TaskRecoveryReauthorizeParams{TaskID: t.ID, Deadline: deadline, ClockAt: *notBefore}); err != nil {
 		return err
 	}
-	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+	r, err := taskRecovery(q, t.ID)
 	if err != nil {
 		return err
 	}

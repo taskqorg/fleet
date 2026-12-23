@@ -130,6 +130,31 @@ func TestPlacement(t *testing.T) {
 	} {
 		check("host with "+c.name+" waits", (&placementMemory{}).wait("h", hostLoadFromContract(c.load, now-c.age), now, "", c.active, 24, true) != "", c.waits)
 	}
+	// Free disk below which new work is refused: 30 GB, and on the database host what its nightly jobs took. As long as
+	// that is not known, the floor of the cleanup (here 50 GB). The cleanup itself starts below 100 GB everywhere.
+	t.Cleanup(func() { databaseHostDisk.Store(nil) })
+	for _, c := range []struct {
+		name, host string
+		night      *nightlyDisk
+		free       float64
+		reason     string
+	}{
+		{"28 GB", "h", &nightlyDisk{"db", 57.4 * gb, "2026-12-14"}, 28 * gb, "h is overloaded (free disk 28.0 GB, below the 30.0 GB floor for new work)"},
+		{"31 GB", "h", &nightlyDisk{"db", 57.4 * gb, "2026-12-14"}, 31 * gb, ""},
+		{"57 GB on the database host", "db", &nightlyDisk{"db", 57.4 * gb, "2026-12-14"}, 57 * gb, "db is overloaded (free disk 57.0 GB, below the 57.4 GB floor for new work, which the backup of 2026-12-14 took)"},
+		{"a small nightly dip", "db", &nightlyDisk{"db", 8 * gb, "2026-12-23"}, 29 * gb, "db is overloaded (free disk 29.0 GB, below the 30.0 GB floor for new work)"},
+		{"no recorded nightly dip", "db", &nightlyDisk{"db", 0, ""}, 49 * gb, "db is overloaded (free disk 49.0 GB, below the 50.0 GB floor for new work)"},
+		{"the database host not known yet", "h", nil, 49 * gb, "h is overloaded (free disk 49.0 GB, below the 50.0 GB floor for new work)"},
+	} {
+		databaseHostDisk.Store(c.night)
+		host := hostLoadFromContract(load(15*gb, c.free), now)
+		if got := (&placementMemory{}).wait(c.host, host, now, "", 1, 24, true); got != c.reason {
+			t.Errorf("host with %s: %q, want %q", c.name, got, c.reason)
+		}
+		level := diskLevel(c.host, c.free, host.DiskTotal)
+		check("host with "+c.name+" is critical", level != nil && *level == contract.HostDiskCapacityLevelFailure, c.reason != "")
+		check("host with "+c.name+" is cleaned", contract.HostDiskReclaim(host.DiskFree, host.DiskTotal), true)
+	}
 	updating := &contract.DrainReport{Fenced: true, Target: "1.261222.0"}
 	check("a draining host is updating", hostUpdatingTarget(ptr("1.261221.4"), updating, mergedUpdate{}) != "", true)
 	check("a host after its update is updating", hostUpdatingTarget(ptr("1.261222.0"), updating, mergedUpdate{}) != "", false)

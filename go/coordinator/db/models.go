@@ -2462,6 +2462,7 @@ type TaskRecovery struct {
 	ExecutionID   *string
 	Progress      []string
 	ExplicitRetry bool
+	ClockAt       time.Time
 }
 
 type TaskSiteRelease struct {
