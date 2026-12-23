@@ -62,6 +62,7 @@ type harnessEvent struct {
 	ConversationID      jsonValue        `json:"conversation_id"`
 	ConversationIDCamel jsonValue        `json:"conversationId"`
 	IsError             *bool            `json:"is_error"` // claude result
+	Origin              jsonValue        `json:"origin"`   // claude result: who opened the turn; absent for the prompt's own
 	NumTurns            any              `json:"num_turns"`
 	DurationMsSnake     any              `json:"duration_ms"`
 	DurationMs          any              `json:"durationMs"` // a session's turn.completed / turn.failed
@@ -88,6 +89,14 @@ func (e harnessEvent) kind() string { s, _ := valStr(e.Type); return s }
 func (e harnessEvent) event() string { s, _ := valStr(e.Event); return s }
 
 func (e harnessEvent) result() eventResult { return typed[eventResult](e.Result) }
+
+// notificationResult: a claude result of a turn that a background task's notification opened, not the turn's prompt. A
+// resume can put one (empty, num_turns 0) before the prompt's own turn, so it neither completes nor ends the run.
+func (e harnessEvent) notificationResult() bool {
+	return e.kind() == "result" && typed[struct {
+		Kind string `json:"kind"`
+	}](e.Origin.V).Kind == "task-notification"
+}
 
 // eventResult: the fields of an event's result object the projection reads.
 type eventResult struct {

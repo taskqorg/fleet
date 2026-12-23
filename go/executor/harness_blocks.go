@@ -130,7 +130,7 @@ func projectEvent(h string, v M, e harnessEvent) M {
 	case "codex":
 		success = t == "turn.completed"
 	case "claude":
-		success = t == "result" && e.IsError != nil && !*e.IsError
+		success = t == "result" && e.IsError != nil && !*e.IsError && !e.notificationResult()
 	default:
 		success = (e.event() == "result" && res.Status == "SUCCESS") || t == "turn.completed"
 	}
@@ -322,7 +322,7 @@ func (b *blocks) own(h string, v M, e harnessEvent, at uint64) []any {
 	}
 	out := []any{}
 	// A turn end settles tools that never reported an end, so a cut-off tool still shows.
-	if t == "turn.completed" || t == "turn.failed" || t == "result" || e.event() == "result" {
+	if t == "turn.completed" || t == "turn.failed" || t == "result" && !e.notificationResult() || e.event() == "result" {
 		open := make([]*openTool, 0, len(b.tools))
 		for _, x := range b.tools {
 			open = append(open, x)
