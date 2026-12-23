@@ -529,14 +529,14 @@ SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
    -- A Problem waiting on a person's answer is not waiting on the bot.
    AND p.stall_stage IS DISTINCT FROM 'owner'
    AND NOT EXISTS (SELECT 1 FROM question hq WHERE hq.id = p.question_id AND hq.state = 'open')
-   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
+   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
  (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.held_at IS NULL
    AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    AND p.stall_stage IS DISTINCT FROM 'owner'
    AND NOT EXISTS (SELECT 1 FROM question hq WHERE hq.id = p.question_id AND hq.state = 'open')
-   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
+   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::int AS waiting
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id
@@ -1913,7 +1913,7 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL
      -- A person-only stage: the owner bot is kept but nobody acts until the person answers.
      OR p.stall_stage = 'owner'
-     OR (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
+     OR (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
      OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz))
    OR (
      (p.source <> 'reader-watch' OR p.severity = 'critical')
@@ -2165,8 +2165,8 @@ WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND own
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
  AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
- -- The replan reducer works alone until it offers a restart: the owner bot is not woken for it.
- AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND coalesce(data->>'restartState', '') <> 'available')
+ -- The replan reducer works alone until it offers a restart or a branch to adopt: the owner bot is not woken for it.
+ AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(data->>'restartState', ''), coalesce(data->>'adoptState', '')))
  AND NOT (coalesce(stall_stage, '') = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || $1::text AND gate.state = 'open'
@@ -2523,8 +2523,8 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' 
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
  AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
- -- The replan reducer works alone until it offers a restart: the owner bot is not woken for it.
- AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND coalesce(data->>'restartState', '') <> 'available')
+ -- The replan reducer works alone until it offers a restart or a branch to adopt: the owner bot is not woken for it.
+ AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(data->>'restartState', ''), coalesce(data->>'adoptState', '')))
  AND NOT (coalesce(stall_stage, '') = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || $1::text AND gate.state = 'open'

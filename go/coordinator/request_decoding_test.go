@@ -1,11 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // Requirement N5 (the request struct is the contract). Risk: encoding/json matches keys without regard to case and
@@ -46,4 +53,50 @@ func TestRequestDecoding(t *testing.T) {
 			t.Errorf("%s: %v, want ok %v", c.name, err, c.ok)
 		}
 	}
+
+	// A host deletes its spans on a 200: it gets one only for a batch on this disk, and ClickHouse is not asked. While
+	// the span table is behind, the rules that read it keep what they found (fleet-telemetry.md#6-rules).
+	t.Run("host spans", func(t *testing.T) {
+		down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
+		defer down.Close()
+		store, writer, silent := spanStore, spanWriter, ruleHostSilent
+		defer func() { spanStore, spanWriter, ruleHostSilent = store, writer, silent }()
+		spanStore = &obs.ClickHouse{URL: down.URL}
+		spanWriter = &obs.Writer{CH: spanStore, Path: filepath.Join(t.TempDir(), "spans.sqlite"), Every: time.Millisecond}
+		_, span := obs.Start(t.Context(), "run", obs.KindInternal)
+		span.Service, span.HostID = "executor", "a"
+		span.End(nil)
+		q := &Request{host: &authHost{HostID: "a"}}
+		batch := &contract.SpanBatchRequest{BatchId: "1", Spans: []json.RawMessage{jsonBytes(span)}}
+		if _, err := hostSpans(q, batch); err == nil || !strings.Contains(err.Error(), "unavailable") {
+			t.Fatalf("without the store: %v", err)
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer func() { stop(); spanWriter.Wait(10 * time.Second) }()
+		spanWriter.Run(ctx)
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+			if _, err := spanWriter.Waiting(); err == nil {
+				break
+			} else if time.Now().After(deadline) {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if reply, err := hostSpans(q, batch); err != nil || reply.(contract.SpanBatchReply).Accepted != 1 {
+				t.Fatalf("with ClickHouse down: %+v, %v", reply, err)
+			}
+		}
+		if got, err := spanWriter.Waiting(); err != nil || got.Rows != 1 {
+			t.Fatalf("waiting %+v, %v; want the batch once", got, err)
+		}
+		ruleHostSilent = 0
+		_, err := spanRules(ctx)
+		_, _, latency := requestLatencyFindings(ctx)
+		_, _, inbox := inboxReadBudgetFindings(ctx)
+		for _, err := range []error{err, latency, inbox} {
+			if err == nil || !strings.Contains(err.Error(), "behind") {
+				t.Errorf("a rule judged a table that is behind: %v", err)
+			}
+		}
+	})
 }

@@ -404,9 +404,12 @@ SELECT e.id FROM (
  SELECT execution_id,deadline FROM task_delivery_verification WHERE deadline<=now()
 ) automatic JOIN execution e ON e.id=automatic.execution_id
 WHERE e.state IN ('preparing','running','waiting') AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
+AND NOT (e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true'
+ AND EXISTS (SELECT 1 FROM external_handoff h WHERE h.project_id=e.project_id AND h.task_id=e.task_id AND h.active))
 ORDER BY automatic.deadline,e.id LIMIT $1
 `
 
+// A start that a takeover holds waits without a deadline and takes no place here (startHeldByTakeover).
 func (q *Queries) TaskAutomaticOverdue(ctx context.Context, limit int32) ([]string, error) {
 	rows, err := q.db.Query(ctx, taskAutomaticOverdue, limit)
 	if err != nil {
@@ -2966,6 +2969,25 @@ func (q *Queries) TaskRecoveryDecision(ctx context.Context, arg TaskRecoveryDeci
 	return id, err
 }
 
+const taskRecoveryExtend = `-- name: TaskRecoveryExtend :exec
+WITH checks AS (
+ UPDATE task_delivery_verification v SET deadline=greatest(v.deadline,$1::timestamptz)
+ FROM execution e WHERE v.task_id=$2::text AND e.id=v.execution_id AND e.state='preparing' AND e.host_id IS NULL
+)
+UPDATE task_recovery SET deadline=greatest(deadline,$1::timestamptz) WHERE task_id=$2::text
+`
+
+type TaskRecoveryExtendParams struct {
+	Deadline pgtype.Timestamptz
+	TaskID   string
+}
+
+// The recovery turn and the delivery checks of a task get a new window; a check only while no host has it.
+func (q *Queries) TaskRecoveryExtend(ctx context.Context, arg TaskRecoveryExtendParams) error {
+	_, err := q.db.Exec(ctx, taskRecoveryExtend, arg.Deadline, arg.TaskID)
+	return err
+}
+
 const taskRecoveryGet = `-- name: TaskRecoveryGet :one
 SELECT task_id, project_id, deadline, generation, turns, execution_id, progress, explicit_retry FROM task_recovery WHERE task_id=$1
 `
@@ -3231,16 +3253,18 @@ const taskReplyOtherRunActive = `-- name: TaskReplyOtherRunActive :one
 SELECT EXISTS (
  SELECT 1 FROM execution e WHERE e.task_id= $1 AND e.session_id IS DISTINCT FROM $2::text
  AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
+ AND NOT ($3::boolean AND e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true')
 )::boolean
 `
 
 type TaskReplyOtherRunActiveParams struct {
-	TaskID    *string
-	SessionID string
+	TaskID         *string
+	SessionID      string
+	BesideTakeover bool
 }
 
 func (q *Queries) TaskReplyOtherRunActive(ctx context.Context, arg TaskReplyOtherRunActiveParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskReplyOtherRunActive, arg.TaskID, arg.SessionID)
+	row := q.db.QueryRow(ctx, taskReplyOtherRunActive, arg.TaskID, arg.SessionID, arg.BesideTakeover)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

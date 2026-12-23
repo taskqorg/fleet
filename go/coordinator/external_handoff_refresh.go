@@ -182,6 +182,9 @@ func refreshExternalHandoff(q *Request, r *contract.TaskExternalHandoffRefreshRe
 		if err := audit(w, "task:"+r.TaskId, "external-handoff", prior, row, auditExtra{ProjectID: &r.ProjectId}); err != nil {
 			return err
 		}
+		if err := problemClose(w, taskRecoveryCause(r.TaskId, takeoverForgotten)); err != nil {
+			return err
+		}
 		out.Generation = row.Generation
 		return nil
 	})

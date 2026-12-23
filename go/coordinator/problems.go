@@ -1122,7 +1122,11 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}
 	}
 	target := "problem:" + problemCode(p.Seq)
+	byRun := strings.HasPrefix(q.agent, "execution:") // a run inside Fleet neither takes nor gives back a Problem
 	if r.GiveBack != nil && *r.GiveBack {
+		if byRun {
+			return contract.ProblemUpdateReply{}, fail(403, "Only a person or an outside agent gives a Problem back to its bot")
+		}
 		if n, err := q.db().ProblemGiveBack(q.ctx(), p.ID); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		} else if n == 0 {
@@ -1134,7 +1138,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		if q.app != nil {
 			afterCommit(q, q.app.wakeBots)
 		}
-	} else if (phase != nil || r.Note != nil || r.Work != nil) && r.Close == nil && !strings.HasPrefix(q.agent, "execution:") {
+	} else if (phase != nil || r.Note != nil || r.Work != nil) && r.Close == nil && !byRun {
 		// Whoever works on a waiting Problem holds it: its bot does not get it back by itself.
 		if n, err := q.db().ProblemHold(q.ctx(), db.ProblemHoldParams{ID: p.ID, By: actor(q, "fleet")}); err != nil {
 			return contract.ProblemUpdateReply{}, err
