@@ -79,10 +79,10 @@ func spanStorePath() (string, error) {
 	return filepath.Join(dir, "spans.sqlite"), nil
 }
 
-// spanDiskLow: the disk of the span store has less free space than its host keeps for the nightly jobs.
+// spanDiskLow: placement refuses new work on the host of the span store for its disk (placementDiskFloor).
 func spanDiskLow(dir string) bool {
 	free, total, err := diskFree(dir)
-	return err == nil && contract.HostDiskLow(&free, &total)
+	return err == nil && placementDiskRefusal(pds18Host(), &free, &total) != ""
 }
 
 // stopTelemetry ends the span writer after its last write to the store (main, on SIGTERM).

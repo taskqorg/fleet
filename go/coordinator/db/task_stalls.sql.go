@@ -545,7 +545,7 @@ WITH signals AS (
     SELECT 'recovery_exhausted'::text AS kind, p.data->>'executionId' AS execution_id,
       p.data->>'reason' AS reason, p.stall_since AS since
     FROM task_recovery r JOIN problem p ON p.cause='problem:task-recovery:'||r.task_id||':recovery_exhausted'
-    WHERE r.task_id=t.id AND r.deadline=p.stall_since AND r.deadline<=$2::timestamptz
+    WHERE r.task_id=t.id AND task_recovery_deadline(r)=p.stall_since AND r.deadline<=$2::timestamptz
       AND p.state='open' AND t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery',
       'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
       AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
