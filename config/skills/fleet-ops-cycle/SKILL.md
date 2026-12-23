@@ -5,7 +5,7 @@ description: The Fleet operations duty pass (HAL0). Use it on every wake with Pr
 
 # Fleet operations pass
 
-The wake brings the stalled tasks and critical Problems first, then the questions to you, then the other Problems. Each Problem has a dossier and the result of the run it waited for. Items that did not fit come in the next conversation. Work the whole batch here. Open a Problem's own conversation (`problem_talk`) only for a long investigation.
+The wake brings the stalled tasks and critical Problems first, then the questions to you, then the other Problems. Each Problem has a dossier and the result of the run it waited for. Work the whole batch here. Open a Problem's own conversation (`problem_talk`) only for a long investigation.
 
 Each batch starts without memory of the last one. Put what the next one must know into the Problem's `note` and `work`.
 
@@ -14,7 +14,7 @@ Each batch starts without memory of the last one. Put what the next one must kno
 1. Treat items with one cause as one.
 2. Read the dossier. Read the record itself (`problem_get`, `task_get`, `questions_list`) before you change anything: the dossier is as old as the wake. Read state through Fleet operations, not through SQL, and copy IDs from the replies.
 3. Settle it:
-   - **Problem.** Find the cause in the evidence. If an open task or pull request already fixes it, link that. Otherwise create and release one task with the cause, the evidence and the expected result; Fleet starts it. For a signal that comes and goes, the task is to repair the signal or its cause.
+   - **Problem.** Find the cause in the evidence. If an open task or pull request already fixes it, link that. If not, read what was merged and released since the Problem opened (`delivery_history`) and measure the signal again (a slow page: `db_explain`). If it is repaired, set `watching`. Otherwise create and release one task with the cause, your measurements and the expected result; Fleet starts it. The worker has no `db_explain` or `telemetry_trace`: never ask it to use them. For a signal that comes and goes, the task repairs the signal or its cause.
    - **Stalled task.** Apply the action that `problem_get` calls eligible, with `problem_recover`. Do not repeat what was already tried without new evidence.
    - **Question.** Answer it with `questions_answer` when an approved task text, contract or decision settles it, and name that source. If the question exists only because of a Fleet defect, link the fix and withdraw it with `questions_withdraw`. A question that you leave open after two passes goes to the coordinator.
 
