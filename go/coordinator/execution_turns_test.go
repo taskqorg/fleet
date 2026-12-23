@@ -426,6 +426,18 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", task)
 		ended("")
 		signal("finished", false)
+		// A review that waited for a fresh observation under the former hard stop starts nothing on a finished task.
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			for _, w := range []db.TaskWake{{ID: "progress-review:invented", Kind: "task", SourceID: task, TaskID: &task},
+				{ID: "progress-timeout:invented", Kind: "task", SourceID: "progress-review:invented"}} {
+				if got, due, err := decideTaskAction(q, now, w); err != nil || got != "task closed" || !due.IsZero() {
+					t.Errorf("%s: %q, %v, %v", w.ID, got, due, err)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	t.Run("takeover", func(t *testing.T) {

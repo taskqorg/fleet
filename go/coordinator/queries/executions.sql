@@ -424,9 +424,13 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   JOIN execution e ON e.id = reviewer.id JOIN review_result_work w ON w.execution_id = e.id
   WHERE e.tombstoned_at IS NULL AND w.verdict <> ''
   UNION ALL
-  SELECT 'file', a.name || ' ' || left(a.content_hash, 12), a.created_at FROM artifact a
-  WHERE (a.task_id = @task_id::text OR a.task_id IS NULL AND a.execution_id IN (SELECT id FROM execution WHERE task_id = @task_id::text))
-    AND a.state = 'stored' AND a.role = 'original' AND a.required
+  SELECT 'file', a.name || ' ' || left(a.content_hash, 12), a.created_at FROM (
+    -- Each branch uses its own index; one condition with OR reads the whole table.
+    SELECT x.* FROM artifact x WHERE x.task_id = @task_id::text
+    UNION ALL
+    SELECT x.* FROM execution e JOIN artifact x ON x.execution_id = e.id WHERE e.task_id = @task_id::text AND x.task_id IS NULL
+  ) a
+  WHERE a.state = 'stored' AND a.role = 'original' AND a.required
     AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
   UNION ALL
   SELECT 'replan', id, at FROM audit_log
