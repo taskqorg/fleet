@@ -13,7 +13,7 @@ description: Code review for Fleet workers and read-only reviewers, using the ex
 2. Confirm the head: `git rev-parse HEAD` is the pushed head the writer named. Without a shell, a `Change under review` section in the launch context confirms the head and names the staged diff: read that file first, then the changed files. Without that section, read the files the writer listed and say that head and diff were not confirmed. At another commit, say so and do not give `Pass`.
 3. Review.
    - **First review**: search the whole of `origin/<base>...HEAD` once, within the task's scope, and report everything in one report.
-   - **Closing check (every later review)**: check whether each open blocking finding is closed and whether the repair brought in new harm. Read the diff since the last reviewed head (`<prev_head>..HEAD`; without a shell, the delta patch the caller supplied). Do not search the change again. Serious harm you notice by chance still counts.
+   - **Closing check (every later review)**: check whether each open blocking finding is closed and whether the repair brought in new harm. Fleet says so in the request, puts the earlier reports into your input folder and names the difference since the last reviewed head in the launch context. When it could not produce one, use Git or the delta patch from the caller. Do not search the change again. Serious harm you notice by chance still counts.
 4. Write the report under [Findings and verdict](#findings-and-verdict) and return it in the final reply, in the caller's requested format. Fleet stores the reply. If separate retention is requested and `artifact_save` is granted, pass inline `text`, `name` and `media_type`.
 5. When the `review_run` tool is available, it runs a shell command on the head under review in a closed copy without network. Go only: `cd <module folder> && go test ./<package> -run <name>`. Check with it a claim that a command can check, and cite the command and its result. You may write a test into the copy; it never reaches the checkout. The answer `not run`, or a test that fails only because a program such as Node is missing in the copy, is never a finding: report the claim as not verified. Nothing obliges you to run anything.
 
@@ -89,7 +89,7 @@ Only the independent reviewer's stored artifact sets the `code-review` check thr
 3. **Request the independent review of the pushed head**
    - Start a reviewer with `session_start` (`role: "reviewer"`, a stable `requestId`, `reviewHeadSha`: the exact 40-character pushed head, `reviewBranch`: your branch). Name the task with any narrowed scope, PR, branch and base, and ask for a report under [Findings and verdict](#findings-and-verdict).
    - **First review**: list the changed files (`git diff --stat origin/<base>...HEAD`) and ask for one full search.
-   - **Later reviews**: ask for a closing check. Pass the previous reviewed head, the open findings and the delta patch (`git diff <prev_head>..HEAD`, inline when small, else `artifact_save` + `attachments`).
+   - **Later reviews**: ask for a closing check and say what you changed for each blocking finding. Fleet gives the reviewer the earlier reports and the difference since the last reviewed head. From a new conversation, also pass that head, the open findings and the delta patch (`git diff <prev_head>..HEAD`), because Fleet finds only the reviews your conversation asked for.
    - Wait for the result (`Review result stored as <artifactId>`) and read it with `artifact_get`.
 
 4. **Act on the result**

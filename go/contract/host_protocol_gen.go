@@ -4388,6 +4388,7 @@ type StartPayload struct {
 	ProjectId             *string                    `json:"projectId,omitempty"`
 	ReadOnly              *bool                      `json:"readOnly,omitempty"`
 	ReviewBundle          *ReviewBundleCheckout      `json:"reviewBundle,omitempty"`
+	ReviewedHead          *string                    `json:"reviewedHead,omitempty"`
 	RunToken              *string                    `json:"runToken,omitempty"`
 	Setup                 *string                    `json:"setup,omitempty"`
 	Skills                []json.RawMessage          `json:"skills,omitempty"`

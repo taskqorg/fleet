@@ -1396,6 +1396,24 @@ func TestSQLRules(t *testing.T) {
 		}
 		reviewed("a", "fail", nil)
 		signal("one failed review", false)
+		// The next reviewer gets the earlier reports of the same writer's change, a reviewer for another writer none.
+		reviewer, report := newID(), newID()
+		lifecycleSQL(t, e, "INSERT INTO session(id,project_id,created_by_session_id,directed_by) VALUES($1,$2,$3,$4)", reviewer, project, session, testOwnerEmail)
+		lifecycleSQL(t, e, "UPDATE execution SET session_id=$1 WHERE review_task_id=$2", reviewer, task)
+		lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,task_id,state)
+			VALUES($1,$2,'prod',$3,1,'text/markdown','review-reply.md',$4,'stored')`, report, project, strings.Repeat("c", 64), task)
+		lifecycleSQL(t, e, "UPDATE review_result_work SET artifact_id=$1 WHERE execution_id IN (SELECT id FROM execution WHERE review_task_id=$2)", report, task)
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			for writer, want := range map[string]int{session: 1, "another": 0} {
+				text, head, inputs, err := closingCheck(q, "next", writer, task)
+				if err != nil || len(inputs) != want || strings.Contains(text, "closing check") != (want == 1) || (head == strings.Repeat("a", 40)) != (want == 1) {
+					t.Errorf("earlier reports for writer %s: %q, %q, %v, %v", writer, text, head, inputs, err)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		reviewed("b", "pass", nil)
 		reviewed("c", "fail", nil)
 		signal("a Pass between two failed reviews", false)

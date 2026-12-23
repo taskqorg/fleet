@@ -440,6 +440,38 @@ func reviewReadsThePushedCommit(t *testing.T) {
 		t.Errorf("shared attributes or grafts changed the staged change:\n%s", got)
 	}
 	noErr(t, os.Remove(filepath.Join(top, ".git", "info", "grafts")))
+	// A closing check reads what the writer changed since the last reviewed head: nothing after a clean merge of the base,
+	// then only the repair.
+	delta := func(reviewed, now string) (string, string) {
+		t.Helper()
+		at, err := review(t.TempDir(), now)
+		noErr(t, err)
+		text := stageReviewDelta(at, input, "main", reviewed, now)
+		diff, _ := os.ReadFile(filepath.Join(input, "review-change", "since-"+reviewed+".diff"))
+		return text, string(diff)
+	}
+	runGit(t, writer, "checkout", "-q", "-B", "main", "origin/main")
+	mustWriteCleanup(t, filepath.Join(writer, "on-main"), "from main")
+	runGit(t, writer, "add", "on-main")
+	runGit(t, writer, "commit", "-qm", "main moves")
+	runGit(t, writer, "push", "-q", "origin", "main")
+	runGit(t, writer, "checkout", "-q", "--detach", head)
+	runGit(t, writer, "merge", "-q", "--no-edit", "main")
+	runGit(t, writer, "push", "-q", "origin", "HEAD:refs/heads/fleet/writer")
+	merged := runGit(t, writer, "rev-parse", "HEAD")
+	if text, diff := delta(head, merged); !strings.Contains(text, "Empty: the change itself is the same") || diff != "" {
+		t.Errorf("a clean merge of the base: %s\n%s", text, diff)
+	}
+	mustWriteCleanup(t, filepath.Join(writer, "repair"), "the repair")
+	runGit(t, writer, "add", "repair")
+	runGit(t, writer, "commit", "-qm", "repair")
+	runGit(t, writer, "push", "-q", "origin", "HEAD:refs/heads/fleet/writer")
+	if _, diff := delta(head, runGit(t, writer, "rev-parse", "HEAD")); !strings.Contains(diff, "+the repair") || strings.Contains(diff, "from main") {
+		t.Errorf("the difference of a repair after a merge of the base:\n%s", diff)
+	}
+	if text, _ := delta(strings.Repeat("e", 40), merged); !strings.Contains(text, "could not produce it") {
+		t.Errorf("an unknown reviewed head: %s", text)
+	}
 	if _, err := stageReviewChange(top, input, "main", head); err == nil {
 		t.Error("a change was staged for a checkout at another commit")
 	}

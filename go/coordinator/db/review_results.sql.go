@@ -157,6 +157,53 @@ func (q *Queries) ReviewAcceptedDeliveryProblems(ctx context.Context, arg Review
 	return items, nil
 }
 
+const reviewEarlierReports = `-- name: ReviewEarlierReports :many
+SELECT w.review_head::text AS head, w.verdict::text AS verdict, a.id AS artifact_id
+FROM review_result_work w
+JOIN execution e ON e.id = w.execution_id
+JOIN session s ON s.id = e.session_id
+JOIN artifact a ON a.id = w.artifact_id AND a.state = 'stored' AND a.tombstoned_at IS NULL
+WHERE s.created_by_session_id = $1::text AND s.id <> $2::text
+  AND coalesce(e.review_task_id, e.task_id) = $3::text AND e.tombstoned_at IS NULL
+  AND w.verdict <> '' AND w.review_head <> ''
+  AND e.started_at > coalesce((SELECT max(l.at) FROM audit_log l WHERE l.target = 'task:' || $3::text AND l.field = 'review-replan'), '-infinity')
+ORDER BY coalesce(e.ended_at, w.delivered_at), e.id
+`
+
+type ReviewEarlierReportsParams struct {
+	WriterSessionID string
+	SessionID       string
+	TaskID          string
+}
+
+type ReviewEarlierReportsRow struct {
+	Head       string
+	Verdict    string
+	ArtifactID string
+}
+
+// The earlier reviews of the change under review, oldest first: readable verdicts of reviews that the same writer
+// conversation asked for on this task, since its last applied replan (an earlier review judged the old text).
+func (q *Queries) ReviewEarlierReports(ctx context.Context, arg ReviewEarlierReportsParams) ([]ReviewEarlierReportsRow, error) {
+	rows, err := q.db.Query(ctx, reviewEarlierReports, arg.WriterSessionID, arg.SessionID, arg.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReviewEarlierReportsRow
+	for rows.Next() {
+		var i ReviewEarlierReportsRow
+		if err := rows.Scan(&i.Head, &i.Verdict, &i.ArtifactID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reviewFinalReply = `-- name: ReviewFinalReply :one
 WITH messages AS (
   SELECT event_seq, seq,

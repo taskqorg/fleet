@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -263,6 +264,28 @@ func reviewResultText(artifactID *string, verdict string, fails []db.TaskReviewF
 		text += " The verdict is Fail." + reviewClosingRule + reviewSeriesText(fails)
 	}
 	return text
+}
+
+// closingCheck: a review of a change that was reviewed before is a closing check. Its reviewer gets every earlier report
+// as an input file, and the last reviewed head, whatever the writer's request passes on.
+func closingCheck(q *Request, reviewer, writer, task string) (text, reviewed string, inputs []contract.InputArtifact, err error) {
+	if writer == "" || task == "" {
+		return "", "", nil, nil
+	}
+	reports, err := q.db().ReviewEarlierReports(q.ctx(), db.ReviewEarlierReportsParams{WriterSessionID: writer, SessionID: reviewer, TaskID: task})
+	if err != nil || len(reports) == 0 {
+		return "", "", nil, err
+	}
+	var list strings.Builder
+	for i, r := range reports {
+		path := fmt.Sprintf("earlier-reviews/%d-%s.md", i+1, r.Head)
+		inputs = append(inputs, contract.InputArtifact{ArtifactId: r.ArtifactID, Path: path})
+		fmt.Fprintf(&list, "\n- %s (%s)", path, r.Verdict)
+		reviewed = r.Head
+	}
+	return "This is a closing check: the change was reviewed before. Check whether each open blocking finding is closed and whether the repair brought in new harm. " +
+		"Do not search the change again; serious harm you notice by chance still counts. The last reviewed head is " + reviewed +
+		". The earlier reports, oldest first, are in your input folder (FLEET_INPUT_DIR):" + list.String() + "\n", reviewed, inputs, nil
 }
 
 // A late result remains stored evidence, but it cannot wake the writer

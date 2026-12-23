@@ -1440,6 +1440,10 @@
       "additionalProperties": true,
       "properties": {
         "reviewBundle": {"$ref": "#/$defs/ReviewBundleCheckout"},
+        "reviewedHead": {
+          "$comment": "A closing check only: the last head of this change that a review judged. The executor stages the difference since then; an older one ignores it.",
+          "type": "string"
+        },
         "contextSourceBindings": {
           "$comment": "Instruction-source-only bindings retained when an exact review restricts the worktree to one repository.",
           "$ref": "#/$defs/ContextSourceBindings"
