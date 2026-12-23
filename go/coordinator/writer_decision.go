@@ -49,7 +49,7 @@ func recordWriterDecision(q *Request, executionID, taskID, projectID string, sum
 	if bot, err := q.db().TaskManagingBot(q.ctx(), taskID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	} else if bot == "" {
-		ask.Data = jsonBytes(doc{"escalation": contract.ProblemEscalationKindCoordinator})
+		ask.Data = jsonBytes(map[string]any{"escalation": contract.ProblemEscalationKindCoordinator})
 	}
 	_, err := askQuestionAs(q, ask)
 	return err

@@ -136,21 +136,32 @@ func (s *Store) write(ctx context.Context, q *Request, locks []string, retry boo
 		return s.run(ctx, q, true, locks, false, fn)
 	}
 	var publications map[db.DeliveryTaskNewerChangeParams]deliveryPublication
-	var withdrawn *withdrawnQuestionRefusal
+	var forgeStops map[forgeChange][]forgeStopEvent
+	var refusal *committedRefusal
 	run := func(wq *Request) error {
-		wq.deliveryPublications = publications
-		defer func() { wq.deliveryPublications = nil }()
-		withdrawn = nil
+		wq.deliveryPublications, wq.forgeStops = publications, forgeStops
+		defer func() { wq.deliveryPublications, wq.forgeStops = nil, nil }()
+		refusal = nil
 		err := fn(wq)
-		if errors.As(err, &withdrawn) {
+		if errors.As(err, &refusal) {
 			return nil
 		}
 		return err
 	}
 	for {
 		err := s.run(ctx, q, true, locks, retry, run)
-		if err == nil && withdrawn != nil {
-			return fail(409, withdrawn.reason)
+		if err == nil && refusal != nil {
+			return fail(409, refusal.reason)
+		}
+		var stops *forgeStopsNeeded
+		if errors.As(err, &stops) {
+			// As below: the write rolled back, and the forge is read without a lock.
+			events, err := readForgeStops(ctx, s.appOf(), stops.change)
+			if err != nil {
+				return &forgeStopsUnread{err}
+			}
+			forgeStops = map[forgeChange][]forgeStopEvent{stops.change: events}
+			continue
 		}
 		var need *deliveryPublicationNeeded
 		if !errors.As(err, &need) {

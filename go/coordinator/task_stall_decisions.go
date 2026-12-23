@@ -535,6 +535,7 @@ func stallRetryLatest(q *Request, t db.Task, key workStallKey, mode, questionID 
 }
 
 func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, questionID string) (*agentSession, error) {
+	defer sendsPersonDecision(q)()
 	if err := recoveryControlReadyFor(q, t, latest, kind, "retry", txWrites(q.tx), false, questionID); err != nil {
 		return nil, err
 	}

@@ -2,7 +2,7 @@
 
 ## Overview
 
-`obs` builds trace spans, propagates W3C trace context, instruments HTTP handlers and transports, and can batch spans to ClickHouse.
+`obs` builds trace spans, propagates W3C trace context, instruments HTTP handlers and transports, and brings spans to ClickHouse through a store on disk.
 
 ## Interface
 
@@ -10,19 +10,19 @@
 - `Span.Set`, `Fail`, and `End` record attributes, error class, timing, and completion.
 - `Handler` and `Transport` wrap HTTP server and client paths. `Recorder` captures response status and access-refusal state; `MarkRefused` marks an access refusal.
 - `SetFailHook` receives a recovered panic of `Handler` or `Pass` (before it is re-raised) and a failed `Pass`, with the span name; `errtrack` sets it.
-- `ClickHouse` migrates, inserts, queries and runs row-less statements (`Exec`, the purge's lightweight `DELETE`) over HTTP. `Writer` buffers spans and flushes in `Run`. `Loss` reads the process-local drop counts and latest loss metadata. `Dropped` includes discards with no store. `PayloadStorageWrites` copies bounded, process-local timestamps for the coordinator's payload-storage roots.
+- `ClickHouse` migrates, inserts, queries and runs row-less statements (`Exec`, the purge's lightweight `DELETE`) over HTTP. `Writer` moves spans from memory to the store and sends them in `Run` ([store on the coordinator's disk](../../docs/designs/fleet-telemetry.md#store-on-the-coordinators-disk)). `AddBatch` stores a host's rows under a key, `Remove` deletes the rows of executions, `Waiting` and `Loss` report what waits and what is lost. The program links the `sqlite` driver. `PayloadStorageWrites` copies bounded, process-local timestamps for the coordinator's payload-storage roots.
 
 ## Invariants
 
 - Trace IDs and span IDs are fixed-width lowercase hexadecimal values; invalid traceparent input is not propagated ([obs.go](obs.go)).
 - A span ends once. `Valid` identifies complete spans, while `Classify` gives stable error classes ([obs.go](obs.go)).
-- The ClickHouse writer batches asynchronously; full or failed batches increase the dropped counter instead of blocking the caller ([clickhouse.go](clickhouse.go)).
+- `Writer.Add` never waits: a full channel drops and counts. A stored group is saved before its insert and repeated unchanged until its outcome is known ([clickhouse.go](clickhouse.go), [spool.go](spool.go)).
 
 ## Side effects
 
 - `SetSink` invokes a process-wide span sink when spans end; `SetFailHook` a process-wide failure hook ([obs.go](obs.go)).
 - HTTP wrappers add trace headers and record response results ([obs.go](obs.go)).
-- `ClickHouse` sends HTTP migrations, inserts, queries and deletes; `Writer.Run` flushes buffered spans until its context ends ([clickhouse.go](clickhouse.go)).
+- `ClickHouse` sends HTTP migrations, inserts, queries and deletes; `Writer.Run` writes the SQLite file at `Path` and holds it exclusively until its context ends ([clickhouse.go](clickhouse.go), [spool.go](spool.go)).
 - The span schema materializes minute counts and p95 merge states for coordinator request latency ([schema.sql](schema.sql)).
 
 ## Verification
@@ -32,3 +32,5 @@ Run from `go/`:
 ```sh
 go test ./obs
 ```
+
+`FLEET_TEST_CLICKHOUSE_URL` with the URL of a server that has an empty database also runs the case `the installed version`: repeats by token and the exception codes of bad rows.
