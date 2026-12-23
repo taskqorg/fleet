@@ -211,6 +211,10 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	}
 	database, waiting := a.store.meter.databaseTime(), waitsText(stalled)
 	if err := a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
+		before, err := q.db().ProblemsSlow(q.ctx(), slowRules)
+		if err != nil {
+			return err
+		}
 		if err := problemsSyncExcept(q, "rules", ps, func(cause string) (*Problem, bool) {
 			if holdRequest(cause) {
 				return nil, true
@@ -228,11 +232,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		}); err != nil {
 			return err
 		}
-		if err := q.db().ProblemsSetDatabaseText(q.ctx(), db.ProblemsSetDatabaseTextParams{Mark: databaseMark, Block: database + "\n" + waiting,
-			Rules: []string{"absence-pass", "latency", inboxReadBudgetRule}}); err != nil {
-			return err
-		}
-		return q.db().ProblemsSetDatabaseText(q.ctx(), db.ProblemsSetDatabaseTextParams{Mark: databaseMark, Block: database, Rules: []string{"work-stalled"}})
+		return setDatabaseText(q, before, database, waiting)
 	}); err != nil {
 		return err
 	}
@@ -420,8 +420,52 @@ func readOpening(raw []byte) *problemOpening {
 	return o
 }
 
-// databaseMark stands between the own text of a slowness card and what the database does (ProblemsSetDatabaseText).
-const databaseMark = "\n\nDatabase now:\n"
+// slowRules are the rules whose cards say what the database does, also a card whose own rule could not run.
+var slowRules = []string{"absence-pass", "latency", inboxReadBudgetRule, "work-stalled"}
+
+const (
+	databaseMark = "\n\nDatabase now:\n" // between the own text of such a card and what the database does
+	lastRiseMark = "Last rise while this card was open: "
+)
+
+// setDatabaseText writes the present answer below each open slowness card. A card judges an hour or a day and the answer ten
+// minutes, so while nothing rises the card keeps the last rise that its own text named (before: the cards as the last pass
+// left them).
+func setDatabaseText(q *Request, before []db.ProblemsSlowRow, database, waiting string) error {
+	last := map[string]string{}
+	for _, p := range before {
+		_, below, _ := strings.Cut(p.Text, databaseMark)
+		last[p.ID] = lastRise(below)
+	}
+	cards, err := q.db().ProblemsSlow(q.ctx(), slowRules)
+	if err != nil {
+		return err
+	}
+	for _, p := range cards {
+		own, _, _ := strings.Cut(p.Text, databaseMark)
+		text := own + databaseMark + database
+		if p.Rule != "work-stalled" { // its own text has the waits
+			text += "\n\n" + waiting
+		}
+		if past := last[p.ID]; past != "" && lastRise(database) == "" {
+			text += "\n\n" + past
+		}
+		if err := q.db().ProblemSetText(q.ctx(), db.ProblemSetTextParams{ID: p.ID, Text: text}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// lastRise is the part of a card's database text that names a rise, present or past, as a past one; "" for none.
+func lastRise(below string) string {
+	for _, part := range strings.Split(below, "\n\n") {
+		if i := strings.Index(part, databaseHead); i >= 0 && strings.Contains(part, databaseRose) {
+			return lastRiseMark + part[i:]
+		}
+	}
+	return ""
+}
 
 // waitsText says who waits on whom, from the wait findings of this pass.
 func waitsText(stalled []contract.Finding) string {

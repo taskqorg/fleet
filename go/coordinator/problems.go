@@ -1930,8 +1930,8 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 			what = "the run that its work names has ended: problem"
 		}
 		own, below, found := strings.Cut(p.Text, databaseMark)
-		if found {
-			database, slow[p.ID] = "What the database does, for the slow items above:\n"+below, true
+		if slow[p.ID] = found; len(below) > len(database) { // the fullest one: it has the waits and the last rise
+			database = below
 		}
 		line := fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
 			what, problemCode(p.Seq), p.Count, oneLine(p.Cause), p.Phase, quoted(own, 300)) + dossiers[p.ID]
@@ -1979,7 +1979,7 @@ func wakeBatch(q *Request, bot string, now time.Time) (lines, problems, question
 		return lines, nil, questions, nil
 	}
 	if hasSlow {
-		lines = append(lines, database)
+		lines = append(lines, "What the database does, for the slow items above:\n"+database)
 	}
 	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. If you cannot settle a Problem, hand it up with problem_escalate kind coordinator and say what is needed. For a work stall, act in this pass. If the owner must give money, access, a deletion, a design choice or save a result, use problem_escalate with that need and say in plain words what he has to decide. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation. To wait for a run that you started, write its executionId into work, also when the run has no host yet: that is an outcome, and the Problem comes back with the result when that run ends. The next batch starts without this conversation, so put what it must know into note and work. Leave each with an outcome: closed, snoozed until a time, watching, an open task or your own run in work, a recovery applied, an escalation or handed up. A note alone is none: the problem returns once, then goes to the coordinator.")
 	if hasNoisyWatch {

@@ -3387,12 +3387,37 @@ func TestSQLRules(t *testing.T) {
 			AND (cause LIKE 'problem:host:%:silent' OR cause LIKE 'problem:absence:%' OR cause LIKE '%:orphans' OR cause='problem:store:x:fill')`).Scan(&open); err != nil || !slices.Equal(open, kept) {
 			t.Fatalf("open %v, %v; want %v", open, err, kept)
 		}
-		// The slowness card, and only it, says once what the database does, also while its own rule cannot run.
-		var slow, texts string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT max(text) FILTER (WHERE rule='absence-pass'),string_agg(text,'|') FROM problem WHERE state='open' AND source='rules'").Scan(&slow, &texts); err != nil ||
-			!strings.HasPrefix(slow, "Invented"+databaseMark+"Which statements took more time than usual is unknown: ") ||
-			!strings.HasSuffix(slow, "\nWaiting: no wait of 5 minutes or longer is recorded.") || strings.Count(texts, databaseMark) != 1 {
-			t.Errorf("slowness card %q of %q, %v", slow, texts, err)
+		// The slowness card, and only it, says what the database does, also while its own rule cannot run: during a rise the
+		// rise, and after it the present and that rise as a past one.
+		meter, waits := e.app.store.meter, "\n\nWaiting: no wait of 5 minutes or longer is recorded."
+		defer func() { meter.rises, meter.risesDays, meter.risesAt = nil, 0, time.Time{} }()
+		card := func(name, want string) (slow string) {
+			t.Helper()
+			var texts string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT max(text) FILTER (WHERE rule='absence-pass'),string_agg(text,'|') FROM problem WHERE state='open' AND source='rules'").Scan(&slow, &texts); err != nil ||
+				!strings.HasPrefix(slow, "Invented"+databaseMark+want) || !strings.Contains(slow, waits) || strings.Count(texts, databaseMark) != 1 {
+				t.Errorf("slowness card, %s: %q of %q, %v", name, slow, texts, err)
+			}
+			return slow
+		}
+		if text := card("nothing read", "Which statements took more time than usual is unknown: "); strings.Contains(text, lastRiseMark) {
+			t.Errorf("a rise that nobody saw: %q", text)
+		}
+		rise := statementRise{Statement: "InventedSlow", Operation: "pass.invented", Total: 9 * time.Minute, Metered: 10 * time.Minute, OverDays: ptr(9 * time.Minute), Rose: true}
+		for _, step := range []struct {
+			name, want string
+			rises      []statementRise
+			past       bool
+		}{{"rise", databaseHead, []statementRise{rise}, false}, {"after it", databaseHead, nil, true}, {"later", databaseHead, nil, true}} {
+			meter.rises, meter.risesDays, meter.risesAt = step.rises, 2, time.Now()
+			if err := rulesPass(e.ctx, e.app); err == nil {
+				t.Fatal("the span rules ran")
+			}
+			text := card(step.name, step.want)
+			_, past, found := strings.Cut(text, waits+"\n\n"+lastRiseMark+databaseHead)
+			if found != step.past || found && !strings.Contains(past, databaseRose+"\nInventedSlow took 54 s of each minute") || strings.Count(text, "InventedSlow") != 1 {
+				t.Errorf("slowness card, %s: %q", step.name, text)
+			}
 		}
 
 		// A stuck pipeline run and its step are one signal. Its Problem tells the present and its opening value, a new number
