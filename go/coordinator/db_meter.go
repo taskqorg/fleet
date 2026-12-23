@@ -69,18 +69,19 @@ func statementOperation(ctx context.Context) string {
 }
 
 func (m *statementMeter) start(ctx context.Context, conn *pgx.Conn, pool, statement string, sql ...string) *runningStatement {
-	now := time.Now()
-	r := &runningStatement{statementKey: statementKey{pool, statementOperation(ctx), statement}, since: now, counted: now, sql: sql}
+	r := &runningStatement{statementKey: statementKey{pool, statementOperation(ctx), statement}, sql: sql}
 	m.mu.Lock()
+	r.since = time.Now()
+	r.counted = r.since
 	m.running[conn] = r
 	m.mu.Unlock()
 	return r
 }
 
 func (m *statementMeter) end(conn *pgx.Conn, r *runningStatement, err error) {
-	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now()
 	if m.running[conn] == r {
 		delete(m.running, conn)
 	}
@@ -134,8 +135,8 @@ func (m *statementMeter) now() []runningStatement {
 // to four times as many rows. A statement still running counts with its time so far and no call, so a statement of many
 // minutes shows while it runs and in the minutes it ran.
 func (m *statementMeter) writeOut() {
-	now := time.Now()
 	m.mu.Lock()
+	now := time.Now() // under mu, as in start and end: a clock read before it could lie behind a time already counted
 	for _, r := range m.running {
 		m.count(r, now)
 	}
