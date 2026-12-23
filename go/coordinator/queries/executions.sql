@@ -414,10 +414,10 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   SELECT 'reviewed', lower(value->>'headSha'), at FROM audit_log
   WHERE split_part(target, ':', 1) = 'forge' AND field = 'code-review' AND value->>'taskId' = @task_id::text AND value->>'headSha' <> ''
   UNION ALL
-  SELECT 'verdict', lower(coalesce(w.review_head, '')) || ' ' || w.verdict, coalesce(e.ended_at, w.delivered_at)
+  SELECT 'verdict', coalesce(lower(nullif(w.review_head, '')), e.id) || ' ' || w.verdict, coalesce(e.ended_at, w.delivered_at)
   -- A reviewer that an agent of the task starts for the task itself has task_id and no review_task_id.
   FROM (SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
-    UNION SELECT x.id FROM execution x WHERE x.task_id = @task_id::text) reviewer
+    UNION SELECT x.id FROM execution x WHERE x.task_id = @task_id::text AND x.review_task_id IS NULL) reviewer
   JOIN execution e ON e.id = reviewer.id JOIN review_result_work w ON w.execution_id = e.id
   WHERE e.tombstoned_at IS NULL AND w.verdict <> ''
   UNION ALL
@@ -447,7 +447,7 @@ GROUP BY kind, ref ORDER BY 3, 1, 2;
 -- name: TaskRunSignalled :one
 -- Whether the signal was given since it was last cleared, the run that a wait was last raised for, and the first failed
 -- review of the series it was last given for. Records of the former hard stop count as given.
-SELECT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || @task_id::text AND a.field IN ('run-budget', 'run-budget-wait')
+SELECT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || @task_id::text AND a.field = 'run-budget'
     AND a.seq > cleared.seq)::boolean AS signalled,
   coalesce((SELECT a.value->>'executionId' FROM audit_log a WHERE a.target = 'task:' || @task_id::text AND a.field = 'run-budget-wait'
     AND a.seq > cleared.seq ORDER BY a.seq DESC LIMIT 1), '')::text AS waited_for,

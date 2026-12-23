@@ -1323,7 +1323,7 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 			return nil
 		}
 		if observed.Matches {
-			continued, err := reviewReplanContinue(q, t, p, *rc, replanContinueKeptHead)
+			continued, err := reviewReplanContinue(q, t, firstString(r.RestartKey, p.ID), *rc, replanContinueKeptHead)
 			if err != nil {
 				return err
 			}
@@ -1555,7 +1555,7 @@ const (
 		"Remove the work outside the revised task text, keep the rest, and push to the same branch. Review starts at round 1 using the revised task text."
 )
 
-func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConvergenceData, lead string) (*agentExecution, error) {
+func reviewReplanContinue(q *Request, t db.Task, key string, rc reviewConvergenceData, lead string) (*agentExecution, error) {
 	owner, sess, err := publishingCloseOwner(q, deref(t.ProjectID), branchPrefix(rc.PRBranch), rc.PRBranch,
 		contract.RepoRef{Provider: rc.PRProvider, Host: rc.PRHost, Slug: rc.PRRepo})
 	if err != nil {
@@ -1606,7 +1606,7 @@ func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConverge
 		if err := sessionPut(q, &s); err != nil {
 			return err
 		}
-		request := "review-replan:continue:" + p.ID
+		request := "review-replan:continue:" + key
 		submitted, err := agentSubmit(q, &contract.MessageSendRequest{
 			SessionId: &s.ID, RequestId: &request, Text: &text,
 		}, "wake")

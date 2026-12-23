@@ -126,7 +126,7 @@ ON CONFLICT (execution_id) DO UPDATE SET
 WITH verdicts AS (
   SELECT e.id, e.started_at, coalesce(e.ended_at, w.delivered_at) AS at, w.review_head, w.verdict, w.artifact_id, w.verdict_summary, w.earlier_findings
   FROM (SELECT x.id FROM execution x WHERE x.review_task_id = @task_id::text
-    UNION SELECT x.id FROM execution x WHERE x.task_id = @task_id::text) reviewer
+    UNION SELECT x.id FROM execution x WHERE x.task_id = @task_id::text AND x.review_task_id IS NULL) reviewer
   JOIN execution e ON e.id = reviewer.id JOIN review_result_work w ON w.execution_id = e.id
   WHERE e.tombstoned_at IS NULL AND w.verdict <> ''
 )

@@ -1118,10 +1118,10 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   SELECT 'reviewed', lower(value->>'headSha'), at FROM audit_log
   WHERE split_part(target, ':', 1) = 'forge' AND field = 'code-review' AND value->>'taskId' = $1::text AND value->>'headSha' <> ''
   UNION ALL
-  SELECT 'verdict', lower(coalesce(w.review_head, '')) || ' ' || w.verdict, coalesce(e.ended_at, w.delivered_at)
+  SELECT 'verdict', coalesce(lower(nullif(w.review_head, '')), e.id) || ' ' || w.verdict, coalesce(e.ended_at, w.delivered_at)
   -- A reviewer that an agent of the task starts for the task itself has task_id and no review_task_id.
   FROM (SELECT x.id FROM execution x WHERE x.review_task_id = $1::text
-    UNION SELECT x.id FROM execution x WHERE x.task_id = $1::text) reviewer
+    UNION SELECT x.id FROM execution x WHERE x.task_id = $1::text AND x.review_task_id IS NULL) reviewer
   JOIN execution e ON e.id = reviewer.id JOIN review_result_work w ON w.execution_id = e.id
   WHERE e.tombstoned_at IS NULL AND w.verdict <> ''
   UNION ALL
@@ -1178,7 +1178,7 @@ func (q *Queries) TaskRunNews(ctx context.Context, taskID string) ([]TaskRunNews
 }
 
 const taskRunSignalled = `-- name: TaskRunSignalled :one
-SELECT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field IN ('run-budget', 'run-budget-wait')
+SELECT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field = 'run-budget'
     AND a.seq > cleared.seq)::boolean AS signalled,
   coalesce((SELECT a.value->>'executionId' FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field = 'run-budget-wait'
     AND a.seq > cleared.seq ORDER BY a.seq DESC LIMIT 1), '')::text AS waited_for,

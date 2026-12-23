@@ -118,9 +118,9 @@ type taskRuns struct {
 }
 
 // past: the task asks for a look, by its number of runs or by its failed reviews in a row. A mark of 0 switches only the first off.
-func (r taskRuns) past(mark int64) bool { return r.pastRuns(mark) || len(r.fails) >= reviewSeriesLook }
-
-func (r taskRuns) pastRuns(mark int64) bool { return mark > 0 && int64(len(r.runs)) >= mark }
+func (r taskRuns) past(mark int64) bool {
+	return mark > 0 && int64(len(r.runs)) >= mark || len(r.fails) >= reviewSeriesLook
+}
 
 func taskRunsOf(q *Request, taskID string, mark int64) (r taskRuns, err error) {
 	return unscoped(q, func() (r taskRuns, err error) {
@@ -274,7 +274,7 @@ func raiseTaskLook(q *Request, err error) error {
 		return err
 	}
 	s.Waiting = &taskRunWait{ExecutionID: s.ExecutionID, SessionID: wait.session}
-	if _, err := recordReviewSeries(q, t, s, given.ReviewsFrom, true); err != nil {
+	if _, err := newLook(q, t, s, given, true); err != nil {
 		return err
 	}
 	if err := audit(q, "task:"+t.ID, "run-budget-wait", nil, s.Waiting, auditExtra{ProjectID: t.ProjectID, Reason: wait.Error()}); err != nil {
@@ -283,16 +283,27 @@ func raiseTaskLook(q *Request, err error) error {
 	return reopenTaskRunSignal(q, t, s)
 }
 
-// recordReviewSeries: whether the signal was not given yet for this series of failed reviews, known by its first one; apply
+// newLook: the signal was not given yet for the mark, or for this series of failed reviews, known by its first one; apply
 // records that it is given now.
-func recordReviewSeries(q *Request, t db.Task, s taskRunSignal, given string, apply bool) (bool, error) {
-	if len(s.FailedReviews) == 0 || s.FailedReviews[0].ExecutionID == given {
-		return false, nil
+func newLook(q *Request, t db.Task, s taskRunSignal, given db.TaskRunSignalledRow, apply bool) (bool, error) {
+	mark := s.Budget > 0 && s.Count >= s.Budget && !given.Signalled
+	series := len(s.FailedReviews) > 0 && s.FailedReviews[0].ExecutionID != given.ReviewsFrom
+	extra := auditExtra{ProjectID: t.ProjectID, Reason: s.text()}
+	if mark && apply {
+		if err := audit(q, "task:"+t.ID, "run-budget", nil, struct {
+			ExecutionID string `json:"executionId"`
+			Count       int64  `json:"count"`
+			Budget      int64  `json:"budget"`
+		}{s.ExecutionID, s.Count, s.Budget}, extra); err != nil {
+			return true, err
+		}
 	}
-	if !apply {
-		return true, nil
+	if series && apply {
+		if err := audit(q, "task:"+t.ID, "run-budget-reviews", nil, s.FailedReviews[0], extra); err != nil {
+			return true, err
+		}
 	}
-	return true, audit(q, "task:"+t.ID, "run-budget-reviews", nil, s.FailedReviews[0], auditExtra{ProjectID: t.ProjectID, Reason: s.text()})
+	return mark || series, nil
 }
 
 // reopenTaskRunSignal: the signal can be closed, snoozed, or watched for some other work. Opening it anew reaches the one who looks.
@@ -350,9 +361,8 @@ func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
 		return true, problemClose(q, taskRunBudgetCause(id))
 	}
 	s := runs.signal(t, mark)
-	newMark := runs.pastRuns(mark) && !given.Signalled
-	newSeries, err := recordReviewSeries(q, t, s, given.ReviewsFrom, apply)
-	if err != nil || !open && !newMark && !newSeries {
+	fresh, err := newLook(q, t, s, given, apply)
+	if err != nil || !open && !fresh {
 		return false, err // somebody closed it: only a new reason or a wait opens it again
 	}
 	if open {
@@ -365,23 +375,14 @@ func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
 		}
 		// Runs is missing in a Problem of the former hard stop.
 		if old.Runs != nil && old.Count == s.Count && old.Budget == s.Budget && old.ExecutionID == s.ExecutionID && (old.Waiting == nil) == (s.Waiting == nil) &&
-			len(old.FailedReviews) == len(s.FailedReviews) && !newMark && !newSeries {
+			len(old.FailedReviews) == len(s.FailedReviews) && !fresh {
 			return false, nil
 		}
 	}
 	if !apply {
 		return true, nil
 	}
-	if newMark {
-		if err := audit(q, "task:"+id, "run-budget", nil, struct {
-			ExecutionID string `json:"executionId"`
-			Count       int64  `json:"count"`
-			Budget      int64  `json:"budget"`
-		}{s.ExecutionID, s.Count, mark}, auditExtra{ProjectID: t.ProjectID, Reason: s.text()}); err != nil {
-			return true, err
-		}
-	}
-	if newSeries {
+	if fresh {
 		return true, reopenTaskRunSignal(q, t, s)
 	}
 	return true, raiseTaskRunSignal(q, t, s)
@@ -437,8 +438,19 @@ func taskReplannable(q *Request, p db.Problem) (taskRunSignal, db.Task, error) {
 	if err != nil {
 		return s, t, err
 	}
-	if len(s.FailedReviews) == 0 {
+	// The stored list is as old as the last audit pass: a Pass since then ended the series.
+	fails, err := q.db().TaskReviewFails(q.ctx(), t.ID)
+	if err != nil {
+		return s, t, err
+	}
+	if len(fails) < reviewSeriesLook {
 		return s, t, fail(409, "A replan needs failed reviews in a row")
+	}
+	if pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID)); err != nil || pr.Number > 0 && !open {
+		if err == nil {
+			err = fail(409, "The task's change is not open any more")
+		}
+		return s, t, err
 	}
 	blocked, err := waitReason(q, t.ID)
 	if err == nil && deref(t.WaitReason) == awaitingReviewReplan {
@@ -472,8 +484,8 @@ func taskLookable(q *Request, p db.Problem) (s taskRunSignal, t db.Task, err err
 	if err != nil {
 		return s, t, err
 	}
-	if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
-		return s, t, fail(409, "The task is held, paused or finished")
+	if !openTask[string(t.State)] || taskStopped(t) {
+		return s, t, fail(409, "The task is held, paused, finished or finishing outside Fleet")
 	}
 	return s, t, nil
 }

@@ -355,11 +355,20 @@ func TestSQLRules(t *testing.T) {
 		}
 		expect("the replan's Problem takes over", 0, 1, "closed")
 		write(func(q *Request) error {
-			if got, err := taskLoad(q, task); err != nil || deref(got.WaitReason) != awaitingReviewReplan {
-				t.Errorf("after replan the task waits for %q, %v", deref(got.WaitReason), err)
-			}
-			if err := reviewAllowed(q, task); !errors.Is(err, errTaskWaitingReviewReplan) {
-				t.Errorf("a review during the replan: %v", err)
+			// The test keeps no artifacts, so the replan ends in a question. No review starts before or after that.
+			for _, want := range []string{awaitingReviewReplan, "question"} {
+				got, err := taskLoad(q, task)
+				if err != nil || deref(got.WaitReason) != want {
+					t.Errorf("after replan the task waits for %q, %v, want %q", deref(got.WaitReason), err, want)
+				}
+				if err := reviewAllowed(q, task); !errors.Is(err, errTaskWaitingReviewReplan) {
+					t.Errorf("a review while the task waits for %q: %v", want, err)
+				}
+				if _, _, err := reviewReplanStep(q, got, now); err != nil {
+					t.Error(err)
+				} else if _, err := taskTransition(q, task, "blocked", "question"); err != nil {
+					t.Error(err)
+				}
 			}
 			return nil
 		})

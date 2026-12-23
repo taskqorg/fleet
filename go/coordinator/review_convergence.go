@@ -199,14 +199,24 @@ func reviewReplanEvidence(q *Request, taskID, projectID string) (*reviewConverge
 	return ref, nil
 }
 
-// reviewAllowed: a failed review never stops the next one. Only a task that waits for its replan has no writer whose head a
-// review could help.
+// reviewAllowed: a failed review never stops the next one. Only a task that waits for its replan, or for
+// the decision a replan asked for, has no writer whose head a review could help.
 func reviewAllowed(q *Request, taskID string) error {
 	t, err := q.db().TaskGet(q.ctx(), taskID)
 	if errors.Is(err, pgx.ErrNoRows) || taskID == "" {
 		return nil
 	}
-	if err == nil && deref(t.WaitReason) == awaitingReviewReplan {
+	if err != nil || deref(t.WaitReason) == awaitingReviewReplan {
+		if err == nil {
+			err = errTaskWaitingReviewReplan
+		}
+		return err
+	}
+	question, err := q.db().TaskReviewConvergenceQuestion(q.ctx(), taskID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && question.State != db.QuestionStateOpen {
+		return nil
+	}
+	if err == nil {
 		err = errTaskWaitingReviewReplan
 	}
 	return err
