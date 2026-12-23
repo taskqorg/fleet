@@ -886,6 +886,11 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	if err := taskAllowsSessionTurn(q, &s, firstString(s.DeliveryID, s.TaskID), false); err != nil {
 		return none, err
 	}
+	if source == "" {
+		if err := reviewKeepsItsHead(q, &s, text); err != nil {
+			return none, err
+		}
+	}
 	// A repeated request answered above without checking its files again; a new one checks them now.
 	attachments, err := messageAttachments(q, ids, &s)
 	if err != nil {
