@@ -1838,6 +1838,16 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		}
 		ids = append([]string{}, artifactIDs...)
 	}
+	var noChange, judge bool
+	if selected.id != "" {
+		row, err := taskLoad(q, t.ID)
+		if err != nil {
+			return "", err
+		}
+		if noChange, judge, err = noChangeJudgement(q, row, selected.id); err != nil {
+			return "", err
+		}
+	}
 	body := t.Title
 	if selected.id != "" && text == nil {
 		summary, err := q.db().TaskResultReportSummary(q.ctx(), db.TaskResultReportSummaryParams{
@@ -1847,6 +1857,9 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 			return "", err
 		}
 		body = firstString(summary, body)
+		if judge {
+			body = "Nothing was changed. The worker reported: " + body
+		}
 	}
 	if text != nil {
 		if t.FailedCheckExecutionID != "" {
@@ -1882,15 +1895,15 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 			return "", err
 		}
 	}
-	if t.AutoAccept && !proofMissing {
+	if t.AutoAccept && !proofMissing && !judge {
 		return autoAcceptRequestedResult(q, t, ask, ids, open, "project automatic acceptance")
 	}
-	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman && !proofMissing {
+	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman && !proofMissing && !judge {
 		row, err := taskLoad(q, t.ID)
 		if err != nil {
 			return "", err
 		}
-		if isEvidenceOnlyResult(row, deliveryPolicyForProject(q, deref(row.ProjectID))) {
+		if isEvidenceOnlyResult(row, deliveryPolicyForProject(q, deref(row.ProjectID)), noChange) {
 			return autoAcceptRequestedResult(q, t, ask, ids, open, "evidence-only completion")
 		}
 	}

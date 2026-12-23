@@ -365,7 +365,7 @@ func (h runHealth) emptyExit() bool {
 
 // noChangeReport: the run ended with a confirmed unchanged worktree (runHealth, written by observe and
 // qualifyRunWork's callers) and sent a worker report (written by workerDone) with outcome succeeded and a
-// non-blank summary; its summary is the written result.
+// non-blank summary. It is a finished run, not a failed one, for every task, and its summary is the written result.
 func noChangeReport(e rawObject) bool {
 	var r struct {
 		Outcome string `json:"outcome"`
@@ -373,6 +373,21 @@ func noChangeReport(e rawObject) bool {
 	}
 	lenientDecode(e["report"], &r)
 	return r.Outcome == "succeeded" && strings.TrimSpace(r.Summary) != "" && readRunHealth(e["runHealth"]).emptyExit()
+}
+
+// noChangeJudgement: the run is a noChangeReport of a task that does not declare it asks for no change
+// (resultOnly or reportOnlyTask). Such a result waits for one judgement through the acceptance path and is never
+// accepted automatically.
+func noChangeJudgement(q *Request, t db.Task, runID string) (noChange, judge bool, err error) {
+	if runID == "" {
+		return false, false, nil
+	}
+	e, err := executionRawMaybe(q, runID)
+	if err != nil || e == nil || !noChangeReport(e) {
+		return false, false, err
+	}
+	req, _ := taskAcceptancePolicy(t)
+	return true, !req.ResultOnly && !reportOnlyTask(t), nil
 }
 
 func runResultArtifact(name string) bool {
@@ -406,9 +421,7 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 		return err
 	}
 	req, _ := taskAcceptancePolicy(t)
-	// A task that asks for no change (resultOnly, or reportOnlyTask) is delivered by a successful written report.
-	// A change task with the same run still ends nothing_delivered.
-	if (req.ResultOnly || reportOnlyTask(t)) && noChangeReport(e) {
+	if noChangeReport(e) {
 		return nil
 	}
 	if !req.ResultOnly && h.Work.State == "observed" && !h.emptyExit() {
