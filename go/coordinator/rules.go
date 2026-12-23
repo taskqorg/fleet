@@ -465,7 +465,11 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 		// A restart stops every pass for a while: silence before this process started is the deploy, not a stuck pass
 		// (2026-11-24: each coordinator release opened pass.dispatch, pass.lost and pass.watch questions).
 		silence := min(p.Age-p.Duration-lag.Seconds(), float64(nowMs()-processStarted)/1000)
-		if limit := d.(time.Duration) * time.Duration(rulePassMisses); silence >= limit.Seconds() && limit > 0 {
+		// The next completion is due one run plus one wait after the last: a pass that runs 69 s on a 3 s wait is
+		// quiet for 72 s between completions on schedule (2026-12: pass.connections, pass.read-tokens).
+		period := d.(time.Duration)
+		limit := period*time.Duration(rulePassMisses) + time.Duration(p.Duration*float64(time.Second))
+		if silence >= limit.Seconds() && period > 0 {
 			f := contract.Finding{Rule: "absence-pass", Subject: p.Name, Value: silence, Cause: "problem:absence:" + p.Name, Exemplars: []string{p.TraceID}}
 			text(&f, fmt.Sprintf("Coordinator pass %s last completed %d seconds ago.", p.Name, int(silence)))
 			out = append(out, f)
