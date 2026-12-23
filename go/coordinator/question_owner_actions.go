@@ -73,7 +73,6 @@ func configureOwnerQuestionAction(q *Request, action contract.QuestionOwnerActio
 		ask.Text += " Approval also closes the originating technical blocker."
 	}
 	ask.Text += "\n\n" + reason
-	ask.DirectToOwner = true
 	ask.Options = jsonBytes(ownerQuestionOptions{OwnerAction: &action, Choices: []string{approveVisualPromotion, declineOwnerAction}})
 	return holder, nil
 }

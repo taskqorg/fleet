@@ -148,7 +148,7 @@ func telegramRoomQuestionSendAllowed(q *Request, questionID, workID string, now 
 	if err != nil {
 		return false, false, err
 	}
-	if row.Class == "information" {
+	if row.Class == "information" || row.Class == "coordinator" {
 		return true, false, nil
 	}
 	raw := recOf(json.RawMessage(row.Data))["taskFailureTriage"]

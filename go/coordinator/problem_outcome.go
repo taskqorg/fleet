@@ -105,6 +105,31 @@ func holdProblem(q *Request, id string, seq int64, project *string, by, need str
 	return audit(q, "problem:"+problemCode(seq), "holder", nil, "coordinator", auditExtra{ProjectID: project, Reason: need})
 }
 
+// problemsRunEnded wakes the Problems whose work names this ended run, and answers their bots (ProblemsRunEnded).
+func problemsRunEnded(q *Request, executionID string) ([]string, error) {
+	bots, err := unscoped(q, func() ([]string, error) { return q.db().ProblemsRunEnded(q.ctx(), executionID) })
+	if err == nil && len(bots) > 0 && q.app != nil {
+		afterCommit(q, q.app.wakeBots)
+	}
+	return bots, err
+}
+
+// checkWorkRuns refuses in a bot's work every run that the bot cannot wait for: the Problem would rest without an end.
+func checkWorkRuns(q *Request, id string) error {
+	runs, err := unscoped(q, func() ([]db.ProblemWorkRunsRow, error) {
+		return q.db().ProblemWorkRuns(q.ctx(), db.ProblemWorkRunsParams{ID: id, Caller: strings.TrimPrefix(q.agent, "execution:")})
+	})
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		if !r.Waits {
+			return fail(400, "work names "+r.ID+". A Problem waits only for an agent run that you started and that is not over. Name the executionId of such a run, or take this id out: read an ended run with execution_status and put what matters into note.")
+		}
+	}
+	return nil
+}
+
 // returnIdleProblems makes every Problem that rests without an end pending again (ProblemsIdle).
 func returnIdleProblems(q *Request) (int64, error) {
 	rows, err := q.db().ProblemsIdle(q.ctx())

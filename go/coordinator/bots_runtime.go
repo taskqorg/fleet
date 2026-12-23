@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -343,7 +342,7 @@ type botPermissionWait struct{ *HTTPError }
 
 // prepareBotSessionForTurn rechecks bot authority and snapshots the context when the turn can start.
 // An existing transition is applied by agentEnqueue.
-func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool, blockerProject string) (*botExecutionContext, error) {
+func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool) (*botExecutionContext, error) {
 	row, err := unscoped(q, func() (db.BotTurnInputsRow, error) {
 		return q.db().BotTurnInputs(q.ctx(), s.BotID)
 	})
@@ -369,14 +368,9 @@ func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool, blocke
 			Duty:         botDutyOf(row.Duty),
 		},
 	}}
-	if blockerProject != "" {
-		if err := checkTechnicalBlockerSession(q, s, &b, blockerProject); err != nil {
-			return nil, err
-		}
-	}
 	if err := botAuthorityCheck(q, &b); err != nil {
 		var denied *HTTPError
-		if blockerProject == "" && asHTTP(err, &denied) && denied.Code == 403 {
+		if asHTTP(err, &denied) && denied.Code == 403 {
 			return nil, &botPermissionWait{denied}
 		}
 		return nil, err
@@ -405,19 +399,6 @@ func checkTechnicalBlockerBot(q *Request, b *botFull, project string) error {
 	}
 	if !agentView[dispatchAgentProfile](profile).FleetOperations {
 		return fail(409, blockerPMUnavailable)
-	}
-	return nil
-}
-
-func checkTechnicalBlockerSession(q *Request, s *agentSession, b *botFull, project string) error {
-	if s.ProjectID != project {
-		return fail(409, blockerPMUnavailable)
-	}
-	if err := checkTechnicalBlockerBot(q, b, project); err != nil {
-		return err
-	}
-	if !botTransitionMatches(s, b) {
-		return errBotPendingTransition
 	}
 	return nil
 }
@@ -717,10 +698,6 @@ type botWakeProvenance struct {
 	Addressed      bool          `json:"addressed,omitempty"`
 }
 
-func technicalBlockerWake(source, requestID string, wake *botWakeProvenance) bool {
-	return source == "trigger" && wake != nil && wake.Cause == "needs_you" && strings.HasPrefix(requestID, "blocker:")
-}
-
 type botWakeReq struct {
 	Cause          string
 	DedupKey       string
@@ -796,16 +773,13 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		if at.IsZero() {
 			at = time.Now()
 		}
-		asked, open, err := questionWakeBatch(q, b.Id, at)
-		if err != nil {
+		var lines []string
+		lines, problems, questions, err = wakeBatch(q, b.Id, at)
+		n := len(problems) + len(questions)
+		if err != nil || n == 0 {
 			return nil, s.ID, false, err
 		}
-		lines, ids, err := problemWakeBatch(q, b.Id, at, utf8.RuneCountInString(strings.Join(asked, "")))
-		if err != nil || len(ids)+len(open) == 0 {
-			return nil, s.ID, false, err
-		}
-		text = fmt.Sprintf("Fleet: %d items for you in project %s. "+quotedNote+"\n\n%s", len(ids)+len(open), b.ProjectId, strings.Join(append(asked, lines...), "\n\n"))
-		problems, questions = ids, open
+		text = fmt.Sprintf("Fleet: %d items for you in project %s. "+quotedNote+"\n\n%s", n, b.ProjectId, strings.Join(lines, "\n\n"))
 	}
 	if t := req.Trigger; t != nil {
 		text += fmt.Sprintf("\n\nTrigger %s (revision %d)", t.Name, t.Revision)
@@ -818,7 +792,6 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 			text += "\n\n" + digest
 		}
 	}
-	blockerWake := technicalBlockerWake(req.Source, rid, wake)
 	pending, err := pendingConversationOwnerInput(q, s, true)
 	if err != nil {
 		return nil, s.ID, false, err
@@ -826,22 +799,12 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	if pending && len(problems)+len(questions) > 0 {
 		return nil, s.ID, false, nil // a person's message goes first; the items stay pending
 	}
-	if activeExec != nil || blockerWake || pending {
-		submitted, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil)
+	if activeExec != nil || pending {
+		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake, nil)
 		if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
 			return nil, s.ID, false, logBlockedTrigger(q, s, req.Trigger, firstString(req.LegacyKey, rid), req.Cause, err)
 		}
-		if err != nil || !blockerWake {
-			return nil, s.ID, err == nil, err
-		}
-		if q.app != nil {
-			afterCommit(q, func() { q.app.wakeDispatch() })
-		}
-		if submitted.execution == nil {
-			return nil, s.ID, true, nil
-		}
-		rec, err := readBotRun(q, submitted.execution.ID)
-		return &rec, s.ID, true, err
+		return nil, s.ID, err == nil, err
 	}
 	if err := botAuthorityCheck(q, b); err != nil {
 		return nil, "", false, err

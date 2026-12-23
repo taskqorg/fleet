@@ -177,21 +177,37 @@ func sentAutomatically(mark *bool, sentBy, traceActor string) bool {
 }
 
 // carriesAsker is carriesPerson for the result of a run: who asked for it. The name alone proves nothing, because a timed
-// trigger is sent in the name of the person who saved it: a run that started automatically is no person's act.
-func carriesAsker(q *Request, executionID string) (func(), error) {
+// trigger is sent in the name of the person who saved it: a run that started automatically is no person's act. For a result
+// that goes to a bot, a run that another bot run started was asked for by whoever asked for that run, back to the first one.
+func carriesAsker(q *Request, executionID string, toBot bool) (func(), error) {
 	none := func() {}
-	asked, err := q.db().BotTurnMessage(q.ctx(), &executionID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return none, nil
+	for {
+		asked, err := q.db().BotTurnMessage(q.ctx(), &executionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return none, nil
+		}
+		if err != nil {
+			return none, err
+		}
+		if starter, ok := strings.CutPrefix(asked.TraceActor, "execution:"); ok && toBot && starter != executionID {
+			if bot, err := q.db().ExecutionBotID(q.ctx(), starter); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return none, err
+			} else if bot != "" {
+				executionID = starter
+				continue
+			}
+		}
+		m, err := messageOf(asked.Message)
+		if err != nil || sentAutomatically(m.Automatic, m.SentBy, asked.TraceActor) {
+			return none, err
+		}
+		if m.Source == "wake" { // a result that already answered a person's request (automaticMessage)
+			before := q.personDecision
+			q.personDecision = true
+			return func() { q.personDecision = before }, nil
+		}
+		return carriesPerson(q, asked.TraceActor), nil
 	}
-	if err != nil {
-		return none, err
-	}
-	m, err := messageOf(asked.Message)
-	if err != nil || sentAutomatically(m.Automatic, m.SentBy, asked.TraceActor) {
-		return none, err
-	}
-	return carriesPerson(q, asked.TraceActor), nil
 }
 
 // automaticTaskStart: nobody asked for this start of the task's own conversation. Not automatic: a person's message or
