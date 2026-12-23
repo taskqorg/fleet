@@ -536,6 +536,22 @@ func TestSQLRules(t *testing.T) {
 		waits("read again", doc{})
 		warned("read again", 0)
 
+		// A live run works on its Problem, unless that the run lives is the fault.
+		live := map[string]work{}
+		for _, fault := range []string{"", "stuck", "missing-capability", nativeInactivity, handoffStall, silentStall} {
+			w := add("direct", "problem:invented:live:"+fault, "")
+			live[fault] = w
+			lifecycleSQL(t, e, "UPDATE execution SET state=CASE WHEN $2 IN ('missing-capability','handoff') THEN 'preparing' ELSE 'running' END::execution_state,ended_at=NULL WHERE id=$1", w.run, fault)
+			lifecycleSQL(t, e, "UPDATE problem SET rule=CASE WHEN $2 IN ('handoff','silent') THEN '' ELSE $2 END,data=data || jsonb_build_object('stallKind',$2::text) WHERE id=$1", w.problem, fault)
+		}
+		onList := waits("live runs", doc{})
+		for fault, w := range live {
+			if _, waiting := onList[w.problem]; waiting != (fault != "") {
+				t.Errorf("live run, fault %q: on the list %v", fault, waiting)
+			}
+			lifecycleSQL(t, e, "UPDATE problem SET state='closed' WHERE id=$1", w.problem)
+		}
+
 		// Asking the owner needs the name of what only he can give.
 		escalate := doc{"id": later.problem, "kind": "product", "text": "Which of the two pages do you want?"}
 		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_escalate", escalate, e.ownerHeaders()); code != 400 {
@@ -1572,6 +1588,7 @@ func TestSQLRules(t *testing.T) {
 			"after the task":   {`{"actor":"execution:invented","reason":"Invented"}`, "completed", false},
 			"without a record": {"", "in_progress", false},
 			"by Fleet":         {`{"actor":"fleet","reason":"Invented"}`, "in_progress", false},
+			"by a Fleet part":  {`{"actor":"system:invented","reason":"Invented"}`, "in_progress", false},
 			"as a consequence": {`{"actor":"somebody","reason":"Invented","automatic":true}`, "in_progress", false},
 		} {
 			id, task := newID(), newID()
@@ -1589,7 +1606,7 @@ func TestSQLRules(t *testing.T) {
 				got = append(got, r.ID)
 			}
 		}
-		if err != nil || len(rows) != 5 || !slices.Equal(got, want) {
+		if err != nil || len(rows) != 6 || !slices.Equal(got, want) {
 			t.Errorf("findings %v of %d questions, %v; want %v", got, len(rows), err, want)
 		}
 	})
