@@ -78,8 +78,76 @@ func borrowsPerson(q *Request) func() {
 // request, although Fleet writes them. Without a person nothing changes.
 func sendsPersonDecision(q *Request) func() {
 	before := q.personDecision
-	q.personDecision = personRequests(q)
+	q.personDecision = before || personRequests(q)
 	return func() { q.personDecision = before }
+}
+
+// carriesPerson is sendsPersonDecision for what Fleet does later, in its own request, with what by has decided or sent:
+// a recorded answer, the actor of a run.
+func carriesPerson(q *Request, by string) func() {
+	before := q.personDecision
+	p := q.peopleSnapshot().person(by)
+	q.personDecision = before || personEmail.MatchString(by) && (p == nil || !p.machine() && !isManagedMachinePrincipal(p))
+	return func() { q.personDecision = before }
+}
+
+// passesTakeover: a person decides here about a task that is taken over. What only waits for the end of the takeover (held
+// messages, held starts, the task wake) is then no pending work.
+func passesTakeover(q *Request, t db.Task) (bool, error) {
+	if !q.personDecision {
+		return false, nil
+	}
+	hold, err := taskTakeoverHold(q, t)
+	return hold != nil, err
+}
+
+// workBesideTakeover: the task has queued or running work, or an answer on its way, that no takeover holds.
+func workBesideTakeover(q *Request, taskID string) (bool, error) {
+	pending, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &taskID, IncludeReplies: true, HeldPrefix: takeoverHoldPrefix})
+	if err != nil || pending {
+		return pending, err
+	}
+	active, err := q.db().TaskActiveLinkedExecutionCount(q.ctx(), &taskID)
+	if err != nil || active == 0 {
+		return false, err
+	}
+	held, err := q.db().TaskHeldStartCount(q.ctx(), &taskID)
+	return active > held, err
+}
+
+// startYieldsToPerson: a takeover holds this start, and a person decides now. submitTaskContinuation takes it back.
+func startYieldsToPerson(q *Request, id string) (bool, error) {
+	if !q.personDecision {
+		return false, nil
+	}
+	return startHeldByTakeover(q, id)
+}
+
+// takeBackHeldStart makes room in the conversation for the run of a person's decision.
+func takeBackHeldStart(q *Request, sid string) error {
+	active, err := agentActive(q, sid)
+	if err != nil || active == nil {
+		return err
+	}
+	if yields, err := startYieldsToPerson(q, active.ID); err != nil || !yields {
+		return err
+	}
+	e, err := executionGetAs[dispatchExecution](q, active.ID)
+	if err != nil {
+		return err
+	}
+	hold, err := executionTakeoverHold(q, e.ID)
+	if err != nil || hold == nil {
+		return err
+	}
+	row, err := q.db().BotTurnMessage(q.ctx(), &e.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return takeBackStart(q, &e, row, hold.Reason)
 }
 
 // automaticMessage: nobody asked for the run that this message starts. It is decided once, when the message is sent, and

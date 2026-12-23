@@ -1426,6 +1426,7 @@ WHERE p.cause='delivery-verification-gap:'||sqlc.arg(task_id)::text
 SELECT EXISTS (
  SELECT 1 FROM execution e WHERE e.task_id= @task_id AND e.session_id IS DISTINCT FROM sqlc.arg(session_id)::text
  AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
+ AND NOT (sqlc.arg(beside_takeover)::boolean AND e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true')
 )::boolean;
 
 -- name: TaskLatestReworkedDesign :one

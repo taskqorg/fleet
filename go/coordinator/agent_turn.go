@@ -1701,6 +1701,12 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 			requestID = reviewResultWake + e.ID
 		}
 	}
+	// The result of a run that a person asked for answers that person's act.
+	asked, err := q.db().BotTurnMessage(q.ctx(), &e.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	defer carriesPerson(q, asked.TraceActor)()
 	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: &requestID, Text: &text}, "wake")
 	if !reviewDelivery && pgCode(err) == "" {
 		return nil

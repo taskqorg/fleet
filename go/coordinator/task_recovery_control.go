@@ -83,6 +83,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	}
 	var retrySource string
 	if action == "retry" {
+		defer sendsPersonDecision(q)()
 		_, latest, _, err := recoveryTarget(q, p, false)
 		if err != nil {
 			return out, err
@@ -583,11 +584,21 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 			}
 		}
 	}
+	beside := false
+	if action == "retry" {
+		var err error
+		if beside, err = passesTakeover(q, t); err != nil {
+			return err
+		}
+	}
 	var pendingWork bool
-	if cache != nil && !lock && cache.pendingChecked {
+	if cache != nil && !lock && cache.pendingChecked && !beside {
 		pendingWork = cache.pendingWork
 	} else {
 		pending, err := unscoped(q, func() (bool, error) {
+			if beside {
+				return workBesideTakeover(q, t.ID)
+			}
 			finishPending := q.startQuestionListGenericStall(questionListGenericStallPendingBeforeLinked)
 			pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
 			finishPending()
@@ -611,7 +622,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 			return err
 		}
 		pendingWork = pending || reply
-		if cache != nil && !lock {
+		if cache != nil && !lock && !beside {
 			cache.pendingChecked, cache.pendingWork = true, pendingWork
 		}
 	}
@@ -628,11 +639,11 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	if action == "retry" && !confirmedClosed {
 		if wait, err := taskStallPrerequisite(q, t, time.Now()); err != nil {
 			return err
-		} else if wait.Reason != "" && !(wait.Takeover && personRequests(q)) {
+		} else if wait.Reason != "" && !(wait.Takeover && (q.personDecision || personRequests(q))) {
 			return fail(409, wait.Reason)
 		}
 	}
-	if kind == "stalled" || kind == "result" {
+	if (kind == "stalled" || kind == "result") && !beside {
 		slot := 0
 		if action == "offer" {
 			slot = 1
@@ -1081,8 +1092,12 @@ func taskRecoveryRetrySessionFor(q *Request, t db.Task, latest db.TaskAcceptance
 			}
 		}
 	}
+	yields, err := startYieldsToPerson(q, latest.ID)
+	if err != nil {
+		return nil, err
+	}
 	if latest.Kind != db.ExecutionKindAgentRun ||
-		(!abandonedRetry && (latest.Observation != db.ObservationConfirmed || deref(latest.Problem) == "unknown:abandoned")) {
+		(!abandonedRetry && !yields && (latest.Observation != db.ObservationConfirmed || deref(latest.Problem) == "unknown:abandoned")) {
 		return nil, fail(409, "The previous agent turn must have a confirmed terminal observation")
 	}
 	if dutyRetry && deref(t.WaitReason) == awaitingResult {

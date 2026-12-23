@@ -1089,6 +1089,7 @@ func completeReviewConvergenceAfterPRCloseByRequest(q *Request, requestID, close
 		}
 	case reviewConvergenceNarrowScope:
 		if openTask[string(t.State)] && rc.RestartSessionID == "" {
+			defer carriesPerson(q, deref(qRow.AnsweredBy))()
 			if err := withSavepoint(q, func(sub *Request) error {
 				return startFreshReviewConvergenceTurn(sub, t, qRow.ID, rc)
 			}); err != nil {

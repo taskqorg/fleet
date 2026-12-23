@@ -740,7 +740,7 @@ func validateClosedChangeReopenSession(q *Request, t db.Task, sid string) error 
 	return nil
 }
 
-func checkClosedChangeReopenReady(ctx context.Context, a *App, id string, cc *closedChangeDecision, latestChange bool) (superseded, deferred bool, err error) {
+func checkClosedChangeReopenReady(ctx context.Context, a *App, id string, cc *closedChangeDecision, questionID string, latestChange bool) (superseded, deferred bool, err error) {
 	if !latestChange {
 		return true, false, nil
 	}
@@ -769,6 +769,11 @@ func checkClosedChangeReopenReady(ctx context.Context, a *App, id string, cc *cl
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		answer, err := q.db().TaskQuestion(q.ctx(), questionID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		defer carriesPerson(q, deref(answer.AnsweredBy))()
 		if err := recoveryControlReadyFor(q, t, latest, prCIRecovery, "retry", false, false, ""); err != nil {
 			var he *HTTPError
 			if errors.As(err, &he) && he.Code == 409 {
@@ -818,7 +823,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		URL:        firstString(rec.URL, o.url),
 		SessionID:  firstString(rec.SessionID, deref(target.worker.SessionID)),
 	}
-	superseded, deferred, reopenErr := checkClosedChangeReopenReady(ctx, a, id, &cc, target.latestChange)
+	superseded, deferred, reopenErr := checkClosedChangeReopenReady(ctx, a, id, &cc, rec.QuestionID, target.latestChange)
 	if deferred {
 		return nil
 	}
@@ -871,7 +876,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		case !o.branchPresent:
 			reopenErr = errors.New("source branch is no longer present on the forge")
 		default:
-			reopenErr = reopenClosedChangeOnForge(ctx, a, project, id, &cc, target.latestChange)
+			reopenErr = reopenClosedChangeOnForge(ctx, a, project, id, &cc, rec.QuestionID, target.latestChange)
 			if errors.Is(reopenErr, errClosedReopenDeferred) {
 				return nil
 			}
@@ -952,6 +957,11 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 				return closeSupersededClosedChangeProblemInTx(q, t.ID, target.key())
 			}
 		}
+		answer, err := q.db().TaskQuestion(q.ctx(), rec.QuestionID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		defer carriesPerson(q, deref(answer.AnsweredBy))()
 		if err := recoveryControlReadyFor(q, t, latest, prCIRecovery, "retry", true, false, ""); err != nil {
 			var he *HTTPError
 			if errors.As(err, &he) && he.Code == 409 {
@@ -984,9 +994,9 @@ var (
 	errClosedReopenDeferred   = errors.New("closed change reopen deferred by task blocker")
 )
 
-func reopenClosedChangeOnForge(ctx context.Context, a *App, project, taskID string, cc *closedChangeDecision, latestChange bool) error {
+func reopenClosedChangeOnForge(ctx context.Context, a *App, project, taskID string, cc *closedChangeDecision, questionID string, latestChange bool) error {
 	if a != nil && a.closedChangeReopen != nil {
-		sup, def, err := checkClosedChangeReopenReady(ctx, a, taskID, cc, latestChange)
+		sup, def, err := checkClosedChangeReopenReady(ctx, a, taskID, cc, questionID, latestChange)
 		if def {
 			return errClosedReopenDeferred
 		}

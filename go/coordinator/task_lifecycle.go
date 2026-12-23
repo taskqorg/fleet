@@ -642,6 +642,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if question.State != db.QuestionStateAnswered {
 		return "question no longer answered", time.Time{}, nil
 	}
+	defer carriesPerson(q, deref(question.AnsweredBy))() // the answer of a person starts its run during a takeover
 	var data questionData
 	if question.Kind == db.QuestionKindOperatorDecision && json.Unmarshal(question.Data, &data) == nil && data.ReviewConvergence != nil {
 		return "decision recorded", time.Time{}, settleReviewDecisionReplies(q, []string{w.ID})
@@ -742,7 +743,11 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			}
 		}
 		if fallback {
-			active, err := q.db().TaskReplyOtherRunActive(q.ctx(), db.TaskReplyOtherRunActiveParams{TaskID: &taskID, SessionID: sid})
+			beside, err := passesTakeover(q, t)
+			if err != nil {
+				return "", time.Time{}, err
+			}
+			active, err := q.db().TaskReplyOtherRunActive(q.ctx(), db.TaskReplyOtherRunActiveParams{TaskID: &taskID, SessionID: sid, BesideTakeover: beside})
 			if err != nil || active {
 				return "another task conversation is busy", now.Add(5 * time.Second), err
 			}
@@ -844,8 +849,15 @@ func taskSessionAuthorized(q *Request, s *agentSession) (bool, error) {
 }
 
 func taskSessionBusy(q *Request, sid string) (bool, error) {
-	if active, err := agentActive(q, sid); err != nil || active != nil {
-		return active != nil, err
+	active, err := agentActive(q, sid)
+	if err != nil {
+		return false, err
+	}
+	if active != nil {
+		yields, err := startYieldsToPerson(q, active.ID)
+		if err != nil || !yields {
+			return true, err
+		}
 	}
 	for _, state := range []string{"steering", "queued"} {
 		rows, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sid, State: &state})
@@ -948,9 +960,25 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if t.HeldBy != nil {
 		return "task held", deadlineWake, nil
 	}
+	if deref(t.WaitReason) == "question" && q.reviewReplanWake != nil {
+		if handled, err := reviewReplanPublishStep(q, t); handled || err != nil {
+			return "review replan publishing decision", time.Time{}, err
+		}
+	}
 	if hold, err := taskTakeoverHold(q, t); err != nil {
 		return "", time.Time{}, err
 	} else if hold != nil {
+		if deref(t.WaitReason) == awaitingReviewReplan {
+			// A person's decision about the replan goes on; Fleet's own next step waits.
+			if _, r, err := reviewReplanLoad(q, t.ID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return "", time.Time{}, err
+			} else if err == nil && r.PersonDecision && !r.Finished && !r.Escalated {
+				before := q.personDecision
+				q.personDecision = true
+				defer func() { q.personDecision = before }()
+				return reviewReplanStep(q, t, now)
+			}
+		}
 		active, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &t.ID})
 		if err == nil && !active {
 			_, err = settleTask(q, t.ID, "")
@@ -960,11 +988,6 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if deref(t.WaitReason) == awaitingReviewReplan {
 		return reviewReplanStep(q, t, now)
-	}
-	if deref(t.WaitReason) == "question" && q.reviewReplanWake != nil {
-		if handled, err := reviewReplanPublishStep(q, t); handled || err != nil {
-			return "review replan publishing decision", time.Time{}, err
-		}
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -2195,7 +2218,14 @@ func taskContinuationSessionFor(q *Request, t db.Task, e *agentExecution, lostWr
 }
 
 func checkTaskContinuationSession(q *Request, t db.Task, e *agentExecution, lock, abandonedRetry bool) (*agentSession, error) {
-	if e == nil || e.SessionID == "" || !e.terminal() || (e.unconfirmed() && !abandonedRetry) {
+	yields := false
+	if e != nil {
+		var err error
+		if yields, err = startYieldsToPerson(q, e.ID); err != nil {
+			return nil, err
+		}
+	}
+	if e == nil || e.SessionID == "" || !e.terminal() && !yields || (e.unconfirmed() && !abandonedRetry) {
 		return nil, fail(409, "Fleet cannot prove ownership has ended for the previous task session.")
 	}
 	if lock {
@@ -2259,6 +2289,9 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 		}
 	}
 	if pending, err := sessionEarlierReply(q, s.ID, firstString(s.DeliveryID, s.TaskID), nil, nil); err != nil || pending {
+		return nil, err
+	}
+	if err := takeBackHeldStart(q, s.ID); err != nil {
 		return nil, err
 	}
 	d, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &requestID, Text: &input}, "wake")

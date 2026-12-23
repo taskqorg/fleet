@@ -3253,16 +3253,18 @@ const taskReplyOtherRunActive = `-- name: TaskReplyOtherRunActive :one
 SELECT EXISTS (
  SELECT 1 FROM execution e WHERE e.task_id= $1 AND e.session_id IS DISTINCT FROM $2::text
  AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
+ AND NOT ($3::boolean AND e.state='preparing' AND e.host_id IS NULL AND e.data->>'automaticStart'='true')
 )::boolean
 `
 
 type TaskReplyOtherRunActiveParams struct {
-	TaskID    *string
-	SessionID string
+	TaskID         *string
+	SessionID      string
+	BesideTakeover bool
 }
 
 func (q *Queries) TaskReplyOtherRunActive(ctx context.Context, arg TaskReplyOtherRunActiveParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskReplyOtherRunActive, arg.TaskID, arg.SessionID)
+	row := q.db.QueryRow(ctx, taskReplyOtherRunActive, arg.TaskID, arg.SessionID, arg.BesideTakeover)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
