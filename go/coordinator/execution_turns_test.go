@@ -766,6 +766,9 @@ func TestSQLRules(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(wake_reason,'') FROM problem WHERE id=$1", signalID).Scan(&woken); err != nil || woken == "" {
 				t.Errorf("%s: the bot is not woken: %q, %v", c.name, woken, err)
 			}
+			if err := e.app.decidePendingFilters(e.ctx); err != nil {
+				t.Fatal(c.name, err)
+			}
 			// The signal stays open for ten minutes.
 			lifecycleSQL(t, e, "UPDATE problem SET opened_at=opened_at-interval '10 minutes' WHERE id=$1", signalID)
 			lifecycleSQL(t, e, `UPDATE audit_log a SET at=a.at-interval '10 minutes' FROM problem p WHERE p.id=$1 AND a.target='problem:P-' || p.seq`, signalID)

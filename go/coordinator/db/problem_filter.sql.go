@@ -8,7 +8,26 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const problemFilterDecide = `-- name: ProblemFilterDecide :exec
+UPDATE audit_log SET value = $1::jsonb, payload = payload || jsonb_build_object('reason', $2::text)
+WHERE id = $3 AND value->>'would' = 'pending'
+`
+
+type ProblemFilterDecideParams struct {
+	Value  []byte
+	Reason string
+	ID     string
+}
+
+// Fills in a decision that waited. The row keeps its time and place, those of the opening.
+func (q *Queries) ProblemFilterDecide(ctx context.Context, arg ProblemFilterDecideParams) error {
+	_, err := q.db.Exec(ctx, problemFilterDecide, arg.Value, arg.Reason, arg.ID)
+	return err
+}
 
 const problemFilterLast = `-- name: ProblemFilterLast :one
 SELECT value, at, EXISTS (SELECT 1 FROM audit_log d WHERE d.target = a.target AND d.field = 'wake-filter' AND d.previous IS NOT NULL AND d.seq > a.seq)::bool AS finished
@@ -28,6 +47,46 @@ func (q *Queries) ProblemFilterLast(ctx context.Context, target string) (Problem
 	var i ProblemFilterLastRow
 	err := row.Scan(&i.Value, &i.At, &i.Finished)
 	return i, err
+}
+
+const problemFilterPending = `-- name: ProblemFilterPending :many
+SELECT a.id, a.at, a.value, coalesce(nullif(p.rule, ''), p.source)::text AS kind
+FROM problem p CROSS JOIN LATERAL (SELECT l.id, l.at, l.value FROM audit_log l
+  WHERE l.target = 'problem:P-' || p.seq AND l.field = 'wake-filter' AND l.previous IS NULL AND l.value->>'would' = 'pending' OFFSET 0) a
+WHERE p.seen_at > $1::timestamptz ORDER BY a.at
+`
+
+type ProblemFilterPendingRow struct {
+	ID    string
+	At    time.Time
+	Value []byte
+	Kind  string
+}
+
+// The openings of Problems seen since then whose decision waits for the usual clearing time of their kind.
+func (q *Queries) ProblemFilterPending(ctx context.Context, since pgtype.Timestamptz) ([]ProblemFilterPendingRow, error) {
+	rows, err := q.db.Query(ctx, problemFilterPending, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemFilterPendingRow
+	for rows.Next() {
+		var i ProblemFilterPendingRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.At,
+			&i.Value,
+			&i.Kind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const problemTypicalClear = `-- name: ProblemTypicalClear :one
