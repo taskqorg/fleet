@@ -603,7 +603,8 @@ func side(q *Request, session string, m map[string]member, ids []string, dir str
 }
 
 func threadTotal(q *Request, m map[string]member, ids []string) (int64, error) {
-	n, err := q.db().ThreadTotal(q.ctx(), ids)
+	// Without JIT: compiling the count costs more than its index reads.
+	n, err := resourceLineageQuery(q, func() (int64, error) { return q.db().ThreadTotal(q.ctx(), ids) })
 	if err != nil {
 		return 0, err
 	}
