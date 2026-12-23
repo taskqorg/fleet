@@ -50,7 +50,8 @@ func (a *App) carryQueueReview(ctx context.Context, h queueHead, read gitLabDeli
 	if !validCommitSHA(from) || !validCommitSHA(h.head) || strings.EqualFold(from, h.head) {
 		return nil
 	}
-	same, _, err := gitLabRebasedPatchCached(ctx, read, h.ref.Host, h.ref.Slug, h.number, from, h.head)
+	// Not the cached comparison: GitLab may still be collecting the new head's version, so a later read asks again.
+	same, _, err := gitLabRebasedPatch(ctx, read, h.number, from, h.head)
 	if err != nil || !same {
 		return err
 	}

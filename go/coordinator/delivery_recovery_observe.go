@@ -676,6 +676,7 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	case p.Status == "success":
 		o.queued = o.queued || mr.MergeWhenPipelineSucceeds && mr.DetailedMergeStatus == "mergeable"
 	case p.Status == "failed" || p.Status == "canceled":
+		o.queued = false // a failed pipeline is recovered, also on a change that waits in the queue
 		return observeGitLabRecoveryFailedPipeline(ctx, read, o, p, w.Head)
 	}
 	return o, nil
