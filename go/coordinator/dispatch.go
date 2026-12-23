@@ -206,6 +206,9 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) (passErr error) {
 			return err
 		}
 	}
+	if err := a.retryUnknownForgeReadiness(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("readiness retry: %v", err) // a failed read never holds up placement
+	}
 	if !needsSweep {
 		return nil
 	}

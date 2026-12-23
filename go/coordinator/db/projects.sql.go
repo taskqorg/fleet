@@ -578,6 +578,45 @@ func (q *Queries) ProjectsQuestionHistory(ctx context.Context, projectID string)
 	return items, nil
 }
 
+const projectsReadinessRetryCandidates = `-- name: ProjectsReadinessRetryCandidates :many
+SELECT DISTINCT l.project_id::text AS project_id FROM (
+  SELECT DISTINCT ON (c.project_id, c.host_id) c.project_id, c.payload, e.state
+  FROM command c
+  JOIN execution e ON e.id = c.execution_id
+  WHERE c.project_id = ANY($1::text[])
+    AND c.kind = 'readiness'
+    AND c.payload->'payload'->>'forgeMergeProbe' IS NULL
+    AND c.host_id IS NOT NULL
+    AND c.tombstoned_at IS NULL
+    AND e.tombstoned_at IS NULL
+  ORDER BY c.project_id, c.host_id, c.seq DESC
+) l
+WHERE l.state = 'failed'
+  AND coalesce(l.payload->'payload'->>'verifyBeforePlacement', l.payload->>'verifyBeforePlacement') = 'true'
+`
+
+// Projects of @project_ids whose latest readiness check on some host is a finished placement check that failed: the
+// only ones the unknown-forge retry reads in full. One query for all projects, none for a project with no such check.
+func (q *Queries) ProjectsReadinessRetryCandidates(ctx context.Context, projectIds []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, projectsReadinessRetryCandidates, projectIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var project_id string
+		if err := rows.Scan(&project_id); err != nil {
+			return nil, err
+		}
+		items = append(items, project_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recommendationChanges = `-- name: RecommendationChanges :many
 SELECT project_id, method_id, (extract(epoch FROM selected_at) * 1000)::bigint AS selected_at_ms, actor, capability, scoped
 FROM (

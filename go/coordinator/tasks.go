@@ -2064,6 +2064,14 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 			return "unavailable", err
 		}
 		options := tgChoices(row.Options)
+		if blocked != nil && len(stall.RecoveryActions) > 0 {
+			// The card stays answerable in the person's own words when no option can be applied.
+			answers, err := blockedOwnerCardAnswers(q, row, stall)
+			if err != nil {
+				return "", err
+			}
+			*blocked = append(*blocked, answers...)
+		}
 		if isDeliveryCancelDecision(row, stall) {
 			if blocked != nil {
 				*blocked = append(*blocked, options...)
@@ -2163,7 +2171,7 @@ func observeRowEligibility(q *Request, row db.Question, blocked *[]string, text 
 	var stall workStallDecision
 	_ = lenientDecode(row.Data, &stall)
 	authority, delivery := deliveryAuthorityOf(row.Data)
-	recovery := delivery || stall.ClosedChange != nil || isDeliveryCancelDecision(row, stall) ||
+	recovery := delivery || stall.ClosedChange != nil || len(stall.RecoveryActions) > 0 || isDeliveryCancelDecision(row, stall) ||
 		stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
 	state, err := questionEligibility(q, row, blocked)
 	if err != nil {
@@ -2198,7 +2206,7 @@ func webRecoveryOptions(raw []byte, blocked []string, eligibility *string) []byt
 
 // resolveQuestionForAnswer loads question id for answering. If id was withdrawn and another
 // open question exists for the same cause (or the same Problem for legacy rows without cause),
-// it may redirect to the current open question. A review replan choice belongs to the exact card.
+// it may redirect to the current open question. A review replan choice and an owner card's action belong to the exact card.
 func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 	cur, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -2215,7 +2223,7 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 		return cur, nil
 	}
 	var stall workStallDecision
-	if lenientDecode(cur.Data, &stall) == nil && (stall.DeliveryPremise != nil || stall.ClosedChange != nil || isDeliveryCancelDecision(cur, stall)) {
+	if lenientDecode(cur.Data, &stall) == nil && (stall.DeliveryPremise != nil || stall.ClosedChange != nil || len(stall.RecoveryActions) > 0 || isDeliveryCancelDecision(cur, stall)) {
 		return cur, nil
 	}
 	var prob struct {
@@ -2315,7 +2323,8 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	autoStall := stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
 	closedChange := stall.ClosedChange != nil
 	deliveryCancel := isDeliveryCancelDecision(cur, stall)
-	managedRecovery := autoStall || closedChange || deliveryCancel
+	ownerCard := ownerCardAction(cur, stall, answer) != ""
+	managedRecovery := autoStall || closedChange || deliveryCancel || ownerCard
 	delivery, authority := deliveryAuthorityOf(cur.Data)
 	if cur.State == db.QuestionStateAnswered {
 		if deref(cur.Answer) != answer {
@@ -2332,7 +2341,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if jsonPathString(cur.Data, "withdrawal.kind") == stallPrerequisiteWithdrawal {
 			return nil, fail(409, jsonPathString(cur.Data, "withdrawal.reason"))
 		}
-		if closedChange || deliveryCancel {
+		if closedChange || deliveryCancel || len(stall.RecoveryActions) > 0 {
 			if reason := jsonPathString(cur.Data, "withdrawal.reason"); reason != "" {
 				return nil, fail(409, reason)
 			}
@@ -2451,6 +2460,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	if autoStall {
 		if err := applyWorkStallAnswer(q, cur, stall, answer); err != nil {
+			return nil, err
+		}
+	}
+	if ownerCard {
+		if err := answerOwnerCard(q, cur, stall, answer); err != nil {
 			return nil, err
 		}
 	}

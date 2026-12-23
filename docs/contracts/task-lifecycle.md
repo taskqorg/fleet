@@ -414,7 +414,12 @@ An active asker can acknowledge the answer by reading it. Otherwise admit at mos
 - The next task wake switches off auto-merge and leaves the merge queue for its open changes, once per stop and once per merge request that still reached the forge. A failed attempt is repeated; a change that the forge already shows closed or merged ends it. This is not a merge veto. A merge a person enables on the forge after the stop stays theirs.
 - Fleet still observes the change and records its merge.
 
-Resume or release ends a pause or a hold. `task_release` by a person gives a task that is finishing outside Fleet back to Fleet: Fleet then decides its next action from the current evidence, sends the queued messages and may request the merge again. A run cannot give the task back. A cancel that was still waiting for an offline publishing host can switch off a merge requested after that; delivery recovery then asks for the merge again.
+Resume or release ends a pause or a hold. `task_release` by a person gives a task that is finishing outside Fleet back to Fleet: Fleet then decides its next action from the current evidence, sends the queued messages and may request the merge again. A run cannot give the task back. For the change that a person finished, Fleet has the merge and the installation but no publication or review receipt at its final head, so two rules apply after the return:
+
+- A change that the retained delivery proof shows merged waits for no review replan, whatever the last publishing receipt says. Its recovery actions follow the ordinary rules.
+- When no earlier successful work result exists and the task's result destination is the exact URL of the installed change, and a person answered the replan question with "finish outside Fleet" after the last run that published this change, that run supplies the result for the gap settlement and `complete_with_gap`. A task whose replan question was withdrawn also waits as finishing outside Fleet, but nobody chose that, so this rule does not apply to it. The installation, recorded evidence gap, rejected-result and newer-work checks stay. A live check that reported a failure without a gap still blocks completion.
+
+A cancel that was still waiting for an offline publishing host can switch off a merge requested after that; delivery recovery then asks for the merge again.
 
 **Taken over outside Fleet.** While a task is taken over (`task_external_handoff`), Fleet starts no agent for it by itself until it is given back. This is not a stopped task: the merge rules, the independent reviews, the run budget of 15 and the cards that only the owner can solve stay as they are.
 

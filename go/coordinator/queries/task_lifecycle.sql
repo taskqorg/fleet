@@ -464,6 +464,18 @@ WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='pu
 GROUP BY sources.id
 ORDER BY max(a.seq) DESC LIMIT 1;
 
+-- name: TaskFinishedOutside :one
+-- A person answered the replan question with "finish outside Fleet" after this run's last publication. The audit record
+-- alone does not say so: Fleet writes the same record when that question is withdrawn without an answer. The forge's time counts, because a
+-- receipt can reach the coordinator late (as in DeliveryReplacementPublications).
+SELECT EXISTS (SELECT 1 FROM question o WHERE o.task_id=sqlc.arg(task_id)::text AND o.state='answered' AND o.data ? 'reviewConvergence'
+ AND o.answer=sqlc.arg(answer)::text AND o.answered_by IS NOT NULL
+ AND o.answered_at>=(SELECT max(coalesce(CASE WHEN pg_input_is_valid(p.value#>>'{result,observedAt}','timestamp with time zone')
+    THEN (p.value#>>'{result,observedAt}')::timestamptz END,p.at)) FROM audit_log p
+  WHERE p.publishing_receipt_source_key=md5(sqlc.arg(publisher_id)::text) AND p.target LIKE 'publishing:%'
+   AND p.field IN ('publish_draft','republish_draft') AND p.value->>'sourceExecutionId'=sqlc.arg(publisher_id)::text
+   AND coalesce(p.value->>'outcome','completed')='completed' AND coalesce(p.value->>'error','')=''))::boolean;
+
 -- name: TaskDeliveryReviewPublisher :one
 SELECT coalesce(nullif(value->>'sourceExecutionId',''),value->>'executionId','')::text AS execution_id
 FROM audit_log
@@ -995,6 +1007,9 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
     AND coalesce(q.data->>'escalation','') NOT IN ('product','authority','only-you')
     AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
   OR (t.id=q.task_id AND p.state='closed' AND q.data ? 'closedChange')
+  -- Fleet's own informational "only you" card (the 30-minute one, a critical alert) has no purpose without its Problem.
+  -- A question of an agent or a person has its own asker, and holds work even where an older version kept Fleet as asker.
+  OR (p.state='closed' AND NOT q.holds_work AND q.data->>'escalation'='only-you')
   OR (t.id=q.task_id AND t.state='cancelled'
     AND q.session_id IS NULL AND q.execution_id IS NULL
     AND q.data->>'escalation' IN ('authority','closed-change')
