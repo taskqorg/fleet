@@ -57,13 +57,15 @@ func (q *Queries) ConsumedWriterReply(ctx context.Context, arg ConsumedWriterRep
 const executionActiveOfSession = `-- name: ExecutionActiveOfSession :one
 SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id, review_task_id, spend_bot_id FROM execution
 WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
- AND NOT (data ? 'receiptHistoryOnly')
+ AND CASE WHEN state IN ('preparing','running','waiting') THEN NOT (data ? 'receiptHistoryOnly') ELSE false END
  AND (state <> 'preparing' OR wait_reason IS DISTINCT FROM 'bot-paused')
 ORDER BY seq LIMIT 1
 `
 
 // The session's oldest open run or host job (agentActive), found by the state column: no ended run's row is read.
 // Reading every run to find it cost 45 MB and 2.8 s per call on a bot session of 391 runs (2026-11-30).
+// CASE keeps that order: a plain AND lets PostgreSQL test data before state, and it then loads the stored record of
+// every ended run (126 ms instead of 1 ms on a session of 556 such runs, once per queued message under DISPATCH, FLT-114 A11).
 func (q *Queries) ExecutionActiveOfSession(ctx context.Context, sessionID *string) (Execution, error) {
 	row := q.db.QueryRow(ctx, executionActiveOfSession, sessionID)
 	var i Execution

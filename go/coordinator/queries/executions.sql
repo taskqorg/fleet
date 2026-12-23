@@ -99,9 +99,11 @@ ORDER BY e.seq;
 -- name: ExecutionActiveOfSession :one
 -- The session's oldest open run or host job (agentActive), found by the state column: no ended run's row is read.
 -- Reading every run to find it cost 45 MB and 2.8 s per call on a bot session of 391 runs (2026-11-30).
+-- CASE keeps that order: a plain AND lets PostgreSQL test data before state, and it then loads the stored record of
+-- every ended run (126 ms instead of 1 ms on a session of 556 such runs, once per queued message under DISPATCH, FLT-114 A11).
 SELECT * FROM execution
 WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
- AND NOT (data ? 'receiptHistoryOnly')
+ AND CASE WHEN state IN ('preparing','running','waiting') THEN NOT (data ? 'receiptHistoryOnly') ELSE false END
  AND (state <> 'preparing' OR wait_reason IS DISTINCT FROM 'bot-paused')
 ORDER BY seq LIMIT 1;
 
