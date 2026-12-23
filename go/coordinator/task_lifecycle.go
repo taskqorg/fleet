@@ -3130,7 +3130,7 @@ func deliveryObservationFresh(now, observed time.Time) bool {
 // recovery wake (delivery_recovery.go) owns the turn; its ladder and recovery turn limit bound the run budget.
 func failedReviewFixText(artifactID, summary string) string {
 	text := "The independent review of your pushed head failed. Read the review report (artifact " + artifactID +
-		") and fix every blocking finding in it, push the fix, then start an independent re-review of the new head."
+		") and fix every blocking finding in it, push the fix, then start an independent re-review of the new head." + reviewClosingRule
 	if summary != "" {
 		text += " Verdict: " + summary
 	}

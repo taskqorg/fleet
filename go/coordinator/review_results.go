@@ -16,6 +16,9 @@ import (
 const reviewResultQueue = "review-result"
 const reviewReportWait = 30 * time.Minute
 
+// reviewClosingRule goes with every message that tells an author about a failed review, so every author gets it, whatever the profile.
+const reviewClosingRule = " In the next review request, state for each blocking finding: the broken rule, the entry points, states and inputs you checked, and the result on the new head. Add no other behaviour. Do not request a review while a blocking finding is not fixed. If you dispute a finding or cannot fix it, request the review and give the reason."
+
 func init() {
 	kitRegister(&kitQueue{
 		Name: reviewResultQueue, Period: time.Second, Limit: 4, Workers: 4,
@@ -168,7 +171,16 @@ func reviewResultStep(q *Request, now time.Time, claim *kitClaim) error {
 		work.ArtifactID = nil
 	}
 	missingReason := firstString(confirmedReviewStopReason(&e), "the review ended without a final reply")
-	return deliverReviewResult(q, &s, &e, work.Status, work.ArtifactID, missingReason)
+	verdict := deref(work.Verdict)
+	if verdict == "" && work.ArtifactStored {
+		// A report the reviewer stored itself has no recorded verdict; its final reply can still state one.
+		final, err := reviewRoundText(q, db.TaskReviewRoundsRow{ExecutionID: e.ID, Completed: work.Status == "completed"}, false)
+		if err != nil {
+			return err
+		}
+		_, verdict = reviewVerdict(final)
+	}
+	return deliverReviewResult(q, &s, &e, work.Status, work.ArtifactID, verdict, missingReason)
 }
 
 func confirmedReviewStopReason(e *agentExecution) string {
@@ -178,23 +190,19 @@ func confirmedReviewStopReason(e *agentExecution) string {
 	return ""
 }
 
-func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status string, artifactID *string, missingReason string) error {
+func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status string, artifactID *string, verdict, missingReason string) error {
 	if s.CreatedBySessionID != "" {
 		if artifactID == nil {
 			if settled, err := settleAcceptedReviewResult(q, s, e); err != nil || settled {
 				return err
 			}
 		}
-		result := " Fleet has no final review reply to store."
-		if artifactID != nil {
-			result = fmt.Sprintf(" Review result stored as %s. Read it with artifact_get.", *artifactID)
-		}
 		frozen, err := reviewResultSuperseded(q, s, e)
 		if err != nil {
 			return err
 		}
 		if !frozen {
-			if err := wakeRequester(q, s, e, status, result); err != nil {
+			if err := wakeRequester(q, s, e, status, reviewResultText(artifactID, verdict)); err != nil {
 				return err
 			}
 		}
@@ -213,6 +221,18 @@ func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status 
 		}
 	}
 	return q.db().ReviewResultDelivered(q.ctx(), e.ID)
+}
+
+// reviewResultText: the result part of the requester's wake. Only a readable Fail adds the closing rule.
+func reviewResultText(artifactID *string, verdict string) string {
+	if artifactID == nil {
+		return " Fleet has no final review reply to store."
+	}
+	text := fmt.Sprintf(" Review result stored as %s. Read it with artifact_get.", *artifactID)
+	if verdict == reviewFail {
+		text += " The verdict is Fail." + reviewClosingRule
+	}
+	return text
 }
 
 // A late result remains stored evidence, but it cannot wake the writer

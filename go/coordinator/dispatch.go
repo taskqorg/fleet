@@ -2845,7 +2845,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				status := "failed to place the review. " + reason
 				if detachedReview(&reviewerSession) {
 					// Placement failed before any native turn. The caller gets the reason in this transaction.
-					if err := deliverReviewResult(q, &reviewerSession, child, status, nil, "Fleet could not place the review"); err != nil {
+					if err := deliverReviewResult(q, &reviewerSession, child, status, nil, "", "Fleet could not place the review"); err != nil {
 						if pgCode(err) != "" {
 							return err
 						}
