@@ -17,10 +17,12 @@ import (
 )
 
 const (
-	botHandUp         = ". Hand it up: problem_escalate with kind coordinator and the reason, or, without a Problem in hand, end the run with the request in its report"
+	// botPersonMay: what the run tells a person who asked for the act.
+	botPersonMay      = ". If a person asked for it: this run is limited because a bot started it or wrote its task's text. The person can do it himself, or start a new conversation or task of his own"
+	botHandUp         = ". Hand it up: problem_escalate with kind coordinator and the reason, or, without a Problem in hand, end the run with the request in its report" + botPersonMay
 	botNoControl      = "A bot's run cannot change a bot: its settings, instructions, duty, pause or picture, its own included" + botHandUp
 	botNoAccess       = "A bot's run cannot change people, access, accounts, connections, budgets, hosts or a project's apps, or archive a project" + botHandUp
-	botNoDefinitions  = "A bot's run cannot publish a profile, a skill or another shared definition. Propose the change as a pull request in the repository"
+	botNoDefinitions  = "A bot's run cannot publish a profile, a skill or another shared definition. Propose the change as a pull request in the repository" + botPersonMay
 	botNoClose        = "A bot's run cannot close a pull request" + botHandUp
 	botNoDelete       = "A bot's run cannot delete" + botHandUp
 	botNoProjectGrant = "A bot's run cannot change this project setting: %s. Merge, acceptance, approvals, access and routing are a person's" + botHandUp
@@ -86,6 +88,10 @@ var (
 	botRefusedTools = []string{"mr_merge", "auto_merge_enable", "pipeline_run", "pipeline_retry", "job_retry"}
 	botWorkerTools  = []string{"pipeline_retry", "job_retry"}
 )
+
+// botLimitLine: the line in the prompt of a run that works for a bot. The tools of botRefusedTools are missing from its
+// tool list, so no refusal explains them.
+const botLimitLine = "This run works for a bot: a bot started it or wrote its task's text. So it has no tool to merge, deploy or run a pipeline, and Fleet refuses it changes of access, settings and approvals. If a person asks for one of these, say so: the person can do it himself, or start a new conversation or task of his own."
 
 // botProjectSettings: the settings a bot's run may change. Any other one, a new or unknown one too, is a person's:
 // integration.autoMerge is the owner's grant for merges in the project.
@@ -178,15 +184,23 @@ const (
 	fleetDerived  fleetReason = "derived"   // queued by a release that named no starter; Fleet derived it (startedFrom)
 )
 
-// actedBy: the start of a recorded actor; Fleet's for any actor that is no run and no person.
-func actedBy(actor string, why fleetReason) starter {
-	if strings.HasPrefix(actor, "execution:") || strings.HasPrefix(actor, "agent-connection:") || personEmail.MatchString(actor) {
-		return starter{actor}
-	}
-	return starter{"fleet:" + string(why)}
+// fleetActor: Fleet's own act, by the closed list of names that Fleet writes for itself: "" and "operator" stand for a
+// request without a login. Any other name is a run or a login that Fleet admitted: a person, his outside agent, or a
+// machine such as site-agents that acts for one. A name that nobody knows counts as such a login too: a limit needs a
+// bot's run behind it, and a new login must not lose its rights only because this list does not know it.
+func fleetActor(actor string) bool {
+	return slices.Contains([]string{"", "fleet", "Fleet", "operator"}, actor) || strings.HasPrefix(actor, "fleet:") || strings.HasPrefix(actor, "system:")
 }
 
-// asks: the run or the person who makes this request, or whose recorded decision it carries out; Fleet for neither.
+// actedBy: the start of a recorded actor, or Fleet's own (fleetActor).
+func actedBy(actor string, why fleetReason) starter {
+	if fleetActor(actor) {
+		return starter{"fleet:" + string(why)}
+	}
+	return starter{actor}
+}
+
+// asks: the run or the login that makes this request, or whose recorded decision it carries out; Fleet for neither.
 func asks(q *Request, why fleetReason) starter {
 	switch {
 	case q.asker != "":
@@ -197,14 +211,17 @@ func asks(q *Request, why fleetReason) starter {
 	return actedBy(actor(q, ""), why)
 }
 
-// fleetFor: Fleet's own start. In a request that a run makes, it is that run's. It is a person's when it carries out what
-// the person decided (sendsPersonDecision, carriesPerson); any other request of a person leaves it Fleet's.
+// fleetFor: Fleet's own start. In a request that a run makes, it is that run's. It is a login's when it carries out what
+// that login decided (sendsPersonDecision, carriesPerson); any other request of a login leaves it Fleet's.
 func fleetFor(q *Request, why fleetReason) starter {
-	if by := asks(q, why); q.personDecision || strings.HasPrefix(by[0], "execution:") {
+	if by := asks(q, why); q.decided || strings.HasPrefix(by[0], "execution:") {
 		return by
 	}
 	return actedBy("", why)
 }
+
+// fleetStart: nobody but Fleet is named.
+func fleetStart(from starter) bool { return fleetActor(from[0]) && len(from) == 1 }
 
 // goesOnWith: a start that goes on with the work of a run; Fleet's when there is none.
 func goesOnWith(run string, why fleetReason) starter {
@@ -226,6 +243,19 @@ func triggerSaver(q *Request, id string) (starter, error) {
 		return nil, err
 	}
 	return actedBy(by, fleetSchedule), nil
+}
+
+// limitsSteer: the text works for a bot, and the running turn for nobody. Joined to that turn it would get around the
+// limits, so it waits for a turn of its own.
+func limitsSteer(q *Request, session, running string, from starter) (bool, error) {
+	run, err := runBot(q, running)
+	if err != nil || run.Bot != "" {
+		return false, err
+	}
+	bot, err := unscoped(q, func() (string, error) {
+		return q.db().ExecutionBehalfBot(q.ctx(), db.ExecutionBehalfBotParams{SessionID: &session, Starters: from})
+	})
+	return bot != "", err
 }
 
 func (s starter) and(other starter) starter { return slices.Concat(s, other) }
@@ -270,7 +300,7 @@ func botMayAnswer(q *Request, data rawObject) error {
 	if caller, err := callingBot(q); err != nil || caller.Bot == "" {
 		return err
 	}
-	return fail(403, "A bot's run cannot give an approval, access or a higher limit, whatever its director may. The question waits for a person")
+	return fail(403, "A bot's run cannot give an approval, access or a higher limit, whatever its director may. The question waits for a person"+botPersonMay)
 }
 
 func botMayCall(q *Request, name string) error {

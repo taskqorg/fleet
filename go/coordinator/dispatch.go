@@ -3742,6 +3742,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if st := liveSession.Starter; st != "" {
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\nThis conversation's preset. " + st))
 	}
+	if bot, err := runBot(q, e.ID); err != nil {
+		return none, err
+	} else if bot.Bot != "" && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
+		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + botLimitLine))
+	}
 	if line, err := zoneInstruction(q, deref(e.DirectedBy)); err != nil {
 		return none, err
 	} else if line != "" {

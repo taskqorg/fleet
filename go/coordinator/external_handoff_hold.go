@@ -76,21 +76,23 @@ func borrowsPerson(q *Request) func() {
 }
 
 // sendsPersonDecision: the messages sent until the result is called carry the decision of the person who makes this
-// request, although Fleet writes them. Without a person nothing changes.
+// request, although Fleet writes them. Without a person nothing changes. Who starts the run is a wider question than the
+// takeover: a machine login and an outside agent decide too (decided).
 func sendsPersonDecision(q *Request) func() {
-	before := q.personDecision
+	before, decided := q.personDecision, q.decided
 	q.personDecision = before || personRequests(q)
-	return func() { q.personDecision = before }
+	q.decided = decided || !fleetStart(asks(q, fleetWake))
+	return func() { q.personDecision, q.decided = before, decided }
 }
 
 // carriesPerson is sendsPersonDecision for what Fleet does later, in its own request, with what by has decided or sent:
 // a recorded answer, the actor of a run. A name that Fleet can also carry in its own act needs more proof (carriesAsker).
 func carriesPerson(q *Request, by string) func() {
-	before, asker := q.personDecision, q.asker
-	q.asker = firstString(by, asker)
+	before, decided, asker := q.personDecision, q.decided, q.asker
+	q.asker, q.decided = firstString(by, asker), decided || !fleetActor(by)
 	p := q.peopleSnapshot().person(by)
 	q.personDecision = before || personEmail.MatchString(by) && (p == nil || !p.machine() && !isManagedMachinePrincipal(p))
-	return func() { q.personDecision, q.asker = before, asker }
+	return func() { q.personDecision, q.decided, q.asker = before, decided, asker }
 }
 
 // passesTakeover: a person decides here about a task that is taken over. What only waits for the end of the takeover (held
@@ -179,7 +181,8 @@ func sentAutomatically(mark *bool, sentBy, traceActor string) bool {
 }
 
 // carriesAsker is carriesPerson for the result of a run: who asked for it. The name alone proves nothing, because a timed
-// trigger is sent in the name of the person who saved it: a run that started automatically is no person's act.
+// trigger is sent in the name of the person who saved it: a run that started automatically is no person's act. Fleet
+// never acts in the name of an outside agent, so that name does prove whose act it is.
 func carriesAsker(q *Request, executionID string) (func(), error) {
 	none := func() {}
 	asked, err := q.db().BotTurnMessage(q.ctx(), &executionID)
@@ -190,7 +193,7 @@ func carriesAsker(q *Request, executionID string) (func(), error) {
 		return none, err
 	}
 	m, err := messageOf(asked.Message)
-	if err != nil || sentAutomatically(m.Automatic, m.SentBy, asked.TraceActor) {
+	if err != nil || sentAutomatically(m.Automatic, m.SentBy, asked.TraceActor) && !strings.HasPrefix(asked.TraceActor, "agent-connection:") {
 		return none, err
 	}
 	return carriesPerson(q, asked.TraceActor), nil

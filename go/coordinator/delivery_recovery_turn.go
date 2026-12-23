@@ -40,7 +40,7 @@ func submitDeliveryRecovery(q *Request, s *agentSession, previous *agentExecutio
 
 	from := fleetFor(q, fleetDelivery)
 	if reviewer != "" {
-		if !q.personDecision { // Fleet's own turn still follows whoever opened the conversation
+		if !q.decided { // Fleet's own turn still follows whoever opened the conversation
 			from = from.and(goesOnWith(s.CreatedByExecutionID, fleetDelivery))
 		}
 		from = from.and(goesOnWith(reviewer, fleetDelivery))

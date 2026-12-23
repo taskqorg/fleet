@@ -450,25 +450,31 @@ func TestSQLRules(t *testing.T) {
 		// A run that the bot's message started in a person's conversation, and what goes on from it there.
 		lastly := started(doc{"taskId": foreignTask(seed("", "", "", ""))}, "", bot(botRun))
 		there := sessionOf(lastly)
-		saved := func(run, session string) string { // a trigger by the clock; run "" for a person
-			q, id := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), newID()
-			if run != "" {
-				q.agent = "execution:" + run
+		const machine, outside = "site-agents", "agent-connection:invented" // logins without an e-mail address: the coordinator's and an outside agent of the owner
+		lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) SELECT $1,$1,roles FROM person WHERE email=$2`, machine, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'*','')`, machine)
+		as := func(who string) *Request { // a run or a login; "" for Fleet's own request
+			if who == "" {
+				return backgroundRequest(e.ctx, e.app, nil)
 			}
+			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+			switch who {
+			case testOwnerEmail:
+			case machine:
+				q.person = &Person{Email: machine, AccessCommonName: "invented.access", Roles: q.person.Roles, Grants: []personGrant{{Kind: "*"}}}
+			case outside:
+				q.agent = who
+			default:
+				q.agent = "execution:" + who
+			}
+			return q
+		}
+		saved := func(run, session string) string { // a trigger by the clock
+			q, id := as(run), newID()
 			if _, err := e.app.runOp(q, "trigger_save", jsonBytes(doc{"id": id, "sessionId": session, "baseRevision": 0, "settings": doc{"name": "Invented", "text": "Invented", "when": "every", "everyMs": 3600000, "ifChanged": []string{}, "enabled": true}}), nil); err != nil {
 				t.Fatal(err)
 			}
 			return id
-		}
-		as := func(run string) *Request { // "" for Fleet's own request
-			if run == "" {
-				return backgroundRequest(e.ctx, e.app, nil)
-			}
-			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
-			if run != testOwnerEmail {
-				q.agent = "execution:" + run
-			}
-			return q
 		}
 		in := func(session string, act func(q *Request) error) func(q *Request) error { // act in its transaction
 			return func(q *Request) error {
@@ -522,17 +528,18 @@ func TestSQLRules(t *testing.T) {
 				return err
 			}))
 		}
-		recovered := func(run, reason string) string { // a person's task
+		recovered := func(run, reason, opener string) string { // a person's task, in a conversation that opener's run opened
 			task, session := newID(), newID()
 			lifecycleTask(t, e, task, session, newID(), "succeeded")
 			lifecycleSQL(t, e, `UPDATE task SET project_id='specq' WHERE id=$1`, task)
-			lifecycleSQL(t, e, `UPDATE session SET project_id='specq' WHERE id=$1`, session)
+			lifecycleSQL(t, e, `UPDATE session SET project_id='specq', created_by_execution_id=nullif($2,'') WHERE id=$1`, session, opener)
 			return turn(session, "", as(run), in(session, func(q *Request) error {
 				row, err := taskLoad(q, task)
 				if err != nil {
 					return err
 				}
 				s, err := sessionLocked(q, session)
+				defer sendsPersonDecision(q)()
 				if err == nil {
 					_, err = admitTaskRecoveryTurn(q, row, &s, db.TaskRecovery{TaskID: task}, nil, reason, "")
 				}
@@ -593,7 +600,11 @@ func TestSQLRules(t *testing.T) {
 				waiting, err := executionGetAs[dispatchExecution](q, run)
 				if err == nil {
 					waiting.Dispatch = &dispatchSpec{ProjectID: ptr("desiign")}
-					_, err = e.app.startCommand(q, &waiting, "invented", nil)
+					var start dispatchStartCommand
+					start, err = e.app.startCommand(q, &waiting, "invented", nil)
+					if !strings.Contains(string(jsonBytes(start.Payload)), string(jsonBytes(botLimitLine))[1:80]) {
+						t.Error("the prompt of a limited run does not say why its tools are missing")
+					}
 				}
 				return err
 			}); err != nil {
@@ -613,6 +624,67 @@ func TestSQLRules(t *testing.T) {
 				}
 				return continueReviewConvergenceWriter(q, row, newID(), session, "Invented")
 			}))
+		}
+		// replanned: the writer's next turn, which Fleet starts after the replan that by decided; carried: the turn with by's recorded answer.
+		replanned := func(session, by string) string {
+			var r reviewReplan
+			return turn(session, "", as(""), in(session, func(q *Request) error {
+				r.PersonDecision, r.DecidedBy = decidesReplan(as(by))
+				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented")}, "wake", r.decidedBy(q))
+				return err
+			}))
+		}
+		carried := func(session, by string) string {
+			return turn(session, "", as(""), in(session, func(q *Request) error {
+				defer carriesPerson(q, by)()
+				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented")}, "wake", fleetFor(q, fleetReview))
+				return err
+			}))
+		}
+		send := func(session, delivery string) func(q *Request) error {
+			return in(session, func(q *Request) error {
+				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented"), Delivery: &delivery}, "", asks(q, fleetWake))
+				return err
+			})
+		}
+		messaged := func(session, by string) string { return turn(session, "", as(by), send(session, "")) }
+		ran := func(session, by string) string { // what Fleet starts by itself after the turn that by's message started
+			asked := messaged(session, by)
+			return turn(session, "", as(""), in(session, func(q *Request) error {
+				restore, err := carriesAsker(q, asked)
+				if err != nil {
+					return err
+				}
+				defer restore()
+				_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr(newID()), Text: ptr("Invented")}, "wake", fleetFor(q, fleetReview))
+				return err
+			}))
+		}
+		lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ('steers',now(),'{"capabilities":["steer"]}')`)
+		// steered: a message to join a free running turn. joins: it does; else it waits, and the turn stays as it was.
+		steered := func(by string, joins bool) string {
+			running := person(doc{"taskId": foreignTask("")})
+			session, count := sessionOf(running), 0
+			lifecycleSQL(t, e, `UPDATE session SET project_id='desiign' WHERE id=$1`, session)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id='desiign', host_id='steers' WHERE id=$1`, running)
+			if err := send(session, "steer")(as(by)); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE execution_id=$1 AND kind='steer'`, running).Scan(&count); err != nil || (count == 1) != joins {
+				t.Errorf("a steer by %s: %d commands, %v, want one: %v", by, count, err, joins)
+			}
+			if joins {
+				return running
+			}
+			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=now() WHERE id=$1`, running)
+			if err := in(session, func(q *Request) error { return agentPromoteOnly(q, session) })(as("")); err != nil {
+				t.Fatal(err)
+			}
+			var id string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution WHERE session_id=$1 AND state='preparing'`, session).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			return id
 		}
 		ended := func(child, queued string) string { // the end of a conversation that a run opened from a person's
 			lifecycleSQL(t, e, `UPDATE session SET created_by_session_id=$2 WHERE id=$1`, sessionOf(child), there)
@@ -676,7 +748,7 @@ func TestSQLRules(t *testing.T) {
 				}
 				_, err := e.app.runOp(q, c.op, jsonBytes(c.body), nil)
 				want := r.who == agent || c.may
-				if refused := err != nil && strings.Contains(err.Error(), "A bot's run cannot"); refused == want {
+				if refused := err != nil && strings.Contains(err.Error(), "A bot's run cannot") && strings.HasSuffix(err.Error(), botPersonMay); refused == want {
 					t.Errorf("%s %v by %s: %v, allowed should be %v", c.op, c.body, r.name, err, want)
 				}
 			}
@@ -740,18 +812,28 @@ func TestSQLRules(t *testing.T) {
 		lifecycleSQL(t, e, `UPDATE session SET project_id='desiign' WHERE id=ANY($1)`, []string{opened, plain})
 		mine, rewritten, waitingTask := seed("", "", "", ""), foreignTask(""), foreignTask("")
 		waiting := person(doc{"taskId": waitingTask})
-		for _, r := range []struct { // what the bot's work starts works for the bot too; tools: those the gateway refuses to it
+		type turnOf struct {
 			name, run string
 			tools     int
-		}{{"the worker of its task in another project", foreignWorker, 3}, {"the worker of a task that worker created", started(doc{"taskId": foreignTask(foreignWorker)}, "", fleet), 3},
+		}
+		var logins []turnOf // whoever is no run and not Fleet is free for what he does, also where the bot opened, by whatever name he signs in
+		for _, by := range []string{testOwnerEmail, machine, outside} {
+			logins = append(logins, turnOf{"a message of " + by, messaged(opened, by), 0}, turnOf{"an answer of " + by, answered(opened, by), 0},
+				turnOf{"a replan decided by " + by, replanned(opened, by), 0}, turnOf{"a recorded answer of " + by, carried(opened, by), 0},
+				turnOf{"a retry of " + by, recovered(by, "Invented", botRun), 0}, turnOf{"a steer of " + by, steered(by, true), 0},
+				turnOf{"the end of a run that " + by + " asked for", ran(opened, by), 0})
+		}
+		logins = append(logins, turnOf{"by the clock, a trigger of " + machine, fired(saved(machine, opened), opened, ""), 0}) // an outside agent saves none
+		for _, r := range append(logins, []turnOf{                                                                             // what the bot's work starts works for the bot too; tools: those the gateway refuses to it
+			{"the worker of its task in another project", foreignWorker, 3}, {"the worker of a task that worker created", started(doc{"taskId": foreignTask(foreignWorker)}, "", fleet), 3},
 			{"a conversation that worker opened", started(doc{}, foreignWorker, bot(foreignWorker)), 5}, {"a pipeline's agent", started(doc{"parentExecutionId": pipelineRun}, "", bot(pipelineRun)), 5},
 			{"another's worker, started by its message", lastly, 3}, {"a turn that answers a person and that run", started(doc{"sessionId": there}, "", starter{testOwnerEmail}.and(bot(lastly))), 3},
 			{"the bot's run on a person's task", taken, 3}, {"a person's run on that task, now linked to the bot", person(doc{"taskId": lent}), 0}, {"a person's message in the conversation the bot opened", person(doc{"sessionId": opened}), 0},
-			{"by the clock, a trigger that such a run saved", fired(saved(lastly, there), there, ""), 3}, {"a person's trigger that such a run fired", fired(saved("", there), there, lastly), 3},
-			{"by the clock, a person's trigger where the bot opened", fired(saved("", opened), opened, ""), 0},
+			{"by the clock, a trigger that such a run saved", fired(saved(lastly, there), there, ""), 3}, {"a person's trigger that such a run fired", fired(saved(testOwnerEmail, there), there, lastly), 3},
+			{"by the clock, a person's trigger where the bot opened", fired(saved(testOwnerEmail, opened), opened, ""), 0},
 			{"another's worker, woken by its board post", posted("", botRun), 3}, {"the next one, woken by a person's post", posted("", testOwnerEmail), 0},
 			{"woken by its board post out of the queue", posted(kept, botRun), 3}, {"a person's post out of the queue", posted(kept, testOwnerEmail), 0}, {"its post queued by an older release", posted(older, botRun), 3},
-			{"another's worker, recovered with its reason", recovered(botRun, "Invented"), 3}, {"a recovery by Fleet", recovered("", ""), 0},
+			{"another's worker, recovered with its reason", recovered(botRun, "Invented", ""), 3}, {"a recovery by Fleet", recovered("", "", ""), 0},
 			{"a person's retry of a task the bot created", person(doc{"taskId": retried(retried(foreignTask(botRun)))}), 3}, {"a person's retry of a person's task", person(doc{"taskId": retried(foreignTask(""))}), 0},
 			{"the end of a conversation it opened", ended(started(doc{}, lastly, bot(lastly)), ""), 3}, {"Fleet's wake in that conversation", started(doc{"sessionId": there}, "", fleet), 0},
 			{"the end of its turn in a conversation that a person's run opened", ended(started(doc{}, mine, bot(botRun)), ""), 3}, {"the end of a person's turn there", ended(started(doc{}, mine, bot(mine)), ""), 0},
@@ -765,7 +847,9 @@ func TestSQLRules(t *testing.T) {
 			{"a person's answer where the bot opened", answered(opened, testOwnerEmail), 0}, {"Fleet's next step there", answered(opened, ""), 3},
 			{"Fleet's recovery there with a person's review", reviewed(opened, mine), 3}, {"another's worker, recovered with its review", reviewed(plain, botRun), 3}, {"with a person's review", reviewed(plain, mine), 0},
 			{"an experiment it asked for", started(doc{"kind": "pipeline_run", "experimentId": experiment, "sessionId": nil}, "", fleet), 5}, {"a worker from before the column", before, 3},
-			{"Fleet's wake where the bot opened", started(doc{"sessionId": opened}, "", fleet), 3}} {
+			{"Fleet's recovery where the bot opened", recovered("", "", botRun), 3}, {"a replan that the bot's run decided", replanned(plain, botRun), 3}, {"Fleet's own replan step", replanned(opened, ""), 3},
+			{"the bot's text for a free running turn", steered(botRun, false), 3}, {"another's text for it", steered(mine, true), 0},
+			{"Fleet's wake where the bot opened", started(doc{"sessionId": opened}, "", fleet), 3}}...) {
 			q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
 			q.agent = "execution:" + r.run
 			var tools []string

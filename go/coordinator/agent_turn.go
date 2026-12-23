@@ -1023,6 +1023,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	}
 	// A message with attachments is queued, never steered: its files are staged before a turn starts.
 	// A run asked to stop takes no steer: the message waits for the next turn (cancelWithStop).
+	// A bot's text does not join a turn that works for nobody (limitsSteer).
 	steer := (queueReason == "" || queueReason == "conversation busy" || queueReason == "earlier queued message") &&
 		deref(r.Delivery) == "steer" && active != nil && active.State == "running" && !isTrue(active.StopRequested) &&
 		len(attachments) == 0 && (r.Composer == nil || r.Composer.ExecutionId != nil) &&
@@ -1042,6 +1043,13 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			}
 			steer = allowed && active.ProjectID == s.ProjectID && active.TaskID == s.TaskID
 		}
+	}
+	if steer {
+		limits, err := limitsSteer(q, sid, active.ID, from)
+		if err != nil {
+			return none, err
+		}
+		steer = !limits
 	}
 	if steer {
 		// The steer goes to the host running the turn, whoever sends it (composer, MCP or agent).

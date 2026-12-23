@@ -566,6 +566,7 @@ type Request struct {
 	reviewReplanTask     string    // coordinator-owned writer continuation after an applied replan
 	reviewReplanParent   *string   // replan admission and its stopped writer, when one exists
 	personDecision       bool      // the message sent now carries a person's own decision (sendsPersonDecision)
+	decided              bool      // Fleet carries out what somebody else decided, a machine login or an outside agent too (fleetFor)
 	borrowedPerson       bool      // person is a name Fleet acts in, not the one who asks (borrowsPerson)
 	asker                string    // the actor whose act Fleet carries out here, when it is not the caller (asks)
 	hubFleet             *hubFleetCall

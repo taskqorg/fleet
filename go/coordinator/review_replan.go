@@ -39,7 +39,7 @@ type reviewReplan struct {
 	RestartState string                   `json:"restartState,omitempty"`
 	// PersonDecision: a person asked for, answered or restarted this replan, so a takeover outside Fleet does not hold its next step.
 	PersonDecision bool `json:"personDecision,omitempty"`
-	// DecidedBy is that person: the next turn of the writer is the person's start (decidedBy).
+	// DecidedBy: who decided it, a machine login, an outside agent or a run too: he starts the writer's next turn (decidedBy).
 	DecidedBy string `json:"decidedBy,omitempty"`
 	// Restarted: project duty already restarted this replan once. The one restart is spent for every
 	// replacement execution; a replan that escalates again goes to the owner, never to another restart.
@@ -393,15 +393,15 @@ func reviewReplanByPerson(q *Request, taskID string) (bool, error) {
 	return r.PersonDecision && !r.Escalated, err
 }
 
-// decidesReplan: whether a person makes this decision about the replan, and who.
-func decidesReplan(q *Request) (bool, string) {
-	if !personRequests(q) {
-		return false, ""
+// decidesReplan: whether a person makes this decision about the replan, and who makes it, "" for Fleet.
+func decidesReplan(q *Request) (person bool, by string) {
+	if from := asks(q, fleetReview); !fleetStart(from) {
+		by = from[0]
 	}
-	return true, q.person.Email
+	return personRequests(q), by
 }
 
-// decidedBy: who starts the writer's next turn: the person who decided about the replan, else Fleet.
+// decidedBy: who starts the writer's next turn: whoever decided about the replan, else Fleet.
 func (r *reviewReplan) decidedBy(q *Request) starter {
 	if r.DecidedBy != "" {
 		return actedBy(r.DecidedBy, fleetReview)
