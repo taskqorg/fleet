@@ -1612,6 +1612,34 @@ func (v *DrainReport) Validate() error {
 	return nil
 }
 
+type EarlierReview struct {
+	ArtifactId string `json:"artifactId"`
+	Head       string `json:"head"`
+	SameChange bool   `json:"sameChange"`
+	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
+	Rest map[string]json.RawMessage `json:"-"`
+}
+
+func (v EarlierReview) MarshalJSON() ([]byte, error) {
+	type plain EarlierReview
+	return marshalRest(plain(v), v.Rest)
+}
+
+func (v *EarlierReview) UnmarshalJSON(b []byte) error {
+	type plain EarlierReview
+	var rest map[string]json.RawMessage
+	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
+		return err
+	}
+	v.Rest = rest
+	return nil
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *EarlierReview) Validate() error {
+	return nil
+}
+
 type EdgeProblem struct {
 	Detail   string      `json:"detail"`
 	Kind     ProblemKind `json:"kind"`
@@ -4371,6 +4399,7 @@ type StartPayload struct {
 	Branch                *bool                      `json:"branch,omitempty"`
 	Connections           []json.RawMessage          `json:"connections,omitempty"`
 	ContextSourceBindings *ContextSourceBindings     `json:"contextSourceBindings,omitempty"`
+	EarlierReviews        []EarlierReview            `json:"earlierReviews,omitempty"`
 	Effort                *string                    `json:"effort,omitempty"`
 	FleetOperations       []json.RawMessage          `json:"fleetOperations,omitempty"`
 	Fork                  map[string]json.RawMessage `json:"fork,omitempty"`
@@ -4426,6 +4455,11 @@ func (v *StartPayload) Validate() error {
 	}
 	if v.ContextSourceBindings != nil {
 		if err := Check(v.ContextSourceBindings, "contextSourceBindings"); err != nil {
+			return err
+		}
+	}
+	for i := range v.EarlierReviews {
+		if err := Check(&v.EarlierReviews[i], "earlierReviews"); err != nil {
 			return err
 		}
 	}

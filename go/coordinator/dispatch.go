@@ -3533,7 +3533,13 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			input = head + "\n" + input
 		}
 	}
-	p := &contract.StartPayload{Harness: ptr(harnessOfProfile(liveSession.AgentConfig)), Text: strPtr(input), Setup: strPtr(setup),
+	var earlier []contract.EarlierReview
+	if liveSession.ReviewHead != "" && briefTask != "" {
+		if earlier, err = earlierReviews(q, liveSession.row.ID, briefTask, liveSession.ReviewHead); err != nil {
+			return none, err
+		}
+	}
+	p := &contract.StartPayload{EarlierReviews: earlier, Harness: ptr(harnessOfProfile(liveSession.AgentConfig)), Text: strPtr(input), Setup: strPtr(setup),
 		WorkspaceKey: strPtr(d.WorkspaceKey), WorkingDirectory: strPtr(d.WorkingDirectory), Model: strPtr(e.Model), Effort: strPtr(effort),
 		Instructions: ptr(defaultInstructions), ObserveNativeSpawn: ptr(e.LaunchTriggerID != "")}
 	if binding != nil {

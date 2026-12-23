@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -263,6 +264,31 @@ func reviewResultText(artifactID *string, verdict string, fails []db.TaskReviewF
 		text += " The verdict is Fail." + reviewClosingRule + reviewSeriesText(fails)
 	}
 	return text
+}
+
+// earlierReviews: what a reviewer of head gets about the other reviews of the task. Fleet states facts only; whether one
+// of them searched this change, and so whether this is a closing check, is the reviewer's reading. A head is of the same
+// change only when publish receipts put it in the same pull request.
+func earlierReviews(q *Request, reviewer, task, head string) ([]contract.EarlierReview, error) {
+	reports, err := q.db().ReviewEarlierReports(q.ctx(), db.ReviewEarlierReportsParams{SessionID: reviewer, TaskID: task})
+	if err != nil || len(reports) == 0 {
+		return nil, err
+	}
+	published, err := q.db().TaskReviewPublishedChanges(q.ctx(), task)
+	if err != nil {
+		return nil, err
+	}
+	changes := map[string]reviewChangeKey{}
+	for _, p := range published {
+		changes[p.HeadSha] = reviewChangeKeyOf(p)
+	}
+	current, known := changes[head]
+	out := make([]contract.EarlierReview, 0, len(reports))
+	for _, r := range reports {
+		change, ok := changes[r.Head]
+		out = append(out, contract.EarlierReview{ArtifactId: r.ArtifactID, Head: r.Head, SameChange: known && ok && change == current})
+	}
+	return out, nil
 }
 
 // A late result remains stored evidence, but it cannot wake the writer

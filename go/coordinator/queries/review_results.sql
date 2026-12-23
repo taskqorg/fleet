@@ -138,6 +138,18 @@ WHERE v.verdict = 'fail'
   AND v.started_at > coalesce((SELECT max(a.at) FROM audit_log a WHERE a.target = 'task:' || @task_id::text AND a.field = 'review-replan'), '-infinity')
 ORDER BY v.at, v.id;
 
+-- name: ReviewEarlierReports :many
+-- The reports of other reviews of an exact head on this task, oldest first, since its last applied replan (an earlier
+-- review judged the old text). The head is the one the reviewer was started at, not the one its report states.
+SELECT (s.payload->>'reviewHead')::text AS head, w.artifact_id::text AS artifact_id
+FROM review_result_work w
+JOIN execution e ON e.id = w.execution_id
+JOIN session s ON s.id = e.session_id
+WHERE coalesce(e.review_task_id, e.task_id) = @task_id::text AND e.tombstoned_at IS NULL AND s.id <> @session_id::text
+  AND s.payload->>'reviewHead' <> '' AND w.artifact_id IS NOT NULL
+  AND e.started_at > coalesce((SELECT max(l.at) FROM audit_log l WHERE l.target = 'task:' || @task_id::text AND l.field = 'review-replan'), '-infinity')
+ORDER BY coalesce(e.ended_at, w.delivered_at), e.id;
+
 -- name: ReviewAcceptedDelivery :one
 -- The automatic acceptance audit and accepted_at are written in the same transaction.
 SELECT accepted.value AS delivery, writer.id AS writer_id,

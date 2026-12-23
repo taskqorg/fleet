@@ -1455,6 +1455,38 @@ func TestSQLRules(t *testing.T) {
 		}
 		reviewed("a", "fail", nil)
 		signal("one failed review", false)
+		// The next reviewer gets every earlier report with the head its reviewer was started at, whatever the report
+		// states, and only a head of the same pull request counts as the same change. Rolled back.
+		undo := errors.New("undo")
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			insert := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := q.tx.Exec(q.ctx(), sql, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			head := func(c string) string { return strings.Repeat(c, 40) }
+			writer, now := newID(), time.Now()
+			insert("INSERT INTO execution(id,kind,state,observation,task_id,project_id,directed_by) VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4)", writer, task, project, testOwnerEmail)
+			for number, c := range []string{"1", "2", "3"} {
+				insert(`INSERT INTO audit_log(id,actor,target,field,project_id,value) VALUES(gen_random_uuid()::text,'invented','publishing:invented/project','publish_draft',$1,
+					jsonb_build_object('headSha',$2::text,'number',$3::int,'sourceExecutionId',$4::text))`, project, head(c), max(number, 1), writer)
+			}
+			for i, c := range []string{"1", "3", "4"} {
+				reviewer, run := newID(), newID()
+				insert("INSERT INTO session(id,project_id,payload,directed_by) VALUES($1,$2,jsonb_build_object('reviewHead',$3::text),$4)", reviewer, project, head(c), testOwnerEmail)
+				insert(`INSERT INTO execution(id,kind,state,observation,review_task_id,session_id,project_id,directed_by,started_at,ended_at)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,$6)`, run, task, reviewer, project, testOwnerEmail, now.Add(time.Duration(i)*time.Second))
+				insert("INSERT INTO review_result_work(execution_id,status,review_head,verdict,artifact_id,delivered_at) VALUES($1,'completed','unverified','fail',$2,now())", run, "report-"+c)
+			}
+			got, err := earlierReviews(q, "next", task, head("2"))
+			if want := []contract.EarlierReview{{ArtifactId: "report-1", Head: head("1"), SameChange: true}, {ArtifactId: "report-3", Head: head("3")}, {ArtifactId: "report-4", Head: head("4")}}; err != nil || fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
+				t.Errorf("earlier reviews: %+v, %v", got, err)
+			}
+			return undo
+		}); !errors.Is(err, undo) {
+			t.Fatal(err)
+		}
 		reviewed("b", "pass", nil)
 		reviewed("c", "fail", nil)
 		signal("a Pass between two failed reviews", false)
