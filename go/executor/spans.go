@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,17 +46,11 @@ var (
 )
 
 const (
-	defaultSpanOutboxMaxBatches = 32
-	spanStagingBytes            = defaultSpanOutboxMaxBatches * maxRequestBytes
+	// spanOutboxBytes: the span batches a host keeps while the coordinator does not take them. owner-mac wrote 62 KB a
+	// minute, 90 MB a day (measured 2026-12-23); this is a day at twice that rate.
+	spanOutboxBytes  = 200_000_000
+	spanStagingBytes = 32 * maxRequestBytes // the file of one minute, shared with the sidecars
 )
-
-func spanOutboxMaxBatches() int {
-	n, err := strconv.Atoi(os.Getenv("FLEET_SPAN_OUTBOX_MAX_BATCHES"))
-	if err != nil || n < 1 {
-		return defaultSpanOutboxMaxBatches
-	}
-	return n
-}
 
 func startTelemetry(root string, db *sql.DB, host string) {
 	obs.Service, obs.HostID, obs.Version = "executor", host, version
@@ -71,14 +66,13 @@ func startTelemetry(root string, db *sql.DB, host string) {
 	obs.SetSink(appendSpan)
 	var memoryOnset hostMemoryOnset
 	memoryOnset.start(root, db)
-	maxBatches := spanOutboxMaxBatches()
 	errtrack.Go("telemetry.minute", func() {
 		prev := map[int]float64{}
 		var memoryActivity hostMemoryActivity
 		var cpu hostCPUSampler
 		for t := time.Now(); ; t = time.Now() {
 			heartbeat(root, prev, &memoryActivity, &memoryOnset, &cpu)
-			queueSpans(db, maxBatches)
+			queueSpans(db, spanOutboxBytes)
 			time.Sleep(time.Until(t.Add(time.Minute)))
 		}
 	})
@@ -153,7 +147,7 @@ func stageCapDrops(lock *os.File) (uint64, bool) {
 }
 
 // queueSpans rotates the shared spool and any browser file left by an older executor.
-func queueSpans(db *sql.DB, maxBatches int) {
+func queueSpans(db *sql.DB, maxBytes int64) {
 	files, _ := filepath.Glob(filepath.Join(spanDir, "pending-*.jsonl"))
 	if len(files) == 0 {
 		if lock := lockSpanSpool(spanDir); lock != nil {
@@ -184,7 +178,7 @@ func queueSpans(db *sql.DB, maxBatches int) {
 		}
 		if err != nil {
 			log.Printf("telemetry: dropping unreadable host span file, span count unknown: %v", err)
-		} else if err := queueSpanBatches(db, batches, maxBatches); err != nil {
+		} else if err := queueSpanBatches(db, batches, maxBytes); err != nil {
 			// A failing journal must not turn staging files into another retry queue.
 			var dropped uint64
 			for _, batch := range batches {
@@ -197,66 +191,118 @@ func queueSpans(db *sql.DB, maxBatches int) {
 		}
 	}
 	if !trimmed {
-		if err := queueSpanBatches(db, nil, maxBatches); err != nil {
+		if err := queueSpanBatches(db, nil, maxBytes); err != nil {
 			log.Printf("telemetry: trim span outbox: %v", err)
 		}
 	}
 }
 
-func queueSpanBatches(db *sql.DB, batches []contract.SpanBatchRequest, maxBatches int) error {
+// queueSpanBatches adds the batches and keeps the newest maxBytes: the oldest batches go, except the one being sent. What
+// went becomes one telemetry.gap span in the same transaction, so the coordinator learns of it whenever it answers again.
+func queueSpanBatches(db *sql.DB, batches []contract.SpanBatchRequest, maxBytes int64) error {
 	spanFlight.Lock()
 	defer spanFlight.Unlock()
-	claimed := spanFlight.rows[db]
-	waiting := maxBatches
-	if claimed != 0 {
-		waiting--
-	}
-	newest := make([]string, 0, min(len(batches), waiting))
-	var dropped uint64
-	for i := len(batches) - 1; i >= 0; i-- {
-		if len(newest) < waiting {
-			if body := enc(batches[i]); len(body) <= maxRequestBytes {
-				newest = append(newest, body)
-				continue
-			}
-		}
-		dropped += uint64(len(batches[i].Spans))
-	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for i := len(newest) - 1; i >= 0; i-- {
-		if _, err := tx.Exec("INSERT INTO outbox(route,body) VALUES(?,?)", spansRoute, newest[i]); err != nil {
+	add := func(b contract.SpanBatchRequest) error {
+		_, err := tx.Exec("INSERT INTO outbox(route,body) VALUES(?,?)", spansRoute, enc(b))
+		return err
+	}
+	for _, b := range batches {
+		if err := add(b); err != nil {
 			return err
 		}
 	}
-	rows, err := tx.Query(`DELETE FROM outbox WHERE route=? AND rowid<>? AND
-		(octet_length(body)>? OR rowid IN (
-			SELECT rowid FROM outbox WHERE route=? AND rowid<>? AND octet_length(body)<=?
-			ORDER BY rowid DESC LIMIT -1 OFFSET ?
-		)) RETURNING coalesce(json_array_length(body,'$.spans'),0)`,
-		spansRoute, claimed, maxRequestBytes, spansRoute, claimed, maxRequestBytes, waiting)
+	// octet_length reads no body. A batch over the request limit can never be sent.
+	rows, err := tx.Query(`DELETE FROM outbox WHERE route=? AND rowid<>? AND (octet_length(body)>? OR rowid IN (
+			SELECT id FROM (SELECT rowid AS id, sum(octet_length(body)) OVER (ORDER BY rowid DESC) AS total FROM outbox WHERE route=?)
+			WHERE total>?))
+		RETURNING rowid, enqueued_at, coalesce(json_array_length(body,'$.spans'),0),
+			CASE WHEN json_extract(body,'$.spans[0].name')=? THEN json_extract(body,'$.spans[0]') ELSE '' END`,
+		spansRoute, spanFlight.rows[db], maxRequestBytes, spansRoute, maxBytes, spanGap)
 	if err != nil {
 		return err
 	}
+	defer rows.Close()
+	var dropped uint64
+	var gone []int64
+	gaps := map[string]*obs.Span{} // by reason; a gap that goes leaves its loss, already counted, to the next one
 	for rows.Next() {
-		var n uint64
-		if err := rows.Scan(&n); err != nil {
-			rows.Close()
+		var id, at, n int64
+		var raw string
+		if err := rows.Scan(&id, &at, &n, &raw); err != nil {
 			return err
 		}
-		dropped += n
+		gone = append(gone, id)
+		var old obs.Span
+		if json.Unmarshal([]byte(raw), &old) == nil && old.Items != nil {
+			addSpanGap(gaps, &old)
+		} else {
+			dropped += uint64(n)
+			addSpanGap(gaps, newSpanGap("bound", at, uint64(n)))
+		}
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
+	}
+	for _, gap := range gaps {
+		if err := add(spanGapBatch(gap)); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	for _, id := range gone {
+		clearRetry(spanBatchKey(id))
+	}
 	countSpanOutboxDrop(dropped, "outbox bound or oversized batch")
 	return nil
+}
+
+// spanGap: the span that tells the coordinator of lost spans, with their number, interval and fleet.drop_reason: bound
+// (the outbox was full) or refused (the coordinator refused the batch).
+const spanGap = "telemetry.gap"
+
+const spanDropReason = "fleet.drop_reason"
+
+func newSpanGap(reason string, at int64, items uint64) *obs.Span {
+	return spanGapFrom(reason, time.UnixMilli(at).UTC().Format(obs.TimeFormat), 0, items)
+}
+
+func spanGapFrom(reason, start string, duration, items uint64) *obs.Span {
+	_, gap := obs.Start(context.Background(), spanGap, obs.KindCheck)
+	gap.Start, gap.DurationNs, gap.Items = start, duration, &items
+	gap.Set(spanDropReason, reason)
+	return gap
+}
+
+func addSpanGap(gaps map[string]*obs.Span, loss *obs.Span) {
+	reason := loss.Attrs[spanDropReason]
+	into := gaps[reason]
+	if into == nil {
+		// A new id: the coordinator may already have taken the evicted gap and would drop a larger one as its repeat.
+		gaps[reason] = spanGapFrom(reason, loss.Start, loss.DurationNs, *loss.Items)
+		return
+	}
+	since, _ := time.Parse(obs.TimeFormat, into.Start)
+	start, _ := time.Parse(obs.TimeFormat, loss.Start)
+	until := since.Add(time.Duration(into.DurationNs))
+	if end := start.Add(time.Duration(loss.DurationNs)); end.After(until) {
+		until = end
+	}
+	if start.Before(since) {
+		since, into.Start = start, loss.Start
+	}
+	*into.Items += *loss.Items
+	into.DurationNs = uint64(until.Sub(since))
+}
+
+func spanGapBatch(gap *obs.Span) contract.SpanBatchRequest {
+	return contract.SpanBatchRequest{BatchId: "gap-" + gap.SpanID, Spans: []json.RawMessage{json.RawMessage(enc(gap))}}
 }
 
 func countSpanOutboxDrop(n uint64, reason string) {
@@ -269,22 +315,73 @@ func countSpanOutboxDrop(n uint64, reason string) {
 var spansRoute = contract.RouteSpans.Path
 
 // The span lane claims one row before reading its body. Eviction protects only that row.
+// heads: the oldest batch when a later one was taken before it.
 var spanFlight = struct {
 	sync.Mutex
-	rows map[*sql.DB]int64
-}{rows: make(map[*sql.DB]int64)}
+	rows  map[*sql.DB]int64
+	heads map[*sql.DB]spanHead
+}{rows: make(map[*sql.DB]int64), heads: make(map[*sql.DB]spanHead)}
+
+type spanHead struct{ id, attempts int64 }
 
 const spanRetryKey = "row spans"
 
-func (p *outboxPass) spanLane(rowID int64) error {
+// spanBatchKey: the pause of one batch that fails while others are taken (passStuckSpans). The key names no journal handle:
+// the lane writes with one, the poll reads with another.
+func spanBatchKey(id int64) string { return spanRetryKey + " " + strconv.FormatInt(id, 10) }
+
+// stuckSpans: the batches with a pause of their own that is so, oldest first.
+func stuckSpans(is func(*hold) bool) []int64 {
+	holdMu.Lock()
+	defer holdMu.Unlock()
+	out := []int64{}
+	for key, h := range holds {
+		if raw, ok := strings.CutPrefix(key, spanRetryKey+" "); ok && is(h) {
+			if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
+				out = append(out, id)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func anyHold(*hold) bool { return true }
+
+// spanBatchRefused: the coordinator's own JSON error refuses this batch: it says batchId, or that the body it read is too
+// large. Any other answer may come from the way there (a proxy page, "Invalid JSON body" after a stalled upload).
+func spanBatchRefused(a answer) bool {
+	var e struct {
+		StatusCode int    `json:"statusCode"`
+		Message    string `json:"message"`
+	}
+	return a.kind == answerReject && json.Unmarshal([]byte(a.text), &e) == nil && e.StatusCode == a.status &&
+		(a.status == http.StatusRequestEntityTooLarge && e.Message == "Body over 1 MiB" ||
+			(a.status == http.StatusBadRequest || a.status == http.StatusUnprocessableEntity) && strings.Contains(e.Message, "batchId"))
+}
+
+// nextSpanBatch: the oldest batch, except that one of the last minute goes before a backlog on its first try. So a host
+// that comes back shows its present state at once. Every query reads the columns after the body in one row only. The caller
+// holds spanFlight.
+func nextSpanBatch(db *sql.DB) (id int64, body string, err error) {
+	err = db.QueryRow(`SELECT rowid,body FROM outbox WHERE rowid=(SELECT rowid FROM outbox WHERE route=? ORDER BY rowid DESC LIMIT 1)
+		AND attempts=0 AND enqueued_at>?`, spansRoute, nowMs()-time.Minute.Milliseconds()).Scan(&id, &body)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = db.QueryRow("SELECT rowid,body FROM outbox WHERE route=? AND rowid NOT IN (SELECT value FROM json_each(?)) ORDER BY rowid LIMIT 1",
+			spansRoute, enc(stuckSpans(func(h *hold) bool { return nowMs() < h.nextAt }))).Scan(&id, &body)
+	}
+	return id, body, err
+}
+
+// spanLane sends one batch per scan, so a long backlog leaves at most ten times a second and never two at once. A batch
+// stays, under its id, until the coordinator takes it or refuses its content.
+func (p *outboxPass) spanLane() error {
 	if p.stopped() || retryWaiting(spanRetryKey) {
 		return nil
 	}
 	db := p.db
 	spanFlight.Lock()
-	var body string
-	var streak int
-	err := db.QueryRow("SELECT body,timeout_streak FROM outbox WHERE rowid=? AND route=?", rowID, spansRoute).Scan(&body, &streak)
+	rowID, body, err := nextSpanBatch(db)
 	if err == nil {
 		spanFlight.rows[db] = rowID
 	}
@@ -302,55 +399,94 @@ func (p *outboxPass) spanLane(rowID int64) error {
 	}()
 
 	value := decM(body)
-	setAside := func(a answer, streak int) error {
-		if err := p.poisoned(outboxRow{n: rowID, route: spansRoute, body: body}, nil, a, timeoutReason(rowID, streak)); err != nil {
-			return err
-		}
-		clearRetry(spanRetryKey)
-		countSpanOutboxDrop(uint64(len(typed[contract.SpanBatchRequest](value).Spans)), "delivery timed out")
-		return nil
-	}
-	if streak >= timeoutAttemptLimit {
-		return setAside(answer{kind: answerRetry}, streak)
-	}
-	a := answer{kind: answerReject, status: http.StatusRequestEntityTooLarge}
+	a, refused := answer{kind: answerReject, status: http.StatusRequestEntityTooLarge}, true
 	if len(body) <= maxRequestBytes {
 		a = hostDelivery(context.Background(), deliveryClient, p.url, p.token, spansRoute, value)
+		refused = spanBatchRefused(a)
 	}
-	if a.kind == answerRetry || a.kind == answerEdge {
-		reason := outboxFailure(a)
-		streak, err = recordOutboxFailure(db, rowID, a, true, a.kind == answerRetry && !a.unreachable)
-		if err != nil {
+	own := spanBatchKey(rowID)
+	if a.kind != answerOK && !refused {
+		// No timeout streak: a span batch is never set aside for timeouts, also not by an older executor after a rollback.
+		if _, err := db.Exec("UPDATE outbox SET attempts=attempts+1,last_error=? WHERE rowid=?", outboxFailure(a), rowID); err != nil {
 			return err
 		}
-		if streak >= timeoutAttemptLimit {
-			return setAside(a, streak)
+		if slices.Contains(stuckSpans(anyHold), rowID) {
+			markRetry(own) // the others go on
+		} else {
+			markRetry(spanRetryKey)
 		}
-		markRetry(spanRetryKey)
 		p.mu.Lock()
 		if p.retryErr == nil {
-			p.retryErr = fmt.Errorf("%s: %s", spansRoute, reason)
+			p.retryErr = fmt.Errorf("%s: %s", spansRoute, outboxFailure(a))
 		}
 		p.mu.Unlock()
 		return nil
 	}
-	spanFlight.Lock()
-	_, err = db.Exec("DELETE FROM outbox WHERE rowid=?", rowID)
-	delete(spanFlight.rows, db)
-	spanFlight.Unlock()
-	if err != nil {
+	batch := typed[contract.SpanBatchRequest](value)
+	if err := settleSpanBatch(db, rowID, batch, refused); err != nil {
 		return err
 	}
+	clearRetry(own)
 	clearRetry(spanRetryKey)
-	if a.kind == answerReject {
-		batch := typed[contract.SpanBatchRequest](value)
-		countSpanOutboxDrop(uint64(len(batch.Spans)), fmt.Sprintf("HTTP %d", a.status))
+	if err := passStuckSpans(db, rowID); err != nil {
+		return err
+	}
+	if refused {
+		countSpanOutboxDrop(uint64(len(batch.Spans)), fmt.Sprintf("batch %s refused, HTTP %d", batch.BatchId, a.status))
 		return nil
 	}
 	p.mu.Lock()
 	p.sent = true
 	p.mu.Unlock()
 	lastSent.Store(nowMs())
+	return nil
+}
+
+// settleSpanBatch removes an answered batch. A refused one leaves its gap in the same transaction; a refused gap leaves
+// none, or a coordinator that refuses gaps would get one after another.
+func settleSpanBatch(db *sql.DB, rowID int64, batch contract.SpanBatchRequest, refused bool) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var at int64
+	if err := tx.QueryRow("DELETE FROM outbox WHERE rowid=? RETURNING enqueued_at", rowID).Scan(&at); err != nil {
+		return err
+	}
+	if refused && !strings.HasPrefix(batch.BatchId, "gap-") {
+		if _, err := tx.Exec("INSERT INTO outbox(route,body) VALUES(?,?)", spansRoute,
+			enc(spanGapBatch(newSpanGap("refused", at, uint64(len(batch.Spans)))))); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// passStuckSpans: the coordinator took a later batch, then the oldest one failed, then it took another later batch. The
+// oldest gets a pause of its own (backoff, up to 5 minutes) and the lane goes on with the others. It keeps its place, so
+// the bound still removes it first; after a day the outbox report names it.
+func passStuckSpans(db *sql.DB, done int64) error {
+	spanFlight.Lock()
+	defer spanFlight.Unlock()
+	var head spanHead
+	err := db.QueryRow(`SELECT rowid,attempts FROM outbox WHERE rowid=(SELECT rowid FROM outbox WHERE route=? AND rowid NOT IN
+		(SELECT value FROM json_each(?)) ORDER BY rowid LIMIT 1)`, spansRoute, enc(stuckSpans(anyHold))).Scan(&head.id, &head.attempts)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	last := spanFlight.heads[db]
+	delete(spanFlight.heads, db)
+	if err != nil || head.id > done {
+		return nil
+	}
+	if last.id == head.id && head.attempts > last.attempts {
+		markRetry(spanBatchKey(head.id))
+	} else if last.id == head.id {
+		spanFlight.heads[db] = last
+	} else {
+		spanFlight.heads[db] = head
+	}
 	return nil
 }
 
@@ -437,8 +573,8 @@ func eventDeliverySpan(db *sql.DB, tool outboxRow, started time.Time) (context.C
 // A tool may have entered this lane while its event request was on the wire.
 func lateEventDeliverySpan(db *sql.DB, event outboxRow, after int64, started time.Time) *obs.Span {
 	tool := outboxRow{execution: event.execution}
-	err := db.QueryRow(`SELECT route,body FROM outbox WHERE rowid>? AND tool_queued_at IS NOT NULL
-		AND route IN (?,?) AND CASE WHEN json_valid(body) THEN json_extract(body,'$.executionId')=? ELSE 0 END
+	err := db.QueryRow(`SELECT route,body FROM outbox WHERE rowid>? AND route IN (?,?)
+		AND tool_queued_at IS NOT NULL AND CASE WHEN json_valid(body) THEN json_extract(body,'$.executionId')=? ELSE 0 END
 		AND (`+outboxBoardWaitSQL+`)=0 ORDER BY rowid LIMIT 1`, after,
 		contract.RouteAgentTools.Path, contract.RouteProjectOperations.Path, event.execution,
 		contract.RouteAgentTools.Path, contract.BoardReadMaxWaitSeconds).Scan(&tool.route, &tool.body)

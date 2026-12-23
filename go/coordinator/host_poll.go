@@ -105,9 +105,11 @@ func hostOverloadWithMemory(hostID string, load *hostLoadObservation, now int64,
 		return ""
 	}
 	var why string
+	if load.DiskSampleAt == 0 || now-load.DiskSampleAt < hostLoadStaleMs {
+		why = placementDiskRefusal(hostID, load.DiskFree, load.DiskTotal)
+	}
 	switch {
-	case (load.DiskSampleAt == 0 || now-load.DiskSampleAt < hostLoadStaleMs) && contract.HostDiskLow(load.DiskFree, load.DiskTotal):
-		why = fmt.Sprintf("free disk %.1f GB (%.1f%%)", *load.DiskFree/1e9, 100*(*load.DiskFree)/(*load.DiskTotal))
+	case why != "":
 	case load.Cpus != nil && *load.Cpus > 0 && load.Load1 != nil && *load.Load1 > float64(*load.Cpus):
 		why = fmt.Sprintf("load %.2f on %d cores", *load.Load1, *load.Cpus)
 	default:

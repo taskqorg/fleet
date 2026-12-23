@@ -2533,6 +2533,9 @@ func (q *Queries) TaskSetSiteTarget(ctx context.Context, arg TaskSetSiteTargetPa
 }
 
 const taskSetState = `-- name: TaskSetState :execrows
+WITH waited AS (
+ UPDATE task_recovery r SET deadline=task_recovery_deadline(r),clock_at=now() WHERE r.task_id=$8 AND task_recovery_deadline(r)<>r.deadline
+)
 UPDATE task SET state= $1,wait_reason=$2,state_before_pause=$3,
  pause_reason=$4,held_by=$5,held_by_name=$6,hold_reason=$7,updated_at=now() WHERE id= $8 AND state = $9::task_state
 `
@@ -2549,6 +2552,7 @@ type TaskSetStateParams struct {
 	FromState        TaskState
 }
 
+// A wait that ends here stays in the recovery deadline (task_recovery_deadline).
 func (q *Queries) TaskSetState(ctx context.Context, arg TaskSetStateParams) (int64, error) {
 	result, err := q.db.Exec(ctx, taskSetState,
 		arg.State,

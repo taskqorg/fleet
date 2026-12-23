@@ -1019,7 +1019,7 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 		if c, err = settleUnhandedCommands(q, c, neverHandedOut); err != nil {
 			return rep, err
 		}
-		e.State, e.StopDetail = "cancelled", stoppedBeforeDispatch
+		e.State, e.StopDetail, e.FinishedAt = "cancelled", stoppedBeforeDispatch, jsonBytes(nowMs())
 		if !known && e.HostID != nil {
 			e.StopDetail = "host never registered"
 		}

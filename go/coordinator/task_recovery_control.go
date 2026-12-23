@@ -994,7 +994,7 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 			return duty("The host outbox may still contain requests with unconfirmed effects")
 		}
 	}
-	r, err := q.db().TaskRecoveryGet(q.ctx(), *id)
+	r, err := taskRecovery(q, *id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
@@ -1445,7 +1445,7 @@ func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, loc
 }
 
 func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, s *agentSession, dutyReason, operatorRequestID string) (*string, error) {
-	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+	r, err := taskRecovery(q, t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
