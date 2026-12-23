@@ -1722,6 +1722,14 @@ func TestSQLRules(t *testing.T) {
 				if !ends[0].Equal(ends[1]) || !deadlines[0].Equal(deadlines[1]) {
 					t.Errorf("%s: a second stop moves the end %v and the deadline %v", c.name, ends, deadlines)
 				}
+				// It is no run of the task: neither its last writer nor a run without a price.
+				lifecycleSQL(t, e, "UPDATE execution SET project_id='specq' WHERE task_id=$1", task)
+				reads := db.New(e.ownerStore.pool)
+				last, err := reads.TaskLastWriterExecution(e.ctx, task)
+				runs, runsErr := reads.SpendConfigurationRuns(e.ctx, db.SpendConfigurationRunsParams{ProjectID: ptr("specq"), TaskIds: []string{task}, WinTo: time.Now().Add(time.Hour)})
+				if err != nil || runsErr != nil || last.ID != run || len(runs) != 1 || runs[0].ID != run {
+					t.Errorf("%s: last writer %s, %v; runs of the task %v, %v; want only %s", c.name, last.ID, err, runs, runsErr, run)
+				}
 			}
 		}
 		// A recovery turn admitted beside a recorded change starts on it, and a newer state of the change withdraws it.

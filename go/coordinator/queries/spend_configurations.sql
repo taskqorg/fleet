@@ -39,6 +39,7 @@ WHERE t.id=$1 AND a.field='delivery_reconciled' AND a.at<=t.accepted_at
 ORDER BY a.seq DESC LIMIT 1;
 
 -- name: SpendConfigurationRuns :many
+-- A turn that never started cost nothing and is no run.
 SELECT e.id, e.task_id, e.started_at, e.ended_at,
  coalesce(e.profile_id,'')::text AS profile,
  coalesce(e.profile_revision::text,'')::text AS revision,
@@ -54,7 +55,7 @@ FROM execution e
 LEFT JOIN execution_totals x ON x.execution_id=e.id AND x.project_id=e.project_id
 WHERE e.project_id=sqlc.arg(project_id) AND e.task_id=ANY(sqlc.arg(task_ids)::text[])
  AND e.kind='agent_run' AND e.tombstoned_at IS NULL
- AND coalesce(e.started_at,e.ended_at)<sqlc.arg(win_to)::pg_catalog.timestamptz
+ AND e.started_at<sqlc.arg(win_to)::pg_catalog.timestamptz
 ORDER BY e.task_id,e.started_at,e.id;
 
 -- name: SpendConfigurationRecovery :many
