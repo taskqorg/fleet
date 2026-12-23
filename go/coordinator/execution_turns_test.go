@@ -3069,6 +3069,50 @@ func TestSQLRules(t *testing.T) {
 			}); err != nil {
 				t.Fatal(c.name, err)
 			}
+			// The task itself says the same, not Moving, on task_get and in the lists; a wait shorter than the stall
+			// limit, a run on a host and another open run of the task are work. Risk: a task that no host takes looks busy.
+			reads := func(step, state, reason string) {
+				t.Helper()
+				if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+					d, err := taskDetail(q, task)
+					if err != nil {
+						return err
+					}
+					sql, args, err := sqlTaskRows(rowFilter{}, taskGroups["none"], taskSorts["changed"], []string{task})
+					rows, err := taskListRows(q, sql, args, err)
+					if err != nil {
+						return err
+					}
+					if len(rows) != 1 || d.Outcome == nil || rows[0].Outcome == nil {
+						return fmt.Errorf("outcome %v, rows %+v", d.Outcome, rows)
+					}
+					for place, got := range map[string][3]string{"task_get": {d.Outcome.State, deref(d.Outcome.Reason), deref(d.WaitReason)},
+						"list": {rows[0].Outcome.State, deref(rows[0].Outcome.Reason), deref(rows[0].WaitReason)}} {
+						if got != [3]string{state, reason, reason} {
+							t.Errorf("%s, %s: %s reads %q, want %s with %q twice", c.name, step, place, got, state, reason)
+						}
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(c.name, step, err)
+				}
+			}
+			if c.queued {
+				const none = "No host assigned · no host has room"
+				reads("waits", "waiting", none)
+				other := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id,directed_by,started_at) VALUES($1,'agent_run','running','confirmed',$2,$3,now())`, other, task, testOwnerEmail)
+				reads("a reviewer works", "moving", awaitingResult)
+				lifecycleSQL(t, e, "DELETE FROM execution WHERE id=$1", other)
+				lifecycleSQL(t, e, "UPDATE execution SET data=data||jsonb_build_object('createdAt',$2::bigint) WHERE id=$1", *turn, ago(9).UnixMilli())
+				reads("waits for nine minutes", "moving", awaitingResult)
+				lifecycleSQL(t, e, "UPDATE execution SET data=data||jsonb_build_object('createdAt',$2::bigint) WHERE id=$1", *turn, ago(c.clock).UnixMilli())
+				lifecycleSQL(t, e, "UPDATE execution SET host_id='live-host' WHERE id=$1", *turn)
+				reads("has a host", "moving", awaitingResult)
+				lifecycleSQL(t, e, "UPDATE execution SET host_id=NULL WHERE id=$1", *turn)
+			} else {
+				reads("no run waits for a host", "moving", reason)
+			}
 			// The end of the wait keeps the time that was left, and so does a person's pause of ten minutes.
 			for _, trigger := range []string{"pause", "resume"} {
 				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {

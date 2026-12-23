@@ -10,7 +10,7 @@ import (
 const (
 	// executionHandoffLimit: a run placed on a host sends its first event within it.
 	executionHandoffLimit = 15 * time.Minute
-	// executionDispatchWaitLimit: a preparing run shows on the stalls view past it.
+	// executionDispatchWaitLimit: a preparing run shows on the stalls view past it, and its task reads Waiting instead of Moving.
 	executionDispatchWaitLimit = 10 * time.Minute
 	// executionSilentLimit: a running or waiting run reports progress within it.
 	executionSilentLimit = 60 * time.Minute

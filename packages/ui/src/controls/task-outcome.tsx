@@ -7,6 +7,7 @@ export type { TaskOutcomeFacts };
 
 const outcomes: Record<TaskOutcomeFacts['state'], { label: string; indicator: Life }> = {
   moving: { label: 'Moving', indicator: 'working' },
+  waiting: { label: 'Waiting', indicator: 'waiting' },
   waiting_for_you: { label: 'Waiting for you', indicator: 'waiting' },
   delivered: { label: 'Delivered', indicator: 'done' },
   lost: { label: 'Lost', indicator: 'failed' },

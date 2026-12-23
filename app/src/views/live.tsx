@@ -27,7 +27,7 @@ import { CHIP_STAGE } from './delivery-model.tsx';
 import { createHistoryCursor, historyInterval, hostNames, LiveHostResources, LiveIntake } from './live-observations.tsx';
 import { liveBuckets } from '../live-history.ts';
 import { countLiveProjectTasks, isLiveTaskActive } from '../live-project-counts.ts';
-import type { CostFigure, DeliveryStage, HostRow } from '../../../contracts/generated/ops.ts';
+import type { CostFigure, DeliveryStage, HostRow, TaskRow } from '../../../contracts/generated/ops.ts';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR;
 /** A failure counts on Live while it is this recent: it names what fails now, not what failed this morning. */
@@ -54,16 +54,18 @@ const ms = (s: string | null | undefined) => timeOf(s, 0);
 const timeAt = (s: string | null | undefined) => timeOf(s, NaN);
 const fin = (t: number | undefined | null): t is number => t != null && Number.isFinite(t);
 const lifeOfTask = (state: string): Life => (lifeOf.task as Record<string, Life>)[state] ?? 'queued';
-const taskWorkLife = (t: { state: string; activeState?: string | null }): Life => {
+const taskWorkLife = (t: Pick<TaskRow, 'state' | 'activeState' | 'outcome'>): Life => {
   if (isLiveTaskActive(t)) return 'working';
+  if (t.outcome?.state === 'waiting') return 'waiting';
   // An in_progress task between runs has no active execution on any host, so keep its dot calm instead of pulsing working.
   if (t.state === 'in_progress') return 'waiting';
   return lifeOfTask(t.state);
 };
 /** The server states the budget only with no active non-tool run; the row shows it on its own work-status line, so a stall reason keeps its full width. */
 const budgetLabel = (t?: { runBudgetRuns?: number | null } | null) => runBudgetText(t?.runBudgetRuns);
-const taskWorkLabel = (t: { state: string; activeState?: string | null; runBudgetRuns?: number | null }): string => {
+const taskWorkLabel = (t: Pick<TaskRow, 'state' | 'activeState' | 'outcome' | 'runBudgetRuns'>): string => {
   if (budgetLabel(t) && !isLiveTaskActive(t)) return budgetLabel(t)!;
+  if (t.outcome?.state === 'waiting') return states.task.waiting.label;
   if (t.state === 'in_progress' && !isLiveTaskActive(t)) return 'In progress · idle';
   return states.task[t.state as keyof typeof states.task]?.label ?? t.state;
 };
