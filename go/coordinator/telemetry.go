@@ -126,17 +126,19 @@ func init() {
 	op("telemetry_trace", telemetryTrace)
 }
 
+const telemetryDatabaseCause = "problem:telemetry:clickhouse"
+
 // telemetryProblem opens or closes problem:telemetry:clickhouse (3 failed attempts in a row; closed on the next stored
 // group). A loss is its own finding (rule unknown).
 func telemetryProblem(ctx context.Context, a *App, open bool) {
 	err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		if open {
 			return problemRaise(q, "direct", Problem{
-				Cause: "problem:telemetry:clickhouse", Severity: contract.ProblemSeverityCritical,
-				Text: "Telemetry: ClickHouse does not take spans. They are waiting on the coordinator's disk and go in when it answers (telemetry_summary: waiting).",
+				Cause: telemetryDatabaseCause, Severity: contract.ProblemSeverityCritical,
+				Text: "Telemetry: spans do not reach ClickHouse. They are waiting on the coordinator's disk and go in when ClickHouse and the store work again (telemetry_summary: waiting; the coordinator's log names the error).",
 			})
 		}
-		return problemClose(q, "problem:telemetry:clickhouse")
+		return problemClose(q, telemetryDatabaseCause)
 	})
 	if err != nil && ctx.Err() == nil {
 		log.Printf("telemetry problem: %v", err)

@@ -220,7 +220,7 @@ func (q *Queries) CancelledDeliveryRecoveryProblems(ctx context.Context, arg Can
 }
 
 const openDeliveryEscalations = `-- name: OpenDeliveryEscalations :many
-SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p JOIN question q ON q.id = p.question_id
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need FROM problem p JOIN question q ON q.id = p.question_id
 WHERE p.source = 'publishing-blocker' AND p.state = 'open' AND q.state = 'open'
 ORDER BY p.seq
 `
@@ -270,6 +270,9 @@ func (q *Queries) OpenDeliveryEscalations(ctx context.Context) ([]Problem, error
 			&i.WatchNoisyAt,
 			&i.SeenReadAt,
 			&i.NoteAt,
+			&i.HeldBy,
+			&i.HeldAt,
+			&i.HeldNeed,
 		); err != nil {
 			return nil, err
 		}
@@ -282,7 +285,7 @@ func (q *Queries) OpenDeliveryEscalations(ctx context.Context) ([]Problem, error
 }
 
 const openDeliveryProblems = `-- name: OpenDeliveryProblems :many
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at FROM problem WHERE source = 'publishing-blocker' AND state = 'open'
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem WHERE source = 'publishing-blocker' AND state = 'open'
  AND ($1::text IS NULL OR data->'delivery'->>'host' = $1::text)
  AND ($2::text IS NULL OR lower(data->'delivery'->>'repo') = lower($2::text))
  AND ($3::text IS NULL OR project_id = $3::text)
@@ -341,6 +344,9 @@ func (q *Queries) OpenDeliveryProblems(ctx context.Context, arg OpenDeliveryProb
 			&i.WatchNoisyAt,
 			&i.SeenReadAt,
 			&i.NoteAt,
+			&i.HeldBy,
+			&i.HeldAt,
+			&i.HeldNeed,
 		); err != nil {
 			return nil, err
 		}
@@ -386,32 +392,28 @@ const problemAnsweredCardHolds = `-- name: ProblemAnsweredCardHolds :one
 SELECT (p.phase_at <= qu.answered_at AND coalesce(p.note_at, p.phase_at) <= qu.answered_at AND NOT EXISTS (
   SELECT 1 FROM bot b
   JOIN bot_revision cur ON cur.bot_id = b.id AND cur.revision = b.revision
-  LEFT JOIN LATERAL (SELECT r.profile_id, r.duty FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at
+  LEFT JOIN LATERAL (SELECT r.duty FROM bot_revision r WHERE r.bot_id = b.id AND r.created_at <= qu.answered_at
     ORDER BY r.revision DESC LIMIT 1) was ON true
-  WHERE (b.id = ANY($1::text[]) OR b.id = $2::text) AND b.tombstoned_at IS NULL AND NOT b.paused
-   AND (b.unpaused_at > qu.answered_at OR was.profile_id IS NULL
-    OR (b.id = ANY($1::text[]) AND cur.profile_id = 'pm' AND was.profile_id <> 'pm')
-    OR (b.id = $2::text AND (cur.duty -> 'problems') IS DISTINCT FROM (was.duty -> 'problems')))
+  WHERE b.id = $1::text AND b.tombstoned_at IS NULL AND NOT b.paused
+   AND (b.unpaused_at > qu.answered_at OR (cur.duty -> 'problems') IS DISTINCT FROM (was.duty -> 'problems'))
 ))::bool
 FROM problem p JOIN question qu ON qu.id = p.question_id AND qu.state = 'answered' AND qu.answered_at IS NOT NULL
   AND qu.asked_by = 'fleet'
-WHERE p.id = $3
+WHERE p.id = $2
 `
 
 type ProblemAnsweredCardHoldsParams struct {
-	Pms  []string
 	Duty string
 	ID   string
 }
 
 // True while the Problem's linked owner card is answered and nothing happened after the answer (T-FLT-1222): the
-// phase and note did not change, and none of the given live actors (the duty bot the ladder would pick, the project
-// PM bots) was unpaused (manual or breaker) or created after answered_at, or gained its role by a revision saved after
-// it: a PM bot whose revision at the answer was not a PM, a duty bot whose Problems duty differs from the one at the
-// answer. A save that leaves the role alone does not count; losing a bot never does. A question of an agent or a person
+// phase and note did not change, and the live duty bot that the ladder would pick was
+// not unpaused (manual or breaker) or created after answered_at, and its Problems duty is the one at the answer. Another
+// save does not count; losing a bot never does. A question of an agent or a person
 // never holds.
 func (q *Queries) ProblemAnsweredCardHolds(ctx context.Context, arg ProblemAnsweredCardHoldsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, problemAnsweredCardHolds, arg.Pms, arg.Duty, arg.ID)
+	row := q.db.QueryRow(ctx, problemAnsweredCardHolds, arg.Duty, arg.ID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -419,7 +421,7 @@ func (q *Queries) ProblemAnsweredCardHolds(ctx context.Context, arg ProblemAnswe
 
 const problemAssignDueOwner = `-- name: ProblemAssignDueOwner :execrows
 UPDATE problem SET owner_bot_id = $1::text, wake_reason = 'owner-deadline', woken_at = NULL
-WHERE id = $2 AND state = 'open' AND owner_bot_id IS NULL
+WHERE id = $2 AND state = 'open' AND owner_bot_id IS NULL AND held_at IS NULL
 `
 
 type ProblemAssignDueOwnerParams struct {
@@ -437,7 +439,7 @@ func (q *Queries) ProblemAssignDueOwner(ctx context.Context, arg ProblemAssignDu
 }
 
 const problemBySeq = `-- name: ProblemBySeq :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at FROM problem WHERE seq = $1
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem WHERE seq = $1
 `
 
 func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) {
@@ -479,6 +481,9 @@ func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) 
 		&i.WatchNoisyAt,
 		&i.SeenReadAt,
 		&i.NoteAt,
+		&i.HeldBy,
+		&i.HeldAt,
+		&i.HeldNeed,
 	)
 	return i, err
 }
@@ -519,19 +524,19 @@ SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT min(GREATEST(
      CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END,
      coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at)
-   )) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
+   )) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new' AND p.held_at IS NULL
    AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    -- A Problem waiting on a person's answer is not waiting on the bot.
    AND p.stall_stage IS DISTINCT FROM 'owner'
    AND NOT EXISTS (SELECT 1 FROM question hq WHERE hq.id = p.question_id AND hq.state = 'open')
-   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
+   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
- (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open'
+ (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.held_at IS NULL
    AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    AND p.stall_stage IS DISTINCT FROM 'owner'
    AND NOT EXISTS (SELECT 1 FROM question hq WHERE hq.id = p.question_id AND hq.state = 'open')
-   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
+   AND NOT (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::int AS waiting
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id
@@ -578,7 +583,7 @@ func (q *Queries) ProblemDutyHealth(ctx context.Context) ([]ProblemDutyHealthRow
 }
 
 const problemGet = `-- name: ProblemGet :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at FROM problem WHERE id = $1
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem WHERE id = $1
 `
 
 func (q *Queries) ProblemGet(ctx context.Context, id string) (Problem, error) {
@@ -620,8 +625,46 @@ func (q *Queries) ProblemGet(ctx context.Context, id string) (Problem, error) {
 		&i.WatchNoisyAt,
 		&i.SeenReadAt,
 		&i.NoteAt,
+		&i.HeldBy,
+		&i.HeldAt,
+		&i.HeldNeed,
 	)
 	return i, err
+}
+
+const problemGiveBack = `-- name: ProblemGiveBack :execrows
+UPDATE problem SET held_by = NULL, held_at = NULL, held_need = NULL, wake_reason = 'changed', woken_at = NULL
+WHERE id = $1 AND state = 'open' AND held_at IS NOT NULL
+`
+
+// The bot gets a held Problem back and is woken for it; without a bot the 30-minute rule looks for one.
+func (q *Queries) ProblemGiveBack(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, problemGiveBack, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const problemHold = `-- name: ProblemHold :execrows
+UPDATE problem SET held_by = $1::text, held_at = now(), held_need = $2::text, wake_reason = NULL
+WHERE id = $3 AND state = 'open' AND held_at IS NULL AND ($2::text <> '' OR problem_waiting_since(problem) IS NOT NULL)
+`
+
+type ProblemHoldParams struct {
+	By   string
+	Need string
+	ID   string
+}
+
+// The coordinator holds the Problem from now on: its bot handed it up and said what is needed, or somebody took it from the
+// waiting list (no need; only a Problem that waits there). A later need replaces nothing: one holder at a time.
+func (q *Queries) ProblemHold(ctx context.Context, arg ProblemHoldParams) (int64, error) {
+	result, err := q.db.Exec(ctx, problemHold, arg.By, arg.Need, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const problemInsert = `-- name: ProblemInsert :one
@@ -724,7 +767,7 @@ func (q *Queries) ProblemLinkedTask(ctx context.Context, id string) (ProblemLink
 }
 
 const problemLock = `-- name: ProblemLock :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at FROM problem WHERE id = $1 FOR UPDATE
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) ProblemLock(ctx context.Context, id string) (Problem, error) {
@@ -766,6 +809,9 @@ func (q *Queries) ProblemLock(ctx context.Context, id string) (Problem, error) {
 		&i.WatchNoisyAt,
 		&i.SeenReadAt,
 		&i.NoteAt,
+		&i.HeldBy,
+		&i.HeldAt,
+		&i.HeldNeed,
 	)
 	return i, err
 }
@@ -976,7 +1022,7 @@ func (q *Queries) ProblemOpenByCause(ctx context.Context, cause string) (Problem
 }
 
 const problemOpenGet = `-- name: ProblemOpenGet :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at FROM problem WHERE cause = $1 AND state = 'open'
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem WHERE cause = $1 AND state = 'open'
 `
 
 func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, error) {
@@ -1018,6 +1064,9 @@ func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, er
 		&i.WatchNoisyAt,
 		&i.SeenReadAt,
 		&i.NoteAt,
+		&i.HeldBy,
+		&i.HeldAt,
+		&i.HeldNeed,
 	)
 	return i, err
 }
@@ -1622,6 +1671,18 @@ func (q *Queries) ProblemUpdate(ctx context.Context, arg ProblemUpdateParams) er
 	return err
 }
 
+const problemWaitingSince = `-- name: ProblemWaitingSince :one
+SELECT coalesce(problem_waiting_since(p), p.phase_at)::timestamptz AS since FROM problem p WHERE p.id = $1
+`
+
+// A Problem that got an actor since the list was read answers its phase time.
+func (q *Queries) ProblemWaitingSince(ctx context.Context, id string) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, problemWaitingSince, id)
+	var since pgtype.Timestamptz
+	err := row.Scan(&since)
+	return since, err
+}
+
 const problemWorkOpenTask = `-- name: ProblemWorkOpenTask :one
 SELECT EXISTS (
  SELECT 1 FROM task t LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
@@ -1639,7 +1700,7 @@ func (q *Queries) ProblemWorkOpenTask(ctx context.Context, codes []string) (bool
 }
 
 const problemsBotAddressees = `-- name: ProblemsBotAddressees :many
-SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at,
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need,
  GREATEST(p.opened_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at))::timestamptz AS reader_since,
  coalesce(br.name, '')::text AS owner_name,
  coalesce(b.director, '')::text AS owner_director,
@@ -1659,7 +1720,7 @@ SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.s
 FROM problem p
 LEFT JOIN bot b ON b.id = p.owner_bot_id
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
-WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL AND p.held_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
   AND NOT (
     p.source = 'task-recovery'
@@ -1708,6 +1769,9 @@ type ProblemsBotAddresseesRow struct {
 	WatchNoisyAt      *time.Time
 	SeenReadAt        *time.Time
 	NoteAt            *time.Time
+	HeldBy            *string
+	HeldAt            *time.Time
+	HeldNeed          *string
 	ReaderSince       pgtype.Timestamptz
 	OwnerName         string
 	OwnerDirector     string
@@ -1765,6 +1829,9 @@ func (q *Queries) ProblemsBotAddressees(ctx context.Context) ([]ProblemsBotAddre
 			&i.WatchNoisyAt,
 			&i.SeenReadAt,
 			&i.NoteAt,
+			&i.HeldBy,
+			&i.HeldAt,
+			&i.HeldNeed,
 			&i.ReaderSince,
 			&i.OwnerName,
 			&i.OwnerDirector,
@@ -1787,6 +1854,7 @@ func (q *Queries) ProblemsBotAddressees(ctx context.Context) ([]ProblemsBotAddre
 
 const problemsClose = `-- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text,
+ held_by = NULL, held_at = NULL, held_need = NULL,
  watch_noisy_at = NULL,
  note = CASE WHEN $2::text = '' THEN note ELSE concat_ws(E'\n', nullif(note, ''), $2::text) END,
  data = CASE
@@ -1838,13 +1906,13 @@ func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([
 }
 
 const problemsCriticalDue = `-- name: ProblemsCriticalDue :many
-SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need FROM problem p
 WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
  AND (
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL
      -- A person-only stage: the owner bot is kept but nobody acts until the person answers.
      OR p.stall_stage = 'owner'
-     OR (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND coalesce(p.data->>'restartState', '') <> 'available')
+     OR (p.source = 'review-convergence' AND p.cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(p.data->>'restartState', ''), coalesce(p.data->>'adoptState', '')))
      OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz))
    OR (
      (p.source <> 'reader-watch' OR p.severity = 'critical')
@@ -1942,6 +2010,9 @@ func (q *Queries) ProblemsCriticalDue(ctx context.Context, before pgtype.Timesta
 			&i.WatchNoisyAt,
 			&i.SeenReadAt,
 			&i.NoteAt,
+			&i.HeldBy,
+			&i.HeldAt,
+			&i.HeldNeed,
 		); err != nil {
 			return nil, err
 		}
@@ -1989,7 +2060,7 @@ func (q *Queries) ProblemsExpireWatching(ctx context.Context, arg ProblemsExpire
 }
 
 const problemsList = `-- name: ProblemsList :many
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at FROM problem
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem
 WHERE ($1::text IS NULL OR state = $1::text)
  AND ($2::text IS NULL OR phase = $2::text)
  AND (coalesce($3::bool, true) OR phase <> 'snoozed')
@@ -2000,7 +2071,8 @@ WHERE ($1::text IS NULL OR state = $1::text)
  AND ($5::text IS NULL OR owner_bot_id = $5::text)
  AND ($6::text IS NULL OR project_id = $6::text)
  AND ($7::bigint IS NULL OR seq < $7::bigint)
-ORDER BY seq DESC LIMIT $8
+ AND (NOT $8::bool OR state = 'open' AND problem_waiting_since(problem) IS NOT NULL)
+ORDER BY seq DESC LIMIT $9
 `
 
 type ProblemsListParams struct {
@@ -2011,6 +2083,7 @@ type ProblemsListParams struct {
 	OwnerBotID     *string
 	ProjectID      *string
 	Before         *int64
+	Waiting        bool
 	Lim            int32
 }
 
@@ -2023,6 +2096,7 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 		arg.OwnerBotID,
 		arg.ProjectID,
 		arg.Before,
+		arg.Waiting,
 		arg.Lim,
 	)
 	if err != nil {
@@ -2068,6 +2142,9 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 			&i.WatchNoisyAt,
 			&i.SeenReadAt,
 			&i.NoteAt,
+			&i.HeldBy,
+			&i.HeldAt,
+			&i.HeldNeed,
 		); err != nil {
 			return nil, err
 		}
@@ -2081,13 +2158,13 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 
 const problemsLockWakeBatch = `-- name: ProblemsLockWakeBatch :many
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
-WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
+WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND held_at IS NULL AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
  AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
- -- The replan reducer works alone until it offers a restart: the owner bot is not woken for it.
- AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND coalesce(data->>'restartState', '') <> 'available')
+ -- The replan reducer works alone until it offers a restart or a branch to adopt: the owner bot is not woken for it.
+ AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(data->>'restartState', ''), coalesce(data->>'adoptState', '')))
  AND NOT (coalesce(stall_stage, '') = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || $1::text AND gate.state = 'open'
@@ -2247,65 +2324,12 @@ func (q *Queries) ProblemsOpenOfWork(ctx context.Context, work string) ([]Proble
 	return items, nil
 }
 
-const problemsOwnerCardDue = `-- name: ProblemsOwnerCardDue :one
-SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p JOIN question q ON q.id = p.question_id
-WHERE p.state = 'open' AND p.source = 'task-recovery' AND p.tombstoned_at IS NULL AND p.stall_stage IS NULL
-  AND p.phase = 'escalated' AND coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity') <= $1::timestamptz
-  AND q.state = 'open' AND q.tombstoned_at IS NULL AND q.data->>'ownerDeadline' = 'true'
-ORDER BY coalesce((p.data->>'ownerDeadlineAt')::timestamptz, '-infinity'), p.id
-LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED
-`
-
-// Task recovery Problems whose open 30-minute owner card was last checked before the limit: the card's text and answers
-// are compared with what the owner can apply now. A card of an older version has no recorded attempt. A snoozed or
-// otherwise moved Problem keeps its phase, so its card waits.
-func (q *Queries) ProblemsOwnerCardDue(ctx context.Context, before pgtype.Timestamptz) (Problem, error) {
-	row := q.db.QueryRow(ctx, problemsOwnerCardDue, before)
-	var i Problem
-	err := row.Scan(
-		&i.ID,
-		&i.Seq,
-		&i.Cause,
-		&i.Source,
-		&i.Rule,
-		&i.ProjectID,
-		&i.Text,
-		&i.Data,
-		&i.State,
-		&i.Phase,
-		&i.OwnerBotID,
-		&i.Note,
-		&i.Work,
-		&i.QuestionID,
-		&i.Count,
-		&i.Misses,
-		&i.QuietWakes,
-		&i.Reopened,
-		&i.OpenedAt,
-		&i.SeenAt,
-		&i.PhaseAt,
-		&i.ClosedAt,
-		&i.CloseReason,
-		&i.TombstonedAt,
-		&i.WokenAt,
-		&i.WakeReason,
-		&i.StallSince,
-		&i.StallStage,
-		&i.StallDeadline,
-		&i.StallPassID,
-		&i.Severity,
-		&i.SnoozedUntil,
-		&i.WatchNoisyAt,
-		&i.SeenReadAt,
-		&i.NoteAt,
-	)
-	return i, err
-}
-
 const problemsOwnerDue = `-- name: ProblemsOwnerDue :one
-SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p LEFT JOIN question ended ON ended.id = p.question_id AND p.phase = 'escalated'
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need FROM problem p LEFT JOIN question ended ON ended.id = p.question_id AND p.phase = 'escalated'
   AND (ended.state <> 'open' OR ended.tombstoned_at IS NOT NULL)
-WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id IS NOT NULL) AND p.owner_bot_id IS NULL
+WHERE p.state = 'open' AND (p.phase IN ('new', 'working', 'stuck') OR ended.id IS NOT NULL)
+  AND (p.owner_bot_id IS NULL OR p.severity = 'critical' AND (p.held_at IS NOT NULL OR NOT EXISTS (
+    SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND NOT b.paused AND b.tombstoned_at IS NULL)))
   AND p.stall_stage IS NULL AND p.tombstoned_at IS NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'stuck-cluster')
   -- The replan reducer owns this cause and publishes its own decision with recovery choices.
@@ -2328,8 +2352,9 @@ type ProblemsOwnerDueParams struct {
 	Before  pgtype.Timestamptz
 }
 
-// Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot, no open owner card,
-// no stall ladder of their own and no live run named in their evidence. Owner-only sources keep their own route.
+// Open Problems that nobody can act on past their limit (state deadlines, S2): no owner bot (or, for a critical one, a
+// paused or deleted owner bot, or the coordinator as its holder), no open owner card, no stall ladder of their own and no live run named in their evidence.
+// Owner-only sources keep their own route.
 // An escalated Problem counts again from the end of the question it waited for.
 func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDueParams) (Problem, error) {
 	row := q.db.QueryRow(ctx, problemsOwnerDue, arg.Started, arg.Before)
@@ -2370,6 +2395,9 @@ func (q *Queries) ProblemsOwnerDue(ctx context.Context, arg ProblemsOwnerDuePara
 		&i.WatchNoisyAt,
 		&i.SeenReadAt,
 		&i.NoteAt,
+		&i.HeldBy,
+		&i.HeldAt,
+		&i.HeldNeed,
 	)
 	return i, err
 }
@@ -2414,7 +2442,7 @@ func (q *Queries) ProblemsQuietWatch(ctx context.Context, arg ProblemsQuietWatch
 }
 
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
-UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
+UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL AND held_at IS NULL
  AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
 
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
@@ -2454,14 +2482,46 @@ func (q *Queries) ProblemsStale(ctx context.Context, stuckHours int32) error {
 	return err
 }
 
+const problemsUnwatched = `-- name: ProblemsUnwatched :one
+SELECT count(*) FROM (
+  SELECT p.project_id, problem_waiting_since(p) AS since FROM problem p WHERE p.state = 'open' AND p.tombstoned_at IS NULL
+  UNION ALL
+  SELECT q.project_id, question_waiting_since(q) FROM question q WHERE q.state = 'open' AND q.addressed_to LIKE 'bot:%' OFFSET 0) w
+WHERE GREATEST(w.since, $1::timestamptz) <= $2::timestamptz AND w.since IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM person_visit v WHERE v.page IN ($3::text, $3::text || ':' || w.project_id) AND v.visited_at >= w.since)
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.cause = $4::text AND q.state = 'answered' AND q.answered_at >= w.since)
+`
+
+type ProblemsUnwatchedParams struct {
+	Started pgtype.Timestamptz
+	Before  pgtype.Timestamptz
+	Page    string
+	Cause   string
+}
+
+// Problems, and questions to a paused bot, that have waited for the coordinator past the limit (problem_waiting_since) and that nobody has read on the
+// waiting list since then. A read is a person_visit of the page (recordWaitingListRead): the whole list, or one
+// project's part of it. The answer to an earlier "nobody is watching" message counts as a read.
+func (q *Queries) ProblemsUnwatched(ctx context.Context, arg ProblemsUnwatchedParams) (int64, error) {
+	row := q.db.QueryRow(ctx, problemsUnwatched,
+		arg.Started,
+		arg.Before,
+		arg.Page,
+		arg.Cause,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const problemsWakePending = `-- name: ProblemsWakePending :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND held_at IS NULL AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
  AND (data->>'affectedBotId') IS DISTINCT FROM owner_bot_id
- -- The replan reducer works alone until it offers a restart: the owner bot is not woken for it.
- AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND coalesce(data->>'restartState', '') <> 'available')
+ -- The replan reducer works alone until it offers a restart or a branch to adopt: the owner bot is not woken for it.
+ AND NOT (source = 'review-convergence' AND cause LIKE 'review-nonconvergent:%' AND NOT 'available' IN (coalesce(data->>'restartState', ''), coalesce(data->>'adoptState', '')))
  AND NOT (coalesce(stall_stage, '') = 'owner' AND EXISTS (SELECT 1 FROM question hq WHERE hq.id = problem.question_id AND hq.state = 'open'))
  AND NOT (source = 'bot-failures' AND EXISTS (
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || $1::text AND gate.state = 'open'
@@ -2548,7 +2608,7 @@ func (q *Queries) ProjectPMBots(ctx context.Context, projectID string) ([]string
 }
 
 const publishingProblemByTechnicalRequest = `-- name: PublishingProblemByTechnicalRequest :one
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at FROM problem
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem
 WHERE project_id = $1::text AND source = 'publishing-blocker'
  AND tombstoned_at IS NULL AND data->'technicalBlockers' ? $2::text
 `
@@ -2597,12 +2657,15 @@ func (q *Queries) PublishingProblemByTechnicalRequest(ctx context.Context, arg P
 		&i.WatchNoisyAt,
 		&i.SeenReadAt,
 		&i.NoteAt,
+		&i.HeldBy,
+		&i.HeldAt,
+		&i.HeldNeed,
 	)
 	return i, err
 }
 
 const publishingProblemsForTechnicalAsk = `-- name: PublishingProblemsForTechnicalAsk :many
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at FROM problem
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until, watch_noisy_at, seen_read_at, note_at, held_by, held_at, held_need FROM problem
 WHERE project_id = $1::text AND source = 'publishing-blocker'
  AND state = 'open' AND tombstoned_at IS NULL
  AND data#>>'{delivery,taskId}' = $2::text
@@ -2669,6 +2732,9 @@ func (q *Queries) PublishingProblemsForTechnicalAsk(ctx context.Context, arg Pub
 			&i.WatchNoisyAt,
 			&i.SeenReadAt,
 			&i.NoteAt,
+			&i.HeldBy,
+			&i.HeldAt,
+			&i.HeldNeed,
 		); err != nil {
 			return nil, err
 		}
@@ -2880,6 +2946,49 @@ func (q *Queries) QuestionsBotAddressees(ctx context.Context) ([]QuestionsBotAdd
 			&i.BotPaused,
 			&i.BotPausedBy,
 			&i.BotActive,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const questionsWaiting = `-- name: QuestionsWaiting :many
+SELECT q.id, q.code, q.project_id, q.text, w.since::timestamptz AS since
+FROM question q CROSS JOIN LATERAL (SELECT question_waiting_since(q) AS since) w
+WHERE q.state = 'open' AND q.addressed_to LIKE 'bot:%' AND w.since IS NOT NULL
+ AND ($1::text IS NULL OR q.project_id = $1::text)
+ORDER BY q.seq
+`
+
+type QuestionsWaitingRow struct {
+	ID        string
+	Code      *string
+	ProjectID *string
+	Text      string
+	Since     pgtype.Timestamptz
+}
+
+// The open questions of the coordinator's list: addressed to a paused or deleted bot (question_waiting_since).
+func (q *Queries) QuestionsWaiting(ctx context.Context, projectID *string) ([]QuestionsWaitingRow, error) {
+	rows, err := q.db.Query(ctx, questionsWaiting, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []QuestionsWaitingRow
+	for rows.Next() {
+		var i QuestionsWaitingRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.ProjectID,
+			&i.Text,
+			&i.Since,
 		); err != nil {
 			return nil, err
 		}

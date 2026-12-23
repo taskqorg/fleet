@@ -279,7 +279,7 @@ func (q *Queries) HomeProblemPhases(ctx context.Context, arg HomeProblemPhasesPa
 }
 
 const homeProblemsList = `-- name: HomeProblemsList :many
-SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at FROM problem p
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until, p.watch_noisy_at, p.seen_read_at, p.note_at, p.held_by, p.held_at, p.held_need FROM problem p
 LEFT JOIN bot b ON b.id = p.owner_bot_id
 WHERE p.state = 'open'
  AND (NOT $1::boolean OR p.project_id = ANY($2::text[]) OR ($3::boolean AND p.project_id IS NULL))
@@ -351,6 +351,9 @@ func (q *Queries) HomeProblemsList(ctx context.Context, arg HomeProblemsListPara
 			&i.WatchNoisyAt,
 			&i.SeenReadAt,
 			&i.NoteAt,
+			&i.HeldBy,
+			&i.HeldAt,
+			&i.HeldNeed,
 		); err != nil {
 			return nil, err
 		}
