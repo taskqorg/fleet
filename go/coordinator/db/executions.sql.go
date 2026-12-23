@@ -1149,9 +1149,13 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
   JOIN execution e ON e.id = reviewer.id JOIN review_result_work w ON w.execution_id = e.id
   WHERE e.tombstoned_at IS NULL AND w.verdict <> ''
   UNION ALL
-  SELECT 'file', a.name || ' ' || left(a.content_hash, 12), a.created_at FROM artifact a
-  WHERE (a.task_id = $1::text OR a.task_id IS NULL AND a.execution_id IN (SELECT id FROM execution WHERE task_id = $1::text))
-    AND a.state = 'stored' AND a.role = 'original' AND a.required
+  SELECT 'file', a.name || ' ' || left(a.content_hash, 12), a.created_at FROM (
+    -- Each branch uses its own index; one condition with OR reads the whole table.
+    SELECT x.id, x.project_id, x.scope, x.content_hash, x.size, x.media_type, x.name, x.execution_id, x.task_id, x.required, x.previous_artifact_id, x.derived_from_artifact_id, x.role, x.state, x.last_error, x.deleted_at, x.deleted_by, x.legacy_id, x.created_at, x.updated_at, x.seq, x.approved_at, x.tombstoned_at, x.session_id, x.code, x.use_case_id, x.summary FROM artifact x WHERE x.task_id = $1::text
+    UNION ALL
+    SELECT x.id, x.project_id, x.scope, x.content_hash, x.size, x.media_type, x.name, x.execution_id, x.task_id, x.required, x.previous_artifact_id, x.derived_from_artifact_id, x.role, x.state, x.last_error, x.deleted_at, x.deleted_by, x.legacy_id, x.created_at, x.updated_at, x.seq, x.approved_at, x.tombstoned_at, x.session_id, x.code, x.use_case_id, x.summary FROM execution e JOIN artifact x ON x.execution_id = e.id WHERE e.task_id = $1::text AND x.task_id IS NULL
+  ) a
+  WHERE a.state = 'stored' AND a.role = 'original' AND a.required
     AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
   UNION ALL
   SELECT 'replan', id, at FROM audit_log
