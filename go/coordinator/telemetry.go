@@ -79,10 +79,10 @@ func spanStorePath() (string, error) {
 	return filepath.Join(dir, "spans.sqlite"), nil
 }
 
-// spanDiskLow: the disk of the span store has less free space than its host keeps for the nightly jobs.
+// spanDiskLow: placement refuses new work on the host of the span store for its disk (placementDiskFloor).
 func spanDiskLow(dir string) bool {
 	free, total, err := diskFree(dir)
-	return err == nil && contract.HostDiskLow(&free, &total)
+	return err == nil && placementDiskRefusal(pds18Host(), &free, &total) != ""
 }
 
 // stopTelemetry ends the span writer after its last write to the store (main, on SIGTERM).
@@ -126,17 +126,19 @@ func init() {
 	op("telemetry_trace", telemetryTrace)
 }
 
+const telemetryDatabaseCause = "problem:telemetry:clickhouse"
+
 // telemetryProblem opens or closes problem:telemetry:clickhouse (3 failed attempts in a row; closed on the next stored
 // group). A loss is its own finding (rule unknown).
 func telemetryProblem(ctx context.Context, a *App, open bool) {
 	err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		if open {
 			return problemRaise(q, "direct", Problem{
-				Cause: "problem:telemetry:clickhouse", Severity: contract.ProblemSeverityCritical,
+				Cause: telemetryDatabaseCause, Severity: contract.ProblemSeverityCritical,
 				Text: "Telemetry: spans do not reach ClickHouse. They are waiting on the coordinator's disk and go in when ClickHouse and the store work again (telemetry_summary: waiting; the coordinator's log names the error).",
 			})
 		}
-		return problemClose(q, "problem:telemetry:clickhouse")
+		return problemClose(q, telemetryDatabaseCause)
 	})
 	if err != nil && ctx.Err() == nil {
 		log.Printf("telemetry problem: %v", err)
@@ -245,6 +247,7 @@ func spanName(r *http.Request) string {
 }
 
 func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
+	// The host drops a batch only for a refusal that says batchId (executor/spans.go: spanBatchRefused).
 	if b.BatchId == "" || len(b.Spans) > 5000 {
 		return nil, fail(400, "Expected batchId and at most 5000 spans")
 	}
@@ -279,7 +282,7 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 			continue
 		}
 		if q.host.TelemetryOnly && (s.Service != "executor" || s.Kind != obs.KindCheck ||
-			(s.Name != "host.heartbeat" && s.Name != "host.memory.sample" && s.Name != "process.reading") || s.ExecutionID != nil) {
+			(s.Name != "host.heartbeat" && s.Name != "host.memory.sample" && s.Name != "process.reading" && s.Name != "telemetry.gap") || s.ExecutionID != nil) {
 			skipped++
 			continue
 		}

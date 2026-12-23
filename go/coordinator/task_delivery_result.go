@@ -296,8 +296,8 @@ func taskReportOnly(q *Request, t db.Task) (bool, error) {
 	if !reportOnlyTask(t) {
 		return false, nil
 	}
-	own, err := taskHasOwnChange(q, t)
-	return !own, err
+	own, err := taskOwnChange(q, t)
+	return own == "", err
 }
 
 // noChangeAwaitsNoProof: the task's latest finished run is a noChangeResult, so there is no delivery to prove.
@@ -331,7 +331,8 @@ func taskAwaitsDelivery(q *Request, t db.Task) (bool, error) {
 	if refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID}); err != nil || len(refs) != 0 {
 		return err == nil, err
 	}
-	return taskHasOwnChange(q, t)
+	own, err := taskOwnChange(q, t)
+	return own != "", err
 }
 
 func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (contract.DeliveryStage, error) {

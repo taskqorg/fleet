@@ -47,4 +47,48 @@ func BenchmarkIdleJournal(b *testing.B) {
 			}
 		}
 	})
+
+	// A day without the coordinator: one span batch a minute (62 KB measured on owner-mac, 2026-12-23). The outbox is
+	// scanned every 100 ms and read for every poll.
+	b.Run("spans of a day", func(b *testing.B) {
+		body := enc(M{"batchId": "b", "spans": []M{{"name": strings.Repeat("x", 62_000)}}})
+		_, err := db.Exec(`WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<1440)
+			INSERT INTO outbox(route,body) SELECT ?,? FROM rows`, spansRoute, body)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Run("scan", func(b *testing.B) {
+			for b.Loop() {
+				noErr(b, scanOutbox(db, func(outboxRow) {}))
+			}
+		})
+		b.Run("snapshot", func(b *testing.B) {
+			for b.Loop() {
+				if s, err := outboxSnapshot(b.Context(), db); err != nil || s.Depth != 1440 {
+					b.Fatal(s, err)
+				}
+			}
+		})
+		b.Run("trim", func(b *testing.B) {
+			for b.Loop() {
+				noErr(b, queueSpanBatches(db, nil, spanOutboxBytes))
+			}
+		})
+		b.Run("next", func(b *testing.B) {
+			for b.Loop() {
+				_, _, err := nextSpanBatch(db)
+				noErr(b, err)
+			}
+		})
+		b.Run("updateIdle", func(b *testing.B) {
+			noErr(b, queue(db, "/r", M{"executionId": "x"}))
+			e := &executor{db: db}
+			for b.Loop() {
+				_, err := e.updateIdle(b.Context())
+				noErr(b, err)
+			}
+			_, err := db.Exec("DELETE FROM outbox WHERE route='/r'")
+			noErr(b, err)
+		})
+	})
 }

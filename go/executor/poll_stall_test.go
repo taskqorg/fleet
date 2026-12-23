@@ -107,8 +107,9 @@ func heartbeatTakesNoCommands(t *testing.T) {
 	if e.firstPollSent.Load() {
 		t.Fatal("the heartbeat took the command loop's first poll")
 	}
-	if _, err := e.pollWait(context.Background(), 0); err != nil {
-		t.Fatal(err)
+	pollsOKSince.Store(0)
+	if _, err := e.pollWait(context.Background(), 0); err != nil || pollsOKSince.Load() == 0 {
+		t.Fatalf("an answered poll is not recorded: %v", err)
 	}
 	if q := <-queries; strings.Contains(q, "report") {
 		t.Fatalf("command loop poll query = %q, must not be report-only", q)

@@ -1737,6 +1737,9 @@ type Problem struct {
 	WatchNoisyAt  *time.Time
 	SeenReadAt    *time.Time
 	NoteAt        *time.Time
+	HeldBy        *string
+	HeldAt        *time.Time
+	HeldNeed      *string
 }
 
 type ProblemDismissal struct {
@@ -2455,6 +2458,7 @@ type TaskRecovery struct {
 	ExecutionID   *string
 	Progress      []string
 	ExplicitRetry bool
+	ClockAt       time.Time
 }
 
 type TaskSiteRelease struct {

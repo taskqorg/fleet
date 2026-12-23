@@ -482,9 +482,9 @@ func planStoredOriginalGap(q *Request, t db.Task) (deliveredGap, error) {
 	if t.HeldBy != nil {
 		return deliveredGap{}, fail(409, "The task is paused or Held")
 	}
-	if open, err := taskHasUnmergedChange(q, t.ID); err != nil {
+	if own, err := taskOwnChange(q, t); err != nil {
 		return deliveredGap{}, err
-	} else if open {
+	} else if own == "open" {
 		return deliveredGap{}, errStoredGapOpenChange
 	}
 	originals, err := q.db().TaskOriginalArtifacts(q.ctx(), &t.ID)
@@ -514,12 +514,13 @@ func (c changeSeen) repoKey() string {
 	return deliveryBlocker{Provider: c.provider, Host: strings.ToLower(c.host), Repo: c.repo}.repositoryKey()
 }
 
-// taskHasOwnChange: the task has a change that is open, merged or delivered. One closed without merging is none. It reads
-// every source: the retained proof, the publishing records and receipts, the closures, the last forge read and the review
-// references. A merge is final. Otherwise the newest observation of a change decides, and where the order is unknown the
-// change counts as open: to complete a task beside its open change is the worse mistake.
-func taskHasOwnChange(q *Request, t db.Task) (bool, error) {
-	project, landed, newest := deref(t.ProjectID), false, map[string]changeSeen{}
+// taskOwnChange: "open" when the task has an open change, "merged" when it has a merged or delivered one and none is open,
+// "" when it has none. One closed without merging is none. It reads every source: the retained proof, the publishing
+// records and receipts, the closures, the last forge read and the review references. A merge is final. Otherwise the newest
+// observation of a change decides (for a read of the forge, its start), and where the order is unknown the change counts as open: to complete a task beside its
+// open change is the worse mistake.
+func taskOwnChange(q *Request, t db.Task) (string, error) {
+	project, newest := deref(t.ProjectID), map[string]changeSeen{}
 	see := func(c changeSeen) {
 		key := c.repoKey() + "#" + strconv.FormatInt(c.number, 10)
 		old, known := newest[key]
@@ -527,11 +528,13 @@ func taskHasOwnChange(q *Request, t db.Task) (bool, error) {
 		if c.at.IsZero() || old.at.IsZero() || c.at.Equal(old.at) {
 			later = c.state != "closed"
 		}
+		if c.state == "merged" || old.state == "merged" {
+			c.state, later = "merged", true
+		}
 		if !known || later {
 			c.branch = firstString(c.branch, old.branch)
 			newest[key] = c
 		}
-		landed = landed || c.state == "merged"
 	}
 	stateOf := func(state, stage string) string {
 		switch {
@@ -545,12 +548,12 @@ func taskHasOwnChange(q *Request, t db.Task) (bool, error) {
 
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
+		return "", err
 	}
 	if err == nil {
 		pr, err := retainedDelivery(proof)
 		if err != nil || pr.Delivered || pr.MergedAt != "" {
-			return true, err
+			return "merged", err
 		}
 		provider := contract.PublishingProviderGithub
 		if isGitLabDelivery(pr) {
@@ -560,7 +563,7 @@ func taskHasOwnChange(q *Request, t db.Task) (bool, error) {
 	}
 	receipts, err := q.db().TaskPublishingStatusReceipts(q.ctx(), db.TaskPublishingStatusReceiptsParams{TaskID: t.ID, ProjectIds: []string{project}})
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	for _, row := range receipts {
 		if r, ok := decodeRetainedPublishingEntry(row.Value, row.Field, row.At, row.TimeUnknown, row.Superseded); ok {
@@ -592,11 +595,11 @@ func taskHasOwnChange(q *Request, t db.Task) (bool, error) {
 	}
 	byBranch, err := branchTasks(q, branches)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	bySource, err := sourceTasks(q, slices.DeleteFunc(sources, func(id string) bool { return id == "" }))
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	for _, r := range records {
 		if firstString(byBranch[branchSession(deref(r.Branch))], bySource[deref(r.SourceExecutionId)][1]) == t.ID {
@@ -606,14 +609,13 @@ func taskHasOwnChange(q *Request, t db.Task) (bool, error) {
 	for _, repo := range last.repos {
 		for _, it := range repo.items {
 			if byBranch[branchSession(deref(it.Branch))] == t.ID {
-				// The oldest time: every other observation is newer, the lists of the same read included.
-				see(changeSeen{deref(it.Provider), firstString(deref(it.Host), urlHost(it.Url)), it.Repo, deref(it.Branch), stateOf("", string(it.Stage)), it.Number, time.Unix(0, 1)})
+				see(changeSeen{deref(it.Provider), firstString(deref(it.Host), urlHost(it.Url)), it.Repo, deref(it.Branch), stateOf("", string(it.Stage)), it.Number, repo.ci.OpenListStartedAt})
 			}
 		}
 	}
 	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	for _, ref := range refs {
 		link := ""
@@ -624,13 +626,16 @@ func taskHasOwnChange(q *Request, t db.Task) (bool, error) {
 			if !changeForgeKey(key, ref.Repo, link, last.repos) {
 				continue
 			}
-			c := changeSeen{provider: string(contract.PublishingProviderGithub), host: "github.com", repo: ref.Repo, branch: ref.Branch, state: "open", at: time.Unix(0, 1)}
+			c := changeSeen{provider: string(contract.PublishingProviderGithub), host: "github.com", repo: ref.Repo, branch: ref.Branch, state: "open"}
 			if path, gitlab := strings.CutPrefix(key, "gitlab:"); gitlab {
 				c.provider = string(contract.PublishingProviderGitlab)
 				c.host, _, _ = strings.Cut(path, "/")
 			}
 			for number, revision := range repo.ci.Changes {
-				if c.number = number; ref.Branch != "" && revision.Branch == ref.Branch {
+				if c.number, c.at = number, repo.ci.OpenListStartedAt; revision.Closed {
+					c.at = time.Unix(0, 1) // closed or merged: the other sources say which
+				}
+				if ref.Branch != "" && revision.Branch == ref.Branch {
 					see(c)
 				}
 			}
@@ -645,7 +650,7 @@ func taskHasOwnChange(q *Request, t db.Task) (bool, error) {
 	}
 	rows, err := q.db().RetainedPublishingDisplayHistory(q.ctx(), jsonBytes(history))
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	for _, row := range rows {
 		var body contract.PublishingHostRecord
@@ -660,12 +665,17 @@ func taskHasOwnChange(q *Request, t db.Task) (bool, error) {
 		}
 		see(c)
 	}
+	own := ""
 	for _, c := range newest {
-		if seen := forgeObservationAt(last.repos[c.repoKey()], project, c.number, c.at); seen.state != "" {
+		if seen := forgeObservationAt(last.repos[c.repoKey()], project, c.number, c.at); c.state != "merged" && seen.state != "" {
 			c.state = seen.state
 		}
-		if landed || c.state != "closed" {
-			return true, nil
+		switch c.state {
+		case "closed":
+		case "merged":
+			own = "merged"
+		default:
+			return "open", nil
 		}
 	}
 
@@ -674,140 +684,10 @@ func taskHasOwnChange(q *Request, t db.Task) (bool, error) {
 		if !slices.ContainsFunc(slices.Collect(maps.Values(newest)), func(c changeSeen) bool {
 			return c.branch != "" && c.branch == ref.Branch && strings.EqualFold(c.repo, ref.Repo) && (ref.Host == "" || strings.EqualFold(c.host, ref.Host))
 		}) {
-			return true, nil
+			return "open", nil
 		}
 	}
-	return false, nil
-}
-
-// taskHasUnmergedChange reports a PR or MR of the task that is open or not known to be merged:
-// an open delivery stage, or forge review refs with no merged delivery stage.
-func taskHasUnmergedChange(q *Request, taskID string) (bool, error) {
-	stages, err := taskDeliveryStages(q, []string{taskID})
-	if err != nil {
-		return false, err
-	}
-	switch stage := stages[taskID]; {
-	case openRecoveryDeliveryStage(stage):
-		return true, nil
-	case stage == contract.DeliveryStageMerged || stage == contract.DeliveryStageReleasing ||
-		stage == contract.DeliveryStageInstalling || stage == contract.DeliveryStageInstalled:
-		return false, nil
-	}
-	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{taskID})
-	if err != nil {
-		return false, err
-	}
-	// A change closed without merging blocks nothing: only the newest head of each repository and branch counts.
-	seen := map[string]bool{}
-	for _, ref := range refs {
-		change := ref.Repo + "\x00" + ref.Branch
-		if seen[change] {
-			continue
-		}
-		seen[change] = true
-		closed, err := forgeChangeClosed(q, taskID, ref.Provider, ref.Host, ref.Repo, ref.Branch, ref.HeadSha)
-		if err != nil || !closed {
-			return true, err
-		}
-	}
-	return false, nil
-}
-
-// forgeHostsOfRepo: the distinct forge hosts known to carry repository path repo, from the retained proof, the cached
-// publishing records and the delivery cache keys.
-func forgeHostsOfRepo(repo string, proof db.TaskDeliveryResult, proofErr error) []string {
-	var hosts []string
-	add := func(h string) {
-		h = strings.ToLower(h)
-		if h != "" && !slices.Contains(hosts, h) {
-			hosts = append(hosts, h)
-		}
-	}
-	if proofErr == nil {
-		if pr, err := retainedDelivery(proof); err == nil && strings.EqualFold(pr.Repo, repo) {
-			add(urlHost(pr.URL))
-		}
-	}
-	pubMu.Lock()
-	for _, cached := range pubRecords {
-		if strings.EqualFold(cached.Repo, repo) {
-			add(cached.Host)
-		}
-	}
-	pubMu.Unlock()
-	deliveryMu.Lock()
-	for key := range deliveryLast.repos {
-		if path, gitlab := strings.CutPrefix(key, "gitlab:"); gitlab {
-			if host, r, ok := strings.Cut(path, "/"); ok && strings.EqualFold(r, repo) {
-				add(host)
-			}
-		} else if strings.EqualFold(key, repo) {
-			add("github.com")
-		}
-	}
-	deliveryMu.Unlock()
-	return hosts
-}
-
-// forgeChangeClosed: whether the change of repository repo on forge host, branch and head is known closed without a
-// merge, from the retained delivery proof, the cached publishing record or the last forge read of that repository.
-// Every source must name the same forge: the same path on another host is another change.
-func forgeChangeClosed(q *Request, taskID, provider, host, repo, branch, head string) (bool, error) {
-	if repo == "" || branch == "" {
-		return false, nil
-	}
-	proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return false, err
-	}
-	if host == "" {
-		// A legacy audit entry names no host. It stands for the one forge host that carries this path; with several,
-		// the change is unresolved and never proven closed on another host's change.
-		hosts := forgeHostsOfRepo(repo, proof, err)
-		if len(hosts) != 1 {
-			return false, nil
-		}
-		host = hosts[0]
-	}
-	sameHost := func(h string) bool { return strings.EqualFold(h, host) }
-	if err == nil {
-		if pr, err := retainedDelivery(proof); err == nil && pr.Stage == "closed" && pr.MergedAt == "" && sameHost(urlHost(pr.URL)) &&
-			strings.EqualFold(pr.Repo, repo) && pr.Branch == branch && (head == "" || pr.HeadSHA == head) {
-			return true, nil
-		}
-	}
-	pubMu.Lock()
-	for _, cached := range pubRecords {
-		rec := cached.PublishingRecord
-		if strings.EqualFold(rec.Repo, repo) && sameHost(rec.Host) && deref(rec.Branch) == branch && (head == "" || deref(rec.HeadSha) == head) &&
-			strings.EqualFold(deref(rec.State), "closed") {
-			pubMu.Unlock()
-			return true, nil
-		}
-	}
-	pubMu.Unlock()
-	// The delivery cache key: GitHub keys are the repository, GitLab keys "gitlab:<host>/<repository>". Without a
-	// recorded host, a GitLab key counts only when it is the repository's only GitLab key.
-	link := ""
-	if host != "" {
-		link = "https://" + host + "/"
-	}
-	deliveryMu.Lock()
-	defer deliveryMu.Unlock()
-	for key, r := range deliveryLast.repos {
-		gitlab := strings.HasPrefix(key, "gitlab:")
-		if gitlab && provider == string(contract.PublishingProviderGithub) || !gitlab && provider == string(contract.PublishingProviderGitlab) ||
-			!changeForgeKey(key, repo, link, deliveryLast.repos) {
-			continue
-		}
-		for _, rev := range r.ci.Changes {
-			if rev.Closed && rev.Branch == branch && (head == "" || rev.Head == head) {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	return own, nil
 }
 
 func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification, allowUnadmitted bool) (deliveredGap, error) {
