@@ -24,12 +24,8 @@ const (
 
 func init() {
 	onStart(func(ctx context.Context, a *App) {
-		host, _ := os.Hostname()
-		if short, _, _ := strings.Cut(host, "."); short != "pds18" {
-			return
-		}
-		account, err := user.Current()
-		if err != nil || account.Username != "fleet" {
+		account, production := productionAccount()
+		if !production {
 			return
 		}
 		every(ctx, "postgres-backup", time.Minute, func(ctx context.Context) error {
@@ -46,6 +42,16 @@ func init() {
 			return errors.Join(freshnessErr, receiptsErr, a.readNightlyDisk(ctx, pds18Host(), "/backup/fleet"))
 		})
 	})
+}
+
+// productionAccount: the account of the coordinator that serves Fleet, user fleet on pds18; false for any other one.
+func productionAccount() (*user.User, bool) {
+	host, _ := os.Hostname()
+	if short, _, _ := strings.Cut(host, "."); short != "pds18" {
+		return nil, false
+	}
+	account, err := user.Current()
+	return account, err == nil && account.Username == "fleet"
 }
 
 // readNightlyDisk sets the placement floor of this machine's host (placementDiskFloor) from the receipts of the nights whose
