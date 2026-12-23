@@ -685,7 +685,7 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 		}
 	}
 	skipped = append(skipped, collectReleaseWorkflows(now, read, rels, relBy)...)
-	if err := watchDailyWorkflows(ctx, a, now, read); err != nil {
+	if err := watchVulnCheck(ctx, a, now, read); err != nil {
 		skipped = append(skipped, err.Error())
 	}
 	var site deliverySiteEvidence
@@ -771,59 +771,49 @@ func deliveryHistoryCollect(ctx context.Context, a *App, now time.Time, keyed bo
 	})
 }
 
-// dailyWorkflows: the workflows of main that a schedule starts once a day and that no change waits for, so a failed run
-// reaches nobody by itself.
-var dailyWorkflows = []struct{ file, what string }{
-	{"vuln.yml", "The daily vulnerability check of main"},
-	{"pins.yml", "The daily update of the managed components"},
-}
+// vulnWorkflow: the daily vulnerability check of main. No change waits for it, so a failed run reaches nobody by itself.
+const vulnWorkflow = "vuln.yml"
 
-// dailyWorkflowQuiet: GitHub switches a schedule off without a word, so a workflow without a finished run for this long
-// is a Problem too.
-const dailyWorkflowQuiet = 48 * time.Hour
+// vulnQuiet: GitHub switches a schedule off without a word, so no finished run for this long is a Problem too.
+const vulnQuiet = 48 * time.Hour
 
-type dailyWorkflowData struct {
-	Workflow string   `json:"workflow"`
-	Links    []string `json:"links"`
-}
-
-// watchDailyWorkflows keeps one Problem per workflow of dailyWorkflows, on the coordinator's list: its latest finished run
-// on main failed, or there is none. A successful run closes it at once.
-func watchDailyWorkflows(ctx context.Context, a *App, now time.Time, read func(any, string, ...string) error) error {
-	problems := []Problem{}
-	for _, w := range dailyWorkflows {
-		last, err := lastDailyRun(now, w.file, read)
-		if err != nil {
-			return fmt.Errorf("daily workflow %s: %w", w.file, err)
-		}
+// watchVulnCheck keeps one Problem, on the coordinator's list: the latest finished run of the vulnerability check on main
+// failed, or there is none. A successful run closes it at once.
+func watchVulnCheck(ctx context.Context, a *App, now time.Time, read func(any, string, ...string) error) error {
+	last, err := lastVulnRun(now, read)
+	if err != nil {
+		return fmt.Errorf("vulnerability check: %w", err)
+	}
+	const cause = "problem:vulnerability-check"
+	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		text, link := "", last.URL
 		if last.ID == 0 {
-			link = "https://github.com/" + githubPublicRepo + "/actions/workflows/" + w.file
-			text = fmt.Sprintf("%s (%s) has not finished a run for two days. GitHub may have switched its schedule off: %s", w.what, w.file, link)
+			link = "https://github.com/" + githubPublicRepo + "/actions/workflows/" + vulnWorkflow
+			text = "The daily vulnerability check of main (" + vulnWorkflow + ") has not finished a run for two days. GitHub may have switched its schedule off: " + link
 		} else if conclusion := deref(last.Conclusion); conclusion != "success" {
-			text = fmt.Sprintf("%s (%s) failed (%s): %s", w.what, w.file, strings.ReplaceAll(conclusion, "_", " "), link)
+			text = fmt.Sprintf("The daily vulnerability check of main (%s) failed (%s): %s", vulnWorkflow, strings.ReplaceAll(conclusion, "_", " "), link)
 		} else {
-			continue
+			return problemClose(q, cause)
 		}
-		problems = append(problems, Problem{Cause: "problem:daily-workflow:" + w.file, Text: text, ProjectID: ciProject, RefreshText: true, Unowned: true,
-			Data: dailyWorkflowData{w.file, []string{link}}})
-	}
-	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		return problemsSyncObserved(q, "daily-workflow", problems, func(db.ProblemsOpenOfSourceRow) (*Problem, bool, error) { return nil, false, nil },
-			func(string) bool { return true })
+		return problemsSync(q, "vulnerability-check", []Problem{{Cause: cause, Text: text, ProjectID: ciProject, RefreshText: true, Unowned: true,
+			Data: vulnProblemData{[]string{link}}}})
 	})
 }
 
-// lastDailyRun: the newest run on main of the last two days that succeeded or failed; none when ID is 0. A cancelled or
+type vulnProblemData struct {
+	Links []string `json:"links"`
+}
+
+// lastVulnRun: the newest run on main of the last two days that succeeded or failed; none when ID is 0. A cancelled or
 // skipped run says nothing. It reads back from today and stops at the first day with such a run.
-func lastDailyRun(now time.Time, workflow string, read func(any, string, ...string) error) (last dhRun, err error) {
-	since := now.Add(-dailyWorkflowQuiet)
+func lastVulnRun(now time.Time, read func(any, string, ...string) error) (last dhRun, err error) {
+	since := now.Add(-vulnQuiet)
 	for day := now; last.ID == 0 && day.Format(time.DateOnly) >= since.Format(time.DateOnly); day = day.AddDate(0, 0, -1) {
 		for _, event := range []string{"schedule", "workflow_dispatch"} {
 			var page struct {
 				Runs []dhRun `json:"workflow_runs"`
 			}
-			if err := read(&page, "workflow_runs_day", "workflow", workflow, "event", event, "date", day.Format(time.DateOnly), "page", "1"); err != nil {
+			if err := read(&page, "workflow_runs_day", "workflow", vulnWorkflow, "event", event, "date", day.Format(time.DateOnly), "page", "1"); err != nil {
 				return last, err
 			}
 			for _, r := range page.Runs {

@@ -2390,7 +2390,7 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: the OpenAI Problem says %q, want %q", c.name, text, c.says)
 			}
 		}
-		// The daily workflows of main have one Problem each, on the coordinator's list. pins.yml succeeds throughout.
+		// The daily vulnerability check of main has one Problem, on the coordinator's list.
 		at := now.UTC()
 		run := func(id int64, ago time.Duration, branch, status, conclusion string) dhRun {
 			return dhRun{ID: id, Branch: branch, Event: "schedule", Status: status, Conclusion: optStr(conclusion), CreatedAt: at.Add(-ago).Format(time.RFC3339), URL: fmt.Sprintf("https://invented/runs/%d", id)}
@@ -2409,24 +2409,21 @@ func TestSQLRules(t *testing.T) {
 			{"no run for two days", []dhRun{run(7, 49*time.Hour, "main", "completed", "success")}, "has not finished a run for two days"},
 			{"it runs again", []dhRun{passed}, ""},
 		} {
-			err := watchDailyWorkflows(e.ctx, e.app, at, func(into any, tool string, kv ...string) error {
+			err := watchVulnCheck(e.ctx, e.app, at, func(into any, tool string, kv ...string) error {
 				args := map[string]string{}
 				for i := 0; i < len(kv); i += 2 {
 					args[kv[i]] = kv[i+1]
 				}
-				runs := []dhRun{passed}
-				if args["workflow"] == "vuln.yml" {
-					if runs = c.runs; runs == nil {
-						return fmt.Errorf("invented")
-					}
+				if c.runs == nil || args["workflow"] != "vuln.yml" {
+					return fmt.Errorf("invented")
 				}
-				runs = slices.DeleteFunc(slices.Clone(runs), func(r dhRun) bool { return r.Event != args["event"] || !strings.HasPrefix(r.CreatedAt, args["date"]) })
+				runs := slices.DeleteFunc(slices.Clone(c.runs), func(r dhRun) bool { return r.Event != args["event"] || !strings.HasPrefix(r.CreatedAt, args["date"]) })
 				return json.Unmarshal(jsonBytes(doc{"workflow_runs": runs}), into)
 			})
 			var open, listed int
 			var text string
 			if serr := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*),count(*) FILTER (WHERE project_id='fleet' AND problem_waiting_since(p) IS NOT NULL),coalesce(max(text),'')
-				FROM problem p WHERE cause LIKE 'problem:daily-workflow:%' AND closed_at IS NULL`).Scan(&open, &listed, &text); serr != nil {
+				FROM problem p WHERE cause='problem:vulnerability-check' AND closed_at IS NULL`).Scan(&open, &listed, &text); serr != nil {
 				t.Fatal(serr)
 			}
 			if want := min(len(c.says), 1); (err != nil) != (c.runs == nil) || open != want || listed != want || !strings.Contains(text, c.says) {

@@ -1,5 +1,5 @@
 # govulncheck once a day on main: a known vulnerability in a library Fleet calls. A finding fails this run; no
-# pull request waits for it. A failed run, or none for two days, opens a Problem of project fleet (dailyWorkflows in
+# pull request waits for it. A failed run, or none for two days, opens a Problem of project fleet (watchVulnCheck in
 # go/coordinator/delivery_history.go).
 name: vuln
 on:
