@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -108,12 +109,76 @@ func TestRequestDecoding(t *testing.T) {
 			t.Fatalf("waiting %+v, %v; want each batch once", got, err)
 		}
 		ruleHostSilent = 0
-		_, err := spanRules(ctx)
+		_, err := spanRules(ctx, &passHistory{})
 		_, _, latency := requestLatencyFindings(ctx)
 		_, _, inbox := inboxReadBudgetFindings(ctx)
 		for _, err := range []error{err, latency, inbox} {
 			if err == nil || !strings.Contains(err.Error(), "behind") {
 				t.Errorf("a rule judged a table that is behind: %v", err)
+			}
+		}
+		// A running pass is judged by its own longest run, or by the one that its open Problem was opened against (23 December
+		// 2026: a pass that never took over 14 s ran for 21 minutes behind a text of its first 69 seconds).
+		ruleHostSilent = silent
+		noLongest := false // the store refuses the read of the longest runs, and that one alone
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch sql, _ := io.ReadAll(r.Body); {
+			case strings.Contains(string(sql), "AS Longest") && noLongest:
+				w.WriteHeader(400)
+			case strings.Contains(string(sql), "AS Longest"):
+				_, _ = io.WriteString(w, `{"Name":"pass.invented","Longest":13.8}`)
+			case strings.Contains(string(sql), "AS ClickHouseClockUs"):
+				_, _ = io.WriteString(w, `{"Name":"pass.invented","TraceID":"t"}
+{"Name":"pass.invented-new","TraceID":"t"}`)
+			case strings.Contains(string(sql), "'host.heartbeat' GROUP BY") && noLongest:
+				_, _ = io.WriteString(w, `{"HostID":"a","Age":3600}`)
+			}
+		}))
+		defer up.Close()
+		spanStore = &obs.ClickHouse{URL: up.URL}
+		for _, c := range []struct {
+			pass    string
+			running bool
+			ago     time.Duration
+			usual   float64
+			want    string
+		}{
+			{"invented", true, 13 * time.Second, 0, ""},
+			{"invented", true, 69 * time.Second, 0, "Coordinator pass pass.invented has been running for 69 seconds."},
+			{"invented", true, 13 * time.Second, 12, "Coordinator pass pass.invented has been running for 13 seconds."},
+			{"invented", false, 21 * time.Minute, 0, "Coordinator pass pass.invented last completed 21 minutes ago."},
+			{"invented-new", true, 29 * time.Second, 0, ""},
+			{"invented-new", true, 31 * time.Second, 0, "Coordinator pass pass.invented-new has been running for 31 seconds."},
+		} {
+			passIntervals.Store(c.pass, 10*time.Second)
+			passRuns.Lock()
+			passRuns.m[c.pass] = passRun{c.running, time.Now().Add(-c.ago)}
+			passRuns.Unlock()
+			found, err := spanRules(ctx, &passHistory{usual: map[string]float64{"problem:absence:pass." + c.pass: c.usual}})
+			got := ""
+			for _, f := range found {
+				got += deref(f.Text)
+			}
+			if err != nil || got != c.want {
+				t.Errorf("%s %v for %s: %q, %v; want %q", c.pass, c.running, c.ago, got, err, c.want)
+			}
+			passIntervals.Delete(c.pass)
+		}
+		noLongest = true
+		passIntervals.Store("invented", 10*time.Second)
+		defer passIntervals.Delete("invented")
+		for ago, want := range map[time.Duration][]string{29 * time.Second: {"absence-host"}, 31 * time.Second: {"absence-host", "absence-pass"}} {
+			passRuns.Lock()
+			passRuns.m["invented"] = passRun{true, time.Now().Add(-ago)}
+			passRuns.Unlock()
+			history := &passHistory{}
+			found, err := spanRules(ctx, history)
+			var got []string
+			for _, f := range found {
+				got = append(got, f.Rule)
+			}
+			if err != nil || history.err == nil || !slices.Equal(got, want) {
+				t.Errorf("without the longest runs, %s: %v, %v, %v; want %v", ago, got, err, history.err, want)
 			}
 		}
 	})
