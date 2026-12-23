@@ -693,6 +693,16 @@ func bugsinkReopenPass(ctx context.Context, a *App) error {
 		if !ok || !is.failsSince(c.ClosedAt.Time) {
 			continue
 		}
+		// The bar of a new problem (bugsinkWaitingPass) counts the events after the close: one stray event is no regression.
+		events, err := bugsinkEventsRead(ctx, a, c.Project, strings.TrimPrefix(c.Cause, bugsinkCause))
+		if err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		events = slices.DeleteFunc(events, func(at time.Time) bool { return !at.After(c.ClosedAt.Time) })
+		if !bugsinkThresholdMet(events, bugsinkOpenThreshold, bugsinkOpenWindow) {
+			continue
+		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			return bugsinkReopen(q, c, is)
 		}); err != nil {
