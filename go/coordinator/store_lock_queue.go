@@ -112,7 +112,8 @@ const waitCausePrefix = "problem:wait:"
 // recordedWaits: one work-stalled finding for each queue in which somebody has waited for kitBusyStallAfter, with its
 // holder and the runs that wait, and the work kit's own (workStalled). waits maps each run and pass that waits to the
 // cause of its finding, so that its own signal joins it (groupFindings). Only what the queues and the work kit
-// recorded counts, never a time or a guess.
+// recorded counts, never a guess, and a hold explains a wait only when it lasted at least half as long: a pass that is in a
+// queue for a moment did not cause a wait of ten minutes.
 func recordedWaits(ctx context.Context, a *App) (out []contract.Finding, waits map[string]string, err error) {
 	var due []*kitClaim // pipeline runs to move, the oldest first, also those beyond the pass's own limit
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
@@ -125,6 +126,7 @@ func recordedWaits(ctx context.Context, a *App) (out []contract.Finding, waits m
 	working := kitOf(a).workingOn("pipeline")
 	due = slices.DeleteFunc(due, func(c *kitClaim) bool { return slices.Contains(working, c.Key) })
 	late := func(since time.Time) bool { return now.Sub(since) >= kitBusyStallAfter }
+	explains := func(hold, wait time.Time) bool { return 2*now.Sub(hold) >= now.Sub(wait) }
 	minutes := func(since time.Time) string { return fmt.Sprintf("%d minutes", int(now.Sub(since).Minutes())) }
 
 	waits = map[string]string{}
@@ -136,22 +138,28 @@ func recordedWaits(ctx context.Context, a *App) (out []contract.Finding, waits m
 		oldest := now
 		var holder string
 		var runs, others []string
-		here := 0 // workers of the pipeline queue that hold this queue or wait in it
+		here, hereSince := 0, time.Time{} // workers of the pipeline queue that hold this queue or wait in it, and when the last came
 		for i, e := range line {
 			worker := e.operation == "work:pipeline" && slices.Contains(working, e.item)
 			if worker {
 				here++
+				if e.since.After(hereSince) {
+					hereSince = e.since
+				}
 			}
 			who := e.operation
 			if e.item != "" {
 				who += " (" + e.item + ")"
 			}
 			if i == 0 {
-				holder = fmt.Sprintf("held by %s for %s", who, minutes(e.since))
+				holder = who
 				continue
 			}
 			if e.since.Before(oldest) {
 				oldest = e.since
+			}
+			if !late(e.since) {
+				continue
 			}
 			if worker {
 				runs = append(runs, e.item)
@@ -159,11 +167,8 @@ func recordedWaits(ctx context.Context, a *App) (out []contract.Finding, waits m
 				others = append(others, who)
 			}
 		}
-		if holder == "" {
-			holder = "holder unknown"
-		}
 		// A pass of the pipeline queue ends with its last worker, and only then takes further runs.
-		blocked := here > 0 && here == len(working)
+		blocked := here > 0 && here == len(working) && (len(due) == 0 || explains(hereSince, due[0].DueAt))
 		if blocked {
 			for _, c := range due {
 				runs = append(runs, c.Key)
@@ -172,7 +177,7 @@ func recordedWaits(ctx context.Context, a *App) (out []contract.Finding, waits m
 				oldest = due[0].DueAt
 			}
 		}
-		parts := []string{fmt.Sprintf("Queue %s: %s.", lock.name, holder)}
+		var parts []string
 		if ms := a.importOldest.Load(); lock.name == "import" && ms > 0 {
 			call := time.UnixMilli(ms)
 			parts = append(parts, fmt.Sprintf("The oldest gateway call not imported is %s old.", minutes(call)))
@@ -183,6 +188,11 @@ func recordedWaits(ctx context.Context, a *App) (out []contract.Finding, waits m
 		if !late(oldest) {
 			continue
 		}
+		head := fmt.Sprintf("Queue %s: what holds it is unknown.", lock.name)
+		if holder != "" && explains(line[0].since, oldest) {
+			head = fmt.Sprintf("Queue %s: held by %s for %s.", lock.name, holder, minutes(line[0].since))
+		}
+		parts = append([]string{head}, parts...)
 		cause := waitCausePrefix + strings.ToLower(lock.name)
 		if blocked {
 			text := fmt.Sprintf("Queue pipeline: all %d runs in work are here", here)
