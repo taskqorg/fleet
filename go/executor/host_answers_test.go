@@ -2,12 +2,22 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"fleet/contract"
+	"fleet/obs"
 )
 
 // Own test O9: the host keeps reporting while a command, a disk, the journal or a remote hangs.
@@ -18,6 +28,7 @@ func TestHostKeepsAnswering(t *testing.T) {
 	t.Run("unknown activity", unknownActivityIsNotIdle)
 	t.Run("heartbeat", heartbeatTakesNoCommands)
 	t.Run("hung remote", readinessDoesNotWaitForGit)
+	t.Run("spans of an outage", spansSurviveAnOutage)
 }
 
 func hungCommandEnds(t *testing.T) {
@@ -71,5 +82,74 @@ func readinessDoesNotWaitForGit(t *testing.T) {
 		if time.Now().After(until) {
 			t.Fatal("the readiness check never asked the remote")
 		}
+	}
+}
+
+// A host cut off from the coordinator keeps its spans up to a bound in bytes, sends each batch under one id until it is
+// taken, shows its present state first when it is back, and reports what the bound removed. The backlog delays neither
+// an update nor the outbox report.
+func spansSurviveAnOutage(t *testing.T) {
+	db := journal(t)
+	status := http.StatusGatewayTimeout
+	var got []contract.SpanBatchRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b contract.SpanBatchRequest
+		json.NewDecoder(r.Body).Decode(&b)
+		got = append(got, b)
+		w.WriteHeader(status)
+		io.WriteString(w, "{}")
+	}))
+	defer srv.Close()
+	t.Cleanup(func() { clearRetry(spanRetryKey) })
+	send := func() {
+		clearRetry(spanRetryKey)
+		flush(db, srv.URL, "token", "h1") // its error is the refused delivery
+	}
+	batch := func(id string) contract.SpanBatchRequest {
+		return contract.SpanBatchRequest{BatchId: id, Spans: []json.RawMessage{json.RawMessage(`{"name":"` + strings.Repeat("x", 1000) + `"}`)}}
+	}
+	ids := func() (out []string) {
+		for _, b := range got {
+			out = append(out, b.BatchId)
+		}
+		got = nil
+		return out
+	}
+	const limit = 45_000
+	for i := range 40 { // more than 32 batches
+		noErr(t, queueSpanBatches(db, []contract.SpanBatchRequest{batch(strconv.Itoa(i))}, limit))
+	}
+	_, err := db.Exec("UPDATE outbox SET enqueued_at=enqueued_at-86400000")
+	noErr(t, err)
+	for _, status = range []int{504, 504, 504, 504, 503, 403} {
+		send()
+	}
+	if sent := ids(); !slices.Equal(sent, []string{"0", "0", "0", "0", "0", "0"}) || count(db, "outbox") != 40 || count(db, "outbox_failed") != 0 {
+		t.Fatalf("sent %v, %d batches left; want the oldest again each time and all 40 kept", sent, count(db, "outbox"))
+	}
+	if s, err := outboxSnapshot(t.Context(), db); err != nil || s.Depth != 40 || s.Oldest == nil || s.Oldest.Attempts != 6 {
+		t.Fatalf("a failing batch is reported as %+v, %v", s, err)
+	}
+	if idle, err := (&executor{db: db}).updateIdle(t.Context()); err != nil || !idle {
+		t.Fatalf("spans hold an update: %v", err)
+	}
+	status = http.StatusOK
+	noErr(t, queueSpanBatches(db, []contract.SpanBatchRequest{batch("now")}, limit))
+	send()
+	send()
+	if sent := ids(); !slices.Equal(sent, []string{"now", "0"}) {
+		t.Fatalf("after the return: sent %v, want the present minute, then the oldest", sent)
+	}
+	if s, err := outboxSnapshot(t.Context(), db); err != nil || s.Oldest != nil {
+		t.Fatalf("a backlog in delivery is reported as delayed: %+v, %v", s, err)
+	}
+	noErr(t, queueSpanBatches(db, nil, limit/3))
+	send()
+	var gap obs.Span
+	if len(got) != 1 || json.Unmarshal(got[0].Spans[0], &gap) != nil || gap.Name != spanGap || !obs.Valid(&gap) || gap.Items == nil {
+		t.Fatalf("after the bound: sent %+v, want the gap", got)
+	}
+	if left := count(db, "outbox"); int(*gap.Items)+left != 39 || left < 10 {
+		t.Fatalf("%d removed and %d left of 39", *gap.Items, left)
 	}
 }

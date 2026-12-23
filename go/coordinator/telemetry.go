@@ -279,7 +279,7 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 			continue
 		}
 		if q.host.TelemetryOnly && (s.Service != "executor" || s.Kind != obs.KindCheck ||
-			(s.Name != "host.heartbeat" && s.Name != "host.memory.sample" && s.Name != "process.reading") || s.ExecutionID != nil) {
+			(s.Name != "host.heartbeat" && s.Name != "host.memory.sample" && s.Name != "process.reading" && s.Name != "telemetry.gap") || s.ExecutionID != nil) {
 			skipped++
 			continue
 		}

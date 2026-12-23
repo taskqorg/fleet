@@ -24,7 +24,7 @@ func outboxSnapshot(ctx context.Context, db *sql.DB) (*contract.OutboxSnapshot, 
 			OR json_type(body,'$.processClosed')='object',false) ELSE false END,
 		CASE WHEN route=? AND json_valid(body) THEN json_extract(body,'$.processClosed.data') END,
 		CASE WHEN route=? AND json_valid(body) THEN json_extract(body,'$.status') END
-		FROM outbox ORDER BY rowid`, contract.RouteReceipts.Path, contract.RouteReceipts.Path, contract.RouteReceipts.Path)
+		FROM outbox WHERE `+outboxSpansOnceSQL+` ORDER BY rowid`, contract.RouteReceipts.Path, contract.RouteReceipts.Path, contract.RouteReceipts.Path, spansRoute, spansRoute)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +46,10 @@ func outboxSnapshot(ctx context.Context, db *sql.DB) (*contract.OutboxSnapshot, 
 		if lastError.Valid {
 			item.LastError = &lastError.String
 		}
-		out.Depth++
+		// A span batch that waits its turn in a backlog is not delayed: only one that failed counts as the oldest row.
+		if item.Route == spansRoute && item.Attempts == 0 {
+			continue
+		}
 		if out.Oldest == nil || item.AgeMs > out.Oldest.AgeMs {
 			out.Oldest = &item
 		}
@@ -67,6 +70,9 @@ func outboxSnapshot(ctx context.Context, db *sql.DB) (*contract.OutboxSnapshot, 
 		}
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM outbox").Scan(&out.Depth); err != nil {
 		return nil, err
 	}
 	for _, ex := range byExecution {

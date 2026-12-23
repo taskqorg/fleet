@@ -86,8 +86,15 @@ func TestRequestDecoding(t *testing.T) {
 				t.Fatalf("with ClickHouse down: %+v, %v", reply, err)
 			}
 		}
-		if got, err := spanWriter.Waiting(); err != nil || got.Rows != 1 {
-			t.Fatalf("waiting %+v, %v; want the batch once", got, err)
+		// A host that only reports telemetry tells of its lost spans too.
+		_, gap := obs.Start(t.Context(), "telemetry.gap", obs.KindCheck)
+		gap.Service, gap.HostID, gap.Start = "executor", "b", time.Now().UTC().Format(obs.TimeFormat)
+		reporter := &Request{host: &authHost{HostID: "b", TelemetryOnly: true}}
+		if reply, err := hostSpans(reporter, &contract.SpanBatchRequest{BatchId: "gap", Spans: []json.RawMessage{jsonBytes(gap)}}); err != nil || reply.(contract.SpanBatchReply).Accepted != 1 {
+			t.Fatalf("a lost interval: %+v, %v", reply, err)
+		}
+		if got, err := spanWriter.Waiting(); err != nil || got.Rows != 2 {
+			t.Fatalf("waiting %+v, %v; want each batch once", got, err)
 		}
 		ruleHostSilent = 0
 		_, err := spanRules(ctx)
