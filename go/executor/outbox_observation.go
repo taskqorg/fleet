@@ -46,9 +46,13 @@ func outboxSnapshot(ctx context.Context, db *sql.DB) (*contract.OutboxSnapshot, 
 		if lastError.Valid {
 			item.LastError = &lastError.String
 		}
-		// A backlog of span batches that is being sent is not delayed: they count only while their last delivery failed.
-		if item.Route == spansRoute && !retryPending(spanRetryKey) {
-			continue
+		// A backlog of span batches after an outage is not delayed: their age is how long the coordinator refuses them.
+		if item.Route == spansRoute {
+			since := spansRefusedSince()
+			if since == 0 {
+				continue
+			}
+			item.AgeMs = max(0, at-since)
 		}
 		if out.Oldest == nil || item.AgeMs > out.Oldest.AgeMs {
 			out.Oldest = &item

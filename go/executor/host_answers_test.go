@@ -132,8 +132,15 @@ func spansSurviveAnOutage(t *testing.T) {
 	if sent := ids(); !slices.Equal(sent, []string{"0", "0", "0", "0", "0", "0"}) || count(db, "outbox") != 40 || count(db, "outbox_failed") != 0 {
 		t.Fatalf("sent %v, %d batches left; want the oldest again each time and all 40 kept", sent, count(db, "outbox"))
 	}
-	if s, err := outboxSnapshot(t.Context(), db); err != nil || s.Depth != 40 || s.Oldest == nil || s.Oldest.Attempts != 6 {
-		t.Fatalf("a failing batch is reported as %+v, %v", s, err)
+	polls := pollsOKSince.Load()
+	t.Cleanup(func() { pollsOKSince.Store(polls) })
+	pollsOKSince.Store(0)
+	if s, err := outboxSnapshot(t.Context(), db); err != nil || s.Depth != 40 || s.Oldest != nil {
+		t.Fatalf("the first poll after an outage reports %+v, %v", s, err)
+	}
+	pollsOKSince.Store(1)
+	if s, err := outboxSnapshot(t.Context(), db); err != nil || s.Oldest == nil || s.Oldest.Attempts != 6 || s.Oldest.AgeMs > time.Hour.Milliseconds() {
+		t.Fatalf("a batch refused since a moment is reported as %+v, %v", s, err)
 	}
 	if idle, err := (&executor{db: db}).updateIdle(t.Context()); err != nil || !idle {
 		t.Fatalf("spans hold an update: %v", err)
@@ -159,6 +166,14 @@ func spansSurviveAnOutage(t *testing.T) {
 	}
 	if sent := ids(); !slices.Equal(sent, []string{"a", "1", "b", "2"}) || count(db, "outbox") != 38 {
 		t.Fatalf("sent %v, %d left; want the stuck batch passed and kept", sent, count(db, "outbox"))
+	}
+	stuck = ""
+	noErr(t, queueSpanBatches(db, []contract.SpanBatchRequest{batch("c"), batch("d")}, limit))
+	for range 3 { // two later batches again, but the oldest was not tried between them
+		send()
+	}
+	if sent := ids(); !slices.Equal(sent, []string{"d", "c", "3"}) {
+		t.Fatalf("sent %v; want the untried oldest batch next", sent)
 	}
 	// Two evictions, the second takes the first gap along.
 	before, lost := count(db, "outbox"), spanOutboxDropped.Load()

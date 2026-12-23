@@ -279,21 +279,32 @@ func countSpanOutboxDrop(n uint64, reason string) {
 var spansRoute = contract.RouteSpans.Path
 
 // The span lane claims one row before reading its body. Eviction protects only that row.
-// heads: the oldest batch when a later one was last taken before it.
+// heads: the oldest batch when a later one was taken before it. after: the lane goes on behind this row.
 var spanFlight = struct {
 	sync.Mutex
-	rows, heads map[*sql.DB]int64
-}{rows: make(map[*sql.DB]int64), heads: make(map[*sql.DB]int64)}
+	rows, after map[*sql.DB]int64
+	heads       map[*sql.DB]spanHead
+}{rows: make(map[*sql.DB]int64), after: make(map[*sql.DB]int64), heads: make(map[*sql.DB]spanHead)}
+
+type spanHead struct{ id, attempts int64 }
 
 const spanRetryKey = "row spans"
 
 // nextSpanBatch: the oldest batch, except that one of the last minute goes before a backlog on its first try. So a host
-// that comes back shows its present state at once. Every query reads the columns after the body in one row only.
+// that comes back shows its present state at once. Every query reads the columns after the body in one row only. The caller
+// holds spanFlight.
 func nextSpanBatch(db *sql.DB) (id int64, body string, err error) {
 	err = db.QueryRow(`SELECT rowid,body FROM outbox WHERE rowid=(SELECT rowid FROM outbox WHERE route=? ORDER BY rowid DESC LIMIT 1)
 		AND attempts=0 AND enqueued_at>?`, spansRoute, nowMs()-time.Minute.Milliseconds()).Scan(&id, &body)
+	oldest := func() error {
+		return db.QueryRow("SELECT rowid,body FROM outbox WHERE route=? AND rowid>? ORDER BY rowid LIMIT 1", spansRoute, spanFlight.after[db]).Scan(&id, &body)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
-		err = db.QueryRow("SELECT rowid,body FROM outbox WHERE route=? ORDER BY rowid LIMIT 1", spansRoute).Scan(&id, &body)
+		err = oldest()
+	}
+	if errors.Is(err, sql.ErrNoRows) && spanFlight.after[db] != 0 {
+		delete(spanFlight.after, db)
+		err = oldest()
 	}
 	return id, body, err
 }
@@ -362,35 +373,30 @@ func (p *outboxPass) spanLane() error {
 	return nil
 }
 
-// passStuckSpans: when the coordinator twice took a later batch and the oldest one is still the same, the oldest goes to
-// the end of the queue under its id. One batch that always fails would hold up a backlog until the bound removes it.
+// passStuckSpans: the coordinator took a later batch, then the oldest one failed, then it took another later batch. The
+// lane goes on after the oldest and comes back to it at the end. The row keeps its place, so the bound still removes it first.
 func passStuckSpans(db *sql.DB, done int64) error {
 	spanFlight.Lock()
 	defer spanFlight.Unlock()
-	var head int64
-	if err := db.QueryRow("SELECT rowid FROM outbox WHERE route=? ORDER BY rowid LIMIT 1", spansRoute).Scan(&head); errors.Is(err, sql.ErrNoRows) || err == nil && head > done {
-		delete(spanFlight.heads, db)
-		return nil
-	} else if err != nil {
+	var head spanHead
+	err := db.QueryRow("SELECT rowid,attempts FROM outbox WHERE rowid=(SELECT rowid FROM outbox WHERE route=? AND rowid>? ORDER BY rowid LIMIT 1)",
+		spansRoute, spanFlight.after[db]).Scan(&head.id, &head.attempts)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if spanFlight.heads[db] != head {
-		spanFlight.heads[db] = head
-		return nil
-	}
+	last := spanFlight.heads[db]
 	delete(spanFlight.heads, db)
-	tx, err := db.Begin()
-	if err != nil {
-		return err
+	if err != nil || head.id > done {
+		return nil
 	}
-	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO outbox(route,body,enqueued_at,attempts,last_error) SELECT route,body,enqueued_at,attempts,last_error FROM outbox WHERE rowid=?`, head); err != nil {
-		return err
+	if last.id == head.id && head.attempts > last.attempts {
+		spanFlight.after[db] = head.id
+	} else if last.id == head.id {
+		spanFlight.heads[db] = last
+	} else {
+		spanFlight.heads[db] = head
 	}
-	if _, err := tx.Exec("DELETE FROM outbox WHERE rowid=?", head); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
 func durationMs(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }

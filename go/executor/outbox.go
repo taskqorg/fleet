@@ -489,11 +489,19 @@ func markRetry(key string) {
 	holds[key] = &hold{attempts: attempts, nextAt: nowMs() + pause, firstAt: first}
 }
 
-// retryPending: the last attempt under key failed, also when its pause is over.
-func retryPending(key string) bool {
+// pollsOKSince: the first good poll after the last failed one, 0 while polls fail.
+var pollsOKSince atomic.Int64
+
+// spansRefusedSince: since when span batches fail although the coordinator answers the polls; 0 when they do not. The
+// failures of an outage do not count: the first poll after it still sees them.
+func spansRefusedSince() int64 {
 	holdMu.Lock()
 	defer holdMu.Unlock()
-	return holds[key] != nil
+	h, polls := holds[spanRetryKey], pollsOKSince.Load()
+	if h == nil || polls == 0 {
+		return 0
+	}
+	return max(h.firstAt, polls)
 }
 
 func clearRetry(key string) {
