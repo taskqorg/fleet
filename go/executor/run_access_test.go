@@ -315,6 +315,13 @@ func codeProcessIsConfined(t *testing.T) {
 	if bad || enc(r["value"]) != `{"database":"allowed","databaseOutside":"ERR_SQLITE_ERROR","exec":"ERR_ACCESS_DENIED","inside":"in","outside":"ERR_ACCESS_DENIED","raw":"refused","write":"ERR_ACCESS_DENIED"}` || hits.Load() != 0 {
 		t.Fatalf("permissions: %v %v, server hits %d", bad, r, hits.Load())
 	}
+	// The folder under the root's name changes while the run works: a new runtime reads nothing of the other folder.
+	noErr(t, os.Rename(dir, dir+"-moved"))
+	noErr(t, os.Symlink(filepath.Dir(outside), dir))
+	c.parts("poll", M{"reset": true})
+	if texts, bad := c.parts("code", M{"source": `return await read(` + enc(filepath.Join(dir, "run.env")) + `)`}); !bad || strings.Contains(strings.Join(texts, ""), "invented") {
+		t.Fatalf("a replaced read root: %v %v", bad, texts)
+	}
 }
 
 func serverFilterHidesOtherTools(t *testing.T) {

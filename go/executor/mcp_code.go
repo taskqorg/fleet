@@ -42,7 +42,8 @@ var codeTools = []any{
 // JSON type reads as its zero value.
 type codeSpec struct {
 	Dir          string             `json:"dir"`
-	Read         []string           `json:"read"` // the runtime's read roots
+	Read         []string           `json:"read"`     // the runtime's read roots
+	ReadReal     []string           `json:"readReal"` // the same roots with their links resolved, once, at launch
 	Write        bool               `json:"write"`
 	Edit         bool               `json:"edit"`
 	RunFile      string             `json:"runFile"`
@@ -734,13 +735,13 @@ func codeArgv(spec codeSpec) ([]string, error) {
 		}
 	}
 	args = append(args, "-e", codeRuntimeJS)
-	return sandboxArgv(spec.Sandbox, spec.Read, args)
+	return sandboxArgv(spec.Sandbox, spec.Read, spec.ReadReal, args)
 }
 
 // codeProfile is the macOS sandbox for the runtime: no network (Unix sockets included), no file writes except /dev/null,
 // file contents only from the system's libraries, Node itself and the read roots, signals only to itself, and no process
-// but Node itself (no fork, no other exec). Mach services stay reachable.
-func codeProfile(node string, read []string) string {
+// but Node itself (no fork, no other exec). Mach services stay reachable. real: the read roots as resolved at launch.
+func codeProfile(node string, real []string) string {
 	var b strings.Builder
 	b.WriteString(noNetworkProfile + `(deny file-write*)(allow file-write-data (literal "/dev/null"))(deny signal)(allow signal (target self))` +
 		`(deny process-exec)(allow process-exec (literal "` + sbplQuote(node) + `"))(deny process-fork)` +
@@ -749,10 +750,11 @@ func codeProfile(node string, read []string) string {
 		"/opt/homebrew/lib", "/opt/homebrew/opt", "/opt/homebrew/Cellar"} { // the last six: the libraries of a Homebrew Node
 		b.WriteString(` (subpath "` + d + `")`)
 	}
-	b.WriteString(`)(deny file-read-data (subpath "/System/Volumes/Data"))`) // the same files as below /
-	for _, r := range read {
+	b.WriteString(` (literal "/usr/local/etc/openssl@3/openssl.cnf") (literal "/opt/homebrew/etc/openssl@3/openssl.cnf")`) // Homebrew's OpenSSL reads it at start
+	b.WriteString(`)(deny file-read-data (subpath "/System/Volumes/Data"))`)                                               // the same files as below /
+	for _, r := range real {
 		if r != "" {
-			b.WriteString(`(allow file-read-data (subpath "` + sbplQuote(resolvedPath(r)) + `"))`)
+			b.WriteString(`(allow file-read-data (subpath "` + sbplQuote(r) + `"))`)
 		}
 	}
 	return b.String() + privateDenyProfile(privateFolders())
@@ -763,10 +765,10 @@ func codeProfile(node string, read []string) string {
 // sockets are refused too; on Linux a socket file inside a read root stays reachable, as it is for the harness's tools. On Linux the sandbox has its own PID namespace and sees only the system directories, Node's own install and
 // the read roots, read-only, with its own /tmp, /proc and /dev.
 // args[0] is Node's resolved path: on Linux only that file of its install is mounted.
-func sandboxArgv(sandbox string, read []string, args []string) ([]string, error) {
+func sandboxArgv(sandbox string, read, real []string, args []string) ([]string, error) {
 	switch runtime.GOOS {
 	case "darwin":
-		return append([]string{sandbox, "-p", codeProfile(args[0], read)}, args...), nil
+		return append([]string{sandbox, "-p", codeProfile(args[0], real)}, args...), nil
 	case "linux":
 		argv := []string{sandbox, "--unshare-net", "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--new-session"}
 		for _, d := range []string{"/usr", "/lib", "/lib64", "/lib32", "/bin", "/sbin", "/etc"} {
@@ -774,8 +776,11 @@ func sandboxArgv(sandbox string, read []string, args []string) ([]string, error)
 		}
 		argv = append(argv, "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp") // before the binds: one may be under /tmp
 		argv = append(argv, "--ro-bind", args[0], args[0])
-		for _, p := range read {
+		for i, p := range read {
 			if p != "" {
+				if c, err := canon(p); i >= len(real) || err == nil && c != real[i] {
+					return nil, errors.New("code sandbox read root changed")
+				}
 				argv = append(argv, "--ro-bind", p, p)
 			}
 		}
@@ -1174,7 +1179,7 @@ func probeCodeHost() (node, sandbox string, err error) {
 		return "", "", errors.New("code-mode-unready: " + tool + " is not installed")
 	}
 	// The sandbox must start here: a host without network namespaces (Linux user-namespace limits) fails the launch.
-	argv, err := sandboxArgv(sandbox, nil, []string{node, "--permission", "-e", ""})
+	argv, err := sandboxArgv(sandbox, nil, nil, []string{node, "--permission", "-e", ""})
 	if err == nil {
 		err = exec.CommandContext(ctx, argv[0], argv[1:]...).Run()
 	}
@@ -1204,6 +1209,15 @@ func fleetContextFile(root, execution string) string {
 // codeSpecFile is the code server's spec for one execution, beside its run file and removed with it.
 func codeSpecFile(root, execution string) string {
 	return filepath.Join(root, "runs", execution+".code.json")
+}
+
+// resolvedRoots: the read roots with their links resolved now, before anything of the run has started.
+func resolvedRoots(roots []string) []any {
+	out := []any{}
+	for _, r := range roots {
+		out = append(out, resolvedPath(r))
+	}
+	return out
 }
 
 // writeCodeSpec writes the spec (0600). An earlier launch of the run may have left it read-only (claudePrivateCodeSpec),
@@ -1307,7 +1321,7 @@ func addCodeServer(servers M, mode string, fleet *codeFleet, conns []any, runFil
 	if err := requireInstallSet(); err != nil {
 		return err
 	}
-	spec := M{"dir": dir, "read": anyStrings(auth.read), "write": auth.write, "edit": auth.edit, "runFile": runFile, "connections": conns, "node": node, "sandbox": sandbox, "instructions": []any{}, "guard": installSetNow()}
+	spec := M{"dir": dir, "read": anyStrings(auth.read), "readReal": resolvedRoots(auth.read), "write": auth.write, "edit": auth.edit, "runFile": runFile, "connections": conns, "node": node, "sandbox": sandbox, "instructions": []any{}, "guard": installSetNow()}
 	if err := ensureInstallPaths(); err != nil {
 		return err
 	}
