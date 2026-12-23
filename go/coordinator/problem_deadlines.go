@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -27,13 +26,14 @@ const (
 var coordinatorStart = time.Now()
 
 // assignDueProblemOwners gives every Problem past problemOwnerLimit without an
-// actor the next rung of its chain: the Problems duty bot, then the project's
-// PM bot, then an owner card. The expiry grants exactly this hand-off; each
-// rung's own controls (problem_update, problem_escalate, the card's answer)
-// stay under their usual checks. Each attempt is recorded on the Problem and a
-// failed row is skipped for one limit, never failing the pass. A task's external
-// takeover replaces the owner card (takeoverCoversProblem); an ageing one is read
-// again between two transactions, once per task and pass.
+// actor to the Problems duty bot. Without one it waits on the coordinator's list (problems_list waiting)
+// and the owner gets no card (owner decision 2026-12-23), except for a critical
+// Problem that a rule knows he must act on (ownerAlert). The expiry grants
+// exactly this hand-off; each rung's own controls stay under their usual checks.
+// Each attempt is recorded on the Problem and a failed row is skipped for one
+// limit, never failing the pass. A task's external takeover keeps its Problem off
+// the list (takeoverCoversProblem); an ageing one is read again between two
+// transactions, once per task and pass.
 func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
 	refreshed, failed := map[string]bool{}, map[string]bool{}
 	for range limitPassCap {
@@ -86,33 +86,6 @@ func assignDueProblemOwners(ctx context.Context, a *App, now time.Time) error {
 	return nil
 }
 
-// refreshOwnerCards looks again at each open owner card once per limit, at most limitPassCap per pass.
-func refreshOwnerCards(ctx context.Context, a *App, now time.Time) error {
-	for range limitPassCap {
-		var handled bool
-		err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			p, err := q.db().ProblemsOwnerCardDue(q.ctx(), tstz(now.Add(-problemOwnerLimit)))
-			handled = err == nil
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			rung := "owner"
-			if err := withSavepoint(q, func(q *Request) error { return refreshOwnerCard(q, p) }); err != nil {
-				log.Printf("problem owner card %s: %v", problemCode(p.Seq), err)
-				rung = "failed"
-			}
-			return q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: rung})
-		})
-		if err != nil || !handled {
-			return err
-		}
-	}
-	return nil
-}
-
 func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) error {
 	if closed, err := reconcileAcceptedReviewEscalation(q, p); err != nil || closed {
 		return err
@@ -131,9 +104,13 @@ func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) erro
 			return err
 		}
 	}
-	bot, rung, err := nextProblemActor(q, p)
-	if err != nil {
-		return err
+	var bot, rung string
+	// A critical Problem of a paused bot keeps its owner bot, a held one its holder: they only take the owner's card.
+	if p.OwnerBotID == nil && p.HeldAt == nil {
+		var err error
+		if bot, rung, err = nextProblemActor(q, p); err != nil {
+			return err
+		}
 	}
 	if bot == "" {
 		covered, err := takeoverCoversProblem(q, p, refreshed)
@@ -141,13 +118,16 @@ func handOffDueProblem(q *Request, p db.Problem, refreshed map[string]bool) erro
 			return err
 		}
 		if rung = "takeover"; !covered {
-			rung = "owner"
+			rung = "coordinator"
 			if linked, err := linkOpenProblemQuestion(q, p, false); err != nil {
 				return err
 			} else if linked {
 				rung = "question"
-			} else if err := askProblemOwnerDeadline(q, p); err != nil {
-				return err
+			} else if ownerAlert(p) != "" {
+				rung = "owner"
+				if err := askProblemOwnerDeadline(q, p); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -175,10 +155,6 @@ func (e *ageingTakeover) Error() string {
 	return "the takeover of task " + e.taskID + " needs a fresh observation"
 }
 
-// takeoverWithdrawal marks an owner card that an external takeover made false. The withdrawal takes the notification
-// back, so the queries that announce a Problem once per cycle do not count this card (as with "coverage-reset").
-const takeoverWithdrawal = "takeover"
-
 // replacedWithdrawal marks an owner card whose place a question of an agent or a person took. That question is new to the
 // owner, so it is announced although the card was.
 const replacedWithdrawal = "replaced"
@@ -190,7 +166,7 @@ type takenOverWork struct {
 	Change string
 }
 
-// takenOverState: a writer that repeats a refusal, or cannot tell what blocks the task, leaves it empty, and the owner is asked.
+// takenOverState: a writer that repeats a refusal, or cannot tell what blocks the task, leaves it empty, and the Problem waits on the list.
 type takenOverState string
 
 const (
@@ -286,7 +262,7 @@ func takenOverChangeOpen(q *Request, taskID, change string, byRoute bool) (bool,
 }
 
 // takeoverCoversProblem: a verified external takeover covers the run this Problem names (externalHandoffCoversStall, the
-// check of the work-stall cards), so the owner gets no card. The attempt is recorded as rung "takeover" and the Problem
+// check of the work-stall cards), so the Problem waits for nobody. The attempt is recorded as rung "takeover" and the Problem
 // comes due again after one limit. A takeover that only needs a newer observation is an ageingTakeover error, unless
 // this pass has read it already.
 func takeoverCoversProblem(q *Request, p db.Problem, refreshed map[string]bool) (bool, error) {
@@ -324,49 +300,6 @@ func takeoverCoversProblem(q *Request, p db.Problem, refreshed map[string]bool) 
 	return true, nil
 }
 
-// withdrawTakenOverDeadlineCards ends the open owner cards of this rule that a takeover, just recorded or refreshed in
-// this transaction, makes false. The Problem stays open in phase working and its clock starts again,
-// so the owner hears about it at most once per limit, and only after another takeover ended a card.
-func withdrawTakenOverDeadlineCards(q *Request, taskID string) error {
-	rows, err := q.db().TaskRecoveryProblems(q.ctx(), taskID)
-	if err != nil {
-		return err
-	}
-	for _, row := range rows {
-		if row.QuestionID == nil {
-			continue
-		}
-		p, err := q.db().ProblemGet(q.ctx(), row.ID)
-		if err != nil {
-			return err
-		}
-		card, err := linkedRecoveryQuestion(q, p)
-		if err != nil {
-			return err
-		}
-		if card.ID == "" || !ownerDeadlineCard(card) {
-			continue
-		}
-		covered, err := takeoverCoversProblem(q, p, map[string]bool{taskID: true})
-		if err != nil {
-			return err
-		}
-		if !covered {
-			continue
-		}
-		if err := withdrawLifecycleDecisionWithKind(q, card.ID, p.ProjectID, "The task was taken over outside Fleet", takeoverWithdrawal); err != nil {
-			return err
-		}
-		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true}); err != nil {
-			return err
-		}
-		if err := q.db().ProblemMarkOwnerDeadline(q.ctx(), db.ProblemMarkOwnerDeadlineParams{ID: p.ID, Rung: "takeover"}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // A deadline handoff admits a turn in the Problem conversation even when the
 // bot has no batch trigger. The director must be able to act in the target project.
 func wakeDeadlineBot(q *Request, p db.Problem, botID string) (bool, error) {
@@ -398,10 +331,8 @@ func wakeDeadlineBot(q *Request, p db.Problem, botID string) (bool, error) {
 	return admitted, err
 }
 
-// nextProblemActor: the Problems duty bot of the project (or the system duty),
-// else the project's PM bot; "" when no bot can act on it. A task recovery
-// Problem acts only through a duty bot (checkRecoveryDuty), so it skips the
-// PM rung and goes to the owner.
+// nextProblemActor: the unpaused Problems duty bot of the project (or the system duty); "" when it cannot act. PM bots do
+// not work on Problems (owner decision 2026-12-23).
 func nextProblemActor(q *Request, p db.Problem) (string, string, error) {
 	projectID := deref(p.ProjectID)
 	duty, err := newProblemOwner(q, projectID)
@@ -414,22 +345,6 @@ func nextProblemActor(q *Request, p db.Problem) (string, string, error) {
 			return *duty, "duty", err
 		}
 	}
-	if projectID == "" || p.Source == "task-recovery" {
-		return "", "", nil
-	}
-	bots, err := q.db().ProjectPMBots(q.ctx(), projectID)
-	if err != nil {
-		return "", "", err
-	}
-	for _, bot := range bots {
-		if bot == deref(duty) {
-			continue
-		}
-		admitted, err := wakeDeadlineBot(q, p, bot)
-		if err != nil || admitted {
-			return bot, "pm-bot", err
-		}
-	}
 	return "", "", nil
 }
 
@@ -437,43 +352,46 @@ func problemOwnerDeadlineReason(p db.Problem) string {
 	return fmt.Sprintf("%s had nobody able to act for %s", problemCode(p.Seq), problemOwnerLimit)
 }
 
-// askProblemOwnerDeadline: the last rung, one owner card linked to the Problem
+// ownerAlert: what a critical Problem tells the owner, in plain words: what happened and what only he can do. Empty for
+// every other Problem, which waits on the coordinator's list: also a critical one about a pause that a person chose, or
+// one that names nothing for him to do.
+func ownerAlert(p db.Problem) string {
+	if p.Severity != string(contract.ProblemSeverityCritical) {
+		return ""
+	}
+	what := strings.TrimSpace(p.Text)
+	switch {
+	case p.Rule == diskCapacityRule:
+		return what + " When the disk is full, work on this host stops. Decide what may be deleted there, or pay for more space."
+	case p.Cause == postgresBackupCause || strings.HasPrefix(p.Cause, backupRunCausePrefix):
+		return what + " Until a copy succeeds, a failure can lose Fleet's newest data. Give access to repair the backup, or decide that Fleet may run without a fresh copy."
+	case p.Cause == telemetryDatabaseCause:
+		return what + " Until then Fleet records no measurements and its rules see nothing. Give access to repair that database."
+	case p.Rule == "placement-defect": // critical only when its registered fixer is a person (FixerPerson)
+		return what + " It needs a sign-in, a key or an access right that only you can give."
+	}
+	return ""
+}
+
+// askProblemOwnerDeadline asks the owner about a critical Problem that he must act on: one card, linked to the Problem
 // by its cause. The caller has linked any other open question about the Problem instead (linkOpenProblemQuestion).
 func askProblemOwnerDeadline(q *Request, p db.Problem) error {
 	owner := ownerEmail(q)
 	if owner == "" {
 		return errors.New("the Fleet owner is unavailable")
 	}
-	actions, options, err := ownerCardRecovery(q, p, owner)
-	if err != nil {
-		return err
-	}
-	// A card of this rule that is still open keeps its options here; refreshOwnerCard is what changes them.
-	if card, err := linkedRecoveryQuestion(q, p); err != nil {
-		return err
-	} else if card.ID != "" && ownerDeadlineCard(card) {
-		var old workStallDecision
-		if err := lenientDecode(card.Data, &old); err != nil {
-			return err
-		}
-		actions, options = old.RecoveryActions, tgChoices(card.Options)
-	}
-	ask := questionAsk{
+	_, err := createProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", Text: ownerCardText(p), AskedBy: ptr("fleet"), ProjectID: deref(p.ProjectID), DirectToOwner: true,
-		Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you", OwnerDeadline: true, RecoveryActions: actions}),
-	}
-	if len(options) > 0 {
-		ask.Options = jsonBytes(options)
-	}
-	_, err = createProblemDecision(q, p, ask, owner)
+		Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you", OwnerDeadline: true}),
+	}, owner)
 	return err
 }
 
-// recoveryControlsText is the controls sentence of a recovery Problem's text. It is evaluated for the Problems duty at
-// the time the Problem was written, so an owner card leaves it out: its options are the owner's controls.
-var recoveryControlsText = regexp.MustCompile(` Eligible controls: [^.]*\.`)
+func ownerCardText(p db.Problem) string {
+	return fmt.Sprintf("%s (%s, %s)", cutRunes(ownerAlert(p), 1200), problemCode(p.Seq), escalationWords("only-you"))
+}
 
-// ownerDeadlineCard: the question is Fleet's own 30-minute owner card. Its data says so from the start (migration
+// ownerDeadlineCard: the question is Fleet's own owner card about a critical Problem. Its data says so from the start (migration
 // 20261223T0547Z_owner_deadline_card marked the cards asked before). A question that an agent or a person asked has no
 // mark, nor has one that took such a card over in place in an older version (asked_by fleet, holds_work true).
 func ownerDeadlineCard(card db.Question) bool {
@@ -531,7 +449,7 @@ func linkOpenProblemQuestion(q *Request, p db.Problem, holding bool) (bool, erro
 	return false, nil
 }
 
-// withdrawReplacedCards ends Fleet's own 30-minute cards among rows: another question takes their place.
+// withdrawReplacedCards ends Fleet's own cards among rows: another question takes their place.
 func withdrawReplacedCards(q *Request, p db.Problem, rows []db.Question) error {
 	for _, row := range rows {
 		if ownerDeadlineCard(row) {
@@ -543,150 +461,104 @@ func withdrawReplacedCards(q *Request, p db.Problem, rows []db.Question) error {
 	return nil
 }
 
-func ownerCardText(p db.Problem) string {
-	return fmt.Sprintf("%s. No Problems duty or project PM bot could take it. %s (%s, %s)", problemOwnerDeadlineReason(p),
-		cutRunes(recoveryControlsText.ReplaceAllString(p.Text, ""), 1200), problemCode(p.Seq), escalationWords("only-you"))
-}
-
-// ownerCardRecovery: the recovery actions of a task recovery Problem that the owner may apply now, with the answer that
-// applies each one (answerOwnerCard). Completion is offered only with a recorded evidence gap: without one it needs a
-// reason in the person's own words (problem_recover).
-func ownerCardRecovery(q *Request, p db.Problem, owner string) (actions, options []string, err error) {
-	reader := *q
-	reader.person, reader.agent = q.peopleSnapshot().person(owner), ""
-	if allowed, err := recoveryOperatorAllowed(&reader, p, false); err != nil || !allowed {
-		return nil, nil, err
-	}
-	var refusal *HTTPError
-	t, latest, kind, err := recoveryTarget(&reader, p, false)
-	if errors.As(err, &refusal) && refusal.Code < 500 || err == nil && isClosedChangeProblem(p, kind) {
-		return nil, nil, nil // a closed change has its own decision
-	}
+// problemWaiting: why and since when a Problem of the waiting list has no bot, and the operations that work now for the
+// caller. The recovery actions come from the check of problem_get.
+func problemWaiting(q *Request, p db.Problem, row contract.ProblemRow) (*contract.ProblemWaiting, error) {
+	since, err := q.db().ProblemWaitingSince(q.ctx(), p.ID)
 	if err != nil {
-		return nil, nil, err
-	}
-	operatorRetry, err := recoveryOperatorRetry(&reader, true, t, false)
-	if err != nil {
-		return nil, nil, err
-	}
-	cache := &recoveryReadinessCache{}
-	evaluated, err := evaluateRecoveryActions(&reader, p, t, latest, kind, []string{"retry", "offer", "complete_with_gap"}, true, operatorRetry, "", "", cache)
-	if err != nil {
-		return nil, nil, err
-	}
-	lang := "en"
-	tp, err := q.db().TelegramPersonGet(q.ctx(), owner)
-	if err == nil {
-		lang = tp.Language
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, err
-	}
-	for _, action := range recoveryActionsEligible(evaluated) {
-		if action == "complete_with_gap" {
-			if plan, err := planRecoveryDeliveredGapFor(&reader, t, cache); err != nil {
-				return nil, nil, err
-			} else if plan.gap == "" {
-				continue
-			}
-		}
-		actions, options = append(actions, action), append(options, say(lang, "owner_card_"+action, ""))
-	}
-	return actions, options, nil
-}
-
-// refreshOwnerCard compares an open owner card with the Problem's text and the actions the owner may apply now. An action
-// that the card does not offer replaces it; one that is no longer possible stays on it, and questionEligibility refuses it.
-// A card without options gets them in place.
-func refreshOwnerCard(q *Request, p db.Problem) error {
-	card, err := linkedRecoveryQuestion(q, p)
-	if err != nil || card.ID == "" || !ownerDeadlineCard(card) {
-		return err
-	}
-	var old workStallDecision
-	if err := lenientDecode(card.Data, &old); err != nil {
-		return err
-	}
-	actions, options, err := ownerCardRecovery(q, p, ownerEmail(q))
-	if err != nil {
-		return err
-	}
-	added := slices.ContainsFunc(actions, func(action string) bool { return !slices.Contains(old.RecoveryActions, action) })
-	text := ownerCardText(p)
-	if !added && text == card.Text {
-		return nil
-	}
-	if added && len(tgChoices(card.Options)) > 0 {
-		if err := withdrawLifecycleDecision(q, card.ID, p.ProjectID, "The recovery actions of "+problemCode(p.Seq)+" changed"); err != nil {
-			return err
-		}
-		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, ClearQuestion: true}); err != nil {
-			return err
-		}
-		if p, err = q.db().ProblemGet(q.ctx(), p.ID); err != nil {
-			return err
-		}
-		return askProblemOwnerDeadline(q, p)
-	}
-	data, err := recordMap(card.Data)
-	if err != nil {
-		return err
-	}
-	update := db.QuestionUpdateInPlaceParams{ID: card.ID, Text: text}
-	if added {
-		data["recoveryActions"], update.Options = jsonBytes(actions), jsonBytes(options)
-	}
-	update.Data = jsonBytes(data)
-	return q.db().QuestionUpdateInPlace(q.ctx(), update)
-}
-
-// blockedOwnerCardAnswers: the options of an owner card that this person cannot apply now.
-func blockedOwnerCardAnswers(q *Request, row db.Question, d workStallDecision) ([]string, error) {
-	p, err := q.db().ProblemGet(q.ctx(), d.ProblemID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	var actions []string
-	if err == nil && p.State == "open" && deref(p.QuestionID) == row.ID && q.person != nil {
-		if actions, _, err = ownerCardRecovery(q, p, q.person.Email); err != nil {
-			return nil, err
+	out := &contract.ProblemWaiting{Since: since.Time.UTC().Format(time.RFC3339), Reason: "No bot owns it.", Actions: []string{}}
+	if p.HeldAt != nil {
+		by := deref(p.HeldBy)
+		if id, ok := strings.CutPrefix(by, "bot:"); ok {
+			by = firstString(deref(row.OwnerName), id)
+		}
+		at := p.HeldAt.UTC().Format(time.RFC3339)
+		if out.Reason = "Taken by " + by + " at " + at + "."; deref(p.HeldNeed) != "" {
+			out.Reason = "Handed up by " + by + " at " + at + ": " + *p.HeldNeed
+		}
+	} else if p.OwnerBotID != nil {
+		out.Reason = "Its owner bot " + firstString(deref(row.OwnerName), *p.OwnerBotID) + " is paused or deleted."
+	}
+	recovery, err := problemRecovery(q, p, &contract.ProblemGetRequest{})
+	var refusal *HTTPError
+	if err != nil && !(errors.As(err, &refusal) && refusal.Code < 500) {
+		return nil, err
+	}
+	if err == nil && recovery != nil {
+		for _, action := range recovery.Actions {
+			if action.Status == "eligible" {
+				out.Actions = append(out.Actions, "problem_recover "+string(action.Action))
+			}
 		}
 	}
-	var blocked []string
-	for _, answer := range tgChoices(row.Options) {
-		if action := ownerCardAction(row, d, answer); action != "" && !slices.Contains(actions, action) {
-			blocked = append(blocked, answer)
+	if q.hubProject == "" && row.OwnerPaused != nil {
+		if bot, err := readBotFull(q, *p.OwnerBotID); err == nil && bot.Paused && botDirects(q, bot.BotRecord) == nil {
+			out.Actions = append(out.Actions, "bot_pause paused=false")
 		}
 	}
-	return blocked, nil
+	if problemMayAct(q, p) == nil {
+		out.Actions = append(out.Actions, "problem_update", "problem_escalate")
+		if p.HeldAt != nil {
+			out.Actions = append(out.Actions, "problem_update giveBack=true")
+		}
+	}
+	return out, nil
 }
 
-// answerOwnerCard applies the recovery action of the chosen option as the person who answered. problem_recover rechecks
-// the authority and the action under its locks; a refusal leaves the card open.
-func answerOwnerCard(q *Request, row db.Question, d workStallDecision, answer string) error {
-	action := ownerCardAction(row, d, answer)
-	if action == "" {
-		return nil
-	}
-	_, err := problemRecoverOp(q, &contract.ProblemRecoverRequest{Id: d.ProblemID, Action: action,
-		Reason: fmt.Sprintf("%s chose “%s” in %s.", actor(q, "Fleet"), answer, firstString(deref(row.Code), row.ID))})
-	return err
-}
+const (
+	waitingListPage = "problems-waiting" // person_visit.page; a project's part is "problems-waiting:<project>"
+	unwatchedCause  = "fleet:unwatched"
+)
 
-// ownerCardAction: the action of a chosen option, "" for an answer in the owner's own words and for any other card.
-func ownerCardAction(row db.Question, d workStallDecision, answer string) string {
-	if i := slices.Index(tgChoices(row.Options), answer); i >= 0 && i < len(d.RecoveryActions) {
-		return d.RecoveryActions[i]
+// recordWaitingListRead keeps that somebody who can act on Problems has read the waiting list to its end. A run inside
+// Fleet does not count: the list holds what no bot can do. A read in pages counts from its first page, because what came
+// after that page is not on a later one.
+func recordWaitingListRead(q *Request, projectID string, first, last bool) {
+	if !mayEditProject(q) || strings.HasPrefix(q.agent, "execution:") || projectID == "" && !fullAccess(q.person) ||
+		projectID != "" && !mayAccessProjectID(q.person, projectID) {
+		return
 	}
-	return ""
+	suffix := ""
+	if projectID != "" {
+		suffix = ":" + projectID
+	}
+	app, email, at := q.app, q.person.Email, time.Now()
+	afterCommit(q, func() {
+		err := app.store.Write(context.WithoutCancel(q.baseCtx()), nil, nil, func(q *Request) error {
+			started := waitingListPage + "-started" + suffix
+			if first {
+				if _, err := q.db().PersonVisitRecord(q.ctx(), db.PersonVisitRecordParams{Email: email, Page: started, At: tstz(at)}); err != nil {
+					return err
+				}
+			}
+			if !last {
+				return nil
+			}
+			begun, err := q.db().PersonVisitGet(q.ctx(), db.PersonVisitGetParams{Email: email, Page: started})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil // a last page without a first one
+			}
+			if err != nil {
+				return err
+			}
+			_, err = q.db().PersonVisitRecord(q.ctx(), db.PersonVisitRecordParams{Email: email, Page: waitingListPage + suffix, At: tstz(begun)})
+			return err
+		})
+		if err != nil {
+			log.Printf("waiting list read: %v", err)
+		}
+	})
 }
 
 func init() {
-	for name, words := range map[string][2]string{
-		"owner_card_retry":             {"Retry task", "Повторить запуск"},
-		"owner_card_offer":             {"Offer the result for acceptance", "Предложить результат к приёмке"},
-		"owner_card_complete_with_gap": {"Complete with the recorded gap", "Завершить с записанным пробелом в проверке"},
+	for key, words := range map[string][2]string{
+		"unwatched": {"Nobody is watching Fleet. Problems and questions that wait for a person or the coordinator: %s. Nobody has read their list for more than 30 minutes, and no bot can work on them now. Start the coordinator's session, or answer that this pause is intended. Then Fleet writes again only when something new waits.",
+			"За Fleet никто не следит. Проблем и вопросов, которые ждут человека или координатора: %s. Их список никто не читал больше 30 минут, а боты сейчас заняться ими не могут. Запустите сессию координатора или ответьте, что эта пауза намеренная. Тогда Fleet напишет снова, только когда появится что-то новое."},
+		"unwatched_intended": {"The pause is intended", "Пауза намеренная"},
 	} {
-		telegramWords["en"][name], telegramWords["ru"][name] = words[0], words[1]
+		telegramWords["en"][key], telegramWords["ru"][key] = words[0], words[1]
 	}
 }
 
@@ -720,14 +592,7 @@ func answeredDeadlineCardHolds(q *Request, p db.Problem) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	pms := []string{}
-	// The ladder reaches PM bots only for a project Problem that is not task recovery (nextProblemActor).
-	if p.ProjectID != nil && p.Source != "task-recovery" {
-		if pms, err = q.db().ProjectPMBots(q.ctx(), *p.ProjectID); err != nil {
-			return false, err
-		}
-	}
-	held, err := q.db().ProblemAnsweredCardHolds(q.ctx(), db.ProblemAnsweredCardHoldsParams{ID: p.ID, Pms: pms, Duty: deref(duty)})
+	held, err := q.db().ProblemAnsweredCardHolds(q.ctx(), db.ProblemAnsweredCardHoldsParams{ID: p.ID, Duty: deref(duty)})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

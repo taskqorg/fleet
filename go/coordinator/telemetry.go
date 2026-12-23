@@ -100,16 +100,18 @@ func init() {
 	op("telemetry_trace", telemetryTrace)
 }
 
+const telemetryDatabaseCause = "problem:telemetry:clickhouse"
+
 // telemetryProblem opens or closes problem:telemetry:clickhouse (3 failed flushes in a row; closed on the next good flush).
 func telemetryProblem(ctx context.Context, a *App, open bool) {
 	err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		if open {
 			return problemRaise(q, "direct", Problem{
-				Cause: "problem:telemetry:clickhouse", Severity: contract.ProblemSeverityCritical,
+				Cause: telemetryDatabaseCause, Severity: contract.ProblemSeverityCritical,
 				Text: "Telemetry: ClickHouse refuses span inserts; spans are dropped and counted until it answers.",
 			})
 		}
-		return problemClose(q, "problem:telemetry:clickhouse")
+		return problemClose(q, telemetryDatabaseCause)
 	})
 	if err != nil && ctx.Err() == nil {
 		log.Printf("telemetry problem: %v", err)
