@@ -93,11 +93,16 @@ go_test_checks() {
   go_test_build "$out" || { echo "check: the Go test binaries did not build"; exit 1; }
   compile=$((SECONDS - t))
   t=$SECONDS
-  go_test_run "$out" || failed=1
+  time go_test_run "$out" || failed=1
+  grep -ho 'TIMING[^"\\]*' "$out"/*.json | sort | uniq -c | sort -rn | head -60 | sed 's/^/time /' || true
   wall=$((SECONDS - t))
   echo "check: go test compile $compile s (no limit), run $wall s (budget $budget s)"
   node scripts/go-test-cost.ts summary "$out" "$wall" "$budget" "$compile" || failed=1
   [ "$failed" = 0 ] || { echo "check: go test failed (output above; go test -json files in $out)"; exit 1; }
+  for run in TestSQLRules TestTaskWakeOverdueWaitsOnLocks TestFleetProvisionPGWriteRecipe TestOneBadItemStopsNothingElse; do
+    echo "time alone $run"; (cd go/coordinator && FLEET_REQUIRE_PG=1 "$out/bin/coordinator.test" -test.run "^$run\$" -test.v -test.cpuprofile "$out/$run.prof" 2>&1 | grep -E '^ *--- |TIMING' | sed 's/^/time /')
+    (cd go && go tool pprof -top -cum "$out/bin/coordinator.test" "$out/$run.prof" 2>/dev/null | head -75 | sed 's/^/time /')
+  done
   if [ "$wall" -gt "$budget" ]; then
     echo "check: running the Go tests took $wall s, over the budget of $budget s (FLEET_GO_TEST_BUDGET, docs/designs/fleet-delivery-pipeline.md#checks-per-change)."
     echo "check: delete tests or convert full-app/PostgreSQL tests to pure logic; the budget is not raised to fit tests."

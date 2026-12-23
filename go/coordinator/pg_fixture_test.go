@@ -90,6 +90,8 @@ func startTestCluster(bin, dir string, port int) error {
 		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 			return err
 		}
+		at := time.Now()
+		defer func() { fmt.Printf("TIMING initdb+start %.2f\n", time.Since(at).Seconds()) }()
 		tmp := fmt.Sprintf("%s.init-%d", dir, os.Getpid())
 		_ = os.RemoveAll(tmp)
 		initCmd := osexec.Command(filepath.Join(bin, "initdb"), "-D", tmp, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--no-instructions", "--no-sync")
@@ -106,6 +108,8 @@ func startTestCluster(bin, dir string, port int) error {
 		}
 	}
 	// pg_ctl hands -o to /bin/sh: quote the socket directory, which may hold spaces (macOS Application Support).
+	at := time.Now()
+	defer func() { fmt.Printf("TIMING pg_ctl start %.2f\n", time.Since(at).Seconds()) }()
 	opts := fmt.Sprintf("-k '%s' -p %d %s", strings.ReplaceAll(dir, "'", `'\''`), port, testPGOptions)
 	start := osexec.Command(filepath.Join(bin, "pg_ctl"), "-D", dir, "-l", filepath.Join(dir, "server.log"), "-w", "-t", "60", "-o", opts, "start")
 	start.Env = pgServerEnv()
@@ -226,9 +230,12 @@ func buildTestTemplate(sock string, port int, bin string) (string, error) {
 	if _, err := admin.Exec(ctx, `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`); err != nil {
 		return "", err
 	}
+	at := time.Now()
 	if err := provisionTestDB(bin, sock, port, name); err != nil {
 		return "", err
 	}
+	fmt.Printf("TIMING provision %.2f\n", time.Since(at).Seconds())
+	defer func() { fmt.Printf("TIMING provision+migrate %.2f\n", time.Since(at).Seconds()) }()
 	if err := migrate(ctx, testPGURL("fleet", name, sock, port)); err != nil {
 		return "", fmt.Errorf("migrate: %w", err)
 	}

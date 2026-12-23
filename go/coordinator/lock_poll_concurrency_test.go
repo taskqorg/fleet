@@ -180,15 +180,21 @@ type testCoordEnv struct {
 
 func openTestCoordinator(t *testing.T, withDispatchLoop bool) *testCoordEnv {
 	t.Helper()
+	at := time.Now()
+	lap := func(n string) { t.Logf("TIMING %s %s %.2f", t.Name(), n, time.Since(at).Seconds()); at = time.Now() }
 	sockDir, pgPort, binDir := ensureTestPostgres(t)
 	db := fmt.Sprintf("fleet_go_test_%d_%d", os.Getpid(), testDBSeq.Add(1))
+	testTemplateDB(t)
+	lap("template")
 	cloneTestDB(t, db) // migrated already; dropped when the test ends
+	lap("clone")
 
 	root := filepath.Join("..", "..")
 	t.Setenv("FLEET_PROFILES_DIRECTORY", filepath.Join(root, "config", "agents"))
 	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", testConfigDir(t, root))
 	t.Setenv("FLEET_LAB_DIRECTORY", filepath.Join(root, "config", "lab"))
 
+	lap("config")
 	ctx, cancel := context.WithCancel(context.Background())
 	ownerURL := fmt.Sprintf("postgresql://fleet@/%s?host=%s&port=%d", db, sockDir, pgPort)
 	appURL := fmt.Sprintf("postgresql://fleet_app@/%s?host=%s&port=%d", db, sockDir, pgPort)
@@ -205,6 +211,7 @@ func openTestCoordinator(t *testing.T, withDispatchLoop bool) *testCoordEnv {
 		t.Fatalf("open app store: %v", err)
 	}
 
+	lap("stores")
 	tmpDir := t.TempDir()
 	peoplePath := filepath.Join(tmpDir, "people.json")
 	peopleRaw, err := os.ReadFile(filepath.Join(root, "tests", "trial", "people.json"))
@@ -223,13 +230,16 @@ func openTestCoordinator(t *testing.T, withDispatchLoop bool) *testCoordEnv {
 		cancel()
 		t.Fatalf("loadPeople: %v", err)
 	}
+	lap("people")
 	files, broken := shippedDefinitions()
+	lap("shipped")
 	if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		return reconcileDefinitions(q, files, broken, "test")
 	}); err != nil {
 		t.Fatalf("reconcileDefinitions: %v", err)
 	}
 
+	lap("reconcile")
 	if withDispatchLoop {
 		startDispatchLoop(ctx, a)
 	}
