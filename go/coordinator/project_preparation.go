@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -840,4 +841,124 @@ func recheckProjectPreparation(q *Request, pid string) error {
 		return nil
 	}
 	return startProjectPreparation(q, pid, settings, "", true)
+}
+
+// readinessForgeUnknown reports whether a finished readiness check is not ok only because the forge could not be read:
+// no check failed, and every check that is not ok is an unknown forge check. A known failure, an unknown check of any
+// other kind, or no observation at all is not a retry case.
+func readinessForgeUnknown(row db.ProjectHostPreparationLatestRow) bool {
+	if row.ExecutionState != db.ExecutionStateSucceeded || len(row.ReadinessData) == 0 {
+		return false
+	}
+	r := agentView[contract.Readiness](json.RawMessage(row.ReadinessData))
+	if r.Ok {
+		return false
+	}
+	unknown := false
+	for _, c := range r.Checks {
+		switch {
+		case c.Status == contract.CheckStatusOk:
+		case c.Status == contract.CheckStatusUnknown && strings.HasPrefix(c.Check, "forge"):
+			unknown = true
+		default:
+			return false
+		}
+	}
+	return unknown
+}
+
+// projectReadinessRetryHosts: the hosts of project whose latest readiness check is a placement check of the current
+// settings that ended only on an unknown forge result. The latest check per host is the only one read, so a newer
+// check of any kind, or one still open, ends the repetition.
+func projectReadinessRetryHosts(q *Request, projectID string, settings rawObject) (map[string]string, error) {
+	rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), projectID)
+	if err != nil {
+		return nil, err
+	}
+	declared := map[string]bool{}
+	for _, env := range agentView[preparationSettings](settings).Environments {
+		declared[env.HostID] = true
+	}
+	hosts := map[string]string{}
+	for _, row := range rows {
+		host := deref(row.HostID)
+		if row.Kind != "readiness" || !declared[host] || !readinessForgeUnknown(row) {
+			continue
+		}
+		payload := recOf(json.RawMessage(row.CommandPayload))
+		if wrapped := recOf(payload["payload"]); len(wrapped) != 0 {
+			payload = wrapped
+		}
+		if marked, _ := jsonBool(payload["verifyBeforePlacement"]); marked && !projectReadinessInputsChanged(recOf(payload["project"]), settings) {
+			hosts[host] = deref(row.ExecutionID)
+		}
+	}
+	return hosts, nil
+}
+
+// retryUnknownForgeReadiness queues the placement readiness check again on each host where the last one ended only
+// because the forge could not be read. It runs in every dispatch pass (FLEET_DISPATCH_FALLBACK_MS), keeps its state in
+// the stored checks alone, so it survives a restart, and re-reads the latest check under the DISPATCH lock before it
+// queues, so a host never has two open checks of one project.
+func (a *App) retryUnknownForgeReadiness(ctx context.Context) error {
+	var projects []string
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		envs, err := a.projectEnvironmentsCached(q)
+		if err != nil {
+			return err
+		}
+		for id, hosts := range envs {
+			if len(hosts) != 0 {
+				projects = append(projects, id)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	slices.Sort(projects)
+	for _, id := range projects {
+		var due bool
+		if err := a.store.Read(ctx, nil, func(q *Request) error {
+			hosts, err := projectReadinessRetryHosts(q, id, projectSettingsOf(q, id))
+			due = len(hosts) != 0
+			return err
+		}); err != nil {
+			return err
+		}
+		if !due {
+			continue
+		}
+		if err := a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
+			settings := projectSettingsOf(q, id)
+			hosts, err := projectReadinessRetryHosts(q, id, settings)
+			if err != nil {
+				return err
+			}
+			for host, previous := range hosts {
+				known, err := knownHost(q, host)
+				if err != nil || !known {
+					if err != nil {
+						return err
+					}
+					continue
+				}
+				prev, err := executionMaybeAs[agentExecution](q, previous)
+				if err != nil {
+					return err
+				}
+				session, director := "", ""
+				if prev != nil {
+					session, director = prev.ReadinessOfSessionID, prev.DirectedBy
+				}
+				if _, err := queueProjectReadiness(q, id, host, session, settings, director, true); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
