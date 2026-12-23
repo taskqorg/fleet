@@ -286,7 +286,7 @@ func (r *reviewCopy) fetch(get func(proxy string, public bool) error) error {
 	// Nobody is signed in here: hardenedGit has no HOME and no credential helper, so only a public repository answers.
 	c := hardenedGit("-c", "credential.helper=", "ls-remote", "--quiet", r.Repo, "HEAD")
 	c.Env = append(c.Env, "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false")
-	if out, _, gitErr := r.bounded(c, probeWait); gitErr != nil || !strings.Contains(out, "HEAD") {
+	if _, code, gitErr := r.bounded(c, probeWait); gitErr != nil || code != 0 {
 		return err
 	}
 	return get(cache+","+goProxy, true)
@@ -303,11 +303,13 @@ func (r *reviewCopy) goFetch(program, dir, toolchain, proxy string, sumDB bool, 
 	if !sumDB { // go.sum still decides; a module missing there does not build in the copy
 		c.Env = append(c.Env, "GOSUMDB=off")
 	}
-	out, code, err := r.bounded(c, probeWait)
+	var answer tailBuffer
+	c.Stdout = &answer // apart from the notes on stderr, such as "go: downloading go1.26.12"
+	notes, code, err := r.bounded(c, probeWait)
 	if err == nil && code != 0 {
-		err = errors.New(strings.TrimSpace(out))
+		err = errors.New(strings.TrimSpace(notes))
 	}
-	return out, err
+	return answer.String(), err
 }
 
 // closed runs a shell command in the sandbox and in a systemd scope of its own, so that memory running out there ends
@@ -409,7 +411,10 @@ func postgresBin() string {
 // when the host's free disk space falls to its floor.
 func (r *reviewCopy) bounded(c *exec.Cmd, wait time.Duration) (string, int, error) {
 	var out tailBuffer
-	c.Stdout, c.Stderr = &out, &out
+	c.Stderr = &out
+	if c.Stdout == nil {
+		c.Stdout = &out
+	}
 	setEnv(c, runMarkerKey, r.execution)
 	setEnv(c, runOwnerKey, r.Root)
 	if r.diskLow() {
