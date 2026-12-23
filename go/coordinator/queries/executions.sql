@@ -140,24 +140,42 @@ SELECT coalesce(bot_id, '')::text FROM execution WHERE id=$1;
 
 -- name: ExecutionBot :one
 -- The bot a run works for ('' for none), and whether the run works on a task outside the bot's conversations. A run
--- from before works_for_bot_id has its bot in bot_id only.
-SELECT coalesce(e.works_for_bot_id, e.bot_id, '')::text AS bot, (s.bot_id IS NULL AND s.task_id IS NOT NULL)::bool AS worker
+-- from before works_for_bot_id has its bot in bot_id or spend_bot_id only.
+SELECT coalesce(e.works_for_bot_id, e.bot_id, e.spend_bot_id, '')::text AS bot, (s.bot_id IS NULL AND s.task_id IS NOT NULL)::bool AS worker
 FROM execution e LEFT JOIN session s ON s.id = e.session_id WHERE e.id=$1;
 
 -- name: ExecutionBehalfBot :one
 -- The bot on whose behalf a new run works ('' for none): the bot whose conversation it is, else the bot of the run that
--- created its task, in any project, else that of the sender of its message (final: a person has none), else that of its
--- parent, else that of the run that opened, delegated or forked its conversation.
+-- created its task, in any project, else that of the runs that started the turn (final: a person has none), else that
+-- of its parent, else that of the run that opened, delegated or forked its conversation, else that of the run that
+-- asked for its experiment.
 SELECT coalesce(
  (SELECT s.bot_id FROM session s WHERE s.id=sqlc.narg(session_id)),
- (SELECT nullif(coalesce(c.works_for_bot_id,c.bot_id),'') FROM task t JOIN execution c ON c.id=t.created_by_execution_id WHERE t.id=sqlc.narg(task_id)),
- CASE WHEN sqlc.narg(sender)::text IS NOT NULL THEN coalesce(
-  (SELECT coalesce(m.works_for_bot_id,m.bot_id) FROM execution m WHERE m.id = substring(sqlc.narg(sender)::text FROM '^execution:(.*)$')),'') END,
- (SELECT nullif(coalesce(p.works_for_bot_id,p.bot_id),'') FROM execution p WHERE p.id=sqlc.narg(parent_execution_id)),
- (SELECT coalesce(o.works_for_bot_id,o.bot_id) FROM session s JOIN execution o
+ (SELECT nullif(coalesce(c.works_for_bot_id,c.bot_id,c.spend_bot_id),'') FROM task t JOIN execution c ON c.id=t.created_by_execution_id WHERE t.id=sqlc.narg(task_id)),
+ CASE WHEN cardinality(sqlc.arg(starters)::text[]) > 0 THEN coalesce(
+  (SELECT nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') FROM execution m WHERE m.id IN (SELECT substring(a FROM '^execution:(.*)$') FROM unnest(sqlc.arg(starters)::text[]) a)
+   AND nullif(coalesce(m.works_for_bot_id,m.bot_id,m.spend_bot_id),'') IS NOT NULL LIMIT 1),'') END,
+ (SELECT nullif(coalesce(p.works_for_bot_id,p.bot_id,p.spend_bot_id),'') FROM execution p WHERE p.id=sqlc.narg(parent_execution_id)),
+ (SELECT nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') FROM session s JOIN execution o
    ON o.id IN (s.created_by_execution_id,s.parent_execution_id,s.payload->'forkOf'->>'executionId')
-  WHERE s.id=sqlc.narg(session_id) AND coalesce(o.works_for_bot_id,o.bot_id,'')<>'' LIMIT 1),
+  WHERE s.id=sqlc.narg(session_id) AND nullif(coalesce(o.works_for_bot_id,o.bot_id,o.spend_bot_id),'') IS NOT NULL LIMIT 1),
+ (SELECT nullif(coalesce(r.works_for_bot_id,r.bot_id,r.spend_bot_id),'') FROM experiment x JOIN execution r ON r.id=x.requested_by_execution WHERE x.id=sqlc.narg(experiment_id)),
  '')::text;
+
+-- name: TurnContinues :many
+-- The runs whose work a turn of Fleet's own goes on with, by the requests that it answers: the run that it replaces, the
+-- one that asked the question, delegated the child or opened the conversation that ended. Any other request has none.
+WITH request AS (
+ SELECT coalesce(m.request_id, k.id) AS id FROM unnest(@request_ids::text[]) k(id)
+ LEFT JOIN queued_message m ON m.id = substring(k.id FROM '^fold:(.*)$')
+)
+SELECT run.id::text AS id FROM (SELECT coalesce(
+  substring(r.id FROM '^native-reset:(.*)$'), substring(r.id FROM '^project-transition:(.*)$'),
+  (SELECT q.execution_id FROM question q WHERE q.id=substring(r.id FROM '^reply:(.*)$')),
+  (SELECT d.delegation->>'parentExecutionId' FROM execution d WHERE d.delegation IS NOT NULL AND d.delegation->>'id'=substring(r.id FROM '^child-result:(.*)$') LIMIT 1),
+  (SELECT s.created_by_execution_id FROM execution c JOIN session s ON s.id=c.session_id
+   WHERE c.id=regexp_replace(substring(r.id FROM '^wake:(.*)$'),'^(review-result|receipt-restored):',''))) AS id FROM request r) run
+WHERE run.id IS NOT NULL;
 
 -- name: SessionBotID :one
 SELECT coalesce(bot_id, '')::text FROM session WHERE id=$1;

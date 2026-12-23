@@ -100,25 +100,61 @@ func behalfBot(q *Request, row db.ExecutionInsertParams) (string, error) {
 		task = row.ReviewTaskID
 	}
 	return unscoped(q, func() (string, error) {
+		starters, err := turnStarters(q, row)
+		if err != nil {
+			return "", err
+		}
 		return q.db().ExecutionBehalfBot(q.ctx(), db.ExecutionBehalfBotParams{TaskID: task, ParentExecutionID: row.ParentExecutionID, SessionID: row.SessionID,
-			Sender: messageSender(row)})
+			ExperimentID: row.ExperimentID, Starters: starters})
 	})
 }
 
-// messageSender: who sent the message that starts a turn; nil for another kind of run, a run with a parent of its own,
-// and a start by Fleet, a wake or a trigger.
-func messageSender(row db.ExecutionInsertParams) *string {
-	data := rawObject(recOf(row.Data))
-	for _, k := range []string{"parentExecutionId", "continuationOf", "pipelineStepId", "pipelineRunId", "automationSource", "launchTriggerId"} {
+// turnStarters: who started a turn, as actors: the runs it goes on with (turnContinues), or the sender of its message,
+// for a trigger who fired it and who saved it. None for another kind of run, a run with a parent of its own, and any
+// other start by Fleet.
+func turnStarters(q *Request, row db.ExecutionInsertParams) ([]string, error) {
+	if row.Kind != db.ExecutionKindAgentRun || len(q.continues) > 0 {
+		return append([]string{}, q.continues...), nil
+	}
+	data, starters := rawObject(recOf(row.Data)), []string{}
+	for _, k := range []string{"parentExecutionId", "continuationOf", "pipelineStepId", "pipelineRunId", "automationSource"} {
 		if data.text(k) != "" {
-			return nil
+			return starters, nil
 		}
 	}
-	sender := data.text("traceActor")
-	if row.Kind != db.ExecutionKindAgentRun || sender == "fleet" || strings.HasPrefix(sender, "host:") {
-		return nil
+	add := func(actor string) {
+		if actor != "" && actor != "fleet" && !strings.HasPrefix(actor, "host:") {
+			starters = append(starters, actor)
+		}
 	}
-	return strPtr(sender)
+	add(data.text("traceActor"))
+	if trigger := data.text("launchTriggerId"); trigger != "" {
+		saver, err := q.db().AuditTriggerSaver(q.ctx(), trigger)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		add(saver)
+	}
+	return starters, nil
+}
+
+// turnContinues keeps for turnStarters, until the result is called, the runs whose work this turn goes on with. Only
+// Fleet's own requests name one: the request id of an agent's message is the agent's choice.
+func turnContinues(q *Request, requestID string, prov *agentProvenance) (func(), error) {
+	none := func() {}
+	if prov == nil || prov.SentBy != "Fleet" && prov.AutomationSource == "" {
+		return none, nil
+	}
+	ids, err := unscoped(q, func() ([]string, error) {
+		return q.db().TurnContinues(q.ctx(), append([]string{requestID}, prov.Folded...))
+	})
+	if err != nil {
+		return none, err
+	}
+	for _, id := range ids {
+		q.continues = append(q.continues, "execution:"+id)
+	}
+	return func() { q.continues = nil }, nil
 }
 
 // runBot: the bot a run works for ("" for none), as behalfBot answered. Worker: a run on a task outside the bot's
@@ -151,7 +187,7 @@ func callingBot(q *Request) (workingBot, error) {
 // botWithheldAnswers: the fields of a question's data whose answer gives access, money or a higher limit. A new question
 // of this kind gets its field here. A request for site access or a key is answered by a person outside a run only
 // (personalDecision, mayAnswerKeyRequest).
-var botWithheldAnswers = []string{"approval", "budgetAsk", "budget"}
+var botWithheldAnswers = []string{"approval", "budgetAsk", "budget", "deliveryAuthority"}
 
 // botMayAnswer: such an answer never comes from a run that works for a bot, the worker of its task included.
 func botMayAnswer(q *Request, data rawObject) error {

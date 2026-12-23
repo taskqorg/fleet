@@ -16,7 +16,7 @@ So a bot's run is refused:
 - publishing a profile, a skill or another shared definition: the bot proposes it as a pull request in the repository;
 - changing the project settings for merge, acceptance, approvals, access or routing. With `project_update` it changes only `name`, `description`, `domain`, colours, context, `environments`, `worktree`, `scripts`, `setupStart`, `cleanup` and `artifact_rules`; any other setting, also one that Fleet does not know, is refused. A project it creates with `project_create` takes from the bot only these, `repos`, `roles`, `placement`, and `data` when it is `personal`, stricter than the default. Every other setting stays at its default and the reply's `note` names it; `integration.autoMerge` is off. A person sets the rest;
 - changing people, groups, accounts, budgets, hosts, project apps and service grants, the tools, access, policy, keys and tokens of a connection, and the audience or life of an access grant;
-- answering a question whose answer gives an approval, access, money or a higher limit: an approval card, a budget or Lab budget question (`botWithheldAnswers`; a request for site access or a key is answered only outside a run).
+- answering a question whose answer gives an approval, access, money or a higher limit: an approval card, a delivery authority question, a budget or Lab budget question (`botWithheldAnswers`; a request for site access or a key is answered only outside a run).
 - closing a pull request, and deleting a Fleet object, project, definition, account, connection or host;
 - the connection tools that merge, deploy or run a pipeline again (`mr_merge`, `auto_merge_enable`, `pipeline_run`, `pipeline_retry`, `job_retry`). The gateway refuses them on the run's token, on every connection.
 
@@ -25,8 +25,12 @@ The project setting `integration.autoMerge`, set by a person, is the owner's gra
 A bot's run is a run in the bot's conversation or one that works on the bot's behalf: work that a bot started may do no more than the bot. Fleet answers it once, when it inserts the execution, and keeps the answer in `works_for_bot_id`, empty for nobody (`bot_id` and `spend_bot_id` stay the attribution of runs and cost). The bot goes with everything a run starts:
 
 - a task that a bot's run created, in whatever project, whoever starts or retries its worker. A link to the bot, or one run that the bot starts, does not make a person's task the bot's: only that run and what it starts count;
-- a conversation it opened, forked or delegated, with or without a task, and a pipeline run with its steps;
-- the run that its message starts in another agent's conversation. A run follows the one whose message starts it, also in a conversation that a bot opened: a person's message there starts the person's run. Only the bot's own conversation stays the bot's. A message that joins a running turn changes nothing for that turn, and Fleet's own wakes and triggers are nobody's message: such a run follows the one that opened the conversation.
+- a conversation it opened, forked or delegated, with or without a task, a pipeline run with its steps, and a Lab experiment;
+- the run that its message starts in another agent's conversation. A run follows the one whose message starts it, also in a conversation that a bot opened: a person's message there starts the person's run. Only the bot's own conversation stays the bot's. A message that joins a running turn changes nothing for that turn;
+- the run that a trigger starts, when a run that works for the bot saved the trigger last or fired it. A trigger that a person saved and that fires by its clock stays the person's;
+- the turn with which Fleet goes on with such a run: its replacement after a lost native session, the answer to its question, the result of a child or a conversation that it opened, a move to another project (`TurnContinues`). Fleet's other wakes are nobody's message: such a run follows the one that opened the conversation.
+
+A run from before `works_for_bot_id` has its bot in `bot_id` or `spend_bot_id`.
 
 Two ways stay open. A shell on a host with a stored forge or site login can merge, close or deploy with that login's own command, and Fleet does not see it. A YouTrack issue that a bot creates becomes a Fleet task that no run created, so Fleet does not know that its worker works for the bot.
 

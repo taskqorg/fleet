@@ -55,6 +55,8 @@ type agentProvenance struct {
 	BotWake   *botWakeProvenance `json:"botWake,omitempty"`
 	// Reply: the turn answers an owner decision (request `reply:<question>` from Fleet, also when folded into one turn).
 	Reply bool
+	// Folded: the requests of the other notices in this turn (foldedText).
+	Folded []string
 }
 
 var errSessionTransitionPermission = errors.New("Waiting for current project authority to apply the session transition.")
@@ -437,7 +439,13 @@ func agentEnqueueTurn(q *Request, s *agentSession, input, requestID string, payl
 			e.BotContext.Cause = prov.BotWake.Cause
 		}
 	}
-	if err := executionPut(q, &e); err != nil {
+	started, err := turnContinues(q, requestID, prov)
+	if err != nil {
+		return none, err
+	}
+	err = executionPut(q, &e)
+	started()
+	if err != nil {
 		return none, err
 	}
 	m := agentMessage{ID: newID(), SessionID: s.ID, ExecutionID: id, RequestID: requestID, Text: input, ProjectID: s.ProjectID, SentBy: director(q)}
@@ -1421,12 +1429,13 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				host, extra = back.Host, back.fields()
 			}
 			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
-			reply := false
+			reply, requests := false, []string{}
 			for _, j := range turn {
+				requests = append(requests, queued[j].RequestID)
 				reply = reply || queued[j].SentBy == "Fleet" && strings.HasPrefix(queued[j].RequestID, "reply:")
 			}
 			automatic := m.automatic()
-			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, host, &agentProvenance{Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic})
+			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, host, &agentProvenance{Reply: reply || m.TakenBack != nil && m.TakenBack.Reply, SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject, Automatic: &automatic, Folded: requests})
 			endPromoteSpan(call, err, m)
 			return e, err
 		}()

@@ -857,6 +857,18 @@ func (q *Queries) AuditTriggerAuthor(ctx context.Context, arg AuditTriggerAuthor
 	return i, err
 }
 
+const auditTriggerSaver = `-- name: AuditTriggerSaver :one
+SELECT actor FROM audit_log WHERE target = 'trigger:' || $1::text AND field = 'revision' ORDER BY seq DESC LIMIT 1
+`
+
+// Who saved the trigger last; a deleted trigger can still have a turn in the queue.
+func (q *Queries) AuditTriggerSaver(ctx context.Context, triggerID string) (string, error) {
+	row := q.db.QueryRow(ctx, auditTriggerSaver, triggerID)
+	var actor string
+	err := row.Scan(&actor)
+	return actor, err
+}
+
 const changeMergeStop = `-- name: ChangeMergeStop :one
 WITH reason AS (
  SELECT greatest(
