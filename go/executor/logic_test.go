@@ -143,6 +143,19 @@ func TestRunOutcome(t *testing.T) {
 	if _, _, done, err := acp.Receive(j(`{"id":5,"result":{"stopReason":"end_turn"}}`)); done || !errors.As(err, &quota) || quota.reset == nil {
 		t.Errorf("quota answer: done %t, %v", done, err)
 	}
+	// One used-up model group held the sandbox probe of the other, and with it every start (2026-12-23).
+	for used, want := range map[string]bool{contract.AntigravityClaudeGPTGroup: true, contract.AntigravityGeminiGroup: false} {
+		stops, probed := antigravityQuotaStops{used: nowMs() + 60_000}, false
+		err := withAntigravityProbeQuota(func() (M, error) {
+			return M{"readings": []any{M{"period": "5h-" + used, "model": used, "pct": 100.0, "status": "rejected", "resetsAt": stops[used]}}}, nil
+		}, func(quota func(model string) error) error {
+			probed = true
+			return quota("gemini-example")
+		})
+		if !probed || (err == nil) != want || (stops.admission("gemini-example") == 0) != want || stops.blocked() != 0 {
+			t.Errorf("%s used up: probed %t, %v", used, probed, err)
+		}
+	}
 
 	// The cleanup evidence.
 	read, ident := processes, identity
