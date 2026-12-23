@@ -112,9 +112,10 @@ func startTelemetry(ctx context.Context, a *App) {
 			return
 		}
 		wctx, cancel := context.WithCancel(context.Background())
-		stopTelemetry = func() { cancel(); spanWriter.Wait(2 * time.Second) }
+		stopTelemetry = func() { a.store.meter.writeOut(); cancel(); spanWriter.Wait(2 * time.Second) }
 		spanWriter.Run(wctx)
 		obs.SetSink(spanWriter.Add)
+		every(ctx, "", time.Minute, func(context.Context) error { a.store.meter.writeOut(); return nil })
 	}
 }
 
