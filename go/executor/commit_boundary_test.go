@@ -1,8 +1,12 @@
 package main
 
 import (
+	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +22,104 @@ func TestCommitBoundary(t *testing.T) {
 	t.Run("publishing route", publishingRouteSurvivesShortFault)
 	t.Run("lease", gitlabRebaseKeepsNewerHead)
 	t.Run("review commit", reviewReadsThePushedCommit)
+	t.Run("review commands", reviewerRunsOnlyTheHead)
 	t.Run("start origin", startNeedsItsRepository)
+}
+
+// A reviewer's commands run on the exact head in a copy that reaches nothing of the host; what the host lacks is
+// "not run", never a result.
+func reviewerRunsOnlyTheHead(t *testing.T) {
+	top := fixtureRepo(t)
+	commit := func(mod string) string {
+		mustWriteCleanup(t, filepath.Join(top, "go.mod"), mod)
+		mustWriteCleanup(t, filepath.Join(top, "x_test.go"), "package x\n\nimport \"testing\"\n\nfunc TestClaim(t *testing.T) { t.Fatal(\"it fails at the head\") }\n")
+		runGit(t, top, "add", ".")
+		runGit(t, top, "commit", "-qm", "head")
+		return runGit(t, top, "rev-parse", "HEAD")
+	}
+	const module = "module fixture.invalid/x\n\ngo 1.24\n"
+	missing := commit(module + "\nrequire fixture.invalid/missing v1.0.0\n")
+	forged := commit(module + "\ntoolchain go1.99.0-custom\n")
+	head := commit(module)
+	runGit(t, top, "rm", "-q", "x_test.go") // the checkout moves on: the copy is of the head, not of the files here
+	mustWriteCleanup(t, filepath.Join(top, ".git", "info", "attributes"), "* export-ignore\n")
+
+	// Only a Codex reviewer of an exact head on PDS18 has the tool.
+	e := &executor{root: t.TempDir(), host: projectpublisher.Executor}
+	project := contract.ProjectContext{Worktree: &contract.ProjectWorktree{BaseRef: &head}}
+	review := contract.StartPayload{ReadOnly: &yes, Branch: &no}
+	fork, bot, writer := review, review, review
+	fork.Fork, bot.BotConversation, writer.ReadOnly = map[string]json.RawMessage{"nativeSessionId": nil}, &yes, &no
+	published := func(spec *reviewRunSpec) bool {
+		return slices.Contains(mcpToolNames(mcpTools(M{"review": spec})), any("review_run"))
+	}
+	for name, spec := range map[string]*reviewRunSpec{
+		"fork": e.reviewRunFor("codex", fork, project, nil), "bot conversation": e.reviewRunFor("codex", bot, project, nil),
+		"writer": e.reviewRunFor("codex", writer, project, nil), "no exact head": e.reviewRunFor("codex", review, contract.ProjectContext{}, nil),
+		"claude": e.reviewRunFor("claude", review, project, nil), "other host": (&executor{root: e.root, host: "h"}).reviewRunFor("codex", review, project, nil),
+	} {
+		if spec != nil || published(spec) {
+			t.Errorf("a %s start has review_run", name)
+		}
+	}
+	remote, private := "https://github.com/fixture/public.git", "https://gitlab.example.com/fixture/private.git"
+	spec := e.reviewRunFor("codex", review, project, &contract.ProjectRepo{Remote: &remote})
+	if spec == nil || !published(spec) || spec.Repo != "https://github.com/fixture/public" {
+		t.Fatalf("a reviewer of an exact head: %+v", spec)
+	}
+	if spec = e.reviewRunFor("codex", review, project, &contract.ProjectRepo{Remote: &private}); spec.Repo != "" {
+		t.Errorf("%s may fetch from the Go proxy", private)
+	}
+
+	type reply struct {
+		Status, Reason, Output string
+		ExitCode               int
+	}
+	tmp := t.TempDir()
+	run := func(sha, command string) (r reply) {
+		t.Helper()
+		spec := *spec
+		spec.Head = sha
+		out, err := delegationCall("review_run", M{"command": command}, M{"executionId": sha, "workdir": top, "tempDir": tmp, "review": spec}, nil)
+		noErr(t, err)
+		noErr(t, json.Unmarshal([]byte(jAt(out, "content").([]any)[0].(M)["text"].(string)), &r))
+		return r
+	}
+	for sha, reason := range map[string]string{missing: "fixture.invalid/missing", forged: "no official Go release"} {
+		if r := run(sha, "true"); r.Status != "not run" || !strings.Contains(r.Reason, reason) {
+			t.Errorf("a head that needs what the host lacks: %+v, want the reason %q", r, reason)
+		}
+	}
+	first := run(head, "go test ./...")
+	if first.Status == "not run" && (runtime.GOOS != "linux" || strings.Contains(first.Reason, "sandbox does not start")) {
+		sandboxMissing(t, first.Reason)
+	}
+	if first.Status != "ran" || first.ExitCode != 1 || !strings.Contains(first.Output, "it fails at the head") {
+		t.Fatalf("a failing test of the head: %+v", first)
+	}
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	noErr(t, err)
+	defer tcp.Close()
+	_, port, _ := net.SplitHostPort(tcp.Addr().String())
+	t.Setenv("FLEET_RUN_TOKEN", "a login of the run")
+	for command, want := range map[string]int{
+		"echo kept > note":                          0,
+		"exec 3<>/dev/tcp/127.0.0.1/" + port:        1, // a service of the host, as its PostgreSQL is
+		"test -e /run/postgresql || test -e " + top: 1,
+		"env | grep FLEET":                          1,
+		"test -e .git":                              1,
+		"echo x > /go/modules/x":                    1,
+	} {
+		if r := run(head, command); r.Status != "ran" || r.ExitCode != want {
+			t.Errorf("%s: %+v, want exit code %d", command, r, want)
+		}
+	}
+	if r := run(head, "dd if=/dev/zero of=/dev/shm/x bs=1M count=6000"); r.Status != "not run" || !strings.HasPrefix(r.Reason, "memory") {
+		t.Errorf("a command over the memory limit: %+v", r)
+	}
+	if r := run(head, "cat note"); r.Output != "kept\n" || exists(filepath.Join(top, "note")) {
+		t.Errorf("a file of the reviewer after a command that ran out of memory: %+v", r)
+	}
 }
 
 func credentialsOnlyForGrantedRepository(t *testing.T) {

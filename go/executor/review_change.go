@@ -37,11 +37,6 @@ func writeReviewChange(work, path, base, head string) error {
 	if err != nil {
 		return errors.New("the checkout has no origin/" + base)
 	}
-	paths, err := teardownGit(work, "rev-parse", "--path-format=absolute", "--git-path", "objects", "--git-path", "shallow")
-	objects, shallow, ok := strings.Cut(paths, "\n")
-	if err != nil || !ok {
-		return errors.New("the checkout's object folder is unknown")
-	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -51,21 +46,7 @@ func writeReviewChange(work, path, base, head string) error {
 	}
 	defer os.RemoveAll(tmp)
 	repo, out := filepath.Join(tmp, "repo"), filepath.Join(tmp, "diff")
-	if err := hardenedGit("init", "--quiet", "--bare", "--template=", repo).Run(); err != nil {
-		return fmt.Errorf("git init for the comparison failed: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Join(repo, "objects", "info"), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(repo, "objects", "info", "alternates"), []byte(objects+"\n"), 0o644); err != nil {
-		return err
-	}
-	// A shallow checkout keeps its boundary: it only cuts parents off, so a merge base found is still a real one.
-	if list, err := os.ReadFile(shallow); err == nil {
-		if err := os.WriteFile(filepath.Join(repo, "shallow"), list, 0o644); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := borrowObjects(work, repo); err != nil {
 		return err
 	}
 	f, err := os.Create(out)
@@ -90,6 +71,32 @@ func writeReviewChange(work, path, base, head string) error {
 		return fmt.Errorf("the head %s has no change against origin/%s, for example because it is already merged", head, base)
 	}
 	return os.Rename(out, path)
+}
+
+// borrowObjects makes an empty bare repository that only borrows the objects of a checkout.
+func borrowObjects(work, repo string) error {
+	paths, err := teardownGit(work, "rev-parse", "--path-format=absolute", "--git-path", "objects", "--git-path", "shallow")
+	objects, shallow, ok := strings.Cut(paths, "\n")
+	if err != nil || !ok {
+		return errors.New("the checkout's object folder is unknown")
+	}
+	if err := hardenedGit("init", "--quiet", "--bare", "--template=", repo).Run(); err != nil {
+		return fmt.Errorf("git init of the borrowing repository failed: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "objects", "info"), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(repo, "objects", "info", "alternates"), []byte(objects+"\n"), 0o644); err != nil {
+		return err
+	}
+	// A shallow checkout keeps its boundary: it only cuts parents off, so a merge base found is still a real one.
+	list, err := os.ReadFile(shallow)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(repo, "shallow"), list, 0o644)
 }
 
 // exactHeadReview: a read-only start whose detached checkout begins at an exact pushed head.

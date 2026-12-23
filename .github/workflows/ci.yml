@@ -159,12 +159,13 @@ jobs:
         with:
           node-version: 22
       # The sandbox tests of go/executor need bwrap. The runner image has none, and Ubuntu 24.04 denies it user
-      # namespaces. The setting ends with the runner.
+      # namespaces. review_run also needs the user's systemd, as on an executor host. Both settings end with the runner.
       - name: Install bubblewrap
         if: needs.reuse.outputs.evidence == ''
         run: |
           sudo apt-get install -y -qq bubblewrap || { sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap; }
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo loginctl enable-linger "$USER"
       - name: Run scripts/check.sh go-test (build cache ${{ steps.go.outputs.build-outcome == 'failure' && 'restore failed' || steps.go.outputs.build-matched != '' && 'restored' || 'miss' }})
         if: needs.reuse.outputs.evidence == ''
         env:
