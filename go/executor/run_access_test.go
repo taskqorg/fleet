@@ -84,14 +84,20 @@ func bindingOfOtherAccountRefused(t *testing.T) {
 
 func claudeToolsFollowProfile(t *testing.T) {
 	for _, tc := range []struct {
-		profile M
-		want    string
+		profile     M
+		want, extra string
 	}{
-		{M{}, "Read,Edit,Write,Bash,Glob,Grep,Task,TaskStop"},
-		{M{"tools": []any{}}, ""},
-		{M{"tools": []any{"Read", "Task"}}, "Read,Task"},
-		{M{"readOnly": true}, "Read,Glob,Grep"},
+		{M{}, "Read,Edit,Write,Bash,Glob,Grep,Task,TaskStop", "ToolSearch"},
+		{M{"tools": []any{}}, "", "ToolSearch"},
+		{M{"tools": []any{}, "codeMode": "add", "skills": []any{"s"}}, "", "ToolSearch,Skill"},
+		{M{"tools": []any{}, "codeMode": "only"}, "", ""},
+		{M{"tools": []any{"Read", "Task"}}, "Read,Task", "ToolSearch"},
+		{M{"readOnly": true}, "Read,Glob,Grep", "ToolSearch"},
 	} {
+		// The definitions of Fleet operations and connections stay out of the first request.
+		if got := strings.Join(readOnlyTools(claudeExtraTools(M{"agentConfig": tc.profile, "skills": tc.profile["skills"]})), ","); got != tc.extra {
+			t.Errorf("%v: added tools %q, want %q", tc.profile, got, tc.extra)
+		}
 		c := exec.Command("not-executed")
 		claudeMCP(c, tc.profile, M{}, nil)
 		if got := c.Args[len(c.Args)-1]; got != tc.want {
