@@ -240,6 +240,7 @@ func TestAccess(t *testing.T) {
 		{"read statement", readStatements},
 		{"write statement", writeStatements},
 		{"read-only transaction", readOnlyTransaction},
+		{"unknown column", unknownColumn},
 		{"token, key and snapshot", tokenKeyAndSnapshot},
 		{"path value", pathValues},
 		{"loopback only", loopbackOnly},

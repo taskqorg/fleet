@@ -366,6 +366,29 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string
 	return out, rows.Err()
 }
 
+var sqlWord = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+
+// queryColumns names the columns of the tables that a query with an unknown column mentions, so that the next query is
+// right: as sql_schema, only what this role may read. Empty when the schema cannot be read.
+func (g *gateway) queryColumns(ctx context.Context, db *sql.DB, text string) string {
+	words := []string{}
+	for _, w := range sqlWord.FindAllString(text, -1) {
+		if w = "'" + strings.ToLower(w) + "'"; !slices.Contains(words, w) {
+			words = append(words, w)
+		}
+	}
+	out, err := g.runQuery(ctx, db, true, "SELECT table_name || '(' || string_agg(column_name, ', ' ORDER BY ordinal_position) || ')' FROM information_schema.columns"+
+		" WHERE table_schema = current_schema() AND table_name IN ("+strings.Join(words, ",")+") GROUP BY table_name ORDER BY table_name", 10, 16<<10)
+	if err != nil {
+		return ""
+	}
+	tables := make([]string, 0, len(out.Rows))
+	for _, row := range out.Rows {
+		tables = append(tables, fmt.Sprint(row[0]))
+	}
+	return strings.Join(tables, "; ")
+}
+
 // accessQueryError classifies driver errors after the request reached the database.
 func accessQueryError(err error) string {
 	var pe *pgconn.PgError
@@ -514,6 +537,11 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 			code := accessQueryError(err)
 			if !errors.Is(callerCtx.Err(), context.Canceled) && contract.CallErrorClass(code) == contract.CallService {
 				g.drop(q.connection, l)
+			}
+			if pg && accessSQLState(err) == "42703" {
+				if columns := g.queryColumns(ctx, db, text); columns != "" {
+					err = fmt.Errorf("%w. Columns: %s", err, columns)
+				}
 			}
 			return failed(400, code, err, detail)
 		}

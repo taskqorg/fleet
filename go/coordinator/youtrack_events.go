@@ -379,7 +379,8 @@ func youtrackReconcile(ctx context.Context, a *App, at time.Time) error {
 	for _, row := range bindings {
 		b := row.YoutrackBinding
 		err := a.youtrackReconcileBinding(ctx, b, at.UnixMilli())
-		if err != nil {
+		// The identity read fails once now and then; the next pass is its repeat, and the trigger keeps the error until then.
+		if err != nil && (row.FailedBefore || !errors.Is(err, errYoutrackIdentity)) {
 			result = errors.Join(result, fmt.Errorf("YouTrack binding %s: %w", b.ID, err))
 		}
 		if recordErr := a.store.Write(ctx, nil, []string{"bot:" + b.BotID}, func(q *Request) error {
