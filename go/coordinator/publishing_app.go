@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1143,6 +1144,23 @@ func reviewVerdictDetail(content string) (head, verdict, summary string) {
 		}
 	}
 	return head, "", ""
+}
+
+var earlierFinding = regexp.MustCompile(`(?i)^(?:[-*] +)?(F[1-9][0-9]*):? +(closed|not fixed|new case)(?:$|[ .:;,])`)
+
+// reviewEarlierFindings: what a later review says of each earlier finding (config/skills/code-review), as "F1 not fixed".
+func reviewEarlierFindings(content string) (marks []string) {
+	fenced := false
+	for line := range strings.Lines(content) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			fenced = !fenced
+		}
+		line = strings.TrimSpace(strings.NewReplacer("*", "", "`", "").Replace(line))
+		if m := earlierFinding.FindStringSubmatch(line); m != nil && !fenced {
+			marks = append(marks, strings.ToUpper(m[1])+" "+strings.ToLower(m[2]))
+		}
+	}
+	return marks
 }
 
 func verdictSummary(line, verdict string) string {

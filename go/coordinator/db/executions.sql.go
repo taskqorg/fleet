@@ -1181,22 +1181,25 @@ const taskRunSignalled = `-- name: TaskRunSignalled :one
 SELECT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field IN ('run-budget', 'run-budget-wait')
     AND a.seq > cleared.seq)::boolean AS signalled,
   coalesce((SELECT a.value->>'executionId' FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field = 'run-budget-wait'
-    AND a.seq > cleared.seq ORDER BY a.seq DESC LIMIT 1), '')::text AS waited_for
+    AND a.seq > cleared.seq ORDER BY a.seq DESC LIMIT 1), '')::text AS waited_for,
+  coalesce((SELECT a.value->>'executionId' FROM audit_log a WHERE a.target = 'task:' || $1::text AND a.field = 'run-budget-reviews'
+    ORDER BY a.seq DESC LIMIT 1), '')::text AS reviews_from
 FROM (SELECT coalesce(max(b.seq), 0) AS seq FROM audit_log b
   WHERE b.target = 'task:' || $1::text AND b.field = 'run-budget-cleared') cleared
 `
 
 type TaskRunSignalledRow struct {
-	Signalled bool
-	WaitedFor string
+	Signalled   bool
+	WaitedFor   string
+	ReviewsFrom string
 }
 
-// Whether the signal was given since it was last cleared, and the run that a wait was last raised for. Records of the
-// former hard stop count as given.
+// Whether the signal was given since it was last cleared, the run that a wait was last raised for, and the first failed
+// review of the series it was last given for. Records of the former hard stop count as given.
 func (q *Queries) TaskRunSignalled(ctx context.Context, taskID string) (TaskRunSignalledRow, error) {
 	row := q.db.QueryRow(ctx, taskRunSignalled, taskID)
 	var i TaskRunSignalledRow
-	err := row.Scan(&i.Signalled, &i.WaitedFor)
+	err := row.Scan(&i.Signalled, &i.WaitedFor, &i.ReviewsFrom)
 	return i, err
 }
 

@@ -58,6 +58,12 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if action == continueTaskRuns {
 		return continueTaskRunsOp(q, p, reason)
 	}
+	if action == replanTask {
+		if p.Source != taskRunBudgetSource {
+			return out, fail(409, "A replan starts from the Problem of a task with failed reviews in a row")
+		}
+		return replanTaskOp(q, p, reason)
+	}
 	if action == adoptReplanBranch {
 		return adoptReplanBranchOp(q, p, reason)
 	}

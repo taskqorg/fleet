@@ -445,11 +445,13 @@ SELECT kind::text AS kind, ref::text AS ref, min(at)::timestamptz AS at FROM (
 GROUP BY kind, ref ORDER BY 3, 1, 2;
 
 -- name: TaskRunSignalled :one
--- Whether the signal was given since it was last cleared, and the run that a wait was last raised for. Records of the
--- former hard stop count as given.
+-- Whether the signal was given since it was last cleared, the run that a wait was last raised for, and the first failed
+-- review of the series it was last given for. Records of the former hard stop count as given.
 SELECT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = 'task:' || @task_id::text AND a.field IN ('run-budget', 'run-budget-wait')
     AND a.seq > cleared.seq)::boolean AS signalled,
   coalesce((SELECT a.value->>'executionId' FROM audit_log a WHERE a.target = 'task:' || @task_id::text AND a.field = 'run-budget-wait'
-    AND a.seq > cleared.seq ORDER BY a.seq DESC LIMIT 1), '')::text AS waited_for
+    AND a.seq > cleared.seq ORDER BY a.seq DESC LIMIT 1), '')::text AS waited_for,
+  coalesce((SELECT a.value->>'executionId' FROM audit_log a WHERE a.target = 'task:' || @task_id::text AND a.field = 'run-budget-reviews'
+    ORDER BY a.seq DESC LIMIT 1), '')::text AS reviews_from
 FROM (SELECT coalesce(max(b.seq), 0) AS seq FROM audit_log b
   WHERE b.target = 'task:' || @task_id::text AND b.field = 'run-budget-cleared') cleared;

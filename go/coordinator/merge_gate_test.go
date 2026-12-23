@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,12 +35,24 @@ func TestMergeGate(t *testing.T) {
 			t.Errorf("review for a republish, %s: %t, want a pass %t", c.name, got, c.want)
 		}
 		_, verdict := reviewVerdict(reviewReportText(c.report))
-		if got, want := strings.Contains(reviewResultText(ptr("report"), verdict), reviewClosingRule), strings.HasPrefix(c.name, "fail"); got != want {
+		if got, want := strings.Contains(reviewResultText(ptr("report"), verdict, nil), reviewClosingRule), strings.HasPrefix(c.name, "fail"); got != want {
 			t.Errorf("result message, %s: closing rule %t, want %t", c.name, got, want)
 		}
 	}
-	if got := reviewResultText(nil, reviewFail); strings.Contains(got, reviewClosingRule) {
+	if got := reviewResultText(nil, reviewFail, nil); strings.Contains(got, reviewClosingRule) {
 		t.Errorf("a missing report carries the closing rule: %q", got)
+	}
+	// The second failed review in a row names both reports and what the reviewer said of the first one's findings.
+	marks := reviewEarlierFindings(report(head, "Fail: F1") + "\nF1: not fixed: the second entry point\n- **F2** closed\nF3 new case\nF4 [code] -: a new one\n```\nF5 closed\n```\n")
+	if want := []string{"F1 not fixed", "F2 closed", "F3 new case"}; !slices.Equal(marks, want) {
+		t.Errorf("earlier findings %v, want %v", marks, want)
+	}
+	fails := []db.TaskReviewFailsRow{{ArtifactID: "first"}, {ArtifactID: "second", EarlierFindings: marks}}
+	for n, want := range map[int]bool{1: false, 2: true} {
+		got := reviewResultText(ptr("second"), reviewFail, fails[:n])
+		if strings.Contains(got, "first, second") != want || strings.Contains(got, "places of one mistake") != want {
+			t.Errorf("%d failed reviews in a row: %q", n, got)
+		}
 	}
 	for session, want := range map[string]bool{"writer": false, "reviewer": true, "": false} {
 		if got := independentReviewIdentity(agentExecution{ID: "x", SessionID: session}, "", "writer"); got != want {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -316,6 +317,52 @@ func TestSQLRules(t *testing.T) {
 		finish()
 		lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", task)
 		expect("finished", 0, 0, "closed")
+
+		// Far under the mark, the second failed review in a row gives the same signal and stops nothing.
+		task, session = newID(), newID()
+		lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state,directed_by) VALUES($1,$2,'Invented','in_progress',$3)", task, project, testOwnerEmail)
+		lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", session, task, project, testOwnerEmail)
+		reviewed := func(head, verdict string, marks []string) {
+			t.Helper()
+			id := newID()
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id,project_id,directed_by,started_at,ended_at)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,clock_timestamp(),clock_timestamp())`, id, task, project, testOwnerEmail)
+			lifecycleSQL(t, e, "INSERT INTO review_result_work(execution_id,status,review_head,verdict,earlier_findings,delivered_at) VALUES($1,'completed',$2,$3,$4,now())",
+				id, strings.Repeat(head, 40), verdict, marks)
+		}
+		reviewed("a", "fail", nil)
+		expect("one failed review", 0, 0, "closed")
+		reviewed("b", "pass", nil)
+		reviewed("c", "fail", nil)
+		expect("a Pass between two failed reviews", 0, 0, "closed")
+		reviewed("d", "fail", []string{"F1 not fixed"})
+		problem = expect("two failed reviews in a row", 0, 0, "open")
+		var text string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM problem WHERE id=$1", problem).Scan(&text); err != nil ||
+			!strings.Contains(text, "2 reviews in a row failed") || !strings.Contains(text, "A fix did not work: F1 not fixed") {
+			t.Errorf("the signal of failed reviews: %q, %v", text, err)
+		}
+		closeSignal()
+		reviewed("e", "fail", nil)
+		send("after-a-new-head", "wake")
+		expect("a third failed review of a new head goes on, and the closed signal stays closed", 1, 0, "closed")
+		finish()
+		reviewed("e", "fail", nil)
+		send("same-head", "wake")
+		problem = expect("the same head failed again", 0, 1, "waiting")
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": replanTask, "reason": "Invented"}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("replan: %d %v", code, reply)
+		}
+		expect("the replan's Problem takes over", 0, 1, "closed")
+		write(func(q *Request) error {
+			if got, err := taskLoad(q, task); err != nil || deref(got.WaitReason) != awaitingReviewReplan {
+				t.Errorf("after replan the task waits for %q, %v", deref(got.WaitReason), err)
+			}
+			if err := reviewAllowed(q, task); !errors.Is(err, errTaskWaitingReviewReplan) {
+				t.Errorf("a review during the replan: %v", err)
+			}
+			return nil
+		})
 	})
 
 	t.Run("takeover", func(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 const (
 	defaultTaskRunBudget = 15               // the mark where a task asks for a look; it stops nothing
 	maxTaskRunBudget     = int64(1<<53 - 1) // exact IEEE-754 / JSON safe integer bound preserved by openObject
+	reviewSeriesLook     = 2                // failed reviews in a row where a task asks for the same look (owner decision 2026-12-23)
 	taskRunBudgetSource  = "task-run-budget"
 )
 
@@ -80,7 +81,17 @@ type taskRunSignal struct {
 	Budget        int64         `json:"budget"`
 	Runs          []taskRunFact `json:"runs"`
 	RepeatedError string        `json:"repeatedError,omitempty"`
-	Waiting       *taskRunWait  `json:"waiting,omitempty"`
+	// FailedReviews: the reviews that failed in a row (TaskReviewFails), given from the second one.
+	FailedReviews []taskFailedReview `json:"failedReviews,omitempty"`
+	Waiting       *taskRunWait       `json:"waiting,omitempty"`
+}
+
+type taskFailedReview struct {
+	ExecutionID     string   `json:"executionId"`
+	Head            string   `json:"head,omitempty"`
+	ArtifactID      string   `json:"artifactId,omitempty"`
+	Summary         string   `json:"summary,omitempty"`
+	EarlierFindings []string `json:"earlierFindings,omitempty"` // "F1 not fixed": the fix did not work
 }
 
 type taskRunFact struct {
@@ -102,11 +113,21 @@ type taskRunWait struct {
 type taskRuns struct {
 	runs []db.TaskAgentRunsRow
 	news []db.TaskRunNewsRow
+	// fails: the failed reviews in a row.
+	fails []db.TaskReviewFailsRow
 }
+
+// past: the task asks for a look, by its number of runs or by its failed reviews in a row. A mark of 0 switches only the first off.
+func (r taskRuns) past(mark int64) bool { return r.pastRuns(mark) || len(r.fails) >= reviewSeriesLook }
+
+func (r taskRuns) pastRuns(mark int64) bool { return mark > 0 && int64(len(r.runs)) >= mark }
 
 func taskRunsOf(q *Request, taskID string, mark int64) (r taskRuns, err error) {
 	return unscoped(q, func() (r taskRuns, err error) {
-		if r.runs, err = q.db().TaskAgentRuns(q.ctx(), taskID); err == nil && int64(len(r.runs)) >= mark {
+		if r.runs, err = q.db().TaskAgentRuns(q.ctx(), taskID); err != nil {
+			return r, err
+		}
+		if r.fails, err = q.db().TaskReviewFails(q.ctx(), taskID); err == nil && r.past(mark) {
 			r.news, err = q.db().TaskRunNews(q.ctx(), taskID)
 		}
 		return r, err
@@ -131,6 +152,11 @@ func (r taskRuns) new() bool {
 
 func (r taskRuns) signal(t db.Task, mark int64) taskRunSignal {
 	s := taskRunSignal{TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: r.last().ID, Count: int64(len(r.runs)), Budget: mark, Runs: []taskRunFact{}}
+	if len(r.fails) >= reviewSeriesLook {
+		for _, f := range r.fails {
+			s.FailedReviews = append(s.FailedReviews, taskFailedReview(f))
+		}
+	}
 	errs, most := map[string]int{}, 1
 	for _, run := range r.runs {
 		fact := taskRunFact{ExecutionID: run.ID, Kind: run.Kind, State: run.State, Error: run.Problem, Changed: []string{}}
@@ -150,7 +176,29 @@ func (r taskRuns) signal(t db.Task, mark int64) taskRunSignal {
 }
 
 func (s taskRunSignal) text() string {
-	text := fmt.Sprintf("%s needs a look: %d agent runs so far (mark %d).", taskReference(s.TaskID, optStr(s.TaskCode)), s.Count, s.Budget)
+	text := fmt.Sprintf("%s needs a look: %d agent runs so far", taskReference(s.TaskID, optStr(s.TaskCode)), s.Count)
+	if s.Budget > 0 {
+		text += fmt.Sprintf(" (mark %d)", s.Budget)
+	}
+	text += "."
+	if len(s.FailedReviews) > 0 {
+		var reports, notFixed []string
+		for _, f := range s.FailedReviews {
+			if f.ArtifactID != "" {
+				reports = append(reports, f.ArtifactID)
+			}
+			for _, mark := range f.EarlierFindings {
+				if strings.HasSuffix(mark, " not fixed") {
+					notFixed = append(notFixed, mark)
+				}
+			}
+		}
+		text += fmt.Sprintf(" %d reviews in a row failed. Reports: %s.", len(s.FailedReviews), strings.Join(reports, ", "))
+		if len(notFixed) > 0 {
+			text += " A fix did not work: " + strings.Join(notFixed, ", ") + "."
+		}
+		text += " The author was asked whether the findings are places of one mistake. If the task text is the cause, ask for a replan (problem_recover, action replan)."
+	}
 	if s.RepeatedError != "" {
 		text += " Runs ended with the same error more than once: " + cutRunes(s.RepeatedError, 200) + "."
 	}
@@ -185,7 +233,7 @@ func automaticTurn(prov *agentProvenance) bool {
 	return prov != nil && !prov.Reply && (prov.AutomationSource != "" || prov.SentBy == "Fleet")
 }
 
-// checkTaskLook is the only effect of the mark on a start (task-lifecycle.md#run-budget): past it, a start that Fleet makes
+// checkTaskLook is the only effect of the mark and of failed reviews on a start (task-lifecycle.md#run-budget): past them, a start that Fleet makes
 // by itself needs something new since the last finished run. A person's message, the reply to an answer, an explicit
 // retry, a replan's writer turn, a review, a step or child of work already running, and a start admitted before are never held.
 func checkTaskLook(q *Request, s *agentSession, taskID string, prov *agentProvenance) error {
@@ -201,11 +249,8 @@ func checkTaskLook(q *Request, s *agentSession, taskID string, prov *agentProven
 		return err
 	}
 	mark := projectTaskRunBudget(q, firstString(deref(t.ProjectID), s.ProjectID))
-	if mark <= 0 {
-		return nil
-	}
 	runs, err := taskRunsOf(q, t.ID, mark)
-	if err != nil || int64(len(runs.runs)) < mark || runs.new() {
+	if err != nil || !runs.past(mark) || runs.new() {
 		return err
 	}
 	return &taskLookWait{task: t, mark: mark, session: s.ID, runs: runs, refusal: &HTTPError{Code: 409, Msg: fmt.Sprintf(
@@ -229,10 +274,29 @@ func raiseTaskLook(q *Request, err error) error {
 		return err
 	}
 	s.Waiting = &taskRunWait{ExecutionID: s.ExecutionID, SessionID: wait.session}
+	if _, err := recordReviewSeries(q, t, s, given.ReviewsFrom, true); err != nil {
+		return err
+	}
 	if err := audit(q, "task:"+t.ID, "run-budget-wait", nil, s.Waiting, auditExtra{ProjectID: t.ProjectID, Reason: wait.Error()}); err != nil {
 		return err
 	}
-	// The signal can be snoozed, or watched for some other work: opening it anew reaches the one who looks.
+	return reopenTaskRunSignal(q, t, s)
+}
+
+// recordReviewSeries: whether the signal was not given yet for this series of failed reviews, known by its first one; apply
+// records that it is given now.
+func recordReviewSeries(q *Request, t db.Task, s taskRunSignal, given string, apply bool) (bool, error) {
+	if len(s.FailedReviews) == 0 || s.FailedReviews[0].ExecutionID == given {
+		return false, nil
+	}
+	if !apply {
+		return true, nil
+	}
+	return true, audit(q, "task:"+t.ID, "run-budget-reviews", nil, s.FailedReviews[0], auditExtra{ProjectID: t.ProjectID, Reason: s.text()})
+}
+
+// reopenTaskRunSignal: the signal can be closed, snoozed, or watched for some other work. Opening it anew reaches the one who looks.
+func reopenTaskRunSignal(q *Request, t db.Task, s taskRunSignal) error {
 	if err := q.db().ProblemForgetWork(q.ctx(), taskRunBudgetCause(t.ID)); err != nil {
 		return err
 	}
@@ -246,8 +310,8 @@ func raiseTaskRunSignal(q *Request, t db.Task, s taskRunSignal) error {
 	return problemRaise(q, taskRunBudgetSource, Problem{Cause: taskRunBudgetCause(t.ID), ProjectID: deref(t.ProjectID), Text: s.text(), RefreshText: true, Data: s})
 }
 
-// reconcileTaskRuns gives the signal once at the mark and keeps an open one current. A finished task, a disabled mark or
-// a count under it clears the signal. apply false only reports whether there is something to write.
+// reconcileTaskRuns gives the signal once at the mark and once for each series of failed reviews, and keeps an open one
+// current. A finished task, or one with neither reason left, clears the signal. apply false only reports whether there is something to write.
 func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
 	t, err := q.db().TaskGet(q.ctx(), id)
 	if err != nil {
@@ -266,28 +330,30 @@ func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
-	live := t.TombstonedAt == nil && openTask[string(t.State)] && mark > 0
+	live := t.TombstonedAt == nil && openTask[string(t.State)]
 	var runs taskRuns
 	if live {
 		if runs, err = taskRunsOf(q, id, mark); err != nil {
 			return false, err
 		}
 	}
-	if !live || int64(len(runs.runs)) < mark {
+	if !live || !runs.past(mark) {
 		if !open && !given.Signalled || !apply {
 			return open || given.Signalled, nil
 		}
 		if err := audit(q, "task:"+id, "run-budget-cleared", nil, struct {
 			Count  int   `json:"count"`
 			Budget int64 `json:"budget"`
-		}{len(runs.runs), mark}, auditExtra{ProjectID: t.ProjectID, Reason: "the task finished or is under the mark"}); err != nil {
+		}{len(runs.runs), mark}, auditExtra{ProjectID: t.ProjectID, Reason: "the task finished, or is under the mark with no failed reviews in a row"}); err != nil {
 			return true, err
 		}
 		return true, problemClose(q, taskRunBudgetCause(id))
 	}
 	s := runs.signal(t, mark)
-	if !open && given.Signalled {
-		return false, nil // somebody closed it: only a wait opens it again
+	newMark := runs.pastRuns(mark) && !given.Signalled
+	newSeries, err := recordReviewSeries(q, t, s, given.ReviewsFrom, apply)
+	if err != nil || !open && !newMark && !newSeries {
+		return false, err // somebody closed it: only a new reason or a wait opens it again
 	}
 	if open {
 		var old taskRunSignal
@@ -298,14 +364,15 @@ func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
 			s.Waiting = old.Waiting
 		}
 		// Runs is missing in a Problem of the former hard stop.
-		if old.Runs != nil && old.Count == s.Count && old.Budget == s.Budget && old.ExecutionID == s.ExecutionID && (old.Waiting == nil) == (s.Waiting == nil) {
+		if old.Runs != nil && old.Count == s.Count && old.Budget == s.Budget && old.ExecutionID == s.ExecutionID && (old.Waiting == nil) == (s.Waiting == nil) &&
+			len(old.FailedReviews) == len(s.FailedReviews) && !newMark && !newSeries {
 			return false, nil
 		}
 	}
 	if !apply {
 		return true, nil
 	}
-	if !given.Signalled {
+	if newMark {
 		if err := audit(q, "task:"+id, "run-budget", nil, struct {
 			ExecutionID string `json:"executionId"`
 			Count       int64  `json:"count"`
@@ -313,6 +380,9 @@ func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
 		}{s.ExecutionID, s.Count, mark}, auditExtra{ProjectID: t.ProjectID, Reason: s.text()}); err != nil {
 			return true, err
 		}
+	}
+	if newSeries {
+		return true, reopenTaskRunSignal(q, t, s)
 	}
 	return true, raiseTaskRunSignal(q, t, s)
 }
@@ -347,47 +417,91 @@ func auditTaskRunBudgets(ctx context.Context, a *App) error {
 	return failed
 }
 
-const continueTaskRuns = "continue"
+const (
+	continueTaskRuns = "continue"
+	replanTask       = "replan"
+)
 
 // taskLookContinuable: the caller may let the waiting task of this Problem go on.
 func taskLookContinuable(q *Request, p db.Problem) (taskRunSignal, error) {
-	var s taskRunSignal
+	s, _, err := taskLookable(q, p)
+	if err == nil && s.Waiting == nil {
+		err = fail(409, "The task does not wait for a look: Fleet starts its next run by itself when there is work for it")
+	}
+	return s, err
+}
+
+// taskReplannable: the caller may ask for a replan of this Problem's task.
+func taskReplannable(q *Request, p db.Problem) (taskRunSignal, db.Task, error) {
+	s, t, err := taskLookable(q, p)
+	if err != nil {
+		return s, t, err
+	}
+	if len(s.FailedReviews) == 0 {
+		return s, t, fail(409, "A replan needs failed reviews in a row")
+	}
+	blocked, err := waitReason(q, t.ID)
+	if err == nil && deref(t.WaitReason) == awaitingReviewReplan {
+		blocked = "replan"
+	}
+	if err == nil && blocked != "" {
+		err = fail(409, "The task has an unresolved "+blocked)
+	}
+	return s, t, err
+}
+
+// taskLookable: the caller may decide on the open task of this open Problem.
+func taskLookable(q *Request, p db.Problem) (s taskRunSignal, t db.Task, err error) {
 	if err := json.Unmarshal(p.Data, &s); err != nil {
-		return s, err
+		return s, t, err
 	}
 	bot, _ := problemCaller(q)
 	project := deref(p.ProjectID)
 	if duty, err := recoveryDutyCaller(q, p, bot); err != nil {
 		// A project PM bot that owns the Problem holds no recovery duty, but may let its own project's task continue.
 		if !assignedRecoveryBot(q, p, bot) {
-			return s, err
+			return s, t, err
 		}
 	} else if !duty && (bot != "" || !mayEditProject(q) || !mayAccessProjectID(q.person, project)) {
-		return s, fail(403, "Only the Problem's owner bot, assigned duty or a project operator can let this task continue")
+		return s, t, fail(403, "Only the Problem's owner bot, assigned duty or a project operator can decide on this task")
 	}
-	if p.State != "open" || s.Waiting == nil {
-		return s, fail(409, "The task does not wait for a look: Fleet starts its next run by itself when there is work for it")
+	if p.State != "open" {
+		return s, t, fail(409, "The Problem is closed")
 	}
-	t, err := taskLoad(q, s.TaskID)
+	t, err = taskLoad(q, s.TaskID)
 	if err != nil {
-		return s, err
+		return s, t, err
 	}
 	if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
-		return s, fail(409, "The task is held, paused or finished")
+		return s, t, fail(409, "The task is held, paused or finished")
 	}
-	return s, nil
+	return s, t, nil
 }
 
 func taskLookEligibility(q *Request, p db.Problem) (*contract.ProblemRecoveryEligibility, error) {
-	action := contract.ProblemRecoveryAction{Action: continueTaskRuns, Status: "eligible"}
-	if _, err := taskLookContinuable(q, p); err != nil {
+	out := &contract.ProblemRecoveryEligibility{State: "current"}
+	add := func(name string, err error) error {
+		action := contract.ProblemRecoveryAction{Action: name, Status: "eligible"}
 		var refusal *HTTPError
-		if !errors.As(err, &refusal) || refusal.Code >= 500 {
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			action.Status, action.Reason = "blocked", &refusal.Msg
+		} else if err != nil {
+			return err
+		}
+		out.Actions = append(out.Actions, action)
+		return nil
+	}
+	s, err := taskLookContinuable(q, p)
+	if err := add(continueTaskRuns, err); err != nil {
+		return nil, err
+	}
+	if len(s.FailedReviews) > 0 {
+		_, _, err = taskReplannable(q, p)
+		if err := add(replanTask, err); err != nil {
 			return nil, err
 		}
-		action.Status, action.Reason = "blocked", &refusal.Msg
 	}
-	return &contract.ProblemRecoveryEligibility{State: "current", Actions: []contract.ProblemRecoveryAction{action}}, nil
+	return out, nil
 }
 
 // continueTaskRunsOp records the look as something new, so the next automatic run starts, and starts it: the message that
@@ -439,13 +553,42 @@ func continueTaskRunsOp(q *Request, p db.Problem, reason string) (contract.Probl
 		}
 	}
 	wakeDispatchAfter(q)
-	if err := audit(q, "problem:"+p.ID, "recovery", nil, continueTaskRuns, auditExtra{ProjectID: p.ProjectID, Reason: reason}); err != nil {
+	return closeRecovered(q, p, continueTaskRuns, reason, out)
+}
+
+// replanTaskOp stops the writer and starts a replan of the task (review_replan.go). The replan's own Problem takes over.
+func replanTaskOp(q *Request, p db.Problem, reason string) (contract.ProblemRecoverReply, error) {
+	var out contract.ProblemRecoverReply
+	s, _, err := taskReplannable(q, p)
+	if err != nil {
+		return out, err
+	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), s.TaskID); err != nil {
+		return out, err
+	}
+	if p, err = problemFindLocked(q, p.ID); err != nil {
+		return out, err
+	}
+	_, t, err := taskReplannable(q, p)
+	if err != nil {
+		return out, err
+	}
+	if err := requestReviewReplan(q, t, reason); err != nil {
+		return out, err
+	}
+	return closeRecovered(q, p, replanTask, reason, out)
+}
+
+// closeRecovered records the action somebody chose on the signal and closes it.
+func closeRecovered(q *Request, p db.Problem, action, reason string, out contract.ProblemRecoverReply) (contract.ProblemRecoverReply, error) {
+	if err := audit(q, "problem:"+p.ID, "recovery", nil, action, auditExtra{ProjectID: p.ProjectID, Reason: reason}); err != nil {
 		return out, err
 	}
 	if err := problemClose(q, p.Cause); err != nil {
 		return out, err
 	}
-	if p, err = q.db().ProblemGet(q.ctx(), p.ID); err == nil {
+	p, err := q.db().ProblemGet(q.ctx(), p.ID)
+	if err == nil {
 		out.Problem = problemOut(q, p)
 	}
 	return out, err

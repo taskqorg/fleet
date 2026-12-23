@@ -3,7 +3,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1663,22 +1662,17 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	}
 	var reviewTaskID string
 	if reviewSession || machineReview || role == "reviewer" || reviewer != "" || mappedReviewer || (pre != nil && pre.ID == "review") {
-		convTaskID, writerExecID, writerSessionID := resolveSessionStartReviewTask(q, taskID, deref(r.Subject), pid, deref(r.CallerExecutionId), deref(r.CallerSessionId))
+		convTaskID, fromWriter := resolveSessionStartReviewTask(q, taskID, deref(r.Subject), pid, deref(r.CallerExecutionId), deref(r.CallerSessionId))
 		// The caller's task or an explicit task subject can establish accounting.
 		if reviewSession && pid != "" {
-			if writerExecID != "" {
+			if fromWriter {
 				reviewTaskID = convTaskID
 			} else if target, ok := strings.CutPrefix(deref(r.Subject), "task:"); ok && target != "" {
 				reviewTaskID, _ = taskFor(q, target, pid, false)
 			}
 		}
-		if ref, err := reviewConvergenceCheck(q, convTaskID, pid, writerExecID, writerSessionID, reviewHead, "session_start"); err != nil {
+		if err := reviewAllowed(q, convTaskID); err != nil {
 			return none, err
-		} else if ref != nil {
-			app, baseCtx := q.app, context.WithoutCancel(q.ctx())
-			record := func() { recordReviewConvergenceRefusal(baseCtx, app, ref) }
-			afterRollback(q, record)
-			return none, fail(409, reviewConvergenceRefusalMessage)
 		}
 	}
 	// A subject: one open conversation per agent (profile and role) and subject (fleet-conversations.md#entities).

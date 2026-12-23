@@ -1560,8 +1560,8 @@ func (a *App) refusePollCommand(wq *Request, c pollGateCommand, reason string) e
 		}
 		// A command that never reached the publisher cannot return a close receipt.
 		payload, ok := jsonAs[contract.PublishingCommandPayload](stored.Payload)
-		if ok && payload.Action == projectpublisher.ClosePR && strings.HasPrefix(payload.RequestId, reviewConvergenceClosePrefix) {
-			return failReviewConvergencePRCloseByRequest(wq, payload.RequestId, reason)
+		if ok && payload.Action == projectpublisher.ClosePR && strings.HasPrefix(payload.RequestId, reviewReplanClosePrefix) {
+			return reviewReplanRetirementResult(wq, payload.RequestId, "", reason)
 		}
 	}
 	if !pipelineDispatchKind(cmd.Kind) {

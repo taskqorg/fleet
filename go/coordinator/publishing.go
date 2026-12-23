@@ -1346,7 +1346,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 						(outcome == "completed" && (b.State != "CLOSED" || b.HeadSha != deref(payload.ExpectedHeadSha))) {
 						return fail(403, "Publishing close receipt does not match its command")
 					}
-					if strings.HasPrefix(payload.RequestId, reviewConvergenceClosePrefix) {
+					if strings.HasPrefix(payload.RequestId, reviewReplanClosePrefix) {
 						verifiedConvergenceClose = true
 					}
 				}
@@ -1530,7 +1530,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 		}
 		if verifiedConvergenceClose {
 			if outcome == "completed" {
-				if err := completeReviewConvergenceAfterPRCloseByRequest(wq, deref(b.RequestId), observationTime.UTC().Format(time.RFC3339)); err != nil {
+				if err := reviewReplanRetirementResult(wq, deref(b.RequestId), observationTime.UTC().Format(time.RFC3339), ""); err != nil {
 					return err
 				}
 			} else {
@@ -1540,7 +1540,7 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				}
 				// Preserve ClosePending while forge_retirement can still retry ('closing' or 'closed').
 				if errors.Is(rerr, pgx.ErrNoRows) || (retRow.State != "closing" && retRow.State != "closed") {
-					if err := failReviewConvergencePRCloseByRequest(wq, deref(b.RequestId), firstString(deref(b.Error), "close_pr failed")); err != nil {
+					if err := reviewReplanRetirementResult(wq, deref(b.RequestId), "", firstString(deref(b.Error), "close_pr failed")); err != nil {
 						return err
 					}
 				}
