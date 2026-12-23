@@ -2367,7 +2367,7 @@ func takeBackStart(q *Request, e *dispatchExecution, row db.BotTurnMessageRow, r
 		if err := queuedMessagePut(q, &agentQueued{ID: newID(), SessionID: m.SessionID, ProjectID: m.ProjectID, TaskID: session.TaskID,
 			RequestID: m.RequestID, Text: m.Text, State: "queued", CreatedAt: e.CreatedAt, SentBy: m.SentBy, Source: m.Source,
 			TriggerID: m.TriggerID, BotWake: m.BotWake, Attachments: m.Attachments, AttachmentRequest: m.AttachmentRequest,
-			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Automatic: m.Automatic, TakenBack: back, Error: reason, Admitted: true}); err != nil {
+			AuthoritySender: e.MessageSender, SenderProject: e.MessageSenderProject, Automatic: m.Automatic, TakenBack: back, Error: reason, Asked: ptr(true)}); err != nil {
 			return err
 		}
 	}

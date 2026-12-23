@@ -279,7 +279,7 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 		return nil, fail(409, "One child per invocation")
 	}
 	// The run is told and ends its turn itself; the wait opens when Fleet next wants to start one.
-	if err := checkTaskLook(q, &ps, firstString(ps.DeliveryID, ps.TaskID), &agentProvenance{AutomationSource: automationDelegation}); err != nil {
+	if err := checkTaskLook(q, &ps, firstString(ps.DeliveryID, ps.TaskID), nil); err != nil {
 		return nil, err
 	}
 	var profile json.RawMessage

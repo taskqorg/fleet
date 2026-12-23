@@ -81,6 +81,7 @@ type taskRunSignal struct {
 	Runs          []taskRunFact `json:"runs"`
 	RepeatedError string        `json:"repeatedError,omitempty"`
 	Waiting       *taskRunWait  `json:"waiting,omitempty"`
+	AnswersFrom   []string      `json:"answersFrom,omitempty"` // who gave the answers whose delivery waits
 }
 
 type taskRunFact struct {
@@ -91,39 +92,47 @@ type taskRunFact struct {
 	Changed     []string `json:"changed"` // empty: nothing
 }
 
-// taskRunWait: Fleet refused to start the next run by itself after this run, for this conversation (none: a check that
-// needs a fresh one).
+// taskRunWait: an automatic start in this conversation was refused after this run. Review: it is a review conversation.
 type taskRunWait struct {
 	ExecutionID string `json:"executionId"`
-	SessionID   string `json:"sessionId,omitempty"`
+	SessionID   string `json:"sessionId"`
+	Review      bool   `json:"review,omitempty"`
 }
 
 // taskRuns: the agent runs of a task and the facts recorded on it. A step's run can have no project: read unscoped.
 type taskRuns struct {
 	runs []db.TaskAgentRunsRow
 	news []db.TaskRunNewsRow
+	// answers: who gave the answers whose delivery the look holds.
+	answers []string
+	// review: the next start is in a review conversation, so an earlier review is a run before it, too.
+	review bool
 }
 
 func taskRunsOf(q *Request, taskID string, mark int64) (r taskRuns, err error) {
 	return unscoped(q, func() (r taskRuns, err error) {
 		if r.runs, err = q.db().TaskAgentRuns(q.ctx(), taskID); err == nil && int64(len(r.runs)) >= mark {
-			r.news, err = q.db().TaskRunNews(q.ctx(), taskID)
+			if r.news, err = q.db().TaskRunNews(q.ctx(), taskID); err == nil {
+				r.answers, err = q.db().TaskLookAnswers(q.ctx(), db.TaskLookAnswersParams{TaskID: taskID, Prefix: taskWaitsForLook})
+			}
 		}
 		return r, err
 	})
 }
 
-// last: the work run that finished last with a result. A review, and a run that died, is no run that changed nothing.
+// last: the ended run that started last, however it ended. A review is none for the starts of the work conversations: the
+// writer goes on after it.
 func (r taskRuns) last() (last db.TaskAgentRunsRow) {
 	for _, run := range r.runs {
-		if run.EndedAt != nil && run.Result && run.Kind != "review" && (last.EndedAt == nil || run.EndedAt.After(*last.EndedAt)) {
+		if run.EndedAt != nil && (r.review || run.Kind != "review") && !run.StartedAt.Time.Before(last.StartedAt.Time) {
 			last = run
 		}
 	}
 	return last
 }
 
-// new: something was first recorded since the last run with a result started, or there is no such run yet.
+// new: something was first recorded since the last run started, or there is no such run yet. So each fact is the reason
+// for one start: the first run after it uses it up, also when that run dies.
 func (r taskRuns) new() bool {
 	last := r.last()
 	return last.EndedAt == nil || slices.ContainsFunc(r.news, func(n db.TaskRunNewsRow) bool { return !n.At.Time.Before(last.StartedAt.Time) })
@@ -131,11 +140,14 @@ func (r taskRuns) new() bool {
 
 // waits: the wait still holds: no run has finished since, and nothing new is recorded.
 func (r taskRuns) waits(w *taskRunWait) bool {
+	if w != nil {
+		r.review = w.Review
+	}
 	return w != nil && w.ExecutionID == r.last().ID && !r.new()
 }
 
 func (r taskRuns) signal(t db.Task, mark int64) taskRunSignal {
-	s := taskRunSignal{TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: r.last().ID, Count: int64(len(r.runs)), Budget: mark, Runs: []taskRunFact{}}
+	s := taskRunSignal{TaskID: t.ID, TaskCode: deref(t.Code), ExecutionID: r.last().ID, Count: int64(len(r.runs)), Budget: mark, Runs: []taskRunFact{}, AnswersFrom: r.answers}
 	errs, most := map[string]int{}, 1
 	for _, run := range r.runs {
 		fact := taskRunFact{ExecutionID: run.ID, Kind: run.Kind, State: run.State, Error: run.Problem, Changed: []string{}}
@@ -161,6 +173,9 @@ func (s taskRunSignal) text() string {
 	}
 	if s.Waiting == nil {
 		return text + " Fleet goes on while the runs bring something new."
+	}
+	if len(s.AnswersFrom) > 0 {
+		text += " An answer that no person gave waits to be delivered, from " + strings.Join(s.AnswersFrom, ", ") + "."
 	}
 	return text + " The last run changed nothing, so Fleet waits and does not start the next one by itself. Let it continue (problem_recover, action continue), " +
 		"write to the task's conversation, or fix the cause and finish the task another way."
@@ -193,15 +208,30 @@ func automaticTurn(prov *agentProvenance) bool {
 	return prov != nil && !prov.Reply && (prov.AutomationSource != "" || prov.SentBy == "Fleet")
 }
 
-// checkTaskLook is the only effect of the mark on a start (task-lifecycle.md#run-budget): past it, a start that Fleet makes
-// by itself needs something new since the last finished run. A person's message, the reply to an answer, an explicit
-// retry, a replan's writer turn, a review, a pipeline step, and a start admitted before are never held.
+// asksForRuns: this name asks for the runs it starts: a person (an e-mail address) or the coordinator's login. A run or a bot
+// acts as execution:<id>. TaskRunNews takes the same names for an answer that is new.
+func asksForRuns(actor string) bool { return strings.Contains(actor, "@") || actor == "site-agents" }
+
+// requestAsks: a person or the coordinator's login makes this request themselves.
+func requestAsks(q *Request) bool {
+	return q.person != nil && q.agent == "" && q.host == nil && q.caller == nil && !q.borrowedPerson && asksForRuns(q.person.Email)
+}
+
+// asked: agentProvenance.Asked of a queued message. One queued before Fleet recorded it is judged by its sender.
+func (m *agentQueued) asked() bool {
+	if m.Asked != nil {
+		return *m.Asked
+	}
+	return m.SentBy != "Fleet" && asksForRuns(m.TraceActor)
+}
+
+// checkTaskLook is the only effect of the mark on a start (task-lifecycle.md#run-budget). Every start of a task's run is
+// automatic, unless a person or the coordinator's login asks for it: past the mark an automatic start needs something new.
+// The look itself (continue) is something new.
 func checkTaskLook(q *Request, s *agentSession, taskID string, prov *agentProvenance) error {
-	// A person decides here, also when Fleet writes the message (sendsPersonDecision).
-	person := q.personDecision || prov != nil && prov.Automatic != nil && !*prov.Automatic
-	child := prov != nil && (prov.AutomationSource == automationDelegation || prov.AutomationSource == automationChildResult)
-	if taskID == "" || s.BotID != "" || q.taskStartNew || prov != nil && prov.Admitted || s.Role == "reviewer" || s.ReviewTaskID != "" || s.ReviewHead != "" ||
-		!child && (person || !yieldsToOwnerInput(prov, q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID)) {
+	taskID = firstString(taskID, s.ReviewTaskID)
+	replan := q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID // one writer turn for one replan
+	if taskID == "" || q.startAsked || replan || prov != nil && prov.Asked {
 		return nil
 	}
 	t, err := q.db().TaskGet(q.ctx(), taskID)
@@ -216,6 +246,7 @@ func checkTaskLook(q *Request, s *agentSession, taskID string, prov *agentProven
 		return nil
 	}
 	runs, err := taskRunsOf(q, t.ID, mark)
+	runs.review = s.ReviewTaskID != "" || s.Role == "reviewer" || s.ReviewHead != ""
 	if err != nil || int64(len(runs.runs)) < mark || runs.new() {
 		return err
 	}
@@ -239,7 +270,7 @@ func raiseTaskLook(q *Request, err error) error {
 	if err != nil || given.WaitedFor == s.ExecutionID {
 		return err
 	}
-	s.Waiting = &taskRunWait{ExecutionID: s.ExecutionID, SessionID: wait.session}
+	s.Waiting = &taskRunWait{ExecutionID: s.ExecutionID, SessionID: wait.session, Review: wait.runs.review}
 	if err := audit(q, "task:"+t.ID, "run-budget-wait", nil, s.Waiting, auditExtra{ProjectID: t.ProjectID, Reason: wait.Error()}); err != nil {
 		return err
 	}
@@ -326,7 +357,8 @@ func reconcileTaskRuns(q *Request, id string, apply bool) (bool, error) {
 			s.Waiting = old.Waiting
 		}
 		// Runs is missing in a Problem of the former hard stop.
-		if old.Runs != nil && old.Count == s.Count && old.Budget == s.Budget && old.ExecutionID == s.ExecutionID && (old.Waiting == nil) == (s.Waiting == nil) {
+		if old.Runs != nil && old.Count == s.Count && old.Budget == s.Budget && old.ExecutionID == s.ExecutionID && (old.Waiting == nil) == (s.Waiting == nil) &&
+			slices.Equal(old.AnswersFrom, s.AnswersFrom) {
 			return false, nil
 		}
 	}
@@ -430,13 +462,11 @@ func continueTaskRunsOp(q *Request, p db.Problem, reason string) (contract.Probl
 		return out, err
 	}
 	sessionID := s.Waiting.SessionID
-	if sessionID != "" {
-		if err := kitLock(q, "session:"+sessionID); err != nil {
-			return out, err
-		}
-		if _, err := sessionLocked(q, sessionID); err != nil {
-			return out, err
-		}
+	if err := kitLock(q, "session:"+sessionID); err != nil {
+		return out, err
+	}
+	if _, err := sessionLocked(q, sessionID); err != nil {
+		return out, err
 	}
 	if err := q.db().TaskLifecycleLock(q.ctx(), s.TaskID); err != nil {
 		return out, err
@@ -453,11 +483,7 @@ func continueTaskRunsOp(q *Request, p db.Problem, reason string) (contract.Probl
 	if err := audit(q, "task:"+s.TaskID, "run-budget-continue", nil, s.Waiting, auditExtra{ProjectID: p.ProjectID, Reason: reason}); err != nil {
 		return out, err
 	}
-	if sessionID == "" {
-		if err := wakeTask(q, s.TaskID); err != nil {
-			return out, err
-		}
-	} else if queued, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sessionID, State: ptr("queued")}); err != nil {
+	if queued, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sessionID, State: ptr("queued")}); err != nil {
 		return out, err
 	} else if child, err := q.db().DelegationResultWaits(q.ctx(), sessionID); err != nil {
 		return out, err
@@ -473,6 +499,26 @@ func continueTaskRunsOp(q *Request, p db.Problem, reason string) (contract.Probl
 		}
 		if sent.execution != nil {
 			out.ExecutionId = &sent.execution.ID
+		}
+	}
+	// Each kept message of the task is delivered, also when an earlier one of them brings nothing.
+	kept, err := queuedMessages(q, db.QueuedMessagesParams{State: ptr("queued")})
+	if err != nil {
+		return out, err
+	}
+	for i := range kept {
+		if !waitsForLook(kept[i]) {
+			continue
+		}
+		in, err := sessionByID(q, kept[i].SessionID)
+		if err != nil {
+			return out, err
+		}
+		if firstString(in.DeliveryID, in.TaskID, in.ReviewTaskID) == s.TaskID {
+			kept[i].Asked = ptr(true)
+			if err := queuedMessagePut(q, &kept[i]); err != nil {
+				return out, err
+			}
 		}
 	}
 	wakeDispatchAfter(q)

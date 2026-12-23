@@ -244,12 +244,15 @@ func TestSQLRules(t *testing.T) {
 			expect("a run after a new head", 1, 0, "closed")
 			finish()
 			publish(strings.Repeat(head, 40), time.Now())
-			// A lost run and a reviewer without a verdict end after it. They do not hide the new head.
-			died := newID()
-			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,review_task_id,session_id,project_id,directed_by,problem,started_at,ended_at)
-				SELECT CASE WHEN review THEN $1||'-review' ELSE $1 END,'agent_run',CASE WHEN review THEN 'succeeded' ELSE 'failed' END::execution_state,'confirmed',
-					CASE WHEN NOT review THEN $2 END,CASE WHEN review THEN $2 END,$3,$4,$5,CASE WHEN NOT review THEN 'unknown:abandoned' END,clock_timestamp(),clock_timestamp()
-				FROM unnest(ARRAY[true,false]) review`, died, task, session, project, testOwnerEmail)
+			// A reviewer without a verdict ends after it. It does not hide the new head from the writer, only from the next reviewer.
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,review_task_id,project_id,directed_by,started_at,ended_at)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,clock_timestamp(),clock_timestamp())`, newID(), task, project, testOwnerEmail)
+			write(func(q *Request) error {
+				if err := checkTaskLook(q, &agentSession{ID: "invented", ProjectID: project, ReviewTaskID: task}, "", nil); err == nil {
+					t.Error("one review after another starts for the same head")
+				}
+				return nil
+			})
 		}
 		// So does a verdict of a reviewer that runs inside the task.
 		review := newID()
@@ -315,24 +318,41 @@ func TestSQLRules(t *testing.T) {
 		}
 		expect("continued without anything new", 1, 0, "closed")
 		finish()
+		// A new head is the reason for one start, also when that run dies.
+		publish(strings.Repeat("d", 40), time.Now())
 		lost := newID()
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,problem,started_at,ended_at)
 			VALUES($1,'agent_run','failed','unconfirmed',$2,$3,$4,$5,'unknown:abandoned',clock_timestamp(),clock_timestamp())`, lost, task, session, project, testOwnerEmail)
-		// A review is never held, and a refused recovery turn leaves no message: continue then starts the turn itself.
+		// Every start is automatic unless somebody asks for it. A refused recovery turn leaves no message: continue then starts the turn itself.
 		write(func(q *Request) error {
 			s, err := sessionLocked(q, session)
 			if err != nil {
 				return err
 			}
-			wake := &agentProvenance{SentBy: "Fleet", Source: "wake"}
-			if err := checkTaskLook(q, &agentSession{ID: "invented", ProjectID: project, ReviewTaskID: task, ReviewHead: strings.Repeat("c", 40)}, task, wake); err != nil {
-				t.Errorf("a review is held: %v", err)
+			if err := admitPrimaryPipeline(q, task, ""); err == nil || !strings.HasPrefix(err.Error(), taskWaitsForLook) {
+				t.Errorf("a pipeline that nobody asks for: %v", err)
 			}
-			if err := checkTaskLook(q, &s, task, &agentProvenance{SentBy: "Fleet", Source: "wake", Automatic: ptr(false)}); err != nil {
-				t.Errorf("a person's decision that Fleet delivers is held: %v", err)
+			for by, held := range map[string]bool{testOwnerEmail: false, "site-agents": false, "execution:invented": true, "fleet": true} {
+				restore := carriesPerson(q, by)
+				if err := checkTaskLook(q, &s, task, nil); (err != nil) != held {
+					t.Errorf("a decision of %s that Fleet delivers: %v", by, err)
+				}
+				restore()
 			}
-			wake.Admitted = true
-			if err := checkTaskLook(q, &s, task, wake); err != nil {
+			// The result of the run that a person asked for is no act of that person.
+			var asked string
+			if err := q.tx.QueryRow(q.ctx(), "SELECT execution_id FROM message WHERE session_id=$1 AND request_id='person'", session).Scan(&asked); err != nil {
+				return err
+			}
+			restore, err := carriesAsker(q, asked)
+			if err != nil {
+				return err
+			}
+			if !q.personDecision || checkTaskLook(q, &s, task, nil) == nil {
+				t.Error("the result of a run passes as an act of the person who asked for the run")
+			}
+			restore()
+			if err := checkTaskLook(q, &s, task, &agentProvenance{Asked: true}); err != nil {
 				t.Errorf("a start taken back for owner input is held: %v", err)
 			}
 			if run, err := submitTaskContinuation(q, &s, "invented-recovery", "Invented"); run != nil || err == nil || !strings.HasPrefix(err.Error(), taskWaitsForLook) {
@@ -402,7 +422,7 @@ func TestSQLRules(t *testing.T) {
 		problem = expect("a child that brought nothing", 0, 0, "waiting")
 		write(func(q *Request) error {
 			s, err := sessionLocked(q, session)
-			if err == nil && checkTaskLook(q, &s, task, &agentProvenance{AutomationSource: automationDelegation}) == nil {
+			if err == nil && checkTaskLook(q, &s, task, nil) == nil {
 				t.Error("a run that has nothing new hands work to a child")
 			}
 			return err
@@ -426,6 +446,78 @@ func TestSQLRules(t *testing.T) {
 			reviewer, "head_sha: "+strings.Repeat("d", 40)+"\n\n## Verdict\n\nFail")
 		deliver()
 		expect("a child that brought a verdict", 1, 0, "closed")
+		finish()
+		// A run asks for its own next run, and a bot answers its question. Both are kept, and the Problem names the answer.
+		write(func(q *Request) error {
+			q.agent, q.agentRunTask, q.person = "execution:"+last, task, q.peopleSnapshot().person(testOwnerEmail)
+			_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr("own-run"), Text: ptr("Invented")}, "")
+			return err
+		})
+		expect("a message of the task's own run", 0, 1, "waiting")
+		write(func(q *Request) error {
+			s, err := sessionLocked(q, session)
+			if err != nil {
+				return err
+			}
+			if pending, err := pendingConversationOwnerInput(q, s, false); pending || err != nil {
+				t.Errorf("a held message takes a started run back: %v", err)
+			}
+			return nil
+		})
+		answer := func(by string) {
+			t.Helper()
+			id := newID()
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,asked_at,state,answer,answered_by,answered_at,data)
+				VALUES($1,'agent_question',$2,$3,'Invented','invented',now(),'answered','Invented',$4,$5,'{}')`, id, project, task, by, now.Add(-time.Hour))
+			write(func(q *Request) error {
+				defer carriesPerson(q, by)()
+				_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: ptr("reply:" + id), Text: ptr("Invented")}, "wake")
+				return err
+			})
+		}
+		answer("execution:invented-bot")
+		problem = expect("an answer of a bot", 0, 2, "waiting")
+		var text string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM problem WHERE id=$1", problem).Scan(&text); err != nil || !strings.Contains(text, "from execution:invented-bot.") {
+			t.Errorf("the Problem does not name the waiting answer: %q, %v", text, err)
+		}
+		answer("site-agents")
+		expect("an answer of the coordinator", 1, 2, "waiting")
+		finish()
+		problem = expect("the kept messages wait again", 0, 2, "waiting")
+		if code, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problem, "action": continueTaskRuns, "reason": "Invented"}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("continue with kept messages: %d %v", code, reply)
+		}
+		expect("continue delivers the first", 1, 1, "closed")
+		finish()
+		expect("and the second, although the first brought nothing", 1, 0, "closed")
+		finish()
+		// A delivery check bounds itself, so it starts although nothing is new.
+		write(func(q *Request) error {
+			row, err := taskLoad(q, task)
+			if err != nil {
+				return err
+			}
+			run, err := getExecution(q, last)
+			if err != nil {
+				return err
+			}
+			if err := checkTaskLook(q, &agentSession{ID: session, TaskID: task}, task, nil); err == nil {
+				t.Error("something is new before the delivery check")
+			}
+			pr := deliveryMergedPR{Number: 7, Stage: "installed", Delivered: true}
+			for repo := range deliveryPolicyForProject(q, project).repos {
+				host, slug, _ := strings.Cut(repo, "/")
+				pr.Repo, pr.URL = slug, "https://"+host+"/"+slug+"/pull/7"
+			}
+			proof := db.TaskDeliveryResult{TaskID: task, ProjectID: ptr(project), VerificationKey: taskDeliveryCheckKey(row, "Open the page", pr)}
+			disposition, _, err := reconcileDeliveryCheck(q, time.Now(), row, &run, proof, pr, "Open the page")
+			if disposition != "" {
+				t.Errorf("the delivery check: %s", disposition)
+			}
+			return err
+		})
+		expect("a delivery check", 1, 0, "closed")
 		finish()
 		lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", task)
 		expect("finished", 0, 0, "closed")

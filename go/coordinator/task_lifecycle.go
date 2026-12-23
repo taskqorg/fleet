@@ -1746,7 +1746,7 @@ func autoWakeFailedDelivery(q *Request, now time.Time, t db.Task, e *agentExecut
 		return true, "technical recovery blocked", time.Time{}, err
 	}
 	start := *q
-	start.taskStartNew = true // no run has worked on this failure yet
+	start.startAsked = true // no run has worked on this failure yet
 	disposition, due, err := recoverMissingTaskResult(&start, now, t, e, r, "")
 	if err == nil && disposition == recoveryTurnPreparing {
 		// Only an admitted turn spends the head's wake; a busy conversation retries on the next wake.
@@ -1901,7 +1901,7 @@ func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, reque
 		input, requestID = strings.TrimSpace(firstStartInstruction)+reason, "first-start:"+first
 	}
 	start := *q
-	start.taskStartNew = q.taskStartNew || explicitRetry
+	start.startAsked = q.startAsked || explicitRetry
 	continued, err := submitTaskContinuation(&start, s, requestID, input)
 	if err != nil || continued == nil || fresh && !draftBound {
 		return continued, err
@@ -2279,8 +2279,7 @@ func submitTaskContinuation(q *Request, s *agentSession, requestID, input string
 		return nil, err
 	}
 	// Refused, not queued: the next pass decides from the facts of that time.
-	reply := replanNarrowReply(q, s.TaskID, requestID)
-	if err := checkTaskLook(q, s, firstString(s.DeliveryID, s.TaskID), &agentProvenance{SentBy: "Fleet", Source: "wake", Reply: reply}); err != nil {
+	if err := checkTaskLook(q, s, firstString(s.DeliveryID, s.TaskID), nil); err != nil {
 		if raised := raiseTaskLook(q, err); raised != nil {
 			return nil, raised
 		}
