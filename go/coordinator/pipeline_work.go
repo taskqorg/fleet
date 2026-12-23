@@ -31,7 +31,7 @@ func pipelineWorkDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) 
 	rs, err := q.db().PipelineWorkDue(q.ctx(), db.PipelineWorkDueParams{Now: now, Lim: int32(limit)})
 	out := make([]*kitClaim, 0, len(rs))
 	for _, r := range rs {
-		out = append(out, &kitClaim{Key: r.RunID, Attempts: int(r.Attempts), Guard: []any{r.Attempts}})
+		out = append(out, &kitClaim{Key: r.RunID, Attempts: int(r.Attempts), Guard: []any{r.Attempts}, DueAt: r.NextAttemptAt})
 	}
 	return out, err
 }

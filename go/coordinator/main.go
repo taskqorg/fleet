@@ -118,7 +118,9 @@ type App struct {
 	heartbeats map[string]*hostHeartbeat
 	loginCodes map[loginBindingKey]*loginCodeSlot // guarded by pollMu
 
-	connSpool map[string]spoolPosition // protected by ingestMu
+	ingestQueue  transactionQueue         // one gateway import at a time
+	connSpool    map[string]spoolPosition // accessed only while holding ingestQueue
+	importOldest atomic.Int64             // unix ms when the gateway wrote the call that the import works on or failed at; 0: none
 
 	stopOnce    sync.Once
 	stopCh      chan struct{}

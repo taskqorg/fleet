@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +39,107 @@ func TestGlobalQueueHealth(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	t.Run("receipt replay while held", func(t *testing.T) { receiptReplaysWhileGlobalHeld(t, e) })
 	t.Run("slow worker_done", func(t *testing.T) { slowWorkerDoneLeavesGlobalAvailable(t, e) })
+	t.Run("recorded wait", func(t *testing.T) { waitingRunsShareOneCard(t, e) })
+}
+
+// The fault of 23 December 2026: one import hangs in a write, every pipeline worker waits for the import and the other
+// runs wait for the workers. One card names the holder and all of them; a run that waits for nothing recorded keeps its own.
+func waitingRunsShareOneCard(t *testing.T, e *testCoordEnv) {
+	t.Setenv("FLEET_GATEWAY_DIR", t.TempDir())
+	spool := filepath.Join(gatewayDir(), "state", "spool")
+	if err := os.MkdirAll(spool, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	written := time.Now().Add(-42 * time.Minute)
+	line := jsonBytes(contract.CallLine{CallId: "invented-call", TokenSha256: ptr("none"), ExecutionId: ptr("none"), UsageKey: ptr("invented"),
+		Outcome: contract.CallOutcomeOk, StartedAt: written.UnixMilli()})
+	if err := os.WriteFile(filepath.Join(spool, time.Now().UTC().Format("2006-01-02")+".jsonl"), append(line, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,started_at)
+		SELECT 'run-' || n,'pipeline_run','running','confirmed',now()-interval '69 minutes' FROM generate_series(1,7) n`)
+	lifecycleSQL(t, e, `INSERT INTO pipeline_work(run_id,next_attempt_at) SELECT 'run-' || n,now()-make_interval(mins => 20-n) FROM generate_series(1,6) n`)
+
+	hold, held := make(chan struct{}), make(chan struct{})
+	go e.appStore.Write(e.ctx, nil, []string{"usageKey:invented"}, func(*Request) error { close(held); <-hold; return nil })
+	<-held
+	holder := make(chan error, 1)
+	go func() {
+		_, err := connIngestPass(withDBPoolOperation(e.ctx, "pass.connections"), e.app)
+		holder <- err
+	}()
+	ctx, cancel := context.WithTimeout(e.ctx, 20*time.Second)
+	defer cancel()
+	for e.app.importOldest.Load() == 0 {
+		if time.Sleep(time.Millisecond); ctx.Err() != nil {
+			t.Fatal("the import did not reach its line")
+		}
+	}
+	k := newWorkKit(e.app, time.Now, 1)
+	q := *kitQueueNamed("pipeline")
+	q.Step = func(_ *Request, _ time.Time, c *kitClaim) error {
+		if c.Result == nil {
+			c.Call = func(ctx context.Context) any { _, err := connIngestPass(ctx, e.app); return fmt.Sprint(err) }
+		}
+		return nil
+	}
+	kitDefault.Store(e.app, k)
+	t.Cleanup(func() { kitDefault.Delete(e.app) })
+	pass := make(chan error, 1)
+	go func() { pass <- k.passQueue(e.ctx, &q) }()
+	waitForLocalLockQueue(t, ctx, &e.app.ingestQueue, q.Workers)
+
+	cards := func() string {
+		t.Helper()
+		if err := rulesPass(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		var texts string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(string_agg(text,E'\n' ORDER BY text),'') FROM problem
+			WHERE state='open' AND (cause LIKE 'problem:execution:run-%' OR cause LIKE 'problem:wait:%' OR cause='problem:work:stalled')`).Scan(&texts); err != nil {
+			t.Fatal(err)
+		}
+		return texts
+	}
+	const own = "Execution run-7 has shown no activity for 69 minutes."
+	if got, want := cards(), own+"\nQueue import: held by pass.connections for 0 minutes. The oldest gateway call not imported is 42 minutes old. "+
+		"Queue pipeline: all 4 runs in work are here, 2 due runs wait for them, the oldest for 15 minutes. "+
+		"Pipeline runs that wait: run-1, run-2, run-3, run-4, run-5, run-6."; got != want {
+		t.Errorf("cards:\n%s\nwant:\n%s", got, want)
+	}
+
+	close(hold)
+	if err := errors.Join(<-holder, <-pass); err != nil {
+		t.Fatal(err)
+	}
+	// Nobody holds the import now, so nothing joins its card: the runs have their own again, and the queue says "unknown".
+	lifecycleSQL(t, e, "UPDATE pipeline_work SET next_attempt_at=now()-interval '15 minutes 30 seconds' WHERE run_id='run-6'")
+	lifecycleSQL(t, e, "DELETE FROM pipeline_work WHERE run_id<>'run-6'")
+	cards()
+	got := cards()
+	if strings.Contains(got, "Queue import") || strings.Count(got, "has shown no activity") != 7 ||
+		!strings.Contains(got, "Queue pipeline: 1 due runs wait for a worker, the oldest (run-6) for 15 minutes. In work: none. What holds them is unknown.") {
+		t.Errorf("cards after the import:\n%s", got)
+	}
+
+	// One stuck Problem is its own card; the second with the same reason brings the summary, and it ends with one again.
+	for i, step := range []struct {
+		change string
+		want   int
+	}{
+		{"UPDATE problem SET phase='stuck',phase_at=now()-interval '5 hours',data='{\"reason\":\"invented\"}' WHERE cause='problem:execution:run-1:stuck'", 0},
+		{"UPDATE problem SET phase='stuck',phase_at=now(),data='{\"reason\":\"invented\"}' WHERE cause='problem:execution:run-2:stuck'", 1},
+		{"UPDATE problem SET phase='new' WHERE cause='problem:execution:run-2:stuck'", 0},
+	} {
+		lifecycleSQL(t, e, step.change)
+		var open int
+		if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error { return syncStuckProblemClusters(q, time.Now()) }); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM problem WHERE state='open' AND source='stuck-cluster'").Scan(&open); err != nil || open != step.want {
+			t.Errorf("step %d: %d summaries, %v; want %d", i, open, err, step.want)
+		}
+	}
 }
 
 // A committed task_update answers a same-key retry from its receipt while GLOBAL is held: the exact stored result,

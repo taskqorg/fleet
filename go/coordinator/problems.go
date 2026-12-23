@@ -2471,8 +2471,8 @@ func syncStuckProblemClusters(q *Request, now time.Time) error {
 	for _, c := range clusters {
 		cause := fmt.Sprintf("problem:stuck-cluster:%x", sha256.Sum256(jsonBytes([3]string{c.Project, c.Source, c.Reason})))
 		id := unmatched[cause]
-		if !c.Due && id == "" {
-			continue
+		if c.Victims < 2 || !c.Due && id == "" {
+			continue // one stuck Problem is its own card
 		}
 		message := fmt.Sprintf("%d stuck Problems share the %s reason %q. Examples: %s. Investigate a shared fix and reconcile the affected Problems.",
 			c.Victims, digestLabel(c.Source, 64), digestLabel(c.Reason, 220), clusterExamples(c.Examples))
@@ -2496,7 +2496,7 @@ func syncStuckProblemClusters(q *Request, now time.Time) error {
 		}
 		delete(unmatched, cause)
 	}
-	return problemsClear(q, slices.Collect(maps.Values(unmatched)), "None of its Problems is stuck any more.")
+	return problemsClear(q, slices.Collect(maps.Values(unmatched)), "Fewer than two of its Problems are stuck.")
 }
 
 // dutyRecovered: the bot works again: its down problem closes and the question, if still open, is withdrawn.
