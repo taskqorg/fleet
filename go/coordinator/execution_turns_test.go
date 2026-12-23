@@ -2962,31 +2962,30 @@ func TestSQLRules(t *testing.T) {
 					t.Errorf("%s: without a key: %d %v", c.name, code, reply["message"])
 				}
 				// Each step starts from the same task, whose receipt says that GitLab's change 9 is open; proof: a stored delivery
-				// proof that says open too, of that change or of a GitHub one, which is closed; newer: change 10 is published later.
+				// proof that says open too, of that change or of a GitHub one, which is closed; field and
+				// patch: what Fleet records while the forge is read, a publishing receipt or a review of a branch without a change.
 				undo := errors.New("undo")
 				hash, hub := strings.Repeat("a", 40), "https://github.com/"+repo+"/pull/9"
 				for _, step := range []struct {
-					proof, state string
-					newer        bool
-					want         string
+					proof, state, field, patch, want string
 				}{
-					{"", "opened", false, "waiting , shows change 9 of " + repo + " open"},
-					{"", "merged", false, "waiting , ordinary delivery records the merge"},
-					{"", "closed", false, "completed closed, "},
-					{link, "opened", false, "waiting pr_ci, shows change 9 of " + repo + " open"},
-					{link, "merged", false, "waiting pr_ci, ordinary delivery records the merge"},
-					{link, "closed", true, "waiting pr_ci, now publishes change 10"},
-					{link, "closed", false, "completed closed, "},
-					{hub, "opened", false, "waiting pr_ci, shows change 9 of " + repo + " open"},
-					{hub, "closed", false, "completed closed, "},
+					{"", "opened", "", "", "waiting , shows change 9 of " + repo + " open"},
+					{"", "merged", "", "", "waiting , ordinary delivery records the merge"},
+					{"", "closed", "", "", "completed closed, "},
+					{"", "merged", "publish_draft", `{"state":"MERGED"}`, "completed , "},
+					{"", "unknown", "", "", "waiting , could not read it on the forge now"},
+					{"", "unknown", "publish_draft", `{"state":"CLOSED"}`, "completed , "},
+					{"", "closed", "code-review", `{"branch":"fleet/other"}`, "waiting , only from a review"},
+					{link, "closed", "code-review", `{"branch":"fleet/other"}`, "completed closed, "},
+					{link, "opened", "", "", "waiting pr_ci, shows change 9 of " + repo + " open"},
+					{link, "merged", "", "", "waiting pr_ci, ordinary delivery records the merge"},
+					{link, "closed", "publish_draft", `{"number":10}`, "waiting pr_ci, now publishes change 10"},
+					{link, "closed", "", "", "completed closed, "},
+					{hub, "opened", "", "", "waiting pr_ci, shows change 9 of " + repo + " open"},
+					{hub, "closed", "", "", "completed closed, "},
 				} {
 					if err := write(&Person{Email: testOwnerEmail, Owner: true}, func(q *Request) error {
 						q.forgeReads = map[forgeChange]forgeChangeRead{}
-						if step.newer {
-							if err := exec(q, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) SELECT $1,actor,target,field,project_id,now(),jsonb_set(value,'{number}','10') FROM audit_log WHERE field='publish_draft' AND value->>'sourceExecutionId'=$2", newID(), run); err != nil {
-								return err
-							}
-						}
 						if step.proof != "" {
 							pr := deliveryMergedPR{Number: 9, Repo: repo, URL: step.proof, Branch: "fleet/" + sid, HeadSHA: hash, Stage: "pr_ci"}
 							if err := exec(q, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
@@ -3011,13 +3010,16 @@ func TestSQLRules(t *testing.T) {
 								t.Errorf("%s: an answer about another repository counts", c.name)
 							}
 							pr, err := forgeChangeState(e.ctx, asks.change, give)
-							if err != nil {
-								return err
+							if step.field != "" && len(q.forgeReads) == 0 {
+								if err := exec(q, `INSERT INTO audit_log(id,actor,target,field,project_id,at,value) SELECT $1,actor,CASE $3 WHEN 'code-review' THEN 'forge:'||$5 ELSE target END,$3,project_id,now(),
+									value||$4::text::jsonb||jsonb_build_object('taskId',$6::text) FROM audit_log WHERE field='publish_draft' AND value->>'sourceExecutionId'=$2`, newID(), run, step.field, step.patch, repo, task); err != nil {
+									return err
+								}
 							}
-							q.forgeReads[asks.change] = forgeChangeRead{pr: pr, at: time.Now()}
+							q.forgeReads[asks.change] = forgeChangeRead{pr: pr, at: time.Now(), err: err}
 						}
 						var got string
-						if err := q.tx.QueryRow(q.ctx(), "SELECT t.state||' '||coalesce(d.proof->>'stage','') FROM task t LEFT JOIN task_delivery_result d ON d.task_id=t.id WHERE t.id=$1", task).Scan(&got); err != nil {
+						if err := q.tx.QueryRow(q.ctx(), "SELECT t.state||' '||CASE WHEN d.task_id IS NULL THEN '' ELSE coalesce(nullif(d.proof->>'stage',''),'empty proof') END FROM task t LEFT JOIN task_delivery_result d ON d.task_id=t.id WHERE t.id=$1", task).Scan(&got); err != nil {
 							return err
 						}
 						state, text, _ := strings.Cut(step.want, ", ")

@@ -484,6 +484,11 @@ func planStoredOriginalGap(q *Request, t db.Task) (deliveredGap, error) {
 	if t.HeldBy != nil {
 		return deliveredGap{}, fail(409, "The task is paused or Held")
 	}
+	if own, open, err := taskOwnChange(q, t); err != nil {
+		return deliveredGap{}, err
+	} else if own == "open" && open.number == 0 {
+		return deliveredGap{}, fail(409, fmt.Sprintf("Fleet knows branch %q of %s only from a review of this task, without a change that it could read on the forge", open.branch, open.repo))
+	}
 	originals, err := q.db().TaskOriginalArtifacts(q.ctx(), &t.ID)
 	if err != nil {
 		return deliveredGap{}, err
@@ -590,14 +595,12 @@ func proofChange(pr deliveryMergedPR) changeSeen {
 // confirmNoOpenChange refuses to complete t beside its open change. What Fleet last saw can be old: a person closes a
 // change on the forge and no later pass reads it. So each change it holds for open is read there first, and only a closure
 // lets the completion go on. A merge is recorded by a delivery pass only, which compares it with what the task published.
-// It returns these reads, for the record.
+// A branch that only a review names, without a change, is no open change here: planStoredOriginalGap decides about it.
+// It returns the closures that were read, for the record: Fleet can learn of a merge or a closure while the forge is read.
 func confirmNoOpenChange(q *Request, t db.Task) ([]forgeChangeRead, error) {
 	own, open, err := taskOwnChange(q, t)
-	if err != nil || own != "open" {
-		return slices.Collect(maps.Values(q.forgeReads)), err
-	}
-	if open.number == 0 {
-		return nil, fail(409, fmt.Sprintf("Fleet knows a change of this task on branch %q of %s only from a review, without its number, so it cannot read on the forge whether it is still open", open.branch, open.repo))
+	if err != nil || own != "open" || open.number == 0 {
+		return slices.DeleteFunc(slices.Collect(maps.Values(q.forgeReads)), func(r forgeChangeRead) bool { return r.err != nil || r.pr.Stage != "closed" }), err
 	}
 	c, name := open.forge(deref(t.ProjectID)), fmt.Sprintf("change %d of %s", open.number, open.repo)
 	read, ok := q.forgeReads[c]
