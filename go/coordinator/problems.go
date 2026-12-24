@@ -887,6 +887,9 @@ func problemOutNamed(q *Request, p db.Problem, waits string, owners map[string]d
 			out.Data = jsonBytes(data)
 		}
 	}
+	if p.Rule == subscriptionStallRule && !fullAccess(q.person) {
+		out.Data = visibleWaitingRuns(q.person, p.Data)
+	}
 	if p.Rule != "" {
 		out.Rule = &p.Rule
 	}

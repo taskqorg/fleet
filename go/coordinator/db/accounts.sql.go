@@ -529,6 +529,64 @@ func (q *Queries) AccountLimitProbes(ctx context.Context, arg AccountLimitProbes
 	return items, nil
 }
 
+const accountLimitProbesSettled = `-- name: AccountLimitProbesSettled :many
+SELECT x.id FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.kind IN ('host_job','tool_run') AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
+ AND (x.state NOT IN ('preparing','running','waiting') OR c.status NOT IN ('pending','accepted','started'))
+ AND c.updated_at >= $1::timestamptz
+`
+
+// The runs of the limits probes that settled since the given time: no longer outstanding as AccountLimitProbes reads it.
+func (q *Queries) AccountLimitProbesSettled(ctx context.Context, since pgtype.Timestamptz) ([]string, error) {
+	rows, err := q.db.Query(ctx, accountLimitProbesSettled, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const accountLimitReadingAwaited = `-- name: AccountLimitReadingAwaited :one
+SELECT EXISTS (SELECT 1 FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.account_id=ANY($1::text[]) AND x.kind IN ('host_job','tool_run')
+ AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.host_id=ANY($2::text[])
+ AND NOT x.id=ANY(coalesce($3::text[], '{}'))
+ AND ((x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
+      OR c.updated_at >= $4::timestamptz))::boolean AS awaited
+`
+
+type AccountLimitReadingAwaitedParams struct {
+	AccountIds []string
+	Hosts      []string
+	Answered   []string
+	Since      pgtype.Timestamptz
+}
+
+// A reading is awaited while any limits probe of these accounts on these hosts can still bring one: it is one
+// AccountLimitProbes would reuse, and not among the probes that had settled before the readings were read.
+func (q *Queries) AccountLimitReadingAwaited(ctx context.Context, arg AccountLimitReadingAwaitedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, accountLimitReadingAwaited,
+		arg.AccountIds,
+		arg.Hosts,
+		arg.Answered,
+		arg.Since,
+	)
+	var awaited bool
+	err := row.Scan(&awaited)
+	return awaited, err
+}
+
 const accountLimitRefreshFailures = `-- name: AccountLimitRefreshFailures :one
 SELECT count(*) FILTER (WHERE status = 'failed')::int AS failures
 FROM (

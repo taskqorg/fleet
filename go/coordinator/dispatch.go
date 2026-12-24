@@ -23,6 +23,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -373,6 +374,7 @@ type candidate struct {
 	quotaResetAt     int64
 	quotaPassed      bool
 	probeSince       time.Time
+	readingOnItsWay  bool          // a probe can still bring that reading (AccountLimitReadingAwaited)
 	RunningAgents    *int64        `json:"runningAgents,omitempty"`
 	EffectiveSlots   *int64        `json:"effectiveSlots,omitempty"`
 	Headroom         *hostHeadroom `json:"headroom,omitempty"`
@@ -415,6 +417,7 @@ type dispatchContext struct {
 	localReadings          map[string][]Reading
 	quotaAliases           map[string]string
 	quotaMembers           map[string]string
+	answeredProbes         []string                           // limits probes that had settled before the readings were read, which hold their answers
 	settings               map[string]contract.PersonSettings // directors’ placement settings, read once per pass
 	shares                 *sharesExpiry                      // the installation shares' end time, read once per pass
 }
@@ -668,6 +671,13 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		if a.Preference != nil {
 			k.accountPreferences[a.ID] = *a.Preference
 		}
+	}
+
+	// Before the readings, so the readings hold the answer of every probe listed here. A probe older than one refresh
+	// interval is never reused (requestLimitProbe).
+	k.answeredProbes, err = q.db().AccountLimitProbesSettled(q.ctx(), pgtype.Timestamptz{Time: time.Now().Add(-limitRefreshInterval()), Valid: true})
+	if err != nil {
+		return nil, err
 	}
 
 	if quota != nil {
@@ -2616,7 +2626,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return err
 			}
 		}
-		if err := refreshPlacementLimits(q, cs, k.persistedSeen, k.quotaAliases); err != nil {
+		if err := refreshPlacementLimits(q, cs, k); err != nil {
 			return err
 		}
 		best, first, held := dispatchChoice(cs)
@@ -3069,7 +3079,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		}
 		if !eligibility {
 			afterCommit(q, func() {
-				st.addSubscriptions(blocked, cur.CreatedAt)
+				st.addSubscriptions(blocked, id, cur.CreatedAt)
 				if !changed && quota != nil && code == RefusalSubscriptionLimit {
 					if span := obs.From(q.ctx()); span != nil && span.Name == "dispatch.execution" {
 						span.Set("fleet.dispatch.quota_wait_unchanged", "true")

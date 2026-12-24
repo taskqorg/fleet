@@ -327,6 +327,10 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 	err = a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
 		dispatch := a.subscriptionStalls.Load()
 		stalls := dispatch.subscriptionFindings()
+		runs, err := dispatch.waitingRuns(q)
+		if err != nil {
+			return err
+		}
 		observed := make([]Problem, 0, len(current)+len(stalls))
 		questionsKnown := signals.questions.known
 		// Recheck owner-question coverage inside the write transaction so a concurrent close
@@ -365,7 +369,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 			f.Since = firstString(since[f.Cause], at.UTC().Format(time.RFC3339))
 			legacy = append(legacy, strings.TrimPrefix(f.Cause, "problem:"))
 			observed = append(observed, Problem{Cause: f.Cause, Rule: f.Rule, Text: *f.Text, Severity: contract.ProblemSeverityCritical,
-				RefreshText: true, RefreshData: true, Opening: openingOf(*f), Data: subscriptionStallEvidence{Name: f.Subject, Value: &f.Value, ValueIsLowerBound: f.ValueIsLowerBound}})
+				RefreshText: true, RefreshData: true, Opening: openingOf(*f), Data: subscriptionStallEvidence{Name: f.Subject, Value: &f.Value, ValueIsLowerBound: f.ValueIsLowerBound, Runs: runs[f.Cause]}})
 		}
 		if err := problemsClose(q, legacy); err != nil {
 			return err

@@ -35,13 +35,15 @@ type quotaProbeBinding struct {
 	accountBinding
 }
 
-func refreshPlacementLimits(q *Request, candidates []*candidate, persistedSeen map[string]float64, aliases map[string]string) error {
+func refreshPlacementLimits(q *Request, candidates []*candidate, k *dispatchContext) error {
+	persistedSeen, aliases := k.persistedSeen, k.quotaAliases
 	type request struct {
 		harness  string
 		since    time.Time
 		bindings []quotaProbeBinding
 		hosts    []string
 		accounts []string
+		routes   []*candidate
 	}
 	byAccount := map[string]request{}
 	var ordered []string
@@ -67,6 +69,7 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, persistedSeen m
 				r.since = c.probeSince
 			}
 			r.hosts = append(r.hosts, c.Host)
+			r.routes = append(r.routes, c)
 			byAccount[group] = r
 		}
 	}
@@ -74,6 +77,14 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, persistedSeen m
 		r := byAccount[id]
 		if _, _, err := requestLimitProbe(q, id, r.harness, r.bindings, persistedSeen, r.accounts, r.hosts, r.since); err != nil {
 			return err
+		}
+		awaited, err := q.db().AccountLimitReadingAwaited(q.ctx(), db.AccountLimitReadingAwaitedParams{AccountIds: r.accounts,
+			Hosts: r.hosts, Answered: k.answeredProbes, Since: pgtype.Timestamptz{Time: r.since, Valid: true}})
+		if err != nil {
+			return err
+		}
+		for _, c := range r.routes {
+			c.readingOnItsWay = awaited
 		}
 	}
 	return nil

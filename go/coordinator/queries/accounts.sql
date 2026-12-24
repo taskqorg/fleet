@@ -51,6 +51,23 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
       (x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started')))
  ORDER BY c.host_id, reuse DESC, c.seq DESC;
 
+-- name: AccountLimitProbesSettled :many
+-- The runs of the limits probes that settled since the given time: no longer outstanding as AccountLimitProbes reads it.
+SELECT x.id FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.kind IN ('host_job','tool_run') AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
+ AND (x.state NOT IN ('preparing','running','waiting') OR c.status NOT IN ('pending','accepted','started'))
+ AND c.updated_at >= sqlc.arg(since)::timestamptz;
+
+-- name: AccountLimitReadingAwaited :one
+-- A reading is awaited while any limits probe of these accounts on these hosts can still bring one: it is one
+-- AccountLimitProbes would reuse, and not among the probes that had settled before the readings were read.
+SELECT EXISTS (SELECT 1 FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.account_id=ANY(@account_ids::text[]) AND x.kind IN ('host_job','tool_run')
+ AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.host_id=ANY(@hosts::text[])
+ AND NOT x.id=ANY(coalesce(sqlc.arg(answered)::text[], '{}'))
+ AND ((x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
+      OR c.updated_at >= sqlc.arg(since)::timestamptz))::boolean AS awaited;
+
 -- name: AccountAntigravityQuotaDeferral :one
 -- A host may only see the active reset of the Antigravity binding registered on that host, for the asked quota periods.
 SELECT (count(a.id) > 0)::boolean AS registered,

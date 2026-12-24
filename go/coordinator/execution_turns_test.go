@@ -5004,6 +5004,63 @@ func TestSQLRules(t *testing.T) {
 			}
 		}
 	})
+
+	// A run held by a paused subscription also has a route on two hosts whose quota Fleet is reading. It raises nothing
+	// while either host can still answer, whichever is listed first, and counts once both answers were read.
+	t.Run("awaited quota reading", func(t *testing.T) {
+		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,holder,harness,payload) VALUES('probed','Probed',$1,'claude','{}')`, testOwnerEmail)
+		probe := func(host string) string {
+			id := newID()
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,account_id,host_id) VALUES($1,'host_job','preparing','probed',$2)", id, host)
+			lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,payload) VALUES($1,$2,$3,'account-inspect','pending','{"payload":{"mode":"limits"}}')`, newID(), id, host)
+			return id
+		}
+		settle := func(id string) {
+			lifecycleSQL(t, e, "UPDATE execution SET state='succeeded' WHERE id=$1", id)
+			lifecycleSQL(t, e, "UPDATE command SET status='completed',updated_at=now() WHERE execution_id=$1", id)
+		}
+		first, second := probe("probe-a"), probe("probe-b")
+		settle(first)
+		since := time.Now().Add(-limitRefreshInterval())
+		// alerts: the pass read the quotas after the probes in answered had settled.
+		alerts := func(hosts []string, answered []string) bool {
+			st := &dispatchStalls{subscriptions: map[string]subscriptionStall{}}
+			if err := e.app.store.Write(e.ctx, nil, []string{DISPATCH}, func(q *Request) error {
+				blocked := []*candidate{{Skipped: "paused", Cause: "subscription:paused:paused", Subscription: &candidateSubscription{ID: "paused"}}}
+				k := &dispatchContext{persistedSeen: map[string]float64{}, answeredProbes: answered}
+				for _, host := range hosts {
+					k.persistedSeen[host] = float64(nowMs())
+					blocked = append(blocked, &candidate{Host: host, Skipped: "quota unknown", limitAccount: &dispatchAccountRec{ID: "probed", Harness: ptr("claude")}, probeSince: since})
+				}
+				err := refreshPlacementLimits(q, blocked, k)
+				st.addSubscriptions(blocked, "run", 1)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return len(st.subscriptions) == 1
+		}
+		settled := func() []string {
+			ids, err := db.New(e.ownerStore.pool).AccountLimitProbesSettled(e.ctx, tstz(since))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ids
+		}
+		read := settled()
+		for _, hosts := range [][]string{{"probe-a", "probe-b"}, {"probe-b", "probe-a"}} {
+			if alerts(hosts, read) {
+				t.Errorf("hosts %v: an alert while one host still reads the quota", hosts)
+			}
+		}
+		settle(second)
+		if alerts([]string{"probe-a", "probe-b"}, read) {
+			t.Error("an alert on quotas read before the last probe finished")
+		}
+		if !alerts([]string{"probe-a", "probe-b"}, settled()) {
+			t.Error("no alert although every answer was read")
+		}
+	})
 }
 
 // countedTx counts the reads of every subscription.
