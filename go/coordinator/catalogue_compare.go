@@ -25,6 +25,7 @@ type methodRun struct {
 	variant string
 	scored  []scoredTrial
 	failed  int64
+	apart   bool    // it has scored trials and none is compared
 	newer   *string // the newest later experiment that gave no scored trial
 }
 
@@ -47,23 +48,24 @@ func comparisonKey(exp *labExperiment) (string, map[string]bool) {
 
 // comparableTrials: the trials that can be compared across methods, by method, and on how many tasks. Two trials compare
 // when they ran one task under one evaluator version. Of the groups of methods scored together on a task, the one with
-// the most evidence (methods times the tasks all of them have) is compared, at least two methods when there are two; a
-// method outside it has no comparable trial and takes no task from the others.
+// the most evidence (methods times the tasks all of them have) is compared, at least two methods when there are two, and
+// the one with the newer evaluator version at a tie; a method outside it has no comparable trial and takes no task from the others.
 func comparableTrials(scored map[int][]scoredTrial) (map[int][]scoredTrial, int) {
 	type rubricTask struct{ example, version string }
-	methods, at := map[rubricTask][]int{}, map[rubricTask]time.Time{}
+	methods, at := map[rubricTask][]int{}, map[rubricTask]time.Time{} // at: a version's first score, since versions have no order of their own
 	for _, m := range slices.Sorted(maps.Keys(scored)) {
 		for _, t := range scored[m] {
 			k := rubricTask{t.example, t.score.EvaluatorVersion}
 			if !slices.Contains(methods[k], m) {
 				methods[k] = append(methods[k], m)
 			}
-			if t.score.CreatedAt.After(at[k]) {
+			if first, ok := at[k]; !ok || t.score.CreatedAt.Before(first) {
 				at[k] = t.score.CreatedAt
 			}
 		}
 	}
 	var group []int
+	var newest time.Time
 	var version map[string]string // the newest evaluator version of a task that the whole group has
 	for _, g := range slices.SortedFunc(maps.Values(methods), slices.Compare) {
 		v := map[string]string{}
@@ -76,8 +78,14 @@ func comparableTrials(scored map[int][]scoredTrial) (map[int][]scoredTrial, int)
 				v[k.example] = k.version
 			}
 		}
-		if c := cmp.Or(cmp.Compare(min(len(g), 2), min(len(group), 2)), cmp.Compare(len(g)*len(v), len(group)*len(version)), cmp.Compare(len(g), len(group))); c > 0 {
-			group, version = g, v
+		var last time.Time
+		for example, ver := range v {
+			if t := at[rubricTask{example, ver}]; t.After(last) {
+				last = t
+			}
+		}
+		if c := cmp.Or(cmp.Compare(min(len(g), 2), min(len(group), 2)), cmp.Compare(len(g)*len(v), len(group)*len(version)), cmp.Compare(len(g), len(group)), last.Compare(newest)); c > 0 {
+			group, version, newest = g, v, last
 		}
 	}
 	out := map[int][]scoredTrial{}
@@ -177,8 +185,26 @@ func compareCatalogue(q *Request, c rawObject, ev *catalogueEvidence) error {
 		e := &evidence[m]
 		e.ExperimentId, e.ExperimentCode, e.NewerUnscoredCode = ptr(r.exp.ID), r.exp.Code, r.newer
 		e.ExpectedTrials, e.FailedTrials = int64(planned)*int64(r.exp.Repeats), r.failed
+		if r.apart {
+			e.ScoredApart = ptr(true)
+		}
 		if len(compared[m]) > 0 {
 			evidenceFigures(e, compared[m], ev.reads[r.exp.ID].costs)
+		}
+	}
+	// A method scored on other task sets only has a measurement too, though none to compare.
+	for _, key := range keys {
+		for m, rs := range groups[key] {
+			if len(compared[m]) > 0 || evidence[m].ScoredApart != nil {
+				continue
+			}
+			r, err := lastScoredRun(q, ev, rs)
+			if err != nil {
+				return err
+			}
+			if len(r.scored) > 0 {
+				evidence[m].ScoredApart = ptr(true)
+			}
 		}
 	}
 	for i := range evidence {
@@ -199,6 +225,10 @@ func compareRuns(q *Request, ev *catalogueEvidence, group map[int][]methodRun) (
 		ran[m], scored[m] = r, r.scored
 	}
 	trials, tasks := comparableTrials(scored)
+	for m, r := range ran {
+		r.apart = len(r.scored) > 0 && len(trials[m]) == 0
+		ran[m] = r
+	}
 	return ran, trials, tasks, nil
 }
 

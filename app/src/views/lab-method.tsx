@@ -20,7 +20,7 @@ const rowOf = (m: CatalogueMethodView): MethodCompareRow => {
     trials: e?.trials ?? 0, expectedTrials: e?.expectedTrials ?? 0, failedTrials: e?.failedTrials ?? 0, score: e?.score ?? null, wallMs: e?.wallMsMedian ?? null,
     cost: e?.cost ? { ...e.cost, estimated: e.costEstimated } : null, priced: e?.pricedTrials ?? 0,
     measuredOn: e?.revisions.some(r => r !== m.revision) ? e.revisions : undefined,
-    newerUnscored: e?.newerUnscoredCode,
+    newerUnscored: e?.newerUnscoredCode, scoredApart: e?.scoredApart,
     experiment: e?.experimentCode ? { code: e.experimentCode, href: `/lab/${encodeURIComponent(e.experimentCode)}` } : undefined,
   };
 };

@@ -4981,20 +4981,22 @@ func TestSQLRules(t *testing.T) {
 
 	// A replan's text has no length limit: it can state the cut work and keep the owner's lines.
 	// The methods of a purpose on one task set (catalogue_compare.go). A run has a sign per task: 2 scored 1 under the new
-	// rubric version, 1 scored 0 under the old one but later, x failed, u unscored by its evaluator, - without a score.
+	// rubric version, 1 scored 0 under the old one, l the same but scored last, x failed, u unscored by its evaluator, - without a score.
 	t.Run("comparable trials", func(t *testing.T) {
 		for _, c := range []struct {
 			name    string
 			methods [][]string // runs, newest first
-			want    string     // per method: comparable trials @ quality, failed trials, ! when a newer run gave no score
+			want    string     // per method: comparable trials @ quality, failed trials, ! when a newer run gave no score, ? when scored but not compared
 		}{
 			{"same tasks", [][]string{{"2222"}, {"2222"}}, "4@1 4@1 of 4 tasks"},
 			{"an old rubric version", [][]string{{"2222"}, {"1222"}}, "3@1 3@1 of 3 tasks"},
 			{"failed, empty and missing scores", [][]string{{"2222"}, {"x2u-"}}, "1@1 1@1x1 of 1 tasks"},
-			{"a method without shared tasks", [][]string{{"22222222---"}, {"22222222---"}, {"--------111"}}, "8@1 8@1 0 of 8 tasks"},
-			{"one task less for all, or one method less", [][]string{{"222222"}, {"222222"}, {"2-----"}}, "6@1 6@1 0 of 6 tasks"},
+			{"a method without shared tasks", [][]string{{"22222222---"}, {"22222222---"}, {"--------lll"}}, "8@1 8@1 0? of 8 tasks"},
+			{"one task less for all, or one method less", [][]string{{"222222"}, {"222222"}, {"2-----"}}, "6@1 6@1 0? of 6 tasks"},
 			{"both versions shared", [][]string{{"1122"}, {"1122"}}, "4@0.5 4@0.5 of 4 tasks"},
-			{"nothing shared", [][]string{{"22--"}, {"---1"}}, "2@1 0 of 2 tasks"},
+			{"nothing shared", [][]string{{"22--"}, {"---1"}}, "2@1 0? of 2 tasks"},
+			{"an old pair first", [][]string{{"11--"}, {"11--"}, {"--22"}, {"--22"}}, "0? 0? 2@1 2@1 of 2 tasks"},
+			{"an old pair scored again", [][]string{{"11--"}, {"ll--"}, {"--22"}, {"--22"}}, "0? 0? 2@1 2@1 of 2 tasks"},
 			{"a newer run that failed", [][]string{{"xxxx", "2222"}, {"2222"}}, "4@1! 4@1 of 4 tasks"},
 			{"every run failed", [][]string{{"xxxx", "x---"}, {"2222"}}, "0x4 4@1 of 4 tasks"},
 			{"no score at all", [][]string{{"xx"}, {"--"}}, "0x2 0 of 0 tasks"},
@@ -5012,8 +5014,11 @@ func TestSQLRules(t *testing.T) {
 						switch sign {
 						case 'x':
 							trial.State = "failed"
-						case '1':
-							score.EvaluatorVersion, score.Value, score.CreatedAt = "old", json.RawMessage("0"), now.Add(time.Hour)
+						case '1', 'l':
+							score.EvaluatorVersion, score.Value, score.CreatedAt = "old", json.RawMessage("0"), now.Add(-time.Hour)
+							if sign == 'l' {
+								score.CreatedAt = now.Add(time.Hour)
+							}
 						case 'u':
 							score.Form, score.Value = "typed", json.RawMessage(`{"answer":"unscored","reason":"no answer"}`)
 						}
@@ -5038,6 +5043,9 @@ func TestSQLRules(t *testing.T) {
 				}
 				if ran[m].newer != nil {
 					got += "!"
+				}
+				if ran[m].apart {
+					got += "?"
 				}
 				got += " "
 			}

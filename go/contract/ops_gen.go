@@ -604,6 +604,7 @@ type MethodEvidence struct {
 	PricedTrials      int64       `json:"pricedTrials"`
 	Revisions         []int64     `json:"revisions"`
 	Score             *float64    `json:"score"`
+	ScoredApart       *bool       `json:"scoredApart,omitempty"`
 	Trials            int64       `json:"trials"`
 	WallMsMedian      *int64      `json:"wallMsMedian"`
 }

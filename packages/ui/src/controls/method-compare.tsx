@@ -17,6 +17,8 @@ export type MethodCompareRow = {
   measuredOn?: number[];
   /** A newer experiment that gave no scored trial: the figures are from an older one. */
   newerUnscored?: string;
+  /** It has scored trials, but none that can be compared with the others. */
+  scoredApart?: boolean;
   experiment?: { code: string; href: string };
 };
 
@@ -115,7 +117,7 @@ export function MethodCompare(p: {
               <Show when={p.canChange} fallback={<span class="mth-name">{m().name}</span>}>
                 <Button cls="mth-pick" kind="quiet" label={m().name} name={`Select ${m().name}`} pressed={selected()?.id === m().id} onClick={() => choose(m().id)} />
               </Show>
-              <span class="reflow-subtitle">{[m().id, version(m()), m().measuredOn?.length ? `measured on ${m().measuredOn!.map(r => `r${r}`).join(', ')}` : '', m().failedTrials ? `${m().failedTrials} of ${m().expectedTrials} trials failed` : '', m().newerUnscored ? `newer ${m().newerUnscored} gave no scored trial` : ''].filter(Boolean).join(' · ')}</span>
+              <span class="reflow-subtitle">{[m().id, version(m()), m().measuredOn?.length ? `measured on ${m().measuredOn!.map(r => `r${r}`).join(', ')}` : '', m().failedTrials ? `${m().failedTrials} of ${m().expectedTrials} trials failed` : '', m().newerUnscored ? `newer ${m().newerUnscored} gave no scored trial` : '', m().scoredApart ? 'scored on another rubric or too few shared tasks' : ''].filter(Boolean).join(' · ')}</span>
             </span>
             <For each={METRICS}>{x => <span class="reflow-meta" role="cell">
               <span class="mth-cell">{metric(m(), x.key)}<span class="mth-narrow">{x.narrow}</span></span>
@@ -129,7 +131,7 @@ export function MethodCompare(p: {
             </span>
           </div>}</For>
         </ReflowTable>
-        <p class="mth-note muted"><span class="mth-unknown">Unknown</span> means no measurement. 0 is measured. A method with 0 comparable trials is unranked.</p>
+        <p class="mth-note muted"><span class="mth-unknown">Unknown</span> means no comparable measurement. 0 is measured. A method with 0 comparable trials is unranked.</p>
       </>}</Show>
     </section>
 
