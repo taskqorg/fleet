@@ -48,12 +48,12 @@ func (q *Queries) AgentGapClassCount(ctx context.Context, arg AgentGapClassCount
 
 const agentGapCorrected = `-- name: AgentGapCorrected :many
 SELECT g.id FROM agent_gap g JOIN execution c ON c.id = g.id
-WHERE g.family = 'database-error' AND g.at >= $1::timestamptz AND g.at < $2::timestamptz AND EXISTS (
+WHERE g.family = 'database-error' AND g.at >= $1::timestamptz AND g.at < $2::timestamptz AND (c.ended_at > now() - interval '5 minutes' OR EXISTS (
   SELECT 1 FROM execution o
   WHERE o.project_id = c.project_id AND o.state = 'succeeded' AND o.kind = 'tool_run'
-    AND o.started_at > c.started_at AND o.started_at <= c.started_at + interval '1 hour'
+    AND o.started_at >= c.ended_at AND o.started_at <= c.ended_at + interval '5 minutes'
     AND o.data->>'tokenRef' = c.data->>'tokenRef' AND o.data->>'mcpSessionId' IS NOT DISTINCT FROM c.data->>'mcpSessionId'
-    AND o.data->>'connection' = c.data->>'connection' AND o.data->>'tool' = c.data->>'tool')
+    AND o.data->>'connection' = c.data->>'connection' AND o.data->>'tool' = c.data->>'tool'))
 `
 
 type AgentGapCorrectedParams struct {
@@ -61,8 +61,9 @@ type AgentGapCorrectedParams struct {
 	Until pgtype.Timestamptz
 }
 
-// The database refusals of a window that their run corrected: within an hour the same run token (and MCP session, for an
-// outside agent) has a successful call of the same tool on the same connection. They open no finding.
+// The database refusals of a window that open no finding: those their run corrected (within 5 minutes of the refusal
+// the same run token, and MCP session of an outside agent, starts a successful call of the same tool on the same
+// connection) and those of the last 5 minutes, which the run may still correct.
 func (q *Queries) AgentGapCorrected(ctx context.Context, arg AgentGapCorrectedParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, agentGapCorrected, arg.Since, arg.Until)
 	if err != nil {

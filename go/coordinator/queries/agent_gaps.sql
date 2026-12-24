@@ -102,15 +102,16 @@ ON CONFLICT (class) DO UPDATE SET state = EXCLUDED.state, problem_id = EXCLUDED.
 DELETE FROM agent_gap_finding WHERE class = @class::text;
 
 -- name: AgentGapCorrected :many
--- The database refusals of a window that their run corrected: within an hour the same run token (and MCP session, for an
--- outside agent) has a successful call of the same tool on the same connection. They open no finding.
+-- The database refusals of a window that open no finding: those their run corrected (within 5 minutes of the refusal
+-- the same run token, and MCP session of an outside agent, starts a successful call of the same tool on the same
+-- connection) and those of the last 5 minutes, which the run may still correct.
 SELECT g.id FROM agent_gap g JOIN execution c ON c.id = g.id
-WHERE g.family = 'database-error' AND g.at >= @since::timestamptz AND g.at < @until::timestamptz AND EXISTS (
+WHERE g.family = 'database-error' AND g.at >= @since::timestamptz AND g.at < @until::timestamptz AND (c.ended_at > now() - interval '5 minutes' OR EXISTS (
   SELECT 1 FROM execution o
   WHERE o.project_id = c.project_id AND o.state = 'succeeded' AND o.kind = 'tool_run'
-    AND o.started_at > c.started_at AND o.started_at <= c.started_at + interval '1 hour'
+    AND o.started_at >= c.ended_at AND o.started_at <= c.ended_at + interval '5 minutes'
     AND o.data->>'tokenRef' = c.data->>'tokenRef' AND o.data->>'mcpSessionId' IS NOT DISTINCT FROM c.data->>'mcpSessionId'
-    AND o.data->>'connection' = c.data->>'connection' AND o.data->>'tool' = c.data->>'tool');
+    AND o.data->>'connection' = c.data->>'connection' AND o.data->>'tool' = c.data->>'tool'));
 
 -- name: AgentGapClassCount :one
 -- Failures of one class in [since, until) (the watch's before and after windows).

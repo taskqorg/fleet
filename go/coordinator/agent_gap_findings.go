@@ -104,7 +104,7 @@ func agentGapFindingOf(q *Request, class string) (*gapFinding, error) {
 	return nil, nil
 }
 
-// agentGapCorrected: the ids of the window's refusals that their run corrected. Never nil: <> ALL(NULL) keeps no row.
+// agentGapCorrected: the ids of the window's refusals that their run corrected or may still correct. Never nil: <> ALL(NULL) keeps no row.
 func agentGapCorrected(q *Request, since, until time.Time) ([]string, error) {
 	ids, err := q.db().AgentGapCorrected(q.ctx(), db.AgentGapCorrectedParams{Since: gapTime(since), Until: gapTime(until)})
 	return append([]string{}, ids...), err
@@ -166,7 +166,7 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts m
 	if err != nil {
 		return err
 	}
-	// A refusal its run corrected opens no finding; the agent_gaps read still counts it.
+	// A refusal its run corrected, or may still correct, opens no finding; the agent_gaps read still counts it.
 	corrected, err := agentGapCorrected(q, from, now.Add(time.Minute))
 	if err != nil {
 		return err
