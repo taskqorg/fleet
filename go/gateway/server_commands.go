@@ -41,6 +41,7 @@ func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[s
 	a, server := q.c.Access, deref(q.c.Access.Server)
 	refused := func(status int, code, reason, detail string) *answer {
 		out := refusal(status, "error", code, reason)
+		out.body = serverReply(out.body, q.id)
 		out.detail = detail
 		return out
 	}
@@ -55,27 +56,42 @@ func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[s
 	}
 	asked, _ := json.Marshal(in)
 	detail := fmt.Sprintf("server: %s; command: %s; args: %s; actor: %s", server, q.tool, asked, actor)
-	host := slices.Equal(a.Services, []string{"*"})
+	reads, writes, grants := g.serverServices(q)
+	if len(grants) > 1 {
+		detail += "; grants: " + strings.Join(grants, ", ")
+	}
+	host := slices.Contains(reads, "*")
+	covered := fmt.Sprintf("your grants on %s cover %s", server, strings.Join(reads, ", "))
 	changes := !q.t.Idempotent
+	services := reads
+	if changes {
+		services = writes
+	}
 	switch {
-	case changes && (a.Level != contract.GatewayAccessLevelWrite || host):
-		return refused(403, "not-granted", q.tool+" needs a write grant that names the service; ask for one with access_grant_ask (kind server, level write, people)", detail)
+	case changes && len(writes) == 0:
+		return refused(403, "not-granted", covered+", read only: "+q.tool+" needs level write; ask for it with access_grant_ask (kind server, level write, scope services, people)", detail)
 	case changes && actor == "":
 		return refused(403, "not-granted", "a change needs the caller's Fleet person", detail)
 	case q.tool == "server_host" && !host:
-		return refused(403, "not-granted", "server_host needs a grant of the whole host; this grant covers "+strings.Join(a.Services, ", ")+" on "+server, detail)
+		return refused(403, "not-granted", "server_host needs a grant of the whole host; "+covered, detail)
 	case (changes || q.tool == "server_logs") && in.Service == "":
 		return refused(400, "bad-request", "name a service; server_state lists them", detail)
-	case in.Service != "" && !host && !slices.Contains(a.Services, in.Service):
-		return refused(403, "not-granted", fmt.Sprintf("this grant covers %s on %s, not %s; ask for another service with access_grant_ask (kind server, scope services)",
-			strings.Join(a.Services, ", "), server, in.Service), detail)
+	case in.Service != "" && !host && !slices.Contains(reads, in.Service):
+		level := "read"
+		if changes {
+			level = "write, people"
+		}
+		return refused(403, "not-granted", fmt.Sprintf("%s, not %s; ask for it with access_grant_ask (kind server, level %s, scope services)", covered, in.Service, level), detail)
+	case changes && !slices.Contains(writes, in.Service):
+		return refused(403, "not-granted", fmt.Sprintf("%s; level write covers only %s. %s is read only for you: ask for level write with access_grant_ask (kind server, level write, scope services, people)",
+			covered, strings.Join(writes, ", "), in.Service), detail)
 	}
 	sent, _ := json.Marshal(struct {
 		serverCommandArgs
 		Services []string `json:"services"`
 		Actor    string   `json:"actor"`
 		Call     string   `json:"call"`
-	}{in, a.Services, actor, q.id})
+	}{in, services, actor, q.id})
 	s, err := serverSession(ctx, l.client)
 	if err != nil { // the kept login is gone (the server or sshd restarted): nothing ran yet, so log in again once
 		g.drop(q.connection, l)
@@ -93,6 +109,7 @@ func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[s
 	if err != nil && changes {
 		g.drop(q.connection, l)
 		out := refusal(502, "unknown", unconfirmed, "no answer from "+server+": "+err.Error()+". The change may have happened: read server_state of "+in.Service+" before you repeat it")
+		out.body = serverReply(out.body, q.id)
 		out.detail = detail + "; unconfirmed"
 		return out
 	}
@@ -131,7 +148,54 @@ func (g *gateway) serveServerCommand(ctx context.Context, q *request, args map[s
 	if changes {
 		detail += "; state: " + reply.State
 	}
-	return &answer{status: 200, body: body, outcome: "ok", detail: detail}
+	return &answer{status: 200, body: serverReply(body, q.id), outcome: "ok", detail: detail}
+}
+
+// serverServices: the services the caller may read and change on the call's server: those of the call's own grant and
+// of every other open grant of the same project and server on the caller's token. The token holds only connections whose
+// grant names its person, so each grant's people are judged on their own, and an ended grant adds nothing. ["*"] never
+// allows a change.
+func (g *gateway) serverServices(q *request) (reads, writes, grants []string) {
+	add := func(a *contract.GatewayAccess) {
+		grants = append(grants, a.Grant)
+		for _, s := range a.Services {
+			if !slices.Contains(reads, s) {
+				reads = append(reads, s)
+			}
+			if a.Level == contract.GatewayAccessLevelWrite && s != "*" && !slices.Contains(writes, s) {
+				writes = append(writes, s)
+			}
+		}
+	}
+	own := q.c.Access
+	add(own)
+	if snap := g.snapshot.Load(); snap != nil && q.run != nil && own.Project != nil {
+		for _, name := range q.run.Connections {
+			c, ok := snap.Connections[name]
+			if ok && name != q.connection && c.Provider == q.c.Provider && c.Access != nil && c.Intake == "all" && blockedScope(c, q.run) == "" &&
+				deref(c.Access.Project) == *own.Project && deref(c.Access.Server) == deref(own.Server) {
+				add(c.Access)
+			}
+		}
+	}
+	if slices.Contains(reads, "*") {
+		reads = []string{"*"} // the program takes the whole host only alone
+	}
+	return reads, writes, grants
+}
+
+// serverReply puts the call's id, under which it is recorded, first into a JSON object.
+func serverReply(body []byte, call string) []byte {
+	rest, ok := bytes.CutPrefix(bytes.TrimSpace(body), []byte("{"))
+	if !ok {
+		return body
+	}
+	id, _ := json.Marshal(call)
+	comma := ","
+	if bytes.HasPrefix(bytes.TrimSpace(rest), []byte("}")) {
+		comma = ""
+	}
+	return slices.Concat([]byte(`{"call":`), id, []byte(comma), rest)
 }
 
 // serverSession opens a session, giving up after 10 seconds: a login to a server that vanished answers nothing.

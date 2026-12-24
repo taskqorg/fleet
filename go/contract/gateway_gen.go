@@ -208,6 +208,7 @@ type GatewayAccess struct {
 	Level         GatewayAccessLevel `json:"level"`
 	Password      *string            `json:"password,omitempty"`
 	Paths         []string           `json:"paths,omitempty"`
+	Project       *string            `json:"project,omitempty"`
 	Server        *string            `json:"server,omitempty"`
 	Services      []string           `json:"services,omitempty"`
 	Tables        []string           `json:"tables,omitempty"`

@@ -97,9 +97,10 @@ func serverCommands(t *testing.T) {
 		}
 	}()
 
-	server, transport := "one", contract.GatewayTransportServer
+	project, server, transport := "app", "one", contract.GatewayTransportServer
 	g := &gateway{config: &config{requestTimeout: 5 * time.Second, KeysDir: filepath.Join(dir, "keys")}}
 	level := contract.GatewayAccessLevelRead
+	var held []string // the token's connections
 	call := func(name, args string) *answer {
 		mu.Lock()
 		command, sent = "", ""
@@ -108,9 +109,9 @@ func serverCommands(t *testing.T) {
 		_ = json.Unmarshal([]byte(args), &in)
 		return g.serveAccess(nil, t.Context(), &request{id: "call-1", connection: "app-server", tool: name, p: provider{Transport: &transport},
 			t: tool{Idempotent: name != "server_restart"},
-			c: connection{Access: &contract.GatewayAccess{Level: level, User: "fleetcmd", Key: "server-commands/one/id_ed25519", Server: &server, Services: []string{"app/app-web", "gone"},
+			c: connection{Provider: "project-server", Access: &contract.GatewayAccess{Level: level, User: "fleetcmd", Key: "server-commands/one/id_ed25519", Project: &project, Server: &server, Services: []string{"app/app-web", "gone"},
 				Hops: []contract.GatewayHop{{Address: l.Addr().String(), HostKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(host.PublicKey())))}}}},
-			run: &token{GatewayRunToken: contract.GatewayRunToken{DirectedBy: "person@example.test"}}}, in, "application/json")
+			run: &token{GatewayRunToken: contract.GatewayRunToken{DirectedBy: "person@example.test", Connections: held}}}, in, "application/json")
 	}
 
 	got := call("server_logs", `{"service":"app/app-web","lines":5,"filter":"x y","services":["*"],"path":"/etc/shadow"}`)
@@ -151,6 +152,34 @@ func serverCommands(t *testing.T) {
 	}
 	if got := call("server_restart", `{"service":"other"}`); got.err != "not-granted" || command != "" {
 		t.Errorf("restart of another service: %d %s", got.status, got.body)
+	}
+	// The person's other grants of the same project and server count too, each at its own level.
+	other := func(project, server, intake string, level contract.GatewayAccessLevel, services ...string) contract.GatewayConnection {
+		return contract.GatewayConnection{Provider: "project-server", Intake: intake,
+			Access: &contract.GatewayAccess{Grant: "g-" + services[0], Project: &project, Server: &server, Level: level, Services: services}}
+	}
+	read, write := contract.GatewayAccessLevelRead, contract.GatewayAccessLevelWrite
+	g.snapshot.Store(&snapshot{GatewaySnapshot: contract.GatewaySnapshot{Connections: map[string]contract.GatewayConnection{
+		"live": other("app", "one", "all", read, "live"), "revoked": other("app", "one", "paused", read, "revoked"),
+		"two": other("app", "two", "all", read, "two"), "foreign": other("foreign", "one", "all", write, "foreign"),
+		"unnamed": other("app", "one", "all", write, "unnamed"), "ended": {Provider: "project-server", Intake: "all"}}}})
+	held = []string{"app-server", "live", "revoked", "two", "foreign", "ended"} // "unnamed" does not name the person
+	if got := call("server_state", `{}`); got.status != 200 || !strings.Contains(sent, `"services":["app/app-web","gone","live"]`) || !strings.HasPrefix(string(got.body), `{"call":"call-1",`) {
+		t.Errorf("state of both grants: %d %s after %s", got.status, got.body, sent)
+	}
+	if got := call("server_logs", `{"service":"live"}`); got.status != 200 {
+		t.Errorf("logs of the read grant's service: %d %s", got.status, got.body)
+	}
+	if got := call("server_restart", `{"service":"app/app-web"}`); got.status != 200 || !strings.Contains(sent, `"services":["app/app-web","gone"]`) {
+		t.Errorf("restart sent the services of a read grant: %d %s", got.status, sent)
+	}
+	if got := call("server_restart", `{"service":"live"}`); command != "" || !strings.Contains(string(got.body), "cover app/app-web, gone, live; level write covers only app/app-web, gone") || !strings.Contains(string(got.body), `"call":"call-1"`) {
+		t.Errorf("restart of a service that is read only: %d %s", got.status, got.body)
+	}
+	for _, service := range []string{"revoked", "two", "foreign", "unnamed"} {
+		if got := call("server_logs", `{"service":"`+service+`"}`); got.err != "not-granted" || command != "" {
+			t.Errorf("logs of %s: %d %s", service, got.status, got.body)
+		}
 	}
 	mu.Lock()
 	silent = true

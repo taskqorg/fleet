@@ -233,7 +233,8 @@ func accessGatewayAccess(q *Request, g *accessGrant) (*contract.GatewayAccess, e
 		a.Hops = append(a.Hops, contract.GatewayHop{Address: h.hostPort(), HostKey: h.HostKey})
 	}
 	if g.Kind == "server" {
-		a.User, a.Key, a.Server, a.Services = serverCommandsUser, serverCommandsKey(g.ServerID)+"/id_ed25519", &g.ServerID, g.Scope.Services
+		a.User, a.Key = serverCommandsUser, serverCommandsKey(g.ServerID)+"/id_ed25519"
+		a.Project, a.Server, a.Services = &g.ProjectID, &g.ServerID, g.Scope.Services
 	}
 	if g.Kind == "mysql" || g.Kind == "postgres" {
 		a.DbUser, a.Password, a.Database, a.Tables = new(accessDBUser(g.ProjectID, g.ID)), new(accessPasswordName(*g)), g.Scope.Database, g.Scope.Tables

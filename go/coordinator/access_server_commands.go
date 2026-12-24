@@ -39,6 +39,25 @@ func runChangesNothing(run mintRun, projectReviewer string) bool {
 		run.SessionProfile != "" && run.SessionProfile == projectReviewer
 }
 
+// serverInstructions: which server and services a server connection serves, so that an agent with several of them can
+// tell them apart. changes: the run is offered the change commands.
+func serverInstructions(q *Request, connection string, base json.RawMessage, changes bool) (json.RawMessage, error) {
+	g, err := accessGrantServing(q, connection)
+	if err != nil || g == nil {
+		return base, err
+	}
+	var text string
+	if err := json.Unmarshal(base, &text); err != nil {
+		return nil, err
+	}
+	what := "read"
+	if g.Level == "write" && changes {
+		what = "read, restart and release"
+	}
+	return jsonBytes(fmt.Sprintf("Server %s of project %s. This connection's grant: %s %s. If you hold other connections to this server and project, each of them reads the services of all. %s",
+		g.ServerID, g.ProjectID, what, strings.Join(g.Scope.Services, ", "), text)), nil
+}
+
 func serverWholeHost(s contract.AccessScope) bool { return slices.Equal(s.Services, []string{"*"}) }
 
 func serverScopeCheck(s *contract.AccessScope) error {
