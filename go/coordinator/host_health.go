@@ -103,19 +103,10 @@ type pressureEvidence struct {
 	value    float64
 }
 
-// swapOccupancyPressure decides whether swap occupancy above a rule's share is memory pressure. macOS resizes its swap,
-// so the share crosses a threshold with no new bytes: there the reported level decides, and a missing level is unknown.
-func swapOccupancyPressure(platform, level *string) (pressure, known bool) {
-	if deref(platform) != "darwin" {
-		return true, true
-	}
-	switch deref(level) {
-	case "warning", "critical":
-		return true, true
-	case "normal":
-		return false, true
-	}
-	return false, false
+// swapOccupancyPressure decides whether swap occupancy above a rule's share counts as memory pressure. macOS resizes its
+// swap, so the share crosses a threshold with no new bytes: a reported normal level rules that out.
+func swapOccupancyPressure(platform, level *string) bool {
+	return deref(platform) != "darwin" || deref(level) != "normal"
 }
 
 // A window requires observations of the same signal (and consumer command, where applicable)
@@ -149,7 +140,7 @@ func hostHealthWindows(samples []hostHealthSample, policy hostHealthPolicy) []pr
 		}
 		if used, total := sample.SwapUsed, sample.SwapTotal; used != nil && total != nil && *total > 0 && *used <= *total {
 			if share := *used / *total; share >= policy.SwapShare {
-				if pressure, _ := swapOccupancyPressure(sample.Platform, sample.MemoryPressureLevel); pressure {
+				if swapOccupancyPressure(sample.Platform, sample.MemoryPressureLevel) {
 					observe(contract.HostPressureSignalSwap, "", share)
 				}
 			}
@@ -244,9 +235,8 @@ func hostHealthRecovery(recovered map[string]bool, host string, sample hostHealt
 	} else if level := deref(sample.MemoryPressureLevel); level == "normal" || level == "warning" && policy.MacMemoryLevel == "critical" {
 		recovered[hostHealthCause(host, contract.HostPressureSignalMemory)] = true
 	}
-	pressure, known := swapOccupancyPressure(sample.Platform, sample.MemoryPressureLevel)
 	if used, total := sample.SwapUsed, sample.SwapTotal; used != nil && total != nil && *used >= 0 && *used <= *total &&
-		(*total == 0 || *used / *total < policy.SwapShare || known && !pressure) {
+		(*total == 0 || *used / *total < policy.SwapShare || !swapOccupancyPressure(sample.Platform, sample.MemoryPressureLevel)) {
 		recovered[hostHealthCause(host, contract.HostPressureSignalSwap)] = true
 	}
 	if len(sample.TopRss) > 0 && !slices.ContainsFunc(sample.TopRss, func(c contract.HostRSSConsumer) bool {

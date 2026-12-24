@@ -200,8 +200,7 @@ func hostSaturation(beats []hostPressureBeat) (float64, string) {
 }
 
 func hostSwapOccupied(b hostPressureBeat) bool {
-	pressure, _ := swapOccupancyPressure(b.Platform, b.MemoryPressureLevel)
-	return pressure && b.SwapUsed != nil && b.SwapTotal != nil && *b.SwapTotal > 0 && *b.SwapUsed > ruleSwapUsedShare*(*b.SwapTotal)
+	return swapOccupancyPressure(b.Platform, b.MemoryPressureLevel) && b.SwapUsed != nil && b.SwapTotal != nil && *b.SwapTotal > 0 && *b.SwapUsed > ruleSwapUsedShare*(*b.SwapTotal)
 }
 
 func consecutiveHostBeats(beats []hostPressureBeat, now time.Time) ([]time.Time, bool) {
