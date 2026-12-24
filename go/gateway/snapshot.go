@@ -283,7 +283,34 @@ func (g *gateway) refresh(force bool) {
 		logf("retain snapshot: %v", err)
 	}
 	g.loadValues(s)
+	g.dropCounted(g.snapshot.Load(), s)
 	g.snapshot.Store(s)
+}
+
+// dropCounted forgets the calls counted here (least_used) for each key with a new reading: the provider's number has them,
+// or its period began anew.
+func (g *gateway) dropCounted(old, now *snapshot) {
+	before := map[string]int64{}
+	for _, c := range old.Connections {
+		for _, k := range c.Keys {
+			if k.Usage != nil {
+				before[k.Id] = *k.Usage
+			}
+		}
+	}
+	g.usedLock.Lock()
+	defer g.usedLock.Unlock()
+	for _, c := range now.Connections {
+		source := now.Providers[c.Provider].Usage
+		if source == nil || source.Balance != nil && *source.Balance {
+			continue
+		}
+		for _, k := range c.Keys {
+			if usage, ok := before[k.Id]; k.Usage != nil && (!ok || usage != *k.Usage) {
+				delete(g.used, k.Id)
+			}
+		}
+	}
 }
 
 // authenticate finds the token's run, else rereads the snapshot once (a token minted after the last adoption).

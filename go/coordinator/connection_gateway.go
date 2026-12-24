@@ -93,8 +93,14 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 				ms := int64(*k.EnabledAt)
 				e.EnabledAt = &ms
 			}
-			if k.UsageBaseline != nil && k.UsageBaseline.Recorded != nil && *k.UsageBaseline.Recorded >= 0 {
-				u := int64(*k.UsageBaseline.Recorded)
+			var used *float64
+			if source := gatewayProviders[c.Provider].Usage; source != nil && !valueOr(source.Balance) && k.UsageLast != nil {
+				used = &k.UsageLast.Usage // the provider's own number for its current period
+			} else if k.UsageBaseline != nil {
+				used = k.UsageBaseline.Recorded
+			}
+			if used != nil && *used >= 0 {
+				u := int64(*used)
 				e.Usage = &u
 			}
 			keys = append(keys, e)

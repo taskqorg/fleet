@@ -334,6 +334,23 @@ func tokenKeyAndSnapshot(t *testing.T) {
 	expect(t, len(upstream.calls()), 7, "provider requests")
 	_, _, usage := gw.raw("GET", "/v1/usage", "Bearer usage-token", "")
 	expect(t, []any{field(usage["keys"].([]any)[0], "usage"), field(usage["keys"].([]any)[0], "cycle")}, []any{40, 7}, "the provider's usage and its billing cycle")
+	// least_used ranks by the provider's number; a new number has the calls counted before it.
+	os.WriteFile(filepath.Join(gw.dir, "keys/tavily", fp("invented-key-b")), []byte("invented-key-b\n"), 0o600)
+	for _, used := range [][2]int{{0, 3}, {1, 2}} {
+		ranked := testSnapshot(gw.url, []keyState{{"invented-key-a", "active"}, {"invented-key-b", "active"}}, tokens, "all")
+		connection := field(ranked, "connections", "tavily").(map[string]any)
+		connection["keyPolicy"] = map[string]any{"strategy": "least_used"}
+		for i, k := range connection["keys"].([]map[string]any) {
+			k["usage"] = used[i]
+		}
+		gw.write(ranked)
+		gw.adoptWritten()
+		for range 2 - used[0] {
+			served("tavily/web_search", testToken, "{}", "", "the least used key")
+			seen := upstream.calls()
+			expect(t, seen[len(seen)-1].key, "invented-key-a", "the least used key")
+		}
+	}
 }
 
 // Caddy forwards /v1/call/* alone; a listener on another address exposes /v1/usage.

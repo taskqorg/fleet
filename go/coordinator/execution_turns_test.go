@@ -5574,6 +5574,19 @@ func TestSQLRules(t *testing.T) {
 		readings("a quiet day", `"usage":514`, `"usage":760`, "2", "", 266, 267, 289, 290)
 		spendAt(291, "used", "web_extract", "", 1)
 		readings("a second lost credit", `"usage":514`, `"usage":760`, "2", "2 credits recorded by Fleet and not counted by the provider (provider 0, Fleet 1,|1 of it from the days before", 292, 293, 313, 314)
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error { // least_used: the provider's period, or the recorded sum behind a balance
+			snap, err := connSnapshot(q)
+			if err != nil {
+				return err
+			}
+			used, left := snap.Connections["used"].Keys[0].Usage, snap.Connections["left"].Keys[0].Usage
+			if valueOr(used) != 514 || valueOr(left) != 45 {
+				t.Errorf("the gateway ranks keys by %d and %d, want 514 and 45", valueOr(used), valueOr(left))
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data->>'connection' IN ('used','left')) SELECT 1")
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE data->>'connection' IN ('used','left')")
 		lifecycleSQL(t, e, "DELETE FROM api_connection WHERE id IN ('connection:used','connection:left')")
