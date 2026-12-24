@@ -78,7 +78,7 @@ func (p accessPlan) serverCheck(ctx context.Context) ([]string, string, error) {
 	if err != nil {
 		if strings.Contains(err.Error(), "unable to authenticate") {
 			err = fmt.Errorf("fleet-commands is not installed on %s for this key. A person installs go/coordinator/fleet-commands.py there as /usr/local/sbin/fleet-commands (root, 0755), "+
-				"runs as root: fleet-commands install %s, and then access_grant_check repeats this check without a new approval", server, body)
+				"runs as root: fleet-commands install %s <address the gateway comes from>, and then access_grant_check repeats this check without a new approval", server, body)
 		}
 		return nil, fingerprint, err
 	}

@@ -315,17 +315,17 @@ Owner decision of 2026-12-24 (one access through Fleet): agents do routine serve
 
 **The program.** [`fleet-commands.py`](../../go/coordinator/fleet-commands.py) is all that the command login can start. sshd names the command in `SSH_ORIGINAL_COMMAND`; the arguments are one JSON object on standard input. No argument reaches a shell or is a path. The gateway uses the key `<FLEET_SECRET_DIR>/access/server-commands/<server>/id_ed25519`, one per server. The provisioner's root key is not involved.
 
-**Masking.** The program masks values that look like secrets before they leave the server: passwords, tokens, keys and cookies by the name before them, `Authorization` values, credentials in URLs, private keys, known token formats, and long strings that mix upper case, lower case and digits. The filter searches the masked text, so it cannot be used to guess a masked value. Masking is a second line of defence: a program must not log secrets. Personal data is not masked.
+**Masking is best effort.** Before lines leave the server the program masks the usual shapes of secrets: a value after a name such as password, pass, token, secret, key or cookie, also as a command option; `Authorization` values of any scheme; session ids, sign-in codes and long hexadecimal strings in URLs; credentials in URLs; private keys; known token formats; and long strings that mix upper case, lower case and digits. A secret in another shape passes, so a program must not log secrets, and a grant for logs is given with that in mind. Personal data is not masked. The filter searches the masked text, so it cannot be used to guess a masked value.
 
 **Installation**, once per server and again for a new version, by a person as root. Fleet has no command that installs or updates it:
 
 ```sh
 install -o root -g root -m 0755 fleet-commands.py /usr/local/sbin/fleet-commands
 /usr/local/sbin/fleet-commands --self-test
-/usr/local/sbin/fleet-commands install <public key from the grant's error> [<address the gateway comes from>]
+/usr/local/sbin/fleet-commands install <public key from the grant's error> <address the gateway comes from>
 ```
 
-`install` creates the user `fleetcmd` (group `systemd-journal`, no password), a key line that belongs to root, the `sudo` rule where Docker is installed, and the passage right on each `/srv/<user>` that has a release link. Run it again after a new service gets its own `/srv` folder. `/usr/local/sbin/fleet-commands uninstall` removes all of it, the program included.
+`install` creates the user `fleetcmd` (group `systemd-journal`, no password), a key line that belongs to root and works only from the gateway's address (`127.0.0.1` on the gateway's own server; two addresses with a comma), the `sudo` rule where Docker is installed, and the passage right on each `/srv/<user>` that has a release link. Run it again after a new service gets its own `/srv` folder. `/usr/local/sbin/fleet-commands uninstall` removes all of it, the program included. It ends the logins of `fleetcmd` that are still open. If a step fails, it does the others, names what is left and keeps the program, so a person can run it again.
 
 **Not built.** Restart, release and rollback of a named service (the next change); logs of Docker containers; the next run of a user's own timers. These still need a person's SSH.
 
