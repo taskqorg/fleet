@@ -2419,13 +2419,15 @@ $function$;
 
 CREATE OR REPLACE FUNCTION public.question_asks_person(q question)
  RETURNS boolean
- LANGUAGE sql
+ LANGUAGE plpgsql
  STABLE
 AS $function$
-  -- Whether an open question waits for a person who sees it (Home's Waiting for you): the owner answers its class and no
-  -- bot has it. It may name no addressee. A live subject (question_subject_live) is the reader's own condition.
-  SELECT q.state = 'open' AND q.tombstoned_at IS NULL AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%' AND coalesce(q.class IN ('owner_action', 'owner_decision'), false)
-    AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
+-- Whether an open question waits for a person who sees it (Home's Waiting for you): the owner answers its class and no
+-- bot has it. It may name no addressee. A live subject (question_subject_live) is the reader's own condition.
+BEGIN
+ RETURN q.state = 'open' AND q.tombstoned_at IS NULL AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%' AND coalesce(q.class IN ('owner_action', 'owner_decision'), false)
+  AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL);
+END
 $function$;
 
 CREATE OR REPLACE FUNCTION public.question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb)
