@@ -3087,7 +3087,8 @@ SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS sta
  ((x.data->'report'->>'outcome'='failed'
   AND (coalesce(x.data->'report'->>'liveCheck','')=ANY($2::text[])
    OR EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id
-    AND v.verification_key=ANY($2::text[])))) IS TRUE)::boolean AS exemptible
+    AND v.verification_key=ANY($2::text[])))) IS TRUE)::boolean AS exemptible,
+ execution_never_started(x) AS never_started
  FROM execution sel JOIN execution x ON x.task_id=sel.task_id AND x.seq>sel.seq
  WHERE sel.id=$3 AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run')
   AND task_primary_attempt(x)
@@ -3109,6 +3110,7 @@ type TaskTurnsAfterRow struct {
 	OwesOriginal  bool
 	VerifiedCheck bool
 	Exemptible    bool
+	NeverStarted  bool
 }
 
 // Primary turns after an execution, with whether each owes a required original (stored or purged),
@@ -3133,6 +3135,7 @@ func (q *Queries) TaskTurnsAfter(ctx context.Context, arg TaskTurnsAfterParams) 
 			&i.OwesOriginal,
 			&i.VerifiedCheck,
 			&i.Exemptible,
+			&i.NeverStarted,
 		); err != nil {
 			return nil, err
 		}

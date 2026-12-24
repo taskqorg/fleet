@@ -1508,7 +1508,8 @@ SELECT x.id, coalesce(x.session_id,'')::text AS session_id, x.state::text AS sta
  ((x.data->'report'->>'outcome'='failed'
   AND (coalesce(x.data->'report'->>'liveCheck','')=ANY(sqlc.arg(check_keys)::text[])
    OR EXISTS (SELECT 1 FROM task_delivery_verification v WHERE v.execution_id=x.id
-    AND v.verification_key=ANY(sqlc.arg(check_keys)::text[])))) IS TRUE)::boolean AS exemptible
+    AND v.verification_key=ANY(sqlc.arg(check_keys)::text[])))) IS TRUE)::boolean AS exemptible,
+ execution_never_started(x) AS never_started
  FROM execution sel JOIN execution x ON x.task_id=sel.task_id AND x.seq>sel.seq
  WHERE sel.id=sqlc.arg(execution_id) AND x.tombstoned_at IS NULL AND x.kind IN ('agent_run','pipeline_run')
   AND task_primary_attempt(x)

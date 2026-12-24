@@ -181,7 +181,7 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
  ))
  AND (NOT $5::boolean OR (state='succeeded' AND observation='confirmed'
  AND coalesce(data->'report'->>'outcome',CASE WHEN kind='agent_run' THEN '' ELSE 'succeeded' END)='succeeded'))
-ORDER BY seq DESC LIMIT 1
+ORDER BY ($6::boolean AND execution_never_started(x)),seq DESC LIMIT 1
 `
 
 type TaskAcceptanceExecutionParams struct {
@@ -190,6 +190,7 @@ type TaskAcceptanceExecutionParams struct {
 	SessionID            *string
 	ImplementationReport bool
 	Earlier              bool
+	Acceptance           bool
 }
 
 type TaskAcceptanceExecutionRow struct {
@@ -208,7 +209,8 @@ type TaskAcceptanceExecutionRow struct {
 	Outcome       string
 }
 
-// The task's latest primary run; with earlier, its latest run with a confirmed success.
+// The task's latest primary run; with earlier, its latest run with a confirmed success. For acceptance, a run that
+// never started ranks after every other run: it is not the latest work.
 // Primary task work has no parent, or is an agent run whose parent agent run is not work of the same task:
 // the director that started the worker (session_start with the task) from its own conversation.
 // A run parented inside the task, a delegation, a pipeline's child and a step stay ancillary.
@@ -219,6 +221,7 @@ func (q *Queries) TaskAcceptanceExecution(ctx context.Context, arg TaskAcceptanc
 		arg.SessionID,
 		arg.ImplementationReport,
 		arg.Earlier,
+		arg.Acceptance,
 	)
 	var i TaskAcceptanceExecutionRow
 	err := row.Scan(

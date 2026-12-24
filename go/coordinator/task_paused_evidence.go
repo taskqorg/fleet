@@ -16,7 +16,7 @@ func checkPausedResultTail(q *Request, t db.Task, publisher db.TaskAcceptanceExe
 		return err
 	}
 	if slices.ContainsFunc(tail, func(turn db.TaskTurnsAfterRow) bool {
-		return turn.OwesOriginal || turn.SessionID != *publisher.SessionID && !turn.VerifiedCheck
+		return turn.OwesOriginal || !turn.NeverStarted && turn.SessionID != *publisher.SessionID && !turn.VerifiedCheck
 	}) {
 		return fail(409, "Newer work needs its own result evidence")
 	}

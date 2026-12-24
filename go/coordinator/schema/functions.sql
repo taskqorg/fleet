@@ -67,6 +67,16 @@ AS $function$
   END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.execution_never_started(x execution)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+ -- A cancelled run that was never placed on a host did no work. A placed run may have started.
+ SELECT x.kind='agent_run' AND x.state='cancelled' AND x.observation='confirmed' AND x.started_at IS NULL
+  AND NOT (x.data ? 'handoffPlacedAt')
+$function$;
+
 CREATE OR REPLACE FUNCTION public.execution_offline_reclaimable(x execution, offline_secs double precision)
  RETURNS boolean
  LANGUAGE plpgsql

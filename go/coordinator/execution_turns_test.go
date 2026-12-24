@@ -3965,6 +3965,7 @@ func TestSQLRules(t *testing.T) {
 			asked              bool   // the worker asks for the acceptance
 			bot                bool   // a bot manages the task
 			reopen             bool
+			later              string // a later cancelled run of the same conversation: "unstarted" or "started"
 		}{
 			{name: "accepted", wait: deliveredResult, summary: said},
 			{name: "reopened", wait: deliveredResult, summary: said, reopen: true},
@@ -3989,6 +3990,8 @@ func TestSQLRules(t *testing.T) {
 			{name: "reopened beside a newer closed one", change: "closed", known: "reopened, older", wait: awaitingDeliveryProof},
 			{name: "report-only, open change known from its receipt", outcome: "A report-only answer.", known: "receipt", wait: awaitingDeliveryProof},
 			{name: "own change installed", change: "installed", asked: true},
+			{name: "a later run never started", change: "installed", asked: true, later: "unstarted"},
+			{name: "a later run started and was cancelled", change: "installed", later: "started"},
 			{name: "stored file and a destination", destination: "Report to the coordinator", file: "answer.md"},
 			{name: "no worktree", sample: "no_worktree", failed: true},
 		} {
@@ -4010,6 +4013,11 @@ func TestSQLRules(t *testing.T) {
 				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now()-interval '5 minutes',now(),$6::text::jsonb)`, run, task, sid, project, testOwnerEmail,
 				string(jsonBytes(doc{"report": doc{"outcome": "succeeded", "summary": "No change is needed."},
 					"runHealth": doc{"work": doc{"state": "observed"}, "start": sample("start"), "last": sample("exit")}})))
+			if c.later != "" { // as stored when no host takes it: never placed, no start time
+				later := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at)
+					VALUES($1,'agent_run','cancelled','confirmed',$2,$3,$4,$5,CASE WHEN $6 THEN now() END,now())`, later, task, sid, project, testOwnerEmail, c.later == "started")
+			}
 			if c.file != "" {
 				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
 					VALUES($1,$2,'prod','h',1,'text/plain',$3,$4,$5,'stored')`, newID(), project, c.file, run, task)
@@ -4116,6 +4124,13 @@ func TestSQLRules(t *testing.T) {
 			}
 			current := settle()
 			offer, _ := deliveredTaskResultOf(current)
+			if c.later == "started" {
+				code, reply := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": task}, e.ownerHeaders())
+				if code != 409 || current.State == db.TaskStateCompleted {
+					t.Errorf("%s: task %s, asked: %d %v", c.name, current.State, code, reply["message"])
+				}
+				continue
+			}
 			if c.wait == "" {
 				if current.State != db.TaskStateCompleted {
 					t.Errorf("%s: task %s, %s, %q", c.name, current.State, deref(current.WaitReason), offer.Summary)
