@@ -60,8 +60,12 @@ func main() {
 		}
 	}()
 	if err := run(os.Args[1:]); err != nil {
-		errtrack.Capture(err, map[string]string{"span": "main"})
-		errtrack.Flush(2 * time.Second)
+		// ErrBusy: `idle` found running work and did not run its command. It is a wait to try again, not a fault.
+		// The timed runs record the same wait as a pending result and do not come here.
+		if !errors.Is(err, updatedrain.ErrBusy) {
+			errtrack.Capture(err, map[string]string{"span": "main"})
+			errtrack.Flush(2 * time.Second)
+		}
 		log.Print("fleet-update: ", err)
 		os.Exit(1)
 	}
