@@ -72,11 +72,10 @@ CREATE OR REPLACE FUNCTION public.execution_never_started(x execution)
  LANGUAGE sql
  STABLE
 AS $function$
- -- A run cancelled before a host took it did no work. A start that was handed out, or may have been, can have run.
- SELECT x.state='cancelled' AND x.observation='confirmed' AND x.started_at IS NULL AND NOT EXISTS (
-  SELECT 1 FROM command c WHERE c.execution_id=x.id
-   AND NOT (c.status='stopped' AND (c.kind='stop' OR c.handed_out IS FALSE))
- )
+ -- A run cancelled before a host took its start did no work: no start was placed, or it was stopped before dispatch.
+ -- Read from the run alone: a command without a project is hidden from a project-scoped reader.
+ SELECT x.kind='agent_run' AND x.state='cancelled' AND x.observation='confirmed' AND x.started_at IS NULL
+  AND (NOT (x.data ? 'handoffPlacedAt') OR coalesce(x.data->>'stopDetail','') IN ('stopped before dispatch','host never registered'))
 $function$;
 
 CREATE OR REPLACE FUNCTION public.execution_offline_reclaimable(x execution, offline_secs double precision)
