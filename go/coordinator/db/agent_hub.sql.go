@@ -266,20 +266,21 @@ UPDATE execution SET
   THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || $1::jsonb ELSE data END || $2::jsonb,
  state = CASE WHEN $1::jsonb->>'outcome' <> 'unknown' THEN $3::execution_state ELSE state END,
  problem = CASE WHEN $1::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END,
- directed_by = $4::text, system_actor = NULL, parent_execution_id = NULL
-WHERE id = $5::text AND kind = 'tool_run' AND data->>'tool' = 'site_call'
+ directed_by = $4::text, system_actor = NULL, parent_execution_id = $5::text
+WHERE id = $6::text AND kind = 'tool_run' AND data->>'tool' = 'site_call'
 `
 
 type HubSiteCallMergeParams struct {
-	Outcome    []byte
-	Data       []byte
-	State      ExecutionState
-	DirectedBy string
-	ID         string
+	Outcome           []byte
+	Data              []byte
+	State             ExecutionState
+	DirectedBy        string
+	ParentExecutionID *string
+	ID                string
 }
 
 // The hub's record of a site_call whose gateway spool line was ingested first (one execution per call id): the hub's
-// fields (person, agent connection, MCP session, grant detail) replace the gateway's on the shared row. The outcome
+// fields (person, agent connection, MCP session, run, grant detail) replace the gateway's on the shared row. The outcome
 // (state, outcome, status, error) changes only for a known one: a hub that lost the answer (unknown) keeps the gateway's.
 func (q *Queries) HubSiteCallMerge(ctx context.Context, arg HubSiteCallMergeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, hubSiteCallMerge,
@@ -287,6 +288,7 @@ func (q *Queries) HubSiteCallMerge(ctx context.Context, arg HubSiteCallMergePara
 		arg.Data,
 		arg.State,
 		arg.DirectedBy,
+		arg.ParentExecutionID,
 		arg.ID,
 	)
 	if err != nil {

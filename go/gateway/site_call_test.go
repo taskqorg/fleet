@@ -24,7 +24,7 @@ func siteOperations(t *testing.T) {
 	const actor = "simon@trial.test"
 	const coordinatorToken = "coordinator-site-token"
 	var operations atomic.Int64
-	var seen struct{ actor, callID, query, body, path, level string }
+	var seen struct{ actor, callID, query, body, path, level, run string }
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+key || r.Header.Get("Accept") != "application/json" {
 			t.Error("site request lacked the connection's credential or the JSON Accept")
@@ -41,6 +41,7 @@ func siteOperations(t *testing.T) {
 		data, _ := io.ReadAll(r.Body)
 		seen.actor, seen.callID = r.Header.Get("X-Fleet-Actor"), r.Header.Get("X-Fleet-Call-Id")
 		seen.query, seen.body, seen.path, seen.level = r.URL.RawQuery, string(data), r.Method+" "+r.URL.Path, r.Header.Get("X-Fleet-Grant-Level")
+		seen.run = r.Header.Get("X-Fleet-Run")
 		io.WriteString(w, `{"ok":true,"secretReply":"reply-body-not-recorded"}`)
 	}))
 	t.Cleanup(upstream.Close)
@@ -108,6 +109,7 @@ func siteOperations(t *testing.T) {
 	refused(call(coordinatorToken, "", `{"operation":"postsPurge","actor":"`+actor+`","level":"write"}`), 502, "site-catalog-invalid")
 	refused(call(coordinatorToken, "", `{"operation":"trafficGa4","actor":"`+actor+`","level":"read","url":"https://other.test"}`), 400, "bad-request")
 	refused(call(coordinatorToken, "", `{"operation":"trafficGa4","actor":"`+actor+`","level":"read","params":{"site":"../x"}}`), 400, "bad-request")
+	refused(call(coordinatorToken, "", `{"operation":"trafficGa4","actor":"`+actor+`","level":"read","run":"x; actor: other@trial.test"}`), 400, "bad-request")
 	if operations.Load() != 0 {
 		t.Fatal("a refused site_call reached an operation route")
 	}
@@ -119,17 +121,17 @@ func siteOperations(t *testing.T) {
 	}
 	wantID := contract.GatewayWriteCallID(coordinatorToken, nonce)
 	if seen.actor != actor || seen.callID != wantID || line.CallId != wantID || seen.path != "GET /api/admin/traffic/cyprus" ||
-		seen.query != "from=2026-12-01&note=param-not-recorded" || seen.level != "read" {
+		seen.query != "from=2026-12-01&note=param-not-recorded" || seen.level != "read" || seen.run != "" {
 		t.Fatalf("site request headers or route: %+v, call %s", seen, line.CallId)
 	}
-	line = call(coordinatorToken, nonce[1:]+"0", `{"operation":"socialUpdate","actor":"`+actor+`","level":"write","params":{"id":"pathmark7731","caption":"param-not-recorded"}}`)
-	if line.Outcome != contract.CallOutcomeOk || seen.path != "POST /api/admin/social/pathmark7731" || seen.body != `{"caption":"param-not-recorded"}` || seen.level != "write" {
+	line = call(coordinatorToken, nonce[1:]+"0", `{"operation":"socialUpdate","actor":"`+actor+`","level":"write","run":"exec-run","params":{"id":"pathmark7731","caption":"param-not-recorded"}}`)
+	if line.Outcome != contract.CallOutcomeOk || seen.path != "POST /api/admin/social/pathmark7731" || seen.body != `{"caption":"param-not-recorded"}` || seen.level != "write" || seen.run != "exec-run" {
 		t.Fatalf("write operation: %+v, %+v", line, seen)
 	}
 	lines, spool := f.spool()
 	last := lines[len(lines)-1]
 	if last["callId"] != line.CallId || last["tool"] != "site_call" ||
-		last["detail"] != "operation: socialUpdate; POST /api/admin/social/{id}; actor: "+actor {
+		last["detail"] != "operation: socialUpdate; POST /api/admin/social/{id}; run: exec-run; actor: "+actor {
 		t.Fatalf("site_call audit: %+v", last)
 	}
 	if strings.Contains(spool, "param-not-recorded") || strings.Contains(spool, "pathmark") || strings.Contains(spool, "reply-body-not-recorded") || strings.Contains(spool, key) {

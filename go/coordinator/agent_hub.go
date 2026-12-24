@@ -323,15 +323,10 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 			youtrackByProject[row.ProjectID] = append(youtrackByProject[row.ProjectID], accessGrantOf(db.AccessGrantGetRow(row)))
 		}
 	}
-	// A site target may be held by another person: read the targets unscoped; the grant and project checks authorize.
 	connByName := map[string]apiConnection{}
 	if len(siteByProject) > 0 {
-		all, err := unscoped(q, func() ([]apiConnection, error) { return apiConnectionAll(q) })
-		if err != nil {
+		if connByName, err = siteTargetConns(q); err != nil {
 			return nil, err
-		}
-		for _, c := range all {
-			connByName[c.Name] = c
 		}
 	}
 	out := []agentHubProject{}
