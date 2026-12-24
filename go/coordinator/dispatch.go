@@ -1807,8 +1807,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				if s != nil {
 					bindingName = deref(bindingOn(s, id).Binding)
 				}
-				if hostWorktreeReadOnly(k.readiness[id], deref(projectID), checkout, harness, bindingName) {
-					skip(RefusalHostWorktreeReadOnly, id+" worktree root is read-only for "+harness, "host:"+id+":worktree-readonly")
+				if failed := hostWorktreeFailure(k.readiness[id], deref(projectID), checkout, harness, bindingName); failed != nil {
+					if deref(failed.Cause) == readinessCauseCheckoutMissing {
+						skip(RefusalHostReviewCheckout, "The checkout directory is missing on "+id, "host:"+id+":review-checkout")
+					} else {
+						skip(RefusalHostWorktreeReadOnly, id+" worktree root is read-only for "+harness, "host:"+id+":worktree-readonly")
+					}
 					continue
 				}
 			}

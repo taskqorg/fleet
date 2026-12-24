@@ -116,6 +116,13 @@ FOR UPDATE;
 -- name: ProjectPreparationQuestionUpdate :exec
 UPDATE question SET text = @text::text, data = @data::jsonb WHERE id = @id::text AND state = 'open';
 
+-- name: ProjectPreparationAsked :one
+-- A recent preparation or readiness command of the project that is not a daily recheck.
+SELECT EXISTS (SELECT 1 FROM command c JOIN execution e ON e.id = c.execution_id
+ WHERE c.project_id = @project_id::text AND c.kind IN ('prepare-checkout', 'readiness')
+  AND c.payload->'payload'->>'daily' IS NULL AND c.payload->>'daily' IS NULL
+  AND c.tombstoned_at IS NULL AND e.tombstoned_at IS NULL AND e.updated_at >= now() - interval '15 minutes')::bool;
+
 -- name: ProjectPreparationPendingProjects :many
 -- Projects with a recent prepare_checkout or readiness command whose preparation wave may need grace reconciliation.
 SELECT DISTINCT c.project_id

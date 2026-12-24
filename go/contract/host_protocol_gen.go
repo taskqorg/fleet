@@ -3629,6 +3629,7 @@ func (v *ProjectScriptResult) Validate() error {
 }
 
 type ProjectScripts struct {
+	Check    *string `json:"check,omitempty"`
 	Setup    *string `json:"setup,omitempty"`
 	Teardown *string `json:"teardown,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.

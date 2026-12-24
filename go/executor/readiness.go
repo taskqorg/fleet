@@ -51,6 +51,24 @@ func readinessFailure(r contract.Readiness) string {
 	return "readiness-check-failed: " + strings.Join(failed, ", ")
 }
 
+// projectCheck runs the short command the project declares (scripts.check) in its checkout on this host, with the
+// environment of its setup script. No output leaves the host: the reason is the exit code.
+func projectCheck(ctx context.Context, command, dir string) string {
+	c := cleanCmd("sh", "-c", command)
+	c.Dir = dir
+	err := boundedRunContext(ctx, c, probeWait)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &exit):
+		return "project-check-exit-" + itoa(exit.ExitCode())
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return "project-check-deadline"
+	}
+	return "project-check-not-run"
+}
+
 func validRemote(r string) bool {
 	if strings.HasPrefix(r, "-") {
 		return false
@@ -198,6 +216,9 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			f = "checkout-missing"
 		}
 		checks = append(checks, check("checkout", path, f))
+		if f == "" && project.Scripts != nil && str0(project.Scripts.Check) != "" {
+			checks = append(checks, check("project-check", path, projectCheck(ctx, *project.Scripts.Check, path)))
+		}
 		for i := range project.Repos {
 			r := &project.Repos[i]
 			if env.Repo != nil && (r.Id == nil || *r.Id != *env.Repo) {

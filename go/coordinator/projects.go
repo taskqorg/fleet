@@ -120,7 +120,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 	var d map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(`{"contextSources": [], "repos": [], "environments": [], "roles": {},
 	"worktree": {"envMode": "worktree", "baseRef": null, "startFromOrigin": true, "branchPrefix": "fleet", "linkPaths": [], "sharedDirectories": []},
-	"scripts": {"setup": null, "teardown": null}, "setupStart": "wait",
+	"scripts": {"setup": null, "teardown": null, "check": null}, "setupStart": "wait",
 	"execution": {"tools": [], "forge": false, "profiles": [], "environment": null},
 	"integration": {"mode": "pr", "mergeMethod": "squash", "autoMerge": true, "autoAccept": null, "syncCheckoutAfterMerge": true, "ciRerun": null, "staleBaseDays": 7, "branchUpdateMethod": "rebase"},
 	"cleanup": {"keepWhen": ["uncommitted", "unpushed", "teardown-failed"]}, "identity": null, "subscriptions": [], "placement": {},
@@ -954,7 +954,7 @@ func init() {
 		}
 		v := contract.QuestionAskReply{Hint: productChoiceHint(r), Id: newID(), ProjectId: r.ProjectId, RequestId: r.RequestId, Text: r.Text, State: "waiting", CreatedAt: nowMs(), Actor: actor(q, "operator")}
 		if r.ResumePlacement != nil {
-			if err := retainEnvironmentBlocker(q, eid, deref(taskID), r.ProjectId, string(*r.ResumePlacement)); err != nil {
+			if err := retainEnvironmentBlocker(q, eid, deref(taskID), r.ProjectId, string(*r.ResumePlacement), r.Text); err != nil {
 				return v, err
 			}
 		}
