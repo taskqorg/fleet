@@ -19,6 +19,7 @@ SELECT coalesce(sum(n), 0)::int FROM (
  LEFT JOIN execution c ON g.family = 'gateway-rejected' AND c.id = g.id
  LEFT JOIN execution x ON g.family = 'gateway-rejected' AND x.id = g.execution_id
  WHERE g.class = $1::text AND g.at >= $2::timestamptz AND g.at < $3::timestamptz
+   AND NOT (g.family = 'database-error' AND g.line = ANY($4::text[]))
  GROUP BY g.family, g.line
  HAVING g.family <> 'gateway-rejected' OR count(DISTINCT nullif(
    coalesce(nullif(c.data->>'agentConnectionId', ''), 'bot:' || x.bot_id, c.system_actor,
@@ -27,14 +28,20 @@ SELECT coalesce(sum(n), 0)::int FROM (
 `
 
 type AgentGapClassCountParams struct {
-	Class string
-	Since pgtype.Timestamptz
-	Until pgtype.Timestamptz
+	Class     string
+	Since     pgtype.Timestamptz
+	Until     pgtype.Timestamptz
+	NoFinding []string
 }
 
 // Failures of one class in [since, until) (the watch's before and after windows).
 func (q *Queries) AgentGapClassCount(ctx context.Context, arg AgentGapClassCountParams) (int32, error) {
-	row := q.db.QueryRow(ctx, agentGapClassCount, arg.Class, arg.Since, arg.Until)
+	row := q.db.QueryRow(ctx, agentGapClassCount,
+		arg.Class,
+		arg.Since,
+		arg.Until,
+		arg.NoFinding,
+	)
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err

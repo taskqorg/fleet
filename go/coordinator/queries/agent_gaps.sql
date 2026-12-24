@@ -109,6 +109,7 @@ SELECT coalesce(sum(n), 0)::int FROM (
  LEFT JOIN execution c ON g.family = 'gateway-rejected' AND c.id = g.id
  LEFT JOIN execution x ON g.family = 'gateway-rejected' AND x.id = g.execution_id
  WHERE g.class = @class::text AND g.at >= @since::timestamptz AND g.at < @until::timestamptz
+   AND NOT (g.family = 'database-error' AND g.line = ANY(@no_finding::text[]))
  GROUP BY g.family, g.line
  HAVING g.family <> 'gateway-rejected' OR count(DISTINCT nullif(
    coalesce(nullif(c.data->>'agentConnectionId', ''), 'bot:' || x.bot_id, c.system_actor,
