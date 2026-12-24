@@ -35,13 +35,33 @@ func readStatements(t *testing.T) {
 		{"", "", false},
 		{"/* open", "", false},
 	} {
-		got, err := sqlText(c.in, read)
+		got, err := sqlText(c.in, read, false)
 		if (err == nil) != c.ok || got != c.want {
 			t.Errorf("%q: %q %v, want %q ok %v", c.in, got, err, c.want, c.ok)
 		}
 	}
-	if _, err := sqlText("UPDATE project SET a=1", contract.GatewayAccessLevelWrite); err != nil {
+	if _, err := sqlText("UPDATE project SET a=1", contract.GatewayAccessLevelWrite, true); err != nil {
 		t.Errorf("a write grant refused an update: %v", err)
+	}
+	// PostgreSQL: a ; that does not end a statement passes, on sql_query and sql_execute; two statements do not.
+	for _, s := range []string{`select string_agg(distinct kind, ';') from t`, `select 1 as "a;b"`, "select $$a;b$$",
+		"select '--' as a -- x; y", "select /* a; b */ 1", `select e'\';' as a`} {
+		got, readErr := sqlText(s, read, true)
+		_, writeErr := writeStatement(s, nil)
+		if got != s || readErr != nil || writeErr != nil {
+			t.Errorf("%q: %q, sql_query %v, sql_execute %v", s, got, readErr, writeErr)
+		}
+	}
+	if got, err := sqlText("-- a;\n/* outer /* inner */ ; end */ select 1", read, true); got != "select 1" || err != nil {
+		t.Errorf("leading nested comment: %q %v", got, err)
+	}
+	for _, s := range []string{"select ';'; commit", "select 1 -- ;\n; delete from t", "select $$;$$; drop table t",
+		`select 'a\'; rollback; --'`, "select /* ; */ 1; set transaction read write"} {
+		_, readErr := sqlText(s, read, true)
+		_, writeErr := writeStatement(s, nil)
+		if readErr == nil || writeErr == nil {
+			t.Errorf("%q passed: sql_query %v, sql_execute %v", s, readErr, writeErr)
+		}
 	}
 }
 
