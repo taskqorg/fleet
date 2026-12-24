@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/laboratory.md",
+  "route": "/lab",
+  "states": {
+    "default": "/lab/method",
+    "partial": "/lab/method-partial",
+    "unmeasured": "/lab/method-unmeasured",
+    "long": "/lab/method-long",
+    "loading": "/lab/method-loading"
+  },
+  "landmark": "[data-ui=method-compare]"
+}

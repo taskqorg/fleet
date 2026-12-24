@@ -1312,6 +1312,19 @@ func (v *LabMeasure) Validate() error {
 	return nil
 }
 
+type LabMethodPurposes struct {
+	Capabilities []string `json:"capabilities"`
+	ProjectId    string   `json:"projectId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *LabMethodPurposes) Validate() error {
+	if v.Capabilities == nil {
+		return Missing("capabilities")
+	}
+	return nil
+}
+
 type LabNoteKind string
 
 const (
@@ -2332,6 +2345,7 @@ type LabViewReply struct {
 	Experiments     []LabExperimentRecord `json:"experiments"`
 	History         []HistoryEntry        `json:"history"`
 	Leaderboard     LabLeaderboardReply   `json:"leaderboard"`
+	MethodPurposes  []LabMethodPurposes   `json:"methodPurposes"`
 	ProjectNames    map[string]string     `json:"projectNames"`
 	Ratings         []LabRating           `json:"ratings"`
 	UseCaseProjects map[string]string     `json:"useCaseProjects"`
@@ -2360,6 +2374,14 @@ func (v *LabViewReply) Validate() error {
 	}
 	if err := Check(&v.Leaderboard, "leaderboard"); err != nil {
 		return err
+	}
+	if v.MethodPurposes == nil {
+		return Missing("methodPurposes")
+	}
+	for i := range v.MethodPurposes {
+		if err := Check(&v.MethodPurposes[i], "methodPurposes"); err != nil {
+			return err
+		}
 	}
 	if v.ProjectNames == nil {
 		return Missing("projectNames")

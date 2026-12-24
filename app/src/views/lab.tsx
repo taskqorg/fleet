@@ -24,7 +24,7 @@ import { closedGroups, flipGroup } from '../lists.ts';
 import { listGroups, prefsRead, scopeIds, setListGroups, usePins, useViews } from '../prefs.ts';
 import { LabCreate } from './lab-create.tsx';
 import { LabComparison } from './lab-matrix.tsx';
-import { EntryFacts, Go, pipelinePath } from './project-overview.tsx';
+import { EntryFacts, Go, jobName, pipelinePath } from './project-overview.tsx';
 import { stepErrorText } from '../pipeline-run-model.ts';
 import { selectDefaultSwarmTrial } from './lab-swarm.ts';
 import {
@@ -96,6 +96,8 @@ function parseLabRoute(id?: string): LabRoute {
 
 const ROOT_USE_CASES_ID = 'root:use-cases';
 const ROOT_RUNS_ID = 'root:runs';
+const ROOT_METHODS_ID = 'root:methods';
+const METHOD_PROJECT_PREFIX = 'method:proj:';
 
 // The Runs root groups experiments by project (global Lab is the same pages, grouped by project); inside a project the
 // runs read active, drafts, finished, stopped, each newest first.
@@ -273,9 +275,20 @@ export function Lab(props: { id?: string }) {
     }));
   });
 
-  // A run view (Mine, Waiting for a decision) shows the runs only; All shows both roots.
+  // Methods: the purposes of each project whose recommended method the person can compare and change.
+  const methodTreeNodes = createMemo<CatalogueTreeNode[]>(() => (view.data?.methodPurposes ?? []).toSorted((a, b) => projectNameOf(a.projectId).localeCompare(projectNameOf(b.projectId))).map(p => ({
+    id: METHOD_PROJECT_PREFIX + p.projectId,
+    label: projectNameOf(p.projectId),
+    icon: 'folder-open' as const,
+    defaultCollapsed: false,
+    children: p.capabilities.map(c => ({ c, label: jobName(c) })).toSorted((a, b) => a.label.localeCompare(b.label)).map(({ c, label }) => ({
+      id: `method:${p.projectId}:${c}`, label, icon: 'network' as const, href: `/lab/methods/${encodeURIComponent(p.projectId)}/${encodeURIComponent(c)}`,
+    })),
+  })));
+
+  // A run view (Mine, Waiting for a decision) shows the runs only; All shows the methods first (one closed row above the long lists), then both.
   const rootNodes = createMemo<CatalogueTreeNode[]>(() => [
-    ...(preset() === VIEW_MINE || preset() === VIEW_WAITING ? [] : [{
+    ...(preset() === VIEW_MINE || preset() === VIEW_WAITING ? [] : [...(methodTreeNodes().length ? [{ id: ROOT_METHODS_ID, label: 'Methods', icon: 'network' as const, defaultCollapsed: true, children: methodTreeNodes() }] : []), {
       id: ROOT_USE_CASES_ID,
       label: 'Use cases',
       icon: 'chart-no-axes-column' as const,
@@ -292,7 +305,7 @@ export function Lab(props: { id?: string }) {
   ]);
 
   const defaultClosed = createMemo(() => {
-    const out: string[] = [];
+    const out: string[] = [ROOT_METHODS_ID];
     const r = route(), byId = useCaseById();
     const selectedUseCaseArchived = r.kind === 'use-case'
       ? (byId.get(r.useCaseId)?.status === 'obsolete' || byId.get(r.useCaseId)?.status === 'duplicate')
@@ -309,9 +322,10 @@ export function Lab(props: { id?: string }) {
       __pinned__: closed.has('__pinned__'),
       [ROOT_USE_CASES_ID]: closed.has(ROOT_USE_CASES_ID),
       [ROOT_RUNS_ID]: closed.has(ROOT_RUNS_ID),
+      [ROOT_METHODS_ID]: closed.has(ROOT_METHODS_ID),
     };
     for (const n of useCaseTreeNodes()) map[n.id] = closed.has(n.id);
-    for (const n of runTreeNodes()) map[n.id] = closed.has(n.id);
+    for (const n of [...runTreeNodes(), ...methodTreeNodes()]) map[n.id] = closed.has(n.id);
     return map;
   });
 
@@ -320,7 +334,7 @@ export function Lab(props: { id?: string }) {
   };
 
   const handleTreeSelect = (node: CatalogueTreeNode) => {
-    if (node.id === '__pinned__' || node.id === ROOT_USE_CASES_ID || node.id === ROOT_RUNS_ID || node.id.startsWith('run:') || node.id.startsWith(USE_CASE_PROJECT_PREFIX)) {
+    if (node.id === '__pinned__' || node.id === ROOT_USE_CASES_ID || node.id === ROOT_RUNS_ID || node.id === ROOT_METHODS_ID || node.id.startsWith(METHOD_PROJECT_PREFIX) || node.id.startsWith('run:') || node.id.startsWith(USE_CASE_PROJECT_PREFIX)) {
       toggleTreeFolder(node.id);
       return;
     }
@@ -425,7 +439,7 @@ export function Lab(props: { id?: string }) {
             }}
             onSelect={handleTreeSelect}
             onRowMenu={(node, at) => {
-              if (!node.children) setTreeMenu({ kind: useCaseById().has(node.id) ? 'use-case' : 'run', node, at });
+              if (!node.children && !node.id.startsWith('method:')) setTreeMenu({ kind: useCaseById().has(node.id) ? 'use-case' : 'run', node, at });
             }}
             emptyText={preset() === VIEW_MINE ? 'You have not requested a Lab run yet.' : preset() === VIEW_WAITING ? 'No finished run waits for a decision.' : 'No matching use cases or runs.'}
           />

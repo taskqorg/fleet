@@ -497,6 +497,18 @@ func (v BulkOpStatus) Valid() bool {
 	return false
 }
 
+// CatalogueComparison: What the methods' evidence has in common: one task set and one evaluator. Absent when no method has a comparable trial.
+type CatalogueComparison struct {
+	Evaluator    string `json:"evaluator"`
+	PlannedTasks int64  `json:"plannedTasks"`
+	Tasks        int64  `json:"tasks"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *CatalogueComparison) Validate() error {
+	return nil
+}
+
 // CatalogueDefinition: The whole config/catalogue.json as it is today (one capability).
 type CatalogueDefinition struct {
 	Capability    string            `json:"capability"`
@@ -518,7 +530,9 @@ func (v *CatalogueDefinition) Validate() error {
 }
 
 type CatalogueReply struct {
+	CanRecommend         *bool                 `json:"canRecommend,omitempty"`
 	Capability           json.RawMessage       `json:"capability"`
+	Comparison           *CatalogueComparison  `json:"comparison,omitempty"`
 	Methods              []CatalogueMethodView `json:"methods"`
 	ProjectId            string                `json:"projectId"`
 	RecommendationSource json.RawMessage       `json:"recommendationSource"`
@@ -530,6 +544,11 @@ type CatalogueReply struct {
 func (v *CatalogueReply) Validate() error {
 	if v.Capability == nil {
 		return Missing("capability")
+	}
+	if v.Comparison != nil {
+		if err := Check(v.Comparison, "comparison"); err != nil {
+			return err
+		}
 	}
 	if v.Methods == nil {
 		return Missing("methods")
