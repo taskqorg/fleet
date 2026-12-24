@@ -97,6 +97,7 @@ var (
 type hostPressureBeat struct {
 	contract.HostMetricsPoint
 	HostID, TraceID, Top, Workers string
+	Platform, MemoryPressureLevel *string
 	CPUAttrs                      map[string]string
 }
 
@@ -104,6 +105,8 @@ func readHostPressureFindings(ctx context.Context) ([]contract.Finding, error) {
 	var samples []hostPressureBeat
 	if err := spanStore.Query(ctx, `SELECT `+hostMetricColumns+`, host_id AS HostID, trace_id AS TraceID,
 		attrs['fleet.top'] AS Top, attrs['fleet.top_cpu_workers'] AS Workers,
+		nullIf(attrs['fleet.platform'], '') AS Platform,
+		nullIf(attrs['fleet.memory_pressure_level'], '') AS MemoryPressureLevel,
 		mapFilter((k, v) -> startsWith(k, 'fleet.top_cpu.'), attrs) AS CPUAttrs
 	FROM (
 		SELECT * FROM (
@@ -197,7 +200,7 @@ func hostSaturation(beats []hostPressureBeat) (float64, string) {
 }
 
 func hostSwapOccupied(b hostPressureBeat) bool {
-	return b.SwapUsed != nil && b.SwapTotal != nil && *b.SwapTotal > 0 && *b.SwapUsed > ruleSwapUsedShare*(*b.SwapTotal)
+	return swapOccupancyPressure(b.Platform, b.MemoryPressureLevel) && b.SwapUsed != nil && b.SwapTotal != nil && *b.SwapTotal > 0 && *b.SwapUsed > ruleSwapUsedShare*(*b.SwapTotal)
 }
 
 func consecutiveHostBeats(beats []hostPressureBeat, now time.Time) ([]time.Time, bool) {

@@ -94,7 +94,7 @@ func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation 
 
 // hostOverloadReason reports measured CPU, memory or disk pressure. Placement
 // separately checks reservations and observation gaps. Swap alone does not refuse placement: macOS keeps swap long after pressure passes, so a host with
-// free memory would stay refused; swap above ruleSwapUsedShare is named in the reason and fires host-saturation
+// free memory would stay refused; swap above ruleSwapUsedShare is named in the reason; host-saturation judges it with swapOccupancyPressure
 // (docs/designs/fleet-host-cleanup.md#6-host-saturation). The reason names the top three memory consumers.
 func hostOverloadReason(hostID string, load *hostLoadObservation, now int64) string {
 	return hostOverloadWithMemory(hostID, load, now, 0, 0)

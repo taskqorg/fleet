@@ -103,6 +103,12 @@ type pressureEvidence struct {
 	value    float64
 }
 
+// swapOccupancyPressure decides whether swap occupancy above a rule's share counts as memory pressure. macOS resizes its
+// swap, so the share crosses a threshold with no new bytes: a reported normal level rules that out.
+func swapOccupancyPressure(platform, level *string) bool {
+	return deref(platform) != "darwin" || deref(level) != "normal"
+}
+
 // A window requires observations of the same signal (and consumer command, where applicable)
 // across the entire hold. A single high point and the unseen time after the last beat prove no interval.
 func hostHealthWindows(samples []hostHealthSample, policy hostHealthPolicy) []pressureEvidence {
@@ -134,7 +140,9 @@ func hostHealthWindows(samples []hostHealthSample, policy hostHealthPolicy) []pr
 		}
 		if used, total := sample.SwapUsed, sample.SwapTotal; used != nil && total != nil && *total > 0 && *used <= *total {
 			if share := *used / *total; share >= policy.SwapShare {
-				observe(contract.HostPressureSignalSwap, "", share)
+				if swapOccupancyPressure(sample.Platform, sample.MemoryPressureLevel) {
+					observe(contract.HostPressureSignalSwap, "", share)
+				}
 			}
 		}
 		for _, consumer := range sample.TopRss {
@@ -228,7 +236,7 @@ func hostHealthRecovery(recovered map[string]bool, host string, sample hostHealt
 		recovered[hostHealthCause(host, contract.HostPressureSignalMemory)] = true
 	}
 	if used, total := sample.SwapUsed, sample.SwapTotal; used != nil && total != nil && *used >= 0 && *used <= *total &&
-		(*total == 0 || *used / *total < policy.SwapShare) {
+		(*total == 0 || *used / *total < policy.SwapShare || !swapOccupancyPressure(sample.Platform, sample.MemoryPressureLevel)) {
 		recovered[hostHealthCause(host, contract.HostPressureSignalSwap)] = true
 	}
 	if len(sample.TopRss) > 0 && !slices.ContainsFunc(sample.TopRss, func(c contract.HostRSSConsumer) bool {
