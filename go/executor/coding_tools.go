@@ -39,7 +39,7 @@ func codingToolContext(ctx context.Context, tool, home string) error {
 // process was lost), the user's systemd manager, which has no such limit, starts one and the check runs once more.
 func podmanReady(ctx context.Context, env []string, dir string) error {
 	info := func() error {
-		c := exec.Command("podman", "info", "--format", "{{.Host.Security.Rootless}}")
+		c := exec.Command(podmanPath(env), "info", "--format", "{{.Host.Security.Rootless}}")
 		c.Env, c.Dir = env, dir
 		return toolProbe(ctx, c)
 	}
@@ -47,8 +47,8 @@ func podmanReady(ctx context.Context, env []string, dir string) error {
 	if err == nil || ctx.Err() != nil || runtime.GOOS != "linux" {
 		return err
 	}
-	podman, lookErr := exec.LookPath("podman")
-	if lookErr != nil {
+	podman := podmanPath(env)
+	if !filepath.IsAbs(podman) {
 		return err
 	}
 	// KillMode=process: the pause process outlives the transient unit that made it.
@@ -60,6 +60,23 @@ func podmanReady(ctx context.Context, env []string, dir string) error {
 		return fmt.Errorf("%w; pause process not started: %v", err, startErr)
 	}
 	return info()
+}
+
+// podmanPath finds podman on the PATH of the command's own environment. A run worker's process has no PATH, and
+// exec.Command searches the process's PATH, not the command's. The bare name is returned when podman is not there.
+func podmanPath(env []string) string {
+	for _, v := range env {
+		path, ok := strings.CutPrefix(v, "PATH=")
+		if !ok {
+			continue
+		}
+		for _, dir := range filepath.SplitList(path) {
+			if p, err := exec.LookPath(filepath.Join(dir, "podman")); err == nil && filepath.IsAbs(p) {
+				return p
+			}
+		}
+	}
+	return "podman"
 }
 
 const toolErrorMax = 500
