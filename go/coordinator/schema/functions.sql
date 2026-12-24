@@ -596,6 +596,21 @@ BEGIN
  provider := v_provider; is_api_conn := coalesce(v_is_api, false); RETURN NEXT;
 END $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_execution_created()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+  -- data.createdAt of a bot run beside the run, so that the run-rate breaker does not load data (execution_created).
+  IF jsonb_typeof(NEW.data->'createdAt') = 'number' THEN
+    INSERT INTO execution_created AS c (execution_id, created_at) VALUES (NEW.id, to_timestamp((NEW.data->>'createdAt')::float8 / 1000))
+      ON CONFLICT (execution_id) DO UPDATE SET created_at = excluded.created_at WHERE c.created_at <> excluded.created_at;
+  ELSIF TG_OP = 'UPDATE' THEN
+    DELETE FROM execution_created WHERE execution_id = NEW.id;
+  END IF;
+  RETURN NULL;
+END $function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_execution_watch_signal(state execution_state, observation observation, problem text)
  RETURNS text
  LANGUAGE sql

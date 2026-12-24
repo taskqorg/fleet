@@ -1160,6 +1160,11 @@ type Execution struct {
 	WorksForBotID     *string
 }
 
+type ExecutionCreated struct {
+	ExecutionID string
+	CreatedAt   time.Time
+}
+
 type ExecutionObservation struct {
 	ID                *string
 	Kind              *ExecutionKind
