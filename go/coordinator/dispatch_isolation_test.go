@@ -434,7 +434,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		var detail string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM problem WHERE state='open' AND cause=$1),
 			(SELECT coalesce(data->>'waitDetail','') FROM execution WHERE id=$2)`,
-			"placement-defect:host:"+host+":project:"+bare+":repo:main:host_review_checkout", bareRun).Scan(&open, &detail); err != nil || open != want {
+			"placement-defect:host:"+host+":project:"+bare+":host_review_checkout", bareRun).Scan(&open, &detail); err != nil || open != want {
 			t.Fatalf("%s: checkout Problem open=%t, want %t; wait %q; err %v", name, open, want, detail, err)
 		}
 	}
