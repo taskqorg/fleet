@@ -241,9 +241,12 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		}
 
 		// telemetry_findings gives them in plain words, and says so when the store does not answer.
+		// Its rows end at until, so each read is dated by them and not by the clock: a minute later the rows would be missing.
+		read := until
 		findings := func(want ...string) {
 			t.Helper()
-			err := meter.readRises(ctx)
+			read = read.Add(time.Second)
+			err := meter.readRises(ctx, read)
 			_, reply := e.callJSON(t, "POST", "/api/ops/telemetry_findings", doc{}, e.ownerHeaders())
 			text, _ := reply["databaseTime"].(string)
 			for _, w := range want {
@@ -266,7 +269,7 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 		meter.days = meter.days[:1]
 		findings("Whether a statement rose is unknown: the meter has 1 earlier day ", "The most time:\nInvented took 2.5 s")
 		store.Close()
-		meter.risesAt = meter.risesAt.Add(-9 * time.Minute)
+		meter.risesAt = time.Now().Add(-9 * time.Minute)
 		findings("Reading the telemetry store failed: ", "\nOLD, the last good read was 9 minutes ago. ", "\nInvented took 2.5 s")
 	}()
 	if code, reply := e.callJSON(t, "POST", contract.RouteReceipts.Path, contract.Receipt{HostId: "healthy-host", ExecutionId: healthy, CommandId: start,
