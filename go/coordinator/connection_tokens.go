@@ -288,6 +288,12 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 		}
 		p := gatewayProviders[c.Provider]
 		spec := connSpec{Name: c.Name, Instructions: orNull(p.Rest["instructions"]), Tools: []toolSpec{}}
+		if c.Provider == serverCommandsProvider {
+			spec.Instructions, err = serverInstructions(q, c.Name, spec.Instructions, !slices.Contains(refusedTools, "server_restart"))
+			if err != nil {
+				return mintedSpecs{}, err
+			}
+		}
 		for _, t := range c.Tools {
 			tool, ok := p.Tools[t]
 			if !ok || tool.CoordinatorRequires != nil || slices.Contains(refusedTools, t) {

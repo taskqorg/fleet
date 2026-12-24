@@ -1400,11 +1400,25 @@ func TestSQLRules(t *testing.T) {
 
 	t.Run("server changes", func(t *testing.T) {
 		const grant, conn = "grant:server-changes", "desiign-server"
-		lifecycleSQL(t, e, `INSERT INTO access_server(id,address,host_key) VALUES('invented','127.0.0.1','ssh-ed25519 invented')`)
+		lifecycleSQL(t, e, `INSERT INTO access_server(id,address,host_key) VALUES('invented','127.0.0.1','ssh-ed25519 invented'),('invented2','127.0.0.1','ssh-ed25519 invented')`)
 		lifecycleSQL(t, e, `INSERT INTO access_grant(id,project_id,server_id,kind,level,state,request_id,asked_by,payload) VALUES($1,'desiign','invented','server','write','ready','r','x',$2::text::jsonb)`,
 			grant, string(jsonBytes(doc{"connection": conn, "scope": doc{"services": []string{"caddy"}}, "people": []string{testOwnerEmail}})))
+		reads := map[string]string{"desiign-invented-server": "invented", "desiign-invented2-server": "invented2"} // read grants beside it
+		for name, server := range reads {
+			lifecycleSQL(t, e, `INSERT INTO access_grant(id,project_id,server_id,kind,level,state,request_id,asked_by,payload,expires_at) VALUES($1,'desiign',$2,'server','read','ready',$1,'x',$3::text::jsonb,now()+interval '1 hour')`,
+				"grant:"+name, server, string(jsonBytes(doc{"connection": name, "scope": doc{"services": []string{"caddy", "live"}}, "people": []string{testOwnerEmail}})))
+		}
 		project, director := "desiign", testOwnerEmail
 		if err := e.app.store.Write(e.ctx, scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail)), []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			for name := range reads {
+				g, _, err := accessGrantGet(q, "grant:"+name)
+				if err != nil {
+					return err
+				}
+				if err := accessConnectionPut(q, g, name, nil); err != nil {
+					return err
+				}
+			}
 			g, _, err := accessGrantGet(q, grant)
 			if err != nil {
 				return err
@@ -1432,9 +1446,12 @@ func TestSQLRules(t *testing.T) {
 				}
 				if text := string(jsonBytes(got.Connections)); strings.Contains(text, "server_restart") != c.changes || strings.Contains(text, "server_release") != c.changes || !strings.Contains(text, "server_logs") {
 					t.Errorf("%s: %s", c.name, text)
+				} else if !strings.Contains(text, "Server invented of project desiign") || !strings.Contains(text, "Server invented2 of project desiign") ||
+					strings.Contains(text, "read, restart and release caddy") != c.changes {
+					t.Errorf("%s cannot tell its servers apart: %s", c.name, text)
 				}
 			}
-			holders := func() (n int) {
+			holders := func(conn string) (n int) {
 				snap, err := connSnapshot(q)
 				if err != nil {
 					t.Fatal(err)
@@ -1444,16 +1461,22 @@ func TestSQLRules(t *testing.T) {
 						n++
 					}
 				}
+				if a := snap.Connections["desiign-invented-server"].Access; a == nil || a.ExpiresAt == nil || deref(a.Project) != project || deref(a.Server) != "invented" {
+					t.Errorf("the read grant is published as %s", jsonBytes(a))
+				}
 				return n
 			}
-			if n := holders(); n != 6 {
+			if n := holders(conn); n != 6 {
 				t.Errorf("%d tokens reach the grant of their director, want 6", n)
 			}
 			if _, err := accessGrantPeople(q, &contract.AccessGrantPeopleRequest{Grant: grant, Remove: []string{testOwnerEmail}}); err != nil {
 				return err
 			}
-			if n := holders(); n != 0 {
+			if n := holders(conn); n != 0 {
 				t.Errorf("%d tokens reach a grant that names nobody", n)
+			}
+			if n := holders("desiign-invented-server"); n != 6 {
+				t.Errorf("%d tokens keep the read grant, want 6", n)
 			}
 			got, err := mintGrantFor(q, mintRun{ProjectID: &project, DirectedBy: &director, SessionRole: "worker"}, []string{conn})
 			if err == nil && len(got.Connections) != 0 {

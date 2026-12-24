@@ -2062,7 +2062,7 @@ const providersJSON = `
     "path": "/server/timers",
     "unit": "calls",
     "idempotent": true,
-    "description": "Timers of the granted services: last and next run and how the service ended.",
+    "description": "Timers of the granted services: the last run and how it ended; for a system service also the next run. For a service of a user (user/unit) it gives the last events only, never the next run.",
     "inputSchema": {"type": "object", "properties": {}}
    },
    "server_host": {

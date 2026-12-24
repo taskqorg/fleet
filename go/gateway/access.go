@@ -516,11 +516,19 @@ func accessSQLState(err error) string {
 	return state
 }
 
+// accessEnded: the grant is past its end. The coordinator does not rewrite the snapshot at that moment.
+func accessEnded(a *contract.GatewayAccess) bool {
+	return a.ExpiresAt != nil && *a.ExpiresAt <= time.Now().UnixMilli()
+}
+
 // serveAccess answers a call of a transport connection; nil means a download streamed.
 func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *request, args map[string]json.RawMessage, accept string) *answer {
 	a := q.c.Access
 	if a == nil {
 		return refusal(503, "error", "access-missing", "the connection has no grant on the gateway")
+	}
+	if accessEnded(a) {
+		return refusal(403, "error", "not-granted", "the grant of this connection ended on "+time.UnixMilli(*a.ExpiresAt).UTC().Format(time.RFC3339)+"; ask for a new one with access_grant_ask")
 	}
 	var in accessArgs
 	raw, _ := json.Marshal(args)

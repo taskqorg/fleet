@@ -71,9 +71,11 @@ func TestProductionAccessGrants(t *testing.T) {
 	t.Run("server commands of outside agents", func(t *testing.T) {
 		p := agentHubProject{ID: "app", Servers: []hubServerGrant{
 			{ID: "g1", Server: "one", Connection: "app-server", Services: []string{"app/app-web"}},
-			{ID: "g2", Server: "two", Connection: "app-two-server", Services: []string{"caddy"}, Write: true}}}
+			{ID: "g2", Server: "two", Connection: "app-two-server", Services: []string{"caddy"}, Write: true},
+			{ID: "g3", Server: "both", Connection: "app-both-server", Services: []string{"live", "dev"}},
+			{ID: "g4", Server: "both", Connection: "app-both-server-write", Services: []string{"dev"}, Write: true}}}
 		for _, c := range []struct{ server, service, grant string }{
-			{"one", "app/app-web", "g1"}, {"two", "", "g2"}, {"", "caddy", ""}, {"three", "caddy", ""}, {"one", "change", ""}, {"two", "change", "g2"},
+			{"one", "app/app-web", "g1"}, {"two", "", "g2"}, {"", "caddy", ""}, {"three", "caddy", ""}, {"one", "change", ""}, {"two", "change", "g2"}, {"both", "live", "g3"}, {"both", "change", "g4"},
 		} {
 			got := ""
 			if g, _, _ := hubServerPick(p, c.server, c.service, c.service == "change"); g != nil {

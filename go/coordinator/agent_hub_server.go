@@ -77,8 +77,13 @@ func listHubServerTools(projects []agentHubProject) []mcpserve.Tool {
 
 // hubServerPick: the person's grant on the project that covers the call: the named server (or the only one), and the
 // named service. A refusal says what is granted.
+// The gateway adds the person's other grants of the same project and server.
 func hubServerPick(proj agentHubProject, server, service string, change bool) (*hubServerGrant, string, error) {
 	if change {
+		if server != "" && slices.ContainsFunc(proj.Servers, func(g hubServerGrant) bool { return g.Server == server }) &&
+			!slices.ContainsFunc(proj.Servers, func(g hubServerGrant) bool { return g.Server == server && g.Write }) {
+			return nil, "no-server-grant", fail(403, "Your grants on "+server+" for project "+proj.ID+" are read only. Ask for the write level: access_grant_ask, kind server, level write, scope services, people")
+		}
 		proj.Servers = slices.DeleteFunc(slices.Clone(proj.Servers), func(g hubServerGrant) bool { return !g.Write })
 		if len(proj.Servers) == 0 {
 			return nil, "no-server-grant", fail(403, "Project "+proj.ID+" has no server write grant that names you. Ask for one: access_grant_ask, kind server, level write, scope services, people")
@@ -172,5 +177,5 @@ func (a *App) dispatchHubServerTool(ctx context.Context, auth *hubAuthContext, t
 	if json.Unmarshal(line.Output, &refusal) == nil && refusal.Reason != "" {
 		msg += ": " + refusal.Reason
 	}
-	return out, fail(int(max(line.Status, 400)), "Server command failed: "+msg)
+	return out, fail(int(max(line.Status, 400)), "Server command failed: "+msg+" (call "+line.CallId+")")
 }

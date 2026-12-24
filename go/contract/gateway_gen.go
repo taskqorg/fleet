@@ -202,12 +202,14 @@ type GatewayAccess struct {
 	Database      *string            `json:"database,omitempty"`
 	DbUser        *string            `json:"dbUser,omitempty"`
 	DenyFunctions []string           `json:"denyFunctions,omitempty"`
+	ExpiresAt     *int64             `json:"expiresAt,omitempty"`
 	Grant         string             `json:"grant"`
 	Hops          []GatewayHop       `json:"hops"`
 	Key           string             `json:"key"`
 	Level         GatewayAccessLevel `json:"level"`
 	Password      *string            `json:"password,omitempty"`
 	Paths         []string           `json:"paths,omitempty"`
+	Project       *string            `json:"project,omitempty"`
 	Server        *string            `json:"server,omitempty"`
 	Services      []string           `json:"services,omitempty"`
 	Tables        []string           `json:"tables,omitempty"`
