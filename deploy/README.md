@@ -58,6 +58,21 @@ Once per host, from a published release, each host downloading it itself from Gi
    4. The way back, also with the intake `paused` and no run: stop the executor, rename the new folder at the default data path, make the link again as the executor's user (`ln -s /home/fleet-agent/data/executor-pds18 /home/fleet-agent/.local/state/fleet/executor`), start the executor. The data itself never moves.
 6. **Check** with `hosts_list` as above: every host at `$v`. The first `fleet-update` run marks the installed release healthy (`update.state: ok`).
 
+## Lost replies: name the hop
+
+A reply travels coordinator → Caddy → `cloudflared` → Cloudflare edge → client. The Caddy site [fleet.caddy.candidate](infrastructure/fleet.caddy.candidate) writes one access line per request to Caddy's journal. Releases do not install it. The line appears only after an operator on PDS18 compares the installed Fleet site under `/etc/caddy/sites` with this file, copies the `log` block, runs `caddy validate --config /etc/caddy/Caddyfile` and then `systemctl reload caddy`.
+
+Find the request by the trace ID that the browser report, the executor client span and the coordinator server span carry: `journalctl -u caddy --since <time> | grep <traceId>`. `Cf-Ray` on the same line is Cloudflare's ID for the request. `duration` runs from Caddy taking the request to Caddy finishing it, and `size` counts the reply body bytes Caddy wrote.
+
+| Coordinator server span | Caddy line | The reply was lost |
+|---|---|---|
+| answered quickly | 200, short `duration`, body `size` | after Caddy wrote it: `cloudflared`, its link to the edge, or for a timeout (not a 524) the edge's link to the client. Read the `cloudflared` journal at that second |
+| answered quickly | long `duration` or status 0 (the caller side left first) | between the coordinator and Caddy, or in Caddy's write towards `cloudflared` |
+| none | status 0 or 502 | before the coordinator answered: Caddy, the access guard or the coordinator socket |
+| none | no line | before Caddy: client, edge or `cloudflared` |
+
+A written reply is not proof that `cloudflared` received it: the bytes can still sit in a socket buffer. A missing line also has a plain cause: Caddy writes it when the request ends, and journald can drop lines.
+
 ## Manual rollback
 
 When `fleet-update` itself is broken: `deploy/install-release.sh --rollback` on the host (PDS18 executor: as root with `FLEET_RELEASES=/opt/fleet-agent/releases`) points `current` at `previous` and restarts the same services. Restore a database only by hand, from `/backup/fleet/pre-deploy/fleet-pre-<version>.dump`.
