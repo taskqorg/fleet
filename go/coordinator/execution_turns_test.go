@@ -4389,6 +4389,74 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	// An automatic recovery turn without a host is withdrawn when its task finishes outside Fleet, a person's retry is not.
+	// T-FLT-1257: the worker that published the head ended to wait for its review, and a later turn of the conversation
+	// merged it and reported. Without that report the task is held, and a retry is open.
+	t.Run("visual head published by a silent turn", func(t *testing.T) {
+		const project, repo = "fleet", "taskqorg/fleet"
+		if code, reply := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": project, "requestId": "silent-publisher", "content": doc{"contextFiles": []doc{{"path": "rules.md", "text": "Invented"}}, "settings": doc{
+			"id": project, "name": "Invented", "contextFiles": []string{"rules.md"}, "integration": doc{"mode": "pr", "autoMerge": true},
+			"repos": []doc{{"id": "main", "remote": "git@github.com:" + repo + ".git", "defaultBranch": "main"}}}}}, e.ownerHeaders()); code != 200 {
+			t.Fatal(code, reply)
+		}
+		for i, reported := range []bool{true, false} {
+			task, sid, publisher, later := newID(), newID(), newID(), newID()
+			head, number := strings.Repeat(fmt.Sprint(i+1), 40), 2726+i
+			link := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by,expected_outcome,result_destination,completion_requirements)
+				VALUES($1,$2,$1,'waiting',$3,$4,'Change the pill.','The owner''s design choice recorded on this task','{"visualImpact":"visual"}')`, task, project, awaitingResult, testOwnerEmail)
+			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, task, project, testOwnerEmail)
+			for n, run := range []string{publisher, later} {
+				record := doc{}
+				if run == later && reported {
+					record["report"] = doc{"outcome": "succeeded", "summary": "Ready."}
+				}
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,data)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now()-make_interval(mins=>$6),now()-make_interval(mins=>$6-1),$7::text::jsonb)`,
+					run, task, sid, project, testOwnerEmail, 30-10*n, string(jsonBytes(record)))
+			}
+			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,state,answer,answered_by,answered_at,data)
+				VALUES($1,'operator_decision',$2,$3,'Invented','answered','Use this unsealed draft',$4,now(),$5::text::jsonb)`, newID(), project, task, testOwnerEmail,
+				string(jsonBytes(doc{"designUnsealedSelection": doc{"revision": 1, "unsealed": true}, "designBuildExecution": later, "priorDesignBuildExecutions": []string{publisher}})))
+			lifecycleSQL(t, e, "INSERT INTO audit_log(id,actor,target,field,project_id,at,value) VALUES($1,'invented',$2,'publish_draft',$3,now()-interval '29 minutes',$4::text::jsonb)",
+				newID(), "publishing:"+repo, project, string(jsonBytes(doc{"sourceExecutionId": publisher, "commandId": "c", "provider": "github", "host": "github.com", "repo": repo,
+					"kind": "pull_request", "baseBranch": "main", "state": "OPEN", "number": number, "branch": "fleet/" + sid, "headSha": head})))
+			at := now.Add(-time.Minute).Format(time.RFC3339)
+			pr := deliveryMergedPR{Number: int64(number), Repo: repo, URL: link, Branch: "fleet/" + sid, HeadSHA: head, MergeSHA: strings.Repeat("b", 40), MergedAt: at, DeliveredAt: at, Delivered: true, Stage: "installed"}
+			lifecycleSQL(t, e, "INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3::text::jsonb,$4)", task, project,
+				string(jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true})), deliveryCheckKey(task, "", pr))
+			code, reply := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": task}, e.ownerHeaders())
+			var offered, result string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(delivered_result->>'executionId',''),coalesce(delivered_result->>'resultId','') FROM task WHERE id=$1", task).Scan(&offered, &result); err != nil {
+				t.Fatal(err)
+			}
+			if reported {
+				if code != 200 || offered != later {
+					t.Errorf("reported later turn: %d %v, offers %q, want %q", code, reply["message"], offered, later)
+				}
+				if code, reply := e.callJSON(t, "POST", "/api/ops/task_accept", doc{"taskId": task, "resultId": result}, e.ownerHeaders()); code != 200 {
+					t.Errorf("accept the reported result: %d %v", code, reply["message"])
+				}
+				continue
+			}
+			var text string
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				if err := taskRecoveryProblem(q, row, later, sid, errMissingSuccessfulWorkReport.Error(), "result"); err != nil {
+					return err
+				}
+				return q.tx.QueryRow(q.ctx(), "SELECT text FROM problem WHERE source='task-recovery' AND data->>'taskId'=$1", task).Scan(&text)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if code != 409 || offered != "" || !strings.Contains(text, "Eligible controls: retry.") {
+				t.Errorf("no report at all: %d %v, offers %q, Problem %q", code, reply["message"], offered, text)
+			}
+		}
+	})
+
 	t.Run("turn of a task finished outside", func(t *testing.T) {
 		for _, person := range []bool{false, true} {
 			task, sid, run, turn := newID(), newID(), newID(), newID()

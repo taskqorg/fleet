@@ -919,6 +919,30 @@ func requireNoTaskRecoveryDeliveryEvidence(q *Request, taskID string) error {
 	return err
 }
 
+// installedWithoutReport: the task's change is installed, and result selection refuses it only for the missing work report.
+func installedWithoutReport(q *Request, t db.Task) (bool, error) {
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || deref(proof.ProjectID) != deref(t.ProjectID) {
+		return false, err
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil || !taskDeliveryInstalled(pr) {
+		return false, err
+	}
+	_, err = eligibleTaskResult(q, t.ID, false, false, false, nil)
+	if errors.Is(err, errMissingSuccessfulWorkReport) {
+		return true, nil
+	}
+	var refusal *HTTPError
+	if errors.As(err, &refusal) && refusal.Code == 409 {
+		return false, nil
+	}
+	return false, err
+}
+
 // recoverHostLostTask runs under the same locks and transaction as abandonment.
 // An existing custodian (including the delivery reducer) keeps its normal wake.
 func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []agentCommand) error {
@@ -1149,7 +1173,14 @@ func taskRecoveryRetrySessionFor(q *Request, t db.Task, latest db.TaskAcceptance
 			return nil, serr
 		} else if !failedRecoveryDeliveryStage(stage) {
 			if err := requireNoTaskRecoveryDeliveryEvidence(q, t.ID); err != nil {
-				return nil, err
+				// Delivery that is in but has no work report cannot be reconciled without one: a retry gets the report.
+				silent, serr := installedWithoutReport(q, t)
+				if serr != nil {
+					return nil, serr
+				}
+				if !silent {
+					return nil, err
+				}
 			}
 		}
 	}
