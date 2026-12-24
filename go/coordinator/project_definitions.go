@@ -134,6 +134,9 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		if !slices.Equal(projectBugsinkNames(recOf(previous)), projectBugsinkNames(recOf(next))) {
 			return nil, fail(403, "Changing the Bugsink project mapping requires Fleet administration access")
 		}
+		if !slices.Equal(outsideConnections(recOf(previous)), outsideConnections(recOf(next))) {
+			return nil, fail(403, "Changing the connections offered to outside agents requires Fleet administration access")
+		}
 		if js(jsonValue(projectCIRerunSetting(previous))) != js(jsonValue(projectCIRerunSetting(next))) {
 			return nil, fail(403, "Changing the CI rerun grant requires Fleet administration access")
 		}

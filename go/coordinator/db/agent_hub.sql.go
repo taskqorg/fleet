@@ -234,67 +234,90 @@ func (q *Queries) AgentConnectionsRevokePerson(ctx context.Context, personEmail 
 	return items, nil
 }
 
-const hubSiteCallGatewayLine = `-- name: HubSiteCallGatewayLine :execrows
+const hubCallGatewayLine = `-- name: HubCallGatewayLine :execrows
 UPDATE execution SET
- data = CASE WHEN $1::jsonb->>'outcome' <> 'unknown'
+ data = CASE WHEN $1::jsonb->>'outcome' <> 'unknown' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown')
   THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || $1::jsonb ELSE data END
-  || '{"gatewayLine": true}'::jsonb,
- state = CASE WHEN $1::jsonb->>'outcome' <> 'unknown' THEN $2::execution_state ELSE state END,
- problem = CASE WHEN $1::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END
-WHERE id = $3::text AND kind = 'tool_run' AND data->>'tool' = 'site_call' AND NOT data ? 'gatewayLine'
+  || jsonb_strip_nulls($2::jsonb) || '{"gatewayLine": true}'::jsonb,
+ state = CASE WHEN $1::jsonb->>'outcome' <> 'unknown' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown') THEN $3::execution_state ELSE state END,
+ problem = CASE WHEN $1::jsonb->>'outcome' = 'ok' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown') THEN NULL ELSE problem END
+WHERE id = $4::text AND kind = 'tool_run' AND data->>'tool' IN ('site_call', 'connection_call') AND NOT data ? 'gatewayLine'
 `
 
-type HubSiteCallGatewayLineParams struct {
+type HubCallGatewayLineParams struct {
 	Outcome []byte
+	Line    []byte
 	State   ExecutionState
 	ID      string
 }
 
-// The gateway's spool line of a site_call the hub recorded first, marked once so its key accounting runs once. A known
-// gateway outcome replaces the hub's (the hub may have lost the answer: unknown); an unknown one keeps the hub's.
-func (q *Queries) HubSiteCallGatewayLine(ctx context.Context, arg HubSiteCallGatewayLineParams) (int64, error) {
-	result, err := q.db.Exec(ctx, hubSiteCallGatewayLine, arg.Outcome, arg.State, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const hubSiteCallMerge = `-- name: HubSiteCallMerge :execrows
-UPDATE execution SET
- data = CASE WHEN $1::jsonb->>'outcome' <> 'unknown'
-  THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || $1::jsonb ELSE data END || $2::jsonb,
- state = CASE WHEN $1::jsonb->>'outcome' <> 'unknown' THEN $3::execution_state ELSE state END,
- problem = CASE WHEN $1::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END,
- directed_by = $4::text, system_actor = NULL, parent_execution_id = $5::text
-WHERE id = $6::text AND kind = 'tool_run' AND data->>'tool' = 'site_call'
-`
-
-type HubSiteCallMergeParams struct {
-	Outcome           []byte
-	Data              []byte
-	State             ExecutionState
-	DirectedBy        string
-	ParentExecutionID *string
-	ID                string
-}
-
-// The hub's record of a site_call whose gateway spool line was ingested first (one execution per call id): the hub's
-// fields (person, agent connection, MCP session, run, grant detail) replace the gateway's on the shared row. The outcome
-// (state, outcome, status, error) changes only for a known one: a hub that lost the answer (unknown) keeps the gateway's.
-func (q *Queries) HubSiteCallMerge(ctx context.Context, arg HubSiteCallMergeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, hubSiteCallMerge,
+// The gateway's spool line of a site_call or connection_call the hub recorded first, marked once so its usage and key
+// are accounted once. A known gateway outcome replaces the hub's (the hub may have lost the answer: unknown); an unknown
+// one keeps the hub's. A connection_call keeps every outcome the hub knows: a reply the hub could not hand over failed.
+func (q *Queries) HubCallGatewayLine(ctx context.Context, arg HubCallGatewayLineParams) (int64, error) {
+	result, err := q.db.Exec(ctx, hubCallGatewayLine,
 		arg.Outcome,
-		arg.Data,
+		arg.Line,
 		arg.State,
-		arg.DirectedBy,
-		arg.ParentExecutionID,
 		arg.ID,
 	)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const hubCallMerge = `-- name: HubCallMerge :one
+UPDATE execution SET
+ data = CASE WHEN $1::jsonb->>'outcome' <> 'unknown'
+  THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || $1::jsonb ELSE data END || jsonb_strip_nulls($2::jsonb),
+ state = CASE WHEN $1::jsonb->>'outcome' <> 'unknown' THEN $3::execution_state ELSE state END,
+ problem = CASE WHEN $1::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END,
+ project_id = coalesce($4::text, project_id),
+ directed_by = $5::text, system_actor = NULL, parent_execution_id = $6::text
+WHERE id = $7::text AND kind = 'tool_run' AND data->>'tool' IN ('site_call', 'connection_call')
+RETURNING state::text AS state, coalesce(data->>'outcome', '')::text AS outcome, coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'errorClass', '')::text AS error_class
+`
+
+type HubCallMergeParams struct {
+	Outcome           []byte
+	Data              []byte
+	State             ExecutionState
+	ProjectID         *string
+	DirectedBy        string
+	ParentExecutionID *string
+	ID                string
+}
+
+type HubCallMergeRow struct {
+	State      string
+	Outcome    string
+	ErrorCode  string
+	ErrorClass string
+}
+
+// The hub's record of a site_call or connection_call whose gateway spool line was ingested first (one execution per call
+// id): the hub's fields (project, person, agent connection, MCP session, run, detail) replace the gateway's on the shared
+// row; the line's usage and key stay. The outcome (state, outcome, status, error) changes only for a known one: a hub
+// that lost the answer (unknown) keeps the gateway's. The row's own outcome is returned.
+func (q *Queries) HubCallMerge(ctx context.Context, arg HubCallMergeParams) (HubCallMergeRow, error) {
+	row := q.db.QueryRow(ctx, hubCallMerge,
+		arg.Outcome,
+		arg.Data,
+		arg.State,
+		arg.ProjectID,
+		arg.DirectedBy,
+		arg.ParentExecutionID,
+		arg.ID,
+	)
+	var i HubCallMergeRow
+	err := row.Scan(
+		&i.State,
+		&i.Outcome,
+		&i.ErrorCode,
+		&i.ErrorClass,
+	)
+	return i, err
 }
 
 const hubSiteCallSettle = `-- name: HubSiteCallSettle :one

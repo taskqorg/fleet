@@ -86,7 +86,7 @@ var reviewedTriggers = map[string]string{
 	"execution_spend_on_totals_del":    "d2ce9e15199443d6", // recomputes execution_spend; derived
 	"execution_spend_on_totals_ins":    "9eed74f62ab47bef", // recomputes execution_spend; derived
 	"execution_spend_on_totals_upd":    "b8aa3a8d2721a1e2", // recomputes execution_spend; derived
-	"fleet_activity":                   "8c4653c16c582aa9", // appends to activity
+	"fleet_activity":                   "008b20da6f615259", // appends to activity
 	"fleet_append_only":                "ccfc6466358cd12d", // only refuses
 	"fleet_artifact_change":            "dcbb59fb9d741681", // appends to change and wake_outbox
 	"fleet_change":                     "be6151950a1b2d58", // appends to change and wake_outbox

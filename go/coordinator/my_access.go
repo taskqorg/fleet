@@ -129,6 +129,9 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 
 	for _, project := range outsideProjects {
 		offered[project.ID] = project.readable()
+		for _, c := range project.Connections {
+			offered[project.ID] = append(offered[project.ID], c.Name)
+		}
 		for _, grant := range project.Servers {
 			offered[project.ID] = append(offered[project.ID], grant.Connection)
 		}
@@ -237,7 +240,7 @@ func connectorAudiences(q *Request, p *Person, project string, manage bool) ([]c
 // before it resolved a grant records none.
 func accessGrantCallTouch(q *Request, tool string, out hubToolOutcome, person string, at int64, state string) error {
 	id := out.grantID
-	if id == "" && (tool == "sql_schema" || tool == "sql_query" || tool == "sql_execute") && out.connection != "" && out.connection != "agent-hub" {
+	if id == "" && (tool == "sql_schema" || tool == "sql_query" || tool == "sql_execute" || tool == hubConnectionCall) && out.connection != "" && out.connection != "agent-hub" {
 		g, err := accessGrantServing(q, out.connection)
 		if err != nil || g == nil {
 			return err

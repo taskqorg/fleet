@@ -1436,6 +1436,8 @@ func TestSQLRules(t *testing.T) {
 				{"reviewer", mintRun{SessionRole: "reviewer"}, false},
 				{"review without a role", mintRun{SessionProfile: claudeReviewProfile}, false},
 				{"read-only run", mintRun{ReadOnly: true}, false},
+				{"agent step of a pipeline", mintRun{PipelineRunID: ptr("run")}, false},
+				{"api step of a pipeline", mintRun{Step: true}, false},
 			} {
 				c.run.ProjectID, c.run.DirectedBy = &project, &director
 				got, err := mintGrantFor(q, c.run, []string{accessGrantAll})
@@ -1464,8 +1466,8 @@ func TestSQLRules(t *testing.T) {
 				}
 				return n
 			}
-			if n := holders(conn); n != 4 {
-				t.Errorf("%d tokens reach the grant of their director, want 4", n)
+			if n := holders(conn); n != 6 {
+				t.Errorf("%d tokens reach the grant of their director, want 6", n)
 			}
 			if _, err := accessGrantPeople(q, &contract.AccessGrantPeopleRequest{Grant: grant, Remove: []string{testOwnerEmail}}); err != nil {
 				return err
@@ -1473,8 +1475,8 @@ func TestSQLRules(t *testing.T) {
 			if n := holders(conn); n != 0 {
 				t.Errorf("%d tokens reach a grant that names nobody", n)
 			}
-			if n := holders("desiign-invented-server"); n != 4 {
-				t.Errorf("%d tokens keep the read grant, want 4", n)
+			if n := holders("desiign-invented-server"); n != 6 {
+				t.Errorf("%d tokens keep the read grant, want 6", n)
 			}
 			got, err := mintGrantFor(q, mintRun{ProjectID: &project, DirectedBy: &director, SessionRole: "worker"}, []string{conn})
 			if err == nil && len(got.Connections) != 0 {
@@ -5171,6 +5173,106 @@ func TestSQLRules(t *testing.T) {
 			}
 			if code != c.want || accepted != (c.want == 200) {
 				t.Errorf("%s: answer %d %v, accepted %v, want %d", c.name, code, reply["message"], accepted, c.want)
+			}
+		}
+	})
+
+	// An outside agent's connection_call has two records, the hub's and the gateway's line. Risk: its spend is lost or
+	// counted twice, so a stop budget does not hold, or the call is missing in the project's History.
+	t.Run("spend of an outside agent", func(t *testing.T) {
+		const project, conn = "specq", "agent-spend"
+		const token = "run-token:agent-spend"
+		lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,payload) VALUES ('connection:paid','paid','tavily','{"intake":"all","tools":["web_search"],"access":{"projects":["specq"]}}')`)
+		lifecycleSQL(t, e, `INSERT INTO oauth_client(client_id,client_name,redirect_uris) VALUES ('spend-client','fixture',ARRAY['http://localhost/callback'])`)
+		lifecycleSQL(t, e, `INSERT INTO agent_connection(id,person_email,label,client_id,client_claim,run_token_id) VALUES ($1,$2,'fixture','spend-client','fixture',$3)`, conn, testOwnerEmail, token)
+		auth := &hubAuthContext{person: e.app.peopleSnapshot().person(testOwnerEmail), connID: conn}
+		write := func(f func(q *Request) error) {
+			t.Helper()
+			if err := e.app.store.Write(e.ctx, nil, nil, f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(func(q *Request) error {
+			return runTokenPut(q, runToken{ID: token, Sha256: "agent-spend", DirectedBy: ptr(testOwnerEmail), Personal: ptr(agentHubTokenPrefix + conn), CreatedAt: jsonBytes(nowMs())})
+		})
+		// What the hub reads from a files grant becomes an artifact of the project, so the grant covers all its people.
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			for who, want := range map[string]bool{"": true, "member@trial.test": true, "outsider@trial.test": false} {
+				g := accessGrant{}
+				if g.ProjectID, g.Kind, g.Level = "desiign", "files", "read"; who != "" {
+					g.People = []string{who}
+				}
+				if got, err := grantCoversProject(q, g); err != nil || got != want {
+					t.Errorf("a files grant for %q covers the project: %v, %v, want %v", who, got, err, want)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		spent := 0.0
+		for _, c := range []struct {
+			name         string
+			hub, gateway contract.CallOutcome
+			lineFirst    bool
+			want         string
+		}{
+			{"hub first", contract.CallOutcomeOk, contract.CallOutcomeOk, false, "succeeded"},
+			{"line first", contract.CallOutcomeOk, contract.CallOutcomeOk, true, "succeeded"},
+			{"lost answer, hub first", contract.CallOutcomeUnknown, contract.CallOutcomeOk, false, "succeeded"},
+			{"lost answer, line first", contract.CallOutcomeUnknown, contract.CallOutcomeOk, true, "succeeded"},
+			{"reply not stored, hub first", contract.CallOutcomeError, contract.CallOutcomeOk, false, "failed"},
+			{"reply not stored, line first", contract.CallOutcomeError, contract.CallOutcomeOk, true, "failed"},
+		} {
+			call := newID()
+			hub := func() {
+				write(func(q *Request) error {
+					return insertHubToolRun(q, auth, "", hubConnectionCall, hubToolOutcome{callID: call, sharedRow: true, connection: "paid",
+						projectID: ptr(project), outcome: c.hub, status: 200, detail: ptr("tool: web_search; artifact: kept")}, nowMs(), 5)
+				})
+			}
+			line := func() {
+				for range 2 { // a repeated pass over the spool counts nothing again
+					write(func(q *Request) error {
+						_, err := connRecord(q, contract.CallLine{CallId: call, TokenSha256: ptr("agent-spend"), ExecutionId: ptr(""), Connection: "paid", Tool: "web_search",
+							Status: 200, Outcome: c.gateway, StartedAt: nowMs(), Ms: 5, Usage: &contract.CallUsage{Unit: "credits", Amount: 50},
+							Tokens: &contract.CallTokens{Input: 7, Output: 3}, Model: ptr("invented-model")})
+						return err
+					})
+				}
+			}
+			if c.lineFirst {
+				line()
+				hub()
+			} else {
+				hub()
+				line()
+			}
+			spent += 50
+			var state, got, detail string
+			var usage float64
+			var tokens, history int64
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT x.state::text, x.project_id, x.data->>'detail', (x.data->'usage'->>'amount')::float8, t.tokens_input,
+				(SELECT count(*) FROM activity a WHERE a.subject='execution:'||x.id AND a.project_id=$2 AND a.detail->>'detail' LIKE '%artifact: kept' AND a.outcome=CASE x.state WHEN 'succeeded' THEN 'ok' ELSE 'failed' END)
+				FROM execution x JOIN execution_totals t ON t.execution_id=x.id AND t.project_id=x.project_id WHERE x.id='call:'||$1`, call, project).
+				Scan(&state, &got, &detail, &usage, &tokens, &history); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if state != c.want || got != project || !strings.HasSuffix(detail, "artifact: kept") || usage != 50 || tokens != 7 || history != 1 {
+				t.Errorf("%s: %s on %s, %q, usage %v, tokens %d, %d history entries", c.name, state, got, detail, usage, tokens, history)
+			}
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				credits, _, err := spend(q, db.Budget{Scope: "connection", ScopeID: "paid", Unit: "credits"})
+				if err != nil {
+					return err
+				}
+				calls, _, err := spend(q, db.Budget{Scope: "connection", ScopeID: "paid", Unit: "calls"})
+				if err == nil && (*credits != spent || *calls != spent/50) {
+					t.Errorf("%s: the budget reads %v credits in %v calls, want %v", c.name, *credits, *calls, spent)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
 			}
 		}
 	})

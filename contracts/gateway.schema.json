@@ -110,6 +110,7 @@
       "projectId": {"type": "string"},
       "experimentId": {"type": "string"},
       "systemActor": {"type": "string", "$comment": "Service identity on tokens minted by the coordinator."},
+      "agentHub": {"type": "boolean", "$comment": "The token the coordinator uses for one outside agent connection; only the coordinator holds it, so it may name its calls' ids (X-Fleet-Write-Nonce)."},
       "bugsinkProjects": {"$comment": "Scoped worker grant for the canonical Bugsink connection. The connection is omitted from the unscoped connections array.", "type": "array", "items": {"type": "string"}},
       "fileDownloads": {"$comment": "Connections whose minted tool spec includes a file download tool.", "type": "array", "items": {"type": "string"}},
       "refusedTools": {"$comment": "Tools refused to this run on every connection: a bot's run neither merges nor deploys.", "type": "array", "items": {"type": "string"}}}},

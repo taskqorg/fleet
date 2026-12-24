@@ -94,28 +94,32 @@ WHERE kind = 'tool_run'
 ORDER BY started_at DESC NULLS LAST, seq DESC
 LIMIT @row_limit;
 
--- name: HubSiteCallMerge :execrows
--- The hub's record of a site_call whose gateway spool line was ingested first (one execution per call id): the hub's
--- fields (person, agent connection, MCP session, run, grant detail) replace the gateway's on the shared row. The outcome
--- (state, outcome, status, error) changes only for a known one: a hub that lost the answer (unknown) keeps the gateway's.
+-- name: HubCallMerge :one
+-- The hub's record of a site_call or connection_call whose gateway spool line was ingested first (one execution per call
+-- id): the hub's fields (project, person, agent connection, MCP session, run, detail) replace the gateway's on the shared
+-- row; the line's usage and key stay. The outcome (state, outcome, status, error) changes only for a known one: a hub
+-- that lost the answer (unknown) keeps the gateway's. The row's own outcome is returned.
 UPDATE execution SET
  data = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown'
-  THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || @outcome::jsonb ELSE data END || @data::jsonb,
+  THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || @outcome::jsonb ELSE data END || jsonb_strip_nulls(@data::jsonb),
  state = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown' THEN @state::execution_state ELSE state END,
  problem = CASE WHEN @outcome::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END,
+ project_id = coalesce(sqlc.narg('project_id')::text, project_id),
  directed_by = @directed_by::text, system_actor = NULL, parent_execution_id = sqlc.narg('parent_execution_id')::text
-WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' = 'site_call';
+WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' IN ('site_call', 'connection_call')
+RETURNING state::text AS state, coalesce(data->>'outcome', '')::text AS outcome, coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'errorClass', '')::text AS error_class;
 
--- name: HubSiteCallGatewayLine :execrows
--- The gateway's spool line of a site_call the hub recorded first, marked once so its key accounting runs once. A known
--- gateway outcome replaces the hub's (the hub may have lost the answer: unknown); an unknown one keeps the hub's.
+-- name: HubCallGatewayLine :execrows
+-- The gateway's spool line of a site_call or connection_call the hub recorded first, marked once so its usage and key
+-- are accounted once. A known gateway outcome replaces the hub's (the hub may have lost the answer: unknown); an unknown
+-- one keeps the hub's. A connection_call keeps every outcome the hub knows: a reply the hub could not hand over failed.
 UPDATE execution SET
- data = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown'
+ data = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown')
   THEN (data - 'outcome' - 'status' - 'errorCode' - 'errorClass' - 'callFailureClasses') || @outcome::jsonb ELSE data END
-  || '{"gatewayLine": true}'::jsonb,
- state = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown' THEN @state::execution_state ELSE state END,
- problem = CASE WHEN @outcome::jsonb->>'outcome' = 'ok' THEN NULL ELSE problem END
-WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' = 'site_call' AND NOT data ? 'gatewayLine';
+  || jsonb_strip_nulls(@line::jsonb) || '{"gatewayLine": true}'::jsonb,
+ state = CASE WHEN @outcome::jsonb->>'outcome' <> 'unknown' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown') THEN @state::execution_state ELSE state END,
+ problem = CASE WHEN @outcome::jsonb->>'outcome' = 'ok' AND (data->>'tool' = 'site_call' OR data->>'outcome' = 'unknown') THEN NULL ELSE problem END
+WHERE id = @id::text AND kind = 'tool_run' AND data->>'tool' IN ('site_call', 'connection_call') AND NOT data ? 'gatewayLine';
 
 -- name: HubSiteCallSettle :one
 -- After a site_call's two records merged: the hub's detail names the merged row's final status, and the row answers the
