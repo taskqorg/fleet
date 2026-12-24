@@ -205,6 +205,45 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 			t.Errorf("refusal for %s: %d %s", id, code, message)
 		}
 	}
+	// One approval by the owner, asked from another project's Problem, installs the grants Fleet can write itself. They
+	// read the key from Fleet's own account file, so replacing that file replaces their key.
+	account := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, "project-browser", siteAgentsFile), jsonBytes(doc{"clientId": "invented-id", "clientSecret": value}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	account("invented-site-key-5")
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,project_id,text,data) VALUES ('site-problem','problem:invented:site','direct','fleet','Invented','{}')`)
+	code, asked := e.callJSON(t, "POST", "/api/ops/problem_escalate", doc{"id": "site-problem", "kind": "authority", "text": "Invented reason",
+		"siteAccessTargets": []string{project + "/dev", project + "/open", project + "/header"}}, e.ownerHeaders())
+	if code != 200 {
+		t.Fatalf("one question for the sites of another project: %d %v", code, asked)
+	}
+	grantFile := filepath.Join(root, "project-browser", project+".dev.grant.json")
+	if _, err := os.Stat(grantFile); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a grant before the owner's answer: %v", err)
+	}
+	if code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": asked["questionId"], "answer": approveSiteAccess}, e.ownerHeaders()); code != 200 {
+		t.Fatalf("the owner's approval: %d %v", code, reply)
+	}
+	signIns = nil
+	pass(nil)
+	account("invented-site-key-6")
+	pass(nil)
+	if !slices.Equal(signIns, []string{"invented-site-key-5", "invented-site-key-6"}) {
+		t.Errorf("an approved grant signed in %d times", len(signIns))
+	}
+	if code, reply, message := ask("open", nil); code != 200 || reply.Generation == nil {
+		t.Errorf("an approved open site: %d %s", code, message)
+	}
+	if err := os.Remove(grantFile); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, message := ask("dev", doc{"pass": true}); code != 409 {
+		t.Errorf("a removed grant still opens the site: %d %s", code, message)
+	}
+
 	headers = map[string]string{"Authorization": "Bearer " + e.registerHost(t, "site-pass-guest")}
 	lifecycleSQL(t, e, `UPDATE host SET holder='agents@trial.test' WHERE host_id='site-pass-guest'`)
 	if code, _, message := ask("dev", doc{"pass": true}); code != 403 || !strings.Contains(message, "not held by the Fleet owner") {

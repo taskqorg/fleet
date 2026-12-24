@@ -20,6 +20,8 @@ const approveSiteAccess = "Approve site access"
 type siteAccessDecisionData struct {
 	ProblemID string   `json:"problemId"`
 	Keys      []string `json:"siteAccessKeys"`
+	// Installs names the targets (project/target) whose grants Fleet writes on approval.
+	Installs []string `json:"siteAccessInstalls,omitempty"`
 }
 
 func askProblemSiteAccess(q *Request, p db.Problem, r *contract.ProblemEscalateRequest, session string) (contract.ProblemEscalateReply, error) {
@@ -34,16 +36,33 @@ func askProblemSiteAccess(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	if holder == "" {
 		return out, fail(409, "Fleet owner unavailable")
 	}
-	config := agentView[siteAccessProject](projectSettingsOf(q, project))
-	var keys, grants []string
-	for _, id := range unique(r.SiteAccessTargets) {
+	var keys, manual, installs, installed, projects []string
+	for _, ref := range unique(r.SiteAccessTargets) {
+		of, id, named := strings.Cut(ref, "/")
+		if !named {
+			of, id = project, ref
+		}
+		// One card can cover several projects, for a caller who works in all of them. A run stays in its own.
+		if of != project && (q.agent != "" || q.hubFleet != nil || !mayAccessProjectID(q.person, of)) {
+			return out, fail(403, "Only a person with access to project "+of+" asks for its sites here")
+		}
+		config := agentView[siteAccessProject](projectSettingsOf(q, of))
 		target := config.target(id)
 		if target == nil {
-			return out, fail(400, fmt.Sprintf("Declare site target %q in project settings before requesting its grant", id))
+			return out, fail(400, fmt.Sprintf("Declare site target %q in the settings of project %s before requesting its grant", id, of))
 		}
-		key, grant := siteAccessGrantRecipe(project, *target, config.Roles)
-		keys, grants = append(keys, key), append(grants, grant)
+		key, recipe := siteAccessGrantRecipe(of, *target, config.Roles)
+		if slices.Contains(keys, key) {
+			continue
+		}
+		keys, projects = append(keys, key), append(projects, of)
+		if fleetInstallsSiteGrant(secretDir(), of, *target) {
+			installs, installed = append(installs, of+"/"+id), append(installed, siteAccessInstallText(of, *target))
+		} else {
+			manual = append(manual, recipe)
+		}
 	}
+	projects = unique(projects)
 	// The problem_escalate write holds GLOBAL across the lookup and insertion.
 	covered, err := problemSiteAccessDecision(q, p, keys)
 	if err != nil {
@@ -74,30 +93,88 @@ func askProblemSiteAccess(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
-	text := "Approve managed browser access for " + project + " (" + problemCode(p.Seq) + ")?\n\n" +
-		"Approval records consent only, without installing a grant, changing site permissions, or verifying readiness. " +
-		"After approving, on the Fleet coordinator host (PDS18 in Fleet production), save these files with mode 0600 " +
-		"in the private $FLEET_SECRET_DIR/project-browser directory (mode 0700).\n\n" + strings.Join(grants, "\n\n") +
-		"\n\nKeep credentials in the private store. For managed cutover, follow docs/configuration.md#agent-site-access-configuration. " +
-		"Run project_readiness for " + project + " and verify each target on an eligible host.\n\n" + reason
+	text := "Approve managed browser access for " + strings.Join(projects, ", ") + " (" + problemCode(p.Seq) + ")?\n\n"
+	if len(installed) > 0 {
+		text += "When you approve, Fleet installs these grants by itself and its hosts check each site:\n\n" + strings.Join(installed, "\n") + "\n\n"
+	}
+	if len(manual) > 0 {
+		text += "For the grants below, approval records consent only, without installing a grant, changing site permissions, or verifying readiness. " +
+			"After approving, on the Fleet coordinator host (PDS18 in Fleet production), save these files with mode 0600 " +
+			"in the private $FLEET_SECRET_DIR/project-browser directory (mode 0700).\n\n" + strings.Join(manual, "\n\n") +
+			"\n\nKeep credentials in the private store. For managed cutover, follow docs/configuration.md#agent-site-access-configuration. " +
+			"Run project_readiness and verify each target on an eligible host.\n\n"
+	}
+	text += reason
 	by := actor(q, "fleet")
 	ask := questionAsk{Kind: "operator_decision", Text: text, Options: jsonBytes([]string{approveSiteAccess, declineOwnerAction}),
 		AskedBy: &by, TaskID: task.ID, ProjectID: project, SessionID: optStr(session),
-		Data: jsonBytes(siteAccessDecisionData{ProblemID: p.ID, Keys: keys})}
+		Data: jsonBytes(siteAccessDecisionData{ProblemID: p.ID, Keys: keys, Installs: installs})}
 	return createProblemDecision(q, p, ask, holder)
+}
+
+// siteAccessInstallText: what the owner allows with a grant that Fleet installs.
+func siteAccessInstallText(project string, target contract.AgentSiteTarget) string {
+	as := "without signing in"
+	if target.AuthKind == contract.AgentSiteAuthKindCloudflareAccess {
+		as = "signed in with Fleet's own site account (site-agents), which can also act there within the rights the site gives it"
+	}
+	return fmt.Sprintf("- %s: %s runs open %s (target %s) %s.", project, strings.Join(slices.Sorted(slices.Values(target.Roles)), " and "),
+		target.Origin, target.Id, as)
+}
+
+// installApprovedSites writes the grants of an approved card. The owner approved exact settings: a target that changed
+// since then refuses the answer, and nothing is written.
+func installApprovedSites(q *Request, raw json.RawMessage) error {
+	var decision siteAccessDecisionData
+	if err := json.Unmarshal(raw, &decision); err != nil {
+		return err
+	}
+	root := secretDir()
+	var writes []func() error
+	for _, ref := range decision.Installs {
+		project, id, _ := strings.Cut(ref, "/")
+		config := agentView[siteAccessProject](projectSettingsOf(q, project))
+		target := config.target(id)
+		if target == nil || !fleetInstallsSiteGrant(root, project, *target) {
+			return fail(409, "The site settings or grant of "+ref+" changed after this question was asked. Decline it; the site can then be asked for again.")
+		}
+		key, _ := siteAccessGrantRecipe(project, *target, config.Roles)
+		if !slices.Contains(decision.Keys, key) {
+			return fail(409, "The site settings of "+ref+" changed after this question was asked. Decline it; the site can then be asked for again.")
+		}
+		writes = append(writes, func() error {
+			return installSiteGrant(root, project, *target, siteGrantProfiles(*target, config.Roles))
+		})
+	}
+	for i, write := range writes {
+		if err := write(); err != nil {
+			return fail(503, "Fleet could not write the grant of "+decision.Installs[i]+" to its private store. Nothing else is needed from you: answer again when the coordinator's disk is well.")
+		}
+		project, _, _ := strings.Cut(decision.Installs[i], "/")
+		if err := audit(q, "site:"+decision.Installs[i], "grant", nil, "installed", auditExtra{ProjectID: &project}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func siteGrantProfiles(target contract.AgentSiteTarget, roles rawObject) map[string]string {
+	profiles := make(map[string]string, len(target.Roles))
+	for _, role := range target.Roles {
+		profiles[role] = rawText(roles[role])
+	}
+	return profiles
 }
 
 func siteAccessGrantRecipe(project string, target contract.AgentSiteTarget, roles rawObject) (string, string) {
 	target.Roles = slices.Clone(target.Roles)
 	slices.Sort(target.Roles)
-	profiles := make(map[string]string, len(target.Roles))
-	for _, role := range target.Roles {
-		profiles[role] = rawText(roles[role])
-	}
+	profiles := siteGrantProfiles(target, roles)
 	key := sha256Text(canonical(struct {
+		Project  string
 		Target   contract.AgentSiteTarget
 		Profiles map[string]string
-	}{target, profiles}))
+	}{project, target, profiles}))
 	recipe := fmt.Sprintf("%s.%s.grant.json\ntarget = %s\nprofiles = %s\nSet generation to a fresh random value of at least 32 characters.",
 		project, target.Id, canonical(target), canonical(profiles))
 	if target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly {

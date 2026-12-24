@@ -794,13 +794,12 @@ SELECT seq FROM problem WHERE cause=$1 ORDER BY seq DESC LIMIT 1;
 
 -- name: ProblemSiteAccessDecision :one
 SELECT * FROM question
-WHERE project_id = sqlc.arg(project_id)::text AND kind = 'operator_decision'
-  AND tombstoned_at IS NULL AND data ? 'siteAccessKeys'
+WHERE kind = 'operator_decision' AND tombstoned_at IS NULL AND data ? 'siteAccessKeys'
   AND (
     (cardinality(sqlc.arg(keys)::text[]) > 0
       AND data->'siteAccessKeys' ?| sqlc.arg(keys)::text[]
       AND (state = 'open' OR (state = 'answered' AND answer = sqlc.arg(approval)::text)))
-    OR (cardinality(sqlc.arg(keys)::text[]) = 0 AND data->>'problemId' = sqlc.arg(problem_id)::text
+    OR (cardinality(sqlc.arg(keys)::text[]) = 0 AND project_id = sqlc.arg(project_id)::text AND data->>'problemId' = sqlc.arg(problem_id)::text
       AND state = 'answered' AND answer = sqlc.arg(approval)::text)
   )
 ORDER BY (data->'siteAccessKeys' ?& sqlc.arg(keys)::text[]) DESC, asked_at DESC, id

@@ -2386,6 +2386,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
+	if len(data.SiteAccessKeys) > 0 && answer == approveSiteAccess {
+		if err := installApprovedSites(q, cur.Data); err != nil {
+			return nil, err
+		}
+	}
 	projectPrep := isProjectPreparationQuestion(cur.Data)
 	if projectPrep {
 		if err := recheckProjectPreparation(q, deref(cur.ProjectID)); err != nil {

@@ -36,11 +36,25 @@ no second owner question for the same grant.
 
 For the owner-managed browser store, declare the intended targets first. The Problem owner bot uses
 `problem_escalate` with `kind: "authority"` and `siteAccessTargets` set to those target IDs. Fleet renders the
-approved scope, coordinator host, grant file, required fields and readiness check in that question. Approval
-records consent only. The owner still installs the grant privately. An open request or an approval for the
+approved scope in that question. An open request or an approval for the
 same target configuration and role bindings covers retries and overlapping requests. Submit only newly
 requested targets. A declined or withdrawn question leaves the scope available for a new decision.
-Telegram opens the same Fleet question so the owner sees the complete recipe before answering.
+Telegram opens the same Fleet question so the owner sees the complete text before answering.
+
+**Fleet installs what it can.** When the owner, in person, approves the question, the coordinator writes the grant
+file itself for a target that needs no credential (`authKind: none`) and for an `operator` target behind Cloudflare
+Access. The latter signs in with Fleet's own site account: the grant's `accessFile` is `site-agents.json`, so
+replacing that one file replaces the key of every such grant. The site's Access policy must already admit the
+account. The answer is refused and nothing is written when the target, its roles or its grant changed after the
+question. Each installation is an audit row on `site:<project>/<target>`. The file, not the answer, is the
+grant: removing it ends the access, and nothing writes it again without a new approval.
+
+**The owner installs the rest.** A `verification_header` target, a `verify_read_only` target behind Access (Fleet's
+account is not read-only there) and a target whose grant uses another credential keep the exact manual step in the
+question: coordinator host, file, fields and readiness check. There approval records consent only.
+
+**One question for several projects.** A person with access to all of them names the other projects' targets as
+`<project>/<target>` in `siteAccessTargets`. A run asks for its own project only.
 
 ### Site passes
 

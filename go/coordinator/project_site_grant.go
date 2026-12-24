@@ -26,6 +26,12 @@ type siteAccessGrant struct {
 	Headers      map[string]string        `json:"headers,omitempty"`
 }
 
+// siteAgentsFile holds Fleet's own site account. A cloudflare_access grant may name it as its accessFile, with the header
+// variables of siteAgentsHeaders, so one replaced key serves every such grant.
+const siteAgentsFile = "site-agents.json"
+
+var siteAgentsHeaders = map[string]string{"CF-Access-Client-Id": "CLIENT_ID", "CF-Access-Client-Secret": "CLIENT_SECRET"}
+
 type siteGrantStatus struct {
 	generation string
 	expiresAt  *int64
@@ -52,7 +58,7 @@ func readSiteAccessGrant(root, projectID string, target contract.AgentSiteTarget
 		out.reason = "grant_invalid"
 		return out
 	}
-	raw, err := readPrivateBrowserFile(filepath.Join(dir, projectID+"."+target.Id+".grant.json"))
+	raw, err := readPrivateBrowserFile(siteGrantPath(root, projectID, target.Id))
 	if errors.Is(err, os.ErrNotExist) {
 		return out
 	}
@@ -78,7 +84,13 @@ func readSiteAccessGrant(root, projectID string, target contract.AgentSiteTarget
 		if !filepath.IsLocal(grant.AccessFile) || strings.ContainsAny(grant.AccessFile, `/\`) || grant.AccessFile == "." {
 			return out
 		}
-		if credential, err = readPrivateBrowserFile(filepath.Join(dir, grant.AccessFile)); err != nil {
+		if grant.AccessFile == siteAgentsFile && target.AuthKind == contract.AgentSiteAuthKindCloudflareAccess {
+			account, err := readProductionBrowserAccess(root)
+			if err != nil {
+				return out
+			}
+			credential = []byte("CLIENT_ID=" + account.ClientId + "\nCLIENT_SECRET=" + account.ClientSecret)
+		} else if credential, err = readPrivateBrowserFile(filepath.Join(dir, grant.AccessFile)); err != nil {
 			return out
 		}
 	} else if grant.AccessFile != "" {
@@ -98,6 +110,50 @@ func readSiteAccessGrant(root, projectID string, target contract.AgentSiteTarget
 	out.generation = sha256Text(string(raw) + "\x00" + string(credential) + "\x00" + canonical(target))
 	out.production, out.reason = production, ""
 	return out
+}
+
+// fleetInstallsSiteGrant: Fleet can write this grant itself once the owner approves it: the site needs no credential, or
+// Fleet's own site account opens it as an operator. A grant that already uses another credential stays the owner's.
+func fleetInstallsSiteGrant(root, projectID string, target contract.AgentSiteTarget) bool {
+	switch target.AuthKind {
+	case contract.AgentSiteAuthKindNone:
+	case contract.AgentSiteAuthKindCloudflareAccess:
+		if target.Scope != contract.AgentSiteAccessScopeOperator {
+			return false // the account is not read-only at the site
+		}
+		if _, err := readProductionBrowserAccess(root); err != nil {
+			return false
+		}
+	default:
+		return false
+	}
+	if !filepath.IsAbs(root) || !idPattern.MatchString(projectID) || !idPattern.MatchString(target.Id) {
+		return false
+	}
+	raw, err := readPrivateBrowserFile(siteGrantPath(root, projectID, target.Id))
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	var grant siteAccessGrant
+	return err == nil && json.Unmarshal(raw, &grant) == nil && (grant.AccessFile == "" || grant.AccessFile == siteAgentsFile)
+}
+
+func siteGrantPath(root, projectID, targetID string) string {
+	return filepath.Join(root, "project-browser", projectID+"."+targetID+".grant.json")
+}
+
+// installSiteGrant writes the grant the owner has just approved.
+func installSiteGrant(root, projectID string, target contract.AgentSiteTarget, profiles map[string]string) error {
+	grant := siteAccessGrant{Target: target, Profiles: profiles, Seed: newID() + newID(),
+		SiteReadOnly: target.Scope == contract.AgentSiteAccessScopeVerifyReadOnly}
+	if target.AuthKind == contract.AgentSiteAuthKindCloudflareAccess {
+		grant.AccessFile, grant.Headers = siteAgentsFile, siteAgentsHeaders
+	}
+	path := siteGrantPath(root, projectID, target.Id)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeFileAtomic(path, jsonBytes(grant))
 }
 
 func sameSiteTarget(a, b contract.AgentSiteTarget) bool {
