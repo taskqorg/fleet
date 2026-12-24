@@ -557,26 +557,28 @@ func (r outboxRow) retryKey() string {
 	return rowKey(r.n)
 }
 
-const receiptLane = "receipt "
+// ownLane prefixes the lane of one row that keeps being delivered outside its execution's lane.
+const ownLane = "own "
 
-// outlivesLane: a durable receipt that keeps failing leaves its execution's lane for its own, under the conditions that
-// set any other row aside, so the run's completion never waits for it.
+// outlivesLane: a row that stays queued leaves its execution's lane for its own, so the run's completion never waits for
+// it: a row whose last delivery alone timed out, and a failing durable receipt (which also leaves after repeated timeouts
+// or 30 minutes of failures).
 func (r outboxRow) outlivesLane(completionBehind bool) bool {
-	return r.durable && r.lastIndividualRetry != "" &&
-		(completionBehind || r.timeoutStreak >= timeoutAttemptLimit || nowMs()-r.enqueuedAt >= serverFailLimit)
+	if r.durable {
+		return r.lastIndividualRetry != "" &&
+			(completionBehind || r.timeoutStreak >= timeoutAttemptLimit || nowMs()-r.enqueuedAt >= serverFailLimit)
+	}
+	return completionBehind && r.timeoutStreak > 0 && !r.completion && !r.workerDone
 }
 
-// expired: why the row leaves the queue with its outcome unknown, "" while it is still tried. A completion or publishing
-// receipt never leaves this way.
+// expired: why the row leaves the queue with its outcome unknown, "" while it is still tried. A timeout is no such
+// reason: the coordinator may have taken the row, so the same body goes again until it is confirmed or refused. A
+// completion or publishing receipt never leaves this way.
 func (r outboxRow) expired(completionBehind bool) string {
-	if r.durable || r.completion || r.workerDone {
+	if r.durable || r.completion || r.workerDone || r.timeoutStreak > 0 || !completionBehind || r.lastIndividualRetry == "" {
 		return ""
-	} else if r.timeoutStreak >= timeoutAttemptLimit {
-		return timeoutReason(r.n, r.timeoutStreak)
-	} else if completionBehind && r.lastIndividualRetry != "" {
-		return setAsideReason(r.n, "Failed before completion: "+r.lastIndividualRetry)
 	}
-	return ""
+	return setAsideReason(r.n, "Failed before completion: "+r.lastIndividualRetry)
 }
 
 // lane: the rows that are delivered in order with this one.
@@ -789,15 +791,13 @@ func startFlush(db *sql.DB, url, token, host string) (wait func() error, err err
 			if laneBusy[laneID{db, r.ln}] {
 				continue
 			}
-			if r.durable {
-				// Its own lane may still be sending it after the completion that moved it there has left.
-				own := receiptLane + r.publishingRetry
-				if laneBusy[laneID{db, own}] {
-					continue
-				}
-				if r.outlivesLane(completions[r.ln] > r.n) {
-					r.ln = own
-				}
+			// Its own lane may still be sending it after the completion that moved it there has left.
+			own := ownLane + r.retryKey()
+			if laneBusy[laneID{db, own}] {
+				continue
+			}
+			if r.outlivesLane(completions[r.ln] > r.n) {
+				r.ln = own
 			}
 			if _, ok := lanes[r.ln]; !ok {
 				order = append(order, r.ln)
@@ -924,8 +924,8 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			if route {
 				p.routes[r.route] = true
 			}
-			// A stuck receipt in its own lane must not slow the scans that other rows wait for.
-			p.held = p.held || !strings.HasPrefix(r.ln, receiptLane)
+			// A stuck row in its own lane must not slow the scans that other rows wait for.
+			p.held = p.held || !strings.HasPrefix(r.ln, ownLane)
 			p.mu.Unlock()
 		}
 		if expired == "" && (p.routeHeld(r.route) || edgeWait(r.route)) {
@@ -966,12 +966,8 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			readDeadline = time.UnixMilli(r.queuedAt.Int64).Add(time.Duration(toolReplySeconds(r.route, true)+r.boardWait) * replyWaitSecond)
 			readAttempt = time.Duration(toolReplySeconds(r.route, false)+r.boardWait) * replyWaitSecond
 			if !time.Now().Before(readDeadline) {
-				if r.timeoutStreak >= 2 {
-					a := answer{kind: answerRetry, timeout: true}
-					if err := p.poisoned(r, value, a, timeoutReason(r.n, r.timeoutStreak)); err != nil {
-						return err
-					}
-				} else if _, err := db.Exec("DELETE FROM outbox WHERE rowid=? AND route=? AND body=?", r.n, r.route, r.body); err != nil {
+				// The caller got a retryable error and a read changes nothing: no outcome is left to confirm.
+				if _, err := db.Exec("DELETE FROM outbox WHERE rowid=? AND route=? AND body=?", r.n, r.route, r.body); err != nil {
 					return err
 				}
 				clearRetry(r.retryKey())
@@ -1100,8 +1096,8 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				return nil
 			}
 		}
-		if individual && localRetry && r.durable && releaseCompletion {
-			// The completion goes now; the next scan gives the receipt its own lane (outlivesLane).
+		if individual && localRetry && releaseCompletion && (r.durable || a.timeout) {
+			// The completion goes now; the next scan gives this row its own lane (outlivesLane).
 			markRetry(r.retryKey())
 			p.mu.Lock()
 			if p.retryErr == nil {
@@ -1109,6 +1105,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			}
 			p.mu.Unlock()
 			span.End(nil)
+			endEvent("row_backoff", nil)
 			i++
 			continue
 		}
@@ -1293,10 +1290,6 @@ func recordOutboxFailureForRow(db *sql.DB, row outboxRow, a answer, individual, 
 		return 0, false, nil
 	}
 	return streak, err == nil, err
-}
-
-func timeoutReason(rowID int64, streak int) string {
-	return setAsideReason(rowID, fmt.Sprintf("Consecutive delivery timeouts %d", streak))
 }
 
 func setAsideReason(rowID int64, detail string) string {
