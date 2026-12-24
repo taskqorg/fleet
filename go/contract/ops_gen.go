@@ -875,6 +875,7 @@ type TaskOutcomeFacts struct {
 	ProofReason *string `json:"proofReason,omitempty"`
 	Reason      *string `json:"reason,omitempty"`
 	State       string  `json:"state"`
+	WaitKind    *string `json:"waitKind,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -890,6 +891,7 @@ type TaskRow struct {
 	ActiveStartedAt   *string           `json:"activeStartedAt,omitempty"`
 	ActiveState       *string           `json:"activeState,omitempty"`
 	Agent             *string           `json:"agent"`
+	AsksYou           bool              `json:"asksYou"`
 	Code              *string           `json:"code"`
 	CreatedAt         string            `json:"createdAt"`
 	Executions        int64             `json:"executions"`

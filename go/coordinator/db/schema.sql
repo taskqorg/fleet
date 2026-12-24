@@ -2379,6 +2379,7 @@ CREATE FUNCTION problem_paused_task(p problem) RETURNS text LANGUAGE sql AS $$ S
 CREATE FUNCTION problem_runs(p problem) RETURNS SETOF execution LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_waiting_since(p problem) RETURNS timestamp with time zone LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION problem_waits_for(p problem) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION question_asks_person(q question) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_blocks_work(holds_work boolean, qid text, qtask text, qdata jsonb) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_holder(q question) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION question_holds_work_at_creation(kind text, data jsonb, asked_by text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;

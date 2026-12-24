@@ -9,7 +9,7 @@
 | Kind | Left | Right |
 |---|---|---|
 | Project | Project name and a separate disclosure of completed tasks | Running, Open, Queue, Done today and 24 h history under shared headings. Restore labels when the row needs to wrap. |
-| Task | the shared [state dot](state-badge.md#dot-and-word) of the task's state (OR-55), task [entity code](entity-card.md) and title | [work facts](work-facts.md): `×N`, agent, time in work last; latest attempt and time in state on hover |
+| Task | the shared [state dot](state-badge.md#dot-and-word) of the task's state (OR-55), or of what it waits for ([Live](../pages/live.md#layout)), task [entity code](entity-card.md) and title | [work facts](work-facts.md): `×N`, agent, time in work last; latest attempt and time in state on hover |
 | Delivery | state dot, pull request [entity code](entity-card.md) and title | the [stage chip](stage-chip.md), then the [work facts](work-facts.md) (time since opened, last; time in the stage on hover) |
 | Runner | state dot, runner name | jobs running and minutes today, in mono |
 | Route | dot in the route state's tone (danger down, attention suspect or recovering, success healthy), `host · kind · account · project` | state, last cause and next check, in mono; it opens nothing |

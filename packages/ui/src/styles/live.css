@@ -589,6 +589,7 @@
   .live-resource { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--space-1); font-size: var(--font-size-sm); }
   .live-resource-label { display: none; color: var(--fg-muted); }
   .live-disk-free { grid-column: 1 / -1; text-align: end; font-size: var(--font-size-sm); color: var(--fg-muted); overflow-wrap: anywhere; }
+  .live-disk-free .t-attention { color: var(--tone-fg); }
   .live-hosts > .hband { padding: var(--space-3); content-visibility: visible; contain-intrinsic-size: none; }
   .live-hosts .hb-name { min-inline-size: 0; max-inline-size: 100%; overflow-wrap: anywhere; }
   .live-hosts .ws-title { white-space: normal; overflow-wrap: anywhere; }

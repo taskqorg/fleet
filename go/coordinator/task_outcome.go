@@ -115,6 +115,9 @@ func taskOutcomes(q *Request, ids []string) (map[string]contract.TaskOutcomeFact
 			return nil, err
 		}
 		if facts := projectTaskOutcome(row.Task, delivery, row.WaitsForViewer, taskStartWait(row, showDetail), proof); facts != nil {
+			if facts.State == "waiting" {
+				facts.WaitKind = strPtr(row.StartWaitKind)
+			}
 			out[row.Task.ID] = *facts
 		}
 	}

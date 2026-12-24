@@ -122,6 +122,12 @@ export function LiveHostResources(p: {
     return !finite(point?.diskFreeBytes) ? 'Disk space unavailable' :
       `${bytes(point.diskFreeBytes).text} free${finite(point.diskTotalBytes) ? ` / ${bytes(point.diskTotalBytes).text}` : ''}`;
   };
+  // Swap only while it is trouble (pages/live.md, Projects and Hosts): in the open five minutes, else the newest complete ones.
+  const swap = () => {
+    const point = selected() == null ? (p.online ? buckets()?.at(-1) : undefined) : sample();
+    return point?.swapPressure && finite(point.swapUsedBytes) && finite(point.swapTotalBytes) ?
+      `Swap ${bytes(point.swapUsedBytes).text} / ${bytes(point.swapTotalBytes).text}${point.swapPressure === 'growing' ? ', growing' : ''}` : undefined;
+  };
   return <div class="live-resources" data-stale={p.historyStale ? '' : undefined}>
     <For each={resources}>{name => {
       // Disk keeps one unit across all five-minute buckets. Unpaired historical free bytes are still useful.
@@ -146,6 +152,6 @@ export function LiveHostResources(p: {
         <strong class="mono" data-tip={describe(selected())}>{percentText(percent(name))}</strong>
       </div>;
     }}</For>
-    <span class="live-disk-free">{diskText()}</span>
+    <span class="live-disk-free"><Show when={swap()}>{text => <><span class="t-attention">{text()}</span> · </>}</Show>{diskText()}</span>
   </div>;
 }

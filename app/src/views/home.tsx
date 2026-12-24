@@ -91,6 +91,8 @@ const lifeOfSession = (state: string): Life => life('session', state);
  * 2026-11-26: 32 working while hosts ran 3 during an update drain). */
 const lifeOfCard = (s: { state: string; runStartedAt?: string | null }): Life =>
   s.state === 'preparing' && !s.runStartedAt ? 'queued' : lifeOfSession(s.state);
+/** A waiting session that asks this person nothing waits on other work, so it is in work (home.md, Working). */
+const inWork = (l: Life): Life => (l === 'waiting' ? 'working' : l);
 /** The address of a session on Home: its human code (OR-38), else its id. */
 const sessionPath = (s: { id: string; code?: string | null }) => `/home/${encodeURIComponent(s.code ?? s.id)}`;
 const newRequestId = () => crypto.randomUUID();
@@ -198,7 +200,7 @@ function HomePage() {
       const l = lifeOfCard(s);
       // Waiting for you holds only a question to this person (home.md); a session waiting on other work (its task, a
       // worker, a review) is in work, so it is Working, and its card still says what it waits for.
-      const group = mine.length ? 'waiting' : l === 'waiting' ? 'working' : GROUPS.find(g => g.id === l)?.id;
+      const group = mine.length ? 'waiting' : GROUPS.find(g => g.id === inWork(l))?.id;
       if (!group) continue;
       // A bot's failed conversation is that bot's problem (run-failed:<bot>:<cause>), not a card here: Failed lists the
       // person's own sessions; an aggregated failure shows only as the pulse line's chip.
@@ -446,7 +448,7 @@ function HomePage() {
         name={w().name}
         project={s().projectId ?? undefined}
         avatar={w().avatar}
-        state={c().qs.length && s().state !== 'failed' ? 'waiting' : lifeOfCard(s())}
+        state={c().qs.length && s().state !== 'failed' ? 'waiting' : inWork(lifeOfCard(s()))}
         stateLabel={display()?.label}
         stateIndicator={display()?.indicator}
         now={(s().state === 'failed' ? failureOf().get(s().id)?.text : undefined) || outcome()?.reason || s().now || (w().name === s().title ? 'No message yet' : s().title || 'No message yet')}

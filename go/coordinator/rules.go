@@ -56,6 +56,7 @@ var (
 	ruleSaturationBeats = 5
 	ruleMemFreeShare    = 0.05
 	ruleSwapUsedShare   = 0.8
+	liveSwapGrowth      = 0.1 // of the capacity within Live's hour: at that pace an empty swap is full in a working day
 	telemetryStale      = 3 * time.Minute
 	ruleDroppedFor      = 10 * time.Minute
 	problemCleanRuns    = 2 // problems.cleanRuns

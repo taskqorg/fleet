@@ -130,7 +130,7 @@ Use the first applicable outcome. Addressed decisions and open Problems remain v
 | --- | --- |
 | Delivered | The linked head is confirmed merged and installed. Mark missing proof and show the reason when one is recorded. |
 | Lost | Delivery is pending and the task ended unsuccessfully with no delivered change. Keep the lifecycle and reason available. |
-| Waiting for you | Delivery is pending and a current unanswered decision is addressed to the viewer. |
+| Waiting for you | Delivery is pending and an open question waits for a person by the rule of Home (`question_asks_person`): an owner question that no bot has, with or without a named addressee. |
 | Waiting | Delivery is pending and no host has taken the task's only open run for ten minutes (`executionDispatchWaitLimit`, the rule that lists the run as a stall on Live). The reason, also in `waitReason`, is the stall's own text: what is missing, where, and who can add it. It is read from the run and goes when the run starts. A shorter wait stays Moving. A task that is held, paused or scheduled keeps that reason. |
 | Moving | Delivery is pending and the work can still advance. Show the actual hold, pause, dependency, delivery or other wait when present. |
 

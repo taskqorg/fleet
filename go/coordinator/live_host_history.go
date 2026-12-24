@@ -86,11 +86,13 @@ func liveHostHistory(q *Request, _ *contract.LiveHostHistoryRequest) (contract.L
 		reply.ResourceError = ptr("Resource history unavailable")
 		return reply, nil
 	}
+	swapFirst := map[string]float64{} // by host, the first reading of the hour
 	for _, p := range points {
 		buckets := byHost[p.Host]
 		index := (p.Stamp - from.UnixMilli()) / liveHostBucket.Milliseconds()
 		if p.Stamp >= from.UnixMilli() && index < int64(len(buckets)) {
 			recordLiveHostPoint(&buckets[index], p)
+			recordLiveSwap(&buckets[index], p, swapFirst)
 		}
 	}
 	return reply, nil
@@ -98,6 +100,28 @@ func liveHostHistory(q *Request, _ *contract.LiveHostHistoryRequest) (contract.L
 
 func validLiveReading(v *float64) bool {
 	return v != nil && *v >= 0 && !math.IsInf(*v, 0)
+}
+
+// recordLiveSwap keeps the bucket's highest swap use and says whether it is trouble (contract LiveHostBucket): swap in use
+// alone is not, since a host keeps what it once moved out long after its memory is free again.
+func recordLiveSwap(b *contract.LiveHostBucket, p liveHostPoint, first map[string]float64) {
+	if !validLiveReading(p.SwapUsed) || !validLiveReading(p.SwapTotal) || *p.SwapTotal <= 0 || *p.SwapUsed > *p.SwapTotal {
+		return
+	}
+	if _, ok := first[p.Host]; !ok {
+		first[p.Host] = *p.SwapUsed
+	}
+	if b.SwapUsedBytes != nil && *p.SwapUsed < *b.SwapUsedBytes {
+		return
+	}
+	b.SwapUsedBytes, b.SwapTotalBytes, b.SwapPressure = p.SwapUsed, p.SwapTotal, nil
+	switch {
+	case !swapOccupancyPressure(p.Platform, p.MemoryPressureLevel):
+	case *p.SwapUsed > ruleSwapUsedShare*(*p.SwapTotal):
+		b.SwapPressure = ptr("high")
+	case *p.SwapUsed-first[p.Host] >= liveSwapGrowth*(*p.SwapTotal):
+		b.SwapPressure = ptr("growing")
+	}
 }
 
 func recordLiveHostPoint(b *contract.LiveHostBucket, p liveHostPoint) {

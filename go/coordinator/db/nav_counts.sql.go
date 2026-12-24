@@ -14,9 +14,7 @@ const navOutsideCount = `-- name: NavOutsideCount :one
 SELECT (
  (SELECT count(*) FROM question
   WHERE state = 'open' AND question_subject_live(id, task_id, data) AND NOT coalesce(project_id, '-') = ANY($1::text[])
-   AND coalesce(addressed_to, '') NOT LIKE 'bot:%' AND class IN ('owner_action', 'owner_decision')
-   AND NOT (data ? 'taskFailureTriage')
-   AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL))
+   AND question_asks_person(question) AND NOT (data ? 'taskFailureTriage'))
  +
  (SELECT count(*) FROM execution_observation execution
   WHERE NOT coalesce(project_id, '-') = ANY($1::text[])
@@ -41,9 +39,7 @@ SELECT (count(*) FILTER (WHERE cardinality($1::text[])=0 OR coalesce(project_id,
  count(*)::bigint AS total
 FROM question
 WHERE state='open' AND question_subject_live(id, task_id, data) AND NOT coalesce(project_id,'-')=ANY($2::text[])
- AND coalesce(addressed_to, '') NOT LIKE 'bot:%'
- AND class IN ('owner_action', 'owner_decision')
- AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
+ AND question_asks_person(question)
  AND nullif(data->'cause', 'null'::jsonb) IS NULL
 `
 

@@ -62,7 +62,7 @@ const conversationResponses = [
     head: { id: session, code: null, title: 'Synthetic design conversation', state: 'idle', activeExecutionId: null,
       projectId: null, projectCode: null, botId: null, archivedAt: null, createdAt: Date.parse(date), cost: [], agent },
     composer: { sessionId: session, activeExecutionId: null, reason: null },
-    questions: [{ ...question, code: 'Q-TST-1', answerEligibility: 'eligible' }],
+    questions: [{ ...question, asksYou: true, code: 'Q-TST-1', answerEligibility: 'eligible' }],
     triggers: { triggers: [], presets: [], canManage: false, passMs: 0 },
     context: { sessionId: session, swarm: [], tasks: [] }, executions: { rows: [], total: 0, nextBefore: null },
   }, true),
@@ -193,10 +193,10 @@ const taskId = (projectId: string, n: number) => uuid(projectId === shop ? 'b' :
 type LiveTask = Ops['live_tasks']['reply']['open'][number];
 const liveTask = (projectId: string, n: number, title: string, state: string, createdAt: number, extra: Partial<LiveTask> = {}): LiveTask => ({
   id: taskId(projectId, n), code: taskCode(projectId, n), projectId, title, state, pauseReason: null, waitReason: null,
-  priority: 'normal', agent: null, host: null, startedAt: null, createdAt: iso(createdAt), updatedAt: iso(midnight), openQuestions: 0,
+  priority: 'normal', agent: null, host: null, startedAt: null, createdAt: iso(createdAt), updatedAt: iso(midnight), openQuestions: 0, asksYou: false,
   stateAt: iso(createdAt), executions: 0, lastAgent: null, sortKey: [], ...extra });
 const questionTask = liveTask(project, 9, 'Choose the wording of the invite email', 'waiting', midnight - 9 * hour,
-  { waitReason: 'awaiting answer', openQuestions: 1, executions: 1, startedAt: iso(midnight - 8 * hour), stateAt: iso(midnight - 2 * hour) });
+  { waitReason: 'awaiting answer', openQuestions: 1, asksYou: true, executions: 1, startedAt: iso(midnight - 8 * hour), stateAt: iso(midnight - 2 * hour) });
 const openTasks: LiveTask[] = [
   ...working.map(([host, projectId, n, title, minutes]) => liveTask(projectId, n, title, 'in_progress', midnight - (minutes + 25) * minute, {
     agent: 'claude', host, startedAt: iso(clock - minutes * minute), stateAt: iso(clock - minutes * minute), executions: 1, lastAgent: 'claude',

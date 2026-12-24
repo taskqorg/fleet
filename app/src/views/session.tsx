@@ -463,7 +463,8 @@ function Session(props: SessionProps & { routeItem: string }) {
               <Avatar {...avatar()} state={avatarState()} tip={bot()?.name} />
               <h2 class="sv-name" data-tip={title()}>{title()}</h2>
               <Show when={projectName()}>{n => <ProjectChip name={n()} />}</Show>
-              <StateDot state={life()} />
+              {/* "Waiting for you" only with a question that waits for this person by Home's rule; else it waits on other work, as on Home (home.md, Working). */}
+              <StateDot state={life() === 'waiting' && !questionCards().some(q => q.asksYou) ? 'working' : life()} />
               <Show when={headTimer()} keyed>
                 {h => <TimerChip every={scheduleOf(h.t.settings).replace(/^Every /, '')} nextAt={timeOf(h.t.nextAt) ?? undefined} paused={!h.t.settings.enabled} more={h.more || undefined} onOpen={() => setReveal(n => n + 1)} />}
               </Show>

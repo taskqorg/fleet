@@ -1,6 +1,7 @@
 // Browser smoke of the built app (pnpm run app:bundle first) on the real coordinator (tests/harness.ts): it opens, keeps
 // typed text and focus through a live update, starts from the shell worker and takes a new release from the network.
-// Live's failed figure counts a failed agent run and not a readiness check that reported a gap.
+// Live's failed figure counts a failed agent run and not a readiness check that reported a gap, and only a task with an
+// open question that waits for a person says "Waiting for you", also without an addressee or after its delivery.
 // CI runs it on every change. Run: node tests/ui/app.check.ts
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
@@ -15,6 +16,11 @@ try {
   seed.execution({ id: 'fixture-failed-run', kind: 'agent_run', state: 'failed', hostId: 'pds18', startedAt: Date.now(), finishedAt: Date.now() });
   seed.execution({ id: 'fixture-readiness-gap', kind: 'host_job', state: 'failed', hostId: 'windows', finishedAt: Date.now() });
   seed.sql(`UPDATE execution SET problem='preparation failed: readiness-check-failed: forge-merge unknown: rule unknown' WHERE id='fixture-readiness-gap'`);
+  for (const [id, reason] of [['fixture-asks', 'question'], ['fixture-installed', 'delivered'], ['fixture-coordinator', 'question'], ['fixture-event', 'awaiting recovery']])
+    seed.sql(`INSERT INTO task(id,project_id,title,state,wait_reason) VALUES(${lit(id)},'fleet',${lit(id)},'waiting',${lit(reason)})`);
+  seed.sql(`INSERT INTO question(id,kind,project_id,task_id,text,addressed_to,state,data) VALUES('fixture-question','operator_decision','fleet','fixture-asks','Which one?',${lit(OWNER)},'open','{"need":"lost_result"}'),
+    ('fixture-installed-question','operator_decision','fleet','fixture-installed','Which one?',NULL,'open','{"need":"lost_result"}'),
+    ('fixture-coordinator-question','operator_decision','fleet','fixture-coordinator','Which one?',NULL,'open','{}')`);
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -35,9 +41,20 @@ try {
     await page.waitForFunction(() => [...document.querySelectorAll('textarea')].some(t => t.value === 'Typed before the update'));
     assert.equal((await page.goto(url + '?_fleet_update=1'))?.fromServiceWorker(), false, 'an update reload takes the new release from the network');
     await field.waitFor();
+    // An installed delivery needs a merged pull request on record; its outcome is set here, its questions are the server's.
+    await page.route('**/api/ops/live_tasks', async route => {
+      const response = await route.fetch(), json = await response.json();
+      for (const t of json.open) if (t.id === 'fixture-installed') t.outcome = { state: 'delivered', delivery: 'installed', proof: 'cannot_be_proven' };
+      await route.fulfill({ response, json });
+    });
     await page.goto(`${origin}/live`);
     await page.getByRole('group', { name: /^Failed starts 6h: 1(,|$)/ }).waitFor();
-    console.log('app smoke: opened, live update, shell worker, update reload and failed figure passed');
+    const dot = (task: string) => page.locator('.live-main .lrow', { hasText: task }).locator('[data-ui=state-dot]').innerText();
+    assert.equal(await dot('fixture-asks'), 'Waiting for you');
+    assert.equal(await dot('fixture-installed'), 'Waiting for you');
+    assert.equal(await dot('fixture-coordinator'), 'Waiting for an answer');
+    assert.equal(await dot('fixture-event'), 'Waiting for recovery');
+    console.log('app smoke: opened, live update, shell worker, update reload, failed figure and waiting tasks passed');
   } finally {
     await browser.close();
   }
