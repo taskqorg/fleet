@@ -38,8 +38,9 @@ FROM prior WHERE store.id=prior.store_id
 RETURNING prior.previous_state, store.state, store.observed_at;
 
 -- name: ArtStoreObjectObserved :exec
--- Object evidence updates the observation time. Only host reports and sweeps set reachability.
-UPDATE store SET observed_at=clock_timestamp() WHERE id=$1;
+-- Object evidence updates the observation time. Only host reports and sweeps set reachability, and an unreachable
+-- store keeps its time: absence-store counts from it.
+UPDATE store SET observed_at=clock_timestamp() WHERE id=$1 AND state<>'unreachable';
 
 -- name: ArtStoreLockState :one
 SELECT state, capacity_bytes FROM store WHERE id=$1 FOR UPDATE;

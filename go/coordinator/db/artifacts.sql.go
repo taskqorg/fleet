@@ -1237,10 +1237,11 @@ func (q *Queries) ArtStoreMove(ctx context.Context, arg ArtStoreMoveParams) erro
 }
 
 const artStoreObjectObserved = `-- name: ArtStoreObjectObserved :exec
-UPDATE store SET observed_at=clock_timestamp() WHERE id=$1
+UPDATE store SET observed_at=clock_timestamp() WHERE id=$1 AND state<>'unreachable'
 `
 
-// Object evidence updates the observation time. Only host reports and sweeps set reachability.
+// Object evidence updates the observation time. Only host reports and sweeps set reachability, and an unreachable
+// store keeps its time: absence-store counts from it.
 func (q *Queries) ArtStoreObjectObserved(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, artStoreObjectObserved, id)
 	return err
