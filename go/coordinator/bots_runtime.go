@@ -696,6 +696,9 @@ type botWakeProvenance struct {
 	PMChange       *pmChangeWake `json:"pmChange,omitempty"`
 	FocusedProblem string        `json:"focusedProblem,omitempty"`
 	Addressed      bool          `json:"addressed,omitempty"`
+	// Generated are the parts of the message that Fleet wrote itself, records it quotes included. Placement does not
+	// read paths in them (taskPathText).
+	Generated []string `json:"generated,omitempty"`
 }
 
 type botWakeReq struct {
@@ -711,6 +714,7 @@ type botWakeReq struct {
 	Thread         string // the subject the wake belongs to (threads_bot.go changeThread); "" the bot's conversation without one
 	PMChange       *pmChangeWake
 	Addressed      bool
+	FleetText      bool // Text is Fleet's own wording, not a person's or a record's instruction (botWakeProvenance.Generated)
 }
 
 // admitBotWake: a wake's turn in the bot's conversation for its subject (Run now, a trigger). A busy conversation
@@ -760,6 +764,9 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	text := req.Text
+	if req.FleetText {
+		wake.Generated = []string{text}
+	}
 	var problems, questions []string
 	if req.Thread == problemsSubject && req.Source == "trigger" {
 		if activeExec != nil {
@@ -780,6 +787,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 			return nil, s.ID, false, err
 		}
 		text = fmt.Sprintf("Fleet: %d items for you in project %s. "+quotedNote+"\n\n%s", n, b.ProjectId, strings.Join(lines, "\n\n"))
+		wake.Generated = []string{text} // replaces the caller's head
 	}
 	if t := req.Trigger; t != nil {
 		text += fmt.Sprintf("\n\nTrigger %s (revision %d)", t.Name, t.Revision)
@@ -790,6 +798,7 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	if req.Source == "trigger" && req.Cause != "manual" {
 		if digest := botOperationsDigest(b); digest != "" {
 			text += "\n\n" + digest
+			wake.Generated = append(wake.Generated, digest)
 		}
 	}
 	pending, err := pendingConversationOwnerInput(q, s, true)

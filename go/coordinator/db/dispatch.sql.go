@@ -1725,42 +1725,6 @@ func (q *Queries) DispTotalsWallUnknown(ctx context.Context, executionID string)
 	return err
 }
 
-const dispTriggerMessage = `-- name: DispTriggerMessage :one
-SELECT m.text, m.sent_by, m.source, m.request_id,
-       coalesce(m.payload->>'triggerId', '')::text AS trigger_id,
-       coalesce(m.payload->'botWake'->>'name', '')::text AS trigger_name,
-       coalesce(m.payload->'botWake'->>'revision', '')::text AS trigger_revision,
-       coalesce(m.payload->'botWake'->>'instance', '')::text AS trigger_instance
-FROM message m WHERE m.execution_id = $1 ORDER BY m.seq LIMIT 1
-`
-
-type DispTriggerMessageRow struct {
-	Text            *string
-	SentBy          *string
-	Source          *string
-	RequestID       *string
-	TriggerID       string
-	TriggerName     string
-	TriggerRevision string
-	TriggerInstance string
-}
-
-func (q *Queries) DispTriggerMessage(ctx context.Context, executionID *string) (DispTriggerMessageRow, error) {
-	row := q.db.QueryRow(ctx, dispTriggerMessage, executionID)
-	var i DispTriggerMessageRow
-	err := row.Scan(
-		&i.Text,
-		&i.SentBy,
-		&i.Source,
-		&i.RequestID,
-		&i.TriggerID,
-		&i.TriggerName,
-		&i.TriggerRevision,
-		&i.TriggerInstance,
-	)
-	return i, err
-}
-
 const dispVerifiedStores = `-- name: DispVerifiedStores :many
 SELECT store_id FROM artifact_copy WHERE artifact_id=$1 AND state='verified'
 `

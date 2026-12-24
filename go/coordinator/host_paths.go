@@ -1,11 +1,9 @@
 package main
 
 import (
-	"fmt"
 	"net/url"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -188,31 +186,17 @@ func hostPathSkip(paths []string, attachmentNames []string, platform string, pre
 	return "", false
 }
 
-// triggerPathText keeps every possible instruction unless the saved bot-targeted trigger
-// and originating message prove the generated prefix and retained instruction.
-func triggerPathText(input, botID string, m db.DispTriggerMessageRow, t db.Trigger) string {
-	if botID == "" || deref(t.BotID) != botID || t.SessionID != nil || t.ID != m.TriggerID ||
-		t.Name != m.TriggerName || strconv.FormatInt(int64(t.Revision), 10) != m.TriggerRevision ||
-		strconv.FormatInt(t.CreatedAt.UnixMicro(), 10) != m.TriggerInstance || t.Text == "" {
-		return input
-	}
-	heading := fmt.Sprintf("\n\nTrigger %s (revision %d)\n%s", t.Name, t.Revision, t.Text)
-	if i := strings.Index(input, heading); i >= 0 {
-		return input[i:] // first match keeps possible later instructions and generated suffix
-	}
-	return input
-}
-
-// taskPathText is the text placement scans for named paths: the turn message and the linked task's title, expected
-// outcome and live check, so a worker launched with "run the linked task" is placed by the task's own paths.
+// taskPathText is the text placement scans for named paths: the turn message without the parts Fleet wrote itself (a
+// duty bot's wake, botWakeProvenance.Generated), and the linked task's title and expected outcome, so a
+// worker launched with "run the linked task" is placed by the task's own paths.
 func taskPathText(q *Request, e *dispatchExecution, input string) string {
 	text := input
-	if q != nil && e.ID != "" && e.BotContext != nil && e.BotContext.Cause == "needs_you" && e.LaunchTriggerID != "" && strings.HasPrefix(input, "Fleet: ") &&
-		(strings.Contains(input, " changes in project ") || strings.Contains(input, " items for you in project ")) {
-		m, err := q.db().DispTriggerMessage(q.ctx(), &e.ID)
-		if err == nil && deref(m.Text) == input && deref(m.SentBy) == "Fleet" && deref(m.Source) == "trigger" && m.TriggerID == e.LaunchTriggerID && strings.HasPrefix(deref(m.RequestID), "trigger:"+m.TriggerID+":") {
-			if t, err := q.db().TriggerGet(q.ctx(), m.TriggerID); err == nil {
-				text = triggerPathText(input, e.BotContext.BotID, m, t)
+	if q != nil && e.ID != "" && e.BotContext != nil {
+		if row, err := q.db().BotTurnMessage(q.ctx(), &e.ID); err == nil {
+			if m, err := messageOf(row.Message); err == nil && m.BotWake != nil {
+				for _, generated := range m.BotWake.Generated {
+					text = strings.Replace(text, generated, "", 1)
+				}
 			}
 		}
 	}

@@ -619,11 +619,3 @@ SELECT execution_offline_reclaimable(e, @offline_secs::float8)::boolean AS recla
 
 -- name: HostOfflineFacts :one
 SELECT f.last_seen::timestamptz AS last_seen, f.name::text AS name FROM host_offline_facts(sqlc.arg(id)::text) f;
-
--- name: DispTriggerMessage :one
-SELECT m.text, m.sent_by, m.source, m.request_id,
-       coalesce(m.payload->>'triggerId', '')::text AS trigger_id,
-       coalesce(m.payload->'botWake'->>'name', '')::text AS trigger_name,
-       coalesce(m.payload->'botWake'->>'revision', '')::text AS trigger_revision,
-       coalesce(m.payload->'botWake'->>'instance', '')::text AS trigger_instance
-FROM message m WHERE m.execution_id = $1 ORDER BY m.seq LIMIT 1;
