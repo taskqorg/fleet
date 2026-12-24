@@ -325,10 +325,7 @@ func mcpGuardian(args []string) error {
 	errtrack.Go("mcp-guardian.signal", func() { <-signals; kill() })
 	ended := make(chan struct{})
 	errtrack.Go("mcp-guardian.control", func() { io.Copy(io.Discard, control); close(ended); kill() })
-	if err := privateSocket(args[0]); err != nil {
-		return err
-	}
-	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: args[0], Net: "unix"})
+	c, err := dialMCPOwner(args[0])
 	if err != nil {
 		return err
 	}
@@ -618,14 +615,31 @@ func mcpStdio(socket string, spec any, input io.Reader, output io.Writer, root, 
 	phase = "child-home"
 	direct := policy == "owned-command"
 	if !direct {
-		home, err := os.MkdirTemp(filepath.Dir(socket), "mcp-home-")
+		// The launch outside the shell guard keeps both where no run can write, and removes them itself: nothing else does.
+		parent, host := filepath.Dir(socket), os.Getenv(mcpHostDirKey)
+		if host != "" {
+			parent = host
+		}
+		home, err := os.MkdirTemp(parent, "mcp-home-")
 		if err != nil {
 			return err
 		}
 		out["childHome"] = home
-		path, err := mcpPrivatePath(deps, filepath.Dir(socket), owned)
+		if host != "" { // the guardian passes its temporary folder on to the server: Chromium's profile goes with home
+			os.Setenv("TMPDIR", home)
+		}
+		path, err := mcpPrivatePath(deps, parent, owned)
 		if err != nil {
 			return err
+		}
+		if host != "" {
+			defer func() {
+				if bin, _, _ := strings.Cut(path, string(os.PathListSeparator)); filepath.Dir(bin) == parent {
+					os.Chmod(bin, 0o700)
+					os.RemoveAll(bin)
+				}
+				os.RemoveAll(home)
+			}()
 		}
 		out["childPath"] = path
 	}

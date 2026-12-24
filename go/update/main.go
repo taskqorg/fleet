@@ -3,6 +3,7 @@
 //
 //	fleet-update pds18      root on PDS18: coordinator side, then the PDS18 executor
 //	fleet-update executor   the executor service user on every other host
+//	fleet-update idle <command>   runs the command while this user's executor is idle and admits no start
 //	fleet-update selftest
 package main
 
@@ -16,6 +17,7 @@ import (
 	"fleet/contract"
 	"fleet/errtrack"
 	"fleet/obs"
+	"fleet/updatedrain"
 	"fmt"
 	"log"
 	"os"
@@ -66,7 +68,16 @@ func main() {
 }
 
 func run(args []string) error {
-	const usage = "usage: fleet-update pds18 | executor | backup-postgres | prove-postgres-backup | prove-pre-deploy-backup | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json>"
+	const usage = "usage: fleet-update pds18 | executor | idle <command> | backup-postgres | prove-postgres-backup | prove-pre-deploy-backup | selftest | install-local <verified-stage> <releases> | stage-candidate <kind> <name> <candidates> <asset json>"
+	if len(args) > 1 && args[0] == "idle" {
+		home, _ := os.UserHomeDir()
+		release, err := updatedrain.Begin(home, "executor", false) // the lease an update restart holds
+		if err != nil {
+			return err
+		}
+		defer release()
+		return command(args[1:]...)()
+	}
 	if len(args) != 1 && (len(args) != 3 || args[0] != "install-local") && (len(args) != 5 || args[0] != "stage-candidate") {
 		return errors.New(usage)
 	}

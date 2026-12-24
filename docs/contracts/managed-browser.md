@@ -10,7 +10,9 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   Hosts probe readiness before launch, including Fleet navigation and identity. Generic file probes stay on-origin
   and refuse redirects. Launch waits for Chromium's complete endpoint. Readiness findings distinguish startup
   failures. Browser errors give redacted reasons and next actions. Refusals preserve healthy pages. Never replay
-  uncertain operations. Fence loss closes the browser. See [coding execution](../configuration.md#coding-execution).
+  uncertain operations. A browser that does not start in time is `launch-failed`, never `navigation-timeout`. On
+  macOS, readiness also opens the browser the way a Claude run does, through its
+  [shell prefix](../designs/fleet-code-mode.md). Fence loss closes the browser. See [coding execution](../configuration.md#coding-execution).
 - Existing launch probes and browser calls may report a fixed spawn error code, exit status or signal before the
   browser endpoint is ready. They never report executable paths, error text or Chromium stderr. Readiness keeps
   the existing background target probes and execution checks, with no extra browser starts per account.
@@ -22,9 +24,10 @@ Project browser grants, readiness, secret handling, private scenes, and DAM prod
   same deadline after restart. An explicit command can share a runtime attempt that completes after its acceptance.
   Previously completed observations cannot satisfy that command. The command loop records one terminal result.
   An expired wait or failed launch gives a fixed failure reason.
-- Managed production generation checks accept only the configured Node executable under the registered
-  execution and generation guardian, with matching process identities and owner UID. Authority retrieval
-  and other generation operations require the executor executable. A stale production grant fails closed.
+- Managed production authority retrieval and generation checks require the executor executable under the
+  registered execution and generation guardian, with matching process identities and owner UID. Only the
+  adapter's report of a loaded page comes from the configured Node executable. A stale production grant fails
+  closed.
 - On ordinary granted pages, `navigate`, `evaluate`, `click`, `fill`, `press` and `drag`
   return the redacted `result`, `url` and `title`. Actions without a return value use `null`
   for `result`. The browser collects and returns rendered body `text` for these actions only

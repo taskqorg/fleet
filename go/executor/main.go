@@ -47,7 +47,7 @@ type Harness interface {
 	Command(dir, native string, p map[string]any) (cmd *exec.Cmd, stdin []byte, err error)
 	// servers: name -> {"command": string, "args": []any, "tools": []string (codex enabled_tools; nil = all), "env": []string
 	// (codex env_vars)}. "fleet" is the executor's own delegation server; others are profile and connection servers.
-	WireMCP(cmd *exec.Cmd, p map[string]any, servers map[string]any, extraTools []string)
+	WireMCP(cmd *exec.Cmd, p map[string]any, servers map[string]any, extraTools []string) error
 	Protocol(cmd *exec.Cmd, root, native string, p map[string]any, servers map[string]any) (*exec.Cmd, Session)
 	Normalize(event map[string]any) map[string]any
 }

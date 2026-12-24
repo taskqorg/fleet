@@ -573,7 +573,10 @@ func runWorker(args []string) error {
 			sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 			return err
 		}
-		h.WireMCP(cmd, spec.Profile, servers, spec.Extra)
+		if err := h.WireMCP(cmd, spec.Profile, servers, spec.Extra); err != nil {
+			sendReply(workerStartReply{Ok: false, FailReason: "browser-prefix-unbound: " + err.Error()})
+			return err
+		}
 		pp, err := harnessCacheProfile(cmd, &spec)
 		if err != nil {
 			sendReply(workerStartReply{Ok: false, FailReason: "Go cache: " + err.Error()})

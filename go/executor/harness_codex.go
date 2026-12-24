@@ -122,7 +122,7 @@ type mcpServerEntry struct {
 	ToolTimeoutSec int `json:"toolTimeoutSec"`
 }
 
-func (h harness) WireMCP(cmd *exec.Cmd, p map[string]any, servers map[string]any, extra []string) {
+func (h harness) WireMCP(cmd *exec.Cmd, p map[string]any, servers map[string]any, extra []string) error {
 	switch {
 	case h.name == "codex":
 		for name, s := range servers {
@@ -155,8 +155,9 @@ func (h harness) WireMCP(cmd *exec.Cmd, p map[string]any, servers map[string]any
 				profile = c
 			}
 		}
-		claudeMCP(cmd, profile, servers, extra)
+		return claudeMCP(cmd, profile, servers, extra)
 	}
+	return nil
 }
 
 // claudeToolIdle: Claude ends a call to a stdio server that has not answered for this long, unless the server's own timeout
@@ -164,7 +165,7 @@ func (h harness) WireMCP(cmd *exec.Cmd, p map[string]any, servers map[string]any
 const claudeToolIdle = 30 * time.Minute
 
 // claudeMCP passes the servers as --mcp-config and grants their Fleet tools with --allowedTools.
-func claudeMCP(c *exec.Cmd, profile any, servers M, extra []string) {
+func claudeMCP(c *exec.Cmd, profile any, servers M, extra []string) error {
 	allowed, _ := claudeNativeTools(profile) // Command validates the selection before MCP wiring.
 	allowed = codeVisible(allowed, launchOf(profile).CodeMode)
 	allowed = append(allowed, extra...)
@@ -206,8 +207,8 @@ func claudeMCP(c *exec.Cmd, profile any, servers M, extra []string) {
 		}
 	}
 	c.Args = append(c.Args, "--mcp-config", enc(M{"mcpServers": config}), "--allowedTools", strings.Join(allowed, ","))
-	// On failure the prefix keeps no exception: Code Mode cannot start, and nothing runs outside the sandbox.
-	_ = claudePrivateCodeSpec(c, servers)
+	// On failure the prefix keeps no exception: Code Mode and the browser cannot start, and nothing runs outside the sandbox.
+	return claudePrivateLaunches(c, servers)
 }
 
 func (h harness) Protocol(cmd *exec.Cmd, root, native string, p map[string]any, servers map[string]any) (*exec.Cmd, Session) {

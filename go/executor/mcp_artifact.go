@@ -165,8 +165,10 @@ func artifactFile(ctx *delegationContext, path string) (*os.File, string, error)
 		// input folder (FLEET_INPUT_DIR) holds files Fleet handed it, a connection download (files_get) among them. Both
 		// are saved from there as from the working area, so a file never has to be copied into the worktree first.
 		roots := []string{}
-		if ctx.TempDir != nil {
-			roots = append(roots, *ctx.TempDir)
+		for _, dir := range []*string{ctx.TempDir, ctx.CaptureDir} {
+			if dir != nil {
+				roots = append(roots, *dir)
+			}
 		}
 		if in, ok := ctx.InputDir.V.(string); ok && in != "" {
 			roots = append(roots, in)
