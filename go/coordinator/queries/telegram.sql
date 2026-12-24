@@ -514,6 +514,15 @@ history_outbox AS MATERIALIZED (
   SELECT id, state, telegram_message_id, text, chat_id
   FROM telegram_outbox
   WHERE starts_with(id, 'qend:') OR starts_with(id, 'qlog:')
+),
+-- Histories that still say the answer waits, under the id without its variant suffix: one equality to hash,
+-- where an IN over the five ids compared every card with every history.
+waiting_history AS MATERIALIZED (
+  SELECT left(h.id, length(h.id) - length(v.suffix)) AS base_id, h.chat_id, h.telegram_message_id
+  FROM history_outbox h
+  JOIN (VALUES (''), (':ru'), (':context'), (':context:ru'), (':recommendation:ru')) v(suffix)
+    ON right(h.id, length(v.suffix)) = v.suffix
+  WHERE h.state = 'sent' AND position(' · waiting: ' in h.text) > 0
 )
 SELECT q.id, q.kind::text AS kind, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text, q.options, q.answered_at,
   o.id AS card_id, o.chat_id, o.telegram_message_id,
@@ -532,10 +541,8 @@ LEFT JOIN history_outbox prior_history ON prior_history.id = history.id
 -- Keep the original message ID when repairing acknowledged private history.
 CROSS JOIN LATERAL (VALUES (CASE
   WHEN q.state='answered'
-    AND EXISTS (SELECT 1 FROM history_outbox sent
-      WHERE sent.id IN (base_history.id, base_history.id || ':ru',
-        base_history.id || ':context', base_history.id || ':context:ru', base_history.id || ':recommendation:ru')
-      AND sent.state='sent' AND sent.chat_id=o.chat_id AND sent.telegram_message_id=o.telegram_message_id AND position(' · waiting: ' in sent.text)>0)
+    AND EXISTS (SELECT 1 FROM waiting_history w
+      WHERE w.base_id=base_history.id AND w.chat_id=o.chat_id AND w.telegram_message_id=o.telegram_message_id)
     -- OFFSET 0 keeps the message lookup first, by its sessions: joined freely, every run was read per answered card.
     AND EXISTS (SELECT 1 FROM (
         SELECT m.execution_id FROM message m

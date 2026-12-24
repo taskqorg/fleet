@@ -29,7 +29,7 @@ WHERE e.system_actor IS NOT NULL AND e.seq > $1::bigint AND e.kind='tool_run' AN
  AND NOT EXISTS (SELECT 1 FROM execution p WHERE p.id=e.parent_execution_id)
  AND NOT EXISTS (SELECT 1 FROM execution child WHERE child.parent_execution_id=e.id)
  AND NOT EXISTS (SELECT 1 FROM resource_contribution c WHERE c.execution_id=e.id AND c.included)
-ORDER BY e.seq LIMIT 1000 FOR UPDATE OF e,t
+ORDER BY e.seq LIMIT 200 FOR UPDATE OF e,t
 `
 
 type ToolCallBackfillCandidatesRow struct {
@@ -40,6 +40,7 @@ type ToolCallBackfillCandidatesRow struct {
 
 // These are detached, final gateway successes with only duration totals. Keep old system-read cleanup and
 // work-linked or metered records on their existing paths.
+// A small batch: its whole transaction, deletes included, must finish within the statement budget after a restart.
 func (q *Queries) ToolCallBackfillCandidates(ctx context.Context, afterSeq int64) ([]ToolCallBackfillCandidatesRow, error) {
 	rows, err := q.db.Query(ctx, toolCallBackfillCandidates, afterSeq)
 	if err != nil {
