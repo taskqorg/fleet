@@ -69,24 +69,12 @@ $function$;
 
 CREATE OR REPLACE FUNCTION public.execution_never_started(x execution)
  RETURNS boolean
- LANGUAGE plpgsql
+ LANGUAGE sql
+ STABLE
 AS $function$
-DECLARE
- prev text := current_setting('fleet.project_ids', true);
- never boolean;
-BEGIN
- -- A cancelled run whose start no host took did no work. command.handed_out records that (CommandHandOut); a stop
- -- text or a placement mark does not. A command may have no project, so every caller reads it in the full scope.
- IF x.kind<>'agent_run' OR x.state<>'cancelled' OR x.observation<>'confirmed' OR x.started_at IS NOT NULL THEN
-  RETURN false;
- END IF;
- PERFORM set_config('fleet.project_ids', '*', true);
- never := NOT EXISTS (
-  SELECT 1 FROM command c WHERE c.execution_id=x.id AND c.kind IN ('start','script') AND c.handed_out IS NOT FALSE
- );
- PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
- RETURN never;
-END
+ -- A cancelled run that was never placed on a host did no work. A placed run may have started.
+ SELECT x.kind='agent_run' AND x.state='cancelled' AND x.observation='confirmed' AND x.started_at IS NULL
+  AND NOT (x.data ? 'handoffPlacedAt')
 $function$;
 
 CREATE OR REPLACE FUNCTION public.execution_offline_reclaimable(x execution, offline_secs double precision)
