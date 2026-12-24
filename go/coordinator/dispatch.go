@@ -379,6 +379,7 @@ type candidate struct {
 	HoldsHome        bool `json:"holdsHome,omitempty"`
 	isHome           bool
 	probeWait        bool   // a home whose capability is absent with no failed probe: the execution times this wait
+	checkoutScope    string // the resource of this route's checkout defects: host, project and repository
 	loginRecheck     bool   // refused after one failed login check whose retry is due (loginRecheckPending): no defect yet
 	loginNoVerdict   string // what to do after login checks that say nothing about the login: no work for the owner
 	loginPaused      bool   // its subscription is paused: nobody needs this login now
@@ -1110,6 +1111,10 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 			continue
 		}
 		if code, res := ClassifyCauseString(c.Cause); code != "" {
+			// One project's checkout: a start of other work on the host is no evidence about it (P-4742).
+			if (code == RefusalHostReviewCheckout || code == RefusalHostRoots) && c.checkoutScope != "" {
+				res = c.checkoutScope
+			}
 			if autoSpare && code == RefusalHostReviewHarness || code == RefusalSubscriptionNotReady && c.loginPaused {
 				continue
 			}
@@ -1540,6 +1545,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			}
 			out = append(out, c)
 			c.browserNeeded = needsBrowser
+			if projectID != nil {
+				repo := ""
+				if len(settings.Repos) > 0 {
+					repo = settings.Repos[0].ID
+				}
+				c.checkoutScope = "host:" + id + ":project:" + *projectID + ":repo:" + repo
+			}
 			skip := func(code RefusalCode, reason, cause string) { skipCandidate(c, code, cause, reason) }
 			if !placementHostAllowed(only, id) {
 				skip(RefusalPlacementOnlyHost, "Project placement excludes "+id, "placement:only:host")
@@ -1796,6 +1808,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					skip(RefusalHostRoots, fmt.Sprintf("checkout %s%s is outside FLEET_PROJECT_ROOTS on %s", checkout, of, id), fmt.Sprintf("host:%s:roots:%v", id, jsText(projectID)))
 					continue
 				}
+			}
+			// The project's configured checkout passed every check, also when another host takes the run: the only
+			// evidence that closes its checkout defect.
+			if c.checkoutScope != "" && deref(x.WorkingDirectory) == "" && (checkout != "" || needsEnvironment && len(settings.Repos) == 0) {
+				a.clearPlacementDefects(q, c.checkoutScope, "checkout of project "+*projectID+" ready on "+id)
 			}
 			// The repository's git connection must be on the host, else the run fails after setup (2026-11-11).
 			if have, known := k.conns[id]; known && !design {

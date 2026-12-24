@@ -402,6 +402,61 @@ func TestOneBadItemStopsNothingElse(t *testing.T) {
 	report(contract.ReadinessProbeStatePassed, "node", "browser")
 	step("the host reports the grant", 1, "", "")
 
+	// P-4742: a project without a checkout on the host stays one open Problem while other work starts there; only
+	// that project's checkout closes it.
+	const bare = "bare-project"
+	bareSettings := func(hostID string) doc {
+		return doc{"id": bare, "name": "No checkout fixture", "contextFiles": []string{"rules.md"},
+			"repos":        []doc{{"id": "main", "remote": "https://github.com/invented/bare.git", "forge": "github", "defaultBranch": "main"}},
+			"environments": []doc{{"hostId": hostID, "checkoutPath": "/invented/bare"}}}
+	}
+	var created struct {
+		Revision int64 `json:"revision"`
+	}
+	e.opInto(t, "project_create", doc{"id": bare, "requestId": bare, "content": doc{"settings": bareSettings("poison-host"),
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}}, e.ownerHeaders(), &created)
+	report(contract.ReadinessProbeStatePassed, "node", "browser")
+	var bareSession contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": bare, "profileId": "coding-worker", "hostId": host,
+		"requestId": "bare", "text": "Run the invented checkout fixture."}, e.ownerHeaders(), &bareSession)
+	bareRun, _ := jsonText(bareSession.ExecutionId)
+	missing := func(name string, want bool) {
+		t.Helper()
+		for range 2 {
+			if err := e.app.dispatchPass(e.ctx, true); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			for _, o := range e.app.defectProducer.obs {
+				o.firstSeen = o.firstSeen.Add(-PlacementDefectWindow)
+			}
+		}
+		var open bool
+		var detail string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM problem WHERE state='open' AND cause=$1),
+			(SELECT coalesce(data->>'waitDetail','') FROM execution WHERE id=$2)`,
+			"placement-defect:host:"+host+":project:"+bare+":repo:main:host_review_checkout", bareRun).Scan(&open, &detail); err != nil || open != want {
+			t.Fatalf("%s: checkout Problem open=%t, want %t; wait %q; err %v", name, open, want, detail, err)
+		}
+	}
+	missing("no environment on the host", true)
+	var other contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"hostId": host, "projectId": project, "profileId": "codex-researcher",
+		"requestId": "other", "text": "Run the invented browser fixture."}, e.ownerHeaders(), &other)
+	missing("another project starts on the host", true)
+	var otherStarts int
+	otherRun, _ := jsonText(other.ExecutionId)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE execution_id=$1 AND kind='start'`, otherRun).Scan(&otherStarts); err != nil || otherStarts != 1 {
+		t.Fatalf("the other project's start: %d, err %v", otherStarts, err)
+	}
+	e.opInto(t, "project_update", doc{"projectId": bare, "requestId": "bare-env", "baseRevision": created.Revision,
+		"content": doc{"settings": bareSettings(host), "contextFiles": []doc{{"path": "rules.md", "text": "Invented rules."}}}}, e.ownerHeaders(), &doc{})
+	// A queued run keeps the settings it was queued under; new work sees the checkout, once it is verified.
+	lifecycleSQL(t, e, `UPDATE command SET payload=replace(payload::text, '"verifyBeforePlacement": true', '"verifyBeforePlacement": false')::jsonb`)
+	var fixed contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": bare, "profileId": "coding-worker", "hostId": host,
+		"requestId": "bare-fixed", "text": "Run the invented checkout fixture."}, e.ownerHeaders(), &fixed)
+	missing("the project's checkout is configured", false)
+
 	// P-4663: one failed login check without a verdict is no defect while its retry is due, however many runs pass the
 	// login on their way to another subscription. The watchdog asks again after 5 minutes. A second failure, a retry
 	// that never came and a rejected login open the Problem; it closes when the login passes again, although a removed
