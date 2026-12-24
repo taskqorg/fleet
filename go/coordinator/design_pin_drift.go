@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -39,24 +42,94 @@ func designPinDrift(pin contract.DesignCaptureProducer, pinned, deployed string)
 		return "", err
 	}
 	have, err := designCaptureParts(pinned)
-	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Sprintf("Design capture is pinned to Fleet %s, which records no capture parts, so a change cannot be ruled out. "+designPinRepin, pin.Version), nil
-	}
-	if err != nil {
-		return "", err
-	}
+	text := "Design capture is pinned to Fleet %s and the deployed release changes: %s. "
 	var changed []string
-	for part, digest := range want {
-		if have[part] != digest {
-			changed = append(changed, part)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// The bundled scripts cannot be compared, so such a pin is reported even when no shipped file differs.
+		text = "Design capture is pinned to Fleet %s, which records no capture parts. Changed: %s. "
+		if changed, err = designCaptureShippedChanges(pinned, deployed); err != nil {
+			return "", err
+		}
+		if len(changed) == 0 {
+			changed = []string{"none seen in the shipped files, the bundled scripts cannot be compared"}
+		}
+	case err != nil:
+		return "", err
+	default:
+		for part, digest := range want {
+			if have[part] != digest {
+				changed = append(changed, part)
+			}
 		}
 	}
 	if len(changed) == 0 {
 		return "", nil
 	}
 	slices.Sort(changed)
-	return fmt.Sprintf("Design capture is pinned to Fleet %s and the deployed release changes: %s. "+designPinRepin,
-		pin.Version, strings.Join(changed, ", ")), nil
+	return fmt.Sprintf(text+designPinRepin, pin.Version, strings.Join(changed, ", ")), nil
+}
+
+// designCaptureShippedChanges names the parts that differ between two releases, read from the files they ship as
+// source. ponytail: only for a pin from before capture-parts.json; delete it once no host can hold one.
+func designCaptureShippedChanges(pinned, deployed string) ([]string, error) {
+	changed := map[string]bool{}
+	// Bundles, per-release files and build tools are not compared.
+	skip := regexp.MustCompile(`(\.md|\.cases\.json)$|^(runtime-lock/.*|base\.bundle|base-bundle\.sh|build-inputs\.json|build-pins\.mjs|compare\.go|host-payload\.json|capture-parts\.(json|mjs)|designer\.mjs|renderer-probe\.mjs|host-capture-identity\.mjs)$`)
+	designer := regexp.MustCompile(`^(designer-[^/]*|capture-runtime|git)\.mjs$`)
+	for _, pair := range [][2]string{{pinned, deployed}, {deployed, pinned}} {
+		err := filepath.WalkDir(pair[0], func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			name, err := filepath.Rel(pair[0], path)
+			if err != nil || skip.MatchString(name) {
+				return err
+			}
+			a, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			b, err := os.ReadFile(filepath.Join(pair[1], name))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if err == nil && bytes.Equal(a, b) {
+				return nil
+			}
+			switch {
+			case name == "host-fonts.json":
+				changed["fonts"] = true
+			case designer.MatchString(name):
+				changed["designer scripts"] = true
+			default:
+				changed["renderer"] = true
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	var pins [2]struct {
+		Targets map[string]map[string]struct{ Version, SHA256, SHA512 string }
+	}
+	for i, dir := range []string{pinned, deployed} {
+		raw, err := os.ReadFile(filepath.Join(dir, "..", "..", "config", "tool-pins.json"))
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &pins[i]); err != nil {
+			return nil, err
+		}
+	}
+	for _, tool := range []string{"Chromium", "Playwright", "Node"} {
+		key := strings.ToLower(tool)
+		if pins[0].Targets["linux-amd64"][key] != pins[1].Targets["linux-amd64"][key] {
+			changed[tool] = true
+		}
+	}
+	return slices.Collect(maps.Keys(changed)), nil
 }
 
 const designPinRepin = "On pds18 install the deployed release (its install-host-renderer.sh and install.sh) and run host-capture-admin.py qualify, install and verify (see deploy/design-verifier/README.md)."
