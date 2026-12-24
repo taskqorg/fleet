@@ -78,11 +78,13 @@ type CatalogueMethodView struct {
 	Capability       *string                    `json:"capability,omitempty"`
 	ConfigRef        *string                    `json:"configRef,omitempty"`
 	Description      *string                    `json:"description,omitempty"`
+	Evidence         *MethodEvidence            `json:"evidence,omitempty"`
 	Id               string                     `json:"id"`
 	Name             string                     `json:"name"`
 	Overrides        map[string]json.RawMessage `json:"overrides,omitempty"`
 	Pipeline         string                     `json:"pipeline"`
 	RecommendedFor   []string                   `json:"recommendedFor"`
+	Revision         *int64                     `json:"revision,omitempty"`
 	Scope            string                     `json:"scope"`
 	SourceExperiment *string                    `json:"sourceExperiment,omitempty"`
 	Status           *CatalogueMethodStatus     `json:"status,omitempty"`
@@ -92,6 +94,11 @@ type CatalogueMethodView struct {
 func (v *CatalogueMethodView) Validate() error {
 	if err := Check(&v.Assessment, "assessment"); err != nil {
 		return err
+	}
+	if v.Evidence != nil {
+		if err := Check(v.Evidence, "evidence"); err != nil {
+			return err
+		}
 	}
 	if v.RecommendedFor == nil {
 		return Missing("recommendedFor")
@@ -581,6 +588,34 @@ func (v *MethodAssessment) Validate() error {
 		if err := Check(v.Cost, "cost"); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// MethodEvidence: A method's figures in the comparison of its capability (catalogue with capability). Every figure is over the same trials: succeeded, scored by the comparison's evaluator, on the tasks every measured method has a score for. A null figure is unknown, never zero.
+type MethodEvidence struct {
+	Cost           *SpendMoney `json:"cost,omitempty"`
+	CostEstimated  bool        `json:"costEstimated"`
+	ExpectedTrials int64       `json:"expectedTrials"`
+	ExperimentCode *string     `json:"experimentCode,omitempty"`
+	ExperimentId   *string     `json:"experimentId,omitempty"`
+	FailedTrials   int64       `json:"failedTrials"`
+	PricedTrials   int64       `json:"pricedTrials"`
+	Revisions      []int64     `json:"revisions"`
+	Score          *float64    `json:"score"`
+	Trials         int64       `json:"trials"`
+	WallMsMedian   *int64      `json:"wallMsMedian"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *MethodEvidence) Validate() error {
+	if v.Cost != nil {
+		if err := Check(v.Cost, "cost"); err != nil {
+			return err
+		}
+	}
+	if v.Revisions == nil {
+		return Missing("revisions")
 	}
 	return nil
 }

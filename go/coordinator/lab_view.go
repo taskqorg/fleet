@@ -19,7 +19,7 @@ func init() {
 const labHistoryShown = 8
 
 func labView(q *Request, r *contract.LabViewRequest) (contract.LabViewReply, error) {
-	out := contract.LabViewReply{Experiments: []contract.LabExperimentRecord{}, Ratings: []contract.LabRating{}, Waiting: []string{}, WithBots: []contract.LabWithBot{}}
+	out := contract.LabViewReply{Experiments: []contract.LabExperimentRecord{}, Ratings: []contract.LabRating{}, Waiting: []string{}, WithBots: []contract.LabWithBot{}, MethodPurposes: []contract.LabMethodPurposes{}}
 	if err := excludeCheck(r.ExcludeProjectIds); err != nil {
 		return out, err
 	}
@@ -68,7 +68,10 @@ func labView(q *Request, r *contract.LabViewRequest) (contract.LabViewReply, err
 	if out.UseCaseProjects, err = labViewUseCaseProjects(q, out.Experiments, out.Leaderboard.Entries); err != nil {
 		return out, err
 	}
-	if out.ProjectNames, err = labViewProjectNames(q, out.Experiments); err != nil {
+	if out.MethodPurposes, err = labViewMethodPurposes(q, r.ProjectIds, inFocus, out.Experiments); err != nil {
+		return out, err
+	}
+	if out.ProjectNames, err = labViewProjectNames(q, out.Experiments, out.MethodPurposes); err != nil {
 		return out, err
 	}
 	// The empty detail pane's history (docs/designs/fleet-history.md): Lab's newest entries, the full list on History.
@@ -153,9 +156,50 @@ func labUseCaseProjects(exps []contract.LabExperimentRecord, ran map[string][]st
 	return out
 }
 
-// labViewProjectNames: the names of the experiments' projects (a project without a name reads as its id).
-func labViewProjectNames(q *Request, exps []contract.LabExperimentRecord) (map[string]string, error) {
+// labViewMethodPurposes: the capabilities whose recommended method a project can choose, by project: the way into the
+// method page. A project is listed when it has Lab runs or a method of its own, or is the only one in focus: shared
+// methods alone would list every project.
+func labViewMethodPurposes(q *Request, focus []string, inFocus func(string) bool, exps []contract.LabExperimentRecord) ([]contract.LabMethodPurposes, error) {
+	out := []contract.LabMethodPurposes{}
+	head, err := catalogueHead(q)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := projectIDs(q)
+	if err != nil {
+		return nil, err
+	}
+	listed := map[string]bool{}
+	for _, x := range exps {
+		listed[x.ProjectId] = true
+	}
+	methods, _ := asT[labCatalogue](head)
+	for _, m := range methods.Methods {
+		listed[m.Scope] = true
+	}
+	for _, id := range ids {
+		if !inFocus(id) || !listed[id] && len(focus) != 1 {
+			continue
+		}
+		p := contract.LabMethodPurposes{ProjectId: id, Capabilities: []string{}}
+		for _, m := range methods.Methods {
+			if c := strings.TrimSpace(m.Capability); c != "" && (m.Scope == "shared" || m.Scope == id) && !slices.Contains(p.Capabilities, m.Capability) {
+				p.Capabilities = append(p.Capabilities, m.Capability)
+			}
+		}
+		if len(p.Capabilities) > 0 {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// labViewProjectNames: the names of the projects of the experiments and purposes (one without a name reads as its id).
+func labViewProjectNames(q *Request, exps []contract.LabExperimentRecord, purposes []contract.LabMethodPurposes) (map[string]string, error) {
 	out := map[string]string{}
+	for _, p := range purposes {
+		out[p.ProjectId] = p.ProjectId
+	}
 	for _, x := range exps {
 		if x.ProjectId != "" {
 			out[x.ProjectId] = x.ProjectId

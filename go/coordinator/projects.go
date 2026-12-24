@@ -836,7 +836,9 @@ func init() {
 	op("catalogue", func(q *Request, r *contract.CatalogueRequest) (contract.CatalogueReply, error) {
 		c, err := catalogue(q, r.ProjectId)
 		if err == nil && r.Capability != nil {
-			err = scopeCatalogue(c, *r.Capability)
+			if err = scopeCatalogue(c, *r.Capability); err == nil {
+				err = compareCatalogue(q, c)
+			}
 		}
 		return replyAs[contract.CatalogueReply](c, err)
 	})

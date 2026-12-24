@@ -75,6 +75,7 @@ export const projectSegment = (id: string) => codeById.get(id) ?? id;
 /** Whether the address-bar path names one project by a segment that cannot be resolved yet (codes not read); tracked. */
 export function projectCodesPending(path: string): boolean {
   const seg = path.split('?')[0].split('/');
+  if (seg[1] === 'lab') return seg[2] === 'methods' && !!seg[3] && !codesRead.value;
   return seg[1] === 'projects' && !!seg[2] && !isListFacet(seg[2]) && !codesRead.value;
 }
 
@@ -132,6 +133,8 @@ export function internalUrl(url: string): string {
       return join({ path: '/projects/' + enc(id), query: moved ? [without(query, 'facet'), 'facet=' + moved].filter(Boolean).join('&') : query });
     }
   }
+  // The method of a purpose: /lab/methods/FLT/design.
+  if (seg[1] === 'lab' && seg[2] === 'methods' && seg[3]) return join({ path: ['/lab/methods', enc(projectIdOf(dec(seg[3]))), ...seg.slice(4)].join('/'), query });
   const root = ROOTS[path.replace(/\/$/, '')];
   if (root) return join({ path: root, query });
   // A skill once opened as /agents/skill:<id>.
@@ -162,6 +165,7 @@ export function targetUrl(url: string): string {
     if (f === 'pipelines' && pipe) return join({ path: at + '/pipelines/' + enc(pipe), query: without(without(query, 'facet'), 'pipeline') });
     return join({ path: f && PATH_FACETS.includes(f) ? at + '/' + f : at, query: without(query, 'facet') });
   }
+  if (seg[1] === 'lab' && seg[2] === 'methods' && seg[3]) return join({ path: ['/lab/methods', enc(projectSegment(dec(seg[3]))), ...seg.slice(4)].join('/'), query });
   for (const [earlier, target] of ROUTES) if (under(path, earlier)) return join({ path: swap(path, earlier, target), query });
   return join({ path, query });
 }

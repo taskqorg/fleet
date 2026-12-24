@@ -29,6 +29,55 @@
   .lab-ev { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-inline-size: 0; padding: var(--space-1) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); font-size: var(--font-size-sm); overflow-wrap: break-word; }
 }
 
+/* Method for a purpose (pages/laboratory.md, Method for a purpose): the approved comparison, Q-FLT-2172 option A. */
+@layer controls {
+  .mth { inline-size: 100%; max-inline-size: 74rem; margin-inline: auto; padding: var(--space-5) clamp(.75rem, 2cqi, 2rem) var(--space-6); min-inline-size: 0; }
+  .mth :is(h1, h2, p) { margin: 0; }
+  .mth h1 { font-size: clamp(1.5rem, 3cqi, 2rem); line-height: 1.15; overflow-wrap: anywhere; }
+  .mth h2 { font-size: var(--font-size-md); }
+  .mth-path { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--fg-muted); }
+  .mth-intro { display: grid; gap: var(--space-2); margin-block-end: var(--space-4); }
+  .mth-current { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; padding: var(--space-3) var(--space-4); margin-block-end: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-sunken); overflow-wrap: anywhere; }
+  .mth-current > .icon { color: var(--success-fg); }
+  .mth-current > div { min-inline-size: 0; }
+  .mth-caption { display: block; color: var(--fg-muted); font-size: var(--font-size-xs); }
+  .mth-source { margin-inline-start: auto; color: var(--fg-muted); font-size: var(--font-size-sm); }
+  .mth .panel { min-inline-size: 0; overflow-wrap: anywhere; }
+  .mth-section { padding: var(--space-3) var(--space-4) var(--space-2); }
+  .mth-context { padding: 0 var(--space-4) var(--space-3); font-size: var(--font-size-sm); min-block-size: 2rem; }
+  .mth-table[data-partial] .mth-context { color: var(--attention-fg); }
+  .mth-table .reflow-row { min-block-size: 3rem; }
+  .mth-table .reflow-name { grid-template-columns: 1rem minmax(0, 1fr); }
+  .mth-pick.btn { display: inline-flex; justify-content: flex-start; text-align: start; padding: 0; min-block-size: 1.35rem; block-size: auto; border-color: transparent; background: transparent; }
+  .mth-pick.btn > span { white-space: normal; }
+  .mth-pick.btn:hover > span { text-decoration: underline; }
+  .mth-marker { inline-size: 1rem; color: var(--accent); }
+  .mth-cell { display: inline-flex; gap: .25ch; align-items: baseline; }
+  .mth-cost { display: inline-grid; }
+  .mth-narrow { display: none; }
+  .mth-link { color: var(--accent); text-decoration: underline; text-underline-offset: .14em; display: inline-flex; align-items: center; min-block-size: 1.5rem; }
+  .mth-note { padding: var(--space-2) var(--space-4); font-size: var(--font-size-sm); border-top: 1px solid var(--line); }
+  .mth-unknown { color: var(--fg); }
+  .mth-commit { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-3); min-block-size: 4rem; margin-block-start: var(--space-4); padding: var(--space-3) var(--space-4); }
+  .mth-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .mth-refusal { flex-basis: 100%; }
+  @container (inline-size < 38rem) {
+    .mth-narrow { display: inline; }
+    .mth-table .reflow-name { flex-basis: 100%; }
+  }
+  @container (inline-size < 26rem) {
+    .mth-source { margin-inline-start: 0; }
+    .mth :is(.btn, .mth-link) { min-block-size: 44px; }
+    .mth .icon-only { min-inline-size: 44px; }
+    .mth-table .reflow-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 0; }
+    .mth-table :is(.reflow-name, .reflow-time) { grid-column: 1 / -1; }
+    .mth-table .reflow-row::after, .mth-table .reflow-meta::before { display: none; }
+    .mth-table .reflow-meta { order: 2; padding-block-start: var(--space-2); }
+    .mth-table .mth-cell { display: grid; gap: 0; }
+    .mth-table .reflow-time { margin-inline-start: 0; padding-inline-start: 0; }
+  }
+}
+
 /* Private question-image scene styles, scoped to its preview root. */
 @scope (.question-image-scene) {
 html,body,#app{height:100%;margin:0}*{box-sizing:border-box}.demo{height:100%;color:var(--fg);background:var(--bg);font-family:var(--font-sans,system-ui,sans-serif);display:flex;flex-direction:column}.demo-bar{height:49px;flex:none;display:flex;align-items:center;gap:18px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--surface);font-size:12px}.demo-bar>span{color:var(--fg-muted);text-transform:uppercase;letter-spacing:.08em}.demo-bar>.btn{margin-left:auto}.demo-bar .tabs{border:0}.shell{min-height:0;flex:1;display:flex}.rail{width:208px;flex:none;padding:22px 14px;background:var(--surface);border-right:1px solid var(--line);font-size:13px}.brand{font-weight:700;font-size:21px;padding:4px 10px 27px}.rail-item{padding:10px 12px;color:var(--fg-muted);border-radius:6px}.rail-item.active{background:var(--surface-raised);color:var(--fg);font-weight:600}.work{min-width:0;flex:1;display:flex;flex-direction:column}.shell-head{height:58px;padding:0 26px;display:flex;align-items:center;gap:18px;border-bottom:1px solid var(--line);background:var(--surface)}.shell-head span{color:var(--fg-muted);font-size:12px}.workbody{min-height:0;flex:1;display:flex;justify-content:center;background:var(--bg)}.question-surface{width:min(100%,900px);height:100%;min-width:0;display:flex;flex-direction:column;background:var(--surface);border-left:1px solid var(--line);border-right:1px solid var(--line)}.question-surface[hidden]{display:none}.context-head{flex:none;min-height:76px;display:flex;align-items:center;gap:12px;padding:16px 22px;border-bottom:1px solid var(--line)}.context-head strong,.context-head small{display:block}.context-head small{margin-top:4px;color:var(--fg-muted)}.avatar{width:38px;height:38px;display:grid;place-items:center;border-radius:50%;background:#4d7094;color:white;font-weight:700}.context-tag{margin-left:auto;color:var(--attention-fg);font-size:12px}.question-scroll{min-height:0;flex:1;overflow:auto;padding:22px}.qcard{max-width:none!important}.decision .dq{white-space:pre-line;display:block!important;line-height:1.5}.sample-attachment{flex-wrap:wrap;margin:12px 0 4px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);display:flex;align-items:center;gap:10px}.attachment-thumbnail{width:110px;height:70px;flex:none;display:block;overflow:hidden;border:1px solid var(--line);border-radius:4px;background:var(--surface-sunken)}.attachment-thumbnail img{width:100%;height:100%;object-fit:contain}.attachment-copy{min-width:0;flex:1}.attachment-copy strong,.attachment-copy span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.attachment-copy span{margin-top:4px;font-size:12px;color:var(--fg-muted)}.following{margin-top:28px;padding:18px 3px;color:var(--fg-muted);line-height:1.5}.following strong{color:var(--fg)}.phone-nav{display:none}@media(max-width:600px){.demo-bar{height:52px;gap:6px;padding:0 8px}.demo-bar>span{display:none}.demo-bar .btn{font-size:12px}.rail{display:none}.shell-head{height:48px;padding:0 16px}.question-surface{border:0}.context-head{padding:12px 14px;min-height:64px}.question-scroll{padding:14px}.sample-attachment{display:grid;grid-template-columns:88px minmax(0,1fr);align-items:center}.attachment-thumbnail{width:88px;height:60px}.sample-attachment>.btn{grid-column:2}.sample-attachment>.btn{min-height:44px}.phone-nav{height:48px;flex:none;display:flex;justify-content:space-around;align-items:center;border-top:1px solid var(--line);background:var(--surface);color:var(--fg-muted);font-size:10px}.phone-nav .active{color:var(--fg);font-weight:700}}

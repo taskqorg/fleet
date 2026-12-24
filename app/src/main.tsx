@@ -57,6 +57,7 @@ if (typeof location !== 'undefined') {
 }
 
 const PersonalLab = lazy(() => import('./views/personal-lab.tsx'), { export: 'PersonalLab' });
+const LabMethod = lazy(() => import('./views/lab-method.tsx'), { export: 'LabMethod' });
 const Lab = lazy(() => import('./views/lab.tsx'), { export: 'Lab' });
 const Library = lazy(() => import('./views/agents.tsx'), { export: 'Library' });
 const Live = lazy(() => import('./views/live.tsx'), { export: 'Live' });
@@ -528,6 +529,8 @@ function PrivateRoutes() {
     return botConversationRoute(path) ? botConversationOrigin() ?? previous ?? null : null;
   });
   const conversation = createMemo(() => /^\/(conversations|overview)\/([^/]+)\/?$/.exec(loc()));
+  // The method of a purpose (pages/laboratory.md): the address names its project, so a person of that project opens it from a link.
+  const labMethod = createMemo(() => /^\/lab\/methods\/([^/]+)\/([^/]+)\/?$/.exec(loc()));
   const run = createMemo(() => /^\/executions\/([^/]+)\/?$/.exec(loc())?.[1]);
   const infraSection = createMemo(() => infraRoute()?.section ?? null);
   const infraId = createMemo(() => infraRoute()?.id);
@@ -561,6 +564,7 @@ function PrivateRoutes() {
           <StandaloneConversation id={decodeSegment(m[2])} home={m[1] === 'overview'} />
         }</Match>
         <Match when={run()} keyed>{id => <ProducingRun id={decodeSegment(id)} />}</Match>
+        <Match when={labMethod()}>{m => <LabMethod projectId={decodeSegment(m()[1])} capability={decodeSegment(m()[2])} />}</Match>
         <Match when={loc() === '/balancing' || loc() === '/balancing/'}><Balancing /></Match>
         <Match when={loc() === '/spend' || loc() === '/spend/'}><Spend /></Match>
         <Match when={infraSection()}>
