@@ -77,8 +77,8 @@ func floorNight(hostID string, floor float64) string {
 }
 
 // diskLevel: the warning level of free bytes on a host's volume. Critical is the placement refusal (placementDiskFloor),
-// warning is free space the executor's cleanup should have restored (contract.HostDiskReserve). Unknown capacity has no
-// level.
+// warning is free space near that floor: below twice it, and only below the reserve that the executor's cleanup should
+// have restored (contract.HostDiskReserve). Unknown capacity has no level.
 func diskLevel(hostID string, free float64, total *float64) *contract.HostDiskCapacityLevel {
 	floor, ok := placementDiskFloor(hostID, total)
 	switch {
@@ -86,7 +86,7 @@ func diskLevel(hostID string, free float64, total *float64) *contract.HostDiskCa
 		return nil
 	case free <= floor:
 		return ptr(contract.HostDiskCapacityLevelFailure)
-	case contract.HostDiskReclaim(&free, total):
+	case free < contract.HostDiskReserveFactor*floor && contract.HostDiskReclaim(&free, total):
 		return ptr(contract.HostDiskCapacityLevelWarning)
 	}
 	return nil
@@ -188,9 +188,8 @@ func diskCapacityFinding(r *contract.HostDiskCapacity, current, baseline diskHea
 	case *level == contract.HostDiskCapacityLevelFailure:
 		title = "Disk space critical"
 	}
-	if diskLevel(current.HostID, current.Free, r.TotalBytes) == nil || current.Swept == 0 {
-		// A forecast alone escalates a low reserve and never opens a Problem; until the executor's urgent sweep has
-		// finished, self-healing may still restore the reserve.
+	if current.Swept == 0 {
+		// Until the executor's urgent sweep has finished (it starts below the reserve), self-healing may still free space.
 		return contract.Finding{}, false
 	}
 	f := contract.Finding{Rule: diskCapacityRule, Subject: current.HostID, HostId: ptr(current.HostID),

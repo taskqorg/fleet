@@ -191,7 +191,8 @@ func shellWords(v string) []string {
 // through bash under the profile. One line runs as it is: Code Mode's server launch for this run, Fleet's executable,
 // "mcp code" and the spec path Fleet wrote (spec), each word bare or quoted, and nothing else. That server starts its
 // own sandboxes, and a sandbox cannot nest in another. The profile keeps the executable and the spec unwritable (exceptionWriteDeny), so the
-// exception never runs another spec. Without a spec there is no exception. launches are browserLaunch's lines.
+// exception never runs another spec. Without a spec there is no exception. launches are codeLaunch's and browserLaunch's
+// lines: Claude runs a run's server through the MCP wrapper, so codeLaunch's line is the one that matches.
 func privateShellScript(profile, executor, spec, sandbox string, launches ...string) string {
 	return privateShellScriptExec(executor, spec, "exec "+shQuote(sandbox)+" -f "+shQuote(profile)+" /bin/bash -c \"$cmd\"\n", launches...)
 }
@@ -258,6 +259,25 @@ func browserLaunch(servers M, env []string, host string, ownerPID int) string {
 	}
 	line := claudeLine(append([]string{command}, args...)...)
 	return "[ \"$cmd\" = " + shQuote(line) + " ] && cd " + shQuote(host) + " && exec " + strings.Join(run, " ") + "\n"
+}
+
+// codeLaunch reads Code Mode's server from the run's servers as wrapMCPServers wrote them ("mcp stdio <socket> <server
+// spec> <root>"): Fleet's executable, the code spec path and the macOS prefix line that runs exactly that launch outside
+// the guard, because the server starts its own sandbox-exec and a sandbox cannot nest in another. As for the browser,
+// the wrapper answers only to the MCP owner process ownerPID. Empty without a code server.
+func codeLaunch(servers M, ownerPID int) (executor, spec, line string) {
+	command, _ := jAt(servers, "code", "command").(string)
+	args := jStrings(jAt(servers, "code", "args"))
+	if command == "" || len(args) != 5 || args[0] != "mcp" || args[1] != "stdio" {
+		return "", "", ""
+	}
+	server, _ := dec(args[3])
+	inner := jStrings(jAt(server, "args"))
+	if jAt(server, "command") != command || len(inner) != 3 || inner[0] != "mcp" || inner[1] != "code" {
+		return "", "", ""
+	}
+	launch := claudeLine(append([]string{command}, args...)...)
+	return command, inner[2], "[ \"$cmd\" = " + shQuote(launch) + " ] && " + mcpOwnerPIDKey + "=" + strconv.Itoa(ownerPID) + " exec /bin/bash -c \"$cmd\"\n"
 }
 
 func shQuote(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
@@ -348,12 +368,7 @@ func claudeBindLaunches(c *exec.Cmd, servers M, folders []string) error {
 	if wrapper == "" {
 		return nil
 	}
-	spec, executor := "", ""
-	if args := jStrings(jAt(servers, "code", "args")); len(args) == 3 {
-		if executor, _ = jAt(servers, "code", "command").(string); executor != "" {
-			spec = args[2]
-		}
-	}
+	executor, spec, code := codeLaunch(servers, os.Getpid())
 	browser := ""
 	if runtime.GOOS == "darwin" && len(folders) > 0 {
 		host := filepath.Join(filepath.Dir(wrapper), "host")
@@ -378,7 +393,7 @@ func claudeBindLaunches(c *exec.Cmd, servers M, folders []string) error {
 		}
 		_ = os.Chmod(spec, 0o400)
 	}
-	_, err := writePrivateShell(filepath.Dir(wrapper), executor, spec, folders, browser)
+	_, err := writePrivateShell(filepath.Dir(wrapper), executor, spec, folders, code, browser)
 	return err
 }
 

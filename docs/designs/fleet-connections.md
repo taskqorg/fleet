@@ -318,7 +318,8 @@ grants with uses (`go/coordinator/grants.go`).
 
 *   **Uses.** A tool is needed on a connection when coordinator code calls it there (`gatewayUses`: the code path,
     the provider and the connection that serves it; a new coordinator call adds its row by hand),
-    when an agent profile lists the connection (its eligible catalogue tools), or when a coordinator call on it was
+    when an agent profile lists the connection (its eligible catalogue tools, except the opt-in ones of `optInTools`:
+    YouTrack's `app_status`, `app_logs` and `project_app_detach`), or when a coordinator call on it was
     refused with `unknown-tool` (the calling file and line). `project-access` counts for project access connections.
     For PostgreSQL, the ready, unexpired grant determines eligibility across these sources. A read grant needs
     `sql_query` and `sql_schema` for project runs. A write grant with named people needs those tools and

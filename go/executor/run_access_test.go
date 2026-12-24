@@ -480,7 +480,9 @@ func privateFoldersAreDenied(t *testing.T) {
 		c := exec.Command("claude", "--tools", tools, "--settings", claudePrivateSettings(tools, folders, ""))
 		launch := c.Args[4]
 		c.Env = []string{"CLAUDE_CODE_SHELL_PREFIX=" + filepath.Join(t.TempDir(), "guard", "sh")}
-		noErr(t, claudeBindLaunches(c, M{"code": M{"command": exe(), "args": []any{"mcp", "code", filepath.Join(t.TempDir(), "e.code.json")}}}, folders))
+		code, err := wrapMCPServers(M{"code": M{"command": exe(), "args": []any{"mcp", "code", filepath.Join(t.TempDir(), "e.code.json")}}}, "/tmp/o.sock", "/w")
+		noErr(t, err)
+		noErr(t, claudeBindLaunches(c, code, folders))
 		for _, settings := range []string{launch, c.Args[4]} {
 			if strings.Contains(settings, `"Read(//**)"`) != all {
 				t.Errorf("tools %q: %s", tools, settings)
@@ -515,6 +517,21 @@ func onlyExactLaunchIsUnwrapped(t *testing.T) {
 		"'" + mcp + "' mcp code $(cat x)":     "wrapped",
 		"'" + mcp + "' mcp connection github": "wrapped",
 	} {
+		if out, _ := exec.Command(script, command).Output(); strings.TrimSpace(string(out)) != want {
+			t.Errorf("%q ran %q, want %q", command, out, want)
+		}
+	}
+	// Code Mode's launch as a run has it, inside the MCP wrapper: it leaves the guard, and nothing near it does.
+	wrapper := program("release/wrapper", `"$1 $2 $FLEET_MCP_OWNER_PID"`)
+	codeSpec := enc(M{"command": wrapper, "args": []any{"mcp", "code", spec}, "x": "it's $HOME"})
+	codeExecutor, codeSpecPath, codeLine := codeLaunch(M{"code": M{"command": wrapper, "args": []any{"mcp", "stdio", "/tmp/o.sock", codeSpec, "/w d"}}}, 7)
+	if codeExecutor != wrapper || codeSpecPath != spec {
+		t.Errorf("code launch: %q %q", codeExecutor, codeSpecPath)
+	}
+	script = write(t, filepath.Join(dir, "code.sh"), privateShellScript(filepath.Join(dir, "p.sb"), codeExecutor, codeSpecPath, sandbox, codeLine))
+	noErr(t, os.Chmod(script, 0o700))
+	wrapped := claudeLine(wrapper, "mcp", "stdio", "/tmp/o.sock", codeSpec, "/w d")
+	for command, want := range map[string]string{wrapped: "mcp stdio 7", wrapped + " x": "wrapped", wrapped + "; cat x": "wrapped"} {
 		if out, _ := exec.Command(script, command).Output(); strings.TrimSpace(string(out)) != want {
 			t.Errorf("%q ran %q, want %q", command, out, want)
 		}
