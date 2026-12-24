@@ -24,7 +24,7 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 	defer stranger.Close()
 	var signIns []string // the key of each sign-in
 	life, redirect := [2]time.Duration{0, 24 * time.Hour}, false
-	openProbe, rootSignIn := false, false
+	openProbe, rootSignIn, rootDenied := false, false, false
 	site := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if redirect {
 			http.Redirect(w, r, stranger.URL+"/login", http.StatusFound)
@@ -36,6 +36,10 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 		}
 		if rootSignIn {
 			http.Redirect(w, r, "https://invented.cloudflareaccess.com/login", http.StatusFound)
+			return
+		}
+		if rootDenied {
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		signIns = append(signIns, r.Header.Get("CF-Access-Client-Secret"))
@@ -152,7 +156,19 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 	if pass(nil) == "" || !slices.Equal(signIns, []string{"invented-site-key-open"}) {
 		t.Errorf("an open readiness page: %d sign-ins at the root", len(signIns))
 	}
-	rootSignIn = true
+	// The check of an Access target needs that sign-in too; a header target has none to prove.
+	checks := func(id, want string) {
+		t.Helper()
+		if code, reply, message := ask(id, nil); code != 200 || deref(reply.ReasonCode) != want {
+			t.Errorf("check of %s with an open readiness page: %d %q %s, want %s", id, code, deref(reply.ReasonCode), message, want)
+		}
+	}
+	checks("dev", "verified")
+	rootDenied = true
+	checks("dev", "auth_rejected")
+	checks("header", "verified")
+	rootDenied, rootSignIn = false, true
+	checks("dev", "auth_rejected")
 	install("invented-site-key-refused")
 	if code, _, message := ask("dev", doc{"pass": true}); code != 409 || !strings.Contains(message, "refused the credential") {
 		t.Errorf("a root that asks to sign in: %d %s", code, message)

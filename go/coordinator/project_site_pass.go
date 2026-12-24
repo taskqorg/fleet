@@ -76,10 +76,7 @@ func (c *sitePasses) issue(ctx context.Context, client *http.Client, key string,
 	if now.UnixMilli() < s.pass.RenewAfter && (!renew || now.Sub(s.signedIn) < sitePassRenewGap) {
 		return s.pass, ""
 	}
-	cookie, reason := siteSignIn(ctx, client, grant.production)
-	if reason == "verified" && cookie == "" {
-		cookie, reason = siteRootSession(ctx, client, grant.production)
-	}
+	cookie, reason := siteSession(ctx, client, grant.production)
 	if reason != "verified" {
 		return pass, reason
 	}
@@ -94,6 +91,29 @@ func (c *sitePasses) issue(ctx context.Context, client *http.Client, key string,
 	}
 	s.pass, s.signedIn = pass, now
 	return pass, ""
+}
+
+// checkSite is the coordinator's own check of an authenticated target. An Access target is verified only with a session:
+// an open readiness page answers anyone, so it alone proves no sign-in.
+func checkSite(ctx context.Context, client *http.Client, kind contract.AgentSiteAuthKind, site *contract.BrowserProductionAccess) string {
+	if kind != contract.AgentSiteAuthKindCloudflareAccess {
+		_, reason := siteSignIn(ctx, client, site)
+		return reason
+	}
+	cookie, reason := siteSession(ctx, client, site)
+	if reason == "verified" && cookie == "" {
+		return "auth_rejected"
+	}
+	return reason
+}
+
+// siteSession signs in to an Access site: with its readiness request, else at its root.
+func siteSession(ctx context.Context, client *http.Client, site *contract.BrowserProductionAccess) (cookie, reason string) {
+	cookie, reason = siteSignIn(ctx, client, site)
+	if reason == "verified" && cookie == "" {
+		return siteRootSession(ctx, client, site)
+	}
+	return cookie, reason
 }
 
 // siteSignIn makes the target's readiness request with its credential and checks the identity it answers. cookie is the
