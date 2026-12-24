@@ -232,7 +232,8 @@ scope. Optional `expiresAt` is Unix milliseconds. An authenticated grant maps he
 variable names in `headers` and names the private credential file in `accessFile`, as above.
 `cloudflare_access` uses the two Cloudflare Access client headers and `verification_header` one provider
 header. A `none` grant uses neither field. Only owner-held executors in the declared environments receive
-the approved grant over the authenticated host channel.
+the approved grant, for a run that holds the target, over the authenticated host channel. Scripts on those hosts use
+[site passes](designs/fleet-project-access.md#site-passes).
 
 Install the managed grant and verify its declared target on eligible hosts. Before cutover, finish existing
 legacy browser runs and remove the legacy production bindings on those hosts. Keep the owner-created
