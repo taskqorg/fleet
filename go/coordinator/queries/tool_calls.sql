@@ -35,7 +35,8 @@ WHERE e.system_actor IS NOT NULL AND e.seq > @after_seq::bigint AND e.kind='tool
  AND NOT EXISTS (SELECT 1 FROM execution p WHERE p.id=e.parent_execution_id)
  AND NOT EXISTS (SELECT 1 FROM execution child WHERE child.parent_execution_id=e.id)
  AND NOT EXISTS (SELECT 1 FROM resource_contribution c WHERE c.execution_id=e.id AND c.included)
-ORDER BY e.seq LIMIT 1000 FOR UPDATE OF e,t;
+-- A small batch: its whole transaction, deletes included, must finish within the statement budget after a restart.
+ORDER BY e.seq LIMIT 200 FOR UPDATE OF e,t;
 
 -- name: ToolCallBackfillReceipts :exec
 INSERT INTO tool_call_receipt(id,project_id,connection,tool,started_at)

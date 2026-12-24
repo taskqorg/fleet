@@ -541,6 +541,8 @@ LEFT JOIN LATERAL (
 ) reduction ON t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('minor-ui','nonvisual')
 WHERE t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL AND t.held_by IS NULL
  AND NOT task_scheduled(t.state, t.not_before, now())
+ -- Every branch below needs one of these states: the other open tasks are dropped before their lookups run.
+ AND t.state IN ('queued','in_progress','waiting')
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND NOT EXISTS(SELECT 1 FROM bot_task bt WHERE bt.task_id=t.id AND bt.link_kind='managed')
  AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task b ON b.id=d.depends_on_task_id WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.id))
