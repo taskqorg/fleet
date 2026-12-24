@@ -3881,6 +3881,24 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("%s: %v, want %v (%v)", c.rate, got, c.want, err)
 			}
 		}
+		// The harness keeps a cache write for an hour; a call of the API for 5 minutes, unless it asked for more, which is not recorded.
+		for kind, want := range map[string]string{"agent_run": "8 0", "tool_run": "5 1"} {
+			var got string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT round(sum(amount))::text || ' ' || sum(unpriced) FROM fleet_spend_items($1, true, false, false, NULL, NULL, NULL, NULL, NULL, false,
+				'claude-opus-5-5', now(), NULL, NULL, NULL, 1000000, NULL)`, kind).Scan(&got); err != nil || got != want {
+				t.Errorf("a cache write of %s costs %s, want %s (%v)", kind, got, want, err)
+			}
+		}
+		// A tool priced in tokens is found by its own subject.
+		tool := newID()
+		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,started_at) VALUES($1,'tool_run','succeeded',now())", tool)
+		lifecycleSQL(t, e, "INSERT INTO execution_totals(execution_id,connection_cost,connection_cost_basis) VALUES($1,'{\"unit\":\"input_tokens\",\"amount\":2}','measured')", tool)
+		lifecycleSQL(t, e, "UPDATE execution_spend SET stale=false, conn_subject='priced/tool' WHERE execution_id=$1", tool)
+		lifecycleSQL(t, e, "INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from) VALUES('tool-tokens','priced/tool','input_tokens',0.01,'USD','owner',now(),now())")
+		var marked bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT stale FROM execution_spend WHERE execution_id=$1", tool).Scan(&marked); err != nil || !marked {
+			t.Errorf("a price in tokens leaves the tool's call as it was (%v)", err)
+		}
 		// A row with a missing cell leaves its model without rates. A rate without a date stands beside the dated ones of each day.
 		cut, _ := openAIPrices(strings.Replace(pages["openai"], "| gpt-image-2 | Text | $5.00 | - | $1.25 |", "| gpt-image-2 | Text | $5.00 |", 1), now, nil)
 		if len(cut) != 181-5 {
