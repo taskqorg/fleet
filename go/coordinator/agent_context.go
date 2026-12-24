@@ -1106,6 +1106,14 @@ func projectReadiness(q *Request, r *contract.ProjectReadinessRequest) (contract
 
 // A host job has no conversation. The caller's session can read its result.
 func queueProjectReadiness(q *Request, projectID, hostID, sessionID string, project rawObject, checkoutDirector string, verifyBeforePlacement bool, marks ...rawObject) (string, error) {
+	// A newer check never lifts a placement hold by being queued, whoever asked for it: only its result does.
+	if !verifyBeforePlacement {
+		waits, err := projectReadinessPlacementWaits(q, projectID, project)
+		if err != nil {
+			return "", err
+		}
+		verifyBeforePlacement = waits[hostID]
+	}
 	id := newID()
 	e := agentExecution{ID: id, ExecutionID: id, HostID: &hostID, State: "preparing", CreatedAt: nowMs(),
 		Actor: "program-worker", ProjectID: projectID, ReadinessOfSessionID: sessionID, DirectedBy: checkoutDirector,

@@ -137,7 +137,6 @@ const projectReadinessDailyMs = int64(24 * 60 * 60 * 1000)
 
 type dueReadiness struct {
 	project, host string
-	placement     bool // keeps a placement check that is still holding the host
 }
 
 // dueProjectReadiness: the bound project and online host pairs whose full readiness check is due: none yet, older
@@ -193,7 +192,7 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 		}
 		for _, host := range bound {
 			row, checked := latest[host]
-			due, placement, at := true, false, int64(0)
+			due, at := true, int64(0)
 			if checked {
 				active := row.ExecutionState == db.ExecutionStatePreparing || row.ExecutionState == db.ExecutionStateRunning
 				old := now-row.CreatedAtMs >= projectReadinessDailyMs
@@ -202,19 +201,11 @@ func dueProjectReadiness(q *Request, now int64) ([]dueReadiness, error) {
 					continue
 				}
 				project := recOf(readinessCommandProject(row))
-				changed := projectReadinessInputsChanged(project, settings)
-				due = old || row.ObservedAtMs < since[host] || changed
-				payload := recOf(json.RawMessage(row.CommandPayload))
-				if wrapped := recOf(payload["payload"]); len(wrapped) != 0 {
-					payload = wrapped
-				}
-				marked, _ := jsonBool(payload["verifyBeforePlacement"])
-				placement = marked && !changed && (row.ExecutionState != db.ExecutionStateSucceeded ||
-					!agentView[contract.Readiness](json.RawMessage(row.ReadinessData)).Ok)
+				due = old || row.ObservedAtMs < since[host] || projectReadinessInputsChanged(project, settings)
 				at = row.CreatedAtMs
 			}
 			if _, have := next[host]; due && (!have || at < age[host]) {
-				next[host], age[host] = dueReadiness{project: pid, host: host, placement: placement}, at
+				next[host], age[host] = dueReadiness{project: pid, host: host}, at
 			}
 		}
 	}
@@ -243,7 +234,7 @@ func (a *App) recheckDailyReadiness(ctx context.Context) error {
 			return err
 		}
 		for _, d := range due {
-			if _, err := queueProjectReadiness(q, d.project, d.host, "", projectSettingsOf(q, d.project), "", d.placement,
+			if _, err := queueProjectReadiness(q, d.project, d.host, "", projectSettingsOf(q, d.project), "", false,
 				rawObject{"daily": jsonBytes(true)}); err != nil { // nobody asked for it: it opens no owner question
 				return err
 			}
