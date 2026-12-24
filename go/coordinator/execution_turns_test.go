@@ -4013,7 +4013,7 @@ func TestSQLRules(t *testing.T) {
 				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,now()-interval '5 minutes',now(),$6::text::jsonb)`, run, task, sid, project, testOwnerEmail,
 				string(jsonBytes(doc{"report": doc{"outcome": "succeeded", "summary": "No change is needed."},
 					"runHealth": doc{"work": doc{"state": "observed"}, "start": sample("start"), "last": sample("exit")}})))
-			if c.later != "" { // as stored when no host takes it: no start placed, no start time
+			if c.later != "" { // as stored when no host takes it: no start time, no start command
 				later := newID()
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at)
 					VALUES($1,'agent_run','cancelled','confirmed',$2,$3,$4,$5,CASE WHEN $6 THEN now() END,now())`, later, task, sid, project, testOwnerEmail, c.later == "started")
