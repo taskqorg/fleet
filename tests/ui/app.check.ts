@@ -1,5 +1,6 @@
 // Browser smoke of the built app (pnpm run app:bundle first) on the real coordinator (tests/harness.ts): it opens, keeps
 // typed text and focus through a live update, starts from the shell worker and takes a new release from the network.
+// Live's failed figure counts a failed agent run and not a readiness check that reported a gap.
 // CI runs it on every change. Run: node tests/ui/app.check.ts
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
@@ -10,6 +11,10 @@ const { origin, seed, close } = await checkServer();
 try {
   const session = 'fixture-smoke-session';
   seed.put('session', { id: session, projectId: 'fleet', actor: OWNER, title: 'Fixture before', createdAt: Date.now() });
+  // Both runs as production stores them: the readiness host job has no session and no start, only its end and cause.
+  seed.execution({ id: 'fixture-failed-run', kind: 'agent_run', state: 'failed', hostId: 'pds18', startedAt: Date.now(), finishedAt: Date.now() });
+  seed.execution({ id: 'fixture-readiness-gap', kind: 'host_job', state: 'failed', hostId: 'windows', finishedAt: Date.now() });
+  seed.sql(`UPDATE execution SET problem='preparation failed: readiness-check-failed: forge-merge unknown: rule unknown' WHERE id='fixture-readiness-gap'`);
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -30,7 +35,9 @@ try {
     await page.waitForFunction(() => [...document.querySelectorAll('textarea')].some(t => t.value === 'Typed before the update'));
     assert.equal((await page.goto(url + '?_fleet_update=1'))?.fromServiceWorker(), false, 'an update reload takes the new release from the network');
     await field.waitFor();
-    console.log('app smoke: opened, live update, shell worker and update reload passed');
+    await page.goto(`${origin}/live`);
+    await page.getByRole('group', { name: /^Failed starts 6h: 1(,|$)/ }).waitFor();
+    console.log('app smoke: opened, live update, shell worker, update reload and failed figure passed');
   } finally {
     await browser.close();
   }
