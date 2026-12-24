@@ -21,6 +21,8 @@ const approveSiteAccess = "Approve site access"
 type siteAccessDecisionData struct {
 	ProblemID string   `json:"problemId"`
 	Keys      []string `json:"siteAccessKeys"`
+	// Targets names what Keys stand for, in the same order (project/target).
+	Targets []string `json:"siteAccessTargets,omitempty"`
 	// Grants names the targets (project/target) that the approval itself opens.
 	Grants []string `json:"siteAccessGrants,omitempty"`
 }
@@ -37,7 +39,7 @@ func askProblemSiteAccess(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	if holder == "" {
 		return out, fail(409, "Fleet owner unavailable")
 	}
-	var keys, manual, refs, opened, projects []string
+	var keys, asked, manual, refs, opened, projects []string
 	for _, ref := range unique(r.SiteAccessTargets) {
 		of, id, named := strings.Cut(ref, "/")
 		if !named {
@@ -56,7 +58,7 @@ func askProblemSiteAccess(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		if slices.Contains(keys, key) {
 			continue
 		}
-		keys, projects = append(keys, key), append(projects, of)
+		keys, asked, projects = append(keys, key), append(asked, of+"/"+id), append(projects, of)
 		by, line, err := siteAccessOffer(of, *target)
 		switch {
 		case err != nil:
@@ -114,7 +116,7 @@ func askProblemSiteAccess(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	by := actor(q, "fleet")
 	ask := questionAsk{Kind: "operator_decision", Text: text, Options: jsonBytes([]string{approveSiteAccess, declineOwnerAction}),
 		AskedBy: &by, TaskID: task.ID, ProjectID: project, SessionID: optStr(session),
-		Data: jsonBytes(siteAccessDecisionData{ProblemID: p.ID, Keys: keys, Grants: refs})}
+		Data: jsonBytes(siteAccessDecisionData{ProblemID: p.ID, Keys: keys, Targets: asked, Grants: refs})}
 	return createProblemDecision(q, p, ask, holder)
 }
 
@@ -137,6 +139,9 @@ func siteAccessOffer(project string, target contract.AgentSiteTarget) (by, line 
 	case contract.AgentSiteAuthKindCloudflareAccess:
 		token, missing := siteAccessToken(secretDir(), project, target.Id)
 		if missing != "" {
+			return "", "", fail(409, "Site access for "+ref+" cannot be approved yet. "+missing+".")
+		}
+		if missing := siteTokenShared(secretDir(), project, target.Id, token.ClientId); missing != "" {
 			return "", "", fail(409, "Site access for "+ref+" cannot be approved yet. "+missing+".")
 		}
 		as = fmt.Sprintf("They sign in with this site's own Access token (client ID %s), and the site must answer %s = %q.",
@@ -227,6 +232,9 @@ func siteAccessGrantRecipe(project string, target contract.AgentSiteTarget, role
 	return key, recipe
 }
 
+// problemSiteAccessDecision: the question that already covers keys: an open one, or an approved one while every target it
+// is asked for has a grant in force. Access that ended or was never installed is asked for again. Without keys it is the
+// approved question of the Problem itself.
 func problemSiteAccessDecision(q *Request, p db.Problem, keys []string) (db.Question, error) {
 	if keys == nil {
 		keys = []string{}
@@ -235,9 +243,32 @@ func problemSiteAccessDecision(q *Request, p db.Problem, keys []string) (db.Ques
 		ProjectID: deref(p.ProjectID), ProblemID: p.ID, Keys: keys, Approval: approveSiteAccess,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = nil
+		return db.Question{}, nil
 	}
-	return row, err
+	if err != nil || row.State == db.QuestionStateOpen {
+		return row, err
+	}
+	var decision siteAccessDecisionData
+	if err := json.Unmarshal(row.Data, &decision); err != nil {
+		return row, err
+	}
+	stands := len(decision.Targets) == len(decision.Keys)
+	for i, key := range decision.Keys {
+		if stands && (len(keys) == 0 || slices.Contains(keys, key)) {
+			stands = siteGrantInForce(q, decision.Targets[i])
+		}
+	}
+	if !stands {
+		return db.Question{}, nil
+	}
+	return row, nil
+}
+
+func siteGrantInForce(q *Request, ref string) bool {
+	project, id, _ := strings.Cut(ref, "/")
+	config := agentView[siteAccessProject](projectSettingsOf(q, project))
+	target := config.target(id)
+	return target != nil && siteAccessGrantOf(q, project, *target, config.Roles, nowMs()).reason == ""
 }
 
 func reusedSiteAccessDecision(q *Request, p db.Problem, row db.Question) contract.ProblemEscalateReply {

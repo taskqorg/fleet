@@ -145,10 +145,79 @@ func siteAccessToken(root, projectID, targetID string) (token contract.BrowserAc
 	if err != nil {
 		return token, "It needs its own Cloudflare Access service token: a private file (mode 0600) in the coordinator's store that holds clientId and clientSecret, project-browser/" + name
 	}
-	if own, err := readProductionBrowserAccess(root); err == nil && own.ClientId == token.ClientId {
+	own, err := readProductionBrowserAccess(root)
+	switch {
+	case err != nil:
+		return contract.BrowserAccessReply{}, "Fleet cannot check that the token is the site's own: project-browser/site-agents.json is missing or unreadable"
+	case own.ClientId == token.ClientId:
 		return contract.BrowserAccessReply{}, "project-browser/" + name + " holds the account that opens Fleet. The site needs a service token of its own"
 	}
 	return token, ""
+}
+
+// siteTokenShared looks for clientID in the token, grant and binding files of every other target. It answers in words which target
+// uses it, or which file could not be compared.
+func siteTokenShared(root, projectID, targetID, clientID string) string {
+	dir := filepath.Join(root, "project-browser")
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return "Fleet cannot read project-browser in the coordinator's store"
+	}
+	for _, file := range files {
+		used, stem := "", ""
+		if name, ok := strings.CutSuffix(file.Name(), ".access.json"); ok {
+			token, err := readBrowserToken(root, file.Name())
+			if err != nil {
+				return "Fleet cannot compare the token with project-browser/" + file.Name() + ", which is unreadable"
+			}
+			used, stem = token.ClientId, name
+		} else if name, ok := strings.CutSuffix(file.Name(), ".grant.json"); ok {
+			if used, err = siteGrantClientID(dir, file.Name()); err != nil {
+				return "Fleet cannot compare the token with project-browser/" + file.Name() + ", whose credential is unreadable"
+			}
+			stem = name
+		} else if name, ok := strings.CutSuffix(file.Name(), ".binding.json"); ok && name != projectID {
+			access, err := readGenericBrowserAccess(root, name)
+			if err != nil || access.Production == nil {
+				return "Fleet cannot compare the token with project-browser/" + file.Name() + ", whose credential is unreadable"
+			}
+			used, stem = accessClientID(access.Production), name
+		}
+		if used == clientID && stem != projectID+"."+targetID {
+			return "Its token already opens " + strings.Replace(stem, ".", "/", 1) + ". Each site needs a service token of its own"
+		}
+	}
+	return ""
+}
+
+// siteGrantClientID: the Access client ID that an installed grant file signs in with; empty for another kind of grant.
+func siteGrantClientID(dir, name string) (string, error) {
+	raw, err := readPrivateBrowserFile(filepath.Join(dir, name))
+	if err != nil {
+		return "", err
+	}
+	var grant siteAccessGrant
+	if err := json.Unmarshal(raw, &grant); err != nil || grant.Target.AuthKind != contract.AgentSiteAuthKindCloudflareAccess {
+		return "", err
+	}
+	credential, err := readPrivateBrowserFile(filepath.Join(dir, filepath.Base(grant.AccessFile)))
+	if err != nil {
+		return "", err
+	}
+	ready := siteGrantReady(grant.Target, grant.Headers, "", credential, nil)
+	if ready.reason != "" {
+		return "", errors.New(ready.reason)
+	}
+	return accessClientID(ready.production), nil
+}
+
+func accessClientID(production *contract.BrowserProductionAccess) string {
+	for _, h := range production.Headers {
+		if strings.EqualFold(h.Name, "CF-Access-Client-Id") {
+			return h.Value
+		}
+	}
+	return ""
 }
 
 func sameSiteTarget(a, b contract.AgentSiteTarget) bool {
