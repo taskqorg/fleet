@@ -812,6 +812,12 @@ var artifactIDPattern = regexp.MustCompile(`^[a-zA-Z0-9-]{8,80}$`)
 
 const reserveRefusalAttr = "fleet.reserve_refusal"
 
+// reserveRefused: a 409 of the reserve route, with its fixed reason on the span (fleet-telemetry.md).
+func reserveRefused(ctx context.Context, reason, msg string) error {
+	obs.From(ctx).Set(reserveRefusalAttr, reason)
+	return fail(409, msg)
+}
+
 func reserveNoStore(ctx context.Context) error {
 	const reason = "no_store"
 	obs.From(ctx).Set(reserveRefusalAttr, reason)
@@ -847,11 +853,10 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	} else if err == nil {
 		// A retry of the same reservation only: another execution's artifact id is refused, not described.
 		if deref(old.ExecutionID) != b.ExecutionId {
-			obs.From(ctx).Set(reserveRefusalAttr, "id_conflict")
-			return nil, fail(409, "Artifact id in use")
+			return nil, reserveRefused(ctx, "id_conflict", "Artifact id in use")
 		}
 		if diagnostic != (old.Role == contract.BlockedDiagnosticRole) {
-			return nil, fail(409, "Artifact id already reserved with a different role")
+			return nil, reserveRefused(ctx, "role_conflict", "Artifact id already reserved with a different role")
 		}
 		// Existing artifacts predating this prototype have no receipt and keep
 		// their legacy retry behavior. New receipts fence same-ID identity.
@@ -887,7 +892,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			return nil, err
 		}
 		if found && !same {
-			return nil, fail(409, "Artifact reservation identity changed")
+			return nil, reserveRefused(ctx, "identity_changed", "Artifact reservation identity changed")
 		}
 		ps := int64(partSize)
 		if old.State == "pending" {
@@ -1170,6 +1175,7 @@ func lockBlockedDiagnostic(ctx context.Context, tx pgx.Tx, executionID, hostID, 
 		return err
 	}
 	if !isTrue(live) {
+		obs.From(ctx).Set(reserveRefusalAttr, "diagnostic_not_live")
 		return failCode(409, "Blocked diagnostics require a live execution", "diagnostic_reservation_rejected")
 	}
 	return nil

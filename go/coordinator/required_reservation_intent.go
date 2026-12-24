@@ -51,10 +51,10 @@ func registerRequiredReservationIntent(q *Request, in requiredReservationIntent)
 		return false, err
 	}
 	if taskID == nil && current.TaskID != nil {
-		return false, fail(409, "Execution task binding changed; retry reservation")
+		return false, reserveRefused(q.ctx(), "task_binding_changed", "Execution task binding changed; retry reservation")
 	}
 	if deref(taskID) != deref(current.TaskID) {
-		return false, fail(409, "Execution task binding changed")
+		return false, reserveRefused(q.ctx(), "task_binding_changed", "Execution task binding changed")
 	}
 	// A declaration may have committed during preflight, before there was an
 	// intent for it to promote. Use the declaration read under the execution lock.
@@ -69,7 +69,9 @@ func registerRequiredReservationIntent(q *Request, in requiredReservationIntent)
 	if err != nil {
 		return false, err
 	}
-	if taskID != nil {
+	// Acceptance fences required files only. Any other file of the run is still kept: the executor uploads MCP receipts
+	// and previews after the run ends, when automatic acceptance has usually happened.
+	if taskID != nil && in.Required {
 		accepted, err := q.db().ReservationTaskAccepted(q.ctx(), *taskID)
 		if err != nil {
 			return false, err
@@ -77,7 +79,7 @@ func registerRequiredReservationIntent(q *Request, in requiredReservationIntent)
 		if accepted {
 			same, err := q.db().RequiredReservationIntentSame(q.ctx(), db.RequiredReservationIntentSameParams{ArtifactID: in.ArtifactID, ExecutionID: in.ExecutionID, ProjectID: in.ProjectID, Identity: identity})
 			if errors.Is(err, pgx.ErrNoRows) || err == nil && (same == nil || !*same) {
-				return false, fail(409, "Task has already accepted its result")
+				return false, reserveRefused(q.ctx(), "task_accepted", "Task has already accepted its result")
 			}
 			if err != nil {
 				return false, err
@@ -100,7 +102,7 @@ func registerRequiredReservationIntent(q *Request, in requiredReservationIntent)
 		return false, err
 	}
 	if same == nil || !*same {
-		return false, fail(409, "Artifact reservation identity changed")
+		return false, reserveRefused(q.ctx(), "identity_changed", "Artifact reservation identity changed")
 	}
 	return false, nil
 }
@@ -193,7 +195,7 @@ func claimReservation(ctx context.Context, a *App, id string, fresh bool, expect
 		return err
 	}
 	if unresolved {
-		return fail(409, "Reservation outcome unknown; inspect its artifact-reservation Problem before reconciliation")
+		return reserveRefused(ctx, "outcome_unknown", "Reservation outcome unknown; inspect its artifact-reservation Problem before reconciliation")
 	}
 	return nil
 }
