@@ -60,18 +60,21 @@ Once per host, from a published release, each host downloading it itself from Gi
 
 ## Lost replies: name the hop
 
-A reply travels coordinator → Caddy → `cloudflared` → Cloudflare edge → client. The Caddy site [fleet.caddy.candidate](infrastructure/fleet.caddy.candidate) writes one access line per request to Caddy's journal. Releases do not install it. The line appears only after an operator on PDS18 compares the installed Fleet site under `/etc/caddy/sites` with this file, copies the `log` block, runs `caddy validate --config /etc/caddy/Caddyfile` and then `systemctl reload caddy`.
+A reply travels coordinator → Caddy → `cloudflared` → Cloudflare edge → client. The Caddy site [fleet.caddy.candidate](infrastructure/fleet.caddy.candidate) writes one access line per request to Caddy's journal. Releases do not install it. The lines appear only after an operator on PDS18 checks that `caddy version` is 2.8 or later, compares the installed Fleet site under `/etc/caddy/sites` with this file, copies the `log` block and the `log_append` lines, runs `caddy validate --config /etc/caddy/Caddyfile` and then `systemctl reload caddy`.
 
-Find the request by the trace ID that the browser report, the executor client span and the coordinator server span carry: `journalctl -u caddy --since <time> | grep <traceId>`. `Cf-Ray` on the same line is Cloudflare's ID for the request. `duration` runs from Caddy taking the request to Caddy finishing it, and `size` counts the reply body bytes Caddy wrote.
+Find the request by the trace ID that the browser report, the executor client span and the coordinator server span carry: `journalctl -u caddy --since <time> | grep <traceId>`. `cf_ray` is Cloudflare's ID for the request.
 
-| Coordinator server span | Caddy line | The reply was lost |
-|---|---|---|
-| answered quickly | 200, short `duration`, body `size` | after Caddy wrote it: `cloudflared`, its link to the edge, or for a timeout (not a 524) the edge's link to the client. Read the `cloudflared` journal at that second |
-| answered quickly | long `duration` or status 0 (the caller side left first) | between the coordinator and Caddy, or in Caddy's write towards `cloudflared` |
-| none | status 0 or 502 | before the coordinator answered: Caddy, the access guard or the coordinator socket |
-| none | no line | before Caddy: client, edge or `cloudflared` |
+What each record proves, and no more:
 
-A written reply is not proof that `cloudflared` received it: the bytes can still sit in a socket buffer. A missing line also has a plain cause: Caddy writes it when the request ends, and journald can drop lines.
+- Coordinator server span: the handler returned that status. It does not prove the reply left the coordinator.
+- Access line with a `status`: Caddy passed that status on and wrote `size` body bytes in `duration`. It proves neither that the body was complete nor that `cloudflared` received it: bytes can still sit in a socket buffer.
+- `aborting with incomplete response` from `http.handlers.reverse_proxy` at the same second: the body copy failed. An `error` starting `reading:` is the coordinator side, `writing:` the `cloudflared` side. The access line of such a request has no `traceparent`, `cf_ray`, `path` or `method`, so match the two by time.
+- Access line with `status` 0: Caddy recorded no reply status before the request ended. It does not say which side ended it.
+- No line: unknown. Caddy writes it when the request ends, and journald can drop lines.
+
+A quick 200 with no incomplete-response line leaves the loss at or after Caddy's write. Read the `cloudflared` journal at that second to separate `cloudflared` from its link to the edge. A 524 is the edge's own reply, so it clears the edge-to-client link; a client timeout does not.
+
+Caddy's own error lines, including `aborting with incomplete response`, hold the request headers, with credentials such as the Access JWT and the YouTrack webhook bearer. The access-line filter does not cover them. Do not copy them out of the host.
 
 ## Manual rollback
 
