@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,13 +29,26 @@ func init() {
 	})
 }
 
-// paidPass keeps one Problem per service whose billed calls or runs lack an amount or a price. A run without a gap closes it.
+// paidPass first clears the gaps that an earlier release counted for free calls. It keeps one Problem per service whose billed calls or runs lack an amount or a price. A run without a gap closes it.
 func paidPass(ctx context.Context, a *App, now time.Time) error {
+	for n := int64(1); n > 0; {
+		if err := a.store.Write(ctx, nil, nil, func(q *Request) (err error) {
+			n, err = q.db().PaidFreeGapsClear(q.ctx())
+			return err
+		}); err != nil {
+			return err
+		}
+	}
 	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		rows, err := q.db().PaidGaps(q.ctx(), now.AddDate(0, 0, -paidGapDays))
 		if err != nil {
 			return err
 		}
+		// A provider that never says the amount is a known fact, not a fault: its connection's spend shows it.
+		rows = slices.DeleteFunc(rows, func(r db.PaidGapsRow) bool {
+			_, tool, _ := strings.Cut(r.Subject, "/")
+			return r.Unreported && charge(gatewayProviders[r.Service].Tools[tool]) == contract.GatewayChargeUnreported
+		})
 		problems := []Problem{}
 		for i := 0; i < len(rows); {
 			service, missing, total := rows[i].Service, [2][]string{}, [2]int64{}

@@ -576,11 +576,6 @@ func labRecord(q *Request, id string, checked map[string]*labCheckRun) error {
 	if missing > 0 || exp.Kind == "loop" {
 		budgets = listOrEmpty(exp.Budgets)
 	}
-	for i := range budgets {
-		if budgets[i].Unit == "credits" {
-			budgets[i].Action = "warn" // money only warns, also in an experiment created before that rule
-		}
-	}
 	state, changed := "running", false
 	var reason *string
 	reached := func(b labBudget) bool {
