@@ -1,7 +1,7 @@
 # Go (./.github/actions/go) with the hosted modules cache and the job's own Go build cache (GOCACHE) restored. Each Go
 # job of ci.yml keys its build cache by its own name: the jobs compile different things (the binaries, the test
 # binaries), and a cache entry is immutable, so two jobs of one run cannot save under one key. The caller saves after a
-# successful push to main, with the outputs below.
+# successful push to main, with the outputs below (go-cache-save).
 name: Go with caches
 description: Go toolchain, the modules cache and a named Go build cache, restored
 inputs:

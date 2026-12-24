@@ -1,0 +1,24 @@
+# Saves the Go build cache that go-cached restored, without the entries this job did not use. A restored cache keeps the
+# entries of all earlier commits, so each save grew (2.4 to 3.3 GB each on 24 December 2026). Three of them filled the
+# 10 GB that GitHub gives a repository and pushed out the modules and toolchain caches, and every job downloaded them.
+# Go refreshes the time of an entry it uses when that time is over an hour old. An entry older than an hour plus the
+# longest job (10 minutes) is therefore unused here; 15 minutes are for that and a margin.
+name: Save the Go build cache
+description: Drop unused entries, then save
+inputs:
+  key:
+    description: The build-key output of go-cached
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        cd ~/.cache/go-build
+        before=$(du -sm . | cut -f1)
+        find . -type f ! -name trim.txt -mmin +75 -delete
+        echo "Go build cache: $before MB, $(du -sm . | cut -f1) MB used by this job"
+    - uses: actions/cache/save@v4
+      with:
+        path: ~/.cache/go-build
+        key: ${{ inputs.key }}
