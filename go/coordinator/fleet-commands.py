@@ -10,17 +10,19 @@ It runs as fleetcmd, whose only standing right is reading the journal (group sys
 work only on the services a person named with --change at the installation: a system unit through one exact sudo rule,
 a user's unit as that user. No command installs or changes this program: a person installs a new version by hand.
 
-  fleet-commands install <public key> [<address the gateway comes from>] [--change <service>...]
+  fleet-commands install <public key> <address the gateway comes from>[,<address>] [--change <service>...]
   fleet-commands uninstall
   fleet-commands --self-test
 """
 import calendar
 import datetime
+import ipaddress
 import json
 import os
 import pwd
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -43,7 +45,6 @@ ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8", "TZ": "UTC"
 # A system unit is named by itself (caddy, lead-assistant@demo); a user unit after its user (cyprusbz/cyprusbz-web).
 SERVICE = re.compile(r"(?:([a-z_][a-z0-9_-]{0,31})/)?([A-Za-z0-9][A-Za-z0-9@_.-]{0,127})")
 KEY = re.compile(r"[A-Za-z0-9+/]{60,80}={0,2}")
-ADDRESS = re.compile(r"[0-9A-Fa-f:.]{3,45}")
 MAX_LINES, DEFAULT_LINES = 500, 100
 MAX_LINE = 2000
 MAX_BYTES = 40_000  # the outside agent hub carries at most 64 KiB
@@ -60,15 +61,25 @@ class Refused(Exception):
 
 # --- masking -----------------------------------------------------------------------------------------------------------
 
-_SECRET_KEY = (r"[\w.-]*(?:passw(?:or)?d|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|"
-               r"signing[_-]?key|credentials?|signature|cookie|authorization|dsn)")
+# Best effort: these patterns catch the usual shapes, and a program must not log secrets in the first place.
+_WORD = (r"(?:[\w.-]*(?:passw(?:or)?d|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|"
+         r"signing[_-]?key|credentials?|signature|cookie|authorization|dsn)|(?:[\w.-]*[_.-])?pass)")
+_NAME = r"(?i)((?<![\w.-])" + _WORD + r"\\?[\"']?\s*(?:=>|[:=])\s*)"
 MASKS = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), MASK),
-    (re.compile(r"(?i)\b((?:set-)?cookie\\?[\"']?\s*[:=]\s*)[^\r\n]+"), r"\1" + MASK),
-    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 " + MASK),
     (re.compile(r"([a-z][a-z0-9+.-]*://)[^\s/@\"']+@", re.I), r"\1" + MASK + "@"),
-    (re.compile(r"(?i)(" + _SECRET_KEY + r"\\?[\"']?\s*(?:[:=]|=>)\s*)(\\?[\"'])(?:(?!\2).)*\2"), r"\1\2" + MASK + r"\2"),
-    (re.compile(r"(?i)(" + _SECRET_KEY + r"\\?[\"']?\s*(?:[:=]|=>)\s*)(?!\[masked\]|(?:bearer|basic) \[masked\])[^\s,;&\"'\\})\]]+"), r"\1" + MASK),
+    # A quoted value, escaped quotes in it included; then one inside a quoted text (JSON in JSON).
+    (re.compile(_NAME + r"([\"'])(?:\\.|(?!\2)[^\\])*(?:\2|\\?\Z)", re.S), r"\1\2" + MASK + r"\2"),
+    (re.compile(_NAME + r"(\\[\"'])(?:\\{3}.|(?!\2).)*(?:\2|\Z)", re.S), r"\1\2" + MASK + r"\2"),
+    # A header without quotes: the rest of the line, whatever the scheme.
+    (re.compile(r"(?i)((?:cookie|authorization)\s*[:=]\s*)(?![\"'\\])[^\r\n]+"), r"\1" + MASK),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 " + MASK),
+    # A URL parameter ends at &; any other value without quotes at the next space.
+    (re.compile(r"(?i)([?&](?:" + _WORD + r"|code|key|sig)=)[^&\s\"'\\]+"), r"\1" + MASK),
+    (re.compile(_NAME.replace(r"(?<![\w.-])", r"(?<![\w.?&-])") + r"(?!\\?[\"'])\S+"), r"\1" + MASK),
+    (re.compile(r"(?i)(\w*sess(?:ion)?[_-]?id=)[^&;\s\"'\\]+"), r"\1" + MASK),
+    (re.compile(r"(?i)((?<!\S)--?" + _WORD + r"\s+)(?:\"(?:\\.|[^\"\\])*\"|'[^']*'|\S+)"), r"\1" + MASK),
+    (re.compile(r"((?:/|[?&][\w.-]+=)(?<!releases/)(?<!commit/))[0-9a-f]{32,}(?![0-9A-Za-z])"), r"\1" + MASK),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?"), MASK),
     (re.compile(r"\b(?:sk|pk|rk|ghp|gho|ghu|ghs|ghr|github_pat|glpat|glrt|xox[a-z]|tvly|hf|ya29|AIza|AKIA|ASIA|whsec)[-_.]?[A-Za-z0-9_-]{12,}"), MASK),
 ]
@@ -464,16 +475,16 @@ def as_service():
         raise Refused("bad-request", "the service belongs to another user")
     env = {**ENV, "HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name, "XDG_RUNTIME_DIR": f"/run/user/{user.pw_uid}",
            "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{user.pw_uid}/bus"}
-    if args.get("action"):
+    if "action" in args:
         return job(release_argv(owner, args), env)
     return job(["systemctl", "--user", "restart", "--", name + ".service"], env)
 
 
 def change(args):
     user, name = change_target(args)
+    if "action" in args:  # a release where there is no release user is refused here, before anything runs
+        release_argv(user, args)
     if user:
-        if args.get("action"):
-            release_argv(user, args)
         try:
             r = subprocess.run(["sudo", "-n", "-u", user, SELF, "as-service"], env=ENV, input=json.dumps(args), capture_output=True, text=True,
                                errors="replace", timeout=WAIT_SECONDS + 15, check=False, cwd="/")
@@ -498,9 +509,7 @@ def server_restart(args):
 
 
 def server_release(args):
-    if not args.get("action"):
-        raise Refused("bad-request", "action is status, rollback or activate")
-    return change({k: args[k] for k in ("service", "action", "release") if args.get(k)})
+    return change({"service": args.get("service"), "action": args.get("action"), "release": args.get("release")})
 
 
 def version(_):
@@ -559,15 +568,22 @@ def sudo_rules(targets):
     return [f"{USER} ALL={r}\n" for r in rules]
 
 
-def install(key, *rest):
-    rest = list(rest)
-    change = rest[rest.index("--change") + 1:] if "--change" in rest else []
-    rest = rest[:rest.index("--change")] if "--change" in rest else rest
-    address = rest[0] if rest else None
+USAGE = "usage: fleet-commands install <ed25519 public key body> <address the gateway comes from>[,<address>] [--change <service>...]"
+
+
+def addresses(text):
+    """Plain addresses only: a pattern or a network would open the key to other machines."""
+    try:
+        return [ipaddress.ip_address(a) for a in text.split(",")]
+    except ValueError:
+        return None
+
+
+def install(key, address, change):
     if os.geteuid() != 0:
         sys.exit("install runs as root")
-    if not KEY.fullmatch(key) or len(rest) > 1 or address is not None and not ADDRESS.fullmatch(address):
-        sys.exit("usage: fleet-commands install <ed25519 public key body> [<address>] [--change <service>...]")
+    if not KEY.fullmatch(key) or not addresses(address):
+        sys.exit(USAGE)
     try:
         targets = [service_name(n) for n in change]
         lost = [n for n, s in zip(change, states(targets)) if s["state"] == "unknown"]
@@ -588,8 +604,7 @@ def install(key, *rest):
         os.makedirs(folder, exist_ok=True)
         os.chown(folder, 0, 0)
         os.chmod(folder, 0o755)
-    source = f',from="{address}"' if address else ""
-    write(HOME + "/.ssh/authorized_keys", f'restrict,command="{SELF}"{source} ssh-ed25519 {key} fleet-commands\n', 0o644)
+    write(HOME + "/.ssh/authorized_keys", f'restrict,command="{SELF}",from="{address}" ssh-ed25519 {key} fleet-commands\n', 0o644)
     write(CHANGE, json.dumps({"services": change}) + "\n", 0o644)
     rules = sudo_rules(targets)
     if not rules and os.path.exists(SUDOERS):
@@ -611,21 +626,72 @@ def install(key, *rest):
     print(f"fleet-commands {VERSION} installed for {USER}; Fleet may change: {', '.join(change) or 'nothing'}")
 
 
+def end_processes(uid):
+    """Ends every process of the user: the gateway keeps its login open, and userdel refuses while one runs."""
+    for _ in range(50):
+        found = False
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{pid}/status", encoding="utf-8", errors="replace") as f:
+                    status = f.read()
+                if re.search(rf"^Uid:\t{uid}\t", status, re.M) and not re.search(r"^State:\tZ", status, re.M):
+                    found = True
+                    os.kill(int(pid), signal.SIGKILL)
+            except OSError:
+                continue
+        if not found:
+            return
+        time.sleep(0.2)
+    raise OSError("its processes do not end")
+
+
+def drop_passage(root, uid):
+    if not re.search(rf"^user:{uid}:", output(["getfacl", "-cpn", root]), re.M):
+        return
+    must(["setfacl", "-x", f"u:{uid}", root])
+    if not re.search(r"^(?:default:|user:\d|group:\d)", output(["getfacl", "-cpn", root]), re.M):
+        must(["setfacl", "-b", root])  # no entry is left, so no mask either
+
+
+def remove(path):
+    if os.path.isdir(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.unlink(path)
+
+
 def uninstall():
+    """Each step runs even if another one failed. The program goes last and only when nothing is left, so that a person
+    can run it again."""
     if os.geteuid() != 0:
         sys.exit("uninstall runs as root")
-    for root in release_roots():
-        if shutil.which("setfacl"):
-            must(["setfacl", "-x", f"u:{USER}", root])
-    for path in (SUDOERS, CHANGE):
-        if os.path.exists(path):
-            os.unlink(path)
-    shutil.rmtree(HOME, ignore_errors=True)
+    left = []
+
+    def step(what, fn, *args):
+        try:
+            fn(*args)
+        except (OSError, subprocess.SubprocessError, Refused) as e:
+            left.append(f"{what}: {e}")
+
+    step(HOME, remove, HOME)  # the key first: no new login
+    step(SUDOERS, remove, SUDOERS)
+    step(CHANGE, remove, CHANGE)
     try:
-        pwd.getpwnam(USER)
-        must(["userdel", USER])
+        uid = pwd.getpwnam(USER).pw_uid
     except KeyError:
-        pass
+        uid = None
+    if uid:
+        step(f"processes of {USER}", end_processes, uid)
+        if shutil.which("setfacl"):
+            for folder in sorted(os.scandir("/srv"), key=lambda d: d.name) if os.path.isdir("/srv") else []:
+                if folder.is_dir(follow_symlinks=False):  # with or without a release link now
+                    step(f"access of {USER} ({uid}) to {folder.path}", drop_passage, folder.path, uid)
+        if any(l.startswith("access of") for l in left):  # without the user its access could not be found again
+            left.append(f"user {USER}: kept until its access is removed; it has no key any more")
+        else:
+            step(f"user {USER}", must, ["userdel", USER])
+    if left:
+        sys.exit("fleet-commands is not fully removed; run uninstall again. Left:\n" + "\n".join(left))
     os.unlink(SELF)
     print("fleet-commands removed")
 
@@ -640,17 +706,25 @@ def self_test():
     # Invented values.
     for line, want in {
         'login password="hunter2 x" ok': 'login password="[masked]" ok',
-        "DB_PASSWORD=abc123 PORT=5432": "DB_PASSWORD=[masked] PORT=5432",
+        'login password="a\\"b c" ok': 'login password="[masked]" ok',
+        "DB_PASSWORD=a&b,c;d PORT=5432": "DB_PASSWORD=[masked] PORT=5432",
+        "SMTP_PASS=abc pass=def bypass=1": "SMTP_PASS=[masked] pass=[masked] bypass=1",
         '{"accessToken":"abc","user":"u1"}': '{"accessToken":"[masked]","user":"u1"}',
-        '{\\"refresh_token\\":\\"abc\\",\\"n\\":1}': '{\\"refresh_token\\":\\"[masked]\\",\\"n\\":1}',
-        "Authorization: Bearer abcdefgh12345678": "Authorization: Bearer [masked]",
+        '{\\"refresh_token\\":\\"a\\\\\\"b\\",\\"n\\":1}': '{\\"refresh_token\\":\\"[masked]\\",\\"n\\":1}',
+        "Authorization: Bearer abcdefgh12345678": "Authorization: [masked]",
+        "Authorization: ApiKey abc": "Authorization: [masked]",
+        '{"authorization":"token abc","n":1}': '{"authorization":"[masked]","n":1}',
         "Cookie: a=1; CF_Authorization=zzz": "Cookie: [masked]",
+        "PHPSESSID=abc sessionid=def; x": "PHPSESSID=[masked] sessionid=[masked]; x",
         "postgres://app:pw@127.0.0.1/db": "postgres://[masked]@127.0.0.1/db",
-        "GET /cb?token=abc&x=1": "GET /cb?token=[masked]&x=1",
+        "GET /cb?token=abc&x=1&code=4/0Ab": "GET /cb?token=[masked]&x=1&code=[masked]",
+        "run --password abc --db-token 'a b' -v": "run --password [masked] --db-token [masked] -v",
+        "GET /reset/0123456789abcdef0123456789abcdef?h=0123456789abcdef0123456789abcdef": "GET /reset/[masked]?h=[masked]",
         "key ghp_abcdefghijklmnop1234 used": "key [masked] used",
         "blob Abcdefghijklmnop1234567890QRSTUVWX end": "blob [masked] end",
         "tokens: 1200, sessionId: s1": "tokens: 1200, sessionId: s1",
         "release 3b7cab0844ec25a512852dc1fb8235ef60db878b": "release 3b7cab0844ec25a512852dc1fb8235ef60db878b",
+        "/srv/a/releases/3b7cab0844ec25a512852dc1fb8235ef60db878b/x": "/srv/a/releases/3b7cab0844ec25a512852dc1fb8235ef60db878b/x",
         "run 88fdbb35-2707-4669-ad80-222bfcaddd65 ok": "run 88fdbb35-2707-4669-ad80-222bfcaddd65 ok",
     }.items():
         check("mask", masked(line), want)
@@ -666,11 +740,19 @@ def self_test():
         except Refused:
             got = False
         check("service " + repr(name), got, ok)
+    for text, ok in {"127.0.0.1": True, "155.103.4.2,2001:db8::1": True, "10.0.0.0/8": False, "*": False, "": False, '1.2.3.4" x': False}.items():
+        check("address " + repr(text), bool(addresses(text)), ok)
     check("time", instant("2026-12-24T13:00:00Z", 0, "since"), calendar.timegm((2026, 12, 24, 13, 0, 0)))
     check("sudo rules", [r for r in sudo_rules([(None, "caddy"), ("app", "app-web"), ("app", "app-worker")]) if "docker" not in r],
           [f"{USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart caddy.service\n", f"{USER} ALL=(app) NOPASSWD: {SELF} as-service\n"])
     done = job([sys.executable, "-c", "print('token=abc'); raise SystemExit(3)"], ENV)
     check("job", done, {"state": "failed", "output": ["token=[masked]"], "exitStatus": 3})
+    for action in ("status", "rollback", "activate", None):
+        try:
+            release_argv(None, {"service": "caddy", "action": action, "release": "0" * 40 if action == "activate" else None})
+            bad.append(f"release {action} of a system unit was accepted")
+        except Refused as e:
+            check("release of a system unit", e.code, "bad-request")
     try:
         change({"service": "not-named-at-the-installation"})
         bad.append("a service nobody allowed was changed")
@@ -685,8 +767,10 @@ def self_test():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--self-test"]:
         self_test()
-    elif sys.argv[1:2] == ["install"] and len(sys.argv) > 2:
-        install(*sys.argv[2:])
+    elif sys.argv[1:2] == ["install"]:
+        if len(sys.argv) < 4 or len(sys.argv) > 4 and sys.argv[4] != "--change":
+            sys.exit(USAGE)
+        install(sys.argv[2], sys.argv[3], sys.argv[5:])
     elif sys.argv[1:] == ["uninstall"]:
         uninstall()
     elif sys.argv[1:] == ["as-service"]:

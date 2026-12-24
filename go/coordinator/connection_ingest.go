@@ -416,9 +416,10 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		}
 		return true, connObserveKey(q, l)
 	}
-	// site_call is served only to the agent hub. The hub and this line write one execution, "call:<call id>", in either
-	// order: whichever comes first inserts it (here with the person from the line's detail as its author); the hub's
-	// record then takes it over (insertHubToolRun), and a line after the hub's record only keeps its key accounting.
+	// site_call is served only by the coordinator, to the agent hub and to Fleet runs. Its record and this line write one
+	// execution, "call:<call id>", in either order: whichever comes first inserts it (here with the person and the run
+	// from the line's detail); the coordinator's record then takes it over (insertHubToolRun), and a line after that
+	// record only keeps its key accounting.
 	site := l.Tool == siteCallTool && deref(t.SystemActor) == "coordinator"
 	id := "call:" + l.CallId
 	state := "failed"
@@ -438,6 +439,11 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	parent := t.ExecutionID
 	if t.Personal != nil {
 		parent = nil
+	}
+	if site {
+		if run := siteLineRun(l); run != "" {
+			parent = &run
+		}
 	}
 	var pr db.ConnCallParentRow
 	var hasParent bool
@@ -572,6 +578,16 @@ func siteLineActor(l contract.CallLine) string {
 		return d[i+len("actor: "):]
 	}
 	return ""
+}
+
+// siteLineRun: the Fleet run a site_call spool line names before its person ("run: <execution>; actor: <email>").
+func siteLineRun(l contract.CallLine) string {
+	d, _, ok := strings.Cut(deref(l.Detail), "; actor: ")
+	i := strings.LastIndex(d, "; run: ")
+	if !ok || i < 0 {
+		return ""
+	}
+	return d[i+len("; run: "):]
 }
 
 // connAccount applies provider usage and key consequences after a call or upload completion is recorded.

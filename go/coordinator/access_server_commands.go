@@ -27,8 +27,17 @@ var serverServiceName = regexp.MustCompile(`^([a-z_][a-z0-9_-]{0,31}/)?[A-Za-z0-
 // gateway checks each grant's services.
 func serverCommandsKey(server string) string { return "server-commands/" + server }
 
-// serverChange: the commands a write grant adds.
-func serverChange(tool string) bool { return tool == "server_restart" || tool == "server_release" }
+// serverChangeTools: the commands a write grant adds. A bot's run (botRefusedTools), a read-only run and a review are
+// refused them.
+var serverChangeTools = []string{"server_restart", "server_release"}
+
+func serverChange(tool string) bool { return slices.Contains(serverChangeTools, tool) }
+
+// runChangesNothing: a read-only run, or a review by its role or its profile: a review can start without a role.
+func runChangesNothing(run mintRun, projectReviewer string) bool {
+	return run.ReadOnly || run.SessionRole == "reviewer" || standardReviewChoice(run.SessionProfile) != "" ||
+		run.SessionProfile != "" && run.SessionProfile == projectReviewer
+}
 
 func serverWholeHost(s contract.AccessScope) bool { return slices.Equal(s.Services, []string{"*"}) }
 
@@ -89,7 +98,7 @@ func (p accessPlan) serverCheck(ctx context.Context) ([]string, string, error) {
 	if err != nil {
 		if strings.Contains(err.Error(), "unable to authenticate") {
 			err = fmt.Errorf("fleet-commands is not installed on %s for this key. A person installs go/coordinator/fleet-commands.py there as /usr/local/sbin/fleet-commands (root, 0755), "+
-				"runs as root: fleet-commands install %s, and then access_grant_check repeats this check without a new approval", server, body)
+				"runs as root: fleet-commands install %s <address the gateway comes from>, and then access_grant_check repeats this check without a new approval", server, body)
 		}
 		return nil, fingerprint, err
 	}
@@ -138,7 +147,7 @@ func (p accessPlan) serverCheck(ctx context.Context) ([]string, string, error) {
 		closed := slices.DeleteFunc(slices.Clone(p.Grant.Scope.Services), func(s string) bool { return slices.Contains(installed.Change, s) })
 		if len(closed) > 0 {
 			return steps, fingerprint, fmt.Errorf("%s does not let Fleet change %s. A person installs the current go/coordinator/fleet-commands.py there and runs as root: "+
-				"fleet-commands install %s [<gateway address>] --change %s, and then access_grant_check repeats this check without a new approval",
+				"fleet-commands install %s <address the gateway comes from> --change %s, and then access_grant_check repeats this check without a new approval",
 				server, strings.Join(closed, ", "), body, strings.Join(slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(installed.Change), p.Grant.Scope.Services...)))), " "))
 		}
 	}

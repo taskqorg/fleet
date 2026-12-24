@@ -269,6 +269,12 @@ func grantAudienceAllows(g accessGrant, p *Person) bool {
 	return hasNamedSource(audienceSource(p, g.People, g.Groups))
 }
 
+// grantRestricted: only the people and groups the grant names may use it. A write grant that names nobody (any more)
+// is restricted too: it serves nobody.
+func grantRestricted(g accessGrant) bool {
+	return len(g.People)+len(g.Groups) != 0 || !grantUsesProjectAudience(g)
+}
+
 func grantUsesProjectAudience(g accessGrant) bool {
 	return g.Kind != "youtrack" && g.Kind != "site" && (g.Level == "read" || g.Kind == "files")
 }

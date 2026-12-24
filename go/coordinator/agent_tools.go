@@ -458,7 +458,7 @@ func init() {
 		}
 		rpc := mcpserve.Parse(b.Request)
 		// The director's rights, the execution as actor (docs/designs/fleet-pm-agent.md §1).
-		q.agent = "execution:" + executionID
+		q.agent, q.toolKey = "execution:"+executionID, deref(b.AgentToolKey)
 		q.r = q.r.WithContext(context.WithValue(q.ctx(), actorKey{}, q.agent))
 		var focus []string                   // nil: no focus or "*"
 		sessionProject, focused := "", false // the calling session's own project; whether it has any focus
@@ -1303,6 +1303,9 @@ type agentOperation struct {
 func fleetOperationsFor(p *Person, designer bool) []agentOperation {
 	out := []agentOperation{}
 	for _, t := range mcpserve.List(agentTools(p, designer), true) { // the agent table too: the executor's own list predates focus_set and watch_*
+		if t.Name == siteCallTool {
+			continue // offered with the run's own grants (runSiteOperations)
+		}
 		out = append(out, agentOperation{Name: t.Name, InputSchema: t.InputSchema, Description: t.Description})
 	}
 	return out

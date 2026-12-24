@@ -84,6 +84,7 @@ type hubAuthContext struct {
 	label       string
 	clientClaim string
 	runTokenID  string
+	run         string // a Fleet run's own site_call (run_site_call.go): its execution, and no agent connection
 }
 
 func (a *App) writeHubUnauthorized(w http.ResponseWriter) {
@@ -721,6 +722,30 @@ type hubToolOutcome struct {
 	grantID        string  // the access grant the call used: its person's last call (access_grant_call)
 }
 
+// settle fills the outcome, status and code the audit row needs from the tool's own error.
+func (out *hubToolOutcome) settle(callErr error) {
+	if callErr != nil {
+		if out.outcome == "" || out.outcome == contract.CallOutcomeOk {
+			out.outcome = contract.CallOutcomeError
+		}
+		if out.status == 0 {
+			out.status = 400
+			var he *HTTPError
+			if errors.As(callErr, &he) {
+				out.status = int64(he.Code)
+			}
+		}
+		if out.errorCode == nil {
+			out.errorCode = new("tool-error")
+		}
+	} else if out.outcome == "" {
+		out.outcome = contract.CallOutcomeOk
+		if out.status == 0 {
+			out.status = 200
+		}
+	}
+}
+
 func hubGatewayOutcome(line contract.CallLine, token string, project *string) hubToolOutcome {
 	return hubToolOutcome{
 		callID: line.CallId, failureClasses: line.CallFailureClasses, sqlState: line.SqlState, tokenRef: callTokenRef("run-token:" + secretHash(token)),
@@ -753,26 +778,7 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	if out.connection == "" {
 		out.connection = "agent-hub"
 	}
-	if callErr != nil {
-		if out.outcome == "" || out.outcome == contract.CallOutcomeOk {
-			out.outcome = contract.CallOutcomeError
-		}
-		if out.status == 0 {
-			out.status = 400
-			var he *HTTPError
-			if errors.As(callErr, &he) {
-				out.status = int64(he.Code)
-			}
-		}
-		if out.errorCode == nil {
-			out.errorCode = new("tool-error")
-		}
-	} else if out.outcome == "" {
-		out.outcome = contract.CallOutcomeOk
-		if out.status == 0 {
-			out.status = 200
-		}
-	}
+	out.settle(callErr)
 	auditCtx := ctx
 	if tool == "sql_execute" || tool == siteCallTool || hubServerTool(tool) || strings.HasPrefix(tool, "youtrack_") {
 		// Keep history even if the caller disconnects after dispatch.
@@ -892,31 +898,48 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		Detail:             out.detail,
 		HubTaskID:          out.taskID,
 	}
+	var lineage db.ConnCallParentRow
+	by := asks(q, fleetToolCall)
+	if auth.run != "" {
+		data.AgentConnectionID = nil
+		by = goesOnWith(auth.run, fleetToolCall)
+		var err error
+		if lineage, err = q.db().ConnCallParent(q.ctx(), auth.run); err != nil {
+			return err
+		}
+	}
 	if out.callID != "" && state == "failed" {
 		data.ErrorClass = contract.RecordedCallErrorClass(deref(out.errorCode), out.failureClasses)
 	}
-	if err := q.db().AgentConnectionTouch(q.ctx(), auth.connID); err != nil {
-		return err
+	if auth.run == "" {
+		if err := q.db().AgentConnectionTouch(q.ctx(), auth.connID); err != nil {
+			return err
+		}
 	}
 	if err := accessGrantCallTouch(q, tool, out, auth.person.Email, endedAtMs, state); err != nil {
 		return err
 	}
 	inserted, err := insertExecution(q, callExecution{
-		ID:         id,
-		Kind:       "tool_run",
-		State:      state,
-		ProjectID:  out.projectID,
-		DirectedBy: &auth.person.Email,
-		StartedAt:  &startedAtMs,
-		EndedAt:    &endedAtMs,
-		Data:       data,
-	}, asks(q, fleetToolCall))
+		ID:                id,
+		Kind:              "tool_run",
+		State:             state,
+		ProjectID:         out.projectID,
+		ParentExecutionID: optStr(auth.run),
+		TaskID:            lineage.TaskID,
+		SessionID:         lineage.SessionID,
+		ProfileID:         lineage.ProfileID,
+		ProfileRevision:   lineage.ProfileRevision,
+		DirectedBy:        &auth.person.Email,
+		StartedAt:         &startedAtMs,
+		EndedAt:           &endedAtMs,
+		Data:              data,
+	}, by)
 	if err == nil && !inserted && tool == siteCallTool && out.callID != "" {
 		// The gateway's line came first: the hub's record takes over that one row.
 		var n int64
 		outcome, rest := siteOutcomeSplit(data)
 		if n, err = executionSiteCallMerge(q, db.HubSiteCallMergeParams{Outcome: outcome, Data: rest, State: db.ExecutionState(state),
-			DirectedBy: auth.person.Email, ID: id}); err == nil && n != 1 {
+			DirectedBy: auth.person.Email, ParentExecutionID: optStr(auth.run), ID: id}); err == nil && n != 1 {
 			err = fmt.Errorf("site_call %s: the shared record is missing", id)
 		}
 		if err == nil {
@@ -927,7 +950,7 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 	if err != nil || !inserted || data.ErrorClass == "" {
 		return err
 	}
-	return ingestCallGap(q, id, nil, out.projectID, &startedAtMs, contract.CallLine{
+	return ingestCallGap(q, id, optStr(auth.run), out.projectID, &startedAtMs, contract.CallLine{
 		Connection: out.connection, Tool: tool, ErrorCode: out.errorCode, Outcome: out.outcome, CallFailureClasses: out.failureClasses, SqlState: out.sqlState,
 	})
 }

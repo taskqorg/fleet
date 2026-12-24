@@ -656,13 +656,20 @@ type BrowserAccessReply struct {
 	Generation   *string                  `json:"generation,omitempty"`
 	IssuedAt     *int64                   `json:"issuedAt,omitempty"`
 	Managed      *bool                    `json:"managed,omitempty"`
+	Pass         *SitePass                `json:"pass,omitempty"`
 	Production   *BrowserProductionAccess `json:"production,omitempty"`
+	ReasonCode   *string                  `json:"reasonCode,omitempty"`
 	TargetId     *string                  `json:"targetId,omitempty"`
 	Targets      []BrowserTargetRef       `json:"targets,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BrowserAccessReply) Validate() error {
+	if v.Pass != nil {
+		if err := Check(v.Pass, "pass"); err != nil {
+			return err
+		}
+	}
 	if v.Production != nil {
 		if err := Check(v.Production, "production"); err != nil {
 			return err
@@ -681,7 +688,9 @@ type BrowserAccessRequest struct {
 	Generation  *string `json:"generation,omitempty"`
 	HostId      *string `json:"hostId,omitempty"`
 	Managed     *bool   `json:"managed,omitempty"`
+	Pass        *bool   `json:"pass,omitempty"`
 	ProjectId   string  `json:"projectId"`
+	Renew       *bool   `json:"renew,omitempty"`
 	TargetId    *string `json:"targetId,omitempty"`
 }
 
@@ -2334,8 +2343,9 @@ func (v *InputCommand) Validate() error {
 }
 
 type InventoryBranchRef struct {
-	Sha256    string `json:"sha256"`
-	Workspace string `json:"workspace"`
+	Evidence  *string `json:"evidence,omitempty"`
+	Sha256    string  `json:"sha256"`
+	Workspace string  `json:"workspace"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -4293,6 +4303,20 @@ func (v *ScriptTimeout) Validate() error {
 	return nil
 }
 
+// SitePass: a Cloudflare Access session for one origin; times are Unix milliseconds
+type SitePass struct {
+	Cookie     string `json:"cookie"`
+	IssuedAt   int64  `json:"issuedAt"`
+	Origin     string `json:"origin"`
+	RenewAfter int64  `json:"renewAfter"`
+	ValidUntil int64  `json:"validUntil"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SitePass) Validate() error {
+	return nil
+}
+
 type SpanBatchReply struct {
 	Accepted int64 `json:"accepted"`
 	Skipped  int64 `json:"skipped"`
@@ -4678,6 +4702,8 @@ func (v *StoresRequest) Validate() error {
 // Teardown: data of a teardown event
 type Teardown struct {
 	BranchDeleted *bool                `json:"branchDeleted,omitempty"`
+	Detail        *string              `json:"detail,omitempty"`
+	Evidence      *string              `json:"evidence,omitempty"`
 	KeptRef       *string              `json:"keptRef,omitempty"`
 	MergedHead    *string              `json:"mergedHead,omitempty"`
 	Reason        *string              `json:"reason,omitempty"`

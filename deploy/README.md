@@ -58,6 +58,33 @@ Once per host, from a published release, each host downloading it itself from Gi
    4. The way back, also with the intake `paused` and no run: stop the executor, rename the new folder at the default data path, make the link again as the executor's user (`ln -s /home/fleet-agent/data/executor-pds18 /home/fleet-agent/.local/state/fleet/executor`), start the executor. The data itself never moves.
 6. **Check** with `hosts_list` as above: every host at `$v`. The first `fleet-update` run marks the installed release healthy (`update.state: ok`).
 
+## Lost replies: name the hop
+
+A reply travels coordinator → Caddy → Caddy's connection with a Cloudflare edge → edge → client. `fleet.ufobe.com` is a proxied DNS record that points at PDS18, with no tunnel. The Caddy site [fleet.caddy.candidate](infrastructure/fleet.caddy.candidate) writes one access line per request to Caddy's journal. Releases do not install it. The lines appear only after an operator on PDS18 checks that `caddy version` is 2.8 or later, compares the installed Fleet site under `/etc/caddy/sites` with this file, copies the `log` block and the `log_append` lines, runs `caddy validate --config /etc/caddy/Caddyfile` and then `systemctl reload caddy`.
+
+Find the request by the trace ID that the browser report, the executor client span and the coordinator server span carry: `journalctl -u caddy --since <time> | grep <traceId>`. Read only lines that carry that trace ID. A missing line rules out no hop, and a line without the trace ID is not matched by time. `cf_ray` is Cloudflare's ID for the request.
+
+| Line with the trace ID | What it shows | Still open |
+|---|---|---|
+| access line, `status` 2xx | Caddy copied the coordinator's reply body without an error: it adds these fields only when it did not abort the reply | Caddy's socket buffer, its connection with the edge, and for a client timeout (not a 524, which is the edge's own reply) the edge's link to the client. Check the edge connections (below) |
+| `aborting with incomplete response` | Caddy cut the body while copying it. An `error` starting `reading:` is the coordinator side, `writing:` the edge side | why that side failed |
+| access line, other `status` or 0 | the status Caddy recorded, or none | the hop: unknown |
+| none | nothing | the hop: unknown |
+
+The coordinator server span shows the status its handler returned, not that the reply left the coordinator.
+
+### Edge connections
+
+Many requests share one connection from an edge, so one stuck connection loses replies for everyone behind that edge while other edges and requests made on PDS18 pass. While replies are being lost, run on PDS18:
+
+```sh
+sudo ss -tnio state established '( sport = :443 )'
+```
+
+A stuck connection has a `bytes_retrans` that is a large share of `bytes_sent`, a low `delivery_rate` and a `Send-Q` that stays high, while connections from other edges show almost no resends. To confirm it, an operator may close that one connection with `sudo ss -K dst <edge address> dport = :<edge port>` and repeat the failing request. Closing aborts the requests on that connection. It is a check and a short relief, not a repair: the connection can get stuck again within minutes. The repair is the network route between the edge and PDS18, outside this repository.
+
+Caddy's own error lines, including `aborting with incomplete response`, hold the request headers, with credentials such as the Access JWT and the YouTrack webhook bearer. The access-line filter does not cover them. Do not copy them out of the host.
+
 ## Manual rollback
 
 When `fleet-update` itself is broken: `deploy/install-release.sh --rollback` on the host (PDS18 executor: as root with `FLEET_RELEASES=/opt/fleet-agent/releases`) points `current` at `previous` and restarts the same services. Restore a database only by hand, from `/backup/fleet/pre-deploy/fleet-pre-<version>.dump`.

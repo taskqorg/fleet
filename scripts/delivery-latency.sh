@@ -25,11 +25,8 @@ done >"$tmp/tags.tsv"
 since=$(jq -r 'map(.createdAt) | min' "$tmp/prs.json")
 gh run list -R "$repo" --workflow ci --created ">=$since" -L 2000 --json headSha,event,updatedAt,status,conclusion >"$tmp/runs.json"
 # Host evidence. hosts_list: every host's current update time. Journal: every coordinator update on PDS18 with its time.
-env_file=~/.config/ufobe-agents/site-access.env
-# The token reaches curl on stdin (-H @-): never a file, never an argument.
-if [ -f "$env_file" ]; then
-  ( . "$env_file"; printf 'CF-Access-Client-Id: %s\nCF-Access-Client-Secret: %s\n' "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" ) \
-    | curl -sf --max-time 10 -H @- -H 'Content-Type: application/json' -H 'Origin: https://fleet.ufobe.com' \
+if "${FLEET_EXECUTOR:-$HOME/releases/current/fleet-executor}" site-pass fleet web --curl --out "$tmp/pass" >/dev/null; then
+  curl -sf --max-time 10 -b "$tmp/pass" -H 'Content-Type: application/json' -H 'Origin: https://fleet.ufobe.com' \
     https://fleet.ufobe.com/api/ops/hosts_list -d '{}' >"$tmp/hosts.json" || echo '{"hosts":[]}' >"$tmp/hosts.json"
 else echo '{"hosts":[]}' >"$tmp/hosts.json"; fi
 journal="journalctl -u fleet-update --no-pager -o short-iso --since '60 days ago'"

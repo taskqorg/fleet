@@ -18,7 +18,7 @@ So a bot's run is refused:
 - changing people, groups, accounts, budgets, hosts, project apps and service grants, the tools, access, policy, keys and tokens of a connection, and the audience or life of an access grant;
 - answering a question whose answer gives an approval, access, money or a higher limit: an approval card, a delivery authority question, a budget or Lab budget question (`botWithheldAnswers`; a request for site access or a key is answered only outside a run).
 - closing a pull request, and deleting a Fleet object, project, definition, account, connection or host;
-- the connection tools that merge, deploy or run a pipeline again (`mr_merge`, `auto_merge_enable`, `pipeline_run`, `pipeline_retry`, `job_retry`). The gateway refuses them on the run's token, on every connection.
+- the connection tools that merge, deploy, run a pipeline again or change a server (`mr_merge`, `auto_merge_enable`, `pipeline_run`, `pipeline_retry`, `job_retry`, `server_restart`, `server_release`). The gateway refuses them on the run's token, on every connection.
 
 The project setting `integration.autoMerge`, set by a person, is the owner's grant for merges in that project: `publishing_request_merge` works under it for a bot's run too. The bot hands a refused act up: `problem_escalate` with kind `coordinator` and the reason, or, without a Problem in hand, it ends the run with the request in its report. The refusal says so. It also tells a person who asked for the act that he can do it himself, or start a new conversation or task of his own. The refused connection tools are missing from the run's tool list, so one line in the prompt of a run that works for a bot says why (`botLimitLine`; pipeline and Lab runs keep their exact instructions and do not get it).
 

@@ -3748,6 +3748,17 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 			p.FleetOperations = rawList(ops)
 		}
+		if toolPerson != nil && !design && !e.ReviewReplan && deref(d.ProjectID) != "" && e.ExperimentID == nil && e.PipelineRunID == nil && e.PipelineStepID == nil {
+			readOnly := deref(liveSession.Access) == "read" || deref(d.Access) == "read"
+			site, err := runSiteOperations(q, toolPerson.Email, *d.ProjectID, readOnly)
+			if err != nil {
+				return none, err
+			}
+			p.FleetOperations = append(p.FleetOperations, rawList(site)...)
+			if opsDirector != nil {
+				opsList = append(opsList, site...)
+			}
+		}
 	}
 	if len(dp.Inputs) > 0 {
 		if err := json.Unmarshal(dp.Inputs, &p.Inputs); err != nil {
@@ -4019,7 +4030,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if !design && !e.ReviewReplan && e.PipelineRunID == nil {
 		minted, err := mintGrantFor(q, mintRun{ExecutionID: &e.ID, DirectedBy: e.DirectedBy, SubscriptionHolder: subscriptionHolder, ProjectID: d.ProjectID,
 			ExperimentID: e.ExperimentID, PipelineRunID: liveSession.PipelineRunID,
-			SessionRole: deref(liveSession.Role), SessionProfile: prof.ID}, granted)
+			SessionRole: deref(liveSession.Role), SessionProfile: prof.ID,
+			ReadOnly: deref(liveSession.Access) == "read" || deref(d.Access) == "read"}, granted)
 		if err != nil {
 			return none, err
 		}

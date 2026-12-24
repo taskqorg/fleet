@@ -3,18 +3,16 @@
 // trackpad's sideways swipe over a scroller turns into browser Back or Forward. This walks the deployed site, dark, at
 // 1440, 1100, 768 and 390 px, over every section route and the first detail each list links to, and lists each element
 // that overflows sideways: the page itself, a box that scrolls sideways (overflow-x auto/scroll with wider content) and
-// content that sticks out past the viewport. A tool, not a gate. It opens https://fleet.ufobe.com as site-agents with the
-// Access service token sourced from ~/.config/ufobe-agents/site-access.env inside the process (AGENTS.md); it never
-// prints the token.
+// content that sticks out past the viewport. A tool, not a gate. It opens https://fleet.ufobe.com as site-agents with
+// Fleet's site pass (scripts/prod-browser.ts).
 //
-//   ( . ~/.config/ufobe-agents/site-access.env; export CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET;
-//     node scripts/hscroll.ts [path...] )
+//   node scripts/hscroll.ts [path...]
 //
 // No paths: every section route. HSCROLL_WIDTHS=390,768 picks widths; HSCROLL_DETAILS=0 skips the detail links.
 // Prints one line per finding: width, path, kind, element, overflow in px; exits 0 either way.
 import { chromium, type Page } from 'playwright';
 import { hscrollScan as scan, type Finding } from '../tests/ui/hscroll.ts';
-import { ORIGIN, guardOutput, prodContext, redact, token } from './prod-browser.ts';
+import { ORIGIN, guardOutput, openSignedIn, prodContext, redact } from './prod-browser.ts';
 
 guardOutput();
 const ROUTES = ['/home', '/live', '/conversations', '/projects', '/projects/FLT', '/projects/FLT/rules', '/projects/FLT/access', '/projects/tasks', '/projects/results', '/projects/delivery',
@@ -24,12 +22,10 @@ const ROUTES = ['/home', '/live', '/conversations', '/projects', '/projects/FLT'
 const paths = process.argv.slice(2).length ? process.argv.slice(2) : ROUTES;
 const widths = (process.env.HSCROLL_WIDTHS ?? '1440,1100,768,390').split(',').map(Number);
 const details = process.env.HSCROLL_DETAILS !== '0';
-const cred = token();
-if (!cred) { console.error('source ~/.config/ufobe-agents/site-access.env first'); process.exit(64); }
 
 /** Opens a path and lets it settle; false when it did not load. */
 async function open(p: Page, path: string) {
-  try { await p.goto(ORIGIN + path, { waitUntil: 'domcontentloaded', timeout: 20_000 }); } catch { return false; }
+  try { await openSignedIn(p, ORIGIN + path, { waitUntil: 'domcontentloaded', timeout: 20_000 }); } catch { return false; }
   await settle(p);
   return true;
 }
@@ -59,7 +55,7 @@ async function detailLinks(p: Page, path: string): Promise<string[]> {
 }
 
 const browser = await chromium.launch();
-const ctx = await prodContext(browser, cred, { colorScheme: 'dark' });
+const ctx = await prodContext(browser, { colorScheme: 'dark' });
 let total = 0;
 const lines: string[] = [];
 const report = (w: number, path: string, fs: Finding[]) => {

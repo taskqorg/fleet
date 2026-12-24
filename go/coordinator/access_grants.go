@@ -68,6 +68,14 @@ type accessGrant struct {
 	accessGrantPayload
 }
 
+// expiryMs: when the grant ends, Unix ms; nil without an expiry.
+func (g accessGrant) expiryMs() *int64 {
+	if g.ExpiresAt == nil {
+		return nil
+	}
+	return new(g.ExpiresAt.UnixMilli())
+}
+
 func accessGrantOf(r db.AccessGrantGetRow) accessGrant {
 	g := accessGrant{AccessGrantGetRow: r}
 	_ = json.Unmarshal(r.Payload, &g.accessGrantPayload)
@@ -517,9 +525,7 @@ func accessGrantShort(g accessGrant, source contract.GrantAccessSource) contract
 	} else {
 		v.Connection = g.connection()
 	}
-	if g.ExpiresAt != nil {
-		v.ExpiresAt = new(g.ExpiresAt.UnixMilli())
-	}
+	v.ExpiresAt = g.expiryMs()
 	if g.Probe != nil {
 		v.Probe = &contract.AccessCheckResult{At: g.Probe.At, Ok: g.Probe.Ok}
 	}
@@ -559,6 +565,11 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		allowed, err := agentHubAllowedProjects(q, q.person)
 		if err != nil {
 			return out, err
+		}
+		if q.hubProject == "" && q.hubFleet == nil {
+			if err := runSitesServed(q, q.person, rows, served); err != nil {
+				return out, err
+			}
 		}
 		for _, project := range allowed {
 			for _, grant := range project.Youtrack {
