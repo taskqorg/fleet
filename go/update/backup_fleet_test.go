@@ -28,7 +28,7 @@ func emptyBackupKeepsTheLastGoodTree(t *testing.T) {
 		"clickhouse.env":    "CLICKHOUSE_USER=invented\nCLICKHOUSE_PASSWORD=invented\n",
 		"backup-garage.env": "",
 		"curl":              "#!/bin/sh\ncat >/dev/null\nprintf 'invented-id\\tBACKUP_CREATED\\n'\n",
-		"rclone":            "#!/bin/sh\ncase \"$1\" in\nlsf) echo empty ;;\nsync) touch \"$3/empty\" ;;\n*) exit 2 ;;\nesac\n",
+		"rclone":            "#!/bin/sh\ncase \"$1\" in\nlsf) echo empty ;;\ncopy) touch \"$3/empty\" ;;\n*) exit 2 ;;\nesac\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
 			t.Fatal(err)

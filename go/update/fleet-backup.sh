@@ -109,7 +109,15 @@ prove_restore() {
     fi
     # Stream the restore from this tree alone. A hard link is a complete local
     # file, even if every older tree is removed. Compare the stream with Garage.
-    rclone check "$source_bucket" "$tree" --download --files-from-raw "$inventory" --match "$work/matched" >&2 || return
+    # Every batch runs, so the journal names every difference before the proof fails.
+    local batch failed=0
+    : > "$work/matched" || return
+    for batch in "$work"/batch.*; do
+        rclone check "$source_bucket" "$tree" --download --no-traverse --files-from-raw "$batch" --match "$work/match" >&2 || failed=1
+        cat -- "$work/match" >> "$work/matched" || return
+        rm -f -- "$work/match" || return
+    done
+    ((failed == 0)) || return 1
     # The filtered check alone can miss a path that vanished from both sides.
     # Require every inventoried path to match and reject extra staged files.
     expected=$(wc -l < "$inventory") || return
@@ -193,16 +201,28 @@ inventory="$work/inventory"
 # rclone's standard path encoding escapes control characters, including line
 # breaks, so lsf paths can be passed directly to --files-from-raw.
 rclone lsf "$source_bucket" --recursive --files-only | sort > "$inventory"
+# rclone v1.60 keeps every entry of a directory it lists: sync and check over 1.3 million
+# objects took over 7 GB and drove PDS18 into swap (P-2941). With --no-traverse, copy and
+# check look up only the named files, so memory follows the batch (under 400 MB measured).
+split -l 100000 -- "$inventory" "$work/batch."
 
 stage=garage_sync
 # rclone v1.60 can overwrite local files in place. Move replaced and removed names
-# out of the staged tree first, so sync cannot write through a shared inode.
+# out of the staged tree first, so copy cannot write through a shared inode.
 mkdir -- "$work/fleet"
 if [[ -n $previous ]]; then
     cp -al -- "$previous/." "$work/fleet/"
 fi
-rclone sync "$source_bucket" "$work/fleet" --checksum --backup-dir "$work/replaced" \
-    --files-from-raw "$inventory" --delete-excluded
+# copy removes nothing, so unlink the staged names that left the source first.
+# Local names can hold a newline: compare NUL-ended, or a fragment of one could name a file outside the tree.
+find "$work/fleet" ! -type d -printf '%P\0' | sort -z > "$work/staged"
+comm -z -23 -- "$work/staged" <(tr '\n' '\0' < "$inventory") > "$work/removed"
+(cd -- "$work/fleet" && xargs -r -0 -a "$work/removed" rm -f --)
+find "$work/fleet" -mindepth 1 -type d -empty -delete
+for batch in "$work"/batch.*; do
+    rclone copy "$source_bucket" "$work/fleet" --checksum --no-traverse --backup-dir "$work/replaced" \
+        --files-from-raw "$batch"
+done
 rm -rf -- "$work/replaced"
 stage=garage_restore
 if proof=$(prove_restore "$work/fleet"); then
