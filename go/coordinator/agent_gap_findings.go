@@ -11,7 +11,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -105,14 +104,10 @@ func agentGapFindingOf(q *Request, class string) (*gapFinding, error) {
 	return nil, nil
 }
 
-// gapServedRead matches a statement that reads one of contract.FleetTableTools.
-var gapServedRead = `\m(from|join)\s+(public\.)?(` + strings.Join(slices.Sorted(maps.Keys(contract.FleetTableTools)), "|") + `)\M`
-
-// agentGapCorrected: the ids of the window's refusals that open no finding (the query says which). Never nil:
-// <> ALL(NULL) keeps no row.
-func agentGapCorrected(q *Request, since, until time.Time) ([]string, error) {
-	ids, err := q.db().AgentGapCorrected(q.ctx(), db.AgentGapCorrectedParams{Since: gapTime(since), Until: gapTime(until), ServedProject: ciProject, Served: gapServedRead})
-	return append([]string{}, ids...), err
+// gapNoFinding: the SQLSTATEs of database refusals that open no finding (noFinding of the family). Never nil:
+// ANY(NULL) would drop every database refusal from the count.
+func gapNoFinding(rules *gapRules) []string {
+	return append([]string{}, rules.Families["database-error"].NoFinding...)
 }
 
 // gapProblemText: the problem's text, what agents lack and where the fix goes.
@@ -171,12 +166,11 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts m
 	if err != nil {
 		return err
 	}
-	// A refusal its run corrected, or may still correct, opens no finding (AgentGapCorrected); the agent_gaps read still counts it.
-	corrected, err := agentGapCorrected(q, from, now.Add(time.Minute))
-	if err != nil {
-		return err
-	}
-	rows = slices.DeleteFunc(rows, func(x db.AgentGapRowsRow) bool { return slices.Contains(corrected, x.ID) })
+	noFinding := gapNoFinding(rules)
+	// A database refusal's line is its SQLSTATE; the agent_gaps read still counts these rows.
+	rows = slices.DeleteFunc(rows, func(x db.AgentGapRowsRow) bool {
+		return x.Family == "database-error" && slices.Contains(noFinding, x.Line)
+	})
 	reply := agentGapsReplyOf(rules, rows, &contract.AgentGapsRequest{}, nil, from, now, fr.Days)
 	classes := map[string]contract.AgentGapClass{}
 	for _, c := range reply.Classes {
@@ -218,11 +212,7 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts m
 		f, held := findings[c.Class]
 		prefix := ""
 		if held && f.State == "fixed" {
-			since, err := agentGapCorrected(q, *f.VerdictAt, now.Add(time.Minute))
-			if err != nil {
-				return err
-			}
-			n, err := q.db().AgentGapClassCount(q.ctx(), db.AgentGapClassCountParams{Class: c.Class, Since: gapTime(*f.VerdictAt), Until: gapTime(now.Add(time.Minute)), Corrected: since})
+			n, err := q.db().AgentGapClassCount(q.ctx(), db.AgentGapClassCountParams{Class: c.Class, Since: gapTime(*f.VerdictAt), Until: gapTime(now.Add(time.Minute)), NoFinding: noFinding})
 			if err != nil {
 				return err
 			}
@@ -462,11 +452,7 @@ func gapVerdict(q *Request, rules *gapRules, f gapFinding, c contract.AgentGapCl
 	}
 	at := *f.ChangeAt
 	count := func(since, until time.Time) (int32, int32, error) {
-		corrected, err := agentGapCorrected(q, since, until)
-		if err != nil {
-			return 0, 0, err
-		}
-		n, err := q.db().AgentGapClassCount(q.ctx(), db.AgentGapClassCountParams{Class: f.Class, Since: gapTime(since), Until: gapTime(until), Corrected: corrected})
+		n, err := q.db().AgentGapClassCount(q.ctx(), db.AgentGapClassCountParams{Class: f.Class, Since: gapTime(since), Until: gapTime(until), NoFinding: gapNoFinding(rules)})
 		if err != nil {
 			return 0, 0, err
 		}
