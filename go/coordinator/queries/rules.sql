@@ -2,6 +2,8 @@
 
 -- name: RulesStoresDown :many
 -- Observed stores that are full or unreachable (store-fill, absence-store).
+-- lasting: no reachable report for absent_secs, or its offline Problem is already open (a later object read moves
+-- observed_at and must not close it).
 SELECT s.id, s.host_id, s.state, s.capacity_bytes, s.free_space_warning_bytes,
  CASE WHEN s.state = 'unreachable' THEN (
   SELECT count(*)::bigint
@@ -13,7 +15,10 @@ SELECT s.id, s.host_id, s.state, s.capacity_bytes, s.free_space_warning_bytes,
     SELECT 1 FROM artifact_copy c2
     WHERE c2.artifact_id = c.artifact_id AND c2.store_id <> c.store_id AND c2.state = 'verified'
    )
- ) ELSE 0::bigint END AS sole_copies
+ ) ELSE 0::bigint END AS sole_copies,
+ (s.observed_at < now() - make_interval(secs => sqlc.arg(absent_secs)::float8)
+  OR EXISTS (SELECT 1 FROM problem p WHERE p.cause = 'problem:store:' || s.id || ':offline' AND p.state = 'open')
+ )::bool AS lasting
 FROM store s
 WHERE s.observed_at IS NOT NULL AND s.state IN ('full','unreachable');
 

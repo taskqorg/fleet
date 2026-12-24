@@ -572,7 +572,10 @@ SELECT s.id, s.host_id, s.state, s.capacity_bytes, s.free_space_warning_bytes,
     SELECT 1 FROM artifact_copy c2
     WHERE c2.artifact_id = c.artifact_id AND c2.store_id <> c.store_id AND c2.state = 'verified'
    )
- ) ELSE 0::bigint END AS sole_copies
+ ) ELSE 0::bigint END AS sole_copies,
+ (s.observed_at < now() - make_interval(secs => $1::float8)
+  OR EXISTS (SELECT 1 FROM problem p WHERE p.cause = 'problem:store:' || s.id || ':offline' AND p.state = 'open')
+ )::bool AS lasting
 FROM store s
 WHERE s.observed_at IS NOT NULL AND s.state IN ('full','unreachable')
 `
@@ -584,12 +587,15 @@ type RulesStoresDownRow struct {
 	CapacityBytes         *int64
 	FreeSpaceWarningBytes *int64
 	SoleCopies            int64
+	Lasting               bool
 }
 
 // Rules pass, Postgres half (rules.go, docs/designs/fleet-telemetry.md §6): the state its rules read.
 // Observed stores that are full or unreachable (store-fill, absence-store).
-func (q *Queries) RulesStoresDown(ctx context.Context) ([]RulesStoresDownRow, error) {
-	rows, err := q.db.Query(ctx, rulesStoresDown)
+// lasting: no reachable report for absent_secs, or its offline Problem is already open (a later object read moves
+// observed_at and must not close it).
+func (q *Queries) RulesStoresDown(ctx context.Context, absentSecs float64) ([]RulesStoresDownRow, error) {
+	rows, err := q.db.Query(ctx, rulesStoresDown, absentSecs)
 	if err != nil {
 		return nil, err
 	}
@@ -604,6 +610,7 @@ func (q *Queries) RulesStoresDown(ctx context.Context) ([]RulesStoresDownRow, er
 			&i.CapacityBytes,
 			&i.FreeSpaceWarningBytes,
 			&i.SoleCopies,
+			&i.Lasting,
 		); err != nil {
 			return nil, err
 		}
