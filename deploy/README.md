@@ -89,6 +89,13 @@ Caddy's own error lines, including `aborting with incomplete response`, hold the
 
 When `fleet-update` itself is broken: `deploy/install-release.sh --rollback` on the host (PDS18 executor: as root with `FLEET_RELEASES=/opt/fleet-agent/releases`) points `current` at `previous` and restarts the same services. Restore a database only by hand, from `/backup/fleet/pre-deploy/fleet-pre-<version>.dump`.
 
+A rollback from a release with complete prices (1.261224.58 or later) to one before it, followed by the update back, can leave runs without a price: the old release changes their usage but does not mark them for a new calculation. Once the new release runs again, run this as the database owner; the minute pass then calculates these rows again. Set the time a day or more before the rollback, and before the start of the oldest run that was active during it.
+
+```sql
+UPDATE execution_spend SET priced_at = NULL
+WHERE started_at > '<time>' AND (model IS NOT NULL OR has_conn_cost);
+```
+
 ## Rollback drill
 
 Proves the three-start rollback on the live hosts. It needs a breakage on `main`, so it runs only when no other work lands on `main` (agreed with whoever else merges there), and the breakage is reverted at once.
