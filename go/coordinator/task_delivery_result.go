@@ -294,7 +294,7 @@ func taskReportOnly(q *Request, t db.Task) (bool, error) {
 
 // noChangeAwaitsNoProof: the task's latest finished run is a noChangeResult, so there is no delivery to prove.
 func noChangeAwaitsNoProof(q *Request, t db.Task) (bool, error) {
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Acceptance: true})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -893,7 +893,7 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 	var refusal *HTTPError
 	if !earlier && errors.As(err, &refusal) && refusal.Code == 409 {
 		// A purge or contradiction on the turn that would have been selected still blocks the fallback.
-		if latest, lerr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID}); lerr == nil {
+		if latest, lerr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, Acceptance: true}); lerr == nil {
 			if gerr := guardInstalledSelection(q, taskID, latest.ID); selectionBlocked(gerr) {
 				return taskAcceptanceResult{}, gerr
 			}
@@ -1143,7 +1143,7 @@ func installedResultArtifactRefused(q *Request, taskID, executionID string, live
 // independently of a superseded run.
 func installedTaskResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAcceptanceResult, bool, error) {
 	var result taskAcceptanceResult
-	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Acceptance: true})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, false, nil
 	}
@@ -1244,7 +1244,7 @@ func installedCheckedPublisherResult(q *Request, t db.Task, pr deliveryMergedPR,
 	if parseErr != nil || timeErr != nil || ref.Hostname() == "" || pr.Branch == "" {
 		return none, nil
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Acceptance: true})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, nil
 	}
@@ -1425,7 +1425,7 @@ func humanDeliveredPublisherResult(q *Request, t db.Task, pr deliveryMergedPR) (
 	if err != nil || pr.Branch == "" {
 		return none, nil
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Acceptance: true})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, nil
 	}
@@ -1482,7 +1482,7 @@ func visualDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	if pending {
 		return none, fail(409, "Task work or a queued continuation is still pending")
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Acceptance: true})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return none, err
 	}
@@ -1777,7 +1777,7 @@ func visualAbandonedPublisherContinuation(q *Request, t db.Task, pr deliveryMerg
 	if err != nil {
 		return none, false, err
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Acceptance: true})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, false, nil
 	}
@@ -2632,7 +2632,7 @@ func selectDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 		selectionBlocked(resultErr) {
 		return result, false, resultErr
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, Acceptance: true})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return taskAcceptanceResult{}, false, err
 	}
@@ -2691,6 +2691,9 @@ func selectionBlocked(err error) bool {
 }
 
 func contradictingTurn(r db.TaskTurnsAfterRow) bool {
+	if r.NeverStarted {
+		return false
+	}
 	return r.State != string(db.ExecutionStateSucceeded) || r.Observation != string(db.ObservationConfirmed) ||
 		(r.Outcome != "" && r.Outcome != "succeeded")
 }

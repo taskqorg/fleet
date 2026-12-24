@@ -236,7 +236,8 @@ SELECT id FROM question WHERE task_id= @task_id AND execution_id= @execution_id 
  AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true' AND NOT (data ? 'taskRecovery');
 
 -- name: TaskAcceptanceExecution :one
--- The task's latest primary run; with earlier, its latest run with a confirmed success.
+-- The task's latest primary run; with earlier, its latest run with a confirmed success. For acceptance, a run that
+-- never started ranks after every other run: it is not the latest work.
 -- Primary task work has no parent, or is an agent run whose parent agent run is not work of the same task:
 -- the director that started the worker (session_start with the task) from its own conversation.
 -- A run parented inside the task, a delegation, a pipeline's child and a step stay ancillary.
@@ -254,7 +255,7 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
  ))
  AND (NOT @earlier::boolean OR (state='succeeded' AND observation='confirmed'
  AND coalesce(data->'report'->>'outcome',CASE WHEN kind='agent_run' THEN '' ELSE 'succeeded' END)='succeeded'))
-ORDER BY seq DESC LIMIT 1;
+ORDER BY (@acceptance::boolean AND execution_never_started(x)),seq DESC LIMIT 1;
 
 -- name: TaskLatestSucceededReportSummary :one
 -- The summary of the task's latest primary agent run with a confirmed succeeded work report, admitted verification

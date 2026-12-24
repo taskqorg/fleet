@@ -67,6 +67,18 @@ AS $function$
   END
 $function$;
 
+CREATE OR REPLACE FUNCTION public.execution_never_started(x execution)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+ -- A run cancelled before a host took it did no work. A start that was handed out, or may have been, can have run.
+ SELECT x.state='cancelled' AND x.observation='confirmed' AND x.started_at IS NULL AND NOT EXISTS (
+  SELECT 1 FROM command c WHERE c.execution_id=x.id
+   AND NOT (c.status='stopped' AND (c.kind='stop' OR c.handed_out IS FALSE))
+ )
+$function$;
+
 CREATE OR REPLACE FUNCTION public.execution_offline_reclaimable(x execution, offline_secs double precision)
  RETURNS boolean
  LANGUAGE plpgsql

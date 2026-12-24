@@ -849,7 +849,7 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 			return "", err
 		}
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id, Acceptance: true})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if pending {
 			return "", nil
@@ -1176,7 +1176,11 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+	// A run that never started does not hide a finished one from acceptance. Every other decision here keeps it.
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id, Acceptance: true})
+	if err == nil && (latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed) {
+		latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
@@ -1516,7 +1520,7 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 		return result, err
 	}
 	visual := needsDesignSelection(task) || minorUITask(task)
-	e, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, Earlier: earlier})
+	e, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, Earlier: earlier, Acceptance: true})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if visual {
 			return result, fail(409, "The visual task awaits a successful implementation execution")

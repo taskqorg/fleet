@@ -29,44 +29,10 @@ func checkPausedResultTail(q *Request, t db.Task, publisher db.TaskAcceptanceExe
 			return firstError(err, fail(409, "A publishing action has no confirmed result"))
 		}
 	}
-	var relevant []db.TaskTurnsAfterRow
-	for _, turn := range tail {
-		if turn.State == string(db.ExecutionStateCancelled) && turn.Observation == string(db.ObservationConfirmed) && turn.Outcome == "" {
-			unstarted, err := cancelledBeforeHandout(q, turn.ID)
-			if err != nil {
-				return err
-			}
-			if unstarted {
-				continue
-			}
-		}
-		relevant = append(relevant, turn)
-	}
-	if !contradictedAfterCheck(relevant, *publisher.SessionID) {
+	if !contradictedAfterCheck(tail, *publisher.SessionID) {
 		return nil
 	}
-	return checkPausedExternalGap(q, t, proof, key, pr.Release, installed, verified, relevant)
-}
-
-func cancelledBeforeHandout(q *Request, executionID string) (bool, error) {
-	run, err := q.db().ExecutionByID(q.ctx(), executionID)
-	if err != nil || run.StartedAt != nil {
-		return false, err
-	}
-	commands, err := q.db().CommandsOfExecution(q.ctx(), &executionID)
-	if err != nil {
-		return false, err
-	}
-	for _, item := range commands {
-		if item.Kind == "stop" && item.Status == db.CommandStatusStopped {
-			continue
-		}
-		command, err := q.db().CommandByID(q.ctx(), item.ID)
-		if err != nil || command.Status != db.CommandStatusStopped || command.HandedOut == nil || *command.HandedOut {
-			return false, err
-		}
-	}
-	return true, nil
+	return checkPausedExternalGap(q, t, proof, key, pr.Release, installed, verified, tail)
 }
 
 func checkPausedExternalGap(q *Request, t db.Task, proof db.TaskDeliveryResult, key, release string, installed time.Time, verified taskProofObservation, tail []db.TaskTurnsAfterRow) error {
