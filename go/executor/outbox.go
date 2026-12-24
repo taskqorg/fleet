@@ -392,10 +392,28 @@ func postJSONCtx(ctx context.Context, c *http.Client, url, token string, v any) 
 	return c.Do(req)
 }
 
+// postHost is one request to the coordinator. A failure to resolve its name starts the shared wait (name_wait.go); a
+// request this executor cancelled says nothing about the name.
+func postHost(ctx context.Context, c *http.Client, url, token string, v any) answer {
+	r, err := postJSONCtx(ctx, c, url, token, v)
+	if err != nil && (ctx == nil || ctx.Err() == nil) {
+		coordinatorName.failed(err)
+	}
+	return classify(r, err)
+}
+
 func hostDelivery(ctx context.Context, c *http.Client, url, token, reqRoute string, v any) answer {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Nothing is sent while the name does not resolve. The answer is unreachable, never a timeout: a row is not set aside
+	// for the time it waited here.
+	if err := coordinatorName.wait(ctx); err != nil {
+		return answer{kind: answerRetry, unreachable: true, text: "the coordinator name does not resolve: " + err.Error()}
+	}
 	if reqRoute == spansRoute {
 		started := time.Now()
-		a := classify(postJSONCtx(ctx, c, url+reqRoute, token, v))
+		a := postHost(ctx, c, url+reqRoute, token, v)
 		recordSpanUpload(time.Since(started), a.kind == answerOK)
 		return a
 	}
@@ -403,7 +421,7 @@ func hostDelivery(ctx context.Context, c *http.Client, url, token, reqRoute stri
 	ctx, span := obs.Start(ctx, "POST "+path, obs.KindClient)
 	span.Set("http.route", path)
 	started := time.Now()
-	a := classify(postJSONCtx(ctx, c, url+reqRoute, token, v))
+	a := postHost(ctx, c, url+reqRoute, token, v)
 	observeDeliveryAnswer(span, a, time.Since(started))
 	span.End(nil)
 	return a
