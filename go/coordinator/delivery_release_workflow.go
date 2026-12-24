@@ -14,8 +14,7 @@ import (
 
 type releaseWorkflowJob struct {
 	ciJob
-	Attempt int64                 `json:"run_attempt"`
-	Steps   []releaseWorkflowStep `json:"steps"`
+	Attempt int64 `json:"run_attempt"`
 }
 
 type releaseWorkflowStep struct {

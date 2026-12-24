@@ -466,6 +466,7 @@ type DeliveryJob struct {
 	DurationMs int64  `json:"durationMs"`
 	Hosted     bool   `json:"hosted"`
 	Name       string `json:"name"`
+	Reused     *bool  `json:"reused,omitempty"`
 	Runner     string `json:"runner"`
 	WaitMs     int64  `json:"waitMs"`
 }
