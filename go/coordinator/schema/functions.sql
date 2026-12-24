@@ -1566,20 +1566,25 @@ AS $function$
  WITH used AS (
   SELECT v.unit, v.tokens, CASE WHEN p_kind = 'tool_run' THEN CASE WHEN x.request = '{}' OR v.unit = 'cache_write_tokens' AND p_model LIKE 'claude-%' THEN 0 ELSE v.tokens END
     WHEN tokens_long IS NOT NULL THEN coalesce((tokens_long->>v.unit)::bigint, 0) WHEN x.request = '{}' OR fleet_long_context(p_model) IS NULL THEN 0 END AS long
+   , CASE WHEN p_kind = 'tool_run' THEN coalesce((SELECT sum(k.value::bigint) FROM jsonb_each_text(tokens_long) k WHERE k.key ~ ('^[a-z]+_' || v.unit || '$')), 0) ELSE 0 END AS named
   FROM (VALUES ('input_tokens', tin), ('output_tokens', tout), ('cache_read_tokens', cache_read), ('cache_write_tokens', cache_write)) v(unit, tokens)
   CROSS JOIN (SELECT coalesce(fleet_long_tokens(p_model, true, tin, tout, cache_read, cache_write), '{}') AS request) x
   WHERE by_tokens AND v.tokens > 0
  ), parts AS (
+  -- units: the price units that fit, the most exact one first. A call names its tokens by kind in tokens_long.
   -- An API call's cache write is kept for 5 minutes, unless the call asked for more; the harness's is kept for an hour
-  SELECT p_model AS subject, CASE WHEN p_kind = 'tool_run' AND u.unit = 'cache_write_tokens' THEN '5m_' ELSE '' END || u.unit AS unit, u.unit AS other, u.tokens - coalesce(u.long, 0) AS n FROM used u
-  UNION ALL SELECT p_model, 'long_' || u.unit, u.unit, u.long FROM used u
-  UNION ALL SELECT conn_subject, conn_unit, NULL, conn_amount WHERE NOT by_tokens AND NOT free_call AND direct_currency IS NULL
+  SELECT p_model AS subject, CASE WHEN p_kind = 'tool_run' AND u.unit = 'cache_write_tokens' THEN ARRAY['5m_' || u.unit, u.unit] ELSE ARRAY[u.unit] END AS units,
+   u.tokens - greatest(coalesce(u.long, 0), u.named) AS n FROM used u
+  UNION ALL SELECT p_model, ARRAY['long_' || u.unit, u.unit], CASE WHEN u.long > 0 THEN u.long - u.named ELSE u.long END FROM used u
+  UNION ALL SELECT p_model, CASE WHEN u.long > 0 THEN ARRAY[split_part(k.key, '_', 1) || '_long_' || u.unit, 'long_' || u.unit] ELSE '{}' END || ARRAY[k.key, u.unit], k.value::bigint
+   FROM used u, jsonb_each_text(tokens_long) k WHERE u.named > 0 AND k.key ~ ('^[a-z]+_' || u.unit || '$')
+  UNION ALL SELECT conn_subject, ARRAY[conn_unit], conn_amount WHERE NOT by_tokens AND NOT free_call AND direct_currency IS NULL
  )
- SELECT coalesce(p.subject, x.subject), coalesce(p.unit, x.unit), p.price, p.currency, CASE WHEN p.id IS NOT NULL THEN CASE WHEN is_sub THEN 'subscription' ELSE 'estimated' END END,
+ SELECT coalesce(p.subject, x.subject), coalesce(p.unit, x.units[1]), p.price, p.currency, CASE WHEN p.id IS NOT NULL THEN CASE WHEN is_sub THEN 'subscription' ELSE 'estimated' END END,
   p.price * x.n, p.id, (extract(epoch FROM p.observed_at) * 1000)::bigint, (p.id IS NULL)::int::bigint
  FROM parts x LEFT JOIN LATERAL (
-  SELECT f.* FROM (SELECT 1 AS choice, a.* FROM fleet_price(x.subject, x.unit, p_at) a UNION ALL SELECT 2, b.* FROM fleet_price(x.subject, x.other, p_at) b) f
-  WHERE x.n IS NOT NULL ORDER BY f.choice LIMIT 1
+  SELECT f.* FROM unnest(x.units) WITH ORDINALITY o(unit, choice) CROSS JOIN LATERAL fleet_price(x.subject, o.unit, p_at) f
+  WHERE x.n IS NOT NULL ORDER BY o.choice LIMIT 1
  ) p ON true
  WHERE x.n > 0 OR NOT by_tokens
  UNION ALL
@@ -1590,7 +1595,7 @@ AS $function$
  SELECT p_model, 'at least', NULL, NULL, NULL, NULL, NULL, NULL, 1
  WHERE EXISTS (SELECT 1 FROM used u JOIN price_entry p ON p.subject IN (p_model, fleet_model_undated(p_model))
    AND p.effective_from <= greatest(p_at, p.observed_at)
-  WHERE p.unit ~ ('^(text|image|audio|video|12h)_(long_)?' || u.unit || '$') OR p_kind = 'tool_run' AND p.unit = '5m_' || u.unit OR u.long IS NULL AND p.unit = 'long_' || u.unit)
+  WHERE u.tokens > u.named AND p.unit ~ ('^(text|image|audio|video)_(long_)?' || u.unit || '$') OR p.unit ~ ('^12h_(long_)?' || u.unit || '$') OR p_kind = 'tool_run' AND p.unit = '5m_' || u.unit OR u.long IS NULL AND p.unit = 'long_' || u.unit)
  UNION ALL
  SELECT p_model, 'no usage', NULL, NULL, NULL, NULL, NULL, NULL, 1
  WHERE p_kind IN ('agent_run', 'child_agent') AND NOT has_conn_cost AND coalesce(tin, tout, cache_read, cache_write) IS NULL

@@ -377,6 +377,7 @@ const providersJSON = `
     "path": "/v1/images/generations",
     "unit": "tokens",
     "charge": "reported",
+    "usageFields": {"input": "usage.input_tokens", "output": "usage.output_tokens", "model": "model", "modelInRequest": true, "inputKinds": "usage.input_tokens_details"},
     "usageField": "usage.total_tokens",
     "idempotent": false,
     "description": "Generate images. Body {model (gpt-image-1 or newer), prompt, size?, n?, quality?, background?}. Returns data[].b64_json.",
@@ -977,6 +978,7 @@ const providersJSON = `
     "charge": "reported",
     "job": {"id": "id", "read": "interaction_get", "keepHours": 1320},
     "idempotent": false,
+    "usageFields": {"input": "usage.total_input_tokens", "output": "usage.total_output_tokens", "cacheRead": "usage.total_cached_tokens", "reasoning": "usage.total_thought_tokens", "inputExtra": "usage.total_tool_use_tokens", "model": "model", "agent": "agent", "inputKinds": "usage.input_tokens_by_modality", "outputKinds": "usage.output_tokens_by_modality", "cacheReadKinds": "usage.cached_tokens_by_modality", "inputHasCacheRead": true},
     "usageField": "usage.total_tokens",
     "usageWhen": {"field": "status", "equals": "completed", "or": ["requires_action", "requires_continuation", "incomplete", "failed", "cancelled"]},
     "description": "Create a Gemini interaction (Interactions API). Body {model | agent, input, response_format?, generation_config?, agent_config?, system_instruction?, tools?, previous_interaction_id?, background?, store?}. With background true the reply is {id, status: in_progress}; read it with interaction_get. Video (gemini-omni-1.2-flash) and agents (deep-research-preview-04-2026) should run in the background. A finished video is base64 in the reply, which is capped at 16 MiB: keep clips short (720p, up to about 8 s).",
@@ -1026,6 +1028,7 @@ const providersJSON = `
     "pathPatterns": {
      "jobId": "^[A-Za-z0-9_-]{1,200}$"
     },
+    "usageFields": {"input": "usage.total_input_tokens", "output": "usage.total_output_tokens", "cacheRead": "usage.total_cached_tokens", "reasoning": "usage.total_thought_tokens", "inputExtra": "usage.total_tool_use_tokens", "model": "model", "agent": "agent", "inputKinds": "usage.input_tokens_by_modality", "outputKinds": "usage.output_tokens_by_modality", "cacheReadKinds": "usage.cached_tokens_by_modality", "inputHasCacheRead": true},
     "usageField": "usage.total_tokens",
     "usageWhen": {
      "field": "status",
@@ -1056,7 +1059,7 @@ const providersJSON = `
     "pathPatterns": {
      "model": "^[A-Za-z0-9._-]+$"
     },
-    "usageFields": {"input": "usageMetadata.promptTokenCount", "output": "usageMetadata.candidatesTokenCount", "cacheRead": "usageMetadata.cachedContentTokenCount", "reasoning": "usageMetadata.thoughtsTokenCount", "inputExtra": "usageMetadata.toolUsePromptTokenCount", "model": "modelVersion", "inputHasCacheRead": true},
+    "usageFields": {"input": "usageMetadata.promptTokenCount", "output": "usageMetadata.candidatesTokenCount", "cacheRead": "usageMetadata.cachedContentTokenCount", "reasoning": "usageMetadata.thoughtsTokenCount", "inputExtra": "usageMetadata.toolUsePromptTokenCount", "model": "modelVersion", "inputKinds": "usageMetadata.promptTokensDetails", "outputKinds": "usageMetadata.candidatesTokensDetails", "cacheReadKinds": "usageMetadata.cacheTokensDetails", "inputHasCacheRead": true},
     "usageField": "usageMetadata.totalTokenCount",
     "description": "Generate content. Body {model, contents, generationConfig?, systemInstruction?}; usage is usageMetadata (prompt, candidates, cached and thoughts token counts) of modelVersion.",
     "inputSchema": {

@@ -599,7 +599,7 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 			}
 		}
 		if f := t.UsageFields; f != nil && counts && status >= 200 && status <= 299 {
-			if tokens, model, ok := tokensAt(data, f); ok {
+			if tokens, model, ok := tokensAt(data, b.data, f); ok {
 				if total, ok := tokenSum(tokens.Input, tokens.Output, ptrValue(tokens.CacheRead), ptrValue(tokens.CacheWrite)); ok {
 					amount := float64(total)
 					a.usage, a.tokens, a.model = &amount, tokens, model
@@ -1770,8 +1770,14 @@ func anthropicPath(path string, body map[string]json.RawMessage) (string, bool) 
 // tokensAt reads a model reply's token split and model by its usageFields: input without cache reads, output with
 // reasoning, as an agent run's totals count them. Input, output and model are required; an optional count that is
 // absent or null is none.
-func tokensAt(data []byte, f *contract.GatewayUsageFields) (*contract.CallTokens, string, bool) {
+func tokensAt(data, request []byte, f *contract.GatewayUsageFields) (*contract.CallTokens, string, bool) {
 	model := stringAt(data, f.Model)
+	if model == "" && f.Agent != nil {
+		model = stringAt(data, *f.Agent)
+	}
+	if model == "" && f.ModelInRequest != nil && *f.ModelInRequest {
+		model = stringAt(request, "model")
+	}
 	input, inOK := usageAt(data, f.Input)
 	output, outOK := usageAt(data, f.Output)
 	if model == "" || !inOK || !outOK {
@@ -1812,7 +1818,81 @@ func tokensAt(data []byte, f *contract.GatewayUsageFields) (*contract.CallTokens
 			return nil, "", false
 		}
 	}
-	return &contract.CallTokens{Input: input, Output: output, CacheRead: cacheRead, CacheWrite: cacheWrite, Reasoning: reasoning}, model, true
+	return &contract.CallTokens{Input: input, Output: output, CacheRead: cacheRead, CacheWrite: cacheWrite, Reasoning: reasoning,
+		Kinds: tokenKinds(data, f, input, output, ptrValue(cacheRead), ptrValue(reasoning))}, model, true
+}
+
+// tokenKinds: the reported tokens by kind, under their price unit. Counts that do not fit their total are left out, so the
+// price of that total stays a lower bound.
+func tokenKinds(data []byte, f *contract.GatewayUsageFields, input, output, cacheRead, reasoning int64) map[string]int64 {
+	in, out, cached := kindsAt(data, f.InputKinds), kindsAt(data, f.OutputKinds), kindsAt(data, f.CacheReadKinds)
+	if f.InputHasCacheRead != nil && *f.InputHasCacheRead && cacheRead > 0 {
+		if len(cached) == 0 && len(in) == 1 {
+			cached = map[string]int64{}
+			for kind := range in {
+				cached[kind] = cacheRead
+			}
+		}
+		if len(cached) == 0 {
+			in = nil
+		}
+		for kind, n := range cached {
+			if in != nil {
+				in[kind] -= n
+			}
+		}
+	}
+	if len(out) > 0 && (f.OutputHasReasoning == nil || !*f.OutputHasReasoning) {
+		out["text"] += reasoning
+	}
+	kinds := map[string]int64{}
+	for _, u := range []struct {
+		unit   string
+		total  int64
+		counts map[string]int64
+	}{{"input_tokens", input, in}, {"output_tokens", output, out}, {"cache_read_tokens", cacheRead, cached}} {
+		var sum int64
+		fits := true
+		for _, n := range u.counts {
+			fits = fits && n >= 0 && n <= u.total-sum
+			sum += n
+		}
+		for kind, n := range u.counts {
+			if fits && n > 0 {
+				kinds[kind+"_"+u.unit] = n
+			}
+		}
+	}
+	if len(kinds) == 0 {
+		return nil
+	}
+	return kinds
+}
+
+// kindsAt reads tokens by kind: [{"modality": "VIDEO", "tokens": 9}] (tokenCount in generateContent) or {"text_tokens": 9}.
+func kindsAt(data []byte, field *string) map[string]int64 {
+	if field == nil {
+		return nil
+	}
+	raw, _ := jsonAt(data, *field)
+	kinds := map[string]int64{}
+	var list []struct {
+		Modality   string `json:"modality"`
+		Tokens     int64  `json:"tokens"`
+		TokenCount int64  `json:"tokenCount"`
+	}
+	if json.Unmarshal(raw, &list) == nil {
+		for _, k := range list {
+			kinds[strings.ToLower(k.Modality)] += k.Tokens + k.TokenCount
+		}
+		return kinds
+	}
+	for _, kind := range []string{"text", "image", "audio", "video"} {
+		if n, ok := usageAt(raw, kind+"_tokens"); ok {
+			kinds[kind] = n
+		}
+	}
+	return kinds
 }
 
 // tokenSum adds non-negative counts; false when the sum does not fit.

@@ -653,9 +653,21 @@ func connAccount(q *Request, id string, l contract.CallLine) error {
 		// The cost names its amount under its unit as well (a JSON object keyed by the provider's unit).
 		cost = map[string]json.RawMessage{"unit": jsonBytes(u.Unit), u.Unit: jsonBytes(u.Amount), "amount": jsonBytes(u.Amount), "connection": jsonBytes(l.Connection)}
 	}
+	split := func(id string) error { // the model and its tokens stand where the amount stands, so a job is priced once
+		tk := l.Tokens
+		if tk == nil || deref(l.Model) == "" {
+			return nil
+		}
+		var kinds json.RawMessage
+		if len(tk.Kinds) > 0 {
+			kinds = jsonBytes(tk.Kinds)
+		}
+		return q.db().ConnTokensWrite(q.ctx(), db.ConnTokensWriteParams{ID: id, Input: tk.Input, Output: tk.Output,
+			CacheRead: tk.CacheRead, CacheWrite: tk.CacheWrite, Reasoning: tk.Reasoning, Kinds: kinds, Model: *l.Model})
+	}
 	if charged != id {
 		if cost != nil && charged != "" {
-			if err := writeConnectionCost(q, charged, cost); err != nil {
+			if err := errors.Join(writeConnectionCost(q, charged, cost), split(charged)); err != nil {
 				return err
 			}
 		}
@@ -664,9 +676,8 @@ func connAccount(q *Request, id string, l contract.CallLine) error {
 	if err := writeConnectionCost(q, id, cost); err != nil {
 		return err
 	}
-	if tk := l.Tokens; tk != nil && deref(l.Model) != "" {
-		if err := q.db().ConnTokensWrite(q.ctx(), db.ConnTokensWriteParams{ID: id, Input: tk.Input, Output: tk.Output,
-			CacheRead: tk.CacheRead, CacheWrite: tk.CacheWrite, Reasoning: tk.Reasoning, Model: *l.Model}); err != nil {
+	if charged == id {
+		if err := split(id); err != nil {
 			return err
 		}
 	}

@@ -56,7 +56,7 @@ UPDATE execution_totals SET
   tokens_cache_read = sqlc.narg(cache_read)::bigint, tokens_cache_read_basis = CASE WHEN sqlc.narg(cache_read)::bigint IS NULL THEN 'unavailable' ELSE 'measured' END,
   tokens_cache_write = sqlc.narg(cache_write)::bigint, tokens_cache_write_basis = CASE WHEN sqlc.narg(cache_write)::bigint IS NULL THEN 'unavailable' ELSE 'measured' END,
   tokens_reasoning = sqlc.narg(reasoning)::bigint, tokens_reasoning_basis = CASE WHEN sqlc.narg(reasoning)::bigint IS NULL THEN 'unavailable' ELSE 'measured' END,
-  model = @model::text, computed_at = now()
+  tokens_long = sqlc.narg(kinds)::jsonb, model = @model::text, computed_at = now()
 WHERE execution_id = @id::text;
 
 -- name: ConnectionCostWrite :exec
