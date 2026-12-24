@@ -709,7 +709,9 @@ func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now 
 	if rc.Carry != nil {
 		carry = *rc.Carry
 	}
-	carry.Sum = math.Round((carry.Sum+difference-beyond)*1e6) / 1e6
+	own := difference
+	carry.Sum = math.Round((carry.Sum+own-beyond)*1e6) / 1e6
+	rc.Explained = rc.Allowed
 	switch {
 	case beyond == 0:
 		difference = 0
@@ -718,11 +720,16 @@ func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now 
 	case sum.Rounded:
 		difference, earlier = difference+earlier, 0
 	}
-	if difference == 0 && math.Abs(carry.Sum) > carry.Edge+rc.Edge { // use outside Fleet adds up, edge effects do not
-		difference = carry.Sum
+	switch {
+	case difference != 0:
+	case math.Abs(carry.Sum) > carry.Edge+rc.Edge: // use outside Fleet adds up, edge effects do not
+		difference, rc.Explained = carry.Sum, carry.Edge+rc.Edge
+	case own*carry.Reported > 0 && math.Abs(own) > max(rc.Allowed-rc.Edge, rc.Edge): // more than one edge moved, right after a difference: it goes on
+		difference = own
 	}
-	if difference != 0 { // reported: the next windows go on from this end, whose edge may have hidden as much again
-		carry = usageCarry{Sum: math.Copysign(rc.Edge, difference), Edge: rc.Edge}
+	carry.Reported = difference
+	if difference != 0 {
+		carry.Sum, carry.Edge = 0, rc.Edge
 	}
 	rc.Recorded, rc.Difference = &sum.Amount, &difference
 	if k.UsageStart != nil && k.UsageStart.At == rc.To { // also when a late record changed the closed window
@@ -766,8 +773,8 @@ func usageProblems(q *Request) error {
 			}
 			stamp := func(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02 15:04") }
 			note := ""
-			if rc.Allowed > 0 {
-				note = fmt.Sprintf("; up to %g of it may belong to the hours before or after", rc.Allowed)
+			if rc.Explained > 0 {
+				note = fmt.Sprintf("; up to %g of it may belong to the hours before or after", min(rc.Explained, math.Abs(*rc.Difference)))
 			}
 			if raw := *rc.ProviderDelta - *rc.Recorded; math.Abs(raw-*rc.Difference) > 1e-6 {
 				note += fmt.Sprintf("; %g of it from the days before", math.Abs(*rc.Difference-raw))

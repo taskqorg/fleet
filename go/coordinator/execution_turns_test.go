@@ -5587,22 +5587,22 @@ func TestSQLRules(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		for h, used := 316, 514; h <= 456; h += 4 { // Fleet takes 20 in every interval, a stranger 60 on each of three days
+		// Fleet takes 20 in every interval of four hours; a stranger takes 60 on three days, 50 on three days and 100 once.
+		stranger, shown := map[int]int{15: 60, 16: 60, 17: 60, 19: 50, 20: 50, 21: 50, 23: 100}, map[int]string{
+			13: "2 credits recorded by Fleet", 14: "2 credits recorded by Fleet", // the window of the lost credit is still the last one
+			16: "Key usedkey of used: 60 credits used outside Fleet or not counted (provider 180, Fleet 120,|; up to 40 of it may belong to the hours before or after).",
+			17: "Key usedkey of used: 60 credits used outside Fleet or not counted (provider 180, Fleet 120,|; up to 60 of it may belong to the hours before or after).",
+			18: "Key usedkey of used: 60 credits used outside Fleet or not counted (provider 180, Fleet 120,|; up to 60 of it may belong to the hours before or after).",
+			21: "Key usedkey of used: 100 credits used outside Fleet or not counted (provider 170, Fleet 120,|; up to 80 of it may belong to the hours before or after; 50 of it from the days before).",
+			22: "Key usedkey of used: 50 credits used outside Fleet or not counted (provider 170, Fleet 120,|; up to 50 of it may belong to the hours before or after).",
+			24: "Key usedkey of used: 100 credits used outside Fleet or not counted (provider 220, Fleet 120,|; up to 80 of it may belong to the hours before or after).",
+		}
+		for h, used := 316, 514; h < 26*24; h += 4 {
 			spendAt(h-1, "used", "web_search", "", 20)
-			used += 20
-			if h == 372 || h == 396 || h == 420 {
-				used += 60
+			if used += 20; h%24 == 12 {
+				used += stranger[h/24]
 			}
-			want := ""
-			switch h / 24 {
-			case 13, 14:
-				want = "2 credits recorded by Fleet" // the window of the lost credit is still the last one
-			case 16:
-				want = "60 credits used outside Fleet or not counted (provider 180, Fleet 120,"
-			case 17, 18:
-				want = "100 credits used outside Fleet or not counted (provider 180, Fleet 120,|40 of it from the days before"
-			}
-			readings("a stranger every day at a busy key", fmt.Sprintf(`"usage":%d`, used), `"usage":760`, "2", want, h)
+			readings("a stranger at a busy key", fmt.Sprintf(`"usage":%d`, used), `"usage":760`, "2", shown[h/24], h)
 		}
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data->>'connection' IN ('used','left')) SELECT 1")
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE data->>'connection' IN ('used','left')")
