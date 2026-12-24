@@ -73,13 +73,9 @@ func init() {
 // connectionView: a connection as connections_list shows it.
 type connectionView struct {
 	apiConnection
-	Keys    []connKey         `json:"keys"`
-	Spend   connSpend         `json:"spend"`
-	History []json.RawMessage `json:"history,omitempty"`
-}
-
-type connSpend struct {
-	Basis string `json:"basis"`
+	Keys    []connKey                `json:"keys"`
+	Spend   contract.ConnectionSpend `json:"spend"`
+	History []json.RawMessage        `json:"history,omitempty"`
 }
 
 func connectionsList(q *Request) (any, error) {
@@ -89,6 +85,10 @@ func connectionsList(q *Request) (any, error) {
 	}
 	sort.SliceStable(keys, func(i, j int) bool { return keys[i].AddedAt < keys[j].AddedAt })
 	connections, err := apiConnectionAll(q)
+	if err != nil {
+		return nil, err
+	}
+	spend, err := connectionsSpend(q)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ func connectionsList(q *Request) (any, error) {
 		if ks == nil {
 			ks = []connKey{}
 		}
-		out = append(out, connectionView{apiConnection: c, Keys: ks, Spend: connSpend{Basis: "unavailable"}})
+		out = append(out, connectionView{apiConnection: c, Keys: ks, Spend: spend(c.Name)})
 	}
 	return struct {
 		Providers   map[string]json.RawMessage `json:"providers"`

@@ -227,9 +227,10 @@ func (q *Queries) BudgetUpsert(ctx context.Context, arg BudgetUpsertParams) (Bud
 }
 
 const budgetsConnectionStop = `-- name: BudgetsConnectionStop :many
-SELECT id, scope, scope_id, unit, "limit", period, action, set_by, set_at FROM budget WHERE scope='connection' AND action='stop'
+SELECT id, scope, scope_id, unit, "limit", period, action, set_by, set_at FROM budget WHERE scope='connection' AND action='stop' AND unit='calls'
 `
 
+// Only a budget of calls stops; money only warns.
 func (q *Queries) BudgetsConnectionStop(ctx context.Context) ([]Budget, error) {
 	rows, err := q.db.Query(ctx, budgetsConnectionStop)
 	if err != nil {

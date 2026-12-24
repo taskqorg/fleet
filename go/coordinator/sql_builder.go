@@ -450,6 +450,7 @@ func analyticsBaseLeavesSelect(needCategory, needCalls, systemCalls bool) string
   t.connection_cost,
   -- priced by model and token kind (an agent run, a model tool call), else by the connection's usage
   (CASE WHEN e.kind = 'tool_run' THEN nullif(coalesce(t.model, e.model), '') IS NOT NULL ELSE t.connection_cost IS NULL END) AS by_tokens,
+  fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
   coalesce(t.connection_cost_basis, 'unavailable') AS connection_cost_basis,
   coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
   nullif(t.connection_cost->>'unit', '') AS conn_unit,
@@ -564,7 +565,7 @@ leaf_cost_items AS (
     WHEN NOT lp.by_tokens AND lp.direct_currency IS NULL AND lp.pc_id IS NULL THEN 1::bigint
     ELSE 0::bigint
    END AS unpriced
-  WHERE NOT lp.by_tokens
+  WHERE NOT lp.by_tokens AND NOT lp.free_call
 
   UNION ALL
 

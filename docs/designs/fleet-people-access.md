@@ -334,18 +334,18 @@ Owner request 2026-11-11: see how much limit is left, how it burns, and when res
 
 ### 9. Budgets
 
-Not built beyond Lab: experiments have `budgets` (`go/coordinator/lab.go`).
+Built for persons, projects and connections (`go/coordinator/budgets.go`); experiments have their own `budgets` (`go/coordinator/lab.go`).
 
 ```text
-budget { id, scope: person | project | experiment | connection, scopeId,
+budget { id, scope: person | project | connection, scopeId,
          unit, limit, period?: day | week | month, action: warn | pause | stop,
          setBy, setAt }
 ```
 
-- Units: `usd`, provider `credits`, `tokens`, `trials`, `wall_ms`. Lab `pipe_calls` and `pipe_credits` become `calls` and `credits` with the connection in `scopeId`.
-- Spend: sum of `connection_cost` measurements and token totals over scope and period, each with basis (`measured`, `estimated`, `subscription`, `unavailable`) and age. Person budgets attribute subscription-run tokens and wall time to the holder recorded on the run. Work without a subscription uses its recorded director. A subscription with missing holder evidence has no person attribution. An unmeasurable unit shows "unverifiable".
-- Default action: `warn` for person, project and connection scopes; Lab experiments keep `pause`; `stop` only when the owner sets it.
-- Storage: a `budget` table; Lab's experiment `budgets` move into it with `scope = experiment`.
+- Units: `wall_ms` and `tokens` for a person or project; `calls` and the units its provider reports for a connection. Any other unit, a currency too, is refused with the reason. A budget in a provider's unit counts money and only warns ([connections §6](fleet-connections.md#6-accounting-and-budgets)).
+- Spend: sum of `connection_cost` measurements and token totals over scope and period, each with basis (`measured`, `estimated`, `subscription`, `unavailable`) and age. Person budgets attribute subscription-run tokens and wall time to the holder recorded on the run. Work without a subscription uses its recorded director. A subscription with missing holder evidence has no person attribution.
+- Default action: `warn` for person, project and connection scopes; Lab experiments keep `pause`, except `credits`, which only warn; `stop` only when the owner sets it.
+- Storage: a `budget` table. An experiment keeps its own `budgets`.
 - Enforcement: the coordinator computes reached budgets; dispatch applies project budgets and each candidate subscription holder’s person budgets to agent runs; the gateway applies them to API calls from a flag in its snapshot ([fleet-connections.md](fleet-connections.md) §6) and keeps the last flags while the coordinator is down.
 - **Ask for more** creates an `operator_decision` question with the budget ID; the owner's answer writes the new limit, audited with both people.
 

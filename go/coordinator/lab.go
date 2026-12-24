@@ -486,9 +486,15 @@ func expCreate(q *Request, r *contract.LabExperimentCreateRequest, exact bool) (
 		act := labText(bu.Action)
 		if rawValue(bu.Action) == nil {
 			act = "pause"
+			if u == "credits" {
+				act = "warn"
+			}
 		}
 		if act != "warn" && act != "pause" && act != "stop" {
 			return none, fail(400, "Budget action is warn, pause or stop")
+		}
+		if u == "credits" && act != "warn" {
+			return none, fail(400, "A budget in credits counts money, so it only warns. Pause and stop exist for trials, calls and time")
 		}
 		budgets = append(budgets, labBudget{Unit: u, Limit: l, Action: act})
 	}

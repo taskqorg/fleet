@@ -2,7 +2,7 @@
 // only), access and intake. Key values go in, never come out: the add field is write-only and the answer is a fingerprint.
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import { useLocation } from '../router.ts';
-import { AgeChip, Button, Choice, DetailSection, Disclosure, Empty, ErrorBanner, KvRow, ProblemRow, SettingField, Skeleton, StateBadge, bytes, duration, type StateOf } from '../../../packages/ui/src/index.ts';
+import { AgeChip, Button, Choice, CostFigures, DetailSection, Disclosure, Empty, ErrorBanner, KvRow, ProblemRow, SettingField, Skeleton, StateBadge, bytes, duration, type StateOf } from '../../../packages/ui/src/index.ts';
 import { op, type OpName, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
 import { GroupChoices } from './person-groups.tsx';
@@ -215,7 +215,11 @@ export function KeyDetail(props: {
           <Show when={sel().provider !== sel().name}><KvRow icon="bot" label="Provider" meta={sel().provider} /></Show>
           <KvRow icon="shield" label="Holder" meta={sel().holder} />
           <KvRow icon="list" label="Tools" meta={sel().tools.length ? sel().tools.join(', ') : '—'} />
-          <KvRow icon="activity" label="Spend" meta={sel().spend?.basis && sel().spend?.basis !== 'unavailable' ? sel().spend?.basis : <span data-tip="Spend unavailable">—</span>} />
+          <Show when={sel().spend}>{spend => (
+            <KvRow icon="activity" label={`Spend, last ${spend().days} days`}
+              meta={spend().amounts.map(a => `${a.amount.toLocaleString('en')} ${a.unit.replaceAll('_', ' ')}`).join(', ') || (spend().cost.length ? '—' : 'none')}
+              value={<CostFigures cost={spend().cost} showUnavailable />} />
+          )}</Show>
         </DetailSection>
         <DetailSection title="Keys">
           <For each={sel().keys}>{k => (

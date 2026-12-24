@@ -273,6 +273,7 @@ leaves AS MATERIALIZED (
   t.connection_cost,
   -- priced by model and token kind (an agent run, a model tool call), else by the connection's usage
   (CASE WHEN e.kind = 'tool_run' THEN nullif(coalesce(t.model, e.model), '') IS NOT NULL ELSE t.connection_cost IS NULL END) AS by_tokens,
+  fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
   coalesce(t.connection_cost_basis, 'unavailable') AS connection_cost_basis,
   coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
   nullif(t.connection_cost->>'unit', '') AS conn_unit,
@@ -319,7 +320,7 @@ leaves AS MATERIALIZED (
  WHERE e.kind NOT IN ('pipeline_run', 'pipeline_step') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL) AND e.id IN (SELECT leaf_id FROM scoped_leaves)),
 leaf_priced AS (
  SELECT
-  l.id, l.kind, l.state, l.project_id, l.task_id, l.session_id, l.parent_execution_id, l.pipeline_id, l.pipeline_revision, l.step_id, l.profile_id, l.profile_revision, l.harness, l.model, l.provider, l.account_id, l.host_id, l.connection, l.tool_name, l.experiment_id, l.variant, l.system_actor, l.outcome, l.person, l.started_at, l.ended_at, l.leaf_at, l.has_totals, l.is_sub, l.tokens_input, l.tokens_input_basis, l.tokens_reasoning, l.tokens_reasoning_basis, l.api_ms, l.api_ms_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_read_basis, l.tokens_cache_write, l.tokens_cache_write_basis, l.wall_ms, l.wall_ms_basis, l.active_ms, l.active_ms_basis, l.cpu_ms, l.cpu_ms_basis, l.peak_memory_bytes, l.peak_memory_bytes_basis, l.turn_count, l.tool_calls, l.tool_calls_basis, l.connection_cost, l.by_tokens, l.connection_cost_basis, l.conn_subject, l.conn_unit, l.credits, l.direct_currency, l.direct_amount, l.conn_amount, l.leaf_calls, l.leaf_call_errors,
+  l.id, l.kind, l.state, l.project_id, l.task_id, l.session_id, l.parent_execution_id, l.pipeline_id, l.pipeline_revision, l.step_id, l.profile_id, l.profile_revision, l.harness, l.model, l.provider, l.account_id, l.host_id, l.connection, l.tool_name, l.experiment_id, l.variant, l.system_actor, l.outcome, l.person, l.started_at, l.ended_at, l.leaf_at, l.has_totals, l.is_sub, l.tokens_input, l.tokens_input_basis, l.tokens_reasoning, l.tokens_reasoning_basis, l.api_ms, l.api_ms_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_read_basis, l.tokens_cache_write, l.tokens_cache_write_basis, l.wall_ms, l.wall_ms_basis, l.active_ms, l.active_ms_basis, l.cpu_ms, l.cpu_ms_basis, l.peak_memory_bytes, l.peak_memory_bytes_basis, l.turn_count, l.tool_calls, l.tool_calls_basis, l.connection_cost, l.by_tokens, l.free_call, l.connection_cost_basis, l.conn_subject, l.conn_unit, l.credits, l.direct_currency, l.direct_amount, l.conn_amount, l.leaf_calls, l.leaf_call_errors,
   pi.id AS pi_id, pi.price AS pi_price, pi.currency AS pi_currency, pi.obs_ms AS pi_obs,
   po.id AS po_id, po.price AS po_price, po.currency AS po_currency, po.obs_ms AS po_obs,
   pcr.id AS pcr_id, pcr.price AS pcr_price, pcr.currency AS pcr_currency, pcr.obs_ms AS pcr_obs,
@@ -364,7 +365,7 @@ leaf_priced AS (
  ) pc ON true
 ),
 leaf_cost_items AS (
- SELECT lp.id, lp.kind, lp.state, lp.project_id, lp.task_id, lp.session_id, lp.parent_execution_id, lp.pipeline_id, lp.pipeline_revision, lp.step_id, lp.profile_id, lp.profile_revision, lp.harness, lp.model, lp.provider, lp.account_id, lp.host_id, lp.connection, lp.tool_name, lp.experiment_id, lp.variant, lp.system_actor, lp.outcome, lp.person, lp.started_at, lp.ended_at, lp.leaf_at, lp.has_totals, lp.is_sub, lp.tokens_input, lp.tokens_input_basis, lp.tokens_reasoning, lp.tokens_reasoning_basis, lp.api_ms, lp.api_ms_basis, lp.tokens_output, lp.tokens_output_basis, lp.tokens_cache_read, lp.tokens_cache_read_basis, lp.tokens_cache_write, lp.tokens_cache_write_basis, lp.wall_ms, lp.wall_ms_basis, lp.active_ms, lp.active_ms_basis, lp.cpu_ms, lp.cpu_ms_basis, lp.peak_memory_bytes, lp.peak_memory_bytes_basis, lp.turn_count, lp.tool_calls, lp.tool_calls_basis, lp.connection_cost, lp.by_tokens, lp.connection_cost_basis, lp.conn_subject, lp.conn_unit, lp.credits, lp.direct_currency, lp.direct_amount, lp.conn_amount, lp.leaf_calls, lp.leaf_call_errors, lp.pi_id, lp.pi_price, lp.pi_currency, lp.pi_obs, lp.po_id, lp.po_price, lp.po_currency, lp.po_obs, lp.pcr_id, lp.pcr_price, lp.pcr_currency, lp.pcr_obs, lp.pcw_id, lp.pcw_price, lp.pcw_currency, lp.pcw_obs, lp.pc_id, lp.pc_price, lp.pc_currency, lp.pc_obs, ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced
+ SELECT lp.id, lp.kind, lp.state, lp.project_id, lp.task_id, lp.session_id, lp.parent_execution_id, lp.pipeline_id, lp.pipeline_revision, lp.step_id, lp.profile_id, lp.profile_revision, lp.harness, lp.model, lp.provider, lp.account_id, lp.host_id, lp.connection, lp.tool_name, lp.experiment_id, lp.variant, lp.system_actor, lp.outcome, lp.person, lp.started_at, lp.ended_at, lp.leaf_at, lp.has_totals, lp.is_sub, lp.tokens_input, lp.tokens_input_basis, lp.tokens_reasoning, lp.tokens_reasoning_basis, lp.api_ms, lp.api_ms_basis, lp.tokens_output, lp.tokens_output_basis, lp.tokens_cache_read, lp.tokens_cache_read_basis, lp.tokens_cache_write, lp.tokens_cache_write_basis, lp.wall_ms, lp.wall_ms_basis, lp.active_ms, lp.active_ms_basis, lp.cpu_ms, lp.cpu_ms_basis, lp.peak_memory_bytes, lp.peak_memory_bytes_basis, lp.turn_count, lp.tool_calls, lp.tool_calls_basis, lp.connection_cost, lp.by_tokens, lp.free_call, lp.connection_cost_basis, lp.conn_subject, lp.conn_unit, lp.credits, lp.direct_currency, lp.direct_amount, lp.conn_amount, lp.leaf_calls, lp.leaf_call_errors, lp.pi_id, lp.pi_price, lp.pi_currency, lp.pi_obs, lp.po_id, lp.po_price, lp.po_currency, lp.po_obs, lp.pcr_id, lp.pcr_price, lp.pcr_currency, lp.pcr_obs, lp.pcw_id, lp.pcw_price, lp.pcw_currency, lp.pcw_obs, lp.pc_id, lp.pc_price, lp.pc_currency, lp.pc_obs, ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced
  FROM leaf_priced lp
  CROSS JOIN LATERAL (
   SELECT
@@ -390,7 +391,7 @@ leaf_cost_items AS (
     WHEN NOT lp.by_tokens AND lp.direct_currency IS NULL AND lp.pc_id IS NULL THEN 1::bigint
     ELSE 0::bigint
    END AS unpriced
-  WHERE NOT lp.by_tokens
+  WHERE NOT lp.by_tokens AND NOT lp.free_call
 
   UNION ALL
 
@@ -728,6 +729,7 @@ stale_leaves AS MATERIALIZED (
    AND t.connection_cost IS NULL AND num_nonnulls(t.tokens_input, t.tokens_output, t.tokens_cache_read, t.tokens_cache_write, t.tokens_reasoning) = 0) AS unmetered_tool,
   -- priced by model and token kind (an agent run, a model tool call), else by the connection's usage
   (CASE WHEN e.kind = 'tool_run' THEN nullif(coalesce(t.model, e.model), '') IS NOT NULL ELSE t.connection_cost IS NULL END) AS by_tokens,
+  fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
   coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
   nullif(t.connection_cost->>'unit', '') AS conn_unit,
   CASE WHEN t.connection_cost IS NOT NULL AND t.connection_cost_basis = 'measured' THEN
@@ -762,7 +764,7 @@ stale_leaves AS MATERIALIZED (
 ),
 stale_priced AS (
  SELECT
-  l.id, l.kind, l.gemini, l.state, l.project_id, l.bot_id, l.task_id, l.session_id, l.account_id, l.connection, l.key_fingerprint, l.purpose, l.profile_id, l.model, l.host_id, l.leaf_at, l.is_sub, l.tokens_input, l.tokens_input_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_write, l.connection_cost, l.active_ms, l.wall_fallback, l.unmetered_tool, l.by_tokens, l.conn_subject, l.conn_unit, l.direct_currency, l.direct_amount, l.conn_amount,
+  l.id, l.kind, l.gemini, l.state, l.project_id, l.bot_id, l.task_id, l.session_id, l.account_id, l.connection, l.key_fingerprint, l.purpose, l.profile_id, l.model, l.host_id, l.leaf_at, l.is_sub, l.tokens_input, l.tokens_input_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_write, l.connection_cost, l.active_ms, l.wall_fallback, l.unmetered_tool, l.by_tokens, l.free_call, l.conn_subject, l.conn_unit, l.direct_currency, l.direct_amount, l.conn_amount,
   pi.id AS pi_id, pi.price AS pi_price, pi.currency AS pi_currency, pi.obs_ms AS pi_obs,
   po.id AS po_id, po.price AS po_price, po.currency AS po_currency, po.obs_ms AS po_obs,
   pcr.id AS pcr_id, pcr.price AS pcr_price, pcr.currency AS pcr_currency, pcr.obs_ms AS pcr_obs,
@@ -813,7 +815,7 @@ stale_cost_items AS (
    CASE WHEN p.direct_currency IS NULL THEN p.pc_id END AS price_id,
    CASE WHEN p.direct_currency IS NULL THEN p.pc_obs END AS obs_ms,
    CASE WHEN p.direct_currency IS NULL AND p.pc_id IS NULL THEN 1::bigint ELSE 0::bigint END AS unpriced
-  WHERE NOT p.by_tokens AND NOT (p.unmetered_tool AND p.state = 'succeeded')
+  WHERE NOT p.by_tokens AND NOT p.free_call
   UNION ALL
   SELECT p.pi_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.pi_price * p.tokens_input::numeric, p.pi_id, p.pi_obs, CASE WHEN p.pi_id IS NULL THEN 1::bigint ELSE 0::bigint END
   WHERE p.by_tokens AND p.tokens_input > 0
@@ -874,7 +876,7 @@ cached_items AS NOT MATERIALIZED (
    WHEN 'day' THEN to_char(l.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
   END AS dim_key,
   ($14::boolean AND (coalesce(e.harness, '') = 'antigravity' OR coalesce(l.model, '') ILIKE '%gemini%')) AS token_only,
-  CASE WHEN l.unmetered_tool AND l.state = 'succeeded' THEN 0 ELSE l.cost_unpriced END AS unpriced
+  l.cost_unpriced AS unpriced
  FROM cached_leaves l
  LEFT JOIN execution e ON ($5::text IN ('balance', 'balance-now') OR $2::boolean
   OR $14::boolean OR ($13::boolean AND l.kind = 'agent_run'

@@ -80,12 +80,12 @@ var reviewedTriggers = map[string]string{
 	"assign_question_class":            "c991cf215022db78", // own row: class, derived from kind and data, and addressed_to, derived from class
 	"execution_spend_on_conn":          "3e20c5147d3e82b2", // marks execution_spend rows stale; derived from executions, totals and prices
 	"execution_spend_on_exec_del":      "ee52c0ec5e7391dd", // removes the execution_spend rows of deleted runs; derived
-	"execution_spend_on_exec_ins":      "d782aeaf5fd4cac1", // recomputes execution_spend; derived
-	"execution_spend_on_exec_upd":      "4985799b61b6d4b3", // recomputes execution_spend; derived
+	"execution_spend_on_exec_ins":      "530ea7b92ce7acc3", // recomputes execution_spend; derived
+	"execution_spend_on_exec_upd":      "1c256c5b06d919fc", // recomputes execution_spend; derived
 	"execution_spend_on_price":         "b5d78d01c43393aa", // marks execution_spend rows stale; derived
-	"execution_spend_on_totals_del":    "d2ce9e15199443d6", // recomputes execution_spend; derived
-	"execution_spend_on_totals_ins":    "9eed74f62ab47bef", // recomputes execution_spend; derived
-	"execution_spend_on_totals_upd":    "b8aa3a8d2721a1e2", // recomputes execution_spend; derived
+	"execution_spend_on_totals_del":    "7509a68418d5ec5f", // recomputes execution_spend; derived
+	"execution_spend_on_totals_ins":    "e57d6cb17fedae99", // recomputes execution_spend; derived
+	"execution_spend_on_totals_upd":    "be48b3f97f3488de", // recomputes execution_spend; derived
 	"fleet_activity":                   "008b20da6f615259", // appends to activity
 	"fleet_append_only":                "ccfc6466358cd12d", // only refuses
 	"fleet_artifact_change":            "dcbb59fb9d741681", // appends to change and wake_outbox

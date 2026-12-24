@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,7 +24,6 @@ func init() {
 }
 
 var (
-	budgetScopes  = []string{"person", "project", "experiment", "connection"}
 	budgetActions = []string{"warn", "pause", "stop"}
 	budgetPeriods = []string{"day", "week", "month"}
 )
@@ -33,7 +33,15 @@ func budgetLock(id string) string { return "budget:" + id }
 
 func budgetView(r db.Budget) contract.Budget {
 	return contract.Budget{Id: r.ID, Scope: r.Scope, ScopeId: r.ScopeID, Unit: r.Unit, Limit: r.Limit, Period: r.Period,
-		Action: r.Action, SetBy: r.SetBy, SetAt: r.SetAt.Format(time.RFC3339Nano)}
+		Action: budgetAction(r), SetBy: r.SetBy, SetAt: r.SetAt.Format(time.RFC3339Nano)}
+}
+
+// budgetAction: what a reached budget does. One that counts money only warns, also when it was stored before that rule.
+func budgetAction(b db.Budget) string {
+	if b.Scope == "connection" && b.Unit != "calls" {
+		return "warn"
+	}
+	return b.Action
 }
 
 // spend: measured spend of a budget, or nil when Fleet does not measure its unit. A person or project budget counts their
@@ -75,9 +83,34 @@ func spend(q *Request, b db.Budget) (*float64, string, error) {
 	return &v, "measured", nil
 }
 
+// budgetMeasured refuses a budget Fleet cannot count, with the reason: a limit nobody measures looks like a guard and is none.
+func budgetMeasured(q *Request, scope, id, unit string) error {
+	units := []string{"wall_ms", "tokens"}
+	switch scope {
+	case "person", "project":
+	case "connection":
+		provider, found, err := connectionProvider(q, id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fail(400, "Unknown connection "+id)
+		}
+		units = append([]string{"calls"}, usageUnits(provider)...)
+	case "experiment":
+		return fail(400, "An experiment's budgets are set on the experiment")
+	default:
+		return fail(400, "scope person|project|connection")
+	}
+	if !inList(units, unit) {
+		return fail(400, "Fleet does not measure "+unit+" for this "+scope+". It measures "+strings.Join(units, ", "))
+	}
+	return nil
+}
+
 func budgetSet(q *Request, b *contract.BudgetSetRequest) (contract.Budget, error) {
 	var none contract.Budget
-	if !inList(budgetScopes, b.Scope) || b.ScopeId == "" || b.Unit == "" || b.Limit < 0 {
+	if b.ScopeId == "" || b.Unit == "" || b.Limit < 0 {
 		return none, fail(400, "Expected scope, scopeId, unit, limit")
 	}
 	action := "warn"
@@ -86,6 +119,12 @@ func budgetSet(q *Request, b *contract.BudgetSetRequest) (contract.Budget, error
 	}
 	if !inList(budgetActions, action) || (b.Period != nil && !inList(budgetPeriods, *b.Period)) {
 		return none, fail(400, "action warn|pause|stop; period day|week|month")
+	}
+	if err := budgetMeasured(q, b.Scope, b.ScopeId, b.Unit); err != nil {
+		return none, err
+	}
+	if budgetAction(db.Budget{Scope: b.Scope, Unit: b.Unit, Action: action}) != action {
+		return none, fail(400, "A budget in "+b.Unit+" counts money, so it only warns. Pause and stop exist for calls and time")
 	}
 	id := deref(b.Id)
 	if id == "" {
@@ -224,7 +263,7 @@ func budgetsReached(q *Request, project, payer string) ([]reachedBudget, error) 
 	return out, err
 }
 
-// blockedConnections: connections whose stop budget is reached; the gateway refuses their calls.
+// blockedConnections: connections whose stop budget of calls is reached; the gateway refuses their calls.
 func blockedConnections(q *Request) (map[string]bool, error) {
 	out := map[string]bool{}
 	err := q.app.store.Read(q.ctx(), q, func(q *Request) error {

@@ -101,6 +101,7 @@ type resourceLeaf struct {
 	DirectCurrency      *string            `json:"direct_currency"`
 	DirectAmount        *json.Number       `json:"direct_amount"`
 	ConnSubject         string             `json:"conn_subject"`
+	FreeCall            bool               `json:"free_call"`
 	ConnUnit            *string            `json:"conn_unit"`
 	ConnAmount          *json.Number       `json:"conn_amount"`
 }
@@ -409,8 +410,10 @@ func resourceValueCosts(c *contract.ResourceContributionV1, l *resourceLeaf, m c
 			if err := add(currency, b, resourceDecimal(l.DirectAmount), nil, 0); err != nil {
 				return err
 			}
-		} else if err := price(l.ConnSubject, deref(l.ConnUnit), resourceDecimal(l.ConnAmount)); err != nil {
-			return err
+		} else if !l.FreeCall {
+			if err := price(l.ConnSubject, deref(l.ConnUnit), resourceDecimal(l.ConnAmount)); err != nil {
+				return err
+			}
 		}
 	} else {
 		observed := false

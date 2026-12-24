@@ -208,6 +208,7 @@ leaves AS MATERIALIZED (
   t.connection_cost,
   -- priced by model and token kind (an agent run, a model tool call), else by the connection's usage
   (CASE WHEN e.kind = 'tool_run' THEN nullif(coalesce(t.model, e.model), '') IS NOT NULL ELSE t.connection_cost IS NULL END) AS by_tokens,
+  fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
   coalesce(t.connection_cost_basis, 'unavailable') AS connection_cost_basis,
   coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
   nullif(t.connection_cost->>'unit', '') AS conn_unit,
@@ -325,7 +326,7 @@ leaf_cost_items AS (
     WHEN NOT lp.by_tokens AND lp.direct_currency IS NULL AND lp.pc_id IS NULL THEN 1::bigint
     ELSE 0::bigint
    END AS unpriced
-  WHERE NOT lp.by_tokens
+  WHERE NOT lp.by_tokens AND NOT lp.free_call
 
   UNION ALL
 
@@ -470,6 +471,7 @@ stale_leaves AS MATERIALIZED (
    AND t.connection_cost IS NULL AND num_nonnulls(t.tokens_input, t.tokens_output, t.tokens_cache_read, t.tokens_cache_write, t.tokens_reasoning) = 0) AS unmetered_tool,
   -- priced by model and token kind (an agent run, a model tool call), else by the connection's usage
   (CASE WHEN e.kind = 'tool_run' THEN nullif(coalesce(t.model, e.model), '') IS NOT NULL ELSE t.connection_cost IS NULL END) AS by_tokens,
+  fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
   coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
   nullif(t.connection_cost->>'unit', '') AS conn_unit,
   CASE WHEN t.connection_cost IS NOT NULL AND t.connection_cost_basis = 'measured' THEN
@@ -555,7 +557,7 @@ stale_cost_items AS (
    CASE WHEN p.direct_currency IS NULL THEN p.pc_id END AS price_id,
    CASE WHEN p.direct_currency IS NULL THEN p.pc_obs END AS obs_ms,
    CASE WHEN p.direct_currency IS NULL AND p.pc_id IS NULL THEN 1::bigint ELSE 0::bigint END AS unpriced
-  WHERE NOT p.by_tokens AND NOT (p.unmetered_tool AND p.state = 'succeeded')
+  WHERE NOT p.by_tokens AND NOT p.free_call
   UNION ALL
   SELECT p.pi_currency, CASE WHEN p.is_sub THEN 'subscription' ELSE 'estimated' END, p.pi_price * p.tokens_input::numeric, p.pi_id, p.pi_obs, CASE WHEN p.pi_id IS NULL THEN 1::bigint ELSE 0::bigint END
   WHERE p.by_tokens AND p.tokens_input > 0
@@ -616,7 +618,7 @@ cached_items AS NOT MATERIALIZED (
    WHEN 'day' THEN to_char(l.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
   END AS dim_key,
   (sqlc.arg(token_only_gemini)::boolean AND (coalesce(e.harness, '') = 'antigravity' OR coalesce(l.model, '') ILIKE '%gemini%')) AS token_only,
-  CASE WHEN l.unmetered_tool AND l.state = 'succeeded' THEN 0 ELSE l.cost_unpriced END AS unpriced
+  l.cost_unpriced AS unpriced
  FROM cached_leaves l
  LEFT JOIN execution e ON (sqlc.arg(group_by)::text IN ('balance', 'balance-now') OR sqlc.arg(include_outcome)::boolean
   OR sqlc.arg(token_only_gemini)::boolean OR (sqlc.arg(include_daily)::boolean AND l.kind = 'agent_run'

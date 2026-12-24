@@ -44,7 +44,7 @@ type answer struct {
 	outcome            string
 	err                string
 	key                string
-	usage              *int64
+	usage              *float64
 	tokens             *contract.CallTokens // a model tool's split (usageFields), with model
 	model              string
 	disabled           int // HTTP status that disabled `key`, or 0
@@ -594,14 +594,15 @@ func (g *gateway) call(ctx context.Context, name string, c connection, p provide
 		if f := t.UsageFields; f != nil && counts && status >= 200 && status <= 299 {
 			if tokens, model, ok := tokensAt(data, f); ok {
 				if total, ok := tokenSum(tokens.Input, tokens.Output, ptrValue(tokens.CacheRead), ptrValue(tokens.CacheWrite)); ok {
-					a.usage, a.tokens, a.model = &total, tokens, model
+					amount := float64(total)
+					a.usage, a.tokens, a.model = &amount, tokens, model
 				}
 			}
 		}
 		// Without a split (no usageFields, or a reply they do not read), the usage amount alone: a connection budget
 		// still counts a model call whose reply names no model.
 		if a.usage == nil && (t.UsageFields == nil || t.UsageField != nil && status >= 200 && status <= 299) {
-			if amount, ok := usageAt(data, field); ok && counts {
+			if amount, ok := floatAt(data, field); ok && amount >= 0 && counts {
 				a.usage = &amount
 			}
 		}

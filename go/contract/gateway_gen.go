@@ -187,8 +187,8 @@ func (v CallTransferDirection) Valid() bool {
 }
 
 type CallUsage struct {
-	Amount int64  `json:"amount"`
-	Unit   string `json:"unit"`
+	Amount float64 `json:"amount"`
+	Unit   string  `json:"unit"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -245,6 +245,28 @@ var GatewayAccessLevelValues = []GatewayAccessLevel{GatewayAccessLevelRead, Gate
 // Valid: v is one of the schema's values.
 func (v GatewayAccessLevel) Valid() bool {
 	for _, x := range GatewayAccessLevelValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+// GatewayCharge: Whether the provider charges for a call of this tool. free: never. reported: it does, and its reply says the amount. unreported: it does, and it never says the amount. The one place that says so; the coordinator reads it when it records the call and refuses a catalogue with a tool that does not say it. The gateway does not use it.
+type GatewayCharge string
+
+const (
+	GatewayChargeFree       GatewayCharge = "free"
+	GatewayChargeReported   GatewayCharge = "reported"
+	GatewayChargeUnreported GatewayCharge = "unreported"
+)
+
+// GatewayChargeValues lists every GatewayCharge in schema order.
+var GatewayChargeValues = []GatewayCharge{GatewayChargeFree, GatewayChargeReported, GatewayChargeUnreported}
+
+// Valid: v is one of the schema's values.
+func (v GatewayCharge) Valid() bool {
+	for _, x := range GatewayChargeValues {
 		if v == x {
 			return true
 		}
@@ -517,6 +539,7 @@ func (v *GatewaySnapshot) Validate() error {
 type GatewayTool struct {
 	AdoptFields         []string                   `json:"adoptFields,omitempty"`
 	AdoptMatch          *string                    `json:"adoptMatch,omitempty"`
+	Charge              *GatewayCharge             `json:"charge,omitempty"`
 	CoordinatorRequires *string                    `json:"coordinatorRequires,omitempty"`
 	File                *GatewayFileMode           `json:"file,omitempty"`
 	FileFrom            *GatewayFileFrom           `json:"fileFrom,omitempty"`
@@ -556,6 +579,11 @@ func (v *GatewayTool) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *GatewayTool) Validate() error {
+	if v.Charge != nil {
+		if err := Check(v.Charge, "charge"); err != nil {
+			return err
+		}
+	}
 	if v.File != nil {
 		if err := Check(v.File, "file"); err != nil {
 			return err

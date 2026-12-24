@@ -1196,7 +1196,7 @@ func (v *AccountUpdateRequest) Validate() error {
 	return nil
 }
 
-// Budget: scope person, project, experiment or connection; action warn, pause or stop; period day, week, month or null (all time). spend only in budgets_list.
+// Budget: scope person, project or connection; action warn, pause or stop, a connection budget in anything but calls only warn; period day, week, month or null (all time). spend only in budgets_list.
 type Budget struct {
 	Action  string       `json:"action"`
 	Id      string       `json:"id"`
@@ -1387,6 +1387,16 @@ func (v *ConnectionAccess) Validate() error {
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*ConnectionAccess) Closed() bool { return true }
 
+type ConnectionAmount struct {
+	Amount float64 `json:"amount"`
+	Unit   string  `json:"unit"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ConnectionAmount) Validate() error {
+	return nil
+}
+
 // ConnectionKey: A key row: fingerprint, state and times; never the value.
 type ConnectionKey struct {
 	AddedAt        float64                 `json:"addedAt"`
@@ -1494,29 +1504,35 @@ func (v *ConnectionKeyReconcile) Validate() error {
 	return nil
 }
 
+// ConnectionSpend: What the connection used in the last days: the amounts its provider reported, per unit, and their money. basis is unavailable only when billed calls ran and none reported an amount. A cost figure without a value counts the calls without an amount or a price, with the reason.
 type ConnectionSpend struct {
-	Basis string `json:"basis"`
-	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
-	Rest map[string]json.RawMessage `json:"-"`
-}
-
-func (v ConnectionSpend) MarshalJSON() ([]byte, error) {
-	type plain ConnectionSpend
-	return marshalRest(plain(v), v.Rest)
-}
-
-func (v *ConnectionSpend) UnmarshalJSON(b []byte) error {
-	type plain ConnectionSpend
-	var rest map[string]json.RawMessage
-	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
-		return err
-	}
-	v.Rest = rest
-	return nil
+	Amounts []ConnectionAmount `json:"amounts"`
+	Basis   ResourceBasis      `json:"basis"`
+	Cost    []CostFigure       `json:"cost"`
+	Days    int64              `json:"days"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ConnectionSpend) Validate() error {
+	if v.Amounts == nil {
+		return Missing("amounts")
+	}
+	for i := range v.Amounts {
+		if err := Check(&v.Amounts[i], "amounts"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Basis, "basis"); err != nil {
+		return err
+	}
+	if v.Cost == nil {
+		return Missing("cost")
+	}
+	for i := range v.Cost {
+		if err := Check(&v.Cost[i], "cost"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

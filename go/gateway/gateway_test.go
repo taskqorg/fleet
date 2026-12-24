@@ -61,7 +61,7 @@ func newProvider(t *testing.T, script func(key string) int) *fakeProvider {
 		if strings.HasPrefix(r.URL.Path, "/usage") {
 			io.WriteString(w, `{"key":{"usage":40}}`)
 		} else {
-			io.WriteString(w, `{"results":[{"title":"invented"}],"usage":{"credits":2}}`)
+			io.WriteString(w, `{"results":[{"title":"invented"}],"usage":{"credits":2.5}}`)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -292,7 +292,7 @@ func tokenKeyAndSnapshot(t *testing.T) {
 		t.Fatalf("the caller chose the key, or the tool's own fields are lost: %+v", sent)
 	}
 	lines, spool := gw.spool()
-	expect(t, []any{len(lines), lines[0]["executionId"], lines[0]["outcome"]}, []any{1, "exec-1", "ok"}, "record")
+	expect(t, []any{len(lines), lines[0]["executionId"], lines[0]["outcome"], field(lines[0], "usage", "amount")}, []any{1, "exec-1", "ok", 2.5}, "record")
 	if strings.Contains(spool, "invented-key-a") {
 		t.Fatal("key value in the spool")
 	}

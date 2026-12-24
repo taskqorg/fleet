@@ -202,6 +202,7 @@ leaf AS MATERIALIZED (
   t.connection_cost,
   coalesce(t.connection_cost_basis, 'unavailable') AS connection_cost_basis,
   coalesce(e.data->>'connection', '') || '/' || coalesce(e.data->>'tool', '') AS conn_subject,
+  fleet_free_call(e.kind::text, e.data, t.connection_cost) AS free_call,
   nullif(t.connection_cost->>'unit', '') AS conn_unit,
   CASE
    WHEN t.connection_cost IS NOT NULL AND coalesce(t.connection_cost->>'credits', CASE WHEN t.connection_cost->>'unit' = 'credits' THEN t.connection_cost->>'amount' END) ~ '^[-+]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?$'
