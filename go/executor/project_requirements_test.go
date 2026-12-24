@@ -3,6 +3,9 @@ package main
 import (
 	"path/filepath"
 	"testing"
+
+	"fleet/contract"
+	"fleet/projectpublisher"
 )
 
 // A host is ready without what the project's profiles or its own choice leave out, else it gets no work (no Claude on
@@ -28,5 +31,14 @@ func TestReadinessHarnessNotOffered(t *testing.T) {
 		if r := e.readiness(M{"projectId": "fixture", "project": c.project}, accounts); r.Ok != c.ready {
 			t.Errorf("%s: %s", c.name, enc(r))
 		}
+	}
+	// An unobserved App merge rule is a gap only on the publisher host, the one host that can observe it.
+	app := contract.ProjectRepo{Remote: new("https://github.com/" + projectpublisher.Repo + ".git"), DefaultBranch: new("unobserved")}
+	if c := forgeReadinessChecks(app, "windows"); len(c) != 0 {
+		t.Errorf("other host: %s", enc(c))
+	}
+	t.Setenv("FLEET_FORGE_REPOSITORIES", "github.com/"+projectpublisher.Repo)
+	if c := forgeReadinessChecks(app, projectpublisher.Executor); len(c) != 1 || c[0].Status != contract.CheckStatusUnknown {
+		t.Errorf("publisher host: %s", enc(c))
 	}
 }
