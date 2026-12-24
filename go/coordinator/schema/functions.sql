@@ -614,6 +614,16 @@ CREATE OR REPLACE FUNCTION public.fleet_experiment_record()
  LANGUAGE plpgsql
 AS $function$ BEGIN IF NEW.state IN ('stopped', 'done') AND NEW.decision IS NULL THEN NEW.decision := 'pending'; END IF; IF OLD.state = 'draft' AND NEW.state <> 'draft' AND NEW.launched_at IS NULL THEN NEW.launched_at := now(); END IF; RETURN NEW; END $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_free_call(kind text, data jsonb, cost jsonb)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ -- A tool call without an amount that costs nothing: its provider does not charge for the tool, or refused the call.
+ -- data.billed is the catalogue's fact (providers.go). A billed call without an amount is a gap: the provider reported none.
+ SELECT kind = 'tool_run' AND cost IS NULL AND (coalesce(data->>'billed', '') <> 'true' OR coalesce(data->>'outcome', '') = 'error')
+$function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_identity_assign()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -875,17 +885,6 @@ BEGIN
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN p_code;
 END $function$;
-
--- fleet_free_call: a tool call without an amount that costs nothing: the provider does not charge for the tool, or refused
--- the call. data.billed is the catalogue's fact (providers.go), which the gateway writes on the call's line. A billed call
--- without an amount is a pricing gap: its provider did not report one.
-CREATE OR REPLACE FUNCTION public.fleet_free_call(kind text, data jsonb, cost jsonb)
- RETURNS boolean
- LANGUAGE sql
- IMMUTABLE
-AS $function$
- SELECT kind = 'tool_run' AND cost IS NULL AND (coalesce(data->>'billed', '') <> 'true' OR coalesce(data->>'outcome', '') = 'error')
-$function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_refresh_execution_spend_ids(eids text[])
  RETURNS void
