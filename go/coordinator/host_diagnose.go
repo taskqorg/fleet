@@ -19,7 +19,9 @@ import (
 
 func init() {
 	op("host_diagnose", func(q *Request, b *contract.HostDiagnoseRequest) (contract.HostDiagnoseReply, error) {
-		wait := hostDiagnoseWait
+		// No default wait: an agent's batched calls queue one behind another, each timed from its enqueue
+		// (executor/mcp_delegation.go agentToolReplySeconds), so any default wait adds up to "pending".
+		var wait time.Duration
 		if b.Wait != nil {
 			wait = min(time.Duration(max(*b.Wait, 0))*time.Second, hostDiagnoseMaxWait)
 		}
@@ -38,10 +40,7 @@ func init() {
 	})
 }
 
-const (
-	hostDiagnoseWait    = 30 * time.Second
-	hostDiagnoseMaxWait = 60 * time.Second
-)
+const hostDiagnoseMaxWait = 60 * time.Second
 
 // diagnoseHost answers the host's diagnosis; ask asks the host for a fresh report first and waits up to wait for it.
 func diagnoseHost(q *Request, host string, wait time.Duration, ask bool) (contract.HostDiagnoseReply, error) {
