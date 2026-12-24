@@ -224,6 +224,7 @@ func fakeSSH(t *testing.T, user ssh.PublicKey, host ssh.Signer, answer func(stri
 			for r := range in {
 				_ = r.Reply(r.Type == "exec", nil)
 				if r.Type == "exec" {
+					_, _ = io.Copy(io.Discard, ch) // a caller's input ends before the answer
 					_, _ = ch.Write([]byte(answer(string(r.Payload[4:])) + "\n"))
 					_, _ = ch.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
 					ch.Close()

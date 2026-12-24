@@ -414,11 +414,11 @@ COMMANDS = {f.__name__: f for f in (version, server_state, server_logs, server_h
 
 def serve():
     command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    raw = sys.stdin.buffer.read(65537)  # first: a refusal must not cut the caller's input
     try:
         if command not in COMMANDS:
             raise Refused("server-command-unknown", f"fleet-commands {VERSION} on this server does not know this command; "
                                                     "a person installs the current version as root")
-        raw = sys.stdin.buffer.read(65537)
         try:
             args = json.loads(raw or b"{}")
         except ValueError:
