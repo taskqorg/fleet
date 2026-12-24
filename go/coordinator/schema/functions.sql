@@ -881,12 +881,11 @@ CREATE OR REPLACE FUNCTION public.fleet_price(p_subject text, p_unit text, p_at 
 AS $function$
  -- The one price lookup: the latest price in force at p_at. Before the first price, that first one, unless it was only
  -- announced for later when it was read. A dated model ID without a price of its own has the price of its undated name.
- -- One subject and unit at a time, each with a LIMIT: so the planner reads the index and not the whole table for every part of a run.
- SELECT p.* FROM (VALUES (1, p_subject), (2, nullif(fleet_model_undated(p_subject), p_subject))) m(choice, subject) CROSS JOIN LATERAL (
-  SELECT e.* FROM price_entry e
-  WHERE e.subject = m.subject AND e.unit = p_unit AND p_at IS NOT NULL AND e.effective_from <= greatest(p_at, e.observed_at)
-  ORDER BY e.effective_from <= p_at DESC, CASE WHEN e.effective_from <= p_at THEN e.effective_from END DESC, e.effective_from, e.seq DESC LIMIT 1
- ) p ORDER BY m.choice LIMIT 1
+ -- One subject and one unit, so that the planner reads the index and not the whole table for every part of a run.
+ SELECT p.* FROM price_entry p
+ WHERE p.subject = CASE WHEN EXISTS (SELECT 1 FROM price_entry e WHERE e.subject = p_subject AND e.unit = p_unit AND e.effective_from <= greatest(p_at, e.observed_at)) THEN p_subject ELSE fleet_model_undated(p_subject) END
+  AND p.unit = p_unit AND p_at IS NOT NULL AND p.effective_from <= greatest(p_at, p.observed_at)
+ ORDER BY p.effective_from <= p_at DESC, CASE WHEN p.effective_from <= p_at THEN p.effective_from END DESC, p.effective_from, p.seq DESC LIMIT 1
 $function$;
 
 CREATE OR REPLACE FUNCTION public.fleet_project_app_id_taken(app text)
@@ -1565,22 +1564,27 @@ AS $function$
  -- What one run or call cost: the one place that turns usage into money (docs/designs/fleet-analytics.md, Price table).
  -- unpriced marks a part without a known price, so the sum is a lower bound.
  WITH used AS (
-  SELECT v.unit, v.tokens, CASE WHEN p_kind = 'tool_run' THEN CASE WHEN x.request = '{}' OR v.unit = 'cache_write_tokens' AND p_model LIKE 'claude-%' THEN 0 ELSE v.tokens END
-    WHEN tokens_long IS NOT NULL THEN coalesce((tokens_long->>v.unit)::bigint, 0) WHEN x.request = '{}' OR fleet_long_context(p_model) IS NULL THEN 0 END AS long
-  FROM (VALUES ('input_tokens', tin), ('output_tokens', tout), ('cache_read_tokens', cache_read), ('cache_write_tokens', cache_write)) v(unit, tokens)
-  CROSS JOIN (SELECT coalesce(fleet_long_tokens(p_model, true, tin, tout, cache_read, cache_write), '{}') AS request) x
+  SELECT v.unit, v.tokens, CASE WHEN p_kind = 'tool_run' THEN CASE WHEN x.short OR v.unit = 'cache_write_tokens' AND p_model LIKE 'claude-%' THEN 0 ELSE v.tokens END
+    WHEN tokens_long IS NOT NULL THEN coalesce((tokens_long->>v.unit)::bigint, 0) WHEN x.short OR fleet_long_context(p_model) IS NULL THEN 0 END AS long
+   , CASE WHEN p_kind = 'tool_run' THEN coalesce((SELECT sum(k.value::bigint) FROM jsonb_each_text(tokens_long) k WHERE k.key ~ ('^[a-z]+_' || v.unit || '$')), 0) ELSE 0 END AS named
+  FROM (SELECT coalesce(fleet_long_tokens(p_model, true, tin, tout, cache_read, cache_write), '{}') = '{}' AS short OFFSET 0) x
+  CROSS JOIN (VALUES ('input_tokens', tin), ('output_tokens', tout), ('cache_read_tokens', cache_read), ('cache_write_tokens', cache_write)) v(unit, tokens)
   WHERE by_tokens AND v.tokens > 0
  ), parts AS (
+  -- units: the price units that fit, the most exact one first. A call names its tokens by kind in tokens_long.
   -- An API call's cache write is kept for 5 minutes, unless the call asked for more; the harness's is kept for an hour
-  SELECT p_model AS subject, CASE WHEN p_kind = 'tool_run' AND u.unit = 'cache_write_tokens' THEN '5m_' ELSE '' END || u.unit AS unit, u.unit AS other, u.tokens - coalesce(u.long, 0) AS n FROM used u
-  UNION ALL SELECT p_model, 'long_' || u.unit, u.unit, u.long FROM used u
-  UNION ALL SELECT conn_subject, conn_unit, NULL, conn_amount WHERE NOT by_tokens AND NOT free_call AND direct_currency IS NULL
+  SELECT p_model AS subject, CASE WHEN p_kind = 'tool_run' AND u.unit = 'cache_write_tokens' THEN ARRAY['5m_' || u.unit, u.unit] ELSE ARRAY[u.unit] END AS units,
+   u.tokens - greatest(coalesce(u.long, 0), u.named) AS n FROM used u
+  UNION ALL SELECT p_model, ARRAY['long_' || u.unit, u.unit], CASE WHEN u.long > 0 THEN u.long - u.named ELSE u.long END FROM used u
+  UNION ALL SELECT p_model, CASE WHEN u.long > 0 THEN ARRAY[split_part(k.key, '_', 1) || '_long_' || u.unit, 'long_' || u.unit] ELSE '{}' END || ARRAY[k.key, u.unit], k.value::bigint
+   FROM used u, jsonb_each_text(tokens_long) k WHERE u.named > 0 AND k.key ~ ('^[a-z]+_' || u.unit || '$')
+  UNION ALL SELECT conn_subject, ARRAY[conn_unit], conn_amount WHERE NOT by_tokens AND NOT free_call AND direct_currency IS NULL
  )
- SELECT coalesce(p.subject, x.subject), coalesce(p.unit, x.unit), p.price, p.currency, CASE WHEN p.id IS NOT NULL THEN CASE WHEN is_sub THEN 'subscription' ELSE 'estimated' END END,
+ SELECT coalesce(p.subject, x.subject), coalesce(p.unit, x.units[1]), p.price, p.currency, CASE WHEN p.id IS NOT NULL THEN CASE WHEN is_sub THEN 'subscription' ELSE 'estimated' END END,
   p.price * x.n, p.id, (extract(epoch FROM p.observed_at) * 1000)::bigint, (p.id IS NULL)::int::bigint
  FROM parts x LEFT JOIN LATERAL (
-  SELECT f.* FROM (SELECT 1 AS choice, a.* FROM fleet_price(x.subject, x.unit, p_at) a UNION ALL SELECT 2, b.* FROM fleet_price(x.subject, x.other, p_at) b) f
-  WHERE x.n IS NOT NULL ORDER BY f.choice LIMIT 1
+  SELECT f.* FROM unnest(x.units) WITH ORDINALITY o(unit, choice) CROSS JOIN LATERAL fleet_price(x.subject, o.unit, p_at) f
+  WHERE x.n IS NOT NULL ORDER BY o.choice LIMIT 1
  ) p ON true
  WHERE x.n > 0 OR NOT by_tokens
  UNION ALL
@@ -1590,8 +1594,10 @@ AS $function$
  -- Not recorded: whether requests were long, which kind the tokens were, or how long the cache was kept, where that has a rate of its own
  SELECT p_model, 'at least', NULL, NULL, NULL, NULL, NULL, NULL, 1
  WHERE EXISTS (SELECT 1 FROM (VALUES (p_model), (nullif(fleet_model_undated(p_model), p_model))) m(subject) CROSS JOIN LATERAL (
-   SELECT e.unit FROM price_entry e WHERE e.subject = m.subject AND e.effective_from <= greatest(p_at, e.observed_at) OFFSET 0) p JOIN used u
-  ON p.unit ~ ('^(text|image|audio|video|12h)_(long_)?' || u.unit || '$') OR p_kind = 'tool_run' AND p.unit = '5m_' || u.unit OR u.long IS NULL AND p.unit = 'long_' || u.unit)
+   SELECT e.unit, split_part(e.unit, '_', 1) AS kind FROM price_entry e
+   WHERE e.subject = m.subject AND e.unit NOT IN ('input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens') AND e.effective_from <= greatest(p_at, e.observed_at) OFFSET 0) p JOIN used u
+  ON p.unit IN (p.kind || '_' || u.unit, p.kind || '_long_' || u.unit) AND CASE p.kind WHEN 'long' THEN u.long IS NULL AND p.unit = 'long_' || u.unit
+   WHEN '5m' THEN p_kind = 'tool_run' AND p.unit = '5m_' || u.unit WHEN '12h' THEN true ELSE u.tokens > u.named AND p.kind IN ('text', 'image', 'audio', 'video') END)
  UNION ALL
  SELECT p_model, 'no usage', NULL, NULL, NULL, NULL, NULL, NULL, 1
  WHERE p_kind IN ('agent_run', 'child_agent') AND NOT has_conn_cost AND coalesce(tin, tout, cache_read, cache_write) IS NULL

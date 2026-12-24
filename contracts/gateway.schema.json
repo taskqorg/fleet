@@ -50,6 +50,11 @@
       "reasoning": {"type": "string"},
       "inputExtra": {"$comment": "A further input count the input field leaves out (Gemini toolUsePromptTokenCount, the prompt of a tool's results).", "type": "string"},
       "model": {"type": "string"},
+      "agent": {"$comment": "Field with the agent that answered, used when the reply names no model (Gemini Deep Research): the usage is then recorded under the agent's name.", "type": "string"},
+      "modelInRequest": {"$comment": "The model of the request body stands in when the reply names none (OpenAI images, where the reply's model is optional).", "type": "boolean"},
+      "inputKinds": {"$comment": "Tokens by kind (text, image, audio, video) of the input count: a list of {modality, tokens or tokenCount}, or an object {text_tokens, image_tokens}.", "type": "string"},
+      "outputKinds": {"$comment": "The same of the output count. Reasoning that the gateway adds is text.", "type": "string"},
+      "cacheReadKinds": {"$comment": "The same of the cache reads.", "type": "string"},
       "inputHasCacheRead": {"$comment": "The input count includes the cache reads (OpenAI, Gemini); the gateway subtracts them.", "type": "boolean"},
       "outputHasReasoning": {"$comment": "The output count includes the reasoning tokens (OpenAI); absent, the gateway adds them (Gemini thoughtsTokenCount).", "type": "boolean"}}},
     "GatewayCharge": {"$comment": "Whether the provider charges for a call of this tool. free: never. reported: it does, and its reply says the amount. unreported: it does, and it never says the amount. The one place that says so; the coordinator reads it when it records the call and refuses a catalogue with a tool that does not say it. The gateway does not use it.", "type": "string", "enum": ["free", "reported", "unreported"]},
@@ -155,7 +160,7 @@
       "name": {"type": "string"},
       "sha256": {"type": "string"}}},
     "CallUsage": {"type": "object", "required": ["unit", "amount"], "properties": {"unit": {"type": "string"}, "amount": {"type": "number"}}},
-    "CallTokens": {"$comment": "A model tool's token split (usageFields): input without cache reads, output with reasoning; reasoning is the part of output spent on it.", "type": "object", "required": ["input", "output"], "properties": {"input": {"type": "integer"}, "output": {"type": "integer"}, "cacheRead": {"type": "integer"}, "cacheWrite": {"type": "integer"}, "reasoning": {"type": "integer"}}},
+    "CallTokens": {"$comment": "A model tool's token split (usageFields): input without cache reads, output with reasoning; reasoning is the part of output spent on it.", "type": "object", "required": ["input", "output"], "properties": {"input": {"type": "integer"}, "output": {"type": "integer"}, "cacheRead": {"type": "integer"}, "cacheWrite": {"type": "integer"}, "reasoning": {"type": "integer"}, "kinds": {"$comment": "Tokens by kind under their price unit (video_output_tokens), each a part of the count of that unit.", "type": "object", "additionalProperties": {"type": "integer"}}}},
     "CallKeyDisabled": {"type": "object", "required": ["key", "status"], "properties": {"key": {"type": "string"}, "status": {"type": "integer"}}},
     "CallKeyProblem": {"type": "object", "required": ["key", "status", "message"], "properties": {"key": {"type": "string"}, "status": {"type": "integer"}, "message": {"type": "string"}}}
   }

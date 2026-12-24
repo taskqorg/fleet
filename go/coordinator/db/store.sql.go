@@ -27,8 +27,8 @@ UPDATE execution_totals SET
   tokens_cache_read = $3::bigint, tokens_cache_read_basis = CASE WHEN $3::bigint IS NULL THEN 'unavailable' ELSE 'measured' END,
   tokens_cache_write = $4::bigint, tokens_cache_write_basis = CASE WHEN $4::bigint IS NULL THEN 'unavailable' ELSE 'measured' END,
   tokens_reasoning = $5::bigint, tokens_reasoning_basis = CASE WHEN $5::bigint IS NULL THEN 'unavailable' ELSE 'measured' END,
-  model = $6::text, computed_at = now()
-WHERE execution_id = $7::text
+  tokens_long = $6::jsonb, model = $7::text, computed_at = now()
+WHERE execution_id = $8::text
 `
 
 type ConnTokensWriteParams struct {
@@ -37,6 +37,7 @@ type ConnTokensWriteParams struct {
 	CacheRead  *int64
 	CacheWrite *int64
 	Reasoning  *int64
+	Kinds      []byte
 	Model      string
 	ID         string
 }
@@ -50,6 +51,7 @@ func (q *Queries) ConnTokensWrite(ctx context.Context, arg ConnTokensWriteParams
 		arg.CacheRead,
 		arg.CacheWrite,
 		arg.Reasoning,
+		arg.Kinds,
 		arg.Model,
 		arg.ID,
 	)

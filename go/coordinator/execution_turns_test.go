@@ -3889,6 +3889,23 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("a cache write of %s costs %s, want %s (%v)", kind, got, want, err)
 			}
 		}
+		// A call whose reply names the kinds: each has its rate, thinking is text. In millionths of a dollar.
+		lifecycleSQL(t, e, `INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from)
+			SELECT 'omni-'||u,'gemini-omni-1.2-flash',u,p/1000000,'USD','vendor',now(),now() FROM (VALUES ('input_tokens',1.5),('output_tokens',9),('video_output_tokens',12)) v(u,p)`)
+		for _, c := range []struct {
+			model         string
+			input, output int64
+			kinds, want   string
+		}{
+			{"gemini-omni-1.2-flash", 20, 58220, `{"text_input_tokens":20,"video_output_tokens":57920,"text_output_tokens":300}`, "697770 0"},
+			{"gemini-3.1-flash-image", 100, 1320, `{"text_input_tokens":100,"image_output_tokens":1120,"text_output_tokens":200}`, "67850 0"},
+		} {
+			var got string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT round(sum(amount)*1000000)::text || ' ' || sum(unpriced) FROM fleet_spend_items('tool_run', true, false, false, NULL, NULL, NULL, NULL, NULL, false,
+				$1, now(), $2, $3, NULL, NULL, $4)`, c.model, c.input, c.output, c.kinds).Scan(&got); err != nil || got != c.want {
+				t.Errorf("%s with %s costs %s, want %s (%v)", c.model, c.kinds, got, c.want, err)
+			}
+		}
 		// A tool priced in tokens is found by its own subject.
 		tool := newID()
 		lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,started_at) VALUES($1,'tool_run','succeeded',now())", tool)
@@ -5585,6 +5602,55 @@ func TestSQLRules(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(conn_amount,0)::float8, cost_unpriced FROM execution_spend WHERE execution_id=$1", id).Scan(&got, &gaps); err != nil || got != want || want == 0 && gaps != 0 {
 				t.Errorf("job call %s: %v charged, %d gaps (%v), want %v", id, got, gaps, err, want)
 			}
+		}
+		// The model and the tokens of a job stand with its amount on the call that started it, each kind at its own rate, and are
+		// not counted again on a read. An agent's name has no price.
+		lifecycleSQL(t, e, `INSERT INTO price_entry(id,subject,unit,price,currency,source,observed_at,effective_from) SELECT 'job-'||u,'invented-video',u,p,'USD','owner','2026-01-01','2026-01-01'
+			FROM (VALUES ('input_tokens',0.001),('output_tokens',0.01),('video_output_tokens',0.1)) v(u,p)`)
+		modelJob := func(job, model string, kinds map[string]int64) []string {
+			ids := []string{newID(), newID(), newID()}
+			for i, id := range ids {
+				l := contract.CallLine{CallId: id, TokenSha256: ptr("own-spend"), ExecutionId: ptr(""), Connection: "jobs", Tool: "job_status", Status: 200, Outcome: contract.CallOutcomeOk, StartedAt: nowMs(), Ms: 5, UsageKey: ptr("jobs:" + job)}
+				if i == 0 {
+					l.Tool = "image_to_3d"
+				} else {
+					l.Usage, l.Model = &contract.CallUsage{Unit: "tokens", Amount: 30}, &model
+					l.Tokens = &contract.CallTokens{Input: 10, Output: 20, Kinds: kinds}
+				}
+				if err := e.app.store.Write(e.ctx, nil, []string{"usageKey:jobs:" + job}, func(q *Request) error { _, err := connRecord(q, l); return err }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return ids
+		}
+		for _, c := range []struct {
+			job, model string
+			kinds      map[string]int64
+			want       string
+		}{
+			{"video", "invented-video", map[string]int64{"video_output_tokens": 15, "text_output_tokens": 5}, "1.56 0"}, // 10*0.001 + 15*0.1 + 5*0.01
+			{"no kinds", "invented-video", nil, "0.21 1"},
+			{"research", "invented-agent", nil, "0 2"},
+		} {
+			for i, id := range modelJob(c.job, c.model, c.kinds) {
+				want := c.want + " " + c.model
+				if i > 0 {
+					want = "0 0 "
+				}
+				var got string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(cost_value,0)::float8 || ' ' || cost_unpriced || ' ' || coalesce(model,'') FROM execution_spend WHERE execution_id='call:'||$1", id).Scan(&got); err != nil || got != want {
+					t.Errorf("job %s, call %d: %q (%v), want %q", c.job, i, got, err, want)
+				}
+			}
+		}
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			gaps, err := q.db().PaidGaps(q.ctx(), time.Now().AddDate(0, 0, -1))
+			if err == nil && !slices.ContainsFunc(gaps, func(g db.PaidGapsRow) bool { return g.Subject == "invented-agent in input_tokens, output_tokens" }) {
+				t.Errorf("the daily check does not name the agent: %+v", gaps)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
 		read = ""
 		if err := jobsRead(e.ctx, e.app, time.Now()); err != nil || read != "" {

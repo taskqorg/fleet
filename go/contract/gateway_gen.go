@@ -137,11 +137,12 @@ func (v CallPhase) Valid() bool {
 
 // CallTokens: A model tool's token split (usageFields): input without cache reads, output with reasoning; reasoning is the part of output spent on it.
 type CallTokens struct {
-	CacheRead  *int64 `json:"cacheRead,omitempty"`
-	CacheWrite *int64 `json:"cacheWrite,omitempty"`
-	Input      int64  `json:"input"`
-	Output     int64  `json:"output"`
-	Reasoning  *int64 `json:"reasoning,omitempty"`
+	CacheRead  *int64           `json:"cacheRead,omitempty"`
+	CacheWrite *int64           `json:"cacheWrite,omitempty"`
+	Input      int64            `json:"input"`
+	Kinds      map[string]int64 `json:"kinds,omitempty"`
+	Output     int64            `json:"output"`
+	Reasoning  *int64           `json:"reasoning,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -650,14 +651,19 @@ func (v GatewayTransport) Valid() bool {
 
 // GatewayUsageFields: A model tool's dotted reply fields of its token counts by kind and of the model that answered (docs/designs/fleet-project-apps.md, Attribution and cost). The gateway writes the split as the line's tokens (input without cache reads, output with reasoning, as an agent run's totals count them) and the model; the usage amount is their sum. A 2xx reply without input, output or model has no split; its usage amount is then usageField's, when the tool declares one.
 type GatewayUsageFields struct {
+	Agent              *string `json:"agent,omitempty"`
 	CacheRead          *string `json:"cacheRead,omitempty"`
+	CacheReadKinds     *string `json:"cacheReadKinds,omitempty"`
 	CacheWrite         *string `json:"cacheWrite,omitempty"`
 	Input              string  `json:"input"`
 	InputExtra         *string `json:"inputExtra,omitempty"`
 	InputHasCacheRead  *bool   `json:"inputHasCacheRead,omitempty"`
+	InputKinds         *string `json:"inputKinds,omitempty"`
 	Model              string  `json:"model"`
+	ModelInRequest     *bool   `json:"modelInRequest,omitempty"`
 	Output             string  `json:"output"`
 	OutputHasReasoning *bool   `json:"outputHasReasoning,omitempty"`
+	OutputKinds        *string `json:"outputKinds,omitempty"`
 	Reasoning          *string `json:"reasoning,omitempty"`
 }
 
