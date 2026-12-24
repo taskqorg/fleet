@@ -627,6 +627,22 @@ func trialProblem(t *labRun) json.RawMessage {
 	return labNull(t.Problem)
 }
 
+// trialResources: what each trial used, its reused steps left out, by "trial\x00" and the trial's id.
+func trialResources(q *Request, trials []*labRun) (map[string]contract.ResourceSummary, error) {
+	ids := make([]string, 0, len(trials))
+	for _, t := range trials {
+		ids = append(ids, t.ID)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	lineage, err := q.db().LabTrialsLineage(q.ctx(), ids)
+	if err != nil || len(lineage.LeafIds) == 0 {
+		return nil, err
+	}
+	return summarizeResourceQuery(q, lineage.Scopes, lineage.ScopeKeys, lineage.LeafIds)
+}
+
 func expGet(q *Request, id string) (labExperimentView, error) {
 	var out labExperimentView
 	exp, err := expRow(q, id)
@@ -654,22 +670,9 @@ func expGet(q *Request, id string) (labExperimentView, error) {
 	if err != nil {
 		return out, err
 	}
-	trialIDs := make([]string, 0, len(trials))
-	for _, t := range trials {
-		trialIDs = append(trialIDs, t.ID)
-	}
-	trialResources := map[string]contract.ResourceSummary{}
-	if len(trialIDs) > 0 {
-		lineage, err := q.db().LabTrialsLineage(q.ctx(), trialIDs)
-		if err != nil {
-			return out, err
-		}
-		if len(lineage.LeafIds) > 0 {
-			trialResources, err = summarizeResourceQuery(q, lineage.Scopes, lineage.ScopeKeys, lineage.LeafIds)
-			if err != nil {
-				return out, err
-			}
-		}
+	resources, err := trialResources(q, trials)
+	if err != nil {
+		return out, err
 	}
 	uniq := func(l []string) []string {
 		seen, out := map[string]bool{}, []string{}
@@ -699,7 +702,7 @@ func expGet(q *Request, id string) (labExperimentView, error) {
 				}
 			}
 		}
-		res := trialResources["trial\x00"+t.ID]
+		res := resources["trial\x00"+t.ID]
 		trialCosts := append([]contract.CostFigure{}, res.Cost...)
 		var o struct {
 			WebRoute json.RawMessage `json:"web_route"`

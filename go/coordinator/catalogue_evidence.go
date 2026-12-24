@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 
@@ -60,6 +61,37 @@ type catalogueEvidence struct {
 	pipelines []string // the pipelines of the catalogue's methods
 	exps      []evidenceExperiment
 	usage     map[string]contract.Window // nil until a method needs it
+	reads     map[string]*experimentRead
+}
+
+// experimentRead: an experiment's trials with their current scores and costs, read once per catalogue.
+type experimentRead struct {
+	trials []*labRun
+	scores []labScore
+	costs  map[string][]contract.CostFigure // by trial
+}
+
+func (ev *catalogueEvidence) read(q *Request, id string) (*experimentRead, error) {
+	if r, ok := ev.reads[id]; ok {
+		return r, nil
+	}
+	runs, err := expRuns(q, id)
+	if err != nil {
+		return nil, err
+	}
+	r := &experimentRead{trials: expTrials(runs), costs: map[string][]contract.CostFigure{}}
+	if r.scores, err = scoresCurrent(q, id); err != nil {
+		return nil, err
+	}
+	resources, err := trialResources(q, r.trials)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range r.trials {
+		r.costs[t.ID] = resources["trial\x00"+t.ID].Cost
+	}
+	ev.reads[id] = r
+	return r, nil
 }
 
 func newCatalogueEvidence(q *Request, project string) (*catalogueEvidence, error) {
@@ -71,7 +103,7 @@ func newCatalogueEvidence(q *Request, project string) (*catalogueEvidence, error
 	if err != nil {
 		return nil, err
 	}
-	return &catalogueEvidence{project: project, exps: exps}, nil
+	return &catalogueEvidence{project: project, exps: exps, reads: map[string]*experimentRead{}}, nil
 }
 
 func (ev *catalogueEvidence) pipelineUsage(q *Request) (map[string]contract.Window, error) {
@@ -161,15 +193,11 @@ func methodAssessment(q *Request, ev *catalogueEvidence, method labMethod) (cont
 	}
 	expected := int64(len(pins)) * int64(chosen.Repeats)
 	out.ExpectedCells = &expected
-	runs, err := expRuns(q, chosen.ID)
+	read, err := ev.read(q, chosen.ID)
 	if err != nil {
 		return out, err
 	}
-	trials := expTrials(runs)
-	scores, err := scoresCurrent(q, chosen.ID)
-	if err != nil {
-		return out, err
-	}
+	trials, scores := read.trials, read.scores
 	cohort := scoredLatest(exp, trials, scores, func(sc labScore) bool {
 		return exp.primaryScore(sc) && sc.Form != "pick_best" && !sc.unscored()
 	})
@@ -235,22 +263,18 @@ func methodAssessment(q *Request, ev *catalogueEvidence, method labMethod) (cont
 		out.WallMsMedian = &median
 	}
 	// Costs remain explicitly unavailable until the selected trials have attributable USD entries.
-	view, err := expGet(q, chosen.ID)
-	if err != nil {
-		return out, err
-	}
 	var total *contract.SpendMoney
 	known := true
 	priced := 0
 	basis := "measured"
-	for _, t := range view.Trials {
-		if !ids[t.Id] {
+	for _, t := range trials {
+		if !ids[t.ID] {
 			continue
 		}
-		if len(t.Cost) == 0 {
+		if len(read.costs[t.ID]) == 0 {
 			known = false
 		}
-		for _, c := range t.Cost {
+		for _, c := range read.costs[t.ID] {
 			if c.Value == nil || deref(c.Currency) != "USD" {
 				known = false
 				continue
@@ -275,12 +299,15 @@ type labCatalogueView struct {
 }
 
 // enrichCatalogue adds each method's assessment and the projects recommending it to c, a project's catalogue as
-// catalogueBase gives it; numbers keep their text.
-func enrichCatalogue(q *Request, c rawObject) error {
+// catalogueBase gives it; numbers keep their text. With a capability only its methods are read and kept. It answers the
+// evidence read, for compareCatalogue.
+func enrichCatalogue(q *Request, c rawObject, capability *string) (*catalogueEvidence, error) {
 	view, _ := asT[labCatalogueView](c)
+	other := func(m string) bool { return capability != nil && m != *capability }
+	view.Methods = slices.DeleteFunc(view.Methods, func(raw json.RawMessage) bool { return other(agentView[labMethod](raw).Capability) })
 	projects, err := projectIDs(q)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	peerIDs := make([]string, 0, len(projects))
 	for _, id := range projects {
@@ -290,22 +317,25 @@ func enrichCatalogue(q *Request, c rawObject) error {
 	}
 	recommendations, err := catalogueRecommendations(q, peerIDs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// The canonical entry includes capability and project scope. IDs alone can repeat.
 	projectsByEntry := map[string][]string{}
 	for _, id := range projects {
-		other := c
+		of := c
 		if id != view.ProjectID {
-			other, err = catalogueBaseWithRecommendations(q, id, recommendations)
+			of, err = catalogueBaseWithRecommendations(q, id, recommendations)
 			if err != nil {
-				return err
+				return nil, err
 			}
 		}
-		for _, capability := range catalogueCapabilities(agentView[labCatalogueView](other)) {
-			r, err := resolveCatalogue(other, capability)
+		for _, capability := range catalogueCapabilities(agentView[labCatalogueView](of)) {
+			if other(capability) {
+				continue
+			}
+			r, err := resolveCatalogue(of, capability)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if r.entry != nil {
 				key := string(r.entry)
@@ -316,7 +346,7 @@ func enrichCatalogue(q *Request, c rawObject) error {
 
 	ev, err := newCatalogueEvidence(q, view.ProjectID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ev.pipelines = []string{}
 	for _, raw := range view.Methods {
@@ -330,7 +360,7 @@ func enrichCatalogue(q *Request, c rawObject) error {
 		json.Unmarshal(raw, &method)
 		a, err := methodAssessment(q, ev, method)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		recommended := projectsByEntry[string(raw)]
 		if recommended == nil {
@@ -342,7 +372,7 @@ func enrichCatalogue(q *Request, c rawObject) error {
 		methods = append(methods, m)
 	}
 	c["methods"] = jsonBytes(decodeNumbers(string(jsonBytes(methods))))
-	return nil
+	return ev, nil
 }
 
 // catalogueCapabilities: the distinct capabilities of a catalogue's methods.

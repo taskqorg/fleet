@@ -170,21 +170,20 @@ func (t *labRun) terminal() bool    { return executionEnds(t.State) }
 func (t *labRun) unconfirmed() bool { return t.Observation == "unconfirmed" }
 
 func expRuns(q *Request, id string) ([]*labRun, error) {
-	rs, err := q.db().LabRunIDs(q.ctx(), &id)
+	rows, err := q.db().LabRuns(q.ctx(), &id)
+	raws := make([][]byte, 0, len(rows))
+	for _, r := range rows {
+		raws = append(raws, r.Record)
+	}
+	runs, err := runsOf(q)(raws, err)
 	if err != nil {
 		return nil, err
 	}
-	out := []*labRun{}
-	for _, r := range rs {
-		run, err := getRun(q, r.ID)
-		if err != nil {
-			return nil, err
-		}
-		if run != nil {
-			t := labRunFacts(run)
-			t.Variant, t.Problem = r.Variant, jsonBytes(r.Problem)
-			out = append(out, t)
-		}
+	out := make([]*labRun, 0, len(runs))
+	for i, run := range runs {
+		t := labRunFacts(run)
+		t.Variant, t.Problem = rows[i].Variant, jsonBytes(rows[i].Problem)
+		out = append(out, t)
 	}
 	return out, nil
 }

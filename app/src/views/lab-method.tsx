@@ -20,6 +20,7 @@ const rowOf = (m: CatalogueMethodView): MethodCompareRow => {
     trials: e?.trials ?? 0, expectedTrials: e?.expectedTrials ?? 0, failedTrials: e?.failedTrials ?? 0, score: e?.score ?? null, wallMs: e?.wallMsMedian ?? null,
     cost: e?.cost ? { ...e.cost, estimated: e.costEstimated } : null, priced: e?.pricedTrials ?? 0,
     measuredOn: e?.revisions.some(r => r !== m.revision) ? e.revisions : undefined,
+    newerUnscored: e?.newerUnscoredCode,
     experiment: e?.experimentCode ? { code: e.experimentCode, href: `/lab/${encodeURIComponent(e.experimentCode)}` } : undefined,
   };
 };
@@ -42,7 +43,7 @@ const refusalOf = (e: unknown) => {
 
 export function LabMethod(props: { projectId: string; capability: string }) {
   const [, go] = useLocation();
-  const doc = useOp('catalogue', () => ({ projectId: props.projectId, capability: props.capability }));
+  const doc = useOp('catalogue', () => ({ projectId: props.projectId, capability: props.capability }), { quiet: 5000 });
   const projects = useOp('project_list', {});
   const project = createMemo(() => { const p = projects.data?.projects.find(x => x.id === props.projectId); return String(p?.name ?? props.projectId); });
   const methods = createMemo(() => doc.data?.methods.map(rowOf) ?? null);

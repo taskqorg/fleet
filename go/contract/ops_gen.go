@@ -592,19 +592,20 @@ func (v *MethodAssessment) Validate() error {
 	return nil
 }
 
-// MethodEvidence: A method's figures in the comparison of its capability (catalogue with capability). Every figure is over the same trials: succeeded, scored by the comparison's evaluator, on the tasks every measured method has a score for. A null figure is unknown, never zero.
+// MethodEvidence: A method's figures in the comparison of its capability (catalogue with capability). Every figure is over the same trials: succeeded, scored by the comparison's evaluator, on the tasks all compared methods have a score for under one evaluator version. A null figure is unknown, never zero.
 type MethodEvidence struct {
-	Cost           *SpendMoney `json:"cost,omitempty"`
-	CostEstimated  bool        `json:"costEstimated"`
-	ExpectedTrials int64       `json:"expectedTrials"`
-	ExperimentCode *string     `json:"experimentCode,omitempty"`
-	ExperimentId   *string     `json:"experimentId,omitempty"`
-	FailedTrials   int64       `json:"failedTrials"`
-	PricedTrials   int64       `json:"pricedTrials"`
-	Revisions      []int64     `json:"revisions"`
-	Score          *float64    `json:"score"`
-	Trials         int64       `json:"trials"`
-	WallMsMedian   *int64      `json:"wallMsMedian"`
+	Cost              *SpendMoney `json:"cost,omitempty"`
+	CostEstimated     bool        `json:"costEstimated"`
+	ExpectedTrials    int64       `json:"expectedTrials"`
+	ExperimentCode    *string     `json:"experimentCode,omitempty"`
+	ExperimentId      *string     `json:"experimentId,omitempty"`
+	FailedTrials      int64       `json:"failedTrials"`
+	NewerUnscoredCode *string     `json:"newerUnscoredCode,omitempty"`
+	PricedTrials      int64       `json:"pricedTrials"`
+	Revisions         []int64     `json:"revisions"`
+	Score             *float64    `json:"score"`
+	Trials            int64       `json:"trials"`
+	WallMsMedian      *int64      `json:"wallMsMedian"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

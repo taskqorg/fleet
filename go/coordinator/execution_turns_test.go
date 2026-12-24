@@ -42,6 +42,7 @@ import (
 // The checks share one database, each with rows of its own.
 // A YouTrack issue closes while another of its tasks is open or its result is unproven, stays open after a clean
 // acceptance however the task was closed, or gets a second notice; or nobody hears that a person closed it early.
+// Lab compares methods over trials that cannot be compared, so a worse one looks better, or one method hides the others.
 // The last one reads a stored offer back (docs/contracts/task-lifecycle.md): the answer finds the offered run and required
 // file again. Risk: a delivered result nobody can accept, or one accepted without its file or its delivery.
 func TestSQLRules(t *testing.T) {
@@ -4979,6 +4980,73 @@ func TestSQLRules(t *testing.T) {
 	})
 
 	// A replan's text has no length limit: it can state the cut work and keep the owner's lines.
+	// The methods of a purpose on one task set (catalogue_compare.go). A run has a sign per task: 2 scored 1 under the new
+	// rubric version, 1 scored 0 under the old one but later, x failed, u unscored by its evaluator, - without a score.
+	t.Run("comparable trials", func(t *testing.T) {
+		for _, c := range []struct {
+			name    string
+			methods [][]string // runs, newest first
+			want    string     // per method: comparable trials @ quality, failed trials, ! when a newer run gave no score
+		}{
+			{"same tasks", [][]string{{"2222"}, {"2222"}}, "4@1 4@1 of 4 tasks"},
+			{"an old rubric version", [][]string{{"2222"}, {"1222"}}, "3@1 3@1 of 3 tasks"},
+			{"failed, empty and missing scores", [][]string{{"2222"}, {"x2u-"}}, "1@1 1@1x1 of 1 tasks"},
+			{"a method without shared tasks", [][]string{{"22222222---"}, {"22222222---"}, {"--------111"}}, "8@1 8@1 0 of 8 tasks"},
+			{"one task less for all, or one method less", [][]string{{"222222"}, {"222222"}, {"2-----"}}, "6@1 6@1 0 of 6 tasks"},
+			{"both versions shared", [][]string{{"1122"}, {"1122"}}, "4@0.5 4@0.5 of 4 tasks"},
+			{"nothing shared", [][]string{{"22--"}, {"---1"}}, "2@1 0 of 2 tasks"},
+			{"a newer run that failed", [][]string{{"xxxx", "2222"}, {"2222"}}, "4@1! 4@1 of 4 tasks"},
+			{"every run failed", [][]string{{"xxxx", "x---"}, {"2222"}}, "0x4 4@1 of 4 tasks"},
+			{"no score at all", [][]string{{"xx"}, {"--"}}, "0x2 0 of 0 tasks"},
+		} {
+			ev := &catalogueEvidence{reads: map[string]*experimentRead{}}
+			group := map[int][]methodRun{}
+			for m, runs := range c.methods {
+				for i, signs := range runs {
+					id := fmt.Sprintf("%d-%d", m, i)
+					lab, read := &labExperiment{PrimaryEvaluator: ptr("human:quality:metric")}, &experimentRead{}
+					for n, sign := range signs {
+						task := fmt.Sprint("task", n)
+						trial := &labRun{ID: id + task, State: "succeeded", Cell: &labCell{Example: task, Variant: "v"}}
+						score := labScore{TrialIDs: []string{trial.ID}, Evaluator: "human:quality:metric", Form: "metric", EvaluatorVersion: "new", Value: json.RawMessage("1"), CreatedAt: now}
+						switch sign {
+						case 'x':
+							trial.State = "failed"
+						case '1':
+							score.EvaluatorVersion, score.Value, score.CreatedAt = "old", json.RawMessage("0"), now.Add(time.Hour)
+						case 'u':
+							score.Form, score.Value = "typed", json.RawMessage(`{"answer":"unscored","reason":"no answer"}`)
+						}
+						lab.Examples, read.trials = append(lab.Examples, labPin{ID: task}), append(read.trials, trial)
+						if sign != '-' && sign != 'x' {
+							read.scores = append(read.scores, score)
+						}
+					}
+					ev.reads[id] = read
+					group[m] = append(group[m], methodRun{exp: evidenceExperiment{db.CatalogueExperimentsRow{ID: id, Code: ptr(id)}, lab}, variant: "v"})
+				}
+			}
+			ran, trials, tasks, err := compareRuns(nil, ev, group)
+			got := ""
+			for m := range c.methods {
+				got += fmt.Sprint(len(trials[m]))
+				if len(trials[m]) > 0 {
+					got += fmt.Sprint("@", taskMean(trials[m]))
+				}
+				if ran[m].failed > 0 {
+					got += fmt.Sprint("x", ran[m].failed)
+				}
+				if ran[m].newer != nil {
+					got += "!"
+				}
+				got += " "
+			}
+			if got += fmt.Sprintf("of %d tasks", tasks); err != nil || got != c.want {
+				t.Errorf("%s: %s, want %s (%v)", c.name, got, c.want, err)
+			}
+		}
+	})
+
 	t.Run("replan text", func(t *testing.T) {
 		task, problem := newID(), newID()
 		lifecycleTask(t, e, task, newID(), newID(), "succeeded")

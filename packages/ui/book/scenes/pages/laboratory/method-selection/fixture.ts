@@ -17,7 +17,7 @@ const ready = [
 export const cases: Record<string, { methods: MethodCompareRow[] | null; context: string; partial?: boolean }> = {
   '/lab/method': { methods: ready, context: 'Same task set · owner rubric' },
   '/lab/method-partial': {
-    methods: [{ ...ready[0]!, trials: 12, priced: 9, failedTrials: 12, cost: usd(0.31) }, ...ready.slice(1)],
+    methods: [{ ...ready[0]!, trials: 12, priced: 9, failedTrials: 12, cost: usd(0.31) }, { ...ready[1]!, newerUnscored: 'E-FLT-9010' }, ready[2]!],
     context: 'Partial results · uneven trial coverage · owner rubric', partial: true,
   },
   '/lab/method-unmeasured': { methods: ready.map(x => row(x.id, x.name, x.revision!, '', { experiment: undefined })), context: 'No comparable trials yet' },
