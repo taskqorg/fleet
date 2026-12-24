@@ -5,7 +5,8 @@
 //                                                                    the name); fails unless the shards partition the list
 //   node scripts/go-test-cost.ts summary <out dir> <wall s> <expected s> [<compile s>]   reads <out dir>/*.json (go test -json), prints
 //                                                                    the failures, the warnings and notices of the tests
-//                                                                    and per-package seconds, writes cost.json;
+//                                                                    and per-package seconds, the slowest tests of a
+//                                                                    run over the expected time, writes cost.json;
 //                                                                    fails on a failed test or package, or when a test
 //                                                                    listed in <out dir>/<pkg>.list ran in no shard
 //   node scripts/go-test-cost.ts --self-check
@@ -141,6 +142,9 @@ function summaryCmd(out: string, wall: number, budget: number, compile?: number)
   }
   for (const [name, p] of Object.entries(packages).sort((a, b) => b[1].seconds - a[1].seconds))
     if (pkgs.has(name)) console.log(`${p.failed ? 'FAIL' : 'ok  '} ${name} ${p.seconds} s${p.cached ? ' (cached)' : ''} · ${p.tests} tests, ${p.pg} PG`);
+  // Over the expected time: name where it went, so nobody has to run the tests again to find the slow one.
+  if (wall > budget) for (const e of events.filter(e => e.Test && e.Action === 'pass').sort((a, b) => (b.Elapsed ?? 0) - (a.Elapsed ?? 0)).slice(0, 12))
+    console.log(`check: ${e.Elapsed} s ${e.Package} ${e.Test}`);
   const ranBy = new Map<string, number>();
   for (const k of ran) { const p = k.split(' ')[0]; ranBy.set(p, (ranBy.get(p) ?? 0) + 1); }
   console.log(`check: ${ran.size} top-level tests ran: ${[...ranBy].sort().map(([p, n]) => `${p} ${n}`).join(', ')}`);

@@ -83,7 +83,7 @@ jobs:
     needs: reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -131,9 +131,9 @@ jobs:
     needs: reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    # The compile of the test binaries (about 1 minute cold), the package timeout in scripts/check.sh
-    # (80 s) and the setup: a stalled test fails by its package timeout with a goroutine dump before this limit.
-    timeout-minutes: 8
+    # Only ends a hung job. The slowest of 37 jobs took 7 minutes, setup and compile included; a stalled test adds the
+    # package timeout in scripts/check.sh (240 s) and still fails there, with a goroutine dump, before this limit.
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -183,7 +183,7 @@ jobs:
     needs: reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
