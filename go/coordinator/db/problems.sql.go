@@ -230,7 +230,7 @@ func (q *Queries) CancelledDeliveryRecoveryProblems(ctx context.Context, arg Can
 }
 
 const dispRunCodes = `-- name: DispRunCodes :many
-SELECT x.id,
+SELECT x.id, coalesce(x.project_id, '')::text AS project_id,
  coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = x.session_id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS conversation,
  coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = x.task_id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS task
 FROM execution x WHERE x.id = ANY($1::text[])
@@ -238,6 +238,7 @@ FROM execution x WHERE x.id = ANY($1::text[])
 
 type DispRunCodesRow struct {
 	ID           string
+	ProjectID    string
 	Conversation string
 	Task         string
 }
@@ -252,7 +253,12 @@ func (q *Queries) DispRunCodes(ctx context.Context, ids []string) ([]DispRunCode
 	var items []DispRunCodesRow
 	for rows.Next() {
 		var i DispRunCodesRow
-		if err := rows.Scan(&i.ID, &i.Conversation, &i.Task); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Conversation,
+			&i.Task,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

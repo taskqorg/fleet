@@ -221,7 +221,7 @@ func preflightPipelineReviewer(q *Request, run *runRecord) error {
 	if settingsRefuse(candidates) {
 		return failReviewerPreflight(q, run, first.Skipped)
 	}
-	if err := refreshPlacementLimits(q, candidates, k.persistedSeen, k.quotaAliases); err != nil {
+	if err := refreshPlacementLimits(q, candidates, k); err != nil {
 		return err
 	}
 	if run.ReviewWait == first.Skipped {

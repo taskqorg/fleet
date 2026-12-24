@@ -1013,7 +1013,7 @@ WHERE p.id = @id;
 
 -- name: DispRunCodes :many
 -- The codes that name a run: its conversation and its task.
-SELECT x.id,
+SELECT x.id, coalesce(x.project_id, '')::text AS project_id,
  coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = x.session_id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS conversation,
  coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = x.task_id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS task
 FROM execution x WHERE x.id = ANY(@ids::text[]);

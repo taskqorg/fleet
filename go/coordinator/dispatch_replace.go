@@ -43,7 +43,7 @@ func (a *App) placementProbe(q *Request, e *dispatchExecution, k *dispatchContex
 	if err != nil {
 		return nil, err
 	}
-	return cs, refreshPlacementLimits(q, cs, k.persistedSeen, k.quotaAliases)
+	return cs, refreshPlacementLimits(q, cs, k)
 }
 
 // settleStaticUnhandedStart ends a placed start the host never took when every eligible host now refuses the work for

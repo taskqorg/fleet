@@ -89,7 +89,13 @@ type subscriptionStallEvidence struct {
 	Name              string   `json:"subscriptionName"`
 	Value             *float64 `json:"value,omitempty"`
 	ValueIsLowerBound *bool    `json:"valueIsLowerBound,omitempty"`
-	Runs              []string `json:"runs,omitempty"` // the waiting runs, by their codes
+	// The waiting runs, named here and never in the text: problemOut shows each reader those of its projects.
+	Runs []waitingRun `json:"runs,omitempty"`
+}
+
+type waitingRun struct {
+	Run       string `json:"run"` // conversation code, with the task's code
+	ProjectID string `json:"projectId,omitempty"`
 }
 
 func unknownSubscriptionStall(p db.Problem) *Problem {
@@ -101,10 +107,17 @@ func unknownSubscriptionStall(p db.Problem) *Problem {
 	if reason == "limit" {
 		message += " Next reset unknown."
 	}
-	if len(data.Runs) > 0 {
-		message += " Last seen waiting: " + strings.Join(data.Runs, ", ") + "."
-	}
 	return &Problem{Cause: p.Cause, Rule: subscriptionStallRule, Text: message, Data: data}
+}
+
+// visibleWaitingRuns: a stall Problem belongs to no project, so its runs are cut to the reader's project grants.
+func visibleWaitingRuns(p *Person, raw []byte) []byte {
+	var data subscriptionStallEvidence
+	if json.Unmarshal(raw, &data) != nil {
+		return nil
+	}
+	data.Runs = slices.DeleteFunc(data.Runs, func(r waitingRun) bool { return !mayAccessProjectID(p, r.ProjectID) })
+	return jsonBytes(data)
 }
 
 // subscriptionCause recognizes the existing placement keys. Other subscription
@@ -175,45 +188,30 @@ func newerBlockingReading(current, observed *Reading) *Reading {
 	return current
 }
 
-// runIDs: the waiting runs of every subscription stall.
-func (st *dispatchStalls) runIDs() []string {
-	var ids []string
-	if st != nil {
-		for _, s := range st.subscriptions {
-			ids = append(ids, s.runs...)
+// waitingRuns names the waiting runs of each stall, by finding cause.
+func (st *dispatchStalls) waitingRuns(q *Request) (map[string][]waitingRun, error) {
+	out := map[string][]waitingRun{}
+	if st == nil {
+		return out, nil
+	}
+	for cause, s := range st.subscriptions {
+		rows, err := q.db().DispRunCodes(q.ctx(), s.runs)
+		if err != nil {
+			return nil, err
 		}
-	}
-	return ids
-}
-
-// waitingRunNames: the sorted names of a stall's runs; a run with no code keeps its ID.
-func (s subscriptionStall) waitingRunNames(names map[string]string) []string {
-	out := make([]string, len(s.runs))
-	for i, id := range s.runs {
-		out[i] = firstString(names[id], id)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// waitingRuns: each waiting run's conversation code, with its task's code.
-func waitingRuns(q *Request, ids []string) (map[string]string, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	rows, err := q.db().DispRunCodes(q.ctx(), ids)
-	names := map[string]string{}
-	for _, r := range rows {
-		name := r.Conversation
-		if r.Task != "" {
-			name = strings.TrimSpace(name + " (" + r.Task + ")")
+		for _, r := range rows {
+			name := firstString(r.Conversation, r.ID)
+			if r.Task != "" {
+				name += " (" + r.Task + ")"
+			}
+			out["problem:"+cause] = append(out["problem:"+cause], waitingRun{name, r.ProjectID})
 		}
-		names[r.ID] = name
+		slices.SortFunc(out["problem:"+cause], func(a, b waitingRun) int { return strings.Compare(a.Run, b.Run) })
 	}
-	return names, err
+	return out, nil
 }
 
-func (st *dispatchStalls) subscriptionFindings(names map[string]string) []contract.Finding {
+func (st *dispatchStalls) subscriptionFindings() []contract.Finding {
 	if st == nil {
 		return nil
 	}
@@ -243,10 +241,8 @@ func (st *dispatchStalls) subscriptionFindings(names map[string]string) []contra
 			}
 			message += " Next reset " + reset + "."
 		}
-		runList := s.waitingRunNames(names)
-		message += " Waiting: " + strings.Join(runList, ", ") + "."
 		findings = append(findings, contract.Finding{Cause: "problem:" + cause, Rule: subscriptionStallRule,
-			Subject: s.name, Text: &message, Value: float64(s.count), ValueIsLowerBound: lowerBound, Exemplars: runList})
+			Subject: s.name, Text: &message, Value: float64(s.count), ValueIsLowerBound: lowerBound, Exemplars: []string{}})
 	}
 	sort.Slice(findings, func(i, j int) bool { return findings[i].Cause < findings[j].Cause })
 	return findings

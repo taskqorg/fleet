@@ -475,6 +475,21 @@ func (q *Queries) AccountInspections(ctx context.Context, accountID *string) ([]
 	return items, nil
 }
 
+const accountLimitProbeFailed = `-- name: AccountLimitProbeFailed :one
+SELECT coalesce((SELECT c.status = 'failed' FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.account_id=ANY($1::text[]) AND x.kind IN ('host_job','tool_run')
+ AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.status IN ('completed','failed')
+ ORDER BY c.updated_at DESC, c.seq DESC LIMIT 1), false)::boolean AS failed
+`
+
+// The last settled limits probe of these accounts failed.
+func (q *Queries) AccountLimitProbeFailed(ctx context.Context, accountIds []string) (bool, error) {
+	row := q.db.QueryRow(ctx, accountLimitProbeFailed, accountIds)
+	var failed bool
+	err := row.Scan(&failed)
+	return failed, err
+}
+
 const accountLimitProbes = `-- name: AccountLimitProbes :many
 SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
  ((x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
@@ -529,23 +544,37 @@ func (q *Queries) AccountLimitProbes(ctx context.Context, arg AccountLimitProbes
 	return items, nil
 }
 
-const accountLimitReadingOnItsWay = `-- name: AccountLimitReadingOnItsWay :one
-SELECT (EXISTS (SELECT 1 FROM execution x JOIN command c ON c.execution_id=x.id
-   WHERE x.account_id=ANY($1::text[]) AND x.kind IN ('host_job','tool_run')
-     AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
-     AND x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
- AND coalesce((SELECT c.status <> 'failed' FROM execution x JOIN command c ON c.execution_id=x.id
-   WHERE x.account_id=ANY($1::text[]) AND x.kind IN ('host_job','tool_run')
-     AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.status IN ('completed','failed')
-   ORDER BY c.updated_at DESC, c.seq DESC LIMIT 1), true))::boolean AS coming
+const accountLimitProbesOutstanding = `-- name: AccountLimitProbesOutstanding :many
+SELECT coalesce(x.account_id, '')::text AS account_id, coalesce(c.host_id, '')::text AS host_id
+ FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.kind IN ('host_job','tool_run') AND x.state IN ('preparing','running','waiting')
+ AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.status IN ('pending','accepted','started')
 `
 
-// A limits probe is outstanding and the last settled one did not fail.
-func (q *Queries) AccountLimitReadingOnItsWay(ctx context.Context, accountIds []string) (bool, error) {
-	row := q.db.QueryRow(ctx, accountLimitReadingOnItsWay, accountIds)
-	var coming bool
-	err := row.Scan(&coming)
-	return coming, err
+type AccountLimitProbesOutstandingRow struct {
+	AccountID string
+	HostID    string
+}
+
+// The account and host of every limits probe that has not settled.
+func (q *Queries) AccountLimitProbesOutstanding(ctx context.Context) ([]AccountLimitProbesOutstandingRow, error) {
+	rows, err := q.db.Query(ctx, accountLimitProbesOutstanding)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccountLimitProbesOutstandingRow
+	for rows.Next() {
+		var i AccountLimitProbesOutstandingRow
+		if err := rows.Scan(&i.AccountID, &i.HostID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const accountLimitRefreshFailures = `-- name: AccountLimitRefreshFailures :one

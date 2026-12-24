@@ -35,7 +35,8 @@ type quotaProbeBinding struct {
 	accountBinding
 }
 
-func refreshPlacementLimits(q *Request, candidates []*candidate, persistedSeen map[string]float64, aliases map[string]string) error {
+func refreshPlacementLimits(q *Request, candidates []*candidate, k *dispatchContext) error {
+	persistedSeen, aliases := k.persistedSeen, k.quotaAliases
 	type request struct {
 		harness  string
 		since    time.Time
@@ -82,13 +83,36 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, persistedSeen m
 		if len(r.unknown) == 0 {
 			continue
 		}
-		coming, err := q.db().AccountLimitReadingOnItsWay(q.ctx(), r.accounts)
+		if err := k.noteOutstandingProbes(q); err != nil {
+			return err
+		}
+		failed, err := q.db().AccountLimitProbeFailed(q.ctx(), r.accounts)
 		if err != nil {
 			return err
 		}
+		// Only a probe on a host of these routes can answer them.
+		asked := slices.ContainsFunc(r.accounts, func(account string) bool {
+			return slices.ContainsFunc(r.hosts, func(host string) bool { return k.probes[[2]string{account, host}] })
+		})
 		for _, c := range r.unknown {
-			c.readingOnItsWay = coming
+			c.readingOnItsWay = asked && !failed
 		}
+	}
+	return nil
+}
+
+// noteOutstandingProbes adds the probes outstanding now to those seen since k's readings were read. A probe that
+// has completed since then is not in those readings, so its answer is still to come for this context.
+func (k *dispatchContext) noteOutstandingProbes(q *Request) error {
+	rows, err := q.db().AccountLimitProbesOutstanding(q.ctx())
+	if err != nil {
+		return err
+	}
+	if k.probes == nil {
+		k.probes = map[[2]string]bool{}
+	}
+	for _, r := range rows {
+		k.probes[[2]string{r.AccountID, r.HostID}] = true
 	}
 	return nil
 }

@@ -417,6 +417,7 @@ type dispatchContext struct {
 	localReadings          map[string][]Reading
 	quotaAliases           map[string]string
 	quotaMembers           map[string]string
+	probes                 map[[2]string]bool                 // {account, host} of the limits probes seen outstanding (noteOutstandingProbes)
 	settings               map[string]contract.PersonSettings // directors’ placement settings, read once per pass
 	shares                 *sharesExpiry                      // the installation shares' end time, read once per pass
 }
@@ -670,6 +671,11 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		if a.Preference != nil {
 			k.accountPreferences[a.ID] = *a.Preference
 		}
+	}
+
+	// Before the readings: a probe that settles between the two is in one of them.
+	if err := k.noteOutstandingProbes(q); err != nil {
+		return nil, err
 	}
 
 	if quota != nil {
@@ -2619,7 +2625,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return err
 			}
 		}
-		if err := refreshPlacementLimits(q, cs, k.persistedSeen, k.quotaAliases); err != nil {
+		if err := refreshPlacementLimits(q, cs, k); err != nil {
 			return err
 		}
 		best, first, held := dispatchChoice(cs)
