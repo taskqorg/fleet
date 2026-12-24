@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -92,8 +93,8 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 				ms := int64(*k.EnabledAt)
 				e.EnabledAt = &ms
 			}
-			if k.Reconcile != nil && k.Reconcile.Recorded != nil && *k.Reconcile.Recorded >= 0 {
-				u := int64(*k.Reconcile.Recorded)
+			if k.UsageBaseline != nil && k.UsageBaseline.Recorded != nil && *k.UsageBaseline.Recorded >= 0 {
+				u := int64(*k.UsageBaseline.Recorded)
 				e.Usage = &u
 			}
 			keys = append(keys, e)
@@ -492,10 +493,11 @@ type usageReport struct {
 type usageReportKey struct {
 	Key     string          `json:"key"`
 	Usage   json.RawMessage `json:"usage"`
+	Cycle   *float64        `json:"cycle"`
 	Unknown json.RawMessage `json:"unknown"`
 }
 
-// Reconcile (§2): the provider's per-key usage since the first observation against the credits recorded through the gateway.
+// Reconcile (§2): the provider's usage or balance against the amounts recorded through the gateway, per closed UTC day.
 func connReconcile(ctx context.Context, a *App) error {
 	if gatewayURL() == "" {
 		return nil
@@ -543,8 +545,32 @@ func connReconcile(ctx context.Context, a *App) error {
 	})
 	cursor.unavailable = coverageErr != nil
 	defer func() { cursor.unavailable = false }()
+	connections, waiting := map[string]apiConnection{}, map[string]bool{}
+	reported := map[string]int{}
 	reconcileErr := runPassItems(ctx, a, "reconcile", cursor, 0, []string{GLOBAL},
-		func(*Request, *passCursor) ([]usageReportKey, error) { return report.Keys, nil },
+		func(q *Request, _ *passCursor) ([]usageReportKey, error) {
+			all, err := apiConnectionAll(q)
+			if err != nil {
+				return nil, err
+			}
+			for _, c := range all {
+				connections[c.Name] = c
+			}
+			for _, row := range report.Keys {
+				k, err := connKeyMaybe(q, "key:"+row.Key)
+				if err != nil {
+					return nil, err
+				}
+				if k != nil {
+					reported[k.ConnectionID]++
+				}
+			}
+			jobs, err := jobsUnread(q, time.Now())
+			for _, j := range jobs {
+				waiting[j.Connection] = true
+			}
+			return report.Keys, err
+		},
 		func(row usageReportKey) (int64, string) { return 0, row.Key },
 		func(q *Request, row usageReportKey) error {
 			k, err := connKeyForUpdate(q, "key:"+row.Key)
@@ -570,21 +596,146 @@ func connReconcile(ctx context.Context, a *App) error {
 					k.UsageBaseline = &usageBaseline{Usage: usage, At: at}
 				}
 				since, _ := jsonAs[float64](k.UsageBaseline.At)
-				recorded, err := q.db().ConnKeyRecordedSince(q.ctx(), db.ConnKeyRecordedSinceParams{Fingerprint: k.Fingerprint, Since: int64(since)})
+				now, _ := jsonAs[float64](at)
+				recorded, err := q.db().ConnRecorded(q.ctx(), db.ConnRecordedParams{Fingerprint: &k.Fingerprint, Since: int64(since), Until: int64(now) + 1})
 				if err != nil {
 					return err
 				}
-				delta := usage - k.UsageBaseline.Usage
-				difference := delta - recorded
-				k.Reconcile = &keyReconcile{At: at, ProviderDelta: &delta, Recorded: &recorded, Difference: &difference}
+				k.UsageBaseline.Recorded = &recorded.Amount
+				source := gatewayProviders[connections[k.ConnectionID].Provider].Usage
+				if source == nil {
+					return nil
+				}
+				if err := keyCompare(q, k, *source, usageReading{Usage: usage, At: int64(now), Cycle: row.Cycle}, waiting[k.ConnectionID], reported[k.ConnectionID]); err != nil {
+					return err
+				}
 			}
 			return connKeyPut(q, *k)
 		})
+	if reconcileErr == nil {
+		reconcileErr = a.store.Write(ctx, nil, []string{GLOBAL}, usageProblems)
+	}
 	if cursor.unavailable && coverageErr == nil {
 		coverageErr = errors.New("usage unavailable for one or more keys")
 	}
 	return errors.Join(reconcileErr, coverageErr)
 }
+
+// keyCompare takes one reading of a key. A window runs from one settled reading to the first settled one of a later UTC day;
+// a step against the direction of spending, or a new billing cycle, drops the open window without a comparison.
+func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now usageReading, waiting bool, reported int) error {
+	rc, last := keyReconcile{}, k.UsageLast
+	if k.Reconcile != nil && k.Reconcile.From != 0 { // a release before kept a sum without a window
+		rc = *k.Reconcile
+	}
+	rc.At, rc.Unknown = jsonBytes(now.At), nil
+	k.Reconcile, k.UsageLast = &rc, &now
+	balance := valueOr(source.Balance)
+	if balance && reported > 1 {
+		unknown := "a balance does not say which of the connection's keys spent"
+		rc = keyReconcile{At: rc.At, Unknown: &unknown}
+		k.UsageStart, k.UsageLast = nil, nil
+		return nil
+	}
+	recorded := func(from, until int64) (db.ConnRecordedRow, error) {
+		of := db.ConnRecordedParams{Since: from, Until: until, Rounds: deref(source.Rounds)}
+		if of.Fingerprint = &k.Fingerprint; balance {
+			of.Fingerprint, of.Connection = nil, &k.ConnectionID
+		}
+		return q.db().ConnRecorded(q.ctx(), of)
+	}
+	if last != nil {
+		step := now.Usage - last.Usage
+		if balance {
+			step = -step
+		}
+		since, err := recorded(last.At, now.At+1)
+		if err != nil {
+			return err
+		}
+		switch {
+		case step < 0 || valueOr(now.Cycle) != valueOr(last.Cycle):
+			k.UsageStart = nil
+		case step > 0 || since.Amount != 0 || waiting: // not settled
+		case k.UsageStart == nil:
+			k.UsageStart = last
+		case last.At/dayMs > k.UsageStart.At/dayMs:
+			used := last.Usage - k.UsageStart.Usage
+			if balance {
+				used = -used
+			}
+			rc.From, rc.To, rc.ProviderDelta = k.UsageStart.At, last.At, &used
+			k.UsageStart = last
+		}
+	}
+	if rc.From == 0 {
+		return nil
+	}
+	sum, err := recorded(rc.From, rc.To)
+	if err != nil {
+		return err
+	}
+	difference := math.Round((*rc.ProviderDelta-sum.Amount)*1e6) / 1e6 // amounts are fractions: no floating point noise
+	if sum.Rounded && math.Abs(difference) <= 1 {
+		difference = 0
+	}
+	rc.Recorded, rc.Difference = &sum.Amount, &difference
+	return nil
+}
+
+const dayMs = 24 * 60 * 60 * 1000
+
+// usageProblems keeps one Problem per provider whose last closed window has a difference.
+func usageProblems(q *Request) error {
+	connections, err := apiConnectionAll(q)
+	if err != nil {
+		return err
+	}
+	parts, order := map[string][]string{}, []string{}
+	for _, c := range connections {
+		source := gatewayProviders[c.Provider].Usage
+		if source == nil {
+			continue
+		}
+		keys, err := connKeysList(q, &c.Name)
+		if err != nil {
+			return err
+		}
+		for _, k := range keys {
+			rc := k.Reconcile
+			if k.State != "active" && k.State != "disabled" || rc == nil || rc.From == 0 || valueOr(rc.Difference) == 0 || valueOr(source.Balance) && *rc.Difference < 0 {
+				continue
+			}
+			what := "used outside Fleet or not counted"
+			if valueOr(source.Balance) {
+				what = "used outside Fleet, expired or not counted"
+			}
+			if *rc.Difference < 0 {
+				what = "recorded by Fleet and not counted by the provider"
+			}
+			if parts[c.Provider] == nil {
+				order = append(order, c.Provider)
+			}
+			stamp := func(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01-02 15:04") }
+			parts[c.Provider] = append(parts[c.Provider], fmt.Sprintf("Key %.12s of %s: %g credits %s (provider %g, Fleet %g, %s to %s UTC).",
+				k.Fingerprint, c.Name, math.Abs(*rc.Difference), what, *rc.ProviderDelta, *rc.Recorded, stamp(rc.From), stamp(rc.To)))
+		}
+	}
+	problems := []Problem{}
+	for _, provider := range order {
+		problem := Problem{Cause: usageCause + provider, RefreshText: true,
+			Text: fmt.Sprintf("%s and Fleet count different usage. %s The next closed day without a difference closes this.", provider, strings.Join(parts[provider], " "))}
+		problems = append(problems, problem)
+		if open, err := q.db().ProblemOpenGet(q.ctx(), problem.Cause); err == nil && open.Text != problem.Text {
+			if err := problemRaise(q, "reconcile", problem); err != nil {
+				return err
+			}
+		}
+	}
+	return problemsSet(q, "reconcile", "^"+usageCause, problems)
+}
+
+const usageCause = "problem:usage:"
 
 func checkUsageReportCoverage(q *Request, rows []usageReportKey) error {
 	reconcilable, err := usageReconcileConnections(q)

@@ -1473,12 +1473,14 @@ func (v *ConnectionKeyProblem) Validate() error {
 	return nil
 }
 
-// ConnectionKeyReconcile: Provider usage since the first check against credits Fleet recorded; unknown: why the provider reported no usage.
+// ConnectionKeyReconcile: at: the last reading. from, to: the last closed day that was compared (ms); absent before the first. providerDelta: what the provider counted in it, recorded: what Fleet recorded, difference: the first less the second, 0 within rounding. unknown: why the last reading failed.
 type ConnectionKeyReconcile struct {
 	At            json.RawMessage `json:"at,omitempty"`
 	Difference    *float64        `json:"difference,omitempty"`
+	From          *int64          `json:"from,omitempty"`
 	ProviderDelta *float64        `json:"providerDelta,omitempty"`
 	Recorded      *float64        `json:"recorded,omitempty"`
+	To            *int64          `json:"to,omitempty"`
 	Unknown       *string         `json:"unknown,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`

@@ -226,6 +226,8 @@ type connKey struct {
 	Problem        *keyProblem    `json:"problem,omitempty"`
 	Reconcile      *keyReconcile  `json:"reconcile,omitempty"`
 	UsageBaseline  *usageBaseline `json:"usageBaseline,omitempty"`
+	UsageStart     *usageReading  `json:"usageStart,omitempty"`
+	UsageLast      *usageReading  `json:"usageLast,omitempty"`
 }
 
 type connKeyPayload struct {
@@ -238,6 +240,8 @@ type connKeyPayload struct {
 	Problem        *keyProblem    `json:"problem,omitempty"`
 	Reconcile      *keyReconcile  `json:"reconcile,omitempty"`
 	UsageBaseline  *usageBaseline `json:"usageBaseline,omitempty"`
+	UsageStart     *usageReading  `json:"usageStart,omitempty"`
+	UsageLast      *usageReading  `json:"usageLast,omitempty"`
 }
 
 func connKeyOf(r db.ConnectionKey) (connKey, error) {
@@ -250,7 +254,7 @@ func connKeyOf(r db.ConnectionKey) (connKey, error) {
 		ProjectID: r.ProjectID, AddedAt: timeMs(r.AddedAt),
 		AddedBy: p.AddedBy, UpdatedAt: p.UpdatedAt, EnabledAt: p.EnabledAt,
 		DisabledReason: p.DisabledReason, DisabledAt: p.DisabledAt, Problem: p.Problem,
-		Reconcile: p.Reconcile, UsageBaseline: p.UsageBaseline,
+		Reconcile: p.Reconcile, UsageBaseline: p.UsageBaseline, UsageStart: p.UsageStart, UsageLast: p.UsageLast,
 	}, nil
 }
 
@@ -303,7 +307,7 @@ func connKeyPut(q *Request, k connKey) error {
 		Kind:    k.Kind,
 		AddedBy: k.AddedBy, UpdatedAt: k.UpdatedAt, EnabledAt: k.EnabledAt,
 		DisabledReason: k.DisabledReason, DisabledAt: k.DisabledAt, Problem: k.Problem,
-		Reconcile: k.Reconcile, UsageBaseline: k.UsageBaseline,
+		Reconcile: k.Reconcile, UsageBaseline: k.UsageBaseline, UsageStart: k.UsageStart, UsageLast: k.UsageLast,
 	}
 	if err := q.db().ConnectionKeyPut(q.ctx(), db.ConnectionKeyPutParams{
 		ID:           k.ID,
@@ -328,19 +332,29 @@ type keyProblem struct {
 	At      int64  `json:"at"`
 }
 
-// keyReconcile: the last usage reconcile of a key (§2).
+// keyReconcile: the last usage reconcile of a key (§2). From and To are the compared window; without them nothing was compared.
 type keyReconcile struct {
 	At            json.RawMessage `json:"at,omitempty"`
+	From          int64           `json:"from,omitempty"`
+	To            int64           `json:"to,omitempty"`
 	Unknown       *string         `json:"unknown,omitempty"`
 	ProviderDelta *float64        `json:"providerDelta,omitempty"`
 	Recorded      *float64        `json:"recorded,omitempty"`
 	Difference    *float64        `json:"difference,omitempty"`
 }
 
-// usageBaseline: the provider's usage of a key when Fleet first observed it.
+// usageBaseline: the provider's usage of a key when Fleet first observed it, and the amount recorded since (least_used).
 type usageBaseline struct {
-	Usage float64         `json:"usage"`
-	At    json.RawMessage `json:"at"`
+	Usage    float64         `json:"usage"`
+	At       json.RawMessage `json:"at"`
+	Recorded *float64        `json:"recorded,omitempty"`
+}
+
+// usageReading: the provider's number at a time. UsageLast is the latest one, UsageStart the settled one that began the window.
+type usageReading struct {
+	Usage float64  `json:"usage"`
+	At    int64    `json:"at"`
+	Cycle *float64 `json:"cycle,omitempty"`
 }
 
 // runToken: a run token row (run_token).

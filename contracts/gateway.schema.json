@@ -16,7 +16,7 @@
       "transport": {"$comment": "Project resource transport. mysql and postgres use the grant's database user through SSH, files uses SFTP, and http uses the connection's HTTPS policy.", "$ref": "#/$defs/GatewayTransport"},
       "tools": {"type": "object", "additionalProperties": {"$ref": "#/$defs/GatewayTool"}},
       "usage": {"$ref": "#/$defs/GatewayUsageSource"}}},
-    "GatewayUsageSource": {"$comment": "Per-key usage report (reconcile): GET path, and the dotted field holding the number.", "type": "object", "required": ["path", "field"], "properties": {"path": {"type": "string"}, "field": {"type": "string"}}},
+    "GatewayUsageSource": {"$comment": "Per-key usage report (reconcile): GET path, and the dotted field holding the number.", "type": "object", "required": ["path", "field"], "properties": {"path": {"type": "string"}, "field": {"type": "string"}, "balance": {"$comment": "The number is what is left on the whole account, not what the key used.", "type": "boolean"}, "cycle": {"$comment": "Dotted number that changes when the provider starts a new billing cycle.", "type": "string"}, "rounds": {"$comment": "The tool whose use the provider gathers to whole units: a window with such a call may differ by one.", "type": "string"}}},
     "GatewayTool": {"type": "object", "additionalProperties": true, "required": ["method", "path", "idempotent", "unit"], "properties": {
       "method": {"type": "string"},
       "path": {"type": "string"},

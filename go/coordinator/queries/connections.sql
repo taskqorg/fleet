@@ -130,10 +130,13 @@ UPDATE execution_totals SET wall_ms= @ms::bigint,wall_ms_basis='measured',active
 -- name: ConnExecutionExists :one
 SELECT EXISTS (SELECT 1 FROM execution e WHERE e.id = @id::text UNION ALL SELECT 1 FROM tool_call_receipt r WHERE r.id = @id::text);
 
--- name: ConnKeyRecordedSince :one
--- The cost recorded for a key's calls since a time (ms).
-SELECT coalesce(sum((t.connection_cost->>'amount')::numeric),0)::float8 FROM execution e JOIN execution_totals t ON t.execution_id=e.id
- WHERE e.kind='tool_run' AND e.data->>'keyFingerprint'= @fingerprint::text AND (e.data->>'startedAt')::bigint>= @since::bigint;
+-- name: ConnRecorded :one
+-- The amount recorded for the calls of a key, or of a whole connection, that started in [since, until) (ms), and whether
+-- one of them used the tool @rounds.
+SELECT coalesce(sum((t.connection_cost->>'amount')::numeric),0)::float8 AS amount, coalesce(bool_or(e.data->>'tool'= @rounds::text),false)::boolean AS rounded
+ FROM execution e JOIN execution_totals t ON t.execution_id=e.id
+ WHERE e.kind='tool_run' AND (e.data->>'keyFingerprint'=sqlc.narg(fingerprint)::text OR e.data->>'connection'=sqlc.narg(connection)::text)
+ AND (e.data->>'startedAt')::bigint>= @since::bigint AND (e.data->>'startedAt')::bigint< @until::bigint;
 
 -- name: APIConnectionByID :one
 SELECT * FROM api_connection WHERE id=$1;

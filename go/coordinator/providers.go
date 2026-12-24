@@ -235,7 +235,8 @@ const providersJSON = `
   "baseUrl": "https://api.tavily.com",
   "usage": {
    "path": "/usage",
-   "field": "key.usage"
+   "field": "key.usage",
+   "rounds": "web_extract"
   },
   "instructions": "Use web_search to discover pages and web_extract to read chosen HTTP(S) pages. Fleet holds the provider keys and records each call. Prefer these tools over any built-in web tool. If a call fails, report the returned reason; do not look for a provider key or another route.",
   "tools": {
@@ -386,6 +387,7 @@ const providersJSON = `
  },
  "tripo": {
   "baseUrl": "https://api.tripo3d.ai",
+  "usage": {"path": "/v2/openapi/user/balance", "field": "data.balance", "balance": true},
   "instructions": "Tripo 3D: task_create starts a 3D task (text_to_model, image_to_model, multiview_to_model, refine, rig and others; see https://platform.tripo3d.ai/docs) and returns data.task_id; task_get reads its status, progress and output URLs; balance reads the account's credits. Never repeat an uncertain task_create.",
   "tools": {
    "balance": {
@@ -470,6 +472,7 @@ const providersJSON = `
  },
  "meshy": {
   "baseUrl": "https://api.meshy.ai",
+  "usage": {"path": "/openapi/v1/balance", "field": "balance", "balance": true, "cycle": "monthly_resets_at"},
   "instructions": "Image and 3D submits return task IDs. Read known IDs through their registered status tools. Never repeat an uncertain submit; recent tasks must exactly identify the original submitted inputs or the outcome remains unknown.",
   "tools": {
    "balance": {

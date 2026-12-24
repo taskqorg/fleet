@@ -491,24 +491,6 @@ func (q *Queries) ConnJobsUnread(ctx context.Context, since time.Time) ([]ConnJo
 	return items, nil
 }
 
-const connKeyRecordedSince = `-- name: ConnKeyRecordedSince :one
-SELECT coalesce(sum((t.connection_cost->>'amount')::numeric),0)::float8 FROM execution e JOIN execution_totals t ON t.execution_id=e.id
- WHERE e.kind='tool_run' AND e.data->>'keyFingerprint'= $1::text AND (e.data->>'startedAt')::bigint>= $2::bigint
-`
-
-type ConnKeyRecordedSinceParams struct {
-	Fingerprint string
-	Since       int64
-}
-
-// The cost recorded for a key's calls since a time (ms).
-func (q *Queries) ConnKeyRecordedSince(ctx context.Context, arg ConnKeyRecordedSinceParams) (float64, error) {
-	row := q.db.QueryRow(ctx, connKeyRecordedSince, arg.Fingerprint, arg.Since)
-	var column_1 float64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const connKeyRequest = `-- name: ConnKeyRequest :one
 SELECT state::text AS state, coalesce(answer,'')::text AS answer,
  (CASE WHEN jsonb_typeof(options->'connection')='string' THEN options->>'connection' ELSE '' END)::text AS connection
@@ -587,6 +569,41 @@ func (q *Queries) ConnPersonExists(ctx context.Context, email string) (bool, err
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const connRecorded = `-- name: ConnRecorded :one
+SELECT coalesce(sum((t.connection_cost->>'amount')::numeric),0)::float8 AS amount, coalesce(bool_or(e.data->>'tool'= $1::text),false)::boolean AS rounded
+ FROM execution e JOIN execution_totals t ON t.execution_id=e.id
+ WHERE e.kind='tool_run' AND (e.data->>'keyFingerprint'=$2::text OR e.data->>'connection'=$3::text)
+ AND (e.data->>'startedAt')::bigint>= $4::bigint AND (e.data->>'startedAt')::bigint< $5::bigint
+`
+
+type ConnRecordedParams struct {
+	Rounds      string
+	Fingerprint *string
+	Connection  *string
+	Since       int64
+	Until       int64
+}
+
+type ConnRecordedRow struct {
+	Amount  float64
+	Rounded bool
+}
+
+// The amount recorded for the calls of a key, or of a whole connection, that started in [since, until) (ms), and whether
+// one of them used the tool @rounds.
+func (q *Queries) ConnRecorded(ctx context.Context, arg ConnRecordedParams) (ConnRecordedRow, error) {
+	row := q.db.QueryRow(ctx, connRecorded,
+		arg.Rounds,
+		arg.Fingerprint,
+		arg.Connection,
+		arg.Since,
+		arg.Until,
+	)
+	var i ConnRecordedRow
+	err := row.Scan(&i.Amount, &i.Rounded)
+	return i, err
 }
 
 const connSetUsageKey = `-- name: ConnSetUsageKey :exec
