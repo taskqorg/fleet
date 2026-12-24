@@ -117,8 +117,10 @@ func projectReadinessPlacementWaits(q *Request, projectID string, settings rawOb
 		}
 		marked, _ := jsonBool(payload["verifyBeforePlacement"])
 		if marked && !projectReadinessInputsChanged(recOf(payload["project"]), settings) {
-			waits[deref(row.HostID)] = row.ExecutionState != db.ExecutionStateSucceeded ||
-				!agentView[contract.Readiness](json.RawMessage(row.ReadinessData)).Ok
+			r := agentView[contract.Readiness](json.RawMessage(row.ReadinessData))
+			// A check stored as failed for a project policy alone passed for the host.
+			policyOnly := row.ExecutionState == db.ExecutionStateFailed && len(r.Checks) > 0 && r.HostPasses()
+			waits[deref(row.HostID)] = !policyOnly && (row.ExecutionState != db.ExecutionStateSucceeded || !r.Ok)
 		}
 	}
 	return waits, nil

@@ -412,13 +412,9 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			checks = append(checks, check("tool:"+tool, name, failed))
 		}
 	}
-	ok := true
-	for _, c := range checks {
-		if c.Status != contract.CheckStatusOk && !c.ProjectPolicy() {
-			ok = false
-		}
-	}
-	return contract.Readiness{HostId: host, Ok: ok, Checks: checks}
+	result := contract.Readiness{HostId: host, Checks: checks}
+	result.Ok = result.HostPasses()
+	return result
 }
 
 // claudeChecks: the placement, and on WSL the login (.credentials.json) of each Claude account home; presence only.

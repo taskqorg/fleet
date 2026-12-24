@@ -581,16 +581,15 @@ func syncReadinessProblems(q *Request, now int64) error {
 	}
 
 	// 5. The failed checks of the latest full readiness check of each bound project and host.
-	// A project policy check is one Problem of the project, from the newest answer for each target on any host.
+	// A project policy check is one Problem of the project: open while a host reports it failed, cleared only when every
+	// bound host of the project answered and each target was read.
 	evaluated := map[string]bool{}    // host|project: a finished check answered
 	unknown := map[string]bool{}      // host|gap key: that check could not tell
 	pipelineHeld := map[string]bool{} // cause of the project's Problem: nothing confirms it cleared
 	for _, p := range slices.Sorted(maps.Keys(boundProjects)) {
 		settings := projectSettingsOf(q, p)
-		policy := map[string]contract.ReadinessCheck{} // by target: the newest ok or failed answer
-		policyAt := map[string]int64{}
-		unread := map[string]bool{} // targets some host could not read
-		answered := false
+		var lines []string
+		read := map[string]bool{} // policy target: whether some host could read it
 		rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), p)
 		if err != nil {
 			return err
@@ -605,10 +604,9 @@ func syncReadinessProblems(q *Request, now int64) error {
 			complete := true
 			for _, c := range agentView[contract.Readiness](json.RawMessage(row.ReadinessData)).Checks {
 				if c.ProjectPolicy() {
-					if c.Status == contract.CheckStatusUnknown {
-						unread[c.Target] = true
-					} else if row.CreatedAtMs >= policyAt[c.Target] {
-						policy[c.Target], policyAt[c.Target] = c, row.CreatedAtMs
+					read[c.Target] = read[c.Target] || c.Status != contract.CheckStatusUnknown
+					if c.Status == contract.CheckStatusFailed {
+						lines = appendUnique(lines, deref(c.Reason)+" ("+c.Target+")")
 					}
 					continue
 				}
@@ -624,22 +622,18 @@ func syncReadinessProblems(q *Request, now int64) error {
 			}
 			if complete {
 				evaluated[hostID+"|"+p] = true
-				answered = true
 			}
 		}
-		var lines []string
-		for _, target := range slices.Sorted(maps.Keys(policy)) {
-			if c := policy[target]; c.Status == contract.CheckStatusFailed {
-				lines = append(lines, deref(c.Reason)+" ("+target+")")
-			}
-		}
+		slices.Sort(lines)
 		cause := readinessPipelineCausePrefix + p
-		for target := range unread {
-			if _, known := policy[target]; !known {
-				answered = false
+		for h := range targetsByHost {
+			if bound[h+"|"+p] && !evaluated[h+"|"+p] {
+				pipelineHeld[cause] = true
 			}
 		}
-		pipelineHeld[cause] = !answered
+		if slices.Contains(slices.Collect(maps.Values(read)), false) {
+			pipelineHeld[cause] = true
+		}
 		if len(lines) > 0 {
 			title := "Merge does not require a green pipeline"
 			remedy := strings.Join(lines, "; ") + ". Require a successful, not skipped pipeline in the GitLab merge request settings."
