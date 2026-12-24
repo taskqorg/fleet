@@ -77,42 +77,21 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, k *dispatchCont
 	}
 	for _, id := range ordered {
 		r := byAccount[id]
-		if _, _, err := requestLimitProbe(q, id, r.harness, r.bindings, persistedSeen, r.accounts, r.hosts, r.since); err != nil {
+		sent, _, err := requestLimitProbe(q, id, r.harness, r.bindings, persistedSeen, r.accounts, r.hosts, r.since)
+		if err != nil {
 			return err
 		}
-		if len(r.unknown) == 0 {
+		// The answer is still to come when the probe these routes rely on is not among those the readings hold.
+		if len(r.unknown) == 0 || sent.ExecutionId == "" || slices.Contains(k.answeredProbes, sent.ExecutionId) {
 			continue
-		}
-		if err := k.noteOutstandingProbes(q); err != nil {
-			return err
 		}
 		failed, err := q.db().AccountLimitProbeFailed(q.ctx(), r.accounts)
 		if err != nil {
 			return err
 		}
-		// Only a probe on a host of these routes can answer them.
-		asked := slices.ContainsFunc(r.accounts, func(account string) bool {
-			return slices.ContainsFunc(r.hosts, func(host string) bool { return k.probes[[2]string{account, host}] })
-		})
 		for _, c := range r.unknown {
-			c.readingOnItsWay = asked && !failed
+			c.readingOnItsWay = !failed
 		}
-	}
-	return nil
-}
-
-// noteOutstandingProbes adds the probes outstanding now to those seen since k's readings were read. A probe that
-// has completed since then is not in those readings, so its answer is still to come for this context.
-func (k *dispatchContext) noteOutstandingProbes(q *Request) error {
-	rows, err := q.db().AccountLimitProbesOutstanding(q.ctx())
-	if err != nil {
-		return err
-	}
-	if k.probes == nil {
-		k.probes = map[[2]string]bool{}
-	}
-	for _, r := range rows {
-		k.probes[[2]string{r.AccountID, r.HostID}] = true
 	}
 	return nil
 }

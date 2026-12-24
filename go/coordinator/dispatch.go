@@ -23,6 +23,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -417,7 +418,7 @@ type dispatchContext struct {
 	localReadings          map[string][]Reading
 	quotaAliases           map[string]string
 	quotaMembers           map[string]string
-	probes                 map[[2]string]bool                 // {account, host} of the limits probes seen outstanding (noteOutstandingProbes)
+	answeredProbes         []string                           // limits probes that had settled before the readings were read, which hold their answers
 	settings               map[string]contract.PersonSettings // directors’ placement settings, read once per pass
 	shares                 *sharesExpiry                      // the installation shares' end time, read once per pass
 }
@@ -673,8 +674,10 @@ func loadDispatchContextWithQuota(q *Request, traceCtx context.Context, quota *r
 		}
 	}
 
-	// Before the readings: a probe that settles between the two is in one of them.
-	if err := k.noteOutstandingProbes(q); err != nil {
+	// Before the readings, so the readings hold the answer of every probe listed here. A probe older than one refresh
+	// interval is never reused (requestLimitProbe).
+	k.answeredProbes, err = q.db().AccountLimitProbesSettled(q.ctx(), pgtype.Timestamptz{Time: time.Now().Add(-limitRefreshInterval()), Valid: true})
+	if err != nil {
 		return nil, err
 	}
 

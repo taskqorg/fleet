@@ -51,12 +51,12 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
       (x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started')))
  ORDER BY c.host_id, reuse DESC, c.seq DESC;
 
--- name: AccountLimitProbesOutstanding :many
--- The account and host of every limits probe that has not settled.
-SELECT coalesce(x.account_id, '')::text AS account_id, coalesce(c.host_id, '')::text AS host_id
- FROM execution x JOIN command c ON c.execution_id=x.id
- WHERE x.kind IN ('host_job','tool_run') AND x.state IN ('preparing','running','waiting')
- AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.status IN ('pending','accepted','started');
+-- name: AccountLimitProbesSettled :many
+-- The runs of the limits probes that settled since the given time: no longer outstanding as AccountLimitProbes reads it.
+SELECT x.id FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.kind IN ('host_job','tool_run') AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
+ AND (x.state NOT IN ('preparing','running','waiting') OR c.status NOT IN ('pending','accepted','started'))
+ AND c.updated_at >= sqlc.arg(since)::timestamptz;
 
 -- name: AccountLimitProbeFailed :one
 -- The last settled limits probe of these accounts failed.

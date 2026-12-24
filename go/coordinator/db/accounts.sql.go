@@ -544,32 +544,27 @@ func (q *Queries) AccountLimitProbes(ctx context.Context, arg AccountLimitProbes
 	return items, nil
 }
 
-const accountLimitProbesOutstanding = `-- name: AccountLimitProbesOutstanding :many
-SELECT coalesce(x.account_id, '')::text AS account_id, coalesce(c.host_id, '')::text AS host_id
- FROM execution x JOIN command c ON c.execution_id=x.id
- WHERE x.kind IN ('host_job','tool_run') AND x.state IN ('preparing','running','waiting')
- AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.status IN ('pending','accepted','started')
+const accountLimitProbesSettled = `-- name: AccountLimitProbesSettled :many
+SELECT x.id FROM execution x JOIN command c ON c.execution_id=x.id
+ WHERE x.kind IN ('host_job','tool_run') AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits'
+ AND (x.state NOT IN ('preparing','running','waiting') OR c.status NOT IN ('pending','accepted','started'))
+ AND c.updated_at >= $1::timestamptz
 `
 
-type AccountLimitProbesOutstandingRow struct {
-	AccountID string
-	HostID    string
-}
-
-// The account and host of every limits probe that has not settled.
-func (q *Queries) AccountLimitProbesOutstanding(ctx context.Context) ([]AccountLimitProbesOutstandingRow, error) {
-	rows, err := q.db.Query(ctx, accountLimitProbesOutstanding)
+// The runs of the limits probes that settled since the given time: no longer outstanding as AccountLimitProbes reads it.
+func (q *Queries) AccountLimitProbesSettled(ctx context.Context, since pgtype.Timestamptz) ([]string, error) {
+	rows, err := q.db.Query(ctx, accountLimitProbesSettled, since)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []AccountLimitProbesOutstandingRow
+	var items []string
 	for rows.Next() {
-		var i AccountLimitProbesOutstandingRow
-		if err := rows.Scan(&i.AccountID, &i.HostID); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
