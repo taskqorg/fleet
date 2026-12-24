@@ -331,6 +331,8 @@ func capacityRefusal(cause, skipped string) bool {
 	switch code {
 	case RefusalHostOverloaded:
 		return !strings.Contains(skipped, "(free disk ") && !strings.Contains(skipped, "free memory is unknown")
+	case RefusalHostReviewCheckout: // a host that the project has no environment on; it takes other projects' work
+		return strings.HasSuffix(cause, missingProjectEnvironmentCause("")[len("host:"):])
 	case RefusalHostBrowserGrant: // one project's missing grant, named by its waiting task; the host takes other work
 		return true
 	case RefusalHostPreparation:

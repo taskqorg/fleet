@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -93,8 +94,8 @@ func TestAcceptance(t *testing.T) {
 			t.Errorf("%s: a finished run with no change: %t, want %t", c.name, got, c.want)
 		}
 	}
-	// Who judges a no-change result: a project member's login, also a machine login such as the coordinator's; never a
-	// run or conversation or bot (q.agent), a viewer, or a person without the project.
+	// Who judges a no-change result: whoever has the project, a person, a machine login or an agent; never a viewer or a
+	// person without the project. That the task's own run may not is checked with the release of a stop.
 	project := "fleet"
 	member := &Person{Email: "coordinator@example.test", Grants: []personGrant{{Kind: "project", ID: project}}}
 	for _, c := range []struct {
@@ -104,14 +105,24 @@ func TestAcceptance(t *testing.T) {
 	}{
 		{"project member", &Request{person: member}, true},
 		{"coordinator machine login", &Request{person: &Person{Email: "site-agents", AccessCommonName: "site-agents", Grants: member.Grants}}, true},
-		{"the run that reported", &Request{person: member, agent: "execution:6fe1c747"}, false},
-		{"a bot", &Request{person: member, agent: "bot:pm"}, false},
+		{"a bot", &Request{person: member, agent: "bot:pm"}, true},
 		{"viewer", &Request{person: &Person{Email: "v@example.test", Roles: []string{"viewer"}, Grants: member.Grants}}, false},
 		{"other project", &Request{person: &Person{Email: "o@example.test", Grants: []personGrant{{Kind: "project", ID: "elsewhere"}}}}, false},
 	} {
 		if got := mayJudgeNoChange(c.q, db.Task{ProjectID: &project}); got != c.want {
 			t.Errorf("%s judges a no-change result: %t, want %t", c.name, got, c.want)
 		}
+	}
+	// Agents press the same buttons as people (fleet.md R7). Only secrets, identity and the owner's choice of an unsealed
+	// design stay closed to them; a new "agent": "no" needs the owner's decision.
+	if want := []string{"connections_key_add", "connections_token_create", "design_unsealed_select", "hosts_register", "hosts_rotate_secret",
+		"local_agent_connect", "service_grant_take", "telegram_link_code"}; !slices.Equal(personOnlyOperations, want) {
+		t.Errorf("operations closed to agents: %v, want %v", personOnlyOperations, want)
+	}
+	// A host without an environment for one project takes the work of the others: it does not refuse starts.
+	if !capacityRefusal(missingProjectEnvironmentCause("windows"), "windows has no environment for project cs") ||
+		capacityRefusal("host:windows:review-checkout", "No compatible repository checkout on windows") {
+		t.Error("a missing project environment counts as a fault of the host, or a missing checkout does not")
 	}
 
 	file := func(name, state string, required bool) []db.Artifact {

@@ -82,6 +82,55 @@ func answersInPerson(q *Request) bool {
 	return entry == nil || !entry.machine()
 }
 
+// mayDecideTask reports whether q may settle what a task is waiting for: whoever has write access to its project, a person,
+// an outside agent, a machine login, a bot or a run alike (fleet.md R7). Only the task's own runs, their reviewers and the
+// helpers they started may not: they do not judge their own work or end a stop that was put on it. Fleet's automatic paths
+// have no caller and decide nothing here.
+func mayDecideTask(q *Request, task string) bool {
+	if q.person == nil || isViewer(q.person) || q.caller != nil {
+		return false
+	}
+	if q.agent == "" {
+		return q.host == nil // a host speaks only for the agent whose call it carries
+	}
+	id, ok := strings.CutPrefix(q.agent, "execution:")
+	if !ok || task == "" {
+		return true
+	}
+	return !workOfTask(q, id, task)
+}
+
+// workOfTask: the run works for the task: it is the task's own, reviews it, or was started by such a run. A run that cannot
+// be read counts as the task's own.
+func workOfTask(q *Request, run, task string) bool {
+	seen, next := map[string]bool{}, []string{run}
+	for len(next) > 0 {
+		id := next[0]
+		next = next[1:]
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		e, err := getExecution(q, id)
+		if err != nil {
+			return true
+		}
+		if e.TaskID == task {
+			return true
+		}
+		next = append(next, e.ParentExecutionID)
+		if e.SessionID == "" {
+			continue
+		}
+		s, err := sessionByID(q, e.SessionID)
+		if err != nil || s.TaskID == task || s.ReviewTaskID == task {
+			return true
+		}
+		next = append(next, s.CreatedByExecutionID, s.ParentExecutionID)
+	}
+	return false
+}
+
 // personalDecision: the fields of a question that a signed-in person decides in person (fleet-people-access.md#question-answer-authority).
 type personalDecision struct {
 	SiteAccessKeys json.RawMessage `json:"siteAccessKeys"`

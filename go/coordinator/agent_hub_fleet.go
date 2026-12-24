@@ -16,7 +16,7 @@ import (
 
 // Browser operations with a single-project binding on the outside hub.
 var hubFleetOps = []string{
-	"task_create", "task_update", "task_release", "task_hold", "task_request_acceptance",
+	"task_create", "task_update", "task_release", "task_hold", "task_request_acceptance", "task_accept", "task_reopen",
 	"questions_list", "question_answer", "problem_recover",
 }
 

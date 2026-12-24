@@ -194,8 +194,8 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			auditNote = recoveryExhaustedStall
 		}
 	case "offer":
-		humanOperator := operator && checkHumanAcceptance(q, t, "", true) == nil
-		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest, humanOperator)
+		decides := !duty && checkHumanAcceptance(q, t, "", true) == nil
+		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest, decides)
 	case "complete_with_gap":
 		var plan deliveredGap
 		plan, err = planRecoveryDeliveredGapFor(q, t, nil)
@@ -1524,7 +1524,7 @@ func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 		return offer, err
 	} else if ok {
 		if !operator {
-			return offer, fail(403, "Only a human operator can offer an installed delivery after a failed verification turn")
+			return offer, fail(403, "The task's own run cannot offer an installed delivery after a failed verification turn")
 		}
 		summary, err := failedTurnSummary(q, latest)
 		if err != nil {

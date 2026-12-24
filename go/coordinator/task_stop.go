@@ -231,8 +231,8 @@ func queueMergeStop(q *Request, t db.Task, r db.TaskReviewPublishedChangesRow, s
 	}{r.Branch, r.Number, command, t.ID}, auditExtra{ProjectID: &project})
 }
 
-// giveTaskBack ends "finishing outside Fleet" on a waiting task: Fleet decides its next action again. Only a person
-// can reverse the owner's decision; a run cannot take the task for itself.
+// giveTaskBack ends "finishing outside Fleet" on a waiting task: Fleet decides its next action again. A person or an agent
+// can do it; the task's own run cannot take the task for itself.
 func giveTaskBack(q *Request, id string) (bool, error) {
 	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 		return false, err
@@ -244,8 +244,8 @@ func giveTaskBack(q *Request, id string) (bool, error) {
 	if t.State != db.TaskStateWaiting || !finishingOutside(t) {
 		return false, nil
 	}
-	if q.agent != "" || q.person == nil {
-		return false, fail(403, "Only a person can give a task that is finishing outside Fleet back to Fleet")
+	if !mayDecideTask(q, id) {
+		return false, fail(403, "The task's own run cannot give a task that is finishing outside Fleet back to Fleet")
 	}
 	if _, err := taskTransition(q, id, "given_back", ""); err != nil {
 		return false, err

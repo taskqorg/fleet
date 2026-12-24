@@ -390,7 +390,7 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 	if trigger == "hold" && state == "waiting" && deref(t.WaitReason) == awaitingReviewReplan {
 		return "", fail(409, "Task waiting for its review replan cannot hold")
 	}
-	if (trigger == "release" || trigger == "resume") && heldFromForge(t) && !answersInPerson(q) {
+	if (trigger == "release" || trigger == "resume") && heldFromForge(t) && !mayDecideTask(q, t.ID) {
 		return "", fail(403, "Somebody else stopped this change on the forge: "+firstString(deref(t.HoldReason), forgeStopRelease))
 	}
 	if trigger == "hold" && !fromForge && reason != "" && reason != holdReasonFplan {
@@ -449,7 +449,7 @@ func taskTransitionBy(q *Request, id, trigger, reason, by, byName string) (strin
 		return "", fail(409, "Task state changed concurrently")
 	}
 	if trigger == "release" || trigger == "resume" || trigger == "given_back" {
-		if err := personLetsTaskGo(q, id, t.ProjectID, trigger); err != nil {
+		if err := letsTaskGo(q, id, t.ProjectID, trigger); err != nil {
 			return "", err
 		}
 	}
@@ -1907,7 +1907,10 @@ func sameDeliveryRef(a, b *deliveryMergedPR) bool {
 }
 
 func checkHumanAcceptance(q *Request, t db.Task, by string, forceHuman bool) error {
-	if taskRequiresHuman(t) || forceHuman {
+	if forceHuman && !taskRequiresHuman(t) && (by == deliveryActor || !mayDecideTask(q, t.ID)) {
+		return fail(403, "This result needs a decision of somebody other than the task's own run")
+	}
+	if taskRequiresHuman(t) {
 		if q.hubFleet != nil {
 			return fail(403, "This result requires human acceptance")
 		}

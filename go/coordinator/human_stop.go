@@ -24,7 +24,7 @@ import (
 // forgeStopTool reads who changed a change's draft state, merge queue entry and auto-merge.
 const forgeStopTool = "delivery_stop_events"
 
-// forgeStopReleased (on the task) records that a person let the task go on (personLetsTaskGo). It covers every stop made
+// forgeStopReleased (on the task) records that a person or an agent let the task go on (letsTaskGo). It covers every stop made
 // before it.
 const forgeStopReleased = "forge_stop_released"
 
@@ -362,14 +362,14 @@ func holdStoppedOnForge(q *Request, t db.Task, c forgeChange, stops []forgeStopE
 }
 
 // forgeStopRelease says who ends a stop, and where.
-const forgeStopRelease = "Only a signed-in person ends this stop: Release on the task page in Fleet. An agent or a machine login (site-agents, an outside agent) cannot"
+const forgeStopRelease = "Release ends this stop: task_release, or Release on the task page in Fleet. The task's own run cannot release it"
 
-// personLetsTaskGo: a person released or resumed the task, took it back from outside Fleet, or told Fleet to reopen its
+// letsTaskGo: a person or an agent other than the task's own run (mayDecideTask) released or resumed the task, took it back from outside Fleet, or told Fleet to reopen its
 // change, continue on its branch, mark it ready or merge it. That ends every earlier stop, whatever held the task, and also
-// when the forge names Fleet's own account for what Fleet then does. An agent or a machine login that does the same ends no
-// stop, and a retry ends none either: whoever retries a failed run was not shown the stop.
-func personLetsTaskGo(q *Request, task string, project *string, act string) error {
-	if task == "" || !answersInPerson(q) {
+// when the forge names Fleet's own account for what Fleet then does. The task's own run ends no stop, and a retry ends none
+// either: whoever retries a failed run was not shown the stop.
+func letsTaskGo(q *Request, task string, project *string, act string) error {
+	if task == "" || !mayDecideTask(q, task) {
 		return nil
 	}
 	return audit(q, "task:"+task, forgeStopReleased, nil, act, auditExtra{ProjectID: project})

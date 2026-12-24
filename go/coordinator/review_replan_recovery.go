@@ -289,7 +289,7 @@ func adoptReplanBranchOp(q *Request, p db.Problem, reason string) (contract.Prob
 	}); err != nil {
 		return out, err
 	}
-	if err := personLetsTaskGo(q, t.ID, t.ProjectID, adoptReplanBranch); err != nil {
+	if err := letsTaskGo(q, t.ID, t.ProjectID, adoptReplanBranch); err != nil {
 		return out, err
 	}
 	if err := wakeTask(q, t.ID); err != nil {
