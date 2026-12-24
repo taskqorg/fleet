@@ -6,10 +6,10 @@ export const accounts = [
   { id: 'claude-team', name: 'Claude · Team', used: 83, resetText: 'Resets in 4h', switchPct: 85 },
 ];
 export const thirty = {
-  delivered: 142, dates: '12 Nov–11 Dec UTC', previousDates: '13 Oct–11 Nov UTC', usd: 8100, previousUsd: 7100,
+  delivered: 142, dates: '12 Nov–11 Dec UTC', previousDates: '13 Oct–11 Nov UTC', spend: { billedUsd: 12.4, subscriptionUsd: 8100 }, previous: { billedUsd: 9.1, subscriptionUsd: 7100 },
   coverage: { unpriced: [{ model: 'Gemini 3 Pro · Antigravity', tokens: '44.6M', runs: 395 }], unknownBot: 74, unknownCategory: 100 },
 };
 export const seven = {
-  delivered: 28, dates: '5–11 Dec UTC', previousDates: '28 Nov–4 Dec UTC', usd: 1560, previousUsd: 1404,
+  delivered: 28, dates: '5–11 Dec UTC', previousDates: '28 Nov–4 Dec UTC', spend: { billedUsd: 2.3, subscriptionUsd: 1560 }, previous: { billedUsd: 1.8, subscriptionUsd: 1404 },
   coverage: { unpriced: [{ model: 'Gemini 3 Pro · Antigravity', tokens: '10.2M', runs: 91 }], unknownBot: 77, unknownCategory: 100 },
 };

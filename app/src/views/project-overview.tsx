@@ -7,6 +7,7 @@ import { closeWork, useLocation } from '../router.ts';
 import {
   Ago, Button, DataTable, DetailSection, EvidenceLayout, Empty, KvRow, ErrorBanner, Fact, FactCounts, Icon, LiveRow, OpenQuestion, PipelineOutline, RowFacts,
   Skeleton, StateBadge, TabBar, TableRow, day, duration, fileLabel, score, states, statesOf, type IconName, type StateOf, type Tone,
+  spendText,
 } from '../../../packages/ui/src/index.ts';
 import type { Ops } from '../api.ts';
 import { useAnswers } from '../answers.ts';
@@ -88,7 +89,8 @@ function DecisionCard(props: { d: Decision }) {
 }
 
 /** A variant's cost per trial: the leaderboard sums its trials' cost. */
-const perRun = (e: Entry): number | null => (e.costUsd == null || e.trials === 0 ? null : e.costUsd / e.trials);
+const perRun = (e: Entry): string | null => (!e.cost || e.trials === 0 ? null
+  : spendText({ billedUsd: e.cost.billedUsd / e.trials, subscriptionUsd: e.cost.subscriptionUsd / e.trials }));
 
 /** A variant's evidence in one line: score, succeeded of trials, median time, cost; failures in the danger tone. */
 export function EntryFacts(props: { e: Entry; label?: boolean }) {
@@ -98,7 +100,7 @@ export function EntryFacts(props: { e: Entry; label?: boolean }) {
       <Show when={props.e.scoreMean != null}><span class="mono" data-tip="Mean score">{score(props.e.scoreMean!).text}</span></Show>
       <span class="mono" data-tip="Succeeded of trials">{props.e.succeededTrials}/{props.e.trials}</span>
       <Show when={props.e.wallMsMedian != null}><span class="mono" data-tip="Median time">{median(props.e.wallMsMedian)}</span></Show>
-      <Show when={perRun(props.e) != null}><span class="mono" data-tip="Cost per trial">${perRun(props.e)!.toFixed(2)}</span></Show>
+      <Show when={perRun(props.e) != null}><span class="mono" data-tip="Cost per trial">{perRun(props.e)}</span></Show>
       <Show when={props.e.failedTrials > 0}><span class="t-danger pw-tone">{props.e.failedTrials} failed</span></Show>
     </>
   );
@@ -466,7 +468,7 @@ function Ranking(props: { entries: Entry[]; pipelineId: string }) {
             {e.succeededTrials}/{e.trials}<Show when={e.failedTrials > 0}> · {e.failedTrials} failed</Show>
           </td>
           <td data-label="Median" class="num mono">{median(e.wallMsMedian) || '—'}</td>
-          <td data-label="Cost" class="num mono">{perRun(e) == null ? '—' : '$' + perRun(e)!.toFixed(2)}</td>
+          <td data-label="Cost" class="num mono">{perRun(e) ?? '—'}</td>
         </TableRow>
       )}</For>
     </DataTable>

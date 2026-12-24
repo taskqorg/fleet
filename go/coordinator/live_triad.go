@@ -215,13 +215,19 @@ func liveWastePoints(from, to time.Time, spend []db.LiveWasteSpendRow, releases 
 		n, reason := releases.during(hour)
 		p := contract.LiveWastePoint{From: hour.Format(time.RFC3339), ReleaseCoverageReason: reason}
 		groups := map[string]*float64{}
+		var billed float64
+		var billedKnown, unknown bool
 		for _, row := range byHour[hour] {
 			if row.ExternalSpend {
 				p.ReleaseCoverageReason = "Release coverage missing for some spend"
 			}
 			groups[row.Category] = nil
 			if row.KnownRuns > 0 || row.IncompleteRuns == 0 {
-				groups[row.Category] = ptr(row.Usd)
+				groups[row.Category] = ptr(row.Usd - row.BilledUsd)
+				billed += row.BilledUsd
+				billedKnown = true
+			} else {
+				unknown = true
 			}
 			p.IncompleteRuns += row.IncompleteRuns
 		}
@@ -239,6 +245,9 @@ func liveWastePoints(from, to time.Time, spend []db.LiveWasteSpendRow, releases 
 		}
 		p.DeliveredUsd, p.InProgressUsd, p.FailedUsd = known("delivered"), known("progress"), known("failed")
 		p.UnattributedUsd = groups["unattributed"]
+		if billedKnown || !unknown {
+			p.BilledUsd = ptr(billed)
+		}
 		out = append(out, p)
 	}
 	return out

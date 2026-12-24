@@ -486,7 +486,7 @@ Operations:
   "MethodAssessment": {"type": "object", "required": ["basis"], "properties": {
     "basis": {"$ref": "#/$defs/AssessmentBasis"}, "experimentId": {"type": "string"}, "examples": {"type": "integer"},
     "score": {"type": ["number", "null"]}, "scoreForm": {"type": "string"}, "wallMsMedian": {"type": ["integer", "null"]},
-    "costUsd": {"type": ["number", "null"]}, "costBasis": {"type": "string"}, "at": {"type": "string"}}},
+    "cost": {"$ref": "ops-analytics.schema.json#/$defs/SpendMoney"}, "costBasis": {"type": "string"}, "at": {"type": "string"}}},
 
   "LabCompareMethodsRequest": {"type": "object", "required": ["projectId", "capability", "methods"], "properties": {
     "projectId": {"type": "string"}, "capability": {"type": "string"}, "methods": {"type": "array", "items": {"type": "string"}},

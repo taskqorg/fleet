@@ -23,6 +23,7 @@
   .mc-head { flex: 1; min-width: 0; font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--font-size-lg); font-weight: var(--font-weight-bold); }
   .mc-k { flex: none; font-size: var(--font-size-xs); color: var(--fg-muted); }
   .mc-l2 { min-height: 1lh; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-xs); color: var(--fg-muted); }
+  .mc-l2:has(.mc-spend) { white-space: normal; }
   .mcell[data-state=pass] .mc-l1 .icon { color: var(--success-fg); }
   .mcell[data-state=partial] { border-color: var(--attention-line); }
   .mcell[data-state=partial] :is(.mc-l1 .icon, .mc-k) { color: var(--attention-fg); }
@@ -218,7 +219,7 @@
   }
   .spend-date { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); color: var(--fg-muted); }
   .spend-total { font-size: clamp(2rem, 7.5cqi, 3rem); font-weight: 700; line-height: 1.1; margin-block: var(--space-1) var(--space-2); }
-  .spend-page .num.b-estimated { color: inherit; text-decoration: none; }
+  .spend-page .num:is(.b-estimated, .b-subscription) { color: inherit; text-decoration: none; }
   .spend-total [data-ui=number] { font: inherit; }
   .spend-compare { display: grid; gap: var(--space-2); }
   .spend-compare-row { display: grid; grid-template-columns: max(10.5em, 21%) minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; color: var(--fg-muted); }
@@ -279,6 +280,7 @@
   .spend-item > span { min-inline-size: 0; }
   .spend-item b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .spend-item small, .spend-daily small { display: block; font-weight: normal; }
+  .spend-pair > small { display: block; font-size: var(--font-size-sm); font-weight: normal; }
   .spend-item-amount { display: grid; grid-template-columns: minmax(0, 1fr) minmax(6em, auto); align-items: center; gap: var(--space-2); }
   .spend-details { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
   .spend-chart { padding: 0 var(--space-4) var(--space-3); }

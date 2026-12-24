@@ -544,8 +544,8 @@ type MethodAssessment struct {
 	At                  *string                    `json:"at,omitempty"`
 	Basis               AssessmentBasis            `json:"basis"`
 	ConfigRef           *string                    `json:"configRef,omitempty"`
+	Cost                *SpendMoney                `json:"cost,omitempty"`
 	CostBasis           string                     `json:"costBasis"`
-	CostUsd             *float64                   `json:"costUsd"`
 	DurationSamples     *int64                     `json:"durationSamples,omitempty"`
 	EligibleCells       *int64                     `json:"eligibleCells,omitempty"`
 	Evaluator           *string                    `json:"evaluator,omitempty"`
@@ -576,6 +576,11 @@ type MethodAssessment struct {
 func (v *MethodAssessment) Validate() error {
 	if err := Check(&v.Basis, "basis"); err != nil {
 		return err
+	}
+	if v.Cost != nil {
+		if err := Check(v.Cost, "cost"); err != nil {
+			return err
+		}
 	}
 	return nil
 }

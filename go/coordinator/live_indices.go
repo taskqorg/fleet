@@ -181,30 +181,32 @@ func liveFlowPoints(rows []db.LiveFlowByReasonRow) []contract.LiveFlowPoint {
 }
 
 type liveSpend struct {
-	usd                              float64
+	usd                              float64 // list price of all of it: the base of the ratios, never shown as money
+	billed                           float64 // the part of usd paid through provider keys
 	priced, unpriced, turns, noTurns int64
 }
 
 func (s *liveSpend) add(row db.LiveIndexSpendRow) {
 	s.include(liveSpend{
-		usd: row.KnownUsd, priced: row.PricedRuns, unpriced: row.UnpricedRuns,
+		usd: row.KnownUsd, billed: row.BilledUsd, priced: row.PricedRuns, unpriced: row.UnpricedRuns,
 		turns: row.Turns, noTurns: row.RunsMissingTurns,
 	})
 }
 
 func (s *liveSpend) include(other liveSpend) {
 	s.usd += other.usd
+	s.billed += other.billed
 	s.priced += other.priced
 	s.unpriced += other.unpriced
 	s.turns += other.turns
 	s.noTurns += other.noTurns
 }
 
-func (s liveSpend) subtotal() *float64 {
+func (s liveSpend) subtotal() *contract.SpendMoney {
 	if s.priced == 0 {
 		return nil
 	}
-	return &s.usd
+	return &contract.SpendMoney{BilledUsd: s.billed, SubscriptionUsd: s.usd - s.billed}
 }
 
 type liveCostWindow struct {
@@ -270,9 +272,12 @@ func liveCostPoints(from, to time.Time, spend []db.LiveIndexSpendRow, results []
 		p := contract.LiveCostPoint{
 			From: end.Add(-day).Format(time.RFC3339), To: end.Format(time.RFC3339),
 			CompletedTasks: current.tasks, ServedBotRequests: current.requests,
-			KnownUsd: current.total.subtotal(), KnownBotUsd: current.bot.subtotal(),
+			Known:         current.total.subtotal(),
 			UnpricedRuns: current.total.unpriced, RunsMissingTurns: current.total.noTurns,
-			CostPerResultUsd: current.costPerResult(),
+		}
+		perResult := current.costPerResult()
+		if results := float64(current.tasks + current.requests); perResult != nil {
+			p.CostPerResult = &contract.SpendMoney{BilledUsd: current.total.billed / results, SubscriptionUsd: (current.total.usd - current.total.billed) / results}
 		}
 		if current.total.unpriced == 0 {
 			p.BotSpendShare = liveRatio(current.bot.usd, current.total.usd)
@@ -299,16 +304,15 @@ func liveCostPoints(from, to time.Time, spend []db.LiveIndexSpendRow, results []
 			}
 		}
 		if p.BaselineDaysKnown > 0 {
-			p.BaselineMeanUsd = liveRatio(baselineUsd, float64(p.BaselineDaysKnown))
-			if p.CostPerResultUsd != nil {
-				p.Index = liveRatio(100*(*p.CostPerResultUsd), *p.BaselineMeanUsd)
+			if mean := liveRatio(baselineUsd, float64(p.BaselineDaysKnown)); mean != nil && perResult != nil {
+				p.Index = liveRatio(100**perResult, *mean)
 				p.IndexPartial = p.Index != nil && (current.total.unpriced > 0 || baselinePartial || p.BaselineDaysKnown < liveBaseDays)
 			}
 		}
 		if baselineMissingTurns == 0 {
-			p.StepPriceUsd = liveStepPrice(current.profiles, basket)
-			if price := liveStepPrice(basket, basket); price != nil && p.StepPriceUsd != nil {
-				p.StepPriceIndex = liveRatio(100**p.StepPriceUsd, *price)
+			step := liveStepPrice(current.profiles, basket)
+			if price := liveStepPrice(basket, basket); price != nil && step != nil {
+				p.StepPriceIndex = liveRatio(100**step, *price)
 			}
 		}
 		points = append(points, p)

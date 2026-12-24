@@ -1,7 +1,7 @@
 // Matrix cell: one example × variant of a Lab experiment, how its repeats went (controls/matrix-cell.md).
 import { createMemo, Show } from 'solid-js';
 import type { IconName } from '../registry.ts';
-import { type Measured, score } from '../format.ts';
+import { type Measured, type SpendPair, score, spendText } from '../format.ts';
 import { Icon, Num, Button } from './primitives.tsx';
 
 export type MatrixCellState = 'pass' | 'partial' | 'fail' | 'running' | 'excluded';
@@ -26,7 +26,7 @@ export function MatrixCell(p: {
   k: number; n: number;
   /** Running: the step it is at, "3/6". */
   step?: string;
-  time?: Measured; cost?: Measured;
+  time?: Measured; spend?: SpendPair | null;
   /** A comparison cell (Lab idle matrix): the share of trials that failed, 0 to 1. The line then reads "median 4m · 2% failed" and cost moves to Details (OR-54). */
   failRate?: number;
   /** Partial: why a repeat was left out. Fail: the reason. Excluded: defaults to "not in this comparison". */
@@ -54,8 +54,8 @@ export function MatrixCell(p: {
           >
             <Show when={p.failRate !== undefined} fallback={<>
               <Show when={p.time} keyed>{t => <Num m={t} kind="duration" />}</Show>
-              <Show when={p.time && p.cost}> · </Show>
-              <Show when={p.cost} keyed>{c => <Num m={c} kind="money" />}</Show>
+              <Show when={p.time && p.spend}> · </Show>
+              <Show when={p.spend} keyed>{s => <span class="mc-spend mono">{spendText(s)}</span>}</Show>
             </>}>
               <Show when={p.time} keyed>{t => <>median <Num m={t} kind="duration" /> · </>}</Show>
               <span class="mono">{percentText(p.failRate!)}</span> failed
