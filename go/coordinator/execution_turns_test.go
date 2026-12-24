@@ -5469,6 +5469,11 @@ func TestSQLRules(t *testing.T) {
 		if err := jobsRead(e.ctx, e.app, time.Now()); err != nil || read != "" {
 			t.Errorf("a charged job was read again: %q (%v)", read, err)
 		}
+		for _, tool := range []string{"interaction_create", "interaction_get"} { // a function call ends an interaction: the work goes on under a new id
+			if when := gatewayProviders["google-ai"].Tools[tool].UsageWhen; !slices.Contains(when.Or, "requires_action") || slices.Contains(when.Or, "in_progress") {
+				t.Errorf("%s counts its usage at %v", tool, when.Or)
+			}
+		}
 		for name, p := range gatewayProviders {
 			for tool, def := range p.Tools {
 				if def.Job == nil {
@@ -5490,7 +5495,8 @@ func TestSQLRules(t *testing.T) {
 			_, err := connRecord(q, contract.CallLine{CallId: silent, TokenSha256: ptr("own-spend"), ExecutionId: ptr(""), Connection: "silent", Tool: "inference", Status: 200, Outcome: contract.CallOutcomeOk, StartedAt: nowMs(), Ms: 5})
 			return err
 		})
-		lifecycleSQL(t, e, "UPDATE execution_spend SET cost_unpriced=1 WHERE execution_id=$1", free)
+		lifecycleSQL(t, e, "UPDATE execution SET data=data-'billed' WHERE id=$1", gap)
+		lifecycleSQL(t, e, "UPDATE execution_spend SET cost_unpriced=1 WHERE execution_id IN ($1,$2)", free, gap)
 		check("no amount", "Amount not reported by the provider, 1 times: paid/web_extract (1)", 0)
 		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 			spend, err := connectionsSpend(q)

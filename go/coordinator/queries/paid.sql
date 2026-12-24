@@ -40,6 +40,15 @@ FROM execution_spend s JOIN execution e ON e.id = s.execution_id
 WHERE s.kind = 'tool_run' AND s.connection IS NOT NULL AND s.started_at >= @since::pg_catalog.timestamptz AND (s.has_conn_cost OR s.cost_unpriced > 0 AND NOT fleet_free_call(e.kind::text, e.data, NULL))
 GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3 NULLS LAST, 4;
 
+-- name: PaidCallsMark :exec
+-- Billed calls without an amount that a release before the catalogue's fact recorded, also after a rollback: @tools are the
+-- charged tools as "provider/tool".
+UPDATE execution e SET data = e.data || '{"billed": true}'
+FROM execution_spend s JOIN api_connection c ON c.id = 'connection:' || s.connection
+WHERE e.id = s.execution_id AND s.kind = 'tool_run' AND NOT s.has_conn_cost AND coalesce(s.model, '') = '' AND s.cost_unpriced > 0
+ AND coalesce(e.data->>'billed', '') <> 'true'
+ AND coalesce(c.provider, c.payload->>'provider') || '/' || split_part(s.conn_subject, '/', 2) = ANY(@tools::text[]);
+
 -- name: PaidFreeGapsClear :execrows
 -- Free calls that a release before the catalogue's fact counted as a pricing gap, a batch at a time.
 UPDATE execution_spend SET cost_unpriced = 0 WHERE execution_id IN (SELECT s.execution_id FROM execution_spend s JOIN execution e ON e.id = s.execution_id

@@ -978,7 +978,7 @@ const providersJSON = `
     "job": {"id": "id", "read": "interaction_get", "keepHours": 1320},
     "idempotent": false,
     "usageField": "usage.total_tokens",
-    "usageWhen": {"field": "status", "equals": "completed", "or": ["incomplete", "failed", "cancelled"]},
+    "usageWhen": {"field": "status", "equals": "completed", "or": ["requires_action", "requires_continuation", "incomplete", "failed", "cancelled"]},
     "description": "Create a Gemini interaction (Interactions API). Body {model | agent, input, response_format?, generation_config?, agent_config?, system_instruction?, tools?, previous_interaction_id?, background?, store?}. With background true the reply is {id, status: in_progress}; read it with interaction_get. Video (gemini-omni-1.2-flash) and agents (deep-research-preview-04-2026) should run in the background. A finished video is base64 in the reply, which is capped at 16 MiB: keep clips short (720p, up to about 8 s).",
     "inputSchema": {
      "type": "object",
@@ -1030,7 +1030,7 @@ const providersJSON = `
     "usageWhen": {
      "field": "status",
      "equals": "completed",
-     "or": ["incomplete", "failed", "cancelled"]
+     "or": ["requires_action", "requires_continuation", "incomplete", "failed", "cancelled"]
     },
     "usageOnce": "jobId",
     "description": "Read a Gemini interaction by id: status (in_progress, requires_action, completed, failed, cancelled, incomplete), steps with the model output (a video is base64 in content[].data) and usage once completed.",

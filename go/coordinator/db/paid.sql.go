@@ -62,6 +62,21 @@ func (q *Queries) ConnectionsSpend(ctx context.Context, since time.Time) ([]Conn
 	return items, nil
 }
 
+const paidCallsMark = `-- name: PaidCallsMark :exec
+UPDATE execution e SET data = e.data || '{"billed": true}'
+FROM execution_spend s JOIN api_connection c ON c.id = 'connection:' || s.connection
+WHERE e.id = s.execution_id AND s.kind = 'tool_run' AND NOT s.has_conn_cost AND coalesce(s.model, '') = '' AND s.cost_unpriced > 0
+ AND coalesce(e.data->>'billed', '') <> 'true'
+ AND coalesce(c.provider, c.payload->>'provider') || '/' || split_part(s.conn_subject, '/', 2) = ANY($1::text[])
+`
+
+// Billed calls without an amount that a release before the catalogue's fact recorded, also after a rollback: @tools are the
+// charged tools as "provider/tool".
+func (q *Queries) PaidCallsMark(ctx context.Context, tools []string) error {
+	_, err := q.db.Exec(ctx, paidCallsMark, tools)
+	return err
+}
+
 const paidFreeGapsClear = `-- name: PaidFreeGapsClear :execrows
 UPDATE execution_spend SET cost_unpriced = 0 WHERE execution_id IN (SELECT s.execution_id FROM execution_spend s JOIN execution e ON e.id = s.execution_id
  WHERE s.kind = 'tool_run' AND NOT s.has_conn_cost AND coalesce(s.model, '') = '' AND s.cost_unpriced > 0 AND fleet_free_call(e.kind::text, e.data, NULL) LIMIT 2000)

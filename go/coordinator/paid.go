@@ -30,8 +30,19 @@ func init() {
 	})
 }
 
-// paidPass first clears the gaps that an earlier release counted for free calls. It keeps one Problem per service whose billed calls or runs lack an amount or a price. A run without a gap closes it.
+// paidPass first marks the billed calls that an earlier release recorded, and clears the gaps it counted for free calls. It keeps one Problem per service whose billed calls or runs lack an amount or a price. A run without a gap closes it.
 func paidPass(ctx context.Context, a *App, now time.Time) error {
+	tools := []string{}
+	for name, p := range gatewayProviders {
+		for tool, t := range p.Tools {
+			if charge(t) != contract.GatewayChargeFree && t.Job == nil { // an older release charged a job on its read
+				tools = append(tools, name+"/"+tool)
+			}
+		}
+	}
+	if err := a.store.Write(ctx, nil, nil, func(q *Request) error { return q.db().PaidCallsMark(q.ctx(), tools) }); err != nil {
+		return err
+	}
 	for n := int64(1); n > 0; {
 		if err := a.store.Write(ctx, nil, nil, func(q *Request) (err error) {
 			n, err = q.db().PaidFreeGapsClear(q.ctx())
