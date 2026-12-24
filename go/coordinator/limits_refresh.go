@@ -43,7 +43,7 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, k *dispatchCont
 		bindings []quotaProbeBinding
 		hosts    []string
 		accounts []string
-		unknown  []*candidate
+		routes   []*candidate
 	}
 	byAccount := map[string]request{}
 	var ordered []string
@@ -69,9 +69,7 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, k *dispatchCont
 				r.since = c.probeSince
 			}
 			r.hosts = append(r.hosts, c.Host)
-			if c.quotaUnknown {
-				r.unknown = append(r.unknown, c)
-			}
+			r.routes = append(r.routes, c)
 			byAccount[group] = r
 		}
 	}
@@ -80,15 +78,12 @@ func refreshPlacementLimits(q *Request, candidates []*candidate, k *dispatchCont
 		if _, _, err := requestLimitProbe(q, id, r.harness, r.bindings, persistedSeen, r.accounts, r.hosts, r.since); err != nil {
 			return err
 		}
-		if len(r.unknown) == 0 {
-			continue
-		}
 		awaited, err := q.db().AccountLimitReadingAwaited(q.ctx(), db.AccountLimitReadingAwaitedParams{AccountIds: r.accounts,
 			Hosts: r.hosts, Answered: k.answeredProbes, Since: pgtype.Timestamptz{Time: r.since, Valid: true}})
 		if err != nil {
 			return err
 		}
-		for _, c := range r.unknown {
+		for _, c := range r.routes {
 			c.readingOnItsWay = awaited
 		}
 	}

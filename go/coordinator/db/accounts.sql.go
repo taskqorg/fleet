@@ -563,11 +563,7 @@ SELECT EXISTS (SELECT 1 FROM execution x JOIN command c ON c.execution_id=x.id
  AND c.kind='account-inspect' AND c.payload->'payload'->>'mode'='limits' AND c.host_id=ANY($2::text[])
  AND NOT x.id=ANY(coalesce($3::text[], '{}'))
  AND ((x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started'))
-      OR c.updated_at >= $4::timestamptz)
- AND coalesce((SELECT d.status <> 'failed' FROM execution y JOIN command d ON d.execution_id=y.id
-   WHERE y.account_id=ANY($1::text[]) AND y.kind IN ('host_job','tool_run') AND d.host_id=c.host_id
-   AND d.kind='account-inspect' AND d.payload->'payload'->>'mode'='limits' AND d.status IN ('completed','failed')
-   ORDER BY d.updated_at DESC, d.seq DESC LIMIT 1), true))::boolean AS awaited
+      OR c.updated_at >= $4::timestamptz))::boolean AS awaited
 `
 
 type AccountLimitReadingAwaitedParams struct {
@@ -577,9 +573,8 @@ type AccountLimitReadingAwaitedParams struct {
 	Since      pgtype.Timestamptz
 }
 
-// A reading is awaited while any limits probe of these accounts on these hosts can still bring one: it is not among
-// the probes that had settled before the readings were read, it is one AccountLimitProbes would reuse, and the last
-// settled probe on its host did not fail.
+// A reading is awaited while any limits probe of these accounts on these hosts can still bring one: it is one
+// AccountLimitProbes would reuse, and not among the probes that had settled before the readings were read.
 func (q *Queries) AccountLimitReadingAwaited(ctx context.Context, arg AccountLimitReadingAwaitedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, accountLimitReadingAwaited,
 		arg.AccountIds,

@@ -374,7 +374,6 @@ type candidate struct {
 	quotaResetAt     int64
 	quotaPassed      bool
 	probeSince       time.Time
-	quotaUnknown     bool          // refused only until a quota reading arrives
 	readingOnItsWay  bool          // a probe can still bring that reading (AccountLimitReadingAwaited)
 	RunningAgents    *int64        `json:"runningAgents,omitempty"`
 	EffectiveSlots   *int64        `json:"effectiveSlots,omitempty"`
@@ -1925,7 +1924,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				if !since.IsZero() {
 					c.limitAccount, c.probeSince = s, since
-					c.quotaUnknown = over != "" && c.limitReading == nil
 				}
 				if over != "" {
 					skip(RefusalSubscriptionLimit, over, "subscription:"+s.ID+":limit")
