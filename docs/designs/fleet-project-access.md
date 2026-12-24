@@ -36,8 +36,9 @@ no second owner question for the same grant.
 
 For the owner-managed browser store, declare the intended targets first. The Problem owner bot uses
 `problem_escalate` with `kind: "authority"` and `siteAccessTargets` set to those target IDs. Fleet renders the
-approved scope in that question. An open request or an approval for the
-same target configuration and role bindings covers retries and overlapping requests. Submit only newly
+approved scope in that question. An open request for the same target
+configuration and role bindings covers retries and overlapping requests. So does an approval while the grants of the
+requested targets are in force; otherwise a request makes a new question. Submit only newly
 requested targets. A declined or withdrawn question leaves the scope available for a new decision.
 Telegram opens the same Fleet question so the owner sees the complete text before answering.
 
@@ -50,13 +51,13 @@ after the question. A new approval of a target revokes its earlier row.
 - **Own token per site.** A `cloudflare_access` target needs a Cloudflare Access service token of its own in
   `project-browser/<project>.<target>.access.json` (`clientId`, `clientSecret`, mode 0600). Without it the question is
   refused with the file's name. The account that opens Fleet itself (`site-agents.json`) serves only Fleet's own site,
-  and its client ID in a site's file is refused.
+  and its client ID in a site's file is refused. So is a token when `site-agents.json` cannot be read to compare. A
+  question or approval is also refused when another target's token or grant file holds the same client ID, or one of those files cannot be read.
 - **What the owner reads.** For each site: the address, whether runs may act or are to only look, how they sign in, and
   that there is no end date. Fleet cannot prove that a site enforces reading only, so the question says "not enforced
   by the site".
 - **Taking it back.** The owner revokes the row under Access in the project's setup (`access_grant_revoke`). New passes
-  and new requests of running browsers stop at once. A pass already handed out ends within 24 hours. A later request
-  makes a new question.
+  and new requests of running browsers stop at once. A pass already handed out ends within 24 hours.
 
 **A grant file stays the owner's.** Where `<project>.<target>.grant.json` exists, it alone decides and Fleet never
 changes it; the question says that it exists. A `verification_header` target always needs that file. For these the

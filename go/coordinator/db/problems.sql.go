@@ -1542,9 +1542,6 @@ func (q *Queries) ProblemSetText(ctx context.Context, arg ProblemSetTextParams) 
 const problemSiteAccessDecision = `-- name: ProblemSiteAccessDecision :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class, holds_work FROM question
 WHERE kind = 'operator_decision' AND tombstoned_at IS NULL AND data ? 'siteAccessKeys'
-  -- Access that was taken back is asked for again.
-  AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.question_id = question.id AND g.state = 'revoked'
-    AND (cardinality($1::text[]) = 0 OR g.payload->>'siteKey' = ANY($1::text[])))
   AND (
     (cardinality($1::text[]) > 0
       AND data->'siteAccessKeys' ?| $1::text[]
@@ -1552,7 +1549,7 @@ WHERE kind = 'operator_decision' AND tombstoned_at IS NULL AND data ? 'siteAcces
     OR (cardinality($1::text[]) = 0 AND project_id = $3::text AND data->>'problemId' = $4::text
       AND state = 'answered' AND answer = $2::text)
   )
-ORDER BY (data->'siteAccessKeys' ?& $1::text[]) DESC, asked_at DESC, id
+ORDER BY (state = 'open') DESC, (data->'siteAccessKeys' ?& $1::text[]) DESC, asked_at DESC, id
 LIMIT 1
 `
 

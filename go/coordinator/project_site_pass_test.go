@@ -226,6 +226,13 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 		return code, rawText(jsonBytes(reply["message"]))
 	}
 	dev, open, own := project+"/dev", project+"/open", project+".dev.access.json"
+	token(own, "invented-id", "invented-site-key-5")
+	if code, _, message := request(dev); code != 409 || !strings.Contains(message, "site-agents.json") {
+		t.Errorf("without the account that opens Fleet: %d %s", code, message)
+	}
+	if err := os.Remove(filepath.Join(root, "project-browser", own)); err != nil {
+		t.Fatal(err)
+	}
 	token("site-agents.json", "fleet-account", "invented-fleet-key")
 	if code, _, message := request(dev, open); code != 409 || !strings.Contains(message, own) {
 		t.Errorf("a site without its own token: %d %s", code, message)
@@ -235,6 +242,32 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 		t.Errorf("a site with the token of Fleet itself: %d %s", code, message)
 	}
 	token(own, "invented-id", "invented-site-key-5")
+	// Another target uses the token: from a token file, then from a grant file the owner installed, expired or not.
+	other := filepath.Join(root, "project-browser", "other-project.web")
+	token("other-project.web.access.json", "invented-id", "invented-site-key-5")
+	shared := func(name string) {
+		t.Helper()
+		if code, _, message := request(dev); code != 409 || !strings.Contains(message, "already opens other-project/web") {
+			t.Errorf("a token shared through a %s file: %d %s", name, code, message)
+		}
+		if err := os.Remove(other + "." + name + ".json"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared("access")
+	otherGrant := jsonBytes(doc{"target": target("web", "cloudflare_access"), "accessFile": "site.env", "expiresAt": 1,
+		"headers": doc{"CF-Access-Client-Id": "ID", "CF-Access-Client-Secret": "KEY"}})
+	if err := os.WriteFile(other+".grant.json", otherGrant, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shared("grant")
+	otherBinding := jsonBytes(doc{"origin": "https://other.example.test", "accessFile": "site.env",
+		"headers":        doc{"CF-Access-Client-Id": "ID", "CF-Access-Client-Secret": "KEY"},
+		"readinessProbe": doc{"path": "/me", "method": "GET", "status": 200, "identityField": "login", "expectedIdentity": "agent"}})
+	if err := os.WriteFile(other+".binding.json", otherBinding, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shared("binding")
 	code, question, message := request(dev, open, project+"/header")
 	if code != 200 {
 		t.Fatalf("one question for the sites of another project: %d %s", code, message)
@@ -288,8 +321,31 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 	if code, _, message := ask("dev", doc{"pass": true}); code != 409 {
 		t.Errorf("a revoked grant still opens the site: %d %s", code, message)
 	}
-	if code, again, message := request(dev); code != 200 || again == question {
+	code, again, message := request(dev)
+	if code != 200 || again == question {
 		t.Errorf("a revoked site asked for again: %d %s", code, message)
+	}
+	// An approval beside the owner's own file leaves the target to that file. When the file goes, it is asked for again.
+	devFile := filepath.Join(root, "project-browser", project+".dev.grant.json")
+	if code, reply := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": again, "answer": declineOwnerAction}, e.ownerHeaders()); code != 200 {
+		t.Fatalf("decline: %d %v", code, reply)
+	}
+	install("invented-site-key-7")
+	code, beside, message := request(dev)
+	if code != 200 {
+		t.Fatalf("asked beside the owner's file: %d %s", code, message)
+	}
+	if code, message := approve(beside); code != 200 {
+		t.Fatalf("approved beside the owner's file: %d %s", code, message)
+	}
+	if code, same, message := request(dev); code != 200 || same != beside {
+		t.Errorf("asked again while the owner's file is in force: %d %s", code, message)
+	}
+	if err := os.Remove(devFile); err != nil {
+		t.Fatal(err)
+	}
+	if code, fresh, message := request(dev); code != 200 || fresh == beside {
+		t.Errorf("asked again without the owner's file: %d %s", code, message)
 	}
 
 	headers = map[string]string{"Authorization": "Bearer " + e.registerHost(t, "site-pass-guest")}
