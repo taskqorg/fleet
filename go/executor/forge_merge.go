@@ -368,10 +368,15 @@ func forgeReadinessChecks(repo contract.ProjectRepo, host string) []contract.Rea
 }
 
 func forgeReadinessChecksContext(ctx context.Context, repo contract.ProjectRepo, host string) []contract.ReadinessCheck {
+	ref, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
+	// Only the publisher host can observe the App repository's merge rule, and dispatch reads it from that host
+	// (mergeReadinessRoute). Any other host has nothing to report, so its readiness has no gap here.
+	if ok && projectpublisher.Required(ref) && host != projectpublisher.Executor {
+		return nil
+	}
 	p := observeForgeMergeContext(ctx, repo, host)
 	merge := forgeMergeReadinessCheck(repo, p)
 	checks := []contract.ReadinessCheck{merge}
-	ref, ok := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
 	if ok && ref.Provider == "gitlab" {
 		checks = append(checks, forgePipelineReadinessCheck(merge.Target, p))
 	}
