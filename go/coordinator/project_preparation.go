@@ -695,7 +695,7 @@ func evaluateProjectPreparationHosts(q *Request, pid string, settings rawObject,
 						}
 					}
 				default:
-					if c.Status == contract.CheckStatusFailed {
+					if c.Status == contract.CheckStatusFailed && !c.ProjectPolicy() {
 						otherFailed = true
 						setReason(firstString(reason, c.Check))
 						row.Missing = appendUnique(row.Missing, missingOtherCheckText(c.Check, c.Target, reason))
@@ -983,7 +983,7 @@ func readinessForgeUnknown(row db.ProjectHostPreparationLatestRow) bool {
 	unknown := false
 	for _, c := range r.Checks {
 		switch {
-		case c.Status == contract.CheckStatusOk:
+		case c.Status == contract.CheckStatusOk || c.ProjectPolicy():
 		case c.Status == contract.CheckStatusUnknown && strings.HasPrefix(c.Check, "forge"):
 			unknown = true
 		default:

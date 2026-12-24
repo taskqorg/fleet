@@ -24,6 +24,7 @@ const (
 
 	readinessCauseCheckoutMissing = "checkout-missing"
 	readinessHostCausePrefix      = "problem:readiness:host:"
+	readinessPipelineCausePrefix  = "problem:readiness:forge-pipeline:"
 )
 
 func init() {
@@ -580,10 +581,16 @@ func syncReadinessProblems(q *Request, now int64) error {
 	}
 
 	// 5. The failed checks of the latest full readiness check of each bound project and host.
-	evaluated := map[string]bool{} // host|project: a finished check answered
-	unknown := map[string]bool{}   // host|gap key: that check could not tell
+	// A project policy check is one Problem of the project, from the newest answer for each target on any host.
+	evaluated := map[string]bool{}    // host|project: a finished check answered
+	unknown := map[string]bool{}      // host|gap key: that check could not tell
+	pipelineHeld := map[string]bool{} // cause of the project's Problem: nothing confirms it cleared
 	for _, p := range slices.Sorted(maps.Keys(boundProjects)) {
 		settings := projectSettingsOf(q, p)
+		policy := map[string]contract.ReadinessCheck{} // by target: the newest ok or failed answer
+		policyAt := map[string]int64{}
+		unread := map[string]bool{} // targets some host could not read
+		answered := false
 		rows, err := q.db().ProjectHostPreparationLatest(q.ctx(), p)
 		if err != nil {
 			return err
@@ -597,6 +604,14 @@ func syncReadinessProblems(q *Request, now int64) error {
 			}
 			complete := true
 			for _, c := range agentView[contract.Readiness](json.RawMessage(row.ReadinessData)).Checks {
+				if c.ProjectPolicy() {
+					if c.Status == contract.CheckStatusUnknown {
+						unread[c.Target] = true
+					} else if row.CreatedAtMs >= policyAt[c.Target] {
+						policy[c.Target], policyAt[c.Target] = c, row.CreatedAtMs
+					}
+					continue
+				}
 				gap := hostGap{Key: strings.Join([]string{hostGapFull, p, c.Check, c.Target}, "|"), Kind: hostGapFull, Project: p}
 				switch c.Status {
 				case contract.CheckStatusFailed:
@@ -609,7 +624,48 @@ func syncReadinessProblems(q *Request, now int64) error {
 			}
 			if complete {
 				evaluated[hostID+"|"+p] = true
+				answered = true
 			}
+		}
+		var lines []string
+		for _, target := range slices.Sorted(maps.Keys(policy)) {
+			if c := policy[target]; c.Status == contract.CheckStatusFailed {
+				lines = append(lines, deref(c.Reason)+" ("+target+")")
+			}
+		}
+		cause := readinessPipelineCausePrefix + p
+		for target := range unread {
+			if _, known := policy[target]; !known {
+				answered = false
+			}
+		}
+		pipelineHeld[cause] = !answered
+		if len(lines) > 0 {
+			title := "Merge does not require a green pipeline"
+			remedy := strings.Join(lines, "; ") + ". Require a successful, not skipped pipeline in the GitLab merge request settings."
+			actor := "GitLab maintainer"
+			add(Problem{
+				Cause:       cause,
+				Rule:        "readiness-project-pipeline",
+				ProjectID:   p,
+				Severity:    contract.ProblemSeverityNormal,
+				RefreshText: true,
+				RefreshData: true,
+				Text:        fmt.Sprintf("%s (%s). %s · %s", title, p, actor, remedy),
+				Data: readinessProblemData{
+					ProjectID: p,
+					Check:     "forge-pipeline",
+					Readiness: readinessFinding{
+						ID:     cause,
+						Title:  title,
+						Scope:  p,
+						Remedy: remedy,
+						Actor:  actor,
+						Href:   "/projects/" + url.PathEscape(p),
+						Label:  "Open " + p,
+					},
+				},
+			})
 		}
 	}
 
@@ -639,7 +695,8 @@ func syncReadinessProblems(q *Request, now int64) error {
 			case hostGapClaude:
 				held = !passed[key]
 			case hostGapFull:
-				held = bound[hostID+"|"+gap.Project] && (!evaluated[hostID+"|"+gap.Project] || unknown[key])
+				held = bound[hostID+"|"+gap.Project] && (!evaluated[hostID+"|"+gap.Project] || unknown[key]) &&
+					!strings.HasPrefix(gap.Key, hostGapFull+"|"+gap.Project+"|forge-pipeline|") // a host gap stored before
 			}
 			if held && !slices.ContainsFunc(gaps[hostID], func(g hostGap) bool { return g.Key == gap.Key }) {
 				gaps[hostID] = append(gaps[hostID], gap)
@@ -693,6 +750,9 @@ func syncReadinessProblems(q *Request, now int64) error {
 		if len(parts) >= 4 && parts[2] == "no-quota-reading" {
 			_, online := onlineHosts[parts[3]]
 			return nil, !online, nil
+		}
+		if project, ok := strings.CutPrefix(open.Cause, readinessPipelineCausePrefix); ok {
+			return nil, boundProjects[project] && pipelineHeld[open.Cause], nil
 		}
 		return nil, false, nil
 	}

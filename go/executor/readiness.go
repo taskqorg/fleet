@@ -36,7 +36,7 @@ func notOffered(harness, target string) contract.ReadinessCheck {
 func readinessFailure(r contract.Readiness) string {
 	var failed []string
 	for _, c := range r.Checks {
-		if c.Status == contract.CheckStatusOk {
+		if c.Status == contract.CheckStatusOk || c.ProjectPolicy() {
 			continue
 		}
 		f := c.Check
@@ -414,7 +414,7 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 	}
 	ok := true
 	for _, c := range checks {
-		if c.Status != contract.CheckStatusOk {
+		if c.Status != contract.CheckStatusOk && !c.ProjectPolicy() {
 			ok = false
 		}
 	}
