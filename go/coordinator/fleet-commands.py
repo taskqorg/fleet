@@ -571,7 +571,10 @@ def uninstall():
             for folder in sorted(os.scandir("/srv"), key=lambda d: d.name) if os.path.isdir("/srv") else []:
                 if folder.is_dir(follow_symlinks=False):  # with or without a release link now
                     step(f"access of {USER} ({uid}) to {folder.path}", drop_passage, folder.path, uid)
-        step(f"user {USER}", must, ["userdel", USER])
+        if any(l.startswith("access of") for l in left):  # without the user its access could not be found again
+            left.append(f"user {USER}: kept until its access is removed; it has no key any more")
+        else:
+            step(f"user {USER}", must, ["userdel", USER])
     if left:
         sys.exit("fleet-commands is not fully removed; run uninstall again. Left:\n" + "\n".join(left))
     os.unlink(SELF)
