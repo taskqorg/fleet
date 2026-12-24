@@ -41,7 +41,7 @@ type acceptanceBasis struct {
 }
 
 func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
-	person := q != nil && q.person != nil && by == q.person.Email && checkHumanAcceptance(q, db.Task{}, by, true) == nil
+	person := q != nil && q.person != nil && by == q.person.Email && answersInPerson(q)
 	out := contract.TaskAcceptanceEvidence{Actor: by, Checked: []string{}, ResultId: strPtr(b.resultID)}
 	if b.delivery != nil {
 		p := b.delivery
@@ -141,7 +141,7 @@ func noChangeOffer(q *Request, t db.Task, offer deliveredTaskResult) bool {
 }
 
 func mayJudgeNoChange(q *Request, t db.Task) bool {
-	return q.person != nil && q.agent == "" && maySettleDeliveredResult(q, t, false)
+	return mayDecideTask(q, t.ID) && maySettleDeliveredResult(q, t, false)
 }
 
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
@@ -309,7 +309,7 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	}
 	basis.executionID = selected.id
 	basis.named = r.RequirementIds
-	if err := acceptTaskResult(q, t.ID, q.person.Email, ids, basis); err != nil {
+	if err := acceptTaskResult(q, t.ID, actor(q, q.person.Email), ids, basis); err != nil {
 		return empty, err
 	}
 	return taskDetail(q, t.ID)

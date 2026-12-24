@@ -985,7 +985,7 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 			text, actions := row.Text, []string{"question_answer"}
 			if row.PersonAccepts {
 				text += "\nA person's own login must accept this result."
-				if checkHumanAcceptance(q, db.Task{}, actor(q, "operator"), true) != nil {
+				if !answersInPerson(q) {
 					actions = []string{}
 				}
 			}

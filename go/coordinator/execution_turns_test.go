@@ -3137,10 +3137,10 @@ func TestSQLRules(t *testing.T) {
 				t.Errorf("mark ready while held: %v", err)
 			}
 			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				q.agent = "execution:" + run
+				q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+run
 				_, err := taskTransition(q, task, "release", "")
 				return err
-			}); err == nil || !strings.Contains(err.Error(), "Only a signed-in person") {
+			}); err == nil || !strings.Contains(err.Error(), forgeStopRelease) {
 				t.Errorf("release by a run: %v", err)
 			}
 			if code, reply := e.callJSON(t, "POST", "/api/ops/task_release", doc{"taskId": task}, e.ownerHeaders()); code != 200 {
@@ -3152,42 +3152,42 @@ func TestSQLRules(t *testing.T) {
 			if err := ready(); err != nil {
 				t.Errorf("mark ready after the release: %v", err)
 			}
-			// A machine login and an outside agent on a person's connection cannot release it. They can release an ordinary
-			// hold, and like a retry that leaves the person's stop in force: the task is held again for the same reason.
-			events = []forgeStopEvent{{"2", forgeDraft, "anna", time.Now()}}
+			// An agent releases it like a person (fleet.md R7): a machine login, an outside agent on a person's connection and
+			// a run of other work. The task's own run and a retry leave the stop in force.
+			otherRun := newID()
+			lifecycleSQL(t, e, "INSERT INTO execution(id,kind,project_id,state,started_at,last_seen_at,data) VALUES($1,'agent_run',$2,'running',now(),now(),'{}')", otherRun, project)
+			held := "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL,pause_reason='held',held_by='github:anna' WHERE id=$1"
 			for _, c := range []struct {
 				name, trigger string
+				ends          bool
 				who           func(*Request)
 			}{
-				{"site-agents", "release", func(q *Request) { q.person = &Person{Email: "site-agents", Owner: true} }},
-				{"an outside agent", "release", func(q *Request) { q.person, q.hubProject = &Person{Email: testOwnerEmail, Owner: true}, project }},
-				{"a person's retry", "retry", func(q *Request) { q.person = &Person{Email: testOwnerEmail, Owner: true} }},
+				{"site-agents", "release", true, func(q *Request) { q.person = &Person{Email: "site-agents", Owner: true} }},
+				{"an outside agent", "release", true, func(q *Request) { q.person, q.hubProject = &Person{Email: testOwnerEmail, Owner: true}, project }},
+				{"a run of other work", "release", true, func(q *Request) {
+					q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+otherRun
+				}},
+				{"a person's retry", "retry", false, func(q *Request) { q.person = &Person{Email: testOwnerEmail, Owner: true} }},
 			} {
-				move := func() error {
-					return e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-						c.who(q)
-						_, err := taskTransition(q, task, c.trigger, "")
-						return err
-					})
-				}
+				events = []forgeStopEvent{{"2", forgeDraft, "anna", time.Now()}}
 				if c.trigger == "retry" {
 					lifecycleSQL(t, e, "UPDATE task SET state='failed',state_before_pause=NULL,wait_reason=NULL,pause_reason=NULL,held_by=NULL WHERE id=$1", task)
 				} else {
-					lifecycleSQL(t, e, "UPDATE task SET state='paused',state_before_pause='in_progress',wait_reason=NULL,pause_reason='held',held_by='someone' WHERE id=$1", task)
+					lifecycleSQL(t, e, held, task)
 				}
-				if err := move(); err != nil {
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					c.who(q)
+					_, err := taskTransition(q, task, c.trigger, "")
+					return err
+				}); err != nil {
 					t.Errorf("%s: %v", c.name, err)
 				}
-				if err := ready(); err == nil || !strings.Contains(err.Error(), "anna set it to draft") || !strings.Contains(err.Error(), forgeStopRelease) {
-					t.Errorf("mark ready after the release or retry by %s: %v", c.name, err)
+				err := ready()
+				if c.ends && err != nil {
+					t.Errorf("mark ready after the release by %s: %v", c.name, err)
 				}
-				if got, reason, _, _ := state(); got != "paused" || !strings.Contains(reason, "anna set it to draft") || !strings.Contains(reason, forgeStopRelease) {
-					t.Errorf("after the release or retry by %s the task is %s (%s)", c.name, got, reason)
-				}
-				if c.trigger == "release" {
-					if err := move(); err == nil || !strings.Contains(err.Error(), forgeStopRelease) {
-						t.Errorf("%s released a person's stop: %v", c.name, err)
-					}
+				if !c.ends && (err == nil || !strings.Contains(err.Error(), "anna set it to draft") || !strings.Contains(err.Error(), forgeStopRelease)) {
+					t.Errorf("mark ready after the %s by %s: %v", c.trigger, c.name, err)
 				}
 			}
 			// An ordinary hold and a pause cover the stops too, and so does the person's own request to go on.
@@ -3201,7 +3201,7 @@ func TestSQLRules(t *testing.T) {
 					return e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task, "action": "resume"}, e.ownerHeaders())
 				},
 				func() (int, map[string]any) {
-					// The same request by a machine login ends nothing.
+					// The same request by a machine login ends nothing: it was not shown the stop. It releases the task first.
 					if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 						q.person, q.forgeStops = &Person{Email: "site-agents", Owner: true}, map[forgeChange][]forgeStopEvent{change: events}
 						_, _, _, err := resolvePublishingTarget(q, publishingMutationParams{action: "mark_ready", requestID: newID(), projectID: ptr(project), sourceExecutionID: &run, number: ptr(int64(7)), hostID: ptr("stop-host")})
@@ -4967,6 +4967,15 @@ func TestSQLRules(t *testing.T) {
 			body := doc{"taskId": task, "resultId": result}
 			if c.ids != nil {
 				body["artifactIds"] = c.ids(file)
+			}
+			if c.want == 200 { // the task's own run does not reopen or judge its own work
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+run
+					_, err := settleDeliveredResult(q, &contract.TaskSettleResultRequest{TaskId: task, ResultId: result}, true)
+					return err
+				}); err == nil || !strings.Contains(err.Error(), "cannot settle") {
+					t.Errorf("%s: reopened by the run that did the work: %v", c.name, err)
+				}
 			}
 			code, reply := e.callJSON(t, "POST", "/api/ops/task_accept", body, e.ownerHeaders())
 			var accepted bool

@@ -639,7 +639,7 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 	}
 	if action == closedActionReopen {
 		record.ReopenState = closedReopenPending
-		if err := personLetsTaskGo(q, t.ID, t.ProjectID, "answer reopen"); err != nil {
+		if err := letsTaskGo(q, t.ID, t.ProjectID, "answer reopen"); err != nil {
 			return err
 		}
 	}

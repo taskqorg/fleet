@@ -922,9 +922,8 @@ WHERE id = @id AND state = 'open' AND held_at IS NOT NULL;
 -- name: QuestionsWaiting :many
 -- The open questions of the coordinator's list (question_waiting_since).
 SELECT q.id, q.code, q.project_id, q.text, w.since::timestamptz AS since,
- -- As exactQuestionEligibility: only a person's own login may accept this result.
- (q.kind = 'acceptance' AND (coalesce(q.data->>'failedCheckExecutionId', '') <> ''
-  OR EXISTS (SELECT 1 FROM task t WHERE t.id = q.task_id AND t.completion_requirements->>'acceptance' = 'human')))::boolean AS person_accepts
+ -- As exactQuestionEligibility: the task itself asks for a person's own login.
+ (q.kind = 'acceptance' AND EXISTS (SELECT 1 FROM task t WHERE t.id = q.task_id AND t.completion_requirements->>'acceptance' = 'human'))::boolean AS person_accepts
 FROM question q CROSS JOIN LATERAL (SELECT question_waiting_since(q) AS since) w
 WHERE q.state = 'open' AND w.since IS NOT NULL
  AND (sqlc.narg(project_id)::text IS NULL OR q.project_id = sqlc.narg(project_id)::text)

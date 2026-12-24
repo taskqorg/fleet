@@ -82,6 +82,24 @@ func answersInPerson(q *Request) bool {
 	return entry == nil || !entry.machine()
 }
 
+// mayDecideTask reports whether q may settle what a task is waiting for: whoever has write access to its project, a person,
+// an outside agent, a machine login, a bot or a run alike (fleet.md R7). Only the task's own runs may not: they do not judge
+// their own work or end a stop that was put on it. Fleet's automatic paths have no caller and decide nothing here.
+func mayDecideTask(q *Request, task string) bool {
+	if q.person == nil || isViewer(q.person) || q.caller != nil || q.host != nil {
+		return false
+	}
+	if q.agent == "" {
+		return true
+	}
+	id, ok := strings.CutPrefix(q.agent, "execution:")
+	if !ok {
+		return true
+	}
+	run, err := getExecution(q, id)
+	return err == nil && (task == "" || run.TaskID != task)
+}
+
 // personalDecision: the fields of a question that a signed-in person decides in person (fleet-people-access.md#question-answer-authority).
 type personalDecision struct {
 	SiteAccessKeys json.RawMessage `json:"siteAccessKeys"`

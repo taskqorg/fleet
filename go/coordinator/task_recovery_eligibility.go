@@ -121,8 +121,8 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 		case "retry":
 			err = previewTaskRecoveryRetryFor(q, t, latest, kind, operatorRetry, closedProblem)
 		case "offer":
-			humanOperator := operator && checkHumanAcceptance(q, t, "", true) == nil
-			err = previewTaskRecoveryOffer(q, t, latest, humanOperator)
+			decides := operator && checkHumanAcceptance(q, t, "", true) == nil
+			err = previewTaskRecoveryOffer(q, t, latest, decides)
 		case "complete_with_gap":
 			_, err = planRecoveryDeliveredGapFor(q, t, cache)
 		case "supersede":

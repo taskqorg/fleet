@@ -1818,7 +1818,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		}
 		owner = firstString(owner, sourceTask)
 		if answersInPerson(q) { // a person's own request is that person's decision
-			err = personLetsTaskGo(q, owner, &projectID, p.action)
+			err = letsTaskGo(q, owner, &projectID, p.action)
 		} else {
 			err = checkHumanStop(q, projectID, chosenRef, valueOr(p.number), branch, owner)
 		}
