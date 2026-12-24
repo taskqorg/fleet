@@ -417,17 +417,18 @@ const (
 )
 
 func init() {
-	onStart(func(ctx context.Context, a *App) { every(ctx, "database-time", time.Minute, a.store.meter.readRises) })
+	onStart(func(ctx context.Context, a *App) {
+		every(ctx, "database-time", time.Minute, func(ctx context.Context) error { return a.store.meter.readRises(ctx, time.Now()) })
+	})
 }
 
 // readRises keeps what risingStatements finds for databaseTime. Earlier days are read once per window, and again for exactly
 // this window before a rise is named: a daily job that began since the last read is no rise. A failed read keeps the last
 // good one.
-func (m *statementMeter) readRises(ctx context.Context) error {
+func (m *statementMeter) readRises(ctx context.Context, now time.Time) error {
 	if spanStore == nil {
 		return nil
 	}
-	now := time.Now()
 	from, rises, err := now.Add(-databaseTimeWindow), []statementRise(nil), error(nil)
 	judge := func() {
 		if now.Sub(m.daysAt) >= databaseTimeWindow {
