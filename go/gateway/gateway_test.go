@@ -253,6 +253,7 @@ func TestAccess(t *testing.T) {
 		{"project site", projectSite},
 		{"coordinator-only connection", coordinatorOnlyConnection},
 		{"site operation", siteOperations},
+		{"server commands", serverCommands},
 	} {
 		t.Run(c.name, c.run)
 	}

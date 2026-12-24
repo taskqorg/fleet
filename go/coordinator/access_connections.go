@@ -23,7 +23,7 @@ const accessGrantAll = "project-access"
 func accessProvider(kind string) string { return "project-" + kind }
 
 func isAccessProvider(p string) bool {
-	return p == "project-mysql" || p == "project-postgres" || p == "project-files"
+	return p == "project-mysql" || p == "project-postgres" || p == "project-files" || p == serverCommandsProvider
 }
 
 // The coordinator connection operations accept names up to 63 bytes. Preserve the kind and suffix when shortening
@@ -127,6 +127,9 @@ func accessConnectionTools(g accessGrant) []string {
 	if g.Level != "write" { // sql_execute serves write grants only
 		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "sql_execute" })
 	}
+	if g.Kind == "server" && !serverWholeHost(g.Scope) {
+		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "server_host" })
+	}
 	return tools
 }
 
@@ -226,6 +229,9 @@ func accessGatewayAccess(q *Request, g *accessGrant) (*contract.GatewayAccess, e
 		Key: accessKeyName(g.ProjectID, g.ServerID) + "/id_ed25519", Hops: []contract.GatewayHop{}, Paths: g.Scope.Paths}
 	for _, h := range hops {
 		a.Hops = append(a.Hops, contract.GatewayHop{Address: h.hostPort(), HostKey: h.HostKey})
+	}
+	if g.Kind == "server" {
+		a.User, a.Key, a.Server, a.Services = serverCommandsUser, serverCommandsKey(g.ServerID)+"/id_ed25519", &g.ServerID, g.Scope.Services
 	}
 	if g.Kind == "mysql" || g.Kind == "postgres" {
 		a.DbUser, a.Password, a.Database, a.Tables = new(accessDBUser(g.ProjectID, g.ID)), new(accessPasswordName(*g)), g.Scope.Database, g.Scope.Tables

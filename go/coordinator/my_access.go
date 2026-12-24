@@ -129,6 +129,9 @@ func myAccessFor(q *Request, p *Person, project string, outsideProjects []agentH
 
 	for _, project := range outsideProjects {
 		offered[project.ID] = project.readable()
+		for _, grant := range project.Servers {
+			offered[project.ID] = append(offered[project.ID], grant.Connection)
+		}
 		for _, grant := range project.Youtrack {
 			served[grant.ID] = true
 		}
@@ -230,7 +233,7 @@ func connectorAudiences(q *Request, p *Person, project string, manage bool) ([]c
 }
 
 // accessGrantCallTouch keeps the person's last call on the grant an outside-agent hub call used (access_grant_call):
-// the access table's last call. A database call names its connection, whose serving grant it used; a call refused
+// the access table's last call. A database or server call names its connection, whose serving grant it used; a call refused
 // before it resolved a grant records none.
 func accessGrantCallTouch(q *Request, tool string, out hubToolOutcome, person string, at int64, state string) error {
 	id := out.grantID
@@ -259,6 +262,8 @@ func accessScopeText(g accessGrant) string {
 		return "YouTrack " + deref(s.YoutrackProject)
 	case "files":
 		return strings.Join(s.Paths, ", ")
+	case "server":
+		return g.ServerID + ": " + strings.Join(s.Services, ", ")
 	}
 	text := deref(s.Database) + ": " + strings.Join(s.Tables, ", ")
 	if len(s.Tables) == 1 && s.Tables[0] == "*" {

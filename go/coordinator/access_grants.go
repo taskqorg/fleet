@@ -174,6 +174,9 @@ func accessRecipe(g accessGrant, via string) []string {
 	if g.Kind == "site" {
 		return siteRecipe(g)
 	}
+	if g.Kind == "server" {
+		return serverRecipe(g)
+	}
 	if g.Kind == "youtrack" {
 		steps := []string{"YouTrack project " + deref(g.Scope.YoutrackProject)}
 		if g.Level != "read" {
@@ -271,6 +274,8 @@ func accessGrantView(g accessGrant, via string) contract.AccessGrantView {
 		}
 	} else if g.Kind == "site" {
 		v.User, v.Connection = "", g.Scope.Target
+	} else if g.Kind == "server" {
+		v.User, v.Connection = serverCommandsUser, g.connection()
 	} else {
 		v.Connection = g.connection()
 	}
@@ -753,6 +758,8 @@ func accessScopeCheck(kind string, s *contract.AccessScope) error {
 				return fail(400, "Bad path "+p)
 			}
 		}
+	case "server":
+		return serverScopeCheck(s)
 	default:
 		return fail(400, "Unknown kind "+kind)
 	}
@@ -831,6 +838,9 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if r.Scope != nil {
 		payload.Scope = *r.Scope
 	}
+	if r.Kind != "server" && len(payload.Scope.Services) > 0 {
+		return no, fail(400, "services belong to a server grant")
+	}
 	if r.Kind == "youtrack" {
 		if err := bindYoutrackAccessGrant(q, r.ProjectId, serverID, string(r.Level), &payload); err != nil {
 			return no, err
@@ -842,6 +852,9 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	} else {
 		if r.Scope == nil || serverID == "" || r.Level == "comment" || payload.Scope.YoutrackProject != nil || payload.Scope.Target != nil || len(payload.Scope.Operations) > 0 {
 			return no, fail(400, "Expected a server, resource scope and read or write level")
+		}
+		if r.Kind == "server" && r.Level != "read" {
+			return no, fail(400, "A server grant has level read: state, logs and timers of its services")
 		}
 		if err := accessScopeCheck(string(r.Kind), &payload.Scope); err != nil {
 			return no, err
@@ -872,6 +885,9 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 			return no, err
 		}
 		via = deref(server.Via)
+		if r.Kind == "server" && via != "" {
+			return no, fail(400, "Server commands reach a server directly; "+serverID+" is behind "+via)
+		}
 	}
 	prev, err := q.db().AccessGrantByRequest(q.ctx(), db.AccessGrantByRequestParams{ProjectID: r.ProjectId, RequestID: r.RequestId})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

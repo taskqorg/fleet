@@ -7,7 +7,7 @@ import { op } from '../api.ts';
 import { useLocation, useSearch } from '../router.ts';
 import { useOp } from '../store.ts';
 
-export const resourceKind = (kind: string) => ({ postgres: 'PostgreSQL', mysql: 'MySQL', files: 'Files', youtrack: 'YouTrack' })[kind] ?? kind;
+export const resourceKind = (kind: string) => ({ postgres: 'PostgreSQL', mysql: 'MySQL', files: 'Files', youtrack: 'YouTrack', server: 'Server' })[kind] ?? kind;
 export const accessLevelLabel = (level: 'read' | 'comment' | 'write') => ({ read: 'Read', comment: 'Comment', write: 'Write' })[level];
 export const accessSourceLabel = (source: GrantAccessSource) => [
   ...(source.direct ? ['Direct'] : []),

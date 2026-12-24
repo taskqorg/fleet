@@ -73,9 +73,10 @@ var accessGuides = map[string]accessGuide{
 	"bugsink":  {group: contract.AccessGroupService, label: "Bugsink", probe: "projects", probeArgs: json.RawMessage(`{}`)},
 	"telegram": {group: contract.AccessGroupService, label: "Telegram", keyURL: "https://t.me/BotFather", probe: "get_me", probeArgs: json.RawMessage(`{}`),
 		note: "A bot token from @BotFather (/newbot). For groups, turn off its privacy mode there (/setprivacy) so it reads every message."},
-	"project-postgres": {group: contract.AccessGroupService, label: "Project PostgreSQL", probe: "sql_schema", probeArgs: json.RawMessage(`{"maxRows":1}`)},
-	"project-mysql":    {group: contract.AccessGroupService, label: "Project MySQL", probe: "sql_schema", probeArgs: json.RawMessage(`{"maxRows":1}`)},
-	"project-files":    {group: contract.AccessGroupService, label: "Project files", probe: "files_list", probeArgs: json.RawMessage(`{"path":"/"}`)},
+	"project-postgres":     {group: contract.AccessGroupService, label: "Project PostgreSQL", probe: "sql_schema", probeArgs: json.RawMessage(`{"maxRows":1}`)},
+	"project-mysql":        {group: contract.AccessGroupService, label: "Project MySQL", probe: "sql_schema", probeArgs: json.RawMessage(`{"maxRows":1}`)},
+	"project-files":        {group: contract.AccessGroupService, label: "Project files", probe: "files_list", probeArgs: json.RawMessage(`{"path":"/"}`)},
+	serverCommandsProvider: {group: contract.AccessGroupService, label: "Project server", probe: "server_state", probeArgs: json.RawMessage(`{}`)},
 }
 
 // accessOffered: providers a person adds keys for even when Fleet has none yet (owner's list, 2026-11-25; Telegram for
@@ -640,6 +641,12 @@ func accessFailureText(code, problem string) string {
 		return "Fleet could not reach the project server"
 	case "file-refused":
 		return "the file service refused the request"
+	case "service-unknown":
+		return "the server has no such service"
+	case "server-command-failed":
+		return "the command failed on the project server"
+	case "server-command-unknown":
+		return "the server needs the current fleet-commands"
 	}
 	if cause := contract.PlainCause(problem, ""); cause != nil && cause.Cause != "step" {
 		return cause.Text + " (" + code + ")"

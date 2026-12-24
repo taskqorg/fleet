@@ -36,6 +36,16 @@ func (p accessPlan) apply(ctx context.Context) any {
 func (p accessPlan) run(ctx context.Context) (out accessOutcome) {
 	out.Op = p.Op
 	failed := func(err error) accessOutcome { out.Error = err.Error(); return out }
+	if p.Grant.Kind == "server" {
+		if p.Op == "revoke" { // nothing on the server is the grant's own; the gateway stops serving it
+			return out
+		}
+		var err error
+		if out.Steps, out.Credential, err = p.serverCheck(ctx); err != nil {
+			return failed(err)
+		}
+		return out
+	}
 	prov, err := accessKey("provisioner")
 	if err != nil {
 		return failed(err)

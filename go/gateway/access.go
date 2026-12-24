@@ -1,8 +1,9 @@
 // Project access providers (docs/designs/fleet-project-access.md#how-agents-use-a-grant): a connection whose provider
 // names a transport is served here, not over HTTP. The gateway logs in to the project's server as the grant's OS user
 // (through the jump server when there is one, every host key pinned), with the key and password files under the access
-// directory, and answers mysql and postgres reads (sql_query, sql_schema) and file reads (files_list, files_get over SFTP). Every
-// call's spool line carries what it read (detail): the audit of each query and file.
+// directory, and answers mysql and postgres reads (sql_query, sql_schema), file reads (files_list, files_get over SFTP)
+// and server commands (server_commands.go). Every call's spool line carries what it read (detail): the audit of each
+// query, file and command.
 package main
 
 import (
@@ -619,6 +620,8 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 			return failed(400, code, err, detail)
 		}
 		return ok(out, detail)
+	case contract.GatewayTransportServer:
+		return g.serveServerCommand(ctx, q, args, l)
 	case contract.GatewayTransportFiles:
 		target, err := contract.ChrootPath(a.Paths, in.Path)
 		if err != nil {
