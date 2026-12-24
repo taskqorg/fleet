@@ -214,9 +214,10 @@ if [[ -n $previous ]]; then
     cp -al -- "$previous/." "$work/fleet/"
 fi
 # copy removes nothing, so unlink the staged names that left the source first.
-find "$work/fleet" ! -type d -printf '%P\n' | sort > "$work/staged"
-comm -23 -- "$work/staged" "$inventory" > "$work/removed"
-(cd -- "$work/fleet" && xargs -r -d '\n' -a "$work/removed" rm -f --)
+# Local names can hold a newline: compare NUL-ended, or a fragment of one could name a file outside the tree.
+find "$work/fleet" ! -type d -printf '%P\0' | sort -z > "$work/staged"
+comm -z -23 -- "$work/staged" <(tr '\n' '\0' < "$inventory") > "$work/removed"
+(cd -- "$work/fleet" && xargs -r -0 -a "$work/removed" rm -f --)
 find "$work/fleet" -mindepth 1 -type d -empty -delete
 for batch in "$work"/batch.*; do
     rclone copy "$source_bucket" "$work/fleet" --checksum --no-traverse --backup-dir "$work/replaced" \
