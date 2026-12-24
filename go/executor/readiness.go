@@ -36,7 +36,7 @@ func notOffered(harness, target string) contract.ReadinessCheck {
 func readinessFailure(r contract.Readiness) string {
 	var failed []string
 	for _, c := range r.Checks {
-		if c.Status == contract.CheckStatusOk {
+		if c.Status == contract.CheckStatusOk || c.ProjectPolicy() {
 			continue
 		}
 		f := c.Check
@@ -412,13 +412,9 @@ func collectReadiness(ctx context.Context, payload any, host, registry string, d
 			checks = append(checks, check("tool:"+tool, name, failed))
 		}
 	}
-	ok := true
-	for _, c := range checks {
-		if c.Status != contract.CheckStatusOk {
-			ok = false
-		}
-	}
-	return contract.Readiness{HostId: host, Ok: ok, Checks: checks}
+	result := contract.Readiness{HostId: host, Checks: checks}
+	result.Ok = result.HostPasses()
+	return result
 }
 
 // claudeChecks: the placement, and on WSL the login (.credentials.json) of each Claude account home; presence only.
