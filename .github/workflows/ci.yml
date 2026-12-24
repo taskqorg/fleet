@@ -120,11 +120,10 @@ jobs:
         with:
           path: ~/go/pkg/mod/cache/download
           key: ${{ steps.go.outputs.modules-key }}
-      - uses: actions/cache/save@v4
+      - uses: ./.github/actions/go-cache-save
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.build-outcome == 'success'
         continue-on-error: true
         with:
-          path: ~/.cache/go-build
           key: ${{ steps.go.outputs.build-key }}
   # go test (design rules and pure logic, the schema drift checks on the test PostgreSQL) within its budget:
   # scripts/check.sh go-test.
@@ -172,11 +171,10 @@ jobs:
           FLEET_GO_TEST_OUT: ${{ runner.temp }}/go-test
           FLEET_REQUIRE_CODE_MODE: 1 # a sandbox that does not start fails its tests instead of skipping them
         run: scripts/check.sh go-test
-      - uses: actions/cache/save@v4
+      - uses: ./.github/actions/go-cache-save
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outputs.build-outcome == 'success'
         continue-on-error: true
         with:
-          path: ~/.cache/go-build
           key: ${{ steps.go.outputs.build-key }}
   # The smoke (tests/trial/run.ts) and the app's live updates in Chromium (tests/ui/app.check.ts), on the built programs
   # and the runner's PostgreSQL: scripts/check.sh smoke. It builds the coordinator, the executor and the gateway from the
