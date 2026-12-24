@@ -208,7 +208,7 @@ func listHubYoutrackTools(projects []agentHubProject) []mcpserve.Tool {
 				if !slices.Contains(ids, p.ID) {
 					ids = append(ids, p.ID)
 				}
-				lines = append(lines, p.ID+"/"+g.Project+" ("+hubValidUntil(g.Until)+")")
+				lines = append(lines, p.ID+"/"+g.Project+" ("+grantUntil(g.Until)+")")
 			}
 		}
 		if len(ids) == 0 {

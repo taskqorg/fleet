@@ -723,6 +723,7 @@ type hubToolOutcome struct {
 	result         any
 	noTruncate     bool
 	detail         *string // the audit text of a write (sql_execute)
+	sharedRow      bool    // the gateway's spool line of callID writes the same execution (connRecord)
 	grantID        string  // the access grant the call used: its person's last call (access_grant_call)
 }
 
@@ -867,7 +868,8 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 
 func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {
 	id := "call:hub:" + randomToken()[:20]
-	if tool == siteCallTool && out.callID != "" {
+	shared := out.callID != "" && (tool == siteCallTool || out.sharedRow)
+	if shared {
 		id = "call:" + out.callID // the gateway's spool line names the same execution (connRecord)
 	}
 	state := "failed"
@@ -937,18 +939,18 @@ func insertHubToolRun(q *Request, auth *hubAuthContext, sessionID, tool string, 
 		EndedAt:           &endedAtMs,
 		Data:              data,
 	}, by)
-	if err == nil && !inserted && tool == siteCallTool && out.callID != "" {
+	if err == nil && !inserted && shared {
 		// The gateway's line came first: the hub's record takes over that one row.
 		var n int64
 		outcome, rest := siteOutcomeSplit(data)
-		if n, err = executionSiteCallMerge(q, db.HubSiteCallMergeParams{Outcome: outcome, Data: rest, State: db.ExecutionState(state),
-			DirectedBy: auth.person.Email, ParentExecutionID: optStr(auth.run), ID: id}); err == nil && n != 1 {
-			err = fmt.Errorf("site_call %s: the shared record is missing", id)
+		if n, err = executionHubCallMerge(q, db.HubCallMergeParams{Outcome: outcome, Data: rest, State: db.ExecutionState(state),
+			ProjectID: out.projectID, DirectedBy: auth.person.Email, ParentExecutionID: optStr(auth.run), ID: id}); err == nil && n != 1 {
+			err = fmt.Errorf("%s %s: the shared record is missing", tool, id)
 		}
-		if err == nil {
-			err = siteCallSettle(q, id)
+		if err == nil && tool == siteCallTool {
+			return siteCallSettle(q, id)
 		}
-		return err
+		inserted = tool != siteCallTool // the gateway's line left a connection_call's failure to this record
 	}
 	if err != nil || !inserted || data.ErrorClass == "" {
 		return err
@@ -1394,7 +1396,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 		return hubToolOutcome{projectID: &pid}, err
 	}
 	if open == nil {
-		return hubToolOutcome{projectID: &pid, result: a.hubFileLink(auth.person, pid, art)}, nil
+		return hubToolOutcome{projectID: &pid, result: a.hubFileLink(auth, pid, art)}, nil
 	}
 	body, err := open()
 	if err != nil {

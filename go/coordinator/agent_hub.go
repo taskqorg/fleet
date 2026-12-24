@@ -65,8 +65,9 @@ type agentHubState struct {
 	regBucket  *hubRateBucket
 	dbInFlight map[string]int
 	runTokens  map[string]string
-	sessions   map[string]string  // mcpSessionID -> agentConnectionID
-	files      map[string]hubFile // download links by the hash of their token (agent_hub_connections.go)
+	sessions   map[string]string          // mcpSessionID -> agentConnectionID
+	files      map[string]hubFile         // download links by the hash of their token (agent_hub_connections.go)
+	running    map[string]*hubRunningCall // connection calls in flight (agent_hub_connections.go)
 }
 
 type hubRateBucket struct {
@@ -81,6 +82,7 @@ func newAgentHubState() *agentHubState {
 		runTokens:  map[string]string{},
 		sessions:   map[string]string{},
 		files:      map[string]hubFile{},
+		running:    map[string]*hubRunningCall{},
 	}
 }
 

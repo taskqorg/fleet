@@ -214,12 +214,16 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 				ProjectID: t.ProjectID, ExperimentID: t.ExperimentID, PipelineRunID: t.PipelineRunID,
 				Personal: t.Personal, SystemActor: t.SystemActor})
 		})
+		var agentHub *bool
+		if strings.HasPrefix(deref(t.Personal), agentHubTokenPrefix) {
+			agentHub = new(true)
+		}
 		downloads := t.FileDownloads
 		if downloads == nil {
 			downloads = []string{}
 		}
 		snap.Tokens = append(snap.Tokens, contract.GatewayRunToken{Sha256: t.Sha256, ExecutionId: deref(t.ExecutionID), DirectedBy: deref(t.DirectedBy),
-			ProjectId: deref(t.ProjectID), ExperimentId: deref(t.ExperimentID), Connections: conns, FileDownloads: downloads, SystemActor: t.SystemActor, BugsinkProjects: t.BugsinkProjects, RefusedTools: t.RefusedTools})
+			ProjectId: deref(t.ProjectID), ExperimentId: deref(t.ExperimentID), Connections: conns, FileDownloads: downloads, SystemActor: t.SystemActor, AgentHub: agentHub, BugsinkProjects: t.BugsinkProjects, RefusedTools: t.RefusedTools})
 	}
 	return snap, nil
 }

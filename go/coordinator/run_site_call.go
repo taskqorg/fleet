@@ -20,6 +20,9 @@ const siteRunKeep = 30 * time.Minute
 
 func init() { op(siteCallTool, siteCallOp) }
 
+// siteToolMissing: what a run reads when Fleet could not resolve its site grants at the start; the log has the error.
+const siteToolMissing = "site_call is not among your tools: Fleet could not read this project's site grants when the run started. If the work needs the site's operations, say so in your report; a new run gets the tool again."
+
 // projectSiteGrants: the live site grants of project that name p, as the runs p directs use them.
 func projectSiteGrants(q *Request, p *Person, project string) ([]hubSiteGrant, error) {
 	if project == "" || !mayAccessProjectID(p, project) {
@@ -51,8 +54,11 @@ func readOnlySites(sites []hubSiteGrant) []hubSiteGrant {
 }
 
 // runSiteOperations: the tools a run gets with its site grants: site_call, which names each grant, its operations and
-// its end, and my_access. None without a grant.
-func runSiteOperations(q *Request, email, project string, readOnly bool) ([]agentOperation, error) {
+// its end, and my_access. None without a grant, and none for a run that works for a bot: botMayCall refuses it there.
+func runSiteOperations(q *Request, run, email, project string, readOnly bool) ([]agentOperation, error) {
+	if bot, err := runBot(q, run); err != nil || bot.Bot != "" {
+		return nil, err
+	}
 	p, err := resolveAccessTx(q.ctx(), q.tx, email)
 	if err != nil {
 		return nil, err
@@ -134,7 +140,16 @@ func (a *App) siteCallOfRun(q *Request, run string, r *contract.SiteCallRequest)
 		if err != nil {
 			return err
 		}
-		if row.Kind != db.ExecutionKindAgentRun || deref(row.ProjectID) == "" || row.ExperimentID != nil || row.StepID != nil {
+		e, err := executionAs[agentExecution](row)
+		if err != nil {
+			return err
+		}
+		step, err := executionAs[dispatchExecution](row)
+		if err != nil {
+			return err
+		}
+		if row.Kind != db.ExecutionKindAgentRun || deref(row.ProjectID) == "" || row.ExperimentID != nil || row.StepID != nil ||
+			step.PipelineRunID != nil || step.PipelineStepID != nil {
 			return fail(403, "site_call serves an agent run of a project, not a Lab trial or a pipeline step")
 		}
 		caller.project = *row.ProjectID
@@ -145,10 +160,6 @@ func (a *App) siteCallOfRun(q *Request, run string, r *contract.SiteCallRequest)
 			return err
 		}
 		if caller.sites, err = projectSiteGrants(tx, caller.person, caller.project); err != nil {
-			return err
-		}
-		e, err := executionAs[agentExecution](row)
-		if err != nil {
 			return err
 		}
 		s, err := sessionMaybe(tx, e.SessionID)

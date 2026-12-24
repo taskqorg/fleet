@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"fleet/contract"
@@ -79,9 +81,12 @@ func hubConnections(q *Request, p *Person, project string, settings rawObject, c
 			if g == nil || g.ProjectID != project {
 				continue
 			}
-			if g.ExpiresAt != nil {
-				offered.ExpiresAt = new(g.ExpiresAt.UnixMilli())
+			if whole, err := grantCoversProject(q, *g); err != nil {
+				return nil, err
+			} else if !whole {
+				continue
 			}
+			offered.ExpiresAt = g.expiryMs()
 		}
 		for _, name := range c.Tools {
 			// Uploads read a file of the caller's machine, which the hub does not reach.
@@ -97,12 +102,29 @@ func hubConnections(q *Request, p *Person, project string, settings rawObject, c
 	return out, nil
 }
 
-// hubValidUntil: until when an access is valid, as a tool description names it.
-func hubValidUntil(expiresAt *int64) string {
-	if expiresAt == nil {
-		return "no expiry"
+// grantCoversProject: every person of the grant's project may use it. What connection_call reads from a files grant
+// becomes an artifact the people of the project can read, so a grant that names only some of them is not served there.
+// Someone with full access is not counted: they read every project and decide its grants.
+func grantCoversProject(q *Request, g accessGrant) (bool, error) {
+	if len(g.People)+len(g.Groups) == 0 {
+		return true, nil
 	}
-	return "valid until " + time.UnixMilli(*expiresAt).UTC().Format("2006-01-02 15:04 UTC")
+	return unscoped(q, func() (bool, error) {
+		for _, known := range q.peopleSnapshot().list() {
+			p, err := resolveAccessTx(q.ctx(), q.tx, known.Email) // with the projects and groups the list does not hold
+			var refused *HTTPError
+			if errors.As(err, &refused) {
+				continue // an ended service grant or a removed person opens no project
+			}
+			if err != nil {
+				return false, err
+			}
+			if !fullAccess(p) && mayAccessProjectID(p, g.ProjectID) && !grantAudienceAllows(g, p) {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
 }
 
 // hubDatabasesGranted: each database connection of the projects and until when it is valid, for sql_schema and sql_query.
@@ -110,7 +132,7 @@ func hubDatabasesGranted(projects []agentHubProject) string {
 	lines := []string{}
 	for _, p := range projects {
 		for _, name := range p.readable() {
-			lines = append(lines, p.ID+"/"+name+" ("+hubValidUntil(p.databaseUntil[name])+")")
+			lines = append(lines, p.ID+"/"+name+" ("+grantUntil(p.databaseUntil[name])+")")
 		}
 	}
 	return " Granted: " + strings.Join(lines, "; ")
@@ -124,7 +146,7 @@ func listHubConnectionTools(projects []agentHubProject) []mcpserve.Tool {
 		}
 		ids = append(ids, p.ID)
 		for _, c := range p.Connections {
-			lines = append(lines, fmt.Sprintf("%s/%s (%s): %s", p.ID, c.Name, hubValidUntil(c.ExpiresAt), strings.Join(c.Tools, ", ")))
+			lines = append(lines, fmt.Sprintf("%s/%s (%s): %s", p.ID, c.Name, grantUntil(c.ExpiresAt), strings.Join(c.Tools, ", ")))
 		}
 	}
 	if len(ids) == 0 {
@@ -141,6 +163,8 @@ func listHubConnectionTools(projects []agentHubProject) []mcpserve.Tool {
 		Name: hubConnectionCall,
 		Description: "Call one tool of a project's API connection or file access. Fleet holds the key and records the call with your name; a provider may bill it to the project. " +
 			"A file, or a reply above 64 KiB, is stored as an artifact of the project and answered as a link you can download with an ordinary GET for 15 minutes; artifact_get gives a new link. " +
+			"If you lost the answer, look before you repeat: history_view of the project lists the call when it has ended, and its detail names the artifact with the reply (artifact_get) when your connection had closed or you had asked again meanwhile. " +
+			"The same call is refused while the first one runs. " +
 			"After an unknown outcome check with the provider's read tools before repeating a call that creates something. Granted: " + strings.Join(lines, "; "),
 		InputSchema: jsonBytes(struct {
 			Type                 string         `json:"type"`
@@ -185,17 +209,19 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 	} else if args.Connection != "" || tool == hubConnectionCall {
 		return hubToolOutcome{projectID: &pid, status: 403, errorCode: new("connection-not-offered")}, fail(403, "Connection "+youtrackAuditText(args.Connection)+
 			" is not offered to your outside agent on project "+pid+" (offered: "+firstString(strings.Join(names, ", "), "none")+
-			"). Either the project's setting outsideConnections does not name it, the connection's access does not cover you, or its grant expired. Next step: read my_access, then ask the Fleet owner.")
+			"). Either the project's setting outsideConnections does not name it, the connection's access does not cover you, its grant expired, or its files grant names only some of the project's people (a stored file would be readable by all of them). Next step: read my_access, then ask the Fleet owner.")
 	}
 	if tool == hubConnectionTools {
 		return hubToolOutcome{projectID: &pid, noTruncate: true, result: hubConnectionSpecs(proj.Connections, conn)}, nil
 	}
-	out := hubToolOutcome{projectID: &pid, connection: conn.Name}
+	// A call refused here never reached the provider: its record names the connection in the detail only, so a budget of
+	// the connection's calls does not count it.
+	out := hubToolOutcome{projectID: &pid, detail: new("connection: " + conn.Name + "; tool: " + youtrackAuditText(args.Tool))}
 	if !slices.Contains(conn.Tools, args.Tool) {
 		out.status, out.errorCode = 403, new("tool-not-offered")
 		return out, fail(403, "Connection "+conn.Name+" has no tool "+youtrackAuditText(args.Tool)+". Its tools: "+strings.Join(conn.Tools, ", "))
 	}
-	out.detail = new("tool: " + args.Tool)
+	detail := new("tool: " + args.Tool)
 	if isNull(args.Arguments) {
 		args.Arguments = json.RawMessage(`{}`)
 	}
@@ -203,7 +229,7 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		return out, fail(400, "arguments must be a JSON object")
 	}
 	if isAccessProvider(conn.Provider) { // the record of a file read names the file; a provider call's arguments are not kept
-		out.detail = new(*out.detail + "; path: " + youtrackAuditText(rawText(recOf(args.Arguments)["path"])))
+		detail = new(*detail + "; path: " + youtrackAuditText(rawText(recOf(args.Arguments)["path"])))
 	}
 	token, err := a.hub().loadRunToken(auth.connID)
 	if err != nil {
@@ -211,10 +237,22 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		return out, fail(503, "This agent connection has no gateway token. Next step: disconnect it in Fleet and connect again.")
 	}
 	spec := gatewayProviders[conn.Provider].Tools[args.Tool]
+	running, end := a.hub().beginCall(auth.connID, pid, conn.Name, args.Tool, args.Arguments)
+	if end == nil {
+		out.status, out.errorCode = 409, new("already-running")
+		return out, fail(409, "The same call is still running since "+running.at.UTC().Format(time.RFC3339)+", so Fleet did not send it again. Next step: wait, then read history_view of project "+pid+
+			": when the call has ended its detail names the artifact with the reply (artifact_get). Repeat the call only if it failed.")
+	}
+	defer end()
 	target := gatewayTarget(token, spec.Idempotent)
+	// The hub names the call, so its record and the gateway's line are one execution even when the answer is lost.
+	nonce := strings.ReplaceAll(newID(), "-", "")
+	if target.Header == nil {
+		target.Header = map[string]string{}
+	}
+	target.Header[contract.GatewayWriteNonceHeader] = nonce
 	// After dispatch the gateway's own timeouts govern the call: a client that leaves must not cut a paid call's record.
 	callCtx := context.WithoutCancel(ctx)
-	detail := out.detail
 	if spec.File != nil {
 		if !a.hub().acquireDB(auth.connID) {
 			out.status, out.errorCode = 429, new("concurrency-limit")
@@ -243,12 +281,16 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		return a.hubConnectionStored(callCtx, auth, out, saved.Path, saved.refFile)
 	}
 	line := gatewayCallTarget(callCtx, target, conn.Name, args.Tool, args.Arguments)
+	if line.CallId == "" {
+		line.CallId = contract.GatewayWriteCallID(token, nonce)
+	}
 	out = hubGatewayOutcome(line, token, &pid)
-	out.detail, out.connection = detail, conn.Name
+	out.detail, out.connection, out.sharedRow = detail, conn.Name, true
 	if line.Outcome != contract.CallOutcomeOk {
 		return out, hubConnectionFailure(line)
 	}
-	if len(jsonBytes(line.Output)) <= agentHubMaxReplyBytes { // as the hub writes it: escaping can grow a reply
+	// A reply nobody may have read is kept too: the caller left, or already asked for the same call again.
+	if len(jsonBytes(line.Output)) <= agentHubMaxReplyBytes && ctx.Err() == nil && !running.repeated.Load() { // as the hub writes it: escaping can grow a reply
 		return out, nil
 	}
 	dir, err := os.MkdirTemp("", "fleet-hub-")
@@ -261,6 +303,35 @@ func (a *App) dispatchHubConnection(ctx context.Context, auth *hubAuthContext, t
 		return out, err
 	}
 	return a.hubConnectionStored(callCtx, auth, out, file, refFile{Name: conn.Name + "-" + args.Tool + ".json", MimeType: "application/json"})
+}
+
+// hubRunningCall: one connection call in flight; repeated: the same call was asked for again meanwhile.
+type hubRunningCall struct {
+	at       time.Time
+	repeated atomic.Bool
+}
+
+// beginCall enters a call as running until end is called. When the agent connection already runs the same call, end is
+// nil and that call is marked repeated.
+func (h *agentHubState) beginCall(connID, project, connection, tool string, args json.RawMessage) (call *hubRunningCall, end func()) {
+	var same any // the arguments whatever their key order and spacing
+	d := json.NewDecoder(bytes.NewReader(args))
+	d.UseNumber()
+	_ = d.Decode(&same)
+	key := string(jsonBytes([]any{connID, project, connection, tool, same}))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if first := h.running[key]; first != nil {
+		first.repeated.Store(true)
+		return first, nil
+	}
+	call = &hubRunningCall{at: time.Now()}
+	h.running[key] = call
+	return call, func() {
+		h.mu.Lock()
+		delete(h.running, key)
+		h.mu.Unlock()
+	}
 }
 
 // hubConnectionSpecs: the connections (or the one asked) with their rules and tools, as a run's client sees them.
@@ -307,10 +378,11 @@ func hubConnectionFailure(line contract.CallLine) error {
 	return fail(int(max(line.Status, 400)), "Connection call failed: "+msg)
 }
 
-// hubFile: what a download link serves: one artifact, to whoever holds the link, while its person keeps the project.
+// hubFile: what a download link serves: one artifact, to whoever holds the link, while its person keeps the project
+// and its agent connection stands.
 type hubFile struct {
-	artifact, project, person string
-	until                     time.Time
+	artifact, project, person, conn string
+	until                           time.Time
 }
 
 type hubFileReply struct {
@@ -339,13 +411,13 @@ func (a *App) hubConnectionStored(ctx context.Context, auth *hubAuthContext, out
 		return out, fail(502, "The call succeeded, but Fleet could not store its reply: "+reason+". Do not repeat a call that creates something; check with the provider's read tools.")
 	}
 	out.detail = new(deref(out.detail) + "; artifact: " + id)
-	out.result = a.hubFileLink(auth.person, *out.projectID, x)
+	out.result = a.hubFileLink(auth, *out.projectID, x)
 	return out, nil
 }
 
 // hubFileLink opens a download link for artifact x of project. The link is the credential, so it ends soon; Fleet keeps
 // only the hash of its token, in memory: a restart ends it, and artifact_get gives a new one.
-func (a *App) hubFileLink(p *Person, project string, x *Artifact) hubFileReply {
+func (a *App) hubFileLink(auth *hubAuthContext, project string, x *Artifact) hubFileReply {
 	token, until := randomToken(), time.Now().Add(hubFileLinkTTL)
 	h := a.hub()
 	h.mu.Lock()
@@ -354,7 +426,7 @@ func (a *App) hubFileLink(p *Person, project string, x *Artifact) hubFileReply {
 			delete(h.files, k)
 		}
 	}
-	h.files[sha256hex([]byte(token))] = hubFile{artifact: x.ID, project: project, person: p.Email, until: until}
+	h.files[sha256hex([]byte(token))] = hubFile{artifact: x.ID, project: project, person: auth.person.Email, conn: auth.connID, until: until}
 	h.mu.Unlock()
 	return hubFileReply{ArtifactID: x.ID, Name: x.Name, MediaType: x.MediaType, Size: x.Size, Sha256: x.ContentHash,
 		URL: a.hubOrigin() + "/mcp?file=" + token, ValidUntil: until.UTC().Format(time.RFC3339)}
@@ -378,6 +450,15 @@ func (a *App) agentHubFile(w http.ResponseWriter, r *http.Request, token string)
 	p, err := a.resolveAccess(r.Context(), f.person)
 	if err == nil {
 		_, err = a.verifyHubProjectAccess(r.Context(), p, f.project)
+	}
+	if err == nil { // disconnecting the agent ends its links
+		err = a.store.Read(r.Context(), nil, func(q *Request) error {
+			c, err := q.db().AgentConnectionGet(q.ctx(), f.conn)
+			if err == nil && c.RevokedAt != nil {
+				err = errNotFound
+			}
+			return err
+		})
 	}
 	if err != nil {
 		gone()

@@ -72,6 +72,7 @@ func siteOperations(t *testing.T) {
 		Tokens: []contract.GatewayRunToken{
 			{Sha256: sha(coordinatorToken), ExecutionId: "cs-site-read:x", ProjectId: "cs", SystemActor: new("coordinator"), Connections: []string{connectionName}},
 			{Sha256: sha(testToken), ExecutionId: "exec-run", ProjectId: "cs", DirectedBy: actor, Connections: []string{connectionName}},
+			{Sha256: sha("hub-token"), ExecutionId: "personal:x", ProjectId: "cs", DirectedBy: actor, AgentHub: new(true), Connections: []string{connectionName}},
 		},
 	}
 	f.write(s)
@@ -136,6 +137,15 @@ func siteOperations(t *testing.T) {
 	}
 	if strings.Contains(spool, "param-not-recorded") || strings.Contains(spool, "pathmark") || strings.Contains(spool, "reply-body-not-recorded") || strings.Contains(spool, key) {
 		t.Fatal("the spool recorded a param, a reply body or the credential")
+	}
+
+	// The hub names its calls' ids on every tool; a run's own token never does, or it could hide a second call.
+	for token, named := range map[string]bool{"hub-token": true, testToken: false} {
+		line := contract.GatewayCall(t.Context(), contract.GatewayTarget{URL: server.URL, Token: token, Header: map[string]string{contract.GatewayWriteNonceHeader: nonce}},
+			connectionName, "http_request", []byte(`{"method":"GET","path":"/private"}`))
+		if line.CallId == "" || (line.CallId == contract.GatewayWriteCallID(token, nonce)) != named {
+			t.Fatalf("%s: call id %q, named by the caller: want %v", token, line.CallId, named)
+		}
 	}
 
 	// The connection's policy still governs every route.

@@ -3750,9 +3750,17 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		}
 		if toolPerson != nil && !design && !e.ReviewReplan && deref(d.ProjectID) != "" && e.ExperimentID == nil && e.PipelineRunID == nil && e.PipelineStepID == nil {
 			readOnly := deref(liveSession.Access) == "read" || deref(d.Access) == "read"
-			site, err := runSiteOperations(q, toolPerson.Email, *d.ProjectID, readOnly)
-			if err != nil {
-				return none, err
+			var site []agentOperation
+			if err := withSavepoint(q, func(sub *Request) (err error) {
+				site, err = runSiteOperations(sub, e.ID, toolPerson.Email, *d.ProjectID, readOnly)
+				return err
+			}); err != nil { // the run starts without the tool, and its instructions record why
+				if q.ctx().Err() != nil {
+					return none, err
+				}
+				log.Printf("execution %s starts without site_call: %v", e.ID, err)
+				site = nil
+				p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + siteToolMissing))
 			}
 			p.FleetOperations = append(p.FleetOperations, rawList(site)...)
 			if opsDirector != nil {

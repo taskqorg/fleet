@@ -499,9 +499,14 @@ func accessOwnerRead(q *Request) bool {
 // accessGrantUsable: g is one the non-owner caller may use: in its audience, not revoked, not expired, and offered by
 // the caller's transport (an outside agent connection has the files grants the project's outsideConnections names).
 func accessGrantUsable(q *Request, g accessGrant) bool {
-	if g.State == "revoked" || g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now()) || g.Kind == "files" && (q.hubProject != "" || q.hubFleet != nil) &&
-		!slices.Contains(outsideConnections(projectSettingsOf(q, g.ProjectID)), deref(g.connection())) {
+	if g.State == "revoked" || g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now()) {
 		return false
+	}
+	if g.Kind == "files" && (q.hubProject != "" || q.hubFleet != nil) {
+		if whole, err := grantCoversProject(q, g); err != nil || !whole ||
+			!slices.Contains(outsideConnections(projectSettingsOf(q, g.ProjectID)), deref(g.connection())) {
+			return false
+		}
 	}
 	source := grantAccessSource(g, q.person)
 	return source.Project || hasNamedSource(source)

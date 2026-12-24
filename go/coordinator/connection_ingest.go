@@ -225,7 +225,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 		timing.retryLines += unimported
 		timing.candidates += len(callIDs)
 		// Rows already recorded, with their transfer phase ("" for a one-line call).
-		existing := map[string]string{}
+		existing, awaits := map[string]string{}, map[string]bool{}
 		if len(callIDs) > 0 {
 			start := time.Now()
 			err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -237,7 +237,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 					return err
 				}
 				for _, r := range rs {
-					existing[r.ID] = r.Phase
+					existing[r.ID], awaits[r.ID] = r.Phase, r.AwaitsLine
 				}
 				return nil
 			})
@@ -282,8 +282,8 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				changed = append(changed, "call:"+l.CallId)
 				continue
 			}
-			// A site_call row the hub wrote first still takes its gateway line once (connRecord marks it).
-			if recorded && l.Tool != siteCallTool {
+			// A row the hub wrote first still takes its gateway line once (connRecord marks it).
+			if recorded && !awaits["call:"+l.CallId] {
 				timing.duplicates++
 				continue
 			}
@@ -311,7 +311,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 				pos.retry = append(pos.retry, line.span)
 			} else {
 				added++
-				existing["call:"+l.CallId] = ""
+				existing["call:"+l.CallId], awaits["call:"+l.CallId] = "", false
 				if l.Phase != nil {
 					existing["call:"+l.CallId] = string(*l.Phase)
 				}
@@ -363,7 +363,7 @@ type callData struct {
 	Transfer                *contract.CallTransfer `json:"transfer,omitempty"`
 	Phase                   *contract.CallPhase    `json:"phase,omitempty"`
 	Detail                  *string                `json:"detail,omitempty"`      // project access: what the call read (audit)
-	GatewayLine             bool                   `json:"gatewayLine,omitempty"` // site_call: the gateway's spool line was ingested
+	GatewayLine             bool                   `json:"gatewayLine,omitempty"` // site_call, connection_call: the gateway's spool line was ingested
 	UploadAccounted         bool                   `json:"uploadAccounted,omitempty"`
 	TokenName               *string                `json:"tokenName,omitempty"`
 	PipelineRunID           *string                `json:"pipelineRunId,omitempty"`
@@ -409,17 +409,22 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	}
 	// Outside agent hub calls write their own single complete tool_run row (with projectId, agentConnectionId,
 	// mcpSessionId and clientClaim) synchronously on /mcp; skip duplicate execution insertion here while keeping
-	// key observation and token last-call bookkeeping.
-	if strings.HasPrefix(deref(t.Personal), agentHubTokenPrefix) {
+	// key observation and token last-call bookkeeping. A connection_call shares its row with this line, for its usage.
+	outside := strings.HasPrefix(deref(t.Personal), agentHubTokenPrefix)
+	if outside {
 		if err := tokenCallNote(q, t.ID, l); err != nil {
 			return false, err
 		}
-		return true, connObserveKey(q, l)
+		if shared, err := hubConnectionLine(q, l); err != nil {
+			return false, err
+		} else if !shared {
+			return true, connObserveKey(q, l)
+		}
 	}
 	// site_call is served only by the coordinator, to the agent hub and to Fleet runs. Its record and this line write one
 	// execution, "call:<call id>", in either order: whichever comes first inserts it (here with the person and the run
 	// from the line's detail); the coordinator's record then takes it over (insertHubToolRun), and a line after that
-	// record only keeps its key accounting.
+	// record adds its usage and key, once. A connection_call does the same.
 	site := l.Tool == siteCallTool && deref(t.SystemActor) == "coordinator"
 	id := "call:" + l.CallId
 	state := "failed"
@@ -430,6 +435,9 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
 		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
 	data.TokenRef = callTokenRef(t.ID)
+	if outside {
+		data.Tool, data.Detail, data.GatewayLine = hubConnectionCall, new("tool: "+l.Tool), true
+	}
 	if l.Outcome != contract.CallOutcomeOk {
 		data.ErrorClass = contract.RecordedCallErrorClass(deref(l.ErrorCode), l.CallFailureClasses)
 	}
@@ -500,17 +508,23 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		ExperimentID: t.ExperimentID, TaskID: pr.TaskID, SessionID: pr.SessionID, DirectedBy: directedBy, StartedAt: startedAt, EndedAt: endedAt,
 		PipelineID: pr.PipelineID, PipelineRevision: pr.PipelineRevision, StepID: pr.StepID, ProfileID: pr.ProfileID, ProfileRevision: pr.ProfileRevision,
 		SystemActor: t.SystemActor, Data: data}, goesOnWith(deref(parent), fleetToolCall))
-	if err == nil && !inserted && site {
-		// The hub's record came first: this line's key accounting runs once, when it marks that record.
+	if err == nil && !inserted && (site || outside) {
+		// The hub's record came first: this line's usage and key are accounted once, when it marks that record.
 		outcome, _ := siteOutcomeSplit(data)
-		n, err := executionSiteCallGatewayLine(q, db.HubSiteCallGatewayLineParams{Outcome: outcome, State: db.ExecutionState(state), ID: id})
+		n, err := executionHubCallGatewayLine(q, db.HubCallGatewayLineParams{Outcome: outcome, State: db.ExecutionState(state), ID: id,
+			Line: jsonBytes(struct {
+				KeyFingerprint *string             `json:"keyFingerprint"`
+				Usage          *contract.CallUsage `json:"usage"`
+			}{l.KeyFingerprint, l.Usage})})
 		if err != nil || n == 0 {
 			return true, err
 		}
-		if err := siteCallSettle(q, id); err != nil {
-			return true, err
+		if site {
+			if err := siteCallSettle(q, id); err != nil {
+				return true, err
+			}
 		}
-		return true, connObserveKey(q, l)
+		return true, connAccount(q, id, l, t.Step)
 	}
 	if err != nil || !inserted {
 		return false, err
@@ -525,20 +539,32 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 					return false, err
 				}
 			}
-			if err := ingestCallGap(q, id, parent, t.ProjectID, startedAt, l); err != nil {
-				return false, err
+			if !outside { // the hub's record names the project of the failure
+				if err := ingestCallGap(q, id, parent, t.ProjectID, startedAt, l); err != nil {
+					return false, err
+				}
 			}
 		}
 	}
 	if err := connAccount(q, id, l, t.Step); err != nil {
 		return false, err
 	}
-	if t.Personal != nil {
+	if t.Personal != nil && !outside {
 		if err := tokenCallNote(q, t.ID, l); err != nil {
 			return false, err
 		}
 	}
 	return true, nil
+}
+
+// hubConnectionLine: l is a connection_call of an outside agent, which shares its row with this line. A file's lines stay
+// apart: a transfer writes two and has no usage.
+func hubConnectionLine(q *Request, l contract.CallLine) (bool, error) {
+	c, err := unscoped(q, func() (*apiConnection, error) { return apiConnectionMaybe(q, "connection:"+l.Connection) })
+	if err != nil || c == nil || !hubConnectionProvider(c.Provider) {
+		return false, err
+	}
+	return gatewayProviders[c.Provider].Tools[l.Tool].File == nil, nil
 }
 
 // siteCallSettle: once a site_call's records merged, its detail's status and the access table's last-call outcome show
@@ -556,8 +582,8 @@ func siteCallSettle(q *Request, id string) error {
 		CallID: strings.TrimPrefix(id, "call:")})
 }
 
-// siteOutcomeSplit: a site_call record's outcome fields (outcome, status, error code and classes) and the rest, so the
-// shared row of a call takes a known outcome from whichever record has it (HubSiteCallMerge, HubSiteCallGatewayLine).
+// siteOutcomeSplit: a site_call or connection_call record's outcome fields (outcome, status, error code and classes) and
+// the rest, so the shared row takes a known outcome from whichever record has it (HubCallMerge, HubCallGatewayLine).
 func siteOutcomeSplit(data callData) (outcome, rest []byte) {
 	all := map[string]json.RawMessage{}
 	_ = json.Unmarshal(jsonBytes(data), &all)

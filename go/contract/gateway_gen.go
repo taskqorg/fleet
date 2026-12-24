@@ -461,6 +461,7 @@ func (v *GatewayProvider) Validate() error {
 }
 
 type GatewayRunToken struct {
+	AgentHub        *bool    `json:"agentHub,omitempty"`
 	BugsinkProjects []string `json:"bugsinkProjects,omitempty"`
 	Connections     []string `json:"connections"`
 	DirectedBy      string   `json:"directedBy"`
