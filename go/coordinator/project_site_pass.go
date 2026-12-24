@@ -77,6 +77,9 @@ func (c *sitePasses) issue(ctx context.Context, client *http.Client, key string,
 		return s.pass, ""
 	}
 	cookie, reason := siteSignIn(ctx, client, grant.production)
+	if reason == "verified" && cookie == "" {
+		cookie, reason = siteRootSession(ctx, client, grant.production)
+	}
 	if reason != "verified" {
 		return pass, reason
 	}
@@ -117,10 +120,8 @@ func siteSignIn(ctx context.Context, client *http.Client, site *contract.Browser
 		return "", "probe_failed"
 	}
 	defer resp.Body.Close()
-	to, _ := url.Parse(resp.Header.Get("Location"))
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden,
-		to != nil && strings.HasSuffix(to.Hostname(), ".cloudflareaccess.com"):
+	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden, toSignIn(resp):
 		return "", "auth_rejected"
 	case probe.Status != nil && resp.StatusCode != int(*probe.Status), probe.Status == nil && resp.StatusCode != http.StatusOK:
 		return "", "unexpected_status"
@@ -135,12 +136,44 @@ func siteSignIn(ctx context.Context, client *http.Client, site *contract.Browser
 			return "", "identity_mismatch"
 		}
 	}
+	return sessionCookie(resp), "verified"
+}
+
+// siteRootSession takes the session from the site's root when the verified readiness page is open to everyone: Access
+// lets such a page through and signs nobody in there. The answer's status says nothing about the site.
+func siteRootSession(ctx context.Context, client *http.Client, site *contract.BrowserProductionAccess) (cookie, reason string) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, site.Origin+"/", nil)
+	if err != nil {
+		return "", "probe_failed"
+	}
+	for _, h := range site.Headers {
+		req.Header.Set(h.Name, h.Value)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "probe_failed"
+	}
+	defer resp.Body.Close()
+	if toSignIn(resp) {
+		return "", "auth_rejected"
+	}
+	return sessionCookie(resp), "verified"
+}
+
+// toSignIn: Access sends the request to its sign-in page.
+func toSignIn(resp *http.Response) bool {
+	to, err := url.Parse(resp.Header.Get("Location"))
+	return err == nil && strings.HasSuffix(to.Hostname(), ".cloudflareaccess.com")
+}
+
+// sessionCookie: the Access session resp sets for its own host only, or empty.
+func sessionCookie(resp *http.Response) (value string) {
 	for _, set := range resp.Cookies() {
 		if set.Name == siteSessionCookie && set.Domain == "" && set.Valid() == nil {
-			cookie = set.Value
+			value = set.Value
 		}
 	}
-	return cookie, "verified"
+	return value
 }
 
 // sessionLife reads when an Access session began and ends from its token, in Unix milliseconds.

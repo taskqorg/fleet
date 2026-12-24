@@ -24,15 +24,27 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 	defer stranger.Close()
 	var signIns []string // the key of each sign-in
 	life, redirect := [2]time.Duration{0, 24 * time.Hour}, false
+	openProbe, rootSignIn := false, false
 	site := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if redirect {
 			http.Redirect(w, r, stranger.URL+"/login", http.StatusFound)
+			return
+		}
+		if openProbe && r.URL.Path != "/" { // Access lets the readiness page through and signs nobody in
+			w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		if rootSignIn {
+			http.Redirect(w, r, "https://invented.cloudflareaccess.com/login", http.StatusFound)
 			return
 		}
 		signIns = append(signIns, r.Header.Get("CF-Access-Client-Secret"))
 		now := time.Now()
 		claims := jsonBytes(doc{"iat": now.Add(life[0]).Unix(), "exp": now.Add(life[1]).Unix(), "n": len(signIns)})
 		http.SetCookie(w, &http.Cookie{Name: siteSessionCookie, Value: "invented." + base64.RawURLEncoding.EncodeToString(claims) + ".session", Path: "/", HttpOnly: true, Secure: true})
+		if openProbe {
+			w.WriteHeader(http.StatusNotFound)
+		}
 		w.Write([]byte(`{"status":"ok"}`))
 	}))
 	defer site.Close()
@@ -132,6 +144,20 @@ func sitePassKeepsTheKey(t *testing.T, e *testCoordEnv) {
 	if pass(nil) == old {
 		t.Error("a pass in the second half of its life was handed out")
 	}
+
+	// The readiness page is open: the protected root gives the session, its status aside.
+	openProbe = true
+	install("invented-site-key-open")
+	signIns = nil
+	if pass(nil) == "" || !slices.Equal(signIns, []string{"invented-site-key-open"}) {
+		t.Errorf("an open readiness page: %d sign-ins at the root", len(signIns))
+	}
+	rootSignIn = true
+	install("invented-site-key-refused")
+	if code, _, message := ask("dev", doc{"pass": true}); code != 409 || !strings.Contains(message, "refused the credential") {
+		t.Errorf("a root that asks to sign in: %d %s", code, message)
+	}
+	openProbe, rootSignIn = false, false
 
 	redirect = true
 	install("invented-site-key-4")
