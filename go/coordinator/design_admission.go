@@ -637,6 +637,10 @@ func minorUIArtifactSet(files map[string]string, head string) ([]string, error) 
 	} {
 		name := required.prefix + head + required.suffix
 		id := files[name+" "+required.mime]
+		if id == "" && required.suffix == ".md" {
+			// Output collection labels a .md file text/plain; artifact_save labels it text/markdown.
+			id = files[name+" text/plain"]
+		}
 		if id == "" {
 			return nil, fail(409, "Minor UI fast-track requires stored "+name+" for this execution")
 		}
