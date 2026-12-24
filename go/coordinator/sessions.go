@@ -958,6 +958,9 @@ type teardownPayload struct {
 	Project           json.RawMessage           `json:"project,omitempty"`
 	WorkingDirectory  string                    `json:"workingDirectory,omitempty"`
 	Branch            *bool                     `json:"branch,omitempty"`
+	// Set on a retry of an ownership or branch refusal: what the command said, and the host's version then.
+	Evidence    string `json:"evidence,omitempty"`
+	HostVersion string `json:"hostVersion,omitempty"`
 }
 
 // teardownCommand: the teardown of a session's worktree on the host of its last execution (an agentCommand), or why
@@ -1072,8 +1075,10 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 		payload.Branch = s.Branch
 	}
 	// A refused ownership proof (for example an unreadable worktree .git link) is the same host-local fact: a retry
-	// waits for a newer host scan that reads the session branch from this workspace again (P-2721).
-	if f.priorKeep.Reason == "worktree-branch-mismatch" || f.priorKeep.Reason == "worktree-ownership-unknown" {
+	// waits for a newer host scan that reads the session branch from this workspace again (P-2721), and for a command
+	// that differs from the one already refused (P-4175).
+	refused := f.priorKeep.Reason == "worktree-branch-mismatch" || f.priorKeep.Reason == "worktree-ownership-unknown"
+	if refused {
 		kept := teardownSkipped{SessionID: sid, Cleanup: "kept", Reason: f.priorKeep.Reason}
 		if f.branchScan == nil || f.priorKeep.At == nil || f.branchScan.StartedAt <= f.priorKeep.At.UnixMilli() {
 			return kept, nil
@@ -1119,6 +1124,26 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 	}
 	if f.priorKeep.Reason == "unpushed" && !payload.DeleteBranch && !payload.ReleaseWorkspace && payload.MergedHead == f.priorKeep.MergedHead {
 		return teardownSkipped{SessionID: sid, Cleanup: "kept", Reason: "unpushed"}, nil
+	}
+
+	if refused {
+		observed, err := q.db().HostObservationOf(q.ctx(), host)
+		if err != nil {
+			return nil, err
+		}
+		var h struct {
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(observed.Payload, &h); err != nil {
+			return nil, err
+		}
+		payload.Evidence = sha256hex(jsonBytes(payload))
+		payload.HostVersion = h.Version
+		// An ownership refusal that names no check is from an older executor: a new version can record it.
+		unexplained := f.priorKeep.Reason == "worktree-ownership-unknown" && f.priorKeep.Detail == "" && f.priorKeep.PriorHostVersion != h.Version
+		if f.priorKeep.PriorEvidence == payload.Evidence && !unexplained {
+			return teardownSkipped{SessionID: sid, Cleanup: "kept", Reason: f.priorKeep.Reason}, nil
+		}
 	}
 
 	c := agentCommand{ID: newID(), ExecutionID: last.ID, SessionID: sid, HostID: host, ProjectID: firstString(last.ProjectID, s.ProjectID), Kind: "teardown", Payload: jsonBytes(payload), Status: "pending"}

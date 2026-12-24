@@ -985,19 +985,19 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 	private := privateGitPathExists(dir)
 	if private {
 		if err := verifyPrivateGitSource(w, top); err != nil {
-			return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
+			return unownedTeardown("private-git-source"), contract.InventoryOutcomeGitCommonDirError
 		}
 		var err error
 		worktreeRepo, err = privateWorktreeGit(w)
 		if err != nil {
-			return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
+			return unownedTeardown("private-git-registration"), contract.InventoryOutcomeGitCommonDirError
 		}
 		if privateGitHasAdditionalWork(w, top, "refs/heads/"+contract.SessionBranch(project, session), "refs/fleet-kept/"+opt.refSession, opt.discardSource) {
 			return refusedTeardown("unpushed"), contract.InventoryOutcomeUnpushed
 		}
 	}
-	if !ownsTeardownWorktree(worktreeRepo, w) {
-		return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
+	if gap := teardownOwnershipGap(worktreeRepo, w); gap != "" {
+		return unownedTeardown(gap), contract.InventoryOutcomeGitCommonDirError
 	}
 	if err := removeRetainedOutput(w, opt.outputProof); err != nil {
 		return refusedTeardown("output-unverified"), contract.InventoryOutcomeUncommitted
@@ -1151,6 +1151,13 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 // refusedTeardown: a teardown that removed nothing, with its reason.
 func refusedTeardown(reason string) contract.Teardown {
 	return contract.Teardown{Removed: false, Reason: &reason}
+}
+
+// unownedTeardown: the refusal of a failed ownership proof; detail names the check that failed.
+func unownedTeardown(detail string) contract.Teardown {
+	out := refusedTeardown("worktree-ownership-unknown")
+	out.Detail = &detail
+	return out
 }
 
 // nativeGitRoots grants this checkout's common metadata and the linked worktree's more-specific admin directory.

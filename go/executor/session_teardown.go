@@ -46,7 +46,7 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 	}
 	hasGit := exists(filepath.Join(w, ".git"))
 	if exists(dir) && !e.insideDirs(dir) {
-		return refusedTeardown("worktree-ownership-unknown")
+		return unownedTeardown("session-directory-outside-roots")
 	}
 	if !hasGit && (!release || !discard) {
 		if release {
@@ -66,42 +66,42 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 	}
 	repo, hasRepo := repoPath(typedRaw[*string](p.Rest["workingDirectory"]), project, e.host)
 	if !hasRepo {
-		return refusedTeardown("worktree-ownership-unknown")
+		return unownedTeardown("checkout-unresolved")
 	}
 	top, err := teardownGit(repo, "rev-parse", "--show-toplevel")
 	allowed := projectRootsFor(project, e.host)
 	if err != nil || overlaps(top, e.forbidden()) || !withinProjectRoots(top, allowed) {
-		return refusedTeardown("worktree-ownership-unknown")
+		return unownedTeardown("checkout-unreadable-or-outside-roots")
 	}
 	branch := contract.SessionBranch(project, workspaceSession(session, key))
 	detached := p.Branch != nil && !*p.Branch
 	if !hasGit {
 		if hasWorktree(dir) {
-			return refusedTeardown("worktree-ownership-unknown")
+			return unownedTeardown("worktree-without-git-link")
 		}
 		return e.finishWorkspaceRelease(session, cid, top, branch, detached, discard, refusedTeardown("no-worktree"))
 	}
 	if privateGitPathExists(dir) {
 		if _, err := privateWorktreeGit(w); err != nil {
-			return refusedTeardown("worktree-ownership-unknown")
+			return unownedTeardown("private-git-registration")
 		}
 		common, err := teardownGit(top, "rev-parse", "--path-format=absolute", "--git-common-dir")
 		if err != nil {
-			return refusedTeardown("worktree-ownership-unknown")
+			return unownedTeardown("checkout-common-dir-unreadable")
 		}
 		common, err = canon(common)
 		if err != nil || overlaps(common, e.forbidden()) || !withinProjectRoots(common, allowed) {
-			return refusedTeardown("worktree-ownership-unknown")
+			return unownedTeardown("checkout-common-dir-outside-roots")
 		}
 	} else {
 		roots, err := nativeGitRoots(top, w)
 		if err != nil {
-			return refusedTeardown("worktree-ownership-unknown")
+			return unownedTeardown("worktree-git-roots")
 		}
 		for _, root := range roots {
 			path := root.(string)
 			if overlaps(path, e.forbidden()) || !withinProjectRoots(path, allowed) {
-				return refusedTeardown("worktree-ownership-unknown")
+				return unownedTeardown("worktree-git-roots-outside-project")
 			}
 		}
 	}

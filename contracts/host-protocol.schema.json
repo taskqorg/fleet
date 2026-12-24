@@ -2827,6 +2827,10 @@
         "reason": {
           "type": "string"
         },
+        "detail": {
+          "$comment": "which ownership check failed, with reason worktree-ownership-unknown",
+          "type": "string"
+        },
         "teardown": {
           "$ref": "#/$defs/ProjectScriptResult"
         },

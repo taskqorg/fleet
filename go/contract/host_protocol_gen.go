@@ -4678,6 +4678,7 @@ func (v *StoresRequest) Validate() error {
 // Teardown: data of a teardown event
 type Teardown struct {
 	BranchDeleted *bool                `json:"branchDeleted,omitempty"`
+	Detail        *string              `json:"detail,omitempty"`
 	KeptRef       *string              `json:"keptRef,omitempty"`
 	MergedHead    *string              `json:"mergedHead,omitempty"`
 	Reason        *string              `json:"reason,omitempty"`
