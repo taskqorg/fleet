@@ -5564,7 +5564,7 @@ func TestSQLRules(t *testing.T) {
 				used += 200
 			}
 			switch {
-			case h < 217:
+			case h < 240: // the day before ended with the stranger's last credits
 				want = "credits used outside"
 			case h >= 240 && h < 264:
 				want = "200 credits used outside Fleet or not counted (provider 224, Fleet 24,"
@@ -5586,6 +5586,23 @@ func TestSQLRules(t *testing.T) {
 			return nil
 		}); err != nil {
 			t.Fatal(err)
+		}
+		for h, used := 316, 514; h <= 456; h += 4 { // Fleet takes 20 in every interval, a stranger 60 on each of three days
+			spendAt(h-1, "used", "web_search", "", 20)
+			used += 20
+			if h == 372 || h == 396 || h == 420 {
+				used += 60
+			}
+			want := ""
+			switch h / 24 {
+			case 13, 14:
+				want = "2 credits recorded by Fleet" // the window of the lost credit is still the last one
+			case 16:
+				want = "60 credits used outside Fleet or not counted (provider 180, Fleet 120,"
+			case 17, 18:
+				want = "100 credits used outside Fleet or not counted (provider 180, Fleet 120,|40 of it from the days before"
+			}
+			readings("a stranger every day at a busy key", fmt.Sprintf(`"usage":%d`, used), `"usage":760`, "2", want, h)
 		}
 		lifecycleSQL(t, e, "WITH x AS (DELETE FROM execution_totals t USING execution e WHERE e.id=t.execution_id AND e.data->>'connection' IN ('used','left')) SELECT 1")
 		lifecycleSQL(t, e, "DELETE FROM execution WHERE data->>'connection' IN ('used','left')")

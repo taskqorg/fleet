@@ -342,6 +342,8 @@ type keyReconcile struct {
 	To            int64           `json:"to,omitempty"`
 	Allowed       float64         `json:"allowed,omitempty"` // what moved at the window's unsettled edges
 	Earlier       float64         `json:"earlier,omitempty"` // tolerated rounding of the windows before
+	Edge          float64         `json:"edge,omitempty"`    // the part of Allowed that belongs to the end
+	Carry         *usageCarry     `json:"carry,omitempty"`   // the edge effects of the windows before
 	Unknown       *string         `json:"unknown,omitempty"`
 	ProviderDelta *float64        `json:"providerDelta,omitempty"`
 	Recorded      *float64        `json:"recorded,omitempty"`
@@ -361,8 +363,16 @@ type usageReading struct {
 	At    int64    `json:"at"`
 	Cycle *float64 `json:"cycle,omitempty"`
 	// Of a window's start: what moved in the interval before it when it was not settled, and the rounding tolerated so far.
-	Edge    float64 `json:"edge,omitempty"`
-	Earlier float64 `json:"earlier,omitempty"`
+	Edge    float64     `json:"edge,omitempty"`
+	Earlier float64     `json:"earlier,omitempty"`
+	Carry   *usageCarry `json:"carry,omitempty"`
+}
+
+// usageCarry: what the windows in a row before this one put down to their unsettled edges, and what moved at the first of
+// those edges. What one window takes from the next cancels out in the sum, so only the two outer edges can explain the sum.
+type usageCarry struct {
+	Sum  float64 `json:"sum"`
+	Edge float64 `json:"edge"`
 }
 
 // runToken: a run token row (run_token).

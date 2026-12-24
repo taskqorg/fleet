@@ -552,7 +552,7 @@ func connReconcile(ctx context.Context, a *App) error {
 	cursor.unavailable = coverageErr != nil
 	defer func() { cursor.unavailable = false }()
 	connections, waiting := map[string]apiConnection{}, map[string]bool{}
-	reported := map[string]int{}
+	reported, changed := map[string]int{}, false
 	reconcileErr := runPassItems(ctx, a, "reconcile", cursor, 0, []string{GLOBAL},
 		func(q *Request, _ *passCursor) ([]usageReportKey, error) {
 			all, err := apiConnectionAll(q)
@@ -612,12 +612,16 @@ func connReconcile(ctx context.Context, a *App) error {
 				if source == nil {
 					return nil
 				}
+				changed = changed || k.UsageLast == nil || k.UsageLast.Usage != usage
 				if err := keyCompare(q, k, *source, usageReading{Usage: usage, At: int64(now), Cycle: row.Cycle}, waiting[k.ConnectionID], reported[k.ConnectionID]); err != nil {
 					return err
 				}
 			}
 			return connKeyPut(q, *k)
 		})
+	if changed { // the gateway starts its own count again at a new reading: calls until it hears of one are lost to least_used
+		schedulePublish(ctx, "reconcile")
+	}
 	if reconcileErr == nil {
 		reconcileErr = a.store.Write(ctx, nil, []string{GLOBAL}, usageProblems)
 	}
@@ -628,7 +632,8 @@ func connReconcile(ctx context.Context, a *App) error {
 }
 
 // keyCompare takes one reading of a key. A window runs to the first settled reading of a later UTC day. When a whole day has
-// passed without a settled one, it ends at the next reading, and what moved in the interval before that edge is allowed for.
+// passed without a settled one, it ends at the next reading, and what moved in the interval before that edge is allowed for,
+// once for all windows in a row: what they put down to their edges is carried on (usageCarry).
 // A step against the direction of spending, or a new billing cycle, drops the open window without a comparison.
 func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now usageReading, waiting bool, reported int) error {
 	rc, last := keyReconcile{Since: now.At}, k.UsageLast
@@ -688,6 +693,8 @@ func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now 
 		}
 		rc.From, rc.To, rc.ProviderDelta = k.UsageStart.At, end.At, &used
 		rc.Allowed, rc.Earlier = k.UsageStart.Edge+end.Edge, k.UsageStart.Earlier
+		rc.Edge, rc.Carry = end.Edge, k.UsageStart.Carry
+		k.UsageStart = end
 	}
 	if rc.From == 0 {
 		return nil
@@ -698,6 +705,11 @@ func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now 
 	}
 	difference, earlier := math.Round((*rc.ProviderDelta-sum.Amount)*1e6)/1e6, rc.Earlier // amounts are fractions: no floating point noise
 	beyond := math.Copysign(max(0, math.Abs(difference)-rc.Allowed), difference)
+	carry := usageCarry{Edge: rc.Allowed - rc.Edge}
+	if rc.Carry != nil {
+		carry = *rc.Carry
+	}
+	carry.Sum = math.Round((carry.Sum+difference-beyond)*1e6) / 1e6
 	switch {
 	case beyond == 0:
 		difference = 0
@@ -706,10 +718,15 @@ func keyCompare(q *Request, k *connKey, source contract.GatewayUsageSource, now 
 	case sum.Rounded:
 		difference, earlier = difference+earlier, 0
 	}
+	if difference == 0 && math.Abs(carry.Sum) > carry.Edge+rc.Edge { // use outside Fleet adds up, edge effects do not
+		difference = carry.Sum
+	}
+	if difference != 0 { // reported: the next windows go on from this end, whose edge may have hidden as much again
+		carry = usageCarry{Sum: math.Copysign(rc.Edge, difference), Edge: rc.Edge}
+	}
 	rc.Recorded, rc.Difference = &sum.Amount, &difference
-	if end != nil {
-		end.Earlier = earlier
-		k.UsageStart = end
+	if k.UsageStart != nil && k.UsageStart.At == rc.To { // also when a late record changed the closed window
+		k.UsageStart.Earlier, k.UsageStart.Carry = earlier, &carry
 	}
 	return nil
 }
