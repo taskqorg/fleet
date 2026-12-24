@@ -322,7 +322,7 @@ export function Live(props: { wall: boolean }) {
     }).toSorted((a, b) => Number(!!b.trouble) - Number(!!a.trouble) || b.busy - a.busy || a.id.localeCompare(b.id));
   });
 
-  // The status pill: every host trouble and every failure off a host, first in words, the rest counted.
+  // The status pill: every host trouble and every failure off a host; the red pill names the first in words.
   const trouble = createMemo(() => [...bands().filter(b => b.trouble && !b.refusesOnly).map(b => ({ text: b.trouble!, host: b.id as string | null })),
     ...problems().filter(p => !p.host).map(p => ({ text: p.text + (p.n > 1 ? ` ×${p.n}` : ''), host: null }))]);
   const pill = createMemo(() => {
